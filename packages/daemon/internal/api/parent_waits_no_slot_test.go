@@ -17,7 +17,7 @@ import (
 // gateBasisContract, the contract that added awaiting_children, knows neither of its words, so a
 // caller below that contract — one that states a contract below it, or one that states none from
 // a pod whose claims record a contract below shapedAnswersContract, the newest a pod reading
-// places (podContracts) — is served the parent at phase `admitted`, a phase that names no
+// places (podContractsFor) — is served the parent at phase `admitted`, a phase that names no
 // worker's, and its held row under `children_first`, the word a started parent's wait took over,
 // with the children that hold it beside. A caller that states the contract, a pod whose claims
 // record it, which no pod reading counts, and a caller in no pod — the operator's `legion state`

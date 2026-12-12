@@ -71,6 +71,74 @@ func TestTheRolesBackstopIsTheStepWorkersAndASuspendOfTheOtherClaimKeepsIt(t *te
 	}
 }
 
+func TestAReleaseWithoutWorkArmsOnlyTheStepWorkersBackstop(t *testing.T) {
+	t.Parallel()
+	r := newPauseRig(t)
+	own := r.claim(claim.RoleImplementer, supervise.StateIdle)
+	worker := r.claim(claim.RoleImplementer, supervise.StateWorking)
+	worker.Token = secondAgentToken(t, pauseIssue, claim.RoleImplementer)
+	worker.Session = "ses-" + string(worker.Token)
+	own.ServedEntry, own.GivenEntry = 1, 1
+	worker.ServedEntry, worker.GivenEntry = 1, 1
+	r.putClaim(own)
+	r.putClaim(worker)
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return r.pauses.records.PutPhase(ctx, tx, record.PhaseRow{Issue: pauseIssue, Role: claim.RoleImplementer,
+			Claim: worker.Token, StepTask: "a", StepPlace: 1, Entry: 1})
+	}); err != nil {
+		t.Fatalf("name the implementer's step for the numbered agent: %v", err)
+	}
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	w := &workflowRuntime{projectID: "legion", idleStore: r.st, records: r.pauses.records,
+		outbox: &outbox{backstop: time.Hour}, now: func() time.Time { return now }, log: quietLogger()}
+	release := func(c supervise.Claim) {
+		t.Helper()
+		c.State, c.SuspendedBy = supervise.StateSuspended, supervise.SuspendedByReleased
+		if _, err := w.releaseWithoutWorkTx(r.ctx, c); err != nil {
+			t.Fatalf("release %s without work: %v", c.Token, err)
+		}
+	}
+	open := func() int {
+		return r.count(`select count(*) from pod_wake_backstops where project = $1 and issue = $2 and role = $3 and not fired`,
+			"legion", pauseIssue, string(claim.RoleImplementer))
+	}
+	backstop := func() store.PodWakeBackstop {
+		t.Helper()
+		var b store.PodWakeBackstop
+		if err := r.pool.QueryRow(r.ctx, `select id, armed_at, due_at from pod_wake_backstops
+			where project = $1 and issue = $2 and role = $3 and not fired`,
+			"legion", pauseIssue, string(claim.RoleImplementer)).Scan(&b.ID, &b.ArmedAt, &b.DueAt); err != nil {
+			t.Fatalf("read the implementer's open backstop: %v", err)
+		}
+		return b
+	}
+
+	release(own)
+	if n := open(); n != 0 {
+		t.Fatalf("the own claim's release armed %d backstops while the numbered worker was working, want none", n)
+	}
+
+	now = now.Add(10 * time.Minute)
+	release(worker)
+	if n := open(); n != 1 {
+		t.Fatalf("the worker's release left %d backstops, want one", n)
+	}
+	armed := backstop()
+	if !armed.ArmedAt.Equal(now) || !armed.DueAt.Equal(now.Add(time.Hour)) {
+		t.Fatalf("the worker's backstop = %+v, want armed at %s and due an hour later", armed, now)
+	}
+
+	now = now.Add(10 * time.Minute)
+	r.putClaim(own)
+	release(own)
+	if n := open(); n != 1 {
+		t.Fatalf("the own claim's later release left %d backstops, want the worker's one backstop", n)
+	}
+	if kept := backstop(); kept.ID != armed.ID || !kept.ArmedAt.Equal(armed.ArmedAt) || !kept.DueAt.Equal(armed.DueAt) {
+		t.Fatalf("the own claim's later release changed the worker's backstop to %+v, want %+v", kept, armed)
+	}
+}
+
 // A due backstop of a role whose step a numbered agent works wakes that agent (`…-implementer-2`),
 // the step's worker, not the role's first released claim: podBackstopDue reads the worker
 // (record.WorkerClaim, store's ReleasedClaimOfToken), so the start its wake queues names the

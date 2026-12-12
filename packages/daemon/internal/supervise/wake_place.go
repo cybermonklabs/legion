@@ -10,6 +10,7 @@ package supervise
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
@@ -267,10 +268,46 @@ func (m *Machine) leaveUntaken(carried *wakepace.Place) {
 }
 
 // messageMarked is the MessageMarked row: the claim is marked for the message the listener's
-// report carried (markMessage), and nothing else of it changes.
-func messageMarked(m *Machine, _ context.Context, ev Event) error {
+// report carried (markMessage). A released claim whose mark stands is owed its wake where none is
+// owed already (Machine.releaseWakeDue), and the wake is tried at once (wakeOwedRelease): through
+// the pacing's message queue, unless the daemon refuses the wake (Deps.MayWakeReleasedMessage). A
+// wake the store fails is tried again at the probe interval; one already owed after such a failure
+// waits for that retry.
+func messageMarked(m *Machine, ctx context.Context, ev Event) error {
 	m.markMessage(ev.(MessageMarked).At)
+	if !m.claim.Released() || !m.claim.MessageMarked() {
+		return nil
+	}
+	if m.releaseWakeDue.IsZero() {
+		m.oweReleasedWake(m.deps.Clock.Now())
+	}
+	m.wakeOwedRelease(ctx)
 	return nil
+}
+
+// wakeReleasedForMessage resumes a released claim whose message mark stands, through the pacing's
+// message queue, after checking Deps.MayWakeReleasedMessage and the session-hold fence. Its one
+// caller is wakeOwedRelease, which keeps the wake owed where this answers an error.
+func (m *Machine) wakeReleasedForMessage(ctx context.Context) error {
+	if m.deps.MayWakeReleasedMessage != nil {
+		reading, cancel := m.bounded(ctx)
+		ok, err := m.deps.MayWakeReleasedMessage(reading, m.claim)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("check whether a waiting Envoy message may wake released claim %s: %w", m.claim.Token, err)
+		}
+		if !ok {
+			return nil
+		}
+	}
+	if err := m.resumeRefusal(ctx, "waiting Envoy message", StartWork{}); err != nil {
+		m.log.Info("supervise: not woken for a waiting Envoy message: the claim records a session it does not hold",
+			"error", err)
+		return nil
+	}
+	m.log.Info("supervise: a waiting Envoy message marks this released claim; waking it",
+		"markedAt", m.claim.MessageMarkAt)
+	return m.revive(ctx, "waiting Envoy message", false, nil, StartWork{}, "", nil)
 }
 
 // markMessage marks the claim for an Envoy message waiting since at (Claim.MessageMarkAt): the

@@ -267,7 +267,8 @@ const schemas: Record<string, z.ZodType> = {
   "fresh-session.json": LegionFreshSessionResponse,
   "compact.json": LegionCompactResponse,
   // Four of the controller's six agent actions, stop, retry, suspend and resume (the agent-actions
-  // contract): the claim's state after each, and who holds a suspension over the agent.
+  // contract): the claim's state after each, and whether a suspension is held for the agent; who
+  // holds it is the operator's claim routes' alone (the agent-action-suspender-removal entry).
   "agent-stop.json": LegionAgentActionResponse,
   "agent-retry.json": LegionAgentActionResponse,
   "agent-suspend.json": LegionAgentActionResponse,
@@ -701,8 +702,7 @@ const ANSWER_SCHEMAS: Record<string, z.ZodType> = {
   "issue-record": LegionIssueRecordResponse,
   register: LegionRegisterResponse,
   "intake-replay": LegionIntakeReplayResponse,
-  // Four of the controller's six agent actions, stop, retry, suspend and resume (the agent-actions
-  // contract): the claim's `state`, and who holds a suspension over it.
+  // Four controller actions: the resulting state and whether a suspension waits, never its source.
   "agent-action": LegionAgentActionResponse,
 };
 
@@ -4189,8 +4189,9 @@ test("a reader at contract 152 parses the repositories block served below 202", 
     }
   }
   // The caller is served each claim view without the two cause times contract 256 added (the
-  // daemon's `withoutCauseTimes`) and without the `launchProfile` the launch-profile entry added
-  // (the daemon's `withoutLaunchProfile`).
+  // daemon's `withoutCauseTimes`), without the `launchProfile` the launch-profile entry added
+  // (the daemon's `withoutLaunchProfile`), and without the three registration-view keys, which a
+  // much later entry added (the daemon's `withoutRegistrationView`).
   const narrowedClaimView = (view: unknown): unknown => {
     if (!isJsonObject(view)) {
       return view;
@@ -4199,6 +4200,9 @@ test("a reader at contract 152 parses the repositories block served below 202", 
       lastDeathAt: _deathAt,
       lastStartFailureAt: _startFailureAt,
       launchProfile: _launchProfile,
+      registrationDeadline: _registrationDeadline,
+      launchFailures: _launchFailures,
+      launchFailureLimit: _launchFailureLimit,
       ...kept
     } = view;
     return kept;
@@ -4403,21 +4407,6 @@ const operatorSchemas: Record<string, true> = {
   LegionOperatorClaimsResponse: true,
 };
 
-/** The one session-facing exception: four of the controller's six agent actions
- * (`POST /legion/v1/agents/stop|retry|suspend|resume`) answer who holds a suspension,
- * because those routes are where the caller reads whether its own resume_agent lifts it. The
- * reason the guard exists does not reach them: they arrived with the agent-actions contract, so only a plugin at
- * that contract or later calls them, and no reader of these bodies predates the key. The schema
- * and the four fixtures it pins are named here, and nothing else; a new session-facing body that
- * names a suspender still fails the walk below. */
-const agentActionSchemas: Record<string, true> = { LegionAgentActionResponse: true };
-const agentActionFixtures: Record<string, true> = {
-  "agent-stop.json": true,
-  "agent-retry.json": true,
-  "agent-suspend.json": true,
-  "agent-resume.json": true,
-};
-
 /** Every key `schema` can carry, at any depth, through objects, arrays, unions, records, optional
  * and nullable wrappers, pipes and lazy references. Zod holds each of those on its definition
  * under a member of its own, so the walk reads the definition as the open record it is. */
@@ -4447,44 +4436,61 @@ function schemaKeys(
   return found;
 }
 
-// The guard the INFRA-945 plan's departure 1 chose in place of serving two shapes of one body: a
-// session reads whatever this daemon serves with the schema of its own contract, so a key no
-// older contract knows refuses the whole body at a plugin whose answer side predates INFRA-1048,
-// and is dropped at every plugin after it, which loses the field rather than the body.
-// `suspendedBy` is served to the operator's bearer and, from the agent-actions contract, to the
-// controller's four agent actions (agentActionSchemas), and nowhere else; this holds that for every
-// schema the module exports, present and future.
+// Walk every exported non-operator schema, including agent actions. Contract records and
+// enumerated rows are historical metadata, not response bodies.
 test("no session-facing response carries suspendedBy", () => {
+  const keys = ["suspendedBy", "suspensionHeldBy"];
   let walked = 0;
   for (const [name, schema] of Object.entries(legionApi)) {
-    if (!isSchema(schema) || operatorSchemas[name] === true || agentActionSchemas[name] === true)
-      continue;
+    if (!isSchema(schema) || operatorSchemas[name] === true) continue;
     walked += 1;
-    expect([...schemaKeys(schema)], `${name} carries suspendedBy`).not.toContain("suspendedBy");
+    for (const key of keys) {
+      expect([...schemaKeys(schema)], `${name} carries ${key}`).not.toContain(key);
+    }
   }
   expect(walked).toBeGreaterThan(20);
-  // The walk finds the key where it does live, so an empty walk cannot pass for a clean one.
-  expect([...schemaKeys(LegionOperatorClaimResponse)]).toContain("suspendedBy");
-  expect([...schemaKeys(LegionAgentActionResponse)]).toContain("suspendedBy");
+  for (const key of keys) {
+    expect([...schemaKeys(LegionOperatorClaimResponse)], `operator control: ${key}`).toContain(key);
+  }
 
-  const fixtures = readdirSync(fixtureDir);
-  for (const name of fixtures.filter((entry) => entry.endsWith(".json"))) {
-    if (name.startsWith("operator-") || agentActionFixtures[name] === true) continue;
-    expect(readFileSync(path.join(fixtureDir, name), "utf8"), name).not.toContain("suspendedBy");
+  const metadata: Record<string, true> = {
+    "answers.json": true,
+    "contract-shapes.json": true,
+    "enumerated-fields.json": true,
+    "released-contracts.json": true,
+    "request-shapes.json": true,
+  };
+  const sources = (body: unknown): Array<readonly [string, unknown]> => {
+    if (Array.isArray(body)) return body.flatMap(sources);
+    if (!isJsonObject(body)) return [];
+    return Object.entries(body).flatMap(([key, value]) =>
+      keys.includes(key) ? [[key, value] as const] : sources(value)
+    );
+  };
+  const fixtures = readdirSync(fixtureDir).filter((name) => name.endsWith(".json"));
+  for (const name of fixtures) {
+    if (name.startsWith("operator-") || metadata[name] === true) continue;
+    const found = sources(fixture(name));
+    for (const [key, value] of found) {
+      // A historical action body can reveal no actual source, even to an older reader.
+      expect(name.startsWith("agent-"), `${name} carries ${key}`).toBeTrue();
+      expect(value, `${name}: ${key}`).toBe("unknown");
+    }
   }
   const build = daemonApiRecords(fixtureDir);
-  const naming = [...build.records, ...build.enumeratedFields].filter((row) =>
-    JSON.stringify(row).includes("suspendedBy")
-  );
-  // The composition finds the key where it does live, so an empty read cannot pass for a clean one.
-  expect(naming.length).toBeGreaterThan(0);
-  for (const row of naming) {
-    expect(row.answer, `a record names suspendedBy at the ${row.answer} answer`).toBe(
-      "agent-action"
-    );
+  const newest = build.records.filter((row) => row.contract === build.contract);
+  for (const row of newest) {
+    for (const key of keys) {
+      expect(row.keyPaths, `current ${row.answer}: ${key}`).not.toContain(key);
+    }
   }
-  for (const name of Object.keys(agentActionFixtures)) {
-    expect(fixtures, name).toContain(name);
+  for (const key of keys) {
+    const historical = build.records.filter((row) => row.keyPaths.includes(key));
+    expect(historical.length, `historical control: ${key}`).toBeGreaterThan(0);
+    for (const row of historical) {
+      expect(row.answer).toBe("agent-action");
+      expect(row.contract).toBeLessThan(build.contract);
+    }
   }
 });
 

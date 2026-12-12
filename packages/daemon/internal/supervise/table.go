@@ -239,9 +239,12 @@ const (
 	// (Machine.writesWaitUntil), armed at the end of a decision in that window that left a claim
 	// write owed (armWindowEnd). What that decision does outside the machine and its durable report
 	// wait on the owed write (owedClaimWrite.after, owedClaimWrite.reports), and a decision that
-	// let the claim's process go is followed by no other event of the claim's. Its decision is the
-	// repair at the head of every decision (repair) and nothing more (handle), so its rows are
-	// named ignores.
+	// let the claim's process go is followed by no other event of the claim's. A release of a claim
+	// with no work is such a decision, so it is armed too, outside any window, for what that
+	// release still owes: its own transaction, at the probe interval (owedClaimWrite.release), and
+	// the wake of a standing message mark, when due (Machine.releaseWakeDue). Its decision is the
+	// repair at the head of every decision (repair), the head's try of an owed wake
+	// (wakeOwedRelease), and nothing more (handle), so its rows are named ignores.
 	TimerWindowEnd TimerKind = "window_end"
 	// TimerRestoredResult is the bound of a confirmation in doubt that no send or prompt of this
 	// machine's own can settle (Machine.restoredDoubt): a confirmation the machine was built over
@@ -733,8 +736,11 @@ type RequestRuleResume struct {
 // second queue moves to the first, so a role whose message Envoy keeps an hour is not woken
 // behind a restart's backlog. It writes nothing to the store: the daemon persists the mark before
 // it posts this, and posts it before the start it belongs to, so the launch that start raises
-// joins the first queue. A claim in any state may be marked, and the mark decides nothing else,
-// so every state takes it and none moves.
+// joins the first queue. A claim in any state may be marked. A claim the idle release suspended
+// (StateSuspended with SuspendedByReleased) is also woken into the message queue, to launching or
+// failed (messageMarked, wakeOwedRelease), unless the daemon refuses the wake
+// (Deps.MayWakeReleasedMessage) or the claim records a session it does not hold; a wake the store
+// fails is tried again at the probe interval. Every other claim takes the mark and does not move.
 type MessageMarked struct {
 	Claim claim.Token
 	At    time.Time
@@ -1139,8 +1145,8 @@ const (
 	onPodStartTimer eventKind = timerPrefix + eventKind(TimerPodStart)
 	// The next try of the read after a refused write whose read failed (awaitRead).
 	onRereadTimer eventKind = timerPrefix + eventKind(TimerReread)
-	// The end of the window after a refused claim write, when a decision in it left a write owed
-	// (armWindowEnd).
+	// The end of the window after a refused claim write, when a decision in it left a write owed,
+	// and the retry of what a release of a claim with no work still owes (armWindowEnd).
 	onWindowEndTimer eventKind = timerPrefix + eventKind(TimerWindowEnd)
 	// The bound of a confirmation in doubt the machine can settle by no send or prompt of its own
 	// (armRestoredResult).
@@ -1434,7 +1440,7 @@ func fillTable(t *builder) {
 	// (judge, returnDroppedCompaction), in ready or idle, the state the compaction took it from
 	// (compacting.back).
 	t.row(onObservation, "judge the process; alive and ready or idle, send what is waiting; working after an unanswered ask or a turn the agent reported, ask whether the turn is over", observe,
-		[]ClaimState{StateLaunching, StateFailed, StateWorking, StateReady, StateIdle}, live...)
+		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateWorking, StateReady, StateIdle}, live...)
 	t.ignore(onObservation, noProcess, processless...)
 
 	// The shim.
@@ -1449,7 +1455,7 @@ func fillTable(t *builder) {
 
 	// The probe judges what it finds (probe, judge), so a running verdict can give the claim back
 	// from a compaction a false death dropped, in ready or idle (returnDroppedCompaction).
-	t.row(onClosed, "the connection closed: probe the process", closed, []ClaimState{StateLaunching, StateFailed, StateReady, StateIdle}, live...)
+	t.row(onClosed, "the connection closed: probe the process", closed, []ClaimState{StateLaunching, StateFailed, StateSuspended, StateReady, StateIdle}, live...)
 	t.ignore(onClosed, noProcess, processless...)
 
 	// The prompt's own outcome, from the send's goroutine.
@@ -1515,7 +1521,7 @@ func fillTable(t *builder) {
 
 	// Timers.
 	t.row(onBootTimer, "the boot interval: probe the unregistered process", bootInterval,
-		[]ClaimState{StateLaunching, StateFailed}, booting...)
+		[]ClaimState{StateLaunching, StateFailed, StateSuspended}, booting...)
 	t.ignore(onBootTimer, "the agent registered, so its process is no longer probed each interval", StateRegistered, StateReady, StateWorking, StateIdle)
 	t.ignore(onBootTimer, "no boot is being watched", processless...)
 
@@ -1551,7 +1557,7 @@ func fillTable(t *builder) {
 
 	// The probe judges what it finds (probe, judge), so a running verdict can give the claim back
 	// from a compaction a false death dropped, in ready or idle (returnDroppedCompaction).
-	t.row(onProbeTimer, "probe the uncertain process again", reprobe, []ClaimState{StateLaunching, StateFailed, StateReady, StateIdle}, live...)
+	t.row(onProbeTimer, "probe the uncertain process again", reprobe, []ClaimState{StateLaunching, StateFailed, StateSuspended, StateReady, StateIdle}, live...)
 	t.ignore(onProbeTimer, noProcess, processless...)
 
 	t.row(onSuspendTimer, "the held suspension's deadline stops the turn, or its stop is tried again", suspendAtTimeout,
@@ -1607,9 +1613,11 @@ func fillTable(t *builder) {
 		slices.Concat(live, processless)...)
 
 	// The end of the window after a refused claim write, armed where a decision in that window left
-	// a claim write owed (armWindowEnd). handle decides it at the head of the decision, after the
-	// repair that makes the owed write, and before the table, so no state reaches a row of it.
-	t.ignore(onWindowEndTimer, "the window's end is decided by the repair at the head of its decision, which makes the claim write the window held, and by nothing else",
+	// a claim write owed, and the retry of what a release of a claim with no work still owes
+	// (armWindowEnd). handle decides it at the head of the decision, by the repair that makes the
+	// owed write and the head's try of an owed wake, and before the table, so no state reaches a
+	// row of it.
+	t.ignore(onWindowEndTimer, "the window's end, or a release's retry, is decided by the repair at the head of its decision, which makes the claim write owed, and by the head's try of a released claim's owed wake, and by nothing else",
 		slices.Concat(live, processless)...)
 
 	// The bound of a confirmation in doubt that no send or prompt of this machine's own can settle
@@ -1634,8 +1642,8 @@ func fillTable(t *builder) {
 
 	// A restored claim whose stored record says its process's end is decided, at boot
 	// (RecordedDeath): the relaunch that end raised is raised again now, through the pacing.
-	t.row(onRecordedDeath, "the record says the process's end is decided: raise again the relaunch the end raised", relaunchRecordedDeath,
-		[]ClaimState{StateLaunching, StateFailed}, live...)
+	t.row(onRecordedDeath, "the record says the process's end is decided: raise again the relaunch the end raised, or release a claim with no work", relaunchRecordedDeath,
+		[]ClaimState{StateLaunching, StateFailed, StateSuspended}, live...)
 	t.ignore(onRecordedDeath, "no process is recorded, so no death of one is", processless...)
 
 	// The daemon's stall backstop over a claim whose agent stopped stepping mid-turn. It is a
@@ -1848,11 +1856,13 @@ func fillTable(t *builder) {
 		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateWorking}, slices.Concat(live, processless)...)
 
 	// A wake for a waiting Envoy message reaching the claim (MessageMarked). A claim in any state
-	// may be marked, and the mark decides nothing but the queue a paced wake of the claim waits in
-	// (WakeQueue), so every state takes it and none moves: a wake that waits in the pacing's second
-	// queue moves to the first, and nothing else changes.
+	// may be marked: a wake waiting in the pacing's second queue moves to the first (WakeQueue),
+	// and a released claim (StateSuspended with SuspendedByReleased) is woken into the message
+	// queue unless the daemon refuses the wake (Deps.MayWakeReleasedMessage).
+	t.row(onMessageMarked, "a wake for a waiting message marks the claim and wakes a released claim into the message queue", messageMarked,
+		[]ClaimState{StateLaunching, StateFailed}, StateSuspended)
 	t.row(onMessageMarked, "a wake for a waiting message marks the claim: its paced wake goes to the message queue", messageMarked,
-		nil, slices.Concat(live, processless)...)
+		nil, slices.Concat(live, []ClaimState{StateQueued, StateLaunchUncertain, StateFailed, StateRetired})...)
 
 	// A taken registration changes no state. Stale incarnations and an inline success already
 	// recorded by its decision are no-ops, including after the process has been let go.

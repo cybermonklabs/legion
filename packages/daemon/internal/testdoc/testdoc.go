@@ -8,10 +8,9 @@
 //
 // Region finds the region an extract names by its two markers and fails by naming what it
 // cannot place. ExtractRegions reads an extract into all its regions. FlattenKeepingLines and
-// MarkedRun find the run of lines two markers bound. RequireDocFacts holds a region, or one
-// bullet of it, to its facts; RegionBullets and BulletNaming read a region as a list, so each
-// fact is held to the bullet that carries it. Which facts a region must state stays each test's
-// own, and so does a list whose shape is its own, such as the reclaim paragraph's two lists.
+// MarkedRun find the run of lines two markers bound. Which facts a region must state, and how a
+// test holds the region to them, stays each test's own, and so does a list whose shape is its
+// own, such as the reclaim paragraph's two lists.
 package testdoc
 
 import (
@@ -21,14 +20,6 @@ import (
 	"strings"
 	"testing"
 )
-
-// Fact is one thing a region of a document must state: the fact a reader would lose, and the
-// phrase that says it. The fact is what a failure reports, because a reader who meets the check
-// has to know what to write, not only which string is missing.
-type Fact struct {
-	Fact   string
-	Phrase string
-}
 
 // The two lines that open a region of an extract. regionFrom and the region's start marker make
 // the first, regionTo and its end marker the line under it, and every line under those two, to
@@ -52,10 +43,10 @@ const (
 // check would read whichever comes first.
 //
 // The markers are prose and may straddle line ends, so they are found in a flattened copy and
-// carried back to the lines they cover, which is what a list read as a list needs
-// (RegionBullets). The lines run from the one the start marker opens on through the one the end
-// marker finishes on, so a marker that wraps takes its whole last line with it; the flattened
-// string runs from the start marker's first word through the end marker's last.
+// carried back to the lines they cover. The lines run from the one the start marker opens on
+// through the one the end marker finishes on, so a marker that wraps takes its whole last line
+// with it; the flattened string runs from the start marker's first word through the end marker's
+// last.
 func Region(t testing.TB, extract, what, start, end string) ([]string, string) {
 	t.Helper()
 	text, err := os.ReadFile(filepath.FromSlash(extract))
@@ -209,57 +200,4 @@ func FlattenKeepingLines(lines []string) (string, []int) {
 		}
 	}
 	return flat.String(), lineOf
-}
-
-// RequireDocFacts holds text, which is one region or one bullet of it, to every fact it must
-// state; what names that text in each failure. Each miss is its own failure naming the fact,
-// since a reader who has to fix this knows what to write from the fact and not from the string.
-func RequireDocFacts(t testing.TB, what, text string, facts []Fact) {
-	t.Helper()
-	for _, f := range facts {
-		if !strings.Contains(text, f.Phrase) {
-			t.Errorf("%s does not state %s: it carries no %q. A reader of that part of the document is left to guess, "+
-				"and a sentence elsewhere in the document is no answer, since this is the part they read", what, f.Fact, f.Phrase)
-		}
-	}
-}
-
-// RegionBullets reads the markdown bullets of a region, each as its whole content: the `- ` line
-// and the indented lines under it, joined. A fact is then held to the bullet that carries it,
-// which is what stops the sentence written for one item of a list from standing in for another's.
-func RegionBullets(region []string) []string {
-	var bullets []string
-	// The loop advances i itself over a wrapped bullet's continuation lines, so it stays explicit.
-	for i := 0; i < len(region); i++ {
-		line := strings.TrimRight(region[i], " ")
-		if !strings.HasPrefix(line, "- ") {
-			continue
-		}
-		bullet := strings.TrimSpace(strings.TrimPrefix(line, "- "))
-		for i+1 < len(region) && strings.HasPrefix(region[i+1], " ") && strings.TrimSpace(region[i+1]) != "" {
-			i++
-			bullet += " " + strings.TrimSpace(region[i])
-		}
-		bullets = append(bullets, bullet)
-	}
-	return bullets
-}
-
-// BulletNaming is the one bullet of a region that names what the check is about; what names the
-// region in the failure. Two bullets naming it, or none, is a failure of its own, and the answer
-// is then false: the facts below it would otherwise be read against a bullet nobody chose.
-func BulletNaming(t testing.TB, what string, bullets []string, name string) (string, bool) {
-	t.Helper()
-	var found []string
-	for _, bullet := range bullets {
-		if strings.Contains(bullet, name) {
-			found = append(found, bullet)
-		}
-	}
-	if len(found) != 1 {
-		t.Errorf("%s has %d bullets naming %q, want exactly 1: the facts a reader takes from that bullet have no one "+
-			"bullet to be read against. The bullets are: %q", what, len(found), name, bullets)
-		return "", false
-	}
-	return found[0], true
 }

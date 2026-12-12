@@ -374,7 +374,19 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		// reported — so the claim built here carries none and the view's keys are the record's.
 		// `updateState` is no one field's either: it is a reading over several of the update
 		// columns (api.UpdateStateOf), so no entry of the table names it and it is named here.
-		servedKeys(t, "supervise.Claim", document, api.ClaimRecordFields, []string{"updateState"}, wire(t, state.Issues[root]))
+		// The live registration overlay exposes the durable launch-failure count only while the
+		// machine watches this incarnation. The store-only failed claim above has no such timer,
+		// so hold that key to a registered variant through the same API overlay the daemon uses.
+		booting := current
+		booting.State, booting.Failure, booting.FailureCause, booting.FailedAt = supervise.StateRegistered, "", "", time.Time{}
+		watched := api.ClaimViewOf(booting).WithRegistration(&booting, supervise.RegistrationWatch{
+			Claim: booting.Token, Incarnation: booting.Locator.Incarnation,
+			Deadline: projectedAt.Add(time.Minute), LaunchFailureLimit: 5,
+		})
+		if watched.LaunchFailures == nil || *watched.LaunchFailures != current.Budgets.LaunchFailures {
+			t.Fatalf("the watched variant carries launchFailures %v, want the stored count %d", watched.LaunchFailures, current.Budgets.LaunchFailures)
+		}
+		servedKeys(t, "supervise.Claim", document, api.ClaimRecordFields, []string{"updateState"}, wire(t, state.Issues[root]), wire(t, watched))
 
 		want := wire(t, map[string]any{
 			"session":           current.Session,

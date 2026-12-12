@@ -123,7 +123,7 @@ func TestANumberBelowOneIsNoContract(t *testing.T) {
 				t.Errorf("a claim recording 0 records a contract: %+v", c)
 			}
 		}
-		if lowest, highest, recorded := podContracts(none, statePodUID); lowest != 0 || highest != 0 || recorded != "" {
+		if lowest, highest, recorded := podContractsFor(none, statePodUID, false); lowest != 0 || highest != 0 || recorded != "" {
 			t.Errorf("a pod whose claims record 0 reports %d, %d and %q, want nothing on all three", lowest, highest, recorded)
 		}
 		if placed := s.contractsFor(stating(""), none); placed != ownBody() {
@@ -133,7 +133,7 @@ func TestANumberBelowOneIsNoContract(t *testing.T) {
 		if !recordsContract(one) {
 			t.Errorf("a claim recording 1 records no contract: %+v", one)
 		}
-		if lowest, highest, recorded := podContracts([]supervise.Claim{one}, statePodUID); lowest != 1 || highest != 1 || recorded != one.Token {
+		if lowest, highest, recorded := podContractsFor([]supervise.Claim{one}, statePodUID, false); lowest != 1 || highest != 1 || recorded != one.Token {
 			t.Errorf("a pod whose claim records 1 reports %d, %d and %q, want 1, 1 and %s", lowest, highest, recorded, one.Token)
 		}
 	})

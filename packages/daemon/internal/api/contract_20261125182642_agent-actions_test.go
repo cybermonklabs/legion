@@ -20,11 +20,8 @@ func init() {
 		},
 		answers: func(*testing.T) map[AnswerID]answerFixture {
 			return map[AnswerID]answerFixture{
-				// The agent actions' answer, one body per state a claim can stand in after one, each
-				// naming a suspension landed and one held, so every value the table declares at the
-				// answer's three enumerated fields is carried by some body (agentActionBodies). The
-				// goldens (`agent-*.json`) pin real answers, which name a suspender only where one
-				// holds; a fixture body is maximal.
+				// One current body per claim state, with a held suspension and the retry's sentence.
+				// Shaping restores only unknown at the removed source paths for older contracts.
 				AnswerAgentAction: {roots: typesOf(AgentActionResponse{}), bodies: agentActionBodies()},
 				// The pod update's golden own value (`issue-pod-update.json`): the three keys this
 				// answer always writes, none of them omitempty.
@@ -38,19 +35,15 @@ func init() {
 	})
 }
 
-// agentActionBodies is one AgentActionResponse per state of agentActionStates, the sources of
-// suspendSources taken in turn for `suspendedBy` and, one further on, for `suspensionHeldBy`: there
-// are more states than sources, so every source is carried at both keys. Each carries the retry's
-// `phaseNotRestarted` too, which the claim start entry added (claimStartContract), so the records
-// from that entry on describe it and shapeAnswer takes it off every record below.
+// agentActionBodies is one current AgentActionResponse per state, carrying every current key.
+// The historical source rows stay in the contract metadata; no current fixture body names a
+// source. Older readers receive only unknown through shapeAnswer.
 func agentActionBodies() []any {
 	bodies := make([]any, 0, len(agentActionStates))
-	for i, state := range agentActionStates {
+	for _, state := range agentActionStates {
 		bodies = append(bodies, AgentActionResponse{
 			State:             state.Value,
-			SuspendedBy:       suspendSources[i%len(suspendSources)].Value,
 			SuspensionHeld:    true,
-			SuspensionHeldBy:  suspendSources[(i+1)%len(suspendSources)].Value,
 			PhaseNotRestarted: "legion-legion-legion-209-tester stays failed, and the start of its phase testing waits for an admission slot of LEGION-209, which holds none; `read_state` (`legion claims list`) shows its state",
 		})
 	}

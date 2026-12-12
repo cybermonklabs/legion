@@ -364,32 +364,29 @@ func TestHealthGolden(t *testing.T) {
 	golden(t, "health.json", Health{Status: "ok", Project: "legion"})
 }
 
-// Every plugin parses the state with the schema of the contract it was built at, and a
-// Kubernetes deployment relaunches no stale session (INFRA-945 spec R10), so a session on the
-// contract before this one reads this daemon's state for as long as its pod lives: a key added
-// to a session-facing body refuses the whole of it at every plugin whose answer side predates
-// INFRA-1048, and is dropped at every plugin after it, which loses the field rather than the
-// state. `suspendedBy` is the key this change was tempted to add, and it belongs to the
-// operator claim routes and to four of the six agent actions alone
-// (AgentActionResponse), which no plugin below the contract that added them calls; the guard
-// beside `legion-api.test.ts`'s schema tests holds the same property on the schema side.
+// Neither current session bodies nor their schemas reveal the suspension sources. The
+// operator's claim routes retain both keys; older action contracts receive unknown stand-ins.
 func TestNoSessionFacingBodyCarriesSuspendedBy(t *testing.T) {
-	// The body where the key does live, so a guard over nothing cannot pass for a clean one.
-	operator, err := json.Marshal(OperatorClaims{Claims: []OperatorClaim{
-		{Issue: "LEGION-211", Role: claim.RoleImplementer, State: "suspended", SuspendedBy: "released"},
-	}})
+	operator, err := json.Marshal(OperatorClaims{Claims: []OperatorClaim{{
+		Issue: "LEGION-211", Role: claim.RoleImplementer, State: "suspended", SuspendedBy: "released",
+		SuspensionHeld: true, SuspensionHeldBy: "controller",
+	}}})
 	if err != nil {
 		t.Fatalf("marshal the operator claim list: %v", err)
 	}
-	if !bytes.Contains(operator, []byte("suspendedBy")) {
-		t.Fatalf("the operator claim list does not carry suspendedBy either: %s", operator)
+	for _, key := range []string{"suspendedBy", "suspensionHeldBy"} {
+		if !bytes.Contains(operator, []byte(`"`+key+`"`)) {
+			t.Fatalf("the operator claim list does not carry %s either: %s", key, operator)
+		}
 	}
-	encoded, err := json.Marshal(populatedState(t))
-	if err != nil {
-		t.Fatalf("marshal the state: %v", err)
-	}
-	if bytes.Contains(encoded, []byte("suspendedBy")) {
-		t.Fatalf("the state body carries suspendedBy: %s", encoded)
+	for id, fixture := range answerFixtures(t) {
+		for _, encoded := range fixture.marshalled(t, id) {
+			for _, key := range []string{"suspendedBy", "suspensionHeldBy"} {
+				if bytes.Contains(encoded, []byte(`"`+key+`"`)) {
+					t.Errorf("the current %s body carries %s: %s", id, key, encoded)
+				}
+			}
+		}
 	}
 }
 
@@ -906,7 +903,7 @@ func TestTask310RouteGoldens(t *testing.T) {
 		PhaseNotRestarted: "legion-legion-legion-209-tester stays failed, and the start of its phase testing waits for an admission slot of LEGION-209, which holds none; `read_state` (`legion claims list`) shows its state",
 	})
 	golden(t, "agent-suspend.json", AgentActionResponse{
-		State: string(supervise.StateSuspended), SuspendedBy: string(supervise.SuspendedByController),
+		State: string(supervise.StateSuspended),
 	})
 	golden(t, "agent-resume.json", AgentActionResponse{State: string(supervise.StateLaunching)})
 	golden(t, "gate-register.json", GateRegisterResponse{})

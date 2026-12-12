@@ -3910,7 +3910,14 @@ func (s *supervision) roundKeptVolume(issue string, group []supervise.Claim, rou
 // A pod that is not there with no round open over it decides nothing, as a group whose claims
 // record no pod and hold no round does: there is no round to end, the drift of a pod that is not
 // there says nothing, and the next launch into the issue builds a pod from the configuration the
-// runtime has now.
+// runtime has now. Its line says the issue's claims record that pod, and the tick's group, read
+// from the store before the walk reached the issue, can be older than that: a machine may have
+// let the pod's process go since, as the release of a claim with no work does when it clears the
+// claim's locator. So the line is written only where a claim as roundGroup reads it now still
+// records the pod (podLocator) and its machine was deciding nothing at that read: the claim as
+// its machine publishes it, or the store's row of a claim no machine of this daemon holds. A
+// claim whose machine is deciding is left to the next sweep, as the replacement leaves one
+// (replaceForRound), since its published view may be the one that decision is about to replace.
 //
 // A pod a launch replaced as its round's own replacement (roundPodEndsAtLaunch) is read gone here
 // too, where no claim records the pod in its place yet or the runtime answers the claims' pod gone,
@@ -3921,8 +3928,14 @@ func (s *supervision) roundKeptVolume(issue string, group []supervise.Claim, rou
 // (endRoundWhosePodWent), counted unmasked as read above.
 func (s *supervision) endRoundOverAGonePod(ctx context.Context, issue string, group []supervise.Claim, round, pod string) {
 	if round == "" {
-		s.log.Info("supervise: the pod this issue's claims record is not there, and no update round is open over it; nothing is decided of this issue",
-			"issue", issue, "pod", pod)
+		read, deciding := s.roundGroup(group)
+		for i, c := range read {
+			if podOf(podLocator(c)) == pod && !slices.Contains(deciding, i) {
+				s.log.Info("supervise: the pod this issue's claims record is not there, and no update round is open over it; nothing is decided of this issue",
+					"issue", issue, "pod", pod)
+				break
+			}
+		}
 		return
 	}
 	s.endRoundWhosePodWent(ctx, issue, s.noticeGroup(group), round, pod, podNotThereOverLine)

@@ -136,15 +136,15 @@ func TestTheControllersAgentActionsNeedAControllerGrantAClaimRoleAndAClaimOfItsP
 	}
 }
 
-// The controller's suspend runs the operator's effect and records the suspension as its own:
-// the agent's process stops, its session is kept, and the answer and the store name the
-// controller. Its own resume lifts it, and starts the agent again in that session.
+// The controller's suspend runs the operator's effect and records the suspension as its own.
+// The session-facing answer shows the state, while the store keeps the source. Its own resume
+// lifts the suspension and starts the agent again in that session.
 func TestTheControllerSuspendsAnAgentAsItsOwnAndResumesIt(t *testing.T) {
 	h := freshSessionHarness(t, &phaseRestarter{})
 	token := readyImplementer(t, h)
 
 	wantAgentActionAnswer(t, askAgentAction(t, h, "/legion/v1/agents/suspend", "LEGION-209", claim.RoleImplementer),
-		http.StatusOK, AgentActionResponse{State: "suspended", SuspendedBy: "controller"})
+		http.StatusOK, AgentActionResponse{State: "suspended"})
 	stored := h.stored(token)
 	if stored.State != supervise.StateSuspended || stored.SuspendedBy != supervise.SuspendedByController || stored.Session != "ses_implementer" {
 		t.Fatalf("the claim is stored %s suspended by %q on session %q, want it suspended by the controller on ses_implementer",
@@ -165,13 +165,13 @@ func TestTheControllerSuspendsAnAgentAsItsOwnAndResumesIt(t *testing.T) {
 }
 
 // A suspension that reaches an agent in a turn is held for that turn's end, as the operator's is,
-// and answered 202 with the hold named as the controller's.
+// and answered 202 with the hold but no source.
 func TestTheControllersSuspensionOfAnAgentInATurnIsHeldForTheTurn(t *testing.T) {
 	h := freshSessionHarness(t, &phaseRestarter{})
 	token := workingImplementer(t, h)
 
 	wantAgentActionAnswer(t, askAgentAction(t, h, "/legion/v1/agents/suspend", "LEGION-209", claim.RoleImplementer),
-		http.StatusAccepted, AgentActionResponse{State: "working", SuspensionHeld: true, SuspensionHeldBy: "controller"})
+		http.StatusAccepted, AgentActionResponse{State: "working", SuspensionHeld: true})
 	m, _ := h.supervisor.Machine(token)
 	if err := m.Handle(h.ctx, supervise.StreamTurnEnd{Claim: token}); err != nil {
 		t.Fatalf("end the turn: %v", err)

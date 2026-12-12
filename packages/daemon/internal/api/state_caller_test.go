@@ -92,7 +92,7 @@ func podClaims(contract int) []supervise.Claim {
 
 // claimInPod is one claim of pod whose process runs there, recording contract; a contract of 0 is
 // a claim that records none. The locator is what puts it in the pod, which is why a claim with
-// none is in no pod's reckoning (api's podContracts).
+// none is in no pod's reckoning (api's podContractsFor).
 func claimInPod(token claim.Token, pod string, contract int) supervise.Claim {
 	return supervise.Claim{Token: token, State: supervise.StateReady, PluginContract: contract, Locator: &runtime.Locator{
 		Runtime: runtime.RuntimeSandbox, Claim: token, Incarnation: pod + "/1",
@@ -578,6 +578,33 @@ func withoutLeakCheckCauses(t *testing.T, body []byte) []byte {
 	return encoded
 }
 
+// registrationViewKeys are the claim-view keys claimRegistrationViewContract added (api's
+// withoutRegistrationView).
+var registrationViewKeys = []string{"registrationDeadline", "launchFailures", "launchFailureLimit"}
+
+// withoutRegistrationViewKeys is a state body with no claim view carrying registrationViewKeys,
+// which is what a caller below claimRegistrationViewContract is served of a state that carries
+// them. It serves the table below as withoutLeakCheckCauses does.
+func withoutRegistrationViewKeys(t *testing.T, body []byte) []byte {
+	t.Helper()
+	var served map[string]any
+	if err := json.Unmarshal(body, &served); err != nil {
+		t.Fatalf("decode state %s: %v", body, err)
+	}
+	for _, issue := range served["issues"].(map[string]any) {
+		for _, view := range decodedClaimViews(issue.(map[string]any)) {
+			for _, key := range registrationViewKeys {
+				delete(view, key)
+			}
+		}
+	}
+	encoded, err := json.Marshal(served)
+	if err != nil {
+		t.Fatalf("encode the state %s without its registration views: %v", body, err)
+	}
+	return encoded
+}
+
 // stripAnswerKeys takes the answer keys off one issue of a decoded state body: its `why`, and
 // every field of its waiting-line view beside the `place` and the `length` waitingLineContract
 // added before it. The two go together because they are one contract and one strip on the
@@ -795,7 +822,7 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 		wait bool
 		// contract is the contract a row that reaches the whole-body comparison is shaped at:
 		// the one the row's claims record, and this daemon's own where no claim of the caller's
-		// pod records one, where podContracts leaves the pod's claims out, and where the caller
+		// pod records one, where podContractsFor leaves the pod's claims out, and where the caller
 		// is in no pod. It decides what servedAt applies, which no column of its own carries.
 		contract int
 		// assigned is whether the caller is served each issue's experiment assignments
@@ -814,7 +841,7 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 		// credential is whether the caller is served `dispatchCredential`, the daemon's Dispatch
 		// credential under dispatch_token_broker (dispatchCredentialContract, the contract that
 		// added it). No pod is placed at it, since a plugin at shapedAnswersContract or later states
-		// its contract (podContracts), so every pod the table places is served no object, and a
+		// its contract (podContractsFor), so every pod the table places is served no object, and a
 		// caller served this daemon's own body is served it.
 		credential bool
 		// repos is whether the caller is served the repositories block repositoriesLiveContract
@@ -832,7 +859,7 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 		// served them, and a caller below it that its header places, or a pod whose claims record
 		// a contract below shapedAnswersContract, is not. A pod whose claims record
 		// shapedAnswersContract up to below repositoryCorrectionContract is in no pod reading
-		// (podContracts), so it is served them.
+		// (podContractsFor), so it is served them.
 		correction bool
 		// priority is whether the caller is served each issue's `priority` and its waitingLine's
 		// `priority` (priorityContract, the contract that added both), so a caller at it is
@@ -854,19 +881,19 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 		// `caches` (cachesSourceContract, the contract that added the word). The word is a value,
 		// held back from every caller whose pod's lowest contract is below that contract
 		// (withoutUnadmittedCapabilitySources), and every pod this table places is below it: a
-		// claim at shapedAnswersContract or above is in no pod's reckoning (podContracts). So the
+		// claim at shapedAnswersContract or above is in no pod's reckoning (podContractsFor). So the
 		// rows served this daemon's own body are served the word, and every other row the row
 		// without it.
 		caches bool
 		// giveUps is whether the caller is served `intakeGiveUps`, the intake's open give-ups
 		// (intakeGiveUpsContract, the contract that added them): a pod whose claims record a
 		// contract below shapedAnswersContract is not served the key and a pod at or above it is
-		// (podContracts counts no such claim), and a caller that states a contract below
+		// (podContractsFor counts no such claim), and a caller that states a contract below
 		// intakeGiveUpsContract is not (TestAnOlderPluginContractGetsTheStateWithoutIntakeGiveUps).
 		giveUps bool
 		// basis is whether the caller is served what gateBasisContract added: every root's
 		// `treeRuns`, and the gated steps of a root one of whose steps stands open or pending on an
-		// ancestor's basis. No pod reading places a caller at that contract, since podContracts
+		// ancestor's basis. No pod reading places a caller at that contract, since podContractsFor
 		// leaves out a claim at shapedAnswersContract or above, so of these rows only the ones
 		// served this daemon's own body are served it. The band (withoutGateBasis) and the strip of
 		// the two status words (withoutUnadmittedStepStatuses) leave together for every row here,
@@ -878,7 +905,7 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 		{name: "a pod whose plugin is a contract behind", remote: statePodAddr + ":41000", claims: podClaims(supervise.PodUpdateContract - 1)},
 		{name: "the same pod asking over IPv6", remote: "[::ffff:" + statePodAddr + "]:41000", claims: podClaims(supervise.PodUpdateContract - 1)},
 		// The band from recordFieldsContract to below whyAndLineFieldsContract. What the caller is served
-		// is decided by its own recorded claim contract (podContracts) and never by the declared
+		// is decided by its own recorded claim contract (podContractsFor) and never by the declared
 		// constant, which is why these rows name the contracts rather than the declaration. Such a pod
 		// stands below whyAndLineFieldsContract, leakCheckCauseContract, phaseEntriesContract,
 		// heldContract, quietTimeContract, mergeWaitContract, assignmentsContract, entryTimesContract,
@@ -987,7 +1014,7 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 		// TestTheStateRouteServesAPodItsPluginContractsPause.
 		{name: "a pod at pauseContract", remote: statePodAddr + ":41000", claims: podClaims(pauseContract), rounds: true, wakes: true, stall: true, refresh: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, contract: pauseContract, assigned: true, times: true, apps: true},
 		// A pod whose claims record shapedAnswersContract, from which every build states its
-		// contract in the header. Such a pod is in no pod reading: podContracts leaves out a claim
+		// contract in the header. Such a pod is in no pod reading: podContractsFor leaves out a claim
 		// at shapedAnswersContract or above, for that reason. So the reading falls through to the
 		// body this daemon writes, which carries every key and every value, the repositories block
 		// repositoriesLiveContract writes, each assignment's `plan`, the caches source,
@@ -1121,6 +1148,9 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 				}
 				if tc.contract < entryNumber(slotsReadingContract) {
 					want = withoutSlotsReadingBody(t, want)
+				}
+				if tc.contract < entryNumber(claimRegistrationViewContract) {
+					want = withoutRegistrationViewKeys(t, want)
 				}
 				if !tc.giveUps {
 					want = withoutIntakeGiveUpsKey(t, want)
@@ -1258,6 +1288,10 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 					}
 				}
 				for _, view := range decodedClaimViews(issue) {
+					// Every row here is below claimRegistrationViewContract.
+					for _, key := range registrationViewKeys {
+						delete(view, key)
+					}
 					if !tc.rounds {
 						delete(view, "updateRound")
 						delete(view, "updateHead")

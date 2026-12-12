@@ -518,14 +518,17 @@ func populatedClaims(s *seeding, rows populatedRows) {
 	// at its pod's release; LEGION-212's tester, retired while its issue stood in its phase;
 	// LEGION-218's tree architect, suspended by the operator after its run took its slot at
 	// 08:14:52; and LEGION-219's tree architect, retired at the close of its run before this one,
-	// which took its slot at 10:27:44 on the 19th. Every other claim's write is stamped with the
-	// wall clock, which no fixture serves.
+	// which took its slot at 10:27:44 on the 19th. LEGION-219's implementer has not stopped: its
+	// start, which a slot holder's `working` is dated by, began at 09:12:00 and has reached its
+	// registration. Every other claim's write is stamped with the wall clock, which no fixture
+	// serves.
 	stopped := map[claim.Token]time.Time{
 		planner208: at(22, 9, 6, 40),
 		token("LEGION-211", claim.RoleImplementer): at(22, 8, 55, 0),
 		token("LEGION-212", claim.RoleTester):      at(22, 8, 52, 0),
 		token("LEGION-218", claim.RoleArchitect):   at(22, 8, 40, 0),
 		token("LEGION-219", claim.RoleArchitect):   at(19, 10, 20, 0),
+		token("LEGION-219", claim.RoleImplementer): at(22, 9, 12, 0),
 	}
 	for _, c := range []supervise.Claim{
 		// The pacing holds this claim's relaunch onto this daemon's plugin: its process registered
@@ -602,7 +605,9 @@ func populatedClaims(s *seeding, rows populatedRows) {
 		// admission starts it, and each start waits for the operator's resume (workflow.Stranded).
 		{Token: token("LEGION-218", claim.RoleArchitect), Project: "legion", Tree: "LEGION-218", Issue: "LEGION-218", Role: claim.RoleArchitect,
 			Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByOperator, Session: "ses_architect_218"},
-		// The live roles of the two reviewing roots, each idle in its own issue pod.
+		// The implementer of LEGION-219 has registered after one failed launch and has not said
+		// ready. Its restored machine watches its registration at the deployment's base bound.
+		// The other live roles of these reviewing roots are idle in their own issue pods.
 		{Token: token("LEGION-218", claim.RoleImplementer), Project: "legion", Tree: "LEGION-218", Issue: "LEGION-218", Role: claim.RoleImplementer,
 			Generation: 1, State: supervise.StateIdle, Session: "ses_implementer_218",
 			Locator: populatedPodLocator(token("LEGION-218", claim.RoleImplementer), "LEGION-218", 1), PluginContract: api.ServingFloor},
@@ -614,7 +619,7 @@ func populatedClaims(s *seeding, rows populatedRows) {
 		{Token: token("LEGION-219", claim.RoleArchitect), Project: "legion", Tree: "LEGION-219", Issue: "LEGION-219", Role: claim.RoleArchitect,
 			Generation: 2, State: supervise.StateRetired, Session: "ses_architect_219"},
 		{Token: token("LEGION-219", claim.RoleImplementer), Project: "legion", Tree: "LEGION-219", Issue: "LEGION-219", Role: claim.RoleImplementer,
-			Generation: 3, State: supervise.StateIdle, Session: "ses_implementer_219",
+			Generation: 3, State: supervise.StateRegistered, Session: "ses_implementer_219", Budgets: supervise.Budgets{LaunchFailures: 1},
 			Locator: populatedPodLocator(token("LEGION-219", claim.RoleImplementer), "LEGION-219", 3), PluginContract: api.ServingFloor},
 		{Token: token("LEGION-219", claim.RoleReviewer), Project: "legion", Tree: "LEGION-219", Issue: "LEGION-219", Role: claim.RoleReviewer,
 			Generation: 3, State: supervise.StateIdle, Session: "ses_reviewer_219", GivenEntry: 2,
@@ -813,6 +818,7 @@ func seedPopulatedRecord(s *seeding) (composition, populatedRows) {
 	rows := populatedOutbox(s)
 	populatedClaims(s, rows)
 	c := populatedDeployment(s)
+	c.armed = true
 	populatedIntake(s)
 	populatedPodHolds(s)
 	// The controller set the P0 bound to 3 while the daemon ran, below legion.yaml's 4 (the route

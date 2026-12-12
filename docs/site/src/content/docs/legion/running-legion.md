@@ -2358,6 +2358,27 @@ Closing the terminal leaves the project without one, and the daemon logs
   legion state --config legion.yaml --json | jq '.issues["WIDGETS-12"] | {phase, status, holdReason, pullRequest, designGate, gatedSteps}'
   ```
 
+  The `20261206164843_claim-registration-view` contract entry adds three fields to a claim's view in the state and issue record.
+  They are present only while the claim's registration timer is armed:
+
+  - `registrationDeadline`: when the daemon retires and relaunches the agent if registration or readiness does not complete.
+    The first shim hello moves this deadline from the provisioning bound to the base registration bound.
+
+  - `launchFailures`: how many of the claim's launches failed since its agent was last ready or the claim was last retried.
+
+  - `launchFailureLimit`: `launch_failure_limit`, the count at which the claim fails.
+    That many failed launches within an hour also hold its next launch (`launch-held`).
+
+  These fields are absent when no registration timer is armed.
+  A launch waiting in the pacing or for its pod's start has no registration deadline.
+  Earlier contracts receive none of these fields.
+
+  The `20261206164851_agent-action-suspender-removal` contract entry removes `suspendedBy` and `suspensionHeldBy` from agent-action answers.
+  Only the operator's claim routes carry an actual source in `suspendedBy` or `suspensionHeldBy`.
+  The state, issue record and current agent-action answers contain neither field.
+  Older agent-action callers receive `unknown` in `suspendedBy` and `suspensionHeldBy`.
+  The `SUSPENDED_BY_OPERATOR` refusal still identifies the operator's hold.
+
 - **The daemon's log** (standard error) names every launch, death, refusal and relaunch; the lines
   [Troubleshooting](/legion/legion/troubleshooting/) quotes are the ones to search for, and each
   alert is a `legion alert` line ([Alerts](#alerts)).

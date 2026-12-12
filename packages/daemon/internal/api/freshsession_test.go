@@ -1301,7 +1301,7 @@ func podPlacedHarness(t *testing.T, claims []supervise.Claim) *harness {
 // A caller that states no contract is placed by its pod, and the fresh session's answer follows
 // the pod's lowest contract, as a value strip does (api's readsTheStopAsAFailure). The pod's
 // claims record 103, 104 and 193. A claim that records 193 states its contract in the header,
-// so the pod's reading leaves it out (api's podContracts). The pod reads as lowest 103 and
+// so the pod's reading leaves it out (api's podContractsFor). The pod reads as lowest 103 and
 // highest 104, and the two readings give different answers: the 103 process reads the 200 as a
 // claim that runs again, so the whole pod gets the failure that the daemon gave before 104.
 func TestAFreshSessionAnswersAPodBelow104ByItsLowestContract(t *testing.T) {
@@ -1310,7 +1310,7 @@ func TestAFreshSessionAnswersAPodBelow104ByItsLowestContract(t *testing.T) {
 		claimInPod("legion-legion-legion-208-implementer", statePodUID, processReadContract),
 		claimInPod("legion-legion-legion-208-tester", statePodUID, shapedAnswersContract),
 	}
-	if lowest, highest, _ := podContracts(pod, statePodUID); lowest != 103 || highest != processReadContract {
+	if lowest, highest, _ := podContractsFor(pod, statePodUID, false); lowest != 103 || highest != processReadContract {
 		t.Fatalf("the pod reads as lowest %d and highest %d, want 103 and %d", lowest, highest, processReadContract)
 	}
 	for _, door := range freshSessionDoors() {

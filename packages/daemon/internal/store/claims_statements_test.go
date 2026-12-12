@@ -329,6 +329,10 @@ func fixtureRows(t *testing.T) []planRow {
 	const pod = "pod-plan"
 	noReader := noReaderDeclineOf(t, planIssue, pod, at, PodReleaseLeftPodClose)
 	return []planRow{
+		one("internal/store ClaimMessageMarkTx 1", byToken(), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
+			_, err := ClaimMessageMarkTx(ctx, tx, planToken)
+			return err
+		})),
 		one("internal/store ClaimTx 1", byToken(), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
 			_, err := ClaimTx(ctx, tx, planToken)
 			return err

@@ -74,7 +74,7 @@ func daemonKeyServed(t *testing.T, body []byte, key string) (json.RawMessage, bo
 // state with a strict schema that refuses the whole body for a key it does not name. The route
 // places a caller by the contract it states (`Legion-Plugin-Contract`), and a caller that states
 // none by the pod the request came from; a pod's claims at shapedAnswersContract or above are in
-// no pod's reckoning, since every such build states its contract (podContracts), so the pods below
+// no pod's reckoning, since every such build states its contract (podContractsFor), so the pods below
 // the contract here record one below shapedAnswersContract. A caller stating the contract, a pod
 // whose claims record it or no contract, and a caller the daemon cannot place in a pod — the
 // operator's `legion state`, and Dispatch, which reads the sequence, the store id and the run to

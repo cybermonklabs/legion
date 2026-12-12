@@ -1507,6 +1507,14 @@ type ClaimView struct {
 	// session on the role catalog it was started on, the root architect's and the controller's
 	// among them, whose runs no step record covers.
 	LaunchProfile string `json:"launchProfile,omitempty"`
+	// RegistrationDeadline is when the live machine retires and relaunches the process if its
+	// agent has not registered and said ready. LaunchFailures is the stored claim's count of
+	// failed launches, including zero, and LaunchFailureLimit is the machine's policy limit.
+	// All three are absent without an armed registration timer over this incarnation, including
+	// while a launch waits in the pacing or for its pod's start (WithRegistration).
+	RegistrationDeadline *time.Time `json:"registrationDeadline,omitempty"`
+	LaunchFailures       *int       `json:"launchFailures,omitempty"`
+	LaunchFailureLimit   int        `json:"launchFailureLimit,omitempty"`
 }
 
 // ClaimFailureView is the failure record a claim carries as a claim view shows it: Cause is the
@@ -1626,6 +1634,79 @@ func ClaimViewOf(c supervise.Claim) ClaimView {
 		PendingCause:   c.PendingCause,
 		LeakCheckCause: c.LeakCheckCause,
 	}
+}
+
+// WithRegistration lays watch, a machine's armed registration timer, over v, the view of the
+// stored claim c, only when the watch names c and the incarnation c's locator records, which is
+// the locator v shows. The failed-launch count is c's, the stored count, zero included, not a
+// later machine reading's. A timer of a predecessor or a successor launch adds nothing, and
+// neither does one over a claim that records no process. It reads c and writes nothing into it.
+func (v ClaimView) WithRegistration(c *supervise.Claim, watch supervise.RegistrationWatch) ClaimView {
+	if c == nil || c.Locator == nil || c.Token != watch.Claim || c.Locator.Incarnation != watch.Incarnation ||
+		v.Locator == nil || v.Locator.Claim != c.Token || v.Locator.Incarnation != watch.Incarnation {
+		return v
+	}
+	deadline, failures := watch.Deadline.UTC(), c.Budgets.LaunchFailures
+	v.RegistrationDeadline, v.LaunchFailures, v.LaunchFailureLimit = &deadline, &failures, watch.LaunchFailureLimit
+	return v
+}
+
+// WithRegistrations lays the live registration timers over the claim views of state, a fresh
+// projection of claims, the stored claims it was projected from (WithRegistration), on every
+// architect and worker view that names a watched claim. It writes into state's issue maps, which
+// its caller owns and has not published, and gives each architect view it changes a new pointer,
+// so a view the projection shares stays as it was. Its one index is by the claim each armed timer
+// names, and points into claims rather than copying a claim; no fleet map is built.
+func WithRegistrations(state State, claims []supervise.Claim, watches []supervise.RegistrationWatch) State {
+	if len(watches) == 0 {
+		return state
+	}
+	type armed struct {
+		watch  supervise.RegistrationWatch
+		stored *supervise.Claim
+	}
+	watched := make(map[claim.Token]armed, len(watches))
+	for _, watch := range watches {
+		watched[watch.Claim] = armed{watch: watch}
+	}
+	found := false
+	for i := range claims {
+		if at, ok := watched[claims[i].Token]; ok {
+			at.stored = &claims[i]
+			watched[claims[i].Token] = at
+			found = true
+		}
+	}
+	if !found {
+		return state
+	}
+	overlay := func(view ClaimView) ClaimView {
+		if view.Locator == nil {
+			return view
+		}
+		if at, ok := watched[view.Locator.Claim]; ok {
+			return view.WithRegistration(at.stored, at.watch)
+		}
+		return view
+	}
+	for key, issue := range state.Issues {
+		moved := false
+		if issue.Architect != nil {
+			if view := overlay(*issue.Architect); view != *issue.Architect {
+				issue.Architect, moved = &view, true
+			}
+		}
+		for role, worker := range issue.Workers {
+			if view := overlay(worker.Claim); view != worker.Claim {
+				worker.Claim = view
+				issue.Workers[role], moved = worker, true
+			}
+		}
+		if moved {
+			state.Issues[key] = issue
+		}
+	}
+	return state
 }
 
 // StepView is the claim's step record as a claim view shows it (supervise.StepRecord): when the

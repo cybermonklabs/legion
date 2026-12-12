@@ -225,10 +225,10 @@ type composition struct {
 	// consumers is the durable consumers' lag as NATS answers it after the state's commit
 	// (api.Options.ConsumerLag); nil is a daemon with no workflow, which serves none.
 	consumers []intake.ConsumerLag
-	// armed restores each claim's machine with the read's clock and a fake runtime, as the boot
-	// restores one (supervisorOn): a claim restored not yet ready arms its boot and registration
-	// timers on them. false restores each with neither (supervisorOf), which every fixture's claims
-	// allow.
+	// armed restores each claim's machine with the read's clock, a fake runtime and the
+	// deployment's own bounds, as the boot restores one (armedStateFixtureMachines): a claim
+	// restored not yet ready arms its boot and registration timers on them. false restores each
+	// with neither (supervisorOf), which every fixture's claims allow.
 	armed bool
 }
 
@@ -261,7 +261,7 @@ func (s *seeding) served(c composition) []byte {
 	// the state route never reads. The image probe's report is set after, as run sets it.
 	var machines *supervisor
 	if c.armed {
-		machines = supervisorOn(s.t, supervise.Deps{Clock: clock, Runtime: fake.NewRuntime()}, claims...)
+		machines = armedStateFixtureMachines(s.t, cfg, clock, claims)
 	} else {
 		machines = supervisorOf(s.t, claims...)
 	}
@@ -305,6 +305,30 @@ func (s *seeding) served(c composition) []byte {
 		s.t.Fatalf("GET /legion/v1/state = %d %s, want 200", recorder.Code, recorder.Body)
 	}
 	return recorder.Body.Bytes()
+}
+
+// armedStateFixtureMachines restores with the deployment's own bounds, so the registration view
+// beside a seeded claim agrees with the settings the same fixture serves.
+func armedStateFixtureMachines(t *testing.T, cfg config.Config, clock *heldClock, claims []supervise.Claim) *supervisor {
+	t.Helper()
+	deps := supervise.Deps{
+		Clock: clock, Runtime: fake.NewRuntime(), PluginContract: api.DaemonAPIVersion(),
+		RefreshGate: supervise.NewRefreshGate(0),
+		Limits:      supervise.Limits{LaunchFailures: cfg.LaunchFailureLimit, PromptFailures: cfg.PromptFailureLimit, PromptRetires: cfg.PromptRetireLimit},
+		Timeouts: supervise.Timeouts{Boot: cfg.WorkerBootTimeout, RegistrationIntervals: cfg.WorkerBootRegistrationDeadlineIntervals,
+			RPC: cfg.WorkerRPCTimeout, Probe: cfg.ProbeInterval, Stop: cfg.WorkerStopTimeout, LaunchBackoff: time.Millisecond},
+	}
+	all := make([]*supervise.Machine, 0, len(claims))
+	for _, c := range claims {
+		m, err := supervise.NewMachine(context.Background(), deps, c)
+		if err != nil {
+			t.Fatalf("restore the state fixture's claim %s: %v", c.Token, err)
+		}
+		all = append(all, m)
+	}
+	sup := &supervisor{}
+	sup.all.Store(&all)
+	return sup
 }
 
 // withNoSchemaVersion is body, the state route's answer, with 0 written where it names the

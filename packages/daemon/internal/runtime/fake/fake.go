@@ -13,6 +13,7 @@ package fake
 import (
 	"context"
 	"fmt"
+	"net/netip"
 	"slices"
 	"sync"
 	"time"
@@ -138,6 +139,7 @@ type Runtime struct {
 	repository   map[claim.Token]string
 	gone         map[claim.Token]bool
 	issuePods    map[string]string
+	podsAt       map[netip.Addr]runtime.CallerPod
 	keptVolumes  map[string]time.Time
 	sessions     map[claim.Token]string
 	work         map[string]runtime.WorkspaceWork
@@ -200,6 +202,7 @@ func NewRuntime() *Runtime {
 		gone:        map[claim.Token]bool{},
 		probesOf:    map[claim.Token][]ProbeResult{},
 		issuePods:   map[string]string{},
+		podsAt:      map[netip.Addr]runtime.CallerPod{},
 		keptVolumes: map[string]time.Time{},
 		sessions:    map[claim.Token]string{},
 		work:        map[string]runtime.WorkspaceWork{},

@@ -1121,7 +1121,7 @@ func (k callerKind) claims(contract int) []supervise.Claim {
 // reaches is whether a caller of this kind can be at contract at all. A caller that states its
 // contract in the header can be at every contract. A caller of a pod can be at no contract from
 // shapedAnswersContract on: every build from that contract on states its contract in the header,
-// so podContracts leaves its claims out of the pod reading, and a pod that records such a
+// so podContractsFor leaves its claims out of the pod reading, and a pod that records such a
 // contract is served the body this daemon writes, at DaemonAPIVersion. While
 // shapedAnswersContract is the daemon's own number, that body is the shape of the same contract
 // by chance. When a later contract lands, it is the shape of the later contract, so a question to
@@ -1515,7 +1515,7 @@ func shapeGate(t *testing.T, dir string) {
 // the route hands contractsFor the claims, as the state and the record routes do. That is why
 // one record stands for both. The pod reading is asked only about the contracts a caller
 // of a pod can be at (callerKind.reaches): every build from shapedAnswersContract on states its
-// contract in the header, so podContracts leaves its claims out, and the pod reading of such a
+// contract in the header, so podContractsFor leaves its claims out, and the pod reading of such a
 // contract answers DaemonAPIVersion(), which equals the contract only while it is the daemon's own.
 func TestTheTwoCallersAreServedTheSameContracts(t *testing.T) {
 	for _, contract := range SupportedContracts() {
@@ -2527,6 +2527,15 @@ func TestEveryDeclaredFieldOfAnAnswerIsRealisedByItsFixture(t *testing.T) {
 //
 // A value at the floor is not asked for. Every contract the records hold admits it, so no
 // comparison can find it unadmitted.
+//
+// The agent actions' `suspendedBy` and `suspensionHeldBy` are the one exception, and only in
+// what is asked of them (retiredActionSourcePaths): the suspender-removal entry took both off the
+// answer, and a caller below it is served each as the stand-in `unknown` alone, so no body the
+// daemon writes at any contract carries another source, and a fixture body that did would be one
+// the daemon cannot write. The census asks each the stand-in instead: carried by a fixture body
+// served to every contract from the field's arrival to the contract below the entry, with no
+// other value, admitted at each of those contracts, and carried by no body at the entry or above
+// (assertRetiredActionField). Every other field and value is asked as above.
 func TestEveryDeclaredValueAndKeyPathIsCarriedByAFixtureBody(t *testing.T) {
 	fixtures := answerFixtures(t)
 	carriedPaths := map[AnswerID]map[string]bool{}
@@ -2543,6 +2552,11 @@ func TestEveryDeclaredValueAndKeyPathIsCarriedByAFixtureBody(t *testing.T) {
 
 	asked := 0
 	for _, field := range EnumeratedFields() {
+		if retiredActionSourcePaths[retiredKeyPath{answer: field.Answer, keyPath: field.KeyPath}] {
+			assertRetiredActionField(t, field, fixtures[field.Answer].bodies)
+			asked++
+			continue
+		}
 		if !carriedPaths[field.Answer][field.KeyPath] {
 			t.Errorf("the %s answer: answers.go's EnumeratedFields declares `%s`, and no fixture body carries that key path, so no record describes it and the value comparison reads no value there. Give a fixture body of the answer (answerFixtures) a value at that key path.",
 				field.Answer, field.KeyPath)
@@ -2562,6 +2576,22 @@ func TestEveryDeclaredValueAndKeyPathIsCarriedByAFixtureBody(t *testing.T) {
 	if asked == 0 {
 		t.Fatal("answers.go's EnumeratedFields declares no value above the floor; this proves nothing")
 	}
+}
+
+// retiredActionSourcePaths is every enumerated key path an entry took off its answer while its
+// rows stay for the contracts below it, and which the daemon serves there as a stand-in alone:
+// the agent actions' two suspension sources (contract_20261206164851_agent-action-suspender-
+// removal.go). Each is named by its answer and its exact key path, and no prefix or wildcard
+// widens it.
+var retiredActionSourcePaths = map[retiredKeyPath]bool{
+	{answer: AnswerAgentAction, keyPath: "suspendedBy"}:      true,
+	{answer: AnswerAgentAction, keyPath: "suspensionHeldBy"}: true,
+}
+
+// retiredKeyPath is one enumerated key path of one answer, as EnumeratedFields names it.
+type retiredKeyPath struct {
+	answer  AnswerID
+	keyPath string
 }
 
 // sortedAnswerFields is the keys of fields, by answer, then by type, then by field name.

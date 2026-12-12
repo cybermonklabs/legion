@@ -143,7 +143,7 @@ func TestAHeadlessCallerIsPlacedByItsPodsIssue(t *testing.T) {
 		if reads := h.supervisor.claimsReads(); !slices.Equal(reads, tc.reads) {
 			t.Errorf("%s: the placement made the claims reads %q, want %q", tc.name, reads, tc.reads)
 		}
-		lowest, highest, _ := podContracts(claims, pods[tc.addr].UID)
+		lowest, highest, _ := podContractsFor(claims, pods[tc.addr].UID, false)
 		if lowest != tc.lowest || highest != tc.highest {
 			t.Errorf("%s: the pod reads as lowest %d and highest %d, want %d and %d", tc.name, lowest, highest, tc.lowest, tc.highest)
 		}

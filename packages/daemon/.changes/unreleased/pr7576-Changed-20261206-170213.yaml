@@ -1,0 +1,20 @@
+kind: Changed
+body: |-
+  With idle release and fresh listener wake reports, a claim with no task or waiting
+  message waits released after its pod is replaced or ends from outside. It keeps
+  its session and end record, clears its locator, and starts again when work arrives.
+  A held suspension keeps its source, and the controller still relaunches.
+  Only the claim working a role's step arms or cancels that role's recovery backstop.
+  A no-work release or message wake of another claim of the same role leaves the
+  worker's backstop and deadline unchanged.
+  A gone-pod sweep reports a pod only while a settled claim still records it, not
+  from an earlier snapshot whose claims have since released that pod.
+  Claim views show registrationDeadline, launchFailures and launchFailureLimit only
+  while the matching live incarnation has an armed registration timer. Contract
+  entry 20261206164843_claim-registration-view hides these fields from older callers.
+  Entry 20261206164851_agent-action-suspender-removal removes suspendedBy and
+  suspensionHeldBy from the controller's agent-action answers. Older action callers
+  receive unknown, not the actual source. The operator's claim routes keep both sources.
+time: 2026-12-06T17:02:13Z
+custom:
+  Issue: pr7576

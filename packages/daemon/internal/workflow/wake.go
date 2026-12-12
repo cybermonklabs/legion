@@ -444,11 +444,17 @@ func retellWakeTask(kind, detail, task string, from, to WakeStop) (string, bool)
 // back while its tree takes it (retroWake).
 //
 // The claim in a release is read first, and the claim of that name in any state only when there
-// is none. The two reads are two statements of one READ COMMITTED transaction, so a release can
-// record the claim as released between them. A claim moves only from live to released, so in
-// this order the first read finds it live or the second finds it released. In the other order,
-// the first read could find it live and the second, once the release recorded it, miss it, and
-// the report would wake nothing.
+// is none. The reads are statements of one READ COMMITTED transaction, so a release can record
+// the claim as released between them. A claim moves only from live to released, so in this order
+// the first read finds it live or the second finds it released. In the other order, the first
+// read could find it live and the second, once the release recorded it, miss it, and the report
+// would wake nothing. A release of a claim with no work (supervise's releaseWithoutWork) can
+// still record the claim as released after the second read found it live and before the mark, so
+// a claim the second read finds live is read a third time once the mark holds the claim row's
+// lock (markMessage, Pods.ClaimByToken). Where that release committed first, the third read finds
+// the claim released and this report wakes it; where this report's mark committed first, the
+// release's own transaction finds the mark under the same lock, and the claim's machine wakes the
+// claim (MessageMarked).
 func (e *Engine) listenerWake(ctx context.Context, tx pgx.Tx, fact intake.ListenerWake) (intake.Result, error) {
 	if e.cfg.Pods == nil {
 		return intake.Result{}, nil
@@ -484,6 +490,18 @@ func (e *Engine) listenerWake(ctx context.Context, tx pgx.Tx, fact intake.Listen
 	}
 	if err := e.markMessage(ctx, tx, named.Token, fact.At); err != nil {
 		return intake.Result{}, err
+	}
+	if !named.Released() {
+		// Re-read the claim after MarkMessage took the claim row's lock: a concurrent release
+		// without work may have committed StateSuspended / SuspendedByReleased between readNamed
+		// and MarkMessage. If that release committed first, this read sees Released() == true and
+		// wakes the claim in this transaction; if MarkMessage committed first, OnCommit's
+		// MessageMarked event and the release transaction's own mark check wake it instead.
+		if current, ok, err := e.cfg.Pods.ClaimByToken(ctx, tx, string(named.Token)); err != nil {
+			return intake.Result{}, err
+		} else if ok {
+			named = current
+		}
 	}
 	switch {
 	case named.Released():
