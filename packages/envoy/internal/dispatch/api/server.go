@@ -1072,6 +1072,12 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		// write nothing judged, so the table is refused rather than mounted (project_scope.go).
 		panic("api.Register: the route table holds a mutating row the project-scope check cannot decide: " + strings.Join(undecidable, "; "))
 	}
+	if misplaced := controllerRuleFaults(routes); len(misplaced) > 0 {
+		// The controller rule admits a writer without the scopes the row names, so a row that
+		// names it anywhere but in place of settings on a project's write is refused rather than
+		// mounted (controller_rule.go).
+		panic("api.Register: the route table names the controller rule where it may not stand: " + strings.Join(misplaced, "; "))
+	}
 	if refused := readClassRefusals(routes); len(refused) > 0 {
 		// A GET route with no class is one nobody has read for what it writes, a GET route stating
 		// no as_of kind is one nobody has decided an as_of for, a route that is not a GET stating

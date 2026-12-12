@@ -650,10 +650,7 @@ func writesAsItsService(credential *model.Credential) bool {
 // withinSessionScope and the handlers behind it, and scopeNoWrite by writing nothing at all.
 // TestEveryMutatingRouteIsClassed walks the table through it, and register refuses to mount a
 // table it names anything in, so a route added later cannot be left undecided. A class naming no
-// route cannot happen: a class is a field of the route's own declaration or row. A row that names
-// the controller rule, as its own alternative or a rule's (scopeRule), is named too unless it is
-// classed scopeProject: the rule admits a controller for the one project the row writes, which no
-// other class resolves.
+// route cannot happen: a class is a field of the route's own declaration or row.
 func (s *server) undecidableWrites(routes []apiRoute) []string {
 	var undecidable []string
 	for _, route := range routes {
@@ -661,13 +658,8 @@ func (s *server) undecidableWrites(routes []apiRoute) []string {
 			continue
 		}
 		name := route.Method + " " + route.Pattern
-		namesControllerRule := route.OAuthAlternative == controllerRule ||
-			slices.ContainsFunc(route.Authorities, func(rule authorityRule) bool { return rule.Alternative == controllerRule })
 		switch route.Scope {
 		case scopeSession, scopeDeployment, scopeProjectInBody, scopeNoWrite:
-			if namesControllerRule {
-				undecidable = append(undecidable, name+": names the controller rule, which admits a writer only for the project a row classed as a project's write addresses")
-			}
 		case scopeProject:
 			if _, addressed := s.resolverOf(route.ProjectOf); !addressed {
 				undecidable = append(undecidable, name+": classed as a project's write, but its address names no object whose project can be resolved")

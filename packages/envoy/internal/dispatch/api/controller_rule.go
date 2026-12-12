@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -179,4 +180,41 @@ func commitSettingsWrite(ctx context.Context, tx pgx.Tx) error {
 		}
 	}
 	return tx.Commit(ctx)
+}
+
+// controllerRuleFaults names each route of routes that names the controller rule where it may not
+// stand: the rule admits a controller in place of the settings scope alone, on a write of the one
+// project the row addresses, so a route or an authority rule naming it must be a write that is not
+// a GET, classed scopeProject, whose scopes are exactly settings. register refuses a table it
+// names anything in.
+func controllerRuleFaults(routes []apiRoute) []string {
+	var faults []string
+	placed := func(route apiRoute, scopes routeScopeSet) string {
+		switch {
+		case route.Method == http.MethodGet:
+			return "names the controller rule on a GET, which writes nothing"
+		case route.Scope != scopeProject:
+			return "names the controller rule on a write not classed as a project's, whose project the rule cannot read"
+		case !slices.Equal(scopes, settingsScope):
+			return "names the controller rule beside scopes that are not exactly settings, the one scope it stands in for"
+		}
+		return ""
+	}
+	for _, route := range routes {
+		name := route.Method + " " + route.Pattern
+		if route.OAuthAlternative == controllerRule {
+			if fault := placed(route, route.OAuthScopes); fault != "" {
+				faults = append(faults, name+": "+fault)
+			}
+		}
+		for _, rule := range route.Authorities {
+			if rule.Alternative != controllerRule {
+				continue
+			}
+			if fault := placed(route, rule.Scopes); fault != "" {
+				faults = append(faults, name+" "+rule.Where.Name+": "+fault)
+			}
+		}
+	}
+	return faults
 }
