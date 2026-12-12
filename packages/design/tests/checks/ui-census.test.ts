@@ -566,7 +566,7 @@ describe("free-element props", () => {
     ]);
   });
 
-  test("nested renderer container: data, handlers, host refs, intrinsic props, unused data and hook inputs are not free", () => {
+  test("nested renderer container: intrinsic children belong to handlers, not the component's own children", () => {
     const result = census({
       "app/Panel.tsx": [
         'import type { ComponentProps, ReactNode, RefObject } from "react";',
@@ -576,6 +576,275 @@ describe("free-element props", () => {
         "  readonly stop: () => void;",
         "  readonly box: RefObject<HTMLDivElement | null>;",
         '  readonly fieldset: ComponentProps<"fieldset">;',
+        "}",
+        "interface Drawn { readonly notice: ReactNode }",
+        "interface Unused { readonly drawn: Drawn }",
+        "function useDraft(options: { readonly drawn: Drawn }) { return options.drawn; }",
+        "const usePanel = (drawn: Drawn) => drawn.notice;",
+        "interface PanelProps {",
+        "  meta: Meta;",
+        "  handlers: Handlers;",
+        "}",
+        "export function Panel(props: PanelProps) { return props.meta.id; }",
+      ].join("\n"),
+    });
+    expect(formatLintLines(result)).toEqual(["app/Panel.tsx:15 free free-element prop handlers"]);
+  });
+
+  test.each([
+    'ComponentProps<"fieldset">',
+    'Props<"fieldset">',
+    'React.ComponentProps<"fieldset">',
+    'ComponentPropsWithRef<"fieldset">',
+    'ComponentPropsWithoutRef<"fieldset">',
+  ])("nested renderer container: %s holds a renderer at the outer prop", (type) => {
+    const result = census({
+      "app/Panel.tsx": [
+        'import type * as React from "react";',
+        'import type { ComponentProps, ComponentProps as Props, ComponentPropsWithRef, ComponentPropsWithoutRef } from "react";',
+        `interface Handlers { readonly fieldset: ${type} }`,
+        "interface PanelProps {",
+        "  handlers: Handlers;",
+        `  children?: ${type};`,
+        "}",
+      ].join("\n"),
+    });
+    expect(formatLintLines(result)).toEqual(["app/Panel.tsx:5 free free-element prop handlers"]);
+  });
+
+  test("nested renderer container: intrinsic aliases and project re-exports preserve the outer finding", () => {
+    const result = census({
+      "app/intrinsic.ts": [
+        'import type { ComponentProps as Props } from "react";',
+        'type Tag = "fieldset";',
+        "export type Fieldset = Props<Tag>;",
+        "export interface Handlers extends Props<Tag> {}",
+      ].join("\n"),
+      "app/shared.ts": [
+        'export type { Fieldset, Handlers } from "./intrinsic";',
+        'export * from "react";',
+      ].join("\n"),
+      "app/Panel.tsx": [
+        'import type { Fieldset as Imported, Handlers as Options } from "./shared";',
+        'import type { ComponentProps as Intrinsic } from "./shared";',
+        "type Local = Imported;",
+        "interface PanelProps {",
+        "  handlers: Options;",
+        "  local: Local;",
+        "  imported: Imported;",
+        '  barrel: Intrinsic<"fieldset">;',
+        "  children?: Imported;",
+        "}",
+      ].join("\n"),
+    });
+    expect(formatLintLines(result)).toEqual([
+      "app/Panel.tsx:5 free free-element prop handlers",
+      "app/Panel.tsx:6 free free-element prop local",
+      "app/Panel.tsx:7 free free-element prop imported",
+      "app/Panel.tsx:8 free free-element prop barrel",
+    ]);
+  });
+
+  test("nested renderer container: ComponentProps reads a project component's declared input, not its result", () => {
+    const result = census({
+      "app/source.tsx": [
+        'import type { ReactNode } from "react";',
+        "export const Source = (props: {",
+        "  readonly children?: ReactNode;",
+        "  readonly disabled?: boolean;",
+        "  readonly onTake: (node: ReactNode) => void;",
+        "}): ReactNode => null;",
+      ].join("\n"),
+      "app/shared.ts": 'export { Source as Host } from "./source";',
+      "app/Panel.tsx": [
+        'import type { ComponentProps } from "react";',
+        'import { Host } from "./shared";',
+        "interface PanelProps {",
+        "  host: ComponentProps<typeof Host>;",
+        '  scalar: Pick<ComponentProps<typeof Host>, "disabled">;',
+        '  sink: Pick<ComponentProps<typeof Host>, "onTake">;',
+        "  children?: ComponentProps<typeof Host>;",
+        "}",
+      ].join("\n"),
+    });
+    expect(formatLintLines(result)).toEqual(["app/Panel.tsx:4 free free-element prop host"]);
+  });
+
+  test("nested renderer container: intrinsic selections inspect retained values, not the ComponentProps token", () => {
+    const result = census({
+      "app/Panel.tsx": [
+        'import type { ComponentProps } from "react";',
+        'type Fieldset = ComponentProps<"fieldset">;',
+        'type Disabled = "disabled";',
+        "interface PanelProps {",
+        "  scalar: Readonly<Partial<Pick<Fieldset, Disabled>>>;",
+        "  full: Fieldset;",
+        '  selected: Pick<Fieldset, "children">;',
+        '  retained: Omit<Fieldset, "disabled">;',
+        '  withoutChildren: Omit<Fieldset, "children">;',
+        '  callbacks: Pick<Fieldset, "onClick" | "ref">;',
+        '  read(): Pick<Fieldset, "disabled">;',
+        '  draw(): Pick<Fieldset, "children">;',
+        "  children?: Fieldset;",
+        '  direct: Pick<ComponentProps<"fieldset">, "disabled">;',
+        "}",
+      ].join("\n"),
+    });
+    expect(formatLintLines(result)).toEqual([
+      "app/Panel.tsx:6 free free-element prop full",
+      "app/Panel.tsx:7 free free-element prop selected",
+      "app/Panel.tsx:8 free free-element prop retained",
+      "app/Panel.tsx:12 free free-element prop draw",
+    ]);
+  });
+
+  test("nested renderer container: finite imported keyof selections retain or omit renderer values", () => {
+    const result = census({
+      "app/key-base.ts": [
+        "export interface BaseKeys {",
+        "  readonly badge: unknown;",
+        "  update(): void;",
+        "  readonly parent?: BaseKeys;",
+        "}",
+      ].join("\n"),
+      "app/key-shapes.ts": [
+        'import type { BaseKeys } from "./key-base";',
+        'export interface RenderKeys extends Readonly<BaseKeys> { readonly ["heading"]: unknown }',
+        'export type ExtendedKeys = Readonly<RenderKeys> & { [Key in "temporary"]: unknown };',
+        "export type CommonKeys = BaseKeys | { readonly badge: unknown; readonly other: unknown };",
+      ].join("\n"),
+      "app/keys.ts":
+        'export type { RenderKeys as Keys, ExtendedKeys, CommonKeys } from "./key-shapes";',
+      "app/Panel.tsx": [
+        'import type { ReactNode } from "react";',
+        'import type { Keys, ExtendedKeys, CommonKeys } from "./keys";',
+        "type Values = { badge: ReactNode; heading: ReactNode; temporary: string; count: number; update: () => void; parent?: boolean };",
+        "type LocalKeys = Keys;",
+        "interface PanelProps {",
+        "  picked: Pick<Values, keyof LocalKeys>;",
+        '  omitted: Omit<Values, "temporary" | keyof LocalKeys>;',
+        "  retained: Omit<Values, keyof CommonKeys>;",
+        "  scalar: Pick<Values, keyof { readonly count: unknown }>;",
+        "  extended: Omit<Values, keyof ExtendedKeys>;",
+        "  common: Pick<Values, keyof CommonKeys>;",
+        "  children?: Values;",
+        "  commonScalar: Pick<CommonValues, keyof CommonKeys>;",
+        '  closed: Pick<Values, keyof Pick<Record<string, unknown>, "count">>;',
+        "}",
+        "type CommonValues = { badge: number; update: () => void; parent: ReactNode };",
+      ].join("\n"),
+    });
+    expect(formatLintLines(result)).toEqual([
+      "app/Panel.tsx:6 free free-element prop picked",
+      "app/Panel.tsx:8 free free-element prop retained",
+      "app/Panel.tsx:11 free free-element prop common",
+    ]);
+  });
+
+  test("nested renderer container: finite keyof values stay irrelevant but their required imports still report", () => {
+    const result = census({
+      "app/keys.ts": [
+        'import type { ReactNode } from "react";',
+        'import type { Missing } from "./missing";',
+        "export interface Keys {",
+        "  readonly count: ReactNode;",
+        "  readonly badge: Missing;",
+        "}",
+      ].join("\n"),
+      "app/Panel.tsx": [
+        'import type { Keys } from "./keys";',
+        "type Values = { count: number; badge: React.ReactNode };",
+        "interface PanelProps {",
+        '  scalar: Pick<Values, keyof Pick<Keys, "count">>;',
+        "  omitted: Omit<Values, keyof Keys>;",
+        "}",
+      ].join("\n"),
+    });
+    expect(formatLintLines(result)).toEqual([
+      'app/keys.ts:2 free unread required project declaration Missing from "./missing"',
+    ]);
+  });
+
+  test("nested renderer container: unread, open and cyclic keyof selections remain failing diagnostics", () => {
+    const result = census({
+      "app/keys.ts": [
+        'import type { MissingBase } from "./missing-base";',
+        "export interface Present { readonly badge: unknown }",
+        "export interface Unread extends Present, MissingBase { readonly heading: unknown }",
+        "export interface Open { readonly [name: string]: unknown }",
+        "export type Loop = Again;",
+        "export type Again = Loop;",
+      ].join("\n"),
+      "app/Panel.tsx": [
+        'import type { ReactNode } from "react";',
+        'import type { Unread, Open, Loop } from "./keys";',
+        'import type { MissingKeys } from "./missing-keys";',
+        "type Values = { badge: ReactNode; heading: ReactNode };",
+        "interface PanelProps {",
+        "  unread: Omit<Values, keyof Unread>;",
+        "  open: Pick<Values, keyof Open>;",
+        "  cyclic: Omit<Values, keyof Loop>;",
+        "  late: Pick<Values, string | keyof MissingKeys>;",
+        "}",
+      ].join("\n"),
+    });
+    expect(formatLintLines(result)).toEqual([
+      'app/keys.ts:1 free unread required project declaration MissingBase from "./missing-base"',
+      'app/Panel.tsx:3 free unread required project declaration MissingKeys from "./missing-keys"',
+      "app/Panel.tsx:6 free unread Omit member selection keyof Unread",
+      "app/Panel.tsx:7 free unread Pick member selection keyof Open",
+      "app/Panel.tsx:8 free unread Omit member selection keyof Loop",
+      "app/Panel.tsx:9 free unread Pick member selection string | keyof MissingKeys",
+    ]);
+  });
+
+  test("nested renderer container: selected recursive containers terminate without hiding retained children", () => {
+    const result = census({
+      "app/Panel.tsx": [
+        'import type { ReactNode } from "react";',
+        'type Cycle = { readonly children?: ReactNode; readonly parent?: Omit<Cycle, "children"> };',
+        'type DataCycle = { readonly id: string; readonly next?: Pick<DataCycle, "id" | "next"> };',
+        "interface PanelProps {",
+        '  safe: Omit<Cycle, "children">;',
+        "  full: Cycle;",
+        "  data: DataCycle;",
+        "}",
+      ].join("\n"),
+    });
+    expect(formatLintLines(result)).toEqual(["app/Panel.tsx:6 free free-element prop full"]);
+  });
+
+  test("nested renderer container: a required import after intrinsic children is still read through a selection", () => {
+    const result = census({
+      "app/parts.ts": [
+        'import type { ComponentProps } from "react";',
+        'import type { Missing } from "./missing.js";',
+        "export interface Parts {",
+        '  readonly fieldset: ComponentProps<"fieldset">;',
+        "  readonly rest: Missing;",
+        "}",
+      ].join("\n"),
+      "app/Panel.tsx": [
+        'import type { Parts } from "./parts";',
+        'interface PanelProps { parts: Pick<Parts, "fieldset"> }',
+      ].join("\n"),
+    });
+    expect(formatLintLines(result)).toEqual([
+      "app/Panel.tsx:2 free free-element prop parts",
+      'app/parts.ts:2 free unread required project declaration Missing from "./missing.js"',
+    ]);
+  });
+
+  test("nested renderer container: data, handlers, host refs, unused data and lowercase hook inputs are not free", () => {
+    const result = census({
+      "app/Panel.tsx": [
+        'import type { ComponentProps, ReactNode, RefObject } from "react";',
+        "interface Meta { readonly id: string; readonly tags: readonly string[]; at?: Date }",
+        "interface Handlers {",
+        "  attach(element: HTMLDivElement | null): void | (() => void);",
+        "  readonly stop: () => void;",
+        "  readonly box: RefObject<HTMLDivElement | null>;",
+        '  take(props: ComponentProps<"fieldset">): void;',
         "}",
         "interface Drawn { readonly notice: ReactNode }",
         "interface Unused { readonly drawn: Drawn }",

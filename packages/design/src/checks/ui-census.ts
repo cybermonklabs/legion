@@ -348,6 +348,38 @@ function inspectHeader(
 
 type TypeDeclaration = ts.TypeAliasDeclaration | ts.InterfaceDeclaration;
 type PropsContainer = TypeDeclaration | ts.TypeNode;
+type ComponentDeclaration = ts.FunctionDeclaration | ts.VariableDeclaration | ts.ClassDeclaration;
+
+/** Selections restrict an object's members, not the values held by those members. */
+type MemberSelection = readonly {
+  readonly kind: "Pick" | "Omit";
+  readonly names: readonly string[];
+}[];
+
+function selectedMember(name: string, selection: MemberSelection): boolean {
+  return selection.every(({ kind, names }) => names.includes(name) === (kind === "Pick"));
+}
+
+/** Canonical selections keep a recursive Pick/Omit from creating a new cycle key each time. */
+function selectMembers(
+  selection: MemberSelection,
+  kind: "Pick" | "Omit",
+  names: readonly string[]
+): MemberSelection {
+  let picked: Set<string> | undefined;
+  const omitted = new Set<string>();
+  for (const item of [...selection, { kind, names }]) {
+    if (item.kind === "Omit") {
+      for (const name of item.names) omitted.add(name);
+    } else {
+      const next = new Set(item.names);
+      picked = picked === undefined ? next : new Set([...picked].filter((name) => next.has(name)));
+    }
+  }
+  return picked === undefined
+    ? [{ kind: "Omit", names: [...omitted].sort() }]
+    : [{ kind: "Pick", names: [...picked].filter((name) => !omitted.has(name)).sort() }];
+}
 
 interface TypeBinding {
   readonly specifier?: string;
@@ -359,6 +391,7 @@ interface TypeBinding {
 interface TypeScope {
   readonly file: string;
   readonly declarations: ReadonlyMap<string, TypeDeclaration>;
+  readonly values: ReadonlyMap<string, ComponentDeclaration>;
   readonly opaque: ReadonlySet<string>;
   readonly imports: ReadonlyMap<string, TypeBinding>;
   readonly exports: ReadonlyMap<string, TypeBinding>;
@@ -367,6 +400,7 @@ interface TypeScope {
 
 function typeScope(source: ts.SourceFile): TypeScope {
   const declarations = new Map<string, TypeDeclaration>();
+  const values = new Map<string, ComponentDeclaration>();
   const opaque = new Set<string>();
   const imports = new Map<string, TypeBinding>();
   const exports = new Map<string, TypeBinding>();
@@ -383,6 +417,8 @@ function typeScope(source: ts.SourceFile): TypeScope {
       ts.isModuleDeclaration(statement)
     ) {
       if (statement.name) opaque.add(statement.name.text);
+      if (ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement))
+        values.set(statement.name?.text ?? "default", statement);
       if (statement.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.DefaultKeyword)) {
         opaque.add("default");
         exports.set("default", { name: statement.name?.text ?? "default", node: statement });
@@ -394,7 +430,10 @@ function typeScope(source: ts.SourceFile): TypeScope {
           for (const element of name.elements)
             if (ts.isBindingElement(element)) names(element.name);
       };
-      for (const declaration of statement.declarationList.declarations) names(declaration.name);
+      for (const declaration of statement.declarationList.declarations) {
+        names(declaration.name);
+        if (ts.isIdentifier(declaration.name)) values.set(declaration.name.text, declaration);
+      }
     } else if (ts.isImportDeclaration(statement) && ts.isStringLiteral(statement.moduleSpecifier)) {
       const specifier = statement.moduleSpecifier.text;
       const clause = statement.importClause;
@@ -435,7 +474,7 @@ function typeScope(source: ts.SourceFile): TypeScope {
       exports.set("default", { name: statement.expression.text, node: statement });
     }
   }
-  return { file: source.fileName, declarations, opaque, imports, exports, starExports };
+  return { file: source.fileName, declarations, values, opaque, imports, exports, starExports };
 }
 
 /** A type name as its parts: `React.JSX.Element` is `React`, `JSX`, `Element`. */
@@ -465,9 +504,9 @@ function pathPattern(pattern: string, name: string): boolean {
 }
 
 /**
- * Follows project declarations with TypeScript's module resolver, not a Program or checker.
- * React exports are terminals. Other third-party types are opaque terminals: their generic
- * arguments are still inspected, but their dependency declarations are not project source.
+ * Follows project declarations with TypeScript's module resolver. React member values are read
+ * with an isolated declaration-only checker, never a Program over the application's roots.
+ * Other third-party types remain opaque; their generic arguments are still inspected.
  * An unread required project binding records a failing `free` diagnostic, never a safe answer.
  * Its import/re-export location and `what` identify the binding; it contributes to `counts.free`
  * so the existing lint, JSON and command callers fail without a separate diagnostic channel.
@@ -635,6 +674,11 @@ function freeTypeResolver(
         readonly scope: TypeScope;
         readonly declaration: TypeDeclaration;
       }
+    | {
+        readonly kind: "value";
+        readonly scope: TypeScope;
+        readonly declaration: ComponentDeclaration;
+      }
     | { readonly kind: "react"; readonly name: string }
     | { readonly kind: "module"; readonly file: string; readonly binding: TypeBinding }
     | { readonly kind: "opaque" };
@@ -665,7 +709,10 @@ function freeTypeResolver(
     if (!found && !named) {
       for (const binding of scope.starExports) {
         if (binding.specifier === "react") {
-          found = freeTypes.has(name) ? { kind: "react", name } : (found ?? opaque);
+          found =
+            freeTypes.has(name) || reactTypes().exports.has(name)
+              ? { kind: "react", name }
+              : (found ?? opaque);
         } else {
           const target = moduleFile(file, binding);
           if (target === null) found ??= opaque;
@@ -683,6 +730,8 @@ function freeTypeResolver(
   const local = (scope: TypeScope, name: string, visiting: Set<string>): Found | undefined => {
     const declaration = scope.declarations.get(name);
     if (declaration) return { kind: "declaration", scope, declaration };
+    const value = scope.values.get(name);
+    if (value) return { kind: "value", scope, declaration: value };
     if (scope.opaque.has(name)) return opaque;
     const binding = scope.imports.get(name);
     return binding ? bindingAt(scope, binding, visiting) : undefined;
@@ -703,14 +752,397 @@ function freeTypeResolver(
     }
     return found;
   };
+  /** Only React and its library dependencies enter this Program. In particular, inspecting a
+   *  host ref must not walk the DOM's object graph or load the application's import graph. */
+  let react:
+    | {
+        readonly checker: ts.TypeChecker;
+        readonly exports: ReadonlyMap<string, ts.Symbol>;
+        readonly source: ts.SourceFile;
+        readonly terminals: ReadonlySet<ts.Symbol>;
+        readonly answers: Map<ts.Type, boolean>;
+      }
+    | undefined;
+  const reactTypes = () => {
+    if (react) return react;
+    const resolved = ts.resolveModuleName(
+      "react",
+      join(DESIGN_SOURCE, "index.ts"),
+      defaults,
+      ts.sys
+    ).resolvedModule;
+    if (!resolved) throw new Error("Cannot read React declarations for the free-element census");
+    const program = ts.createProgram([resolved.resolvedFileName], {
+      ...defaults,
+      target: ts.ScriptTarget.ESNext,
+      types: [],
+      strictNullChecks: true,
+      skipLibCheck: true,
+      noEmit: true,
+    });
+    const checker = program.getTypeChecker();
+    const source = program.getSourceFile(resolved.resolvedFileName);
+    const namespace = source?.statements.find(
+      (statement): statement is ts.ModuleDeclaration =>
+        ts.isModuleDeclaration(statement) && statement.name.text === "React"
+    );
+    const symbol = namespace && checker.getSymbolAtLocation(namespace.name);
+    if (!source || !symbol) throw new Error("Cannot read the React declaration namespace");
+    const exports = new Map(checker.getExportsOfModule(symbol).map((item) => [item.name, item]));
+    const terminals = new Set<ts.Symbol>();
+    for (const name of freeTypes) {
+      const parts = name.split(".");
+      let terminal = exports.get(parts[0]);
+      for (const part of parts.slice(1))
+        terminal =
+          terminal && checker.getExportsOfModule(terminal).find((item) => item.name === part);
+      if (terminal) terminals.add(terminal);
+    }
+    react = { checker, exports, source, terminals, answers: new Map() };
+    return react;
+  };
+  const reactNamedType = (name: string): ts.Type | undefined => {
+    const { checker, exports } = reactTypes();
+    const parts = name.split(".");
+    let symbol = exports.get(parts[0]);
+    for (const part of parts.slice(1))
+      symbol = symbol && checker.getExportsOfModule(symbol).find((item) => item.name === part);
+    return symbol && checker.getDeclaredTypeOfSymbol(symbol);
+  };
+  let reactCuts = 0;
+  const reactValueFree = (type: ts.Type, visiting: Set<ts.Type>): boolean => {
+    const { checker, source, terminals, answers } = reactTypes();
+    const known = answers.get(type);
+    if (known !== undefined) return known;
+    const symbol = type.getSymbol();
+    if ((type.aliasSymbol && terminals.has(type.aliasSymbol)) || (symbol && terminals.has(symbol)))
+      return true;
+    if (visiting.has(type)) {
+      reactCuts++;
+      return false;
+    }
+    visiting.add(type);
+    const cutsBefore = reactCuts;
+    let free = false;
+    if (type.isUnionOrIntersection()) {
+      for (const member of type.types) free = reactValueFree(member, visiting) || free;
+    } else if (type.flags & ts.TypeFlags.Object) {
+      const object = type as ts.ObjectType;
+      const arguments_ =
+        object.objectFlags & ts.ObjectFlags.Reference
+          ? checker.getTypeArguments(type as ts.TypeReference)
+          : [];
+      for (const argument of arguments_) free = reactValueFree(argument, visiting) || free;
+      // DOM and other dependencies are opaque, just as they are to the project resolver.
+      if (symbol?.declarations?.some((node) => node.getSourceFile() === source)) {
+        for (const kind of [ts.SignatureKind.Call, ts.SignatureKind.Construct])
+          for (const signature of checker.getSignaturesOfType(type, kind))
+            free = reactValueFree(checker.getReturnTypeOfSignature(signature), visiting) || free;
+        free = reactMembersFree(type, [], visiting) || free;
+      }
+    }
+    visiting.delete(type);
+    if (free || reactCuts === cutsBefore) answers.set(type, free);
+    return free;
+  };
+  const reactMembersFree = (
+    type: ts.Type,
+    selection: MemberSelection,
+    visiting: Set<ts.Type>
+  ): boolean => {
+    const { checker, source } = reactTypes();
+    if (selection.some(({ kind, names }) => kind === "Pick" && names.length === 0)) return false;
+    let free = false;
+    for (const member of checker.getPropertiesOfType(type)) {
+      if (!selectedMember(member.name, selection)) continue;
+      const declarations = member.declarations ?? [];
+      if (declarations.length && declarations.every((node) => node.getSourceFile() !== source))
+        continue;
+      if (declarations.length && declarations.every(ts.isSetAccessorDeclaration)) continue;
+      const value = checker.getTypeOfSymbolAtLocation(member, declarations[0] ?? source);
+      free = reactValueFree(value, visiting) || free;
+    }
+    for (const index of checker.getIndexInfosOfType(type))
+      free = reactValueFree(index.type, visiting) || free;
+    return free;
+  };
+  const keyAnswers = new Map<TypeDeclaration, string[]>();
+  const memberKeys = (members: readonly ts.TypeElement[]): string[] | undefined => {
+    const names = new Set<string>();
+    let readable = true;
+    for (const member of members) {
+      if (ts.isIndexSignatureDeclaration(member)) {
+        readable = false;
+        continue;
+      }
+      if (!member.name) continue;
+      let name = propertyName(member.name);
+      if (name === undefined && ts.isComputedPropertyName(member.name)) {
+        const expression = member.name.expression;
+        if (ts.isStringLiteralLike(expression) || ts.isNumericLiteral(expression))
+          name = expression.text;
+      }
+      if (name === undefined) readable = false;
+      else names.add(name);
+    }
+    return readable ? [...names] : undefined;
+  };
+  const declarationKeys = (
+    declaration: TypeDeclaration,
+    scope: TypeScope,
+    visiting: Set<TypeDeclaration>
+  ): string[] | undefined => {
+    const known = keyAnswers.get(declaration);
+    if (known) return known;
+    if (visiting.has(declaration)) return undefined;
+    visiting.add(declaration);
+    let names: string[] | undefined;
+    if (ts.isTypeAliasDeclaration(declaration)) {
+      names = finiteKeys(declaration.type, scope, visiting);
+    } else {
+      const own = memberKeys(declaration.members);
+      const inherited = new Set(own);
+      let readable = own !== undefined;
+      for (const clause of declaration.heritageClauses ?? []) {
+        for (const heritage of clause.types) {
+          const keys = referenceKeys(
+            nameParts(heritage.expression),
+            heritage.typeArguments,
+            scope,
+            visiting
+          );
+          if (keys === undefined) readable = false;
+          else for (const key of keys) inherited.add(key);
+        }
+      }
+      names = readable ? [...inherited] : undefined;
+    }
+    visiting.delete(declaration);
+    // A recursion cut or an open/unread base must not become a cached empty key set.
+    if (names !== undefined) keyAnswers.set(declaration, names);
+    return names;
+  };
+  const referenceKeys = (
+    parts: readonly string[] | undefined,
+    typeArguments: readonly ts.TypeNode[] | undefined,
+    scope: TypeScope,
+    visiting: Set<TypeDeclaration>
+  ): string[] | undefined => {
+    const found = parts && named(parts, scope);
+    if (found?.kind === "declaration")
+      return declarationKeys(found.declaration, found.scope, visiting);
+    if (found || parts?.length !== 1) return undefined;
+    const arguments_ = typeArguments ?? [];
+    const name = parts[0];
+    if ((name === "Pick" || name === "Omit") && arguments_[0] && arguments_[1]) {
+      const keys = finiteKeys(arguments_[0], scope, visiting);
+      const selected = literalNames(arguments_[1], scope, visiting);
+      if (selected === undefined) return undefined;
+      // Pick declares exactly these keys even when its source has an open index signature.
+      if (name === "Pick") return [...new Set(selected)];
+      if (keys === undefined) return undefined;
+      const selection = selectMembers([], name, selected);
+      return keys.filter((key) => selectedMember(key, selection));
+    }
+    if ((name === "Readonly" || name === "Partial" || name === "Required") && arguments_[0])
+      return finiteKeys(arguments_[0], scope, visiting);
+    if (name === "Record" && arguments_[0]) return literalNames(arguments_[0], scope, visiting);
+    return undefined;
+  };
+  /** keyof an intersection joins keys; keyof a union keeps only their common keys.
+   *  Property values do not affect the key set, so recursive member values stay finite.
+   *  Index signatures and unread/cyclic alias chains are not finite, readable selections. */
+  const finiteKeys = (
+    type: ts.TypeNode,
+    scope: TypeScope,
+    visiting: Set<TypeDeclaration>
+  ): string[] | undefined => {
+    if (ts.isParenthesizedTypeNode(type)) return finiteKeys(type.type, scope, visiting);
+    if (ts.isTypeLiteralNode(type)) return memberKeys(type.members);
+    if (ts.isUnionTypeNode(type) || ts.isIntersectionTypeNode(type)) {
+      let names: Set<string> | undefined;
+      let readable = true;
+      for (const member of type.types) {
+        const keys = finiteKeys(member, scope, visiting);
+        if (keys === undefined) readable = false;
+        else if (names === undefined) names = new Set(keys);
+        else if (ts.isIntersectionTypeNode(type)) {
+          for (const key of keys) names.add(key);
+        } else {
+          const common = new Set(keys);
+          for (const key of names) if (!common.has(key)) names.delete(key);
+        }
+      }
+      return readable ? [...(names ?? [])] : undefined;
+    }
+    if (ts.isMappedTypeNode(type))
+      return type.nameType === undefined && type.typeParameter.constraint
+        ? literalNames(type.typeParameter.constraint, scope, visiting)
+        : undefined;
+    if (!ts.isTypeReferenceNode(type)) return undefined;
+    return referenceKeys(nameParts(type.typeName), type.typeArguments, scope, visiting);
+  };
+  const literalNames = (
+    type: ts.TypeNode,
+    scope: TypeScope,
+    visiting = new Set<TypeDeclaration>()
+  ): string[] | undefined => {
+    if (ts.isParenthesizedTypeNode(type)) return literalNames(type.type, scope, visiting);
+    if (ts.isTypeOperatorNode(type) && type.operator === ts.SyntaxKind.KeyOfKeyword)
+      return finiteKeys(type.type, scope, visiting);
+    if (
+      ts.isLiteralTypeNode(type) &&
+      (ts.isStringLiteral(type.literal) || ts.isNumericLiteral(type.literal))
+    )
+      return [type.literal.text];
+    if (ts.isUnionTypeNode(type)) {
+      const names: string[] = [];
+      let readable = true;
+      for (const member of type.types) {
+        const found = literalNames(member, scope, visiting);
+        if (found === undefined) readable = false;
+        else names.push(...found);
+      }
+      return readable ? names : undefined;
+    }
+    const found = ts.isTypeReferenceNode(type) && named(nameParts(type.typeName) ?? [], scope);
+    if (
+      found &&
+      found.kind === "declaration" &&
+      ts.isTypeAliasDeclaration(found.declaration) &&
+      !visiting.has(found.declaration)
+    ) {
+      visiting.add(found.declaration);
+      const names = literalNames(found.declaration.type, found.scope, visiting);
+      visiting.delete(found.declaration);
+      return names;
+    }
+    return undefined;
+  };
+  /** ComponentProps also accepts a component value. Read its declared input without asking the
+   *  React-only checker to import the component and, with it, the application's dependencies. */
+  const componentPropsFree = (
+    query: ts.TypeQueryNode,
+    scope: TypeScope,
+    visiting: Set<string>,
+    selection: MemberSelection
+  ): boolean => {
+    const found = named(nameParts(query.exprName) ?? [], scope);
+    if (found?.kind === "opaque") return false;
+    if (found?.kind !== "value")
+      throw new Error(`Cannot read component props for ${query.getText()} in ${scope.file}`);
+    const { declaration } = found;
+    const key = `${found.scope.file}#component:${declaration.pos}:${JSON.stringify(selection)}`;
+    if (visiting.has(key)) {
+      cuts++;
+      return false;
+    }
+    visiting.add(key);
+    const input = (node: ts.Node): ts.TypeNode | undefined => {
+      if (
+        ts.isFunctionDeclaration(node) ||
+        ts.isArrowFunction(node) ||
+        ts.isFunctionExpression(node) ||
+        ts.isFunctionTypeNode(node)
+      )
+        return node.parameters[0]?.type;
+      if (ts.isVariableDeclaration(node)) {
+        if (node.type) {
+          if (ts.isFunctionTypeNode(node.type)) return input(node.type);
+          if (ts.isTypeReferenceNode(node.type)) {
+            const type = named(nameParts(node.type.typeName) ?? [], found.scope);
+            if (
+              type?.kind === "react" &&
+              (type.name === "FC" ||
+                type.name === "FunctionComponent" ||
+                type.name === "ComponentType" ||
+                type.name === "ComponentClass")
+            )
+              return node.type.typeArguments?.[0];
+          }
+        }
+        if (node.initializer) return input(unwrapped(node.initializer));
+      }
+      if (ts.isCallExpression(node)) {
+        const call = named(nameParts(node.expression) ?? [], found.scope);
+        if (call?.kind === "react" && call.name === "forwardRef")
+          return node.typeArguments?.[1] ?? (node.arguments[0] && input(node.arguments[0]));
+        if (call?.kind === "react" && call.name === "memo")
+          return node.typeArguments?.[0] ?? (node.arguments[0] && input(node.arguments[0]));
+      }
+      if (ts.isClassDeclaration(node))
+        for (const clause of node.heritageClauses ?? [])
+          for (const heritage of clause.types) {
+            const base = named(nameParts(heritage.expression) ?? [], found.scope);
+            if (
+              base?.kind === "react" &&
+              (base.name === "Component" || base.name === "PureComponent")
+            )
+              return heritage.typeArguments?.[0];
+          }
+      throw new Error(
+        `Cannot read the declared component input for ${query.getText()} in ${scope.file}`
+      );
+    };
+    const type = input(declaration);
+    const free =
+      type !== undefined &&
+      (ts.isTypeQueryNode(type)
+        ? componentPropsFree(type, found.scope, visiting, selection)
+        : freeIn(type, found.scope, visiting, selection));
+    visiting.delete(key);
+    return free;
+  };
+  const reactFree = (
+    name: string,
+    arguments_: readonly ts.TypeNode[],
+    scope: TypeScope,
+    selection: MemberSelection,
+    visiting: Set<string>
+  ): boolean => {
+    if (freeTypes.has(name)) return true;
+    if (
+      name === "ComponentProps" ||
+      name === "ComponentPropsWithRef" ||
+      name === "ComponentPropsWithoutRef"
+    ) {
+      const members =
+        name === "ComponentPropsWithoutRef" ? selectMembers(selection, "Omit", ["ref"]) : selection;
+      if (arguments_[0] && ts.isTypeQueryNode(arguments_[0]))
+        return componentPropsFree(arguments_[0], scope, visiting, members);
+      const tags = arguments_[0] && literalNames(arguments_[0], scope);
+      if (!tags)
+        throw new Error(
+          `Cannot resolve React.${name}<${arguments_[0]?.getText() ?? ""}> for the free-element census`
+        );
+      const intrinsic = reactNamedType("JSX.IntrinsicElements");
+      if (!intrinsic) throw new Error("Cannot read React.JSX.IntrinsicElements");
+      const { checker, source } = reactTypes();
+      let free = false;
+      for (const tag of tags) {
+        const member = checker.getPropertyOfType(intrinsic, tag);
+        if (!member)
+          throw new Error(`Cannot read React.JSX.IntrinsicElements[${JSON.stringify(tag)}]`);
+        const type = checker.getTypeOfSymbolAtLocation(member, source);
+        free = reactMembersFree(type, members, new Set()) || free;
+      }
+      return free;
+    }
+    const type = reactNamedType(name);
+    if (!type) throw new Error(`Cannot read React.${name} for the free-element census`);
+    return selection.length
+      ? reactMembersFree(type, selection, new Set())
+      : reactValueFree(type, new Set());
+  };
   /** Do not cache a negative answer if a recursion cut could have changed it. */
   let cuts = 0;
   const freeDeclaration = (
     scope: TypeScope,
     declaration: TypeDeclaration,
-    visiting: Set<string>
+    visiting: Set<string>,
+    selection: MemberSelection = []
   ): boolean => {
-    const key = `${scope.file}#${declaration.name.text}`;
+    const key = `${scope.file}#${declaration.name.text}:${JSON.stringify(selection)}`;
     const known = answers.get(key);
     if (known !== undefined) return known;
     if (visiting.has(key)) {
@@ -721,13 +1153,19 @@ function freeTypeResolver(
     const cutsBefore = cuts;
     let answer: boolean;
     if (ts.isTypeAliasDeclaration(declaration)) {
-      answer = freeIn(declaration.type, scope, visiting);
+      answer = freeIn(declaration.type, scope, visiting, selection);
     } else {
-      answer = signaturesFree(declaration.members, scope, visiting);
+      answer = signaturesFree(declaration.members, scope, visiting, selection);
       for (const clause of declaration.heritageClauses ?? []) {
         for (const heritage of clause.types) {
           const argumentsFree = freeAny(heritage.typeArguments ?? [], scope, visiting);
-          const nameFree = freeNamed(nameParts(heritage.expression), scope, visiting);
+          const nameFree = freeNamed(
+            nameParts(heritage.expression),
+            scope,
+            visiting,
+            selection,
+            heritage.typeArguments
+          );
           answer = argumentsFree || nameFree || answer;
         }
       }
@@ -744,7 +1182,8 @@ function freeTypeResolver(
   const signaturesFree = (
     members: ts.NodeArray<ts.TypeElement>,
     scope: TypeScope,
-    visiting: Set<string>
+    visiting: Set<string>,
+    selection: MemberSelection = []
   ): boolean => {
     let free = false;
     for (const member of members) {
@@ -756,37 +1195,58 @@ function freeTypeResolver(
           ts.isCallSignatureDeclaration(member) ||
           ts.isConstructSignatureDeclaration(member)) &&
         member.type !== undefined
-      )
-        free = freeIn(member.type, scope, visiting) || free;
+      ) {
+        const memberFree = freeIn(member.type, scope, visiting);
+        const included =
+          member.name !== undefined
+            ? selectedMember(propertyName(member.name) ?? member.name.getText(), selection)
+            : ts.isIndexSignatureDeclaration(member)
+              ? !selection.some(({ kind, names }) => kind === "Pick" && names.length === 0)
+              : selection.length === 0;
+        free = (included && memberFree) || free;
+      }
     }
     return free;
   };
   const freeNamed = (
     parts: readonly string[] | undefined,
     scope: TypeScope,
-    visiting: Set<string>
+    visiting: Set<string>,
+    selection: MemberSelection = [],
+    arguments_: readonly ts.TypeNode[] = []
   ): boolean => {
     if (!parts?.length) return false;
     const found = named(parts, scope);
     if (found?.kind === "declaration")
-      return freeDeclaration(found.scope, found.declaration, visiting);
-    if (found?.kind === "react") return freeTypes.has(found.name);
+      return freeDeclaration(found.scope, found.declaration, visiting, selection);
+    if (found?.kind === "react")
+      return reactFree(found.name, arguments_, scope, selection, visiting);
     const head = parts[0];
     if (scope.declarations.has(head) || scope.opaque.has(head) || scope.imports.has(head))
       return false;
-    return freeTypes.has((head === "React" ? parts.slice(1) : parts).join("."));
+    const name = (head === "React" ? parts.slice(1) : parts).join(".");
+    return (
+      freeTypes.has(name) ||
+      (head === "React" && reactFree(name, arguments_, scope, selection, visiting))
+    );
   };
   /** Inspect every branch, including one after a renderer, so required imports cannot disappear. */
   const freeAny = (
     types: readonly ts.TypeNode[],
     scope: TypeScope,
-    visiting: Set<string>
+    visiting: Set<string>,
+    selection: MemberSelection = []
   ): boolean => {
     let free = false;
-    for (const type of types) free = freeIn(type, scope, visiting) || free;
+    for (const type of types) free = freeIn(type, scope, visiting, selection) || free;
     return free;
   };
-  const freeIn = (type: ts.TypeNode, scope: TypeScope, visiting: Set<string>): boolean => {
+  const freeIn = (
+    type: ts.TypeNode,
+    scope: TypeScope,
+    visiting: Set<string>,
+    selection: MemberSelection = []
+  ): boolean => {
     if (
       ts.isParenthesizedTypeNode(type) ||
       ts.isTypeOperatorNode(type) ||
@@ -794,17 +1254,40 @@ function freeTypeResolver(
       ts.isRestTypeNode(type) ||
       ts.isNamedTupleMember(type)
     )
-      return freeIn(type.type, scope, visiting);
+      return freeIn(type.type, scope, visiting, selection);
     if (ts.isArrayTypeNode(type)) return freeIn(type.elementType, scope, visiting);
     if (ts.isTupleTypeNode(type)) return freeAny(type.elements, scope, visiting);
     if (ts.isUnionTypeNode(type) || ts.isIntersectionTypeNode(type))
-      return freeAny(type.types, scope, visiting);
+      return freeAny(type.types, scope, visiting, selection);
     if (ts.isFunctionTypeNode(type) || ts.isConstructorTypeNode(type))
       return freeIn(type.type, scope, visiting);
-    if (ts.isTypeLiteralNode(type)) return signaturesFree(type.members, scope, visiting);
+    if (ts.isTypeLiteralNode(type)) return signaturesFree(type.members, scope, visiting, selection);
     if (!ts.isTypeReferenceNode(type)) return false;
-    const argumentsFree = freeAny(type.typeArguments ?? [], scope, visiting);
-    const nameFree = freeNamed(nameParts(type.typeName), scope, visiting);
+    const parts = nameParts(type.typeName);
+    const arguments_ = type.typeArguments ?? [];
+    if (parts?.length === 1 && !named(parts, scope)) {
+      const name = parts[0];
+      if ((name === "Pick" || name === "Omit") && arguments_[0] && arguments_[1]) {
+        const names = literalNames(arguments_[1], scope);
+        if (names) {
+          // Keys are values only to the selection. Still read their declarations for diagnostics.
+          freeIn(arguments_[1], scope, visiting);
+          return freeIn(arguments_[0], scope, visiting, selectMembers(selection, name, names));
+        }
+        // An unresolved projection is a failed read, not proof that its source's values survive.
+        freeAny(arguments_, scope, visiting);
+        report(arguments_[1], `unread ${name} member selection ${arguments_[1].getText()}`);
+        return false;
+      }
+      if (
+        selection.length &&
+        (name === "Readonly" || name === "Partial" || name === "Required") &&
+        arguments_[0]
+      )
+        return freeIn(arguments_[0], scope, visiting, selection);
+    }
+    const argumentsFree = freeAny(arguments_, scope, visiting);
+    const nameFree = freeNamed(parts, scope, visiting, selection, arguments_);
     return argumentsFree || nameFree;
   };
   const props = (container: PropsContainer, scope: TypeScope): void => {

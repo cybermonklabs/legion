@@ -262,6 +262,9 @@ header drawn by hand among them, and exits 1 while any count is above 0.
 A free element is a component prop whose type holds a node, an element or a function that returns
 one, also through the members of a named object, alias or array it names. Only the component's own
 `children` prop is exempt: a `children` member inside another prop still counts.
+A nested `ComponentProps<"div">` includes React's `children`; the census reads that member from React's declarations rather than treating intrinsic props as data.
+`Pick` and `Omit` inspect retained members, including finite `keyof` selections.
+An unread member selection is a failing diagnostic, not an exemption.
 `web/scripts/design-app.ts` gives `check:classes` and `copy-search` Dispatch's paths and
 exceptions. `check:font-hash` reads `web/dist` directly. `packages/design/README.md` ("Checks")
 says what each check refuses. `bun web/scripts/page-build-inputs.ts <scratch dir>` builds the
