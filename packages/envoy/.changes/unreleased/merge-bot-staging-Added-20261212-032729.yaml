@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  The merge bot builds and tests compatible ready pull requests as exact staging
+  groups, preserving stacked chains through failure splits. Stage mode records
+  results without writing queue entries or checks; land mode posts merge-bot
+  checks and tests a final merge-group tree when no passed staging proves it.
+  Recovery, failure attribution, exact-key flaky retries, holds and cooldowns
+  survive restarts. Read-only staging and tree-check routes report the evidence.
+  Production remains off or print until cutover approval; retry-record stays off
+  unless explicitly enabled.
+time: 2026-12-12T03:27:29.794Z
+custom:
+  Issue: merge-bot-staging
