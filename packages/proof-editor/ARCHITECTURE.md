@@ -12,6 +12,7 @@
 - `src/transport.ts`: the document's live connection and its store of unsent edits.
 
 - `src/lib-headless.ts`: the DOM-free parse and serialize engine, which `exports` serves as `@legion/proof-editor/headless`.
+  It is the package's one Markdown reader and writer: `src/lib.ts` builds an engine of it on the live editor's own schema and puts its parse in Milkdown's `parserCtx` and its writer in `serializerCtx`.
 
 - `src/block-schema.ts`: the typed-block grammar, whose shape is the one the server declares in `packages/contracts/schemas/block-schema.schema.json`; `src/editor/schema/block-ids.ts`: the block ids.
 

@@ -1868,6 +1868,11 @@ The browser ask read must fail the byte comparison because the control removes i
 
 ## Running locally
 
+Building this server needs cgo and the pinned LLVM 21.1.8 toolchain: the Markdown engine runs the editor's JavaScript in V8 through v8go, with the libc++ headers and archives that v8go bundles.
+The repository README's Development section shows how to download that toolchain with Bazel and set `CGO_ENABLED=1`, `CC`, `CXX`, `CGO_CXXFLAGS` and `CGO_LDFLAGS` for host Go commands.
+Keep that environment set, and run `go generate ./internal/dispatch/mdengine/` in `packages/envoy` first so the uncommitted engine bundle exists, for `go -C packages/envoy build ./cmd/dispatch`, for the local runner below and for every test in the Tests section.
+GCC refuses `-stdlib=libc++`; `CGO_ENABLED=0` builds only a stub that cannot parse Markdown and is for binaries such as the listener, broker and `legion` that never do.
+
 Run `bun run dispatch:local` at the repository root.
 It builds this server from the tree, runs it in cookie identity with the dev sign-in route, on a seeded database, and prints the URL that opens the dashboard signed in;
 `packages/dispatch/README.md` ("Local instance") documents it.
@@ -7915,6 +7920,9 @@ Each item below names a status and code, then its meaning.
   The message names the `ETag` the body holds now, and nothing is written; `GET /api/v2/comments/{id}/body` gives that body.
 
 ## Tests
+
+These tests parse Markdown and need the cgo/LLVM environment described in Running locally.
+Bazel compiles their test binaries with the pinned toolchain automatically; a test that builds a server with the host Go command also needs those variables set, which `.bazelrc` passes through to it.
 
 ```sh
 cd packages/envoy

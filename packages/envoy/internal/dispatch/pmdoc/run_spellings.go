@@ -6,8 +6,6 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
-
-	"github.com/yuin/goldmark/util"
 )
 
 // inlineWithEscapes writes one textblock's inline nodes. Delimiters in text the escape rules leave
@@ -85,20 +83,27 @@ import (
 // Last, where no writing reads back under inlineMarkdown, the run is written in a spelling for each
 // of its segments, each chosen as the search would choose it for that segment alone
 // (spellBySegment), and kept where that reads back under inlineMarkdown. Where it does not, or the
-// run holds no space it can be cut at, the first writing is kept.
-func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlineContext) {
+// run holds no space it can be cut at, the first writing is kept. It reports whether the writing
+// kept reads back under inlineMarkdown. With U+000B or U+0085 at a text's edge (asIs), every
+// writing is read back, and one the browser editor's engine reads otherwise (engineRefuses) never
+// counts.
+func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlineContext) bool {
+	asIs := context.asIs != asIsNone
 	from := r.b.Len()
 	fused := r.writeInlineRun(nodes, prefix, context, runSpelling{})
 	needs := runNeedsOf(nodes, context, fused, r.misflanked(from))
-	if r.err != nil || needs == (runNeeds{}) {
-		return
+	if r.err != nil || needs == (runNeeds{}) && !asIs {
+		return r.err == nil
 	}
 	labels, signature := referencedLabels(nodes), inlineSignature(nodes)
 	// firstReads is how many of the readBackReaderCount readers, from the first, the first writing
 	// reads back under.
-	firstReads := readsBackUnder(r.b.Bytes()[from:], prefix, labels, signature)
+	firstReads := 0
+	if !asIs || !r.engineRefuses(from, prefix, labels, signature, nodes, context.loss) {
+		firstReads = readsBackUnder(r.b.Bytes()[from:], prefix, labels, signature)
+	}
 	if firstReads == readBackReaderCount {
-		return
+		return true
 	}
 	written := string(r.b.Bytes()[from:])
 	// segments is the run's segments, nil where it holds no cut or its first writing reads back
@@ -115,20 +120,23 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 	// than the first writing, leaving the earliest writing of the greatest depth written.
 	keepsDeeper := func(spellings []runSpelling) bool {
 		// reads is each spelling's depth, or -1 for one that orders marks otherwise and still
-		// fuses a delimiter run, which is never kept (runSpelling.discardsFused).
+		// fuses a delimiter run (runSpelling.discardsFused), or one the engine reads otherwise
+		// (engineRefuses).
 		reads := make([]int, len(spellings))
 		for index, spelling := range spellings {
 			r.b.Truncate(from)
 			r.segments = segments
-			discarded := r.writeInlineRun(nodes, prefix, context, spelling) && spelling.discardsFused()
+			fused := r.writeInlineRun(nodes, prefix, context, spelling) && spelling.discardsFused()
+			unseen := asIs && r.engineRefuses(from, prefix, labels, signature, nodes, context.loss)
 			r.segments = nil
 			// bound is how many readers, from the first, every group of the run's segments reads
-			// back under, which the whole reads back under no more of.
+			// back under, which the whole reads back under no more of. A writing thrown away for a
+			// run beside U+0085 leaves no segment to be written in its spelling either.
 			bound := readBackReaderCount
 			if segments != nil && r.err == nil {
-				bound = segments.read(r.b.Bytes()[from:], spelling, readsByBytes)
+				bound = segments.read(r.b.Bytes()[from:], spelling, unseen, readsByBytes)
 			}
-			if discarded {
+			if fused || unseen {
 				reads[index] = -1
 				continue
 			}
@@ -159,13 +167,14 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 	}
 	spellings := runSpellings(needs)
 	if keepsDeeper(spellings) || firstReads == 0 && (keepsDeeper(lastResorts(needs, spellings)) || keepsDeeper(finalResorts(needs, nestsMarks(nodes)))) {
-		return
+		return true
 	}
-	if firstReads == 0 && segments != nil && r.spellBySegment(segments, from, context, labels, signature, readsByBytes) {
-		return
+	if firstReads == 0 && segments != nil && r.spellBySegment(segments, from, context, labels, signature, readsByBytes) && (!asIs || !r.engineRefuses(from, prefix, labels, signature, nodes, context.loss)) {
+		return true
 	}
 	r.b.Truncate(from)
 	r.b.WriteString(written)
+	return firstReads > 0
 }
 
 // runNeeds is what a run's first writing and its text call for beyond the escape rules, each a
@@ -243,11 +252,11 @@ const readBackReaderCount = 3
 // writes each email link as its address (isBareEmailLink), text outside a link to the escapes,
 // whether a literal backslash right before such a reference is written `\\` (pairBackslash),
 // whether an escaped tilde is written `\~` (tildeBackslash) rather than as its reference, whether
-// a letter beside a fused delimiter run with punctuation or whitespace on its other side is a
-// character reference, the writing kept though it fuses (flankingFused), whether every letter or
-// digit beside a delimiter run a mark writes is one (flankingAll), and whether each code span's
-// fence and padding are sized to its own text (codeAlone, openInlineMark); finalResorts sets the
-// last three.
+// a character beside a fused delimiter run that does not close and open for both readers as the
+// two characters beside it stand is a character reference (flanksJoinedRun), the writing kept
+// though it fuses (flankingFused), whether every letter or digit beside a delimiter run a mark
+// writes is one (flankingAll), and whether each code span's fence and padding are sized to its own
+// text (codeAlone, openInlineMark); finalResorts sets the last three.
 type runSpelling struct {
 	escapes                               delimiterEscapes
 	angleURLs, schemeColons, wwwDots, ats bool
@@ -400,11 +409,22 @@ func lastResorts(needs runNeeds, spellings []runSpelling) []runSpelling {
 // finalResorts runs only after no earlier spelling reads back.
 // References supply punctuation beside fused delimiter runs; alternative mark
 // orders may be kept fused, and each code span can size its own fence and padding.
+// Each spelling that writes such references comes twice, the second time with a literal
+// backslash right before a reference written `\\` (pairBackslash), where it would otherwise
+// escape the reference's `&`: the two differ only where the first writes `\&`, which reads back
+// as the reference's text, so the first can never be kept where the second is written. The second
+// opens writings no spelling before it reaches. On the as-is path, inlineWithEscapes keeps one
+// only where the engine reads it as the tree too (engineRefuses).
 func finalResorts(needs runNeeds, nested bool) []runSpelling {
 	var resorts []runSpelling
 	add := func(spelling runSpelling) {
 		spelling.codeAlone = needs.splitCode
 		resorts = append(resorts, spelling)
+	}
+	addPaired := func(spelling runSpelling) {
+		add(spelling)
+		spelling.pairBackslash = true
+		add(spelling)
 	}
 	escapes := escapesFrom(needs.lastHeld)
 	if needs.splitCode {
@@ -427,14 +447,14 @@ func finalResorts(needs runNeeds, nested bool) []runSpelling {
 		for _, order := range orders {
 			for _, delimiters := range escapes {
 				for _, flanked := range flanking {
-					add(runSpelling{escapes: delimiters, order: order, flanking: flanked, flankingFused: true})
+					addPaired(runSpelling{escapes: delimiters, order: order, flanking: flanked, flankingFused: true})
 				}
 			}
 		}
 	}
 	for _, order := range orders {
 		for _, delimiters := range escapes {
-			add(runSpelling{escapes: delimiters, order: order, flankingFused: true, flankingAll: true})
+			addPaired(runSpelling{escapes: delimiters, order: order, flankingFused: true, flankingAll: true})
 		}
 	}
 	return resorts
@@ -449,14 +469,17 @@ func finalResorts(needs runNeeds, nested bool) []runSpelling {
 // text shares with the one before and opens them again inside its new ones (reopening). following
 // is ordered with next as the marks written open before it, so next is ordered first, and each
 // order moves a code span's mark innermost itself (codeInnermost), since the ordering after it
-// reads its result that way.
-func orderMarks(active, next []Mark, nodes []*Node, index int, escapePipes, wwwBare bool, spelling runSpelling) ([]Mark, []Mark) {
+// reads its result that way. In a run with U+000B or U+0085 at a text's edge (asIs), each order
+// keeps a mark open across it (acrossAsIs).
+func orderMarks(active, next []Mark, nodes []*Node, index int, escapePipes, wwwBare bool, spelling runSpelling, asIs asIsOrder) ([]Mark, []Mark) {
 	var following []Mark
 	if index+1 < len(nodes) {
 		following = spelledMarks(nodes[index+1], escapePipes, wwwBare, spelling)
 	}
-	switch spelling.order {
-	case marksKeptOpen:
+	switch {
+	case asIs != asIsNone:
+		return acrossAsIs(active, next, following, nodes, index, escapePipes, wwwBare, spelling, asIs)
+	case spelling.order == marksKeptOpen:
 		next = keepingOpen(active, next, following)
 		if index+1 < len(nodes) {
 			var after []Mark
@@ -465,12 +488,12 @@ func orderMarks(active, next []Mark, nodes []*Node, index int, escapePipes, wwwB
 			}
 			following = keepingOpen(next, following, after)
 		}
-	case marksByReach:
+	case spelling.order == marksByReach:
 		next = byReach(active, next, nodes, index, escapePipes, wwwBare, spelling)
 		if index+1 < len(nodes) {
 			following = byReach(next, following, nodes, index+1, escapePipes, wwwBare, spelling)
 		}
-	case marksReopened:
+	case spelling.order == marksReopened:
 		next = reopening(active, next)
 		following = reopening(next, following)
 	}
@@ -613,12 +636,32 @@ func writesBareEmail(nodes []*Node) bool {
 	return false
 }
 
+// spelledMarks is the marks spelling writes node's text under: its written marks (writtenMarks),
+// less an email link the spelling writes as its address, each as the writer writes it
+// (spelledMark).
 func spelledMarks(node *Node, escapePipes, wwwBare bool, spelling runSpelling) []Mark {
 	marks := writtenMarks(node, escapePipes, wwwBare)
 	if spelling.bareEmails && isBareEmailLink(node, marks) {
 		marks = withoutMark(marks, "link")
 	}
+	for index := range marks {
+		marks[index] = spelledMark(marks[index])
+	}
 	return marks
+}
+
+// spelledMark is mark as the writer writes it: a strong or emphasis mark without the marker it
+// holds, `*` or `_`, since the writer writes each with `*` and the readers read each so. Two marks
+// that differ only in their marker are then one mark to the writer, as two adjacent texts under
+// them are one text to asWritten, so a text under the one carries on the other's run where the
+// text after it still carries it: strong `_` and emphasis `*` over `xMore`, then emphasis `_` over
+// a tab, is written `***xMore**&#9;*`, which closes the strong alone, not `***xMore****&#9;*`,
+// which closes both and opens the emphasis again in one run.
+func spelledMark(mark Mark) Mark {
+	if mark.Type == "strong" || mark.Type == "emphasis" {
+		mark.Attrs.Core = nil
+	}
+	return mark
 }
 
 // writesAddressSyntax reports whether text outside a link or code among nodes holds a URL scheme's
@@ -655,14 +698,7 @@ func writesAddressSyntax(nodes []*Node) (colons, dots, ats bool) {
 // label's `~` is the source's own: the run writes every label it refers to as `[^label]`, and
 // escapeFootnoteLabel escapes no `~`.
 func readsBackUnder(written []byte, prefix string, labels, signature []string) int {
-	var lines strings.Builder
-	lines.Grow(len(written))
-	for start := 0; start < len(written); {
-		stop, next := blockLine(written, start, prefix)
-		lines.Write(written[start:stop])
-		start = next
-	}
-	source := lines.String()
+	source := runLines(written, prefix)
 	readsBack := func(reader inlineReader) (bool, bool) {
 		if readBackObserver != nil {
 			readBackObserver(source, reader)
@@ -697,8 +733,8 @@ func delimiterBesidePunctuation(nodes []*Node, escapePipes bool) bool {
 		if node.Type != "text" || !hasDelimiterMark(writtenMarks(node, escapePipes, true)) {
 			continue
 		}
-		if index > 0 && nodes[index-1].Type == "text" && flankingNeutral(firstRune(node.Text)) ||
-			index+1 < len(nodes) && nodes[index+1].Type == "text" && flankingNeutral(lastRune(node.Text)) {
+		if index > 0 && nodes[index-1].Type == "text" && edgeNeutral(firstRune(node.Text)) ||
+			index+1 < len(nodes) && nodes[index+1].Type == "text" && edgeNeutral(lastRune(node.Text)) {
 			return true
 		}
 	}
@@ -706,21 +742,22 @@ func delimiterBesidePunctuation(nodes []*Node, escapePipes bool) bool {
 }
 
 // letterBesideDelimiter reports whether a flanking spelling can write a character of nodes as a
-// reference (writeInlineNodes' flankFirst and flankLast): a text's first character, not
-// flankingNeutral, after a text under a delimiter mark that carries every delimiter and code mark
-// it does, so that the marks it closes there are the text's alone; or its last such character
-// before a text so, which opens a delimiter run before whitespace, punctuation, a link or code.
-// Where there is none, each flanking spelling writes the run as the spelling without flanking does.
+// reference (writeInlineNodes' flankFirst and flankLast): a text's first character that it writes
+// as one (flanksAsReference), after a text under a delimiter mark that carries every delimiter and
+// code mark it does, so that the marks it closes there are the text's alone; or its last such
+// character before a text so, which opens a delimiter run before whitespace, punctuation, a link or
+// code. Where there is none, each flanking spelling writes the run as the spelling without flanking
+// does.
 func letterBesideDelimiter(nodes []*Node) bool {
 	for index, node := range nodes {
 		if node.Type != "text" {
 			continue
 		}
-		if index > 0 && closesOrOpensDelimiterBeside(nodes[index-1], node) && !flankingNeutral(firstRune(node.Text)) {
+		if index > 0 && closesOrOpensDelimiterBeside(nodes[index-1], node) && flanksAsReference(firstRune(node.Text)) {
 			return true
 		}
-		if index+1 < len(nodes) && closesOrOpensDelimiterBeside(nodes[index+1], node) && !flankingNeutral(lastRune(node.Text)) &&
-			(flankingNeutral(firstRune(nodes[index+1].Text)) || HasMark(nodes[index+1], "link") || HasMark(nodes[index+1], "inlineCode")) {
+		if index+1 < len(nodes) && closesOrOpensDelimiterBeside(nodes[index+1], node) && flanksAsReference(lastRune(node.Text)) &&
+			(edgeNeutral(firstRune(nodes[index+1].Text)) || HasMark(nodes[index+1], "link") || HasMark(nodes[index+1], "inlineCode")) {
 			return true
 		}
 	}
@@ -728,14 +765,17 @@ func letterBesideDelimiter(nodes []*Node) bool {
 }
 
 // closesOrOpensDelimiterBeside reports whether beside, the text before or after text, is under a
-// delimiter mark and under every delimiter and code mark text is: where the writer closes or opens
-// only marks text does not carry between them, one of them a delimiter run.
+// delimiter mark and under every delimiter and code mark text is, each as the writer writes it
+// (spelledMark): where the writer closes or opens only marks text does not carry between them, one
+// of them a delimiter run.
 func closesOrOpensDelimiterBeside(beside, text *Node) bool {
 	if beside.Type != "text" || !hasDelimiterMark(beside.Marks) {
 		return false
 	}
 	for _, mark := range text.Marks {
-		if (markDelimiter(mark) != 0 || mark.Type == "inlineCode") && !containsSameMark(beside.Marks, mark) {
+		mark = spelledMark(mark)
+		if (markDelimiter(mark) != 0 || mark.Type == "inlineCode") &&
+			!slices.ContainsFunc(beside.Marks, func(other Mark) bool { return sameMark(spelledMark(other), mark) }) {
 			return false
 		}
 	}
@@ -751,10 +791,168 @@ func hasDelimiterMark(marks []Mark) bool {
 	return false
 }
 
-// flankingNeutral reports whether char is whitespace or punctuation to the flanking rules, as the
-// parser classifies it: a delimiter run beside it inside needs another such character outside.
-func flankingNeutral(char rune) bool {
-	return util.IsPunctRune(char) || util.IsSpaceRune(char)
+// flanksOutside reports whether char, right outside a delimiter run that opens or closes only
+// beside whitespace or punctuation (writeInlineNodes' flankFirst and flankLast), is written as a
+// reference, which both readers read as punctuation, where char may be (flanksAsReference): where
+// the spelling flanks that run; and in every spelling where only the browser editor's engine takes
+// char for a letter. The readers a run is read back under (readsBackUnder) classify as goldmark
+// does, so they take such a character for punctuation and keep a writing beside which the engine
+// opens or closes no run.
+func flanksOutside(flanking bool, char rune) bool {
+	return flanksAsReference(char) && (flanking || flankingNeutral(char))
+}
+
+// flanksJoinedRun reports whether char, written right beside a fused delimiter run of `*` that
+// closes the marks before it and opens those after it, is written as a reference, which both
+// readers read as punctuation; beyond is the character on the run's other side (joinedRunAfter,
+// beforeEndingRun). By the flanking rules such a run closes and opens at once only between two
+// letters or two punctuation characters (turnsBetween), so it turns from the one mark to the other
+// for a reader only where that reader takes char and beyond alike. Both stand right inside a mark,
+// where whitespace is written as a reference (atMarkEdge, escapedAsReference), so each is judged
+// as written there (goldmarkClassInside, engineClassInside): a byte-order mark, which goldmark
+// takes for a letter as it is, is punctuation to both readers as `&#65279;`.
+// Where either reader does not turn the run, char is written as a reference where it may be
+// (flanksAsReference), and so is beyond on its own side, so the run stands between two characters
+// both readers take for punctuation, as the browser editor's writers write it: a strong over `Zed`
+// and U+1F600, which goldmark takes for punctuation and the engine for a letter, then an emphasis
+// over `Mid` is written `**Zed&#128512;***&#77;id*`. Where neither turns it, that holds in a
+// spelling that flanks the run (flankingFused), which the search reaches once no other writing
+// reads back. Where one reader turns it and the other does not, it holds in every spelling: the
+// readers a run is read back under (readsBackUnder) classify as goldmark does, so they keep a
+// writing in which only goldmark turns the run, and a writing goldmark reads right without the
+// turn, where the run closes a mark and opens it again: an emphasis over `Zed` and U+1F600 and
+// over a strong `b` nested at its edge, then `Mid`, written `*Zed😀****b****Mid*`, reads right in
+// goldmark, where the engine, which turns both runs, pairs them otherwise. Where beyond is written
+// as it is, since no reference both readers decode stands for it (U+0085, which goldmark takes for
+// whitespace and the engine for a letter), char is a reference only where the run then still
+// turns for each reader that turned it beside char as it is: between punctuation and beyond, it
+// turns only for a reader that takes beyond for punctuation. And where a run at the far edge of
+// either text stands beside such a character (asIsAround), U+000B or U+0085, no reference turns
+// that run for both readers, so a run only the engine turns is left to a spelling that flanks it:
+// turning it for goldmark too would leave goldmark a mark it cannot close at that character, whose
+// delimiters it then reads as text.
+func flanksJoinedRun(flanking bool, char, beyond rune, asIsNear bool) bool {
+	if !flanksAsReference(char) {
+		return false
+	}
+	goldmarkBeyond, engineBeyond := goldmarkClassInside(beyond), engineClassInside(beyond)
+	goldmarkTurns := turnsBetween(goldmarkClassInside(char), goldmarkBeyond)
+	engineTurns := turnsBetween(engineClassInside(char), engineBeyond)
+	if goldmarkTurns && engineTurns {
+		return false
+	}
+	if !flanksAsReference(beyond) && (goldmarkTurns && goldmarkBeyond != flankingPunctuation ||
+		engineTurns && engineBeyond != flankingPunctuation) {
+		return false
+	}
+	return flanking || goldmarkTurns || engineTurns && !asIsNear
+}
+
+// syntaxEdge stands for the syntax of a link, a code span or a strikethrough written right beside
+// a delimiter run of `*`, or a reference: punctuation to both readers.
+const syntaxEdge = '['
+
+// flanksLast reports whether the last character of the text nodes[index], written under next in
+// spelling, is written as a reference (writeInlineNodes' flankLast), and whether a fused run joins
+// that text to the text after it, written under following (joinedRunAfter): before a run that
+// opens only beside punctuation after it (opensBeforePunctuation), in a spelling that flanks it or
+// where only the engine takes the character for a letter (flanksOutside); before any delimiter run
+// in a spelling that flanks them all (flankingAll); and beside a joined run (flanksJoinedRun) -
+// each but where the run's other side is U+0085 (apartAsIs). With ahead, a text after it that holds
+// one character alone, which the writer writes as a reference for the run beyond it
+// (loneReferenceAfter), counts as the punctuation it is written as, though that run is judged
+// only once this text is written; that counts only in a spelling that flanks the run or for a last
+// character outside ASCII, which is no more than every other spelling would write. asIs is
+// orderMarks'.
+func flanksLast(nodes []*Node, index int, next, following []Mark, escapePipes, wwwBare bool, spelling runSpelling, ahead bool, asIs asIsOrder) (flank, joins bool) {
+	if index+1 >= len(nodes) || nodes[index+1].Type != "text" {
+		// No text follows to open a run, join one or stand alone.
+		return spelling.flankingAll && delimiterRunAfter(nodes, index, next, following) && flanksOutside(true, lastRune(nodes[index].Text)), false
+	}
+	last := lastRune(nodes[index].Text)
+	lone := ahead && (spelling.flanking || last >= utf8.RuneSelf) && loneReferenceAfter(nodes, index, next, escapePipes, wwwBare, spelling, asIs)
+	opensRun := opensBeforePunctuation(nodes, index, next, following, lone)
+	beforeRun := spelling.flanking && opensRun || spelling.flankingAll && delimiterRunAfter(nodes, index, next, following)
+	flank = (beforeRun || opensRun) && flanksOutside(beforeRun, last) && !apartAsIs(firstAfterDelimiters(nodes, index, next, following))
+	after, joins := joinedRunAfter(nodes, index, next, following)
+	if joins {
+		asIsNear := asIsAround(nodes, index, index+1)
+		flank = flank || flanksJoinedRun(spelling.flankingFused, last, after, asIsNear) ||
+			lone && flanksJoinedRun(false, last, syntaxEdge, asIsNear)
+	}
+	return flank, joins
+}
+
+// loneReferenceAfter reports whether the text after nodes[index], written under next, holds one
+// character alone that the writer writes as a reference for the run after it (flanksLast), so
+// that the run between the two stands beside punctuation as written.
+func loneReferenceAfter(nodes []*Node, index int, next []Mark, escapePipes, wwwBare bool, spelling runSpelling, asIs asIsOrder) bool {
+	if index+1 >= len(nodes) || nodes[index+1].Type != "text" {
+		return false
+	}
+	text := nodes[index+1].Text
+	if char := firstRune(text); utf8.RuneLen(char) != len(text) || !flanksAsReference(char) {
+		return false
+	}
+	lone, following := orderMarks(next, spelledMarks(nodes[index+1], escapePipes, wwwBare, spelling), nodes, index+1, escapePipes, wwwBare, spelling, asIs)
+	flank, _ := flanksLast(nodes, index+1, lone, following, escapePipes, wwwBare, spelling, false, asIs)
+	return flank
+}
+
+// joinedRunAfter reports whether the text nodes[index], written under next, ends right before a
+// fused delimiter run (fusesRuns) that closes only marks written with that run's character, and
+// the character written right after the run: the first character of the text after it, written
+// under following, or syntaxEdge where that text opens the syntax of another mark inside the run.
+// The two characters decide whether the run closes and opens for both readers (flanksJoinedRun).
+func joinedRunAfter(nodes []*Node, index int, next, following []Mark) (after rune, joined bool) {
+	if index+1 >= len(nodes) || nodes[index+1].Type != "text" {
+		return 0, false
+	}
+	shared := sharedMarks(next, following)
+	if !fusesRuns(next, following, shared) || !writtenWith(next[shared:], markDelimiter(next[shared])) {
+		return 0, false
+	}
+	if !writtenWith(following[shared:], markDelimiter(next[shared])) {
+		return syntaxEdge, true
+	}
+	return firstRune(nodes[index+1].Text), true
+}
+
+// firstAfterDelimiters is the character written right after the delimiter runs that follow the
+// text nodes[index], written under next: the first character of the text after it, written under
+// following, where only marks written with delimiter runs close and open between the two, and 0
+// where syntax or no text stands there.
+func firstAfterDelimiters(nodes []*Node, index int, next, following []Mark) rune {
+	if index+1 >= len(nodes) || nodes[index+1].Type != "text" {
+		return 0
+	}
+	shared := sharedMarks(next, following)
+	for _, marks := range [][]Mark{next[shared:], following[shared:]} {
+		for _, mark := range marks {
+			if markDelimiter(mark) == 0 {
+				return 0
+			}
+		}
+	}
+	return firstRune(nodes[index+1].Text)
+}
+
+// beforeEndingRun is the character written right before the delimiter runs of `*` and `~` the
+// markdown written so far ends in, a space where they begin it, and whether it ends in one.
+func (r *renderer) beforeEndingRun() (before rune, ends bool) {
+	written := r.b.Bytes()
+	start := len(written)
+	for start > 0 && (written[start-1] == '*' || written[start-1] == '~') {
+		start--
+	}
+	if start == len(written) {
+		return 0, false
+	}
+	if start == 0 {
+		return ' ', true
+	}
+	before, _ = utf8.DecodeLastRune(written[:start])
+	return before, true
 }
 
 func firstRune(text string) rune {

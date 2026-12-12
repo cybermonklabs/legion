@@ -3,7 +3,6 @@ package pmdoc
 import (
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -55,32 +54,6 @@ func loadFixtures(t *testing.T) []fixture {
 	return fixtures
 }
 
-// FromJSON decodes the ProseMirror JSON the TypeScript fixture generator emits
-// (the inverse of Node.JSON); only tests read documents in that shape.
-func FromJSON(b []byte) (*Node, error) {
-	var j jsonNode
-	if err := json.Unmarshal(b, &j); err != nil {
-		return nil, fmt.Errorf("pmdoc: decode json: %w", err)
-	}
-	n := j.toNode()
-	sortNodeMarks(n)
-	if err := n.Validate(); err != nil {
-		return nil, err
-	}
-	return n, nil
-}
-
-func (j *jsonNode) toNode() *Node {
-	n := &Node{Type: j.Type, Attrs: decodeNodeAttrs(j.Type, j.Attrs, false, false), Text: j.Text}
-	for _, m := range j.Marks {
-		n.Marks = append(n.Marks, Mark{Type: m.Type, Attrs: decodeMarkAttrs(m.Type, m.Attrs, false)})
-	}
-	for _, c := range j.Content {
-		n.Children = append(n.Children, c.toNode())
-	}
-	return n
-}
-
 func loadSpliceFixtures(t *testing.T) []spliceFixture {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("testdata", "splices.json"))
@@ -102,7 +75,7 @@ func TestFixturesAreWithinSchema(t *testing.T) {
 	fixtures := loadFixtures(t)
 	wantNames := []string{
 		"adjacent-lists", "ask-answer-holding-a-backslash-escape", "ask-answered", "ask-opening-with-a-list", "ask",
-		"bare-address-after-punctuation", "bare-addresses-each-with-its-own-host",
+		"astral-symbol-run-edges", "bare-address-after-punctuation", "bare-addresses-each-with-its-own-host",
 		"bare-addresses-the-tokenizer-reads-inside-an-address", "bare-person-address-holding-a-dot",
 		"bare-person-address-holding-a-hyphen", "bare-url-trailing-punctuation",
 		"bare-url", "blockquote", "browser-list-spacing", "callout-blocks", "callout-nested", "callout",
@@ -147,6 +120,7 @@ func TestFixturesAreWithinSchema(t *testing.T) {
 		"item-fence-before-a-callout-after-blank-lines", "item-nested-callouts-ending-in-a-blank-line",
 		"item-opening-with-an-empty-definition-line", "item-unclosed-callout-code-ending-in-a-short-whitespace-line",
 		"item-unclosed-callout-paragraph-ending-in-a-blank-line", "items-spaced-around-callouts-holding-an-unclosed-fence",
+		"joined-run-beside-a-symbol-outside-the-bmp",
 		"lazy-lines-holding-only-an-html-tag", "leaf-marks-in-one-document",
 		"link-addresses-after-a-bracket-no-link-opens", "link-delimiters",
 		"links-after-an-address-written-in-full", "links-followed-by-a-word-or-an-email", "links-holding-an-autolink",
@@ -161,7 +135,8 @@ func TestFixturesAreWithinSchema(t *testing.T) {
 		"nested-empty-items", "nested-marks", "nul-characters", "nul-in-a-directive-attribute",
 		"nul-in-a-fence-info-string", "nul-in-a-link-destination", "nul-in-an-image",
 		"ordered-list-prefixes", "ordered-sublists-starting-at-1-under-words",
-		"outer-fence-closing-unclosed-inner-blocks", "overlapping-marks", "paragraphs", "quote-with-lazy-lines",
+		"outer-fence-closing-unclosed-inner-blocks", "overlapping-marks", "paragraphs",
+		"punctuation-led-strong-after-a-letter", "quote-with-lazy-lines",
 		"quoted-callouts-holding-an-unclosed-fence", "quoted-definition-fences-over-two-blank-lines",
 		"quoted-definition-first-items", "quoted-definition-items", "quoted-definitions-ending-in-lists",
 		"quoted-item-callout-holding-an-unclosed-fence-at-the-document-end",
@@ -180,12 +155,14 @@ func TestFixturesAreWithinSchema(t *testing.T) {
 		"quoted-typed-block-ending-with-no-line-feed", "quoted-typed-block-inner-list-ends",
 		"quoted-typed-block-list-ends", "quoted-unclosed-fence-at-the-document-end", "quotes-nested-100-deep",
 		"reply-quoting-a-block", "requirements-tasks-and-checks", "setext-underlines-after-delimiter-like-lines",
-		"softbreak", "strikethrough-run-lengths", "sublists-under-words-opening-with-a-block",
+		"softbreak", "strikethrough-on-punctuation-after-a-letter", "strikethrough-run-lengths", "strong-beside-words",
+		"sublists-under-words-opening-with-a-block",
 		"tab-indented-list-markers", "table-cell-pipes", "table-header-only",
 		"table-header-rows-of-other-cell-counts", "table-padded-row-then-full-table",
 		"table-then-setext-underline", "table", "tables-then-empty-items",
 		"task-markers", "tasks", "tight-quote-markers-with-a-tab-at-the-item-content",
-		"twice-quoted-item-callout-fence-ending-in-a-blank-line", "typed-block-definitions-before-a-lone-tag-line",
+		"twice-quoted-item-callout-fence-ending-in-a-blank-line", "two-spaces-before-strong",
+		"typed-block-definitions-before-a-lone-tag-line",
 		"typed-block-in-a-quote-ending-in-blank-lines", "typed-block-items-before-a-container",
 		"typed-block-list-ending-in-a-line-of-spaces", "typed-block-opening-a-list-item-then-blank-lines",
 		"typed-block-with-a-server-attribute", "typed-blocks-nested-32-deep", "typed-blocks-of-every-type",

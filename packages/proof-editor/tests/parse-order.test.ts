@@ -12,17 +12,16 @@
 
 import { afterEach, expect, spyOn, test } from "bun:test";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
+import type { EditorView } from "@milkdown/kit/prose/view";
 import { ParserState, SerializerState } from "@milkdown/transformer";
 import { accept, suggestReplace } from "proof-sdk-upstream/src/editor/plugins/marks";
 import remarkParse from "remark-parse";
 import remarkStringify from "remark-stringify";
-import * as Y from "yjs";
-import { type CreateProofEditorOptions, createProofEditor } from "../src/lib";
 import { createHeadlessProof } from "../src/lib-headless.js";
+import { remarkWholeCharacterReferences } from "../src/whole-character-references.js";
 import { remarkWithoutEmptyTexts } from "../src/without-empty-texts.js";
 import { blocks, serverBlockSchema } from "./block-schema-fixture";
 import { type CostShape, measuredRowCeilingMs, parsedWithinCostBounds } from "./cpu-time";
-import { withDomWindow } from "./dom-window";
 import { withMarksEditor } from "./marks-editor";
 
 // Loaded rather than imported, so this file also runs on a tree that has no shared list yet, and
@@ -103,38 +102,36 @@ async function builtBy<T>(
   return [built[0][1] as Processor, result, create.mock.results[before]?.value];
 }
 
-/** A live editor over an empty document, as Dispatch's margin configures it. */
-function liveEditorOptions(): CreateProofEditorOptions {
-  return {
-    blockSchema: serverBlockSchema,
-    heatMapMode: "hidden",
-    onMarkClick: () => {},
-    onMarkHover: () => {},
-    user: { color: "#0369a1", name: "alice" },
-    ydoc: new Y.Doc(),
-  };
+/** Accepts, in `view`, a suggestion that replaces the document's `old` with `markdown`:
+ *  `proof-sdk-upstream`'s marks plugin parses it with the parser the editor hands it, `parserCtx`
+ *  (`setDefaultMarkdownParser` in src/lib.ts). */
+function acceptReplacingOld(view: EditorView, markdown: string): void {
+  const suggestion = suggestReplace(view, "old", "human:bob", markdown, { from: 1, to: 4 });
+  if (suggestion === null) throw new Error("the suggestion was not written");
+  if (!accept(view, suggestion.id)) throw new Error("the suggestion was not accepted");
 }
 
-test("live editor remarkCtx and setMarkdown processors match headless parseProcessor plugins and order, and equal MARKDOWN_REMARK_PLUGINS", async () => {
+test("live editor parserCtx and setMarkdown processors match headless parseProcessor plugins and order, and equal MARKDOWN_REMARK_PLUGINS", async () => {
   const parsers = spyOn(ParserState, "create");
   spies.push(parsers);
   const label = attacherLabels();
   const plugins = (processor: Processor) =>
     pluginsOf(processor, label, [remarkParse, remarkStringify]);
 
-  const live = await withDomWindow(async (window) => {
-    const root = window.document.body.appendChild(window.document.createElement("div"));
-    // Milkdown's parser plugin builds `parserCtx` over `remarkCtx` as the editor boots.
-    const [remarkCtx, handle] = await builtBy(parsers, "createProofEditor", () =>
-      createProofEditor(root as unknown as HTMLElement, liveEditorOptions())
-    );
-    try {
+  let live: { parserCtx: string[]; setMarkdown: string[] } | undefined;
+  await withMarksEditor(
+    "old\n",
+    async ({ handle, view }) => {
+      // The editor's engine builds the parser of a pair of policies at its first parse with that
+      // pair: `parserCtx`'s at a suggestion's accept, `setMarkdown`'s at its first import.
+      const [parserCtx] = await builtBy(parsers, "a suggestion's accept", () =>
+        acceptReplacingOld(view, "x")
+      );
       const [setMarkdown] = await builtBy(parsers, "setMarkdown", () => handle.setMarkdown("x"));
-      return { remarkCtx: plugins(remarkCtx), setMarkdown: plugins(setMarkdown) };
-    } finally {
-      await handle.destroy();
-    }
-  });
+      live = { parserCtx: plugins(parserCtx), setMarkdown: plugins(setMarkdown) };
+    },
+    { blockSchema: serverBlockSchema }
+  );
   const { parseMarkdown } = await createHeadlessProof({ blockSchema: serverBlockSchema });
   const [parseProcessor] = await builtBy(parsers, "parseMarkdown", () => parseMarkdown("x"));
   const headless = plugins(parseProcessor);
@@ -142,12 +139,12 @@ test("live editor remarkCtx and setMarkdown processors match headless parseProce
   expect(
     live,
     `the live editor's parsers register other remark plugins, or the same in another order, than the headless parser's ${headless.join(", ")}`
-  ).toEqual({ remarkCtx: headless, setMarkdown: headless });
+  ).toEqual({ parserCtx: headless, setMarkdown: headless });
   const list = sharedList("MARKDOWN_REMARK_PLUGINS").map(label);
   expect(
     { ...live, headless },
     `a parser registers other remark plugins than MARKDOWN_REMARK_PLUGINS, ${list.join(", ")}`
-  ).toEqual({ remarkCtx: list, setMarkdown: list, headless: list });
+  ).toEqual({ parserCtx: list, setMarkdown: list, headless: list });
 });
 
 test("headless parseProcessor registers MARKDOWN_REMARK_PLUGINS in order across every policy combination", async () => {
@@ -198,6 +195,7 @@ test("headless serializeProcessor syntax extensions follow the parser plugin ord
   const serializer = pluginsOf(serializeProcessor, label, [
     remarkStringify,
     remarkWithoutEmptyTexts,
+    remarkWholeCharacterReferences,
   ]);
 
   expect(
@@ -297,15 +295,15 @@ test(
 
     const parsers = spyOn(ParserState, "create");
     spies.push(parsers);
-    await withDomWindow(async (window) => {
-      const root = window.document.body.appendChild(window.document.createElement("div"));
-      // The parser Milkdown's parser plugin builds over `remarkCtx` as the editor boots, and puts in
-      // `parserCtx`, where the editor's own wrappers of it (src/lib.ts) call it.
-      const [, handle, built] = await builtBy(parsers, "createProofEditor", () =>
-        createProofEditor(root as unknown as HTMLElement, liveEditorOptions())
-      );
-      const parse = built as (markdown: string) => ProseMirrorNode;
-      try {
+    await withMarksEditor(
+      "old\n",
+      async ({ view }) => {
+        // The parser the editor's `parserCtx` builds at its first parse, a suggestion's accept: the
+        // engine's (src/lib-headless.ts), which src/lib.ts puts there with soft breaks 'inline'.
+        const [, , built] = await builtBy(parsers, "a suggestion's accept", () =>
+          acceptReplacingOld(view, "x")
+        );
+        const parse = built as (markdown: string) => ProseMirrorNode;
         expect(
           inline(parse("alpha\nbeta").child(0)),
           "softBreaks 'inline' reads a soft break as the commonmark preset's hard break drawn as a space"
@@ -321,10 +319,9 @@ test(
           "hardbreak isInline=true",
           "y",
         ]);
-      } finally {
-        await handle.destroy();
-      }
-    });
+      },
+      { blockSchema: serverBlockSchema }
+    );
 
     await withMarksEditor(
       "",

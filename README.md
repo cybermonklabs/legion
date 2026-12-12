@@ -154,6 +154,38 @@ the version CI uses: download the binary for your OS and architecture, make it e
 Unix, and put it on `PATH` as `bazel` ([official installation instructions](https://github.com/bazelbuild/bazelisk/blob/v1.31.0/README.md#installation)).
 From this checkout, it reads `.bazelversion` and downloads the pinned Bazel before running it.
 
+Dispatch's Markdown engine runs the editor's JavaScript in V8 through v8go.
+Building `packages/envoy/cmd/dispatch`, or testing a package that parses Markdown through
+`internal/dispatch/pmdoc` or `mdengine`, needs cgo and clang 21.1.8.
+GCC refuses v8go's `-stdlib=libc++`; the C++ headers and archives must be the libc++ that v8go
+bundles, not the host's.
+Bazel downloads the pinned LLVM toolchain automatically on Linux amd64 and arm64.
+Its image, built by `.github/llvm/llvm.Dockerfile` and pinned in `.github/ci-images.yaml`, is also
+the toolchain of the Envoy Docker build and CI's host Go commands.
+For a host `go build`, `go test`, or `go vet`, use that same toolchain:
+
+```sh
+bazel build @llvm_toolchain//:clang
+LLVM_BIN="$(bazel info execution_root)/$(bazel cquery --output=starlark --starlark:expr='target.files.to_list()[0].dirname' @llvm_toolchain//:clang)"
+export CGO_ENABLED=1 CC="$LLVM_BIN/clang" CXX="$LLVM_BIN/clang++"
+export CGO_CXXFLAGS='-O2 -g -nostdinc++'
+export CGO_LDFLAGS='-O2 -g -fuse-ld=lld -nostdlib++'
+go -C packages/envoy generate ./internal/dispatch/mdengine/  # or: bun run --cwd packages/proof-editor build:engine
+go -C packages/envoy build ./cmd/dispatch
+```
+
+No commit holds the engine bundle, `packages/envoy/internal/dispatch/mdengine/engine.js`: it is built
+from the checkout's editor sources, and mdengine's cgo file embeds it.
+Bazel builds it as `//packages/envoy/internal/dispatch/mdengine:engine_js` and the Envoy Docker
+build in its web stage; a host cgo build or test needs the generate step above first, and
+without it fails at compile time on the missing `engine.js`.
+Run it again after changing the editor's sources.
+Keep the variables set for the tests below that parse Markdown, including a Bazel test that starts
+a host Go build of the server.
+A binary that never parses Markdown, such as `legion`, `envoy-listener`, `envoy-broker` or
+`agent-secrets`, still builds with `CGO_ENABLED=0` and no bundle; its mdengine stub reports an
+error if called.
+
 ```sh
 bun install                                                  # every workspace
 .github/scripts/check-biome-tree.sh                          # what CI's required lint job runs: `bunx biome check .`, failing on a file too large for Biome to read

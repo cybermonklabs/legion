@@ -217,3 +217,22 @@ func TestJSONRoundTrip(t *testing.T) {
 		t.Fatalf("round trip differs: %s", b)
 	}
 }
+
+// The engine's tree reaches the server as JSON, so a tree nested past MaxTreeDepth is refused
+// before it is built, as a Yjs read refuses one.
+func TestFromJSONRefusesATreePastTheDepthBound(t *testing.T) {
+	t.Parallel()
+	var b strings.Builder
+	b.WriteString(`{"type":"doc","content":[`)
+	for range MaxTreeDepth {
+		b.WriteString(`{"type":"blockquote","content":[`)
+	}
+	b.WriteString(`{"type":"paragraph"}`)
+	for range MaxTreeDepth {
+		b.WriteString(`]}`)
+	}
+	b.WriteString(`]}`)
+	if _, err := FromJSON([]byte(b.String())); !errors.Is(err, ErrSchema) {
+		t.Fatalf("FromJSON of a tree %d levels deep = %v, want ErrSchema", MaxTreeDepth+2, err)
+	}
+}

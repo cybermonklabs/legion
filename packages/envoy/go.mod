@@ -57,6 +57,7 @@ require (
 	github.com/swaggest/openapi-go v0.2.61
 	github.com/testcontainers/testcontainers-go v0.41.0
 	github.com/testcontainers/testcontainers-go/modules/nats v0.41.0
+	github.com/tommie/v8go v0.45.0
 	github.com/wasilibs/go-pgquery v0.0.0-20261027025405-3048dd293555
 	github.com/yuin/goldmark v1.8.6
 	go.opentelemetry.io/otel v1.47.0
@@ -156,6 +157,13 @@ require (
 	github.com/tidwall/sjson v1.2.5 // indirect
 	github.com/tklauser/go-sysconf v0.3.16 // indirect
 	github.com/tklauser/numcpus v0.11.0 // indirect
+	github.com/tommie/v8go/deps/android_amd64 v0.0.0-20261205081245-0b015d583a76 // indirect
+	github.com/tommie/v8go/deps/android_arm64 v0.0.0-20261205081245-0b015d583a76 // indirect
+	github.com/tommie/v8go/deps/darwin_amd64 v0.0.0-20261205081245-0b015d583a76 // indirect
+	github.com/tommie/v8go/deps/darwin_arm64 v0.0.0-20261205081245-0b015d583a76 // indirect
+	github.com/tommie/v8go/deps/linux_amd64 v0.0.0-20261205081245-0b015d583a76 // indirect
+	github.com/tommie/v8go/deps/linux_arm64 v0.0.0-20261205081245-0b015d583a76 // indirect
+	github.com/tommie/v8go/deps/windows_amd64 v0.0.0-20261205081245-0b015d583a76 // indirect
 	github.com/wasilibs/wazero-helpers v0.0.0-20250123031827-cd30c44769bb // indirect
 	github.com/yusufpapurcu/wmi v1.2.4 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.1 // indirect

@@ -103,6 +103,22 @@ exports_files(
     visibility = ["//:__pkg__"],
 )
 
+# The inventory of inline marks beside Unicode whitespace, the inline writer trees and the trees of
+# touching and nested marks, which two readers outside this package share with
+# tests/inline-unicode-boundaries.test.ts: pmdoc's Go tests, which read them by relative path, and
+# the Dispatch browser rows of e2e/inline-writer-boundaries.e2e.ts.
+exports_files(
+    [
+        "tests/fixtures/inline-touching-edges.json",
+        "tests/fixtures/inline-unicode-boundaries.json",
+        "tests/fixtures/inline-writer-trees.json",
+    ],
+    visibility = [
+        "//packages/dispatch:__pkg__",
+        "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
+    ],
+)
+
 # The file: tarball the manifest installs, which //:bun_install_inputs holds.
 filegroup(
     name = "sdk_tarballs",

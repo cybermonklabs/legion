@@ -261,10 +261,9 @@ that same set, the two jobs of ci-job-dispatch-two-builds.yaml,
 whose ceiling step and twobuild test step build out of it too, the dispatch-memory job of
 ci-job-dispatch-memory.yaml (not its dispatch-memory-cistore, which restores no Go family), and
 dispatch-multiprocess; .github/ci-notes/ci.md#why-the-envoy-lanes-with-a-database-restore-go-envoy-test),
-go-browser-binaries (the binaries job of dispatch-browser.yaml, whose CGO_ENABLED=0 builds of
-the Dispatch server and the real broker's commands share most of their cache keys with a cgo
-build: net and os/user build other files without cgo, so they and every package above them have
-other keys, and on a go-envoy-test entry 427 of the 1,034 packages they build were stale;
+go-browser-binaries (the binaries job of dispatch-browser.yaml, whose Dispatch server builds with
+cgo and the pinned clang while its other four binaries keep `CGO_ENABLED=0`; the family holds the
+objects of those exact commands and no others;
 .github/ci-notes/ci-caches.md#the-go-browser-binaries-family), go-envoy-smoke
 (envoy-smoke, whose smoke test, envoy-infra live tests and plugin build no other family holds
 together; .github/ci-notes/ci-caches.md#the-envoy-smoke-family), go-envoy-race (every leg of
@@ -3362,6 +3361,59 @@ carries the correct recipe hash.
 Both image jobs call the same workflow to stay inside the reusable-workflow limit.
 Each call passes its own Dockerfile, context and job ID. The concurrency key includes
 the Dockerfile so one call cannot cancel the other.
+
+## Why the LLVM toolchain image build runs
+
+The llvm-image caller builds `.github/llvm/llvm.Dockerfile` with the same native image workflow
+as the browser and pgvector-textsearch images.
+Its context is `.github/llvm`, so its recipe hash covers that Dockerfile and its `ld.lld` wrapper.
+It builds `linux/amd64` on `ubuntu-24.04` and `linux/arm64` on `ubuntu-24.04-arm`.
+The prepare job reads the row and the recipe label as for the other built images.
+A missing row or a different label runs both build legs, then publish makes one index and prints
+its digest for the next push to record in `.github/ci-images.yaml`.
+
+The image starts from the copied Debian base because every image CI fetches must be a row of the
+package; its last layer is `/opt/llvm`.
+Only this build downloads LLVM's 2 GB release archive.
+Bazel and `.github/actions/install-llvm` download that last layer alone, about 166 MB on amd64.
+The Envoy Docker build copies the same `/opt/llvm`; its pull also reads the Debian base it
+already shares with its runtime stage.
+
+## One clang for every Markdown engine build
+
+The Dispatch server's Markdown engine is V8 through v8go, so building or testing Go that links
+`internal/dispatch/mdengine` needs cgo, clang 21.1.8, and v8go's bundled libc++.
+GCC refuses v8go's `-stdlib=libc++`, and a host libc++ would mix two incompatible standard
+libraries.
+
+Every job that runs a host Go command over such packages first runs
+`.github/actions/install-llvm`.
+That includes host go builds started inside Bazel tests: `.bazelrc` passes the variables to tests.
+The action unpacks the LLVM image's last layer at `/tmp/legion-llvm` and exports:
+`CGO_ENABLED=1`, `CC`, `CXX`, `CGO_CXXFLAGS=-O2 -g -nostdinc++`, and
+`CGO_LDFLAGS=-O2 -g -fuse-ld=lld -nostdlib++`.
+`-nostdinc++` keeps clang from adding a host C++ header tree, and `-nostdlib++` keeps clang++ from
+linking libstdc++ beside v8go's own libc++.
+The fixed path is part of each cgo object's Go build-cache key, so the matching cache fills install
+the same toolchain there.
+
+mdengine embeds `engine.js`, which no commit holds. The same action, unless a job sets
+`engine-bundle: 'false'`, then sets up the pinned Bun, installs the root, proof-editor and contracts
+workspaces, and writes that bundle from the job's checkout before any host cgo build.
+Jobs that already installed Bun reuse its setup; the others pay for one Bun setup, a filtered
+install and one bundle build. Bazel builds the same bundle in
+`//packages/envoy/internal/dispatch/mdengine:engine_js`, and the Envoy Docker build in its web
+stage.
+
+The browser binaries job and its fill do not export the variables; their build lines name them.
+The other binaries there, the session-stall builds of commands other than Dispatch, the release
+builds, and the daemon's `legion` keep `CGO_ENABLED=0`.
+Bazel registers the same image as its C and C++ toolchain, so Bazel's cgo compiles do not use the
+runner's compiler.
+
+The amd64 layer is 165,873,751 bytes compressed and 518 MB unpacked, measured from the same
+subset of the official LLVM 21.1.8 archive. Its arm64 size and runner time are measured when the
+llvm-image job first publishes it.
 
 ## Why the CI images build on native runners
 

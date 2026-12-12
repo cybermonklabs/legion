@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/yuin/goldmark/ast"
 	extensionast "github.com/yuin/goldmark/extension/ast"
@@ -75,9 +77,9 @@ type escapeContext struct {
 	// character references, for the delimiter run beside each to open or close (runSpelling).
 	flankFirst, flankLast bool
 	// pairBackslash reports whether a literal backslash right before a flanking character
-	// reference is written `\\`, and tildeBackslash whether an escaped tilde is written `\~`
-	// (runSpelling).
-	pairBackslash, tildeBackslash bool
+	// reference is written `\\`, tildeBackslash whether an escaped tilde is written `\~`
+	// (runSpelling), and tildeLast whether one that ends the text is (tildeBeforeAsIs).
+	pairBackslash, tildeBackslash, tildeLast bool
 	// cuts advances the escape spelling at each unmarked space of a segmented run.
 	cuts    []runCut
 	segment int
@@ -97,25 +99,26 @@ func needsInlineEscape(value string, offset int, char rune, context escapeContex
 	textLineStart := context.textLineStart
 	switch char {
 	case '\\':
-		// Before a character written as a reference (a carriage return always, a space or a tab
-		// where it needs one), a backslash would escape the reference's `&`; before a line feed it
-		// would form a hard break.
+		// Before a character an escape writes as a reference (escapedAsReference: a carriage
+		// return always, a space, a tab or whitespace outside ASCII where it needs one), a
+		// backslash would escape the reference's `&`; before a line feed it would form a hard
+		// break.
+		next := firstRune(value[offset+1:])
 		return offset+1 < len(value) && isASCIIPunctuation(value[offset+1]) ||
-			offset+1 < len(value) && value[offset+1] == '\r' ||
 			offset+1 < len(value) && value[offset+1] == '\n' ||
 			offset+1 == len(value) && context.followed ||
-			offset+1 < len(value) && (value[offset+1] == ' ' || value[offset+1] == '\t') &&
-				needsInlineEscape(value, offset+1, rune(value[offset+1]), context)
+			offset+1 < len(value) && escapedAsReference(next) && needsInlineEscape(value, offset+1, next, context)
 	case '*':
 		return (blockStart(value, textLineStart, offset) && markerTerminator(value, offset+1)) ||
 			emphasisDelimiter(value, offset, '*', context.scan) || besideDelimiter(value, offset, '*', context) ||
-			context.delimiters == delimitersAll
+			besideClassifiedApart(value, offset) || context.delimiters == delimitersAll
 	case '_':
-		return emphasisDelimiter(value, offset, '_', context.scan) || context.delimiters == delimitersAll
+		return emphasisDelimiter(value, offset, '_', context.scan) || besideClassifiedApart(value, offset) ||
+			context.delimiters == delimitersAll
 	case '`':
 		return true
 	case '~':
-		return context.delimiters >= delimitersTildes
+		return context.delimiters >= delimitersTildes || besideClassifiedApart(value, offset)
 	case '!':
 		return offset+1 == len(value) && context.beforeLabel
 	case '[':
@@ -158,28 +161,60 @@ func needsInlineEscape(value string, offset int, char rune, context escapeContex
 		return offset == textLineStart && !context.afterMarker && !context.marked ||
 			offset+1 == len(value) && !context.followed ||
 			offset+1 < len(value) && value[offset+1] == '\n' ||
-			offset == 0 && context.opener != 0 ||
-			offset+1 == len(value) && context.closer != 0
+			context.atMarkEdge(value, offset, char)
 	case '.', ')':
 		return orderedListMarkerPunctuation(value, offset, textLineStart) || char == '.' && context.wwwDots && wwwDot(value, offset)
 	default:
-		return false
+		// Whitespace outside ASCII keeps a delimiter beside it from opening or closing as a space
+		// does, so at a mark's edge it is written as the reference too. A byte-order mark that
+		// opens a line of a paragraph or setext heading opens the document where that line is its
+		// first, and the browser editor's engine drops a byte-order mark that opens its input
+		// (micromark's preprocessing), where goldmark keeps it; a block is written alike wherever
+		// it stands, since Splice keeps a block's bytes when another block moves it, so every such
+		// mark is written as its reference, which both read as the character.
+		return markEdgeSpace(char) && context.atMarkEdge(value, offset, char) ||
+			char == 0xFEFF && offset == textLineStart && !context.afterMarker && !context.heading && !context.tableCell
 	}
+}
+
+// atMarkEdge reports whether char, at offset in value, is written right inside a delimiter run:
+// first after the run of a mark opened right before the text (opener), or last before the run of
+// one closed right after it (closer). A delimiter beside whitespace there opens or closes no mark.
+func (c *escapeContext) atMarkEdge(value string, offset int, char rune) bool {
+	return offset == 0 && c.opener != 0 || offset+utf8.RuneLen(char) == len(value) && c.closer != 0
+}
+
+// markEdgeSpace reports whether char is whitespace outside ASCII to the browser editor's flanking
+// rules (literalEnd, JavaScript's `\s`): a no-break space, an ideographic space, the byte-order mark
+// and the other Unicode space separators. A delimiter run beside one inside a mark opens or closes
+// no mark there - nor in Go's reader, but for the byte-order mark, which goldmark reads as a letter
+// - and its numeric reference, which both decode back to it, is punctuation to those rules. ASCII
+// whitespace is not among them: a space and a tab have the rule above, a line ending ends a line,
+// and a reference to a vertical tab decodes as U+FFFD.
+func markEdgeSpace(char rune) bool {
+	return char > unicode.MaxASCII && literalEnd(char)
 }
 
 // escaped is how an escaped character is written: `&` as the `&amp;` reference; whitespace, which
 // takes no backslash, as the numeric reference the parser decodes back to it, which it neither
 // trims nor reads as the indentation that opens indented code, nor, for a carriage return, as a
-// line ending; and anything else behind a backslash.
+// line ending (escapedAsReference); and anything else behind a backslash.
 func escaped(char rune) string {
-	switch char {
-	case '&':
+	switch {
+	case char == '&':
 		return "&amp;"
-	case ' ', '\t', '\r':
+	case escapedAsReference(char):
 		return numericEntity(char)
 	default:
 		return "\\" + string(char)
 	}
+}
+
+// escapedAsReference reports whether escaped writes char as its numeric reference: a space, a
+// tab, a carriage return and whitespace outside ASCII (markEdgeSpace), none of which a backslash
+// escapes.
+func escapedAsReference(char rune) bool {
+	return char == ' ' || char == '\t' || char == '\r' || markEdgeSpace(char)
 }
 
 // loneCRAt reports whether value holds a carriage return at index that no line feed follows: a
@@ -605,6 +640,20 @@ func numericEntity(char rune) string {
 func besideDelimiter(value string, offset int, delimiter byte, context escapeContext) bool {
 	start, end := context.scan.delimiterBounds(offset, delimiter)
 	return start == 0 && context.opener == delimiter || end == len(value) && context.closer == delimiter
+}
+
+// besideClassifiedApart reports whether the delimiter character at offset in value, a `*`, `_` or
+// `~`, stands right beside a character of value that the two readers put in different classes of
+// the flanking rules (classifiedApart). Where the readers judge the run that delimiter is in
+// otherwise, it can open or close for the browser editor's engine where it is text to goldmark,
+// whose classes the readers a run is read back under keep (readsBackUnder), so no read-back
+// shows the engine pairing it: `a~😀b~` is a strikethrough to the engine and text to goldmark.
+// Escaped, the delimiter is text to both, and a delimiter beside it in the same run then stands
+// beside its escape, punctuation to both. Both readers put every ASCII character in one class, so
+// only a neighbour outside ASCII is decoded and classified.
+func besideClassifiedApart(value string, offset int) bool {
+	return offset > 0 && value[offset-1] >= utf8.RuneSelf && classifiedApart(lastRune(value[:offset])) ||
+		offset+1 < len(value) && value[offset+1] >= utf8.RuneSelf && classifiedApart(firstRune(value[offset+1:]))
 }
 
 func emphasisDelimiter(value string, offset int, delimiter byte, scan *forwardScan) bool {

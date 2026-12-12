@@ -1,0 +1,492 @@
+//go:build cgo
+
+package mdengine
+
+import (
+	"context"
+	_ "embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"runtime"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	v8 "github.com/tommie/v8go"
+)
+
+// bundle is built from this checkout by packages/proof-editor's `bun run build:engine`.
+//
+//go:embed engine.js
+var bundle string
+
+// Available reports whether this build runs the engine: a cgo build does.
+func Available() bool { return true }
+
+// Engine reads and writes Markdown in a pool of V8 isolates, each running one call at a time.
+// Its methods may be called from many goroutines.
+type Engine struct {
+	config Config
+	// slots holds a token for each isolate that exists, so no more than Config.Instances do.
+	slots chan struct{}
+	// idle holds the isolates no call holds.
+	idle chan *instance
+	// done is closed by Close.
+	done chan struct{}
+	// installing makes one Install at a time.
+	installing sync.Mutex
+
+	mu sync.Mutex
+	// schema is the block schema installed last, and version counts the installs: an isolate
+	// installed with an older version installs schema before its next call.
+	schema  []byte
+	version int
+	// cache is V8's code cache of the bundle, made by the first isolate once it had built the
+	// engine, so a later isolate compiles less.
+	cache  *v8.CompilerCachedData
+	closed bool
+}
+
+// New makes an Engine. It makes no isolate until a call needs one.
+func New(config Config) (*Engine, error) {
+	if config.Instances < 0 || config.CPULimit < 0 {
+		return nil, fmt.Errorf("mdengine: a negative limit in %+v", config)
+	}
+	if config.Instances == 0 {
+		config.Instances = runtime.GOMAXPROCS(0)
+	}
+	if config.CPULimit == 0 {
+		config.CPULimit = DefaultCPULimit
+	}
+	if config.HeapLimit == 0 {
+		config.HeapLimit = DefaultHeapLimit
+	}
+	return &Engine{
+		config: config,
+		slots:  make(chan struct{}, config.Instances),
+		idle:   make(chan *instance, config.Instances),
+		done:   make(chan struct{}),
+	}, nil
+}
+
+// Install installs a block schema, the JSON of pmdoc's schema/blocks.json, into every isolate:
+// one installs it now, which refuses a schema the engine cannot build with, and each other before
+// its next call.
+func (e *Engine) Install(blockSchemaJSON []byte) error {
+	if !json.Valid(blockSchemaJSON) {
+		return errors.New("mdengine: the block schema is not JSON")
+	}
+	schema := append([]byte(nil), blockSchemaJSON...)
+	e.installing.Lock()
+	defer e.installing.Unlock()
+	inst, err := e.acquire(context.Background())
+	if err != nil {
+		return err
+	}
+	if err := e.install(inst, schema); err != nil {
+		e.release(inst, true)
+		return err
+	}
+	e.mu.Lock()
+	e.schema = schema
+	e.version++
+	inst.version = e.version
+	e.mu.Unlock()
+	e.release(inst, false)
+	return nil
+}
+
+// Read reads markdown into a ProseMirror document. A strict read the reader refuses answers a
+// *Refusal.
+func (e *Engine) Read(ctx context.Context, markdown string, policy ReadPolicy, syntax bool) (ReadResult, error) {
+	// Each offset counts the bytes of the text the engine reads, which JSON can carry only as
+	// UTF-8.
+	if !utf8.ValidString(markdown) {
+		return ReadResult{}, errors.New("mdengine: the Markdown is not valid UTF-8")
+	}
+	request, err := json.Marshal(readRequest{Op: "read", Markdown: markdown, Policy: policy, Syntax: syntax})
+	if err != nil {
+		return ReadResult{}, err
+	}
+	text, err := e.call(ctx, request)
+	if err != nil {
+		return ReadResult{}, err
+	}
+	got, err := decodeAnswer(text)
+	if err != nil {
+		return ReadResult{}, err
+	}
+	if got.Doc == nil {
+		return ReadResult{}, errors.New("mdengine: a read answered no document")
+	}
+	return ReadResult{Doc: got.Doc, Blocks: got.Blocks, Syntax: got.Syntax}, nil
+}
+
+// Write writes a ProseMirror document, as its JSON, into Markdown.
+func (e *Engine) Write(ctx context.Context, doc json.RawMessage) (WriteResult, error) {
+	request, err := json.Marshal(writeRequest{Op: "write", Doc: doc})
+	if err != nil {
+		return WriteResult{}, err
+	}
+	text, err := e.call(ctx, request)
+	if err != nil {
+		return WriteResult{}, err
+	}
+	got, err := decodeAnswer(text)
+	if err != nil {
+		return WriteResult{}, err
+	}
+	if got.Markdown == nil {
+		return WriteResult{}, errors.New("mdengine: a write answered no Markdown")
+	}
+	return WriteResult{Markdown: *got.Markdown, Blocks: got.Blocks}, nil
+}
+
+// Close disposes of the idle isolates, and of each other one when its call ends. A call after it
+// answers ErrClosed.
+func (e *Engine) Close() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
+		return
+	}
+	e.closed = true
+	close(e.done)
+	for {
+		select {
+		case inst := <-e.idle:
+			inst.dispose()
+			<-e.slots
+		default:
+			return
+		}
+	}
+}
+
+type readRequest struct {
+	Op       string     `json:"op"`
+	Markdown string     `json:"markdown"`
+	Policy   ReadPolicy `json:"policy"`
+	Syntax   bool       `json:"syntax,omitempty"`
+}
+
+type writeRequest struct {
+	Op  string          `json:"op"`
+	Doc json.RawMessage `json:"doc"`
+}
+
+// answer is any answer of the engine (packages/proof-editor/src/engine-host.ts, EngineAnswer).
+type answer struct {
+	Doc      json.RawMessage `json:"doc"`
+	Markdown *string         `json:"markdown"`
+	Blocks   []BlockSpan     `json:"blocks"`
+	Syntax   *SyntaxNode     `json:"syntax"`
+	Refusal  *Refusal        `json:"refusal"`
+	Error    *ScriptError    `json:"error"`
+}
+
+// decodeAnswer reads the engine's answer, or the refusal or the error it answers.
+func decodeAnswer(text string) (answer, error) {
+	var got answer
+	if err := json.Unmarshal([]byte(text), &got); err != nil {
+		return answer{}, fmt.Errorf("mdengine: the engine answered no JSON: %w", err)
+	}
+	switch {
+	case got.Refusal != nil:
+		return answer{}, got.Refusal
+	case got.Error != nil:
+		return answer{}, got.Error
+	}
+	return got, nil
+}
+
+// call runs one request in an isolate and answers the engine's answer. An isolate whose call
+// failed is disposed of rather than kept: a call stopped at a limit leaves the engine's state
+// where it stopped, and a throw out of the engine is a defect.
+func (e *Engine) call(ctx context.Context, request []byte) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	inst, err := e.acquire(ctx)
+	if err != nil {
+		return "", err
+	}
+	e.mu.Lock()
+	schema, version := e.schema, e.version
+	e.mu.Unlock()
+	if inst.version != version {
+		if err := e.install(inst, schema); err != nil {
+			e.release(inst, true)
+			return "", err
+		}
+		inst.version = version
+	}
+	text, err := inst.run(ctx, e.config.CPULimit, request)
+	e.release(inst, err != nil)
+	return text, err
+}
+
+// acquire takes an idle isolate, or makes one where fewer than Config.Instances exist, or waits
+// for one.
+func (e *Engine) acquire(ctx context.Context) (*instance, error) {
+	select {
+	case <-e.done:
+		return nil, ErrClosed
+	case inst := <-e.idle:
+		return inst, nil
+	default:
+	}
+	select {
+	case <-e.done:
+		return nil, ErrClosed
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case inst := <-e.idle:
+		return inst, nil
+	case e.slots <- struct{}{}:
+		inst, err := e.newInstance()
+		if err != nil {
+			<-e.slots
+			return nil, err
+		}
+		return inst, nil
+	}
+}
+
+// release hands inst back to the pool, or disposes of it where it is broken or the engine closed.
+func (e *Engine) release(inst *instance, broken bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if broken || e.closed {
+		inst.dispose()
+		<-e.slots
+		return
+	}
+	e.idle <- inst
+}
+
+// instance is one isolate that has loaded the bundle.
+type instance struct {
+	iso *v8.Isolate
+	ctx *v8.Context
+	// engine is the bundle's `dispatchEngine`, and installFn, readyFn and callFn its members.
+	engine                     *v8.Object
+	installFn, readyFn, callFn *v8.Function
+	// script is the bundle as this isolate compiled it, whose code cache the engine keeps.
+	script  *v8.UnboundScript
+	version int
+}
+
+// newInstance makes an isolate, loads the bundle into it through the code cache once one exists,
+// and installs the block schema installed last.
+func (e *Engine) newInstance() (*instance, error) {
+	e.mu.Lock()
+	cache, schema, version := e.cache, e.schema, e.version
+	e.mu.Unlock()
+
+	iso := v8.NewIsolate(v8.WithResourceConstraints(0, e.config.HeapLimit))
+	inst := &instance{iso: iso, ctx: v8.NewContext(iso)}
+	err := inst.load(cache)
+	if err == nil && schema != nil {
+		err = e.install(inst, schema)
+	}
+	if err != nil {
+		inst.dispose()
+		return nil, err
+	}
+	inst.version = version
+	return inst, nil
+}
+
+// install installs schema into inst, and keeps inst's code cache where no isolate has yet once its
+// engine is built, so the cache holds the functions the build compiled.
+func (e *Engine) install(inst *instance, schema []byte) error {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	watch := startWatchdog(context.Background(), inst.iso, e.config.CPULimit)
+	err := inst.install(schema)
+	if stopped := watch.stop(); stopped != nil {
+		return stopped
+	}
+	if err != nil {
+		if errors.Is(err, v8.ErrHeapLimitReached) {
+			return fmt.Errorf("%w: %w", ErrMemoryLimit, err)
+		}
+		return err
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.cache == nil {
+		if cache := inst.script.CreateCodeCache(); !cache.Rejected && len(cache.Bytes) > 0 {
+			e.cache = cache
+		}
+	}
+	return nil
+}
+
+// load compiles the bundle, through cache where it is not nil, and runs it.
+func (inst *instance) load(cache *v8.CompilerCachedData) error {
+	options := v8.CompileOptions{}
+	if cache != nil {
+		// A copy: V8 writes whether it rejected the cache into the struct.
+		options.CachedData = &v8.CompilerCachedData{Bytes: cache.Bytes}
+	}
+	script, err := inst.iso.CompileUnboundScript(bundle, "engine.js", options)
+	if err != nil {
+		return fmt.Errorf("mdengine: compiling the bundle: %w", err)
+	}
+	inst.script = script
+	loaded, err := script.Run(inst.ctx)
+	if err != nil {
+		return fmt.Errorf("mdengine: loading the bundle: %w", err)
+	}
+	loaded.Release()
+	return inst.bind()
+}
+
+// bind finds `dispatchEngine` and its members.
+func (inst *instance) bind() error {
+	value, err := inst.ctx.Global().Get("dispatchEngine")
+	if err != nil {
+		return fmt.Errorf("mdengine: the bundle set no dispatchEngine: %w", err)
+	}
+	inst.engine, err = value.AsObject()
+	if err != nil {
+		return fmt.Errorf("mdengine: dispatchEngine is no object: %w", err)
+	}
+	member := func(name string) (*v8.Function, error) {
+		value, err := inst.engine.Get(name)
+		if err != nil {
+			return nil, err
+		}
+		fn, err := value.AsFunction()
+		if err != nil {
+			return nil, fmt.Errorf("mdengine: dispatchEngine.%s is no function: %w", name, err)
+		}
+		return fn, nil
+	}
+	if inst.installFn, err = member("install"); err != nil {
+		return err
+	}
+	if inst.readyFn, err = member("ready"); err != nil {
+		return err
+	}
+	inst.callFn, err = member("call")
+	return err
+}
+
+// install installs schema, runs the microtasks that build the engine, and checks it is built.
+func (inst *instance) install(schema []byte) error {
+	arg, err := v8.NewValue(inst.iso, string(schema))
+	if err != nil {
+		return err
+	}
+	defer arg.Release()
+	done, err := inst.installFn.Call(inst.engine, arg)
+	if err != nil {
+		return fmt.Errorf("mdengine: installing the block schema: %w", err)
+	}
+	done.Release()
+	inst.ctx.PerformMicrotaskCheckpoint()
+	ready, err := inst.readyFn.Call(inst.engine)
+	if err != nil {
+		return fmt.Errorf("mdengine: building the engine: %w", err)
+	}
+	defer ready.Release()
+	if !ready.Boolean() {
+		return errors.New("mdengine: the engine was not built once its microtasks ran")
+	}
+	return nil
+}
+
+// run calls the engine with request on this goroutine's thread, held for the call, under the
+// limits: the watchdog stops the call once the thread's CPU time passes limit or ctx ends, and V8
+// stops it once the heap passes the isolate's limit.
+func (inst *instance) run(ctx context.Context, limit time.Duration, request []byte) (string, error) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	arg, err := v8.NewValue(inst.iso, string(request))
+	if err != nil {
+		return "", err
+	}
+	defer arg.Release()
+	watch := startWatchdog(ctx, inst.iso, limit)
+	result, err := inst.callFn.Call(inst.engine, arg)
+	if stopped := watch.stop(); stopped != nil {
+		if result != nil {
+			result.Release()
+		}
+		return "", stopped
+	}
+	if err != nil {
+		if errors.Is(err, v8.ErrHeapLimitReached) {
+			return "", fmt.Errorf("%w: %w", ErrMemoryLimit, err)
+		}
+		return "", fmt.Errorf("mdengine: the engine threw: %w", err)
+	}
+	defer result.Release()
+	return result.String(), nil
+}
+
+func (inst *instance) dispose() {
+	inst.ctx.Close()
+	inst.iso.Dispose()
+}
+
+// watchdog stops one call: it terminates the isolate's JavaScript once the calling thread's CPU
+// time passes the limit, or once the call's context ends, and never after the call returned.
+type watchdog struct {
+	mu      sync.Mutex
+	running bool
+	cause   error
+	timer   *time.Timer
+	release func() bool
+}
+
+// startWatchdog watches the call about to run on this thread, which the caller holds.
+func startWatchdog(ctx context.Context, iso *v8.Isolate, limit time.Duration) *watchdog {
+	spent := threadCPUTime()
+	w := &watchdog{running: true}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	// The CPU time cannot pass the limit before as much wall time has passed, so the watchdog
+	// reads the clock then, and again as late as the time left allows.
+	w.timer = time.AfterFunc(limit, func() {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if !w.running {
+			return
+		}
+		if used := spent(); used < limit {
+			w.timer.Reset(limit - used)
+			return
+		}
+		w.stopLocked(iso, ErrCPULimit)
+	})
+	w.release = context.AfterFunc(ctx, func() {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if w.running {
+			w.stopLocked(iso, ctx.Err())
+		}
+	})
+	return w
+}
+
+func (w *watchdog) stopLocked(iso *v8.Isolate, cause error) {
+	if w.cause == nil {
+		w.cause = cause
+		iso.TerminateExecution()
+	}
+}
+
+// stop ends the watch, and answers why it stopped the call, or nil.
+func (w *watchdog) stop() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.running = false
+	w.timer.Stop()
+	w.release()
+	return w.cause
+}

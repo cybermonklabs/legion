@@ -56,6 +56,8 @@ jobs:
         with:
           persist-credentials: false
 
+      # why: .github/ci-notes/ci.md#one-clang-for-every-markdown-engine-build
+      - uses: ./.github/actions/install-llvm
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -291,6 +293,7 @@ jobs:
         with:
           persist-credentials: false
 
+      - uses: ./.github/actions/install-llvm
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -446,6 +449,7 @@ jobs:
         with:
           persist-credentials: false
 
+      - uses: ./.github/actions/install-llvm
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -589,6 +593,7 @@ jobs:
         with:
           persist-credentials: false
 
+      - uses: ./.github/actions/install-llvm
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -677,6 +682,10 @@ jobs:
       # key of every object), so rule 17 of check-workflow-files.sh holds this step's go-version-file,
       # go-version, go-download-base-url and architecture to that job's, before each step the two
       # jobs pair.
+      # The binaries job's toolchain, at the same path: go keys each cgo object on its compiler.
+      - uses: ./.github/actions/install-llvm
+        with:
+          export-go-env: 'false'
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -703,7 +712,8 @@ jobs:
       - name: Build the binaries the browser suite runs, as the binaries job does
         run: |
           mkdir -p "$RUNNER_TEMP/dispatch-e2e-bin"
-          CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/" ./cmd/dispatch ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed ./internal/testnats/cmd/natsd
+          CGO_ENABLED=1 CC=/tmp/legion-llvm/bin/clang CXX=/tmp/legion-llvm/bin/clang++ CGO_CXXFLAGS='-O2 -g -nostdinc++' CGO_LDFLAGS='-O2 -g -fuse-ld=lld -nostdlib++' go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/" ./cmd/dispatch
+          CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/" ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed ./internal/testnats/cmd/natsd
           CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/broker" ./cmd/cipherd
         working-directory: packages/envoy
 
@@ -909,6 +919,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
+      - uses: ./.github/actions/install-llvm
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: packages/envoy/go.mod

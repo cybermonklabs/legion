@@ -1,0 +1,252 @@
+/**
+ * The engine host (`src/engine-host.ts`) answers as the headless engine it is built over.
+ *
+ * Every file of pmdoc's corpus reads through the host to the document `createHeadlessProof`'s own
+ * parse builds, with ids minted and with none, and that document writes through the host to the
+ * bytes `serializeMarkdown` writes, so tracking where each block stands changes nothing the writer
+ * writes. Each answer's blocks lie inside the Markdown in document order, a read's for the blocks
+ * that hold a place in it, a write's for every block of the document.
+ *
+ * A read's blocks cut the Markdown at each block's mdast range, in UTF-8 bytes, in a list inside a
+ * quote inside a typed block. A write's block of a nested list item's paragraph begins after the
+ * item's `- `. A strict read of a typed block the schema does not know answers its refusal, and a
+ * paragraph line that opens like a leaf directive answers the line the reader names.
+ */
+
+import { expect, test } from "bun:test";
+import { readdirSync, readFileSync } from "node:fs";
+import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
+import type { DocumentJSON } from "../src/document-json.js";
+import { type BlockSpan, createEngineHost, type EngineAnswer } from "../src/engine-host.js";
+import { BLOCK_ID_ATTR, createHeadlessProof } from "../src/lib-headless.js";
+import { serverBlockSchema } from "./block-schema-fixture.js";
+
+const corpus = new URL("../../envoy/internal/dispatch/pmdoc/testdata/corpus/", import.meta.url);
+
+const strict = {
+  softBreaks: "space",
+  rawHtml: "refuse",
+  typedBlocks: "strict",
+  mintIds: false,
+} as const;
+
+/** `json` with each block id replaced by the order in which it first appears, so two readings that
+ *  mint ids compare. */
+function ordinalIds(json: unknown): unknown {
+  const ordinals = new Map<unknown, string>();
+  return JSON.parse(JSON.stringify(json), (key, value) => {
+    if (key !== BLOCK_ID_ATTR || value === null) return value;
+    if (!ordinals.has(value)) ordinals.set(value, `id-${ordinals.size + 1}`);
+    return ordinals.get(value);
+  });
+}
+
+/** The paths of `doc`'s block nodes, in document order. */
+function blockPaths(doc: ProseMirrorNode): number[][] {
+  const paths: number[][] = [];
+  const visit = (node: ProseMirrorNode, path: number[]) => {
+    node.forEach((child, _offset, index) => {
+      if (!child.isBlock) return;
+      paths.push([...path, index]);
+      if (!child.isTextblock) visit(child, [...path, index]);
+    });
+  };
+  visit(doc, []);
+  return paths;
+}
+
+function expectWithin(blocks: readonly BlockSpan[], markdown: string): void {
+  const length = Buffer.byteLength(markdown);
+  for (const { from, to } of blocks) {
+    expect(from).toBeGreaterThanOrEqual(0);
+    expect(to).toBeGreaterThanOrEqual(from);
+    expect(to).toBeLessThanOrEqual(length);
+  }
+}
+
+function answered<Key extends string>(
+  answer: EngineAnswer,
+  key: Key
+): Extract<EngineAnswer, Record<Key, unknown>> {
+  if (!(key in answer)) throw new Error(`expected ${key}, got ${JSON.stringify(answer)}`);
+  return answer as Extract<EngineAnswer, Record<Key, unknown>>;
+}
+
+/** The text of `markdown` that `span` cuts, by its UTF-8 byte offsets. */
+function cut(markdown: string, span: BlockSpan | undefined): string | undefined {
+  return span && Buffer.from(markdown).subarray(span.from, span.to).toString();
+}
+
+function spanAt(blocks: readonly BlockSpan[], path: number[]): BlockSpan | undefined {
+  return blocks.find((span) => span.path.join() === path.join());
+}
+
+test("every corpus file reads to the engine's document and writes to its bytes", async () => {
+  const host = createEngineHost(serverBlockSchema);
+  await host.ready;
+  const minting = await createHeadlessProof({ blockSchema: serverBlockSchema });
+  const keeping = await createHeadlessProof({ blockSchema: serverBlockSchema, blockId: null });
+  const files = readdirSync(corpus).filter((file) => file.endsWith(".md"));
+  expect(files.length).toBeGreaterThan(200);
+  for (const file of files.sort()) {
+    const markdown = readFileSync(new URL(file, corpus), "utf8");
+    const doc = keeping.parseMarkdown(markdown);
+
+    const kept = answered(host.call({ op: "read", markdown, policy: strict }), "doc");
+    expect({ file, doc: kept.doc }).toEqual({ file, doc: doc.toJSON() });
+    expectWithin(kept.blocks, markdown);
+    const paths = blockPaths(doc).map((path) => path.join());
+    const read = kept.blocks.map((span) => span.path.join());
+    expect(read.every((path) => paths.includes(path))).toBe(true);
+    expect(read).toEqual(paths.filter((path) => read.includes(path)));
+
+    const mintedDoc = minting.parseMarkdown(markdown);
+    const minted = answered(
+      host.call({ op: "read", markdown, policy: { ...strict, mintIds: true } }),
+      "doc"
+    );
+    expect({ file, doc: ordinalIds(minted.doc) }).toEqual({
+      file,
+      doc: ordinalIds(mintedDoc.toJSON()),
+    });
+
+    // A typed block is written with its id, so the document written is one with ids minted.
+    const written = answered(host.call({ op: "write", doc: mintedDoc.toJSON() }), "markdown");
+    const expected = minting.serializeMarkdown(mintedDoc);
+    expect({ file, markdown: written.markdown }).toEqual({ file, markdown: expected });
+    expect(written.blocks.map((span) => span.path.join())).toEqual(
+      blockPaths(mintedDoc).map((path) => path.join())
+    );
+    expectWithin(written.blocks, expected);
+  }
+});
+
+test("a read's blocks cut the markdown at each block's mdast range", async () => {
+  const host = createEngineHost(serverBlockSchema);
+  await host.ready;
+  const markdown = [
+    "Before é.",
+    "",
+    ':::callout{kind="note" title="Notes"}',
+    "> - one 🎉",
+    "> - two",
+    ">",
+    ">   more",
+    ":::",
+    "",
+  ].join("\n");
+  const answer = answered(host.call({ op: "read", markdown, policy: strict }), "doc");
+  const { blocks } = answer;
+  expect(cut(markdown, spanAt(blocks, [0]))).toBe("Before é.");
+  expect(cut(markdown, spanAt(blocks, [1]))).toBe(
+    ':::callout{kind="note" title="Notes"}\n> - one 🎉\n> - two\n>\n>   more\n:::'
+  );
+  expect(cut(markdown, spanAt(blocks, [1, 0]))).toBe("> - one 🎉\n> - two\n>\n>   more");
+  expect(cut(markdown, spanAt(blocks, [1, 0, 0]))).toBe("- one 🎉\n> - two\n>\n>   more");
+  expect(cut(markdown, spanAt(blocks, [1, 0, 0, 0]))).toBe("- one 🎉");
+  expect(cut(markdown, spanAt(blocks, [1, 0, 0, 0, 0]))).toBe("one 🎉");
+  expect(cut(markdown, spanAt(blocks, [1, 0, 0, 1]))).toBe("- two\n>\n>   more");
+  expect(cut(markdown, spanAt(blocks, [1, 0, 0, 1, 1]))).toBe("more");
+
+  const syntax = answered(
+    host.call({ op: "read", markdown, policy: strict, syntax: true }),
+    "doc"
+  ).syntax;
+  expect(syntax).toMatchObject({ type: "root", from: 0, to: Buffer.byteLength(markdown) });
+});
+
+test("a write's block of a nested list item's paragraph begins after its marker", async () => {
+  const host = createEngineHost(serverBlockSchema);
+  await host.ready;
+  const keeping = await createHeadlessProof({ blockSchema: serverBlockSchema, blockId: null });
+  const doc = keeping.parseMarkdown("- outer\n\n  - inner é\n  - [ ] task\n\n> quoted\n");
+  const { markdown, blocks } = answered(host.call({ op: "write", doc: doc.toJSON() }), "markdown");
+  // The writer writes a bullet list with `*`.
+  expect(markdown).toBe("* outer\n\n  * inner é\n  * [ ] task\n\n> quoted\n");
+  expect(markdown).toBe(keeping.serializeMarkdown(doc));
+  // The list, its item, the item's paragraph, the sublist, its two items and their paragraphs.
+  const inner = spanAt(blocks, [0, 0, 1, 0, 0]);
+  expect(inner?.from).toBe(Buffer.byteLength("* outer\n\n  * "));
+  expect(cut(markdown, inner)).toBe("inner é");
+  expect(cut(markdown, spanAt(blocks, [0, 0, 1, 0]))).toBe("* inner é");
+  expect(cut(markdown, spanAt(blocks, [0, 0, 1]))).toBe("* inner é\n  * [ ] task");
+  expect(cut(markdown, spanAt(blocks, [0, 0, 1, 1, 0]))).toBe("task");
+  expect(cut(markdown, spanAt(blocks, [1]))).toBe("> quoted");
+  expect(cut(markdown, spanAt(blocks, [1, 0]))).toBe("quoted");
+});
+
+test("a write's blocks stand where joining a split surrogate pair leaves them", async () => {
+  const host = createEngineHost(serverBlockSchema);
+  await host.ready;
+  // U+10400 before a strong opening with U+00A0: the writer writes the letter's low half as a
+  // reference, then joins the pair into one reference of the whole letter, after it tracked the
+  // line (src/whole-character-references.ts).
+  const words = {
+    type: "paragraph",
+    content: [
+      { type: "text", text: "\u{10400}" },
+      { type: "text", text: "\u00A0text", marks: [{ type: "strong" }] },
+    ],
+  };
+  const cell = (content: DocumentJSON) => ({ type: "table_cell", content: [content] });
+  const doc = {
+    type: "doc",
+    content: [
+      {
+        type: "table",
+        content: [
+          {
+            type: "table_header_row",
+            content: ["h", "i"].map((text) => ({
+              type: "table_header",
+              content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+            })),
+          },
+          {
+            type: "table_row",
+            content: [
+              cell(words),
+              cell({ type: "paragraph", content: [{ type: "text", text: "b" }] }),
+            ],
+          },
+        ],
+      },
+    ],
+  };
+  const { markdown, blocks } = answered(host.call({ op: "write", doc }), "markdown");
+  expect(markdown).toContain("| &#x10400;**&#xA0;text** | b |");
+  expect(cut(markdown, spanAt(blocks, [0, 1, 0]))).toBe("&#x10400;**&#xA0;text**");
+  expect(cut(markdown, spanAt(blocks, [0, 1, 0, 0]))).toBe("&#x10400;**&#xA0;text**");
+  expect(cut(markdown, spanAt(blocks, [0, 1, 1]))).toBe("b");
+  expect(cut(markdown, spanAt(blocks, [0, 1]))).toBe("| &#x10400;**&#xA0;text** | b |");
+});
+
+test("a strict read the reader refuses answers the refusal", async () => {
+  const host = createEngineHost(serverBlockSchema);
+  await host.ready;
+  const unknown = answered(
+    host.call({ op: "read", markdown: ":::nothing{}\ntext\n:::\n", policy: strict }),
+    "refusal"
+  );
+  expect(unknown.refusal.message).toContain('unknown typed block "nothing"');
+  expect(unknown.refusal.line).toBeUndefined();
+
+  const leaf = answered(
+    host.call({ op: "read", markdown: "Words.\n\n::leaf\n", policy: strict }),
+    "refusal"
+  );
+  expect(leaf.refusal).toEqual({
+    message: "line 3: leaf directives (::name) are not supported",
+    line: 3,
+  });
+
+  // The same text read without the block schema's refusals is a document.
+  answered(
+    host.call({
+      op: "read",
+      markdown: ":::nothing{}\ntext\n:::\n",
+      policy: { ...strict, typedBlocks: "readOnly" },
+    }),
+    "doc"
+  );
+});

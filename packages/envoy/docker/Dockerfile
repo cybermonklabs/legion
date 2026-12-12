@@ -73,16 +73,22 @@ COPY packages/proof-editor packages/proof-editor
 COPY packages/envoy/internal/dispatch/pmdoc/schema/blocks.json packages/envoy/internal/dispatch/pmdoc/schema/blocks.json
 # The SPA build writes dist/THIRD_PARTY_NOTICES.txt with this (packages/dispatch/web/vite.config.ts).
 COPY scripts/third-party-notices.ts scripts/third-party-notices.ts
-# The stage ends with its working directory at /repo/packages/dispatch, which reaches nothing:
+# The stage ends with its working directory at /repo/packages/proof-editor, which reaches nothing:
 # every later stage copies out of it by absolute path (`COPY --from=web /repo/…`).
 WORKDIR /repo/packages/contracts
 RUN bun run gen:go
 WORKDIR /repo/packages/dispatch
 RUN bun run build:web
+# The Markdown engine envoy-dispatch runs in V8, built from this commit's editor sources: no
+# commit holds the bundle (mdengine/.gitignore), and the build stage copies it beside
+# engine_v8.go, which embeds it.
+WORKDIR /repo/packages/proof-editor
+RUN mkdir -p /repo/packages/envoy/internal/dispatch/mdengine && bun run build:engine
 
-# Go version must match go.mod.
-# ghcr.io/cybermonklabs/legion/ci, the copy of golang:1.27.3-alpine (.github/ci-images.yaml)
-FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS build
+# Go version must match go.mod. A glibc image: envoy-dispatch links V8's glibc archives through
+# cgo, and Debian 12's glibc 2.36 is the runtime stage's too, so the binary needs no newer one.
+# ghcr.io/cybermonklabs/legion/ci, the copy of golang:1.27.3-bookworm (.github/ci-images.yaml)
+FROM ghcr.io/cybermonklabs/legion/ci@sha256:dc0963f32053e4bc451d24d87e3892d42d01021b61f093e98eb95c0352bb84b0 AS build
 
 WORKDIR /src
 
@@ -92,8 +98,11 @@ WORKDIR /src
 # (sjawhar/legion#2512).
 ENV GOPROXY=https://proxy.golang.org|direct
 
-# The direct fallback uses Git, which the Alpine Go image does not include.
-RUN apk add --no-cache git
+# The one C and C++ toolchain of the repository's cgo builds, which Bazel and CI's host go builds
+# read from the same digest (.github/llvm/llvm.Dockerfile). Its ld.lld carries the libxml2 lld
+# loads, so the stage installs nothing for it.
+# ghcr.io/cybermonklabs/legion/ci, the LLVM image this repository builds (.github/ci-images.yaml)
+COPY --from=ghcr.io/cybermonklabs/legion/ci@sha256:2f987abb57ae22da01d047d767aab06223067dd94e29076ad227edfdf4b97e86 /opt/llvm /opt/llvm
 
 # The image's third-party notices: go-licenses (pinned in go-third-party-notices.sh) is built in a
 # layer of its own, before the module files, so neither a source change nor a dependency bump
@@ -112,16 +121,19 @@ COPY packages/envoy ./
 # trust the copy checked into the tree over a fresh regeneration.
 COPY --from=web /repo/packages/envoy/internal/contracts/generated.go ./internal/contracts/generated.go
 COPY --from=web /repo/packages/envoy/listenerwire/envelope_generated.go ./listenerwire/envelope_generated.go
+COPY --from=web /repo/packages/envoy/internal/dispatch/mdengine/engine.js ./internal/dispatch/mdengine/engine.js
 
 # /out/THIRD_PARTY_NOTICES, the image's /usr/share/doc/legion/THIRD_PARTY_NOTICES: the licenses of
-# the Go modules the four binaries below compile in (with the build's CGO_ENABLED and the image's
+# the Go modules the four binaries below compile in (with cgo on, which adds v8go and its V8 to
+# envoy-dispatch and only the standard library's runtime/cgo to the other three, and the image's
 # own GOARCH, which decide them), of the npm packages the SPA inlines and the typeface it ships,
 # and of the plain-words rules envoy-dispatch embeds, ce-noslop's MIT license
 # (internal/dispatch/writingcheck/plainwords/skill/LICENSE). Fails the build when a module's or a
 # package's license cannot be determined.
 COPY --from=web /repo/packages/dispatch/web/dist/THIRD_PARTY_NOTICES.txt /tmp/dispatch-web-notices
 RUN mkdir -p /out \
-    && CGO_ENABLED=0 go-third-party-notices.sh /tmp/go-notices \
+    && CGO_ENABLED=1 CC=/opt/llvm/bin/clang CXX=/opt/llvm/bin/clang++ CGO_CXXFLAGS='-O2 -g -nostdinc++' \
+      go-third-party-notices.sh /tmp/go-notices \
       ./cmd/listener ./cmd/dispatch ./cmd/cipherd ./cmd/cipher \
     && assemble-third-party-notices.sh /out/THIRD_PARTY_NOTICES \
       "Third-party software in the Legion Envoy image, with the license of each piece. Legion's own code is under the Apache License 2.0. The Debian packages the image installs carry their terms in /usr/share/doc/<package>/copyright." \
@@ -145,14 +157,17 @@ RUN if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0
     && build="-X github.com/sjawhar/envoy/internal/buildversion.commit=${LEGION_COMMIT}" \
     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
     go build -ldflags "$build" -o /out/envoy-listener ./cmd/listener \
-    && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
+    && CGO_ENABLED=1 CC=/opt/llvm/bin/clang CXX=/opt/llvm/bin/clang++ \
+      CGO_CXXFLAGS='-O2 -g -nostdinc++' CGO_LDFLAGS='-O2 -g -fuse-ld=lld -nostdlib++' \
+      GOOS=linux GOARCH=$(go env GOARCH) \
     go build -ldflags "-X main.buildCommit=${LEGION_COMMIT} $build" -o /out/envoy-dispatch ./cmd/dispatch \
     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
     go build -ldflags "-X main.buildCommit=${LEGION_COMMIT} $build" -o /out/envoy-broker ./cmd/cipherd \
     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
     go build -ldflags "$build" -o /out/agent-secrets ./cmd/cipher
 
-# Minimal runtime — static binary, no shell needed.
+# Minimal runtime: envoy-listener, envoy-broker and agent-secrets are static; envoy-dispatch
+# links glibc 2.36, libm and libgcc_s, which Debian 12 carries, and no C++ library.
 # curl is included for HEALTHCHECK and operational debugging.
 # ghcr.io/cybermonklabs/legion/ci, the copy of debian:bookworm-slim (.github/ci-images.yaml)
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3

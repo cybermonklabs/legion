@@ -1,0 +1,26 @@
+kind: Fixed
+body: |-
+  Dispatch's Markdown writers keep a strong, emphasis or strikethrough mark beside punctuation or
+  whitespace. The browser editor's writer, which saves a priority's description, wrote a strong
+  run that opens on punctuation right after a letter (`see a**!Zed** here`), a mark whose words
+  start or end with a tab, a no-break space, an ideographic space or a byte-order mark, and spaces
+  that open a paragraph before a mark as they are, so a reader took literal delimiters for the mark
+  or dropped the spaces. Go's writer, which stores a document, and the browser's strikethrough
+  wrote the same marks beside such whitespace. Each now writes the character that would keep the
+  run from opening or closing as a numeric character reference, and every shape that read back
+  before keeps its reading. No writer spells a character as a reference that a reader decodes as
+  U+FFFD, such as a vertical tab, which the headless writer wrote beside a strong or emphasis run:
+  it writes the character itself, so the text survives where the mark cannot. Both browser
+  writers write a mark held with `_` that cannot open or close where it stands with `*`, so two
+  touching marks a person typed with `_` are no longer written `__Zed___More_`, and an italic
+  letter between two letters no longer `a_b_c`, each of which read back as text. The headless
+  writer writes each strong or emphasis mark with the marker the mark holds, as the editor does,
+  so a bold typed with `_` beside one typed with `*` is no longer written `**Zed****More**`.
+  Marks that continue across a vertical tab or U+0085 stay open there, rather than closing and
+  reopening beside a character that prevents the delimiters from working. A mark whose run
+  cannot open or close there is omitted without changing its text.
+  The renderer version is now 10, so Dispatch renders a stored rendering of an earlier version
+  again when it reads it.
+time: 2026-12-10T23:40:36Z
+custom:
+  Issue: LINUX-3461

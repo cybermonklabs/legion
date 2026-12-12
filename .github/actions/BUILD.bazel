@@ -38,6 +38,7 @@ filegroup(
         "//.github/actions/install-gotestsum:all_files",
         "//.github/actions/install-helm:all_files",
         "//.github/actions/install-jj:all_files",
+        "//.github/actions/install-llvm:all_files",
         "//.github/actions/install-model-tools:all_files",
         "//.github/actions/install-omp:all_files",
         "//.github/actions/install-pulumi:all_files",

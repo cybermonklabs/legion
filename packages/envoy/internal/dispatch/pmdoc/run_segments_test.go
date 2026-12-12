@@ -5,9 +5,10 @@ import (
 	"testing"
 )
 
-// The two halves need incompatible whole-run spellings: flanking references
-// after a paired backslash, and reopened marks around a struck italic tilde.
-const noOneSpelling = "p &#126;\\\\&#97;*&#126;* a*a*~*~*~\n"
+// The two halves need incompatible whole-run spellings: flanking references after a paired
+// backslash, and an italic `x~` whose tilde is written `\~`, after which its closing `*` closes
+// before the noncharacter U+1FFFE, a letter no reference stands for, where after `&#126;` it does not.
+const noOneSpelling = "p &#126;\\\\&#97;*&#126;* *x\\~*\U0001FFFE\n"
 
 // deepestWholeSpelling is how many readers, from the first, the writing of nodes, a paragraph's
 // inline nodes, that reads back under the most of them does: its first writing and each spelling
@@ -53,7 +54,7 @@ func TestARunNoOneSpellingReadsBackIsWrittenInOneForEachSegment(t *testing.T) {
 	if _, err := ParseForWrite(rendered, nil); err != nil {
 		t.Fatalf("an upload of %q is refused: %v", rendered, err)
 	}
-	const want = "p &#126;\\\\&#97;*&#126;* a*a*~~*&#126;*~~\n"
+	const want = "p &#126;\\\\&#97;*&#126;* *x\\~*\U0001FFFE\n"
 	if rendered != want {
 		t.Errorf("Render = %q, want %q", rendered, want)
 	}
@@ -81,7 +82,7 @@ func TestAnEditBesideARunWrittenBySegmentsKeepsEveryOtherBlocksBytes(t *testing.
 		block          int
 	}{
 		{"beside the run", "Words before it, edited.\n\n" + noOneSpelling + after, 0},
-		{"inside the run", before + "p &#126;\\\\&#97;*&#126;* and a*a*~*~*~\n" + after, 1},
+		{"inside the run", before + "p &#126;\\\\&#97;*&#126;* and *x\\~*\U0001FFFE\n" + after, 1},
 	} {
 		parsed, err := Parse(edit.markdown)
 		if err != nil {

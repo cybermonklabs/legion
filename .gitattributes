@@ -10,6 +10,7 @@
 # file with an extension takes the class of its kind, and an area line takes it last.
 **/bin/*                    quality-class=shell
 packages/daemon/docker/**   quality-class=shell
+.github/llvm/ld.lld         quality-class=shell
 packages/dispatch/e2e/**    quality-class=text
 bazel/**                    quality-class=config
 

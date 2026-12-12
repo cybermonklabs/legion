@@ -533,6 +533,37 @@ filegroup(
     ],
 )
 
+# LLVM's trimmed toolchain image recipe, hashed by ci_images.recipe_sha256.
+# keep
+filegroup(
+    name = "github_llvm",
+    srcs = glob([".github/llvm/**"]),
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//.github/scripts:__pkg__",
+    ],
+)
+
+# keep
+step_test(
+    name = "llvm_image",
+    timeout = "long",
+    command = [
+        "docker",
+        "buildx",
+        "build",
+        "--file",
+        ".github/llvm/llvm.Dockerfile",
+        "--provenance=false",
+        ".github/llvm",
+    ],
+    data = [".github/llvm/llvm.Dockerfile"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
 # Native CI image builds; each caller's _steps target holds its complete recipe context.
 # keep
 step_test(

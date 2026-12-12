@@ -285,7 +285,7 @@ func AppendBlockRun(runs []BlockRun, edit BlockEdit, blocks int) []BlockRun {
 //
 // Each changed or inserted block k is rendered in context: by a renderer whose buffer holds the new
 // markdown up to the block, as a whole render's does there, so every read back of the bytes before
-// it (endsWith, closesAfterPunctuation, wwwMayFollow, endLine's line and the line before it) reads
+// it (endsWith, beforeEndingRun, wwwMayFollow, endLine's line and the line before it) reads
 // what a whole render reads; with the document's footnote labels, read from the blocks that define
 // them; with block k's other-list-marker flag, from the marker classes of the blocks before it, as
 // otherListMarkers gives it; and with a span budget that lasts. Each kept block is its old bytes,

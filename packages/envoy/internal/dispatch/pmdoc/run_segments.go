@@ -135,7 +135,8 @@ type runSegments struct {
 	// digest of its bytes, and segmentNodes the nodes of each segment read so (spellBySegment).
 	segmentReads map[segmentKey]int
 	segmentNodes map[int][]*Node
-	// rows is what each writing of the search read back as, in the order it was written.
+	// rows is what each writing of the search read back as, in the order it was written, but for a
+	// writing thrown away whole (read).
 	rows []segmentRow
 }
 
@@ -365,8 +366,11 @@ func (s *runSegments) groupKey(group int, written []byte) (key segmentKey, start
 // group whose bytes an earlier writing wrote is not read again, and neither is a run's one group
 // whose bytes whole, how far each writing read whole reads back by the digest of its bytes, holds.
 // A writing that did not put each cut's space where the cuts say answers every reader, so that the
-// run is read whole, and leaves the run never written by segments.
-func (s *runSegments) read(written []byte, spelling runSpelling, whole map[[sha256.Size]byte]int) int {
+// run is read whole, and leaves the run never written by segments. A writing the search throws
+// away whole (discarded), a final resort that costs the browser editor's engine a delimiter run
+// beside U+0085 (inlineWithEscapes), leaves its groups' readings and no row, so that no segment is
+// written in its spelling (spellBySegment).
+func (s *runSegments) read(written []byte, spelling runSpelling, discarded bool, whole map[[sha256.Size]byte]int) int {
 	if s.broken || len(s.at) != len(s.cuts) {
 		s.broken = true
 		return readBackReaderCount
@@ -412,7 +416,9 @@ func (s *runSegments) read(written []byte, spelling runSpelling, whole map[[sha2
 		row.readings[group] = index
 		least = min(least, s.readings[index].depth)
 	}
-	s.rows = append(s.rows, row)
+	if !discarded {
+		s.rows = append(s.rows, row)
+	}
 	return least
 }
 
@@ -440,7 +446,7 @@ func (r *renderer) spellBySegment(s *runSegments, from int, context inlineContex
 		if r.err != nil {
 			return false
 		}
-		if s.read(r.b.Bytes()[from:], runSpelling{}, whole); !s.broken {
+		if s.read(r.b.Bytes()[from:], runSpelling{}, false, whole); !s.broken {
 			rows = append([]segmentRow{s.rows[len(s.rows)-1]}, s.rows[:len(s.rows)-1]...)
 		}
 	}

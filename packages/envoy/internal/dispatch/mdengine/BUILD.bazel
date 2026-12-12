@@ -1,0 +1,57 @@
+load("//bazel/bun:defs.bzl", "bun_build")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# The editor's headless Markdown engine, built from this commit's proof-editor sources with the
+# pinned Bun and the workspace's install; engine_v8.go embeds it. No checkout commits it
+# (.gitignore beside this file).
+# keep
+bun_build(
+    name = "engine_js",
+    srcs = [
+        "//packages/proof-editor:scripts/build-engine-bundle.ts",
+        "//packages/proof-editor:srcs",
+    ],
+    out = "engine.js",
+    command = [
+        "bun",
+        "scripts/build-engine-bundle.ts",
+        "--out",
+        "@OUT@",
+    ],
+    directory = "packages/proof-editor",
+)
+
+go_library(
+    name = "mdengine",
+    srcs = [
+        "engine.go",
+        "engine_nocgo.go",
+        "engine_v8.go",
+        "threadclock_linux.go",
+        "threadclock_other.go",
+    ],
+    embedsrcs = [":engine_js"],  # keep
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/mdengine",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "@com_github_tommie_v8go//:v8go",
+    ] + select({
+        "@rules_go//go/platform:android": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux": [
+            "@org_golang_x_sys//unix",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+go_test(
+    name = "mdengine_test",
+    srcs = [
+        "engine_nocgo_test.go",
+        "engine_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":mdengine"],
+)

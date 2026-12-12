@@ -1,0 +1,818 @@
+/**
+ * The Markdown engine behind one seam of plain JSON requests and answers.
+ *
+ * `createEngineHost` answers requests over `createHeadlessProof` (./lib-headless.ts): a read of
+ * Markdown into a ProseMirror document, a write of a document into Markdown, and the install of a
+ * block schema. The browser calls it directly, and the Go server runs it as one bundle in V8
+ * (./engine-bundle.ts, packages/envoy/internal/dispatch/mdengine), so both sides read and write a
+ * document through one parser and one writer.
+ *
+ * Each answer also says where each block stands in the Markdown, in UTF-8 byte offsets, which is how
+ * Go indexes the text. A read takes a block's place from the mdast node the parse built it from. A
+ * write takes it from where mdast-util-to-markdown puts the block's output while it writes, never
+ * from a parse of what it wrote.
+ */
+
+import type { Node as ProseMirrorNode } from "@milkdown/prose/model";
+import { defaultHandlers, type Handle, type Info, type State } from "mdast-util-to-markdown";
+import type { BlockSchema } from "./block-schema.js";
+import { type DocumentJSON, documentFromJSON } from "./document-json.js";
+import { joinSplitReferences } from "./inline-attention.js";
+import {
+  createHeadlessProof,
+  type HeadlessProofEditor,
+  type RawHtml,
+  type SoftBreaks,
+} from "./lib-headless.js";
+import type { MarkdownParsedSpec } from "./proof-schema.js";
+
+/** How a read reads typed blocks: `'strict'` refuses what the document service refuses,
+ *  `'readOnly'` draws a refused directive as its lines, and `'none'` reads with no block schema
+ *  (`HeadlessProofOptions.readOnly` of ./lib-headless.ts says what each reads as). */
+export type TypedBlocks = "strict" | "readOnly" | "none";
+
+/** What a read reads a document as. `mintIds: false` mints no block id, so a block keeps only the
+ *  id its Markdown names. */
+export interface ReadPolicy {
+  readonly softBreaks: SoftBreaks | "inline";
+  readonly rawHtml: RawHtml;
+  readonly typedBlocks: TypedBlocks;
+  readonly mintIds: boolean;
+}
+
+export type EngineRequest =
+  | {
+      readonly op: "read";
+      readonly markdown: string;
+      readonly policy: ReadPolicy;
+      readonly syntax?: boolean;
+    }
+  | { readonly op: "write"; readonly doc: DocumentJSON }
+  | { readonly op: "install"; readonly blockSchema: BlockSchema };
+
+/** Where the block at `path` (the child indices from the document down to it) stands in the
+ *  Markdown, in UTF-8 byte offsets. */
+export interface BlockSpan {
+  readonly path: number[];
+  readonly from: number;
+  readonly to: number;
+}
+
+/** An mdast node of the tree a read's remark plugins left, with its place in UTF-8 byte offsets,
+ *  or -1 for both where the node carries no position. */
+export interface SyntaxNode {
+  type: string;
+  from: number;
+  to: number;
+  children?: SyntaxNode[];
+  [field: string]: unknown;
+}
+
+export type EngineAnswer =
+  | { readonly doc: unknown; readonly blocks: BlockSpan[]; readonly syntax?: SyntaxNode }
+  | { readonly markdown: string; readonly blocks: BlockSpan[] }
+  | Record<string, never>
+  | { readonly refusal: { readonly message: string; readonly line?: number } }
+  | { readonly error: { readonly message: string; readonly stack: string } };
+
+export interface EngineHost {
+  /** Settles once the engine is built for the block schema installed last; a call before then
+   *  answers an error. */
+  readonly ready: Promise<void>;
+  call(request: EngineRequest): EngineAnswer;
+}
+
+/** One assembly of the engine for each option set a request can name, by `assemblyKey`. A write
+ *  goes through the strict assembly that mints ids, whose schema holds every typed block. */
+const ASSEMBLIES: readonly (readonly [TypedBlocks, boolean])[] = [
+  ["strict", true],
+  ["strict", false],
+  ["readOnly", true],
+  ["readOnly", false],
+  ["none", true],
+  ["none", false],
+];
+
+function assemblyKey(typedBlocks: TypedBlocks, mintIds: boolean): string {
+  return `${typedBlocks} ${mintIds}`;
+}
+
+/**
+ * Answers engine requests for `blockSchema` until an `install` request replaces it.
+ *
+ * `createHeadlessProof` is asynchronous and a call is not, so every assembly is built as soon as a
+ * schema is installed, once, and `ready` settles when they are: through microtasks alone, so a host
+ * that runs no event loop (V8 under Go) settles it with a microtask checkpoint.
+ */
+export function createEngineHost(blockSchema: BlockSchema): EngineHost {
+  const tracer = new Tracer();
+  let assemblies: Map<string, HeadlessProofEditor> | undefined;
+  let failure: unknown;
+  let generation = 0;
+  let ready: Promise<void> = Promise.resolve();
+
+  const install = (schema: BlockSchema): void => {
+    generation += 1;
+    const built = generation;
+    assemblies = undefined;
+    failure = undefined;
+    ready = Promise.all(
+      ASSEMBLIES.map(async ([typedBlocks, mintIds]) => {
+        const engine = await createHeadlessProof({
+          blockId: mintIds ? undefined : null,
+          blockSchema: typedBlocks === "none" ? undefined : schema,
+          readOnly: typedBlocks === "readOnly",
+          wrapSpec: tracer.wrapSpec,
+          wrapHandlers: tracer.wrapHandlers,
+        });
+        return [assemblyKey(typedBlocks, mintIds), engine] as const;
+      })
+    ).then((pairs) => {
+      if (built === generation) assemblies = new Map(pairs);
+    });
+    // A failed build answers every later call; `ready` still rejects for a caller that awaits it.
+    ready.catch((error: unknown) => {
+      if (built === generation) failure = error;
+    });
+  };
+
+  const assembly = (typedBlocks: TypedBlocks, mintIds: boolean): HeadlessProofEditor => {
+    if (assemblies === undefined) {
+      if (failure !== undefined) throw failure;
+      throw new Error("the Markdown engine is not built yet: await `ready` after an install");
+    }
+    const engine = assemblies.get(assemblyKey(typedBlocks, mintIds));
+    if (engine === undefined) {
+      throw new Error(`no engine reads typed blocks as ${JSON.stringify(typedBlocks)}`);
+    }
+    return engine;
+  };
+
+  const read = (markdown: string, policy: ReadPolicy, syntax: boolean): EngineAnswer => {
+    const engine = assembly(policy.typedBlocks, policy.mintIds);
+    const trace = new ReadTrace(markdown, syntax);
+    tracer.read = trace;
+    let doc: ProseMirrorNode;
+    try {
+      // parseMarkdown's type names a document's two readings of a soft break; the parse list's
+      // soft-break step reads the live editor's `'inline'` too, and the parse passes it through.
+      doc = engine.parseMarkdown(markdown, policy.softBreaks as SoftBreaks, policy.rawHtml);
+    } catch (error) {
+      return refusalOrError(error, policy.typedBlocks === "strict" && trace.root === undefined);
+    } finally {
+      tracer.read = undefined;
+    }
+    const blocks = trace.blocks();
+    const json = doc.toJSON();
+    return trace.syntax === undefined
+      ? { doc: json, blocks }
+      : { doc: json, blocks, syntax: trace.syntax };
+  };
+
+  const write = (json: DocumentJSON): EngineAnswer => {
+    const engine = assembly("strict", true);
+    // The tolerant rebuild every reader of another reader's document uses (./document-json.ts):
+    // `Node.fromJSON` refuses attributes both readers write, such as an image's null title.
+    const doc = documentFromJSON(engine.schema, json);
+    const trace = new WriteTrace(doc);
+    tracer.write = trace;
+    let markdown: string;
+    try {
+      markdown = engine.serializeMarkdown(doc);
+    } finally {
+      tracer.write = undefined;
+    }
+    return { markdown, blocks: trace.blocks(markdown) };
+  };
+
+  install(blockSchema);
+  return {
+    get ready() {
+      return ready;
+    },
+    call(request) {
+      const op: unknown = request.op;
+      try {
+        switch (request.op) {
+          case "read":
+            return read(request.markdown, request.policy, request.syntax === true);
+          case "write":
+            return write(request.doc);
+          case "install":
+            install(request.blockSchema);
+            return {};
+          default:
+            throw new Error(`unknown engine request ${JSON.stringify(op)}`);
+        }
+      } catch (error) {
+        return errorAnswer(error);
+      }
+    },
+  };
+}
+
+function errorAnswer(error: unknown): EngineAnswer {
+  if (error instanceof Error) {
+    return { error: { message: error.message, stack: error.stack ?? "" } };
+  }
+  return { error: { message: String(error), stack: "" } };
+}
+
+/** The strict reader names the line it refuses as `line <n>: ` then the reason
+ *  (./paragraph-lines.ts). */
+const REFUSED_LINE = /^line (\d+): /;
+
+/** The strict typed-block step's refusal messages: the directive and attribute refusals
+ *  (./block-schema.ts), paragraph-line refusals (./paragraph-lines.ts), and definition and unclosed
+ *  block refusals (./strict-typed-refusals.ts). A plain Error with another message is a defect. */
+const TYPED_REFUSAL =
+  /^(?:(?:unknown )?typed block |a footnote definition inside a typed block |line \d+: )/;
+
+/**
+ * A parse's throw as the answer it gives. The parse's documented refusals (`parseMarkdown` of
+ * ./lib-headless.ts) are a source the schema has no node for, which Milkdown's parser throws as
+ * its `parserMatchError`, and the strict reader's directive refusals, which its typed-block step
+ * throws as a plain `Error` whose message is the reason, while the remark plugins run and before
+ * the document's runner does (`beforeTheDocument`). Anything else is an error: a built-in error
+ * such as a `TypeError` is a defect, not a refusal.
+ */
+function refusalOrError(error: unknown, beforeTheDocument: boolean): EngineAnswer {
+  const refused =
+    error instanceof Error &&
+    (("code" in error && error.code === "parserMatchError") ||
+      (beforeTheDocument &&
+        Object.getPrototypeOf(error) === Error.prototype &&
+        TYPED_REFUSAL.test(error.message)));
+  if (!refused) return errorAnswer(error);
+  const line = REFUSED_LINE.exec(error.message)?.[1];
+  return {
+    refusal:
+      line === undefined
+        ? { message: error.message }
+        : { message: error.message, line: Number(line) },
+  };
+}
+
+/** The key under which a write tags the mdast node a block wrote with that block's number. A
+ *  symbol survives the copies the writer's passes make with object spread
+ *  (./without-empty-texts.ts) and is no field mdast-util-to-markdown reads. */
+const BLOCK = Symbol("engine block");
+
+/** The part of an mdast node the host reads, and the tag a write gives it. */
+type MdastNode = {
+  readonly type: string;
+  readonly position?: {
+    readonly start: { readonly offset?: number };
+    readonly end: { readonly offset?: number };
+  };
+  readonly children?: readonly MdastNode[];
+  [BLOCK]?: number;
+  readonly [field: string]: unknown;
+};
+
+/** The part of Milkdown's `ParserState` the host reads: its stack, whose top element holds the
+ *  nodes built so far for the node it builds, and `toDoc`, an own property it replaces. */
+type ParserStateLike = {
+  size(): number;
+  top(): { readonly content: ProseMirrorNode[] } | undefined;
+  toDoc: () => ProseMirrorNode;
+};
+
+/** The part of Milkdown's `SerializerState` the host reads: its stack of mdast nodes. */
+type SerializerStateLike = {
+  size(): number;
+  top(): { readonly children?: MdastNode[] } | undefined;
+};
+
+type Runner = (...args: unknown[]) => unknown;
+
+/** A writer's handler with the `peek` mdast-util-to-markdown reads off it, as a handler function's
+ *  own property, where it has one: the first character it writes. */
+type PeekingHandle = Handle & { peek?: Handle };
+
+type TracedSpec = MarkdownParsedSpec & {
+  readonly toMarkdown?: { readonly runner: (...args: never[]) => void };
+};
+
+/**
+ * The wrappers every assembly's specs and writer handlers go through. They do nothing but call
+ * what they wrap unless a read or a write of this host is under way, which is then the one `read`
+ * or `write` names: a call is synchronous, so one is under way at most.
+ */
+class Tracer {
+  read: ReadTrace | undefined;
+  write: WriteTrace | undefined;
+  /** The parser states whose `toDoc` hands their document to the read under way. */
+  readonly #watched = new WeakSet<object>();
+
+  readonly wrapSpec = <Spec extends MarkdownParsedSpec>(spec: Spec): Spec => {
+    const { parseMarkdown: parse, toMarkdown: write } = spec as TracedSpec;
+    return {
+      ...spec,
+      ...(parse && { parseMarkdown: { ...parse, runner: this.#parseRunner(parse.runner) } }),
+      ...(write && { toMarkdown: { ...write, runner: this.#writeRunner(write.runner) } }),
+    } as Spec;
+  };
+
+  /** The writer's handlers with a `root` that, during a write, wraps each handler of the state it
+   *  is handed (`WriteTrace.watch`). */
+  readonly wrapHandlers = (handlers: Record<string, Handle>): Record<string, Handle> => {
+    const root = handlers.root ?? defaultHandlers.root;
+    return {
+      ...handlers,
+      root: (node, parent, state, info) => {
+        const trace = this.write;
+        if (trace === undefined) return root(node, parent, state, info);
+        trace.watch(state);
+        const written = root(node, parent, state, info);
+        trace.written = written;
+        return written;
+      },
+    };
+  };
+
+  /** A parse runner that records the block it built from its mdast node: the one node the runner
+   *  added to the top element of the parser's stack, which it left as it found it. */
+  #parseRunner(runner: (...args: never[]) => void): Runner {
+    const run = runner as Runner;
+    const tracer = this;
+    return function (this: unknown, ...args: unknown[]) {
+      const trace = tracer.read;
+      if (trace === undefined) return run.apply(this, args);
+      const state = args[0] as ParserStateLike;
+      const node = args[1] as MdastNode;
+      if (node.type === "root") {
+        trace.enterRoot(node);
+        tracer.#watchDocument(state);
+      }
+      const top = state.top();
+      const depth = state.size();
+      const count = top?.content.length ?? 0;
+      const result = run.apply(this, args);
+      if (top !== undefined && state.size() === depth && state.top() === top) {
+        const built = top.content.length === count + 1 ? top.content[count] : undefined;
+        if (built?.isBlock) trace.built.set(built, node);
+      }
+      return result;
+    };
+  }
+
+  /** Makes `state` hand the document it builds, before block ids and leaf marks rebuild it, to the
+   *  read under way: Milkdown's `ParserState.create` calls the state's own `toDoc` property. */
+  #watchDocument(state: ParserStateLike): void {
+    if (this.#watched.has(state)) return;
+    this.#watched.add(state);
+    const toDoc = state.toDoc;
+    state.toDoc = () => {
+      const doc = toDoc();
+      if (this.read !== undefined) this.read.raw = doc;
+      return doc;
+    };
+  }
+
+  /** A writer runner that tags the mdast node a block's runner wrote with the block's path. */
+  #writeRunner(runner: (...args: never[]) => void): Runner {
+    const run = runner as Runner;
+    const tracer = this;
+    return function (this: unknown, ...args: unknown[]) {
+      const trace = tracer.write;
+      const node = args[1];
+      if (trace === undefined || !isBlockNode(node)) return run.apply(this, args);
+      return trace.enter(args[0] as SerializerStateLike, node, () => run.apply(this, args));
+    };
+  }
+}
+
+/** Whether a writer runner was handed a block node: a mark's runner is handed the mark. */
+function isBlockNode(value: unknown): value is ProseMirrorNode {
+  return (
+    typeof value === "object" && value !== null && "isBlock" in value && value.isBlock === true
+  );
+}
+
+/** The UTF-8 byte offsets of UTF-16 offsets into `text`: a table of every 64th offset's, and a
+ *  scan of at most 63 code units past one. A surrogate pair takes its four bytes at its high
+ *  half, and a half standing alone the three of U+FFFD, as an encoder writes it. */
+function utf8Offsets(text: string): (index: number) => number {
+  const stride = 64;
+  const marks = new Uint32Array(Math.floor(text.length / stride) + 1);
+  let bytes = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    if (index % stride === 0) marks[index / stride] = bytes;
+    bytes += utf8Width(text, index);
+  }
+  if (text.length % stride === 0) marks[text.length / stride] = bytes;
+  return (index) => {
+    if (!(index >= 0 && index <= text.length)) {
+      throw new RangeError(`offset ${index} is outside a text of ${text.length} code units`);
+    }
+    const mark = Math.floor(index / stride);
+    let at = marks[mark] ?? 0;
+    for (let unit = mark * stride; unit < index; unit += 1) at += utf8Width(text, unit);
+    return at;
+  };
+}
+
+function utf8Width(text: string, index: number): number {
+  const unit = text.charCodeAt(index);
+  if (unit < 0x80) return 1;
+  if (unit < 0x800) return 2;
+  if (unit >= 0xd800 && unit <= 0xdbff) {
+    const low = text.charCodeAt(index + 1);
+    return low >= 0xdc00 && low <= 0xdfff ? 4 : 3;
+  }
+  if (unit >= 0xdc00 && unit <= 0xdfff) {
+    const high = text.charCodeAt(index - 1);
+    return high >= 0xd800 && high <= 0xdbff ? 0 : 3;
+  }
+  return 3;
+}
+
+/** The fields of an mdast node a syntax node carries where the node has them. */
+const SYNTAX_FIELDS = [
+  "depth",
+  "ordered",
+  "start",
+  "spread",
+  "checked",
+  "lang",
+  "meta",
+  "url",
+  "name",
+  "attributes",
+  "label",
+  "identifier",
+  "align",
+] as const;
+
+/** The node types whose `value` a syntax node carries. */
+const VALUE_TYPES: Record<string, true> = { code: true, inlineCode: true, html: true, yaml: true };
+
+/** What one read records while it parses. */
+class ReadTrace {
+  /** The mdast node each block the parse built came from. */
+  readonly built = new Map<ProseMirrorNode, MdastNode>();
+  /** The document the parse built, before block ids and leaf marks rebuild its nodes. */
+  raw: ProseMirrorNode | undefined;
+  /** The mdast tree the remark plugins left, once the document's runner is handed it. */
+  root: MdastNode | undefined;
+  syntax: SyntaxNode | undefined;
+  readonly #bytes: (index: number) => number;
+
+  constructor(
+    markdown: string,
+    readonly wantsSyntax: boolean
+  ) {
+    this.#bytes = utf8Offsets(markdown);
+  }
+
+  enterRoot(root: MdastNode): void {
+    this.root = root;
+    if (this.wantsSyntax) this.syntax = this.#syntaxOf(root);
+  }
+
+  #syntaxOf(node: MdastNode): SyntaxNode {
+    const start = node.position?.start.offset;
+    const end = node.position?.end.offset;
+    const placed = start !== undefined && end !== undefined;
+    const syntax: SyntaxNode = {
+      type: node.type,
+      from: placed ? this.#bytes(start) : -1,
+      to: placed ? this.#bytes(end) : -1,
+    };
+    for (const field of SYNTAX_FIELDS) {
+      if (node[field] !== undefined) syntax[field] = node[field];
+    }
+    if (VALUE_TYPES[node.type] === true && node.value !== undefined) syntax.value = node.value;
+    if (node.children !== undefined) {
+      syntax.children = node.children.map((child) => this.#syntaxOf(child));
+    }
+    return syntax;
+  }
+
+  /** Each block of the document built from an mdast node carrying a position, in document order.
+   *  Block ids and leaf marks change no node's place, so a path into the raw document is a path
+   *  into the answered one. */
+  blocks(): BlockSpan[] {
+    const raw = this.raw;
+    if (raw === undefined) throw new Error("the parse handed the host no document");
+    const spans: BlockSpan[] = [];
+    const visit = (node: ProseMirrorNode, path: number[]): void => {
+      node.forEach((child, _offset, index) => {
+        if (!child.isBlock) return;
+        const childPath = [...path, index];
+        const position = this.built.get(child)?.position;
+        const start = position?.start.offset;
+        const end = position?.end.offset;
+        if (start !== undefined && end !== undefined) {
+          spans.push({ path: childPath, from: this.#bytes(start), to: this.#bytes(end) });
+        }
+        if (!child.isTextblock) visit(child, childPath);
+      });
+    };
+    visit(raw, []);
+    return spans;
+  }
+}
+
+/** A ProseMirror node a writer runner is writing, and the block of the document it stands for. */
+interface Frame {
+  /** The document's node it stands for, undefined where a runner wrote one of its own. */
+  readonly source: ProseMirrorNode | undefined;
+  readonly path: number[] | undefined;
+  /** The first child of `source` a child written next may stand for. */
+  cursor: number;
+}
+
+/**
+ * Where a block's output stands in the text the writer's `root` handler wrote. Its output begins
+ * `head.length` code units before the end of line `line` (1-based), which ends with `head`, and
+ * ends `tail` code units before the end of line `lastLine`. A block's own output runs to the end of
+ * its last line (tail 0), after the container markers and indentation that open its first line: the
+ * handler's output, whose first line is `head`, is what ends that line.
+ */
+interface Placement {
+  readonly line: number;
+  readonly head: string;
+  readonly lastLine: number;
+  readonly tail: number;
+}
+
+/** A line break as mdast-util-to-markdown's position tracker counts one. */
+const LINE_ENDING = /\r?\n|\r/g;
+
+function lineBreaks(text: string): number {
+  let count = 0;
+  for (const _ of text.matchAll(LINE_ENDING)) count += 1;
+  return count;
+}
+
+function firstLine(text: string): string {
+  const end = /\r|\n/.exec(text)?.index;
+  return end === undefined ? text : text.slice(0, end);
+}
+
+/** The start and end (before its line ending) of each line of `text`. */
+function lineBounds(text: string): { readonly starts: number[]; readonly ends: number[] } {
+  const starts = [0];
+  const ends: number[] = [];
+  for (const ending of text.matchAll(LINE_ENDING)) {
+    ends.push(ending.index);
+    starts.push(ending.index + ending[0].length);
+  }
+  ends.push(text.length);
+  return { starts, ends };
+}
+
+/** What one write records while it writes `doc`. */
+class WriteTrace {
+  /** The path of each tagged block, by its number. */
+  readonly #paths: number[][] = [];
+  /** Where each tagged block's output stands, by its number. */
+  readonly #placed: (Placement | undefined)[] = [];
+  readonly #frames: Frame[] = [];
+  /** How many tables the writer's handlers are inside, whose rows and cells it writes itself. */
+  #tables = 0;
+  /** What each table cell wrote, by the cell's mdast node. */
+  readonly #cellText = new Map<object, string>();
+  /** The text the `root` handler wrote. */
+  written: string | undefined;
+
+  constructor(readonly doc: ProseMirrorNode) {}
+
+  /**
+   * Runs the runner of `node`, and tags the mdast node it wrote, the one it added to the top of
+   * the serializer's stack, with the block `node` stands for. A runner may write a node it made in
+   * place of a child (./empty-list-paragraph.ts writes a list item without its empty first
+   * paragraph, and a sublist with its first item so), so a child stands for its parent's next
+   * child that is the same node, else for the next child of its type.
+   */
+  enter(state: SerializerStateLike, node: ProseMirrorNode, run: () => unknown): unknown {
+    const parent = this.#frames.at(-1);
+    let frame: Frame = { source: undefined, path: undefined, cursor: 0 };
+    if (parent === undefined) {
+      if (node === this.doc) frame = { source: node, path: [], cursor: 0 };
+    } else if (parent.source !== undefined && parent.path !== undefined) {
+      const index = standsFor(parent, node);
+      if (index !== undefined) {
+        frame = { source: parent.source.child(index), path: [...parent.path, index], cursor: 0 };
+      }
+    }
+    const top = state.top();
+    const depth = state.size();
+    const count = top?.children?.length ?? 0;
+    this.#frames.push(frame);
+    let result: unknown;
+    try {
+      result = run();
+    } finally {
+      this.#frames.pop();
+    }
+    const children = top?.children;
+    if (
+      frame.path !== undefined &&
+      frame.path.length > 0 &&
+      state.size() === depth &&
+      state.top() === top &&
+      children?.length === count + 1
+    ) {
+      const written: MdastNode = children[count];
+      written[BLOCK] = this.#paths.length;
+      this.#paths.push(frame.path);
+    }
+    return result;
+  }
+
+  /** Wraps each handler of the writer's `state`, which mdast-util-to-markdown makes for one write,
+   *  so the handler of a tagged node places it, and records what each table cell writes. */
+  watch(state: State): void {
+    const handlers: Record<string, Handle> = state.handlers;
+    for (const [type, handle] of Object.entries(handlers)) handlers[type] = this.#placing(handle);
+    const phrasing = state.containerPhrasing;
+    state.containerPhrasing = (parent, info) => {
+      const value = phrasing.call(state, parent, info);
+      if (this.#tables > 0 && parent.type === "tableCell") this.#cellText.set(parent, value);
+      return value;
+    };
+  }
+
+  #placing(handle: Handle): Handle {
+    const peek = (handle as PeekingHandle).peek;
+    const placing: PeekingHandle = (node: MdastNode, parent, state, info: Info) => {
+      const tag = node[BLOCK];
+      if (tag === undefined || this.#tables > 0) return handle(node, parent, state, info);
+      const line = info.now.line;
+      let value: string;
+      if (node.type === "table") {
+        this.#tables += 1;
+        try {
+          value = handle(node, parent, state, info);
+        } finally {
+          this.#tables -= 1;
+        }
+        this.#placeTable(node, line, value);
+      } else {
+        value = handle(node, parent, state, info);
+      }
+      this.#placed[tag] = {
+        line,
+        head: firstLine(value),
+        lastLine: line + lineBreaks(value),
+        tail: 0,
+      };
+      return value;
+    };
+    if (peek !== undefined) placing.peek = peek;
+    return placing;
+  }
+
+  #place(node: MdastNode, placement: Placement): void {
+    const tag = node[BLOCK];
+    if (tag !== undefined) this.#placed[tag] = placement;
+  }
+
+  /**
+   * Places the rows and cells of `table`, which mdast-util-gfm-table writes itself rather than
+   * through the state's handlers, from `value`, the table it wrote from line `line` on: a line for
+   * each row, the delimiter row second, each a `|` before each cell, the cell's text between
+   * spaces, and a `|` after the last. A cell's blocks (its paragraph) take the cell's place.
+   */
+  #placeTable(table: MdastNode, line: number, value: string): void {
+    const rows = table.children ?? [];
+    const lines = value.split(LINE_ENDING);
+    if (lines.length !== rows.length + 1) {
+      throw new Error(`the writer wrote ${lines.length} lines for a table of ${rows.length} rows`);
+    }
+    rows.forEach((row, rowIndex) => {
+      const lineIndex = rowIndex === 0 ? 0 : rowIndex + 1;
+      const text = lines[lineIndex] ?? "";
+      const at = line + lineIndex;
+      this.#place(row, { line: at, head: text, lastLine: at, tail: 0 });
+      let cursor = 0;
+      for (const cell of row.children ?? []) {
+        if (text[cursor] !== "|") {
+          throw new Error(`the writer wrote no "|" before a cell at column ${cursor} of ${text}`);
+        }
+        const pipe = cursor;
+        cursor += 1;
+        while (text[cursor] === " ") cursor += 1;
+        const written = this.#cellText.get(cell) ?? "";
+        let start = Math.min(pipe + 2, cursor);
+        let end = start;
+        if (written !== "") {
+          // Back over the padding into the cell's own leading spaces, where it holds some.
+          while (!text.startsWith(written, cursor) && cursor > pipe + 1) cursor -= 1;
+          if (!text.startsWith(written, cursor)) {
+            throw new Error(`the writer's row ${text} does not hold its cell ${written}`);
+          }
+          start = cursor;
+          end = cursor + written.length;
+          cursor = end;
+          while (text[cursor] === " ") cursor += 1;
+        }
+        const placement = {
+          line: at,
+          head: text.slice(start),
+          lastLine: at,
+          tail: text.length - end,
+        };
+        this.#place(cell, placement);
+        for (const block of cell.children ?? []) this.#place(block, placement);
+      }
+    });
+  }
+
+  /**
+   * Every block of the document, in document order, with where it stands in `markdown`, which the
+   * writer made of the text its `root` handler wrote: with a final line ending, and each split
+   * surrogate pair's reference joined (`remarkWholeCharacterReferences`), which changes no line.
+   * A block that wrote nothing of its own (an empty first paragraph a list item writes without, an
+   * empty table row) stands empty where its next sibling begins, else where its previous sibling
+   * ends, else where its parent begins.
+   */
+  blocks(markdown: string): BlockSpan[] {
+    const written = this.written;
+    if (written === undefined) throw new Error("the writer wrote no document the host saw");
+    const before = lineBounds(written);
+    const after = lineBounds(markdown);
+    const bytes = utf8Offsets(markdown);
+    const writtenLine = (line: number) =>
+      written.slice(before.starts[line - 1], before.ends[line - 1]);
+    // The byte offset in `markdown` of the point `fromLineEnd` code units before the end of line
+    // `line` of the written text. Where joining a pair changed the line, the join of the line up
+    // to that point says where it went: no pair spans a block's start or a cell's edge, which a
+    // container marker, a space or a `|` stands beside.
+    const offset = (line: number, fromLineEnd: number): number => {
+      if (line < 1 || line > before.ends.length || line > after.ends.length) {
+        throw new Error(`the writer tracked line ${line} of a text of ${before.ends.length} lines`);
+      }
+      const tracked = writtenLine(line);
+      const final = markdown.slice(after.starts[line - 1], after.ends[line - 1]);
+      let column = tracked.length - fromLineEnd;
+      if (tracked !== final) {
+        if (joinSplitReferences(tracked) !== final) {
+          throw new Error(`the writer's line ${line} is not the line it tracked`);
+        }
+        column = joinSplitReferences(tracked.slice(0, column)).length;
+      }
+      return bytes((after.starts[line - 1] ?? 0) + column);
+    };
+    const spans = new Map<string, { from: number; to: number }>();
+    this.#placed.forEach((placement, tag) => {
+      if (placement === undefined) return;
+      if (!writtenLine(placement.line).endsWith(placement.head)) {
+        throw new Error(`the writer's line ${placement.line} does not end with its block's text`);
+      }
+      spans.set(this.#paths[tag]?.join(",") ?? "", {
+        from: offset(placement.line, placement.head.length),
+        to: offset(placement.lastLine, placement.tail),
+      });
+    });
+
+    const out: BlockSpan[] = [];
+    const visit = (node: ProseMirrorNode, path: number[], at: { from: number }): void => {
+      const children: { node: ProseMirrorNode; path: number[] }[] = [];
+      node.forEach((child, _offset, index) => {
+        if (child.isBlock) children.push({ node: child, path: [...path, index] });
+      });
+      const direct = children.map((child) => spans.get(child.path.join(",")));
+      let previous: { from: number; to: number } | undefined;
+      children.forEach((child, index) => {
+        let span = direct[index];
+        if (span === undefined) {
+          const next = direct.slice(index + 1).find((later) => later !== undefined);
+          const place = next?.from ?? previous?.to ?? at.from;
+          span = { from: place, to: place };
+        }
+        out.push({ path: child.path, ...span });
+        previous = span;
+        if (!child.node.isTextblock) visit(child.node, child.path, span);
+      });
+    };
+    visit(this.doc, [], { from: 0 });
+    return out;
+  }
+}
+
+/** The index of the child of `parent`'s document node that `node`, written under it, stands for. */
+function standsFor(parent: Frame, node: ProseMirrorNode): number | undefined {
+  const source = parent.source;
+  if (source === undefined) return undefined;
+  let index: number | undefined;
+  for (let child = parent.cursor; child < source.childCount; child += 1) {
+    if (source.child(child) === node) {
+      index = child;
+      break;
+    }
+  }
+  if (index === undefined) {
+    for (let child = parent.cursor; child < source.childCount; child += 1) {
+      if (source.child(child).type === node.type) {
+        index = child;
+        break;
+      }
+    }
+  }
+  if (index !== undefined) parent.cursor = index + 1;
+  return index;
+}

@@ -1,0 +1,34 @@
+diff --git a/BUILD.bazel b/BUILD.bazel
+new file mode 100644
+--- /dev/null
++++ b/BUILD.bazel
+@@ -0,0 +1,29 @@
++load("@io_bazel_rules_go//go:def.bzl", "go_library")
++load("@rules_cc//cc:defs.bzl", "cc_library")
++
++# The static archives cgo.go's `#cgo LDFLAGS` link with -L${SRCDIR} and -l: V8 in four parts and
++# the Chromium libc++, libc++abi and compiler-rt builtins V8 is built with. -L names a directory a
++# sandboxed link does not hold, so they are this library's srcs, which makes them inputs of every
++# link that holds v8go. The four V8 parts refer to one another, which cgo.go's --start-group
++# answers for ld.bfd; lld, the linker of Bazel's toolchain (bazel/llvm.bzl), resolves such
++# references in any order. Gazelle writes no rule here (MODULE.bazel).
++cc_library(
++    name = "v8",
++    srcs = glob(["*.a"]),
++    linkopts = [
++        "-pthread",
++        "-ldl",
++    ],
++)
++
++go_library(
++    name = "linux_amd64",
++    srcs = [
++        "cgo.go",
++        "vendor.go",
++    ],
++    cdeps = [":v8"],
++    cgo = True,
++    importpath = "github.com/tommie/v8go/deps/linux_amd64",
++    visibility = ["//visibility:public"],
++)

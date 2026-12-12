@@ -1679,10 +1679,7 @@
       ],
       "reading": [
         {
-          "text": "  "
-        },
-        {
-          "text": "Zed",
+          "text": "  Zed",
           "marked": true
         }
       ],
@@ -1690,27 +1687,27 @@
       "rows": [
         {
           "mark": "proofAuthored",
-          "markdown": "&#x20; <span data-proof=\"authored\" data-by=\"human:alice\">Zed</span>\n"
+          "markdown": "<span data-proof=\"authored\" data-by=\"human:alice\">&#x20; Zed</span>\n"
         },
         {
           "mark": "proofFlagged",
-          "markdown": "&#x20; <span data-proof=\"flagged\" data-id=\"f1\" data-by=\"human:alice\">Zed</span>\n"
+          "markdown": "<span data-proof=\"flagged\" data-id=\"f1\" data-by=\"human:alice\">&#x20; Zed</span>\n"
         },
         {
           "mark": "proofApproved",
-          "markdown": "&#x20; <span data-proof=\"approved\" data-id=\"p1\" data-by=\"human:alice\">Zed</span>\n"
+          "markdown": "<span data-proof=\"approved\" data-id=\"p1\" data-by=\"human:alice\">&#x20; Zed</span>\n"
         },
         {
           "mark": "proofComment",
-          "markdown": "&#x20; <span data-proof=\"comment\" data-id=\"c1\" data-by=\"human:alice\">Zed</span>\n"
+          "markdown": "<span data-proof=\"comment\" data-id=\"c1\" data-by=\"human:alice\">&#x20; Zed</span>\n"
         },
         {
           "mark": "proofSuggestion",
-          "markdown": "&#x20; <span data-proof=\"suggestion\" data-id=\"s1\" data-by=\"human:alice\" data-kind=\"replace\">Zed</span>\n"
+          "markdown": "<span data-proof=\"suggestion\" data-id=\"s1\" data-by=\"human:alice\" data-kind=\"replace\">&#x20; Zed</span>\n"
         },
         {
           "mark": "dispatchAsk",
-          "markdown": "&#x20; <span data-dispatch=\"ask\" data-id=\"a1\" data-by=\"human:alice\">Zed</span>\n"
+          "markdown": "<span data-dispatch=\"ask\" data-id=\"a1\" data-by=\"human:alice\">&#x20; Zed</span>\n"
         }
       ]
     }
@@ -8591,7 +8588,7 @@
           }
         ]
       },
-      "rendered_by_milkdown": "&#x20; Zed\n\n&#x20; <span data-proof=\"authored\" data-by=\"human:alice\">Zed</span>\n\n&#x20; <span data-proof=\"flagged\" data-id=\"f1\" data-by=\"human:alice\">Zed</span>\n\n&#x20; <span data-proof=\"approved\" data-id=\"p1\" data-by=\"human:alice\">Zed</span>\n\n&#x20; <span data-proof=\"comment\" data-id=\"c1\" data-by=\"human:alice\">Zed</span>\n\n&#x20; <span data-proof=\"suggestion\" data-id=\"s1\" data-by=\"human:alice\" data-kind=\"replace\">Zed</span>\n\n&#x20; <span data-dispatch=\"ask\" data-id=\"a1\" data-by=\"human:alice\">Zed</span>\n"
+      "rendered_by_milkdown": "&#x20; Zed\n\n<span data-proof=\"authored\" data-by=\"human:alice\">&#x20; Zed</span>\n\n<span data-proof=\"flagged\" data-id=\"f1\" data-by=\"human:alice\">&#x20; Zed</span>\n\n<span data-proof=\"approved\" data-id=\"p1\" data-by=\"human:alice\">&#x20; Zed</span>\n\n<span data-proof=\"comment\" data-id=\"c1\" data-by=\"human:alice\">&#x20; Zed</span>\n\n<span data-proof=\"suggestion\" data-id=\"s1\" data-by=\"human:alice\" data-kind=\"replace\">&#x20; Zed</span>\n\n<span data-dispatch=\"ask\" data-id=\"a1\" data-by=\"human:alice\">&#x20; Zed</span>\n"
     },
     {
       "name": "span-escape-plain-marked",
