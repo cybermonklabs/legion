@@ -12,85 +12,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg/claimseed"
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
-
-// bloatedClaimColumns are the columns the bloated seed writes of each claim.
-const bloatedClaimColumns = `token, project, tree, issue, role, generation, session, session_file, state, failure,
-	launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by`
-
-// bloatedVisible writes the claims INFRA's legion_infra.claims held on 2026-12-12: 18,642 claims of
-// project infra on 3,729 issues of five roles each (INFRA-1 to INFRA-3729), those of each issue
-// whose number ends in 00 to 17 live (3,415 claims; production counted 18,642 rows and a live
-// share of about 18% on 2026-12-04), half of those suspended and the rest idle, working or
-// launching (IdlePods' 342 candidates; production's read answered 336). The trees: INFRA-1 holds
-// INFRA-1 to INFRA-800 (4,000 claims), then four trees of 300 issues, fifteen of 80 and the rest of
-// 13. Each root and each issue whose number ends in 7 has an architect, so a tree holds the root's
-// architect and its children's. Each failure is padded to 896 characters, so a page holds about
-// six claims, as production's pg_class said, 18,099 rows in 2,624 pages, after the claims_reads
-// migration rewrote the table. Then claims is analyzed, as that migration's last statement did.
-var bloatedVisible = withoutAutovacuum + ";\n" + `insert into claims (` + bloatedClaimColumns + `)
-select format('legion-infra-infra-%s-%s', i, role), 'infra', 'INFRA-' || root, 'INFRA-' || i, role, 1, 'ses-' || n, '',
-	case when not live then 'retired' when i % 2 = 0 then 'suspended'
-		else (array['idle', 'idle', 'idle', 'working', 'launching'])[n % 5 + 1] end,
-	repeat(md5(n::text), 28), 0, 0, 0, 0, case when live and i % 2 = 0 then 'operator' else '' end
-from generate_series(0, 18641) as n,
-	lateral (select n / 5 + 1 as i) as a,
-	lateral (select case when i <= 800 then 1
-			when i <= 2000 then 801 + (i - 801) / 300 * 300
-			when i <= 3200 then 2001 + (i - 2001) / 80 * 80
-			else 3201 + (i - 3201) / 13 * 13 end as root,
-		i % 100 < 18 as live) as b,
-	lateral (select case when n % 5 = 0 and (i = root or i % 10 = 7) then 'architect'
-		else (array['merger', 'planner', 'implementer', 'tester', 'reviewer'])[n % 5 + 1] end as role) as c;
-insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
-select distinct issue, tree, 'INFRA', 'issue', 'implementing', 1, 'in_progress', lpad(substr(issue, 7), 8, '0'), 0 from claims;
-analyze claims;
-analyze issues`
-
-const (
-	// bloatedRounds is the rounds the dead rows are written in (bloatedRound).
-	bloatedRounds = 20
-	// bloatedCopies is the dead copies each live claim gets, each off its page: with the old version
-	// each claim's own write leaves, claims_live holds fifteen entries for each live claim, as
-	// production's held about fourteen (44,767 read a scan for 3,148 fetched, pg_stat_user_indexes
-	// from 11:11:23Z to 11:16:23Z on 2026-12-12).
-	bloatedCopies = 13
-	// bloatedBulk is the dead rows of the key INFRA-0, which no read names, that make the heap 34
-	// times the pages pg_class counts: production's was 159 times, 417,000 pages to 2,624.
-	bloatedBulk = 1630000
-)
-
-// bloatedRound is round r (0 to bloatedRounds-1) of the dead rows: copy r+1 of each live claim
-// where r is below bloatedCopies, and every bloatedRounds-th of bulk dead rows from r+1, in one
-// insert whose rows are ordered by a digest of their tokens, so the copies stand apart among the
-// bulk; then a write of each claim whose token falls in round r's bucket, which moves its live
-// version off its page. So the live versions spread over the heap, which the vacuum then cannot
-// truncate, as production's heap kept its 425,589 pages through the vacuum of 11:24Z to 11:31Z.
-func bloatedRound(r, bulk int) string {
-	var parts []string
-	if r < bloatedCopies {
-		parts = append(parts, fmt.Sprintf(`select format('%%s~%%s', token, %d), project, tree, issue, role, session, state, failure, suspended_by
-		from claims where not retired and token not like '%%~%%' and issue <> 'INFRA-0'`, r+1))
-	}
-	if bulk > 0 {
-		parts = append(parts, fmt.Sprintf(`select 'legion-infra-infra-0-bulk-' || n, 'infra', 'INFRA-0', 'INFRA-0', 'planner', '', 'retired', repeat(md5(n::text), 56), ''
-		from generate_series(%d, %d, %d) as n`, r+1, bulk, bloatedRounds))
-	}
-	insert := ""
-	if len(parts) > 0 {
-		insert = `insert into claims (` + bloatedClaimColumns + `)
-select token, project, tree, issue, role, 1, session, '', state, failure, 0, 0, 0, 0, suspended_by from (
-	` + strings.Join(parts, "\n\tunion all\n\t") + `
-) as dead (token, project, tree, issue, role, session, state, failure, suspended_by) order by md5(token);
-`
-	}
-	return insert + fmt.Sprintf(`update claims set generation = generation + 1
-	where token not like '%%~%%' and issue <> 'INFRA-0' and abs(hashtext(token)) %% %d = %d`, bloatedRounds, r)
-}
-
-// bloatedDelete deletes the dead rows' copies and bulk.
-const bloatedDelete = `delete from claims where token like '%~%' or issue = 'INFRA-0'`
 
 // todayStepAgentClaims is record.Postgres.StepAgentClaims' statement at main before
 // 20261212112335_claims_live_walks: the tree's architects through claims_tree.
@@ -146,12 +70,12 @@ func walkFailures(t *testing.T, statement *pgplan.Statement, indexes []string, m
 // The idle tick's read of its candidates (Store.IdlePods), the read of a fact's agents
 // (record.Postgres.StepAgentClaims) and the record route's read of its claims (Store.RecordClaimsTx,
 // whose live arm reads the project's live claims) on a claims table of INFRA's shape
-// (bloatedVisible), each beside main's form of it, through the states INFRA's table went through:
+// (claimseed.Visible), each beside main's form of it, through the states INFRA's table went through:
 //
 //   - Stale: before its vacuum of 2026-12-12T11:24Z. claims_live and claims_issue deduplicate their
 //     entries, as they did before 20261212112335_claims_live_walks. pg_class counts the pages the
 //     table had when it was analyzed, while its heap grew 35 times over with dead rows
-//     (bloatedRound) that a snapshot held from before them keeps every scan from marking or
+//     (claimseed.Round) that a snapshot held from before them keeps every scan from marking or
 //     pruning, as production's scans did not mark them (claims_live returned 44,767 entries a scan
 //     for 3,148 heap rows fetched). Each new read walks its indexes, at most one heap block for
 //     each entry they hold. Main's IdlePods, the same statement without liveRead, scans the whole
@@ -161,7 +85,7 @@ func walkFailures(t *testing.T, statement *pgplan.Statement, indexes []string, m
 //   - Regrown: the snapshot ends, `vacuum (analyze) claims` removes the dead rows and gives
 //     pg_class the heap's true pages and live count, as production's vacuum did, and the heap keeps
 //     its pages. Then the migration's alters turn deduplication off on claims_live and claims_issue,
-//     rewriting nothing, and the dead copies grow back (bloatedRound with no bulk) while no vacuum
+//     rewriting nothing, and the dead copies grow back (claimseed.Round with no bulk) while no vacuum
 //     runs, as they grow back while autovacuum is starved. Main's forms run first: main's IdlePods
 //     and main's RecordClaimsTx (liveRead with random_page_cost alone) plan bitmaps of claims_live,
 //     which read every dead entry on each call and mark none, and main's StepAgentClaims still
@@ -184,7 +108,7 @@ func TestIdlePodsAndStepAgentClaimsReadTheirIndexesOnABloatedClaimsTable(t *test
 	dsn := migratedStoreTemplate.Clone(t, "legion_store_bloated")
 	// The indexes as production held them before claims_live_walks altered them.
 	seedDatabase(t, dsn, `alter index claims_live set (deduplicate_items = on);
-alter index claims_issue set (deduplicate_items = on)`, bloatedVisible)
+alter index claims_issue set (deduplicate_items = on)`, claimseed.Visible)
 
 	held, err := pgxpool.New(ctx, dsn)
 	if err != nil {
@@ -202,12 +126,12 @@ alter index claims_issue set (deduplicate_items = on)`, bloatedVisible)
 	// rounds is every round of the dead rows, with bulk dead rows of the key INFRA-0, and their delete.
 	rounds := func(bulk int) []string {
 		var all []string
-		for r := range bloatedRounds {
-			all = append(all, bloatedRound(r, bulk))
+		for r := range claimseed.Rounds {
+			all = append(all, claimseed.Round(r, bulk))
 		}
-		return append(all, bloatedDelete)
+		return append(all, claimseed.DeleteDead)
 	}
-	seedDatabase(t, dsn, rounds(bloatedBulk)...)
+	seedDatabase(t, dsn, rounds(claimseed.DeadBulk)...)
 
 	meter := pgplan.New(t, "claims")
 	st := meteredStore(t, dsn, meter)
@@ -268,7 +192,7 @@ alter index claims_issue set (deduplicate_items = on)`, bloatedVisible)
 			})
 		}
 	}
-	entriesOf := func(claims int64) int64 { return claims * (bloatedCopies + 2) }
+	entriesOf := func(claims int64) int64 { return claims * (claimseed.Copies + 2) }
 	type read struct {
 		name, today string
 		call        func() error

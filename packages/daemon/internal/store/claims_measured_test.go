@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg/claimseed"
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 	"github.com/sjawhar/legion/daemon/internal/textcheck/claimwalk"
 )
@@ -335,8 +336,8 @@ func parameters(sql string) int {
 //
 // Before the seed's vacuum full and analyze it sets every table of the database, as that
 // database's catalog lists them, out of autovacuum's reach, with its TOAST table
-// (withoutAutovacuum), so no autovacuum worker vacuums or analyzes one during the run: a vacuum
-// would set visibility map bits, and an analyze replace statistics, on one copy and not the
+// (claimseed.WithoutAutovacuum), so no autovacuum worker vacuums or analyzes one during the run: a
+// vacuum would set visibility map bits, and an analyze replace statistics, on one copy and not the
 // other. The copies pgplan.Copy makes with this database as their template keep the options, and
 // so does the migration's rewrite of claims. An autovacuum worker can still connect to the
 // database; pgplan's meter leaves it out of the backends that fail a parallel measurement.
@@ -347,7 +348,7 @@ func seededBeforeClaimsReads(t *testing.T, seed string) (string, *Store, [2]int)
 	if _, err := st.pool.Exec(ctx, seed); err != nil {
 		t.Fatalf("seed ten times production's claims: %v", err)
 	}
-	for _, statement := range []string{withoutAutovacuum, "alter table claims set (fillfactor = 70)", "vacuum full claims",
+	for _, statement := range []string{claimseed.WithoutAutovacuum, "alter table claims set (fillfactor = 70)", "vacuum full claims",
 		"alter table claims alter column failure set statistics 1000", "analyze claims"} {
 		if _, err := st.pool.Exec(ctx, statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
@@ -362,20 +363,6 @@ func seededBeforeClaimsReads(t *testing.T, seed string) (string, *Store, [2]int)
 	}
 	return dsn, st, counts
 }
-
-// withoutAutovacuum sets autovacuum_enabled = false on every table and materialized view of the
-// database it runs in, as that database's catalog lists them, and toast.autovacuum_enabled = false,
-// which PostgreSQL sets on the relation's TOAST table and takes and ignores where it has none.
-const withoutAutovacuum = `do $$
-declare
-	relation regclass;
-begin
-	for relation in select c.oid from pg_class c join pg_namespace n on n.oid = c.relnamespace
-		where c.relkind in ('r', 'm') and n.nspname not in ('pg_catalog', 'information_schema')
-	loop
-		execute format('alter table %s set (autovacuum_enabled = false, toast.autovacuum_enabled = false)', relation);
-	end loop;
-end $$`
 
 // claimsPages is the heap pages of claims in st's database, read through st's own pool, which no
 // meter records.

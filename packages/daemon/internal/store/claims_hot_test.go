@@ -64,12 +64,6 @@ func TestTurnStepSuspensionAndSessionWritesStayHOT(t *testing.T) {
 			st := migratedStore(t)
 			c0 := tmuxClaim("legion-legion-legion-209-implementer")
 			if c.architect {
-				// Migrate builds no claims_architect: the daemon builds it while it serves, so the
-				// migrated template this store clones lacks it.
-				if _, err := st.pool.Exec(ctx, `create index if not exists claims_architect on claims (tree)
-					with (deduplicate_items = off) where role = 'architect' and not retired`); err != nil {
-					t.Fatalf("build claims_architect: %v", err)
-				}
 				c0 = tmuxClaim("legion-legion-legion-208-architect")
 				c0.Issue, c0.Role = "LEGION-208", claim.RoleArchitect
 			}

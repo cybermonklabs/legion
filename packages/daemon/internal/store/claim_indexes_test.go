@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -328,5 +329,375 @@ func TestTheDeduplicationMigrationRewritesNothingAndBlocksNoClaimWrite(t *testin
 	}
 	if !queued {
 		t.Error("the insert of a claim beside an open create index of claims never queued behind it, so the test cannot see a write the migration blocks")
+	}
+}
+
+// claimIndexClone is a store on a clone of the migrated template of its own, and the clone's URL,
+// with claims_architect dropped, so that a call of BuildClaimIndexes on it builds the index.
+func claimIndexClone(t *testing.T) (string, *Store) {
+	t.Helper()
+	ctx := context.Background()
+	dsn := migratedStoreTemplate.Clone(t, "legion_store_claim_index")
+	st, err := Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	if _, err := st.pool.Exec(ctx, "drop index claims_architect"); err != nil {
+		t.Fatalf("drop claims_architect: %v", err)
+	}
+	return dsn, st
+}
+
+// holdingSession is a connection of its own to dsn, as pgxpool parses it, named name, outside every
+// pool and without the idle bound Open gives a store's connections, so a transaction the test
+// holds open on it stays open for as long as a build waits for it.
+func holdingSession(t *testing.T, dsn, name string) *pgx.Conn {
+	t.Helper()
+	config, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sessionOn(t, config.ConnConfig, name)
+}
+
+// claimsArchitect is claims_architect as the catalog holds it: its oid and relfilenode, whether it
+// is valid (indisvalid, indisready and indislive) and its definition (pg_get_indexdef). found is
+// false where claims has no index of that name.
+type claimsArchitect struct {
+	found      bool
+	oid, file  int64
+	valid      bool
+	definition string
+}
+
+// readClaimsArchitect reads claims_architect in st's database.
+func readClaimsArchitect(t *testing.T, ctx context.Context, st *Store) claimsArchitect {
+	t.Helper()
+	index := claimsArchitect{found: true}
+	err := st.pool.QueryRow(ctx, `select c.oid::bigint, c.relfilenode::bigint, i.indisvalid and i.indisready and i.indislive, pg_get_indexdef(c.oid)
+		from pg_index i join pg_class c on c.oid = i.indexrelid
+		where i.indrelid = to_regclass('claims') and c.relname = 'claims_architect'`).Scan(&index.oid, &index.file, &index.valid, &index.definition)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return claimsArchitect{}
+	}
+	if err != nil {
+		t.Fatalf("read claims_architect: %v", err)
+	}
+	return index
+}
+
+// requireClaimsArchitectBuilt fails t unless claims holds claims_architect, valid and of its
+// planned definition (plannedClaimIndexes), and answers it.
+func requireClaimsArchitectBuilt(t *testing.T, ctx context.Context, st *Store) claimsArchitect {
+	t.Helper()
+	index := readClaimsArchitect(t, ctx, st)
+	if want := plannedClaimIndexes["claims_architect"]; !index.found || !index.valid || index.definition != want {
+		t.Fatalf("claims_architect reads %+v, want it valid, as %s", index, want)
+	}
+	return index
+}
+
+// buildWaitingIn waits until the build of an index of claims stands in phase
+// (pg_stat_progress_create_index) and waits on the backend holder (pg_blocking_pids), and answers
+// the build's backend. It requires claims_architect in pg_index, not valid, as a build that has not
+// ended leaves it. A call of BuildClaimIndexes that answers on built first fails t with its answer.
+func buildWaitingIn(t *testing.T, ctx context.Context, st *Store, built <-chan error, phase string, holder int32) int32 {
+	t.Helper()
+	builder := testwait.Until(t, "the build of claims_architect to wait in the phase "+phase, func() (int32, bool) {
+		if len(built) > 0 {
+			return 0, true
+		}
+		var pid int32
+		err := st.pool.QueryRow(ctx, `select pid from pg_stat_progress_create_index
+			where relid = to_regclass('claims') and phase = $1 and $2::int = any(pg_blocking_pids(pid))`, phase, holder).Scan(&pid)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return 0, false
+		}
+		if err != nil {
+			t.Fatalf("read the phase of the build of claims_architect: %v", err)
+		}
+		return pid, true
+	})
+	if builder == 0 {
+		t.Fatalf("BuildClaimIndexes answered %v before its build waited in the phase %s behind session %d", <-built, phase, holder)
+	}
+	if index := readClaimsArchitect(t, ctx, st); !index.found || index.valid {
+		t.Fatalf("while its build waits in the phase %s, claims_architect reads %+v, want it in pg_index and not valid", phase, index)
+	}
+	return builder
+}
+
+// A build of claims_architect lets claim writes commit in each phase it waits in. A session of the
+// test's own keeps the build in each phase with an open transaction: an open write of a claim
+// keeps it waiting for writers before it builds, a second one, begun while the first stands,
+// waiting for writers before it validates, and a repeatable read snapshot taken before the second
+// commits, waiting for old snapshots. In each phase the store's insert of a claim and its move of
+// another claim from ready to working, on a connection of the store's own, commit, and that
+// connection's backend never queues behind the build's (pg_blocking_pids); pg_index holds
+// claims_architect, not valid. Once the last hold ends the call answers nil and the index is valid,
+// of its planned definition.
+func TestTheClaimIndexBuildLetsClaimWritesCommitWhileItWaits(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dsn, st := claimIndexClone(t)
+	phases := []string{"waiting for writers before build", "waiting for writers before validation", "waiting for old snapshots"}
+	claimOf := func(issue int, role claim.Role, state supervise.ClaimState) supervise.Claim {
+		c := tmuxClaim(claim.Token(fmt.Sprintf("legion-legion-legion-%d-%s", issue, role)))
+		c.Issue, c.Role, c.State = fmt.Sprintf("LEGION-%d", issue), role, state
+		return c
+	}
+	// held[i] is the claim the open write of phase i updates, ready[i] the claim the store moves
+	// to working in phase i, and inserted[i] the claim it inserts there.
+	var held, ready, inserted []supervise.Claim
+	for i := range phases {
+		held = append(held, claimOf(300+i, claim.RoleImplementer, supervise.StateIdle))
+		ready = append(ready, claimOf(400+i, claim.RoleImplementer, supervise.StateReady))
+		inserted = append(inserted, claimOf(500+i, claim.RoleTester, supervise.StateIdle))
+	}
+	for _, c := range append(slices.Clone(held), ready...) {
+		if err := st.PutClaim(ctx, c); err != nil {
+			t.Fatalf("put %s: %v", c.Token, err)
+		}
+	}
+	writer := meteredStore(t, dsn, nil)
+	writerBackend := backendOf(t, ctx, writer.pool)
+	watch, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(watch.Close)
+	// hold opens the transaction that keeps the build in phase i, on a session of its own, and
+	// answers it with its backend.
+	hold := func(i int) (pgx.Tx, int32) {
+		session := holdingSession(t, dsn, "legion test: holds the claim index build")
+		options, statement, args := pgx.TxOptions{}, "update claims set generation = generation + 1 where token = $1", []any{string(held[i].Token)}
+		if phases[i] == "waiting for old snapshots" {
+			options.IsoLevel, statement, args = pgx.RepeatableRead, "select count(*) from schema_version", nil
+		}
+		tx, err := session.BeginTx(ctx, options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+		if _, err := tx.Exec(ctx, statement, args...); err != nil {
+			t.Fatalf("hold the build in the phase %s: %v", phases[i], err)
+		}
+		return tx, backendOf(t, ctx, tx)
+	}
+
+	holding, holder := hold(0)
+	built := make(chan error, 1)
+	go func() { built <- st.BuildClaimIndexes(ctx) }()
+	for i, phase := range phases {
+		builder := buildWaitingIn(t, ctx, st, built, phase, holder)
+		moved := ready[i]
+		moved.State = supervise.StateWorking
+		for _, write := range []struct {
+			what  string
+			claim supervise.Claim
+		}{
+			{"the insert of a claim while the build waits in the phase " + phase, inserted[i]},
+			{"the move of a claim from ready to working while the build waits in the phase " + phase, moved},
+		} {
+			queued, done := queuedBehind(t, ctx, watch, builder, writerBackend, write.what, func() error { return writer.PutClaim(ctx, write.claim) })
+			if queued {
+				_ = holding.Rollback(ctx)
+				testwait.Receive(t, write.what, done)
+				t.Fatalf("%s queued behind the build, want it to commit", write.what)
+			}
+			if err := testwait.Receive(t, write.what, done); err != nil {
+				t.Fatalf("%s: %v", write.what, err)
+			}
+		}
+		if i+1 < len(phases) {
+			next, nextHolder := hold(i + 1)
+			if err := holding.Commit(ctx); err != nil {
+				t.Fatalf("end the hold of the phase %s: %v", phase, err)
+			}
+			holding, holder = next, nextHolder
+		}
+	}
+	if err := holding.Rollback(ctx); err != nil {
+		t.Fatalf("end the snapshot: %v", err)
+	}
+	if err := testwait.Receive(t, "the build of claims_architect once no hold stands", built); err != nil {
+		t.Fatalf("BuildClaimIndexes: %v", err)
+	}
+	requireClaimsArchitectBuilt(t, ctx, st)
+	for i := range phases {
+		var insertedState, movedState string
+		if err := st.pool.QueryRow(ctx, `select (select state from claims where token = $1), (select state from claims where token = $2)`,
+			string(inserted[i].Token), string(ready[i].Token)).Scan(&insertedState, &movedState); err != nil {
+			t.Fatalf("read the claims written in the phase %s: %v", phases[i], err)
+		}
+		if insertedState != string(supervise.StateIdle) || movedState != string(supervise.StateWorking) {
+			t.Errorf("the claims written in the phase %s read %q and %q, want %q and %q", phases[i], insertedState, movedState, supervise.StateIdle, supervise.StateWorking)
+		}
+	}
+}
+
+// A build that stops before it ends leaves claims_architect INVALID, and the next call drops that
+// leftover and builds the index again, valid. An open snapshot of the test's own keeps the build
+// waiting for old snapshots, the wait that lasts longest in production, and the build is then
+// stopped in each of three ways: pg_cancel_backend, pg_terminate_backend, which a lost connection
+// is to the server, and the end of the call's context, which the daemon's stop gives, where pgx
+// cancels the statement. Before the next call the stopped build's backend has left
+// pg_stat_activity: pgconn sends the cancel of an ended context from a goroutine of its own, so
+// the old backend can still hold the build's key when the call returns.
+func TestBuildClaimIndexesDropsAnInvalidLeftoverAndBuildsItAgain(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		stop func(ctx context.Context, st *Store, builder int32, cancel context.CancelFunc) error
+	}{
+		{"pg_cancel_backend", func(ctx context.Context, st *Store, builder int32, _ context.CancelFunc) error {
+			_, err := st.pool.Exec(ctx, "select pg_cancel_backend($1)", builder)
+			return err
+		}},
+		{"pg_terminate_backend", func(ctx context.Context, st *Store, builder int32, _ context.CancelFunc) error {
+			_, err := st.pool.Exec(ctx, "select pg_terminate_backend($1)", builder)
+			return err
+		}},
+		{"the end of the call's context", func(_ context.Context, _ *Store, _ int32, cancel context.CancelFunc) error {
+			cancel()
+			return nil
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			dsn, st := claimIndexClone(t)
+			snapshot, err := holdingSession(t, dsn, "legion test: holds an old snapshot").BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = snapshot.Rollback(context.Background()) })
+			if _, err := snapshot.Exec(ctx, "select count(*) from schema_version"); err != nil {
+				t.Fatal(err)
+			}
+			call, cancel := context.WithCancel(ctx)
+			defer cancel()
+			built := make(chan error, 1)
+			go func() { built <- st.BuildClaimIndexes(call) }()
+			builder := buildWaitingIn(t, ctx, st, built, "waiting for old snapshots", backendOf(t, ctx, snapshot))
+			if err := tc.stop(ctx, st, builder, cancel); err != nil {
+				t.Fatalf("stop the build: %v", err)
+			}
+			if err := testwait.Receive(t, "BuildClaimIndexes once its build was stopped", built); err == nil {
+				t.Fatal("BuildClaimIndexes answered nil for a build that was stopped")
+			}
+			testwait.Eventually(t, "the stopped build's backend to leave pg_stat_activity", func() bool {
+				var alive bool
+				if err := st.pool.QueryRow(ctx, "select exists (select 1 from pg_stat_activity where pid = $1)", builder).Scan(&alive); err != nil {
+					t.Fatalf("read whether the stopped build's backend is alive: %v", err)
+				}
+				return !alive
+			})
+			leftover := readClaimsArchitect(t, ctx, st)
+			if !leftover.found || leftover.valid {
+				t.Fatalf("after the stop claims_architect reads %+v, want an INVALID leftover", leftover)
+			}
+			if err := snapshot.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.BuildClaimIndexes(ctx); err != nil {
+				t.Fatalf("BuildClaimIndexes over the leftover: %v", err)
+			}
+			if rebuilt := requireClaimsArchitectBuilt(t, ctx, st); rebuilt.oid == leftover.oid {
+				t.Errorf("claims_architect kept the leftover's oid %d, want the leftover dropped and the index built again", leftover.oid)
+			}
+		})
+	}
+}
+
+// While another session holds the build's key (claimIndexBuildLock), as a killed daemon's backend
+// that still builds does, a call builds nothing and answers ErrClaimIndexBuildHeld at once; once
+// that session lets the key go, the next call builds claims_architect.
+func TestBuildClaimIndexesBuildsNothingWhileAnotherSessionHoldsItsKey(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dsn, st := claimIndexClone(t)
+	holder := holdingSession(t, dsn, "legion test: holds the claim index build's key")
+	if _, err := holder.Exec(ctx, "select pg_advisory_lock($1)", claimIndexBuildLock); err != nil {
+		t.Fatalf("take the build's key: %v", err)
+	}
+	if err := st.BuildClaimIndexes(ctx); !errors.Is(err, ErrClaimIndexBuildHeld) {
+		t.Fatalf("BuildClaimIndexes while another session holds its key answered %v, want ErrClaimIndexBuildHeld", err)
+	}
+	if index := readClaimsArchitect(t, ctx, st); index.found {
+		t.Fatalf("BuildClaimIndexes built claims_architect (%+v) while another session held its key", index)
+	}
+	if _, err := holder.Exec(ctx, "select pg_advisory_unlock($1)", claimIndexBuildLock); err != nil {
+		t.Fatalf("let the build's key go: %v", err)
+	}
+	if err := st.BuildClaimIndexes(ctx); err != nil {
+		t.Fatalf("BuildClaimIndexes once the key was let go: %v", err)
+	}
+	requireClaimsArchitectBuilt(t, ctx, st)
+}
+
+// A call keeps a valid claims_architect of its definition, the one an operator built by hand
+// included: the index keeps its oid and relfilenode. A relation of its name that is no such index
+// fails the call with ErrClaimIndexNameTaken, naming the relation and what differs, and the call
+// builds, drops and rebuilds nothing: a table of the name, an index of the name on another table,
+// and a valid index of claims of the name whose key, predicate, options or access method differ.
+func TestBuildClaimIndexesKeepsAValidIndexAndRefusesAnotherRelationOfItsName(t *testing.T) {
+	t.Parallel()
+	t.Run("a valid claims_architect", func(t *testing.T) {
+		t.Parallel()
+		ctx := context.Background()
+		_, st := claimIndexClone(t)
+		if _, err := st.pool.Exec(ctx, `create index claims_architect on claims (tree) with (deduplicate_items = off) where role = 'architect' and not retired`); err != nil {
+			t.Fatal(err)
+		}
+		before := requireClaimsArchitectBuilt(t, ctx, st)
+		if err := st.BuildClaimIndexes(ctx); err != nil {
+			t.Fatalf("BuildClaimIndexes over a valid claims_architect: %v", err)
+		}
+		if after := readClaimsArchitect(t, ctx, st); after != before {
+			t.Errorf("claims_architect reads %+v after the call, want it as it was, %+v", after, before)
+		}
+	})
+	for _, tc := range []struct {
+		name, relation string
+		// differs is what the error names of the relation.
+		differs string
+	}{
+		{"a table of its name", "create table claims_architect (tree text)", "table"},
+		{"an index of its name on another table", "create index claims_architect on issues (tree)", "issues"},
+		{"an index of claims of another key", "create index claims_architect on claims (issue) with (deduplicate_items = off) where role = 'architect' and not retired", `"issue"`},
+		{"an index of claims with no predicate", "create index claims_architect on claims (tree) with (deduplicate_items = off)", "predicate"},
+		{"an index of claims that deduplicates", "create index claims_architect on claims (tree) where role = 'architect' and not retired", "options"},
+		{"a hash index of claims", "create index claims_architect on claims using hash (tree) where role = 'architect' and not retired", `"hash"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			_, st := claimIndexClone(t)
+			if _, err := st.pool.Exec(ctx, tc.relation); err != nil {
+				t.Fatal(err)
+			}
+			// relation is each relation named claims_architect, by its kind, oid and relfilenode.
+			relation := func() string {
+				rows, err := st.pool.Query(ctx, `select format('%s %s %s', relkind, oid, relfilenode) from pg_class where relname = 'claims_architect'`)
+				if err != nil {
+					t.Fatal(err)
+				}
+				relations, err := pgx.CollectRows(rows, pgx.RowTo[string])
+				if err != nil {
+					t.Fatal(err)
+				}
+				return strings.Join(relations, ", ")
+			}
+			before := relation()
+			err := st.BuildClaimIndexes(ctx)
+			if !errors.Is(err, ErrClaimIndexNameTaken) || !strings.Contains(err.Error(), "claims_architect") || !strings.Contains(err.Error(), tc.differs) {
+				t.Errorf("BuildClaimIndexes beside %s answered %v, want ErrClaimIndexNameTaken naming claims_architect and %s", tc.relation, err, tc.differs)
+			}
+			if after := relation(); after != before {
+				t.Errorf("the relations named claims_architect read %q after the call, want %q as before it", after, before)
+			}
+		})
 	}
 }

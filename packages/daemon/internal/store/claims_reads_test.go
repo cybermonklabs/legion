@@ -71,7 +71,8 @@ func beforeClaimsReads(t *testing.T) (string, *Store) {
 
 // migrateClaimsReads applies claims_reads and then claims_without_deduplication to a database
 // beforeClaimsReads made, as Migrate applies the two versions such a database has not recorded, in
-// version order.
+// version order, and then builds the indexes of claims a daemon of this release builds once it
+// serves (Store.BuildClaimIndexes): the head's schema.
 func migrateClaimsReads(t *testing.T, st *Store) {
 	t.Helper()
 	migrateThrough(t, st, claimsReadsVersion)
@@ -85,6 +86,9 @@ func migrateClaimsReads(t *testing.T, st *Store) {
 				t.Fatalf("apply %s: %v", migration.Name, err)
 			}
 		}
+	}
+	if err := st.BuildClaimIndexes(context.Background()); err != nil {
+		t.Fatalf("build the indexes of claims: %v", err)
 	}
 }
 
