@@ -25,6 +25,9 @@ type rankReads struct {
 	journal     []rankInput
 	accepted    uint64
 	decision    *record.RankDecision
+	// stored is the ask of the last decision this daemon wrote to the store, set once its take
+	// commits and before the next fact takes its turn. Only RankUnreadLine reads it (closedRankAsk).
+	stored uint64
 }
 
 // UseRankReads registers the reader's wake before Admission applies any facts.
@@ -153,8 +156,11 @@ func (a *Admission) putRankUnread(ctx context.Context, tx pgx.Tx, state record.R
 // is the one this transaction took, where it took one (takenRankKey): the pass that follows a take
 // in its transaction can write the line unread at once, as a slot it grants changes the holders,
 // and rankReads takes the ask only once the transaction commits. Otherwise it is the last decision
-// this daemon took (rankReads.accepted), and none where this daemon took none, since a decision an
-// earlier daemon took answered no ask of this one.
+// this daemon wrote to the store (rankReads.stored), and none where this daemon took none, since a
+// decision an earlier daemon took answered no ask of this one. applyRankRead sets rankReads.stored
+// once the take commits and before the next fact takes its turn (afterCommitBeforeNextFact), while
+// the take's commit hooks run once the next fact may already hold it, so a fact that writes the
+// rank unread right after the take's commit, before those hooks run, still names the take's ask.
 func (a *Admission) closedRankAsk(ctx context.Context, state record.RankState) uint64 {
 	if state.Decision == nil || state.Unread != nil {
 		return 0
@@ -162,10 +168,9 @@ func (a *Admission) closedRankAsk(ctx context.Context, state record.RankState) u
 	if taken, ok := store.Kept(ctx, takenRankKey{a.project}).(uint64); ok {
 		return taken
 	}
-	if accepted, decision := a.RankDecision(); decision != nil {
-		return accepted
-	}
-	return 0
+	a.rank.mu.Lock()
+	defer a.rank.mu.Unlock()
+	return a.rank.stored
 }
 
 // takenRankKey is the key the ask of the decision applyRankRead takes is kept under on its
@@ -370,6 +375,13 @@ func (a *Admission) applyRankRead(ctx context.Context, tx pgx.Tx, fact intake.Ra
 			return false, err
 		}
 		store.Keep(ctx, takenRankKey{a.project}, ask.ID)
+		// The store holds this decision once the take commits, whatever the hook below finds, so its
+		// ask is recorded for closedRankAsk before the next fact can write the rank unread.
+		afterCommitBeforeNextFact(ctx, func() {
+			r.mu.Lock()
+			r.stored = ask.ID
+			r.mu.Unlock()
+		})
 		a.logRankOnCommit(ctx, RankTakenLine, rankTakenAttrs(a.project, ask.ID, takenAt, *answer))
 	}
 	// A taken decision supersedes pending asks up to this point. Any ask the ensuing pass
