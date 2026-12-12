@@ -21,6 +21,8 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 - `cmd/listener` with `internal/{webhook,bus,store,session,kvwatch,routing}`:
   the per-machine listener, its webhooks, its `/v1` API and each session's delivery; `deploy/README.md` has its settings and operations.
 
+- `internal/rolenotice`: the dead letter Envoy sends the session that published a role message Envoy dropped, with its summary and its text, under the listener's own identity (`ListenerDeadLetter`) or under a role service's complete notice id, `role-expired:<publication id>:<nonce>` (`ServiceDeadLetter`).
+
 - `cmd/dispatch` with `internal/dispatch`: the Dispatch server, on Postgres with pgvector; `cmd/dispatch/README.md` and `cmd/dispatch/AGENTS.md` describe it.
 
 - `cmd/cipherd` and `internal/cipher`: the secrets broker, with its clients `cmd/cipher` and `cmd/cipher-helper`;
@@ -41,6 +43,7 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 - `cmd/natstail` prints the envelopes on a NATS subject;
   `cmd/mcp` is the MCP bridge; `cmd/spec-check` and `cmd/architecture-check` judge a checkout's `.dispatch/` as Dispatch's importer does;
   `cmd/cipher-refgen` writes the broker's reference pages from doc comments.
+  `cmd/role-notice-probe` stores the dead letters `internal/rolenotice` builds from controlled facts, for the role proof's notice-meaning capture alone: no image, release or installation carries it.
 
 - `deploy/`, `loadtest/` and `scripts/` each have a README; `docker/Dockerfile` builds the Envoy image and `docker/merge-window.Dockerfile` the merge window's conflict worker; `infra/` is a Go module of its own, with its own guide.
 
@@ -103,6 +106,10 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 
 - The Legion daemon (`packages/daemon`) is a Go module of its own, and Go's internal rule bars it from `internal/`.
   A package it needs sits at this module's root instead, as `listenerwire`, `steprecord`, `subjectforms` and `cipherclient` do; `cipherclient` re-exports the token client of `internal/cipherclient` for that reason alone.
+
+- A role dead letter is built only by `internal/rolenotice`, which imports `internal/contracts` and `internal/id` alone.
+  `cmd/listener` and `cmd/role-notice-probe` import it, and a role service, which this module does not hold yet, is to import it too, rather than `cmd/listener`, and render no letter of its own.
+  Nothing imports `cmd/role-notice-probe`.
 
 ## Component notes
 

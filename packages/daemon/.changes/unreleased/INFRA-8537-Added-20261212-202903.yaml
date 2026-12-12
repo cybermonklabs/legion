@@ -1,0 +1,22 @@
+kind: Added
+body: |-
+  Each project's daemon opens a fourth durable consumer, `legion-go-<project>-kept`, filtered on
+  `notifications.envoy.kept.daemon.<project>.>` with explicit acknowledgement, for the notices Envoy
+  stores when a role message it kept ends undelivered. Nothing publishes them yet. `legion state`
+  prints its `consumer` line, `/legion/v1/state`'s `consumers` carries it, and its messages are
+  given up, swept, replayed and discarded as the other three consumers' are. It needs no new NATS
+  grant: the daemon's consumer subjects already reach every consumer of the stream, so its filter
+  alone keeps one project's notices from another project's daemon. The daemon applies each notice
+  once by its complete `Nats-Msg-Id`, `role-expired:<publication id>:<nonce>`, also when it is
+  delivered again after a restart. For a notice whose message is a notice its outbox sent to one of
+  its architects, it decides by the reason alone: `lost` queues that notice again as a
+  `delivery_failed` forward does; `expired` and `recipient_refused` end it with no copy and one
+  warning, `outbox notice ended undelivered: Envoy reported it <reason>`; any other reason is logged
+  once and changes nothing, and the stored notice is acknowledged. An optional `read_state` changes
+  no outcome and is named beside the reason on the outcome's line. A stored notice with no
+  `Nats-Msg-Id`, or whose body is not a JSON object, is given up as undecodable. A role-lane
+  exception whose reason the daemon does not know is now logged once with its reason and dedupe key
+  and changes nothing, where it was refused as malformed.
+time: 2026-12-12T20:29:03Z
+custom:
+    Issue: INFRA-8537

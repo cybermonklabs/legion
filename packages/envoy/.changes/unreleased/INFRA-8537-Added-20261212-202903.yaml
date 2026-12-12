@@ -1,0 +1,26 @@
+kind: Added
+body: |-
+  Envoy reserves two stored notice subjects under its kept lane for a role message it kept and did
+  not deliver: `notifications.envoy.kept.daemon.<PROJECT>.<role>` (`bus.KeptDaemonSubject`), a
+  notice to that project's Legion daemon, and `notifications.envoy.kept.session.<project>.<sid>`
+  (`bus.KeptSessionSubject`), a notice to a session. The stream stores both; no session may
+  subscribe to them, the publish route refuses them, the kept-copy sweep walks neither, and a
+  reader takes each one's project from the token after `daemon.` or `session.` alone. Nothing
+  publishes on them yet. A notice's id, `role-expired:<publication id>:<nonce>`, is opaque and
+  applied whole: a notice to the daemon or to Dispatch carries it in `Nats-Msg-Id`, with the
+  original message's `dedupe_key` in its body, and a dead letter to a session carries it as both
+  `event_id` and `dedupe_key`. Dispatch's expiry notice (`bus.KeptCopyExpiry`) takes an optional
+  `final_reason` (`expired`, `lost` or `recipient_refused`, an open string), which the listener
+  writes only when its walk takes over another writer's claim of a loss or a refusal; the walk then
+  ends the copy for that reason and keeps the claim's `_unconfirmed` qualifier. The expiry notice,
+  the envelope and the role-lane exception's body, now one declaration,
+  `listenerwire.RoleLaneException`, that the daemon reads too, take an optional open-string
+  `read_state`, which says that Envoy cannot tell whether the message was read and changes no
+  outcome; the listener writes none. The envelope, `listenerwire.RoleHolder` and
+  `listenerwire.RoleRefusal` take an optional `holder_generation` beside `holder_epoch`, which the
+  listener writes nowhere and a reader keeps as it came. `listenerwire` adds a role claim's request
+  and answer (`RoleClaimRequest` and `RoleClaimAnswer`, read by `DecodeRoleClaimRequest` and
+  `DecodeRoleClaimAnswer`), which no route uses yet.
+time: 2026-12-12T20:29:03Z
+custom:
+    Issue: INFRA-8537
