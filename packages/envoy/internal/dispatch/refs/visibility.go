@@ -194,6 +194,7 @@ func init() {
 		"ask_block":     resolvedKind(loadAskBlockNodes),
 		"comment_block": resolvedKind(loadCommentBlockNodes),
 		"message_block": resolvedKind(loadMessageBlockNodes),
+		ResultNodeKind:  resolvedKind(loadResultNodes),
 		// The kinds the node and tuple store holds itself (graphstore.KindPerson and its three
 		// siblings, loadStoreNodes). None of them carries a `dispatch://` address, so the
 		// artifact's address rewrite does not reach them.

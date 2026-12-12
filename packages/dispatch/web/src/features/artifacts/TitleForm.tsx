@@ -1,8 +1,16 @@
-import { type FormEvent, type ReactNode, type Ref, useEffect, useRef, useState } from "react";
+import {
+  type FormEvent,
+  type ReactNode,
+  type Ref,
+  type RefCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { RefusableButton } from "../../components/RefusableButton";
+import { useFormFocusHandOff } from "../../hooks/useFocusHandOff";
 import { dangerText, inputClasses, linkHoverText, linkText } from "../../theme/shell-classes";
-import { focusOnDocument } from "../shell/roving";
 
 interface TitleFieldsProps {
   /** The label the submit carries while a press is in flight. */
@@ -49,7 +57,13 @@ function TitleFields({
   submitLabel,
   title,
   titleBox,
-}: TitleFieldsProps & TitleControl & { readonly titleBox: Ref<HTMLInputElement> }): ReactNode {
+  formRef,
+}: TitleFieldsProps &
+  TitleControl & {
+    /** The form's own hand-off as it leaves (`TitleForm`'s `useFormFocusHandOff`). */
+    readonly formRef: RefCallback<HTMLElement>;
+    readonly titleBox: Ref<HTMLInputElement>;
+  }): ReactNode {
   const [draft, setDraft] = useState("");
   return (
     <form
@@ -62,6 +76,7 @@ function TitleFields({
           onTitleSubmit(draft.trim());
         })
       }
+      ref={formRef}
     >
       <label className="block min-w-48 flex-1">
         <span className="sr-only">Title</span>
@@ -116,12 +131,19 @@ function TitleFields({
  * why no press is taken at all, which the submit says (`RefusableButton`). `children` is what the
  * host holds in the strip beside the control, in either state.
  *
- * Only a change of `open` moves the focus. Opening puts it in the Title box, so a keyboard reader
- * types at once. Closing gives it back to the control that opened the form - `opener`'s, where
- * that control stands outside the strip (the Artifacts tab's control bar), else `idle`, the
- * strip's first button - when the focus went with the form, which leaves it on the document, or
- * is still in the strip; a reader who has gone elsewhere on the page keeps their place, and a
- * form drawn open takes no focus.
+ * Opening the form puts the focus in the Title box, so a keyboard reader types at once; a form
+ * drawn open takes no focus. Closing it gives the focus back to the control that opened the
+ * form - `opener`'s, where that control stands outside the strip (the Artifacts tab's control
+ * bar), else `idle`, the strip's first button - where the focus was inside the form as it left,
+ * or after a press of the reader's in the form, where Safari's pointer press of Cancel or Save
+ * leaves it: on the page's main element or the nearest element above the form with a
+ * `tabindex`, or on the page's body where there is none (`useFormFocusHandOff`). The reader's own
+ * act closes it: Cancel, a submit the host writes nothing for, or a write of theirs that lands.
+ * While that write is out the submit is held (`aria-disabled`) and the Title box stays enabled,
+ * so the focus stays where the press left it until it lands unless the reader moves it. A focus
+ * that the reader has moved out of the form by then stays where it is: one on another control,
+ * and one on the page's body that a live update left there after taking away the control they
+ * moved to, which no act of theirs caused.
  */
 export function TitleForm({
   children,
@@ -142,19 +164,15 @@ export function TitleForm({
   TitleControl): ReactNode {
   const strip = useRef<HTMLDivElement>(null);
   const titleBox = useRef<HTMLInputElement>(null);
+  // The control that opened the form is read once the close is drawn, which is when `idle` is on
+  // the page again.
+  const formLeft = useFormFocusHandOff(() => opener?.() ?? strip.current?.querySelector("button"));
   const wasOpen = useRef(open);
   useEffect(() => {
     if (open === wasOpen.current) return;
     wasOpen.current = open;
-    if (open) {
-      titleBox.current?.focus();
-      return;
-    }
-    const node = strip.current;
-    if (node !== null && (focusOnDocument() || node.contains(document.activeElement))) {
-      (opener?.() ?? node.querySelector("button"))?.focus();
-    }
-  }, [open, opener]);
+    if (open) titleBox.current?.focus();
+  }, [open]);
 
   return (
     // A strip with nothing to show - closed, its control drawn elsewhere (`opener`), and nothing
@@ -163,7 +181,7 @@ export function TitleForm({
       className={`flex min-w-0 flex-wrap items-center gap-2 empty:hidden ${open ? "w-full" : "shrink-0"}`}
       ref={strip}
     >
-      {open ? <TitleFields {...fields} titleBox={titleBox} /> : idle}
+      {open ? <TitleFields {...fields} formRef={formLeft} titleBox={titleBox} /> : idle}
       {children}
     </div>
   );

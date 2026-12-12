@@ -208,7 +208,9 @@ func importClaimSession(ctx context.Context, conn *ompsessions.Conn, c importedC
 
 // sessionFileForID finds the session a closed claim recorded, under the mounted
 // tree volume or the default legacy volume root. Oh My Pi writes one session
-// file per working-directory folder as `<timestamp>_<session>.jsonl`.
+// file per working-directory folder as `<timestamp>_<session>.jsonl`. An unreadable
+// directory holds no match, and a matching symlink is listed for the import's no-link
+// checks to refuse.
 func sessionFileForID(session, treeVolume string) (string, error) {
 	if !claudelaunch.IsSessionID(session) {
 		return "", fmt.Errorf("recorded session %q is not a UUID", session)
@@ -218,17 +220,17 @@ func sessionFileForID(session, treeVolume string) (string, error) {
 		root = sandbox.TreeRoot
 	}
 	sessions := filepath.Join(root, sandbox.SessionsSubPath)
-	files, err := filepath.Glob(filepath.Join(sessions, "*", "*_"+session+".jsonl"))
-	if err != nil {
-		return "", fmt.Errorf("find recorded session %s: %w", session, err)
-	}
-	for i, file := range files {
-		cleaned := filepath.Clean(file)
-		relative, err := filepath.Rel(sessions, cleaned)
-		if err != nil || !filepath.IsLocal(relative) {
-			return "", fmt.Errorf("found recorded session %s outside %s", session, sessions)
+	suffix := "_" + session + ".jsonl"
+	var files []string
+	folders, _ := os.ReadDir(sessions)
+	for _, folder := range folders {
+		dir := filepath.Join(sessions, folder.Name())
+		entries, _ := os.ReadDir(dir)
+		for _, entry := range entries {
+			if name := entry.Name(); strings.HasSuffix(name, suffix) {
+				files = append(files, filepath.Join(dir, name))
+			}
 		}
-		files[i] = cleaned
 	}
 	switch len(files) {
 	case 0:

@@ -33,11 +33,12 @@ func startsSent(g *rig, token claim.Token, from int) []shimwire.LauncherStart {
 	return starts
 }
 
-// resumesIn are the elements of argv that name a session to resume.
+// resumesIn are the elements of argv that name a session to resume: `--resume` and each
+// `--resume=<…>`, and not `--resume-in-cwd`, which names the directory a resume runs in.
 func resumesIn(argv []string) []string {
 	var resumes []string
 	for _, arg := range argv {
-		if strings.HasPrefix(arg, "--resume") {
+		if arg == "--resume" || strings.HasPrefix(arg, "--resume=") {
 			resumes = append(resumes, arg)
 		}
 	}

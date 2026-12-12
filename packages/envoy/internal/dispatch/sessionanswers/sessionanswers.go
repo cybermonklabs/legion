@@ -133,6 +133,19 @@ func destinationPredicate(since, topic string) string {
 // whose predicate the check implies, and reads every entry of that index for each ask. row_answer
 // is the row's own answer beside it, whose act scan lays on the node's answer; it is null on every
 // other arm.
+//
+// targeted, on the message arm, holds where the message has a target (m.target is not null),
+// whatever that target names. The outbox gives a message that has a target no route, claim or
+// author copy (outbox.eventDestinations), so such a message reaches a session only through a
+// delivery attempt to it, which the session's own delivery (S2) lists: a person's direct message,
+// a message on an issue sent to the session, a message sent to a role the session holds
+// (role:<name>), which the attempt resolved to the role's holder, a person's reply that continues
+// any of those threads, which takes its root's target (api's createStoredMessage), and a broadcast
+// copy, whose target is its recipient (api's broadcasts.go). A failed command that a receipt lists
+// (failed_receipt_ids) is a direct Send to the session, so it holds there too. The test reads a
+// column of the row the arm already reads rather than one more probe of message_deliveries. It is
+// false on every other row: a message with no target, which reached the session only through its
+// issue's route, its claim or its author route, and every answer, comment and decline.
 var query = currentQuery(false)
 var commandQuery = currentQuery(true)
 
@@ -276,7 +289,8 @@ var itemRows = `
 	       false as mentioned, false as in_comment_thread, false as on_document,
 	       false as replies_to_session,
 	       ` + ownsAsk + ` as owns,
-	       ''::text as command_outcome
+	       ''::text as command_outcome,
+	       false as targeted
 	from answer_ids x
 	join asks a on a.id::text = x.id
 	cross join lateral (select ` + asks.NodeAnswerJSONOf("a") + ` as answer) n
@@ -292,7 +306,8 @@ var itemRows = `
 	       c.artifact_id is not null or c.anchor->>'artifact_id' is not null,
 	       false,
 	       ` + ownsAsk + `,
-	       ''
+	       '',
+	       false
 	from comment_ids x
 	join comments c on c.id::text = x.id
 	left join asks a on a.id = c.ask_id
@@ -313,7 +328,8 @@ var itemRows = `
 				legacy.outcome, ` + notKnown + `)
 		    when taken.delivery in ('steer', 'aside')
 			 and (m.in_reply_to is null or ` + directCommandThread + `)
-		    then ` + notKnown + ` else '' end
+		    then ` + notKnown + ` else '' end,
+	       m.target is not null
 	from message_ids x
 	full join failed_receipt_ids s on s.id = x.id
 	join messages m on m.id::text = coalesce(x.id, s.id)
@@ -385,7 +401,8 @@ var itemRows = `
 	       false, false, false,
 	       false,
 	       ` + ownsAsk + `,
-	       ''
+	       '',
+	       false
 	from decline_ids x
 	join asks a on a.id::text = x.id
 	left join issues i on i.key = a.issue_key
@@ -407,6 +424,9 @@ var ErrPublicationAtCutUnknown = errors.New("session answers publication at the 
 // ErrPublicationAtCutUnknown and reads no item; else it reads cutQuery.
 // Readers that declare commandOutcomes also receive failed accepted commands with a recorded
 // outcome or the exact stopped receipt. Other readers omit them unless another source lists them.
+// A message that has a target, which reaches a session only through a delivery attempt to it, is
+// marked Targeted, whatever its target names and however else it reached the list, at the present
+// and at a cut alike (model.SessionAnswer.Targeted).
 //
 // An item reached several ways carries one relation, the most specific to the session, in this
 // order of precedence. A session owns an ask when it wrote the ask or follows it (ownsAsk), and
@@ -477,7 +497,7 @@ func scan(row pgx.Row, session string) (model.SessionAnswer, error) {
 		&author, &body, &dispatchWords, &answer, &rowAnswer, &item.Replaced,
 		&askID, &askQuestion, &issueKey, &issueTitle, &docProject, &docSlug, &docName,
 		&mentioned, &inCommentThread, &onDocument, &repliesToSession, &owns,
-		&item.CommandOutcome,
+		&item.CommandOutcome, &item.Targeted,
 	); err != nil {
 		return model.SessionAnswer{}, err
 	}

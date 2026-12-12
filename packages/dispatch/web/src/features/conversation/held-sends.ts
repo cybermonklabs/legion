@@ -10,9 +10,18 @@ import {
   type QueryKey,
   useQueryClient,
 } from "@tanstack/react-query";
-import { type Dispatch, type SetStateAction, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type Dispatch,
+  type SetStateAction,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { api, isRefusal, type WriteRequest } from "../../api/client";
+import { readAfterOwnEdit } from "../../api/corrected-post";
 import { agentMessagesQuery, inboxQuery } from "../../api/queries";
 import { holdReadThrough } from "../../api/read-bound";
 import type { Actor } from "../../api/types";
@@ -200,7 +209,15 @@ function refreshAfter(
   if (owner.kind === "session") {
     keys.push(agentMessagesQuery(owner.sessionId).queryKey);
   } else {
-    keys.push(commentListKey(owner));
+    const comments = commentListKey(owner);
+    // Dispatch has answered an edit by now, so this read reads it, and the edit's own event,
+    // arriving while the read is out, writes its mark without giving the read up
+    // (`readAfterOwnEdit`).
+    if (request.edit === undefined) {
+      keys.push(comments);
+    } else {
+      void readAfterOwnEdit(client, comments, request.edit.id);
+    }
     if (!inInbox) keys.push(inboxQuery().queryKey);
     if (anchor !== undefined) keys.push(["artifact", anchor.artifact, "blocks"]);
     if (owner.kind === "issue") {
@@ -456,11 +473,12 @@ function keptRequestOf({ edit, ...request }: SentRequest): KeptSentRequest {
  *  takes this one up in its editor, whose Save and Retry would make it a save over the old route.
  *  The save is kept as a write Pending changes shows (`composerSend.keptInIndicator`), so that
  *  build's Pending changes lists it as not saved after a reload of the same tab, with Retry and
- *  Discard. That build keeps no request headers (its `KeptRequest`), so its Retry sends the kept
- *  `PUT` with no `If-Match`, which a server of this build refuses (`400 PRECONDITION_REQUIRED`)
- *  and that build's own server answers `404` no route: nothing is stored, and the save stays
- *  listed with Discard. This build reads the name back as its composer's (`composerSend.restore`),
- *  and finds a record of that build's under the composer's name itself, as it was kept. */
+ *  Discard. That build's API client sends no `If-Match` with any write, so that build's Retry
+ *  sends the kept `PUT` with no `If-Match`, whatever the record keeps. A server of this build
+ *  refuses that `PUT` (`400 PRECONDITION_REQUIRED`) and that build's own server answers `404` no
+ *  route: nothing is stored, and the save stays listed with Discard. This build reads the name
+ *  back as its composer's (`composerSend.restore`), and finds a record of that build's under the
+ *  composer's name itself, as it was kept. */
 const HELD_EDIT_NAME = "comment-body-save";
 
 /** A kept request as the send it belongs to makes it again (`restoredEdit`, `restoredDraft`). */
@@ -588,7 +606,7 @@ export const composerSend = defineWriteKind<ComposerSend, KeptComposerSend>({
   // A server of this build refuses a save of a comment's body that sends no `If-Match`
   // (`400 PRECONDITION_REQUIRED`), and this build sends one with every save of an edit held to the
   // body its editor read: that refusal answered the request a build before this one made of the
-  // record, with no headers (`HELD_EDIT_NAME`), and stored nothing.
+  // record, with no `If-Match` (`HELD_EDIT_NAME`), and stored nothing.
   refusalOfAnotherBuild: (send, refusal) =>
     savesHeldEdit(send) &&
     refusal.kind === "api" &&
@@ -1250,10 +1268,21 @@ export function redirectedReplyTarget(
 
 /** A host's reply for its composer under `mutationKey`, as state: it starts as the reply the send
  *  the store holds there - out, or refused - was sent with, so a host that mounts again shows that
- *  send under the reply it answers, and as none otherwise. */
+ *  send under the reply it answers, and as none otherwise. The third value says the reply is still
+ *  that one, drawn again as the host mounted, with no set since - the reader's Reply, their end of
+ *  it: the composer shows it with its draft and its refusal and takes no focus for it
+ *  (`MentionComposer`'s `replyKept`), since the Reply that asked for the focus has ended. */
 export function useHeldReplyTo(
   mutationKey: MutationKey
-): [ReplyTarget | null, Dispatch<SetStateAction<ReplyTarget | null>>] {
+): [ReplyTarget | null, Dispatch<SetStateAction<ReplyTarget | null>>, boolean] {
   const store = useHeldSends();
-  return useState<ReplyTarget | null>(() => store.get(mutationKey)?.request.replyTo ?? null);
+  const [replyTo, setReplyTo] = useState<ReplyTarget | null>(
+    () => store.get(mutationKey)?.request.replyTo ?? null
+  );
+  const [kept, setKept] = useState(replyTo !== null);
+  const set = useCallback<Dispatch<SetStateAction<ReplyTarget | null>>>((next) => {
+    setKept(false);
+    setReplyTo(next);
+  }, []);
+  return [replyTo, set, kept];
 }

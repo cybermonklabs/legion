@@ -271,10 +271,24 @@ type sessionRegistryOpts struct {
 	// clock arms the expiry timer (armExpiryLocked): the wall clock (clock.Real) unless a test
 	// sets a fake (withSessionFakeClock, export_test.go).
 	clock envoyclock.Clock
+	// bucketWrap wraps the session bucket's handle (WithSessionBucketWrap), nil unless a test sets
+	// it.
+	bucketWrap func(bus.KeyValue) bus.KeyValue
 }
 
 func WithSessionReplicas(n int) SessionRegistryOption {
 	return func(o *sessionRegistryOpts) { o.replicas = n }
+}
+
+// WithSessionBucketWrap wraps the handle of the session bucket OpenSessionRegistry opens, so a test
+// sees or holds each call the registry makes through it: wrap is given the handle
+// bus.EnsureKeyValue opened, and answers the handle the registry uses in its place, which a test
+// builds over the given handle's own jetstream handle and connection (bus.NewKeyValue), wrapping
+// its legacy handle and the jetstream handle a write under its caller's context goes through
+// (bus.KeyValue.WatchHandle) alike. A watcher's move to another connection (Rewatch) opens a
+// handle of its own, which the wrap does not reach. The listener passes none.
+func WithSessionBucketWrap(wrap func(bus.KeyValue) bus.KeyValue) SessionRegistryOption {
+	return func(o *sessionRegistryOpts) { o.bucketWrap = wrap }
 }
 
 // BucketMaxAge is the maximum age OpenSessionRegistry creates the envoy_sessions bucket with: the
@@ -572,6 +586,9 @@ func OpenSessionRegistry(ctx context.Context, conn *nats.Conn, options ...Sessio
 	if err != nil {
 		return nil, err
 	}
+	if opts.bucketWrap != nil {
+		kv = opts.bucketWrap(kv)
+	}
 	// The deployment's maximum age is written before the bucket's own is read, so the TTL below is
 	// the age the bucket carries from here on. A bucket created by an older build at the 5-minute
 	// default is raised here, and a record then stands past the gone horizon instead of being
@@ -769,6 +786,15 @@ func (r *SessionRegistry) EndWatch(ctx context.Context) {
 // keeps local sessions visible and /healthz exposes an unavailable registry.
 func (r *SessionRegistry) WaitForCacheReady(ctx context.Context) error {
 	return r.watcher.WaitReady(ctx)
+}
+
+// WaitForCompleteRead blocks until a read of the watcher has delivered every session
+// (kvwatch.Watcher.WaitComplete), or until ctx is done. A scan that timed out, which releases
+// WaitForCacheReady, does not release it, so a caller that must judge every session - the
+// known-session store's start pass (cmd/listener's knownTouchSessions) - waits on this. A watcher
+// that ended or stopped ends it with its own error.
+func (r *SessionRegistry) WaitForCompleteRead(ctx context.Context) error {
+	return r.watcher.WaitComplete(ctx)
 }
 
 // TTL returns the maximum age of the backing session bucket, the backstop the registry expires a
@@ -1125,11 +1151,13 @@ func readLatest(ctx context.Context, kv bus.KeyValue, sessionID string, fromLead
 // caller put in it (SessionEntry.unknown, encodeSessionEntry), each caller deciding which keys of
 // the record it read it keeps, written as an Update at revision, the revision of the key's
 // newest entry its caller read, and never as a create (write says why), waiting no longer than ctx
-// (bus.BoundedOn), and put in the copy through epoch once it lands (kvwatch.Copy.Put), so a write
-// made through a handle on a bucket since recreated is dropped rather than fencing out the new
-// bucket's rows. written is the revision it landed at. lost reports a write another writer landed
-// first, as bus.IsCASConflict reads it (it reads a replicated bucket's answer too): the entry is
-// left as that writer wrote it, and the error is nil.
+// (bus.BoundedOn) and sent under it (bus.KeyValue.UpdateWithin), so no part of it is sent once ctx
+// has ended, while the lag of a deadline's timer stays under 100 ms, and put in the copy through
+// epoch once it lands (kvwatch.Copy.Put), so a write made through a handle on a bucket since
+// recreated is dropped rather than fencing out the new bucket's rows. written is the revision it
+// landed at. lost reports a write another writer landed first, as bus.IsCASConflict reads it (it
+// reads a replicated bucket's answer too): the entry is left as that writer wrote it, and the
+// error is nil.
 //
 // The stop rule of every caller: a conditional write loses to a write that landed, which is
 // another writer's progress, or to a read that a copy of a replicated bucket answered a write
@@ -1146,7 +1174,7 @@ func (r *SessionRegistry) writeEntryAt(ctx context.Context, kv bus.KeyValue, epo
 	if err != nil {
 		return 0, false, err
 	}
-	written, _, err = bus.BoundedOn(ctx, kv, func() (uint64, error) { return kv.Update(sessionID, buf, revision) })
+	written, _, err = bus.BoundedOn(ctx, kv, func() (uint64, error) { return kv.UpdateWithin(ctx, sessionID, buf, revision) })
 	if err != nil {
 		if bus.IsCASConflict(err) {
 			return 0, true, nil

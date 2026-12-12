@@ -161,6 +161,12 @@ plugin's `codex queue`, whose messages `{"op":"deliveries"}` then answers. `role
 runs `natsprobe` for the script's Codex probe rows in the environment a Codex plugin server got
 (its `/proc/<pid>/environ`), presenting the credential the plugin's own settings resolve there.
 
+The Claude driver normally emits `ready:true` only after `envoy_whoami` succeeds.
+The `seedless` control alone requests `--startup-stage transport-initialized` and waits for `transportInitialized:true` after the MCP handshake.
+That signal never includes `ready:true`.
+Local `clear`, `deliveries` and inbox handling remain available without identity readiness.
+The control can therefore reach its expected `not admitted` rows and exit 1.
+
 The listener runs with windows of its own, because every row turns on whether a claim's holder is
 still answering for it: `ENVOY_SESSION_LIVE_WINDOW=10s`, which is how long a claim stands renewed
 after its holder's last registration, and `ENVOY_ROLE_CLAIM_REAP_INTERVAL=2s`, so every row is
@@ -281,12 +287,14 @@ holder with no role until the window ends, and the row fails naming the two answ
 Prerequisites, each checked before anything starts: `bash` 5 or later, `bun` with the checkout's
 dependencies installed, `curl`, `jq`, `go` when the smoke builds either binary, and `jj`, `git`
 and `tar` for `--base-rev`.
-Everything the run writes — the binaries it builds, the JetStream store, each client's home and
-state directory, every proxy's request log — lives in one `mktemp -d` under `$TMPDIR`, which an
-exit trap removes after a pass and keeps after anything else. Nothing it starts inherits this
-shell's environment (`env -i` plus `PATH` and what the script sets), so an operator's `ENVOY_*`,
-`NATS_*` or `DISPATCH_*` variables never reach a client. A local run takes about two minutes, and
-about four with `--base-rev`.
+Everything the run writes lives in one `mktemp -d` under `$TMPDIR`: built binaries, the JetStream store, client homes and state, and proxy logs.
+The exit trap removes that directory after a pass.
+After any other exit, a standalone run keeps the directory.
+Under Bazel, the trap copies only regular top-level `.out` files and regular files under `logs/` and `proxies/` to `$TEST_UNDECLARED_OUTPUTS_DIR/role-takeover.*`.
+Those diagnostics survive Bazel's removal of `$TMPDIR`, but binaries, stores, homes and FIFOs do not.
+Nothing the run starts inherits this shell's environment (`env -i` plus `PATH` and what the script sets).
+An operator's `ENVOY_*`, `NATS_*` or `DISPATCH_*` variables never reach a client.
+A local run takes about two minutes, and about four with `--base-rev`.
 
 ### Exit codes
 
@@ -329,11 +337,14 @@ The loopback Envoy stack the two smokes above bring up, in one sourced file: the
 listener builds (`build_natsd`, `build_listener`, each taking the `packages/envoy` directory to
 build from, which is how `smoke-role-takeover.sh --base-rev` builds the listener from another
 revision), the argv and assignments each service is run with (`set_natsd_argv`, `set_listener_env`),
-when it is up (`natsd_serving`, `listener_healthy`, polled with `poll_until`) and the ports it
-reports it bound (`natsd_port`, `listener_addr`). Each service binds port 0 and names the port the
+when it is up (`natsd_serving`, `listener_healthy`, polled with `poll_until`) and the addresses it
+reports it bound (`natsd_address`, `listener_addr`). Each service binds port 0 and names the port the
 kernel gave it: no port is picked free and handed to a service, since another process can take
-such a port before the service binds it. It is sourced, never run: it starts no process, so every
-script keeps its own isolation, logs, traps, timeouts, messages and exit codes.
+such a port before the service binds it. natsd listens on a loopback address it claims for itself
+(127.0.0.1 off Linux), on client and monitor ports the kernel chooses, and the smokes dial what its
+log names, so no client of another stack on the machine reaches it. It is sourced, never run: it
+starts no process, so every script keeps its own isolation, logs, traps, timeouts, messages and
+exit codes.
 `packages/envoy-client/test/envoy-stack.ts` is the same stack for the TypeScript suite.
 
 ## listener-api.sh
