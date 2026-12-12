@@ -21,9 +21,29 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
+
+func TestClearingAnIntakeFailureCountsAsSupervision(t *testing.T) {
+	t.Parallel()
+	pool := store.NewPool(migratedPool(t))
+	remade := &remadeFailures{seqs: map[remadeFailure]struct{}{{consumer: "consumer", seq: 1}: {}}}
+	run := consumerRun{pool: pool, spec: ConsumerSpec{Project: "CAPTURE", Logger: slog.Default()}, remade: remade}
+	metadata := &jetstream.MsgMetadata{Consumer: "consumer", Sequence: jetstream.SequencePair{Stream: 1}, Timestamp: time.Now()}
+	before := pool.PG().ClassCounts()
+	run.cleared(context.Background(), metadata)
+	after := pool.PG().ClassCounts()
+	if remade.has("consumer", 1) {
+		t.Fatal("the completed clear did not forget the failure")
+	}
+	supervise := after[pg.ClassSupervise].Wait.Count - before[pg.ClassSupervise].Wait.Count
+	facts := after[pg.ClassFacts].Wait.Count - before[pg.ClassFacts].Wait.Count
+	if supervise != 1 || facts != 0 {
+		t.Fatalf("intake failure clear acquisitions: supervise=%d facts=%d, want 1 and 0", supervise, facts)
+	}
+}
 
 // fakeDelivery is one delivery of a stored message as a durable consumer hands it to
 // consumeMessage: a fake is the only way to choose JetStream's delivery count, to make one

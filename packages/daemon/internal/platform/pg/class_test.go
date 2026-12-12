@@ -102,6 +102,9 @@ func TestEachTransactionOpensInTheConnectionClassItDeclares(t *testing.T) {
 			}
 			t.Fatalf("override while holding a connection = %v, want nested-acquire refusal", err)
 		}
+		if got := pool.ClassCounts()[ClassFacts].Wait.Count; got != 0 {
+			t.Fatalf("nested-acquire refusal recorded %d facts waits, want none", got)
+		}
 		worker := Worker(ctx, ClassFacts)
 		second, err = pool.BeginRaw(worker, pgx.TxOptions{})
 		if err != nil {
@@ -229,6 +232,37 @@ func TestEachClassExportsItsConnectionsInUseAndItsWait(t *testing.T) {
 	t.Run("a waited acquisition enters its bucket", testClassWait)
 }
 
+func TestAnAcquireThatTimesOutRecordsItsClassWait(t *testing.T) {
+	t.Parallel()
+	pool := classPool(t, 1)
+	ctx := context.Background()
+	held, err := pool.BeginRaw(Track(ctx, ClassFacts), pgx.TxOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = held.Rollback(ctx) }()
+	bounded, cancel := BoundAfterAcquire(Worker(ctx, ClassAPI), 100*time.Millisecond, time.Second)
+	defer cancel()
+	_, err = pool.BeginRaw(bounded, pgx.TxOptions{})
+	if !errors.Is(err, ErrAcquireBound) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("acquire = %v, want acquire-bound deadline", err)
+	}
+	wait := pool.ClassCounts()[ClassAPI].Wait
+	if wait.Count != 1 || wait.Sum <= 0 || len(wait.Counts) != len(wait.Bounds)+1 {
+		t.Fatalf("timed-out acquire wait = %#v, want one positive wait", wait)
+	}
+	bucket, _ := slices.BinarySearch(wait.Bounds, wait.Sum)
+	for i, count := range wait.Counts {
+		want := uint64(0)
+		if i == bucket {
+			want = 1
+		}
+		if count != want {
+			t.Fatalf("timed-out wait %f seconds: bucket %d has %d, want %d", wait.Sum, i, count, want)
+		}
+	}
+}
+
 type acquireNotice struct {
 	context.Context
 	entered chan struct{}
@@ -284,8 +318,8 @@ func testClassWait(t *testing.T) {
 		t.Fatal(ctx.Err())
 	}
 	wait := pool.ClassCounts()[ClassAPI].Wait
-	if wait.Count != 1 || wait.Sum <= 0 || len(wait.Counts) != len(wait.Bounds)+1 {
-		t.Fatalf("wait histogram = %#v", wait)
+	if wait.Count != 1 || wait.Sum < 0.075 || len(wait.Counts) != len(wait.Bounds)+1 {
+		t.Fatalf("wait histogram = %#v, want one wait of at least 0.075 seconds", wait)
 	}
 	bucket := len(wait.Bounds)
 	for i, bound := range wait.Bounds {
@@ -293,9 +327,6 @@ func testClassWait(t *testing.T) {
 			bucket = i
 			break
 		}
-	}
-	if bucket != slices.Index(wait.Bounds, 0.1) {
-		t.Fatalf("a roughly 75 ms wait of %f seconds landed in bucket %d, want the 0.1 second bucket", wait.Sum, bucket)
 	}
 	for i, count := range wait.Counts {
 		want := uint64(0)

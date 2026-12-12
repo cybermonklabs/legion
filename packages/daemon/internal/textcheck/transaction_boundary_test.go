@@ -38,13 +38,13 @@ var transactionOpeners = []string{"BeginFunc", "BeginTxFunc"}
 
 // connectionTakers are the methods that open a transaction or take a connection (R2), database/sql's
 // included.
-var connectionTakers = []string{"Begin", "BeginTx", "Acquire", "AcquireFunc", "Conn"}
+var connectionTakers = []string{"Begin", "BeginTx", "BeginRaw", "Acquire", "AcquireFunc", "Conn"}
 
 // statementRunners are the methods that run a statement (R3), a read included, database/sql's
 // included.
 var statementRunners = []string{"Exec", "ExecParams", "ExecPrepared", "ExecBatch", "SendBatch", "CopyFrom", "CopyTo",
 	"Prepare", "Deallocate", "DeallocateAll", "Query", "QueryRow", "QueryFunc",
-	"ExecContext", "QueryContext", "QueryRowContext", "PrepareContext"}
+	"QueryText", "QueryRowText", "ExecText", "ExecContext", "QueryContext", "QueryRowContext", "PrepareContext"}
 
 // allowance is one function's calls the guard admits, by rule, with their exact count.
 type allowance struct {
@@ -69,6 +69,10 @@ var allowances = []allowance{
 	{"internal/platform/pg", "(*Pool).ExecText", "R3", 1},
 	{"internal/platform/pg", "(*Pool).Ping", "R2", 1},
 	{"internal/store", "(*Pool).acquire", "R2", 1},
+	{"internal/store", "(*Pool).BeginTx", "R2", 1},
+	{"internal/store", "(*Pool).Query", "R3", 1},
+	{"internal/store", "(*Pool).QueryRow", "R3", 1},
+	{"internal/store", "(*Pool).Exec", "R3", 1},
 	// A migration commits with its schema_version row on the connection acquire took. A lost reply
 	// fails the boot, and the next boot reads the row (versionRecorded) and applies nothing twice.
 	// The migration registers no hook.
@@ -674,6 +678,10 @@ func plantedOwner(ctx context.Context, pool *store.Pool, raw *pgxpool.Pool, conn
 	_, _ = pg.TryLock(ctx, pool, pg.KeyMergeRead)                   // L24 reported: R3
 	_, _ = pg.Unlock(ctx, pool, pg.KeyMergeRead)                    // L25 reported: R3
 	lockLater := pg.TryLock                                        // L26 reported: R3, a function value
+	_, _ = pool.PG().BeginRaw(ctx, pgx.TxOptions{})                 // L27 reported: R2
+	_, _ = pool.PG().QueryText(ctx, "select 1")                     // L28 reported: R3
+	_ = pool.PG().QueryRowText(ctx, "select 1")                     // L29 reported: R3
+	_, _ = pool.PG().ExecText(ctx, "select 1")                      // L30 reported: R3
 	_ = lockLater
 	_, _ = pg.TryLock(ctx, tx, pg.KeyMergeRead)                     // a lock in a transaction
 	_, _ = db.Conn(ctx)                                            // L14 reported: R2, database/sql
@@ -826,7 +834,7 @@ var plantedMark = regexp.MustCompile(`// (L[0-9]+) reported: (R[0-9])`)
 
 // TestNoTransactionOrStatementBypassesTheBoundary runs the guard over the module with the planted
 // files added. The production code must add no line; the planted files must add exactly their
-// twenty-three marked lines. A real call outside the boundary fails by being listed, a guard blind
+// thirty marked lines. A real call outside the boundary fails by being listed, a guard blind
 // to a receiver kind, a method, a method value, a method expression, a context of another type,
 // database/sql, a dot import, a context from outside a transaction's body, a local that holds one,
 // a body a wrapper runs, a body that returns a value, a literal nested in a body, a named function
@@ -852,8 +860,8 @@ func TestNoTransactionOrStatementBypassesTheBoundary(t *testing.T) {
 			want = append(want, "internal/daemon/"+file.name+":"+strconv.Itoa(number+1)+" "+mark[2]+" in daemon."+file.function(mark[1]))
 		}
 	}
-	if len(want) != 26 {
-		t.Fatalf("the planted files mark %d lines, want 26", len(want))
+	if len(want) != 30 {
+		t.Fatalf("the planted files mark %d lines, want 30", len(want))
 	}
 	slices.Sort(want)
 

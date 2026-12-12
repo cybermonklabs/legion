@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/stateevent"
+	"github.com/sjawhar/legion/daemon/internal/store/noticelog"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -5733,36 +5734,39 @@ func (s *Postgres) QueuedConflictNotice(ctx context.Context, tx pgx.Tx, issue st
 const outboxColumns = `id, kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until,
 	coalesce(held_by_pause, 0) as held_by_pause, awaits_pod_since, state_seq, state_at, state_tx`
 
+// Enqueue inserts row (enqueue) with row.CreatedAt as its created_at, or the column's now() where
+// row.CreatedAt is zero, so a caller that dates the row by its own clock, as
+// NameUndeliveredHookPrompt dates the message whose window it reads again, keeps that date.
 func (s *Postgres) Enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
-	if !json.Valid(row.Payload) {
-		return fmt.Errorf("enqueue %s for %s: payload is not JSON", row.Kind, row.Issue)
+	var createdAt *time.Time
+	if !row.CreatedAt.IsZero() {
+		createdAt = &row.CreatedAt
 	}
-	var err error
-	if row.CreatedAt.IsZero() {
-		_, err = tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token, lease_until)
-			values ($1, $2, $3, $4, $5, $6, $7, $8)`,
-			string(row.Kind), row.Issue, string(row.Payload), row.Attempts, row.NextAt, row.LastError, row.LeaseToken, row.LeaseUntil)
-	} else {
-		_, err = tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-			string(row.Kind), row.Issue, string(row.Payload), row.Attempts, row.NextAt, row.LastError, row.CreatedAt, row.LeaseToken, row.LeaseUntil)
-	}
-	if err != nil {
-		return fmt.Errorf("enqueue %s for %s: %w", row.Kind, row.Issue, err)
-	}
-	return nil
+	_, err := s.enqueue(ctx, tx, row, createdAt)
+	return err
 }
 
+// EnqueueID inserts row (enqueue) and answers its id. It passes no created_at, whatever
+// row.CreatedAt holds, so the row takes the column's now().
 func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int64, error) {
+	return s.enqueue(ctx, tx, row, nil)
+}
+
+// enqueue is the one insert of an outbox row that Enqueue and EnqueueID make: it refuses a payload
+// that is not JSON, writes row with createdAt as its created_at, the column's own now() where
+// createdAt is nil, answers the row's id, and hands the row to noticelog.Queued, which logs a
+// notice once tx's transaction commits.
+func (s *Postgres) enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow, createdAt *time.Time) (int64, error) {
 	if !json.Valid(row.Payload) {
 		return 0, fmt.Errorf("enqueue %s for %s: payload is not JSON", row.Kind, row.Issue)
 	}
 	var id int64
-	if err := tx.QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token, lease_until)
-		values ($1, $2, $3, $4, $5, $6, $7, $8) returning id`,
-		string(row.Kind), row.Issue, string(row.Payload), row.Attempts, row.NextAt, row.LastError, row.LeaseToken, row.LeaseUntil).Scan(&id); err != nil {
+	if err := tx.QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until)
+		values ($1, $2, $3, $4, $5, $6, coalesce($7::timestamptz, now()), $8, $9) returning id`,
+		string(row.Kind), row.Issue, string(row.Payload), row.Attempts, row.NextAt, row.LastError, createdAt, row.LeaseToken, row.LeaseUntil).Scan(&id); err != nil {
 		return 0, fmt.Errorf("enqueue %s for %s: %w", row.Kind, row.Issue, err)
 	}
+	noticelog.Queued(ctx, id, string(row.Kind), row.Issue, row.Payload)
 	return id, nil
 }
 
@@ -6298,7 +6302,7 @@ func (s *Postgres) ClaimRow(ctx context.Context, tx pgx.Tx, id int64, now time.T
 	if err != nil {
 		return OutboxRow{}, false, err
 	}
-	if err := pg.TakeLockEach(ctx, tx, pg.KeyOutboxLifecycle, "issue", "outbox where id = $1 and kind = any($2::text[])", id, lifecycleKindNames); err != nil {
+	if err := pg.TakeLockEach(ctx, tx, pg.KeyOutboxLifecycle, id, lifecycleKindNames); err != nil {
 		return OutboxRow{}, false, fmt.Errorf("claim outbox row %d: %w", id, err)
 	}
 	// A catch-up's claim takes an advisory lock of its own, keyed by its issue, which DropCatchUps
@@ -6308,7 +6312,7 @@ func (s *Postgres) ClaimRow(ctx context.Context, tx pgx.Tx, id int64, now time.T
 	// takes it, and the drop's delete, a statement of its own, sees the claim, or it waits for the
 	// drop and finds the row gone when the drop deleted it. A row of another kind, a notice that is
 	// no catch-up, and a row finished and gone each select nothing and lock nothing.
-	if err := pg.TakeLockEach(ctx, tx, pg.KeyOutboxCatchUp, "issue", "outbox where id = $1 and kind = $2 and payload->>'kind' = 'catch-up'", id, string(OutboxKindNotice)); err != nil {
+	if err := pg.TakeLockEach(ctx, tx, pg.KeyOutboxCatchUp, id, string(OutboxKindNotice)); err != nil {
 		return OutboxRow{}, false, fmt.Errorf("claim outbox row %d: %w", id, err)
 	}
 	row, err := scanOutbox(tx.QueryRow(ctx, string(claimRowSQL), outboxDueArgs(now, id, token, now.Add(leaseFor))...))

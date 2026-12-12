@@ -125,12 +125,12 @@ func TestEveryKeyOfMainKeepsItsValue(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, row := range []struct {
-		name, from, probe string
-		key               Key
-		args              []any
+		name, probe string
+		key         Key
+		args        []any
 	}{
-		{"lifecycle row", "outbox where id = $1 and kind = any($2::text[])", `select pg_try_advisory_xact_lock(hashtext('legion.outbox.lifecycle:' || 'LEGION-1'))`, KeyOutboxLifecycle, []any{int64(1), []string{"lifecycle"}}},
-		{"catch-up row", "outbox where id = $1 and kind = $2 and payload->>'kind' = 'catch-up'", `select pg_try_advisory_xact_lock(hashtext('legion.outbox.catch-up:' || 'LEGION-1'))`, KeyOutboxCatchUp, []any{int64(2), "notice"}},
+		{"lifecycle row", `select pg_try_advisory_xact_lock(hashtext('legion.outbox.lifecycle:' || 'LEGION-1'))`, KeyOutboxLifecycle, []any{int64(1), []string{"lifecycle"}}},
+		{"catch-up row", `select pg_try_advisory_xact_lock(hashtext('legion.outbox.catch-up:' || 'LEGION-1'))`, KeyOutboxCatchUp, []any{int64(2), "notice"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			tx, err := first.Begin(ctx)
@@ -142,7 +142,7 @@ func TestEveryKeyOfMainKeepsItsValue(t *testing.T) {
 					t.Errorf("rollback: %v", err)
 				}
 			})
-			if err := TakeLockEach(ctx, tx, row.key, "issue", row.from, row.args...); err != nil {
+			if err := TakeLockEach(ctx, tx, row.key, row.args...); err != nil {
 				t.Fatal(err)
 			}
 			var acquired bool
@@ -165,7 +165,7 @@ func TestEveryKeyOfMainKeepsItsValue(t *testing.T) {
 			})
 			args := append([]any(nil), row.args...)
 			args[0] = int64(999)
-			if err := TakeLockEach(ctx, tx, row.key, "issue", row.from, args...); err != nil {
+			if err := TakeLockEach(ctx, tx, row.key, args...); err != nil {
 				t.Fatal(err)
 			}
 			var acquired bool

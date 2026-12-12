@@ -44,9 +44,9 @@ func TestSpawnSpecCarriesTheRoleAppIdentity(t *testing.T) {
 	if err := os.WriteFile(rolePromptPath(stateDir, token), []byte("implement\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// The six below and the table are the whole of Env only for a daemon holding none of the
-	// passthrough variables a launch is told beside them (stallLimitVariables): this test's daemon
-	// holds none.
+	// The six below, the table and the role profile are the whole of Env only for a daemon holding
+	// none of the passthrough variables a launch is told beside them (stallLimitVariables): this
+	// test's daemon holds none.
 	fixtureenv.Unset(t, stallLimitVariables...)
 	bot := runtime.GitIdentity{Name: "legion-implementer[bot]", Email: "7+legion-implementer[bot]@users.noreply.github.com"}
 	var asked []string
@@ -76,9 +76,10 @@ func TestSpawnSpecCarriesTheRoleAppIdentity(t *testing.T) {
 			claim.RoleArchitect: bot, claim.RolePlanner: bot, claim.RoleImplementer: bot,
 			claim.RoleTester: bot, claim.RoleReviewer: bot, claim.RoleMerger: bot,
 		}),
+		runtime.RoleProfileVariable: runtime.RebuiltRoleProfile,
 	}
 	if !maps.Equal(spec.Env, identity) {
-		t.Errorf("the launch's Env = %v, want the six git identity variables and the role identities alone", spec.Env)
+		t.Errorf("the launch's Env = %v, want the git identity, role identities and current launch catalog", spec.Env)
 	}
 
 	s.identity = func(context.Context, claim.Role, ghrepo.Repository) (runtime.GitIdentity, error) {

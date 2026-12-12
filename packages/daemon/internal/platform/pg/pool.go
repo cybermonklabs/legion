@@ -239,10 +239,10 @@ func (p *Pool) ExecText(ctx context.Context, sql string, args ...any) (pgconn.Co
 
 // Acquire hands out a connection and a release for its guard mark and its class's count. It is
 // the pool's one hand-out: it counts the connection in use in the class ctx names (ClassOf) from
-// the hand-out until the release, and records the wait from the request to the hand-out in that
-// class's histogram. A request the pool refuses or that ends before a hand-out records nothing.
-// The caller returns or closes the connection before invoking release, which is never nil on
-// success and safe to call more than once.
+// the hand-out until the release, and records each wait through hand-out or failure in that class's
+// histogram. A request refused by the nested-acquire guard records no wait. The caller returns or
+// closes the connection before invoking release, which is never nil on success and safe to call
+// more than once.
 func (p *Pool) Acquire(ctx context.Context) (conn *pgxpool.Conn, release func(), err error) {
 	if err = p.guard(ctx); err != nil {
 		return nil, nil, err
@@ -250,10 +250,10 @@ func (p *Pool) Acquire(ctx context.Context) (conn *pgxpool.Conn, release func(),
 	counter := p.counts.of(ClassOf(ctx))
 	asked := time.Now()
 	conn, err = p.pool.Acquire(ctx)
+	counter.observe(time.Since(asked))
 	if err != nil {
 		return nil, nil, err
 	}
-	counter.observe(time.Since(asked))
 	counter.inUse.Add(1)
 	h := &handout{counter: counter, unmark: poolguard.Hold(ctx)}
 	return conn, h.release, nil

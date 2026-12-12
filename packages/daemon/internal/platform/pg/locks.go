@@ -56,12 +56,12 @@ func TakeLock(ctx context.Context, q pgx.Tx, key Key, params ...any) error {
 	return err
 }
 
-func TakeLockEach(ctx context.Context, q pgx.Tx, key Key, column, from string, args ...any) error {
+func TakeLockEach(ctx context.Context, q pgx.Tx, key Key, args ...any) error {
 	var sql string
-	switch {
-	case key == KeyOutboxLifecycle && column == "issue" && from == "outbox where id = $1 and kind = any($2::text[])":
+	switch key {
+	case KeyOutboxLifecycle:
 		sql = takeEachLifecycle
-	case key == KeyOutboxCatchUp && column == "issue" && from == "outbox where id = $1 and kind = $2 and payload->>'kind' = 'catch-up'":
+	case KeyOutboxCatchUp:
 		sql = takeEachCatchUp
 	default:
 		return fmt.Errorf("pg: unsupported lock selection for %q", key.Name())

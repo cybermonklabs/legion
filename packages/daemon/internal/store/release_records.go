@@ -511,9 +511,8 @@ func retellStarts(ctx context.Context, tx pgx.Tx, issue string, retell func(kind
 // start in the same transaction (dropWakesUnderRelease), and the line is then the one record of
 // that task, such as the text of a CI settlement that the cancel's resume does not carry.
 //
-// The line goes to the logger of the pool the caller's transaction is open on (logOf), as the
-// store's other lines about a transaction do, and to the process's default logger for a context
-// no transaction scopes.
+// The line goes to the logger of the caller's transaction (pg.LoggerOf), as the store's other lines
+// about a transaction do.
 func logStartWithoutDetail(ctx context.Context, issue string, id int64, role, kind, task, what string) {
 	log := pg.LoggerOf(ctx)
 	pg.OnCommit(ctx, func() {
