@@ -36,6 +36,7 @@ func hotReadFixture(t *testing.T) (*Machine, string, string) {
 // as one on a server of the test's own (storetest.OpenOn).
 func hotReadFixtureOn(t *testing.T, st *store.Store) (*Machine, string, string) {
 	t.Helper()
+	accountingDisableVacuum(t, st)
 	m, holder, key, login := newAppFixtureOn(t, st)
 	ctx := t.Context()
 	request, err := m.Create(ctx, holder, signRequest(t, m, key, "read the deployment key", "DEEL_API_KEY"), "")
@@ -52,12 +53,12 @@ func hotReadFixtureOn(t *testing.T, st *store.Store) (*Machine, string, string) 
 	}
 	storetest.BulkFixture(t, m.Store, func(tx pgx.Tx) error {
 		for _, sql := range []string{
-			`create table hot_enrollments as select 1 i,id from enrollments
+			`create table hot_enrollments with (autovacuum_enabled=false) as select 1 i,id from enrollments
 		 union all select i,gen_random_uuid() id from generate_series(2,10000) i`,
 			`insert into enrollments (id,kind,runtime_id,operator,thumbprint,launcher_credential_id,lease_expires_at)
 		 select h.id,'session','hot-history-'||h.i,e.operator,h.id::text,e.launcher_credential_id,now()+interval '1 day'
 		 from hot_enrollments h cross join (select * from enrollments limit 1) e where h.i>1`,
-			`create table hot_history as select g.i,gen_random_uuid() request_id,gen_random_uuid() grant_id,h.id enrollment_id
+			`create table hot_history with (autovacuum_enabled=false) as select g.i,gen_random_uuid() request_id,gen_random_uuid() grant_id,h.id enrollment_id
 		 from generate_series(1,1000000) g(i) join hot_enrollments h on h.i=1+((g.i-1)%10000)`,
 			`insert into credential_requests (id,body,kind,approver,enrollment_id,expires_at,created_at)
 		 select replace(request_id::text,'-','')||replace(grant_id::text,'-',''),'historical','agent_secret',
@@ -274,19 +275,22 @@ type warmed struct {
 // with the relation it reads where it reads one (explaintest.Node.String) and its shared hit and
 // read blocks, so the log shows which node gained the blocks; then it fails t with the
 // measurement's own failure, never a statement's or a control's, and answers false.
-func measureWarmed(t *testing.T, m *Machine, label, mode string, base, head []warmedStatement) (warmed, bool) {
+func measureWarmed(t *testing.T, m *Machine, observer *readCollection, label, mode string, base, head []warmedStatement) (warmed, bool) {
 	t.Helper()
 	ctx := t.Context()
-	conn, err := pgx.ConnectConfig(ctx, m.Store.Pool.Config().ConnConfig.Copy())
+	observer.requireStatements(t, base, head)
+	conn, lifetime, err := observer.connect(ctx, m.Store.Pool.Config().ConnConfig)
 	if err != nil {
-		t.Fatalf("open %s's %s connection: %v", label, mode, err)
+		t.Fatalf("open %s's %s connection: %s", label, mode, readObservationError(err))
 	}
 	defer func() {
 		closeCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
+		observer.closing(lifetime)
 		if err := conn.Close(closeCtx); err != nil {
 			t.Errorf("close %s's %s connection: %v", label, mode, err)
 		}
+		observer.closed(lifetime)
 	}()
 	// The process ID is the one the server sent at startup (BackendKeyData), so no statement but
 	// the measured ones runs on the connection.
@@ -530,15 +534,18 @@ func TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase(t *testin
 			base, head []warmedStatement
 		}{page.name, []warmedStatement{newWarmedStatement(t, page.name, "base", query, args)}, head})
 	}
+	observer := startReadCollection(t, m.Store.Pool.Config().ConnConfig, append(slices.Clone(readFixtureRelations), "hot_enrollments", "hot_history"))
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			for _, mode := range warmedModes {
-				if w, stable := measureWarmed(t, m, c.name, mode, c.base, c.head); stable {
+				if w, stable := measureWarmed(t, m, observer, c.name, mode, c.base, c.head); stable {
 					requireNoMoreBlocksThanBase(t, c.name+"/head/"+mode, w.head, w.base)
 				}
 			}
 		})
 	}
+	observer.finish(t)
+	t.Log("unobserved interval: the two original pool reuse lookups between the main collection and measurement-control collections; no pool PID exemption")
 	// The unindexed copy compares request_secrets' uuid as text, which no index of it keys, so each
 	// matched request's names are read from every request's, the million historical ones included.
 	// It must answer what the head statement answers, so that what it changes is the cost alone.
@@ -564,10 +571,12 @@ func TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase(t *testin
 		},
 	} {
 		t.Run(control.name, func(t *testing.T) {
+			observer := startReadCollection(t, m.Store.Pool.Config().ConnConfig, append(slices.Clone(readFixtureRelations), "hot_enrollments", "hot_history"))
+			defer observer.finish(t)
 			base := newWarmedStatement(t, control.name, "base", baseline["reuseLookupQuery"], []any{holder, 900})
 			head := newWarmedStatement(t, control.name, "head", control.sql, []any{holder, 900})
 			for _, mode := range warmedModes {
-				w, stable := measureWarmed(t, m, control.name, mode, []warmedStatement{base}, []warmedStatement{head})
+				w, stable := measureWarmed(t, m, observer, control.name, mode, []warmedStatement{base}, []warmedStatement{head})
 				if !stable {
 					continue
 				}
@@ -584,7 +593,9 @@ func TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase(t *testin
 // than that same selection plus the actual authoritative loading statement.
 func TestLogicalReadEnvelopeIncludesEveryStatement(t *testing.T) {
 	t.Parallel()
-	m, holder, key, login := newFixture(t)
+	st := storetest.Open(t)
+	accountingDisableVacuum(t, st)
+	m, holder, key, login := newAppFixtureOn(t, st)
 	req, err := m.Create(t.Context(), holder, signRequest(t, m, key, "logical read accounting", "DEEL_API_KEY"), "")
 	if err != nil || req.RecordID == nil {
 		t.Fatalf("pending seed: %+v %v", req, err)
@@ -599,8 +610,9 @@ func TestLogicalReadEnvelopeIncludesEveryStatement(t *testing.T) {
 	}
 	selection := newWarmedStatement(t, "logical read", "selection", sent[1].SQL, sent[1].Args)
 	loading := newWarmedStatement(t, "logical read", "loading", sent[2].SQL, sent[2].Args)
+	observer := startReadCollection(t, m.Store.Pool.Config().ConnConfig, readFixtureRelations)
 	for _, mode := range warmedModes {
-		w, stable := measureWarmed(t, m, "selection plus loading", mode, []warmedStatement{selection}, []warmedStatement{selection, loading})
+		w, stable := measureWarmed(t, m, observer, "selection plus loading", mode, []warmedStatement{selection}, []warmedStatement{selection, loading})
 		if !stable {
 			continue
 		}
@@ -608,6 +620,7 @@ func TestLogicalReadEnvelopeIncludesEveryStatement(t *testing.T) {
 			requireNoMoreBlocksThanBase(tb, "selection plus loading", w.head, w.base)
 		})
 	}
+	observer.finish(t)
 	seedNoIndexPendingVisibility(t, m)
 	requireNoIndexPendingEquality(t, m, map[string]string{
 		"pendingForApproverQuery":          pendingForApproverQuery,

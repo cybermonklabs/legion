@@ -145,6 +145,8 @@ go_test(
         "project_fact_age_test.go",
         "project_visibility_test.go",
         "proxy_enrollment_test.go",
+        "read_collection_controls_test.go",
+        "read_collection_test.go",
         "reason_cap_test.go",
         "reason_fan_out_test.go",
         "reason_test.go",

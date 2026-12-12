@@ -91,6 +91,63 @@ The matrix's `include` gives leg 2 alone `comparison.postgres`, and the service'
 The include names leg 2's existing combination, so it adds no job, and `strategy.job-total`, which the unit step hands `.github/scripts/go_legs.py`, stays 5.
 The flag is a matrix object rather than `matrix.leg == 2` because `.github/scripts/check-ci-images.sh` reads a conditional service image only in the form `${{ matrix.<name>.<flag> && '<image>' || '' }}` ([the tree-mode image check](ci.md#what-the-ci-images-job-copies-and-why-the-order-is-the-point)).
 
+## How the shared hot-read fixture prevents automatic maintenance
+
+`hotReadFixtureOn` sets disposable heap and TOAST `autovacuum_enabled=false` before calling `newAppFixtureOn`, before even its launcher-credential and enrollment writes.
+This also suppresses automatic ANALYZE; it does not suppress explicit ANALYZE or anti-wraparound maintenance.
+The prevention inventory is `pending_memberships`, `pending_membership_entries`, `pending_membership_generations`, `credential_requests`, `requests`, `request_secrets`, `enrollments`, `credential_request_events`, `credential_request_dismissals`, `grants`, `broker_schema_migrations`, `launcher_credentials` and `proof_jtis`.
+The accounting evidence list remains separate and unchanged.
+The migration table belongs in prevention because the selected baseline's reuse statement reads its migration-13 compatibility timestamp.
+The comparison still obtains its actual baseline SQL from `BASELINE_SHA` through `baselineReadQueries` and records each executed statement's SQL, bindings and fingerprint.
+A conservative catalog-name audit includes referenced user SQL function and view definitions; an undeclared relation or unsupported function language is a prerequisite failure, not permission to omit a dependency.
+This audit does not replace review of the selected SQL and its function bodies.
+
+The same `BulkFixture` transaction creates ordinary `hot_enrollments` and `hot_history` with prevention options before populating them.
+Their integer/UUID schemas have no TOAST; the comparison records and checks their actual catalog identities.
+Population DML, keys, signatures and ordering remain unchanged.
+The recipe remains source ANALYZE, bounded derivation of affected anchors with active-entry maintenance enabled, anchor/entry ANALYZE, commit, then the real `Store.MigrateAll` reconciliation and readiness check.
+The explicit hot-fixture ANALYZE after reuse seeding, the no-index comparison's ANALYZE after the same index removals, and callers' other explicit ANALYZE positions remain unchanged.
+There is no pre-write VACUUM, post-load VACUUM, drain, retry or normalization.
+Small `newAccountingFixture` fixtures open the store, apply the same prevention, then call the original `newAppFixtureOn` path; large accounting fixtures inherit prevention from `hotReadFixtureOn`, with no late repeat DDL.
+
+Four callers share this change: `TestReuseReadsWithinTheWholeCallAllowance`, `TestPendingPageAccountingStaysWithinApprovedBounds`, `TestReuseColdEndingLargeCorpus` and `TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase`.
+The small logical-envelope control uses the same early-prevention recipe.
+No production or shared-template setting changes.
+
+## What the no-index collection observer records
+
+The main cases loop is one collection; each later measurement-control subtest is another.
+Each has one independently owned connection with no tracer or inherited connect hook, startup `default_transaction_read_only=on`, and a fixed recorded catalog/statistics-only query set in `read_collection_test.go`.
+It never executes a measured statement or reads or EXPLAINs a measured heap, index or TOAST relation.
+Inventory reads use `pg_class`, `pg_namespace`, `pg_database`, `pg_proc` and `pg_language`; samples use `pg_stat_activity`, `pg_stat_progress_vacuum`, the relation catalogs and runtime visibility settings.
+Activity evidence includes PID, database OID, backend type, state, waits, query ID and lifecycle timestamps, never activity query text or credentials.
+
+A completed sample precedes the first measured connection attempt.
+Measured and observer PIDs come only from BackendKeyData metadata.
+Before the first measured statement, an observer sample pins the live connection's `backend_start`; this adds no SQL or warmup on that connection.
+Recorded samples retrospectively classify startup, and each measured connection has its own startup, connect, close and observed-absence boundaries.
+A changed `backend_start` or a PID after observed exit is not exempt.
+The observer continues through the final b4 and server-side close, including first_base, first_head and every within-collection gap.
+The two original pool reuse lookups stay in their original position between collections, explicitly unobserved and with no pool-PID exemption.
+SET, prepare, EXPLAIN, counters, deallocation, slot order, exact per-statement and total stability checks, and the head-to-base bound remain unchanged.
+
+The observer samples every 10 ms; a read or scheduling gap above 250 ms invalidates the collection.
+These are observer-liveness bounds, not read allowances or proof that no short event happened between samples.
+Every sample's request/return and server times, read failure, lost interval, actor and vacuum row is retained.
+Missing statistics privilege, disabled tracking and ambiguous activity invalidate the collection.
+So do any owned heap/TOAST vacuum, any fixture-database catalog vacuum, and any other active fixture-database backend.
+Idle visits are retained but not mislabeled active; no visitor, maintenance worker or pool connection gets a blanket exemption.
+Execution-time catalog blocks remain charged in Root plus OutsideRoot, with planning separate.
+No failed observation or measured slot is retried or replaced.
+Cancellation is bounded, the observer is joined and its connection closed before cleanup ends.
+
+Both accounting physical-state readers match vacuum progress by fixture database OID and owned heap or TOAST OID, preserving their existing JSON fields.
+Focused real controls use separate disposable databases, a file-copy clone with the same relation OIDs, and cost-delayed real VACUUM of only their control heaps/TOAST.
+They assert own-relation vacuum reasons separately from active-client reasons and exclude the witnessed other-database vacuum.
+Other focused controls cover a real catalog vacuum, idle/active visits, metadata-confirmed startup and exit, lost or blocked observation, restricted statistics visibility, tracer separation and server-enforced read-only startup.
+These controls grant no full-corpus or performance result.
+No lower-selection or physical-preservation credit, whether attributed to SQL, the fixture or both, is available before a paired full-corpus physical-state/backend-history report and parent review.
+
 ## Why leg 2 installs the PostgreSQL 18 server programs
 
 `.github/go-legs.yaml` puts `internal/cipher/store/storetest` in leg 2.
