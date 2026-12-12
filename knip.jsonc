@@ -15,6 +15,9 @@
   "workspaces": {
     ".": {
       "entry": [
+        // Bazel target //bazel/bun:service_tools_test runs this preparation process and test.
+        "bazel/bun/service-tools-fixture.ts",
+        "bazel/bun/service-tools.test.ts",
         // bun test runs each: scripts/*.test.ts and scripts/dispatch in
         // .github/workflows/ci-job-test.yaml, scripts/e2e/lib in package.json's test:e2e-lib and
         // .github/workflows/ci-job-lint.yaml, scripts/conflicts in

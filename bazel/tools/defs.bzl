@@ -1,8 +1,10 @@
-"""Explicit tools for a test, paired with --run_under=//bazel/tools:with_tools.
+"""Explicit tools for a test, activated by its suite or native runner.
 
 A caller adds tool_attributes(names).data and .env to its target; the Go test
-macros also accept tools = names. The wrapper is never a global flag. Tool
-packages and the complete SDK are runfiles. Host runtime bytes are keyed by
+macros also accept tools = names. Suites use --run_under=//bazel/tools:with_tools;
+checkout harnesses and service-wrapped Bun runners use --with-declared-tools.
+The wrapper is never global. Tool packages and the complete SDK are runfiles.
+Host runtime bytes are keyed by
 LEGION_RUNNER_TOOLS and the PostgreSQL repository's resolved-library manifest.
 bun_checkout also holds //:bun_install_inputs and its publisher, //bazel/tools:bun-checkout.sh,
 which with-tools.sh runs before the test and `bazel run //bazel/tools:publish_bun_checkout` runs

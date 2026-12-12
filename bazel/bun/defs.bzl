@@ -58,6 +58,10 @@ fi
 
 def _runner_test(name, command, data, install, directory, junit, before, tmpdir_left_empty, env, tags, checkout = False, git_index = False, store_in_copy = False, services = [], service_aliases = {}, tools = [], cacheable = False, output_files = [], **kwargs):
     options = []
+    if services and tools:
+        # svcinit supplies the public target's tool env only to this inner runner.
+        options.append("--with-declared-tools")
+        data = data + ["//bazel/tools:with-tools.sh"]
     if junit:
         options.append("--junit")
     if tmpdir_left_empty:
@@ -153,7 +157,8 @@ def bun_test(
       tags: Bazel's tags.
       services: servers the target starts before Bun.
       service_aliases: exported URL variable names mapped to services; replaces their defaults.
-      tools: pinned tools declared by bazel/tools/defs.bzl.
+      tools: pinned tools declared by bazel/tools/defs.bzl; service owners activate them in
+        the inner runner, while other callers use the suite's --run_under flag.
       cacheable: opt out of automatic external tagging for this target only.
       output_files: files relative to the command's directory to keep in Bazel's undeclared
         outputs, under the same paths, after the command, pass or fail. Paths must be relative
@@ -197,7 +202,8 @@ def bun_script_test(
       tags: Bazel's tags.
       services: servers the target starts before Bun.
       service_aliases: exported URL variable names mapped to services; replaces their defaults.
-      tools: pinned tools declared by bazel/tools/defs.bzl.
+      tools: pinned tools declared by bazel/tools/defs.bzl; service owners activate them in
+        the inner runner, while other callers use the suite's --run_under flag.
       cacheable: opt out of automatic external tagging for this target only.
       **kwargs: passed to sh_test.
     """

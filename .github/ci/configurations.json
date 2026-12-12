@@ -1798,7 +1798,7 @@
       "architecture": "x86-64",
       "execution": "bazel",
       "command": "test",
-      "flags": ["--run_under=//bazel/tools:with_tools"],
+      "flags": [],
       "executor": {
         "workflow": ".github/workflows/ci-job-pi-legion.yaml",
         "job": "pi-legion",
@@ -2113,6 +2113,7 @@
             "//scripts/sessions:lint",
             "//scripts/sessions:typecheck",
             "//scripts/e2e/lib:typecheck",
+            "//bazel/bun:service_tools_test",
             "//bazel/tools:go_workspace_proxy_test",
             "//bazel/tools:omp_release_test",
             "//bazel/sh:checkout_test",

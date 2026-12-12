@@ -995,7 +995,6 @@ job_steps_test(
         ":action_ci_ok_report",
         ":action_setup_bazel",
         ":action_setup_bun",
-        ":pg_connection_ceiling",
         "//:.github/workflows/ci-job-envoy-session-stall.yaml",
         "//packages/envoy:go.mod",
     ],
@@ -1404,8 +1403,8 @@ job_steps_test(
 # each with the files it reads. The first two read the release commands each loop builds, whose
 # go_srcs targets declare their Go closures without compiling binaries Bazel never runs, the
 # scripts the two steps run and the target lists they read; the boundary step's target is below.
-# lint itself runs in every run and runs no bazel test: these targets exist so that the first job
-# can answer go_notices.
+# lint skips pull requests and runs no bazel test: these targets let the first job answer
+# go_notices.
 go_srcs(
     name = "lint_go_notices_go_srcs",
     deps = [
@@ -1489,7 +1488,7 @@ job_steps_test(
 # dispatch-two-builds' Go step, "Two-build tests of the Dispatch server", which
 # dispatch_two_builds_go gates: its test target is //packages/envoy/cmd/dispatch:dispatch_test
 # (under --config=twobuild), and this target holds the files the step reads beside it:
-# the tagged-test lister, the two builds' script, the service checks, the install the twobuild
+# the two builds' script, the service checks, the install the twobuild
 # CLI rows run bun from, and the contracts this tree's dispatch command imports there, so a change
 # to the contracts alone runs the rows that pair the previous build's server with this tree's CLI.
 job_steps_test(
