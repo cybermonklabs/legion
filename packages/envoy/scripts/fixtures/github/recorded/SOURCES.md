@@ -20,6 +20,7 @@ On 2026-12-12, between 00:43:44Z and 00:43:49Z, all 26 source URLs were fetched 
 On 2026-12-12, between 03:21:36Z and 03:21:40Z, all 26 source URLs were fetched again with `curl -fsSL`, each matching its raw SHA256 below, and the scrub command whose SHA256 is `f7bc3aba5caa433880c1b2ed0f0e7d1f77d29daa3f095202f32e47042e8e405a` wrote each committed file again byte for byte, under jq 1.7.
 On 2026-12-12, between 06:30:24Z and 06:30:28Z, all 26 source URLs were fetched again with `curl -fsSL`, each matching its raw SHA256 below, and the scrub command whose SHA256 is `9ee5e007166cb56ab68cdef2c248659fac37ddee6bb02de5a82ade644d1a7587`, running the generator's scan of the same commit on each body it would write, wrote each committed file again byte for byte, under jq 1.7.
 On 2026-12-12, between 08:09:36Z and 08:09:41Z, all 26 source URLs were fetched again with `curl -fsSL`, each matching its raw SHA256 below, and the scrub command whose SHA256 is `e71aa3ae4f0f3b3cf1f6d55e352df74bd5004a2c7e7af5568da1eef923510145`, running the generator's scan of the same commit, which reads a host written in Unicode, wrote each committed file again byte for byte, under jq 1.7.
+On 2026-12-12, between 13:12:24Z and 13:12:29Z, all 26 source URLs were fetched again with `curl -fsSL`, each matching its raw SHA256 below, and the scrub command whose SHA256 is `aad91e2f4e7f3cd58171dea2f7426e6f24dfc398a3ac5320f7e61a69ed776227`, which ends a URL's authority where the generator's scan does and keeps an email whole in a query key, wrote each committed file again byte for byte, under jq 1.7.
 Every invocation exited 0 with empty standard error.
 
 For each entry, fetch its source URL to `raw.json`, then run from the repository root:
@@ -37,7 +38,7 @@ Compare `raw.json` and `scrubbed.json` with that entry's raw and committed hashe
 ## Redaction rules
 
 - Each `login` and `username` becomes `scrubbed-login-<n>`, with a `[bot]` suffix kept.
-  Occurrences of that login as a word in another string, in any letter case, take the same replacement, including before a clone URL's `.git`, but not in a URL's scheme or authority or as the `git@` user of a git address.
+  Occurrences of that login as a word in another string, in any letter case, take the same replacement, including before a clone URL's `.git`, but not in a URL's scheme or authority, as the `git@` user of a git address or in GitHub's fragment prefixes `#issuecomment-`, `#discussion_r` and `#pullrequestreview-`.
 - Each URL's and git address's host becomes `example.invalid`, with its scheme and port kept.
   Ids in the user, path and query follow the id rules below.
 - Each email becomes `<scrubbed login>@example.invalid`.
