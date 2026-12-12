@@ -1,0 +1,18 @@
+Control checkpoint-past-waiting of fanout-v-soft-limit: the scan arm moves its checkpoint to the
+last source it decided, past the first unsettled one, so the checkpoint passes another session's
+waiting source a notice was stored past.
+It must fail TestANoticeBehindAnotherSessionsWaitingSourceStoresWhileTheCheckpointStays:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestANoticeBehindAnotherSessionsWaitingSourceStoresWhileTheCheckpointStays$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -362,7 +362,8 @@ func (p *Partition) CommitStep(ctx context.Context) error {
+ 	if err := p.stopped(ctx); err != nil {
+ 		return err
+ 	}
+-	through, state := p.checkpointState()
++	// Control checkpoint-past-waiting: the checkpoint goes to the last source decided.
++	through, state := p.decided(), p.core.State()
+ 	changed, next, err := p.changes(state)
+ 	if err != nil {
+ 		return err

@@ -1,0 +1,17 @@
+Control copy-past-control of fanout-v-soft-limit: the scan arm ignores a control write partition 0
+could not store, so it copies sources past an unstored authority change.
+It must fail TestThePartitionCopiesNothingPastAnUnstoredAuthorityChange:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestThePartitionCopiesNothingPastAnUnstoredAuthorityChange$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -860,7 +860,8 @@ func (p *Partition) drain(ctx context.Context) error {
+ 	waiting := map[string]bool{}
+ 	retry := !p.clock.Now().Before(p.retryAt)
+ 	for _, o := range p.queue {
+-		controlled := p.controlHeld && o.src.Seq > p.controlAfter
++		// Control copy-past-control: an unstored control write holds nothing.
++		controlled := false
+ 		if (held || controlled) && (!o.notice || o.owes(waiting)) {
+ 			o.wait(waiting)
+ 			continue

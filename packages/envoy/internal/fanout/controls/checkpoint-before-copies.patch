@@ -1,0 +1,18 @@
+Control checkpoint-before-copies of fanout-v-soft-limit: the scan arm moves its checkpoint past a
+sender notice once its first copy is stored, before every copy of it is.
+It must fail TestTheCheckpointPassesANoticeOnlyAfterBothCopiesAreStored:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestTheCheckpointPassesANoticeOnlyAfterBothCopiesAreStored$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -919,6 +919,10 @@ func (p *Partition) store(ctx context.Context, o *owed) error {
+ // one or the one the core holds, and the core's state as of that source: the state before the
+ // first source after it that may have changed it, or the core's state where none did.
+ func (p *Partition) checkpointState() (uint64, protocol.State) {
++	// Control checkpoint-before-copies: the checkpoint passes a notice once one copy is stored.
++	if len(p.queue) > 0 && p.queue[0].notice && p.queue[0].stored > 0 {
++		return p.queue[0].src.Seq, p.core.State()
++	}
+ 	for _, o := range p.queue {
+ 		if o.before != nil {
+ 			return p.settled, *o.before

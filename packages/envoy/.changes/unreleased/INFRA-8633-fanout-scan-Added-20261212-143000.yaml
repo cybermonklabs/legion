@@ -1,0 +1,24 @@
+kind: Added
+body: |-
+  `internal/fanout/scan` is fan-out's partition-scanning arm. Each partition's owner reads every
+  source of ENVOY_NOTIFICATIONS through one fixed durable of its own, `scan.Durable(p)`
+  (`envoy-fanout-p<p>`, made by provisioning from `scan.ConsumerConfig`), acquires the partition
+  through the store with a soft-limit writer of each stream of its own, recovers its state and
+  checkpoint from `envoy_fanout` and rebuilds through the copy writer, then decides each source
+  with the protocol core and stores its copies and markers in two steps: `CopyStep` stores every
+  copy and marker a source owes and moves neither the checkpoint nor an acknowledgement, and
+  `CommitStep` commits the state batch with the checkpoint and then acknowledges what it covers.
+  A refused write leaves its source unsettled under its copy id and holds the partition, whose
+  checkpoint stays before its first unsettled source; meanwhile the owner stores a role-service
+  sender notice from the reserve only while no earlier waiting source owes the notice's session a
+  copy, and partition 0 copies nothing past an authority pass it could not store. Partition 0's
+  owner runs the authority writer and counts each source once; every owner runs its presence and
+  positions tail readers and the backfill executor. A replica's `scan.Arm` contends for the
+  partitions no live owner holds, up to its share, and drains each on stop. Context records reach
+  the core only through the arm's `scan.ContextRecords` adapter. `cmd/fanoutproto` is the
+  benchmark's program: one replica of the arm `ENVOY_FANOUT_LAYOUT` names (`scan`; `router` is
+  refused until it is built), its settings read from one table, stopping on SIGINT or SIGTERM
+  through the shared drain.
+time: 2026-12-12T14:30:00Z
+custom:
+    Issue: INFRA-8633

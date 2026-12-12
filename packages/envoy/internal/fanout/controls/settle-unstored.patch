@@ -1,8 +1,10 @@
 Control settle-unstored of fanout-v-soft-limit: the copy writer answers a copy or marker its
 admission refused as stored, with no error, so its caller settles a source whose copy it did not
 store, and that copy is lost.
-It must fail TestPastTheMailboxSoftLimitFanoutStoresNoCopyMarkerOrFence:
+It must fail TestPastTheMailboxSoftLimitFanoutStoresNoCopyMarkerOrFence and the scan arm's
+TestOnceCapacityReturnsEveryWriteStoresInSourceOrder:
   go -C packages/envoy test -tags natslive -count=1 -run '^TestPastTheMailboxSoftLimitFanoutStoresNoCopyMarkerOrFence$' ./internal/softlimit/
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestOnceCapacityReturnsEveryWriteStoresInSourceOrder$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/store/copy.go
 +++ b/packages/envoy/internal/fanout/store/copy.go

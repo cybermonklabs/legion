@@ -1,0 +1,18 @@
+Control strict-partition-order of fanout-v-soft-limit: the scan arm keeps strict partition order
+at a soft limit, with no look-ahead, so a sender notice waits behind another session's waiting
+source.
+It must fail TestANoticeBehindAnotherSessionsWaitingSourceStoresWhileTheCheckpointStays:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestANoticeBehindAnotherSessionsWaitingSourceStoresWhileTheCheckpointStays$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -861,7 +861,8 @@ func (p *Partition) drain(ctx context.Context) error {
+ 	retry := !p.clock.Now().Before(p.retryAt)
+ 	for _, o := range p.queue {
+ 		controlled := p.controlHeld && o.src.Seq > p.controlAfter
+-		if (held || controlled) && (!o.notice || o.owes(waiting)) {
++		// Control strict-partition-order: nothing passes a waiting source.
++		if held || controlled {
+ 			o.wait(waiting)
+ 			continue
+ 		}

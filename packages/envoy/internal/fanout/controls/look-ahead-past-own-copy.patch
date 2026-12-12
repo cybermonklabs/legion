@@ -1,0 +1,18 @@
+Control look-ahead-past-own-copy of fanout-v-soft-limit: the scan arm's look-ahead stores a sender
+notice past an earlier waiting source that owes the notice's session a copy, so the notice lands
+before that copy.
+It must fail TestANoticeBehindAWaitingCopyForItsSenderWaitsAndStoresAfterIt:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestANoticeBehindAWaitingCopyForItsSenderWaitsAndStoresAfterIt$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -861,7 +861,8 @@ func (p *Partition) drain(ctx context.Context) error {
+ 	retry := !p.clock.Now().Before(p.retryAt)
+ 	for _, o := range p.queue {
+ 		controlled := p.controlHeld && o.src.Seq > p.controlAfter
+-		if (held || controlled) && (!o.notice || o.owes(waiting)) {
++		// Control look-ahead-past-own-copy: a notice passes every waiting source.
++		if (held || controlled) && !o.notice {
+ 			o.wait(waiting)
+ 			continue
+ 		}

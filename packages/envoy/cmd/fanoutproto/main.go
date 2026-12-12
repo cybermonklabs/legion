@@ -1,0 +1,276 @@
+// Command fanoutproto is the fan-out benchmark's program: one replica of the fan-out arm its
+// layout names, with its partition count, which contends for partitions, runs each it acquires,
+// and drains on SIGINT or SIGTERM. The scan arm (internal/fanout/scan) is the one layout it runs;
+// the read-once router arm is refused until it is built. It reads its settings from one table
+// (settings) and nothing else of its environment, and serves no port: the benchmark reads its
+// costs from the NATS servers, and it logs its counts.
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"strings"
+	"sync"
+	"text/tabwriter"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/fanout/protocol"
+	"github.com/sjawhar/envoy/internal/fanout/scan"
+	"github.com/sjawhar/envoy/internal/fanout/store"
+	"github.com/sjawhar/envoy/internal/serviceboot"
+	"github.com/sjawhar/envoy/internal/softlimit"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+const name = "envoy-fanoutproto"
+
+// inboxPrefix is the inbox prefix of fan-out's storage connection: its grant lets it take the
+// answers to its requests under this prefix alone.
+const inboxPrefix = "_INBOX_envoy_fanout"
+
+// countsEvery is how often the program logs its arm's counts.
+const countsEvery = 30 * time.Second
+
+func main() {
+	// Register before the settings or a NATS connection can hold the start.
+	ctx, stop := serviceboot.SignalContext(context.Background())
+	// The program's one read of its environment: readSettings takes the names of its table from
+	// it.
+	code := run(ctx, os.Args[1:], os.Environ(), os.Stdout, os.Stderr)
+	stop()
+	os.Exit(code)
+}
+
+// run is the program on args and environ, writing its usage to stdout and its log lines to stderr,
+// and answers its exit code: 2 when its arguments or settings are refused, before it dials
+// anything; 1 when its NATS connection cannot be made, its arm stopped on its own, or its drain did
+// not end within the table's drain limit; and 0 after a drain that ended within it. parent's end
+// begins the drain.
+func run(parent context.Context, args, environ []string, stdout, stderr io.Writer) int {
+	logger := slog.New(slog.NewJSONHandler(stderr, nil))
+	slog.SetDefault(logger)
+	var flagOutput bytes.Buffer
+	flags := flag.NewFlagSet(name, flag.ContinueOnError)
+	flags.SetOutput(&flagOutput)
+	flags.Usage = func() { usage(flags.Output()) }
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			_, _ = stdout.Write(flagOutput.Bytes())
+			return 0
+		}
+		_, _ = stderr.Write(flagOutput.Bytes())
+		return 2
+	}
+	if flags.NArg() != 0 {
+		logger.Error("fan-out prototype arguments refused", "error", "unexpected argument")
+		return 2
+	}
+	v, err := readSettings(environ)
+	if err != nil {
+		logger.Error("fan-out prototype settings refused", "error", err)
+		return 2
+	}
+	conn, err := dial(v, logger)
+	if err != nil {
+		logger.Error("fan-out prototype connection failed", "setting", credentialsFileSetting, "error", err)
+		return 1
+	}
+	defer conn.Close()
+	js, err := jetstream.New(conn)
+	if err != nil {
+		logger.Error("fan-out prototype connection failed", "error", err)
+		return 1
+	}
+	arm, err := scan.New(conn, armConfig(v, js, logger))
+	if err != nil {
+		logger.Error("fan-out prototype settings refused", "error", err)
+		return 2
+	}
+	logger.Info("fan-out prototype started", "layout", v.layout, "holder", v.holder, "partitions", v.partitions)
+
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- arm.Run(ctx) }()
+	failed := false
+	counts := time.NewTicker(countsEvery)
+	defer counts.Stop()
+wait:
+	for {
+		select {
+		case <-ctx.Done():
+			break wait
+		case err := <-done:
+			logger.Error("fan-out prototype arm stopped", "error", err)
+			done <- err
+			failed = true
+			cancel()
+			break wait
+		case <-counts.C:
+			logCounts(logger, arm)
+		}
+	}
+	// The drain: the arm's partition loops end, then each owner commits through its last settled
+	// source and takes its liveness out, so another replica acquires its partitions at once.
+	if err := serviceboot.Run(ctx, v.drainLimit, func(ctx context.Context) error {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		return arm.Drain(ctx)
+	}); err != nil {
+		logger.Error("fan-out prototype stop failed", "setting", drainLimitSetting, "drain_limit", v.drainLimit.String(), "error", err)
+		return 1
+	}
+	logCounts(logger, arm)
+	logger.Info("fan-out prototype stopped")
+	if failed {
+		return 1
+	}
+	return 0
+}
+
+// logCounts logs what arm's owners counted, and the partitions it runs.
+func logCounts(logger *slog.Logger, arm *scan.Arm) {
+	c := arm.Counts()
+	logger.Info("fan-out prototype counts", "partitions", arm.Owned(), "stored", c.Stored, "receipts", c.Receipts,
+		"refused_receipts", c.RefusedReceipts, "delivered_again", c.DeliveredAgain,
+		"foreign_duplicates", c.ForeignDuplicates, "msg_id_refused", c.MsgIDRefused)
+}
+
+// dial is a connection to v's NATS servers as the identity whose user nkey seed v's credentials
+// file holds, made in the background (bus.Dial), which nats.go reconnects for as long as it stays
+// open, with fan-out's inbox prefix. Its environment is the seed alone, so it reads no other
+// variable of the process.
+func dial(v values, logger *slog.Logger) (*nats.Conn, error) {
+	contents, err := os.ReadFile(v.credentialsFile)
+	if err != nil {
+		return nil, fmt.Errorf("%s names a file that cannot be read", credentialsFileSetting)
+	}
+	seed := strings.TrimSpace(string(contents))
+	clear(contents)
+	lookup := func(variable string) (string, bool) {
+		if variable == bus.NkeySeedEnvVar {
+			return seed, true
+		}
+		return "", false
+	}
+	return bus.Dial(name, v.natsURLs, lookup, bus.WithInboxPrefix(inboxPrefix),
+		bus.WithRemoteNATSAuthorization(true), bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithLogger(logger))
+}
+
+// armConfig is the scan arm's configuration of v: its partition count and holder, the soft limits,
+// τ and B_w of both streams, the context cap, the agent-input cut, partition 0's authority writer
+// reading v's projects from Cipher as the projected token the token file holds, the contracts'
+// scope predicate with the private projects bucket's visibility, and the program's adapter of
+// context records; every interval the store's and the arm's own constant.
+func armConfig(v values, js jetstream.JetStream, logger *slog.Logger) scan.Config {
+	admission := func(softLimit uint64) softlimit.Settings {
+		return softlimit.Settings{SoftLimit: softLimit, ReadingAge: v.readingAge, WriterBytes: v.writerBytes}
+	}
+	return scan.Config{
+		Partitions:      v.partitions,
+		Holder:          v.holder,
+		Mailboxes:       admission(v.mailboxesSoftLimit),
+		Notifications:   admission(v.notificationsSoftLimit),
+		ContextCap:      v.contextCap,
+		Contexts:        heldContextRecords{},
+		ScopePermits:    native.ScopePermits,
+		Visibility:      &privateProjects{js: js},
+		AgentInputAfter: v.agentInputAfter,
+		Authority: store.AuthorityConfig{
+			Projects:      v.projects,
+			CipherURL:     v.cipherURL,
+			CipherAccount: ciphertoken.NewAccountToken(cipherTokenFileSetting, v.cipherTokenFile),
+		},
+		Logger: logger,
+	}
+}
+
+// errContextRecordHeld is every answer of heldContextRecords.
+var errContextRecordHeld = errors.New("the adapter of stored context records waits on the record's redesign, and no other is bound in this program")
+
+// heldContextRecords is the program's adapter of stored context records while the record's shape
+// is being redesigned: it reads none, so the core applies no context record, and a later version
+// binds the redesigned record's adapter here.
+type heldContextRecords struct{}
+
+func (heldContextRecords) Record(protocol.Source) (protocol.ContextRecord, error) {
+	return protocol.ContextRecord{}, errContextRecordHeld
+}
+
+// visibilityFor is how long privateProjects keeps a project's visibility before it reads it again.
+const visibilityFor = 30 * time.Second
+
+// privateProjects reads each project's visibility from the private projects bucket
+// (bus.PrivateProjectsBucket), which holds a key of each private project: a project with a key is
+// private, one with none public, and one it cannot read unknown, which the scope predicate permits
+// only to a scope that names it. It keeps each answer visibilityFor.
+type privateProjects struct {
+	js jetstream.JetStream
+
+	mu     sync.Mutex
+	bucket jetstream.KeyValue
+	read   map[string]visibility
+}
+
+// visibility is one project's visibility and when it was read.
+type visibility struct {
+	value native.ProjectVisibility
+	at    time.Time
+}
+
+func (p *privateProjects) Visibility(project string) native.ProjectVisibility {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if v, ok := p.read[project]; ok && time.Since(v.at) < visibilityFor {
+		return v.value
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	value := native.ProjectVisibilityUnknown
+	if p.bucket == nil {
+		if bucket, err := p.js.KeyValue(ctx, bus.PrivateProjectsBucket); err == nil {
+			p.bucket = bucket
+		}
+	}
+	if p.bucket != nil {
+		_, err := p.bucket.Get(ctx, project)
+		switch {
+		case err == nil:
+			value = native.ProjectVisibilityPrivate
+		case errors.Is(err, jetstream.ErrKeyNotFound):
+			value = native.ProjectVisibilityPublic
+		}
+	}
+	if p.read == nil {
+		p.read = map[string]visibility{}
+	}
+	p.read[project] = visibility{value: value, at: time.Now()}
+	return value
+}
+
+func usage(w io.Writer) {
+	fmt.Fprintf(w, "usage: %s\n\nRun one replica of the fan-out benchmark's arm.\nThe program reads only these settings:\n\n", name)
+	table := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	for _, row := range settings() {
+		required := ""
+		if row.Required != "" {
+			required = "; required " + row.Required
+		}
+		fmt.Fprintf(table, "  %s\t%s (%s; default: %s; %s%s)\n", row.Name, row.Description, row.Type, row.Default, row.RuleText, required)
+	}
+	_ = table.Flush()
+}
