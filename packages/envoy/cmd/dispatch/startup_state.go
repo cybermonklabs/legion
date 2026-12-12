@@ -73,6 +73,7 @@ type startupState struct {
 
 	signIn          *oidc.CodeFlow
 	signInRule      identity.SignInRule
+	passkeys        *identity.Passkeys
 	people          *store.PgPeopleStore
 	signingKey      auth.SigningKeys
 	sessions        *store.PgSessionStore

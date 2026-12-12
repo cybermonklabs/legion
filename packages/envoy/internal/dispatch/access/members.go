@@ -64,5 +64,16 @@ func ListMembers(ctx context.Context, q Querier, limit, offset int) ([]model.Mem
 	if err := rows.Err(); err != nil {
 		return nil, 0, fmt.Errorf("list members: %w", err)
 	}
+	emails := make([]string, len(members))
+	for i := range members {
+		emails[i] = members[i].Email
+	}
+	counts, err := store.CountsByEmail(ctx, q, emails)
+	if err != nil {
+		return nil, 0, err
+	}
+	for i := range members {
+		members[i].Passkeys = counts[members[i].Email]
+	}
 	return members, total, nil
 }

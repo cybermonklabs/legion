@@ -103,6 +103,10 @@ import {
 import { useKeyboardFit } from "./features/shell/useKeyboardFit";
 import { legacyPinnedAgentsKey, useUserPreference } from "./features/shell/userPreference";
 import { Sidebar } from "./features/sidebar/Sidebar";
+import { Enroll } from "./features/signin/Enroll";
+import { ENROLL_PATH } from "./features/signin/enroll-path";
+import { PasskeySignIn } from "./features/signin/PasskeySignIn";
+import { ShellMessagePage } from "./features/signin/ShellMessagePage";
 import { SelectedWordsBar } from "./features/threads/SelectedWordsBar";
 import "./features/writes/kinds";
 import { KeptWrites } from "./features/writes/KeptWrites";
@@ -126,7 +130,6 @@ import {
   calloutDangerBorder,
   calloutWarningBorder,
   canvasText,
-  card,
   linkHoverText,
   linkText,
   primaryButtonBg,
@@ -149,7 +152,6 @@ import {
   shellRightRailInset,
   skeletonBg,
   statusConnecting,
-  textMutedOnSurface,
   textSecondaryOnSurface,
   textTransparent,
 } from "./theme/shell-classes";
@@ -172,6 +174,16 @@ export const DASHBOARD_ROUTES = createRoutesFromElements(
     ));
   })
 );
+
+function IssueFallbackRows(): ReactNode {
+  return (
+    <div className="space-y-3">
+      {[0, 1, 2, 3].map((row) => (
+        <div className={`h-4 w-full animate-pulse rounded ${skeletonBg}`} key={row} />
+      ))}
+    </div>
+  );
+}
 
 function IssuePageFallback(): ReactNode {
   return (
@@ -212,11 +224,7 @@ function IssuePageFallback(): ReactNode {
           </span>
         ))}
       </div>
-      <div className="space-y-3">
-        {[0, 1, 2, 3].map((row) => (
-          <div className={`h-4 w-full animate-pulse rounded ${skeletonBg}`} key={row} />
-        ))}
-      </div>
+      <IssueFallbackRows />
     </div>
   );
 }
@@ -224,7 +232,7 @@ function IssuePageFallback(): ReactNode {
 /**
  * What the new issue page's frame holds while the page's code loads (R10):
  * the header's two lines, the view row's five controls and the first rows, as boxes with no word
- * in them, so no name of a control flashes on screen and none of today's nine tab names does.
+ * in them, so no name of a control flashes on screen and none of today's tab names does.
  * It takes the inset the page's own column takes, since the frame gives `<main>` no padding.
  * `min-w-0` and `overflow-hidden`: the row of boxes neither wraps nor scrolls, so a chunk's load
  * never makes the page wider than a phone's window. Every other reader keeps
@@ -243,26 +251,8 @@ function IssueFrameFallback(): ReactNode {
           <span className={`h-5 w-16 shrink-0 animate-pulse rounded ${skeletonBg}`} key={box} />
         ))}
       </div>
-      <div className="space-y-3">
-        {[0, 1, 2, 3].map((row) => (
-          <div className={`h-4 w-full animate-pulse rounded ${skeletonBg}`} key={row} />
-        ))}
-      </div>
+      <IssueFallbackRows />
     </div>
-  );
-}
-
-function ShellMessagePage({ children, title }: { children?: ReactNode; title: string }): ReactNode {
-  return (
-    <main className={`grid min-h-dvh place-items-center px-6 ${canvasText}`}>
-      <section className={`w-full max-w-md rounded-2xl p-8 shadow-sm ${card}`}>
-        <p className={`text-sm font-medium tracking-wide uppercase ${textMutedOnSurface}`}>
-          Dispatch
-        </p>
-        <h1 className="mt-3 text-2xl font-semibold">{title}</h1>
-        {children}
-      </section>
-    </main>
   );
 }
 
@@ -276,17 +266,20 @@ function SignInPage(): ReactNode {
       <p className={`mt-3 ${textSecondaryOnSurface}`}>
         Sign in to review your team&apos;s open decisions.
       </p>
-      <a
-        className={`mt-8 inline-flex rounded-lg px-4 py-2 font-semibold ${primaryButtonBg} ${primaryButtonHoverBg}`}
-        href="/auth/start"
-        onClick={(event) => {
-          // A press that opens the link elsewhere leaves this page in place.
-          if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-          writesOf(queryClient).leavingToSignIn();
-        }}
-      >
-        Sign in with Google
-      </a>
+      <div className="mt-8 flex flex-wrap items-center gap-3">
+        <a
+          className={`inline-flex rounded-lg px-4 py-2 font-semibold ${primaryButtonBg} ${primaryButtonHoverBg}`}
+          href="/auth/start"
+          onClick={(event) => {
+            // A press that opens the link elsewhere leaves this page in place.
+            if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+            writesOf(queryClient).leavingToSignIn();
+          }}
+        >
+          Sign in with Google
+        </a>
+        <PasskeySignIn />
+      </div>
       <KeptWrites />
     </ShellMessagePage>
   );
@@ -958,7 +951,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     parseProjectPath(location.pathname)?.project ??
     (workspace.shown ? AGENT_WORKSPACE_PATH : location.pathname);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: re-run only to move focus to main on a real page change
+  // Re-run only to move focus to main on a real page change.
   useEffect(() => {
     if (isFirstRender.current) {
       isFirstRender.current = false;
@@ -1453,5 +1446,6 @@ export function AuthGate(): ReactNode {
 }
 
 export function App(): ReactNode {
-  return <AuthGate />;
+  const location = useLocation();
+  return location.pathname === ENROLL_PATH ? <Enroll /> : <AuthGate />;
 }

@@ -153,7 +153,9 @@ func SetMemberKind(ctx context.Context, tx pgx.Tx, bucket *BucketWrite, email st
 	if inserted.RowsAffected() == 0 {
 		var previous model.MemberKind
 		var registered bool
-		if err := tx.QueryRow(ctx, `select member_kind, registered_at is not null, `+store.PersonSignedInFilterSQL+` from people where email = $1 for update`, login).Scan(&previous, &registered, &answer.SignedIn); err != nil {
+		if err := tx.QueryRow(ctx, `select member_kind, registered_at is not null, `+store.PersonSignedInFilterSQL+`,
+			(select count(*) from passkeys where email = $1)
+			from people where email = $1 for update`, login).Scan(&previous, &registered, &answer.SignedIn, &answer.Passkeys); err != nil {
 			return model.Member{}, false, fmt.Errorf("lock a member's row: %w", err)
 		}
 		if kind == model.MemberRestricted && previous != kind {
@@ -582,6 +584,10 @@ func readProject(ctx context.Context, q Querier, key, where string, args ...any)
 	}
 	if err != nil {
 		return model.ProjectAccess{}, fmt.Errorf("read the access of project %s: %w", key, err)
+	}
+	access.Passkeys, err = store.CountsByEmail(ctx, q, access.People)
+	if err != nil {
+		return model.ProjectAccess{}, err
 	}
 	return access, nil
 }

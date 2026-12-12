@@ -22,6 +22,7 @@ const access: ProjectAccess = {
   not_signed_in: [person],
   owner,
   people: [person],
+  passkeys: { [person]: 0, [newPerson]: 0 },
   project,
   slack_channels: [],
   slack_channels_changed_at: null,

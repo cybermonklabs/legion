@@ -222,16 +222,29 @@ const tables = [
   "graph_backfill_horizon",
 ];
 
-// Rewrite's and Define's tables (migrations 20261119050001, 20261119050003 and
-// 20261119050006). No foreign key ties writing_check_events or word_questions
-// to an issue, and the reader's words route adds up word_questions, so a row that reads it would
-// count every earlier row's Define. ask_rewrites and definitions carry a foreign key into asks and
-// artifacts, which the closure below follows, and are named beside the other two so this list
-// holds every table of the two features. A table the schema lacks is skipped rather than refused:
-// the harness also runs against a server of the commit before these tables, whose browser runs
-// are the controls of the checks the ask card's specs run (e2e/ask-card-*.e2e.ts). The records
-// job's cursor (word_records_cursor) stays, as `kept` says.
-const tablesIfPresent = ["writing_check_events", "word_questions", "ask_rewrites", "definitions"];
+// The tables the reset empties where the schema holds them. A table the schema lacks is skipped
+// rather than refused: the harness also runs against a server of a commit before these tables,
+// whose browser runs are the controls of the checks a feature's specs run.
+const tablesIfPresent = [
+  // Rewrite's and Define's tables (migrations 20261119050001, 20261119050003 and
+  // 20261119050006). No foreign key ties writing_check_events or word_questions to an issue, and
+  // the reader's words route adds up word_questions, so a row that reads it would count every
+  // earlier row's Define. ask_rewrites and definitions carry a foreign key into asks and
+  // artifacts, which the closure below follows, and are named beside the other two so this list
+  // holds every table of the two features. Their controls are the ask card's specs
+  // (e2e/ask-card-*.e2e.ts). The records job's cursor (word_records_cursor) stays, as `kept` says.
+  "writing_check_events",
+  "word_questions",
+  "ask_rewrites",
+  "definitions",
+  // The passkey sign-in's links, passkeys, accounts and used ceremonies. No foreign key reaches
+  // them, so the closure below does not find them: a passkey or a link a row left would stand in
+  // the next row's counts and sign-ins under the same email.
+  "passkey_links",
+  "passkeys",
+  "passkey_accounts",
+  "passkey_ceremonies",
+];
 
 /** The closure a TRUNCATE ... CASCADE of `tables` would empty, which is the closure the deletes
  *  reach: each table `tables` names, each table of `tablesIfPresent` the schema holds

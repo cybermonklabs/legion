@@ -40,8 +40,10 @@ var (
 // (20261129191113), each read and written only on the system pool.
 // The fields fill's progress table, priority_members_fields_fill, the word classifier's reserved
 // cursor, writing_check_events and the cancellation worker's event and call tables use it too.
+// Passkey enrollment links, account confirmations and used challenges are system-only too.
 var deploymentWideCoverageTables = []string{"search_coverage_counts", "search_coverage_deltas", "search_coverage_filled", "search_items", "priority_members_fields_fill", "pull_request_closes",
-	"merge_window_verdicts", "merge_window_passes", "merge_window_post_attempts", "word_records_cursor", "writing_check_events", "merge_group_cancel_events", "merge_group_cancel_calls"}
+	"merge_window_verdicts", "merge_window_passes", "merge_window_post_attempts", "word_records_cursor", "writing_check_events", "merge_group_cancel_events", "merge_group_cancel_calls",
+	"passkey_links", "passkey_accounts", "passkey_ceremonies"}
 
 // deploymentWideCoverageSequences are the identity sequences of search_coverage_deltas,
 // pull_request_closes, merge_window_post_attempts, writing_check_events and merge_group_cancel_events,

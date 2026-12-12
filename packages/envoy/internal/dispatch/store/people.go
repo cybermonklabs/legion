@@ -176,6 +176,16 @@ func (s *PgPeopleStore) SignInSubjectIn(ctx context.Context, tx pgx.Tx, email, s
 	return effects, nil
 }
 
+// SignInPasskeyIn stamps the first sign-in of the invited member whose row the settlement
+// already locked (access.PrepareInvitedMember). Google's account, refresh token, confirmation
+// and invitation flag, and the member kind the settlement chose, are left unchanged.
+func (s *PgPeopleStore) SignInPasskeyIn(ctx context.Context, tx pgx.Tx, email string) error {
+	if _, err := tx.Exec(ctx, `update people set signed_in_at = now() where email = $1 and signed_in_at is null`, email); err != nil {
+		return fmt.Errorf("stamp the person's first passkey sign-in: %w", err)
+	}
+	return nil
+}
+
 // SignInCommitted applies the effects of a committed SignInSubjectIn, after the transaction has
 // released its locks: log the sessions it ended and revoke any plaintext token it replaced.
 // Retirement changes no row, so it cannot clear the new token. A retirement failure is logged at
@@ -203,15 +213,20 @@ func (s *PgPeopleStore) SignInCommitted(ctx context.Context, email string, effec
 // the refresh token holds.
 func (s *PgPeopleStore) Membership(ctx context.Context, email string) (auth.PersonMembership, bool, error) {
 	var sealed *string
-	var age *time.Duration
+	var age, passkeyAge *time.Duration
 	membership := auth.PersonMembership{}
-	err := s.pool.QueryRow(ctx, `select refresh_token, now() - confirmed_at, coalesce(sub, ''), invited_sign_in, signed_in_at from people where email = $1 and `+PersonSignedInFilterSQL, email).
-		Scan(&sealed, &age, &membership.Subject, &membership.InvitedSignIn, &membership.SignedInAt)
+	err := s.pool.QueryRow(ctx, `select refresh_token, now() - confirmed_at, coalesce(sub, ''), invited_sign_in, signed_in_at,
+		(select now() - a.confirmed_at from passkey_accounts a where a.email = people.email)
+		from people where email = $1 and `+PersonSignedInFilterSQL, email).
+		Scan(&sealed, &age, &membership.Subject, &membership.InvitedSignIn, &membership.SignedInAt, &passkeyAge)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return auth.PersonMembership{}, false, nil
 	}
 	if err != nil {
 		return auth.PersonMembership{}, false, fmt.Errorf("read membership of %q: %w", email, err)
+	}
+	if passkeyAge != nil {
+		membership.PasskeyConfirmed, membership.PasskeyConfirmedAge = true, *passkeyAge
 	}
 	// people's check pairs the two: a row holds both or neither.
 	if sealed == nil {

@@ -11,6 +11,9 @@
       ],
       "type": "string"
     },
+    "passkeys": {
+      "type": "integer"
+    },
     "signed_in": {
       "type": "boolean"
     }
@@ -18,7 +21,8 @@
   "required": [
     "email",
     "member_kind",
-    "signed_in"
+    "signed_in",
+    "passkeys"
   ],
   "type": "object"
 }

@@ -83,6 +83,12 @@ Each is in `packages/contracts/src/dispatch-api.ts`:
   diff (`delivery_live_diff_test.go`) already holds them against the server.
 - **The Going SSE frames** of `GET /api/v1/going/requests/{id}/stream`. A frame union is not an
   OpenAPI response, and `packages/contracts/src/going.ts` holds them.
+- **The passkey ceremonies** (`PasskeyEnrollmentStart`, `PasskeyCreationOptions`,
+  `PasskeyEnrollmentOptions`, `PasskeyRequestOptions`, `PasskeyRegistration`,
+  `PasskeyAssertion`, `PasskeySignedIn` and `PasskeyCredentialDescriptor`), with
+  `PASSKEY_REFUSALS` and `PasskeyRefusal`, in `packages/contracts/src/dispatch-api-user.ts`.
+  The four `/auth/passkey/*` routes are outside the API route table the document describes.
+  Their buffers are unpadded base64url strings, as `PublicKeyCredential.toJSON()` writes them.
 - **`DispatchEvent` and the event payloads.** Go's `model.Event.Payload` is bytes, so the
   document can only say `payload: unknown`; `DispatchEvent` is the union over the same bytes,
   per event type, and is what every event read is typed as. The payloads themselves travel the
@@ -114,8 +120,8 @@ Each is in `packages/contracts/src/dispatch-api.ts`:
   its own row's kind takes and refuses it in its own words, so Go holds them unparsed
   (`inboxDismissRequest.SeenReplies` is a `map[string]json.RawMessage`) and the document can only
   say the map's values are bytes; these three are what each one must be.
-- **`IDCandidate` and `ID_AMBIGUOUS`** are a refusal body that stays hand-written, and the one
-  entry here that is a wire shape rather than a helper. `writeAmbiguousID` (`id_prefix.go`)
+- **`IDCandidate` and `ID_AMBIGUOUS`** are a refusal body that stays hand-written.
+  `writeAmbiguousID` (`id_prefix.go`)
   answers 409 with `{error, code, candidates}` when an id written as a prefix names two items or
   more, and it is written from the **prefix layer that wraps every route taking an id**, not
   from one route's handler — so no route's `Shape` owns it, nothing names it among a route's

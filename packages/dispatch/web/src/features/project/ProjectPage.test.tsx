@@ -362,6 +362,7 @@ test("Access follows Documents and loads only while its tab is open", async () =
     not_signed_in: [],
     owner: "bob@example.com",
     people: [],
+    passkeys: {},
     project: "CORE",
     slack_channels: [],
     slack_channels_changed_at: null,

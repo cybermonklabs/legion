@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -45,7 +46,8 @@ func (startup *startupState) prepareServices() {
 	// and writes an invited person's sign-in through (on the system pool, as the owner of every
 	// table, with the bucket a change of who is limited writes, and the people store), and handed
 	// to the request identity, the router (configureRuntime) and the boot line.
-	rule, err := signInRule(boot, app.NewInvitations(database.Pool, startup.privateBucket, people))
+	invitations := app.NewInvitations(database.Pool, startup.privateBucket, people)
+	rule, err := signInRule(boot, invitations)
 	if err != nil {
 		slog.Error("dispatch: build the sign-in rule", "error", err)
 		os.Exit(1)
@@ -55,6 +57,16 @@ func (startup *startupState) prepareServices() {
 	}
 	retirePlainRefreshTokens(ctx, people, clock.Real(), plainRefreshTokenRetireTimeout)
 	sessions := store.NewPgSessionStore(database.Pool)
+	origins, err := routes.PasskeyOrigins(serverURL, boot.ServedOrigins)
+	if err != nil {
+		slog.Error("dispatch: build the passkey origins", "error", err)
+		os.Exit(1)
+	}
+	passkeys, err := identity.NewPasskeys(origins, store.NewPgPasskeys(database.Pool), invitations, rule)
+	if err != nil {
+		slog.Error("dispatch: build the passkey ceremonies", "error", err)
+		os.Exit(1)
+	}
 
 	if boot.IdentityHeader != "" {
 		slog.Warn("dispatch: using test/local header identity", "header", boot.IdentityHeader)
@@ -62,7 +74,7 @@ func (startup *startupState) prepareServices() {
 	if boot.IAPAudience != "" {
 		slog.Info("dispatch: naming people from Identity-Aware Proxy's signed assertion", "audience", boot.IAPAudience, "keys", boot.IAPKeySetURL, "domain", boot.SignInDomain)
 	}
-	requestIdentity, err := requestIdentityFor(boot, rule, signingKey, people, sessions, signIn)
+	requestIdentity, err := requestIdentityFor(boot, rule, signingKey, people, sessions, signIn, passkeys)
 	if err != nil {
 		slog.Error("dispatch: build the request identity", "error", err)
 		os.Exit(1)
@@ -93,6 +105,7 @@ func (startup *startupState) prepareServices() {
 	startup.decisionStep.UseDocuments(documentService)
 	startup.signIn = signIn
 	startup.signInRule = rule
+	startup.passkeys = passkeys
 	startup.people = people
 	startup.signingKey = signingKey
 	startup.sessions = sessions
@@ -180,6 +193,7 @@ func (startup *startupState) configureRuntime() {
 		Identity:       requestIdentity,
 		SignIn:         signIn,
 		SignInRule:     startup.signInRule,
+		Passkeys:       startup.passkeys,
 		Store:          startup.requests,
 		System:         database,
 		ServerURL:      serverURL,

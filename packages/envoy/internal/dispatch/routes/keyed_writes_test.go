@@ -22,6 +22,12 @@ var browserWrites = map[string]string{
 	"POST /api/v2/rum/forward": "the browser posts RUM batches to a fixed intake; it changes no Dispatch state",
 	githubapi.Prefix:           "the GitHub proxy answers every method but GET 405 and writes nothing",
 	"/":                        "the dashboard's files are read and never written",
+	// The passkey ceremonies, which a person with no credential yet calls from the sign-in and
+	// enrollment pages.
+	"POST /auth/passkey/register/begin":  "a begin writes nothing: its ceremony rides in the signed cookie, and a second begin is a second ceremony",
+	"POST /auth/passkey/register/finish": "a finish records its ceremony used under a unique key, so a repeat is refused CEREMONY_EXPIRED and writes nothing",
+	"POST /auth/passkey/login/begin":     "a begin writes nothing: its ceremony rides in the signed cookie, and a second begin is a second ceremony",
+	"POST /auth/passkey/login/finish":    "a finish records its ceremony used under a unique key, so a repeat is refused CEREMONY_EXPIRED and writes nothing",
 }
 
 // recordingMux is the ServeMux the census hands the real mounting code (mount), keeping the

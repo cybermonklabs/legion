@@ -1200,6 +1200,7 @@ async function seedTodaysPage(): Promise<{ key: string }> {
 }
 
 // c-frame (3): with the preference off, today's shell on the issue page.
+// SLOW(>=2s): Signs in, loads the spec route, folds and unfolds the margin and opens a reference hover card, then loads a second route with its chunk held until the skeleton is checked.
 test("a reader with the preference off keeps today's shell on the issue page", async ({
   browser,
 }) => {
@@ -1327,6 +1328,7 @@ test("an Agents page keeps its margin-less layout", async ({ browser }) => {
 
 // c-frame (7): the checkpoint's "the issue page's skeleton fits a phone and names its presets
 // @phone" (`e2e/phone.e2e.ts`), with the new page on: the frame's skeleton names nothing.
+// SLOW(>=2s): Six viewport widths each load the real issue route with its chunk held until the skeleton is checked.
 test("the issue page's skeleton fits a phone and names no tab @phone", async ({ browser }) => {
   await phase(browser, seedFrame, async (page, { key }) => {
     // At each of R10's widths, 390 px first. The new page's own chunk is held until the

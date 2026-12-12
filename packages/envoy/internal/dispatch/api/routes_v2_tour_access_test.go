@@ -76,6 +76,14 @@ func accessTourSteps() []tourStep {
 				tourAccessSetup(t, tour, http.MethodPut, "/api/v1/members/"+email, map[string]any{"member_kind": "limited"})
 				return tourRequest{As: alice, Path: map[string]string{"email": email}}
 			}},
+		{Method: http.MethodPost, Pattern: "/members/{email}/passkey-links", Status: http.StatusCreated,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{As: alice, Path: map[string]string{"email": accessTourRegistered(t, tour)}}
+			}},
+		{Method: http.MethodDelete, Pattern: "/members/{email}/passkey-set", Status: http.StatusNoContent,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{As: alice, Path: map[string]string{"email": accessTourRegistered(t, tour)}}
+			}},
 		{Method: http.MethodGet, Pattern: "/projects/{key}/access", Status: http.StatusOK, Setup: project, Missing: []tourMissing{projectMissing}},
 		{Method: http.MethodPut, Pattern: "/projects/{key}/access", Status: http.StatusOK, Missing: []tourMissing{projectMissing},
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
@@ -134,6 +142,21 @@ func accessTourLimited(t *testing.T, tour *routeTour, request tourRequest) tourR
 	tourAccessSetup(t, tour, http.MethodPut, "/api/v1/members/"+email, map[string]any{"member_kind": "limited"})
 	request.As = tourPerson(email)
 	return request
+}
+
+// accessTourRegistered is an address outside any Workspace that an administrator registered, which
+// invites it: an email a passkey link may be made for.
+func accessTourRegistered(t *testing.T, tour *routeTour) string {
+	t.Helper()
+	email := uuid.NewString() + "@outside.example"
+	tourAccessSetup(t, tour, http.MethodPut, "/api/v1/members/"+email, map[string]any{"member_kind": "limited"})
+	return email
+}
+
+// accessTourUninvited is a tourRefusal's change that names in the path an address nothing invites.
+func accessTourUninvited(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+	t.Helper()
+	return refusalPath("email", uuid.NewString()+"@outside.example")(t, tour, request)
 }
 
 func accessTourLimitedAssignee(t *testing.T, tour *routeTour, request tourRequest) tourRequest {

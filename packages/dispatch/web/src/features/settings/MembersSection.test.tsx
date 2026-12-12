@@ -10,8 +10,18 @@ import { whoAmIDetailsQuery } from "../../api/queries";
 import type { Member } from "../../api/types";
 import { MembersSection } from "./MembersSection";
 
-const alice: Member = { email: "alice@example.com", member_kind: "full", signed_in: true };
-const bob: Member = { email: "bob@example.com", member_kind: "limited", signed_in: false };
+const alice: Member = {
+  email: "alice@example.com",
+  member_kind: "full",
+  signed_in: true,
+  passkeys: 0,
+};
+const bob: Member = {
+  email: "bob@example.com",
+  member_kind: "limited",
+  signed_in: false,
+  passkeys: 0,
+};
 
 /** Mounts Members with the caller's real permission shape and paged member answers. */
 function renderMembers(admin = true) {
@@ -37,6 +47,7 @@ function renderMembers(admin = true) {
     email,
     member_kind: input.member_kind,
     signed_in: email === alice.email,
+    passkeys: 0,
   }));
   const view = render(
     <QueryClientProvider client={client}>

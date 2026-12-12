@@ -29,6 +29,8 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "Set to `1` on a local harness to embed meaning search's text by hashing its words, in the process and calling no model service, so searching by meaning works with no AWS or Azure account. Its vectors say only how many words two texts share, and the identity it records (`dev:…`) keeps them apart from a model's. Refused without `DISPATCH_DEV_SIGNIN=1`, and refused alongside `DISPATCH_EMBEDDER` and the `DISPATCH_AZURE_*` settings."},
 		{Name: "DISPATCH_TEST_HOOKS", Required: "no",
 			Description: "Set to `1` to mount the end-to-end tests' hook routes; never in a real deployment."},
+		{Name: "DISPATCH_TEST_SIGNIN_DOMAIN_ISSUER", Required: "no",
+			Description: "Set to `1` to let a local test issuer stand in for Google under DISPATCH_SIGNIN_DOMAIN. Set only with `DISPATCH_TEST_HOOKS=1`; never in a real deployment."},
 		{Name: "DISPATCH_TEST_RUM_INTAKE_ORIGIN", Required: "no",
 			Description: "Loopback HTTP origin of a local test's RUM capture. Do not include credentials, a path other than `/`, a query or a fragment. Dispatch accepts this setting only with a loopback listener and either trusted-header identity or fenced dev sign-in. A valid override applies only when all four RUM settings are present and the site is supported. The browser never receives the override."},
 		{Name: "DISPATCH_TEST_SETTLE_DELAY", Default: "`2s`", Required: "no",

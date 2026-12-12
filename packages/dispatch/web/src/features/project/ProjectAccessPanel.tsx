@@ -76,6 +76,7 @@ const headingClass = `text-[15px] font-semibold ${textPrimaryOnCanvas}`;
 const listClass = `rounded-lg border ${card} ${borderDefault}`;
 const rowClass = `flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2 last:border-0 ${borderDefault}`;
 const wrap = "min-w-0 [overflow-wrap:anywhere]";
+const passkeyCount = (count: number) => `${count} ${count === 1 ? "passkey" : "passkeys"}`;
 
 /** An address field and its action, in that order. The form reports only validated email input. */
 function EmailAccessForm({
@@ -190,7 +191,7 @@ function GroupChoicesStatus({
   return <p className={`text-sm ${textSecondaryOnCanvas}`}>No other groups to add.</p>;
 }
 
-/** Shows the project's access to every reader, and lets only its current owner change it. */
+/** Shows access to every reader. Person rows group identity and passkey count before actions. */
 export function ProjectAccessPanel({ project }: { project: string }): ReactNode {
   const queryClient = useQueryClient();
   const accessQuery = projectAccessQuery(project);
@@ -253,6 +254,7 @@ export function ProjectAccessPanel({ project }: { project: string }): ReactNode 
     owner: currentOwner,
     visibility,
     people,
+    passkeys,
     groups: listedGroups,
     not_signed_in,
   } = access.data;
@@ -332,6 +334,12 @@ export function ProjectAccessPanel({ project }: { project: string }): ReactNode 
               <li className={rowClass} key={email}>
                 <div className={`${wrap} text-sm ${textPrimaryOnSurface}`}>
                   <p>{email}</p>
+                  {/* An older process's answer carries no counts while a release rolls; show none rather than a false 0. */}
+                  {passkeys == null ? null : (
+                    <p className={`text-xs ${textSecondaryOnSurface}`}>
+                      {passkeyCount(passkeys[email] ?? 0)}
+                    </p>
+                  )}
                   {notSignedIn.has(email) ? (
                     <p className={`text-xs ${textSecondaryOnSurface}`}>Not signed in yet</p>
                   ) : null}

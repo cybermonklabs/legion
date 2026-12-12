@@ -25,6 +25,15 @@
     "owner": {
       "type": "string"
     },
+    "passkeys": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
     "people": {
       "items": {
         "type": "string"
@@ -70,6 +79,7 @@
     "visibility",
     "people",
     "groups",
+    "passkeys",
     "slack_channels",
     "slack_channels_changed_at",
     "not_signed_in"

@@ -74,7 +74,8 @@ func signInSettingNames() string {
 // of these refuses: a group and a domain both set; the Workspace's other domains
 // (DISPATCH_SIGNIN_WORKSPACE_DOMAINS) with no domain, since only Google sign-in under a domain
 // reads them; some of the settings but not the issuer, client ID, client secret and one of the
-// group or domain; a domain under an issuer other than Google's, whose tokens carry no `hd`; a
+// group or domain; a domain under an issuer other than Google's, whose tokens carry no `hd`,
+// unless DISPATCH_TEST_SIGNIN_DOMAIN_ISSUER puts a test issuer in Google's place; a
 // domain that is not a lowercase DNS name; a group under Google's issuer, whose tokens carry no
 // `cognito:groups`. A deployment with the issuer, client ID, client secret and group of a Cognito
 // pool reaches none of them.
@@ -118,7 +119,7 @@ func checkSignInSettings(boot bootConfig, identityMode string) error {
 		}
 	}
 	if boot.SignInDomain != "" {
-		if boot.SignInIssuer != googleIssuer {
+		if boot.SignInIssuer != googleIssuer && !boot.TestSignInDomainIssuer {
 			return fmt.Errorf("DISPATCH_SIGNIN_DOMAIN needs DISPATCH_SIGNIN_ISSUER %s, since only Google's tokens carry hd; DISPATCH_SIGNIN_ISSUER is %s", googleIssuer, redact.URL(boot.SignInIssuer))
 		}
 		if err := checkDomainShape(boot.SignInDomain); err != nil {
@@ -387,7 +388,7 @@ func retirePlainRefreshTokens(ctx context.Context, people *store.PgPeopleStore, 
 // DISPATCH_SIGNING_KEY and confirmed by nobody. Dev sign-in has no issuer either and keeps its
 // cookie: it mints that cookie itself. That case is read from boot, which says what the
 // deployment configured, and not from signIn.
-func requestIdentityFor(boot bootConfig, rule identity.SignInRule, signingKey auth.SigningKeys, people auth.PeopleStore, sessions auth.SessionStore, signIn *oidc.CodeFlow) (identity.Identity, error) {
+func requestIdentityFor(boot bootConfig, rule identity.SignInRule, signingKey auth.SigningKeys, people auth.PeopleStore, sessions auth.SessionStore, signIn *oidc.CodeFlow, passkeys identity.PasskeyConfirmer) (identity.Identity, error) {
 	if boot.IdentityHeader != "" {
 		return identity.HeaderIdentity{People: people}, nil
 	}
@@ -407,7 +408,7 @@ func requestIdentityFor(boot bootConfig, rule identity.SignInRule, signingKey au
 	}
 	cookieIdentity := identity.CookieIdentity{SigningKey: signingKey, Sessions: sessions}
 	if signIn != nil {
-		cookieIdentity.Membership = &identity.Membership{People: people, Sessions: sessions, SignIn: signIn, Rule: rule}
+		cookieIdentity.Membership = &identity.Membership{People: people, Sessions: sessions, SignIn: signIn, Rule: rule, Passkeys: passkeys}
 	}
 	return cookieIdentity, nil
 }

@@ -844,25 +844,27 @@ var (
 
 // The conditions of deployment membership and project access.
 var (
-	AccessAccountMissing   = Condition{"caller is not a configured access service account"}
-	AccessListAtCapacity   = Condition{"project access list is full"}
-	AccessInputInvalid     = Condition{"project access or access group input is invalid"}
-	AccessPersonMissing    = Condition{"the access answer names no person"}
-	AccessGroupAtCapacity  = Condition{"access group membership is full"}
-	AccessGroupMissing     = Condition{"access group missing"}
-	AccessGroupNotOwned    = Condition{"caller does not own the access group"}
-	AdminMissing           = Condition{"caller is not a Dispatch administrator"}
-	DatabaseMissing        = Condition{"database unavailable"}
-	FullMemberMissing      = Condition{"caller is not a full member"}
-	MemberInputInvalid     = Condition{"member email or kind is invalid"}
-	MemberStillOwns        = Condition{"member still owns a project or access group"}
-	RegistrationMissing    = Condition{"no administrator's registration of the member stands"}
-	AccessOwnerNotAllowed  = Condition{"new access owner is not a signed-in full member"}
-	PrivateVisibilityOff   = Condition{"private project visibility is not enabled"}
-	ProjectAccessNotOwned  = Condition{"caller does not own the project"}
-	ProjectTokenMissing    = Condition{"no live token names the project"}
-	TokenIDMalformed       = Condition{"token ID is not a UUID"}
-	MachineApprovalPending = Condition{"machine login approval is in flight during access removal"}
+	AccessAccountMissing    = Condition{"caller is not a configured access service account"}
+	AccessListAtCapacity    = Condition{"project access list is full"}
+	AccessInputInvalid      = Condition{"project access or access group input is invalid"}
+	AccessPersonMissing     = Condition{"the access answer names no person"}
+	AccessGroupAtCapacity   = Condition{"access group membership is full"}
+	AccessGroupMissing      = Condition{"access group missing"}
+	AccessGroupNotOwned     = Condition{"caller does not own the access group"}
+	AdminMissing            = Condition{"caller is not a Dispatch administrator"}
+	DatabaseMissing         = Condition{"database unavailable"}
+	FullMemberMissing       = Condition{"caller is not a full member"}
+	MemberInputInvalid      = Condition{"member email or kind is invalid"}
+	MemberStillOwns         = Condition{"member still owns a project or access group"}
+	RegistrationMissing     = Condition{"no administrator's registration of the member stands"}
+	PasskeyEmailNotInvited  = Condition{"no access list, listed group or registration invites the passkey email"}
+	PasskeyEmailOnWorkspace = Condition{"the passkey email is on a Workspace domain"}
+	AccessOwnerNotAllowed   = Condition{"new access owner is not a signed-in full member"}
+	PrivateVisibilityOff    = Condition{"private project visibility is not enabled"}
+	ProjectAccessNotOwned   = Condition{"caller does not own the project"}
+	ProjectTokenMissing     = Condition{"no live token names the project"}
+	TokenIDMalformed        = Condition{"token ID is not a UUID"}
+	MachineApprovalPending  = Condition{"machine login approval is in flight during access removal"}
 )
 
 // The conditions of the bucket envoy_private_projects, which an access write writes before its

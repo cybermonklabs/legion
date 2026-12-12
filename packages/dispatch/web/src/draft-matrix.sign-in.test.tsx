@@ -50,6 +50,12 @@
  * composer, is drawn, which the first row's check still out makes; and the page signed out
  * (`signedOut`), which reason 3 answers.
  *
+ * Above `AuthGate`, `App` draws the composer-free enrollment page at `/enroll`. The member page
+ * shows the URL as text to copy; opening a delivered link loads a document. An in-document
+ * switch to `/enroll` would unmount the whole shell. Successful enrollment or the page's sign-in
+ * link mounts `AuthGate` afresh on return. The reload and sign-in rows cover draft restoration
+ * and ownership at that mount; the lapse row covers a composer's unmount and return (reason 11).
+ *
  * The numbered reasons - the first row's two clients, the cell another file makes, the page
  * signed out, and the forms of the layout the composer census found that the rows above do not
  * make - are `REASONS` in `draft-matrix.sign-in.coverage.ts`, which holds each census item this

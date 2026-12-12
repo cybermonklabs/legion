@@ -406,6 +406,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"access_groups":             {RowSecurityNone, reasonMachinery},
 	"access_group_members":      {RowSecurityNone, reasonMachinery},
 	"agent_tokens":              {RowSecurityNone, reasonMachinery},
+	"passkeys":                  {RowSecurityNone, "identity machinery: a person's sign-in credentials, no content of a project"},
 	"agent_read_tokens":         {RowSecurityNone, reasonMachinery},
 	"user_sessions":             {RowSecurityNone, reasonMachinery},
 	"request_keys":              {RowSecurityNone, "an accepted residual (plan departure 9, D13): a replay needs the same (login, idempotency_key) and the same request_digest, so it answers only the login that sent that exact request, within 24 hours"},
@@ -477,5 +478,8 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"writing_check_events":                     {RowSecurityNoPrivilege, "owner-run writing and rewrite audit rows containing actor, session, reader and project details; InsertWritingCheckEvent writes them outside the request transaction"},
 	"merge_group_cancel_events":                {RowSecurityNoPrivilege, "the cancellation intake and worker's durable repository and merge-group event records, read and written only on the system pool"},
 	"merge_group_cancel_calls":                 {RowSecurityNoPrivilege, "the cancellation worker's durable GitHub force-cancel attempts, read and written only on the system pool"},
+	"passkey_links":                            {RowSecurityNoPrivilege, "single-use enrollment link hashes, read and written only on the system pool"},
+	"passkey_accounts":                         {RowSecurityNoPrivilege, "stable passkey handles and sign-in confirmations, read and written only on the system pool"},
+	"passkey_ceremonies":                       {RowSecurityNoPrivilege, "used passkey challenge hashes, read and written only on the system pool"},
 	"search_coverage_project_filled":           {RowSecurityNone, "the fill marker of the search coverage counts by project: one row, the moment the fill ended, with no project column for a predicate to read"},
 }

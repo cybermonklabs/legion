@@ -20,13 +20,17 @@ import (
 // that sign-in was recorded, by the store's clock; ending a sign-in keeps both. A check of a sign-in
 // hands this membership back to the store's writes (PeopleStore.EndSubject, .ConfirmSubject), which
 // change the row only while it still records the sign-in the check read.
+// PasskeyConfirmed and PasskeyConfirmedAge describe the separate passkey account's confirmation,
+// also aged by the database. A row with no refresh token is checked through that account.
 type PersonMembership struct {
-	RefreshToken  string
-	Confirmed     bool
-	ConfirmedAge  time.Duration
-	Subject       string
-	InvitedSignIn bool
-	SignedInAt    time.Time
+	RefreshToken        string
+	Confirmed           bool
+	ConfirmedAge        time.Duration
+	Subject             string
+	InvitedSignIn       bool
+	SignedInAt          time.Time
+	PasskeyConfirmed    bool
+	PasskeyConfirmedAge time.Duration
 }
 
 // PeopleStore persists the people who have signed in to Dispatch, keyed by lowercase email: the
