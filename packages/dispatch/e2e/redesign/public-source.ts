@@ -1411,7 +1411,19 @@ export function publicSource(page: Page, info: TestInfo): ScenarioSource {
           await seedResultPaging(fixture.key);
           fixture = { ...fixture, namedCommit: "a".repeat(40) };
         }
-        if (name === "missing") await seedMissingEvidence(fixture.key);
+        if (name === "missing") {
+          const evidence = await seedMissingEvidence(fixture.key);
+          const check = (await documentBlockNodes(evidence.artifact.id))(evidence.changed.block);
+          fixture = {
+            ...fixture,
+            missingEvidence: {
+              cut: evidence.historical.number,
+              check,
+              atCut: evidence.changed.atCut,
+              afterCut: evidence.changed.afterCut,
+            },
+          };
+        }
         return refreshExpected(fixture);
       })();
       cache.set(name, seeded);

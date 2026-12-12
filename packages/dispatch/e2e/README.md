@@ -689,7 +689,18 @@ No execution of that separate control is claimed here.
 It holds that GET from a reload, checks that the held request is that read, aborts it, and requires each aborted attempt to report its failure, a Retry and no Passed state.
 Once the Retry no longer reads busy, it presses Retry, which must send the same read again and get an answer.
 The checks must then return with no Passed state and no Retry, and the page must not navigate between the press and that recovery.
-The historical-cut check runs after that recovery, as a check of its own.
+After that recovery the case reads the Verification document at its named cut, as a check of its own.
+The cut is the missing fixture's own: `seedMissingEvidence` (`e2e/fixtures/redesign/missing-evidence.ts`) writes the five checks in `verification.md`, names that version with `POST /api/v1/artifacts/<id>/versions`, and then replaces the words of `c-out-of-date`, `Amber out-of-date evidence.`, with `Birch changed-definition evidence.`.
+The public source keeps, as `missingEvidence`, the `number` that write answered, the changed check's canonical identity (its document's `ref_key`, `#`, its stored block id) and both words.
+The words of `c-historical` never change, so they cannot tell the cut from the current version, and neither can a Spec version.
+The changed check must be one of the fixture's checks, in the same document and block, and the current page must first draw its whole words as `Birch changed-definition evidence.`.
+The case then sends `GET /api/v2/issues/<encoded-KEY>/tree?view=verification&frame=1&v=<cut>` with `Dispatch-Trees: 1` itself, on both frontends, reads `/healthz`, and attaches `capability-1-historical-verification`.
+The attachment holds `head` (`/healthz`'s `commit`), the read's method, path and headers, the answer's status, `code` and `message` (the API's top-level `code` and `error` values, respectively) and its body text, and whether it was the exact refusal.
+A `/healthz` that fails, or answers with no 40-character lowercase hexadecimal `commit`, fails the case.
+Only an HTTP 400 answer whose JSON holds the top-level `code` `INVALID_QUERY` and the top-level string `error` `v selects historical content, which this route does not serve` exactly leaves the case pending on capability row 1.
+Any other answer runs the case's historical assertions, including a 200, another 400, a 404 and a body that is not JSON.
+The read must answer 200, echo `view` `verification` and hold the changed check once, its `text` holding `Amber out-of-date evidence.` and not `Birch changed-definition evidence.`.
+The case then opens Verification with `v=<cut>`, requires that check's row to draw its whole words as `Amber out-of-date evidence.` and none of `Birch changed-definition evidence.`, and only then requires every check drawn with no Passed state.
 
 `DISPATCH_E2E_CAPABILITY_EVIDENCE` names a JSON file of capability evidence for the serving provider.
 When unset, the source supplies no capability evidence, so guarded cases remain pending.

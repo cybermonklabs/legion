@@ -15,12 +15,21 @@ export const EVIDENCE_STATES = [
   "retracted",
 ] as const;
 
+type EvidenceState = (typeof EVIDENCE_STATES)[number];
+
+const checkBlock = (state: EvidenceState) => `c-${state}`;
+const checkWords = (state: EvidenceState) => `Amber ${state} evidence.`;
+
+/** The one check whose words change after the named cut, and the words that replace them. */
+const CHANGED_STATE: EvidenceState = "out-of-date";
+const CHANGED_WORDS = "Birch changed-definition evidence.";
+
 /** None, unread, historical, changed-definition and retracted evidence are distinct records. */
 export async function seedMissingEvidence(key: string) {
   const artifact = await createIssueArtifact(key, {
     content: EVIDENCE_STATES.map(
       (state) =>
-        `:::check{#c-${state} serves="dispatch://${key}/spec#b-r-one" surface="browser" when="before_merge" run="synthetic-read"}\nAmber ${state} evidence.\n:::\n`
+        `:::check{#${checkBlock(state)} serves="dispatch://${key}/spec#b-r-one" surface="browser" when="before_merge" run="synthetic-read"}\n${checkWords(state)}\n:::\n`
     ).join("\n"),
     name: "verification.md",
   });
@@ -30,7 +39,7 @@ export async function seedMissingEvidence(key: string) {
     const result = await recordCheckResult(
       key,
       {
-        check: `c-${state}`,
+        check: checkBlock(state),
         commit: "c".repeat(40),
         negative_control: "Missing evidence cannot pass.",
         observed: `Synthetic ${state} observation.`,
@@ -50,11 +59,24 @@ export async function seedMissingEvidence(key: string) {
   await editArtifact(artifact.artifact.id, {
     ops: [
       {
-        find: "Amber out-of-date evidence.",
+        find: checkWords(CHANGED_STATE),
         op: "replace",
-        with: "Birch changed-definition evidence.",
+        with: CHANGED_WORDS,
       },
     ],
   });
-  return { artifact: artifact.artifact, historical, key, results, unreadCheck: "c-unread" };
+  return {
+    artifact: artifact.artifact,
+    // The check the edit above rewrote: its stored block, its words at the named cut
+    // (`historical`) and the words that replaced them after it.
+    changed: {
+      block: checkBlock(CHANGED_STATE),
+      atCut: checkWords(CHANGED_STATE),
+      afterCut: CHANGED_WORDS,
+    },
+    historical,
+    key,
+    results,
+    unreadCheck: checkBlock("unread"),
+  };
 }

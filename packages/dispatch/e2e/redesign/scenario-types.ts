@@ -315,6 +315,16 @@ export interface ScenarioFixture {
   previewQuestion?: ExpectedAsk;
   produced?: { node: ExpectedNode; a: string; b: string };
   namedCommit?: string;
+  /** The missing fixture's named Verification cut, the `number` of the Version that
+   *  `POST /api/v1/artifacts/{id}/versions` answered, and the one check the seed rewrote after it:
+   *  its canonical identity (its document's `ref_key`, `#`, its stored block id), its document,
+   *  and its whole words at the cut and after it. */
+  missingEvidence?: {
+    cut: number;
+    check: Required<Pick<ExpectedNode, "id" | "block" | "artifactId" | "slug">>;
+    atCut: string;
+    afterCut: string;
+  };
   plan?: {
     artifact: { id: string; slug: string };
     tasks: readonly ExpectedTask[];

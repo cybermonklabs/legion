@@ -129,7 +129,7 @@ function parsedJson(text: string): unknown {
 
 /** `/healthz.commit` identifies the serving build. Its `schema_version` is the store migration,
  *  not the block schema version served by `/api/v1/schema/blocks`. */
-async function servingHead(page: Page, what: string): Promise<string> {
+export async function servingHead(page: Page, what: string): Promise<string> {
   const health = await page.request.get("/healthz");
   const healthBody = await health.text();
   const served = health.ok() ? parsedJson(healthBody) : undefined;

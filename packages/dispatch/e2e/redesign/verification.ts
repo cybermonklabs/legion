@@ -1,5 +1,5 @@
 import type { components } from "@legion/contracts/dispatch-api";
-import { expect, type Frame } from "@playwright/test";
+import { expect, type Frame, type Page } from "@playwright/test";
 import { blockFragment } from "../../web/src/features/refs/block-reference";
 import { compareTimestamps } from "../../web/src/lib/timestamps";
 import { settledValue } from "../settled";
@@ -20,7 +20,63 @@ import {
   wholeText,
   words,
 } from "./page";
-import type { Scenario, ScenarioCase } from "./scenario-types";
+import { servingHead } from "./plan";
+import {
+  type OutlineRead,
+  PendingCapability,
+  type Scenario,
+  type ScenarioCase,
+  type ScenarioSource,
+} from "./scenario-types";
+
+/** A provider that serves no historical tree content refuses the Verification read at a cut with
+ *  exactly this answer. Only all three together leave the historical clause pending. */
+const HISTORICAL_READ_REFUSED = {
+  status: 400,
+  code: "INVALID_QUERY",
+  error: "v selects historical content, which this route does not serve",
+} as const;
+
+/** The display-tree header the current frontend's client sends on every tree read
+ *  (`DispatchApiClient#answered`, `web/src/api/client.ts`). */
+const TREE_READ_HEADERS = { "Dispatch-Trees": "1" } as const;
+
+/** Sends the canonical Verification tree read at the issue's named cut itself, apart from the
+ *  page, and attaches it with the head the provider serves. Only the exact refusal leaves the case
+ *  pending on capability row 1; every other answer must be that historical read, which is
+ *  returned. */
+async function readVerificationAtCut(
+  page: Page,
+  source: ScenarioSource,
+  key: string,
+  cut: number
+): Promise<OutlineRead> {
+  const path = `/api/v2/issues/${encodeURIComponent(key)}/tree?view=verification&frame=1&v=${cut}`;
+  const answer = await page.request.get(path, { headers: TREE_READ_HEADERS });
+  const status = answer.status();
+  const body = await answer.text();
+  const parsed: unknown = await answer.json().catch(() => undefined);
+  const field = (name: string): unknown =>
+    typeof parsed === "object" && parsed !== null ? Reflect.get(parsed, name) : undefined;
+  const code = field("code");
+  const message = field("error");
+  const refused =
+    status === HISTORICAL_READ_REFUSED.status &&
+    code === HISTORICAL_READ_REFUSED.code &&
+    message === HISTORICAL_READ_REFUSED.error;
+  const head = await servingHead(page, "Historical Verification read");
+  await source.record("capability-1-historical-verification", {
+    head,
+    request: { method: "GET", path, headers: TREE_READ_HEADERS },
+    answer: { status, code: code ?? null, message: message ?? null, body },
+    refused,
+  });
+  if (refused) throw new PendingCapability(1);
+  expect(status, `GET ${path} reads Verification at its cut: ${body}`).toBe(200);
+  if (!Array.isArray(field("nodes"))) throw new Error(`GET ${path} answered no tree: ${body}`);
+  expect(field("view"), "the read at the cut echoes the Verification scope").toBe("verification");
+  return parsed as OutlineRead;
+}
 
 export const vt01: Scenario = async (page, source) => {
   const fixture = await source.load("ordinary");
@@ -458,13 +514,44 @@ export const vt06: Scenario = async (page, source) => {
     page.off("framenavigated", navigated);
     await held.dispose();
   }
-  const version = await source.request<{ versions?: { number: number }[] }>(
-    "GET",
-    `/api/v1/artifacts/${fixture.spec.id}`
+  // The historical clause reads the Verification document at its named cut. The one check whose
+  // words changed after the cut must first draw its changed words on the current page, so a page
+  // that drew current content at the cut could not pass for the cut's.
+  const evidence = fixture.missingEvidence;
+  if (evidence === undefined) throw new Error("missing fixture has no named Verification cut");
+  const changed = fixture.checks.filter((check) => check.id === evidence.check.id);
+  expect(changed, "the check changed after the cut is one of the issue's checks").toHaveLength(1);
+  expect(changed[0]).toMatchObject({
+    artifactId: evidence.check.artifactId,
+    block: evidence.check.block,
+  });
+  expect(evidence.atCut, "the check's words at the cut differ from its later words").not.toBe(
+    evidence.afterCut
   );
-  const cut = version.versions?.at(-1)?.number;
-  expect(cut, "historical evidence case uses an actual stored cut").toBeDefined();
-  await page.goto(`/issues/${fixture.key}/verification?v=${cut}&issue_page=new`);
+  const current = nodeRow(page, evidence.check);
+  await expect(current).toHaveCount(1);
+  await current.scrollIntoViewIfNeeded();
+  await expect(words(current)).toBeVisible();
+  await wholeText(words(current), evidence.afterCut);
+  const historicalRead = await readVerificationAtCut(page, source, fixture.key, evidence.cut);
+  const atCut = historicalRead.nodes.filter((node) => node.id === evidence.check.id);
+  expect(atCut, "the read at the cut holds the changed check once").toHaveLength(1);
+  expect(atCut[0]?.text, "the read at the cut holds the check's words then").toContain(
+    evidence.atCut
+  );
+  expect(atCut[0]?.text, "the read at the cut holds none of its later words").not.toContain(
+    evidence.afterCut
+  );
+  await page.goto(`${viewPath(fixture.key, "verification")}&v=${evidence.cut}`);
+  const historical = nodeRow(page, evidence.check);
+  await expect(historical).toHaveCount(1);
+  await historical.scrollIntoViewIfNeeded();
+  await expect(words(historical)).toBeVisible();
+  await wholeText(words(historical), evidence.atCut);
+  await expect(historical, "the check at the cut draws none of its later words").not.toContainText(
+    evidence.afterCut
+  );
+  await checksNeverPassed();
   await expect(root(page).locator('[data-node-state="passed"]')).toHaveCount(0);
 };
 
@@ -512,7 +599,11 @@ export const verificationCases: readonly ScenarioCase[] = [
   { id: "VT-03", run: vt03, base: "fails on absence of parallel content columns" },
   { id: "VT-04", run: vt04, base: "fails on proof-context Open in Spec link" },
   { id: "VT-05", run: vt05, base: "passes as retained" },
-  { id: "VT-06", run: vt06, base: "passes as retained" },
+  {
+    id: "VT-06",
+    run: vt06,
+    base: "retains current recovery; historical clause pending only on the exact recorded refusal, otherwise asserts the real Verification cut",
+  },
   { id: "VT-07", run: vt07, base: "fails on first 50 unfolded results and exact remainder" },
   { id: "VT-08", run: vt08, base: "passes as retained" },
 ];
