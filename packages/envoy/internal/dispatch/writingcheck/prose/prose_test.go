@@ -172,10 +172,59 @@ func TestProseScopeRefusedBodyFallsBackToLines(t *testing.T) {
 	}
 	want := []Sentence{
 		{Field: "body", Segment: 0, Kind: KindParagraph, Text: "The disk holds the log.", Start: 0, End: 23},
-		{Field: "body", Segment: 0, Kind: KindParagraph, Text: "Run CODE now.", Start: 24, End: 37, Last: true},
+		{Field: "body", Segment: 0, Kind: KindParagraph, Text: "Run CODE now.", Start: 24, End: 37, Last: true,
+			Operands: []Operand{{Start: 4, End: 8}}},
 	}
 	if got := ProseSentences("body", body); !reflect.DeepEqual(got, want) {
 		t.Fatalf("ProseSentences = %+v\nwant %+v", got, want)
+	}
+}
+
+func TestProseKeepsTypedTokenWordsApartFromInsertedOperands(t *testing.T) {
+	for _, body := range []string{"URL.", "CODE and URL."} {
+		got := ProseSentences("body", body)
+		if len(got) != 1 || got[0].Text != body || got[0].Operands != nil || got[0].OperandText("code", "url") != body {
+			t.Errorf("ProseSentences(%q) = %+v, want the typed words as prose", body, got)
+		}
+	}
+	for _, body := range []string{"`make test`.", "<https://example.com>."} {
+		if got := ProseSentences("body", body); len(got) != 0 {
+			t.Errorf("ProseSentences(%q) = %+v, want an inserted operand alone left out", body, got)
+		}
+	}
+	got := ProseSentences("body", "Run `make` for CODE at <https://example.com>.")
+	if len(got) != 1 || got[0].Text != "Run CODE for CODE at URL." ||
+		!reflect.DeepEqual(got[0].Operands, []Operand{{Start: 4, End: 8}, {Start: 21, End: 24}}) ||
+		got[0].OperandText("code", "url") != "Run code for CODE at url." {
+		t.Fatalf("mixed operands = %+v", got)
+	}
+	fallback := "<div>\nA block.\n</div>\n\nCODE review starts now. Run `go test` first."
+	if _, err := pmdoc.Parse(fallback); err == nil {
+		t.Fatal("pmdoc.Parse accepts the body; the test must reach the fallback")
+	}
+	want := []Sentence{
+		{Field: "body", Kind: KindParagraph, Text: "CODE review starts now.", Start: 0, End: 23},
+		{Field: "body", Kind: KindParagraph, Text: "Run CODE first.", Start: 24, End: 39, Last: true,
+			Operands: []Operand{{Start: 4, End: 8}}},
+	}
+	if got := ProseSentences("body", fallback); !reflect.DeepEqual(got, want) {
+		t.Fatalf("fallback operands = %+v\nwant %+v", got, want)
+	}
+}
+
+func TestTheFallbackLeavesOutClosedFrontMatter(t *testing.T) {
+	body := "---\ntitle: The cache stores the key.\nowner: The cache stores the key.\n---\n\n" +
+		"<div>\nThe cache is in the HTML.\n</div>\n\nThe disk holds the log.\n"
+	if _, err := pmdoc.Parse(body); err == nil {
+		t.Fatal("pmdoc.Parse accepts the body; the test must reach the fallback")
+	}
+	want := []Sentence{{Field: "body", Kind: KindParagraph, Text: "The disk holds the log.", Start: 0, End: 23, Last: true}}
+	if got := ProseSentences("body", body); !reflect.DeepEqual(got, want) {
+		t.Fatalf("ProseSentences = %+v\nwant %+v", got, want)
+	}
+	unclosed := "---\nThe cache stores the key.\n\n<div>\nx\n</div>"
+	if got := holding(unclosed); len(got) != 1 {
+		t.Fatalf("an opener no line closes is no front matter: %+v", got)
 	}
 }
 

@@ -616,6 +616,10 @@ func TestTheWritingRulesKeepStatusChangeOptionsAuthorization(t *testing.T) {
 	t.Parallel()
 	rig := newLegionStatusRig(t, true)
 	parent := rig.issue(t, []string{"legion"}, "", "in_progress")
+	contracts := map[apiVersion]*tourContract{
+		apiV1: writingRulesContract(t, apiV1),
+		apiV2: writingRulesContract(t, apiV2),
+	}
 	const session = "rules-parent-architect"
 	rig.publishRoles(t, parent, architectOf(session))
 	architect := rig.provenSession(t, session)
@@ -649,10 +653,14 @@ func TestTheWritingRulesKeepStatusChangeOptionsAuthorization(t *testing.T) {
 			path := "/api/v2/issues/" + key
 			before := readLegionCall(t, rig.database, issues)
 			target := architect.send(t, http.MethodPatch, path, body)
-			rules := architect.send(t, http.MethodPost, "/api/v2/writing-rules", map[string]any{"route": "PATCH " + path, "body": body})
 			requireLegionStatusRefusal(t, target)
 			requireLegionCallUnchanged(t, rig.database, issues, before)
-			requireRulesRefusalLikeTarget(t, row.name, "LEGION_STATUS_SCOPE_REQUIRED", target, rules)
+			for _, version := range []apiVersion{apiV1, apiV2} {
+				endpoint := versionPrefix(version) + "/writing-rules"
+				rules := architect.send(t, http.MethodPost, endpoint, map[string]any{"route": "PATCH " + path, "body": body})
+				requireRulesRefusalLikeTarget(t, row.name, "LEGION_STATUS_SCOPE_REQUIRED", target, rules)
+				contracts[version].hold(t, apiRoute{routeRow: routeRow{Method: http.MethodPost, Pattern: endpoint}, Version: version}, rules)
+			}
 		})
 	}
 	person := rig.credential(t, legionPersonScopedToken)
@@ -665,10 +673,14 @@ func TestTheWritingRulesKeepStatusChangeOptionsAuthorization(t *testing.T) {
 			body := map[string]any{"status": "done", "include_children": true, "dry_run": dryRun}
 			before := readLegionCall(t, rig.database, issues)
 			target := person.send(t, http.MethodPatch, path, body)
-			rules := person.send(t, http.MethodPost, "/api/v2/writing-rules", map[string]any{"route": "PATCH " + path, "body": body})
 			requireRefused(t, target, http.StatusForbidden, "BROWSER_SIGN_IN_REQUIRED")
 			requireLegionCallUnchanged(t, rig.database, issues, before)
-			requireRulesRefusalLikeTarget(t, path, "BROWSER_SIGN_IN_REQUIRED", target, rules)
+			for _, version := range []apiVersion{apiV1, apiV2} {
+				endpoint := versionPrefix(version) + "/writing-rules"
+				rules := person.send(t, http.MethodPost, endpoint, map[string]any{"route": "PATCH " + path, "body": body})
+				requireRulesRefusalLikeTarget(t, path, "BROWSER_SIGN_IN_REQUIRED", target, rules)
+				contracts[version].hold(t, apiRoute{routeRow: routeRow{Method: http.MethodPost, Pattern: endpoint}, Version: version}, rules)
+			}
 		})
 	}
 	for _, row := range []struct {

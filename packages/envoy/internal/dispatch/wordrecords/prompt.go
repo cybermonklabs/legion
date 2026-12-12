@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/prompttags"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // SelectPrompt is the system prompt of every classification call.
@@ -130,14 +131,11 @@ func trimBlankLines(lines []string) string {
 
 // Clip is s cut to at most n bytes at a rune boundary, with a line that says how much was cut.
 func Clip(s string, n int) string {
-	if len(s) <= n {
+	head, cut := text.HeadBytes(s, n)
+	if !cut {
 		return s
 	}
-	cut := n
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
-	}
-	return s[:cut] + fmt.Sprintf("\n[cut here: %d more characters]", utf8.RuneCountInString(s[cut:]))
+	return head + fmt.Sprintf("\n[cut here: %d more characters]", utf8.RuneCountInString(s[len(head):]))
 }
 
 // ParseVerdict reads a reply of VerdictSchema: its verdict, and its words, an empty list where it

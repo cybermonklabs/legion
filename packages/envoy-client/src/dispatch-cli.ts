@@ -1,6 +1,7 @@
 import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { WhoamiResponse } from "@legion/contracts";
 import {
   askgateState,
   bytesDigest,
@@ -740,6 +741,20 @@ export async function runDispatchCli(
   for (const line of resolved.warnings) note(line);
   if ("problem" in resolved) return refuse(resolved.problem, USAGE, parsed.tool);
   const { config } = resolved;
+  // Origin resolution must see the same caller during the rules precheck, held execution and
+  // real execution. Keep this lazy and retry a failed lookup, as the executor's default does.
+  let identity: Promise<WhoamiResponse> | undefined;
+  const whoami = (): Promise<WhoamiResponse> => {
+    identity ??= new DispatchClient(config.url, config.credential, io.fetchImpl ?? fetch, {
+      userAgent: io.userAgent,
+    })
+      .whoami()
+      .catch((error: unknown) => {
+        identity = undefined;
+        throw error;
+      });
+    return identity;
+  };
   // The fields the executeDispatchTool calls below share,
   // named once so that a field added here reaches them. A function rather than a value, so the
   // session's title file is read as a call is built: inside that call's try, which makes a
@@ -755,6 +770,7 @@ export async function runDispatchCli(
     | "config"
     | "env"
     | "fetchImpl"
+    | "whoami"
     | "userAgent"
     | "personTyped"
   > => ({
@@ -763,6 +779,7 @@ export async function runDispatchCli(
     sessionId,
     sessionTitle: env.DISPATCH_SESSION_TITLE ?? readSessionTitle(dir),
     config,
+    whoami,
     env,
     personTyped,
     ...(io.fetchImpl === undefined ? {} : { fetchImpl: io.fetchImpl }),
@@ -821,6 +838,7 @@ export async function runDispatchCli(
               cwd: io.cwd,
               env,
               serverUrls: dispatchServerUrls(config),
+              whoami,
             })
           ).problems.length === 0,
         heldRun: async () => {

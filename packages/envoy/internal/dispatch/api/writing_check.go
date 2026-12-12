@@ -108,7 +108,15 @@ type unreadUploadCarrier interface{ unreadUpload() string }
 // exempt_no_reader; any other write is read by the structure rules. Every row names the person
 // who reads the write. A write that carries no prose and no unread upload records nothing. Call it
 // once input is decoded and actor resolved, and before any transaction, lock or write.
-func (s *server) writingCheck(r *http.Request, actor model.Actor, input any) {
+func (s *server) writingCheck(r *http.Request, actor model.Actor, input any, preparationFault ...error) {
+	var fault error
+	if len(preparationFault) > 0 {
+		fault = preparationFault[0]
+	}
+	if fault != nil {
+		method, route := routeOf(r)
+		slog.Warn("dispatch: prepare a write for the writing check", "route", method+" "+route, "error", fault)
+	}
 	fields := proseFieldsOf(input)
 	unread := ""
 	if carrier, ok := input.(unreadUploadCarrier); ok {
@@ -128,11 +136,14 @@ func (s *server) writingCheck(r *http.Request, actor model.Actor, input any) {
 	if actor.Act != nil {
 		event.ActSession = actor.Act.Session
 	}
+	if fault != nil {
+		event.Detail = "the previous wording could not be read: " + fault.Error()
+	}
 	reader, err := s.writingCheckReader(r.Context(), r, policy.Reader, actor, input)
 	if err != nil {
 		// The write is let through unread: the check never fails closed.
 		slog.Warn("dispatch: decide the reader of a write", "route", method+" "+route, "error", err)
-		event.Detail = "the reader could not be decided: " + err.Error()
+		event.Detail = strings.TrimSpace(event.Detail + " the reader could not be decided: " + err.Error())
 	}
 	event.Reader = reader
 	switch exemption := writingCheckExemption(actor); {

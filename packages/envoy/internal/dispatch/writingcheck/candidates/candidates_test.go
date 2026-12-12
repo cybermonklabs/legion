@@ -101,6 +101,23 @@ func TestSentencesThatStateAValueAreNotCandidates(t *testing.T) {
 	}
 }
 
+func TestCandidatesKeepLiteralOperandWordsInTheirContext(t *testing.T) {
+	t.Parallel()
+	got := Find(prose.ProseSentences("body", "CODE.\n\nURL.\n\nThis names the problem."), Options{})
+	if len(got) != 1 || !reflect.DeepEqual(got[0].Before, []string{"CODE.", "URL."}) {
+		t.Fatalf("literal operand words disappeared from the context: %+v", got)
+	}
+	got = Find(prose.ProseSentences("body", "`make test`.\n\n<https://example.com>.\n\nThis names the problem."), Options{})
+	if len(got) != 1 || got[0].Before != nil {
+		t.Fatalf("real operands alone supplied prose context: %+v", got)
+	}
+	for _, sentence := range []string{"This names the `code`.", "It names the <https://example.com>."} {
+		if got := texts(sentence, Options{}); len(got) != 0 {
+			t.Errorf("%q: candidates %q, want an inserted operand read as a value", sentence, got)
+		}
+	}
+}
+
 // A main verb that is a form of be, have or do is a copula, a possession or a stand-in verb,
 // never a candidate's, while an auxiliary before another main verb excludes nothing.
 func TestBeHaveDoExcludeOnlyAsTheMainVerb(t *testing.T) {

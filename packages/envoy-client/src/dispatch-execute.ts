@@ -63,15 +63,17 @@ export async function executeDispatchTool(
   // is the read a read command makes first (`readAtCut`). A failed read is not kept, so the later
   // read tries again.
   let identity: Promise<WhoamiResponse> | undefined;
-  const whoami = (): Promise<WhoamiResponse> => {
-    identity ??= dispatchClientFor(input)
-      .whoami()
-      .catch((error: unknown) => {
-        identity = undefined;
-        throw error;
-      });
-    return identity;
-  };
+  const whoami =
+    input.whoami ??
+    ((): Promise<WhoamiResponse> => {
+      identity ??= dispatchClientFor(input)
+        .whoami()
+        .catch((error: unknown) => {
+          identity = undefined;
+          throw error;
+        });
+      return identity;
+    });
   const checked = await checkDispatchCall({
     ...input,
     serverUrls: dispatchServerUrls(input.config),

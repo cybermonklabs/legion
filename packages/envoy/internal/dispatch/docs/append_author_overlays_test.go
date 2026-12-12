@@ -19,14 +19,13 @@ import (
 // nothing of them until that phase runs, and a read the same transaction makes afterwards reads
 // the ledger's overlay beside the table (transactionPendingAuthors,
 // transactionRecordedAskAuthors). Each table's insert is queued in one place, which records the
-// overlay with it (queuePendingAuthors, queueAskAuthors), so the append's rows are in the overlay
-// as the writers that queue the same statements on their own put theirs there.
+// overlay with it (queuePendingAuthors, queueAskAuthorRows), so the append's rows are in the
+// overlay as the writers that queue the same statements on their own put theirs there.
 //
-// No production read consults the durable ask authors after an append of its own transaction
-// today: the one settlement that reads them reconciles before it flushes the room's updates
-// (settleRoomWithin). These tests are at the level that does exercise both halves - the real
-// append, then the real read, in one joined transaction - so a queue site that records no overlay
-// is caught where it is made rather than when a caller's order changes.
+// A browser wording change reads durable ask authors after the append queued its declarations
+// (queueBrowserAskChanges). Settlement credit also reads queued authors before the write phase.
+// These tests exercise both halves - the real append, then the real read, in one joined
+// transaction - so a queue site that records no overlay is caught where it is made.
 
 // browserUpdateBytes is an encoded document update, what a room hands its store for an append.
 func browserUpdateBytes() []byte {

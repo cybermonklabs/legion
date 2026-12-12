@@ -44,7 +44,7 @@ function scenario() {
 }
 
 describe("the written-rules state table", () => {
-  test("row 1: the first qualifying write shows rules, sends no mutation and claims count zero", async () => {
+  test("the first qualifying write shows rules, sends no mutation and claims count zero", async () => {
     const { dir, dispatch, run } = scenario();
     const first = await run();
     expect(first.code).toBe(1);
@@ -53,7 +53,7 @@ describe("the written-rules state table", () => {
     expect(fs.existsSync(join(dir, "writing-rules-shown-0"))).toBe(true);
   });
 
-  test("row 2: a write after the count's shown claim posts", async () => {
+  test("a write after the count's shown claim posts", async () => {
     const { dispatch, run } = scenario();
     expect((await run()).code).toBe(1);
     expect((await run()).code).toBe(0);
@@ -61,7 +61,7 @@ describe("the written-rules state table", () => {
     expect(dispatch.asked("/api/v1/writing-rules")).toHaveLength(1);
   });
 
-  test("row 3: a completed compaction makes the next write claim the new count and refuse", async () => {
+  test("a completed compaction makes the next write claim the new count and refuse", async () => {
     const { dir, dispatch, run } = scenario();
     expect((await run()).code).toBe(1);
     expect((await run()).code).toBe(0);
@@ -71,7 +71,7 @@ describe("the written-rules state table", () => {
     expect(dispatch.posted()).toHaveLength(1);
   });
 
-  test("row 4: the write after the new count's claim posts", async () => {
+  test("the write after the new count's claim posts", async () => {
     const { dir, dispatch, run } = scenario();
     expect((await run()).code).toBe(1);
     noteCompaction(dir);
@@ -80,7 +80,7 @@ describe("the written-rules state table", () => {
     expect(dispatch.posted()).toHaveLength(1);
   });
 
-  test("row 5: refusal off posts every write and asks for no rules", async () => {
+  test("refusal off posts every write and asks for no rules", async () => {
     const { dir, dispatch, run } = scenario();
     dispatch.state.refusal = "off";
     expect((await run()).code).toBe(0);
@@ -161,7 +161,7 @@ describe("the written-rules state table", () => {
     expect(dispatch.posted()).toHaveLength(1);
   });
 
-  test("row 8: an old server's missing settings route is cached as off", async () => {
+  test("an old server's missing settings route is cached as off", async () => {
     const { dir, dispatch, run } = scenario();
     dispatch.state.settingsStatus = 404;
     expect((await run()).code).toBe(0);
@@ -170,7 +170,7 @@ describe("the written-rules state table", () => {
     expect(readWritingRulesSettings(dir)?.refusal).toBe(false);
   });
 
-  test("row 9: failed settings are not cached and the next write asks again", async () => {
+  test("failed settings are not cached and the next write asks again", async () => {
     const { dir, dispatch, run } = scenario();
     dispatch.state.settingsStatus = 500;
     expect((await run()).code).toBe(0);
@@ -181,7 +181,7 @@ describe("the written-rules state table", () => {
     expect(dispatch.posted()).toHaveLength(1);
   });
 
-  test("row 9: a failed network settings read is retried by the next call", async () => {
+  test("a failed network settings read is retried by the next call", async () => {
     const { root, dispatch } = scenario();
     let failures = 1;
     const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -194,7 +194,7 @@ describe("the written-rules state table", () => {
     expect(dispatch.posted()).toHaveLength(1);
   });
 
-  test("row 10: failed rules remove only the owning claim and let this write post", async () => {
+  test("failed rules remove only the owning claim and let this write post", async () => {
     const { dir, dispatch, run } = scenario();
     dispatch.state.rulesStatus = 400;
     expect((await run()).code).toBe(0);
@@ -210,14 +210,14 @@ describe("the written-rules state table", () => {
     ["artifact", "--issue", "DSP-1", "--name", "brief.md", "--content", "# Brief"],
     ["doc-edit", "--issue", "DSP-1", "--ops-json", '[{"op":"append","markdown":"A note."}]'],
   ]) {
-    test(`row 11: ${args.join(" ")} asks nothing about written rules`, async () => {
+    test(`${args.join(" ")} asks nothing about written rules`, async () => {
       const { root, dispatch } = scenario();
       await rulesCli(root, "http://dispatch.test", { args, fetchImpl: dispatch.fetch });
       expect(dispatch.asked("/api/v1/settings/writing-rules")).toHaveLength(0);
     });
   }
 
-  test("row 12: a person's typed call keeps the agent's first-show interval untouched", async () => {
+  test("a person's typed call keeps the agent's first-show interval untouched", async () => {
     const { dir, dispatch, run } = scenario();
     expect((await run({ DISPATCH_PERSON_TYPED: "1" })).code).toBe(0);
     expect(dispatch.asked("/api/v1/settings/writing-rules")).toHaveLength(0);
@@ -226,7 +226,7 @@ describe("the written-rules state table", () => {
     expect(dispatch.posted()).toHaveLength(1);
   });
 
-  test("row 13: invalid arguments use the existing usage refusal and claim nothing", async () => {
+  test("invalid arguments use the existing usage refusal and claim nothing", async () => {
     const { root, dir, dispatch } = scenario();
     const result = await rulesCli(root, "http://dispatch.test", {
       args: ["comment", "--issue", "DSP-1"],
@@ -237,7 +237,7 @@ describe("the written-rules state table", () => {
     expect(fs.existsSync(join(dir, "writing-rules-shown-0"))).toBe(false);
   });
 
-  test("row 14: a claim's filesystem failure permits the write and prints one stderr line", async () => {
+  test("a claim's filesystem failure permits the write and prints one stderr line", async () => {
     const { dir, dispatch, run } = scenario();
     saveWritingRulesSettings(dir, { readAt: new Date().toISOString(), refusal: true });
     const open = fs.openSync;
@@ -259,7 +259,7 @@ describe("the written-rules state table", () => {
     }
   });
 
-  test("row 15: malformed state.json fails naming the file before any write", async () => {
+  test("malformed state.json fails naming the file before any write", async () => {
     const { dir, dispatch, run } = scenario();
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(join(dir, "state.json"), "{broken");
@@ -269,7 +269,7 @@ describe("the written-rules state table", () => {
     expect(dispatch.requests).toHaveLength(0);
   });
 
-  test("row 16: two actual first-write processes refuse exactly one and post the other", async () => {
+  test("two actual first-write processes refuse exactly one and post the other", async () => {
     const { root, dispatch } = scenario();
     const server = dispatch.serve();
     let arrived = 0;
@@ -292,7 +292,7 @@ describe("the written-rules state table", () => {
     }
   });
 
-  test("row 17: compaction between a refusal and its retry refuses that retry once more", async () => {
+  test("compaction between a refusal and its retry refuses that retry once more", async () => {
     const { dir, dispatch, run } = scenario();
     expect((await run()).code).toBe(1);
     noteCompaction(dir);
@@ -301,7 +301,7 @@ describe("the written-rules state table", () => {
     expect((await run()).code).toBe(0);
   });
 
-  test("row 18: another process appends a compaction while the CLI rewrites state.json", async () => {
+  test("another process appends a compaction while the CLI rewrites state.json", async () => {
     const { root, dir, dispatch, run } = scenario();
     expect((await run()).code).toBe(1);
     dispatch.state.beforeComment = async () => {

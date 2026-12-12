@@ -325,7 +325,8 @@ const askAuthorsStatement = `
 const changedAskAuthorsStatement = `
 	insert into doc_ask_block_authors (artifact_id, block_id, actor, person_typed)
 	select $1::uuid, block, actor, $4::boolean from unnest($2::text[], $3::jsonb[]) as author(block, actor)
-	on conflict (artifact_id, block_id_key(block_id)) do update set person_typed = excluded.person_typed`
+	on conflict (artifact_id, block_id_key(block_id)) do update set person_typed = excluded.person_typed
+	where doc_ask_block_authors.person_typed is distinct from excluded.person_typed`
 
 // askAuthorsArgs is askAuthorsStatement's arguments for authors, keyed by block id, and the
 // block ids those arguments name: the ones that can name a durable row (storableAskBlockID).
@@ -472,7 +473,7 @@ func queueBrowserAskChanges(ctx context.Context, tx pgx.Tx, plan *appendPlan, ro
 				update doc_ask_block_authors set person_typed = false
 				where artifact_id = $1
 					and block_id_key(block_id) = any(array(select block_id_key(block) from unnest($2::text[]) block))
-					and block_id = any($2::text[])`, room, blocks)
+					and block_id = any($2::text[]) and person_typed`, room, blocks)
 		}
 		return nil
 	}

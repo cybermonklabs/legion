@@ -7,8 +7,11 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func agentComment(outcome string) WritingCheckEvent {
@@ -190,5 +193,55 @@ func TestTheWritingCheckSweepAndCountsReadTheirRowsByIndex(t *testing.T) {
 		if plan := planOf(t, tx, q.sql, q.args...); !strings.Contains(plan, q.index) {
 			t.Errorf("%s missing:\n%s", q.index, plan)
 		}
+	}
+}
+
+func TestAnswerCountsUseTheWritersCanonicalLogin(t *testing.T) {
+	t.Parallel()
+	db := openTestStore(t)
+	day := time.Now().UTC().Truncate(24 * time.Hour)
+	logins := []string{
+		"Alice@example.test", "alice@EXAMPLE.test", " \t\r\nAlice@example.test\v\f ",
+		"k@example.test", "K@example.test", "i@example.test", "İ@example.test",
+		"s@example.test", "ſ@example.test", "Ä@example.test", "ä@example.test",
+		"\u200bAlice@example.test\u200b", "\ufeffAlice@example.test\ufeff",
+	}
+	for _, span := range unicode.White_Space.R16 {
+		for r := rune(span.Lo); r <= rune(span.Hi); r += rune(span.Stride) {
+			logins = append(logins, string(r)+"ALICE@example.test"+string(r))
+		}
+	}
+	for _, span := range unicode.White_Space.R32 {
+		for r := rune(span.Lo); r <= rune(span.Hi); r += rune(span.Stride) {
+			logins = append(logins, string(r)+"ALICE@example.test"+string(r))
+		}
+	}
+	want := map[string]int{}
+	for index, login := range logins {
+		want[model.CanonicalLogin(login)]++
+		if _, err := db.Pool.Exec(t.Context(), `
+			insert into events (seq, type, actor, payload, notify, created_at)
+			values ($1, 'ask.answered', jsonb_build_object('kind', 'user', 'id', $2::text),
+				jsonb_build_object('id', $3::text), false, $4)`,
+			index+1, login, fmt.Sprintf("answer-login-%d", index), day.Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	counts, err := db.CountWritingCheck(t.Context(), day, day, 200, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(counts.Items) != len(want) || counts.Total != len(want) {
+		t.Fatalf("grouped %d items of total %d, want %d: %+v", len(counts.Items), counts.Total, len(want), counts.Items)
+	}
+	for _, row := range counts.Items {
+		n, held := want[row.Person]
+		if !held || row.AsksAnswered != n {
+			t.Errorf("answer row %+v, want %d answers, known canonical person %t", row, n, held)
+		}
+		delete(want, row.Person)
+	}
+	if len(want) != 0 {
+		t.Errorf("missing canonical people: %v", want)
 	}
 }

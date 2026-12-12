@@ -18,7 +18,17 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func init() { addTourSteps("writing-check-counts", writingCheckCountsTourSteps) }
+func init() {
+	addTourSteps("writing-check-counts", writingCheckCountsTourSteps)
+	addTourSteps("writing-check", func() []tourStep {
+		return []tourStep{{
+			Method: http.MethodGet, Pattern: "/writing-check", Status: http.StatusOK,
+			Setup: func(*testing.T, *routeTour) tourRequest {
+				return tourRequest{As: tourPerson("alice")}
+			},
+		}}
+	})
+}
 
 func writingCheckCountsTourSteps() []tourStep {
 	return []tourStep{{

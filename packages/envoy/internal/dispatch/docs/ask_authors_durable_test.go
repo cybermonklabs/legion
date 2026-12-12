@@ -300,6 +300,47 @@ func applyAskOriginWrite(t *testing.T, service *Service, artifactID string, acto
 	}
 }
 
+func TestATypedClosersSettlementKeepsEachPendingBlocksOwnOrigin(t *testing.T) {
+	t.Parallel()
+	pair := newProcessPair(t)
+	owner := "bob@example.com"
+	for _, typed := range []bool{false, true} {
+		id := "agent"
+		if typed {
+			id = "typed"
+		}
+		actor := model.Actor{Kind: "session", ID: id + "-writer", Owner: &owner}
+		applyAskOriginWrite(t, pair.taskA, pair.artifactID, actor, typed, model.EditOp{
+			Op: "insert", After: "end",
+			Markdown: ":::ask{#" + id + " urgency=\"med\" multiple=\"false\"}\nWhich region for " + id + "?\n:::\n",
+		})
+	}
+	makeAliceTheLatestEditSource(t, pair.taskA, pair.artifactID)
+	// This is the synchronous settlement used by issue close, on the closer's typed context.
+	if err := pair.taskB.settleOwedNow(store.WithPersonTyped(context.Background()), pair.artifactID,
+		pair.taskB.clock.Now().Add(issueSettleBudget)); err != nil {
+		t.Fatalf("settle on the typed closer's context: %v", err)
+	}
+	for _, id := range []string{"agent", "typed"} {
+		var marked bool
+		if err := pair.database.Pool.QueryRow(context.Background(), `
+			select coalesce((e.payload->>'person_typed')::boolean, false)
+			from events e join asks a on e.payload->>'id' = a.id::text
+			where e.type = 'ask.opened' and a.block_artifact_id = $1 and a.block_id = $2
+		`, pair.artifactID, id).Scan(&marked); err != nil {
+			t.Fatalf("read %s opening: %v", id, err)
+		}
+		if marked != (id == "typed") {
+			t.Fatalf("%s opening person_typed = %t, want %t", id, marked, id == "typed")
+		}
+		want := model.Actor{Kind: "session", ID: id + "-writer", Owner: &owner}
+		if got := blockAskOpenedActor(t, pair.taskB, pair.artifactID, id); !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s opening actor = %+v, want %+v", id, got, want)
+		}
+	}
+	requireNoRecordedAskAuthors(t, pair.database, pair.artifactID)
+}
+
 // The opening event publishes the last wording, not the first write's wording. Its actor is
 // still the first author; its mark belongs to that person's last question/options change.
 func TestAnAskOpeningUsesTheLastWordingChangesPersonTypedMark(t *testing.T) {

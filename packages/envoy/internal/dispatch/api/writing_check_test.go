@@ -11,9 +11,11 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -222,12 +224,18 @@ type writingCheckFixture struct {
 // replies, and results checkWriter recorded for its retractions. alice reads every text of it:
 // she holds the issue, the project's default assignee is her, she wrote the comments and messages
 // the replies answer, and she opened the direct conversation.
-func newWritingCheckRig(t *testing.T) *writingCheckRig {
+func newWritingCheckRig(t *testing.T, tracers ...pgx.QueryTracer) *writingCheckRig {
 	t.Helper()
 	listener, _ := newBroadcastListener(t, `[{"session_id":"`+readerSession+`","title":"Reader","capabilities":["aside","btw","steer"],"last_seen":100}]`)
 	var broken *invalidLoadOnceStore
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		envoyURL: listener.URL,
+		tracer: func() pgx.QueryTracer {
+			if len(tracers) > 0 {
+				return tracers[0]
+			}
+			return nil
+		}(),
 		persistence: func(database *store.Store) docs.VersionedStore {
 			broken = &invalidLoadOnceStore{VersionedStore: docs.NewPgVersioned(database), invalid: make(map[string]bool)}
 			return broken
@@ -298,6 +306,75 @@ func (rig *writingCheckRig) created(what string, response *httptest.ResponseReco
 		rig.t.Fatalf("%s: the answer names no id: %s", what, response.Body.String())
 	}
 	return id
+}
+
+// A query-local cancellation fails only the auxiliary read, not the request or primary write.
+type previousWordingFault struct {
+	armed atomic.Bool
+	fired atomic.Bool
+}
+
+func (f *previousWordingFault) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "select coalesce((select markdown from artifact_versions") && f.armed.CompareAndSwap(true, false) {
+		f.fired.Store(true)
+		failed, cancel := context.WithCancel(ctx)
+		cancel()
+		return failed
+	}
+	return ctx
+}
+
+func (*previousWordingFault) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func TestTheWritingCheckPreparationFaultRefusesNoUploadOrRebuild(t *testing.T) {
+	t.Parallel()
+	fault := &previousWordingFault{}
+	rig := newWritingCheckRig(t, fault)
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		t.Run(version, func(t *testing.T) {
+			target := version + "/issues/" + rig.fixture.issue + "/artifacts"
+			name, id := "notes", rig.fixture.notesID
+			if version == "/api/v2" {
+				name, id = "notes two", rig.fixture.notesV2ID
+			}
+			precondition := uploadBase(t, rig.handler, id)
+			rig.clearEvents()
+			fault.fired.Store(false)
+			fault.armed.Store(true)
+			response := rig.asSession(http.MethodPost, target, map[string]any{
+				"name": name, "content": "The upload survives the auxiliary read fault.", "precondition": precondition,
+			})
+			if response.Code != http.StatusCreated || !fault.fired.Load() {
+				t.Fatalf("upload under a preparation fault: %d %s, fault fired %t", response.Code, response.Body.String(), fault.fired.Load())
+			}
+			if text := agentText(t, rig.handler, id); !strings.Contains(text, "The upload survives") {
+				t.Fatalf("upload did not store its text: %s", text)
+			}
+			if event := rig.lastEvent("upload with failed preparation"); !strings.Contains(event.Detail, "previous wording could not be read") {
+				t.Fatalf("the preparation fault was not recorded: %+v", event)
+			}
+
+			id, suffix := rig.fixture.rebuildID, "/rebuild"
+			if version == "/api/v2" {
+				id, suffix = rig.fixture.rebuildV2ID, "/rebuilds"
+			}
+			rig.breakNextLoad(id)
+			rig.clearEvents()
+			fault.fired.Store(false)
+			fault.armed.Store(true)
+			response = rig.send(rig.tokenWrite(checkWriter, http.MethodPost, version+"/artifacts/"+id+suffix,
+				map[string]any{"markdown": "The rebuild survives the auxiliary read fault."}))
+			if response.Code != http.StatusOK || !fault.fired.Load() {
+				t.Fatalf("rebuild under a preparation fault: %d %s, fault fired %t", response.Code, response.Body.String(), fault.fired.Load())
+			}
+			if text := agentText(t, rig.handler, id); !strings.Contains(text, "The rebuild survives") {
+				t.Fatalf("rebuild did not store its text: %s", text)
+			}
+			if event := rig.lastEvent("rebuild with failed preparation"); !strings.Contains(event.Detail, "previous wording could not be read") {
+				t.Fatalf("the rebuild preparation fault was not recorded: %+v", event)
+			}
+		})
+	}
 }
 
 // exec runs one statement on the rig's database: a test sets the record a write reads.
@@ -904,6 +981,38 @@ func TestTheWritingCheckRecordsNoRowForADocumentCallThatWritesNothing(t *testing
 		t.Fatalf("an approval request that keeps the open one's summary: %d %s, want it taken", response.Code, response.Body.String())
 	}
 	rig.wantRows("an approval request that keeps the open one's summary", 0)
+	// Simulate an older stored question whose summary still holds CRLF. The normalized retry
+	// must leave both the question and the writing-check log untouched.
+	var approvalID, question string
+	if err := rig.database.Pool.QueryRow(t.Context(), `
+		select a.id::text, a.question from asks a
+		where a.kind = 'approval' and a.state = 'open' and `+docs.ApprovalDocumentsJSONPath+` ? $1
+	`, f.notesID).Scan(&approvalID, &question); err != nil {
+		t.Fatal(err)
+	}
+	question += "\r\nThe disk is full."
+	if _, err := rig.database.Pool.Exec(t.Context(), `update asks set question = $2 where id = $1`, approvalID, question); err != nil {
+		t.Fatal(err)
+	}
+	askEventCount := func() int {
+		t.Helper()
+		var count int
+		if err := rig.database.Pool.QueryRow(t.Context(), `
+			select count(*) from events where type like 'ask.%' and payload->>'id' = $1
+		`, approvalID).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	beforeRetry := askEventCount()
+	write("a CRLF-equivalent approval renewal", session(http.MethodPost, approvals, map[string]any{"summary": badProse + "\nThe disk is full."}), http.StatusOK, 0)
+	var afterQuestion string
+	if err := rig.database.Pool.QueryRow(t.Context(), `select question from asks where id = $1`, approvalID).Scan(&afterQuestion); err != nil {
+		t.Fatal(err)
+	}
+	if afterQuestion != question || askEventCount() != beforeRetry {
+		t.Fatal("the CRLF-equivalent renewal changed the stored question or appended an event")
+	}
 	reviewDocument(t, rig.handler, f.notesID, "alice", "approved", "")
 	write("an approval request on the document approved at its version", session(http.MethodPost, approvals, map[string]any{"summary": badProse}), http.StatusOK, 0)
 
@@ -1208,11 +1317,9 @@ func TestTheWritingCheckReadsAMarkdownUploadAndNotAFile(t *testing.T) {
 // rules the check applies, the rules it leaves out, why it runs no detector, the bundle's model
 // and `refuses`, present and false. The written-rules refusal's setting is on, as a deployment sets
 // it, and the state still says the check refuses nothing.
-//
-// Serial: it sets the process's environment.
 func TestTheWritingCheckStateSaysItRefusesNothing(t *testing.T) {
-	t.Setenv("DISPATCH_WRITING_RULES_REFUSAL", "on")
-	handler, _, _ := newTestServer(t, testServerOptions{})
+	t.Parallel()
+	handler, _, _ := newTestServer(t, testServerOptions{writingRules: WritingRulesConfig{Refusal: true}})
 	want := writingCheckStateNow()
 	for _, target := range []string{"/api/v1/writing-check", "/api/v2/writing-check"} {
 		response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")

@@ -88,7 +88,7 @@ func TestAReaderThatFindsEveryCandidatePlainGivesNoFinding(t *testing.T) {
 		t.Errorf("result %+v, want %+v", got, want)
 	}
 	if len(stub.got) != 1 || len(stub.got[0]) != 3 {
-		t.Errorf("reads %+v, want one read of all three fields' candidates", stub.got)
+		t.Errorf("reads %+v, want one read of all three candidates across both fields", stub.got)
 	}
 }
 

@@ -4,7 +4,7 @@
 // characters, so a long open-asks summary or answers list sharing a command with the skill could
 // push it out.
 //
-// open-asks (every SessionStart: startup, resume, clear, compact, fork). Four jobs:
+// open-asks (every SessionStart: startup, resume, clear, compact, fork). Five jobs:
 // 1. Name Claude Code as the `dispatch` command's host and hand on the session's envoy.json:
 //    append `export DISPATCH_HOST=claude` and `export ENVOY_CONFIG_FILE='<path>'` (the file
 //    Claude Code's rule picks, `$CLAUDE_CONFIG_DIR/envoy.json` when that is set) to
@@ -39,7 +39,11 @@
 //    disk and still correct.
 // 3. Record the CURRENT session id for this Claude process so the channel
 //    server, which keeps the id it was spawned with, can follow a `/clear`.
-// 4. Put the session's open Dispatch asks into the model's context, after one `envoy: <warning>`
+// 4. On a SessionStart whose source is `compact`, count the completed compaction for the
+//    written-rules refusal (`noteCompaction`) in the session directory of a nonempty
+//    `ENVOY_SESSION_ID`, else of the input's `session_id`. A failure is one `envoy:` line on
+//    stderr and does not stop the jobs after it.
+// 5. Put the session's open Dispatch asks into the model's context, after one `envoy: <warning>`
 //    line for each file the read found and did not read (a checkout's `.opencode/envoy.json`,
 //    naming its rename), as the other plugins' start notices and the `dispatch` command name it.
 // Plain stdout becomes context; it always exits 0 so a Dispatch outage never

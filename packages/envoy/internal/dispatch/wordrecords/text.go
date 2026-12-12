@@ -220,7 +220,8 @@ func (r reader) input(ctx context.Context, q store.WordQuestion) (string, string
 	if err != nil {
 		return "", "", err
 	}
-	if _, written := writtenBy(actor, p.PersonTyped); !written {
+	person, written := writtenBy(actor, p.PersonTyped)
+	if !written {
 		return "", "", nil
 	}
 	// Earlier events lack the carry member. Reuse the database's historical compatibility
@@ -248,7 +249,7 @@ func (r reader) input(ctx context.Context, q store.WordQuestion) (string, string
 	if p.Anchor != nil {
 		quote = p.Anchor.Quote
 	}
-	agent, answers, err := r.answered(ctx, eventType, p, deref(issue), q.EventID, createdAt)
+	agent, answers, err := r.answered(ctx, eventType, p, deref(issue), person, q.EventID, createdAt)
 	if err != nil {
 		return "", "", err
 	}
@@ -319,7 +320,7 @@ func versionRef(artifactID string, number int) string {
 // answered is the agent text an event's text answers, and its reference: up the text's replies to
 // the first agent text with words; else, for a message on no issue, the agent's last message to
 // its conversation before it; else the last agent text on its issue before it.
-func (r reader) answered(ctx context.Context, eventType string, p payload, issue string, eventID int64, at time.Time) (Text, string, error) {
+func (r reader) answered(ctx context.Context, eventType string, p payload, issue, person string, eventID int64, at time.Time) (Text, string, error) {
 	ref := parentOf(eventType, p)
 	seen := map[string]bool{}
 	for steps := 0; ref != "" && !seen[ref] && steps < mostReplySteps; steps++ {
@@ -333,23 +334,56 @@ func (r reader) answered(ctx context.Context, eventType string, p payload, issue
 		}
 		ref = next
 	}
-	if session, ok := strings.CutPrefix(deref(p.Target), "session:"); ok && issue == "" && strings.HasPrefix(eventType, "message.") {
-		var id, body string
-		err := r.pool.QueryRow(ctx, `
-			select id::text, body from messages
-			where issue_key is null and author->>'kind' = 'session' and author->>'id' = $1 and created_at < $2
-			order by created_at desc limit 1`, session, at).Scan(&id, &body)
-		switch {
-		case err == nil:
-			return Text{Kind: "message", Text: body}, "message:" + id, nil
-		case !errors.Is(err, pgx.ErrNoRows):
-			return Text{}, "", fmt.Errorf("read the conversation's last agent message: %w", err)
-		}
+	if session, ok := strings.CutPrefix(deref(p.Target), "session:"); ok && issue == "" && person != "" && strings.HasPrefix(eventType, "message.") {
+		return r.lastInConversation(ctx, session, person, at)
 	}
 	if issue == "" {
 		return Text{}, "", nil
 	}
 	return r.lastOnIssue(ctx, issue, eventID)
+}
+
+// lastInConversation reads each candidate's actual thread root. A session can answer several
+// people, so its name and a timestamp alone establish no conversation. person is the writer's
+// canonical login (writtenBy). Missing or cyclic ancestry, an unknown owner or another person's
+// root supplies no fallback.
+func (r reader) lastInConversation(ctx context.Context, session, person string, at time.Time) (Text, string, error) {
+	rows, err := r.pool.Query(ctx, `
+		with recursive ancestry as (
+			select id as candidate, id, in_reply_to, author, target, 0 as depth
+			from messages
+			where issue_key is null and author->>'kind' = 'session' and author->>'id' = $1 and created_at < $2
+			union all
+			select a.candidate, p.id, p.in_reply_to, p.author, p.target, a.depth + 1
+			from ancestry a join messages p on p.id = a.in_reply_to
+			where p.issue_key is null and a.depth < $3
+		)
+		select m.id::text, m.body, a.author
+		from ancestry a join messages m on m.id = a.candidate
+		where a.in_reply_to is null and a.target = 'session:' || $1
+		order by m.created_at desc, m.id desc`, session, at, mostReplySteps)
+	if err != nil {
+		return Text{}, "", fmt.Errorf("read the conversation's last agent message: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, body string
+		var raw []byte
+		if err := rows.Scan(&id, &body, &raw); err != nil {
+			return Text{}, "", fmt.Errorf("read the conversation's last agent message: %w", err)
+		}
+		var owner model.Actor
+		if err := json.Unmarshal(raw, &owner); err != nil {
+			return Text{}, "", fmt.Errorf("read the conversation's owner: %w", err)
+		}
+		if model.ActorPerson(owner) == person && strings.TrimSpace(body) != "" {
+			return Text{Kind: "message", Text: body}, "message:" + id, nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return Text{}, "", fmt.Errorf("read the conversation's last agent message: %w", err)
+	}
+	return Text{}, "", nil
 }
 
 // lastOnIssue is the last text an agent wrote on the issue before the event: a comment, a message

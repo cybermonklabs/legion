@@ -560,20 +560,20 @@ function typedInputAnswer(
   const body = typedInputReply(turn.body, result);
   if (body === undefined) return undefined;
   const command = slashCommandFrom(turn.body);
-  if (command === undefined) return { body, generated: true };
+  if (command === undefined) return commandReply(body, undefined);
   if (
     "error" in result ||
     "hostVersion" in result ||
     result.handled === "terminal-only" ||
     result.handled === "unavailable"
   ) {
-    return { body, generated: true, command_outcome: "refused" };
+    return commandReply(body, "refused");
   }
   // Model and effort commands can be handled without changing a setting.
   // Only their recognized output reports a terminal outcome.
   const name = command.split(":", 1)[0];
   if (name === "/model" || name === "/models" || name === "/effort") {
-    if (result.handled !== "command") return { body, generated: true };
+    if (result.handled !== "command") return commandReply(body, undefined);
     const querying = turn.body.slice(name.length).replace(/^:/, "").trim() === "";
     if (name === "/effort") {
       if (body.startsWith("Unknown thinking level: ")) return commandReply(body, "refused");
@@ -2884,7 +2884,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     relayed.release();
     void underWay(session, async () => {
       held.release();
-      await postDispatchReply(delivery, { error }, session);
+      await postDispatchReply(delivery, { error, generated: true }, session);
       relayed.done();
     }).catch((failure: unknown) => {
       held.release();

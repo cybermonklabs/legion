@@ -475,8 +475,9 @@ func refuseSpecWriterOfDocuments(ctx context.Context, q queryer, writer specWrit
 // document and into each copy of the ask (writeClosedBlockState): the block's document first, then
 // the copies (docs.API.CopiesOf). The copies are read only when the block's document does not
 // decide: a document the check holds decides alone, and a copy is a document of the same owner, so
-// a block on a document of no issue has no copy the check holds. ctx is joined to the caller's
-// transaction tx, which holds the ask's owner lock. An ask with no block writes no document.
+// a block on a document of no issue has no copy the check holds. A live writer joins ctx to its
+// transaction and holds the ask's owner lock. A rules computation reads without locks or writes.
+// An ask with no block writes no document.
 func (s *server) refuseSpecWriterOfAsk(ctx context.Context, tx queryer, writer specWriter, ask model.Ask) error {
 	if writer.person || ask.BlockID == nil {
 		return nil
@@ -500,9 +501,9 @@ func (s *server) refuseSpecWriterOfAsk(ctx context.Context, tx queryer, writer s
 }
 
 // refuseSpecWriterOfIssueWrite is the check of one write of an issue: a PATCH's (writeIssue) or a
-// step of a status change, judged on the step as its writer read it under the owner locks. A move
-// under a parent is checked on the new parent's chain, with the labels the write leaves, when the
-// new parent is of the issue's own project (judgeSpecWriter). Every move under a parent is also
+// step of a status change. Live writes judge the step under the owner locks; rules computations
+// read without locks. A move under a parent is checked on the new parent's chain, with the labels
+// the write leaves, when the new parent is of the issue's own project (judgeSpecWriter). Every move under a parent is also
 // checked, wherever the new parent is, as it stands, on the chain of each issue of the moved
 // subtree that Legion runs before the move (refuseSpecWriterOfMovedSubtree): so a move of a subtree
 // that holds such an issue passes only an architect at or above each of those issues that is also
@@ -521,8 +522,8 @@ func refuseSpecWriterOfIssueWrite(ctx context.Context, tx queryer, writer specWr
 		return nil
 	}
 	// The labels the write leaves: those it writes, or, for a write of the parent alone, those the
-	// issue holds, read under the owner lock its writer holds. Only a move and a write that may take
-	// the issue out of Legion read them.
+	// issue holds. A live writer holds the owner lock; a rules computation reads without it.
+	// Only a move and a write that may take the issue out of Legion read them.
 	var labels []string
 	switch {
 	case step.labelsAfter != nil:

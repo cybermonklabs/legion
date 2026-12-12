@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { NO_ROUTE_MESSAGE_PREFIX } from "@legion/contracts";
+import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { loopbackHost } from "@legion/test-fixtures/loopback-host";
 import { settled } from "@legion/test-fixtures/wait";
@@ -27,6 +28,7 @@ export function writingRulesStandin() {
     settingsStatus: 200,
     rulesStatus: 200,
     rulesNoRoute: 0,
+    origins: [] as string[],
     beforeRules: undefined as (() => void | Promise<void>) | undefined,
     beforeSettings: undefined as (() => void | Promise<void>) | undefined,
     beforeComment: undefined as (() => void | Promise<void>) | undefined,
@@ -46,6 +48,17 @@ export function writingRulesStandin() {
           ? JSON.parse(text)
           : text;
     requests.push({ method: request.method, path, body });
+    if (path === "/api/v1/whoami") {
+      return Response.json({
+        kind: "agent",
+        owner: null,
+        project: null,
+        scopes: [],
+        service: null,
+        session: null,
+        origins: [new URL(request.url).origin, ...state.origins],
+      });
+    }
     if (path === "/api/v1/settings/writing-rules") {
       await state.beforeSettings?.();
       if (state.settingsStatus === 404) return noRoute(request.method, path);
@@ -168,7 +181,7 @@ export function writingRulesEnvironment(
     PATH: process.env["PATH"] ?? "",
     HOME: root,
     TMPDIR: process.env["TMPDIR"] ?? root,
-    BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
+    ...bunCacheOff,
     DISPATCH_HOST: "omp",
     DISPATCH_SESSION_ID: RULES_SESSION,
     DISPATCH_STATE_DIR: join(root, "state"),

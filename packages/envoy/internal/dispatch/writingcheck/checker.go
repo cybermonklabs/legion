@@ -3,8 +3,8 @@
 // the sentences the code stage picks as candidates for a vacuous verb phrase.
 //
 // The structure rules always run. The reader is called once per check, over the candidates of
-// every field together, and only when there is at least one. A reader fault never refuses a
-// write: the check then reports the fault's outcome and the structure rules' findings alone.
+// every field together, and only when there is at least one. A reader fault gives no detector
+// finding. The outcome is the fault unless a structure finding makes it OutcomeRefused.
 package writingcheck
 
 import (

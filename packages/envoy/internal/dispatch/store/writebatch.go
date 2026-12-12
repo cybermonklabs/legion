@@ -67,6 +67,12 @@ func WithPersonTyped(ctx context.Context) context.Context {
 	return context.WithValue(ctx, personTypedContextKey{}, true)
 }
 
+// WithoutPersonTyped removes the request's transient typed mark. A settlement publishes each
+// block's durable origin instead of attributing its wording to the request that started it.
+func WithoutPersonTyped(ctx context.Context) context.Context {
+	return context.WithValue(ctx, personTypedContextKey{}, false)
+}
+
 // PersonTyped reports whether ctx carries the mark of WithPersonTyped.
 func PersonTyped(ctx context.Context) bool {
 	typed, _ := ctx.Value(personTypedContextKey{}).(bool)

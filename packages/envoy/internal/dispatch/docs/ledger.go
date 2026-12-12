@@ -182,11 +182,10 @@ type Ledger struct {
 	// versions this transaction writes read them from here as well as from the table
 	// (transactionPendingAuthors).
 	owedAuthors map[string]map[string]model.Actor
-	// askAuthors holds, per document, the durable ask block authors this transaction has queued
-	// writes of (queueAskAuthors, which every writer of doc_ask_block_authors' insert queues
-	// through), by block id: doc_ask_block_authors holds none of those rows until the write
-	// phase has run, so what this transaction reads of them it reads from here as well as from
-	// the table (transactionRecordedAskAuthors).
+	// askAuthors holds, per document, the durable ask block authors and marks this transaction
+	// has queued writes of (queueAskAuthorRows), by block id. Before the write phase, the same
+	// transaction reads this overlay beside the table (transactionRecordedAskAuthors): later
+	// declarations keep the first actor, and wording changes replace the mark.
 	askAuthors map[string]map[string]queuedAskAuthor
 	// restored holds the ids of the asks this transaction writes back open from the withdrawal of
 	// their issue's close (WriteRestoredAsks), each of which its caller opens again with an

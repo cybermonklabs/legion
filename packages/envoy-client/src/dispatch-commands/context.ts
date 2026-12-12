@@ -74,6 +74,8 @@ export interface ExecuteDispatchToolInput {
   readonly signal?: AbortSignal;
   readonly env?: ExecutorEnvironment;
   readonly fetchImpl?: typeof fetch;
+  /** A lazy identity read shared by this call's precheck and execution, never session-wide. */
+  readonly whoami?: () => Promise<WhoamiResponse>;
   /** How each write asks Dispatch again under its key (`DISPATCH_WRITE_RETRY` unless set). */
   readonly writeRetry?: DispatchWriteRetry;
   /** The wait before each new attempt of a request Dispatch answered with no route

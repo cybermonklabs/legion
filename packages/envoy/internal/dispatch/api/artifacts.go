@@ -430,9 +430,7 @@ func (s *server) storeUpload(w http.ResponseWriter, r *http.Request, input artif
 			return
 		}
 	}
-	if !s.checkUploadWriting(w, r, input, actor, kind, mediaType, target) {
-		return
-	}
+	s.checkUploadWriting(r, input, actor, kind, mediaType, target)
 	input.contentType = storedType
 	// Whether the credential is a person's, for the check of who writes an issue's spec or
 	// Verification document (refuseSpecWriter), read before storeArtifact opens its transaction.
@@ -450,36 +448,34 @@ func (s *server) storeUpload(w http.ResponseWriter, r *http.Request, input artif
 // Markdown document's text, read as inline content is, and the summary, which is read on a file
 // upload too. A new version of a document uploaded whole is read for the blocks it adds to the
 // newest saved version alone. Any other file is not read, and its record says so
-// (exempt_unread_upload). It answers whether the upload goes on: false where the read of the
-// document's newest version failed, which it answered.
+// (exempt_unread_upload). Auxiliary reads fail open and the check records their fault. The primary
+// write still decides authorization, preconditions and whether the upload can be stored.
 func (s *server) checkUploadWriting(
-	w http.ResponseWriter, r *http.Request, input artifactUploadInput, actor model.Actor, kind, mediaType string,
+	r *http.Request, input artifactUploadInput, actor model.Actor, kind, mediaType string,
 	target artifactTarget,
-) bool {
+) {
 	checked := jsonArtifactUpload{Summary: input.summary}
 	if kind != "doc" {
 		checked.unreadFile = mediaType
 		s.writingCheck(r, actor, checked)
-		return true
+		return
 	}
 	content := string(input.content)
 	existing, err := lookupArtifactByNameOrSlug(r.Context(), s.deps.Store.Pool, target, input.name)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
+		err = nil
 	case err != nil:
-		s.writeHandlerError(w, r, err)
-		return false
+		// The primary upload repeats this lookup under its own locks.
 	case existing.Kind == "doc":
-		previous, err := s.previousDocumentMarkdown(r.Context(), existing.ID)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return false
+		var previous string
+		previous, err = s.previousDocumentMarkdown(r.Context(), existing.ID)
+		if err == nil {
+			content = addedMarkdownBlocks(previous, content)
 		}
-		content = addedMarkdownBlocks(previous, content)
 	}
 	checked.Content = &content
-	s.writingCheck(r, actor, checked)
-	return true
+	s.writingCheck(r, actor, checked, err)
 }
 
 // jsonArtifactUpload reads an inline upload's JSON body. As decodeJSON does, it ignores a member

@@ -108,7 +108,14 @@ func TestKeyPointer(t *testing.T) {
 			if len(got) != 1 || got[0].Text != text {
 				t.Fatalf("check(%q) = %+v, want one key-pointer finding of %q", test.body, got, text)
 			}
-			if pattern, _ := keyPointerShape(got[0].Text); pattern != test.pattern {
+			pattern := ""
+			for _, sentence := range prose.ProseSentences("body", test.body) {
+				if sentence.Text == got[0].Text {
+					pattern, _ = keyPointerShape(sentence.OperandText(prose.CodeToken, operandURL))
+					break
+				}
+			}
+			if pattern != test.pattern {
 				t.Errorf("keyPointerShape(%q) = %q, want %q", got[0].Text, pattern, test.pattern)
 			}
 			if test.rewrite != "" && got[0].Rewrite != test.rewrite {
@@ -127,5 +134,31 @@ func TestKeyPointerGivesOneFindingASentence(t *testing.T) {
 		Rewrite: "Say in words what ACME-12 delivers. Put the key or the link after those words."}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("keyPointer = %+v, want %+v", got, want)
+	}
+}
+
+func TestKeyPointerReadsOnlyInsertedLinksAsPointers(t *testing.T) {
+	for _, body := range []string{
+		"URL: the address readers open first.",
+		"URL adds a cache.",
+		refusedPrefix + "URL adds a cache.",
+	} {
+		if got := of(check("body", body), "key-pointer"); len(got) != 0 {
+			t.Errorf("check(%q) = %+v, want a typed URL read as a word", body, got)
+		}
+	}
+	got := of(check("body", "<https://runs.example/runs/34> adds a cache."), "key-pointer")
+	if len(got) != 1 || got[0].Text != "URL adds a cache." ||
+		got[0].Rewrite != "Say in words what the link delivers. Put the key or the link after those words." {
+		t.Fatalf("an inserted link subject = %+v", got)
+	}
+}
+
+func TestLiteralOperandNamesInsidePointersStayUnchanged(t *testing.T) {
+	for _, body := range []string{"CODE-12 adds a cache.", "URL-12 adds a cache.", "dispatch://CORE-1/URL names the cache."} {
+		got := of(check("body", body), "key-pointer")
+		if len(got) != 1 || got[0].Text != body {
+			t.Errorf("check(%q) = %+v, want the original pointer", body, got)
+		}
 	}
 }

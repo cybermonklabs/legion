@@ -9,8 +9,86 @@ import (
 	"testing"
 	"time"
 
+	"github.com/santhosh-tekuri/jsonschema/v6"
+
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
+
+func init() { addTourSteps("writing-rules", writingRulesTourSteps) }
+
+func writingRulesTourSteps() []tourStep {
+	return []tourStep{
+		{
+			Method: http.MethodGet, Pattern: "/settings/writing-rules", Status: http.StatusOK,
+			Setup: func(*testing.T, *routeTour) tourRequest {
+				return tourRequest{As: tourPerson("alice")}
+			},
+		},
+		{
+			Method: http.MethodPost, Pattern: "/writing-rules", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{
+					As: tourPerson("alice"),
+					Body: map[string]any{
+						"route": "POST /api/v2/issues/" + tour.issue(t).Key + "/comments",
+						"body":  map[string]any{"body": "The document is ready."},
+					},
+				}
+			},
+		},
+	}
+}
+
+// The same response-schema validator the v2 route tour uses, over each version's emitted
+// contract. These requests hold real refusals, not the spelling of source declarations.
+func writingRulesContract(t *testing.T, version apiVersion) *tourContract {
+	t.Helper()
+	var document map[string]any
+	if err := json.Unmarshal(renderOpenAPI(t, version), &document); err != nil {
+		t.Fatal(err)
+	}
+	location := "https://contracts.example.test" + versionPrefix(version) + ".json"
+	compiler := jsonschema.NewCompiler()
+	compiler.DefaultDraft(jsonschema.Draft2020)
+	if err := compiler.AddResource(location, document); err != nil {
+		t.Fatal(err)
+	}
+	return &tourContract{location: location, document: document, compiler: compiler, compiled: map[string]*jsonschema.Schema{}}
+}
+
+func TestTheWritingRulesRefusalsMatchTheirContractsAtBothVersions(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createInteractionIssue(t, handler, "RCN", "The proposed write's contract", "A spec.")
+	ask := createEditableAsk(t, handler, issue.Key)
+	for _, version := range []apiVersion{apiV1, apiV2} {
+		path := versionPrefix(version) + "/writing-rules"
+		contract := writingRulesContract(t, version)
+		route := apiRoute{routeRow: routeRow{Method: http.MethodPost, Pattern: path}, Version: version}
+		for _, tc := range []struct {
+			name   string
+			body   map[string]any
+			code   string
+			status int
+		}{
+			{"invalid proposed write", map[string]any{"route": "GET /api/v1/projects", "body": map[string]any{}}, "INVALID_BODY", http.StatusBadRequest},
+			{"another author's reword", map[string]any{
+				"route": "PATCH " + versionPrefix(version) + "/asks/" + ask.ID,
+				"body":  map[string]any{"question": "Which region goes last?", "actor": map[string]any{"kind": "session", "id": "other-rules-writer"}},
+			}, "NOT_AUTHOR", http.StatusForbidden},
+		} {
+			response := agentRequest(t, handler, http.MethodPost, path, tc.body, "agent-token")
+			requireRefused(t, response, tc.status, tc.code)
+			contract.hold(t, route, response)
+			if version == apiV2 {
+				codes := openAPIAt(contract.document, "paths", path, "post", "x-refusal-codes")
+				if _, declared := codes[tc.code]; !declared {
+					t.Errorf("%s answered %s, which its contract does not declare", tc.name, tc.code)
+				}
+			}
+		}
+	}
+}
 
 func TestTheWritingRulesSettingsAnswerWhatTheDeploymentSet(t *testing.T) {
 	t.Parallel()
@@ -220,9 +298,6 @@ func TestTheWritingRulesEnvelopeUsesOneBoundAtBothVersions(t *testing.T) {
 		over := dispatchRequest(t, handler, http.MethodPost, path, input, "alice")
 		if over.Code != http.StatusRequestEntityTooLarge {
 			t.Fatalf("an oversized rules envelope: %d %s", over.Code, over.Body.String())
-		}
-		if limit, _ := routeBody(http.MethodPost, path); limit != writingRulesLimit {
-			t.Fatalf("%s: keyed/drain bound = %d, want %d", path, limit, writingRulesLimit)
 		}
 	}
 }

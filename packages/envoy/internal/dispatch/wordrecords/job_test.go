@@ -326,3 +326,60 @@ func TestRecordsRunNoPassWhileAnotherProcessHoldsTheirLease(t *testing.T) {
 		t.Errorf("next leased pass = %+v", q)
 	}
 }
+
+func TestAnIssuelessMessageReadsTheAgentsAnswerInThatPersonsConversation(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	base := time.Now().Add(-time.Hour).UTC().Truncate(time.Microsecond)
+	const session = "shared-records-session"
+	message := func(author, body string, inReplyTo *string, target *string, at time.Duration) string {
+		t.Helper()
+		var id string
+		if err := db.Pool.QueryRow(t.Context(), `
+			insert into messages (issue_key, author, body, target, in_reply_to, created_at)
+			values (null, $1::jsonb, $2, $3, $4::uuid, $5) returning id::text`,
+			author, body, target, inReplyTo, base.Add(at)).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	target := "session:" + session
+	agent := `{"kind":"session","id":"` + session + `"}`
+	bobRoot := message(`{"kind":"user","id":"bob@example.test"}`, "Can you explain the cache?", nil, &target, time.Minute)
+	bobAnswer := message(agent, "BOB_ANSWER: The cache holds recent rows.", &bobRoot, &target, 2*time.Minute)
+	bobSecondRoot := message(`{"kind":"user","id":"bob@example.test"}`, "Can you explain the queue?", nil, &target, 3*time.Minute)
+	bobSecondAnswer := message(agent, "BOB_SECOND_ANSWER: The queue holds pending work.", &bobSecondRoot, &target, 3*time.Minute+30*time.Second)
+	aliceRoot := message(`{"kind":"user","id":"alice@example.test"}`, "Can you explain the shard?", nil, &target, 4*time.Minute)
+	aliceAnswer := message(agent, "ALICE_ANSWER: The shard map lists locations.", &aliceRoot, &target, 4*time.Minute+30*time.Second)
+	read := func(person, id string, inReplyTo *string) (string, string) {
+		t.Helper()
+		payload, err := json.Marshal(map[string]any{
+			"id": id, "body": "What is that word?", "target": target, "issue_key": nil, "in_reply_to": inReplyTo,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		event := appendCaptured(t, db, store.WordRecordsEvent{
+			Type: "message.created", Actor: json.RawMessage(`{"kind":"user","id":" ` + strings.ToUpper(person) + ` "}`),
+			Payload: payload, CreatedAt: base.Add(5 * time.Minute),
+		})
+		input, answers, err := reader{pool: db.Pool}.input(t.Context(), store.WordQuestion{EventID: event})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return input, answers
+	}
+	bobLater := message(`{"kind":"user","id":"bob@example.test"}`, "What is that word?", nil, &target, 5*time.Minute)
+	input, answers := read("bob@example.test", bobLater, nil)
+	if answers != "message:"+bobSecondAnswer || !strings.Contains(input, "BOB_SECOND_ANSWER") || strings.Contains(input, "ALICE_ANSWER") {
+		t.Fatalf("bob's fallback = %q, %q; want his own latest answer %s, not alice's newer %s", answers, input, bobSecondAnswer, aliceAnswer)
+	}
+	carolLater := message(`{"kind":"user","id":"carol@example.test"}`, "What is that word?", nil, &target, 5*time.Minute)
+	if input, answers := read("carol@example.test", carolLater, nil); answers != "" || strings.Contains(input, "_ANSWER") {
+		t.Fatalf("a person with no conversation got another person's answer: %q, %q", answers, input)
+	}
+	bobReply := message(`{"kind":"user","id":"bob@example.test"}`, "What is that word?", &bobAnswer, &target, 5*time.Minute)
+	if _, answers := read("bob@example.test", bobReply, &bobAnswer); answers != "message:"+bobAnswer {
+		t.Fatalf("the explicit reply chain answered %q, want %s rather than the fallback %s", answers, bobAnswer, bobSecondAnswer)
+	}
+}

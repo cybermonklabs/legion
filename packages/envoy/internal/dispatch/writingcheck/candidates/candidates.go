@@ -112,7 +112,7 @@ func Find(sentences []prose.Sentence, opts Options) []Candidate {
 	}
 	var all []found
 	for i, sentence := range sentences {
-		if m, ok := shape(t, sentence.Text, opts); ok {
+		if m, ok := shape(t, sentence, opts); ok {
 			all = append(all, found{i, m.reason, m.strength})
 		}
 	}
@@ -186,11 +186,12 @@ type match struct {
 }
 
 // shape is the strongest candidate clause of the sentence, when it has one.
-func shape(t *tag.Tagger, text string, opts Options) (match, bool) {
-	tokens := tokenize.ForLanguage("en").Tokenize(text)
+func shape(t *tag.Tagger, sentence prose.Sentence, opts Options) (match, bool) {
+	tokens := tokenize.ForLanguage("en").Tokenize(sentence.Text)
 	t.TagTokens(tokens)
 	words := make([]word, 0, len(tokens))
 	quoted := false
+	operand := 0
 	for _, tok := range tokens {
 		switch tok.Text {
 		case `"`, "“", "”", "``", "''":
@@ -202,7 +203,11 @@ func shape(t *tag.Tagger, text string, opts Options) (match, bool) {
 			// A single quote mark, often a plural possessive ("the tools' commit").
 			continue
 		}
-		value := quoted || tok.Text == prose.CodeToken || tok.Text == prose.URLToken ||
+		for operand < len(sentence.Operands) && sentence.Operands[operand].Start < tok.Start {
+			operand++
+		}
+		value := quoted ||
+			operand < len(sentence.Operands) && sentence.Operands[operand] == (prose.Operand{Start: tok.Start, End: tok.End()}) ||
 			strings.ContainsFunc(tok.Text, unicode.IsDigit)
 		switch tok.Tag {
 		case "CD", "NNP", "NNPS", "$", "#":

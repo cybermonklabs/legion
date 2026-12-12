@@ -28,19 +28,21 @@
 // but replaced: each code span by CodeToken, and each bare address, a link whose text is its own
 // URL, by URLToken. Each token is one word with no punctuation, so it keeps a sentence's word
 // count and its grammar ("Combine CODE and CODE" ends in no conjunction), and it cannot end a
-// sentence. A sentence that holds nothing but tokens and punctuation holds no prose and is left
-// out.
+// sentence. Sentence.Operands names where the reader inserted each token, so the same word
+// written as prose stays prose (Sentence.OperandText). A sentence that holds nothing but inserted
+// tokens and punctuation holds no prose and is left out.
 //
 // Each segment is split into sentences by the English Punkt model of
 // github.com/jdkato/prose/v3/segment.
 //
 // A body the parser refuses (block HTML, an unknown directive, a shape the browser reader reads
 // otherwise) is still read, by a line scan: blank lines split it into paragraphs, and the scan
-// leaves out the lines of a fenced code block (from a line opening with ``` or ~~~ to the next
-// such line), a paragraph whose first line opens with `<` (an HTML block), each line opening with
-// `>` (a block quote) and each line opening with `:::` (a directive's fence and attributes). Each
-// remaining paragraph is one "paragraph" segment, its lines joined by spaces, with each code span
-// replaced by CodeToken. The scan does not know lists, tables or links.
+// leaves out the front matter the body opens with (from a first line `---` to the next such line,
+// as pmdoc reads it), the lines of a fenced code block (from a line opening with ``` or ~~~ to the
+// next such line), a paragraph whose first line opens with `<` (an HTML block), each line opening
+// with `>` (a block quote) and each line opening with `:::` (a directive's fence and attributes).
+// Each remaining paragraph is one "paragraph" segment, its lines joined by spaces, with each code
+// span replaced by CodeToken. The scan does not know lists, tables or links.
 package prose
 
 import (
@@ -70,22 +72,64 @@ const (
 )
 
 // Sentence is one sentence of a body's prose. Field is the field the body arrived in. Segment
-// counts the body's prose segments from 0, in document order: one segment for each paragraph,
-// heading, table cell and directive paragraph, and one for each list item's own paragraphs. Kind
-// names the segment's construct (KindParagraph and the rest). Text is the sentence, and Start
-// and End are its byte offsets in the segment's plain text, where a list item's paragraphs are
-// joined by a blank line. Last reports whether the sentence is the last of its segment.
+// counts the body's prose segments from 0: one segment for each paragraph, heading, table cell
+// and directive paragraph, and one for each list item's own paragraphs. The segments follow the
+// document, except that a list item's own paragraphs are its segment, ahead of every block nested
+// in the item. Kind names the segment's construct (KindParagraph and the rest). Text is the
+// sentence, and Start and End are its byte offsets in the segment's plain text, where a list
+// item's paragraphs are joined by a blank line. Last reports whether the sentence is the last of
+// its segment. Operands are the byte spans in Text of the tokens the reader inserted, in order.
 type Sentence struct {
-	Field   string
-	Segment int
-	Kind    string
-	Text    string
-	Start   int
-	End     int
-	Last    bool
+	Field    string
+	Segment  int
+	Kind     string
+	Text     string
+	Start    int
+	End      int
+	Last     bool
+	Operands []Operand
 }
 
-// ProseSentences is the sentences of body's prose, in document order, each carrying field.
+// Operand is the byte span in Sentence.Text of one CodeToken or URLToken the reader inserted.
+type Operand struct {
+	Start, End int
+}
+
+// OperandText is Text with only the inserted code and address operands replaced by code and url.
+// Rules use stand-ins they can parse as values or addresses. Text, including literal CODE and URL
+// words, stays unchanged for findings and context.
+func (s Sentence) OperandText(code, url string) string {
+	length, changed := len(s.Text), false
+	for _, span := range s.Operands {
+		original := s.Text[span.Start:span.End]
+		replacement := url
+		if original == CodeToken {
+			replacement = code
+		}
+		length += len(replacement) - len(original)
+		changed = changed || replacement != original
+	}
+	if !changed {
+		return s.Text
+	}
+	var text strings.Builder
+	text.Grow(length)
+	written := 0
+	for _, span := range s.Operands {
+		text.WriteString(s.Text[written:span.Start])
+		if s.Text[span.Start:span.End] == CodeToken {
+			text.WriteString(code)
+		} else {
+			text.WriteString(url)
+		}
+		written = span.End
+	}
+	text.WriteString(s.Text[written:])
+	return text.String()
+}
+
+// ProseSentences is the sentences of body's prose, in the order of their segments (Sentence),
+// each carrying field.
 func ProseSentences(field, body string) []Sentence {
 	if strings.TrimSpace(body) == "" {
 		return nil
@@ -113,13 +157,13 @@ func (r *reader) blocks(nodes []*pmdoc.Node, paragraphKind string) {
 	for _, node := range nodes {
 		switch node.Type {
 		case "paragraph":
-			r.segment(paragraphKind, []string{inlineText(node.Children)})
+			r.segment(paragraphKind, []segmentText{inlineText(node.Children)})
 		case "heading":
-			r.segment(KindHeading, []string{inlineText(node.Children)})
+			r.segment(KindHeading, []segmentText{inlineText(node.Children)})
 		case "list_item":
 			r.listItem(node)
 		case "table_cell", "table_header":
-			texts := make([]string, 0, len(node.Children))
+			texts := make([]segmentText, 0, len(node.Children))
 			for _, child := range node.Children {
 				texts = append(texts, inlineText(child.Children))
 			}
@@ -137,10 +181,11 @@ func (r *reader) blocks(nodes []*pmdoc.Node, paragraphKind string) {
 	}
 }
 
-// listItem reads item's own paragraphs as one segment, and its other blocks (a nested list, code,
-// a quote, a directive) as they are read anywhere.
+// listItem reads item's own paragraphs as one segment, then its other blocks (a nested list,
+// code, a quote, a directive) as they are read anywhere. A paragraph after a nested block is still
+// one of the item's own paragraphs, so its sentences come before that block's.
 func (r *reader) listItem(item *pmdoc.Node) {
-	var paragraphs []string
+	var paragraphs []segmentText
 	var rest []*pmdoc.Node
 	for _, child := range item.Children {
 		if child.Type == "paragraph" {
@@ -153,27 +198,46 @@ func (r *reader) listItem(item *pmdoc.Node) {
 	r.blocks(rest, KindParagraph)
 }
 
+// segmentText is one paragraph of a segment: its plain text, and the spans of the tokens the
+// reader inserted into it.
+type segmentText struct {
+	text     string
+	operands []Operand
+}
+
 // segment adds the sentences of one segment of kind, whose paragraphs are texts. A sentence with
 // no prose (holdsProse), such as a lone code span, is left out, and a segment left with no
 // sentence takes no number.
-func (r *reader) segment(kind string, texts []string) {
+func (r *reader) segment(kind string, texts []segmentText) {
 	first := len(r.sentences)
 	offset := 0
-	for _, text := range texts {
-		for _, found := range segmenter().Segment(text) {
-			if !holdsProse(found.Text) {
+	for _, paragraph := range texts {
+		operand := 0
+		for _, found := range segmenter().Segment(paragraph.text) {
+			for operand < len(paragraph.operands) && paragraph.operands[operand].Start < found.Start {
+				operand++
+			}
+			end := found.End()
+			var operands []Operand
+			for operand < len(paragraph.operands) && paragraph.operands[operand].End <= end {
+				span := paragraph.operands[operand]
+				operands = append(operands, Operand{Start: span.Start - found.Start, End: span.End - found.Start})
+				operand++
+			}
+			if !holdsProse(found.Text, operands) {
 				continue
 			}
 			r.sentences = append(r.sentences, Sentence{
-				Field:   r.field,
-				Segment: r.segments,
-				Kind:    kind,
-				Text:    found.Text,
-				Start:   offset + found.Start,
-				End:     offset + found.End(),
+				Field:    r.field,
+				Segment:  r.segments,
+				Kind:     kind,
+				Text:     found.Text,
+				Start:    offset + found.Start,
+				End:      offset + end,
+				Operands: operands,
 			})
 		}
-		offset += len(text) + len(paragraphBreak)
+		offset += len(paragraph.text) + len(paragraphBreak)
 	}
 	if len(r.sentences) == first {
 		return
@@ -185,20 +249,30 @@ func (r *reader) segment(kind string, texts []string) {
 // paragraphBreak joins a list item's paragraphs in the plain text its offsets count.
 const paragraphBreak = "\n\n"
 
-// holdsProse reports whether text holds a letter or digit outside CodeToken and URLToken.
-func holdsProse(text string) bool {
-	return strings.IndexFunc(withoutTokens.Replace(text), func(r rune) bool {
-		return unicode.IsLetter(r) || unicode.IsDigit(r)
-	}) >= 0
+// holdsProse reports whether text holds a letter or digit outside the operands inserted into it.
+func holdsProse(text string, operands []Operand) bool {
+	operand := 0
+	for at, r := range text {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+			continue
+		}
+		for operand < len(operands) && operands[operand].End <= at {
+			operand++
+		}
+		if operand == len(operands) || at < operands[operand].Start {
+			return true
+		}
+	}
+	return false
 }
 
-var withoutTokens = strings.NewReplacer(CodeToken, "", URLToken, "")
-
-// inlineText is the plain text of a block's inline nodes: text as written, a code span as
-// CodeToken, a bare address as URLToken, a hard break as a space, and nothing for an image, inline
-// HTML or a footnote reference. A link's text is kept and its href is not read.
-func inlineText(nodes []*pmdoc.Node) string {
+// inlineText is the plain text of a block's inline nodes, with the spans of the tokens it
+// inserts: text as written, a code span as CodeToken, a bare address as URLToken, a hard break as
+// a space, and nothing for an image, inline HTML or a footnote reference. A link's text is kept and
+// its href is not read.
+func inlineText(nodes []*pmdoc.Node) segmentText {
 	var text strings.Builder
+	var operands []Operand
 	for index := 0; index < len(nodes); {
 		node := nodes[index]
 		switch node.Type {
@@ -212,9 +286,9 @@ func inlineText(nodes []*pmdoc.Node) string {
 					end++
 				}
 				if isBareAddress(nodes[index:end], href) {
-					text.WriteString(URLToken)
+					operands = appendOperand(&text, operands, URLToken)
 				} else {
-					writeTexts(&text, nodes[index:end])
+					operands = writeTexts(&text, operands, nodes[index:end])
 				}
 				index = end
 				continue
@@ -226,7 +300,7 @@ func inlineText(nodes []*pmdoc.Node) string {
 				}
 				end++
 			}
-			writeTexts(&text, nodes[index:end])
+			operands = writeTexts(&text, operands, nodes[index:end])
 			index = end
 			continue
 		case "hardbreak":
@@ -234,22 +308,30 @@ func inlineText(nodes []*pmdoc.Node) string {
 		}
 		index++
 	}
-	return text.String()
+	return segmentText{text: text.String(), operands: operands}
+}
+
+// appendOperand writes token and returns operands with its span.
+func appendOperand(text *strings.Builder, operands []Operand, token string) []Operand {
+	start := text.Len()
+	text.WriteString(token)
+	return append(operands, Operand{Start: start, End: text.Len()})
 }
 
 // writeTexts writes the text nodes of one run, each run of code spans in it as one CodeToken.
-func writeTexts(text *strings.Builder, nodes []*pmdoc.Node) {
+func writeTexts(text *strings.Builder, operands []Operand, nodes []*pmdoc.Node) []Operand {
 	inCode := false
 	for _, node := range nodes {
-		code := hasMark(node, "inlineCode")
+		code := pmdoc.HasMark(node, "inlineCode")
 		switch {
 		case code && !inCode:
-			text.WriteString(CodeToken)
+			operands = appendOperand(text, operands, CodeToken)
 		case !code:
 			text.WriteString(node.Text)
 		}
 		inCode = code
 	}
+	return operands
 }
 
 // isBareAddress reports whether the text of run, which links to href, is its own address: what
@@ -275,27 +357,19 @@ func linkHref(node *pmdoc.Node) (string, bool) {
 	return "", false
 }
 
-func hasMark(node *pmdoc.Node, markType string) bool {
-	for _, mark := range node.Marks {
-		if mark.Type == markType {
-			return true
-		}
-	}
-	return false
-}
-
 // lines reads a body the parser refused as the package comment describes.
 func (r *reader) lines(body string) {
 	var paragraph []string
 	skipping := false
 	flush := func() {
 		if len(paragraph) > 0 && !skipping {
-			r.segment(KindParagraph, []string{inlineCode.ReplaceAllString(strings.Join(paragraph, " "), CodeToken)})
+			r.segment(KindParagraph, []segmentText{lineText(strings.Join(paragraph, " "))})
 		}
 		paragraph, skipping = nil, false
 	}
 	inFence := false
-	for _, line := range strings.Split(pmdoc.LineFeeds(body), "\n") {
+	lines := strings.Split(pmdoc.LineFeeds(body), "\n")
+	for _, line := range lines[frontMatterEnd(lines):] {
 		trimmed := strings.TrimSpace(line)
 		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
 			flush()
@@ -315,6 +389,36 @@ func (r *reader) lines(body string) {
 		}
 	}
 	flush()
+}
+
+// frontMatterEnd is the index of the first line past the closed front matter that lines open
+// with, or 0: pmdoc.Parse reads a first line `---` and any spaces or tabs as its opener, and the
+// next such line as its closer. An opener no line closes is no front matter.
+func frontMatterEnd(lines []string) int {
+	fence := func(line string) bool { return strings.TrimRight(line, " \t") == "---" }
+	if !fence(lines[0]) {
+		return 0
+	}
+	for index := 1; index < len(lines); index++ {
+		if fence(lines[index]) {
+			return index + 1
+		}
+	}
+	return 0
+}
+
+// lineText is a scanned paragraph with each code span replaced by CodeToken.
+func lineText(paragraph string) segmentText {
+	var text strings.Builder
+	var operands []Operand
+	written := 0
+	for _, span := range inlineCode.FindAllStringIndex(paragraph, -1) {
+		text.WriteString(paragraph[written:span[0]])
+		operands = appendOperand(&text, operands, CodeToken)
+		written = span[1]
+	}
+	text.WriteString(paragraph[written:])
+	return segmentText{text: text.String(), operands: operands}
 }
 
 // inlineCode is a code span as the line scan finds one.

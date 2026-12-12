@@ -26,8 +26,8 @@
 // Package rules holds the ASD-STE100 structure rules a writing check applies to each prose
 // sentence: the hard rules of upstream ste-lint.py that are true by reading alone, and
 // key-pointer (keypointer.go), a rule of this package's own. Each rule reads one prose.Sentence,
-// so it sees only prose, never code or quotes and a bare address only as prose.URLToken, and
-// counts within one sentence, never across a line.
+// so it sees only prose, never code or quotes, and a bare address only as an inserted
+// prose.URLToken. It counts within one sentence, never across a line.
 package rules
 
 import (
@@ -49,8 +49,8 @@ type Finding struct {
 	Rewrite string
 }
 
-// Rule is one carried rule: its ID, upstream's name for it, and its check, which answers each
-// finding the sentence gives, or none.
+// Rule is one carried rule: its ID and its check, which answers each finding the sentence gives,
+// or none.
 type Rule struct {
 	ID    string
 	Check func(sentence prose.Sentence) []Finding

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -42,8 +43,6 @@ func (s *server) getWritingRulesSettings(w http.ResponseWriter, r *http.Request)
 	}
 	WriteJSON(w, http.StatusOK, settings)
 }
-
-const writingRulesRoute = "POST /api/v1/writing-rules"
 
 // The envelope carries a full JSON write without escaping its body into a string.
 const writingRulesLimit = maxJSONRequestBytes + 1<<10
@@ -317,7 +316,7 @@ func pendingWriteRequest(original *http.Request, route string, body json.RawMess
 	match := &pendingWriteMatch{}
 	request := original.Clone(context.WithValue(original.Context(), pendingWriteKey{}, match))
 	request.Method, request.URL, request.RequestURI = method, parsed, parsed.String()
-	request.Body, request.ContentLength = io.NopCloser(strings.NewReader(string(body))), int64(len(body))
+	request.Body, request.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
 	request.Header.Set("Content-Type", "application/json")
 	pendingWriteRoutes().ServeHTTP(discardedRulesAnswer{}, request)
 	return match.request, match.route

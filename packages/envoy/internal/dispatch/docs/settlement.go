@@ -197,14 +197,13 @@ func skipUnreadableSettlement(logger *slog.Logger, room string, err error) bool 
 // wrote (commitRepairs), and commits, with the document's version when the document reads
 // differently from the latest one (commitVersion).
 //
-// A settlement is made for no run of the command bar (store.WithRun): it saves what the room's
-// writers left in it, whoever they were, so it carries no run even when a request's context starts
-// it - an issue's close settles its documents first on the closer's (api's
-// settleIssueBeforeClose) - and none of its writes appends a changed_by_run tuple, as the room
-// timer's settlement on a background context appends none: its write phase's batch is built for
-// that context (store.NewWriteBatch), which carries no run.
+// A settlement saves what the room's writers left in it, whoever they were. It carries neither
+// the run nor the person-typed mark of a request that starts it, including an issue's close
+// (api's settleIssueBeforeClose). Its writes append no changed_by_run tuple, and each ask event
+// keeps the durable mark of that block's latest wording change.
 func (s *Service) settleRoomWithin(parent context.Context, room string, generation uint64, mayLoad bool) settleOutcome {
 	parent = store.WithRun(parent, "")
+	parent = store.WithoutPersonTyped(parent)
 	settle := &settlement{service: s, room: room, generation: generation}
 	// stoppedShort is the outcome of a settlement that stopped short with err having written
 	// nothing into the room: a retry, unless parent has ended, the document has been removed or

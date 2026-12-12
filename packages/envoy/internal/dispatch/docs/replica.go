@@ -716,13 +716,7 @@ func askUnion(blocks []roomBlock) map[string]struct{} {
 func askWordingUnion(blocks []roomBlock) map[string]askBlockWording {
 	var wordings map[string]askBlockWording
 	for _, block := range blocks {
-		if len(block.wordings) == 0 {
-			continue
-		}
-		if wordings == nil {
-			wordings = make(map[string]askBlockWording)
-		}
-		maps.Copy(wordings, block.wordings)
+		mergeInto(&wordings, block.wordings)
 	}
 	return wordings
 }

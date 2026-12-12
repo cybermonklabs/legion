@@ -13,7 +13,8 @@ var _ = declareRow(func(s *server) routeRow {
 		Read:             readNoHistory,
 		Description:      "The CLI's written-rules refusal as this deployment configured it: refusal, on or off, and extra, the extra rule sets in display order. Defaults to off and an empty list. Any signed-in caller reads it.",
 		Handler:          s.getWritingRulesSettings,
-		Resource:         "writing-rules", Kind: kindSingleton,
+		// A report: a singleton must be named by its singular last segment, and this URL is fixed.
+		Resource: "writing-rules", Kind: kindReport,
 		Shape:    routeShape{Status: http.StatusOK, Response: writingRulesSettings{}},
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal},
 	}

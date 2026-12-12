@@ -50,7 +50,135 @@
             "schema": {
               "anyOf": [
                 {
+                  "$ref": "#/components/schemas/StatusChangeRefusal"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                {
                   "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "401": {
+        "description": "Unauthorized",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/StatusChangeRefusal"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "403": {
+        "description": "Forbidden",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/StatusChangeRefusal"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "404": {
+        "description": "Not Found",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/StatusChangeRefusal"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "409": {
+        "description": "Conflict",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/StatusChangeRefusal"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                {
+                  "$ref": "#/components/schemas/StatusChangeConflict"
+                },
+                {
+                  "$ref": "#/components/schemas/ParentStatusConflictBody"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "422": {
+        "description": "Unprocessable Entity",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/StatusChangeRefusal"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "500": {
+        "description": "Internal Server Error",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/StatusChangeRefusal"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "503": {
+        "description": "Service Unavailable",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/StatusChangeRefusal"
                 },
                 {
                   "$ref": "#/components/schemas/ErrorBody"
@@ -63,39 +191,85 @@
     },
     "x-auth": "any",
     "x-refusal-codes": {
+      "ACTOR_KIND": 400,
+      "ACTOR_SESSION_MISMATCH": 403,
       "ANSWER_NOT_KEPT": "*",
       "APPROVE_ONLY_TOKEN": 403,
+      "ARTIFACT_AGENT_OWNED": 400,
+      "ARTIFACT_LINKED": 400,
+      "ARTIFACT_NOT_FOUND": 404,
+      "ASK_KIND_FIXED": 409,
+      "ASK_NOT_FOUND": 404,
+      "ASK_NOT_OPEN": 409,
+      "BLOCKED_BY_INPUT": 400,
       "BROKER_TOKEN_KEY_MISMATCH": 401,
       "BROKER_TOKEN_NOT_ACTIVE": 401,
       "BROKER_TOKEN_NOT_A_SESSION": 401,
       "BROKER_TOKEN_PROOF_INVALID": 401,
       "BROKER_TOKEN_RATE_LIMITED": 429,
       "BROKER_UNAVAILABLE": 503,
+      "BROWSER_SIGN_IN_REQUIRED": 403,
+      "CAP_EXCEEDED": 400,
+      "CHECK_AMBIGUOUS": 409,
+      "COMMENT_NOT_FOUND": 404,
+      "DOCUMENT_WRITER_NOT_ARCHITECT": 403,
+      "ENVOY_UNAVAILABLE": 503,
       "GOING_REQUEST_NOT_FOUND": 404,
       "IDENTITY_ERROR": 500,
+      "ID_AMBIGUOUS": 409,
       "INTERNAL": 500,
+      "INVALID_BODY": 400,
+      "INVALID_COMMENT": 400,
       "INVALID_JSON": 400,
+      "INVALID_PRIORITY": 400,
       "INVALID_QUERY": 400,
+      "INVALID_STATUS": 400,
       "INVALID_UTF8": 400,
+      "ISSUE_CREATE_SCOPE_REQUIRED": 403,
+      "ISSUE_NOT_FOUND": 404,
       "JSON_CONTENT_TYPE": 415,
       "KEY_COMMITTED": 409,
       "KEY_INVALID": 400,
       "KEY_IN_FLIGHT": 409,
       "KEY_REUSED": 422,
+      "LABELS_INPUT": 400,
+      "LEGION_STATUS_SCOPE_REQUIRED": 403,
       "LOGIN_CHANGED": 409,
+      "MENTION_INPUT": 400,
+      "MESSAGE_INPUT": 400,
+      "MESSAGE_NOT_FOUND": 404,
+      "NOT_ANSWERER": 403,
+      "NOT_AN_ISSUE_MESSAGE": 409,
+      "NOT_AUTHOR": 403,
+      "NOT_FOUND": 404,
       "NO_IDENTITY": 401,
       "NUL_CHARACTER": 400,
+      "OAUTH_SCOPE_REQUIRED": 403,
       "OIDC_ISSUER_UNAVAILABLE": 503,
       "OIDC_TOKEN_INVALID": 401,
+      "PARENT_INPUT": 400,
+      "PARENT_STATUS_CONFLICT": 409,
+      "PARENT_TOO_DEEP": 409,
+      "POST_DELETED": 409,
+      "PROJECT_NOT_FOUND": 404,
+      "PROJECT_SCOPE": 403,
+      "PROJECT_SCOPE_DEPLOYMENT": 403,
       "QUERY_KEY_UNKNOWN": 400,
       "READ_ONLY_TOKEN": 403,
+      "REPLY_FORBIDDEN": 403,
       "REQUEST_BODY_UNREADABLE": 400,
       "REQUEST_TOO_LARGE": 413,
       "RESULTS_ONLY_TOKEN": 403,
+      "RESULT_NOT_FOUND": 404,
+      "RETRACTION_FORBIDDEN": 403,
+      "SESSION_SCOPE": 403,
       "SIGNIN_UNAVAILABLE": 503,
       "SIGN_IN_REQUIRED": 403,
+      "STATE_INVALID": 400,
+      "STATUS_CHANGE_INPUT": 400,
       "TOKEN_REVOKED": 401,
-      "UNAUTHORIZED": 401
+      "UNAUTHORIZED": 401,
+      "UNKNOWN_CHECK": 400
     },
     "x-write-scope": "no-write"
   }

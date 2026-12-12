@@ -4883,6 +4883,24 @@ describe("fitOutput", () => {
 });
 
 describe("the written rules before AskGate", () => {
+  test("served and former dashboard refs receive the first-write refusal with one identity read per call", async () => {
+    for (const origin of ["https://served.example.test", "https://former.example.test"]) {
+      const root = makeDirectory();
+      const stand = writingRulesStandin();
+      stand.state.origins = ["https://served.example.test", "https://former.example.test"];
+      const args = ["comment", "--ref", `${origin}/issues/DSP-1`, "--body", "The deploy finished."];
+      const first = await rulesCli(root, "http://dispatch.test", { args, fetchImpl: stand.fetch });
+      expect(first.code).toBe(1);
+      expect(first.stdout).toContain(RULES_MARKER);
+      expect(stand.posted()).toHaveLength(0);
+      expect(stand.asked("/api/v1/whoami")).toHaveLength(1);
+      expect(stand.asked("/api/v1/writing-rules")).toHaveLength(1);
+      const retry = await rulesCli(root, "http://dispatch.test", { args, fetchImpl: stand.fetch });
+      expect(retry.code).toBe(0);
+      expect(stand.posted()).toHaveLength(1);
+      expect(stand.asked("/api/v1/whoami")).toHaveLength(2);
+    }
+  });
   for (const mode of ["warn", "block"] as const) {
     test(
       mode === "warn"
@@ -4967,7 +4985,7 @@ describe("the written rules before AskGate", () => {
     expect(stand.posted()).toHaveLength(0);
   });
 
-  test("row 19: block-mode AskGate meets the retry only after the written-rules refusal", async () => {
+  test("block-mode AskGate meets the retry only after the written-rules refusal", async () => {
     const root = makeDirectory(),
       stand = writingRulesStandin();
     const state = join(root, "state"),

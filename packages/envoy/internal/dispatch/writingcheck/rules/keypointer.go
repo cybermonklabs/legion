@@ -15,11 +15,14 @@ import (
 
 // This file holds key-pointer, the one carried rule that is not a port of ste-lint.py.
 
+// operandURL lets the pointer grammar read an inserted address as an address. A typed URL word
+// stays a word; no spelling in the writer's prose is reserved for an operand.
+const operandURL = "https://operand.invalid"
+
 // pointer is one pointer at a record: an issue key (ACME-34), a pull request of a named repository
-// (owner/repo#123), a pull request number (#123), prose.URLToken, or an address that the reader
-// keeps as text (dispatch://ACME-661/ask/561eb61a), which ends before punctuation.
-const pointer = `(?:[A-Z][A-Z0-9]+-[0-9]+|[\w.-]+/[\w.-]+#[0-9]+|#[0-9]+|` + prose.URLToken +
-	"|[a-z][a-z0-9+.-]*://[^\\s()<>\"'’*`]*[^\\s()<>\"'’*`.,;:!?])"
+// (owner/repo#123), a pull request number (#123), or an address ending before punctuation.
+const pointer = "(?:[A-Z][A-Z0-9]+-[0-9]+|[\\w.-]+/[\\w.-]+#[0-9]+|#[0-9]+|" +
+	"[a-z][a-z0-9+.-]*://[^\\s()<>\"'’*`]*[^\\s()<>\"'’*`.,;:!?])"
 
 var (
 	// pointers is each pointer of a text.
@@ -84,12 +87,12 @@ const (
 // A link whose text is words is those words, since prose keeps a link's text and drops its href.
 // The sentence gives one finding, which names its subject or its possessive key.
 func keyPointer(sentence prose.Sentence) []Finding {
-	_, name := keyPointerShape(sentence.Text)
+	_, name := keyPointerShape(sentence.OperandText(prose.CodeToken, operandURL))
 	if name == "" {
 		return nil
 	}
 	named := pointers.ReplaceAllStringFunc(name, func(p string) string {
-		if p == prose.URLToken {
+		if p == operandURL {
 			return "the link"
 		}
 		return p

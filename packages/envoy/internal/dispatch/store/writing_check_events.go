@@ -175,6 +175,10 @@ type WritingCheckRow struct {
 	DefineUses              int    `json:"define_uses"`
 }
 
+// countedLoginWhitespace is the set strings.TrimSpace removes. As in graphcensus's
+// canonicalLoginSQL, btrim needs this explicit set and translate must lower ASCII alone.
+const countedLoginWhitespace = "\t\n\v\f\r \u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
+
 // Each source is grouped independently, then summed by day/project/person.
 // Answer metrics intentionally count user actors without an acting session, not typed sessions.
 var countWritingCheckRows = `
@@ -194,7 +198,7 @@ from (
 	union all
 	select (e.created_at at time zone 'UTC')::date,
 		coalesce(e.project_key, i.project_key, ar.project_key, ai.project_key, ''),
-		lower(btrim(e.actor->>'id')), 0, 0, 0,
+		translate(btrim(e.actor->>'id', '` + countedLoginWhitespace + `'), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') collate "C", 0, 0, 0,
 		count(distinct e.payload->>'id'),
 		count(distinct e.payload->>'id') filter (where exists (
 			select 1 from comments c
