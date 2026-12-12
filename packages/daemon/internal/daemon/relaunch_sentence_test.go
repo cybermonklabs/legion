@@ -83,9 +83,9 @@ func newRootArchitectRig(t *testing.T) *rootArchitectRig {
 	runner := &outbox{log: quietLogger(), dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup,
 		trees: st, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), handlers: []intake.Handler{engine},
 		now: time.Now,
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
-		},
+		}},
 	}
 	rig := &rootArchitectRig{t: t, pool: pool, st: st, rt: rt, token: mustClaimToken(t, root.Key, claim.RoleArchitect), conn: fake.NewConn()}
 	sup.deps.Conns.(*fake.Conns).Register(rig.token, rig.conn)

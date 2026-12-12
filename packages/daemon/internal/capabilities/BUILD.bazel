@@ -17,6 +17,7 @@ go_library(
         "//packages/daemon/internal/lookpath",
         "//packages/daemon/internal/ompdirs",
         "//packages/daemon/internal/omplaunch",
+        "//packages/daemon/internal/paneuser",
         "//packages/daemon/internal/podsafety",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/redact",
@@ -31,6 +32,7 @@ go_test(
         "deployment_test.go",
         "image_test.go",
         "overlays_test.go",
+        "paneuser_bound_test.go",
     ],
     data = [
         "//packages/contracts:fixtures/capability-redaction.json",  # keep
@@ -43,6 +45,8 @@ go_test(
         "//packages/daemon/internal/capabilities/capabilitiestest",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/omplaunch",
+        "//packages/daemon/internal/paneuser",
+        "//packages/daemon/internal/paneuser/paneusertest",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/shellprefix",

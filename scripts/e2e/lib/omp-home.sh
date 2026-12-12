@@ -24,8 +24,10 @@ omp_natives_dir() {
 # profiles/<name> under the directory OMP_CONFIG_ROOT names, which the pinned build reads and which
 # the driver's own shell is taken not to set.
 # XDG_DATA_HOME moves only a named profile's data, and only once $XDG_DATA_HOME/omp/profiles/<name>
-# exists, and neither PI_CONFIG_DIR nor OMP_CONFIG_ROOT reaches a pane (neither daemon's pane
-# allow-list carries them).
+# exists, and neither PI_CONFIG_DIR nor OMP_CONFIG_ROOT reaches a pane: each places where Oh My Pi
+# keeps the session a resume reads, which the runtime places itself, so a pane inherits neither and
+# an operator may set neither (runtime.SessionPlacingNames,
+# packages/daemon/internal/runtime/paneenv.go).
 #
 # DIR/.omp/natives links to the operator's native module cache, the directory omp_natives_dir
 # prints. A fresh home would download that module again; removing DIR removes the link, never the
@@ -33,8 +35,10 @@ omp_natives_dir() {
 # XDG_CONFIG_HOME are exported first as the operator's own, where each already resolves, so what the
 # daemon itself runs under DIR finds what it did under the operator's HOME: `mise` the same pinned
 # Oh My Pi, `secrets` its secretsd config (the daemon resolves provider_keys with it), and gh and jj
-# their config. Panes are unaffected: the daemon moves their four XDG base directories under
-# <state_dir>/home (LEGION-206 P1).
+# their config. A pane inherits both, with the rest of the daemon's own environment less the names
+# Legion owns (PaneEnvironment, packages/daemon/internal/runtime/tmux/environment.go): the runtime
+# moves no XDG base directory, so a pane reads the directories the daemon reads, under the HOME
+# this makes.
 #
 # jj reads a leading ~/ in a config value against HOME, which is DIR once the daemon runs, so an
 # operator's `signing.key = "~/.ssh/<key>.pub"` would name a key inside DIR, where there is none.

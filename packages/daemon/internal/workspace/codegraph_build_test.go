@@ -131,7 +131,7 @@ init)
 	returned := make(chan struct{})
 	go func() {
 		defer close(returned)
-		warmCodegraphIndexOn(context.Background(), c, procgroup.NoReaper, true, dir, time.Now())
+		warmCodegraphIndexOn(context.Background(), c, procgroup.NoReaper, true, dir, time.Now(), "")
 	}()
 	var standIn, sleeper, group int
 	t.Cleanup(func() {
@@ -383,7 +383,7 @@ func TestWarmCodegraphIndexRepairsAfterAStopThatReachedTheBuildFirst(t *testing.
 	returned := make(chan struct{})
 	go func() {
 		defer close(returned)
-		warmCodegraphIndexOn(ctx, c, procgroup.NoReaper, true, dir, time.Now())
+		warmCodegraphIndexOn(ctx, c, procgroup.NoReaper, true, dir, time.Now(), "")
 	}()
 	// The shim's SIGTERM lands once the build has ended on its own and the warm-up has read that
 	// end: its wait for the context armed, or, with no such wait, the warm-up already returned.
@@ -432,7 +432,7 @@ func TestWarmCodegraphIndexDoesNotRepairABuildThatTimedOut(t *testing.T) {
 		returned := make(chan struct{})
 		go func() {
 			defer close(returned)
-			warmCodegraphIndexOn(context.Background(), c, procgroup.NoReaper, true, dir, time.Now())
+			warmCodegraphIndexOn(context.Background(), c, procgroup.NoReaper, true, dir, time.Now(), "")
 		}()
 		testwait.Eventually(t, "the stand-in init to have begun", func() bool {
 			_, err := os.Stat(filepath.Join(dir, ".codegraph", "begun"))
@@ -801,4 +801,73 @@ func TestAWarmBuildRecordHolds(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestWarmCodegraphIndexNowRepairsOnceForEachDaemon: a build run in a process of its own for a
+// daemon under a pane user (WarmCodegraphIndexNow's repairer) makes the one `codegraph index`
+// repair of a workspace that daemon allows, at the first warm-up that needs one, as indexed does
+// in a daemon's own process: the marker it leaves under `.codegraph/` holds every later build of
+// that daemon's from a repair, and a build for another daemon, one started again, repairs once
+// more. An `init` leaves no marker and is held by none.
+func TestWarmCodegraphIndexNowRepairsOnceForEachDaemon(t *testing.T) {
+	// Not parallel: fakeCodegraphBundle changes the process PATH with t.Setenv.
+	// warmAsItsOwnProcess is one build as `legion worker-shim host warm-codegraph-run` runs it: a
+	// process whose indexed holds nothing.
+	warmAsItsOwnProcess := func(dir, repairer string) {
+		indexed.Delete(dir)
+		WarmCodegraphIndexNow(context.Background(), procgroup.NoReaper, dir, repairer)
+	}
+	markers := func(t *testing.T, dir string) []string {
+		t.Helper()
+		entries, err := os.ReadDir(filepath.Join(dir, ".codegraph"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, entry := range entries {
+			if strings.HasPrefix(entry.Name(), repairMarkerPrefix) {
+				names = append(names, entry.Name())
+			}
+		}
+		return names
+	}
+
+	t.Run("an index left partial", func(t *testing.T) {
+		callLog := filepath.Join(t.TempDir(), "calls.log")
+		fakeCodegraphBundle(t, callLog, "1.5.0", `status) echo '{"initialized":true,"index":{"state":"indexing"}}' ;;
+index) exit 0 ;;
+`)
+		dir := t.TempDir()
+
+		warmAsItsOwnProcess(dir, "DAEMONA")
+		warmAsItsOwnProcess(dir, "DAEMONA")
+		if calls := stubCalls(t, callLog); !slices.Equal(calls, []string{"status", "index", "status"}) {
+			t.Fatalf("codegraph calls = %v, want one repair for the daemon and status alone at its second warm-up", calls)
+		}
+		if got := markers(t, dir); !slices.Equal(got, []string{repairMarkerPrefix + "DAEMONA"}) {
+			t.Errorf("the markers under .codegraph are %q, want the one of the daemon that repaired", got)
+		}
+
+		warmAsItsOwnProcess(dir, "DAEMONB")
+		if calls := stubCalls(t, callLog); !slices.Equal(calls, []string{"status", "index", "status", "status", "index"}) {
+			t.Fatalf("codegraph calls = %v, want one repair for a daemon started again", calls)
+		}
+	})
+
+	t.Run("a workspace never initialized", func(t *testing.T) {
+		callLog := filepath.Join(t.TempDir(), "calls.log")
+		fakeCodegraphBundle(t, callLog, "1.5.0", `status) echo '{"initialized":false}' ;;
+init) exit 0 ;;
+`)
+		dir := t.TempDir()
+
+		warmAsItsOwnProcess(dir, "DAEMONA")
+		warmAsItsOwnProcess(dir, "DAEMONA")
+		if calls := stubCalls(t, callLog); !slices.Equal(calls, []string{"status", "init", "status", "init"}) {
+			t.Fatalf("codegraph calls = %v, want an init at each warm-up: no repair is spent on one", calls)
+		}
+		if got := markers(t, dir); len(got) != 0 {
+			t.Errorf("the markers under .codegraph are %q, want none after an init", got)
+		}
+	})
 }

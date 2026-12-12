@@ -3911,6 +3911,13 @@ describe("start settings controls", () => {
       lines: ['(cd "$cwd" && measure "$copy" --env "JJ_RANDOMNESS_SEED=$((300 + n))" -- "$jj")'],
       names: ["2: JJ_RANDOMNESS_SEED"],
     },
+    {
+      title: "a password-less loopback DSN handed across sudo (pane-user-box.sh)",
+      lines: [
+        'exec sudo -n -u "$u" -H env PATH="$PATH" LEGION_E2E_PG_DSN="postgres://$u@127.0.0.1:5432/$u" bash "$s"',
+      ],
+      names: ["2: LEGION_E2E_PG_DSN"],
+    },
   ];
   for (const shape of listShapes) {
     test(`control: the scan finds ${shape.title}`, () => {

@@ -1,0 +1,48 @@
+# The names a launch spec carries (runtime.SpawnSpec), which the tmux runtime tells a pane as its
+# -e pairs (panePairs): `env <NAME>` for each name of a spec's Env, which a pane is told as it
+# stands, and `secret <NAME>` for each secret of its Secrets, which a pane is told behind a
+# `<NAME>_FILE` pointer to a file of the launch's own (secretFiles). One a line. No builder
+# carries a numbered name now; one a builder carried (`GIT_CONFIG_KEY_<n>`) would take one line
+# for its class (`GIT_CONFIG_KEY_*`).
+#
+# The check is in two halves, because the daemon builds the specs and this package tells a pane
+# what they carry, and no package's tests reach both. The daemon half is internal/daemon's
+# TestTheTmuxRuntimesListOfLaunchSpecNamesIsWhatTheBuildersCarry, which runs the daemon's own
+# builders with every name they can add turned on, and reads the daemon's launch secrets with each
+# one configured, and holds these lines to what the specs carry. The runtime half is
+# internal/runtime/tmux's TestTheRuntimeTmuxBlockListsEveryVariableItSetsEmptiesOrRemoves, which
+# reads each line as a variable the runtime sets on a pane, each a row of the committed copy of
+# the deployment guide's `runtime.tmux` table (testdata/runtime_tmux_block_extract.txt). Neither
+# half alone is the guarantee: a name a builder starts or stops carrying fails the daemon half
+# until this list says so, and then the runtime half until that copy does. No test reads the
+# guide itself, so its table is changed by hand beside the copy.
+#
+# So this file is changed only when a builder starts or stops carrying a name, in the same commit
+# as the builder, the guide's table and its copy.
+#
+# The format: the lines that open with `#` are this header, the one blank line under them ends it,
+# and every line after that blank line is one name after its kind, to the end of the file.
+
+env GIT_AUTHOR_EMAIL
+env GIT_AUTHOR_NAME
+env GIT_COMMITTER_EMAIL
+env GIT_COMMITTER_NAME
+env JJ_EMAIL
+env JJ_USER
+env LEGION_GIT_BASE_URL
+env LEGION_REVIEW_BASE
+env LEGION_REVIEW_GIT
+env LEGION_REVIEW_HEAD
+env LEGION_ROLE_IDENTITIES
+env LEGION_ROLE_PROFILE
+env LEGION_STALL_ARCHITECT_AFTER
+env LEGION_STALL_CALL_BOUND_MS
+env LEGION_STALL_CALL_GRACE_MS
+env LEGION_STALL_REMINDER_MS
+env LEGION_STALL_RESUME_MS
+env LEGION_STALL_STEP_MS
+env LEGION_STALL_WAITING_MS
+secret ENVOY_TOKEN
+secret LEGION_GIT_ORIGIN_CA
+secret LEGION_PRIVATE_NAME_RULES
+secret NATS_NKEY_SEED

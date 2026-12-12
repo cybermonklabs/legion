@@ -27,7 +27,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -38,7 +37,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/lookpath"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -64,8 +63,8 @@ type Options struct {
 	// Project names the private server: its socket, its session, and the owner marker on every
 	// window are all `legion-<Project>` (tmux.ts:8-16).
 	Project string
-	// StateDir is the daemon's state directory: the secrets live under it, and the panes' XDG base
-	// directories under its `home`.
+	// StateDir is the daemon's state directory: the secrets, the claims' gh bundles and the
+	// workspaces live under it.
 	StateDir string
 	// StreamAddress is the worker stream listener's address, `unix://<path>` or `tcp://host:port`,
 	// passed to every pane's shim as `--connect`.
@@ -78,10 +77,9 @@ type Options struct {
 	// DispatchURL and DispatchTokenFile are the configured Dispatch service and the daemon-held
 	// 0600 bearer file every pane is told as DISPATCH_URL and DISPATCH_TOKEN_FILE. Both or neither:
 	// without them, a pane's Dispatch is the one in the envoy.json of the omp profile it runs under
-	// (OMP_PROFILE, set in omp_launch_prefix). A pane in the default profile reads
-	// <state_dir>/home/.config/legion/envoy.json, since its XDG_CONFIG_HOME is under the daemon's
-	// home (xdgDirectories), never the operator's own file, so it has Dispatch only when
-	// dispatch_url is set.
+	// (OMP_PROFILE, set in omp_launch_prefix). A pane in the default profile reads the
+	// envoy.json under the XDG_CONFIG_HOME it inherits from the daemon, which is the operator's
+	// own (PaneEnvironment), so what Dispatch it reaches there is the operator's to provision.
 	DispatchURL       string
 	DispatchTokenFile string
 	// GitHubBundles is the daemon's source of a role's gh bundle (appauth.GitHubBundles): each call
@@ -175,8 +173,34 @@ type Options struct {
 	// Conns is the directory of agent connections (the worker stream listener): a stop's graceful
 	// half and AdoptWorkingCopy go through it.
 	Conns runtime.Conns
-	// Environ is the daemon's own environment, in os.Environ() form; os.Environ() when nil. Only
-	// the allow-listed names are used (PaneEnvironment).
+	// PaneUser is the Unix user this deployment's panes run as, whole, as boot built it
+	// (paneuser.NewDeployment): the account boot looked up, the switch every act the daemon may
+	// no longer make in its own process runs through as that user, and the sudo a pane's own
+	// command switches to that user through (shimShellCommand). Every file and directory a pane
+	// reads is written with that user's group and modes (paneuser.Deployment.Modes), so a pane
+	// reads its own secrets, its gh bundle and the scripts its PATH leads with while no other
+	// user on the host does. Nil is a deployment that names no pane user, whose panes run as the
+	// daemon's own user with no sudo part in their command, and whose every such act stays in
+	// this process. New refuses a non-nil one that is not whole (paneuser.Deployment.Whole).
+	PaneUser *paneuser.Deployment
+	// LaunchGate, when set, runs first of every launch, Spawn's and Resume's alike, once the
+	// spec's own refusals have passed and before anything of the launch is written, minted or
+	// started: an error it answers refuses the launch, whose error carries it whole. The daemon
+	// sets it under a pane user to its boot gate run again as that user (internal/daemon's
+	// prepareTmux), since that user's Oh My Pi profile is a place a pane writes, and a boot there
+	// goes on past a gate that refuses. Nil runs nothing.
+	LaunchGate func(ctx context.Context) error
+	// TmuxPath is the tmux every command of this runtime runs and every pane's marker command
+	// names (shimShellCommand), as boot resolved it: LEGION_TMUX_PATH, else the first tmux on
+	// the daemon's PATH past its launcher directory, under the one rule the daemon's own git, jj
+	// and gh are resolved by (daemon's resolveTmux over resolveTool), which `legion config
+	// check` runs too. It is an absolute path and not a name: the marker runs under the pane's
+	// own PATH, which an operator may lead with anything, and the pane must mark its window with
+	// the very tmux whose server the daemon drives.
+	TmuxPath string
+	// Environ is the daemon's own environment, in os.Environ() form; os.Environ() when nil. A
+	// pane gets it less the names Legion owns and, under a pane user, less the names of the
+	// daemon's own account (PaneUserEnvironment).
 	Environ []string
 	// Executable resolves the `legion` binary a pane runs `worker-shim` from; os.Executable when
 	// nil. It is called once, by New.
@@ -219,13 +243,25 @@ type Runtime struct {
 	adoptTimeout         time.Duration
 	commandTimeout       time.Duration
 	conns                runtime.Conns
-	paneEnv              map[string]string
-	environ              []string
+	// paneEnv is the environment every pane gets (PaneUserEnvironment), which the scrub settles
+	// the private server's tables on, and environ what the daemon's own tmux clients run under:
+	// paneEnv with the daemon's own HOME, USER and LOGNAME (daemonClientEnvironment).
+	paneEnv map[string]string
+	environ []string
+	// pane is the Unix user this deployment's panes run as (Options.PaneUser): its account, the
+	// modes every file and directory a pane reads is written with, the sudo a pane's command
+	// switches to it through and the switch an act the daemon may not make itself runs through.
+	// Nil is a deployment whose panes run as the daemon's own user, and each of the four is then
+	// the daemon's own (paneuser.Deployment).
+	pane *paneuser.Deployment
+	// launchGate is Options.LaunchGate, nil for none.
+	launchGate func(ctx context.Context) error
 	// ownEnviron is the daemon's own environment, as Options.Environ gave it and before
-	// PaneEnvironment made a pane's out of it: what a launch resolves the machine's shared public
-	// leak check in (resolveLeakCheck). environ above is the pane environment, which carries
-	// neither the operator's XDG_CONFIG_HOME nor any name off the allow list, so it is no
-	// environment to resolve that check in.
+	// PaneUserEnvironment made a pane's out of it: what a launch resolves the machine's shared public
+	// leak check in (resolveLeakCheck). paneEnv above is the pane environment, which under a pane
+	// user carries that user's HOME and none of the daemon's XDG base directories, so it is no
+	// environment to resolve that check in, and environ is what the daemon's own tmux clients
+	// run under (daemonClientEnvironment).
 	ownEnviron []string
 	tmuxPath   string
 	legion     string
@@ -251,8 +287,9 @@ type Runtime struct {
 	run func(ctx context.Context, argv []string) (result, error)
 	// readProc reads a /proc file; a field for the same reason.
 	readProc func(path string) ([]byte, error)
-	// writeBundle writes a refreshed bundle. Tests can hold the write under launchMu.
-	writeBundle func(root string, bundle ghconfig.Bundle) ([]string, error)
+	// writeBundle writes a refreshed bundle with the modes the pane user's group reads it at
+	// (ghconfig.WriteBundle). Tests can hold the write under launchMu.
+	writeBundle func(root string, bundle ghconfig.Bundle, modes paneuser.Modes) ([]string, error)
 
 	// launchMu serializes everything that decides which window a pane lands in and every change
 	// to the private server's set of panes the runtime must not race: session creation, a launch's
@@ -271,6 +308,10 @@ type Runtime struct {
 	// go. Keyed by claim, not incarnation: the roles of one issue share its pod, so two of them at
 	// one generation share a sandbox incarnation (`PodUID/Generation`). Guarded by trackedMu.
 	displaced map[claim.Token]runtime.Locator
+	// paneReplaced is every retained pane reconcilePaneUsers stopped because its worker shim ran as
+	// another Unix user than the pane user, by incarnation, until the sweep has reported it Gone and
+	// Displaced once its recorded process ended (paneReplacement). Guarded by trackedMu.
+	paneReplaced map[string]paneReplacement
 }
 
 // trackedProcess is one watched process: its locator, the issue it works on when the runtime
@@ -284,12 +325,16 @@ type Runtime struct {
 // first owner, sorted, as its launch took it, since the launch this runtime never saw recorded
 // nothing here.
 // role is the role the live process was launched as, empty if it was adopted.
+// paneUserConfirmed is whether a reconciliation read the adopted process's worker shim to run as
+// the deployment's pane user (reconcilePaneUsers); a process this runtime launched needs no such
+// read, since it ran through that user's switch.
 type trackedProcess struct {
-	locator   runtime.Locator
-	issue     string
-	ghRepo    ghrepo.Repository
-	ghDefault string
-	role      claim.Role
+	locator           runtime.Locator
+	issue             string
+	ghRepo            ghrepo.Repository
+	ghDefault         string
+	role              claim.Role
+	paneUserConfirmed bool
 }
 
 // New builds a runtime from opts, resolving the tmux and legion binaries now so a daemon that
@@ -327,6 +372,8 @@ func New(opts Options) (*Runtime, error) {
 		return nil, errors.New("tmux runtime: a GitHub bundle source needs the daemon's record of each claim's role (ClaimRole)")
 	case opts.TakeOver != "" && opts.TakeOver != TakeOverKubernetes:
 		return nil, fmt.Errorf("tmux runtime: take_over %q is not a runtime it takes claims over from (%s)", opts.TakeOver, TakeOverKubernetes)
+	case opts.PaneUser != nil && !opts.PaneUser.Whole():
+		return nil, errors.New("tmux runtime: a pane user that is not whole: paneuser.NewDeployment builds the pane user whole, and a deployment that names none has no pane user at all")
 	}
 	takeOver := ""
 	if opts.TakeOver == TakeOverKubernetes {
@@ -344,14 +391,17 @@ func New(opts Options) (*Runtime, error) {
 	if err != nil {
 		return nil, fmt.Errorf("tmux runtime: resolve the legion binary panes run: %w", err)
 	}
-	paneEnv := PaneEnvironment(environ, opts.StateDir)
+	paneEnv := PaneUserEnvironment(environ, opts.PaneUser.Account())
 	var providerKeys []string
 	if opts.ProviderEnvDir != "" {
-		if providerKeys, err = readProviderKeyNames(opts.ProviderEnvDir, opts.DispatchTokenFile != ""); err != nil {
+		if providerKeys, err = readProviderKeyNames(opts.ProviderEnvDir); err != nil {
 			return nil, err
 		}
 	}
-	if err := checkPaneEnv(opts.PaneEnv, providerKeys); err != nil {
+	// The names the operator gave, under the one rule the daemon's boot ran before it built this
+	// runtime (daemon's readTmux): a runtime built by anything else — a test, the skill-scenario
+	// rig — is held to it here, over the keys this directory actually holds.
+	if err := CheckOperatorNames(environ, opts.PaneUser.Account(), opts.PaneEnv, providerKeys, opts.DispatchTokenFile != ""); err != nil {
 		return nil, err
 	}
 	overlays := slices.Clone(opts.PiConfigFiles)
@@ -364,9 +414,11 @@ func New(opts Options) (*Runtime, error) {
 			return nil, fmt.Errorf("tmux runtime: Oh My Pi overlay %q is not an absolute path PI_CONFIG_FILES can name", path)
 		}
 	}
-	tmuxPath, ok := lookpath.On(paneEnv["PATH"], "tmux")
-	if !ok {
-		return nil, fmt.Errorf("tmux runtime: tmux is not on the daemon's PATH (%s)", paneEnv["PATH"])
+	// Where this runtime resolved its own tmux before boot did (daemon's resolveTmux), so a
+	// runtime built by anything else — a test, the skill-scenario rig — is held to the absolute
+	// path a pane's marker command must name.
+	if !filepath.IsAbs(opts.TmuxPath) {
+		return nil, fmt.Errorf("tmux runtime: the tmux this daemon runs is %q, which is no absolute path (boot resolves it, as it resolves the daemon's git, jj and gh)", opts.TmuxPath)
 	}
 	for backend := range opts.Launchers {
 		if !runtime.Backends[backend].LaunchedBy(runtime.RuntimeTmux) {
@@ -397,8 +449,10 @@ func New(opts Options) (*Runtime, error) {
 		commandTimeout:          opts.CommandTimeout,
 		conns:                   opts.Conns,
 		paneEnv:                 paneEnv,
+		pane:                    opts.PaneUser,
+		launchGate:              opts.LaunchGate,
 		ownEnviron:              environ,
-		tmuxPath:                tmuxPath,
+		tmuxPath:                opts.TmuxPath,
 		legion:                  legion,
 		now:                     opts.Now,
 		clock:                   opts.Clock,
@@ -415,6 +469,7 @@ func New(opts Options) (*Runtime, error) {
 		writeBundle:             ghconfig.WriteBundle,
 		tracked:                 map[string]*trackedProcess{},
 		displaced:               map[claim.Token]runtime.Locator{},
+		paneReplaced:            map[string]paneReplacement{},
 	}
 	if r.commandTimeout == 0 {
 		r.commandTimeout = defaultCommandTimeout
@@ -428,10 +483,7 @@ func New(opts Options) (*Runtime, error) {
 	if r.log == nil {
 		r.log = slog.Default()
 	}
-	for name, value := range paneEnv {
-		r.environ = append(r.environ, name+"="+value)
-	}
-	sort.Strings(r.environ)
+	r.environ = daemonClientEnvironment(paneEnv, environ)
 	r.run = r.runTmux
 	if r.takeOver != "" {
 		// One line at boot, in the log an operator reads first: while the key is set this runtime
@@ -504,8 +556,9 @@ type result struct {
 	signal         string
 }
 
-// runTmux runs one argv against the private server under the pane environment, bounded by the
-// command timeout. A client that ran and did not succeed is a result: one that exited non-zero,
+// runTmux runs one argv against the private server under the daemon's own client environment
+// (daemonClientEnvironment), bounded by the command timeout. A client that ran and did not
+// succeed is a result: one that exited non-zero,
 // one its timeout killed, and one some other signal ended (the kernel's out-of-memory kill), so
 // each caller reads them alike as a failed run, and a message about one names its exit, its
 // timeout or its signal (failed, exited). One that could not run at all, or whose caller's context
@@ -657,116 +710,6 @@ func (r *Runtime) displacedObservation(loc runtime.Locator) runtime.Observation 
 		Locator: loc, Kind: runtime.Gone, At: r.now(), Displaced: true,
 		Detail: fmt.Sprintf("its %s is another runtime's (%s) process, no pane of this daemon's tmux server: this daemon takes the claim over (runtime.tmux.take_over) and relaunches it here", loc.Label(), loc.Runtime),
 	}
-}
-
-// track watches the process a launch opened: the issue it works, the repository its launch
-// built the gh bundle for, whose directory (ghconfig.RouteDir) is the bundle's default, and the
-// default owner that bundle was written with, and the role the process was launched as.
-// A launch record this runtime already made of the same incarnation stands.
-func (r *Runtime) track(loc runtime.Locator, issue string, ghRepo ghrepo.Repository, ghDefault string, role claim.Role) {
-	r.trackedMu.Lock()
-	defer r.trackedMu.Unlock()
-	if existing, ok := r.tracked[loc.Incarnation]; ok && existing.issue != "" {
-		issue, ghRepo, ghDefault, role = existing.issue, existing.ghRepo, existing.ghDefault, existing.role
-	}
-	r.tracked[loc.Incarnation] = &trackedProcess{locator: loc, issue: issue, ghRepo: ghRepo, ghDefault: ghDefault, role: role}
-}
-
-func (r *Runtime) untrack(loc runtime.Locator) {
-	r.trackedMu.Lock()
-	defer r.trackedMu.Unlock()
-	delete(r.tracked, loc.Incarnation)
-}
-
-// adoptExactly makes what the runtime watches because a sweep told it of — an adopted process —
-// exactly the located known claims: each is watched, and one adopted before that the sweep no
-// longer names is let go. A sweep reads the daemon's claims before it reconciles, so one that read
-// them just before a claim's Release adopts the pane that Release let go; the next sweep, which no
-// longer names the retired claim, lets it go again and reaps it. The panes this runtime opened stay
-// watched until they are stopped or found gone.
-func (r *Runtime) adoptExactly(located []runtime.Locator) {
-	r.trackedMu.Lock()
-	defer r.trackedMu.Unlock()
-	named := map[string]bool{}
-	for _, loc := range located {
-		named[loc.Incarnation] = true
-	}
-	for incarnation, entry := range r.tracked {
-		if entry.issue == "" && !named[incarnation] {
-			delete(r.tracked, incarnation)
-		}
-	}
-	for _, loc := range located {
-		entry := trackedProcess{}
-		if existing, ok := r.tracked[loc.Incarnation]; ok {
-			entry = *existing
-		}
-		entry.locator = loc
-		r.tracked[loc.Incarnation] = &entry
-	}
-}
-
-// untrackClaim stops watching every process of the claim, its displaced one included.
-func (r *Runtime) untrackClaim(token claim.Token) {
-	r.trackedMu.Lock()
-	defer r.trackedMu.Unlock()
-	for incarnation, entry := range r.tracked {
-		if entry.locator.Claim == token {
-			delete(r.tracked, incarnation)
-		}
-	}
-	delete(r.displaced, token)
-}
-
-// displaceExactly makes the displaced set exactly the foreign locators of the known claims a
-// sweep read (ReconcileOrphans): one the store no longer records is not reported again.
-func (r *Runtime) displaceExactly(foreigners []runtime.Locator) {
-	r.trackedMu.Lock()
-	defer r.trackedMu.Unlock()
-	r.displaced = make(map[claim.Token]runtime.Locator, len(foreigners))
-	for _, loc := range foreigners {
-		r.displaced[loc.Claim] = loc
-	}
-}
-
-// forgetDisplaced lets go of a foreign locator, reported or stopped: the claim's displaced entry
-// when it is still that locator, never a newer one a later ReconcileOrphans read.
-func (r *Runtime) forgetDisplaced(loc runtime.Locator) {
-	r.trackedMu.Lock()
-	defer r.trackedMu.Unlock()
-	if held, ok := r.displaced[loc.Claim]; ok && held.Incarnation == loc.Incarnation {
-		delete(r.displaced, loc.Claim)
-	}
-}
-
-// displacedLocators is the displaced set, ordered by claim.
-func (r *Runtime) displacedLocators() []runtime.Locator {
-	r.trackedMu.Lock()
-	defer r.trackedMu.Unlock()
-	out := make([]runtime.Locator, 0, len(r.displaced))
-	for _, loc := range r.displaced {
-		out = append(out, loc)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Claim < out[j].Claim })
-	return out
-}
-
-// trackedProcesses is every watched process, ordered by claim then incarnation, so a sweep and a
-// window choice visit them the same way every time.
-func (r *Runtime) trackedProcesses() []trackedProcess {
-	r.trackedMu.Lock()
-	defer r.trackedMu.Unlock()
-	out := make([]trackedProcess, 0, len(r.tracked))
-	for _, entry := range r.tracked {
-		out = append(out, *entry)
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].locator.Claim != out[j].locator.Claim {
-			return out[i].locator.Claim < out[j].locator.Claim
-		}
-		return out[i].locator.Incarnation < out[j].locator.Incarnation
-	})
-	return out
 }
 
 // Suspend stops the process within the configured stop grace; the claim's session file is the
