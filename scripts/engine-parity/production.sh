@@ -5,7 +5,9 @@
 #
 # run.sh --production calls it with a path under the `mktemp -d` its trap removes. It writes one
 # {id, source, md} line per stored text, each source one class, and prints the count of texts of
-# each class and nothing else. The classes:
+# each class, then the byte sizes of the ten largest stored document versions (the octet_length
+# of artifact_versions.markdown of each document version, largest first, one number a line under
+# a line of their own), and nothing else. The classes:
 #
 #   production:document-latest       each document's latest version (artifact_versions)
 #   production:document-approved     each version of a document that a review approved
@@ -147,3 +149,17 @@ for class in document-latest document-approved comment reply message ask priorit
   rm -f "$scratch/page.tsv"
   echo "production: $class: $count texts" >&2
 done
+
+# The ten largest stored document versions, by their Markdown's bytes: the sizes alone, each
+# checked to be a number before it is printed.
+read_page "SELECT pg_catalog.octet_length(v.markdown)
+  FROM public.artifact_versions v JOIN public.artifacts a ON a.id = v.artifact_id
+  WHERE a.kind = 'doc' AND v.markdown IS NOT NULL
+  ORDER BY 1 DESC LIMIT 10;" "" "$scratch/sizes.tsv"
+if grep -qv '^[0-9][0-9]*$' "$scratch/sizes.tsv"; then
+  echo "production.sh: the size read gave a row that is not a number" >&2
+  exit 1
+fi
+echo "production: the ten largest stored document versions, bytes of Markdown, largest first:" >&2
+cat "$scratch/sizes.tsv" >&2
+rm -f "$scratch/sizes.tsv"

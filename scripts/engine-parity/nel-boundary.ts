@@ -33,7 +33,8 @@ function notLetter(char: string | undefined): boolean {
   return PUNCTUATION_OR_SYMBOL.test(char) || whitespace(char) || char === "\ufeff";
 }
 
-function* textblocks(node: JSONNode): Generator<JSONNode> {
+/** Every paragraph and heading of `node`, in document order. */
+export function* textblocks(node: JSONNode): Generator<JSONNode> {
   if (node.type === "paragraph" || node.type === "heading") {
     yield node;
     return;

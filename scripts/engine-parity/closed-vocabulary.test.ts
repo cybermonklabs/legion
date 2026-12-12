@@ -1,18 +1,21 @@
-// The counts-only report's closed vocabulary (closed.ts) and the U+0085 boundary class
-// (nel-boundary.ts): no label carries a word of a text, and the class is counted from either
-// parser's tree.
+// The counts-only report's closed vocabulary and its stored-text classes: no label carries a
+// word of a text, and each class is counted from either parser's tree.
 //
 //   bun test scripts/engine-parity/closed-vocabulary.test.ts
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { autolinkEnds } from "./autolink-ends.ts";
 import { closedLabel, closedRefusal, OTHER, vocabularyOf } from "./closed.ts";
 import { createParityEngine, type JSONNode } from "./engine.ts";
+import { htmlAfterBreak } from "./html-after-break.ts";
 import { nelBoundaryRanges } from "./nel-boundary.ts";
+import { URL_END_CANDIDATES, URL_END_WRITTEN } from "./url-end-inputs.ts";
 
 const root = resolve(import.meta.dir, "../..");
-const vocabulary = vocabularyOf((await createParityEngine(root, "headless")).schema);
+const parityEngine = await createParityEngine(root, "headless");
+const vocabulary = vocabularyOf(parityEngine.schema);
 
 /** Words of the fixture texts, none of them a name of the editor's schema. */
 const WORDS = ["Zebracornquux", "plinthwobble", "Marmalogic"];
@@ -120,10 +123,138 @@ describe("the U+0085 boundary class", () => {
   });
 });
 
+const hardbreak: JSONNode = { type: "hardbreak" };
+const html = (value: string): JSONNode => ({ type: "html", attrs: { value } });
+// The named row's tree, as goldmark reads its 4-space spelling (the later line's indentation
+// removed) and as the engine reads it (the one column past the third kept): the row is
+// TestBothWritersKeepAHardBreakBeforeInlineHTMLInASetextHeadingAsInAParagraph.
+const MARKER_HTML = '<span a="\n- y\n">';
+const MARKER_HTML_KEPT = '<span a="\n - y\n">';
+// The same HTML with no marker on the later line.
+const PLAIN_HTML = '<span a="\ny\n">';
+const PLAIN_HTML_KEPT = '<span a="\n y\n">';
+
+describe("the hard-break HTML class", () => {
+  test("a later line opening with a marker in inline HTML after a hard break is counted", () => {
+    const pmdoc = paragraph(text("x"), hardbreak, html(MARKER_HTML));
+    const engine = paragraph(text("x"), hardbreak, html(MARKER_HTML_KEPT));
+    expect(htmlAfterBreak(pmdoc, engine)).toEqual({
+      pmdoc: true,
+      engine: true,
+      differs: true,
+      indentationAlone: true,
+    });
+    expect(htmlAfterBreak(pmdoc, pmdoc)).toEqual({
+      pmdoc: true,
+      engine: true,
+      differs: false,
+      indentationAlone: false,
+    });
+    // In a setext heading as in a paragraph.
+    const heading = (value: string): JSONNode => ({
+      type: "doc",
+      content: [
+        { type: "heading", attrs: { level: 1 }, content: [text("x"), hardbreak, html(value)] },
+      ],
+    });
+    expect(htmlAfterBreak(heading(MARKER_HTML), heading(MARKER_HTML_KEPT))?.differs).toBe(true);
+  });
+
+  test("the same HTML with no marker on the later line is not counted", () => {
+    expect(
+      htmlAfterBreak(
+        paragraph(text("x"), hardbreak, html(PLAIN_HTML)),
+        paragraph(text("x"), hardbreak, html(PLAIN_HTML_KEPT))
+      )
+    ).toBeUndefined();
+  });
+
+  test("the HTML with no hard break before it is not counted", () => {
+    expect(
+      htmlAfterBreak(paragraph(text("x"), html(MARKER_HTML)), paragraph(text("x")))
+    ).toBeUndefined();
+  });
+
+  test("an engine whose marker opened a block reads it differently, not by indentation", () => {
+    const pmdoc = paragraph(text("x"), hardbreak, html(MARKER_HTML));
+    const engine: JSONNode = {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [text("x"), hardbreak, text('<span a="')] },
+        { type: "bullet_list", content: [{ type: "list_item", content: [] }] },
+      ],
+    };
+    expect(htmlAfterBreak(pmdoc, engine)).toEqual({
+      pmdoc: true,
+      engine: false,
+      differs: true,
+      indentationAlone: false,
+    });
+  });
+});
+
+/** The two autolink classes of `markdown` as this checkout's engine reads it, so the tests run on
+ *  trees a parser gives from these spellings and not only on trees built by hand. */
+function readAutolinkEnds(markdown: string) {
+  const answer = parityEngine.read(markdown, {
+    softBreaks: "space",
+    rawHtml: "refuse",
+    typedBlocks: "strict",
+    mintIds: false,
+  });
+  if (!("doc" in answer)) throw new Error("fixture read refused");
+  return autolinkEnds(markdown, answer.doc);
+}
+
+describe("the autolink paragraph-end classes", () => {
+  test("the six recorded trailing-break spellings count in their own class", () => {
+    for (const { md } of URL_END_WRITTEN.slice(0, 6)) {
+      expect(readAutolinkEnds(md)).toEqual({ hardBreak: true, markerLine: false });
+    }
+  });
+
+  test("the quoted autolink and marker line count, not the same link without that line", () => {
+    expect(readAutolinkEnds("> <https://x.y/a>\n>\n")).toEqual({
+      hardBreak: false,
+      markerLine: true,
+    });
+    expect(readAutolinkEnds("> <https://x.y/a>\n")).toEqual({
+      hardBreak: false,
+      markerLine: false,
+    });
+  });
+
+  test("a break inside a paragraph, an escaped backslash and non-paragraphs do not count", () => {
+    for (const md of [
+      "<https://x.y/a>\\\nz\n",
+      "<https://x.y/a>\\\\\n",
+      "[https://x.y/a](https://x.y/a)\\\n",
+      "# <https://x.y/a>\\\n",
+      "```\n<https://x.y/a>\\\n```\n",
+      "`<https://x.y/a>\\`\n",
+      "> <https://x.y/a>\n> z\n>\n",
+    ]) {
+      expect(readAutolinkEnds(md)).toEqual({ hardBreak: false, markerLine: false });
+    }
+  });
+
+  test("the omit-break candidate spellings fall in neither class", () => {
+    for (const { md } of URL_END_CANDIDATES) {
+      expect(readAutolinkEnds(md)).toEqual({ hardBreak: false, markerLine: false });
+    }
+  });
+});
+
 describe("a counts-only report", () => {
   const scratch = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "engine-parity-test."));
   const id = `comment:${WORDS[0]}-0001`;
   const boundaryID = "comment:boundary-0002";
+  const markerID = "comment:html-0003";
+  const plainID = "comment:html-0004";
+  const breakID = "comment:autolink-0005";
+  const escapedID = "comment:autolink-0006";
+  const quoteID = "comment:quote-0007";
+  const quoteControlID = "comment:quote-0008";
   const source = "production:comment";
   const jsonl = (name: string, values: unknown[]) => {
     const path = join(scratch, name);
@@ -134,9 +265,44 @@ describe("a counts-only report", () => {
   // base's engine loses it.
   const marked = paragraph(text("x\u0085"), text("!Zed", "strong"), text(" y"));
   const boundary = { id: boundaryID, source, reads: { parse: { tree: marked } } };
+  // The third and fourth texts: inline HTML after a hard break, with a marker on its later line
+  // and with none, read by pmdoc with the indentation removed and by the base's engine with one
+  // column kept.
+  const htmlRecord = (inputID: string, value: string) => ({
+    id: inputID,
+    source,
+    reads: { parse: { tree: paragraph(text("x"), hardbreak, html(value)) } },
+  });
+  const markerSpelling = 'x\\\n<span a="\n    - y\n">';
+  const plainSpelling = 'x\\\n<span a="\n    y\n">';
+  // The fifth to eighth texts: a hard break written after an autolink at a paragraph's end, the
+  // same tree from an escaped backslash, a quoted autolink followed by a marker-only line, and
+  // the same quote without that line. Both parsers read them alike.
+  const autolinkText: JSONNode = {
+    type: "text",
+    text: "https://x.y/a",
+    marks: [{ type: "link", attrs: { href: "https://x.y/a", title: null } }],
+  };
+  const backslashTree = paragraph(autolinkText, text("\\"));
+  const quoteTree: JSONNode = {
+    type: "doc",
+    content: [{ type: "blockquote", content: [{ type: "paragraph", content: [autolinkText] }] }],
+  };
+  const autolinkRecords = [
+    { id: breakID, source, reads: { parse: { tree: backslashTree } } },
+    { id: escapedID, source, reads: { parse: { tree: backslashTree } } },
+    { id: quoteID, source, reads: { parse: { tree: quoteTree } } },
+    { id: quoteControlID, source, reads: { parse: { tree: quoteTree } } },
+  ];
   const inputs = jsonl("inputs.jsonl", [
     { id, source, md: TEXT },
     { id: boundaryID, source, md: "x\u0085**!Zed** y" },
+    { id: markerID, source, md: markerSpelling },
+    { id: plainID, source, md: plainSpelling },
+    { id: breakID, source, md: "<https://x.y/a>\\\n" },
+    { id: escapedID, source, md: "<https://x.y/a>\\\\\n" },
+    { id: quoteID, source, md: "> <https://x.y/a>\n>\n" },
+    { id: quoteControlID, source, md: "> <https://x.y/a>\n" },
   ]);
   const reference = jsonl("base.jsonl", [
     {
@@ -154,6 +320,9 @@ describe("a counts-only report", () => {
       },
     },
     boundary,
+    htmlRecord(markerID, MARKER_HTML),
+    htmlRecord(plainID, PLAIN_HTML),
+    ...autolinkRecords,
   ]);
   const candidate = jsonl("head.jsonl", [
     {
@@ -178,10 +347,16 @@ describe("a counts-only report", () => {
       },
     },
     boundary,
+    htmlRecord(markerID, MARKER_HTML),
+    htmlRecord(plainID, PLAIN_HTML),
+    ...autolinkRecords,
   ]);
   const browser = jsonl("browser.jsonl", [
     { id, source, reads: { parse: { tree: paragraph(text(TEXT)) } } },
     { id: boundaryID, source, reads: { parse: { tree: paragraph(text("x\u0085!Zed y")) } } },
+    htmlRecord(markerID, MARKER_HTML_KEPT),
+    htmlRecord(plainID, PLAIN_HTML_KEPT),
+    ...autolinkRecords,
   ]);
 
   const run = Bun.spawnSync(
@@ -205,6 +380,9 @@ describe("a counts-only report", () => {
     { stdout: "pipe", stderr: "pipe" }
   );
   const output = `${run.stdout.toString()}${run.stderr.toString()}`;
+  const lines = output.split("\n");
+  /** The first row under a section's heading line and its column line. */
+  const rowUnder = (heading: string) => lines[lines.indexOf(heading) + 2];
   rmSync(scratch, { recursive: true, force: true });
 
   test("it runs", () => {
@@ -213,7 +391,11 @@ describe("a counts-only report", () => {
 
   test("it prints no word of the texts, no id and no message", () => {
     for (const word of WORDS) expect(output.toLowerCase()).not.toContain(word.toLowerCase());
-    expect(output).not.toContain(id);
+    for (const inputID of [id, boundaryID, markerID, plainID, breakID, quoteID]) {
+      expect(output).not.toContain(inputID);
+    }
+    expect(output).not.toContain("span");
+    expect(output).not.toContain("x.y");
   });
 
   test("it labels each difference from the closed vocabulary, else other", () => {
@@ -228,8 +410,34 @@ describe("a counts-only report", () => {
   });
 
   test("it counts the U+0085 boundary class where only one parser keeps the mark", () => {
-    expect(output).toContain("production:comment\t1\t1\t0\t0");
-    expect(output).toContain("production:comment\tstrong\tisolated\t1\t1\t0");
-    expect(output).toContain("production:comment\temphasis\toverlapping\t0\t0\t0");
+    expect(lines).toContain("production:comment\t1\t1\t0\t0");
+    expect(lines).toContain("production:comment\tstrong\tisolated\t1\t1\t0");
+    expect(lines).toContain("production:comment\temphasis\toverlapping\t0\t0\t0");
+  });
+
+  test("it counts the hard-break HTML text with a marker and not the one without", () => {
+    expect(lines).toContain(
+      "html-after-hard-break-marker-line: inline HTML after a hard break, a later line of its " +
+        "value opening with a list or block marker"
+    );
+    // One text, in both trees, read differently, and by the indentation alone.
+    expect(lines).toContain("production:comment\t1\t0\t0\t1\t1\t1");
+  });
+
+  test("it counts each autolink paragraph end and not its control", () => {
+    // One text each, in both trees: the escaped backslash and the quote with no marker-only line
+    // are not counted.
+    expect(
+      rowUnder(
+        "autolink-hard-break-paragraph-end: a paragraph whose last inline is a hard break " +
+          "written after an autolink"
+      )
+    ).toBe("production:comment\t1\t0\t0\t1");
+    expect(
+      rowUnder(
+        "quote-autolink-marker-line-end: a quote paragraph that ends after an autolink, then a " +
+          "line of the quote marker alone"
+      )
+    ).toBe("production:comment\t1\t0\t0\t1");
   });
 });

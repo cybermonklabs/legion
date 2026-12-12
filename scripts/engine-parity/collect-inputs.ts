@@ -10,8 +10,10 @@
 //   corpus       pmdoc/testdata/corpus, corpus-display and corpus-errors, one text a file
 //   splices      pmdoc/testdata/splices.json: each case's Markdown, replacement and engine tree
 //   inventories  the trees of the inline-writer fixtures, of the touching-marks probe's
-//                generator and of the review's probe trees (probe-trees.ts), and each
-//                inline-unicode-boundaries fixture's seed Markdown
+//                generator and of the review's probe trees (probe-trees.ts), each
+//                inline-unicode-boundaries fixture's seed Markdown, and plan v88's web-address
+//                trees, main's spellings of them and the undecided candidate spellings
+//                (url-end-inputs.ts)
 //   generated    the documents of pmdoc/gen's corpus generators
 //   tests        every string of the test files test-sources.txt names (literals.ts)
 //
@@ -24,6 +26,7 @@ import type { JSONNode } from "./engine.ts";
 import { jsonlWriter } from "./jsonl.ts";
 import { goStringLiterals, jsonInputs, tsStringLiterals } from "./literals.ts";
 import { firstSetTrees, linkTrees, twoMarkTrees } from "./probe-trees.ts";
+import { URL_END_CANDIDATES, URL_END_TREES, URL_END_WRITTEN } from "./url-end-inputs.ts";
 
 const SETS = ["corpus", "splices", "inventories", "generated", "tests"] as const;
 
@@ -184,6 +187,15 @@ function collectInventories(put: (input: Input) => void) {
     ["probe:first-set", firstSetTrees()],
   ] as const) {
     for (const tree of generated) put({ id: `${source}:${tree.name}`, source, tree: tree.doc });
+  }
+  for (const { name, tree } of URL_END_TREES) {
+    put({ id: `probe:url-ends:${name}`, source: "probe:url-ends", tree });
+  }
+  for (const { name, md } of URL_END_WRITTEN) {
+    put({ id: `probe:url-ends-written:${name}`, source: "probe:url-ends-written", md });
+  }
+  for (const { name, md } of URL_END_CANDIDATES) {
+    put({ id: `probe:url-ends-candidate:${name}`, source: "probe:url-ends-candidate", md });
   }
 }
 

@@ -22,11 +22,14 @@
 // vocabulary of closed.ts, so that no text, id, example, message or word of an input is printed:
 // the inputs may be stored texts. --browser names the base engine's dump of the same inputs: the
 // report then counts the inputs whose strong, emphasis or strikethrough range has U+0085 right
-// outside an edge and punctuation or whitespace right inside it (nel-boundary.ts), in pmdoc's
-// tree or in that engine's. --root names the tree whose editor schema gives attribute defaults
-// (canonical.ts) and the vocabulary. --require-kind fails the run where that kind counts
-// nothing: the negative control requires (c).
+// outside an edge and punctuation or whitespace right inside it (nel-boundary.ts), the inputs
+// whose inline HTML after a hard break holds a later line opening with a list or block marker
+// (html-after-break.ts) and the inputs of the two autolink paragraph-end classes
+// (autolink-ends.ts), in pmdoc's tree or in that engine's. --root names the tree whose editor
+// schema gives attribute defaults (canonical.ts) and the vocabulary. --require-kind fails the run
+// where that kind counts nothing: the negative control requires (c).
 import { parseArgs } from "node:util";
+import { AUTOLINK_BREAK_CLASS, autolinkEnds, QUOTE_MARKER_LINE_CLASS } from "./autolink-ends.ts";
 import { canonicalTree, stableJSON, treeDifference } from "./canonical.ts";
 import {
   closedField,
@@ -36,6 +39,7 @@ import {
   vocabularyOf,
 } from "./closed.ts";
 import { createParityEngine, type JSONNode } from "./engine.ts";
+import { HTML_AFTER_BREAK_CLASS, htmlAfterBreak } from "./html-after-break.ts";
 import { jsonlWriter, records } from "./jsonl.ts";
 import { BOUNDARY_MARKS, nelBoundaryRanges } from "./nel-boundary.ts";
 
@@ -926,6 +930,78 @@ function countBoundary(group: string, pmdocTree?: JSONNode, engineTree?: JSONNod
   }
 }
 
+/** The hard-break HTML class of one input class (html-after-break.ts): texts whose pmdoc tree or
+ *  base engine tree holds a value in it, and of those the texts the two read differently. */
+interface HardBreakHtml {
+  texts: number;
+  pmdocOnly: number;
+  engineOnly: number;
+  both: number;
+  differs: number;
+  indentationAlone: number;
+}
+const hardBreakHtml = new Map<string, HardBreakHtml>();
+
+function countHardBreakHtml(group: string, pmdocTree?: JSONNode, engineTree?: JSONNode) {
+  const counts = hardBreakHtml.get(group) ?? {
+    texts: 0,
+    pmdocOnly: 0,
+    engineOnly: 0,
+    both: 0,
+    differs: 0,
+    indentationAlone: 0,
+  };
+  hardBreakHtml.set(group, counts);
+  const reading = htmlAfterBreak(pmdocTree, engineTree);
+  if (!reading) return;
+  counts.texts++;
+  if (reading.pmdoc && reading.engine) counts.both++;
+  else if (reading.pmdoc) counts.pmdocOnly++;
+  else counts.engineOnly++;
+  if (reading.differs) counts.differs++;
+  if (reading.indentationAlone) counts.indentationAlone++;
+}
+
+/** The autolink paragraph-end classes (autolink-ends.ts), each with its heading, and for each
+ *  input class the texts the class holds as pmdoc read them, as the base engine read them, or
+ *  both. */
+const AUTOLINK_END_HEADINGS: Record<string, string> = {
+  [AUTOLINK_BREAK_CLASS]: "a paragraph whose last inline is a hard break written after an autolink",
+  [QUOTE_MARKER_LINE_CLASS]:
+    "a quote paragraph that ends after an autolink, then a line of the quote marker alone",
+};
+interface TreeClassCounts {
+  texts: number;
+  pmdocOnly: number;
+  engineOnly: number;
+  both: number;
+}
+const autolinkEndCounts = new Map<string, Map<string, TreeClassCounts>>();
+
+function countAutolinkEnds(
+  group: string,
+  markdown: string,
+  pmdocTree?: JSONNode,
+  engineTree?: JSONNode
+) {
+  const pmdoc = autolinkEnds(markdown, pmdocTree);
+  const engine = autolinkEnds(markdown, engineTree);
+  for (const [name, inPmdoc, inEngine] of [
+    [AUTOLINK_BREAK_CLASS, pmdoc.hardBreak, engine.hardBreak],
+    [QUOTE_MARKER_LINE_CLASS, pmdoc.markerLine, engine.markerLine],
+  ] as const) {
+    const byGroup = autolinkEndCounts.get(name) ?? new Map<string, TreeClassCounts>();
+    autolinkEndCounts.set(name, byGroup);
+    const counts = byGroup.get(group) ?? { texts: 0, pmdocOnly: 0, engineOnly: 0, both: 0 };
+    byGroup.set(group, counts);
+    if (!inPmdoc && !inEngine) continue;
+    counts.texts++;
+    if (inPmdoc && inEngine) counts.both++;
+    else if (inPmdoc) counts.pmdocOnly++;
+    else counts.engineOnly++;
+  }
+}
+
 const inputs = records<Input>(values.inputs);
 const candidates = records<DumpRecord>(values.candidate);
 const browsers = values.browser ? records<DumpRecord>(values.browser) : undefined;
@@ -948,6 +1024,8 @@ for (const reference of records<DumpRecord>(values.reference)) {
   const group = countsOnly ? closedInputClass(inputClass(input.source)) : inputClass(input.source);
   if (browsers && input.md !== undefined) {
     countBoundary(group, readTree(reference), readTree(browser));
+    countHardBreakHtml(group, readTree(reference), readTree(browser));
+    countAutolinkEnds(group, input.md, readTree(reference), readTree(browser));
   }
   for (const [answer, outcome] of compareRecord(input, reference, candidate)) {
     const field = countsOnly ? closedField(answer) : answer;
@@ -1037,6 +1115,31 @@ if (browsers) {
           `${group}\t${mark}\t${isolation}\t${shape.texts}\t${shape.pmdoc}\t${shape.engine}`
         );
       }
+    }
+  }
+  lines.push(
+    "",
+    `${HTML_AFTER_BREAK_CLASS}: inline HTML after a hard break, a later line of its value ` +
+      "opening with a list or block marker",
+    "input class\ttexts\tin pmdoc's tree alone\tin the engine's tree alone\tin both\t" +
+      "read differently\tindentation alone differs"
+  );
+  for (const [group, counts] of byKey(hardBreakHtml)) {
+    lines.push(
+      `${group}\t${counts.texts}\t${counts.pmdocOnly}\t${counts.engineOnly}\t${counts.both}\t` +
+        `${counts.differs}\t${counts.indentationAlone}`
+    );
+  }
+  for (const name of [AUTOLINK_BREAK_CLASS, QUOTE_MARKER_LINE_CLASS]) {
+    lines.push(
+      "",
+      `${name}: ${AUTOLINK_END_HEADINGS[name]}`,
+      "input class\ttexts\tin pmdoc's tree alone\tin the engine's tree alone\tin both"
+    );
+    for (const [group, counts] of byKey(autolinkEndCounts.get(name) ?? new Map())) {
+      lines.push(
+        `${group}\t${counts.texts}\t${counts.pmdocOnly}\t${counts.engineOnly}\t${counts.both}`
+      );
     }
   }
 }

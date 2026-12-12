@@ -66,7 +66,7 @@ The report prints the pending count beside the three kinds, a column of its own 
 
 - `corpus`: `pmdoc/testdata/corpus`, `corpus-display` and `corpus-errors`;
 - `splices`: each case of `pmdoc/testdata/splices.json`, its Markdown, replacement and engine tree;
-- `inventories`: the trees of `packages/proof-editor/tests/fixtures/inline-unicode-boundaries.json` (with each fixture's seed Markdown), `inline-writer-trees.json` and `inline-touching-edges.json`, the touching-marks probe's generated trees (`packages/proof-editor/scripts/touching-marks-probe/gen-trees.ts`), and the review's link, two-mark and first-set trees, which `probe-trees.ts` rebuilds;
+- `inventories`: the trees of `packages/proof-editor/tests/fixtures/inline-unicode-boundaries.json` (with each fixture's seed Markdown), `inline-writer-trees.json` and `inline-touching-edges.json`, the touching-marks probe's generated trees (`packages/proof-editor/scripts/touching-marks-probe/gen-trees.ts`), the review's link, two-mark and first-set trees, which `probe-trees.ts` rebuilds, and plan v88's web-address paragraph ends (`url-end-inputs.ts`): the four trees of dispatch://LINUX-3461/artifact/url4-json with the three quote controls of dispatch://LINUX-3461/comment/eeb17a54-aba8-4b27-800d-3efc5c08e87e as `probe:url-ends`, the spellings `main`'s writers recorded for the four as `probe:url-ends-written`, and the undecided omit-break candidate spellings of the three trailing-break trees (dispatch://LINUX-3461/comment/8c57e2ad-fe24-405e-9e0b-e6fb39e0c177) as `probe:url-ends-candidate`, each answered at the base like every other input;
 - `generated`: the documents of `pmdoc/gen`'s six corpus generators (the exhaustive one over `~ \ * _ a` and a space, up to `--exhaustive-length`, 6 by default);
 - `tests`: every string literal of every test file that `test-sources.txt` names, and every string and tree of the JSON tables there, each read as a Markdown text with the base's answer as its reference (`literals.ts`).
   Add each test file the switch deletes or rewrites to `test-sources.txt`; `sources.tsv` beside the sets holds each file's count of inputs.
@@ -141,6 +141,7 @@ A failed dump shard's log stays under the removed directory and is not printed.
 Every name it prints is drawn from the closed vocabulary of `closed.ts`, which cannot quote a text: no text, id, example, project or message is printed, and a difference whose label would carry anything else is printed as `other`.
 
 - `production: <class>: <n> texts`, the count of each class.
+- `production: the ten largest stored document versions, bytes of Markdown, largest first:`, then on a line each the byte size (`octet_length`) of the Markdown of the ten largest versions of any document in `artifact_versions`; `production.sh` refuses a row that is not a number.
 - The count of each kind, and a table of class, field and the count of each kind and of the uncompared fields.
   A field is one caller's answer: `read:<policy>` (a read policy, `read:display_latest` and its siblings being the display trees served), `fact:<source fact>` and `write:<part>`.
 - A table of class, field, kind and difference label with its count.
@@ -163,8 +164,17 @@ Every name it prints is drawn from the closed vocabulary of `closed.ts`, which c
 - The U+0085 boundary class: the stored texts in which a strong, emphasis or strikethrough range has U+0085 right outside one edge and punctuation or whitespace right inside the same edge (`nel-boundary.ts`).
   It is recognized on each parser's tree at N, `pmdoc`'s (its whole-document read, or its display read where that refuses) and the engine's, never on the Markdown, so a text counts where either parser keeps the range.
   For each class it prints the texts in the class, those where only `pmdoc`'s tree, only the engine's tree or both hold such a range, and for each mark and for isolated and overlapping ranges (another of the three marks sharing a character) the texts and each tree's ranges.
+- The hard-break HTML class, `html-after-hard-break-marker-line` (`html-after-break.ts`, decided at dispatch://LINUX-3461/comment/00675ccd-8969-4790-9f60-240944fea7a8): the stored texts with an inline HTML node after a hard break of the same paragraph or heading whose value holds a line after its first that, past its spaces and tabs, opens with a list or block marker (a bullet or ordered list item, a block quote, an ATX heading, a code fence, a thematic break, a setext underline or a directive fence).
+  Goldmark, `pmdoc`'s reader at N, reads such a value with the later line's indentation removed; the engine removes at most three columns, keeping the rest in the value, and with fewer than four the marker opens a block.
+  It is recognized on the same two trees as the U+0085 class.
+  For each class it prints the texts in the class, those where only `pmdoc`'s tree, only the engine's tree or both hold such a value, the texts the two trees read differently (a value in the class in one tree is no HTML value of the other), and of those the texts that would read the same with each later line's indentation removed on both sides.
+- The two autolink paragraph-end classes of plan v88 (`autolink-ends.ts`, dispatch://LINUX-3461/comment/fdec7df5-2c17-47da-ba26-f59ab5c5fb2b), each recognized on the same two trees, which name the autolink's address, and then on the Markdown for that address at a line's end:
+  - `autolink-hard-break-paragraph-end`: a paragraph whose last inline is a hard break written after an autolink, `<…>\` or a bare address then `\` at the paragraph's end. The tree holds the autolink and then a backslash as text, or a bare address that took the backslash in; the Markdown line that ends with the address and the backslash tells it from an escaped backslash (`<…>\\`), whose tree is the same.
+  - `quote-autolink-marker-line-end`: a quote paragraph that ends after an autolink, then a line that holds only the quote marker, which leaves no trace in the tree.
 
-`bun test scripts/engine-parity/closed-vocabulary.test.ts` holds the vocabulary to this: a label any part of which a text could supply is `other`, a refusal is named by its kind and never its message, a counts-only report of fixture texts prints none of their words or ids, and the U+0085 boundary class counts a text whose range only one parser keeps.
+  For each class it prints the texts in the class, and those where only `pmdoc`'s tree, only the engine's tree or both hold it.
+
+`bun test scripts/engine-parity/closed-vocabulary.test.ts` holds the vocabulary to this: a label any part of which a text could supply is `other`, a refusal is named by its kind and never its message, a counts-only report of fixture texts prints none of their words or ids, the U+0085 boundary class counts a text whose range only one parser keeps, the hard-break HTML class counts the named row's HTML with its `- y` line and not the same HTML with no marker on that line, and each autolink class counts its spellings as this checkout's engine reads them and not its controls (a hard break inside a paragraph, an escaped backslash, a link written `[…](…)`, a heading, code, and the quote with no marker-only line).
 
 ## Files
 
@@ -172,5 +182,6 @@ Every name it prints is drawn from the closed vocabulary of `closed.ts`, which c
 - `dump_test.go` and `api/*_test.go`: the Go dump, built with the tag `engineparity` inside a copy of a revision's `packages/envoy`; each api file registers one part of `pmdoc`'s API, so a revision that lacks it leaves that file out.
 - `engine.ts`: the one module the engine is reached through; `engine-dump.ts`: the engine's dump.
 - `canonical.ts`: the canonical tree and the shape of a difference; `compare.ts`: the kinds and the report; `jsonl.ts`: the line reader and writer.
-- `closed.ts`: the closed vocabulary of a counts-only report; `nel-boundary.ts`: the U+0085 boundary class; `closed-vocabulary.test.ts`: their test.
+- `closed.ts`: the closed vocabulary of a counts-only report; `nel-boundary.ts`: the U+0085 boundary class; `html-after-break.ts`: the hard-break HTML class; `autolink-ends.ts`: the two autolink paragraph-end classes; `closed-vocabulary.test.ts`: their test.
+- `url-end-inputs.ts`: plan v88's web-address trees, `main`'s spellings of them and the undecided omit-break candidate spellings.
 - `run.sh`: the driver; `production.sh`: the production read.
