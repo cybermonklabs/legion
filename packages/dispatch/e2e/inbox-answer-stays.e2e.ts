@@ -199,6 +199,55 @@ for (const width of [1280, 390]) {
   }
 }
 
+// SLOW(>=2s): type the box's first letter and clear it again at 390 px, where the send hint
+// stands on its own line under the box, and verify neither moves Answer: the hint keeps its line
+// while the box holds words and hides only its words.
+test("typing the first letter and clearing the box keep Answer stable at 390px @firefox @webkit", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 900 });
+  await createProject({ key: "TYPE", name: "Type" });
+  const issue = await createIssue({ project: "TYPE", title: "Release" });
+  const ask = await createAsk(
+    issue.key,
+    { options: [{ label: "Ship" }, { label: "Hold" }], question: "Ship the release?" },
+    asSession()
+  );
+  await createComment(issue.key, { ask_id: ask.id, body: "The mirror is ready." }, asSession());
+  await page.goto(`/?item=${encodeURIComponent(ask.id)}&assignee=everyone`);
+  const pane = inboxPane(page);
+  const card = pane.locator(`[data-ask-card="${ask.id}"]`);
+  await expect(card).toBeVisible();
+  await card.getByRole("radio", { name: "Ship" }).check();
+  const box = card.locator("[data-ask-answer]");
+  const hint = card.locator("[data-send-hint]");
+  const answer = card.getByRole("button", { name: "Answer", exact: true });
+  await expect(answer).toBeInViewport();
+  // The focus is in the box before the first reading, so only the typing moves what follows.
+  await box.focus();
+  await expect(hint, "the send hint shows under the empty box").toBeVisible();
+  await frameAndTask(page);
+  const before = await answer.evaluate((element) => element.getBoundingClientRect().top);
+  await page.keyboard.type("W");
+  await expect(box).toHaveValue("W");
+  await expect(hint, "the send hint's words hide while the box holds words").toBeHidden();
+  await frameAndTask(page);
+  const typed = await answer.evaluate((element) => element.getBoundingClientRect().top);
+  await page.keyboard.press("Backspace");
+  await expect(box).toHaveValue("");
+  await expect(hint, "the send hint shows again once the box is empty").toBeVisible();
+  await frameAndTask(page);
+  const cleared = await answer.evaluate((element) => element.getBoundingClientRect().top);
+  console.log(`typing-place width=390 answer=${before}->${typed}->${cleared}`);
+  expect
+    .soft(Math.abs(typed - before), "Answer stays in place as the first letter is typed")
+    .toBeLessThanOrEqual(1);
+  expect(
+    Math.abs(cleared - before),
+    "Answer stays in place as the box is cleared"
+  ).toBeLessThanOrEqual(1);
+});
+
 // SLOW(>=2s): let Rewrite land, then show and hide the original wording.
 test("rewriting and toggling the original wording leave the reader's place alone @firefox @webkit", async ({
   page,
