@@ -263,7 +263,7 @@ func (w *watcher) diagnose(t testing.TB, now time.Time) bool {
 	// now is the moment the header says the stacks were read; reported is when the watch's cleanup reports it.
 	reported := time.Now()
 	if !read {
-		// A spent bound's give-up prints no stacks where an earlier give-up of the binary did.
+		// A collateral give-up prints no stacks where an earlier give-up of the binary did.
 		printStacks(t, text+fmt.Sprintf("testwait: %s: the watch's cleanup reported the failed test at %s; its stacks were not read, as an earlier give-up of the test binary printed them\n",
 			t.Name(), clockOf(reported)))
 		return false

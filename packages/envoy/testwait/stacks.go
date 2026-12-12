@@ -71,7 +71,7 @@ var processStart = time.Now()
 // inBubble says began was read on a testing/synctest bubble's clock (processStart). That clock is
 // not the one the test binary's deadline runs on, so the binary neither records a wait or a bound
 // that began on it nor calls such a wait collateral: how long such a wait waited, or how far after
-// its end it began, says nothing of that deadline.
+// its end it began, says nothing reliable of that deadline.
 func inBubble(began time.Time) bool { return began.Before(processStart) }
 
 // longer is whichever of a and b waited longer, a where they waited as long; nil is neither.
