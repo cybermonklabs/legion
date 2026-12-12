@@ -288,13 +288,17 @@ function withReferenceAtEnd(words: string, code: number): string {
 }
 
 /** A high surrogate written as it is and its low surrogate written as `containerPhrasing`'s
- *  reference, the other way round, or both halves written as such references. */
+ *  reference, or the other way round. Each form holds one half of a surrogate pair alone, which no
+ *  text of a document holds, so no literal text matches it. Both halves written as references,
+ *  which literal text the writer writes without escaping its `&` may hold, as a code span, a link's
+ *  destination or raw HTML may, is no such form: the writer never writes both halves of a pair as
+ *  references (`highHalfAskedFor`), so the join leaves that text as it is. */
 const SPLIT_PAIR =
-  /([\uD800-\uDBFF])&#x(D[C-F][0-9A-F]{2});|&#x(D[89AB][0-9A-F]{2});(?:([\uDC00-\uDFFF])|&#x(D[C-F][0-9A-F]{2});)/g;
+  /([\uD800-\uDBFF])&#x(D[C-F][0-9A-F]{2});|&#x(D[89AB][0-9A-F]{2});([\uDC00-\uDFFF])/g;
 
-/** `markdown` with each surrogate pair one half or both halves of which are written as references
- *  written as the reference of its whole character, or as the character itself where the readers
- *  decode that reference as U+FFFD (./whole-character-references.ts). */
+/** `markdown` with each surrogate pair one half of which is written as a reference written as the
+ *  reference of its whole character, or as the character itself where the readers decode that
+ *  reference as U+FFFD (./whole-character-references.ts). */
 export function joinSplitReferences(markdown: string): string {
   return markdown.replace(
     SPLIT_PAIR,
@@ -303,14 +307,61 @@ export function joinSplitReferences(markdown: string): string {
       high: string | undefined,
       lowHex: string | undefined,
       highHex: string | undefined,
-      low: string | undefined,
-      bothLowHex: string | undefined
+      low: string | undefined
     ) => {
       const highUnit = high?.charCodeAt(0) ?? Number.parseInt(highHex ?? "", 16);
-      const lowUnit = low?.charCodeAt(0) ?? Number.parseInt(lowHex ?? bothLowHex ?? "", 16);
+      const lowUnit = low?.charCodeAt(0) ?? Number.parseInt(lowHex ?? "", 16);
       const point = (highUnit - 0xd800) * 0x400 + (lowUnit - 0xdc00) + 0x10000;
       return decodesAsReplacement(point) ? String.fromCodePoint(point) : characterReference(point);
     }
+  );
+}
+
+/** The strong, emphasis and strikethrough marks whose writing last asked the phrasing to write
+ *  the code unit right after them as a reference (`attentionEncodeSurroundingInfo.after`). The
+ *  phrasing writes its children in order, so a mark's entry is the request it made last time the
+ *  phrasing wrote it, before the siblings after it. */
+const askedForAfter = new WeakSet<Parameters<Handle>[0]>();
+
+/** Puts the request of `node`, a mark written as a delimiter run, for the code units right before
+ *  and right after it to be written as references where the phrasing reads it
+ *  (`attentionEncodeSurroundingInfo`), and keeps its request for the one after it
+ *  (`askedForAfter`). */
+function requestReferences(
+  node: Parameters<Handle>[0],
+  state: State,
+  { after, before }: { readonly after: boolean; readonly before: boolean }
+): void {
+  if (after) askedForAfter.add(node);
+  else askedForAfter.delete(node);
+  state.attentionEncodeSurroundingInfo = { after, before };
+}
+
+/**
+ * Whether `code`, the code unit right before `parent`'s child at `index`, is the low half of a
+ * surrogate pair whose high half the phrasing already writes as a reference: the pair is the whole
+ * text right before that child, and the strong, emphasis or strikethrough right before that text
+ * asked for the text's first code unit (`askedForAfter`).
+ *
+ * A mark asks for the code unit beside it, and `containerPhrasing` writes that unit alone as a
+ * reference, so a character outside the Basic Multilingual Plane alone between two marks that
+ * both ask for it would be written as two references, one for each half. The mark after it asks
+ * for nothing there instead: the high half's reference with the low half as it is is a form the
+ * writer joins into the reference of the whole character (`joinSplitReferences`), punctuation to
+ * both readers as the low half's reference is, or into the character itself where that reference
+ * decodes as U+FFFD. So the writer never writes both halves of a pair as references, and the join
+ * never meets that form, which literal text may hold.
+ */
+function highHalfAskedFor(parent: Parent | undefined, index: number, code: number): boolean {
+  if (parent === undefined || code < 0xdc00 || code > 0xdfff) return false;
+  const text = parent.children[index - 1];
+  const mark = parent.children[index - 2];
+  return (
+    text?.type === "text" &&
+    text.value.length === 2 &&
+    firstCodePoint(text.value) > 0xffff &&
+    mark !== undefined &&
+    askedForAfter.has(mark)
   );
 }
 
@@ -690,7 +741,9 @@ function joinedRunReference(
  * written so by the phrasing around the mark, which reads `attentionEncodeSurroundingInfo` and
  * writes a half of a surrogate pair there, which the writer then joins into the whole character's
  * reference, or into the character itself where that reference decodes as U+FFFD
- * (./whole-character-references.ts).
+ * (./whole-character-references.ts). The mark asks for no low half whose high half the mark before
+ * a text of that one character asked for (`highHalfAskedFor`), so the phrasing writes one half of
+ * a pair as a reference at most.
  *
  * Where a strong or emphasis written with `*` touches this mark, written with `*` too, their two
  * runs are one, which must close the first and open the second for both readers, and turns only
@@ -743,7 +796,7 @@ function attentionHandler({ construct, length, marker }: DelimiterRun): Handle &
         underscoreForms(outsideBefore, firstCodePoint(words)) &&
         underscoreForms(outsideAfter, lastCodePoint(words))
       ) {
-        state.attentionEncodeSurroundingInfo = { after: false, before: false };
+        requestReferences(node, state, { after: false, before: false });
         return runs.join("");
       }
       if (
@@ -803,7 +856,12 @@ function attentionHandler({ construct, length, marker }: DelimiterRun): Handle &
     const tail = lastCodePoint(between);
     const close = encodeSides(outsideAfter, tail, char);
     if (close.inside) between = withReferenceAtEnd(between, tail);
-    state.attentionEncodeSurroundingInfo = { after: close.outside, before: open.outside };
+    // The low half of a pair that is all of the text before this mark, whose high half the mark
+    // before that text asked for, stays as it is (`highHalfAskedFor`).
+    requestReferences(node, state, {
+      after: close.outside,
+      before: open.outside && !highHalfAskedFor(parent, index, outsideBefore),
+    });
     return before + between + after;
   };
   handle.peek = marker;

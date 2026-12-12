@@ -26,16 +26,21 @@
  * writes the character itself, and the text survives where the mark cannot. The row `characters
  * that decode as U+FFFD are written raw` holds this writer to writing no reference that either
  * reader decodes as U+FFFD, and the browser row of the same name reads its Markdown, and the live
- * editor's, with Go's reader too.
+ * editor's, with Go's reader too. The same row holds the writer to writing literal text that
+ * spells the references to both halves of a surrogate pair, `&#xD834;&#xDD1E;` in a code span, as
+ * it is: the writer joins a pair one half of which it wrote as a reference into the whole
+ * character, and must leave that text, which reads as those sixteen characters, alone.
  *
  * That row, `touching underscore marks keep both marks` and `astral symbol run edges keep their
  * marks` take their paragraphs from `tests/fixtures/inline-writer-trees.json`, each the tree the
- * editor holds and the reading both readers must give back, which Go's
- * `TestRenderWritesNoReplacementReference` and the browser rows of
- * `packages/dispatch/e2e/inline-writer-boundaries.e2e.ts` read too; the inventory's row reads its
- * `unicode` set, a tab under strong before an emphasis nested in the strong. A paragraph a row
- * marks `"block": "list_item"` stands in a bullet list's one list item, and one it marks
- * `"block": "blockquote"` in a quote.
+ * editor holds and the reading both readers must give back; the browser rows of
+ * `packages/dispatch/e2e/inline-writer-boundaries.e2e.ts` read every set of it too, and Go's
+ * `TestRenderWritesNoReplacementReference` its `replaced` set. The inventory's row reads its
+ * `unicode` set, a tab under strong before an emphasis nested in the strong. The row of characters
+ * that decode as U+FFFD reads its `replaced` set and its `literal` set: inline code holding
+ * `&#xD834;&#xDD1E;` with no mark, right after a strong, between two strong or two emphasis runs,
+ * or inside a strong. A paragraph a row marks `"block": "list_item"` stands in a bullet list's one
+ * list item, and one it marks `"block": "blockquote"` in a quote.
  *
  * `touching and nested marks keep their marks at any junction` reads
  * `tests/fixtures/inline-touching-edges.json`: two marks of strong, emphasis held with `*` or `_`,
@@ -146,10 +151,12 @@ interface WriterTree {
 }
 
 /** The shared trees this file reads: the paragraphs of `characters that decode as U+FFFD are
- *  written raw`, each with the character it must hold once, of `touching underscore marks keep
- *  both marks`, of `astral symbol run edges keep their marks`, and of the inventory's row. */
+ *  written raw`, each with the character it must hold once (`replaced`), and those that hold
+ *  `&#xD834;&#xDD1E;` as literal text (`literal`), of `touching underscore marks keep both marks`,
+ *  of `astral symbol run edges keep their marks`, and of the inventory's row. */
 const trees: {
   readonly replaced: readonly (WriterTree & { readonly character: string })[];
+  readonly literal: readonly WriterTree[];
   readonly touching: readonly WriterTree[];
   readonly astral: readonly WriterTree[];
   readonly unicode: readonly WriterTree[];
@@ -439,8 +446,9 @@ test("characters that decode as U+FFFD are written raw", () => {
   // And one holds U+10FFFF right before a run whose words start with a no-break space, where both
   // would be written as references. No Markdown spelling of these nineteen reads as its tree in
   // both readers. Two more hold U+1D11E or U+1F600 alone between two strong runs whose words end
-  // and start with `!`, each of which asks for the character beside it as a reference, so the
-  // writer meets both halves of its surrogate pair as references.
+  // and start with `!`, each of which would ask for the character beside it as a reference: the
+  // first asks for the high half of its surrogate pair, and the second then for nothing, so the
+  // writer meets one half as a reference and joins it with the other into the whole character's.
   const rows = trees.replaced.map(({ name, character, runs, reading }) => ({
     name,
     character,
@@ -475,6 +483,16 @@ test("characters that decode as U+FFFD are written raw", () => {
     changed,
     "the headless writings that hold a reference a reader decodes as U+FFFD, or that the engine reads without the character once or with U+FFFD"
   ).toEqual([]);
+
+  // The paragraphs of the shared trees' `literal` set, each built as the document: inline code
+  // holding the sixteen characters `&#xD834;&#xDD1E;`, the references to both halves of U+1D11E,
+  // between plain `x ` and ` y` with no mark, right after a strong over `Zed`, between a strong
+  // over `Zed` and one over `More`, or inside a strong over `Zed`, the code and `More`; and inline
+  // code `A&#xD834;&#xDD1E;b` between an emphasis over `Zed` and one over `More`. The writer joins
+  // into one character only a pair it wrote one half of as a reference, so it writes the code as
+  // it is, and the engine reads back each tree exactly, the code's text those characters and each
+  // mark over its range.
+  expectRowsReadBack(trees.literal, "the literal set");
 });
 
 test("touching underscore marks keep both marks", () => {

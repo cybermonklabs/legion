@@ -111,20 +111,26 @@
 //     puts under a mark from whitespace written as it is - and its seed is that
 //     tree's spelling as references: the tree comes first and the seed from it,
 //     where a corpus file's tree is the engine's parse of its markdown.
-//   - packages/proof-editor/tests/fixtures/inline-writer-trees.json keeps four
+//   - packages/proof-editor/tests/fixtures/inline-writer-trees.json keeps five
 //     sets of paragraphs, each as the tree the editor holds, run by run, with
 //     the reading both readers must give back: this package's
 //     TestRenderWritesNoReplacementReference reads `replaced`, and
 //     packages/proof-editor/tests/inline-unicode-boundaries.test.ts and the
 //     browser rows of packages/dispatch/e2e/inline-writer-boundaries.e2e.ts
-//     read all four. No parse gives such a tree, where a corpus file's tree is
+//     read all five. No parse gives such a tree, where a corpus file's tree is
 //     the engine's parse of its markdown: `replaced` holds a control character
 //     or a noncharacter inside or right beside a strong, emphasis or
 //     strikethrough run, and no Markdown spelling of such a run reads as its
 //     tree in both readers - and two trees a parse does give, a symbol outside
 //     the Basic Multilingual Plane alone between two strong runs, which the set
 //     holds because the check that no writer writes a reference both readers
-//     decode as U+FFFD reads this set and no corpus entry; `touching` holds
+//     decode as U+FFFD reads this set and no corpus entry; `literal` holds
+//     inline code whose text is `&#xD834;&#xDD1E;`, the references to both
+//     halves of a surrogate pair, with no mark, beside strong or emphasis runs
+//     or inside a strong, trees a parse does give, which the set holds because
+//     the browser writers' rows of characters that decode as U+FFFD read it
+//     beside `replaced` and hold each writer to writing that text as it is;
+//     `touching` holds
 //     marks held with `_`, which no parse gives, since a parse holds every mark
 //     with `*`; `astral` holds paragraphs as a paste leaves them, a space under
 //     strong among them; and

@@ -20,7 +20,10 @@
  *  editor's whole document through its test handle, since typing or an HTML paste cannot build
  *  them all: strong and emphasis marks each held with the marker `_` or `*`, touching, beside a
  *  letter, a literal asterisk or a mark held with `*`, over words a `!` or U+00A0 leads, or in a
- *  list item; a tab under strong, which a paste turns into a space; and the trees of
+ *  list item; a tab under strong, which a paste turns into a space; inline code holding the
+ *  sixteen characters `&#xD834;&#xDD1E;`, the references to both halves of a surrogate pair, with
+ *  no mark, beside strong or emphasis runs, or inside a strong, which both writers must write as
+ *  it is; and the trees of
  *  `packages/proof-editor/tests/fixtures/inline-touching-edges.json`: two marks of different
  *  kinds touching or one nested in the other with an edge character at the second's words, a
  *  mark whose only text is a delimiter character, and marks that differ only in their stored
@@ -229,7 +232,7 @@ function codePoints(text = ""): string[] {
 /** A mark of a run of the shared trees: its schema type, and the marker a strong or emphasis mark
  *  is held with. */
 interface TreeMark {
-  readonly type: "emphasis" | "strike_through" | "strong";
+  readonly type: "emphasis" | "inlineCode" | "strike_through" | "strong";
   readonly marker?: "_" | "*";
 }
 
@@ -272,7 +275,14 @@ interface WriterTree {
  *  and the character (trailing), then plain `Omega`, each named by its mark, character and edge.
  *  Six hold strong over punctuation and a word, right after or right before U+000B, U+0085 or the
  *  noncharacter U+1FFFE. One holds strong over U+00A0 and `text` right after the noncharacter
- *  U+10FFFF.
+ *  U+10FFFF. Two hold U+1D11E or U+1F600 alone between a strong over `a!` and one over `!b`.
+ *
+ *  `LITERAL_TREES` are the paragraphs of the same row that hold the sixteen characters
+ *  `&#xD834;&#xDD1E;`, the references to both halves of U+1D11E, as literal text, built as the
+ *  editor's document: inline code holding them between plain `x ` and ` y` with no mark, right
+ *  after a strong over `Zed`, between a strong over `Zed` and one over `More`, or inside a strong
+ *  over `Zed`, the code and `More`; and inline code `A&#xD834;&#xDD1E;b` between an emphasis over
+ *  `Zed` and one over `More`. Each is named by its code and the marks around it.
  *
  *  `TOUCHING_TREES` are the paragraphs of `touching underscore marks keep both marks`: the word
  *  `Zed` under a first mark, strong or emphasis held with `_` or `*`, directly followed by `More`
@@ -299,11 +309,13 @@ interface WriterTree {
  *  with emphasis over `Mid` alone. */
 const {
   astral: ASTRAL_PASTED,
+  literal: LITERAL_TREES,
   replaced: REPLACED_EDGES,
   touching: TOUCHING_TREES,
   unicode: UNICODE_TREES,
 }: {
   readonly astral: readonly WriterTree[];
+  readonly literal: readonly WriterTree[];
   readonly replaced: readonly (WriterTree & { readonly character: string })[];
   readonly touching: readonly WriterTree[];
   readonly unicode: readonly WriterTree[];
@@ -338,7 +350,12 @@ const TOUCHING_EDGES: readonly WriterTree[] = JSON.parse(
 const TOUCHING_EDGE_TREES = 1798;
 
 /** The tag each mark stands as in HTML. */
-const MARK_TAGS = { emphasis: "em", strike_through: "del", strong: "strong" } as const;
+const MARK_TAGS = {
+  emphasis: "em",
+  inlineCode: "code",
+  strike_through: "del",
+  strong: "strong",
+} as const;
 
 /** `runs` as the HTML a row pastes: each run's text inside its marks' tags, the first mark
  *  outermost. */
@@ -1012,12 +1029,18 @@ test("astral symbol run edges keep their marks", async ({ browser }) => {
 // browser writers, the headless engine's and the live editor's: no writer spells a numeric
 // character reference that the engine decodes as U+FFFD, so the engine and Go each read the
 // character once and no U+FFFD. The mark may be lost; the row holds the character, not the mark.
+// Then the paragraphs that hold `&#xD834;&#xDD1E;` as literal text, inline code with no mark,
+// beside strong or emphasis runs or inside a strong, built as the editor's whole document, keep
+// those sixteen characters and every mark through both writers, as the engine and Go each read
+// them: a writer joins into one character only a pair it wrote one half of as a reference.
 // The report holds each writer's Markdown, Go's rendering of it, and each paragraph's code points
-// as each reader reads it.
-// SLOW(>=2s): a priority written, pasted into and drawn, a copy, two Go renderings and five bun
-// runs.
+// as each reader reads it, and for the literal text the tree the editor holds, each writer's
+// Markdown, Go's rendering of it and both readings.
+// SLOW(>=2s): a priority written, pasted into and drawn, a copy, five paragraphs built, four Go
+// renderings and nine bun runs.
 test("characters that decode as U+FFFD are written raw", async ({ browser }) => {
   const document = treesDocument(REPLACED_EDGES);
+  const literal = treesDocument(LITERAL_TREES);
   expect(documentReadings(document), "the headless writer's input trees").toEqual(
     REPLACED_DECLARED.map(({ reading }) => reading)
   );
@@ -1069,6 +1092,17 @@ test("characters that decode as U+FFFD are written raw", async ({ browser }) => 
         records.push({ rendered, rows, writer, written });
       }
       await attach("each writer's Markdown and each reader's code points", records);
+
+      const built = await buildTrees(editor, LITERAL_TREES, literal);
+      await attach("the tree the editor holds as built from the literal set", built.held);
+      await attach(
+        "each writer's Markdown and readings of the literal set",
+        await expectBothWriters(
+          engineDocumentWriting(literal),
+          built.live,
+          declaredReadings(LITERAL_TREES)
+        )
+      );
     }
   );
 });

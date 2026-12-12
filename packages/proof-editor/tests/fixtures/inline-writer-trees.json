@@ -666,5 +666,74 @@
       ],
       "reading": { "text": "Zed\tMid", "marks": [["strong", 3, 7], ["emphasis", 4, 7]] }
     }
+  ],
+  "literal": [
+    {
+      "name": "inline code &#xD834;&#xDD1E; between plain x and y, no mark",
+      "runs": [
+        { "text": "x ", "marks": [] },
+        { "text": "&#xD834;&#xDD1E;", "marks": [{ "type": "inlineCode" }] },
+        { "text": " y", "marks": [] }
+      ],
+      "reading": { "text": "x &#xD834;&#xDD1E; y", "marks": [["inlineCode", 2, 18]] }
+    },
+    {
+      "name": "plain x, strong over Zed, inline code &#xD834;&#xDD1E;, plain y",
+      "runs": [
+        { "text": "x", "marks": [] },
+        { "text": "Zed", "marks": [{ "type": "strong", "marker": "*" }] },
+        { "text": "&#xD834;&#xDD1E;", "marks": [{ "type": "inlineCode" }] },
+        { "text": "y", "marks": [] }
+      ],
+      "reading": {
+        "text": "xZed&#xD834;&#xDD1E;y",
+        "marks": [["strong", 1, 4], ["inlineCode", 4, 20]]
+      }
+    },
+    {
+      "name": "inline code &#xD834;&#xDD1E; between strong Zed and strong More",
+      "runs": [
+        { "text": "x", "marks": [] },
+        { "text": "Zed", "marks": [{ "type": "strong", "marker": "*" }] },
+        { "text": "&#xD834;&#xDD1E;", "marks": [{ "type": "inlineCode" }] },
+        { "text": "More", "marks": [{ "type": "strong", "marker": "*" }] },
+        { "text": "y", "marks": [] }
+      ],
+      "reading": {
+        "text": "xZed&#xD834;&#xDD1E;Morey",
+        "marks": [["strong", 1, 4], ["inlineCode", 4, 20], ["strong", 20, 24]]
+      }
+    },
+    {
+      "name": "inline code A&#xD834;&#xDD1E;b between emphasis Zed and emphasis More",
+      "runs": [
+        { "text": "x", "marks": [] },
+        { "text": "Zed", "marks": [{ "type": "emphasis", "marker": "*" }] },
+        { "text": "A&#xD834;&#xDD1E;b", "marks": [{ "type": "inlineCode" }] },
+        { "text": "More", "marks": [{ "type": "emphasis", "marker": "*" }] },
+        { "text": "y", "marks": [] }
+      ],
+      "reading": {
+        "text": "xZedA&#xD834;&#xDD1E;bMorey",
+        "marks": [["emphasis", 1, 4], ["inlineCode", 4, 22], ["emphasis", 22, 26]]
+      }
+    },
+    {
+      "name": "inline code &#xD834;&#xDD1E; inside a strong over Zed and More",
+      "runs": [
+        { "text": "x", "marks": [] },
+        { "text": "Zed", "marks": [{ "type": "strong", "marker": "*" }] },
+        {
+          "text": "&#xD834;&#xDD1E;",
+          "marks": [{ "type": "strong", "marker": "*" }, { "type": "inlineCode" }]
+        },
+        { "text": "More", "marks": [{ "type": "strong", "marker": "*" }] },
+        { "text": "y", "marks": [] }
+      ],
+      "reading": {
+        "text": "xZed&#xD834;&#xDD1E;Morey",
+        "marks": [["strong", 1, 24], ["inlineCode", 4, 20]]
+      }
+    }
   ]
 }

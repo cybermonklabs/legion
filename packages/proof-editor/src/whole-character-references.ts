@@ -11,20 +11,23 @@
  * character is a letter outside that plane, such as U+10400, the unit is one half of its surrogate
  * pair, so `containerPhrasing` writes `A\uD801&#xDC00;**&#xA0;text**`, whose reference both readers
  * decode as U+FFFD and whose other half stands alone, which loses the letter. Where such a
- * character stands alone between two runs that both ask for it, it writes both halves as
- * references, `**a!**&#xD834;&#xDD1E;**!b**`, each of which the readers decode as U+FFFD.
+ * character stands alone between two runs that both ask for it, it would write both halves as
+ * references, `**a!**&#xD834;&#xDD1E;**!b**`; the run after it asks for nothing there where the run
+ * before it asked for the high half (`highHalfAskedFor`, ./inline-attention.ts), so it writes
+ * `**a!**&#xD834;\uDD1E**!b**`, one half as a reference at most.
  *
  * `joinSplitReferences` (./inline-attention.ts) writes each such pair, one half as it is and the
  * other as the reference `containerPhrasing` writes (`&#x` and the unit in upper-case
- * hexadecimal), or both halves as such references, as the reference of the whole character, which
- * the flanking rules read as punctuation just as they read the half's. Where the readers decode
- * the whole character's reference as U+FFFD too, as they do a noncharacter's such as U+1FFFE's
+ * hexadecimal), as the reference of the whole character, which the flanking rules read as
+ * punctuation just as they read the half's. Where the readers decode the whole character's
+ * reference as U+FFFD too, as they do a noncharacter's such as U+1FFFE's
  * (`decodesAsReplacement`), it writes the pair as the character itself: the run beside it may then
  * read as literal delimiters, but the text keeps the character. No text the writer writes holds
- * such a pair otherwise: it escapes every `&` of text that opens a reference (`\&#x…`), and a
- * surrogate's half alone is no character a document holds. A mark's handler joins the pairs of its
- * own words before it judges its runs beside them; this pass joins the rest, which stand outside
- * every mark.
+ * either form otherwise, since each holds one half of a pair alone, which no text of a document
+ * holds. Both halves written as references, which text the writer writes without escaping its `&`
+ * may hold, as a code span, a link's destination or raw HTML may, are neither form, and stay as
+ * they are. A mark's handler joins the pairs of its own words before it judges its runs beside
+ * them; this pass joins the rest, which stand outside every mark.
  *
  * Writer only: it wraps the compiler remark-stringify sets, which a parse never runs, so it cannot
  * change what a document reads as. `serializeProcessor` in `./lib-headless` installs it after
