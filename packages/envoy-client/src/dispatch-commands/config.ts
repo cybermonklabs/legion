@@ -164,11 +164,7 @@ export async function configCommand(context: CommandContext): Promise<DispatchTo
     }
     return withWriteRecipients(
       {
-        text: JSON.stringify(
-          object !== null && Object.hasOwn(object, "write_recipients") ? payload : result,
-          null,
-          2
-        ),
+        text: JSON.stringify(payload, null, 2),
         details: { setting: name, value: result },
       },
       payload,
