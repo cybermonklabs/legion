@@ -39,7 +39,7 @@ The retro commits nothing and pushes nothing. The merger merges the head that th
    For a defect about a check, give the check's block id.
    An answer of `recorded`, `same` or `joined` records the defect for the issue's next change; the report starts no change and moves no phase.
    Never call `request_backward_move`, and do not wait for an architect's answer.
-7. **Record the learnings** as one comment on the issue, with the declined threads and the runs still going of step 3 and the smaller findings of step 6. Where the deployment's instructions name another destination for learnings, send the learnings there too. With nothing to record, write no comment. Use `dispatch comment --help` for the write. The daily learnings reader sends each point to the owner of the file that its `Belongs in:` line names by path, and sends no point that names no file. Give each point this form, and after the points add `## Declined threads`, `## Runs still going` and `## Smaller findings` where steps 3 and 6 name any:
+7. **Record the learnings** as one comment on the issue, with the declined threads and the runs still going of step 3 and the smaller findings of step 6. Where the deployment's instructions name another destination for learnings, send them there too. With nothing to record, write no comment. Use `dispatch comment --help` for the write. The daily learnings reader sends each point to the owner of the file its `Belongs in:` line names, and sends no point that names no file. Give each point this form, and after the points add `## Declined threads`, `## Runs still going` and `## Smaller findings` where steps 3 and 6 name any:
 
    ```md
    ## Retro learnings
