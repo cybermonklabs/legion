@@ -1,14 +1,12 @@
 kind: Fixed
 body: |-
-  A reviewer's `handoff_complete` reaches the daemon where the issue's record serves the
-  reviewer's step as a task's, and its answer to an update round names the head of that step's
-  branch. The `legion` tool took only the issue's working copy under the state directory's
-  `workspaces/` as `LEGION_WORKSPACE`, so for a reviewer, whose `LEGION_WORKSPACE` is its own clone
-  under `reviews/`, it refused the completion before any call, with `LEGION_WORKSPACE … is not the
-  issue's working copy`, and left the head out of the answer. It now reads that clone as the daemon
-  reads it (`workspace.IssueWorkspace`): a step on a task's own branch works in that task's working
-  copy beside the issue's, and a step on the issue's own branch in the reviewer's clone. The change
-  is in pi-shared, which has no changelog of its own.
+  For a step named in the issue's task record, the `legion` tool derives its directory from
+  `LEGION_WORKSPACE` and the step's branch, matching `workspace.TaskDir`. `LEGION_WORKSPACE` must
+  name the issue's own working copy under the state directory's `workspaces/`. The issue's own
+  branch keeps that copy; a task's own branch uses its copy beside the issue's. Retired review-clone
+  inputs under `reviews/` are refused rather than mapped to `workspaces/`. Records with no task for
+  the session keep the existing fallback. The change is in pi-shared, which has no changelog of its
+  own.
 time: 2026-12-06T23:30:00Z
 custom:
   Issue: pr6145

@@ -5,9 +5,10 @@ body: |-
   (`claim-by-plan-task`), which names the task of the issue's plan whose step of the role the
   request reaches; the strict schema refused the field before. A request with no `planTask` keeps
   the wire shape of the release before, and a daemon below that entry refuses one that names it.
-  The fixture `fixtures/daemon-api/task-dirs.json` gains a reviewer's own clone under `reviews/`:
-  on a task's own branch it names that task's working copy beside the issue's, and on the issue's
-  own branch the clone itself.
+  The fixture `fixtures/daemon-api/task-dirs.json` holds `workspace.TaskDir`'s answers, which
+  derive a task's working copy only from the issue's own working copy under `workspaces/`. Its rows
+  of a reviewer's retired clone under `reviews/` name no directory and are marked `refused`, on the
+  issue's own branch and on a task's own branch alike.
 time: 2026-12-06T23:30:00Z
 custom:
   Issue: pr6145

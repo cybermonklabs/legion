@@ -826,14 +826,15 @@ func (j *joinedRun) oldOneTask() {
 }
 
 // onTheOldIssuesCopy fails the check unless each step the walk took of the old issue told its agent
-// the issue's own working copy for its role (issuesCopyOf), no adoption by a claim of that issue
+// the issue's own working copy (issuesCopy), no adoption by a claim of that issue
 // named a branch, and the pod made no working copy of a branch of that issue's tasks: the check of
 // TestAnIssueOfTheReleaseBeforeKeepsItsBranchAndItsCopy (onTheIssuesCopy) read for the one issue of
 // a run that also walks the joined issue's tasks, each on a branch of its own.
 func (j *joinedRun) onTheOldIssuesCopy() {
 	j.t.Helper()
+	want := j.left.issuesCopy()
 	for _, step := range j.walked {
-		if want := j.left.issuesCopyOf(claim.Role(step.role())); (toldCopy{branch: step.branch, dir: step.dir}) != want {
+		if (toldCopy{branch: step.branch, dir: step.dir}) != want {
 			j.t.Fatalf("the %s step %d of %s (%s) was told the working copy %s in %s, want the issue's %+v",
 				step.phase, step.place, j.old, step.token, step.branch, step.dir, want)
 		}

@@ -38,7 +38,7 @@ var keyedAgentsPlan = tasksPlan{order: []string{"c", "d", "a", "x", "y", "e"},
 // until every step of c, d, a, x and y has run. The implementer of d runs in the session that
 // implemented c, and the reviewer of d in the session that reviewed c, each on the claim that did
 // c's; those are two sessions. The task of each step names the working copy of its own task: its
-// task's branch, as the store holds it, in the directory of that branch for the step's role
+// task's branch, as the store holds it, in the directory of that branch, the same for every role
 // (copyFor). Each step of a runs in a session of its own, which no step of another task or of
 // a's other role runs in. After the failed review of a, its implementer's step runs again in the
 // same session. The step of y starts only after the step of x ended, in the same session: while
@@ -86,7 +86,7 @@ func TestKeyedAgentsWorkAcrossTheTasksOfOnePlan(t *testing.T) {
 
 		branches := r.branchesOfTasks()
 		for _, step := range r.walked {
-			if want := r.copyFor(branches[step.task], claim.Role(step.role())); (toldCopy{branch: step.branch, dir: step.dir}) != want {
+			if want := r.copyFor(branches[step.task]); (toldCopy{branch: step.branch, dir: step.dir}) != want {
 				t.Fatalf("the %s step %d of task %s was told the working copy %s in %s, want its own task's, %s in %s",
 					step.phase, step.place, step.task, step.branch, step.dir, want.branch, want.dir)
 			}

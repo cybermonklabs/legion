@@ -340,8 +340,7 @@ export function stepCopy(
   };
 }
 
-/** The shim's adoptionDir: map a review clone through workspace.IssueWorkspace before TaskDir,
- * but keep the pane's own copy for the issue's branch. */
+/** Mirror workspace.TaskDir: derive a task's copy only from the issue's own working copy. */
 function taskDir(
   workspace: string,
   own: { readonly issue: string; readonly bookmark: string },
@@ -360,8 +359,7 @@ function taskDir(
     repository === "." ||
     repository === ".." ||
     repository.endsWith(".git") ||
-    (issueWorkspace !== workspace &&
-      path.join(stateDir, "reviews", owner, repository, name) !== workspace)
+    issueWorkspace !== workspace
   ) {
     throw new Error(
       `LEGION_WORKSPACE ${JSON.stringify(workspace)} is not the issue's working copy`

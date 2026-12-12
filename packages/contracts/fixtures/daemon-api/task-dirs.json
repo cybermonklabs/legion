@@ -46,31 +46,31 @@
       "name": "a reviewer with no branch",
       "workspace": "/state/reviews/acme/widgets/widgets-42",
       "branch": "",
-      "dir": "/state/reviews/acme/widgets/widgets-42"
+      "refused": true
     },
     {
       "name": "a reviewer on the issue's own branch",
       "workspace": "/state/reviews/acme/widgets/widgets-42",
       "branch": "legion/WIDGETS-42",
-      "dir": "/state/reviews/acme/widgets/widgets-42"
+      "refused": true
     },
     {
       "name": "a reviewer on a slug's first give",
       "workspace": "/state/reviews/acme/widgets/widgets-42",
       "branch": "legion/WIDGETS-42.b",
-      "dir": "/state/workspaces/acme/widgets/widgets-42.b"
+      "refused": true
     },
     {
       "name": "a reviewer on a slug's second give",
       "workspace": "/state/reviews/acme/widgets/widgets-42",
       "branch": "legion/WIDGETS-42.b.2",
-      "dir": "/state/workspaces/acme/widgets/widgets-42.b.2"
+      "refused": true
     },
     {
       "name": "a reviewer on a give past nine",
       "workspace": "/state/reviews/acme/widgets/widgets-42",
       "branch": "legion/WIDGETS-42.b.10",
-      "dir": "/state/workspaces/acme/widgets/widgets-42.b.10"
+      "refused": true
     },
     {
       "name": "a slug of forty-one characters",

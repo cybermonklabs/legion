@@ -476,10 +476,10 @@ func (p *tasksPod) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id
 }
 
 // adoptionDir is the working copy the adoption of branch by claim's process runs in, as the
-// shim's adoption names it (shim.adoptionDir): the process's own workspace for no branch and for
-// the issue's own, the reviewer's own clone for the reviewer, and otherwise the task's working
-// copy beside the issue's, made here from the branch as GitHub holds it where it is not there
-// yet. The caller holds mu.
+// shim's adoption names it (shim.adoptionDir): the process's own workspace, the issue's for every
+// role, the reviewer included, for no branch and for the issue's own, and otherwise the task's
+// working copy beside the issue's, made here from the branch as GitHub holds it where it is not
+// there yet. The caller holds mu.
 func (p *tasksPod) adoptionDir(token claim.Token, branch string) (string, error) {
 	var spec runtime.SpawnSpec
 	for _, call := range p.Calls() {
@@ -495,9 +495,6 @@ func (p *tasksPod) adoptionDir(token claim.Token, branch string) (string, error)
 		return "", err
 	}
 	if branch == "" || branch == claim.IssueBranch(spec.Issue) {
-		if spec.Role == claim.RoleReviewer {
-			return workspace.ReviewLocation(sandbox.TreeRoot, spec.Repository, spec.Issue)
-		}
 		return issueDir, nil
 	}
 	dir, err := workspace.TaskDir(issueDir, branch)
@@ -850,23 +847,11 @@ func (s taskStep) role() string {
 	return string(record.TodaysRole(phase.Phase(s.phase)))
 }
 
-// copyFor is the working copy a step of role on branch is told: for the issue's own branch,
-// legion/<KEY>, the reviewer's own clone of the issue for the reviewer (workspace.ReviewLocation)
-// and the issue's working copy for every other role; for a task's own branch, that task's working
-// copy beside the issue's, for the reviewer too (workspace.TaskDir).
-func (r *tasksRig) copyFor(branch string, role claim.Role) toldCopy {
+// copyFor is the working copy a step on branch is told, for every role: workspace.TaskDir
+// derives it from the issue's own working copy and the branch.
+func (r *tasksRig) copyFor(branch string) toldCopy {
 	r.t.Helper()
-	if branch != claim.IssueBranch(r.key) {
-		return toldCopy{branch: branch, dir: r.taskDir(branch)}
-	}
-	if role != claim.RoleReviewer {
-		return toldCopy{branch: branch, dir: r.issueDir()}
-	}
-	dir, err := workspace.ReviewLocation(sandbox.TreeRoot, r.issueRepo(), r.key)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	return toldCopy{branch: branch, dir: dir}
+	return toldCopy{branch: branch, dir: r.taskDir(branch)}
 }
 
 // attach makes an agent of each claim the daemon launched that the rig plays none of yet
