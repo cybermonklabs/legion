@@ -633,6 +633,21 @@ The job's key includes the recover half's 5652 s sum.
 The job's budget is
 13342 + 3416 = 16758 s and 280 minutes.
 
+## The carried arm's seed
+
+The download-retry job's last arm faults the four GitHub hosts of the api.github.com tarball
+route for the whole of its install, so the install passes only if no dependency comes from them.
+proof-sdk is a tarball in the tree and comes from none of them. Two other dependencies of the
+workspace do: the community skill packages `superpowers` and `compound-engineering`, which
+packages/pi-legion and packages/claude-envoy take as `github:` tarballs. So after the caches are
+emptied and before the fault starts, the step "Fetch the two community skill packages before
+faulting GitHub" runs the seed command of `.github/workflows/ci-job-proof-sdk-offline.yaml`,
+unchanged. It installs only those two packages' dependency graph, in which proof-sdk is not, into
+a new cache, and names that cache to the arm's install through BUN_INSTALL_CACHE_DIR. A proof-sdk
+fetch still reaches the fault and fails the arm. The seed is a download made before the proxy
+starts, so it retries like the job's other installs, at 180 s an attempt, and the job keeps its
+280 minutes.
+
 ## How the proxy reaches an origin
 
 The proxy resolves an origin's name once and connects to its addresses as apt does

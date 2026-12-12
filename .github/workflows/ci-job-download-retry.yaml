@@ -616,6 +616,21 @@ jobs:
         run: |
           rm -rf ~/.bun/install/cache
           find . -maxdepth 4 -type d -name node_modules -prune -exec rm -rf {} +
+      # why: .github/ci-notes/ci-job-download-retry.md#the-carried-arms-seed
+      - name: Fetch the two community skill packages before faulting GitHub
+        # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
+        # Fits: other work 7299 s (run 47242151038) leaves 158 min.
+        timeout-minutes: 18
+        run: |
+          cache=$(mktemp -d "$RUNNER_TEMP/proof-sdk-cache.XXXXXXXX")
+          seed=$(mktemp -d "$RUNNER_TEMP/role-skill-seed.XXXXXXXX")
+          jq -e '{name:"role-skill-cache", private:true, dependencies:(.dependencies|{superpowers,"compound-engineering"})}
+            | select((.dependencies.superpowers | startswith("github:obra/superpowers#"))
+            and (.dependencies["compound-engineering"] | startswith("github:EveryInc/compound-engineering-plugin#")))' \
+            packages/pi-legion/package.json > "$seed/package.json"
+          . .github/scripts/ci-retry.sh
+          retry_fetch "the two community skill packages" 180 -- env BUN_INSTALL_CACHE_DIR="$cache" bun install --cwd "$seed" --ignore-scripts >&2
+          printf 'BUN_INSTALL_CACHE_DIR=%s\n' "$cache" >> "$GITHUB_ENV"
       - name: Start the permanent fault for the dependency's old hosts
         id: carried-proxy
         run: |
