@@ -239,8 +239,8 @@ setup-go caches nothing here (`cache: false` on every step, the two check action
 included). The jobs that cache Go restore, in steps of their own, one of the families below with
 actions/cache/restore: go-daemon (typecheck, daemon-go, plugin-pack — which compiles internal/daemon's
 test binary with no race detector — step-models-chain, which compiles that
-package's test binary under the `e2e` tag, pi-legion, and text-checks, whose host-go tests load
-the daemon module with packages.Load against the export data typecheck's vet compiles; the test job restored
+package's test binary under the `e2e` tag, pi-legion, and text-checks, whose host-go tests that
+declare no go_modules tool run on the job's module and build caches; the test job restored
 it while it ran the daemon's Go suite and does not now), go-docs (docs, and the build job
 of docs-pages.yaml, which saves it), go-envoy (envoy-e2e-local and envoy-session-stall, which
 build the same listener and natsd, listener-server-change and envoy-go-build, which builds the
@@ -266,7 +266,10 @@ so the standard library and the envoy module's dependencies compiled for darwin 
 neither the go-envoy nor the
 go-envoy-test entry, which the other envoy jobs download), go-envoy-darwin-vet-trimpath
 (envoy-go-build's lookup of it, which downloads nothing, since no step of that job reads it yet;
-.github/ci-notes/ci-caches.md#what-the-go-envoy-darwin-vet-trimpath-fill-builds), go-envoy-infra (envoy-infra-build
+.github/ci-notes/ci-caches.md#what-the-go-envoy-darwin-vet-trimpath-fill-builds), go-textcheck-trimpath
+(text-checks' two daemon textcheck targets, which build under the wrapper's -trimpath in the
+build cache the job restores it into after go-daemon;
+.github/ci-notes/ci-caches.md#what-the-go-textcheck-trimpath-fill-builds), go-envoy-infra (envoy-infra-build
 and envoy-infra-go) and go-notices (lint's notices step). Every family but go-docs is filled by
 .github/workflows/ci-caches.yaml, which builds those sets on a push to main and saves them;
 go-docs stays with docs-pages.yaml, which saves it on that same push. Each family is kept per
@@ -278,7 +281,7 @@ go-notices puts the architecture before the OS in its key and the other families
 its entry holds go-licenses, a program lint's notices step runs, and a run of a workflow file
 older than the architecture in the key restores by go-notices-<os>-, which an <os>-<arch> key
 starts with (ci-job-lint.yaml's restore step says what that did). go-daemon, go-notices,
-go-envoy, go-envoy-test, go-envoy-smoke, go-envoy-race, go-envoy-darwin-vet, go-envoy-darwin-vet-trimpath and go-browser-binaries are filled on every push to main: the fill
+go-envoy, go-envoy-test, go-envoy-smoke, go-envoy-race, go-envoy-darwin-vet, go-envoy-darwin-vet-trimpath, go-textcheck-trimpath and go-browser-binaries are filled on every push to main: the fill
 restores the newest entry
 of the family, runs on it the build the job runs, which compiles only what changed since, deletes
 from the build cache every entry that build did not use (.github/scripts/go-cache-working-set.sh;
@@ -303,7 +306,7 @@ only when that key is missing, and ci-caches.yaml deletes the entry each such fi
 envoy-infra job says how); its save takes the key its lookup computed, since a hash of the module
 files taken after the build drifted from the lookup's and made every push build it again (run
 45088325195). What changed under it in eleven days had cost its linux vet 83 to 85%
-of what the same vet for darwin took with nothing cached. Since no entry of the nine refilled
+of what the same vet for darwin took with nothing cached. Since no entry of the ten refilled
 families carries a job's key itself, every restore of them takes the newest entry by prefix, on
 main too: the key is a prefix of the fill's keys, so the dispatch-browser.yaml jobs that hold
 their restore-keys off main still find the last fill's entry. Those restore-keys were held off
@@ -3860,7 +3863,12 @@ In a job that restores a cache entry (actions/cache/restore, or the restore half
 the restore runs before every step that can write a path the restore names. For the Go module
 cache, `~/go/pkg/mod`, that is every step that can run a go command: a `go` line of the step's own,
 a script that runs one, or a test that starts one. A lookup (`lookup-only: true`) extracts nothing
-and is not held to it.
+and is not held to it. Nor is a restore of `~/.cache/go-build` alone after another restore of it:
+Go names each file of its build cache by a hash, an action's file by the action's inputs and an
+output's file by its bytes, so a file both entries hold records the same action or holds the same
+bytes, and the later restore's tar replaces it with no loss. text-checks restores
+go-textcheck-trimpath so, after go-daemon
+(.github/ci-notes/ci-job-text-checks.md#which-go-caches-the-job-restores-and-for-which-targets).
 
 Each restore step carries a `# why:` line naming this section: those of ci.yaml's job workflows,
 ci-caches.yaml, codeql.yaml, dispatch-browser.yaml, docs-site.yaml, dispatch-browser-nightly.yaml

@@ -79,7 +79,8 @@ test:ci --test_env=LEGION_SERVICE_IMAGES
 test:ci --test_env=LEGION_SERVICE_SETTINGS
 # The host go of a test that runs it outside the sandbox with no declared go_modules tool finds
 # its module cache, its build cache and its proxy where the job put them; a test that declares
-# go_modules gets its own under --run_under=//bazel/tools:with_tools (bazel/tools/with-tools.sh).
+# go_modules gets its own under --run_under=//bazel/tools:with_tools (bazel/tools/with-tools.sh),
+# but for the build cache of a target that sets LEGION_GO_BUILD_CACHE=job, which stays the job's.
 test:ci --test_env=GOMODCACHE
 test:ci --test_env=GOCACHE
 test:ci --test_env=GOPATH
