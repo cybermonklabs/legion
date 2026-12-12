@@ -2,12 +2,8 @@ import { TextSelection } from "@legion/proof-editor/testing";
 import { within } from "@testing-library/react";
 
 import { loadDocumentTransport } from "../features/doc/connection";
-import {
-  type CreateEditor,
-  createEditor,
-  type EditorHandle,
-  editorAttributes,
-} from "../features/doc/editor";
+import { type CreateEditor, createEditor, type EditorHandle } from "../features/doc/editor";
+import { editorAttributes } from "../features/doc/editor-attributes";
 import type { DocumentRuntimeValue } from "../features/doc/runtime";
 import { onRealTurns } from "./fake-clock";
 

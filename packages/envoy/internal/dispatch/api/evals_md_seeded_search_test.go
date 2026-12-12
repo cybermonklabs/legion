@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/evals"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -25,7 +26,7 @@ func TestANewProjectsEvalsDocumentIsFoundByItsOwnWords(t *testing.T) {
 	const spec = "Dispatch adds a section when an eval is registered, and a register write sets how the number is judged."
 
 	search := searchResponse(t, handler, url.Values{"q": {"registered judged"}, "project": {"SEEDED"}}.Encode())
-	found := slices.IndexFunc(search.Results, func(result model.SearchResult) bool {
+	found := slices.IndexFunc(search.Results, func(result displaymodel.SearchResult) bool {
 		return result.Kind == "document" && result.Owner.Kind == "document" && result.Owner.Slug == evals.DocumentSlug
 	})
 	if found < 0 {
