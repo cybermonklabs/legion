@@ -368,3 +368,147 @@ func TestTheJudgeReadsEachCountersCheckFromItsRecord(t *testing.T) {
 		}
 	})
 }
+
+// fieldVerdicts judges check from a record whose comparison is rec changed by change.
+func fieldVerdicts(t *testing.T, check string, change func(rec *ComparisonRecord)) map[string]ClauseVerdict {
+	t.Helper()
+	rec := NewComparisonRecord([]string{check}, []string{"core", "counters"}, false)
+	change(rec)
+	_, verdicts := countersReport(t, check, countersRecord(t, check, rec, nil))
+	return verdicts
+}
+
+// requireStatuses fails each clause of want whose verdict is not its status, and whose detail does
+// not name what want's detail gives.
+func requireStatuses(t *testing.T, name string, verdicts map[string]ClauseVerdict, want map[string]ClauseStatus, detail string) {
+	t.Helper()
+	for id, status := range want {
+		v := verdicts[id]
+		if v.Status != status || detail != "" && v.Status == status && status != ClausePass && !strings.Contains(v.Detail, detail) {
+			t.Errorf("%s: %s reads %s (%s), want %s naming %q", name, id, v.Status, v.Detail, status, detail)
+		}
+	}
+}
+
+// The judge decides each per-minute clause of h-v-counters from the record's minute windows of its
+// reading: a pass where each window's served increase is within 1% of the harness's count, a fail
+// on a window beyond it, whatever verdict the record wrote, and incomplete where the record holds
+// no minute windows, none of the reading, or a window with no value.
+func TestTheJudgeReadsEachMinuteReadingFromItsWindows(t *testing.T) {
+	t.Parallel()
+	minute := func(reading string, i int, labels map[string]string, program, harness *float64) MinuteReading {
+		from := recordFieldsT0.Add(time.Duration(i) * time.Minute)
+		return NewMinuteReading(reading, from, from.Add(time.Minute), labels, program, harness)
+	}
+	every := func() []MinuteReading {
+		var out []MinuteReading
+		for i := range 2 {
+			out = append(out, minute("stored", i, map[string]string{"family": "agent"}, f64(100), f64(100)), minute("delivered", i, nil, f64(200), f64(199)),
+				minute("refused", i, nil, f64(1), f64(1)), minute("again", i, nil, f64(3), f64(3)), minute("deadletter", i, nil, f64(0), f64(0)))
+		}
+		return out
+	}
+	ids := prefixed("counters", "minute-stored", "minute-delivered", "minute-refused", "minute-again", "minute-deadletter")
+	all := func(status ClauseStatus) map[string]ClauseStatus {
+		out := map[string]ClauseStatus{}
+		for _, id := range ids {
+			out[id] = status
+		}
+		return out
+	}
+	requireStatuses(t, "every window within 1%", fieldVerdicts(t, "h-v-counters", func(rec *ComparisonRecord) { rec.Minutes = every() }), all(ClausePass), "")
+
+	plusTen := all(ClausePass)
+	plusTen["counters.minute-stored"] = ClauseFail
+	requireStatuses(t, "a stored minute 10% high", fieldVerdicts(t, "h-v-counters", func(rec *ComparisonRecord) {
+		rec.Minutes = append(every(), minute("stored", 2, map[string]string{"family": "agent"}, f64(110), f64(100)))
+	}), plusTen, "110")
+	requireStatuses(t, "a window whose written verdict hides its values", fieldVerdicts(t, "h-v-counters", func(rec *ComparisonRecord) {
+		hidden := minute("stored", 2, map[string]string{"family": "agent"}, f64(110), f64(100))
+		hidden.Verdict = RowPass
+		rec.Minutes = append(every(), hidden)
+	}), plusTen, "110")
+
+	requireStatuses(t, "no minute windows", fieldVerdicts(t, "h-v-counters", func(*ComparisonRecord) {}), all(ClauseIncomplete), "per-minute")
+	noHarness := all(ClausePass)
+	noHarness["counters.minute-again"] = ClauseIncomplete
+	requireStatuses(t, "a window with no harness count", fieldVerdicts(t, "h-v-counters", func(rec *ComparisonRecord) {
+		rec.Minutes = append(every(), minute("again", 2, nil, f64(3), nil))
+	}), noHarness, "no value")
+	noReading := all(ClausePass)
+	noReading["counters.minute-deadletter"] = ClauseIncomplete
+	requireStatuses(t, "no window of the dead-letter reading", fieldVerdicts(t, "h-v-counters", func(rec *ComparisonRecord) {
+		rec.Minutes = slices.DeleteFunc(every(), func(m MinuteReading) bool { return m.Reading == "deadletter" })
+	}), noReading, "deadletter")
+}
+
+// The judge decides traffic.role-caller-log from the record's role-send log comparison: a pass where
+// each role send the harness made has its matched line and no line is without a send; a fail on a
+// send with no line, a line with no send, or a matched line of another caller, whatever verdict the
+// record wrote; and incomplete where the record holds no comparison, no send, a send that names no
+// caller class, or the listeners' output the lines came from is incomplete.
+func TestTheJudgeReadsTheRoleSendLogFromItsMatchedLines(t *testing.T) {
+	t.Parallel()
+	const id = "traffic.role-caller-log"
+	sends := []RoleSend{
+		{At: recordFieldsT0, Instance: "m0a", Path: "publish", CallerClass: "shared_token", Caller: "cap-role-sender"},
+		{At: recordFieldsT0, Instance: "m0a", Path: "send_mark", CallerClass: "session", Caller: "cap-session"},
+	}
+	lines := []RoleSendLine{roleSendTestLine(10, "publish", "shared_token", "cap-role-sender"), roleSendTestLine(20, "send_mark", "session", "cap-session")}
+	stray := roleSendTestLine(30, "publish", "shared_token", "cap-stray")
+	read := func(name string, log *RoleSendLog, want ClauseStatus, detail string) {
+		t.Helper()
+		verdicts := fieldVerdicts(t, "h-v-traffic", func(rec *ComparisonRecord) { rec.RoleSends = log })
+		requireStatuses(t, name, verdicts, map[string]ClauseStatus{id: want}, detail)
+	}
+	record := func(sends []RoleSend, lines []RoleSendLine, complete bool) *RoleSendLog {
+		log := RoleSendLogRecord(sends, lines, complete)
+		return &log
+	}
+	read("each send with its line", record(sends, lines, true), ClausePass, "")
+	read("a send with no line", record(sends, lines[:1], true), ClauseFail, "cap-session")
+	read("a line with no send", record(sends, append(slices.Clone(lines), stray), true), ClauseFail, "cap-stray")
+	swapped := record(sends, lines, true)
+	swapped.Sends[1].Line = &stray
+	swapped.Sends[1].Verdict, swapped.Verdict = RowPass, RowPass
+	read("a matched line of another caller", swapped, ClauseFail, "cap-stray")
+
+	read("no role-send log comparison", nil, ClauseIncomplete, "role-send")
+	read("no role send", record(nil, nil, true), ClauseIncomplete, "no role send")
+	read("output read incomplete", record(sends, lines[:1], false), ClauseIncomplete, "incomplete")
+	unnamed := record(sends, lines, true)
+	unnamed.Sends[0].CallerClass = ""
+	read("a send with no caller class", unnamed, ClauseIncomplete, "caller class")
+}
+
+// The judge decides traffic.cardinality from the series counts at the two session cardinalities: a
+// pass where no metric serves more series with ten times the sessions, a fail on a metric that does
+// (a series labelled by session), whatever verdict the record wrote, and incomplete where the
+// record holds no counts, the second run did not run more sessions, or a metric's count is missing.
+func TestTheJudgeReadsTheSeriesCountsAtTwoCardinalities(t *testing.T) {
+	t.Parallel()
+	const id = "traffic.cardinality"
+	low, high := CardinalityRun{Phase: "one-times", LiveSessions: f64(400)}, CardinalityRun{Phase: "ten-times", LiveSessions: f64(4000)}
+	read := func(name string, c *Cardinality, want ClauseStatus, detail string) {
+		t.Helper()
+		verdicts := fieldVerdicts(t, "h-v-traffic", func(rec *ComparisonRecord) { rec.Cardinality = c })
+		requireStatuses(t, name, verdicts, map[string]ClauseStatus{id: want}, detail)
+	}
+	record := func(low CardinalityRun, lowSamples []ServedSample, high CardinalityRun, highSamples []ServedSample) *Cardinality {
+		c := CardinalityRecord(low, lowSamples, high, highSamples)
+		return &c
+	}
+	read("no metric grows", record(low, cardinalitySamples(0), high, cardinalitySamples(0)), ClausePass, "")
+	read("a series labelled by session", record(low, cardinalitySamples(2), high, cardinalitySamples(20)), ClauseFail, "envoy_relay_replies_total")
+	hidden := record(low, cardinalitySamples(2), high, cardinalitySamples(20))
+	for i := range hidden.Metrics {
+		hidden.Metrics[i].Verdict = RowPass
+	}
+	hidden.Verdict = RowPass
+	read("a written verdict that hides the growth", hidden, ClauseFail, "envoy_relay_replies_total")
+
+	read("no series counts", nil, ClauseIncomplete, "cardinalit")
+	read("the second run with no more sessions", record(low, cardinalitySamples(0), CardinalityRun{Phase: "ten-times", LiveSessions: f64(400)}, cardinalitySamples(0)), ClauseIncomplete, "sessions")
+	read("a run with no session count", record(low, cardinalitySamples(0), CardinalityRun{Phase: "ten-times"}, cardinalitySamples(0)), ClauseIncomplete, "sessions")
+	read("a phase whose scrape was not read", record(low, cardinalitySamples(0), high, nil), ClauseIncomplete, "no value")
+}

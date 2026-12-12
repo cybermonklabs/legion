@@ -18,7 +18,10 @@
     "api",
     "census",
     "binding_gauges",
-    "probe"
+    "probe",
+    "minutes",
+    "role_sends",
+    "cardinality"
   ],
   "properties": {
     "schema": { "const": 1 },
@@ -40,7 +43,10 @@
     "api": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/api" }] },
     "census": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/census" }] },
     "binding_gauges": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/binding_gauges" }] },
-    "probe": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/probe" }] }
+    "probe": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/probe" }] },
+    "minutes": { "oneOf": [{ "type": "null" }, { "type": "array", "items": { "$ref": "#/$defs/minute_reading" } }] },
+    "role_sends": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/role_sends" }] },
+    "cardinality": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/cardinality" }] }
   },
   "allOf": [
     {
@@ -118,6 +124,7 @@
         "histogram-count-sum",
         "histogram-bucket",
         "committed-maximum",
+        "presence-backlog-bound",
         "census-committed",
         "census-history",
         "binding-fresh-contribution",
@@ -728,6 +735,100 @@
         "clause": { "$ref": "#/$defs/clause_id" },
         "comparison": { "type": "string", "minLength": 1 },
         "reason": { "type": "string", "minLength": 1 }
+      }
+    },
+    "minute_reading": {
+      "$comment": "One minute window of one per-minute reading of h-v-counters: the messages stored, by family; delivered; refused; delivered again, naks and copies sent again; dead-lettered. The program's value is the served increase over the window summed over the listeners, the harness's the count of its own events in the window from its source, held within 1%.",
+      "type": "object",
+      "required": ["reading", "from", "to", "labels", "source", "program_value", "harness_value", "class", "tolerance", "verdict", "reason"],
+      "properties": {
+        "reading": { "enum": ["stored", "delivered", "refused", "again", "deadletter"] },
+        "from": { "$ref": "#/$defs/time" },
+        "to": { "$ref": "#/$defs/time" },
+        "labels": { "type": "object", "additionalProperties": { "type": "string" } },
+        "source": { "type": "string", "minLength": 1 },
+        "program_value": { "$ref": "#/$defs/nullable_number" },
+        "harness_value": { "$ref": "#/$defs/nullable_number" },
+        "class": { "const": "ordinary-counter" },
+        "tolerance": {
+          "type": "object",
+          "required": ["kind", "value"],
+          "properties": { "kind": { "const": "relative" }, "value": { "type": "number" } }
+        },
+        "verdict": { "$ref": "#/$defs/verdict" },
+        "reason": { "type": ["string", "null"] }
+      }
+    },
+    "role_send_line": {
+      "$comment": "One line `listener role send caller` a listener wrote: its time, the logger's machine id and instance, its path, caller class and caller, and its byte offset in the output it was read from.",
+      "type": "object",
+      "required": ["time", "machine_id", "instance", "path", "caller_class", "caller", "offset"],
+      "properties": {
+        "time": { "$ref": "#/$defs/time" },
+        "machine_id": { "type": "string" },
+        "instance": { "type": "string" },
+        "path": { "type": "string", "minLength": 1 },
+        "caller_class": { "type": "string", "minLength": 1 },
+        "caller": { "type": "string" },
+        "offset": { "$ref": "#/$defs/count" }
+      }
+    },
+    "role_send_match": {
+      "$comment": "One role send the harness made, from its role ledger: when, the listener generation it went to, its path, caller class and caller, the line matched to it, null for none, and its verdict.",
+      "type": "object",
+      "required": ["at", "instance", "path", "caller_class", "caller", "line", "verdict"],
+      "properties": {
+        "at": { "$ref": "#/$defs/time" },
+        "instance": { "type": "string" },
+        "path": { "type": "string" },
+        "caller_class": { "type": "string" },
+        "caller": { "type": "string" },
+        "line": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/role_send_line" }] },
+        "verdict": { "$ref": "#/$defs/verdict" }
+      }
+    },
+    "role_sends": {
+      "$comment": "The role-send log comparison of h-v-traffic: whether every listener output the lines were read from is complete, each role send the harness made with its matched line, each line no send is matched to, and the verdict.",
+      "type": "object",
+      "required": ["log_complete", "sends", "unmatched_lines", "verdict"],
+      "properties": {
+        "log_complete": { "type": "boolean" },
+        "sends": { "type": "array", "items": { "$ref": "#/$defs/role_send_match" } },
+        "unmatched_lines": { "type": "array", "items": { "$ref": "#/$defs/role_send_line" } },
+        "verdict": { "$ref": "#/$defs/verdict" }
+      }
+    },
+    "cardinality_run": {
+      "$comment": "One of the two phases the series counts are read in: its name and the harness's measure of its live sessions.",
+      "type": "object",
+      "required": ["phase", "live_sessions"],
+      "properties": {
+        "phase": { "type": "string", "minLength": 1 },
+        "live_sessions": { "$ref": "#/$defs/nullable_number" }
+      }
+    },
+    "cardinality_metric": {
+      "$comment": "One metric of one program: its count of series, distinct label sets of each sample, in each phase, null where that phase's scrape was not read, and its verdict.",
+      "type": "object",
+      "required": ["program", "metric", "low_series", "high_series", "verdict", "reason"],
+      "properties": {
+        "program": { "type": "string", "minLength": 1 },
+        "metric": { "type": "string", "pattern": "^[a-zA-Z_:][a-zA-Z0-9_:]*$" },
+        "low_series": { "$ref": "#/$defs/nullable_count" },
+        "high_series": { "$ref": "#/$defs/nullable_count" },
+        "verdict": { "$ref": "#/$defs/verdict" },
+        "reason": { "type": ["string", "null"] }
+      }
+    },
+    "cardinality": {
+      "$comment": "The series counts of h-v-traffic at two session cardinalities: the phase with the run's sessions, the phase with ten times them, and each metric's series count in both; no metric may serve more series in the second.",
+      "type": "object",
+      "required": ["low", "high", "metrics", "verdict"],
+      "properties": {
+        "low": { "$ref": "#/$defs/cardinality_run" },
+        "high": { "$ref": "#/$defs/cardinality_run" },
+        "metrics": { "type": "array", "items": { "$ref": "#/$defs/cardinality_metric" } },
+        "verdict": { "$ref": "#/$defs/verdict" }
       }
     },
     "api": {

@@ -15,7 +15,6 @@ package envoyload
 // the reader of each clause that section decides (judge_counters.go, RegisterCountersClauseReader).
 
 import (
-	"bufio"
 	"bytes"
 	"cmp"
 	"encoding/json"
@@ -56,6 +55,9 @@ const (
 	ClassNativeOperationEvent     ComparisonClass = "native-operation-event"
 	ClassOwnHeadJSourceProof      ComparisonClass = "own-head-j-source-proof"
 	ClassNoOutsideCount           ComparisonClass = "no-outside-count"
+	// ClassPresenceBacklogBound is the presence backlog's class: exactly 0 while the stream holds
+	// no deleted message, else at most the owed messages at or above its first sequence.
+	ClassPresenceBacklogBound ComparisonClass = "presence-backlog-bound"
 )
 
 // RowVerdict is a row's verdict (comparison-v1's $defs.verdict).
@@ -131,7 +133,7 @@ func classTolerance(class ComparisonClass) Tolerance {
 		return Tolerance{Kind: ToleranceSeconds, Value: new(timeGaugeTolerance)}
 	case ClassHistogramBucket:
 		return Tolerance{Kind: ToleranceObservations, Value: new(bucketTolerance)}
-	case ClassAckFloorPosition, ClassScriptedMaximum, ClassCensusCommitted, ClassCensusHistory:
+	case ClassAckFloorPosition, ClassScriptedMaximum, ClassCensusCommitted, ClassCensusHistory, ClassPresenceBacklogBound:
 		return Tolerance{Kind: ToleranceExact, Value: new(0.0)}
 	}
 	return Tolerance{Kind: ToleranceRule}
@@ -141,7 +143,7 @@ func classTolerance(class ComparisonClass) Tolerance {
 func knownClass(class ComparisonClass) bool {
 	switch class {
 	case ClassOrdinaryCounter, ClassReceiptEndBound, ClassOpenGaugeBound, ClassTimeGauge, ClassCountGauge, ClassAckFloorPosition,
-		ClassScriptedMaximum, ClassHistogramCountSum, ClassHistogramBucket, ClassCommittedMaximum, ClassNoOutsideCount:
+		ClassScriptedMaximum, ClassHistogramCountSum, ClassHistogramBucket, ClassCommittedMaximum, ClassNoOutsideCount, ClassPresenceBacklogBound:
 		return true
 	}
 	_, owned := classOwners[class]
@@ -286,6 +288,20 @@ func JudgeSeries(ev SeriesEvidence) Judgement {
 			return verdict(RowFail, "%v is above the upper bound %v and 1%%", p, hi)
 		}
 		return verdict(RowPass, "%v lies in [%v, %v], each end within 1%%", p, lo, hi)
+	case ClassPresenceBacklogBound:
+		if ev.Lower == nil || ev.Upper == nil {
+			return verdict(RowIncomplete, "the harness has no stream read to bound the backlog by")
+		}
+		lo, hi := *ev.Lower, *ev.Upper
+		switch {
+		case lo > hi:
+			return verdict(RowIncomplete, "the harness's lower bound %v is above its upper bound %v", lo, hi)
+		case hi == 0 && p != 0:
+			return verdict(RowFail, "%v wait for a presence read where the stream holds no deleted message or no owed message lies at or above its first sequence: none may", p)
+		case p < lo || p > hi:
+			return verdict(RowFail, "%v wait for a presence read, outside [%v, %v], the owed messages at or above the stream's first sequence", p, lo, hi)
+		}
+		return verdict(RowPass, "%v wait for a presence read, in [%v, %v]", p, lo, hi)
 	}
 	if ev.Harness == nil {
 		return verdict(RowIncomplete, "the harness has no value from its source")
@@ -358,7 +374,7 @@ func judgeScriptedMaximum(ev SeriesEvidence, j Judgement) Judgement {
 func valueClass(class ComparisonClass) bool {
 	switch class {
 	case ClassOrdinaryCounter, ClassReceiptEndBound, ClassOpenGaugeBound, ClassTimeGauge, ClassCountGauge,
-		ClassAckFloorPosition, ClassHistogramCountSum, ClassHistogramBucket:
+		ClassAckFloorPosition, ClassHistogramCountSum, ClassHistogramBucket, ClassPresenceBacklogBound:
 		return true
 	}
 	return false
@@ -546,7 +562,7 @@ var seriesInventory = func() []ComparatorRow {
 		l("envoy_session_relay_moves_total", "counter", ClassOrdinaryCounter, FleetSum, srcNoOtherMove).with("kind", "other").clauses("counters.no-move", "probe.moves"),
 		l("envoy_session_delivery_awaiting_receipt", "gauge", ClassCountGauge, FleetSum, srcAwaiting).clauses("counters.awaiting"),
 		l("envoy_session_delivery_owed_oldest_seconds", "gauge", ClassTimeGauge, FleetMaximum, srcOwedAge).clauses("counters.owed-age"),
-		l("envoy_session_delivery_presence_backlog", "gauge", ClassCountGauge, FleetSum, srcPresence),
+		l("envoy_session_delivery_presence_backlog", "gauge", ClassPresenceBacklogBound, FleetSum, srcPresence),
 		l("envoy_registrations_refused_total", "counter", ClassOrdinaryCounter, FleetSum, srcRefusalEvents).clauses("counters.refusal-causes"),
 		l("envoy_sessions_without_consumer", "gauge", ClassCountGauge, FleetSum, srcMissingConsumer).clauses("counters.missing-consumer"),
 		l("envoy_session_consumer_missing_total", "counter", ClassOrdinaryCounter, FleetSum, srcMissingConsumer).clauses("counters.missing-consumer"),
@@ -1088,6 +1104,40 @@ func CensusBacklogValue(read *ConsumerInfoRead) HarnessValue {
 	return v
 }
 
+// PresenceStreamRead is the harness's read of the notification stream at a scrape's time, which
+// the presence backlog is bounded by: when it was read, the stream's first sequence and its
+// num_deleted.
+type PresenceStreamRead struct {
+	At         time.Time `json:"at"`
+	FirstSeq   uint64    `json:"first_seq"`
+	NumDeleted uint64    `json:"num_deleted"`
+}
+
+// PresenceBacklogValue is the harness's bounds of envoy_session_delivery_presence_backlog
+// (docs/architecture.md, "The presence observer"): exactly 0 while read shows the stream holds no
+// deleted message, since every owed message at or above its first sequence is then present and no
+// read waits; otherwise from 0 to the owed messages at or above the first sequence, since each cycle
+// reads at most 256 of them and the rest wait. owed is the stream sequence of each message the
+// transcripts show owed, one for each session it is owed to, an upper bound whether the observer
+// counts reads or messages. A missing read leaves the row incomplete.
+func PresenceBacklogValue(read *PresenceStreamRead, owed []uint64) HarnessValue {
+	v := HarnessValue{Program: cmdListener, Series: "envoy_session_delivery_presence_backlog"}
+	if read == nil {
+		v.Reason = "no read of the stream's first sequence and num_deleted at the scrape's time"
+		return v
+	}
+	upper := 0.0
+	if read.NumDeleted > 0 {
+		for _, seq := range owed {
+			if seq >= read.FirstSeq {
+				upper++
+			}
+		}
+	}
+	v.Lower, v.Upper = new(0.0), new(upper)
+	return v
+}
+
 // The reasons of envoy_service_durable_uncounted_total (docs/architecture.md, "Service durables").
 var floorUncountedReasons = []string{"unread", "bound", "recreated", "other"}
 
@@ -1165,7 +1215,8 @@ func RoleSendValues(sends []RoleSend) ([]HarnessValue, error) {
 const roleSendCallerMessage = "listener role send caller"
 
 // RoleSendLine is one role-send log line a listener wrote: its time, the logger's machine id and
-// instance, and the line's path, caller class and caller.
+// instance, the line's path, caller class and caller, and the byte offset of the line in the output
+// it was read from.
 type RoleSendLine struct {
 	Time        time.Time `json:"time"`
 	MachineID   string    `json:"machine_id"`
@@ -1173,19 +1224,22 @@ type RoleSendLine struct {
 	Path        string    `json:"path"`
 	CallerClass string    `json:"caller_class"`
 	Caller      string    `json:"caller"`
+	Offset      int64     `json:"offset"`
 }
 
 // ParseRoleSendLog reads the role-send lines of a listener's output, one JSON object a line: each
-// line whose msg is the role-send caller line, which must name its path, caller class and caller.
-// Another line is skipped; a role-send line that does not read is an error.
+// line whose msg is the role-send caller line, which must name its path, caller class and caller,
+// with its byte offset in data. Another line is skipped; a role-send line that does not read is an
+// error.
 func ParseRoleSendLog(data []byte) ([]RoleSendLine, error) {
 	var out []RoleSendLine
-	scanner := bufio.NewScanner(bytes.NewReader(data))
-	scanner.Buffer(make([]byte, 0, 64*1024), 1<<20)
-	n := 0
-	for scanner.Scan() {
-		n++
-		text := bytes.TrimSpace(scanner.Bytes())
+	for n, offset := 1, 0; offset < len(data); n++ {
+		end := bytes.IndexByte(data[offset:], '\n')
+		if end < 0 {
+			end = len(data) - offset
+		}
+		text, at := bytes.TrimSpace(data[offset:offset+end]), int64(offset)
+		offset += end + 1
 		if len(text) == 0 || text[0] != '{' {
 			continue
 		}
@@ -1205,41 +1259,295 @@ func ParseRoleSendLog(data []byte) ([]RoleSendLine, error) {
 		if line.Path == "" || line.CallerClass == "" || line.Time.IsZero() {
 			return nil, fmt.Errorf("line %d: a role-send line names no time, path or caller class", n)
 		}
+		line.Offset = at
 		out = append(out, line.RoleSendLine)
-	}
-	if err := scanner.Err(); err != nil {
-		return nil, err
 	}
 	return out, nil
 }
 
-// CompareRoleSendLog holds the listener's role-send lines to the harness's role ledger
-// (COUNTERS.md, H9, "The log line of each role send that names its caller"): each send the harness
-// made has one line of its path, caller class and caller, and each line is of a send the harness
-// made. It answers each send with no line and each line with no send; none is a pass.
-func CompareRoleSendLog(sends []RoleSend, lines []RoleSendLine) []string {
-	type key struct{ path, class, caller string }
-	left := map[key]int{}
-	for _, l := range lines {
-		left[key{l.Path, l.CallerClass, l.Caller}]++
+// names is whether l is the line of send s: its path, caller class and caller, written by the
+// listener generation s was sent to where both name one.
+func (l RoleSendLine) names(s RoleSend) bool {
+	return l.Path == s.Path && l.CallerClass == s.CallerClass && l.Caller == s.Caller && (s.Instance == "" || l.Instance == "" || l.Instance == s.Instance)
+}
+
+// RoleSendMatch is one role send the harness made, with the log line matched to it, nil for none,
+// and its verdict.
+type RoleSendMatch struct {
+	RoleSend
+	Line    *RoleSendLine `json:"line"`
+	Verdict RowVerdict    `json:"verdict"`
+}
+
+// judge is the send's verdict and why it does not pass: incomplete where it names no path or caller
+// class, a fail where no line, or a line of another send, is matched to it.
+func (m RoleSendMatch) judge() (RowVerdict, string) {
+	switch {
+	case m.Path == "" || m.CallerClass == "":
+		return RowIncomplete, fmt.Sprintf("the role send of caller %q names no path or caller class", m.Caller)
+	case m.Line == nil:
+		return RowFail, fmt.Sprintf("the role send of caller %q (%s) by path %s has no log line naming it", m.Caller, m.CallerClass, m.Path)
+	case !m.Line.names(m.RoleSend):
+		return RowFail, fmt.Sprintf("the role send of caller %q (%s) by path %s is matched to the line of caller %q (%s) by path %s at offset %d of %s",
+			m.Caller, m.CallerClass, m.Path, m.Line.Caller, m.Line.CallerClass, m.Line.Path, m.Line.Offset, m.Line.Instance)
 	}
-	var problems []string
+	return RowPass, ""
+}
+
+// RoleSendLog is comparison.role_sends, the listeners' role-send lines held to the harness's role
+// ledger (COUNTERS.md, H9, "The log line of each role send that names its caller"): whether every
+// listener output the lines were read from is complete, each send the harness made with its matched
+// line, each line no send is matched to, and the verdict.
+type RoleSendLog struct {
+	LogComplete    bool            `json:"log_complete"`
+	Sends          []RoleSendMatch `json:"sends"`
+	UnmatchedLines []RoleSendLine  `json:"unmatched_lines"`
+	Verdict        RowVerdict      `json:"verdict"`
+}
+
+// RoleSendLogRecord matches each role send the harness made to one line of lines, in order, and
+// judges the comparison; logComplete is whether every listener output the lines were read from is
+// complete.
+func RoleSendLogRecord(sends []RoleSend, lines []RoleSendLine, logComplete bool) RoleSendLog {
+	used := make([]bool, len(lines))
+	log := RoleSendLog{LogComplete: logComplete, Sends: make([]RoleSendMatch, 0, len(sends)), UnmatchedLines: []RoleSendLine{}}
 	for _, s := range sends {
-		k := key{s.Path, s.CallerClass, s.Caller}
-		if left[k] == 0 {
-			problems = append(problems, fmt.Sprintf("the role send of caller %q (%s) by path %s has no log line naming it", s.Caller, s.CallerClass, s.Path))
-			continue
+		m := RoleSendMatch{RoleSend: s}
+		for i, l := range lines {
+			if !used[i] && l.names(s) {
+				used[i], m.Line = true, new(l)
+				break
+			}
 		}
-		left[k]--
+		m.Verdict, _ = m.judge()
+		log.Sends = append(log.Sends, m)
 	}
-	for _, k := range slices.SortedFunc(maps.Keys(left), func(a, b key) int {
+	for i, l := range lines {
+		if !used[i] {
+			log.UnmatchedLines = append(log.UnmatchedLines, l)
+		}
+	}
+	log.Verdict, _ = log.judge()
+	return log
+}
+
+// judge is the comparison's verdict from its sends and lines, and why it does not pass:
+// incomplete where an output the lines came from is incomplete, since a missing line is then no
+// evidence, or where it holds no send; else the worst of its sends, and a fail for each line no
+// send is matched to.
+func (l RoleSendLog) judge() (RowVerdict, []string) {
+	if !l.LogComplete {
+		return RowIncomplete, []string{"a listener output the role-send lines were read from is incomplete, so a missing line is no evidence"}
+	}
+	if len(l.Sends) == 0 {
+		return RowIncomplete, []string{"the record holds no role send the harness made"}
+	}
+	verdict, problems := RowPass, []string(nil)
+	worse := func(v RowVerdict, problem string) {
+		if v == RowPass {
+			return
+		}
+		if v == RowFail || verdict == RowPass {
+			verdict = v
+		}
+		problems = append(problems, problem)
+	}
+	for _, m := range l.Sends {
+		worse(m.judge())
+	}
+	type key struct{ path, class, caller string }
+	unmatched := map[key]int{}
+	for _, line := range l.UnmatchedLines {
+		unmatched[key{line.Path, line.CallerClass, line.Caller}]++
+	}
+	for _, k := range slices.SortedFunc(maps.Keys(unmatched), func(a, b key) int {
 		return cmp.Or(cmp.Compare(a.path, b.path), cmp.Compare(a.class, b.class), cmp.Compare(a.caller, b.caller))
 	}) {
-		if n := left[k]; n > 0 {
-			problems = append(problems, fmt.Sprintf("%d log line(s) name caller %q (%s) by path %s, of which the harness made no send", n, k.caller, k.class, k.path))
-		}
+		worse(RowFail, fmt.Sprintf("%d log line(s) name caller %q (%s) by path %s, of which the harness made no send", unmatched[k], k.caller, k.class, k.path))
 	}
+	return verdict, problems
+}
+
+// CompareRoleSendLog holds the listener's role-send lines to the harness's role ledger, every
+// output read whole: each send the harness made has one line of its path, caller class and caller,
+// and each line is of a send the harness made. It answers why the comparison does not pass, none
+// where it passes.
+func CompareRoleSendLog(sends []RoleSend, lines []RoleSendLine) []string {
+	_, problems := RoleSendLogRecord(sends, lines, true).judge()
 	return problems
+}
+
+// minuteReadings are the per-minute readings of h-v-counters (Verification, h-v-counters; COUNTERS.md,
+// "The comparison record"), each with the clause it decides, the served series whose increase over
+// a minute it reads, summed over the listeners, and the harness's source: the messages stored, by
+// family; delivered; refused; delivered again, naks and copies sent again; and dead-lettered.
+var minuteReadings = []minuteReadingSpec{
+	{"stored", "counters.minute-stored", "envoy_stream_messages_stored_total{family}", "the independent ordered stream consumer's messages stored in the window, by family"},
+	{"delivered", "counters.minute-delivered", `envoy_session_delivery_outcomes_total{outcome="received"}`, "the harness's ordinary receipts in the window (H10, the split; receipts.go)"},
+	{"refused", "counters.minute-refused", `envoy_session_delivery_outcomes_total{outcome="refused"}`, "the refusals the harness made in the window, with their HTTP answers"},
+	{"again", "counters.minute-again", `envoy_session_delivery_outcomes_total{outcome=~"nak|redelivered"}`, "the transcripts' naks and copies sent again in the window"},
+	{"deadletter", "counters.minute-deadletter", `envoy_session_delivery_outcomes_total{outcome="dead_letter"}`, "the dead letters the harness made in the window"},
+}
+
+// minuteReadingSpec is one per-minute reading: its name, its clause, the served series it reads and
+// the harness's source.
+type minuteReadingSpec struct{ reading, clause, served, source string }
+
+// minuteReadingIndex is reading's index in minuteReadings, -1 for none.
+func minuteReadingIndex(reading string) int {
+	return slices.IndexFunc(minuteReadings, func(r minuteReadingSpec) bool { return r.reading == reading })
+}
+
+// MinuteReading is one minute window of one per-minute reading of h-v-counters
+// (comparison.minutes[]): the reading, the window's start and end, the labels (a stored reading's
+// family), the harness's source, the served increase over the window summed over the listeners,
+// the harness's count of its own events in the window, the class and tolerance, and the verdict.
+type MinuteReading struct {
+	Reading      string            `json:"reading"`
+	From         time.Time         `json:"from"`
+	To           time.Time         `json:"to"`
+	Labels       map[string]string `json:"labels"`
+	Source       string            `json:"source"`
+	ProgramValue *float64          `json:"program_value"`
+	HarnessValue *float64          `json:"harness_value"`
+	Class        ComparisonClass   `json:"class"`
+	Tolerance    Tolerance         `json:"tolerance"`
+	Verdict      RowVerdict        `json:"verdict"`
+	Reason       *string           `json:"reason"`
+}
+
+// NewMinuteReading is reading's window from from to to, with labels, the served increase program
+// and the harness's count harness, judged as an ordinary counter: within 1%.
+func NewMinuteReading(reading string, from, to time.Time, labels map[string]string, program, harness *float64) MinuteReading {
+	m := MinuteReading{Reading: reading, From: from, To: to, Labels: nonNilMap(maps.Clone(labels)), ProgramValue: program, HarnessValue: harness,
+		Class: ClassOrdinaryCounter, Tolerance: classTolerance(ClassOrdinaryCounter)}
+	if i := minuteReadingIndex(reading); i >= 0 {
+		m.Source = minuteReadings[i].source
+	}
+	verdict, reason := m.judge()
+	m.Verdict, m.Reason = verdict, new(reason)
+	return m
+}
+
+// judge is the window's verdict from its values and why: incomplete for no known reading, a window
+// that ends at or before it starts, or a value missing; else the served increase within 1% of the
+// harness's count.
+func (m MinuteReading) judge() (RowVerdict, string) {
+	switch {
+	case minuteReadingIndex(m.Reading) < 0:
+		return RowIncomplete, fmt.Sprintf("no per-minute reading %q", m.Reading)
+	case !m.To.After(m.From):
+		return RowIncomplete, "the window ends at or before it starts"
+	}
+	j := JudgeSeries(SeriesEvidence{Class: ClassOrdinaryCounter, Program: m.ProgramValue, Harness: m.HarnessValue})
+	return j.Verdict, j.Reason
+}
+
+func (m MinuteReading) name() string {
+	return fmt.Sprintf("the %s minute from %s%s", m.Reading, m.From.Format(time.RFC3339), seriesName("", m.Labels))
+}
+
+// CardinalityRun is one of the two phases the series counts are read in: its name and its live
+// sessions, the harness's measure of the phase.
+type CardinalityRun struct {
+	Phase        string   `json:"phase"`
+	LiveSessions *float64 `json:"live_sessions"`
+}
+
+// CardinalityMetric is one metric of one program with its series count in each phase, nil where
+// that phase's scrape was not read, and its verdict.
+type CardinalityMetric struct {
+	Program    string     `json:"program"`
+	Metric     string     `json:"metric"`
+	LowSeries  *int       `json:"low_series"`
+	HighSeries *int       `json:"high_series"`
+	Verdict    RowVerdict `json:"verdict"`
+	Reason     *string    `json:"reason"`
+}
+
+// judge is the metric's verdict from its counts and why: incomplete where a phase's count is
+// missing, a fail where it serves more series with more sessions.
+func (m CardinalityMetric) judge(low, high CardinalityRun) (RowVerdict, string) {
+	switch {
+	case m.LowSeries == nil || m.HighSeries == nil:
+		return RowIncomplete, fmt.Sprintf("%s of %s: a phase's series count has no value", m.Metric, m.Program)
+	case *m.HighSeries > *m.LowSeries:
+		return RowFail, fmt.Sprintf("%s of %s serves %d series in %s and %d in %s, which ran more sessions", m.Metric, m.Program, *m.LowSeries, low.Phase, *m.HighSeries, high.Phase)
+	}
+	return RowPass, fmt.Sprintf("%s of %s serves %d series in %s and %d in %s", m.Metric, m.Program, *m.LowSeries, low.Phase, *m.HighSeries, high.Phase)
+}
+
+// Cardinality is comparison.cardinality (Verification, h-v-traffic: "no metric's series count grows
+// with the live sessions"): the phase with the run's session count and the phase with ten times it,
+// each metric's series count in both, and the verdict.
+type Cardinality struct {
+	Low     CardinalityRun      `json:"low"`
+	High    CardinalityRun      `json:"high"`
+	Metrics []CardinalityMetric `json:"metrics"`
+	Verdict RowVerdict          `json:"verdict"`
+}
+
+// CardinalityRecord counts each metric's series, its distinct samples of each label set, of each
+// program in the two phases' scrapes, a metric a phase did not serve at 0 there, and judges them.
+// A phase whose scrape was not read has nil samples, and every count of it is missing.
+func CardinalityRecord(low CardinalityRun, lowSamples []ServedSample, high CardinalityRun, highSamples []ServedSample) Cardinality {
+	type metric struct{ program, name string }
+	count := func(samples []ServedSample) map[metric]map[string]bool {
+		out := map[metric]map[string]bool{}
+		for _, s := range samples {
+			m := metric{s.Program, histogramFamily(s.Series, s.Type)}
+			if out[m] == nil {
+				out[m] = map[string]bool{}
+			}
+			out[m][seriesName(s.Series, s.Labels)] = true
+		}
+		return out
+	}
+	lows, highs := count(lowSamples), count(highSamples)
+	union := maps.Clone(lows)
+	maps.Copy(union, highs)
+	metrics := slices.SortedFunc(maps.Keys(union), func(a, b metric) int { return cmp.Or(cmp.Compare(a.program, b.program), cmp.Compare(a.name, b.name)) })
+	c := Cardinality{Low: low, High: high, Metrics: make([]CardinalityMetric, 0, len(metrics))}
+	for _, m := range metrics {
+		row := CardinalityMetric{Program: m.program, Metric: m.name}
+		if lowSamples != nil {
+			row.LowSeries = new(len(lows[m]))
+		}
+		if highSamples != nil {
+			row.HighSeries = new(len(highs[m]))
+		}
+		verdict, reason := row.judge(low, high)
+		row.Verdict, row.Reason = verdict, new(reason)
+		c.Metrics = append(c.Metrics, row)
+	}
+	c.Verdict, _ = c.judge()
+	return c
+}
+
+// judge is the series counts' verdict and why they do not pass: incomplete where a phase names no
+// live sessions, or the second ran no more sessions than the first, so no growth can show, or where
+// no metric is counted; else the worst of its metrics, each judged from its counts.
+func (c Cardinality) judge() (RowVerdict, []string) {
+	switch {
+	case c.Low.LiveSessions == nil || c.High.LiveSessions == nil:
+		return RowIncomplete, []string{"a phase of the series counts names no live sessions"}
+	case *c.High.LiveSessions <= *c.Low.LiveSessions:
+		return RowIncomplete, []string{fmt.Sprintf("%s ran %v live sessions, no more than %s's %v", c.High.Phase, *c.High.LiveSessions, c.Low.Phase, *c.Low.LiveSessions)}
+	case len(c.Metrics) == 0:
+		return RowIncomplete, []string{"no metric is counted"}
+	}
+	verdict, problems := RowPass, []string(nil)
+	for _, m := range c.Metrics {
+		v, reason := m.judge(c.Low, c.High)
+		if v == RowPass {
+			continue
+		}
+		if v == RowFail || verdict == RowPass {
+			verdict = v
+		}
+		problems = append(problems, reason)
+	}
+	return verdict, problems
 }
 
 // ScriptedMessage is one message of the scripted set of h-v-recipients: its family, the subject it
@@ -1334,7 +1642,8 @@ type NotAvailableRow struct {
 
 // ComparisonRecord is comparison in results.json (testdata/comparison-v1.schema.json). The
 // sections other files of side B own are kept as their JSON, null where the run makes no such
-// comparison.
+// comparison; the per-minute readings, the role-send log comparison and the series counts at two
+// cardinalities are this file's, nil where the run makes no such comparison.
 type ComparisonRecord struct {
 	Schema         int               `json:"schema"`
 	Checks         []string          `json:"checks"`
@@ -1350,6 +1659,9 @@ type ComparisonRecord struct {
 	Census         json.RawMessage   `json:"census"`
 	BindingGauges  json.RawMessage   `json:"binding_gauges"`
 	Probe          json.RawMessage   `json:"probe"`
+	Minutes        []MinuteReading   `json:"minutes"`
+	RoleSends      *RoleSendLog      `json:"role_sends"`
+	Cardinality    *Cardinality      `json:"cardinality"`
 }
 
 // comparisonSchema is the version of comparison-v1.
@@ -1417,6 +1729,11 @@ func ParseComparison(ext ExtensionObject) (*ComparisonRecord, error) {
 	}
 	for _, row := range c.Series {
 		problems = append(problems, seriesRowProblems(row)...)
+	}
+	for _, m := range c.Minutes {
+		if minuteReadingIndex(m.Reading) < 0 || m.Class != ClassOrdinaryCounter {
+			problems = append(problems, fmt.Errorf("a minute window of the reading %q and the class %q, not a per-minute reading of the class %s", m.Reading, m.Class, ClassOrdinaryCounter))
+		}
 	}
 	if len(problems) > 0 {
 		return nil, fmt.Errorf("the comparison is refused: %w", errors.Join(problems...))

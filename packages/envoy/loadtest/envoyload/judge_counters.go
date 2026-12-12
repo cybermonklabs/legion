@@ -71,11 +71,6 @@ var countersClauseOwners = map[string]string{
 	"events.bind-records":         "binding.go, from comparison.binding",
 	"events.unrelayed-population": "r7_evidence.go and binding.go, from comparison.never_relayed",
 	"counters.forget-case":        "receipts.go, from comparison.receipts (the forget case's relay)",
-	"counters.minute-stored":      "no field of comparison-v1 holds the per-minute readings",
-	"counters.minute-delivered":   "no field of comparison-v1 holds the per-minute readings",
-	"counters.minute-refused":     "no field of comparison-v1 holds the per-minute readings",
-	"counters.minute-again":       "no field of comparison-v1 holds the per-minute readings",
-	"counters.minute-deadletter":  "no field of comparison-v1 holds the per-minute readings",
 	"counters.api-source-proof":   "api_proof.go, from comparison.api.proof",
 	"recipients.eligibility":      "census_compare.go, from comparison.census",
 	"recipients.full-erasure":     "census_compare.go, from comparison.census",
@@ -86,8 +81,6 @@ var countersClauseOwners = map[string]string{
 	"api-accounting.completeness": "api_proof.go, from comparison.api.proof",
 	"api-accounting.controls":     "api_proof.go, from comparison.api.proof",
 	"api-accounting.artifacts":    "api_proof.go, from comparison.api.proof",
-	"traffic.role-caller-log":     "no field of comparison-v1 holds the role-send log comparison (CompareRoleSendLog)",
-	"traffic.cardinality":         "no field of comparison-v1 holds the series counts at the two session cardinalities",
 	"traffic.api-attribution":     "api_compare.go, from comparison.api (denial attributions)",
 	"traffic.api-source-proof":    "api_proof.go, from comparison.api.proof",
 	"traffic.next-excluded":       "api_compare.go, from comparison.api (the excluded NEXT and publishes)",
@@ -157,6 +150,64 @@ func init() {
 	for _, kind := range countersCopyKinds {
 		RegisterCopyKind(kind, bindingCopy(kind))
 	}
+	for _, r := range minuteReadings {
+		RegisterCountersClauseReader(r.clause, minuteReader(r.reading))
+	}
+	RegisterCountersClauseReader("traffic.role-caller-log", readRoleSendLog)
+	RegisterCountersClauseReader("traffic.cardinality", readCardinality)
+}
+
+// minuteReader reads the per-minute clause of reading from comparison.minutes: each window of the
+// reading judged again from its values, the worst of them; incomplete where the record holds no
+// minute windows or none of the reading.
+func minuteReader(reading string) CountersClauseReader {
+	return func(rec *ComparisonRecord) ClauseVerdict {
+		if rec.Minutes == nil {
+			return ClauseVerdict{Status: ClauseIncomplete, Detail: "the record holds no per-minute readings: comparison.minutes is null"}
+		}
+		var parts []ClauseVerdict
+		for _, m := range rec.Minutes {
+			if m.Reading != reading {
+				continue
+			}
+			verdict, reason := m.judge()
+			status, _ := rowStatus(verdict)
+			parts = append(parts, ClauseVerdict{Status: status, Detail: m.name() + ": " + reason})
+		}
+		if len(parts) == 0 {
+			return ClauseVerdict{Status: ClauseIncomplete, Detail: fmt.Sprintf("the record holds no per-minute window of the %s reading", reading)}
+		}
+		return worstVerdict("", parts)
+	}
+}
+
+// readRoleSendLog reads traffic.role-caller-log from comparison.role_sends, judged again from its
+// sends and lines.
+func readRoleSendLog(rec *ComparisonRecord) ClauseVerdict {
+	if rec.RoleSends == nil {
+		return ClauseVerdict{Status: ClauseIncomplete, Detail: "the record holds no role-send log comparison: comparison.role_sends is null"}
+	}
+	verdict, problems := rec.RoleSends.judge()
+	status, _ := rowStatus(verdict)
+	if status == ClausePass {
+		return ClauseVerdict{Status: status, Detail: fmt.Sprintf("each of the %d role sends has its log line, and no line is without a send", len(rec.RoleSends.Sends))}
+	}
+	return ClauseVerdict{Status: status, Detail: joinIssues(problems)}
+}
+
+// readCardinality reads traffic.cardinality from comparison.cardinality, judged again from its
+// session and series counts.
+func readCardinality(rec *ComparisonRecord) ClauseVerdict {
+	c := rec.Cardinality
+	if c == nil {
+		return ClauseVerdict{Status: ClauseIncomplete, Detail: "the record holds no series counts at two session cardinalities: comparison.cardinality is null"}
+	}
+	verdict, problems := c.judge()
+	status, _ := rowStatus(verdict)
+	if status == ClausePass {
+		return ClauseVerdict{Status: status, Detail: fmt.Sprintf("none of the %d metrics serves more series in %s than in %s", len(c.Metrics), c.High.Phase, c.Low.Phase)}
+	}
+	return ClauseVerdict{Status: status, Detail: joinIssues(problems)}
 }
 
 // judgeCountersCheck is the judge of side B's clauses of check. A record whose comparison is

@@ -682,3 +682,169 @@ func TestTheScriptedSetStoresAMessageInEveryFamily(t *testing.T) {
 		t.Errorf("stored messages with no message of the other family read %v", err)
 	}
 }
+
+// recordFieldsT0 is the start of the minute windows of the record-field tests.
+var recordFieldsT0 = time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
+
+// roleSendTestLine is a role-send line of instance m0a at offset, as ParseRoleSendLog reads one.
+func roleSendTestLine(offset int64, path, class, caller string) RoleSendLine {
+	return RoleSendLine{Time: recordFieldsT0.Add(time.Duration(offset) * time.Millisecond), MachineID: "machine-0", Instance: "m0a", Path: path, CallerClass: class, Caller: caller, Offset: offset}
+}
+
+// cardinalitySamples are the samples of one phase: n series of a metric labelled by session, and the
+// fixed delivery outcomes.
+func cardinalitySamples(sessionLabelled int) []ServedSample {
+	var out []ServedSample
+	for _, outcome := range []string{"sent", "received", "done"} {
+		out = append(out, ServedSample{Program: cmdListener, InstanceID: "m0a", Series: "envoy_session_delivery_outcomes_total", Type: "counter",
+			Labels: map[string]string{"outcome": outcome}, Value: 1})
+	}
+	for i := range sessionLabelled {
+		out = append(out, ServedSample{Program: cmdListener, InstanceID: "m0a", Series: "envoy_relay_replies_total", Type: "counter",
+			Labels: map[string]string{"word": "received", "session": fmt.Sprint(i)}, Value: 1})
+	}
+	return out
+}
+
+// recordWithFields is a comparison record with a minute window, a role-send log and the series
+// counts at two cardinalities.
+func recordWithFields(t *testing.T) ExtensionObject {
+	t.Helper()
+	rec := NewComparisonRecord([]string{"h-v-events"}, []string{"core", "counters"}, false)
+	rec.Minutes = []MinuteReading{
+		NewMinuteReading("stored", recordFieldsT0, recordFieldsT0.Add(time.Minute), map[string]string{"family": "agent"}, f64(120), f64(120)),
+		NewMinuteReading("again", recordFieldsT0, recordFieldsT0.Add(time.Minute), nil, f64(4), nil),
+	}
+	log := RoleSendLogRecord(
+		[]RoleSend{{At: recordFieldsT0, Instance: "m0a", Path: "publish", CallerClass: "shared_token", Caller: "cap-role-sender"}},
+		[]RoleSendLine{roleSendTestLine(10, "publish", "shared_token", "cap-role-sender"), roleSendTestLine(20, "publish", "session", "stray")}, true)
+	rec.RoleSends = &log
+	card := CardinalityRecord(CardinalityRun{Phase: "one-times", LiveSessions: f64(400)}, cardinalitySamples(2),
+		CardinalityRun{Phase: "ten-times", LiveSessions: f64(4000)}, cardinalitySamples(20))
+	rec.Cardinality = &card
+	ext, err := rec.Extension()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ext
+}
+
+// changedRecord is a deep copy of ext with change made to its JSON form.
+func changedRecord(t *testing.T, ext ExtensionObject, change func(m map[string]any)) map[string]any {
+	t.Helper()
+	data, err := json.Marshal(ext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(data, &m); err != nil {
+		t.Fatal(err)
+	}
+	change(m)
+	return m
+}
+
+// The comparison record holds the per-minute readings, the role-send log comparison and the series
+// counts at two session cardinalities, each null where a run makes no such comparison: a record
+// with each validates against comparison-v1 and reads back whole; a record that leaves one out, or
+// gives one of its fields another type, does not validate.
+func TestTheComparisonRecordHoldsTheMinuteRoleSendAndCardinalityFields(t *testing.T) {
+	t.Parallel()
+	ext := recordWithFields(t)
+	if err := comparisonSchemaError(t, "", ext); err != nil {
+		t.Fatalf("the record with its fields violates comparison-v1: %v", err)
+	}
+	empty, err := NewComparisonRecord([]string{"h-v-events"}, []string{"core", "counters"}, false).Extension()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := comparisonSchemaError(t, "", empty); err != nil {
+		t.Fatalf("a record with no such comparison violates comparison-v1: %v", err)
+	}
+	for _, field := range []string{"minutes", "role_sends", "cardinality"} {
+		if v, ok := empty[field]; !ok || v != nil {
+			t.Errorf("a record with no such comparison writes %s as %v, not null", field, v)
+		}
+	}
+	rec, err := ParseComparison(ext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.Minutes) != 2 || rec.RoleSends == nil || len(rec.RoleSends.Sends) != 1 || rec.RoleSends.Sends[0].Line == nil ||
+		len(rec.RoleSends.UnmatchedLines) != 1 || rec.Cardinality == nil || len(rec.Cardinality.Metrics) != 2 {
+		t.Errorf("the record reads back as %+v", rec)
+	}
+	for _, row := range []struct {
+		name   string
+		change func(m map[string]any)
+	}{
+		{"no minutes", func(m map[string]any) { delete(m, "minutes") }},
+		{"no role-send log", func(m map[string]any) { delete(m, "role_sends") }},
+		{"no cardinality", func(m map[string]any) { delete(m, "cardinality") }},
+		{"a minute's served value as a string", func(m map[string]any) {
+			m["minutes"].([]any)[0].(map[string]any)["program_value"] = "120"
+		}},
+		{"a minute window of no reading", func(m map[string]any) { m["minutes"].([]any)[0].(map[string]any)["reading"] = "copied" }},
+		{"a minute window with no end", func(m map[string]any) { delete(m["minutes"].([]any)[0].(map[string]any), "to") }},
+		{"a send's line as a string", func(m map[string]any) {
+			m["role_sends"].(map[string]any)["sends"].([]any)[0].(map[string]any)["line"] = "listener role send caller"
+		}},
+		{"a line with no caller class", func(m map[string]any) {
+			delete(m["role_sends"].(map[string]any)["unmatched_lines"].([]any)[0].(map[string]any), "caller_class")
+		}},
+		{"a role-send log with no completeness", func(m map[string]any) { delete(m["role_sends"].(map[string]any), "log_complete") }},
+		{"a fractional series count", func(m map[string]any) {
+			m["cardinality"].(map[string]any)["metrics"].([]any)[0].(map[string]any)["high_series"] = 1.5
+		}},
+		{"a run of no session count", func(m map[string]any) {
+			delete(m["cardinality"].(map[string]any)["high"].(map[string]any), "live_sessions")
+		}},
+	} {
+		if err := comparisonSchemaError(t, "", changedRecord(t, ext, row.change)); err == nil {
+			t.Errorf("a record with %s validates", row.name)
+		}
+	}
+}
+
+// The presence backlog is exactly 0 while the harness's stream read shows no deleted message;
+// otherwise it is at most the owed messages at or above the stream's first sequence, since up to
+// 256 wait for each cycle's reads. A missing stream read is incomplete.
+func TestThePresenceBacklogIsZeroWithoutDeletesAndBoundedByTheOwedMessages(t *testing.T) {
+	t.Parallel()
+	owed := []uint64{3, 8, 9, 10, 10, 12}
+	at := recordFieldsT0
+	rows := []struct {
+		name   string
+		read   *PresenceStreamRead
+		served float64
+		want   RowVerdict
+	}{
+		{"no deleted message, none waiting", &PresenceStreamRead{At: at, FirstSeq: 5, NumDeleted: 0}, 0, RowPass},
+		{"no deleted message, one served waiting", &PresenceStreamRead{At: at, FirstSeq: 5, NumDeleted: 0}, 1, RowFail},
+		{"deleted messages, every owed message above the first waiting", &PresenceStreamRead{At: at, FirstSeq: 5, NumDeleted: 2}, 5, RowPass},
+		{"deleted messages, more waiting than are owed above the first", &PresenceStreamRead{At: at, FirstSeq: 5, NumDeleted: 2}, 6, RowFail},
+		{"deleted messages, none waiting", &PresenceStreamRead{At: at, FirstSeq: 5, NumDeleted: 2}, 0, RowPass},
+		{"deleted messages, the owed below the first not waiting", &PresenceStreamRead{At: at, FirstSeq: 10, NumDeleted: 2}, 4, RowFail},
+		{"no stream read", nil, 0, RowIncomplete},
+	}
+	for _, row := range rows {
+		got, err := CompareSeries([]ServedSample{
+			{Program: cmdListener, InstanceID: "m0a", Series: "envoy_session_delivery_presence_backlog", Type: "gauge", Value: row.served},
+		}, nil, []HarnessValue{PresenceBacklogValue(row.read, owed)})
+		if err != nil || len(got) != 1 {
+			t.Fatalf("%s: %d rows (%v)", row.name, len(got), err)
+		}
+		r := got[0]
+		if r.Class != ClassPresenceBacklogBound || r.Verdict != row.want {
+			t.Errorf("%s: reads %s %s (%s), want %s", row.name, r.Class, r.Verdict, deref(r.Reason), row.want)
+		}
+		if row.read != nil {
+			if v, reason := r.rejudge(); v != row.want {
+				t.Errorf("%s: the judge reads the row again as %s (%s)", row.name, v, reason)
+			}
+			if err := comparisonSchemaError(t, "#/$defs/series_row", r); err != nil {
+				t.Errorf("%s: the row violates comparison-v1: %v", row.name, err)
+			}
+		}
+	}
+}

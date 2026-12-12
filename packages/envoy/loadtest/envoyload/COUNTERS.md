@@ -172,6 +172,7 @@ A gauge is also exercised when any of the driver's 10-second scrapes reads it ab
 | `time-gauge` (times and ages) | within 2 s, at its 10-second sample |
 | `count-gauge` (frames waiting for a receipt; H10C's live-session and role counts of fresh contributing processes) | within 1% |
 | `ack-floor-position` | equal to the independent consumer-info floor at the same settle point |
+| `presence-backlog-bound` | `envoy_session_delivery_presence_backlog`: exactly 0 while the harness's stream read at the scrape's time shows no deleted message (`num_deleted` 0); otherwise from 0 to the owed messages at or above the stream's first sequence, since the presence observer reads at most 256 of them each cycle and the rest wait ("The presence observer" of `docs/architecture.md`); a missing stream read is incomplete |
 | `scripted-maximum` | exactly the scripted maximum, read within 30 s of its scripted observation, while it is still inside `maxWindowBuild`'s two-minute window, and before the profile phase starts; an expired final scrape never stands in |
 | `histogram-count-sum` | count and sum each within 1% |
 | `histogram-bucket` | each bucket within 1 observation |
@@ -1249,6 +1250,13 @@ The three schemas refer to each other by their `$id` (`urn:envoyload:comparison-
 - **No native proof is missing.**
   An API proof record has all ten cases and both counts-off rows, each executed and not skipped; an original (`mode: normal`) has every case passed, exit code 0, a complete export and no control; a control names one of the thirty identities with its fixed owning case and expected clause.
 
+- **The per-minute readings, the role-send log and the series counts are judged again from their values.**
+  `minutes`, `role_sends` and `cardinality` are null where the run makes no such comparison: the per-minute readings are `h-v-counters`' 15-minute run's, and the role-send log and the series counts `runs/h-v-traffic.yaml`'s.
+  The judge decides `counters.minute-stored`, `counters.minute-delivered`, `counters.minute-refused`, `counters.minute-again` and `counters.minute-deadletter` from the minute windows of their reading, `traffic.role-caller-log` from `role_sends` and `traffic.cardinality` from `cardinality`, never from a verdict the record wrote: each passes where every row passes, fails on a failed row, and is incomplete where its field is null, holds no row, or a row lacks a value.
+  A minute window's served value is the increase over the window, summed over the listeners, of the reading's series: `envoy_stream_messages_stored_total{family}` for `stored`, and `envoy_session_delivery_outcomes_total` with `outcome` `received` for `delivered`, `refused` for `refused`, `nak` and `redelivered` for `again`, and `dead_letter` for `deadletter`; the harness's count is its own events of the window; the two agree within 1%.
+  A role send fails where no line, or the line of another send, is matched to it, and a line no send is matched to fails; with `log_complete` false a missing line is no evidence, and the comparison is incomplete.
+  A metric fails where it serves more series, distinct label sets of each sample, in the phase with ten times the sessions; a phase with no session count, or a second phase with no more sessions than the first, is incomplete.
+
 | Section | What it holds | Writers |
 | --- | --- | --- |
 | `checks`, `observers`, `before_counters` | the side B checks the record serves, the observers that ran (`counters` among them), and whether the build predates the delivery change | `compare.go` |
@@ -1262,6 +1270,9 @@ The three schemas refer to each other by their `$id` (`urn:envoyload:comparison-
 | `census` | the authoritative committed records, each program's observations, per-identity completion, segments and resets | `census_evidence.go`, `census_compare.go`, `settle.go` |
 | `binding_gauges` | each process generation's positive evidence, results that refresh nothing, metric-clock moves, expected and served contributions, and the unchanged checks | `binding_gauges.go`, `binding_gauge_cases.go` |
 | `probe` | the pacer's generations and moves, and the stops P1 to P5 | `probe_clock.go`, `probe_control.go` |
+| `minutes` | each minute window of each per-minute reading: the reading, the window, the labels, the served increase, the harness's count, the class, tolerance and verdict | `compare.go` |
+| `role_sends` | whether every listener output was read whole, each role send the harness made with its matched log line or none, and each line no send is matched to | `compare.go` |
+| `cardinality` | the two phases with their live sessions, and each program's metric with its series count in each | `compare.go` |
 
 ### Stable field paths
 
@@ -1297,6 +1308,12 @@ Downstream readings of the move excess, of the moves and of the API attribution,
 - `comparison.census.authoritative[].baseline_sequence`, `.baseline_written_at`, `.committed_uncounted`, `.nonce`, `comparison.census.segments[].start`, `.uncounted_max`, `.unknown_history_before`, `comparison.census.resets[]`
 
 - `comparison.binding_gauges.processes[].expected[]`, `.samples[]`
+
+- `comparison.minutes[].reading`, `.from`, `.to`, `.labels`, `.program_value`, `.harness_value`, `.verdict`
+
+- `comparison.role_sends.log_complete`, `.sends[].path`, `.sends[].caller_class`, `.sends[].caller`, `.sends[].line`, `.sends[].verdict`, `.unmatched_lines[]`, `.verdict`
+
+- `comparison.cardinality.low.phase`, `.low.live_sessions`, `.high.phase`, `.high.live_sessions`, `.metrics[].program`, `.metrics[].metric`, `.metrics[].low_series`, `.metrics[].high_series`, `.metrics[].verdict`
 
 - In an API proof record: `source_commit`, `mode`, `cases.J1` to `cases.J10` `.verdict`, `counts_off.J5`, `counts_off.J6`, `binaries[]`, `control.id`, `control.matched`, `verdict`
 
