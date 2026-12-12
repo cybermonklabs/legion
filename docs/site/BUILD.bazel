@@ -77,12 +77,13 @@ step_test(
     ],
 )
 
-# The six commands docs/site/scripts/build-binaries.sh builds with the host go, as their sources
+# The seven commands docs/site/scripts/build-binaries.sh builds with the host go, as their sources
 # (bazel/go:srcs.bzl): :build never runs a binary Bazel built, so Bazel compiles none of them.
 go_srcs(
     name = "commands_go_srcs",
     deps = [
         "//packages/daemon/cmd/legion",
+        "//packages/daemon/cmd/legiond",
         "//packages/envoy/cmd/cipher",
         "//packages/envoy/cmd/cipher-helper",
         "//packages/envoy/cmd/cipher-refgen",

@@ -11,8 +11,8 @@
 # and lint rebuilds it cold on every run with nothing failing, which is what two copies of these
 # loops drift into the moment a target list or a command changes.
 #
-# What it covers, per release target: `legion` (release.yaml's legion_build job), over
-# `release-push.sh legion-targets`; the listener and the agent-secrets pair
+# What it covers, per release target: `legion` and `legiond` (release.yaml's legion_build job),
+# over `release-push.sh legion-targets`; the listener and the agent-secrets pair
 # (release-envoy-listener.yaml), over the envoy list of .github/go-release-targets.json; the
 # agent-secrets client, over
 # .github/agent-secrets-client-targets.json; and every envoy-infra command
@@ -24,9 +24,9 @@
 # ubuntu-24.04-arm is not the release's (the loop below says why that leaves them the same).
 # Writing notices loads packages without type-checking them, so the darwin agent-secrets client and
 # every envoy-infra command are compiled here as well, each with its release build's CGO_ENABLED (0)
-# and -buildvcs, and `legion`, for each of its release targets, is built and linked through
-# release-build-legion.sh's link mode, with the release build's environment, -buildvcs and -X list
-# (placeholder values): a compile error on one platform, or an -X the linker refuses, fails the pull
+# and -buildvcs. `legion` and `legiond` are linked by release-build-legion.sh's link and linkd
+# modes with the release build's environment, -buildvcs and -X lists (placeholder values): a
+# compile error on one platform, or an -X the linker refuses, fails the pull
 # request rather than the release after the merge.
 #
 # Run from anywhere: .github/scripts/go-release-notices.sh <directory to write the notices into>
@@ -47,8 +47,7 @@ cd "$(dirname "$0")/../.."
 # Those three are exported rather than written in front of the command, and each go command names
 # its module with `go -C` rather than being run from inside it, so that every one of these lines
 # is a bare go command a reader can follow, with no name choosing the files go compiles and no
-# cd-ing subshell. The legion build
-# is release-build-legion.sh's link mode. The
+# cd-ing subshell. The legion builds are release-build-legion.sh's link and linkd modes. The
 # notices script is the one command still run from inside its module: it reads the module of the
 # directory it runs in (`go list -m`, and go-licenses over the packages it is given), and takes
 # no -C.
@@ -58,8 +57,9 @@ for target in "${legion[@]}"; do
   (
     export CGO_ENABLED=0 GOOS="${target%/*}" GOARCH="${target#*/}"
     .github/scripts/release-build-legion.sh link "$target"
+    .github/scripts/release-build-legion.sh linkd "$target"
     cd packages/daemon
-    ../../scripts/go-third-party-notices.sh "$notices/legion-${target%/*}-${target#*/}" ./cmd/legion
+    ../../scripts/go-third-party-notices.sh "$notices/legion-${target%/*}-${target#*/}" ./cmd/legion ./cmd/legiond
   )
 done
 arches=$(jq -r '.envoy[]' .github/go-release-targets.json) ||

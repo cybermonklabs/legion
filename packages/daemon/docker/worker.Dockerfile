@@ -13,12 +13,12 @@
 # Go can fail on a checksum database lookup even for a pinned install.
 # npm keeps its default fetch retries, which can miss a drop while reading a tarball.
 #
-# Contents: pinned Bun; the Go `legion` (packages/daemon) compiled from this checkout at go.work's
-# Go version, static, at /opt/legion/bin/legion (one binary: worker-shim, launcher, workspace-init,
-# gh, git-credential, probe-image and the daemon's own commands), the first PATH entry and the
-# ENTRYPOINT name, with the `agent-secrets` client, `legion-carry` (tools/moves) and the `gh` that
-# runs `legion gh` beside it; the
-# pinned OMP fork build, the linux-x64 archive of the release .omp-pin names, at /opt/omp, laid out
+# Contents: pinned Bun; the static Go `legion` and `legiond` built from this checkout at go.work's
+# Go version, at /opt/legion/bin/legion and /opt/legion/bin/legiond. `legion` is the first PATH
+# entry and the ENTRYPOINT name; it runs the worker-shim, launcher, workspace-init, gh,
+# git-credential and probe-image, and forwards daemon commands to `legiond`. The
+# `agent-secrets` client, `legion-carry` (tools/moves) and the `gh` that runs `legion gh` are beside it;
+# the pinned OMP fork build, the linux-x64 archive of the release .omp-pin names, at /opt/omp, laid out
 # as mise's github backend lays out a tmux host's install of that pin (bin/omp; the tools stage);
 # @sjawhar/pi-envoy and @sjawhar/pi-legion packed from this checkout's packages/pi-envoy and
 # packages/pi-legion at /opt/legion/pi-envoy and /opt/legion/pi-legion, the two roots a pod names as
@@ -784,11 +784,10 @@ COPY tools/moves/internal tools/moves/internal
 WORKDIR /src/packages/daemon
 
 # ------------------------------------------------------------------------------------------------
-# go-notices: the licenses of the Go modules `legion`, `agent-secrets` and `legion-carry` compile
-# in, with the build's CGO_ENABLED (which decides them, with the GOARCH the go stage builds for);
-# fails the build when one's license cannot be determined. Each binary's notices are read in the
-# directory the go stage builds it in, `legion` in packages/daemon, `agent-secrets` in
-# packages/envoy and `legion-carry` in tools, all three under the root go.work this image copies,
+# go-notices: the licenses of the Go modules `legion`, `legiond`, `agent-secrets` and `legion-carry`
+# compile in, with the build's CGO_ENABLED and GOARCH. `legion` and `legiond` share one union
+# notice read in packages/daemon; the other notices are read in packages/envoy and tools. All three
+# builds read the root go.work this image copies,
 # so each list names the module versions its binary links (github.com/gorilla/websocket among them
 # at the version that go.work's replace holds:
 # .github/ci-notes/ci.md, "The gorilla/websocket hold").
@@ -799,19 +798,17 @@ FROM go-source AS go-notices
 COPY scripts/go-third-party-notices.sh /usr/local/bin/
 COPY --from=go-licenses /root/.cache/legion /root/.cache/legion
 RUN mkdir -p /out \
-    && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-legion ./cmd/legion \
+    && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-legion ./cmd/legion ./cmd/legiond \
     && (cd /src/packages/envoy \
       && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-agent-secrets ./cmd/cipher) \
     && (cd /src/tools \
       && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-legion-carry ./moves/cmd/legion-carry)
 
 # ------------------------------------------------------------------------------------------------
-# go: the Go coordinator's `legion`, built as the repository builds it — `go build ./cmd/legion` in
-# packages/daemon under go.work, whose other modules (packages/envoy and tools) contribute their
-# go.mod and go.sum to dependency selection, and packages/envoy its listenfd package to
-# `legion start` — static, so it runs on any
-# base. LEGION_REVISION is the commit the workflow builds; it is linked in so `legion version` names
-# it, and the build refuses without it. LEGION_CONTRACT_ORDER is that commit's contract entries in
+# go: the Go operator's `legion` and the daemon's `legiond`, built under go.work, static, so they
+# run on any base. LEGION_REVISION is the commit the workflow builds; it is linked into both
+# binaries so their version commands name it, and the build refuses without it.
+# LEGION_CONTRACT_ORDER is that commit's contract entries in
 # main's merge order, the stamp worker-image.yaml reads with scripts/daemon-contract-order.sh from
 # the history this context leaves out; it is linked in as api.contractOrder, from which the daemon
 # numbers each entry by its rank, and the build refuses without it too: an unstamped `legion`
@@ -828,7 +825,10 @@ RUN test -n "$LEGION_REVISION" \
     && test -n "$LEGION_CONTRACT_ORDER" \
     && ldflags="-X main.revision=${LEGION_REVISION} -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=${LEGION_CONTRACT_ORDER}" \
     && if [ -n "$PI_LEGION_VERSION" ] && [ -n "$PI_ENVOY_VERSION" ]; then ldflags="$ldflags -X main.piLegionVersion=${PI_LEGION_VERSION} -X main.piEnvoyVersion=${PI_ENVOY_VERSION}"; fi \
+    && daemon_flags="-X github.com/sjawhar/legion/daemon/internal/app.revision=${LEGION_REVISION} -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=${LEGION_CONTRACT_ORDER}" \
+    && if [ -n "$PI_LEGION_VERSION" ] && [ -n "$PI_ENVOY_VERSION" ]; then daemon_flags="$daemon_flags -X github.com/sjawhar/legion/daemon/internal/app.piLegionVersion=${PI_LEGION_VERSION} -X github.com/sjawhar/legion/daemon/internal/app.piEnvoyVersion=${PI_ENVOY_VERSION}"; fi \
     && CGO_ENABLED=0 go build -ldflags "$ldflags" -o /out/legion ./cmd/legion \
+    && CGO_ENABLED=0 go build -ldflags "$daemon_flags" -o /out/legiond ./cmd/legiond \
     && CGO_ENABLED=0 go -C /src/packages/envoy build -o /out/agent-secrets ./cmd/cipher \
     && CGO_ENABLED=0 go -C /src/tools build -o /out/legion-carry ./moves/cmd/legion-carry
 
@@ -1704,7 +1704,7 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
       "libacl ${acl_version%-r*}, linked statically into /usr/bin/tar: the COPYING.LGPL of Alpine's acl-doc ${acl_version}" "$acl_license" \
       "musl ${musl_version%-r*}, linked statically into /usr/bin/tar (Alpine's musl-dev ${musl_version}), and the musl of /usr/local/bin/jj, the jj release's x86_64 musl build: COPYRIGHT of musl's ${musl_version%-r*} release, https://musl.libc.org/releases/musl-${musl_version%-r*}.tar.gz (the tar stage checks the archive against ARG MUSL_SHA256)" "$musl_license" \
       "pg_textsearch for PostgreSQL 18: upstream LICENSE from the source built in textsearch-build" /in/pg_textsearch-LICENSE \
-      "Go modules compiled into /opt/legion/bin/legion" /in/go-notices-legion \
+      "Go modules compiled into /opt/legion/bin/legion and /opt/legion/bin/legiond" /in/go-notices-legion \
       "Go modules compiled into /opt/legion/bin/agent-secrets" /in/go-notices-agent-secrets \
       "Go modules compiled into /opt/legion/bin/legion-carry" /in/go-notices-legion-carry \
       "npm packages inlined into the pi-envoy plugin, /opt/legion/pi-envoy (also its dist/THIRD_PARTY_NOTICES)" /in/pi-envoy-notices \
@@ -2318,6 +2318,7 @@ COPY --from=plugin /out/claude-envoy /opt/legion/claude-envoy
 # links the commit), so a new commit rebuilds only the layers from here down, never the probe layer and
 # its natives.
 COPY --from=go /out/legion /opt/legion/bin/legion
+COPY --from=go /out/legiond /opt/legion/bin/legiond
 # agent-secrets (packages/envoy/cmd/cipher): the pod's secrets client — the shim
 # runs `keygen` before its hello and `renew` after its enrollment, and the agent's tools call it
 # from PATH, which /opt/legion/bin leads in the image and in every worker container (the PATH
@@ -2574,6 +2575,7 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     patch="$(command -v patch)"; patch_version="$(patch --version | sed -n 1p)"; echo "patch: $patch $patch_version"; \
     test "$patch" = /usr/bin/patch; case "$patch_version" in "GNU patch "*) ;; *) exit 1 ;; esac; \
     legion="$(command -v legion)"; echo "legion: $legion"; test "$legion" = /opt/legion/bin/legion; \
+    legiond="$(command -v legiond)"; echo "legiond: $legiond"; test "$legiond" = /opt/legion/bin/legiond; \
     probe="$(mktemp -d)"; git init -q "$probe"; \
     GIT_AUTHOR_NAME='Image probe' GIT_AUTHOR_EMAIL=image-probe@example.invalid \
       GIT_COMMITTER_NAME='Image probe' GIT_COMMITTER_EMAIL=image-probe@example.invalid \
@@ -2606,10 +2608,14 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
       expected="$(printf '%s\nplugins @sjawhar/pi-legion %s @sjawhar/pi-envoy %s' "$expected" "$PI_LEGION_VERSION" "$PI_ENVOY_VERSION")"; \
     fi; \
     test "$version" = "$expected"; \
+    daemon_version="$(legiond version)"; echo "$daemon_version"; \
+    test "$daemon_version" = "legiond${expected#legion}"; \
     contracts="$(legion version --contracts)"; echo "$contracts"; \
     last="$(jq -e max /tmp/source/released-contracts.json)"; \
     expected="$(printf '%s\n' "${LEGION_CONTRACT_ORDER:-}" | awk -F, -v l="$last" 'sub(/^v1:/, "") { print "contract", l + NF; print "order stamped"; for (k = 1; k <= NF; k++) print $k, l + k }')"; \
     test "$(printf '%s\n' "$contracts" | awk 'NR > 2 && NF == 3 { print $1, $2; next } 1')" = "$expected"; \
+    daemon_contracts="$(legiond version --contracts)"; echo "$daemon_contracts"; \
+    test "$(printf '%s\n' "$daemon_contracts" | awk 'NR > 2 && NF == 3 { print $1, $2; next } 1')" = "$expected"; \
     legion probe-image --plugin-root /opt/legion/pi-legion --envoy-plugin-root /opt/legion/pi-envoy --claude-root /opt/legion/claude-envoy --claude-code-pin /opt/legion/claude-code --skip-agent-models; \
     agent-secrets --help >/dev/null; \
     rm -rf /home/legion/.omp/profiles/legion/logs /home/legion/.config/go; \

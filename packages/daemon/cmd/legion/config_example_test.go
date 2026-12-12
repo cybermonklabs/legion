@@ -216,7 +216,7 @@ func TestShippedLegionYAMLExamplesWatchedWorkflowsPassesCheckConfig(t *testing.T
 	})
 
 	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 	steps := defaultStepsTodayLine("WIDGETS")
 	want := strings.Replace(shippedExampleCheckOK, steps, steps+watchedWorkflowsCheckLine("WIDGETS",
@@ -294,7 +294,7 @@ func TestShippedLegionYAMLExampleRefusesAWorkerSilenceUnderTheFloor(t *testing.T
 	})
 
 	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 	want := "legion config check: worker_silence_minutes (15m0s) is below the 16m0s floor under it: a healthy phase worker that answers its reminder with a WAITING line is quiet for the 15m that reply buys before the reminder comes again (DEFAULT_STALL_LIMITS.waitingMs), so a shorter bound would send a second task for work the worker already holds, to a worker whose own reminder is about to start a turn\n"
 	if code != 1 || out.Len() != 0 || errb.String() != want {
@@ -317,7 +317,7 @@ func TestShippedLegionYAMLExampleRefusesAWorkerBackgroundAtTheSilenceBound(t *te
 	})
 
 	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 	want := "legion config check: worker_background_hours (30m0s) is at or below worker_silence_minutes (30m0s): the bound on background work a worker reports must be above the bound on its silence, since a shorter one would name a job that has barely begun and would race the repair that sends the same worker its phase's task again\n"
 	if code != 1 || out.Len() != 0 || errb.String() != want {
@@ -408,7 +408,7 @@ func TestMemoryGuardTheShippedExampleRefusesAnActShareAboveItsRange(t *testing.T
 			})
 
 			var out, errb bytes.Buffer
-			code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+			code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 			t.Logf("legion config check exited %d\nstdout:\n%s\nstderr:\n%s", code, out.String(), errb.String())
 
 			want := fmt.Sprintf("legion config check: runtime.kubernetes.memory_guard.%s.act_percent must be between 50 and %d\n", kind.name, kind.max)
@@ -471,7 +471,7 @@ func TestShippedLegionYAMLExamplesSessionDatabasePassesCheckConfigOnlyWithTheAcc
 			})
 
 			var out, errb bytes.Buffer
-			code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+			code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 			if code != tc.code || out.String() != tc.stdout || errb.String() != tc.stderr {
 				t.Fatalf("exit code = %d, stdout %q, stderr %q; want %d, %q and %q", code, out.String(), errb.String(), tc.code, tc.stdout, tc.stderr)
@@ -580,7 +580,7 @@ func checkShippedExample(t *testing.T, edit func(string) string) string {
 	config := stageShippedExample(t, edit)
 
 	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 	t.Logf("legion config check exited %d\nstdout:\n%s\nstderr:\n%s", code, out.String(), errb.String())
 
 	if code != 0 || out.String() != shippedExampleCheckOK {
@@ -603,7 +603,7 @@ func TestCheckConfigPrintsEachRoleOfTheDeployment(t *testing.T) {
 	}
 
 	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 	projectLines := productionCheckTesterLine("WIDGETS") + defaultStepsTodayLine("WIDGETS")
 	roleLine := "roles.checker: type testing, model checker-model, App review, prompt " + prompt + "\n"
@@ -624,7 +624,7 @@ func TestCheckConfigRefusesARolesPromptFileItCannotRead(t *testing.T) {
 	prompt := filepath.Join(filepath.Dir(config), "checker.md")
 
 	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 	want := "legion config check: roles.checker.prompt_file " + prompt + " could not be read: open " + prompt + ": no such file or directory\n"
 	if code != 1 || out.String() != "" || errb.String() != want {
@@ -648,7 +648,7 @@ func TestCheckConfigNamesATokenShapedRoleModelByItsKey(t *testing.T) {
 	}
 
 	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 	projectLines := productionCheckTesterLine("WIDGETS") + defaultStepsTodayLine("WIDGETS")
 	roleLine := "roles.checker: type testing, model roles.checker.model, App review, prompt " + prompt + "\n"

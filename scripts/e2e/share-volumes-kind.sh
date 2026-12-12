@@ -119,6 +119,7 @@ pass
 begin binaries
 CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/share-volumes.test" ./internal/daemon
 CGO_ENABLED=0 go -C "$root/packages/daemon" build -o "$work/legion" ./cmd/legion
+CGO_ENABLED=0 go -C "$root/packages/daemon" build -o "$work/legiond" ./cmd/legiond
 note "$("$work/legion" version | head -1)"
 pass
 

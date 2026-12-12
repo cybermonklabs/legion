@@ -1,0 +1,48 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "legiond_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/legion/daemon/cmd/legiond",
+    visibility = ["//visibility:private"],
+    deps = ["//packages/daemon/internal/app"],
+)
+
+go_binary(
+    name = "legiond",
+    embed = [":legiond_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "legiond_test",
+    srcs = [
+        "legiond_test.go",
+        "modules_test.go",
+        "release_test.go",
+    ],
+    data = [
+        "//:.github/go-release-targets.json",
+        "//:go_work",
+        "//packages/daemon:legion_go_srcs",
+    ],  # keep
+    embed = [":legiond_lib"],
+    # These tests run host go in the checkout (testcheckout).
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "//packages/daemon/internal/api",
+        "//packages/daemon/internal/control",
+        "//packages/daemon/internal/execfile",
+        "//packages/daemon/internal/fixtureenv",
+        "//packages/daemon/internal/registry",
+        "//packages/daemon/internal/statelock",
+        "//packages/daemon/internal/testbin",
+        "//packages/daemon/internal/testnats",
+        "//packages/daemon/internal/testpg",
+        "//packages/daemon/internal/testtmp",
+        "//packages/envoy/testcheckout",
+    ],
+)

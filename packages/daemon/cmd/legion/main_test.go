@@ -529,7 +529,7 @@ func TestStartRefusesWhileTheTeamsLegionIsRunning(t *testing.T) {
 	})
 
 	var errb bytes.Buffer
-	code := start(context.Background(), legionConfig(t, "LEGION", 13370), &errb)
+	code := runDaemon(t, context.Background(), []string{"legion", "start", "--config", legionConfig(t, "LEGION", 13370)}, io.Discard, &errb)
 	if code != 1 {
 		t.Fatalf("exit code = %d, want 1; stderr = %q", code, errb.String())
 	}
@@ -560,7 +560,7 @@ func TestStartRefusesTheStateDirectoryAnotherTeamIsRunningOn(t *testing.T) {
 	})
 
 	var errb bytes.Buffer
-	code := start(context.Background(), config, &errb)
+	code := runDaemon(t, context.Background(), []string{"legion", "start", "--config", config}, io.Discard, &errb)
 	if code != 1 {
 		t.Fatalf("exit code = %d, want 1; stderr = %q", code, errb.String())
 	}
@@ -668,8 +668,8 @@ func heldSocket(t *testing.T) (*os.File, int) {
 // and stderr once it exits. The test's copy of descriptor is closed once the process has started.
 func startOnDescriptor(t *testing.T, config string, descriptor *os.File) (int, string) {
 	t.Helper()
-	command := exec.Command(legionCopy(t), "start", "--config", config)
-	command.Env = append(os.Environ(), testMainEnv+"=1", "LEGION_LISTEN_FD=3")
+	command := exec.Command(buildLegion(t), "start", "--config", config)
+	command.Env = append(os.Environ(), "LEGION_LISTEN_FD=3")
 	command.ExtraFiles = []*os.File{descriptor}
 	var stderr bytes.Buffer
 	command.Stderr = &stderr
@@ -1203,7 +1203,7 @@ func TestConfigCheckWarnsForEveryProjectThatStillSetsDeploys(t *testing.T) {
 	config := projectsConfig(t, twoProjectsWithDeploys)
 
 	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 	want := "Config OK: project=DEMO design-gate-steps=spec\n" + deploysIgnoredLine("DEMO") + deploysIgnoredLine("OTHER") +
 		demoProjectLines + projectLines("OTHER") + tmuxCapabilityGaps + tmuxPauseUnavailable
@@ -1225,7 +1225,7 @@ func TestStartLogsEachConfigurationWarningOnceAsItBoots(t *testing.T) {
 	})
 
 	var errb bytes.Buffer
-	if code := start(context.Background(), config, &errb); code != 1 {
+	if code := runDaemon(t, context.Background(), []string{"legion", "start", "--config", config}, io.Discard, &errb); code != 1 {
 		t.Fatalf("exit code = %d, want 1 (the team is held); stderr %q", code, errb.String())
 	}
 	for _, key := range []string{"DEMO", "OTHER"} {
@@ -1244,7 +1244,7 @@ func TestConfigCheckPrintsEachProjectsProductionCheck(t *testing.T) {
 	config := projectsConfig(t, "projects:\n  DEMO: {}\n  OTHER:\n    production_check: off\n")
 
 	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 	want := "Config OK: project=DEMO design-gate-steps=spec\n" + demoProjectLines +
 		"projects.OTHER.production_check: off — a merge that closes one of its issues opens no production check\n" + defaultStepsTodayLine("OTHER") +
@@ -1263,7 +1263,7 @@ func TestConfigCheckPrintsEachProjectsDefaultSteps(t *testing.T) {
 	config := projectsConfig(t, "projects:\n  DEMO: {}\n  OTHER:\n    default_steps: [implementer, \"reviewer\"]\n")
 
 	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 	const runs = " — a task whose plan block names neither steps nor a sub-owner, and the one task of an issue whose owner gives no plan or whose experiment's group takes none, runs these steps, then Legion's merge, with its retro beside it\n"
 	want := "Config OK: project=DEMO design-gate-steps=spec\n" +
@@ -1286,7 +1286,7 @@ func TestConfigCheckPrintsEachProjectsWatchedWorkflows(t *testing.T) {
 		"      - acme/widgets/x.yaml@schedule,push\n      - acme/widgets/y.yml\n  OTHER: {}\n")
 
 	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 	want := "Config OK: project=DEMO design-gate-steps=spec\n" + demoProjectLines +
 		watchedWorkflowsCheckLine("DEMO", "acme/widgets/x.yaml@schedule,push", "acme/widgets/y.yml@schedule") +
@@ -1310,7 +1310,7 @@ func TestConfigCheckPrintsThePlanGuidance(t *testing.T) {
 		}
 
 		var out, errb bytes.Buffer
-		code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+		code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 		want := demoCheckConfigOK +
 			"plan_guidance: " + guidance + " — each owner's system prompt carries this guidance after its addressing; Legion requires none of it\n" +
@@ -1326,7 +1326,7 @@ func TestConfigCheckPrintsThePlanGuidance(t *testing.T) {
 		guidance := filepath.Join(filepath.Dir(config), "guidance.md")
 
 		var out, errb bytes.Buffer
-		code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+		code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 		want := "legion config check: plan guidance file " + guidance + " could not be read"
 		if code != 1 || !strings.HasPrefix(errb.String(), want) {
@@ -1345,7 +1345,7 @@ func TestConfigCheckPrintsThePlanGuidance(t *testing.T) {
 		}
 
 		var out, errb bytes.Buffer
-		code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+		code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 		want := "legion config check: plan_guidance names " + guidance + ", which holds more than"
 		if code != 1 || !strings.HasPrefix(errb.String(), want) {
@@ -1363,7 +1363,7 @@ func TestConfigCheckValidatesAndStartsNothing(t *testing.T) {
 	config, marker := workflowConfig(t, 13370, "")
 
 	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 	if code != 0 {
 		t.Fatalf("legion config check = %d, stderr %q", code, errb.String())
 	}
@@ -1384,6 +1384,7 @@ func TestConfigCheckValidatesAndStartsNothing(t *testing.T) {
 // ./legion.yaml names.
 func TestStartRefusesAConfigurationGivenAsAnArgument(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (legionState); it changes the whole process's working directory.
+	binary := buildLegion(t)
 	for _, command := range []string{"config check", "start", "stop", "state", "probe-boot"} {
 		t.Run(command, func(t *testing.T) {
 			legionState(t)
@@ -1399,7 +1400,12 @@ func TestStartRefusesAConfigurationGivenAsAnArgument(t *testing.T) {
 
 			var out, errb bytes.Buffer
 			argv := append(append([]string{"legion"}, strings.Fields(command)...), "broken.yaml")
-			code := run(context.Background(), argv, &out, &errb)
+			var code int
+			if command == "start" || command == "config check" {
+				code = runCommandBinary(t, context.Background(), binary, argv[1:], &out, &errb)
+			} else {
+				code = run(context.Background(), argv, &out, &errb)
+			}
 			if code != 2 {
 				t.Fatalf("exit code = %d, want 2; stdout %q stderr %q", code, out.String(), errb.String())
 			}
@@ -1468,7 +1474,7 @@ func TestConfigCheckNamesTheBrokenKey(t *testing.T) {
 			}
 		}
 		var out, errb bytes.Buffer
-		code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+		code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 		if code != 1 {
 			t.Fatalf("%+v: exit code = %d, want 1; stdout %q stderr %q", variant, code, out.String(), errb.String())
 		}
@@ -1497,7 +1503,7 @@ func TestConfigCheckWarnsOnAnAcceptedKeyAndExitsZero(t *testing.T) {
 	config, marker := workflowConfig(t, 13370, "max_fix_attempts: 3\n")
 
 	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 	warning := "setting max_fix_attempts changes nothing: nothing counts fix attempts any more, no CI verdict sends work back on its own (what a settlement names is told to the roles that work the issue), and the architect decides when to stop; remove max_fix_attempts from legion.yaml. review_round_cap is the one cap left on an issue's review rounds, and it moves nothing: after that many counted review rounds (recordRound in internal/workflow/review.go counts them, less the conflict rounds) the daemon posts a message on the issue, sends the architect a pr-blocked notice and prompts each agent of the task's implementation, testing and review steps to agree on one list of the open findings, once for each value the cap holds, and the work goes on (dispatch://INFRA-956 R4)\n"
 	if want := "Config OK: project=DEMO design-gate-steps=spec\n" + warning + demoProjectLines + tmuxCapabilityGaps + tmuxPauseUnavailable; code != 0 || out.String() != want || errb.Len() != 0 {
@@ -1513,7 +1519,7 @@ func TestConfigCheckWarnsOnAnAcceptedKeyAndExitsZero(t *testing.T) {
 // operator bearer's file, the Dispatch bearer's file, the instructions file, the OMP invocation, the
 // real gh every pane's `legion gh` runs, which a script heading PATH (a gh wrapper) is not, and a
 // postgres_dsn pgx cannot parse. Each is refused in boot's words, written through the URL rule boot
-// writes its own refusals through (printRefusal), so the refusal of such a DSN names neither the
+// writes its own refusals through (redact.PrintRefusal), so the refusal of such a DSN names neither the
 // DSN's user name nor its query. No App key command runs, and no state directory is made.
 func TestConfigCheckRefusesWhatBootRefuses(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process.
@@ -1574,7 +1580,7 @@ func TestConfigCheckRefusesWhatBootRefuses(t *testing.T) {
 			tc.change(t, dir)
 
 			var out, errb bytes.Buffer
-			code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+			code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 			// Only the postgres_dsn row writes the DSN's user name and its query into the
 			// configuration; no other row's files hold them. Every row checks for both all the
@@ -1685,7 +1691,7 @@ func TestConfigCheckReadsTheLaunchSecretsAsBootDoes(t *testing.T) {
 			}
 
 			var out, errb bytes.Buffer
-			code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+			code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 			if strings.Contains(out.String()+errb.String(), seed) {
 				t.Fatalf("the check printed the seed: stdout %q stderr %q", out.String(), errb.String())
@@ -1748,7 +1754,7 @@ func TestConfigCheckReadsTheDaemonNATSSeedAsBootDoes(t *testing.T) {
 			t.Setenv("NATS_DAEMON_NKEY_SEED", "hunter2") // the key's file outranks it, as at boot
 
 			var out, errb bytes.Buffer
-			code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+			code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 			if printed := out.String() + errb.String(); strings.Contains(printed, daemonSeed) || strings.Contains(printed, paneSeed) {
 				t.Fatalf("the check printed a seed: stdout %q stderr %q", out.String(), errb.String())
@@ -1815,7 +1821,7 @@ func TestConfigCheckNamesTheAccountOfTheDaemonsServiceToken(t *testing.T) {
 			}
 
 			var out, errb bytes.Buffer
-			code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+			code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 			printed := out.String() + errb.String()
 			for name, credential := range map[string]string{"the service token": token, "the pane seed": paneSeed, "the daemon seed": daemonSeed} {
@@ -1902,7 +1908,7 @@ runtime:
 			}
 
 			var out, errb bytes.Buffer
-			code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+			code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 			if want := tc.says(dir); code != 1 || out.Len() != 0 || !strings.HasPrefix(errb.String(), want) {
 				t.Fatalf("exit code = %d, stdout %q, stderr %q; want 1 and stderr starting %q", code, out.String(), errb.String(), want)
@@ -1972,7 +1978,7 @@ func TestConfigCheckReportsTheConfigurationsCapabilityGaps(t *testing.T) {
 			config := kubernetesCheckConfig(t, tc.extra)
 
 			var out, errb bytes.Buffer
-			code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+			code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 			if want := demoCheckConfigOK + tc.want + defaultCacheLine + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
 				t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
@@ -2005,7 +2011,7 @@ func TestConfigCheckNamesTheControllersOwnServiceAccount(t *testing.T) {
 			config := kubernetesCheckConfig(t, tc.extra)
 
 			var out, errb bytes.Buffer
-			code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+			code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 			if want := demoCheckConfigOK + secretsGap + tc.want + defaultCacheLine + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
 				t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
@@ -2057,7 +2063,7 @@ func TestStartCheckConfigTakesTheBrokerSettingWithNoIdentity(t *testing.T) {
 			}
 
 			var out, errb bytes.Buffer
-			code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+			code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 			wantCode, wantOut, wantErr := tc.want(dir)
 			if code != wantCode || out.String() != wantOut || !strings.HasPrefix(errb.String(), wantErr) || (wantErr == "") != (errb.Len() == 0) {
@@ -2083,7 +2089,7 @@ func TestConfigCheckRefusesARequestItCannotRender(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			config := kubernetesCheckConfig(t, tc.extra)
 			var out, errb bytes.Buffer
-			code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+			code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 			if code != 1 || out.Len() != 0 || errb.String() != tc.want {
 				t.Fatalf("exit code = %d, stdout %q, stderr %q; want 1, nothing, and %q", code, out.String(), errb.String(), tc.want)
 			}
@@ -2143,7 +2149,7 @@ func TestConfigCheckNamesTheResolvedPluginPair(t *testing.T) {
 				t.Fatal(err)
 			}
 			var out, errb bytes.Buffer
-			code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+			code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 			secretsGap := "capability secrets is open: runtime.kubernetes.agent_secrets is not configured; to record a decision, add to legion.yaml: capabilities.decided.secrets: \"<reason>\"\n"
 			want := demoCheckConfigOK + strings.ReplaceAll(tc.roles, "<dir>", dir) + secretsGap + defaultCacheLine + tc.want
@@ -2182,7 +2188,7 @@ func TestConfigCheckNamesTheDerivedProbeBudget(t *testing.T) {
 			t.Fatal(err)
 		}
 		var out, errb bytes.Buffer
-		code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+		code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 		if want := demoCheckConfigOK + secretsGap + budgetLine + defaultCacheLine + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
 			t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 		}
@@ -2191,7 +2197,7 @@ func TestConfigCheckNamesTheDerivedProbeBudget(t *testing.T) {
 	t.Run("the defaults derive nothing", func(t *testing.T) {
 		config := kubernetesCheckConfig(t, "")
 		var out, errb bytes.Buffer
-		code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+		code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 		if want := demoCheckConfigOK + secretsGap + defaultCacheLine + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
 			t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 		}
@@ -2200,7 +2206,7 @@ func TestConfigCheckNamesTheDerivedProbeBudget(t *testing.T) {
 	t.Run("tmux runs no probe, and prints nothing", func(t *testing.T) {
 		config, _ := workflowConfig(t, 13370, "")
 		var out, errb bytes.Buffer
-		code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+		code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 		if want := demoCheckConfigOK + tmuxCapabilityGaps + tmuxPauseUnavailable; code != 0 || out.String() != want || errb.Len() != 0 {
 			t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 		}
@@ -2221,7 +2227,7 @@ func TestConfigCheckNamesTheRepositoryCache(t *testing.T) {
 	pluginsGap := "plugins: none — set runtime.kubernetes.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract\n"
 	config := kubernetesCheckConfig(t, "    repository_cache: {volume: 50Gi, refresh_minutes: 5, retain_hours: 24, resources: {cpu: \"2\", memory: 8Gi, memory_request: 4Gi}}\n")
 	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 	cache := "repository cache: a 50Gi volume for each repository a live record names, fetched from GitHub every 5 minutes, kept 24 hours after no live record names it; its container reserves cpu 2, memory 4Gi under 8Gi, ephemeral storage 1Gi under 2Gi\n"
 	if want := demoCheckConfigOK + secretsGap + cache + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
 		t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
@@ -2241,20 +2247,20 @@ func TestConfigCheckWarnsOfAnOperatorVolumeOfASlotsForm(t *testing.T) {
 		return "    pod:\n      volumes:\n        - {name: " + name + ", config_map: {name: legion-operator-cache}}\n"
 	}
 	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "config", "check", "--config", kubernetesCheckConfig(t, pod("state-implementer-2"))}, &out, &errb)
+	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", kubernetesCheckConfig(t, pod("state-implementer-2"))}, &out, &errb)
 	warning := "runtime.kubernetes.pod.volumes[0].name state-implementer-2 has the form state-<slot> of a volume Legion gives each slot of a pod, and collides with the state volume of the slot of an agent named implementer-2 wherever an issue's plan names one, and Kubernetes refuses a pod with two volumes of one name: rename the volume\n"
 	if want := "Config OK: project=DEMO design-gate-steps=spec\n" + warning + demoProjectLines + secretsGap + defaultCacheLine + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
 		t.Fatalf("a volume of an agent's slot: exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 	}
 	out.Reset()
 	errb.Reset()
-	code = run(context.Background(), []string{"legion", "config", "check", "--config", kubernetesCheckConfig(t, pod("gh-cache"))}, &out, &errb)
+	code = runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", kubernetesCheckConfig(t, pod("gh-cache"))}, &out, &errb)
 	if want := demoCheckConfigOK + secretsGap + defaultCacheLine + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
 		t.Fatalf("a volume no agent can collide with: exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 	}
 	out.Reset()
 	errb.Reset()
-	code = run(context.Background(), []string{"legion", "config", "check", "--config", kubernetesCheckConfig(t, pod("gh-implementer"))}, &out, &errb)
+	code = runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", kubernetesCheckConfig(t, pod("gh-implementer"))}, &out, &errb)
 	if want := "legion config check: runtime.kubernetes.pod.volumes[0].name gh-implementer is a volume Legion puts in every pod\n"; code != 1 || out.Len() != 0 || errb.String() != want {
 		t.Fatalf("a volume of a role's slot: exit code = %d, stdout %q, stderr %q; want 1, nothing, and %q", code, out.String(), errb.String(), want)
 	}
@@ -2274,7 +2280,7 @@ func TestConfigCheckRefusesAnUnknownCapabilityDecision(t *testing.T) {
 			config, marker := workflowConfig(t, 13370, tc.extra)
 
 			var out, errb bytes.Buffer
-			code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+			code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 			if code != 1 || out.Len() != 0 || errb.String() != tc.want {
 				t.Fatalf("exit code = %d, stdout %q, stderr %q; want 1 and stderr %q", code, out.String(), errb.String(), tc.want)
@@ -2386,7 +2392,7 @@ func TestMissingRolePromptFileDoesNotDisableOperatorCommands(t *testing.T) {
 	}
 }
 
-// `legion stop` prints the loader's refusal as `legion start` does (printRefusal): a URL pasted
+// `legion stop` prints the loader's refusal as `legion start` does (redact.PrintRefusal): a URL pasted
 // where a key goes, made-up user name and password in its userinfo, is refused as an unknown key
 // by its line alone, since a name of no key's shape is no typo of a key. A password holding a "'",
 // which ends a URL for the URL rule, is the case no rule on the text could cut.
@@ -2416,7 +2422,7 @@ func TestStopPrintsTheLoadersRefusalWithoutURLUserinfo(t *testing.T) {
 }
 
 // The operator's commands print the loader's refusal of `--config` as `legion start` does
-// (printRefusal), and a URL pasted where a key goes, a made-up user name and password in its
+// (redact.PrintRefusal), and a URL pasted where a key goes, a made-up user name and password in its
 // userinfo, is named by its line alone: `legion state --config` here.
 func TestOperatorCommandsPrintTheLoadersRefusalWithoutURLUserinfo(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (legionState).

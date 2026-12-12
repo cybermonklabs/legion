@@ -1,0 +1,35 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "app",
+    srcs = [
+        "app.go",
+        "check.go",
+        "start.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/app",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/api",
+        "//packages/daemon/internal/clikit",
+        "//packages/daemon/internal/config",
+        "//packages/daemon/internal/control",
+        "//packages/daemon/internal/daemon",
+        "//packages/daemon/internal/pause",
+        "//packages/daemon/internal/plan",
+        "//packages/daemon/internal/record",
+        "//packages/daemon/internal/redact",
+        "//packages/daemon/internal/registry",
+        "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/statelock",
+        "//packages/daemon/internal/versioninfo",
+        "//packages/envoy/listenfd",
+        "@com_github_spf13_cobra//:cobra",
+    ],
+)
+
+go_test(
+    name = "app_test",
+    srcs = ["app_test.go"],
+    embed = [":app"],
+)

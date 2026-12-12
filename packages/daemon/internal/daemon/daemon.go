@@ -284,15 +284,11 @@ type overrides struct {
 	// serves the socket `legion start` inherited from LEGION_LISTEN_FD (handed); a test's hands
 	// over a listener it holds.
 	listen func(network, address string) (net.Listener, error)
-	// release is the build `legion start` names this daemon by (cmd/legion's release, else its
-	// revision): what the daemon's Dispatch client names itself with (dispatch.Release). Empty, in a
-	// test, names none, which the client sends as `legion-daemon/(devel)`.
+	// release is the build named by internal/app's release or revision for the Dispatch user agent.
+	// Empty names none, which the client sends as `legion-daemon/(devel)`.
 	release string
-	// paneLegion is the legion executable a tmux daemon's boot hands workerbin.Install, which every
-	// script of the panes' launcher directory execs: bin/legion, bin/gh, bin/git and bin/jj. Empty,
-	// in production, is this process's own executable. A test whose panes run these scripts (a live
-	// proof over localRuntime, through its daemonOverrides) names the legion it built
-	// (buildProofLegion).
+	// paneLegion is the legion executable used by the pane runtime and its launcher scripts.
+	// Empty uses this process's executable; internal/app supplies the sibling legion in production.
 	paneLegion string
 	// streamListen takes the worker stream's listener for the address the stream binds
 	// (stream.Options.Listen); nil, in production, binds it. A test whose two daemons must listen
@@ -462,8 +458,9 @@ type overrides struct {
 //
 // release names the build the daemon runs in every request its Dispatch client makes
 // (`legion-daemon/<release>`); empty names none.
-func Run(ctx context.Context, cfg config.Config, log *slog.Logger, listener net.Listener, release string) error {
-	return run(ctx, cfg, log, overrides{listen: handed(listener), release: release})
+// paneLegion names the executable the tmux runtime and pane launchers use.
+func Run(ctx context.Context, cfg config.Config, log *slog.Logger, listener net.Listener, release, paneLegion string) error {
+	return run(ctx, cfg, log, overrides{listen: handed(listener), release: release, paneLegion: paneLegion})
 }
 
 // handed is the listen of a daemon handed listener: it takes listener, whatever address it is
@@ -488,6 +485,13 @@ func bootBudget(ctx context.Context) (context.Context, context.CancelFunc) {
 func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) error {
 	if log == nil {
 		log = slog.Default()
+	}
+	if cfg.Runtime.Name == "tmux" && o.paneLegion == "" {
+		var err error
+		o.paneLegion, err = os.Executable()
+		if err != nil {
+			return fmt.Errorf("resolve legion for the pane launcher: %w", err)
+		}
 	}
 	// The id of this daemon run, minted once at the process's start: every state event the run
 	// writes carries it (record.StateBoot, StateChange, StateAdmission), so a reader of the
@@ -793,18 +797,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 	}
 	if cfg.Runtime.Name == "tmux" {
-		executable := o.paneLegion
-		if executable == "" {
-			executable, err = os.Executable()
-			if err != nil {
-				workflow.stop()
-				st.Close()
-				return fmt.Errorf("resolve this daemon's executable for the pane legion launcher: %w", err)
-			}
-		}
 		// The panes inherit this daemon's PATH (tmux.PaneEnvironment), so Install reads its first
 		// git there to decide whether the launcher directory holds a git wrapper.
-		if err := workerbin.Install(cfg.StateDir, executable, os.Getenv("PATH")); err != nil {
+		if err := workerbin.Install(cfg.StateDir, o.paneLegion, os.Getenv("PATH")); err != nil {
 			workflow.stop()
 			st.Close()
 			return err
@@ -2167,7 +2162,7 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, dispatchToken
 			return state
 		}
 		p.newRuntime = tmuxRuntime(cfg, p.project, launchers, providerEnvDir, dispatchTokenFile, p.tools["gh"], p.repositories.servesRepository, p.installed, p.left,
-			p.deploymentApps, log)
+			p.deploymentApps, log, o.paneLegion)
 	}
 	return nil
 }
@@ -2290,10 +2285,10 @@ func launchMergedHeads(rt runtime.Runtime, st *store.Store, project string) func
 // Apps hands the runtime none, and its panes hold no gh files. deployed is plan.deploymentApps.
 // The private server's environment is scrubbed before anything is launched on it.
 func tmuxRuntime(cfg config.Config, project string, launchers map[runtime.Backend]tmux.Launcher, providerEnvDir, dispatchTokenFile, gh string, served func(ghrepo.Repository) bool, installed *appauth.Installed, left *appauth.LeftOut,
-	deployed appauth.DeploymentApps, log *slog.Logger) runtimeFactory {
+	deployed appauth.DeploymentApps, log *slog.Logger, paneLegion string) runtimeFactory {
 	return func(ctx context.Context, listener *stream.Listener, streamAddress string, tokens appauth.Source,
 		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository) (runtime.Runtime, error) {
-		opts := tmuxOptions(cfg, project, launchers, providerEnvDir, dispatchTokenFile, log)
+		opts := tmuxOptions(cfg, project, launchers, providerEnvDir, dispatchTokenFile, log, paneLegion)
 		opts.StreamAddress, opts.Conns = streamAddress, listener
 		if tokens != nil {
 			// The two records the credentials write, shared by both as the Kubernetes runtime's
@@ -2350,7 +2345,7 @@ func claimRepository(issueOf func(context.Context, claim.Token) (string, error),
 // block's pane variables, Oh My Pi overlays and take_over among them, each role's own overlays
 // (role_config_files), every declared experiment's arms (experiment.DeclaredVariants), and the
 // checker of the deployment's shared leak check (leak_check), which every pane is told.
-func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backend]tmux.Launcher, providerEnvDir, dispatchTokenFile string, log *slog.Logger) tmux.Options {
+func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backend]tmux.Launcher, providerEnvDir, dispatchTokenFile string, log *slog.Logger, paneLegion string) tmux.Options {
 	opts := tmux.Options{
 		Project:                 project,
 		StateDir:                cfg.StateDir,
@@ -2368,6 +2363,7 @@ func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backen
 		LeakCheckManifestSHA256: cfg.LeakCheck.ManifestSHA256,
 		GitHubSessionRESTBudget: cfg.GitHubSessionRESTBudget,
 		Log:                     log,
+		Executable:              func() (string, error) { return paneLegion, nil },
 	}
 	if block := cfg.Runtime.Tmux; block != nil {
 		opts.PaneEnv, opts.PiConfigFiles, opts.TakeOver = block.PaneEnv, block.PiConfigFiles, block.TakeOver

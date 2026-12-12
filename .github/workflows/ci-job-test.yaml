@@ -278,6 +278,7 @@ jobs:
         run: |
           .github/scripts/harness-pool.sh start .github/scripts/check-legion-release-paths.test.sh .github/scripts/check-legion-release-paths.test.sh
           .github/scripts/harness-pool.sh start .github/scripts/release-build-legion.test.sh .github/scripts/release-build-legion.test.sh
+          .github/scripts/harness-pool.sh start .github/scripts/go-release-notices.test.sh .github/scripts/go-release-notices.test.sh
       - name: Test the router outputs' label terms
         run: .github/scripts/harness-pool.sh start .github/scripts/ci-router-outputs.test.sh .github/scripts/ci-router-outputs.test.sh
       - name: Check that every checksum a download in the root or the envoy workspace needs is committed

@@ -258,9 +258,11 @@ filegroup(
     srcs = [
         ":all_files",
         "//packages/daemon/cmd/legion:all_files",
+        "//packages/daemon/cmd/legiond:all_files",
         "//packages/daemon/internal/admit:all_files",
         "//packages/daemon/internal/api:all_files",
         "//packages/daemon/internal/apifixture:all_files",
+        "//packages/daemon/internal/app:all_files",
         "//packages/daemon/internal/appauth:all_files",
         "//packages/daemon/internal/backoff:all_files",
         "//packages/daemon/internal/blockers:all_files",
@@ -272,6 +274,7 @@ filegroup(
         "//packages/daemon/internal/classify:all_files",
         "//packages/daemon/internal/claudebridge:all_files",
         "//packages/daemon/internal/claudelaunch:all_files",
+        "//packages/daemon/internal/clikit:all_files",
         "//packages/daemon/internal/clock:all_files",
         "//packages/daemon/internal/clock/clocktest:all_files",
         "//packages/daemon/internal/config:all_files",
@@ -375,6 +378,7 @@ filegroup(
         "//packages/daemon/internal/timewords:all_files",
         "//packages/daemon/internal/tlsalert:all_files",
         "//packages/daemon/internal/treelifecycle:all_files",
+        "//packages/daemon/internal/versioninfo:all_files",
         "//packages/daemon/internal/volumestat:all_files",
         "//packages/daemon/internal/wait:all_files",
         "//packages/daemon/internal/wakepace:all_files",
@@ -394,9 +398,11 @@ filegroup(
     srcs = [
         ":context_files",
         "//packages/daemon/cmd/legion:context_files",
+        "//packages/daemon/cmd/legiond:context_files",
         "//packages/daemon/internal/admit:context_files",
         "//packages/daemon/internal/api:context_files",
         "//packages/daemon/internal/apifixture:context_files",
+        "//packages/daemon/internal/app:context_files",
         "//packages/daemon/internal/appauth:context_files",
         "//packages/daemon/internal/backoff:context_files",
         "//packages/daemon/internal/blockers:context_files",
@@ -408,6 +414,7 @@ filegroup(
         "//packages/daemon/internal/classify:context_files",
         "//packages/daemon/internal/claudebridge:context_files",
         "//packages/daemon/internal/claudelaunch:context_files",
+        "//packages/daemon/internal/clikit:context_files",
         "//packages/daemon/internal/clock:context_files",
         "//packages/daemon/internal/clock/clocktest:context_files",
         "//packages/daemon/internal/config:context_files",
@@ -511,6 +518,7 @@ filegroup(
         "//packages/daemon/internal/timewords:context_files",
         "//packages/daemon/internal/tlsalert:context_files",
         "//packages/daemon/internal/treelifecycle:context_files",
+        "//packages/daemon/internal/versioninfo:context_files",
         "//packages/daemon/internal/volumestat:context_files",
         "//packages/daemon/internal/wait:context_files",
         "//packages/daemon/internal/wakepace:context_files",
@@ -546,22 +554,25 @@ exports_files(
     ],
 )
 
-# The daemon's legion, which .github/scripts/check-private-names-port.test.sh,
-# //.github/ci/jobs:lint_release_paths_steps, and the tests of internal/leakguard,
-# internal/runtime/sandbox, internal/runtime/tmux and internal/stream build with the host go
-# (bazel/go:srcs.bzl): none of them runs a binary Bazel built, so their runs compile none of it.
+# The operator and daemon sources, which release-path and integration checks build with host go
+# (bazel/go:srcs.bzl) rather than using binaries Bazel built.
 # keep
 go_srcs(
     name = "legion_go_srcs",
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
+        "//packages/daemon/cmd/legion:__pkg__",
+        "//packages/daemon/cmd/legiond:__pkg__",
         "//packages/daemon/internal/leakguard:__pkg__",
         "//packages/daemon/internal/runtime/sandbox:__pkg__",
         "//packages/daemon/internal/runtime/tmux:__pkg__",
         "//packages/daemon/internal/stream:__pkg__",
     ],
-    deps = ["//packages/daemon/cmd/legion"],
+    deps = [
+        "//packages/daemon/cmd/legion",
+        "//packages/daemon/cmd/legiond",
+    ],
 )
 
 # The module's changelog configuration and the fragments it has not released, for the check that

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -72,7 +73,7 @@ type mergeCandidateFlags struct {
 // report with every count UNKNOWN and the reason's code on its unknown line, and exits 1: config
 // (the file was refused), connect (the database was not reached), read (the read failed) and empty
 // (the selection holds no issue). The refusal of the first three goes to stderr, through the URL
-// rule (printRefusal), since a DSN can carry a credential. With --read-candidates it then reads
+// rule (redact.PrintRefusal), since a DSN can carry a credential. With --read-candidates it then reads
 // the candidates of each PARTIAL and NONE issue (readMergeCandidates), and a candidate read it
 // could not make prints its lines UNKNOWN and exits 1.
 func runMergeHistoryReport(ctx context.Context, configPath, project string, repos []string, candidates mergeCandidateFlags, stdout, stderr io.Writer) int {
@@ -80,7 +81,7 @@ func runMergeHistoryReport(ctx context.Context, configPath, project string, repo
 	report := mergeHistoryReport{Project: project, Repos: repos}
 	fail := func(reason string, err error) int {
 		if err != nil {
-			printRefusal(stderr, name, err)
+			redact.PrintRefusal(stderr, name, err)
 		}
 		report.Unknown = reason
 		report.write(stdout)
@@ -134,7 +135,7 @@ func runMergeHistoryReport(ctx context.Context, configPath, project string, repo
 	}
 	read, err := readMergeCandidates(ctx, cfg, report.Project, repos, st.Pool(), rows, candidates)
 	if err != nil {
-		printRefusal(stderr, name, err)
+		redact.PrintRefusal(stderr, name, err)
 		read.Unknown = true
 	}
 	read.write(stdout)

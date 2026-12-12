@@ -7,24 +7,20 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
-	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/control"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/registry"
 	"github.com/sjawhar/legion/daemon/internal/statelock"
-	"github.com/sjawhar/legion/daemon/internal/testnats"
-	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -124,14 +120,7 @@ func TestAnEntryOfThePreviousReleaseIsReportedAndNeverSignalled(t *testing.T) {
 		t.Fatalf("stop = %d, %q, %q", code, out.String(), stderr.String())
 	}
 	assertProcessStaysAlive(t, pid, start)
-	started := observeRestartStart(t)
-	stderr.Reset()
-	if code := runRestart(context.Background(), "LEGION", &stderr); code != 1 || !strings.Contains(stderr.String(), "previous release") {
-		t.Fatalf("legacy restart = %d, %q", code, stderr.String())
-	}
-	if *started {
-		t.Fatal("legacy restart started a replacement")
-	}
+	assertRestartRefused(t, "LEGION", "previous release")
 	assertProcessStaysAlive(t, pid, start)
 	if _, found, err := registry.Find(path, "LEGION"); err != nil || !found {
 		t.Fatalf("legacy entry found=%v err=%v", found, err)
@@ -154,11 +143,7 @@ func TestAnUnreachableCurrentControlEndpointDoesNotSignal(t *testing.T) {
 		t.Fatalf("stop = %d, %q", code, stderr.String())
 	}
 	assertProcessStaysAlive(t, pid, start)
-	started := observeRestartStart(t)
-	stderr.Reset()
-	if code := runRestart(context.Background(), "LEGION", &stderr); code != 1 || !strings.Contains(stderr.String(), socket) || *started {
-		t.Fatalf("unreachable restart = %d, started=%v, %q", code, *started, stderr.String())
-	}
+	assertRestartRefused(t, "LEGION", socket)
 	assertProcessStaysAlive(t, pid, start)
 }
 
@@ -188,15 +173,6 @@ func TestStopRegisteredRemovesTheEntryWhenTheProcessIsGone(t *testing.T) {
 	if _, found, err := registry.Find(path, entry.Team); err != nil || found {
 		t.Fatalf("gone entry still present=%v: %v", found, err)
 	}
-}
-
-func observeRestartStart(t *testing.T) *bool {
-	t.Helper()
-	old := startRestartedDaemon
-	t.Cleanup(func() { startRestartedDaemon = old })
-	started := new(bool)
-	startRestartedDaemon = func(context.Context, string, io.Writer) int { *started = true; return 0 }
-	return started
 }
 
 func TestControlEndpointChild(t *testing.T) {
@@ -338,6 +314,53 @@ func TestLegionStopAndRestartUseTheIdentityCheckedControlEndpoint(t *testing.T) 
 	t.Run("restart", testRestartStartsTheConfigurationAfterControlStop)
 }
 
+func TestRestartWithoutLegiondLeavesDaemonRunning(t *testing.T) {
+	// Not parallel: the registry home is process-wide.
+	path := legionState(t)
+	dir := testtmp.Dir(t, control.SocketName)
+	child := exec.Command(os.Args[0], "-test.run=^TestControlEndpointChild$")
+	child.Env = append(os.Environ(), "CONTROL_ENDPOINT_TEST_CHILD="+dir)
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- child.Wait() }()
+	t.Cleanup(func() { _ = child.Process.Kill() })
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	socket := filepath.Join(dir, control.SocketName)
+	var id control.Identity
+	for {
+		var err error
+		id, err = control.Ask(ctx, socket)
+		if err == nil {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("child control endpoint: %v", err)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	entry := registry.Entry{Team: "LEGION", PID: child.Process.Pid, ProcessStart: id.ProcessStart, StateDir: dir, Control: socket, Revision: id.Revision, ConfigPath: legionConfig(t, "LEGION", 13370)}
+	claim(t, path, entry)
+	binary := legionForForwardTest(t)
+	restart := exec.CommandContext(ctx, binary, "restart", "LEGION")
+	restart.Env = append(os.Environ(), "PATH="+filepath.Dir(binary))
+	out, err := restart.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "legiond") {
+		t.Fatalf("restart = %v, %s", err, out)
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("missing legiond stopped daemon: %v", err)
+	default:
+	}
+	if _, err := control.Ask(ctx, socket); err != nil {
+		t.Fatalf("daemon no longer answers: %v", err)
+	}
+}
+
 func TestAControlSocketPathOverTheLimitIsRefusedBeforeTheStore(t *testing.T) {
 	// Not parallel: the registry home is process-wide.
 	legionState(t)
@@ -346,13 +369,13 @@ func TestAControlSocketPathOverTheLimitIsRefusedBeforeTheStore(t *testing.T) {
 	state := filepath.Join(dir, strings.Repeat("a", 110))
 	replaceLine(t, config, "state_dir: ", "state_dir: "+state)
 	var stderr bytes.Buffer
-	if code := start(context.Background(), config, &stderr); code != 1 || !strings.Contains(stderr.String(), state) || !strings.Contains(stderr.String(), fmt.Sprintf("%d bytes", testtmp.MaxSocketPath)) {
+	if code := runDaemon(t, context.Background(), []string{"legion", "start", "--config", config}, io.Discard, &stderr); code != 1 || !strings.Contains(stderr.String(), state) || !strings.Contains(stderr.String(), fmt.Sprintf("%d bytes", testtmp.MaxSocketPath)) {
 		t.Fatalf("start = %d, stderr %q; want the socket path and limit", code, stderr.String())
 	}
 }
 
 func testRestartStartsTheConfigurationAfterControlStop(t *testing.T) {
-	// Not parallel: the registry home and start hook are process-wide.
+	// Not parallel: the registry home is process-wide.
 	path := legionState(t)
 	dir := testtmp.Dir(t, control.SocketName)
 	cmd := exec.Command(os.Args[0], "-test.run=^TestControlEndpointChild$")
@@ -364,7 +387,7 @@ func testRestartStartsTheConfigurationAfterControlStop(t *testing.T) {
 	go func() { done <- cmd.Wait() }()
 	t.Cleanup(func() { _ = cmd.Process.Kill() })
 	socket := filepath.Join(dir, control.SocketName)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.Bounded(t, 90*time.Second, 30*time.Second))
 	defer cancel()
 	var id control.Identity
 	for {
@@ -382,29 +405,14 @@ func testRestartStartsTheConfigurationAfterControlStop(t *testing.T) {
 	config := filepath.Join(dir, "the-recorded-config.yaml")
 	entry := registry.Entry{Team: "LEGION", PID: cmd.Process.Pid, ProcessStart: id.ProcessStart, StateDir: dir, Control: socket, Revision: id.Revision, ConfigPath: config}
 	claim(t, path, entry)
-	old := startRestartedDaemon
-	t.Cleanup(func() { startRestartedDaemon = old })
-	var started string
-	startRestartedDaemon = func(_ context.Context, path string, _ io.Writer) int {
-		if registry.Alive(entry) {
-			t.Error("replacement started while the previous process was alive")
-			return 1
-		}
-		lock, err := statelock.Acquire(dir, statelock.Holder{PID: os.Getpid(), Project: "NEXT"})
-		if err != nil {
-			t.Errorf("replacement started before state lock was released: %v", err)
-			return 1
-		}
-		if err := lock.Release(); err != nil {
-			t.Error(err)
-			return 1
-		}
-		started = path
-		return 0
-	}
+	restart, marker := restartStandin(t, ctx, "LEGION", filepath.Join(dir, statelock.FileName))
 	var stdout, stderr bytes.Buffer
-	restarted := make(chan int, 1)
-	go func() { restarted <- run(ctx, []string{"legion", "restart", "LEGION"}, &stdout, &stderr) }()
+	restart.Stdout, restart.Stderr = &stdout, &stderr
+	if err := restart.Start(); err != nil {
+		t.Fatal(err)
+	}
+	restarted := make(chan error, 1)
+	go func() { restarted <- restart.Wait() }()
 	for {
 		if _, err := os.Stat(filepath.Join(dir, "stopped")); err == nil {
 			break
@@ -416,8 +424,8 @@ func testRestartStartsTheConfigurationAfterControlStop(t *testing.T) {
 		}
 	}
 	select {
-	case code := <-restarted:
-		t.Fatalf("restart returned %d before process exit", code)
+	case err := <-restarted:
+		t.Fatalf("restart returned before process exit: %v", err)
 	case <-time.After(50 * time.Millisecond):
 	}
 	if _, err := os.Stat(filepath.Join(dir, "sigterm")); !errors.Is(err, os.ErrNotExist) {
@@ -426,14 +434,19 @@ func testRestartStartsTheConfigurationAfterControlStop(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "release"), nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if code := <-restarted; code != 0 {
-		t.Fatalf("restart = %d: %s", code, stderr.String())
+	if err := <-restarted; err != nil {
+		t.Fatalf("restart: %v: %s", err, stderr.String())
 	}
 	if err := <-done; err != nil {
 		t.Fatalf("child: %v", err)
 	}
-	if started != config {
-		t.Fatalf("restart started %q, want %q", started, config)
+	data, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var args []string
+	if err := json.Unmarshal(data, &args); err != nil || !slices.Equal(args, []string{"start", "--config", config}) {
+		t.Fatalf("restart argv = %s, %v", data, err)
 	}
 	if data, err := os.ReadFile(filepath.Join(dir, "stopped")); err != nil || string(data) != "endpoint" {
 		t.Fatalf("stop marker %q: %v", data, err)
@@ -458,230 +471,11 @@ func TestAStaleSocketOfACrashedDaemonIsReplacedOnlyUnderTheLock(t *testing.T) {
 	config := legionConfig(t, "SECOND", 13370)
 	replaceLine(t, config, "state_dir: ", "state_dir: "+dir)
 	var stderr bytes.Buffer
-	if code := start(context.Background(), config, &stderr); code != 1 || !strings.Contains(stderr.String(), "FIRST") {
+	if code := runDaemon(t, context.Background(), []string{"legion", "start", "--config", config}, io.Discard, &stderr); code != 1 || !strings.Contains(stderr.String(), "FIRST") {
 		t.Fatalf("second start = %d: %s", code, stderr.String())
 	}
 	got, err := control.Ask(context.Background(), filepath.Join(dir, control.SocketName))
 	if err != nil || got != id {
 		t.Fatalf("first endpoint after second start = %+v, %v", got, err)
-	}
-}
-
-func TestASecondDaemonOnOneStateDirectoryIsRefused(t *testing.T) {
-	// Not parallel: the registry home is process-wide.
-	legions := legionState(t)
-	dsn := testpg.Clone(t, "state_lock")
-	plantBrokenSidecars(t, legions)
-	_, natsURL := testnats.StartInProcess(t)
-	dir := testtmp.Dir(t, control.SocketName)
-	home := t.TempDir()
-	plugins := filepath.Join(home, ".omp", "plugins", "node_modules", "@sjawhar")
-	for _, plugin := range []string{"pi-legion", "pi-envoy"} {
-		p := filepath.Join(plugins, plugin)
-		if err := os.MkdirAll(p, 0700); err != nil {
-			t.Fatal(err)
-		}
-		manifest := fmt.Sprintf(`{"name":"@sjawhar/%s","version":"1.0.0","legion":{"daemonApiVersion":%d}}`, plugin, api.DaemonAPIVersion())
-		if err := os.WriteFile(filepath.Join(p, "package.json"), []byte(manifest), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	omp := filepath.Join(home, "omp")
-	script := "#!/bin/sh\nif [ \"$1\" = models ]; then\n" +
-		"echo LEGION_PLUGIN_LOADED=yes >&2\n" +
-		"echo \"LEGION_PLUGIN_LOADED_FROM=file://$HOME/.omp/plugins/node_modules/@sjawhar/pi-legion/dist/legion.js\" >&2\n" +
-		"echo LEGION_PLUGIN_ENVOY_INTERFACE=1 >&2\n" +
-		"echo LEGION_ENVOY_INTERFACE=1 >&2\n" +
-		"echo \"LEGION_ENVOY_LOADED_FROM=file://$HOME/.omp/plugins/node_modules/@sjawhar/pi-envoy/dist/envoy.js\" >&2\n" +
-		"[ -z \"$LEGION_PROMPT_AGENTS\" ] || echo LEGION_PROMPT_AGENTS=resolved >&2\n" +
-		"[ -z \"$LEGION_PROMPT_AGENTS\" ] || echo LEGION_AGENT_MODELS=resolved >&2\n" +
-		"[ -z \"$LEGION_PROMPT_SKILLS\" ] || echo LEGION_PROMPT_SKILLS=resolved >&2\nexit 0\nfi\nexit 1\n"
-	if err := execfile.Write(omp, []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
-	token := filepath.Join(home, "operator-token")
-	if err := os.WriteFile(token, []byte("operator-token\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := listener.Addr().(*net.TCPAddr).Port
-	fd, err := listener.(*net.TCPListener).File()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = fd.Close() }()
-	defer func() { _ = listener.Close() }()
-	config := filepath.Join(home, "first.yaml")
-	body := fmt.Sprintf("project: FIRST\nport: %d\npostgres_dsn: %s\nstate_dir: %s\noperator_token_file: %s\nnats_urls: [%s]\n", port, dsn, dir, token, natsURL)
-	if err := os.WriteFile(config, []byte(body), 0600); err != nil {
-		t.Fatal(err)
-	}
-	log, err := os.Create(filepath.Join(home, "daemon.log"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = log.Close() }()
-	binary := buildLegion(t)
-	cmd := exec.Command(binary, "start", "--config", config)
-	cmd.Env = append(os.Environ(), "HOME="+home, "LEGION_OMP_PATH="+omp, "LEGION_LISTEN_FD=3")
-	cmd.ExtraFiles = []*os.File{fd}
-	cmd.Stderr = log
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-	t.Cleanup(func() { _ = cmd.Process.Kill() })
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-	defer cancel()
-	health := fmt.Sprintf("http://127.0.0.1:%d/healthz", port)
-	probe := &http.Client{Timeout: time.Second}
-	for {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, health, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp, err := probe.Do(req)
-		if err == nil {
-			_ = resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				break
-			}
-		}
-		select {
-		case err := <-done:
-			data, _ := os.ReadFile(log.Name())
-			t.Fatalf("first daemon exited before health: %v\n%s", err, data)
-		case <-ctx.Done():
-			data, _ := os.ReadFile(log.Name())
-			t.Fatalf("first daemon did not become healthy: %v\n%s", ctx.Err(), data)
-		case <-time.After(50 * time.Millisecond):
-		}
-	}
-	for _, args := range [][]string{{"status", "FIRST"}, {"legions", "--json"}} {
-		read := exec.CommandContext(ctx, binary, args...)
-		read.Env = append(os.Environ(), "HOME="+home)
-		output, err := read.CombinedOutput()
-		if err != nil || !strings.Contains(string(output), "FIRST") {
-			t.Fatalf("legion %v = %v, %s", args, err, output)
-		}
-		if args[0] == "status" && !strings.Contains(string(output), "healthy") {
-			t.Fatalf("status did not report a healthy daemon: %s", output)
-		}
-		if args[0] == "legions" {
-			var entries []map[string]any
-			if err := json.Unmarshal(output, &entries); err != nil || len(entries) != 4 {
-				t.Fatalf("legions did not enumerate the three broken entries and FIRST: %v, %s", err, output)
-			}
-		}
-	}
-	second := filepath.Join(home, "second.yaml")
-	if err := os.WriteFile(second, []byte(strings.Replace(body, "project: FIRST", "project: SECOND", 1)), 0600); err != nil {
-		t.Fatal(err)
-	}
-	otherState := t.TempDir()
-	other := exec.CommandContext(ctx, binary, "start", "--config", second)
-	other.Env = append(os.Environ(), "HOME="+home, "LEGION_OMP_PATH="+omp, "XDG_STATE_HOME="+otherState)
-	output, err := other.CombinedOutput()
-	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(string(output), fmt.Sprintf("pid %d", cmd.Process.Pid)) || strings.Contains(string(output), "took its project's hold") {
-		t.Fatalf("second daemon = %v, %s", err, output)
-	}
-	if err := cmd.Process.Kill(); err != nil {
-		t.Fatal(err)
-	}
-	if err := <-done; err == nil {
-		t.Fatal("crashed daemon exited successfully")
-	}
-	for _, name := range []string{statelock.FileName, control.SocketName} {
-		if _, err := os.Lstat(filepath.Join(dir, name)); err != nil {
-			t.Fatalf("crash left no %s: %v", name, err)
-		}
-	}
-	replacement := exec.Command(binary, "start", "--config", second)
-	replacement.Env = append(os.Environ(), "HOME="+home, "LEGION_OMP_PATH="+omp, "LEGION_LISTEN_FD=3")
-	replacement.ExtraFiles = []*os.File{fd}
-	replacement.Stderr = log
-	if err := replacement.Start(); err != nil {
-		t.Fatal(err)
-	}
-	replacementDone := make(chan error, 1)
-	go func() { replacementDone <- replacement.Wait() }()
-	t.Cleanup(func() { _ = replacement.Process.Kill() })
-	for {
-		id, err := control.Ask(ctx, filepath.Join(dir, control.SocketName))
-		if err == nil && id.Project == "SECOND" && id.PID == replacement.Process.Pid {
-			req, err := http.NewRequestWithContext(ctx, http.MethodGet, health, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			resp, err := probe.Do(req)
-			if err == nil {
-				_ = resp.Body.Close()
-				if resp.StatusCode == http.StatusOK {
-					break
-				}
-			}
-		}
-		select {
-		case err := <-replacementDone:
-			data, _ := os.ReadFile(log.Name())
-			t.Fatalf("replacement exited before health: %v\n%s", err, data)
-		case <-ctx.Done():
-			data, _ := os.ReadFile(log.Name())
-			t.Fatalf("replacement did not become healthy: %v\n%s", ctx.Err(), data)
-		case <-time.After(50 * time.Millisecond):
-		}
-	}
-	stop := exec.CommandContext(ctx, binary, "stop", "--config", second)
-	stop.Env = append(os.Environ(), "HOME="+home)
-	if output, err := stop.CombinedOutput(); err != nil || !strings.Contains(string(output), "stopped") {
-		t.Fatalf("legion stop = %v, %s", err, output)
-	}
-	if err := <-replacementDone; err != nil {
-		data, _ := os.ReadFile(log.Name())
-		t.Fatalf("replacement stopped: %v\n%s", err, data)
-	}
-}
-
-func plantBrokenSidecars(t *testing.T, registryPath string) {
-	t.Helper()
-	dirs := []string{t.TempDir(), t.TempDir(), t.TempDir()}
-	for i, dir := range dirs {
-		e := registry.Entry{Team: fmt.Sprintf("BROKEN%d", i), PID: -10 - i, StateDir: dir,
-			StartedAt: time.Now().UTC(), ProcessStart: "unrelated", Control: filepath.Join(dir, "legiond.sock")}
-		claim(t, registryPath, e)
-	}
-	paths := make([]string, len(dirs))
-	for i, dir := range dirs {
-		matches, err := filepath.Glob(filepath.Join(dir, ".legion-identity-*.json"))
-		if err != nil || len(matches) != 1 {
-			t.Fatalf("sidecars in %s = %v, %v", dir, matches, err)
-		}
-		paths[i] = matches[0]
-	}
-	if err := os.WriteFile(paths[0], nil, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(dirs[1], dirs[1]+"-old"); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dirs[1] + "-old") })
-	if err := os.WriteFile(dirs[1], []byte("file"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if os.Geteuid() == 0 {
-		t.Log("root can read a mode-000 directory; the other sidecar cases still run")
-		return
-	}
-	if err := os.Chmod(dirs[2], 0000); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(dirs[2], 0700) })
-	if _, err := os.ReadFile(paths[2]); !errors.Is(err, os.ErrPermission) {
-		t.Fatalf("unreadable sidecar control: %v", err)
 	}
 }

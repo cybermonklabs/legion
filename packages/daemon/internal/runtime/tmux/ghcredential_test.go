@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
@@ -109,7 +110,7 @@ func newFakeServerRuntime(t *testing.T, credential appauth.RoleCredential, log *
 func newFakeServerRuntimeWith(t *testing.T, credential appauth.RoleCredential, log *slog.Logger, change func(*Options)) *fakeServerRuntime {
 	t.Helper()
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+	if err := testexec.WriteFile(filepath.Join(bin, "tmux"), []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	opts := Options{
@@ -384,7 +385,7 @@ func TestSpawnWritesTheClaimsGhBundleAndNamesItOnThePane(t *testing.T) {
 // path, which the daemon resolves at boot.
 func TestNewRefusesACredentialFunctionWithoutTheRealGh(t *testing.T) {
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+	if err := testexec.WriteFile(filepath.Join(bin, "tmux"), []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	for _, gh := range []string{"", "gh"} {
@@ -403,7 +404,7 @@ func TestNewRefusesACredentialFunctionWithoutTheRealGh(t *testing.T) {
 
 func TestNewRefusesGitHubBundlesWithoutClaimRole(t *testing.T) {
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+	if err := testexec.WriteFile(filepath.Join(bin, "tmux"), []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	_, err := New(Options{
@@ -1035,4 +1036,24 @@ func TestAWalkBuildsOneBundlePerAppRoleAndRepository(t *testing.T) {
 			t.Errorf("the runtime logged %q, want the failure of %s named", logs.String(), claim)
 		}
 	}
+}
+
+func TestSpawnUsesTheDaemonSuppliedLegion(t *testing.T) {
+	t.Parallel()
+	f := newFakeServerRuntimeWith(t, nil, nil, func(o *Options) {
+		o.Executable = func() (string, error) { return "/opt/legion/bin/legion", nil }
+	})
+	if _, err := f.Spawn(context.Background(), f.spec(t, claim.RoleTester)); err != nil {
+		t.Fatal(err)
+	}
+	for _, argv := range f.argvs {
+		if verb(argv) == "new-window" {
+			command := argv[len(argv)-1]
+			if !strings.Contains(command, "/opt/legion/bin/legion worker-shim") {
+				t.Fatalf("pane command = %q, want legion worker-shim", command)
+			}
+			return
+		}
+	}
+	t.Fatal("no tmux window was started")
 }

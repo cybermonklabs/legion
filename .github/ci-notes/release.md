@@ -103,9 +103,9 @@ history.
 The Go `legion`. The binary embeds its prompts (internal/prompts/roles and go), so a docs:
 commit there still releases. The notices scripts and the target list are runtime inputs of the
 release archives and worker image, so any change to one needs a new tag rather than a CI-only
-rebuild. The envoy packages of `LEGION_VERSION_ARGS` are every package `go list -deps ./cmd/legion` reaches
-through the module's `replace` on ../envoy, public and internal, so a change to any of them
-changes the binary and must release one, and the envoy module's own go.mod and go.sum decide
+rebuild. The envoy packages of `LEGION_VERSION_ARGS` are the union of the packages
+`go list -deps ./cmd/legion ./cmd/legiond` reaches through the module's `replace` on ../envoy,
+public and internal, so a change to any of them changes a binary and must release one, and the envoy module's own go.mod and go.sum decide
 which versions of their dependencies it links. The build runs in the workspace the root go.work
 binds (`go env GOWORK` in packages/daemon names it, and release.yaml sets no GOWORK), so its go,
 godebug, use and replace lines set what the binary builds with: one `godebug` line added to it
@@ -114,7 +114,7 @@ that. The list is written here by hand; this is the command that prints its envo
 run from packages/daemon, once for each target .github/go-release-targets.json lists (a file a
 build constraint keeps to one target links its imports into that target's binary alone), whenever
 what the binary links moves:
-  CGO_ENABLED=0 GOOS=<os> GOARCH=<arch> go list -deps ./cmd/legion | grep '^github.com/sjawhar/envoy' |
+  CGO_ENABLED=0 GOOS=<os> GOARCH=<arch> go list -deps ./cmd/legion ./cmd/legiond | grep '^github.com/sjawhar/envoy' |
     sed 's#^github.com/sjawhar/envoy#packages/envoy#' | sort
 Two checks cover the paths the daemon build reads. packages/daemon/cmd/legion/release_list_test.go
 (TestTheReleaseListNamesWhatLegionIsBuiltFrom, in daemon-go) runs that command for each target
@@ -181,8 +181,8 @@ dispatch-grant-backfill.yaml carry copies of it.
 
 ## What legion_build releases and why it holds no credential
 
-The Go `legion`: linux and darwin archives of the binary, which embeds its role prompts, with
-its THIRD_PARTY_NOTICES, on a legion-v* tag of the commit the run checked out. Nothing is
+The Go `legion` and `legiond`: linux and darwin archives of both binaries, with their combined
+THIRD_PARTY_NOTICES, on a legion-v* tag of the commit the run checked out. Nothing is
 committed: a Go module carries no version file, so the tag alone records the version, and
 `legion version` names it. Only main releases one: a workflow_dispatch from another branch skips
 this job, and the worker image job, worker_image, then publishes that commit's sha- tag alone, as it does
@@ -219,8 +219,8 @@ plugin pair" refuses to release this legion unless npm then carries exactly this
 
 The checkout fetches full history so `daemon-contract-order.sh --stamp HEAD` can read main's
 merge order before dependency code runs. The build links that stamp into the archive.
-The smoke test checks the version, commit and linked plugins, then checks the contract
-count and every entry's number and slug against the stamp. An unstamped archive reports
+`release-build-legion.sh smoke` checks both binaries' versions, commits, linked plugins,
+contract counts and every entry's number against the stamp. An unstamped binary reports
 `order id`; the smoke test requires `order stamped`, even with no entries.
 
 ## What the legion build writes and why it is static
@@ -228,9 +228,9 @@ count and every entry's number and slug against the stamp. An unstamped archive 
 CGO_ENABLED=0: a static binary, as the worker image builds it, so a linux archive runs on any
 distribution. One archive per target .github/go-release-targets.json lists (the pull
 request's notices check reads the same list), each holding one top-level directory,
-`legion-<os>-<arch>`, with `legion` and THIRD_PARTY_NOTICES in it: mise's github backend
-strips that one directory, leaving the binary. THIRD_PARTY_NOTICES is the license of every
-Go module that target's binary compiles in (scripts/go-third-party-notices.sh, run with the
+`legion-<os>-<arch>`, with `legion`, `legiond` and THIRD_PARTY_NOTICES in it: mise's github backend
+strips that one directory, leaving the binaries. THIRD_PARTY_NOTICES is the license of every
+Go module either target binary compiles in (scripts/go-third-party-notices.sh, run with the
 build's own GOOS, GOARCH and CGO_ENABLED), and fails the build when one cannot be determined.
 publish writes SHA256SUMS over the archives it accepts.
 

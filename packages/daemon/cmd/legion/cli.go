@@ -27,7 +27,7 @@ import (
 // `legion claude-bridge` hands its stderr to Claude Code, and `legion controller start` hands it
 // to its Oh My Pi probe's foreground attempts, where a launch prefix writes its prompt. Each of the
 // three passes its own lines through the rule itself (the launcher's roleLog and its subcommands'
-// writers, the bridge's log and printRefusal, and the controller's lines through this writer).
+// writers, the bridge's log and redact.PrintRefusal, and the controller's lines through this writer).
 // Other streams that go to a child untouched: `legion gh`, `legion git` and `legion jj` give the
 // real command they run this process's own os.Stdout and os.Stderr (what `legion jj`'s push step
 // reads of a jj it runs first, and prints again, passes the rule); `legion worker-shim` gives Oh
@@ -44,10 +44,8 @@ func newRoot(stdout, stderr io.Writer, ws workspaceProcess) *cobra.Command {
 	},
 		newVersionCommand(stdout),
 		group(&cobra.Command{Use: "config", Short: "read legion.yaml: check it as a start would, or print its key table"},
-			newConfigCheckCommand(stdout, own),
 			newConfigReferenceCommand(stdout, own),
 		),
-		newStartCommand(own),
 		newStopCommand(stdout, own),
 		newStateCommand(stdout, own),
 		newRankReadersCommand(stdout),
@@ -83,6 +81,7 @@ func newRoot(stdout, stderr io.Writer, ws workspaceProcess) *cobra.Command {
 		passThrough("gh", "the gh first on a pane's or pod's PATH: runs the real gh with the gh directory of the owner the command names (a pane runs it, never a person)", runGh, stdout, own),
 		newLeakCheckCommand(own),
 	)
+	addDaemonForwards(root)
 	root.SetOut(stdout)
 	root.SetErr(own)
 	// cobra's completion command runs nothing of its own, so a word naming none of its shells

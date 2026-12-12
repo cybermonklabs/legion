@@ -889,6 +889,8 @@ readonly installed_legion=/opt/legion/bin/legion
 legion="$work/legion"
 go -C "$root/packages/daemon" build -ldflags "-X main.revision=$head_sha" -o "$legion" ./cmd/legion >"$work/build" 2>&1 ||
   fail config "build legion from packages/daemon/cmd/legion" "$(tail -n 20 "$work/build")"
+go -C "$root/packages/daemon" build -ldflags "-X github.com/sjawhar/legion/daemon/internal/app.revision=$head_sha" -o "$work/legiond" ./cmd/legiond >"$work/build-daemon" 2>&1 ||
+  fail config "build legiond from packages/daemon/cmd/legiond" "$(tail -n 20 "$work/build-daemon")"
 printf 'legion build: %s, from %s/packages/daemon/cmd/legion\n' "$legion" "$root"
 readonly legion
 # It is not the installed legion: neither /opt/legion/bin/legion nor the legion PATH finds, under

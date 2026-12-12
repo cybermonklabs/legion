@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -81,6 +82,65 @@ func legionLinkFlags() string {
 	return leakguardtest.LegionLinkFlags(noRoleState, tlsTimeoutStamps, noPrepushList, noPrepushCheck, deadline)
 }
 
+var legiondBuild = sync.OnceValues(func() (string, error) {
+	binary := filepath.Join(legionBuildDir, "legiond")
+	dir, err := testcheckout.Find()
+	if err != nil {
+		return "", err
+	}
+	build := exec.Command("go", "build", "-o", binary, "../legiond")
+	build.Dir = dir
+	if out, err := build.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("build legiond: %v\n%s", err, out)
+	}
+	return binary, nil
+})
+
+func buildLegiond(t *testing.T) string {
+	t.Helper()
+	binary, err := legiondBuild()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return binary
+}
+
+// runDaemon drives legiond for configuration checks moved out of legion.
+func runDaemon(t *testing.T, ctx context.Context, argv []string, stdout, stderr io.Writer) int {
+	t.Helper()
+	binary := buildLegiond(t)
+	if piLegionVersion != "" || piEnvoyVersion != "" {
+		binary = filepath.Join(t.TempDir(), "legiond")
+		dir, err := testcheckout.Find()
+		if err != nil {
+			t.Fatal(err)
+		}
+		flags := "-X github.com/sjawhar/legion/daemon/internal/app.piLegionVersion=" + piLegionVersion +
+			" -X github.com/sjawhar/legion/daemon/internal/app.piEnvoyVersion=" + piEnvoyVersion
+		build := exec.Command("go", "build", "-ldflags", flags, "-o", binary, "../legiond")
+		build.Dir = dir
+		if out, err := build.CombinedOutput(); err != nil {
+			t.Fatalf("build legiond: %v\n%s", err, out)
+		}
+	}
+	return runCommandBinary(t, ctx, binary, argv[1:], stdout, stderr)
+}
+
+func runCommandBinary(t *testing.T, ctx context.Context, binary string, args []string, stdout, stderr io.Writer) int {
+	t.Helper()
+	cmd := exec.CommandContext(ctx, binary, args...)
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	err := cmd.Run()
+	if err == nil {
+		return 0
+	}
+	if exit, ok := err.(*exec.ExitError); ok {
+		return exit.ExitCode()
+	}
+	t.Fatalf("run %s: %v", binary, err)
+	return 1
+}
+
 // buildLegion is legionBuild's binary, or the test's failure when it could not be built.
 func buildLegion(t *testing.T) string {
 	t.Helper()
@@ -88,6 +148,7 @@ func buildLegion(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	buildLegiond(t)
 	return binary
 }
 
