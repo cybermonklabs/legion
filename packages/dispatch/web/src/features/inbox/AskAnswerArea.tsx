@@ -151,9 +151,9 @@ export function AskAnswerArea<Name extends string, UploadDraft>({
       {/* The box, and inside its own frame the key that sends it (the design's Part 2, 9.2 row
           10b). The line stands at the box's foot, inside its border and out of the text's way:
           nothing of the card's own stands under the box, so the box keeps its place next to
-          the newest reply (c-fixes row 12). It is drawn while the box is empty, where the
-          reader looks before they write and where no draft can reach it; once they write, the
-          sends under the thread say what they send. */}
+          the newest reply (c-fixes row 12). Its words show while the box is empty, where the
+          reader looks before they write and where no draft can reach them; once they write,
+          the words hide and the sends under the thread say what they send. */}
       <div className="relative">
         {field({
           body: draft,
@@ -181,7 +181,7 @@ export function AskAnswerArea<Name extends string, UploadDraft>({
           // placeholder whole: one line is the touch floor's 44 px.
           rows: 2,
         })}
-        {keySends === undefined || draft !== "" ? null : (
+        {keySends === undefined ? null : (
           // The page's own word, never the asker's (R21). It stands in the box's own corner
           // from 768 px up, where the placeholder's one line leaves that corner empty, and
           // under the box below it: at 390 px the placeholder takes both of the box's rows
@@ -195,8 +195,16 @@ export function AskAnswerArea<Name extends string, UploadDraft>({
           // 12 px step - one step of the scale, 24 px in all, which is the room row 12 of
           // `e2e/header-ask-card.e2e.ts` reads there. Without it the line added its 20 px to
           // the step and the box stood 32 px from the newest reply.
+          //
+          // While the box holds words the line stays drawn and only its words hide
+          // (`invisible`, `visibility: hidden`). Under the box the line keeps its room, so a box
+          // emptied - by the reader, or by a send that takes its words, as a question back does -
+          // brings back no line that was not there, and nothing under the box, Answer included,
+          // moves from under the reader's pointer. From 768 px up the line stands in the box's
+          // corner and takes no room either way. A hidden line also leaves the accessibility
+          // tree, so a screen reader reads no hint the page does not show.
           <span
-            className={`pointer-events-none block text-end text-xs max-md:mt-1 max-md:-mb-2 md:absolute md:right-3 md:bottom-2 ${tooltips ? textMutedOnSurface : ON_PAGE.reason}`}
+            className={`pointer-events-none block text-end text-xs max-md:mt-1 max-md:-mb-2 md:absolute md:right-3 md:bottom-2 ${draft === "" ? "" : "invisible"} ${tooltips ? textMutedOnSurface : ON_PAGE.reason}`}
             data-send-hint=""
             {...(reasonMark ?? page?.pageChrome)}
           >
