@@ -926,6 +926,356 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 				}
 			})
 		}
+
+		// The rows below each give one limit of dispatch_bm25_sql an answer of its own, which the
+		// rows above cannot show: there every visible name is also the name of a body candidate,
+		// whose title row the read writes whichever scan found the candidate, and every count stays
+		// below the cap.
+		//
+		// synthetic writes count issues of project, numbered number+n for n from 1, each titled
+		// title and n padding words and written n seconds after created, and removes them and their
+		// search items after t. The keys it answers sort in n's order.
+		synthetic := func(t *testing.T, project, title string, number, count int, created time.Time) []string {
+			t.Helper()
+			rows, err := w.database.Pool.Query(ctx, `
+				insert into issues (key, project_key, number, title, created_by, rank, created_at)
+				select $1 || '-' || ($3::int + n), $1, $3::int + n, $2 || repeat(' x', n),
+				       '{"kind":"user","id":"alice"}', 'U' || n, $5::timestamptz + n * interval '1 second'
+				  from generate_series(1, $4::int) n
+				returning key`, project, title, number, count, created)
+			if err != nil {
+				t.Fatalf("write %s's synthetic issues: %v", project, err)
+			}
+			keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			if err != nil {
+				t.Fatalf("read %s's synthetic issue keys: %v", project, err)
+			}
+			testcleanup.Add(t, func() {
+				if _, err := w.database.Pool.Exec(context.Background(), `delete from issues where key = any($1::text[])`, keys); err != nil {
+					t.Errorf("remove %s's synthetic issues: %v", project, err)
+					return
+				}
+				drainSearchItems(t, context.Background(), w.database)
+			})
+			slices.Sort(keys)
+			return keys
+		}
+		// bm25Read reads login's candidate lists and capped count for arguments as the rows above
+		// read them, as dispatch_app under login's viewer, and the analyzed plan of the statement the
+		// owner renders for them: the read's, under the read's plan settings as the read runs, or,
+		// where countOnly is set, the count's, after their reset as the statement that counts runs.
+		bm25Read := func(t *testing.T, login string, arguments []any, countOnly bool) (map[string][]string, int, json.RawMessage) {
+			t.Helper()
+			request := store.WithViewer(ctx, personViewer(t, w.database, login))
+			tx, err := w.served.beginKeywordScan(request, SearchStatementBound)
+			if err != nil {
+				t.Fatalf("begin %s's BM25 read: %v", login, err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			setLocalRole(t, tx, "none")
+			if _, err := tx.Exec(ctx, `
+				create function pg_temp.rls_bm25_witness_plan(
+					p_words text, p_projects text[], p_must text, p_status text, p_author text,
+					p_since timestamptz, p_until timestamptz, p_seen jsonb, p_name_query text, p_kinds text[],
+					p_depth integer, p_total_cap integer, p_count_only boolean)
+				returns jsonb language plpgsql security definer set search_path = pg_catalog, public as $plan$
+				declare result jsonb;
+				begin
+					if current_setting('role') is distinct from 'dispatch_app' then
+						raise exception 'BM25 plan must retain the request role setting';
+					end if;
+					execute 'explain (analyze, format json) ' ||
+						public.dispatch_bm25_sql(p_words, p_projects, p_must, p_status, p_author,
+							p_since, p_until, p_seen, p_name_query, p_kinds, p_depth, p_total_cap, p_count_only) into result;
+					return result;
+				end $plan$;
+				revoke all on function pg_temp.rls_bm25_witness_plan(text, text[], text, text, text, timestamptz, timestamptz, jsonb, text, text[], integer, integer, boolean) from public;
+				grant execute on function pg_temp.rls_bm25_witness_plan(text, text[], text, text, text, timestamptz, timestamptz, jsonb, text, text[], integer, integer, boolean) to dispatch_app`); err != nil {
+				t.Fatalf("create the transaction's typed BM25 plan reader: %v", err)
+			}
+			setLocalRole(t, tx, store.RequestRole)
+			if _, err := tx.Exec(request, searchBM25ReadPlanSettings); err != nil {
+				t.Fatalf("set %s's BM25 read settings: %v", login, err)
+			}
+			rows, err := tx.Query(request, `
+				select list, id
+				  from public.dispatch_bm25_candidates($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+				 order by list, rank desc, kind, id`, arguments...)
+			if err != nil {
+				t.Fatalf("read %s's BM25 candidates as dispatch_app: %v", login, err)
+			}
+			lists := map[string][]string{}
+			for rows.Next() {
+				var list, id string
+				if err := rows.Scan(&list, &id); err != nil {
+					rows.Close()
+					t.Fatalf("scan %s's BM25 candidate: %v", login, err)
+				}
+				lists[list] = append(lists[list], id)
+			}
+			rows.Close()
+			if err := rows.Err(); err != nil {
+				t.Fatalf("read %s's BM25 candidate lists: %v", login, err)
+			}
+			explain := func() json.RawMessage {
+				var rawPlan []byte
+				if err := tx.QueryRow(request, `
+					select pg_temp.rls_bm25_witness_plan($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+					append(slices.Clip(arguments), countOnly)...).Scan(&rawPlan); err != nil {
+					t.Fatalf("explain %s's rendered BM25 statement: %v", login, err)
+				}
+				return explaintest.OnePlan(t, rawPlan)
+			}
+			var plan json.RawMessage
+			if !countOnly {
+				plan = explain()
+			}
+			if _, err := tx.Exec(request, searchBM25ReadPlanReset); err != nil {
+				t.Fatalf("reset %s's BM25 read settings: %v", login, err)
+			}
+			if countOnly {
+				plan = explain()
+			}
+			var matched int
+			if err := tx.QueryRow(request, `
+				select count(*) from public.dispatch_bm25_matches($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+				arguments...).Scan(&matched); err != nil {
+				t.Fatalf("count %s's BM25 matches as dispatch_app: %v", login, err)
+			}
+			return lists, matched, plan
+		}
+		// The ranked name scan. The winner is a visible issue whose name outranks every other
+		// visible name, and whose spec pads its text, which its name does not hold, so that its text
+		// ranks below the visible fillers', which fill the body list's depth: no body candidate
+		// writes the winner's title row. Every hidden name outranks the winner's, and there are more
+		// hidden names than the depth, so a ranked name scan that tested visibility after its limit
+		// would fill that limit with hidden names, and the winner would leave the title list. The
+		// visible names number one past the depth, so the read takes its ranked title branch.
+		t.Run("a_visible_name_outside_the_body_depth_leads_the_title_list", func(t *testing.T) {
+			const word = "gimbaledastrolabe"
+			now := databaseNow(t, w.database.Pool)
+			hiddenKeys := synthetic(t, rlsHush, strings.Repeat(word+" ", 4), 91000, contracts.SearchKindDepth+1, now)
+			fillers := synthetic(t, rlsOpen, word+" "+strings.Repeat("x ", 2*(contracts.SearchKindDepth+1)), 91000, contracts.SearchKindDepth, now)
+			winner := synthetic(t, rlsOpen, word+strings.Repeat(" x", contracts.SearchKindDepth-1), 91900, 1, now)[0]
+			var spec string
+			if err := w.database.Pool.QueryRow(ctx, `
+				insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+				select key, project_key, 'spec', 'spec.md', 'doc', true, '{"kind":"user","id":"alice"}' from issues where key = $1
+				returning id::text`, winner).Scan(&spec); err != nil {
+				t.Fatalf("write %s's spec: %v", winner, err)
+			}
+			testcleanup.Add(t, func() {
+				for _, statement := range []string{
+					`delete from artifact_versions where artifact_id = $1::uuid`,
+					`delete from document_search where artifact_id = $1::uuid`,
+					`delete from artifacts where id = $1::uuid`,
+				} {
+					if _, err := w.database.Pool.Exec(context.Background(), statement, spec); err != nil {
+						t.Errorf("remove %s's spec: %v", winner, err)
+						return
+					}
+				}
+			})
+			if _, err := w.database.Pool.Exec(ctx, `
+				insert into artifact_versions (artifact_id, number, markdown, authors)
+				values ($1::uuid, 1, $2, '[{"kind":"user","id":"alice"}]')`,
+				spec, strings.Repeat("x ", 4*(contracts.SearchKindDepth+1))); err != nil {
+				t.Fatalf("write %s's spec version: %v", winner, err)
+			}
+			drainSearchItems(t, ctx, w.database)
+
+			// Require each order the lists rest on, strictly, in the global and the issue indexes:
+			// in both body indexes every hidden text above every filler's, and every filler's above
+			// the winner's; in both name indexes every hidden name above the winner's, and the
+			// winner's above every filler's; and within the hidden issues and the fillers, untied
+			// key order in all four.
+			keys := append(append(slices.Clone(hiddenKeys), fillers...), winner)
+			var hiddenCount, fillerCount, winnerCount int
+			var bodyOrder, nameOrder, strictOrder bool
+			if err := w.database.Pool.QueryRow(ctx, `
+				with scored as (
+					select id, case when id = $2 then 'winner' when project_key = $3 then 'hidden' else 'filler' end as corpus,
+					       bm25_text_bm25query_score(text, to_bm25query($4, $5)) as body,
+					       bm25_text_bm25query_score(text, to_bm25query($4, $6)) as body_scan,
+					       bm25_text_bm25query_score(name, to_bm25query($4, $7)) as name,
+					       bm25_text_bm25query_score(name, to_bm25query($4, $8)) as name_scan
+					  from search_items where kind = 'issue' and id = any($1::text[])
+				), bounds as (
+					select corpus, count(*) as items,
+					       min(body) as least_body, max(body) as most_body,
+					       min(body_scan) as least_body_scan, max(body_scan) as most_body_scan,
+					       min(name) as least_name, max(name) as most_name,
+					       min(name_scan) as least_name_scan, max(name_scan) as most_name_scan
+					  from scored group by corpus
+				), ordered as (
+					select lag(body) over by_key < body and lag(body_scan) over by_key < body_scan
+					       and lag(name) over by_key < name and lag(name_scan) over by_key < name_scan as strict
+					  from scored
+					window by_key as (partition by corpus order by id)
+				)
+				select h.items, f.items, v.items,
+				       h.most_body < f.least_body and f.most_body < v.least_body
+				         and h.most_body_scan < f.least_body_scan and f.most_body_scan < v.least_body_scan,
+				       h.most_name < v.least_name and v.most_name < f.least_name
+				         and h.most_name_scan < v.least_name_scan and v.most_name_scan < f.least_name_scan,
+				       (select bool_and(coalesce(strict, true)) from ordered)
+				  from bounds h, bounds f, bounds v
+				 where h.corpus = 'hidden' and f.corpus = 'filler' and v.corpus = 'winner'`,
+				keys, winner, rlsHush, word, searchBM25Index, searchBM25KindIndex("issue"),
+				searchBM25NameIndex, searchBM25KindNameIndex("issue")).
+				Scan(&hiddenCount, &fillerCount, &winnerCount, &bodyOrder, &nameOrder, &strictOrder); err != nil {
+				t.Fatalf("read the title witness's BM25 score boundaries: %v", err)
+			}
+			if hiddenCount != len(hiddenKeys) || fillerCount != len(fillers) || winnerCount != 1 || !bodyOrder || !nameOrder || !strictOrder {
+				t.Fatalf("the corpus has %d hidden issues, %d fillers and %d winners, body order hidden>fillers>winner=%t, name order hidden>winner>fillers=%t, untied key order=%t; want %d, %d, 1 and every order strict",
+					hiddenCount, fillerCount, winnerCount, bodyOrder, nameOrder, strictOrder, len(hiddenKeys), len(fillers))
+			}
+
+			for _, reader := range []struct {
+				login          string
+				keyword, title []string
+				total          int
+			}{
+				{rlsMember, fillers, append([]string{winner}, fillers...), len(fillers) + 1},
+				{rlsOwner, hiddenKeys[:contracts.SearchKindDepth], hiddenKeys[:contracts.SearchKindDepth], len(keys)},
+			} {
+				arguments := []any{word, []string{}, "", "", "", nil, nil,
+					refs.VisibilityArg(model.Actor{Kind: "user", ID: reader.login}), store.SearchNameWords(word), []string{"issue"},
+					contracts.SearchKindDepth, searchTotalCap}
+				lists, _, plan := bm25Read(t, reader.login, arguments, false)
+				if !slices.Equal(lists[searchListTitle], reader.title) {
+					t.Errorf("%s's title list holds %v, want %v: the best visible names in order, the winner %s first for bob, and no hidden name he cannot see",
+						reader.login, lists[searchListTitle], reader.title, winner)
+				}
+				if !slices.Equal(lists[searchListKeyword], reader.keyword) {
+					t.Errorf("%s's body list holds %v, want %v, the best visible texts up to the depth, which leave out bob's winner",
+						reader.login, lists[searchListKeyword], reader.keyword)
+				}
+				// The ranked title branch ran and the few-name branch did not, read as the rows above
+				// read the title decision.
+				var booleanScans int
+				var ctidLoops, rankedLoops, rankedRows float64
+				for _, node := range explaintest.Nodes(t, plan) {
+					switch {
+					case node.Index == searchBM25NameIndex && node.Loops > 0:
+						booleanScans++
+						if want := float64(min(reader.total, contracts.SearchKindDepth+1)); node.Rows != want {
+							t.Errorf("%s's every-word name scan supplies %.0f rows to its depth+1 limit, want %.0f visible names:\n%s",
+								reader.login, node.Rows, want, explaintest.Outline(t, plan))
+						}
+					case node.Relation == "search_items" && node.Type == "Tid Scan":
+						ctidLoops += node.Loops
+					case node.Index == searchBM25KindNameIndex("issue"):
+						rankedLoops += node.Loops
+						rankedRows += node.Loops * node.Rows
+					}
+				}
+				if booleanScans == 0 || ctidLoops != 0 || rankedLoops == 0 || rankedRows != float64(contracts.SearchKindDepth) {
+					t.Errorf("%s's title decision with %d visible names: Boolean scans=%d CTID loops=%.0f ranked loops=%.0f rows=%.0f; want the ranked branch alone:\n%s",
+						reader.login, reader.total, booleanScans, ctidLoops, rankedLoops, rankedRows, explaintest.Outline(t, plan))
+				}
+			}
+		})
+		// The newest scan. A query of conditions alone (`the -ferry` is !'ferri') takes as its body
+		// list each asked kind's newest items that meet the conditions. Every hidden issue here is
+		// newer than every visible one, and there are more hidden issues than the depth, so a newest
+		// scan that tested visibility after its limit would fill that limit with hidden issues and
+		// answer bob none. The visible issues outnumber the depth too and are newer than every other
+		// issue he sees, each at a written time of its own, so his list is their newest.
+		t.Run("a_conditions_only_list_holds_the_newest_visible_issues", func(t *testing.T) {
+			const query = "the -ferry"
+			engine, err := readSearchEngine(ctx, w.database.Pool, query)
+			if err != nil {
+				t.Fatalf("read q=%q as Postgres reads it: %v", query, err)
+			}
+			var nodes int
+			if err := w.database.Pool.QueryRow(ctx, `select numnode(plainto_tsquery('english', $1))`, engine.ranked).Scan(&nodes); err != nil {
+				t.Fatalf("read q=%q's ranked lexemes: %v", query, err)
+			}
+			if nodes != 0 || engine.conditions == "" {
+				t.Fatalf("q=%q ranks %q with %d English query nodes and conditions %q; want no ranked node and some conditions, the newest scan's query",
+					query, engine.ranked, nodes, engine.conditions)
+			}
+			visibleAt := databaseNow(t, w.database.Pool).Add(24 * time.Hour)
+			visibleKeys := synthetic(t, rlsOpen, "A synthetic newest issue", 92000, contracts.SearchKindDepth+1, visibleAt)
+			hiddenKeys := synthetic(t, rlsHush, "A synthetic newest issue", 92000, contracts.SearchKindDepth+1, visibleAt.Add(24*time.Hour))
+			drainSearchItems(t, ctx, w.database)
+			newest := func(keys []string) []string {
+				newestFirst := slices.Clone(keys)
+				slices.Reverse(newestFirst)
+				return newestFirst[:contracts.SearchKindDepth]
+			}
+			for _, reader := range []struct {
+				login string
+				want  []string
+			}{{rlsMember, newest(visibleKeys)}, {rlsOwner, newest(hiddenKeys)}} {
+				arguments := []any{engine.ranked, []string{}, engine.conditions, "", "", nil, nil,
+					refs.VisibilityArg(model.Actor{Kind: "user", ID: reader.login}), store.SearchNameWords(engine.ranked), []string{"issue"},
+					contracts.SearchKindDepth, searchTotalCap}
+				lists, _, _ := bm25Read(t, reader.login, arguments, false)
+				if !slices.Equal(lists[searchListKeyword], reader.want) || len(lists[searchListTitle]) != 0 {
+					t.Errorf("%s's conditions-only lists hold body %v and title %v, want body %v, the newest issues it sees up to the depth, and no title",
+						reader.login, lists[searchListKeyword], lists[searchListTitle], reader.want)
+				}
+			}
+		})
+		// The capped count. The matches are comments, written one hidden then one visible, keyed
+		// by random ids, so hidden and visible rows lie together in search_items' physical order and
+		// in its key order; the visible matches alone pass the cap, and so do the hidden. Each
+		// reader's count therefore stops at the cap. A count that tested visibility after its limit
+		// counts only the visible rows among the cap plus one it took; where those hold hidden rows,
+		// bob's count falls short of the cap. No fixture forces that in every scan order, since a
+		// scan that read the visible rows first would count the cap all the same, so a failure here
+		// shows the count's plan, which names the order the scan read in.
+		t.Run("a_capped_count_counts_only_the_visible_matches", func(t *testing.T) {
+			const word = "tallieddrumhead"
+			now := databaseNow(t, w.database.Pool)
+			threads := []string{
+				synthetic(t, rlsHush, "A synthetic hidden thread", 93000, 1, now)[0],
+				synthetic(t, rlsOpen, "A synthetic visible thread", 93000, 1, now)[0],
+			}
+			rows, err := w.database.Pool.Query(ctx, `
+				insert into comments (issue_key, author, body)
+				select case when n % 2 = 1 then $1 else $2 end, '{"kind":"user","id":"alice"}', $3 || ' remark ' || n
+				  from generate_series(1, 2 * $4::int) n
+				returning id::text`, threads[0], threads[1], word, searchTotalCap+1)
+			if err != nil {
+				t.Fatalf("write the interleaved comments: %v", err)
+			}
+			comments, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			if err != nil {
+				t.Fatalf("read the interleaved comments' ids: %v", err)
+			}
+			testcleanup.Add(t, func() {
+				for _, statement := range []string{
+					`delete from user_threads where thread_id = any($1::uuid[])`,
+					`delete from comments where id = any($1::uuid[])`,
+				} {
+					if _, err := w.database.Pool.Exec(context.Background(), statement, comments); err != nil {
+						t.Errorf("remove the interleaved comments: %v", err)
+						return
+					}
+				}
+				drainSearchItems(t, context.Background(), w.database)
+			})
+			drainSearchItems(t, ctx, w.database)
+			for _, login := range []string{rlsMember, rlsOwner} {
+				arguments := []any{word, []string{}, "", "", "", nil, nil,
+					refs.VisibilityArg(model.Actor{Kind: "user", ID: login}), store.SearchNameWords(word), []string{"comment"},
+					contracts.SearchKindDepth, searchTotalCap}
+				_, matched, plan := bm25Read(t, login, arguments, true)
+				if matched != searchTotalCap+1 {
+					t.Errorf("%s's capped count holds %d matches, want %d, the cap plus one, which its visible matches alone reach:\n%s",
+						login, matched, searchTotalCap+1, explaintest.Outline(t, plan))
+				}
+				query := url.Values{"q": {word}, "kind": {"comment"}, "keywords_only": {"true"}}
+				found := decodeBody[displaymodel.SearchResponse](t, w.asOK(t, login, http.MethodGet, "/api/v1/search?"+query.Encode(), nil, http.StatusOK))
+				if found.Total != searchTotalCap || !found.TotalCapped || found.Degraded != "" {
+					t.Errorf("%s's search counts total=%d capped=%t degraded=%q, want %d, true, empty: its visible matches alone pass the cap:\n%s",
+						login, found.Total, found.TotalCapped, found.Degraded, searchTotalCap, explaintest.Outline(t, plan))
+				}
+			}
+		})
 	})
 	t.Run("meaning_search_holds_no_hidden_match", func(t *testing.T) {
 		target := "/api/v1/search?q=" + url.QueryEscape(rlsMeaningQuery) + "&limit=50"
