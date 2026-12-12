@@ -33,6 +33,7 @@ import {
   rotateLiveSockets,
   listPriorities,
 } from "./api";
+import { splitContext } from "./cross-build-context";
 import { expectBuildlessPageRefused } from "./cross-build-live";
 import { seedDeliveryFixture } from "./delivery-seed";
 import { connectedDot, documentEditor, placeCaretAtEnd, typeAtEnd } from "./editor";
@@ -314,20 +315,6 @@ test.beforeEach(async () => {
   expect((await fetch(new URL("/_proxy/reset", baseUrl), { method: "POST" })).status).toBe(204);
 });
 
-/** A signed-in context whose page comes from `page` and whose every other request goes to `api`. */
-async function splitContext(
-  browser: Browser,
-  page: DispatchProcess,
-  api: DispatchProcess
-): Promise<BrowserContext> {
-  const context = await browser.newContext();
-  await context.addCookies([
-    { name: pagePinCookie, url: baseUrl, value: page },
-    { name: apiPinCookie, url: baseUrl, value: api },
-  ]);
-  await signIn(context, "alice");
-  return context;
-}
 
 /** The frames the page's live socket sends and receives, from the moment it opens. Both builds
  *  run every live subscription of a page over one `/ws/live` socket, with the same frames

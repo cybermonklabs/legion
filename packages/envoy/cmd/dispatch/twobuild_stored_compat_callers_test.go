@@ -148,6 +148,9 @@ func compatResultCallers(t *testing.T, builds *twoBuilds, previous, current *dis
 	}
 	read := compatRead(t, current, upload.Artifact.ID)
 	quote := row.nextQuote
+	if row.name == "reference to escape" {
+		quote = "Plain"
+	}
 	if !strings.Contains(read.Markdown, quote) {
 		t.Fatalf("class=%q selected check has no quote %q in %q", row.name, quote, read.Markdown)
 	}
@@ -245,12 +248,24 @@ func compatDecisionKeep(t *testing.T, builds *twoBuilds, previous, current *disp
 		}
 	}
 	var tree struct {
-		Content []json.RawMessage `json:"content"`
+		Content []struct {
+			Type    string            `json:"type"`
+			Content []json.RawMessage `json:"content"`
+		} `json:"content"`
 	}
-	if err := json.Unmarshal(kept.TextTree, &tree); err != nil || len(tree.Content) == 0 {
+	if err := json.Unmarshal(kept.TextTree, &tree); err != nil {
 		t.Fatalf("class=%q kept decision tree=%s: %v", row.name, kept.TextTree, err)
 	}
-	compatSameJSON(t, row.name+" decision footnote defined outside its block", tree.Content[len(tree.Content)-1],
+	var paragraph json.RawMessage
+	for _, block := range tree.Content {
+		if block.Type == "decision" && len(block.Content) > 0 {
+			paragraph = block.Content[len(block.Content)-1]
+		}
+	}
+	if paragraph == nil {
+		t.Fatalf("class=%q no decision body in tree=%s", row.name, kept.TextTree)
+	}
+	compatSameJSON(t, row.name+" decision footnote defined outside its block", paragraph,
 		json.RawMessage(`{"type":"paragraph","content":[{"type":"text","text":"Kept content before change."},{"type":"footnote_reference","attrs":{"label":"keep"}}]}`))
 	assertKept := func(phase string) {
 		t.Helper()
@@ -278,4 +293,25 @@ func compatDecisionKeep(t *testing.T, builds *twoBuilds, previous, current *disp
 		t.Errorf("class=%q reworded decision did not need review with its original Keep: B=%s H=%s", row.name, jsonBody(t, kept), jsonBody(t, reworded))
 	}
 	assertStoredSum("after-reword")
+}
+
+func compatQuoteBoundary(t *testing.T, writer *dispatchProcess, id, quote string) {
+	t.Helper()
+	before := compatRead(t, writer, id)
+	answer := writer.send(t, http.MethodPost, "/api/v1/artifacts/"+id+"/edits", jsonBody(t, map[string]any{
+		"ops":          []map[string]string{{"op": "replace", "find": quote, "with": quote}},
+		"precondition": map[string]string{"document": before.Token},
+		"actor":        map[string]string{"kind": "session", "id": "stored-compat-agent"},
+	}), agentBearer())
+	var refusal struct {
+		Code string `json:"code"`
+	}
+	if answer.status != http.StatusNotFound || json.Unmarshal(answer.body, &refusal) != nil || refusal.Code != "TARGET_NOT_FOUND" {
+		t.Errorf("reference-to-escape quote boundary changed: input=%q response=%s", quote, answer)
+	}
+	after := compatRead(t, writer, id)
+	if before.Token != after.Token || before.Markdown != after.Markdown {
+		t.Errorf("refused quote changed its document: input=%q before=%s after=%s", quote, jsonBody(t, before), jsonBody(t, after))
+	}
+	t.Logf("QUOTE-BOUNDARY input=%q response=%s", quote, answer)
 }

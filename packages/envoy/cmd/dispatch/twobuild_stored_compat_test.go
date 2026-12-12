@@ -107,10 +107,24 @@ func compatEdit(t *testing.T, p *dispatchProcess, id, token, find, with string) 
 	return answer.body
 }
 
-func compatInventory(t *testing.T) []string {
+type compatInventoryMember struct {
+	id, markdown string
+	tree         *pmdoc.Node
+}
+
+func compatInventory(t *testing.T) []compatInventoryMember {
 	t.Helper()
 	root := filepath.Join("..", "..", "..", "proof-editor", "tests", "fixtures")
-	var parts []string
+	var parts []compatInventoryMember
+	var source string
+	add := func(value map[string]any, markdown string, tree any) {
+		name, _ := value["name"].(string)
+		original, err := pmdoc.FromJSON([]byte(jsonBody(t, tree)))
+		if err != nil {
+			t.Fatalf("inventory %s/%s tree: %v", source, name, err)
+		}
+		parts = append(parts, compatInventoryMember{source + "/" + name, markdown, original})
+	}
 	var visit func(any)
 	visit = func(value any) {
 		switch value := value.(type) {
@@ -120,11 +134,12 @@ func compatInventory(t *testing.T) []string {
 			}
 		case map[string]any:
 			if seed, ok := value["seed"].(string); ok {
-				parts = append(parts, seed)
+				add(value, seed, value["input"])
 				return
 			}
 			if runs, ok := value["runs"].([]any); ok {
 				var seed strings.Builder
+				var content []any
 				for _, raw := range runs {
 					run := raw.(map[string]any)
 					text, _ := run["text"].(string)
@@ -138,6 +153,16 @@ func compatInventory(t *testing.T) []string {
 					}
 					word := encoded.String()
 					marks, _ := run["marks"].([]any)
+					var originalMarks []any
+					for _, rawMark := range marks {
+						mark := rawMark.(map[string]any)
+						original := map[string]any{"type": mark["type"]}
+						if marker, held := mark["marker"]; held {
+							original["attrs"] = map[string]any{"marker": marker}
+						}
+						originalMarks = append(originalMarks, original)
+					}
+					content = append(content, map[string]any{"type": "text", "text": text, "marks": originalMarks})
 					for i := len(marks) - 1; i >= 0; i-- {
 						mark := marks[i].(map[string]any)
 						marker, _ := mark["marker"].(string)
@@ -166,7 +191,17 @@ func compatInventory(t *testing.T) []string {
 					}
 					seed.WriteString(word)
 				}
-				parts = append(parts, seed.String()+"\n")
+				var block any = map[string]any{"type": "paragraph", "content": content}
+				markdown := seed.String() + "\n"
+				switch value["block"] {
+				case "blockquote":
+					block = map[string]any{"type": "blockquote", "content": []any{block}}
+					markdown = "> " + strings.ReplaceAll(strings.TrimSuffix(markdown, "\n"), "\n", "\n> ") + "\n"
+				case "list_item":
+					block = map[string]any{"type": "bullet_list", "content": []any{map[string]any{"type": "list_item", "content": []any{block}}}}
+					markdown = "- " + strings.ReplaceAll(strings.TrimSuffix(markdown, "\n"), "\n", "\n  ") + "\n"
+				}
+				add(value, markdown, map[string]any{"type": "doc", "content": []any{block}})
 				return
 			}
 			for _, key := range slices.Sorted(maps.Keys(value)) {
@@ -175,6 +210,7 @@ func compatInventory(t *testing.T) []string {
 		}
 	}
 	for _, name := range []string{"inline-unicode-boundaries.json", "inline-touching-edges.json", "inline-writer-trees.json"} {
+		source = name
 		raw, err := os.ReadFile(filepath.Join(root, name))
 		if err != nil {
 			t.Fatal(err)
@@ -190,15 +226,19 @@ func compatInventory(t *testing.T) []string {
 		}
 		t.Logf("INVENTORY file=%s inputs=%d", name, len(parts)-before)
 	}
+	return parts
+}
+
+func compatInventoryChunks(parts []compatInventoryMember) []string {
 	var chunks []string
 	var chunk strings.Builder
 	for _, part := range parts {
-		if chunk.Len()+len(part) > 12_000 {
+		if chunk.Len()+len(part.markdown) > 12_000 {
 			chunks = append(chunks, chunk.String())
 			chunk.Reset()
 		}
-		chunk.WriteString(part)
-		chunk.WriteString("\n\n")
+		chunk.WriteString(part.markdown)
+		chunk.WriteString("\n\n---\n\n")
 	}
 	if chunk.Len() > 0 {
 		chunks = append(chunks, chunk.String())
@@ -213,13 +253,30 @@ func TestStoredCompatVersionsApprovalsAndRestore(t *testing.T) {
 	manifest := readManifest(t, builds.build.path("pmdoc", "schema", "blocks.json"))
 	currentManifest := readManifest(t, filepath.Join("..", "..", "internal", "dispatch", "pmdoc", "schema", "blocks.json"))
 	typed := typedBlocksMarkdown(t, manifest, currentManifest)
+	var accepted, refused []compatInventoryMember
+	for _, member := range compatInventory(t) {
+		answer := previous.send(t, http.MethodPost, "/api/v1/markdown/round-trip", jsonBody(t, map[string]any{"markdown": member.markdown, "new_document": true}), asUser(dispatchTestLogin))
+		if answer.status == http.StatusOK {
+			accepted = append(accepted, member)
+			continue
+		}
+		var refusal struct {
+			Code string `json:"code"`
+		}
+		if json.Unmarshal(answer.body, &refusal) != nil || refusal.Code != "INVALID_MARKDOWN" {
+			t.Fatalf("classifying baseline member %q: %s", member.id, answer)
+		}
+		refused = append(refused, member)
+		t.Errorf("BASELINE-SEED-UNMET member=%q code=%s input=%q answer=%s", member.id, refusal.Code, member.markdown, answer.body)
+	}
+	t.Logf("BASELINE-SEED-COUNTS accepted=%d refused=%d total=%d", len(accepted), len(refused), len(accepted)+len(refused))
 	type seeded struct {
 		issue, id, pending, request, first string
 		count                              int
 		bodies                             map[string]string
 	}
 	var documents []seeded
-	for i, inventory := range compatInventory(t) {
+	for i, inventory := range compatInventoryChunks(accepted) {
 		body := "# Stored compatibility\n\n" + inventory + "\n" + typed + "\nCompatibility edit target.\n"
 		issue, id := createDocument(t, previous, "SC", fmt.Sprintf("Inventory %d", i), body)
 		waitForSettled(t, builds, id)
@@ -261,6 +318,27 @@ func TestStoredCompatVersionsApprovalsAndRestore(t *testing.T) {
 		documents = append(documents, seeded{issue: issue, id: id, pending: pending.ID, request: request.Ask.ID, first: first, count: compatVersionCount(t, builds, id), bodies: bodies})
 	}
 	current := builds.startCurrent(t, referenceEnv())
+	storedRefused := 0
+	for _, member := range refused {
+		answer := current.send(t, http.MethodPost, "/api/v1/issues", jsonBody(t, map[string]any{"project": "SC", "title": "Previously refused inventory member", "spec": member.markdown, "force": true}), asUser(dispatchTestLogin))
+		var issue struct {
+			PrimaryArtifactID string `json:"primary_artifact_id"`
+		}
+		t.Logf("H-REFUSED-MEMBER member=%q input=%q response=%s", member.id, member.markdown, answer)
+		if answer.status != http.StatusCreated || json.Unmarshal(answer.body, &issue) != nil || issue.PrimaryArtifactID == "" {
+			t.Errorf("H did not store baseline-refused member %q: %s", member.id, answer)
+			continue
+		}
+		read := compatRead(t, current, issue.PrimaryArtifactID)
+		tree, err := pmdoc.FromJSON(read.Tree)
+		if err != nil || !member.tree.Equal(tree) {
+			want, marshalErr := member.tree.JSON()
+			t.Errorf("H changed baseline-refused member %q: input=%q want=%s got=%s decode=%v encode=%v", member.id, member.markdown, want, read.Tree, err, marshalErr)
+			continue
+		}
+		storedRefused++
+	}
+	t.Logf("H-REFUSED-MEMBER-COUNTS stored-exactly=%d required=%d", storedRefused, len(refused))
 	page := readManifest(t, filepath.Join("..", "..", "internal", "dispatch", "pmdoc", "schema", "blocks.json")).page(true)
 	for _, doc := range documents {
 		t.Run(doc.issue, func(t *testing.T) {
@@ -455,7 +533,7 @@ var compatSpellings = []compatSpelling{
 	{"URL autolink", "see https://example.com/docs\n", "see <https://example.com/docs>\n", "see https://example.com/docs", "see <https://example.com/docs>"},
 	{"blank quote line", "> ```\n> a\n> \n> b\n> ```\n", "> ```\n> a\n>\n> b\n> ```\n", "a", "a"},
 	{"blank line before sublist", "* [x] P\n\n  more\n  * [x] C\n  * [ ] D\n* [ ] S\n", "* [x] P\n\n  more\n\n  * [x] C\n  * [ ] D\n* [ ] S\n", "more", "more"},
-	{"destination escape", "see [https://x.y/a\\<b](https://x.y/a<b)\n", "see [https://x.y/a\\<b](https://x.y/a\\<b)\n", "see [https://x.y/a\\<b](https://x.y/a<b)", "see [https://x.y/a\\<b](https://x.y/a\\<b)"},
+	{"destination escape", "see [https://x.y/a\\<b](https://x.y/a<b)\n", "see [https://x.y/a\\<b](https://x.y/a\\<b)\n", "see [https://x.y/a<b](https://x.y/a<b)", "see [https://x.y/a\\<b](https://x.y/a\\<b)"},
 }
 
 func TestStoredCompatSpellingClassCallers(t *testing.T) {
@@ -491,8 +569,14 @@ func TestStoredCompatSpellingClassCallers(t *testing.T) {
 				writer       *dispatchProcess
 				quote, token string
 			}{{current, row.oldQuote, doc.read.Token}, {previous, row.nextQuote, read.Token}} {
-				answer := compatEdit(t, pair.writer, doc.id, pair.token, pair.quote, pair.quote)
-				t.Logf("CALLER class=%q build=%s operation=old-new-quote-noop answer=%s", row.name, builds.buildName(pair.writer), answer)
+				if row.name == "reference to escape" {
+					for _, writer := range []*dispatchProcess{previous, current} {
+						compatQuoteBoundary(t, writer, doc.id, pair.quote)
+					}
+				} else {
+					answer := compatEdit(t, pair.writer, doc.id, pair.token, pair.quote, pair.quote)
+					t.Logf("CALLER class=%q build=%s operation=old-new-quote-noop answer=%s", row.name, builds.buildName(pair.writer), answer)
+				}
 			}
 			waitForSettled(t, builds, doc.id)
 			if got := compatVersionCount(t, builds, doc.id); got != before {
@@ -519,15 +603,23 @@ func TestStoredCompatSpellingClassCallers(t *testing.T) {
 					if strings.Count(pair.source.Markdown, pair.quote) != 1 {
 						t.Fatalf("class=%q quote=%q is not unique in the source read %q", row.name, pair.quote, pair.source.Markdown)
 					}
+					if row.name == "reference to escape" {
+						compatQuoteBoundary(t, pair.writer, doc.id, pair.quote)
+						return
+					}
 					const replacement = "Selected passage was replaced."
 					before := compatRead(t, pair.writer, doc.id)
 					compatEdit(t, pair.writer, doc.id, before.Token, pair.quote, replacement)
-					want := strings.Replace(pair.source.Markdown, pair.quote, replacement, 1)
+					expectedReplacement, restore := replacement, pair.quote
+					if row.name == "bullet marker" {
+						expectedReplacement, restore = pair.quote[:2]+replacement, "b"
+					}
+					want := strings.Replace(pair.source.Markdown, pair.quote, expectedReplacement, 1)
 					for _, reader := range []*dispatchProcess{previous, current} {
 						got := compatRead(t, reader, doc.id)
 						compatSameJSON(t, row.name+" selected range after replacement on "+builds.buildName(reader), got.Tree, pmdoc.DisplayJSON(want, pmdoc.DisplayLatest))
 					}
-					compatEdit(t, pair.writer, doc.id, "", replacement, pair.quote)
+					compatEdit(t, pair.writer, doc.id, "", replacement, restore)
 					compatSameJSON(t, row.name+" quote restore", compatRead(t, current, doc.id).Tree, doc.read.Tree)
 				})
 			}
@@ -536,4 +628,24 @@ func TestStoredCompatSpellingClassCallers(t *testing.T) {
 			compatRecord(t, builds, "spelling-callers-"+row.name, doc.id, previous, current)
 		})
 	}
+}
+
+func TestStoredCompatSpellingAloneKeepsVersion(t *testing.T) {
+	builds := storedCompatBuilds(t)
+	previous := builds.startPrevious(t, referenceEnv())
+	previous.createProject(t, "SCS", "Spelling-only version")
+	_, id := createDocument(t, previous, "SCS", "One spelling change", compatSpellings[0].old)
+	waitForSettled(t, builds, id)
+	before := compatVersionCount(t, builds, id)
+	current := builds.startCurrent(t, referenceEnv())
+	read := compatRead(t, current, id)
+	if read.Markdown == previous.documentText(t, id) {
+		t.Fatal("the spelling-only control needs different B and H bytes")
+	}
+	compatEdit(t, current, id, read.Token, compatSpellings[0].oldQuote, compatSpellings[0].oldQuote)
+	waitForSettled(t, builds, id)
+	if got := compatVersionCount(t, builds, id); got != before {
+		t.Errorf("step (5): spelling alone wrote a version: before=%d after=%d", before, got)
+	}
+	compatRecord(t, builds, "5-spelling-alone", id, previous, current)
 }

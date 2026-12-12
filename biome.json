@@ -24,6 +24,7 @@
       "!!packages/contracts/src/dispatch-api.generated.ts",
       "!!packages/contracts/src/dispatch-api-v2.generated.ts",
       "!!packages/dispatch/e2e/__recordings__",
+      "!!packages/dispatch/e2e/fixtures/r9-member-trees.json",
       "!!packages/daemon/internal/runtime/sandbox/testdata/golden",
       "!!packages/envoy/internal/dispatch/asof/testdata",
       "!!packages/envoy/internal/dispatch/docs/testdata",
