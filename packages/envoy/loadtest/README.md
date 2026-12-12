@@ -5786,7 +5786,13 @@ pressure the measured window must read that index under; the refusal names the l
    and `shared_buffers`' state with every index's block reads and hits
    (`cache-state-load-span-end.json`), as at the measured window's start, while the load goes on
    (`st_load_span_reads`). `run.json` records the span's end (`load_span_end_us`) and when its
-   reads began (`load_span_read_us`). The first recount runs in the cold phase; the next, 580 s
+   selected reads began (`load_span_read_us`). A backwards wall-clock step can date a snapshot
+   before the span ends. Such a snapshot is kept but refused; the helper waits for the end again
+   and takes at most three pairs within a 5 s monotonic bound. `load-span-reads.ndjson` records
+   every completed try's timestamps, elapsed time and selection status; the numbered statements,
+   info and cache snapshots remain alongside the selected canonical files. Analysis uses only
+   the unique final selected pair, with both timestamps at or after the end and within the bound.
+   The first recount runs in the cold phase; the next, 580 s
    after it in the baseline build, whose fill timeout is 80 s, and 360 s in the head, whose fill
    timeout is 5 minutes, falls in the load span.
 7. The lock-wait phase follows the load span on the same server, under the same load, which goes
@@ -6108,6 +6114,12 @@ that ygo refuses from its clocks: client 7 deletes 2 items at clock 2^53. It is 
 stores and repairs. The rebuild replaces the history from the latest saved version. A history that
 loads is refused `409 DOCUMENT_LOADS` at both builds.
 
+The rebuild creates its document on the auxiliary process and polls that process's existing
+`GET /api/v1/artifacts/_test/rooms` hook until the room is no longer resident before staging the
+unloadable update.
+The preceding API write leaves a warm room behind even after settlement; corrupting its stored
+history does not evict that room, and a rebuild correctly refuses it with `409 DOCUMENT_LIVE`.
+
 The suggestion cursor's work after the release is the sweep's next batch: completion is the
 cursor moving past where it stood at the hold. The measured load leaves the sweep a backlog of the
 window's events, which it reads a batch a pass. In the base arm at `605c67fb`, that backlog left
@@ -6400,7 +6412,14 @@ Their machinery:
   `mergeQueue`: branch `main`, no merge queue) and the branch's rules (none), so the first pass
   reaches the park; every other window query gets no data, which ends that pass after the park. It
   also answers the evaluator's read of a head's check runs (none) and its create of one, and the
-  installation grants `checks: write`.
+  installation grants `checks: write`. A boot runs its complete pass only in a 5-minute reconcile
+  period no process has served (`duty.Exclusive`, recorded in `duty_passes`); in a served one its
+  first tick is a refresh, which neither parks nor reads the queue. An intake booted with the
+  window serves the period it boots in, so the setups of `park-link-reads` and
+  `window-repo-queue` read `duty_passes` and, where the current period is served, wait for the
+  next one (`awaitUnservedReconcilePeriod`, at most 5 min) and record the wait.
+  `linux2878-drives3-row-head2-rlfwn`'s `window-repo-queue` booted 30 s after a window intake's
+  pass and got its complete pass only 300 s later, as its reach bound ended.
 - **The Inbox drives' reader.** `inbox-read` and `inbox-dismiss` write their thread as a person
   of the drive's own, signed in at the dev sign-in route (`reader-comment`), and press as that
   person: the load presses the fixture person's Inbox every 20 s, and a press queued behind the
@@ -6473,29 +6492,49 @@ The graph census's two batch writers each take their rows' owners first:
   (Verification v11), as `room-history-replaced` does on `doc_updates`: the waiting request is
   paired with the actual protected SELECT of the same invocation and backend session (PID and
   `backend_start`). The baseline requires shared virtualtransactions as well as its long-age/R3
-  control. At the head they must differ, and the read transaction may not write even after the
-  external trap is released. The parent status fix writes each step in a later transaction.
-  Both issue-read sites wait for their new issue's documents to settle first, so settlement does
-  not wait on the owner too.
-  Before queueing the trap's `ACCESS EXCLUSIVE` request, the drive reads the waiting backends'
-  granted relation locks. If the waiting transaction already holds the read table's lock, the
-  drive skips the trap: queueing it would deadlock against the holder's advisory lock.
-  `read_trap.skipped` records why no request was queued, and `read_witness` records the backend's
-  PID, `backend_start`, `vxid`, transaction start and granted mode.
-  The drive then reads that backend's activity and relation locks continuously across release,
-  through the transaction's commit or rollback. A base control requires an actual SELECT after
-  release with the same `xact_start`, backend identity and relation-lock `virtualtransaction`
-  as the waiting request. A granted lock alone, an unrelated SELECT, a changed transaction
-  start, a reused PID or a read without an observed transaction end gives no control.
-  At the head the trap stays, and every waiting request must differ from the protected read's
-  transaction; a shared transaction still fails. The expected answer and no write in that held
-  read transaction remain required. A later write in a different transaction is no read witness.
-  When there is no preheld lock, the trap uses one queued `ACCESS EXCLUSIVE` request within a
-  5 s instrumentation budget. It preserves its queue position ahead of new readers.
-  `read_trap` records the queued request, `pg_blocking_pids`, blocker sessions and remaining
-  relation holders at timeout, with PID, `backend_start`, vxid, transaction start, state, wait and
-  query. A reader still present after the budget leaves the site nonpassing.
-  Transactions blocked by the trap remain in the samples and verdicts.
+  control. At the head they must differ, and the read transaction may not write. The parent
+  status fix writes each step in a later transaction. Both issue-read sites wait for their new
+  issue's documents to settle first, so settlement does not wait on the owner too.
+  The drive takes no lock on the read table: an `ACCESS EXCLUSIVE` trap queued there stopped
+  the load's version inserts behind it (head-v24: one waited 21.2 s on `Lock:relation`).
+  If the waiting transaction already holds the read table's lock, `read_witness` records that
+  backend's PID, `backend_start`, `vxid`, transaction start and granted mode (`held_mode`).
+  Otherwise, from just before release, the drive reads `pg_locks` continuously for an
+  `AccessShareLock` on the table granted to a waiting backend (same PID and `backend_start`)
+  in its waiting `virtualtransaction` or a later one of that backend, while that backend's
+  statement is the table's SELECT and began after the request was last seen waiting; it must be
+  seen before the invocation ends: its answer, or for a resumed process (`RESUME`) or a boot,
+  which answer before their work, its proof's completion. Either way the drive then reads that
+  backend's activity and relation locks continuously through the transaction's commit or
+  rollback. A base control
+  requires an actual SELECT after release with the same `xact_start`, backend identity and
+  relation-lock `virtualtransaction` as the waiting request. A granted lock alone, an unrelated
+  SELECT or session, a changed transaction start, a reused PID or a read without an observed
+  transaction end gives no witness. At the head every waiting request must differ from the
+  protected read's transaction; a shared transaction still fails.
+  `read_witness.table_waits` keeps every ungranted relation lock request on the table seen while
+  the drive watched, with whether it was the holder's; a holder request fails the drive.
+- **The statement-log witness.** Polling `pg_locks` misses a read shorter than one of its reads:
+  `linux2878-drives3-read-head-load-vwx8c`'s first `existing-external-issue` attempt under load
+  saw no read, and its retry did. So from just before the release the drive also has PostgreSQL
+  log every statement under `log_line_prefix = '%m [%p] %u@%d %a xid=%x vxid=%v session=%c '`
+  (`openWitnessLog`: `ALTER SYSTEM` of `log_statement` and `log_line_prefix` and a reload,
+  through the administrative login; neither takes a lock). It reads the log every 250 ms until
+  it finds the read or 5 s have passed, then puts both settings back as they stood and reloads
+  (the site's cleanups do too). `read_witness.statement_log` keeps how many lines carried the
+  prefix and the read it found: the first SELECT of the table logged after the release by a
+  waiting request's backend, the same PID and `backend_start` (`%c` holds it in whole
+  seconds), in a `virtualtransaction` (`%v`) of the same backend no older than the request's,
+  and no later than the invocation's end (`loggedReadTies`). The verdict pairs a request with
+  that line where the polled witness does not pair it; it decides "shared" and "separate" by
+  the two `virtualtransaction`s, as for the polled read. A line of another session, backend or
+  older transaction, or one after the invocation's end, ties nothing.
+  A witness not seen in either way, or not tied to its waiting request, fails the attempt, which
+  runs again (`paused_attempts`, at most `DRIVE_AGAINS` times); it is never passed by default.
+  The paused room's process (`room-history-replaced`) is stopped first and then waited for: its
+  statements in flight run out within 2 s, and it counts as paused once none of its sessions is
+  active or holds a transaction. Under the load its full server's background work never left every
+  session idle at once within 150 s (`linux2878-drives3-read-head-load-vwx8c`).
 - The cursor's no-wait drive counts a second write of the suggestion as a second judgement only
   in another transaction than the later pass's, which writes it twice (it judges it, then marks it
   swept).
@@ -6575,6 +6614,114 @@ application login the watch uses.
 mark every document and item owed a block index and windows (`refs/rebuild.go:144-161`) and so
 flood the window-write path, an R1 group. Its Go test is
 `TestTheRebuildAndTheExcerptMarkingWaitForTheirOwnersOutsideTheirTransactions`.
+
+### Additional distinct entry points
+
+`project-proven-sessions` creates a project for each attempt before its held PUT.
+A repeated PUT of an already-enabled setting writes nothing, so a sampler retry must not reuse
+the previous attempt's enabled project.
+
+| Drive | Held lock | Invocation and protected result |
+| --- | --- | --- |
+| `registry-register` | `registry` | Boot a process with its own `PGAPPNAME`; its registration writes `server_processes` before it listens |
+| `search-items-fill` | `search-items` | Stage the fill's cursor at the end of its final kind, then boot a process whose final fill batch records `search_items_fill` completed after release |
+| `production-deploy-program` | `deploy-program`, `deploy:<repository>:delivery` | Publish the loopback production run's completed envelope; `RecordProductionDeploys` records that run's deploy |
+| `legion-settings-delete` | `legion-setting` | Delete a fresh project's Legion setting; its delete and cursor reset commit after release |
+| `session-group-rename` | `session-groups` | Rename a freshly created group through v1; the changed name is durable |
+| `session-group-create-v2`, `session-group-rename-v2`, `session-group-delete-v2` | `session-groups` | Create, rename and delete through the v2 API, each with a fresh group and its durable result |
+| `legacy-issue-patch` | `owner-row`: `select 1 from issues where key = $1 for no key update` | Register a live protocol-0 process as an earlier build does, then PATCH the issue while that build's writer holds its row; the issue's title update is captured on `issues` |
+| `project-copy-reconciliation` | `copy`, the fixture project's copy lock | Insert a new block ask into a settled project document; its settlement reconciles that unindexed ask under the copy lock and opens it |
+| `project-copy-stamp` | `copy`, the fixture project's copy lock | Insert a paragraph without a block id through a browser socket into a project document holding an indexed ask; its settlement takes the copy lock before stamping and writes the paragraph's version. This is a lock the head adds outside the transaction, not a moved wait: the base takes no copy lock on this stamp path, and its drive records no waiting request |
+| `shutdown-cursor` | `room`, the document's room key | Boot a process with a 24 h settle delay, make one durable browser edit, then stop the process while another session holds the room. The head's Shutdown tries once and leaves the settlement owed; the base's waits at most 100 ms (`lock_timeout` in a savepoint). A fresh boot then settles the document once, and a further boot writes nothing |
+| `spec-terms-named-version`, `spec-terms-edit-version`, `spec-terms-rebuild`, `spec-terms-comment-accept` | `spec-terms`, the root's list of terms | Restore or keep the approved covered spec's text by a named version, an edit, a rebuild of an unloadable history, or an accepted suggestion; each carries the approval to its new version |
+| `spec-terms-approval-answer` | `spec-terms`, the root's list of terms | A person answers Approve on an approval request of a covered spec; the answer writes the approved review |
+| `comment-anchored-carry` | `spec-terms`, the root's list of terms | A person anchors a comment to an approved covered spec; the comment's transaction holds the carry's list of terms |
+| `counts-part-repair` | `counts-part`, `search-coverage-window-parts:document_block` part 0 | Move the fill's record a day back, boot a process whose counts loop recounts at once, and stage one part 0 ledger row under the hold; the part repair deletes it after the release |
+| `counts-reconcile` | `counts` | Boot a recounting process with `log_statement` and `log_duration` on for its sessions, and poll its locks from the boot's send rather than its readiness answer; once its recount holds a window ledger part's lock, take the counts lock, so the final reconciliation is the boot's next taker, and stage a zero delta it deletes |
+| `window-facts-review` | `window-facts-row`, the pull request's `pull_request_window_facts` row | Publish a submitted review's envelope to an intake with `DISPATCH_MERGE_WINDOW_REPOS`; the review row and the facts row's stamp commit after release |
+| `window-checks-settlement` | `window-checks-row`, the head's `pull_request_window_checks` row | Publish a checks settlement whose `lint` failure changes the staged checks; the head's checks commit after release |
+| `window-group-event` | `window-group-row`, the group's `merge_window_merge_groups` row | Publish `checks_requested` for a group staged with no `head_ref`; its GitHub metadata commits after release |
+| `window-repo-queue` | `window-facts-row`, a queued pull request's facts row | Boot the merge window while the loopback GitHub answers an empty merge queue; the complete pass's queue read unqueues the staged pull request |
+| `merge-bot-judgement-row` | `merge-bot-judgement-row`, the repository's `merge_bot_judgements` marker | Boot the merge window with the bot in print mode over an approved open pull request; the bot records the evaluated group and advances the marker |
+| `merge-bot-outcome-claim` | `merge-bot-outcome-claim`, `pg_advisory_lock(hashtext('merge_bot_outcome_claims:<repo>'))` | The same boot, with no outcome claim of the repository staged (a claim inside the bot's 7-minute interval writes nothing); after it records the group the bot claims the repository's outcome step (`ClaimOutcomeStep`), and the claim's `claimed_at` commits after the hold |
+
+Both counts drives are head-only (`baseAbsent`). At `31c9b42d` there is no ledger table, part lock
+or final reconciliation; branch commits `98e0781c` and `ddb9e3a3` add them. A base phase
+(`lock-waits --arm base`) records each as `not_applicable` with that reason and drives neither,
+and the baseline accepts only that explicit record for a site the recipe marks base-absent.
+
+The five merge window and merge bot drives hold their row as an earlier build's writer holds it,
+`for update` in the holder's own transaction. At the head, each shared helper takes its advisory
+keys and waits for the row before `store.Pool.RunHolding` opens the write transaction:
+`windowPullHold`, `windowChecksHold`, `windowReposHold`, and `RecordGroup`'s marker hold. The merge
+group's writer instead probes its busy insert in rollback-only tries, then writes in a new
+transaction. Every caller passes the pool, not a transaction, so one drive covers each helper.
+The intake drives restart the phase's intake with the merge window on; the next ordinary intake
+site restarts it with the window off. `merge-bot-judgement-row` and `merge-bot-outcome-claim` are
+head-only: `31c9b42d` has no merge bot, and main commit `67d27b26` adds `RecordGroup`,
+`ClaimOutcomeStep`, `merge_bot_judgements` and `merge_bot_outcome_claims`. `window-group-event` is
+head-only too: at `31c9b42d` the `checks_requested` insert does nothing on conflict
+(`delivery/window_facts.go:566-568`), so it neither replaces a queue fallback's metadata nor
+waits on the row; main commit `67d27b26` adds the replace. The row capture is installed only on
+tables that exist in the server under test, so the base has none on the marker table.
+
+Four drives at `29d65593` cover the carry holds and the crowded intake wait. Each holds its lock
+past 5 s once a backend waits on it; at the head the waiting request and the call's protected
+write stand in different virtualtransactions, and at `31c9b42d` one transaction waits past 5 s and
+writes:
+
+| Drive | Call site, relative to `internal/dispatch` | Staged precondition, request and completion proof |
+| --- | --- | --- |
+| `settlement-moved-root` | `docs.Service`'s settlement after its document's root moved under its hold: `claimRoom`'s `waitForCarryHold` (`docs/settlement.go:351`), once `tryCarry` found the moved root's lock held and the attempt rolled back; at `31c9b42d` the carry's form gate takes the moved root's lock inside the settlement's transaction. Lock `spec-terms`, the second root's | Two roots of The Spec, both in the spec server's `DISPATCH_SPEC_ROOTS`; the child under the first, its spec holding a block ask, approved by the person; the person's answer of the ask, sent and answered first. Staged (`moved-root`, `release-owner`): within the 2 s before the answer's settlement, the staging session takes the issue's owner; the settlement reads its hold, the first root's lock, and waits for that owner (`dispatch-settlement`); staging moves the issue under the second root (`issues.parent_key`, as a reparent leaves it); the holder takes the second root's lock; staging lets go of the owner. Proof: the approval carried to the answer's version, the issue under the second root |
+| `reopen-carry` | `api.writeIssueAgainOnStale`'s reopen: `patchHold` holds `docs.LiveWriteReservations.Steps` (`docs/live_reservation.go:136-143`), whose last step is the spec's lock of the list of terms, before `BeginHolding`'s transaction; at `31c9b42d` `docs.FollowClosedIssueVersions`' carry takes it inside the reopen's transaction | The spec tree, its child written on the spec server, approved; then, as `api/held_carry_openers_test.go`'s `newCarriedRestore` leaves its spec: a person's browser adds a paragraph, which settles into a version the approval does not carry; the browser leaves and the issue closes on the spec server (`closed-browser-spec`); once the room is no longer resident (`rebuild-room-idle`), staged: the browser's deletion of its paragraph in `doc_updates` and the document's settlement owed two minutes (`restored-update`); the server's settlement resumption saves it on the closed issue as the approved text again, carrying nothing (the text is checked against the approved version's). `PATCH /api/v1/issues/{key}` with `status` `todo` on the spec server follows that version and carries the approval to it (`restoresApprovedText`). Proof: the issue open and an approval at or past the closed issue's version. The deletion is staged because the real paths do not leave this state: a closed issue's room stores no browser update (`linux2878-drives5-reopen-head2-9rplp`, `-base2-68mx7`: not stored within 240 s), and a deletion stored and owed before the close is saved, and the approval carried, while the issue is still open (`linux2878-drives5-reopen-head3-p74sp`, `-base3-k654n`, with a 45 s settle delay). A first fixture, the close's withdrawn block ask, left the reopen nothing to carry: the reopen answered in 43 ms at `31c9b42d` (`linux2878-drives5-base1-7gwbb`), and the wait that drive saw was the next settlement's |
+| `decisions-restore-carry` | `docs.DecisionStep.restoreIssue`'s `beginRestore`, which holds `docs.LiveWriteReservations.Steps` (`docs/decision_step_restore.go:281-282`), and so the spec's lock of the list of terms, before `BeginHolding`'s transaction; at `31c9b42d` `restoreIssueDecisions`' `writeSpec` carries the approval through the form gate, which takes the lock inside the restore's transaction | `decisions-restore-issue`'s staging on the spec tree's child, whose spec the person approved; `envoy-dispatch restore-answered-asks --project <KEY>` with `DISPATCH_SPEC_ROOTS` naming the root (the boot script passes `ST_COMMAND_SPEC_ROOTS` to the command). Proof: the ask's row naming the spec and the approval carried past the approved version (`restoreCase`) |
+| `legion-crowded` | `legion.Intake.judgeCrowded` (`legion/crowded.go:110-113`): `writeObservations`' attempt finds the cursor row held, rolls back, and `awaitPosition` waits outside any transaction; at `31c9b42d` `lockCursor` waits inside `judgeCrowded`'s own transaction (`crowded.go:108-113`). Lock `legion-position` | The `legion-position` precondition, then the setting moved to the stand-in daemon's held address (`legion-read-in-flight`), whose whole read the write's wake makes once due and the stand-in answers only as the site ends, so the read stays in flight on the project's runner. With the cursor row held, 20 state envelopes are published at once: the runner keeps 16 of them waiting (`stateMaxWaiting`), and the 17th runs on the project's crowded key, the one wait on the row. Proof: the cursor naming a holder of the read after the one in flight (`read_holds` 1), which only that envelope writes while the held read is in flight |
+
+`legion-position`'s base drive does not cover `judgeCrowded`: at `31c9b42d` its wait is
+`applyBatch`'s `readPosition` inside the event batch's transaction, while `judgeCrowded` opens a
+transaction of its own and locks the cursor in it (`crowded.go:108-113`).
+
+Sites that enter their wait only through a helper another drive drives, with no transaction of
+their own open (the shared-helper ruling), each with its line at `29d65593`:
+
+| Site | Its entry | The helper and the drive that drives it |
+| --- | --- | --- |
+| `processes.RunPrune` | `processes/processes.go:817`, `pool.RunHolding(ctx, pgx.TxOptions{}, []store.HoldStep{store.HoldKeys(registryKey)}, …)` inside `duty.RunLeased`'s pass, which holds its lease on a connection of its own and no transaction | `store.Pool.RunHolding` with one `HoldKeys` step of a one-key session lock (`registryKey`, `select pg_advisory_lock($1)`), the helper and key shape `ClaimOutcomeStep` enters (`mergebotstore/outcome_claims.go:20`, `pg_advisory_lock(hashtext(…))`): `merge-bot-outcome-claim`. At `31c9b42d` the prune takes no registry lock (`processes.go:776-785`, one statement on the pool); this pull request's `42718c1c` adds the hold, so it has no base wait |
+| `mergebotstore.Store.RecordRunCause` | `mergebot/mergebotstore/run_causes.go:27-35`, `s.pool.RunHolding(ctx, pgx.TxOptions{}, nil, …)` around `store.TryWrite` | `RunHolding`'s busy-insert probe (`store/hold.go:735-741`, `probeHeldInsert`), which `recordWindowMergeGroup` enters the same way (`delivery/window_facts.go:567-571`): `window-group-event`. Base: none, `67d27b26` |
+| `mergebotstore.Store.RecordOutcomes` | `mergebot/mergebotstore/store.go:292-302`, the same | The same: `window-group-event`. Base: none, `67d27b26` |
+| the ask repair's carry (`api.repairIssueAsksOf`) | `api/issue_ask_repair.go:287`, `withPreparedWrite`; its attempt's transaction has rolled back before the wait | `retryingSpecTerms`' `waitForSpecTerms` (`api/spec_terms.go:172-178`, `198`): `spec-terms-form-carries` (the upload through `withPreparedWrite`, `api/artifacts.go:862`) |
+| the reopen's moved-root wait (`api.writeIssueAgainOnStale`) | `api/issue_patch.go:298`, `withPreparedWrite`, inside `store.RetryHeld` (`:281`), which opens no transaction; its attempt's transaction has rolled back before the wait | The same: `spec-terms-form-carries` |
+| the decision restore's moved-root wait (`docs.DecisionStep.restoreIssue`) | `docs/decision_step_restore.go:209`, `waitForBusyCarry` once `restoreIssueOnce`'s transaction has rolled back, inside `store.RetryHeld` (`:206`), which opens no transaction | `docs.Service.waitForCarryHold` (`docs/approval_carry.go:249-259`), which holds the lock before an empty transaction of its own and rolls it back: `settlement-moved-root` (`docs/settlement.go:351`) |
+
+The reconcile waits for the counts key outside its transaction for at most 1 s, and
+`countsTransaction` then returns its 55P03 (`embedqueue/counts.go:284-315`, `402-411`; the
+whole work has 3.5 s). Its held drive (past 5 s) therefore expects that refusal, no reconcile
+write before it, and exactly one committed reconcile write after the release, made by a later
+recount. Its contention drive lets go as soon as the reconcile's wait is seen, inside that
+second, and expects the same invocation's write, with no other counts-key wait between them.
+The administrative login grants the boot's role `SET` on the two log settings where it lacks
+it, revokes it after the drive, and reads PostgreSQL's log from the boot's start. The wait
+statement is the same for the groups' recount and the reconcile, so the log binds it by order:
+the samples' first waiter must be the boot's first counts-key wait after the reconcile's
+`lock table ... nowait` and its failed `pg_try_advisory_xact_lock`. Later group-recount waits
+during the hold are kept in `later_waits` and fail nothing. Every one of the recount's 6,208
+part repairs must have finished its commit before the reconcile's write starts.
+
+`shutdown-cursor` has a contention drive only where its held drive saw Shutdown's request wait,
+as the base's does. The base bounds that wait at 100 ms, so its contention drive releases the
+room as soon as pg_locks shows the request; its control is the same virtualtransaction on that
+request and on the same Shutdown's settlement write. The head has no request to release: its held
+drive records the held Shutdown, the later boot and the further boot as separate invocations,
+each with the document's version count, latest version time and owed settlement.
+
+`project-copy-stamp`'s base drive is a no-wait record, not a control. At `31c9b42d` the stamp
+path takes the owner, fence and room locks. The copy lock comes only from reconciliation's
+copied-source read, where a block has no ask of its own, and from `lockedCopiesOf`, where an ask
+is retracted or its decided wording restored; this fixture reaches neither. The head takes the
+copy lock before stamping only for a project document (`mayTakeProjectCopies` is false for an
+issue's document) with a block waiting on a person or asks naming its blocks. A busy copy lock
+met after the stamp could only fail the room. The copy key's long base control is
+`project-copy-reconciliation`.
 
 ### The cold cases (`cold-case`)
 
@@ -6991,6 +7138,7 @@ come after the generator.
 | `lock-samples.ndjson.gz`, `lock-samples.ndjson.gz.summary.json`, `logs/lock-sampler.log` | The third sampler process: a process-identifying header, each `sample` with `paced: [due_us, woke_us, sent_us, answered_us]` and granted virtualxid locks (`pid`, `vxid`) plus the migration advisory key's holder (`migration_lock`), every gap's CPU and pressure readings, failed queries and final counts; the summary records the widest consecutive-answer gap and longest query |
 | `load/cold/`, `load/measured/` | Each phase's load: `requests.ndjson.gz`, every request (an error's body, every search answer whole, and a summary of every other answer), and `summary.json`, per kind the counts by status and error code, the search outcomes (`full` or the `degraded` value), latency and lateness, and each editable document's revision at its end |
 | `statements-cold-start.json`, `statements-measured-start.json`, `statements-load-span-end.json`, `statements-measured-end.json`, `statements.json` | `pg_stat_statements` of the run's database before the measured boot, at the measured window's start, at a drive's load span's end, at the measured load's end and at the tail's end, never reset in the run: each entry's `queryid`, `userid`, `dbid`, `toplevel`, `stats_since`, calls, rows, times, shared buffers hit and read and time its reads took |
+| `load-span-reads.ndjson`, `statements-load-span-end-try-N.json`, `statements-load-span-end-try-N-info.json`, `cache-state-load-span-end-try-N.json` | Every completed boundary-read try, including a snapshot dated before the load span ended: attempt number, span end, start and snapshot timestamps, monotonic elapsed milliseconds and status (`refused-before-end`, `refused-bound` or `selected`). Only one final pair within three tries and 5 s may be selected; its files must match the canonical snapshots used by analysis. |
 | `statements-cold-start-info.json`, `statements-measured-start-info.json`, `statements-load-span-end-info.json`, `statements-measured-end-info.json`, `statements-info.json` | Beside each read of `pg_stat_statements` (a cold case's `statements-before-stop.json` too), the extension's own state at that read: `pg_stat_statements_max` and `pg_stat_statements_save` (its `.max` and `.save` settings), `pg_stat_statements_info`'s `dealloc` count and `stats_reset` (`stats_reset_us`), and the postmaster's start (`postmaster_start_us`), each time in microseconds since the epoch |
 | `meaning-catalog-generation.json`, `meaning-catalog.json`, `logs/meaning-catalog.log`, `meaning-catalog-generator`, `logs/meaning-catalog-list.log` | Whether a generator ran and, where it ran, its command and sha256, status, start and end, the catalog's sha256 and the database's block counts around it, with `--meaning-catalog-test` also the test binary and its sha256 (Meaning-search evidence, above); the catalog it left, the one file `analyze` reads; its full output; and with `--meaning-catalog-test`, the recipe's generator script and the binary's answer to its list of the generator test |
 | `lock-waits.json`, `logs/lock-waits.log` | The lock-wait phase's record (The lock-wait phase, above) and its output, a line per wait; a drive with `--lock-waits none` writes neither |
@@ -7157,6 +7305,22 @@ writes `analysis.json` and `analysis.md`:
   every request its rate puts there but at most one, scheduled just before that end and sent after
   it; a load that stopped or fell below the recipe's rate before the last drive ended sends fewer.
   That fails the head, and is a note for any other run, as missing records are.
+- **The statement-timeout rollbacks.** The server logs at Warn a line whose message ends with
+  `a statement passed its server bound and rolled back`, with the attributes `path` (`claim`,
+  `renewal`, `commit`, `owed`, `retry`, `coverage`, `window-prewrite`, `window-final`), `kind`
+  and `id` (for `window-final` the owner key; for `claim` both empty). At the run's end, once no
+  Dispatch process writes, `rollback-rows` (`st_rollback_rows`, after the server logs are copied)
+  reads every such line of the run's serving and command logs and reads, by key, the rows they
+  name into `rollback-rows.json`: each line's `embeddings` row by (`kind`, `id`), and for
+  `window-final` the owner's `embedding_window_states` rows by (`kind`, `owner_key`), of each
+  window kind where the line names another. Each read is a lateral lookup on the table's primary
+  key, never a scan of the whole table. The analysis then counts, for each phase it judges (the
+  cold phase and the measured window) and each path, the lines, the distinct rows they name, and
+  the rows that committed after their last line in the phase: an `embeddings` row whose
+  `embedded_hash` is its `content_hash`, `embedded_at` after that line, or for `window-final` the
+  owner's `written_at` after it. `claim` reports its line count alone. The table is
+  `analysis.json`'s `statement_rollbacks` and a table of `analysis.md`; it fails nothing. A run
+  without `rollback-rows.json` reports its committed counts as unknown.
 - **The phases.** Measured-window judgement applies to any transaction that can have been open
   there, however briefly. The cold inventory independently includes every transaction first seen
   before the measured window's start. A boundary-spanning long transaction appears in both

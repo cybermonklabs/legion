@@ -165,6 +165,15 @@
       ]
     },
     {
+      "id": "owner-row-lock",
+      "title": "an earlier build's issue owner row",
+      "role": "moved-wait",
+      "wait": "owner-row",
+      "kinds": [],
+      "statements": ["from\\s+issues\\s+where\\s+key\\s*=\\s*any\\([\\s\\S]*?for\\s+no\\s+key\\s+update"],
+      "frames": ["api.writeIssueAgainOnStale", "store.WaitForOwnerRows", "store.lockOwnerRows"]
+    },
+    {
       "id": "room-lock",
       "title": "document room lock (docs.lockDocumentRoom, the head's store.RoomKey)",
       "role": "moved-wait",
@@ -260,7 +269,18 @@
       "statements": [
         "\\bpg_advisory_(?:xact_)?lock\\s*\\(\\s*hashtext\\s*\\(\\s*'search-coverage-counts'\\s*\\)\\s*\\)"
       ],
-      "frames": ["embedqueue.CountsDeps.fold"]
+      "frames": ["embedqueue.CountsDeps.fold", "embedqueue.CountsDeps.recountGroups"]
+    },
+    {
+      "id": "counts-part-lock",
+      "title": "a search coverage ledger part's lock (embedqueue.partKey), which a part repair takes",
+      "role": "moved-wait",
+      "wait": "counts-part",
+      "kinds": [],
+      "statements": [
+        "\\bpg_advisory_(?:xact_)?lock\\s*\\(\\s*hashtext\\s*\\(\\s*\\$1::text\\s*\\)\\s*,\\s*\\$2::int\\s*\\)"
+      ],
+      "frames": ["embedqueue.CountsDeps.repairParts"]
     },
     {
       "id": "registry-lock",
@@ -271,7 +291,7 @@
       "statements": [
         "\\bpg_advisory_(?:xact_)?lock\\s*\\(\\s*\\$1\\s*\\)(?:\\s+as\\s+registry_hold)?\\s*$"
       ],
-      "frames": ["processes.Registration.renew"]
+      "frames": ["processes.Registration.renew", "processes.Register"]
     },
     {
       "id": "search-items-lock",
@@ -280,7 +300,7 @@
       "wait": "search-items",
       "kinds": [],
       "statements": ["hashtext\\s*\\(\\s*'dispatch-search-items'\\s*\\)\\s*,\\s*0\\s*\\)"],
-      "frames": ["store.DrainSearchItemsQueue"]
+      "frames": ["store.DrainSearchItemsQueue", "store.FillSearchItems"]
     },
     {
       "id": "repo-rename-lock",
@@ -299,7 +319,7 @@
       "wait": "deploy-program",
       "kinds": [],
       "statements": ["hashtextextended\\s*\\(\\s*'deploy:'"],
-      "frames": ["delivery.RecordDeploy"]
+      "frames": ["delivery.RecordDeploy", "delivery.RecordProductionDeploys"]
     },
     {
       "id": "session-groups-lock",
@@ -308,7 +328,7 @@
       "wait": "session-groups",
       "kinds": [],
       "statements": ["hashtext\\s*\\(\\s*'delivery-session-groups'\\s*\\)"],
-      "frames": ["delivery.CreateSessionGroup", "delivery.DeleteSessionGroup"]
+      "frames": ["delivery.CreateSessionGroup", "delivery.UpdateSessionGroup", "delivery.DeleteSessionGroup"]
     },
     {
       "id": "lens-kind-lock",
@@ -386,7 +406,7 @@
         "\\bas\\s+copy_lock_hold\\b",
         "\\bpg_try_advisory_xact_lock\\s*\\(\\s*\\$1\\s*,\\s*hashtext\\s*\\(\\s*\\$2\\s*\\)\\s*\\)"
       ],
-      "frames": ["api.beginAskClosing"]
+      "frames": ["api.beginAskClosing", "docs.Service.settleRoomWithin"]
     },
     {
       "id": "spec-terms-lock",
@@ -396,8 +416,11 @@
       "kinds": [],
       "statements": ["hashtext\\s*\\(\\s*'spec-terms:'"],
       "frames": [
+        "api.beginCommentWrite",
         "api.lockSpecTerms",
         "api.retryingSpecTerms",
+        "api.writeIssueAgainOnStale",
+        "docs.DecisionStep.restoreIssue",
         "docs.Service",
         "docs.Service.inTransaction"
       ]
@@ -422,7 +445,7 @@
         "\\bfrom\\s+legion_event_cursors\\s+where\\s+project\\s*=\\s*\\$1\\s+for\\s+update\\b",
         "\\bfrom\\s+legion_settings\\s+where\\s+project\\s*=\\s*\\$1\\s+for\\s+share\\b"
       ],
-      "frames": ["legion.applyBatch"]
+      "frames": ["legion.Intake.judgeCrowded", "legion.applyBatch"]
     },
     {
       "id": "legion-setting",
@@ -455,6 +478,67 @@
       ],
       "frames": ["mergewindow.Evaluator.reservePost"],
       "note": "Spelled as the queue and copy locks are in the base, ($1, hashtext($2)), whose paths take the statement first by its text; the first key, \"MWRT\", tells them apart in pg_locks, and the lock-wait phase's waiters take this path by the lock their holder held."
+    },
+    {
+      "id": "window-facts-row",
+      "title": "a merge window pull request's facts row",
+      "role": "moved-wait",
+      "wait": "window-facts-row",
+      "kinds": [],
+      "statements": [
+        "\\b(?:from|into|update)\\s+pull_request_window_facts\\b"
+      ],
+      "frames": [
+        "delivery.writeWindowFacts",
+        "delivery.WindowReconcile.readQueue",
+        "delivery.WindowReconcile.writePull",
+        "delivery.WindowReconcile.writeMergeableTarget",
+        "delivery.WindowReconcile.markUnread",
+        "delivery.WindowReconcile.answerApprovalCheckAsks",
+        "delivery.WindowReconcile.markApprovalsUnread",
+        "delivery.WindowReconcile.markReviewsUnread"
+      ]
+    },
+    {
+      "id": "window-checks-row",
+      "title": "a merge window pull request head's checks row",
+      "role": "moved-wait",
+      "wait": "window-checks-row",
+      "kinds": [],
+      "statements": ["\\b(?:from|into|update)\\s+pull_request_window_checks\\b"],
+      "frames": [
+        "delivery.recordWindowObservation",
+        "delivery.WindowReconcile.readChecks"
+      ]
+    },
+    {
+      "id": "window-group-row",
+      "title": "a merge window merge group's row",
+      "role": "moved-wait",
+      "wait": "window-group-row",
+      "kinds": [],
+      "statements": ["\\b(?:from|into|update)\\s+merge_window_merge_groups\\b"],
+      "frames": ["delivery.recordWindowMergeGroup"]
+    },
+    {
+      "id": "merge-bot-judgement-row",
+      "title": "a merge bot repository's judgement marker row",
+      "role": "moved-wait",
+      "wait": "merge-bot-judgement-row",
+      "kinds": [],
+      "statements": ["\\bfrom\\s+merge_bot_judgements\\b[\\s\\S]*?\\bfor\\s+update\\b"],
+      "frames": ["mergebotstore.Store.RecordGroup"]
+    },
+    {
+      "id": "merge-bot-outcome-claim-lock",
+      "title": "a merge bot repository's outcome claim key (mergebotstore.outcomeClaimKey, held before the claim's transaction)",
+      "role": "moved-wait",
+      "wait": "merge-bot-outcome-claim",
+      "kinds": [],
+      "statements": [
+        "\\bpg_advisory_(?:xact_)?lock\\s*\\(\\s*hashtext\\s*\\(\\s*'merge_bot_outcome_claims:'"
+      ],
+      "frames": ["mergebotstore.Store.ClaimOutcomeStep"]
     },
     {
       "id": "suggestion-cursor",

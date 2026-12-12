@@ -360,6 +360,13 @@ st_now_us() {
   date +%s%6N
 }
 
+# A retry bound must not move with the wall clock whose boundary the reads are checking.
+st_monotonic_ms() {
+  local uptime
+  read -r uptime _ </proc/uptime || return 1
+  printf '%s\n' "$((${uptime%.*} * 1000 + 10#${uptime#*.} * 10))"
+}
+
 # st_rfc3339_us US: US, microseconds since the epoch, as an RFC 3339 time in UTC with all six digits
 # of its fraction, which R3's reader (`envoy-dispatch long-transactions`, time.RFC3339Nano) reads to
 # the microsecond.
@@ -522,6 +529,15 @@ st_copy_server_logs() {
   return 0
 }
 
+# st_rollback_rows CONNINFO: once no Dispatch process writes, reads by key the rows that the
+# server logs' statement-timeout rollback lines name (short-transactions.ts rollback-rows), for the
+# analysis' table of them; a failed read leaves that table's committed counts unknown.
+st_rollback_rows() {
+  ST_ROLLBACK_DATABASE="$1" bun "$st_ts" rollback-rows --database-env ST_ROLLBACK_DATABASE \
+    --run "$st_out" --out "$st_out/rollback-rows.json" >>"$st_out/logs/rollback-rows.log" 2>&1 ||
+    st_log "the rows of the statement-timeout rollbacks were not read (logs/rollback-rows.log)"
+}
+
 # st_write_boot_script FILE: writes the program the lock-wait phase boots a second server under
 # test with (short-transactions.ts bootServer): `bash FILE NAME [NAME=VALUE...]` boots the drive's
 # binary on the run's database through lib-baseline.sh's own baseline_boot, with the harness's
@@ -567,8 +583,11 @@ if [[ "${1:-}" == --command ]]; then
     restore-answered-asks) [[ "$#" == 3 && "$2" == --project ]] || exit 2; application=short-transactions-restore-answered-asks ;;
     *) exit 2 ;;
   esac
+  # ST_COMMAND_SPEC_ROOTS is the command's DISPATCH_SPEC_ROOTS (short-transactions.ts runCommand):
+  # the restore reads the roots of The Spec as the server does.
   exec env -i PATH="$PATH" HOME=/nonexistent TMPDIR="$baseline_work" \
     DATABASE_URL="$ST_BOOT_DATABASE_URL" PGAPPNAME="$application" \
+    DISPATCH_SPEC_ROOTS="${ST_COMMAND_SPEC_ROOTS:-}" \
     "$ST_BOOT_BINARY" "$@" >"$baseline_work/logs/$name.log" 2>&1
 fi
 for pair in "$@"; do
@@ -672,6 +691,16 @@ st_start_listener() {
   st_nats_url="nats://$nats_address"
 }
 
+# st_sampler_failure NAME STATUS LOG: why a sampler process the recipe waited for ended badly, for
+# st_die: its exit status, or the signal that ended the process its $! named (status 128+N), and
+# its log's last lines, or that its log is empty.
+st_sampler_failure() {
+  local how="exited $2" said
+  (($2 > 128)) && how="was ended by signal $(($2 - 128)) (exit $2)"
+  said="$(tail -n 5 "$3")"
+  printf 'the %s %s: %s' "$1" "$how" "${said:-its log is empty}"
+}
+
 # Stop all three sampler processes, letting each close its stream and write its counts.
 st_stop_samplers() {
   local sampler_status=0 clock_status=0 lock_status=0
@@ -682,11 +711,12 @@ st_stop_samplers() {
   st_sampler_pid=""
   st_clock_pid=""
   st_lock_sampler_pid=""
-  [[ "$sampler_status" -eq 0 ]] || st_die "the sampler failed: $(tail -n 5 "$st_out/logs/sampler.log")"
+  [[ "$sampler_status" -eq 0 ]] ||
+    st_die "$(st_sampler_failure sampler "$sampler_status" "$st_out/logs/sampler.log")"
   [[ "$clock_status" -eq 0 ]] ||
-    st_die "the clock sampler failed: $(tail -n 5 "$st_out/logs/clock-sampler.log")"
+    st_die "$(st_sampler_failure "clock sampler" "$clock_status" "$st_out/logs/clock-sampler.log")"
   [[ "$lock_status" -eq 0 ]] ||
-    st_die "the lock sampler failed: $(tail -n 5 "$st_out/logs/lock-sampler.log")"
+    st_die "$(st_sampler_failure "lock sampler" "$lock_status" "$st_out/logs/lock-sampler.log")"
 }
 
 st_cleanup() {
@@ -2182,17 +2212,62 @@ st_lock_wait_phase() {
 # shared_buffers' state with every index's block reads and hits (cache-state-load-span-end.json),
 # as at the measured window's start and end. It stops nothing: the load runs on through the reads.
 st_load_span_reads() {
-  local end_us=$1 stats=$2 admin=$3 database=$4 load_pid=${5:-} now_us left_us
-  while now_us="$(st_now_us)" && ((now_us < end_us)); do
+  local end_us=$1 stats=$2 admin=$3 database=$4 load_pid=${5:-} now_us left_us cache_us
+  local began_ms now_ms elapsed_ms attempt status statements_file cache_file
+  while :; do
+    now_us="$(st_now_us)" || st_die "could not read the clock while waiting for the load span"
+    ((now_us >= end_us)) && break
     [[ -z "$load_pid" ]] || kill -0 "$load_pid" 2>/dev/null ||
       st_die "the measured load exited before the load span ended: $(tail -n 5 "$st_out/logs/load-measured.log" 2>/dev/null)"
     left_us=$((end_us - now_us))
     ((left_us <= 1000000)) || left_us=1000000
     sleep "$((left_us / 1000000)).$(printf '%06d' "$((left_us % 1000000))")"
   done
-  load_span_read_us=$now_us
-  st_statements "$stats" "$database" "$st_out/statements-load-span-end.json"
-  st_cache_state "$admin" load-span-end
+  began_ms="$(st_monotonic_ms)" || st_die "could not read the load-span retry clock"
+  : >"$st_out/load-span-reads.ndjson"
+  for attempt in 1 2 3; do
+    if ((attempt > 1)); then
+      while :; do
+        now_ms="$(st_monotonic_ms)" || st_die "could not read the load-span retry clock"
+        ((now_ms - began_ms < 5000)) ||
+          st_die "no load-span boundary read reached its end within 5 s"
+        now_us="$(st_now_us)" || st_die "could not read the clock before a load-span retry"
+        ((now_us >= end_us)) && break
+        [[ -z "$load_pid" ]] || kill -0 "$load_pid" 2>/dev/null ||
+          st_die "the measured load exited while the load-span clock was behind its end"
+        sleep 0.05
+      done
+    fi
+    statements_file="$st_out/statements-load-span-end-try-$attempt.json"
+    cache_file="$st_out/cache-state-load-span-end-try-$attempt.json"
+    st_statements "$stats" "$database" "$statements_file"
+    st_cache_state "$admin" load-span-end
+    cp "$st_out/cache-state-load-span-end.json" "$cache_file" ||
+      st_die "could not preserve load-span cache read $attempt"
+    cache_us="$(bun -e 'console.log(JSON.parse(await Bun.file(process.argv[1]).text()).taken_us)' \
+      "$cache_file")" || st_die "could not read the time of load-span cache read $attempt"
+    now_ms="$(st_monotonic_ms)" || st_die "could not read the load-span retry clock"
+    elapsed_ms=$((now_ms - began_ms))
+    status=selected
+    if ((elapsed_ms > 5000)); then
+      status=refused-bound
+    elif ((st_statements_read_us < end_us || cache_us < end_us)); then
+      status=refused-before-end
+    fi
+    printf '{"attempt":%s,"end_us":%s,"read_us":%s,"statements_us":%s,"cache_us":%s,"elapsed_ms":%s,"status":"%s"}\n' \
+      "$attempt" "$end_us" "$now_us" "$st_statements_read_us" "$cache_us" "$elapsed_ms" "$status" \
+      >>"$st_out/load-span-reads.ndjson"
+    if [[ "$status" == selected ]]; then
+      if ! cp "$statements_file" "$st_out/statements-load-span-end.json" ||
+        ! cp "${statements_file%.json}-info.json" "$st_out/statements-load-span-end-info.json"; then
+        st_die "could not select load-span statements read $attempt"
+      fi
+      load_span_read_us=$now_us
+      return 0
+    fi
+    ((elapsed_ms < 5000)) || break
+  done
+  st_die "no load-span boundary read reached its end in 3 tries within 5 s"
 }
 
 # st_drive_window: a drive's window, inside st_drive, whose locals it reads and sets.
@@ -2274,13 +2349,15 @@ st_drive_window() {
     # Each site's start and end line, with its time, goes to the Job's own output as well as the
     # phase's log, and --lock-wait-limit bounds the whole phase (st_lock_wait_phase).
     st_log "the lock-wait phase: each moved lock held while the request or pass that takes it waits (logs/lock-waits.log), within $lock_wait_limit s"
+    local lock_arm=head
+    [[ "$expect" != baseline ]] || lock_arm=base
     ST_AGENT_TOKEN="$baseline_token" ST_LOCK_DATABASE="$st_conninfo" ST_LOCK_STATS="$stats_conninfo" \
       ST_BOOT_LIB="$st_root/packages/dispatch/e2e/acceptance/lib-baseline.sh" \
       ST_BOOT_WORKSPACE="$baseline_workspace" ST_BOOT_WORK="$baseline_work" \
       ST_BOOT_TOKEN="$baseline_token" ST_BOOT_SIGNIN_KEY="$baseline_signin_key" \
       ST_BOOT_LISTEN_LIMIT="$baseline_listen_limit" ST_BOOT_EXTRA_ENV="$BASELINE_EXTRA_ENV" \
       ST_BOOT_BINARY="$baseline_binary" ST_BOOT_DATABASE_URL="$baseline_database_url" \
-      st_lock_wait_phase "$lock_wait_limit" bun "$st_ts" lock-waits --url "$baseline_url" --token-env ST_AGENT_TOKEN \
+      st_lock_wait_phase "$lock_wait_limit" bun "$st_ts" lock-waits --arm "$lock_arm" --url "$baseline_url" --token-env ST_AGENT_TOKEN \
       --database-env ST_LOCK_DATABASE --stats-env ST_LOCK_STATS --inputs "$st_out/inputs.json" \
       --fixture "$fixture_json" --capture "$st_out/capture.json" --out "$st_out/lock-waits.json" \
       --boot-script "$st_work/second-boot.sh" --listener-url "$st_listener_url" --nats-url "$st_nats_url" \
@@ -2324,6 +2401,7 @@ st_drive_window() {
     --record "$st_out/capture.json" >>"$st_out/logs/capture.log" 2>&1 ||
     st_log "the write capture was not removed whole (capture.json, logs/capture.log)"
   st_copy_server_logs
+  st_rollback_rows "$admin_conninfo"
   st_stop_pid "$st_stub_pid"
   st_stub_pid=""
   cp "$st_work/stub-embed.log" "$st_out/logs/stub-embed.log"
@@ -2640,6 +2718,7 @@ SQL
   st_stop_samplers
   baseline_stop_server
   st_copy_server_logs
+  st_rollback_rows "$admin_conninfo"
   st_stop_pid "$st_stub_pid"
   st_stub_pid=""
   cp "$st_work/stub-embed.log" "$st_out/logs/stub-embed.log"

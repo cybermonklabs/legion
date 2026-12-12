@@ -26,25 +26,40 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import {
+  boundedShutdownEvidence,
+  browserDeleteUpdate,
   browserParagraphUpdate,
   type ContentionRecord,
   changedWindowMarkdown,
   driveNeedsRetry,
   fillsSettled,
   historyReplacedClosed,
+  type LoadSpanRead,
+  loggedReadTies,
   type MeaningCatalog,
   type NodePauseInput,
+  notApplicableAtBase,
+  pickProtectedRead,
   postgresScramVerifier,
   productionPathTableProblems,
+  type ReadWitness,
   type RecoverySnapshot,
   type RestartAdmission,
+  readWitnessMissing,
+  reconcileEvidence,
+  reconcileProblems,
+  rollbackLines,
+  rollbackTable,
   runSiteCleanups,
   SampleOutput,
   SITES,
   searchIndexBuildState,
   setupSite,
+  shutdownProblems,
   siteBounds,
+  statementLogWitness,
   type WaitRecord,
+  watchProtectedRead,
   withinBound,
 } from "./short-transactions";
 
@@ -680,28 +695,6 @@ function pacedSamples(
  */
 function contentionOf(site: PlannedSite, waiters: Tx[], pairing: "separate" | "shared") {
   const cursor = site.lock === "cursor" || site.lock === "claim" || site.lock in ROW_TABLES;
-  // A read-only site's protected SELECT: its relation lock request on the table it reads, which
-  // the holder's lock kept standing after the release, in place of a write.
-  const reads =
-    site.read_witness === undefined
-      ? []
-      : waiters.map((tx) => ({
-          pid: tx.pid,
-          backend_start_us: BACKEND_START,
-          vxid: pairing === "shared" ? tx.vxid : `${tx.vxid}1`,
-          locktype: "relation",
-          mode: "AccessShareLock",
-          classid: null,
-          objid: null,
-          objsubid: null,
-          application_name: "",
-          relation: site.read_witness,
-          query: `select * from ${site.read_witness} where id = $1`,
-          query_start_us: tx.to,
-          first_us: tx.to,
-          last_us: tx.to + 0.1 * S,
-          sightings: 3,
-        }));
   return {
     samples: 600,
     first_us: LOAD_END + 0.5 * S,
@@ -723,7 +716,6 @@ function contentionOf(site: PlannedSite, waiters: Tx[], pairing: "separate" | "s
         last_us: tx.to,
         sightings: 10,
       })),
-      ...reads,
     ],
     writes:
       site.read_witness !== undefined
@@ -773,6 +765,11 @@ function claimOf(site: PlannedSite, waiters: Tx[], pairing: "separate" | "shared
 const ROW_TABLES: Record<string, string> = {
   "legion-position": "legion_event_cursors",
   "legion-setting": "legion_settings",
+  "owner-row": "issues",
+  "window-facts-row": "pull_request_window_facts",
+  "window-checks-row": "pull_request_window_checks",
+  "window-group-row": "merge_window_merge_groups",
+  "merge-bot-judgement-row": "merge_bot_judgements",
 };
 
 /**
@@ -798,6 +795,64 @@ function rowLockOf(site: PlannedSite, waiters: Tx[], pairing: "separate" | "shar
   };
 }
 
+function readOf(
+  site: PlannedSite,
+  waiters: Tx[],
+  pairing: "separate" | "shared",
+  released: number
+): ReadWitness | undefined {
+  const first = waiters[0];
+  if (site.read_witness === undefined || first === undefined) return undefined;
+  const at = Math.max(released, first.to) + 10_000;
+  const selected = {
+    t_us: at,
+    pid: first.pid,
+    backend_start_us: BACKEND_START,
+    vxid: pairing === "shared" ? first.vxid : `${first.vxid}1`,
+    mode: "AccessShareLock",
+    xact_start_us: at - 1000,
+    query_start_us: at - 1000,
+    query: `select * from ${site.read_witness} where id = $1`,
+  };
+  return {
+    table: site.read_witness,
+    pid: selected.pid,
+    backend_start_us: selected.backend_start_us,
+    vxid: selected.vxid,
+    seen_us: at,
+    xact_start_us: selected.xact_start_us,
+    activity: [
+      selected,
+      { ...selected, t_us: at + 10_000, xact_start_us: null, vxid: "", mode: null },
+    ],
+    ended_us: at + 10_000,
+    table_waits: [],
+  };
+}
+
+/** A counts reconcile drive's statement-log evidence that its mode's checks pass. */
+function reconcileOf(mode: "hold" | "contention") {
+  const mark = (pid: number, at_ms: number, text: string) => ({ pid, at_ms, text });
+  return {
+    busy_try: mark(
+      400,
+      1000,
+      "select pg_try_advisory_xact_lock(hashtext('search-coverage-counts'))"
+    ),
+    wait: mark(401, 1010, "select pg_advisory_lock(hashtext('search-coverage-counts'))"),
+    waiter_bound: true,
+    refusal: mode === "hold" ? mark(401, 2010, "canceling statement due to lock timeout") : null,
+    write: mark(403, 9500, "from search_coverage_window_parts group by kind, model, matched, dead"),
+    write_commit: mark(403, 9502, "statement: commit"),
+    writes_before_refusal: 0,
+    writes_after_release: 1,
+    holds_between_wait_and_write: 0,
+    parts_committed_before_write: 6208,
+    parts_open_at_write: 0,
+    later_waits: [],
+  };
+}
+
 /**
  * A wait as the phase records it: reached, held 8 s, answered 200 and completed, with its
  * contention evidence; a site the plan drives a second time (contention) carries that drive too,
@@ -817,6 +872,7 @@ function wait(
   // A contention drive lets go as the plan says, before the site's own deadline.
   const releasedAfterMs =
     mode === "contention" ? (site.contention?.release_after_ms ?? 1000) : 8000;
+  const read = readOf(site, waiters, pairing, LOAD_END + 2 * S + releasedAfterMs * 1000);
   const record = {
     id: site.id,
     site: site.id,
@@ -853,10 +909,12 @@ function wait(
     answer: {
       status: mode === "contention" ? 200 : (site.expected_answer?.status ?? 200),
       sent_us: sent,
-      end_us:
+      end_us: Math.max(
         site.expected_answer === undefined || mode === "contention"
           ? LOAD_END + 12 * S
           : sent + 6 * S,
+        read?.ended_us ?? 0
+      ),
     },
     completion: {
       ok: true,
@@ -868,6 +926,8 @@ function wait(
     claim: claimOf(site, waiters, pairing),
     row_lock: rowLockOf(site, waiters, pairing),
     contention_drive: null as unknown,
+    read_witness: read,
+    ...(site.id === "counts-reconcile" ? { reconcile: reconcileOf(mode) } : {}),
   };
   if (mode === "hold" && site.contention !== undefined) {
     record.contention_drive = wait(site, waiters, reached, pairing, "contention");
@@ -878,6 +938,8 @@ function wait(
 /** Each lock's statement at the head (store.HoldKeys), the try a waiter's session sends. */
 const HEAD_STATEMENTS: Record<string, string> = {
   owner: "select pg_advisory_lock($1, hashtext($2::text)) as owner_lock_hold",
+  "owner-row":
+    'select key from issues where key = any($1::text[]) order by key collate "C" for no key update',
   room: "select pg_advisory_lock(hashtext($1))",
   "project-dependencies":
     "select pg_advisory_lock(hashtext('dispatch-issue-dependencies'), hashtext($1))",
@@ -888,6 +950,7 @@ const HEAD_STATEMENTS: Record<string, string> = {
   "project-documents": "select pg_advisory_lock(hashtext('project-artifacts:' || $1))",
   "agent-documents": "select pg_advisory_lock(hashtext('agent-artifacts:' || $1))",
   counts: "select pg_advisory_lock(hashtext('search-coverage-counts'))",
+  "counts-part": "select pg_advisory_lock(hashtext($1::text), $2::int)",
   registry: "select pg_advisory_lock($1) as registry_hold",
   "search-items": "select pg_advisory_lock(hashtext('dispatch-search-items'), 0)",
   "repo-rename": "select pg_advisory_lock($1, 0)",
@@ -909,6 +972,14 @@ const HEAD_STATEMENTS: Record<string, string> = {
   "head-link-read":
     "select pg_advisory_lock(hashtextextended('pull-request-link-read:' || lower($1) || '#' || $2::bigint::text, 0))",
   "merge-window": "select pg_advisory_lock($1,hashtext($2))",
+  "window-facts-row":
+    "select 1 from pull_request_window_facts where repo = $1 and number = $2 for update",
+  "window-checks-row":
+    "select 1 from pull_request_window_checks where repo = $1 and number = $2 and head_sha = $3 for update",
+  "window-group-row":
+    "insert into merge_window_merge_groups as kept (repo, head_sha, head_ref, base_sha) values ($1, $2, $3, $4) on conflict (repo, head_sha) do update set head_ref = excluded.head_ref",
+  "merge-bot-judgement-row": "select 1 from merge_bot_judgements where repo = $1 for update",
+  "merge-bot-outcome-claim": "select pg_advisory_lock(hashtext('merge_bot_outcome_claims:' || $1))",
 };
 
 /** sites is the plan's sites; the plan is read once the inputs are written. */
@@ -1051,6 +1122,22 @@ function noWaitWait(change: (noWait: NoWaitFixture) => void = () => {}) {
 function headWaits(): Record<string, unknown>[] {
   return sites().map((planned, n) => {
     const waiter = headTry(n);
+    if (planned.id === "shutdown-cursor") {
+      const record = wait(planned, [], "skipped attempt");
+      const before = { versions: 1, version_at: "before", pending: true };
+      const settled = { versions: 2, version_at: "after", pending: false };
+      return {
+        ...record,
+        contention_drive: null,
+        shutdown: {
+          document: "doc",
+          before,
+          held_pass: { name: "held", started_us: 1, ended_us: 2, state: before },
+          later_pass: { name: "later", started_us: 3, ended_us: 4, state: settled },
+          further_pass: { name: "further", started_us: 5, ended_us: 6, state: settled },
+        },
+      };
+    }
     return planned.lock === "cursor"
       ? noWaitWait()
       : waiter === null
@@ -1547,10 +1634,38 @@ function writeRun(c: Case): string {
       join(dir, name.replace(/\.json$/, "-info.json")),
       JSON.stringify({
         ...STATEMENTS_STATE,
+        ...(name === "statements-load-span-end.json" ? { read_us: spanEnd + 0.005 * S } : {}),
         ...(c.coldCase === undefined || beforeTheStart.includes(name)
           ? {}
           : { postmaster_start_us: COLD_START }),
         ...state,
+      })
+    );
+  }
+  if (c.coldCase === undefined) {
+    const statementInfoPath = join(dir, "statements-load-span-end-info.json");
+    const statementInfo = existsSync(statementInfoPath)
+      ? JSON.parse(readFileSync(statementInfoPath, "utf8"))
+      : null;
+    const cacheInfo = JSON.parse(readFileSync(join(dir, "cache-state-load-span-end.json"), "utf8"));
+    for (const [canonical, attempt] of [
+      ["statements-load-span-end.json", "statements-load-span-end-try-1.json"],
+      ["statements-load-span-end-info.json", "statements-load-span-end-try-1-info.json"],
+      ["cache-state-load-span-end.json", "cache-state-load-span-end-try-1.json"],
+    ] as const) {
+      if (existsSync(join(dir, canonical)))
+        writeFileSync(join(dir, attempt), readFileSync(join(dir, canonical)));
+    }
+    writeFileSync(
+      join(dir, "load-span-reads.ndjson"),
+      JSON.stringify({
+        attempt: 1,
+        end_us: spanEnd,
+        read_us: c.loadSpanReadUs ?? spanEnd + 0.005 * S,
+        statements_us: statementInfo?.read_us ?? spanEnd + 0.005 * S,
+        cache_us: cacheInfo.taken_us,
+        elapsed_ms: 10,
+        status: "selected",
       })
     );
   }
@@ -1781,7 +1896,13 @@ interface Analysis {
   phases: {
     cold: Record<string, unknown> & { definition: Record<string, unknown> };
     measured: Record<string, unknown> & {
-      load_span: { from: string; to: string; length_s: number; reads_at: string | null } | null;
+      load_span: {
+        from: string;
+        to: string;
+        length_s: number;
+        reads_at: string | null;
+        read_attempts: LoadSpanRead[];
+      } | null;
       lock_wait_phase: "drives" | "none" | null;
       request_schedule: {
         load_span?: RequestSpan;
@@ -1926,16 +2047,299 @@ test("the moved-wait inventory includes the new loop and document-owner entry po
     "spec-terms-approval",
     "spec-terms-form-carries",
     "settlement-carry",
+    "settlement-moved-root",
+    "reopen-carry",
+    "decisions-restore-carry",
+    "legion-crowded",
     "legion-observations",
     "legion-position",
     "legion-settings",
     "park-link-reads",
     "merge-window-post-budget",
     "decisions-restore-issue",
+    "registry-register",
+    "search-items-fill",
+    "production-deploy-program",
+    "legion-settings-delete",
+    "session-group-rename",
+    "session-group-create-v2",
+    "session-group-rename-v2",
+    "session-group-delete-v2",
+    "legacy-issue-patch",
+    "project-copy-reconciliation",
+    "project-copy-stamp",
+    "shutdown-cursor",
+    "spec-terms-approval-answer",
+    "spec-terms-named-version",
+    "spec-terms-edit-version",
+    "spec-terms-rebuild",
+    "spec-terms-comment-accept",
+    "comment-anchored-carry",
+    "counts-part-repair",
+    "counts-reconcile",
   ])
     expect(driven.has(id)).toBe(true);
   // Every moved wait has a drive: none is listed as not driven.
   expect(inputs.lock_waits.not_driven).toEqual([]);
+});
+
+test("window and merge-bot row waits have real shared-helper drives", () => {
+  const drives: [string, (typeof SITES)[number]["lock"]][] = [
+    ["window-facts-review", "window-facts-row"],
+    ["window-checks-settlement", "window-checks-row"],
+    ["window-repo-queue", "window-facts-row"],
+    ["window-group-event", "window-group-row"],
+    ["merge-bot-judgement-row", "merge-bot-judgement-row"],
+  ];
+  for (const [id, lock] of drives) {
+    expect(SITES.find((site) => site.id === id)?.lock).toBe(lock);
+  }
+});
+
+test("counts reconcile: the contention drive releases inside the reconcile's own deadline", () => {
+  const site = SITES.find((candidate) => candidate.id === "counts-reconcile");
+  if (site === undefined) throw new Error("no counts-reconcile site");
+  expect(site.contention).toMatchObject({ release_after_ms: 0, deadline_ms: 1000 });
+  const request = site.request({} as Parameters<typeof site.request>[0]);
+  expect(request.env?.PGOPTIONS).toBe("-c log_statement=all -c log_duration=on");
+});
+
+const RECONCILE_APP = "short-transactions-counts-reconcile";
+const RECONCILE_T = 1_800_000_000_000;
+
+function reconcileLine(ms: number, pid: number, level: string, text: string): string {
+  const at = new Date(RECONCILE_T + ms).toISOString().replace("T", " ").slice(0, 23);
+  return `${at} UTC [${pid}] postgres@st_drives ${RECONCILE_APP} xid=0 ${level}:  ${text}`;
+}
+
+function reconcileParts(ms: number, open = false): string[] {
+  const lines: string[] = [];
+  for (let part = 0; part < 6208; part++) {
+    const pid = 300 + (part % 4);
+    lines.push(
+      reconcileLine(ms, pid, "LOG", "statement: begin"),
+      reconcileLine(
+        ms,
+        pid,
+        "LOG",
+        part < 5440
+          ? "execute stmtcache_part: with counted as (select 1), moved as ("
+          : "execute stmtcache_row: with counted (items) as materialized (select 1), moved as (delete from search_coverage_row_parts where kind = $1::text and part = $2::smallint) select 1"
+      )
+    );
+    if (part < 5440)
+      lines.push(
+        "\t\tdelete from search_coverage_window_parts where kind = $1::text and part = $2::smallint",
+        "\t\treturning model)"
+      );
+    if (!(open && part === 6207))
+      lines.push(
+        reconcileLine(ms, pid, "LOG", "statement: commit"),
+        reconcileLine(ms, pid, "LOG", "duration: 0.001 ms")
+      );
+  }
+  return lines;
+}
+
+function reconcileAttempt(ms: number, pid: number, took: boolean): string[] {
+  return [
+    reconcileLine(ms, pid, "LOG", "statement: begin"),
+    reconcileLine(
+      ms,
+      pid,
+      "LOG",
+      "statement: set local statement_timeout = 3499; set local lock_timeout = '1s'; lock table artifact_versions, embeddings, check_results, handoffs in access share mode nowait"
+    ),
+    reconcileLine(
+      ms,
+      pid,
+      "LOG",
+      "execute stmtcache_try: select pg_try_advisory_xact_lock(hashtext('search-coverage-counts'))"
+    ),
+    ...(took
+      ? [
+          reconcileLine(
+            ms + 1,
+            pid,
+            "LOG",
+            "execute stmtcache_reconcile: with counted (kind, model, matched, dead, items) as ("
+          ),
+          "\tselect kind, model, matched, dead, sum(items)::bigint",
+          "\tfrom search_coverage_window_parts group by kind, model, matched, dead),",
+          "\t     moved as (delete from search_coverage_deltas where kind = any($1::text[]))",
+          reconcileLine(ms + 2, pid, "LOG", "statement: commit"),
+          reconcileLine(ms + 2, pid, "LOG", "duration: 0.001 ms"),
+        ]
+      : [reconcileLine(ms, pid, "LOG", "statement: rollback")]),
+  ];
+}
+
+function reconcileWait(ms: number, pid: number): string[] {
+  return [
+    reconcileLine(ms, pid, "LOG", "execute <unnamed>: select set_config('lock_timeout', $1, true)"),
+    reconcileLine(
+      ms,
+      pid,
+      "LOG",
+      "execute <unnamed>: select pg_advisory_lock(hashtext('search-coverage-counts'))"
+    ),
+  ];
+}
+
+function reconcileRefusal(ms: number, pid: number): string[] {
+  return [
+    reconcileLine(ms, pid, "ERROR", "canceling statement due to lock timeout"),
+    reconcileLine(
+      ms,
+      pid,
+      "STATEMENT",
+      "select pg_advisory_lock(hashtext('search-coverage-counts'))"
+    ),
+  ];
+}
+
+const reconcileHeldLog = (openPart = false, refused = true) =>
+  [
+    ...reconcileParts(10),
+    ...reconcileAttempt(1000, 400, false),
+    ...reconcileWait(1010, 401),
+    ...(refused ? reconcileRefusal(2010, 401) : []),
+    ...reconcileWait(4000, 402),
+    ...reconcileRefusal(5000, 402),
+    ...reconcileParts(9100, openPart),
+    ...reconcileAttempt(9500, 403, true),
+  ].join("\n");
+
+const reconcileContentionLog = (between = false) =>
+  [
+    ...reconcileParts(10),
+    ...reconcileAttempt(1000, 400, false),
+    ...reconcileWait(1010, 401),
+    reconcileLine(1100, 401, "LOG", "statement: begin"),
+    reconcileLine(1100, 401, "LOG", "statement: rollback"),
+    ...(between ? reconcileWait(1105, 402) : []),
+    ...reconcileAttempt(1110, 400, true),
+  ].join("\n");
+
+test("counts reconcile: the held drive binds the first waiter, its refusal and the later recount's one write", () => {
+  const marks = { held_ms: RECONCILE_T + 100, released_ms: RECONCILE_T + 9000 };
+  const waiter = { pid: 401, query_start_us: (RECONCILE_T + 1010) * 1000 };
+  const evidence = reconcileEvidence(reconcileHeldLog(), RECONCILE_APP, marks, waiter);
+  expect(reconcileProblems(evidence, "hold")).toEqual([]);
+  expect(evidence.later_waits.map(({ pid }) => pid)).toEqual([402]);
+  expect(evidence.parts_committed_before_write).toBe(6208);
+  expect(evidence.refusal?.at_ms).toBe(RECONCILE_T + 2010);
+  // A group's wait seen first is not the reconcile's.
+  expect(
+    reconcileProblems(
+      reconcileEvidence(reconcileHeldLog(), RECONCILE_APP, marks, {
+        pid: 402,
+        query_start_us: (RECONCILE_T + 4000) * 1000,
+      }),
+      "hold"
+    )
+  ).toContain(
+    "the first waiter the samples saw is not the reconcile's counts-key wait after its held try"
+  );
+  expect(
+    reconcileProblems(
+      reconcileEvidence(reconcileHeldLog(true), RECONCILE_APP, marks, waiter),
+      "hold"
+    )
+  ).toEqual([
+    "1 part repairs were open at the reconcile's write",
+    "6207 part repairs committed before the reconcile's write, not the recount's 6208",
+  ]);
+  expect(
+    reconcileProblems(
+      reconcileEvidence(reconcileHeldLog(false, false), RECONCILE_APP, marks, waiter),
+      "hold"
+    )
+  ).toContain("the held reconcile's wait logged no lock timeout (55P03)");
+  expect(reconcileProblems(null, "hold")).toEqual([
+    "the reconcile drive recorded no statement-log evidence",
+  ]);
+});
+
+test("counts reconcile: the contention drive's same invocation writes after its wait is granted", () => {
+  const marks = { held_ms: RECONCILE_T + 100, released_ms: RECONCILE_T + 1090 };
+  const waiter = { pid: 401, query_start_us: (RECONCILE_T + 1010) * 1000 };
+  expect(
+    reconcileProblems(
+      reconcileEvidence(reconcileContentionLog(), RECONCILE_APP, marks, waiter),
+      "contention"
+    )
+  ).toEqual([]);
+  expect(
+    reconcileProblems(
+      reconcileEvidence(reconcileContentionLog(true), RECONCILE_APP, marks, waiter),
+      "contention"
+    )
+  ).toEqual([
+    "another counts-key wait came between the reconcile's wait and its write, so the write is another invocation's",
+  ]);
+  // The held drive's log is no contention drive: its wait was refused.
+  expect(
+    reconcileProblems(
+      reconcileEvidence(reconcileHeldLog(), RECONCILE_APP, marks, waiter),
+      "contention"
+    )
+  ).toContain("the reconcile's wait was refused though the holder let go inside its bound");
+});
+
+test("the shutdown cursor needs held, later and unchanged further invocations", () => {
+  const before = { versions: 1, version_at: "before", pending: true };
+  const settled = { versions: 2, version_at: "after", pending: false };
+  const record = {
+    document: "doc",
+    before,
+    held_pass: { name: "held", started_us: 1, ended_us: 2, state: before },
+    later_pass: { name: "later", started_us: 3, ended_us: 4, state: settled },
+    further_pass: { name: "further", started_us: 5, ended_us: 6, state: settled },
+  };
+  expect(shutdownProblems(record)).toEqual([]);
+  expect(
+    shutdownProblems({
+      ...record,
+      further_pass: { ...record.further_pass, state: { ...settled, version_at: "again" } },
+    })
+  ).toContain("after the further pass the settlement's recorded state changed");
+  expect(shutdownProblems({ ...record, held_pass: null })).toContain(
+    "the held shutdown left no settlement owed"
+  );
+});
+
+test("the base shutdown control accepts a bounded wait whose transaction rolls back whole", () => {
+  const log = [
+    "2026-12-13 00:31:17.118 UTC [4102] postgres@st_drives short-transactions-shutdown xid=0 LOG:  statement: begin",
+    "2026-12-13 00:31:17.120 UTC [4102] postgres@st_drives dispatch-settlement xid=0 LOG:  execute s: savepoint shutdown_settlement_lock",
+    "2026-12-13 00:31:17.220 UTC [4102] postgres@st_drives dispatch-settlement xid=0 ERROR:  canceling statement due to lock timeout",
+    "2026-12-13 00:31:17.220 UTC [4102] postgres@st_drives dispatch-settlement xid=0 ERROR:  current transaction is aborted, commands ignored until end of transaction block",
+    "2026-12-13 00:31:17.220 UTC [4102] postgres@st_drives dispatch-settlement xid=0 LOG:  statement: rollback",
+  ].join("\n");
+  const bounded = boundedShutdownEvidence(log, 4102);
+  expect(bounded.transaction_ms).toBe(102);
+  expect(bounded.aborted_lines).toHaveLength(1);
+  const before = { versions: 2, version_at: "before", pending: true };
+  const settled = { versions: 3, version_at: "after", pending: false };
+  const record = {
+    document: "doc",
+    before,
+    held_pass: { name: "held", started_us: 1, ended_us: 2, state: before },
+    later_pass: { name: "later", started_us: 3, ended_us: 4, state: settled },
+    further_pass: { name: "further", started_us: 5, ended_us: 6, state: settled },
+    bounded,
+  };
+  expect(shutdownProblems(record)).toEqual([]);
+  expect(shutdownProblems({ ...record, bounded: { ...bounded, transaction_ms: 5001 } })).toContain(
+    "a transaction of the shutdown settlement stayed open past 5 s or logged no end"
+  );
+  expect(
+    shutdownProblems({
+      ...record,
+      held_pass: { ...record.held_pass, state: { ...before, pending: false } },
+    })
+  ).toContain("the held shutdown left no settlement owed");
 });
 
 for (const [problem, change, failure] of [
@@ -2272,6 +2676,8 @@ test("a target the run did not drive fails the head", () => {
 /** Each lock's statement in the baseline build, 605c67fb, inside the transaction that waits on it. */
 const BASE_STATEMENTS: Record<string, string> = {
   owner: "select locked_key, legacy_fleet from public.owner_lock('exclusive', $1::text[], $2, $3)",
+  "owner-row":
+    'select key from issues where key = any($1::text[]) order by key collate "C" for no key update',
   room: "select pg_advisory_xact_lock(hashtext($1))",
   "project-dependencies":
     "select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies'), hashtext($1))",
@@ -2282,6 +2688,7 @@ const BASE_STATEMENTS: Record<string, string> = {
   "project-documents": "select pg_advisory_xact_lock(hashtext('project-artifacts:' || $1))",
   "agent-documents": "select pg_advisory_xact_lock(hashtext('agent-artifacts:' || $1))",
   counts: "select pg_advisory_xact_lock(hashtext('search-coverage-counts'))",
+  "counts-part": "select pg_advisory_xact_lock(hashtext($1::text), $2::int)",
   registry: "select pg_advisory_xact_lock($1)",
   "search-items": "select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)",
   "repo-rename": "select pg_advisory_xact_lock($1, 0)",
@@ -2304,6 +2711,16 @@ const BASE_STATEMENTS: Record<string, string> = {
   "head-link-read":
     "select pg_advisory_xact_lock(key) from (select distinct hashtextextended('pull-request-link-read:' || lower($1) || '#' || number::text, 0) as key from unnest($2::bigint[]) as pr(number) order by key offset 0) keys",
   "merge-window": "select pg_advisory_xact_lock($1,hashtext($2))",
+  "window-facts-row":
+    "insert into pull_request_window_facts (repo, number, head_sha, unread, updated_at) values ($1, $2, $3, $4, clock_timestamp()) on conflict (repo, number) do update set updated_at = pull_request_window_facts.updated_at where false",
+  "window-checks-row":
+    "select settlement, unread from pull_request_window_checks where repo = $1 and number = $2 and head_sha = $3 for update",
+  "window-group-row":
+    "insert into merge_window_merge_groups as kept (repo, head_sha, head_ref, base_sha) values ($1, $2, $3, $4) on conflict (repo, head_sha) do update set head_ref = excluded.head_ref",
+  "merge-bot-judgement-row":
+    "select judgement from merge_bot_judgements where repo = $1 for update",
+  "merge-bot-outcome-claim":
+    "select pg_advisory_xact_lock(hashtext('merge_bot_outcome_claims:' || $1))",
   cursor: "select event_id from suggestion_outcome_cursor for update",
 };
 
@@ -2897,7 +3314,7 @@ interface ChangedWait {
     }[];
   };
   contention_drive: unknown;
-  read_witness?: unknown;
+  read_witness?: ReadWitness | null;
 }
 
 /** withRecord is headWaits with the record of site id replaced by change of a fresh copy of it. */
@@ -2910,7 +3327,7 @@ function withRecord(id: string, change: (record: ChangedWait, waiter: Tx) => voi
   return headWaits().map((other, index) => (index === n ? record : other));
 }
 
-test("a write in the protected SELECT transaction fails even after the external trap is released", () => {
+test("a write in the protected SELECT transaction fails even after its advisory hold is released", () => {
   const result = analyze(
     writeRun({
       waits: withRecord("parent-status-fix", (record, waiter) => {
@@ -2932,9 +3349,6 @@ test("a write in the protected SELECT transaction fails even after the external 
 
 /** A granted relation lock predates release; activity ties the later SELECT to that transaction. */
 function ownedRead(record: ChangedWait, waiter: Tx, table = "issues") {
-  record.contention.requests = (record.contention.requests as Record<string, unknown>[]).filter(
-    (request) => request.locktype !== "relation"
-  );
   const released = record.marks.find((mark) => mark.what === "released")?.t_us ?? 0;
   const at = Math.max(released, waiter.to) + 10_000;
   const selected = {
@@ -3121,6 +3535,461 @@ for (const id of ["closed-issue-asks", "closed-issue-asks-room"]) {
     expect("sql" in proof && proof.sql).toContain("doc_updates");
   });
 }
+
+for (const moves of [1, 0]) {
+  test(`the moved-root staging moves the spec's issue only once the settlement waits for the owner staging holds (${moves} row moved)`, async () => {
+    const site = SITES.find((candidate) => candidate.id === "settlement-moved-root");
+    if (site === undefined) throw new Error("no settlement-moved-root site");
+    expect(site.beforeHold).toEqual(["moved-root"]);
+    expect(site.afterHold).toEqual(["release-owner"]);
+    const order: string[] = [];
+    const staged: { query: string; args: unknown[] }[] = [];
+    const stage = async (strings: TemplateStringsArray, ...args: unknown[]) => {
+      const query = strings.join("?");
+      staged.push({ query, args });
+      if (query.includes("update issues")) {
+        order.push("move");
+        return Array.from({ length: moves }, () => ({ key: "LW-2" }));
+      }
+      order.push(query.includes("pg_advisory_unlock") ? "unlock" : "lock");
+      return [{ freed: true }];
+    };
+    let polls = 0;
+    const watch = async (strings: TemplateStringsArray, ...args: unknown[]) => {
+      order.push("watch");
+      expect(strings.join("?")).toContain("pg_blocking_pids");
+      expect(args).toEqual(["dispatch-settlement", 77]);
+      return [{ queued: ++polls >= 2 }];
+    };
+    const phase = {
+      stage,
+      watch,
+      sessions: [{ role: "stage", pid: 77 }],
+      plan: { reach_limit_s: 5, poll_ms: 1 },
+    } as unknown as Parameters<typeof setupSite>[0];
+    const c = {
+      session: "",
+      login: "",
+      project: "",
+      otherProject: "",
+      o: { key: "LW-2", root: "LW-1", movedRoot: "LW-3" } as Record<string, string>,
+    };
+    const record = { setup: [] } as unknown as WaitRecord;
+    const cleanups: (() => Promise<void>)[] = [];
+    const resources = { cleanups } as unknown as Parameters<typeof setupSite>[4];
+    const owner = [0x4f574e52, "issue:LW-2"];
+    const staging = setupSite(
+      phase,
+      { ...site, setup: site.beforeHold ?? [] },
+      c,
+      record,
+      resources
+    );
+    if (moves === 0) {
+      await expect(staging).rejects.toThrow("was not under the first root");
+      for (const cleanup of cleanups) await cleanup();
+      expect(order).toEqual(["lock", "watch", "watch", "move", "unlock"]);
+      expect(staged.at(-1)?.args).toEqual(owner);
+      return;
+    }
+    await staging;
+    expect(order).toEqual(["lock", "watch", "watch", "move"]);
+    expect(staged[0]?.args).toEqual(owner);
+    expect(staged[1]?.args).toEqual(["LW-3", "LW-2", "LW-1"]);
+    await setupSite(phase, { ...site, setup: site.afterHold ?? [] }, c, record, resources);
+    for (const cleanup of cleanups) await cleanup();
+    expect(order).toEqual(["lock", "watch", "watch", "move", "unlock"]);
+    expect(staged.at(-1)?.args).toEqual(owner);
+    expect(record.setup).toEqual([
+      expect.objectContaining({ name: "moved-root", status: 200 }),
+      expect.objectContaining({ name: "release-owner", status: 200 }),
+    ]);
+  });
+}
+
+test("the restore carry's command reads the root of The Spec, and the crowded drive publishes its burst as one request", () => {
+  const restore = SITES.find((candidate) => candidate.id === "decisions-restore-carry");
+  const crowded = SITES.find((candidate) => candidate.id === "legion-crowded");
+  if (restore === undefined || crowded === undefined) throw new Error("no carry or crowded site");
+  const c = {
+    session: "",
+    login: "",
+    project: "",
+    otherProject: "",
+    o: { project: "LWP", root: "LWP-1", publishSubject: "s", publishBodies: '["a","b"]' },
+  };
+  expect(restore.request(c)).toMatchObject({
+    method: "COMMAND",
+    args: ["--project", "LWP"],
+    env: { DISPATCH_SPEC_ROOTS: "LWP-1" },
+  });
+  expect(crowded.request(c)).toMatchObject({ method: "PUBLISH", path: "s", body: ["a", "b"] });
+});
+
+test("a proven-sessions retry changes a fresh project's false setting, not the previous attempt's true setting", async () => {
+  const projects = new Map<string, boolean>();
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const body = (await request.json()) as { key: string };
+      projects.set(body.key, false);
+      return Response.json(body, { status: 201 });
+    },
+  });
+  try {
+    const site = SITES.find((candidate) => candidate.id === "project-proven-sessions");
+    if (site === undefined) throw new Error("no proven-sessions site");
+    const targets: string[] = [];
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const c = { session: "writer", login: "person", project: "SMK", otherProject: "SMKB", o: {} };
+      await setupSite(
+        { url: server.url.origin, person: {}, bearer: {} } as Parameters<typeof setupSite>[0],
+        site,
+        c,
+        { setup: [] } as unknown as WaitRecord,
+        {} as Parameters<typeof setupSite>[4]
+      );
+      const key = site.key(c).replace(/^project:/, "");
+      expect(projects.get(key)).toBe(false);
+      expect(site.request(c).path).toBe(`/api/v1/projects/${key}/proven-sessions`);
+      projects.set(key, true);
+      targets.push(key);
+    }
+    expect(targets[0]).not.toBe(targets[1]);
+  } finally {
+    server.stop(true);
+  }
+});
+
+test("a baseline accepts only explicit base-absent records", () => {
+  const site = SITES.find((candidate) => candidate.baseAbsent !== undefined);
+  const other = SITES.find((candidate) => candidate.baseAbsent === undefined);
+  if (site === undefined || other === undefined) throw new Error("no base-absent split");
+  const plan = {
+    sites: [
+      { id: site.id, lock: site.lock, base_absent: site.baseAbsent },
+      { id: other.id, lock: other.lock },
+    ],
+  };
+  const file = {
+    arm: "base" as const,
+    waits: [],
+    not_applicable: [{ id: site.id, reason: site.baseAbsent ?? "" }],
+  };
+  expect(notApplicableAtBase("baseline", site.id, plan, file)).toBe(true);
+  expect(notApplicableAtBase("baseline", other.id, plan, file)).toBe(false);
+  expect(notApplicableAtBase("baseline", site.id, plan, { ...file, not_applicable: [] })).toBe(
+    false
+  );
+});
+
+test("a browser deletion of its own settled paragraph is one delete range and no struct", () => {
+  expect([...browserDeleteUpdate(5, 3)]).toEqual([0, 1, 5, 1, 0, 5]);
+  expect([...browserDeleteUpdate(300, 200)]).toEqual([0, 1, 172, 2, 1, 0, 202, 1]);
+});
+
+for (const editedAt of [null, "2026-12-13T00:00:00Z"] as const) {
+  test(`the approval answer preserves the ask's edited_at ${editedAt}`, async () => {
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(request) {
+        return request.method === "POST"
+          ? Response.json({ ask: { id: "ask" } }, { status: 201 })
+          : Response.json({ edited_at: editedAt });
+      },
+    });
+    try {
+      const site = SITES.find((candidate) => candidate.id === "spec-terms-approval-answer");
+      if (site === undefined) throw new Error("no approval answer site");
+      const c = {
+        session: "writer",
+        login: "person",
+        project: "SMK",
+        otherProject: "SMKB",
+        o: { root: "SMK-1", doc: "doc" },
+      };
+      await setupSite(
+        {
+          url: server.url.origin,
+          bearer: {},
+          person: {},
+          aux: { url: server.url.origin, nats: false, specRoots: "SMK-1" },
+        } as Parameters<typeof setupSite>[0],
+        { ...site, setup: ["approval-request"] },
+        c,
+        { setup: [] } as unknown as WaitRecord,
+        {} as Parameters<typeof setupSite>[4]
+      );
+      expect(site.request(c).body).toEqual({
+        selected: ["Approve"],
+        expected_edited_at: editedAt,
+      });
+    } finally {
+      server.stop(true);
+    }
+  });
+}
+
+test("the rebuild setup observes its writer's room leave residency before corrupting stored history", async () => {
+  let roomReads = 0;
+  let staged = false;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      if (new URL(request.url).pathname === "/api/v1/artifacts/_test/rooms") {
+        roomReads++;
+        return Response.json({ rooms: roomReads === 1 ? ["doc"] : [] });
+      }
+      return Response.json({ key: "SMK-1", primary_artifact_id: "doc" }, { status: 201 });
+    },
+  });
+  try {
+    const site = SITES.find((candidate) => candidate.id === "rebuild");
+    if (site === undefined) throw new Error("no rebuild site");
+    const phase = {
+      url: server.url.origin,
+      person: {},
+      bearer: {},
+      aux: { url: server.url.origin, nats: false, specRoots: "" },
+      plan: { complete_limit_s: 1, poll_ms: 1 },
+      stage: async () => {
+        expect(roomReads).toBeGreaterThanOrEqual(2);
+        staged = true;
+        return [{ version: "2" }];
+      },
+    } as unknown as Parameters<typeof setupSite>[0];
+    await setupSite(
+      phase,
+      site,
+      { session: "writer", login: "person", project: "SMK", otherProject: "SMKB", o: {} },
+      { setup: [] } as unknown as WaitRecord,
+      {} as Parameters<typeof setupSite>[4]
+    );
+    expect(staged).toBe(true);
+    expect(site.on).toBe("aux");
+  } finally {
+    server.stop(true);
+  }
+});
+
+test("read witness: AccessShareLock must belong to the waiting backend and show its own SELECT", () => {
+  const waiter = { pid: 10, backend_start_us: 5, vxid: "3/4", last_us: T0 };
+  const selected = {
+    t_us: T0 + 1000,
+    pid: 10,
+    backend_start_us: 5,
+    vxid: "3/5",
+    mode: "AccessShareLock",
+    xact_start_us: T0 + 1,
+    query_start_us: T0 + 1,
+    query: "select id from issues where id = $1",
+  };
+  expect(pickProtectedRead([selected], [waiter], "issues")).toBe(selected);
+  for (const row of [
+    { ...selected, pid: 20 },
+    { ...selected, backend_start_us: 6 },
+    { ...selected, vxid: "4/5" },
+    { ...selected, mode: "RowExclusiveLock" },
+    { ...selected, query: "select id from doc_updates" },
+    { ...selected, query_start_us: T0 - 1 },
+  ])
+    expect(pickProtectedRead([row], [waiter], "issues")).toBeUndefined();
+});
+
+test("read witness: a missing witness fails and selects a retry; the holder's queued table lock fails", () => {
+  const id = "existing-external-issue";
+  let missing: WaitRecord | undefined;
+  const waits = withRecord(id, (record) => {
+    record.read_witness = null;
+    missing = record as unknown as WaitRecord;
+  });
+  if (missing === undefined) throw new Error("no missing read witness fixture");
+  expect(readWitnessMissing(missing, "issues")).toBe(true);
+  const failed = analyze(writeRun({ waits }), "head");
+  expect(failed.failures.join("\n")).toContain(
+    "no read of pg_locks saw a waiting backend's protected SELECT"
+  );
+  const n = sites().findIndex((candidate) => candidate.id === id);
+  const final = wait(site(id), [headTry(n) as Tx]);
+  expect(readWitnessMissing(final as unknown as WaitRecord, "issues")).toBe(false);
+  const retried = headWaits();
+  retried[n] = { ...final, paused_attempts: [missing] };
+  expect(analyze(writeRun({ waits: retried }), "head").failures).toEqual([]);
+  const trapped = withRecord(id, (record) => {
+    if (!record.read_witness) throw new Error("no protected read fixture");
+    record.read_witness.table_waits = [
+      {
+        t_us: T0,
+        pid: 2,
+        backend_start_us: T0,
+        application_name: "short-transactions-holder",
+        query: "lock table issues in access exclusive mode",
+        mode: "AccessExclusiveLock",
+        holder: true,
+      },
+    ];
+  });
+  expect(analyze(writeRun({ waits: trapped }), "head").failures.join("\n")).toContain(
+    "the drive's holder queued a AccessExclusiveLock request on issues"
+  );
+});
+
+test("read witness: an unobserved read supplies no backend or transaction witness", async () => {
+  const sql = (async () => [{ t_us: T0, readers: [], waits: [] }]) as unknown as Parameters<
+    typeof watchProtectedRead
+  >[0];
+  const witness = await watchProtectedRead(sql, "issues", 2, [], 100, 10);
+  expect(witness).toMatchObject({
+    pid: null,
+    backend_start_us: null,
+    vxid: null,
+    seen_us: null,
+    activity: [],
+  });
+});
+
+test("read witness: the statement log ties a waiter's SELECT after the release to its own session", () => {
+  const released = Date.parse("2026-12-13T03:45:50.000Z") * 1000;
+  const started = released - 600 * S + 250_000;
+  const waiter = { pid: 4287, backend_start_us: started, vxid: "123/53", last_us: released - 1000 };
+  const session = `${Math.floor(started / S).toString(16)}.${(4287).toString(16)}`;
+  const line = (time: string, fields: string, text: string) =>
+    `2026-12-13 03:45:${time} UTC [4287] dispatch@st_head short-transactions-intake xid=0 ${fields} LOG:  ${text}`;
+  const read = "execute <unnamed>: select key, title from issues where key = $1";
+  const log = [
+    line("49.950", `vxid=123/53 session=${session}`, read),
+    line("50.010", `vxid=123/62 session=${session}`, read),
+    line("50.011", `vxid=123/62 session=${session}`, "statement: select 1 from doc_updates"),
+  ].join("\n");
+  const found = statementLogWitness(log, [waiter], "issues", released);
+  expect(found.prefixed_lines).toBe(3);
+  expect(found.witness).toMatchObject({ pid: 4287, vxid: "123/62", at_ms: released / 1000 + 10 });
+  const witness = found.witness;
+  if (witness === null) throw new Error("no logged read");
+  // The invocation's end bounds the read: a line after it is another invocation's.
+  expect(loggedReadTies(witness, waiter, released, released + 20_000)).toBe(true);
+  expect(loggedReadTies(witness, waiter, released, released + 5_000)).toBe(false);
+  for (const fields of [
+    `vxid=123/62 session=${(Math.floor(started / S) + 1).toString(16)}.10bf`,
+    `vxid=124/62 session=${session}`,
+    `vxid=123/50 session=${session}`,
+    "vxid=123/62",
+  ]) {
+    const untied = statementLogWitness(line("50.010", fields, read), [waiter], "issues", released);
+    expect(untied.witness).toBeNull();
+  }
+});
+
+test("read witness: a read pg_locks missed counts by its statement log line; an untied one fails", () => {
+  const logged = (change: (witness: { session_start_s: number }) => void) =>
+    withRecord("existing-external-issue", (record, waiter) => {
+      const released = record.marks.find((mark) => mark.what === "released")?.t_us ?? 0;
+      const witness = {
+        pid: waiter.pid,
+        session_start_s: Math.floor(BACKEND_START / S),
+        vxid: `${waiter.vxid}1`,
+        at_ms: Math.floor((Math.max(released, waiter.to) + 10_000) / 1000),
+        statement: "select * from issues where key = $1",
+      };
+      change(witness);
+      record.read_witness = {
+        table: "issues",
+        pid: null,
+        backend_start_us: null,
+        vxid: null,
+        seen_us: null,
+        statement_log: { prefixed_lines: 1, witness },
+      };
+    });
+  expect(analyze(writeRun({ waits: logged(() => undefined) }), "head").failures).toEqual([]);
+  const untied = logged((witness) => {
+    witness.session_start_s += 1;
+  });
+  expect(analyze(writeRun({ waits: untied }), "head").failures.join("\n")).toContain(
+    "no read of pg_locks saw a waiting backend's protected SELECT"
+  );
+});
+
+test("rollback table: lines, rows and rows committed later by phase and path; one line fewer counts one fewer", () => {
+  const message = "a statement passed its server bound and rolled back";
+  const at = (s: number) => new Date((T0 + s * S) / 1000).toISOString();
+  const text = (s: number, path: string, kind = '""', id = '""') =>
+    `time=${at(s)} level=WARN msg="dispatch embedqueue: ${message}" path=${path} kind=${kind} id=${id}`;
+  const log = [
+    text(1, "claim"),
+    text(2, "commit", "issue", "ISS-1"),
+    text(3, "commit", "issue", "ISS-1"),
+    text(4, "commit", "document", "DOC-1"),
+    `time=${at(5)} level=INFO msg="dispatch embedqueue: ${message}" path=commit kind=issue id=ISS-2`,
+    `time=${at(6)} level=WARN msg="a statement passed its server bound" path=commit kind=issue id=ISS-3`,
+    text(12, "window-final", "document_block", "doc-a"),
+    text(13, "retry", "comment", '"comment/c 1"'),
+    JSON.stringify({
+      time: at(14),
+      level: "WARN",
+      msg: `dispatch embedqueue: ${message}`,
+      path: "retry",
+      kind: "comment",
+      id: "comment/c-2",
+    }),
+  ];
+  const lines = rollbackLines(log.join("\n"), "logs/measured.log");
+  expect(lines.map((line) => line.path)).toEqual([
+    "claim",
+    "commit",
+    "commit",
+    "commit",
+    "window-final",
+    "retry",
+    "retry",
+  ]);
+  expect(lines[5]?.id).toBe("comment/c 1");
+  const rows = {
+    read_us: T0 + 30 * S,
+    embeddings: [
+      { kind: "issue", id: "ISS-1", matched: true, embedded_at_us: T0 + 5 * S },
+      { kind: "document", id: "DOC-1", matched: false, embedded_at_us: T0 + 6 * S },
+      { kind: "comment", id: "comment/c 1", matched: true, embedded_at_us: T0 + 12 * S },
+      { kind: "comment", id: "comment/c-2", matched: true, embedded_at_us: T0 + 15 * S },
+    ],
+    window_states: [{ kind: "document_block", owner_key: "doc-a", written_at_us: T0 + 16 * S }],
+  };
+  const phases = [
+    { name: "cold", from_us: T0, to_us: T0 + 10 * S },
+    { name: "measured", from_us: T0 + 10 * S, to_us: T0 + 20 * S },
+  ];
+  const table = rollbackTable(lines, rows, phases);
+  const count = (phase: string, path: string) => table[phase]?.find((entry) => entry.path === path);
+  expect(table.cold?.map((entry) => entry.path)).toEqual([
+    "claim",
+    "renewal",
+    "commit",
+    "owed",
+    "retry",
+    "coverage",
+    "window-prewrite",
+    "window-final",
+  ]);
+  expect(count("cold", "claim")).toEqual({ path: "claim", lines: 1, rows: null, committed: null });
+  expect(count("cold", "commit")).toEqual({ path: "commit", lines: 3, rows: 2, committed: 1 });
+  expect(count("measured", "commit")).toEqual({ path: "commit", lines: 0, rows: 0, committed: 0 });
+  expect(count("measured", "window-final")).toEqual({
+    path: "window-final",
+    lines: 1,
+    rows: 1,
+    committed: 1,
+  });
+  expect(count("measured", "retry")).toEqual({ path: "retry", lines: 2, rows: 2, committed: 1 });
+  const unread = rollbackTable(lines, null, phases).cold?.find((entry) => entry.path === "commit");
+  expect(unread?.committed).toBeNull();
+  // The red control: the table counts each line, so one line fewer is one fewer in its path.
+  const fewer = rollbackLines(log.filter((_, n) => n !== 1).join("\n"), "logs/measured.log");
+  const dropped = rollbackTable(fewer, rows, phases).cold?.find((entry) => entry.path === "commit");
+  expect(dropped?.lines).toBe(2);
+});
 
 test("a head whose waiting request and protected writes share a virtualtransaction fails", () => {
   const separate = analyze(writeRun({}), "head");
@@ -4802,6 +5671,17 @@ test("load span: the share and time per block read over the load span differ fro
     to: isoOf(LOAD_END),
     length_s: 1,
     reads_at: isoOf(LOAD_END + 0.005 * S),
+    read_attempts: [
+      {
+        attempt: 1,
+        end_us: LOAD_END,
+        read_us: LOAD_END + 0.005 * S,
+        statements_us: LOAD_END + 0.005 * S,
+        cache_us: LOAD_END + 0.01 * S,
+        elapsed_ms: 10,
+        status: "selected",
+      },
+    ],
   });
   // The base decides on its load span: the floor holds there, and not over its whole window.
   const spanUnder = analyze(
@@ -4984,6 +5864,9 @@ test("load span: reads off the load span's end, a phase that starts inside the l
     expect(off.exit).toBe(1);
     expect(off.failures).toEqual([
       `the reads at the load span's end began at ${isoOf(readUs)}, not within 10 s after the load span's end (${isoOf(LOAD_END)})`,
+      ...(readUs < LOAD_END
+        ? ["no unique selected load-span read is at or after the end within its 5 s bound"]
+        : []),
     ]);
   }
   const inside = analyze(writeRun({ lockStartUs: LOAD_END - 0.5 * S }), "head");
@@ -4998,6 +5881,64 @@ test("load span: reads off the load span's end, a phase that starts inside the l
     expect(missing.failures).toContainEqual(expect.stringContaining(`${file} is missing`));
   }
 }, 60_000);
+
+test("load span: analysis uses the selected later try and keeps the refused early snapshot", () => {
+  const dir = writeRun({});
+  const path = join(dir, "load-span-reads.ndjson");
+  const initial = JSON.parse(readFileSync(path, "utf8"));
+  for (const suffix of [".json", "-info.json"]) {
+    writeFileSync(
+      join(dir, `statements-load-span-end-try-2${suffix}`),
+      readFileSync(join(dir, `statements-load-span-end${suffix}`))
+    );
+  }
+  writeFileSync(
+    join(dir, "cache-state-load-span-end-try-2.json"),
+    readFileSync(join(dir, "cache-state-load-span-end.json"))
+  );
+  const refused = {
+    ...initial,
+    statements_us: initial.end_us - 236_000,
+    status: "refused-before-end",
+  };
+  const firstInfo = JSON.parse(
+    readFileSync(join(dir, "statements-load-span-end-try-1-info.json"), "utf8")
+  );
+  writeFileSync(
+    join(dir, "statements-load-span-end-try-1-info.json"),
+    JSON.stringify({ ...firstInfo, read_us: refused.statements_us })
+  );
+  const selected = { ...initial, attempt: 2, elapsed_ms: 20 };
+  writeFileSync(path, `${JSON.stringify(refused)}\n${JSON.stringify(selected)}\n`);
+  const result = analyze(dir, "head");
+  expect(result.failures).toEqual([]);
+  expect(result.phases.measured.load_span?.read_attempts).toEqual([refused, selected]);
+});
+
+for (const fault of ["missing", "before-end", "past-bound", "four-tries"] as const) {
+  test(`load span: analysis refuses a ${fault} selection record`, () => {
+    const dir = writeRun({});
+    const path = join(dir, "load-span-reads.ndjson");
+    const selected = JSON.parse(readFileSync(path, "utf8"));
+    if (fault === "missing") unlinkSync(path);
+    else {
+      if (fault === "before-end") selected.statements_us = selected.end_us - 1;
+      if (fault === "past-bound") selected.elapsed_ms = 5001;
+      const records =
+        fault === "four-tries"
+          ? Array.from({ length: 4 }, (_, index) => ({
+              ...selected,
+              attempt: index + 1,
+              status: index === 3 ? "selected" : "refused-before-end",
+            }))
+          : [selected];
+      writeFileSync(path, records.map((record) => JSON.stringify(record)).join("\n"));
+    }
+    const result = analyze(dir, "head");
+    expect(result.exit).toBe(1);
+    expect(result.failures.some((line) => /load-span|load span/.test(line))).toBe(true);
+  });
+}
 
 test("load span: inputs records whether the drive runs its lock-wait phase", () => {
   const zero = "0".repeat(64);
@@ -5031,13 +5972,31 @@ test("load span: st_load_span_reads reads pg_stat_statements and shared_buffers 
   // Each read records its arguments and its time; the load is a process that must outlast the span.
   const reads = (load: string, after: number) =>
     recipeShell(
-      ["st_load_span_reads", "st_now_us"],
+      ["st_load_span_reads", "st_monotonic_ms"],
       `
 set -euo pipefail
 st_out=$1
+printf '0' >"$st_out/clock.n"
+st_now_us() {
+  local now
+  now=$(<"$st_out/clock.n")
+  now=$((now + 1000000))
+  printf '%s' "$now" >"$st_out/clock.n"
+  printf '%s\\n' "$now"
+}
 st_die() { printf 'short-transactions.sh: %s\\n' "$*" >&2; exit 1; }
-st_statements() { printf 'statements %s %s %s %s\\n' "$1" "$2" "$3" "$(st_now_us)" >>"$st_out/reads.log"; }
-st_cache_state() { printf 'cache-state %s %s %s\\n' "$1" "$2" "$(st_now_us)" >>"$st_out/reads.log"; }
+st_statements() {
+  st_statements_read_us=$(st_now_us)
+  printf 'statements %s %s %s %s\\n' "$1" "$2" "$3" "$st_statements_read_us" >>"$st_out/reads.log"
+  printf '[]\\n' >"$3"
+  printf '{"read_us":%s}\\n' "$st_statements_read_us" >"\${3%.json}-info.json"
+}
+st_cache_state() {
+  local now
+  now=$(st_now_us)
+  printf 'cache-state %s %s %s\\n' "$1" "$2" "$now" >>"$st_out/reads.log"
+  printf '{"taken_us":%s}\\n' "$now" >"$st_out/cache-state-$2.json"
+}
 sleep ${load} &
 load=$!
 trap 'kill "$load" 2>/dev/null || true' EXIT
@@ -5055,7 +6014,9 @@ printf 'end=%s read=%s\\n' "$end_us" "$load_span_read_us"`,
   expect(Number(read)).toBeGreaterThanOrEqual(Number(end));
   const lines = readFileSync(join(stOut, "reads.log"), "utf8").trim().split("\n");
   expect(lines).toHaveLength(2);
-  expect(lines[0]).toStartWith(`statements stats st_run ${stOut}/statements-load-span-end.json `);
+  expect(lines[0]).toStartWith(
+    `statements stats st_run ${stOut}/statements-load-span-end-try-1.json `
+  );
   expect(lines[1]).toStartWith("cache-state admin load-span-end ");
   for (const line of lines)
     expect(Number(line.split(" ").at(-1))).toBeGreaterThanOrEqual(Number(end));
@@ -5068,6 +6029,77 @@ printf 'end=%s read=%s\\n' "$end_us" "$load_span_read_us"`,
   );
   expect(existsSync(join(stOut, "reads.log"))).toBe(false);
 }, 20_000);
+
+for (const stepped of ["statements", "cache-state"] as const) {
+  for (const outcome of ["recovers", "stays-behind", "three-tries"] as const) {
+    test(`load span: a backwards clock during ${stepped} ${outcome}`, () => {
+      const stOut = join(work, `load-span-step-${runs++}`);
+      mkdirSync(join(stOut, "logs"), { recursive: true });
+      const statementOffset = stepped === "statements" ? "500000" : "2100000";
+      const tail =
+        outcome === "recovers"
+          ? "1100000 1100000 1100000"
+          : outcome === "three-tries"
+            ? `2000000 ${statementOffset} 500000 2000000 ${statementOffset} 500000`
+            : "";
+      const ran = recipeShell(
+        ["st_load_span_reads", "st_monotonic_ms"],
+        `
+set -euo pipefail
+st_out=$1
+base=1797123352000000
+clock=(0 2000000 ${statementOffset} 500000 ${tail})
+printf '0' >"$st_out/clock.n"
+st_now_us() {
+  local i
+  i=$(<"$st_out/clock.n")
+  printf '%s' "$((i + 1))" >"$st_out/clock.n"
+  printf '%s\\n' "$((base + \${clock[i]:-\${clock[-1]}}))"
+}
+st_die() { printf 'short-transactions.sh: %s\\n' "$*" >&2; exit 1; }
+st_statements() {
+  st_statements_read_us=$(st_now_us)
+  printf 'statements %s\\n' "$st_statements_read_us" >>"$st_out/reads.log"
+  printf '[]\\n' >"$3"
+  printf '{"read_us":%s}\\n' "$st_statements_read_us" >"\${3%.json}-info.json"
+}
+st_cache_state() {
+  local now
+  now=$(st_now_us)
+  printf 'cache-state %s\\n' "$now" >>"$st_out/reads.log"
+  printf '{"taken_us":%s}\\n' "$now" >"$st_out/cache-state-$2.json"
+}
+end_us=$(($(st_now_us) + 1000000))
+load_span_read_us=""
+st_load_span_reads "$end_us" stats admin st_run`,
+        [stOut],
+        {}
+      );
+      expect(ran.exitCode).toBe(outcome === "recovers" ? 0 : 1);
+      const attemptsPath = join(stOut, "load-span-reads.ndjson");
+      expect(existsSync(attemptsPath)).toBe(true);
+      const attempts = readFileSync(attemptsPath, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      expect(attempts[0].status).toBe("refused-before-end");
+      expect(attempts[0][stepped === "statements" ? "statements_us" : "cache_us"]).toBeLessThan(
+        attempts[0].end_us
+      );
+      if (outcome === "recovers") {
+        expect(attempts).toHaveLength(2);
+        expect(attempts[1].status).toBe("selected");
+        expect(attempts[1].elapsed_ms).toBeLessThanOrEqual(5000);
+        expect(attempts[1].statements_us).toBeGreaterThanOrEqual(attempts[1].end_us);
+        expect(attempts[1].cache_us).toBeGreaterThanOrEqual(attempts[1].end_us);
+      } else {
+        expect(attempts.some((attempt) => attempt.status === "selected")).toBe(false);
+        expect(ran.stderr.toString()).toContain("no load-span boundary read reached its end");
+        expect(attempts).toHaveLength(outcome === "three-tries" ? 3 : 1);
+      }
+    }, 20_000);
+  }
+}
 
 test("load span: drive --lock-waits none takes none of the lock-wait phase's binaries or its bound, and goes on without them", () => {
   const root = join(work, `lock-waits-none-${runs++}`);
@@ -5679,7 +6711,7 @@ st_log() { :; }
 st_refuse() { printf 'short-transactions.sh: %s\\n' "$*" >&2; exit 2; }
 st_die() { printf 'short-transactions.sh: %s\\n' "$*" >&2; exit 1; }
 for stub in st_cache_state st_reboot st_psql st_stop_samplers baseline_stop_server \\
-  st_copy_server_logs; do
+  st_copy_server_logs st_rollback_rows; do
   eval "$stub() { :; }"
 done
 st_statements() { st_statements_read_us="$(date +%s%6N)"; }
@@ -6847,8 +7879,8 @@ for (const [name, change] of [
     const result = analyze(
       writeRun({
         waits: withRecord("existing-external-issue", (record) => {
-          for (const request of record.contention.requests as Record<string, unknown>[])
-            if (request.locktype === "relation") change(request);
+          for (const row of record.read_witness?.activity ?? [])
+            change(row as unknown as Record<string, unknown>);
         }),
       }),
       "head"

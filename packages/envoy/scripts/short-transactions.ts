@@ -23,6 +23,8 @@
 //              arms or a second boot of the server waits
 //   analyze    reads one run directory and judges it against the baseline or the head expectation,
 //              or a cold case's against the head or the control expectation
+//   rollback-rows  reads, by key at a run's end, the rows the server's statement-timeout rollback
+//              lines name, for the analysis' table of them
 //   page-cache writes back and asks the kernel to drop every file of a stopped cluster from the
 //              page cache, and reads each file's residency before and after (a cold case's stop)
 //   postgres-record  reads the memory and CPU of the container it runs in, whether the
@@ -97,6 +99,7 @@ const USAGE = `usage: bun short-transactions.ts <subcommand> [flags]
   load      --url URL --token-env NAME --inputs FILE --fixture FILE --phase cold|measured
             --out DIR [--revisions FILE] [--until FILE] [--ready FILE] [--setup-stop FILE]
   capture   install|remove --database-env NAME --record FILE
+  rollback-rows --database-env NAME --run DIR --out FILE
   lock-waits --url URL --token-env NAME --database-env NAME --stats-env NAME --inputs FILE
             --fixture FILE --capture FILE --out FILE [--boot-script FILE] [--listener-url URL]
             [--nats-url URL] [--listener-token-file FILE] [--phase-limit-s N]
@@ -147,6 +150,7 @@ function main(argv: string[]): Promise<number> {
     prime: runPrime,
     "lock-waits": runLockWaits,
     capture: runCapture,
+    "rollback-rows": runRollbackRows,
     analyze: runAnalyze,
     "window-summary": runWindowSummary,
     "page-cache": runPageCache,
@@ -3962,10 +3966,19 @@ function quantiles(values: number[]): Record<string, number | null> {
  *   (docs.ProjectCopiesKey), which the close of a block ask on a project's document takes;
  * - spec-terms: the lock of a root's list of terms, the hashtext of `spec-terms:<root>`
  *   (api.specTermsKey), which a person's approval of a covered document and the carry of an
- *   approval to a new version take, on a server with DISPATCH_SPEC_ROOTS.
+ *   approval to a new version take, on a server with DISPATCH_SPEC_ROOTS;
+ * - window-facts-row, window-checks-row, window-group-row: a merge window row as an earlier
+ *   build's writer holds it, `for update` in a transaction of the holder's (ROW_HOLDS): a pull
+ *   request's facts, the checks of one of its heads, or a merge group;
+ * - merge-bot-judgement-row: a repository's merge bot judgement marker (merge_bot_judgements),
+ *   held the same way;
+ * - merge-bot-outcome-claim: a repository's merge bot outcome claim key, the hashtext of
+ *   `merge_bot_outcome_claims:<repo>` (mergebotstore.outcomeClaimKey), which a bot's claim of the
+ *   repository's outcome step holds before its transaction (ClaimOutcomeStep).
  */
 type LockKind =
   | "owner"
+  | "owner-row"
   | "room"
   | "project-dependencies"
   | "deployment-dependencies"
@@ -3975,6 +3988,7 @@ type LockKind =
   | "agent-documents"
   | "cursor"
   | "counts"
+  | "counts-part"
   | "registry"
   | "search-items"
   | "repo-rename"
@@ -3992,7 +4006,12 @@ type LockKind =
   | "legion-position"
   | "legion-setting"
   | "head-link-read"
-  | "merge-window";
+  | "merge-window"
+  | "window-facts-row"
+  | "window-checks-row"
+  | "window-group-row"
+  | "merge-bot-judgement-row"
+  | "merge-bot-outcome-claim";
 
 /**
  * Dispatch's owner lock namespace ("OWNR", store.OwnerLockNamespace), the same in the baseline
@@ -4071,6 +4090,7 @@ const HOLDS: Record<Exclude<LockKind, "cursor" | "claim" | RowLockKind>, HoldSta
   "project-documents": advisoryHold("hashtext('project-artifacts:' || $1::text)", true),
   "agent-documents": advisoryHold("hashtext('agent-artifacts:' || $1::text)", true),
   counts: advisoryHold("hashtext('search-coverage-counts')", false),
+  "counts-part": advisoryHold("hashtext($1::text), 0", true),
   registry: advisoryHold(`${REGISTRY_LOCK}::bigint`, false),
   "search-items": advisoryHold("hashtext('dispatch-search-items'), 0", false),
   "repo-rename": advisoryHold(`${REPO_RENAME_NAMESPACE}, 0`, false),
@@ -4091,20 +4111,50 @@ const HOLDS: Record<Exclude<LockKind, "cursor" | "claim" | RowLockKind>, HoldSta
   // build, 605c67fb.
   "head-link-read": advisoryHold("hashtextextended($1::text, 0)", true),
   "merge-window": advisoryHold(`${POST_BUDGET_NAMESPACE}, hashtext($1::text)`, true),
+  "merge-bot-outcome-claim": advisoryHold(
+    "hashtext('merge_bot_outcome_claims:' || $1::text)",
+    true
+  ),
 };
 
 /**
  * The row locks a holder takes in a transaction of its own, as another writer of the row holds
- * it: a Legion project's cursor row (legion_event_cursors), which every write of the project's
- * position locks, and its setting row (legion_settings), which a write of the setting locks, each
- * keyed by the project. The head's writers take them without waiting and wait for them outside
- * their transaction (legion's lockPosition, writeSetting, awaitPosition); the base's wait for them
- * inside it (readPosition, writeSetting at 605c67fb).
+ * it, each keyed by its columns' values in order: a Legion project's cursor row
+ * (legion_event_cursors), which every write of the project's position locks, and its setting row
+ * (legion_settings), each keyed by the project; an issue's row; a merge window pull request's
+ * facts and checks rows and a merge group's row; and a repository's merge bot judgement marker.
+ * The head's writers take them without waiting and wait for them outside their transaction
+ * (legion's lockPosition, writeSetting, awaitPosition; store.HoldStep.AwaitingRows, or a
+ * rollback-only probe of a busy insert); the base's wait for them inside it.
  */
-type RowLockKind = "legion-position" | "legion-setting";
-const ROW_HOLDS: Record<RowLockKind, { table: string }> = {
-  "legion-position": { table: "legion_event_cursors" },
-  "legion-setting": { table: "legion_settings" },
+type RowLockKind =
+  | "legion-position"
+  | "legion-setting"
+  | "owner-row"
+  | "window-facts-row"
+  | "window-checks-row"
+  | "window-group-row"
+  | "merge-bot-judgement-row";
+const ROW_HOLDS: Record<RowLockKind, { table: string; columns: string[]; mode: string }> = {
+  "legion-position": { table: "legion_event_cursors", columns: ["project"], mode: "update" },
+  "legion-setting": { table: "legion_settings", columns: ["project"], mode: "update" },
+  "owner-row": { table: "issues", columns: ["key"], mode: "no key update" },
+  "window-facts-row": {
+    table: "pull_request_window_facts",
+    columns: ["repo", "number"],
+    mode: "update",
+  },
+  "window-checks-row": {
+    table: "pull_request_window_checks",
+    columns: ["repo", "number", "head_sha"],
+    mode: "update",
+  },
+  "window-group-row": {
+    table: "merge_window_merge_groups",
+    columns: ["repo", "head_sha"],
+    mode: "update",
+  },
+  "merge-bot-judgement-row": { table: "merge_bot_judgements", columns: ["repo"], mode: "update" },
 };
 
 function isRowLock(lock: LockKind): lock is RowLockKind {
@@ -4163,6 +4213,14 @@ type SiteProof =
 /** The setup steps a site's request needs, each made before the holder takes the lock. */
 type SetupName =
   | "issue"
+  | "owned-project"
+  | "changed-spec"
+  | "suggestion-comment"
+  | "approval-request"
+  | "rebuild-issue"
+  | "rebuild-room-idle"
+  | "legacy-process"
+  | "project-browser"
   | "second-issue"
   | "comment"
   | "resolved-comment"
@@ -4231,6 +4289,9 @@ type SetupName =
   | "decisions-role"
   | "restore-gate"
   | "staged-coverage-delta"
+  | "stale-coverage-fill"
+  | "staged-window-part"
+  | "restart-search-fill"
   | "rename-pair"
   | "project-owner-target"
   | "session-group"
@@ -4250,8 +4311,19 @@ type SetupName =
   | "legion-setting"
   | "legion-state-event"
   | "carry-ask"
+  | "moved-root"
+  | "release-owner"
+  | "closed-browser-spec"
+  | "restored-update"
+  | "legion-read-in-flight"
   | "window-link-read"
-  | "window-approved-pull";
+  | "window-approved-pull"
+  | "window-facts-row"
+  | "window-checks-row"
+  | "window-group-row"
+  | "window-queued-row"
+  | "merge-bot-judgement-row"
+  | "merge-bot-outcome-claim";
 
 /**
  * Site is one wait the head moves out of its transaction, by the code that waits: the lock and
@@ -4277,9 +4349,18 @@ interface Site {
   site: string;
   lock: LockKind;
   key: (c: SiteContext) => string;
+  /** A row lock site's key, one value for each of its row's ROW_HOLDS columns; else [key]. */
+  rowKey?: (c: SiteContext) => string[];
   setup: SetupName[];
+  /** Why the base build has no code path for this site; its base drive is not applicable. */
+  baseAbsent?: string;
   /** Stage a roll's persisted work only after the holder excludes the running loop. */
   afterHold?: SetupName[];
+  /**
+   * Stage what the work's wait needs between the answer of a request sent first and the hold: the
+   * work has read its hold and waits for a lock the staging session takes (moved-root).
+   */
+  beforeHold?: SetupName[];
   request: (c: SiteContext) => SiteRequest;
   proof: (c: SiteContext, answer: unknown) => SiteProof;
   send?: "held" | "first";
@@ -4293,11 +4374,13 @@ interface Site {
   eventual?: boolean;
   /** Read a transient write's proof before the enclosing HTTP operation finishes. */
   proofBeforeAnswer?: boolean;
+  /** A state the holder waits for before it takes the lock, for work whose wait follows a pass. */
+  holdWhen?: (c: SiteContext) => SiteProof;
   /**
    * The server the request goes to: the auxiliary server (AuxServer), or the phase's intake
    * server (IntakeServer), whose throwaway GitHub App answers a delivery write's GitHub reads.
    */
-  on?: "aux" | "intake" | "spec";
+  on?: "aux" | "intake" | "window-intake" | "spec";
   gate?: SiteGate;
   nats?: boolean;
   /** Restrict the reach witness when another process can wait on this room for settlement. */
@@ -4319,10 +4402,11 @@ interface Site {
    */
   claim?: (c: SiteContext) => string;
   /**
-   * The table a read-only site's protected SELECT reads. Unless the waiting transaction already
-   * holds its relation lock, the holder traps the SELECT with ACCESS EXCLUSIVE across release.
-   * A preheld relation lock instead needs the same backend's SELECT and unchanged transaction
-   * start after release, followed through the transaction's end (followReadTransaction).
+   * The table a read-only site's protected SELECT reads. The recipe takes no lock on it: a
+   * waiting transaction that already holds its relation lock is followed through the same
+   * backend's SELECT to the transaction's end (followReadTransaction), and otherwise the
+   * waiting backend's read transaction is found after release by its own granted AccessShareLock
+   * and SELECT, then followed the same way (watchProtectedRead).
    */
   readWitness?: string;
 }
@@ -4498,6 +4582,30 @@ const INTAKE_APPLICATION = "short-transactions-intake";
 const WINDOW_APPLICATION = "short-transactions-window";
 const INTAKE_BASE_SHA = "5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e";
 const WINDOW_WORKER_URL = "http://127.0.0.1:9";
+
+/** delivery.WindowReconcileInterval: the period of the merge window's complete passes. */
+const WINDOW_RECONCILE_PERIOD_MS = 5 * 60 * 1000;
+
+/**
+ * awaitUnservedReconcilePeriod waits, where a process has already served the merge window
+ * reconcile's current period, until the next period begins, and answers how long it waited. A pass
+ * of a period is recorded in duty_passes under the lease's name or its `<name>/<period_ns>` key
+ * (duty.Exclusive); a boot's first tick in a served period runs a refresh, which reads no queue.
+ */
+async function awaitUnservedReconcilePeriod(phase: Phase): Promise<number> {
+  const periodNs = String(WINDOW_RECONCILE_PERIOD_MS * 1_000_000);
+  const served: { boundary_ms: number | null }[] = await phase.stage`
+    select (extract(epoch from max(boundary)) * 1000)::float8 as boundary_ms from duty_passes
+    where lease in (${`merge-window-reconcile/${periodNs}`}, 'merge-window-reconcile')
+      and period_ns = ${periodNs}::bigint`;
+  const boundary = served[0]?.boundary_ms ?? null;
+  const now = Date.now();
+  if (boundary === null || boundary < now - (now % WINDOW_RECONCILE_PERIOD_MS)) return 0;
+  // A second past the next boundary, so the boot's clock is well inside the new period.
+  const waitMs = boundary + WINDOW_RECONCILE_PERIOD_MS + 1000 - now;
+  await Bun.sleep(waitMs);
+  return waitMs;
+}
 
 /**
  * The scope of the loopback GitHub App's installation (githubapp.InstallationScope of its id, 7),
@@ -4729,8 +4837,8 @@ export const SITES: Site[] = [
     site: "api.respondWithExistingExternalIssue, the existing issue's owner (POST /api/v1/issues naming an external GitHub issue Dispatch holds; api/issue_create.go:870, 877 at 7401925d)",
     lock: "owner",
     key: issueKey,
-    // The new issue's own settlement settled first, so the create alone waits on its owner.
-    setup: ["external-issue", "settled-documents"],
+    // The new issue's settlement and windowing finish first, so the create alone waits on its owner.
+    setup: ["external-issue", "quiet-owner"],
     request: (c) => ({
       method: "POST",
       path: "/api/v1/issues",
@@ -4861,7 +4969,8 @@ export const SITES: Site[] = [
     site: "api.rebuildDocument (POST /api/v1/artifacts/{id}/rebuild)",
     lock: "owner",
     key: issueKey,
-    setup: ["issue", "unloadable-history"],
+    setup: ["rebuild-issue", "rebuild-room-idle", "unloadable-history"],
+    on: "aux",
     request: (c) => ({
       method: "POST",
       path: `/api/v1/artifacts/${c.o.doc}/rebuild`,
@@ -5086,6 +5195,96 @@ export const SITES: Site[] = [
         [c.o.doc ?? "", c.o.approvedVersion ?? "0"]
       ),
   },
+  // The same settlement where the document's root moved between the settlement's read of its hold
+  // and its transaction's try. The staging session holds the issue's owner until the settlement
+  // waits for it, having read the first root on the pool, and moves the child under the second root
+  // (moved-root); the holder takes the second root's lock, and staging lets go of the owner
+  // (release-owner). The settlement's try finds the second root held, rolls back, and waits for it.
+  {
+    id: "settlement-moved-root",
+    site: "docs.Service's settlement carry of an approval whose document's root moved under the settlement's hold (POST /api/v1/asks/{id}/answer's settlement; docs/settlement.go:351, claimRoom's waitForCarryHold, which waits for the moved root's lock holding nothing once tryCarry found it held and the attempt rolled back, at 29d65593; the carry's form gate takes the moved root's lock inside the settlement's transaction at 31c9b42d), on a server with DISPATCH_SPEC_ROOTS naming both roots",
+    lock: "spec-terms",
+    key: (c) => c.o.movedRoot ?? "",
+    setup: ["spec-tree", "approved-spec", "carry-ask"],
+    beforeHold: ["moved-root"],
+    afterHold: ["release-owner"],
+    on: "spec",
+    send: "first",
+    eventual: true,
+    request: (c) => ({
+      method: "POST",
+      path: `/api/v1/asks/${c.o.ask}/answer`,
+      as: "person",
+      body: { selected: [SPEC_ASK_OPTION], expected_edited_at: null },
+    }),
+    proof: (c) =>
+      rowProof(
+        "the approval carried to the version the answer's settlement wrote, the spec's issue under the second root",
+        "select 1 from artifact_reviews r join issues i on i.key = $3 where r.artifact_id = $1::uuid and r.state = 'approved' and r.version > $2::int and i.parent_key = $4",
+        [c.o.doc ?? "", c.o.approvedVersion ?? "0", c.o.key ?? "", c.o.movedRoot ?? ""]
+      ),
+  },
+  // A reopen of a closed issue whose covered spec the closed issue's settlement versioned with
+  // the approved text again, carrying nothing (closed-browser-spec, rebuild-room-idle,
+  // restored-update). The reopen follows that version and carries the person's approval to it
+  // (docs.FollowClosedIssueVersions, restoresApprovedText), judged against the root's list of
+  // terms.
+  {
+    id: "reopen-carry",
+    site: "api.writeIssueAgainOnStale, a reopen's carry of an approval to the version the closed issue's settlement wrote (PATCH /api/v1/issues/{key}; patchHold's docs.LiveWriteReservations.Steps, docs/live_reservation.go:136-143, holds the spec's lock of the list of terms last before BeginHolding's transaction at 29d65593; docs.FollowClosedIssueVersions' carry takes it inside the reopen's transaction at 31c9b42d), on a server with DISPATCH_SPEC_ROOTS",
+    lock: "spec-terms",
+    key: (c) => c.o.root ?? "",
+    setup: [
+      "spec-tree",
+      "approved-spec",
+      "closed-browser-spec",
+      "rebuild-room-idle",
+      "restored-update",
+    ],
+    on: "spec",
+    request: (c) => ({
+      method: "PATCH",
+      path: `/api/v1/issues/${c.o.key}`,
+      as: "agent",
+      body: withActor(c, { status: "todo" }),
+    }),
+    proof: (c) =>
+      rowProof(
+        "the issue reopened and the person's approval carried to the version its closed settlement wrote",
+        "select 1 from issues i where i.key = $1 and i.closed_at is null and exists (select 1 from artifact_reviews r where r.artifact_id = $2::uuid and r.state = 'approved' and r.version >= $3::int)",
+        [c.o.key ?? "", c.o.doc ?? "", c.o.closedVersion ?? "0"]
+      ),
+  },
+  // The decisions step's restore (decisions-restore-issue's staging) of an issue under a root of
+  // The Spec whose spec the person approved: the restore writes the moved ask block into the spec
+  // and carries the approval to that version (restoreCase), judged against the root's list of
+  // terms. The command reads the root from DISPATCH_SPEC_ROOTS, as the server does.
+  {
+    id: "decisions-restore-carry",
+    site: "docs.DecisionStep.restoreIssue's carry of the spec's approval to the version its restore writes, `envoy-dispatch restore-answered-asks --project <KEY>` with DISPATCH_SPEC_ROOTS (beginRestore holds docs.LiveWriteReservations.Steps, docs/decision_step_restore.go:281-282 and docs/live_reservation.go:136-143, the spec's lock of the list of terms last before BeginHolding's transaction, at 29d65593; restoreIssueDecisions' writeSpec carries the approval through the form gate, which takes the lock inside the restore's transaction, at 31c9b42d)",
+    lock: "spec-terms",
+    key: (c) => c.o.root ?? "",
+    setup: ["spec-tree", "approved-spec", "restore-decisions-document"],
+    afterHold: ["restore-gate", "decisions-role"],
+    reach: "census",
+    waitingApplication: "short-transactions-restore-answered-asks",
+    request: (c) => ({
+      method: "COMMAND",
+      path: "restore-answered-asks",
+      as: "agent",
+      args: ["--project", c.o.project ?? ""],
+      env: { DISPATCH_SPEC_ROOTS: c.o.root ?? "" },
+    }),
+    proof: (c) =>
+      rowProof(
+        "the staged decisions document's ask block moved into the spec, and the person's approval carried to a version past the approved one",
+        `select 1 from asks k
+         where k.id = $1::uuid and k.block_artifact_id = $2::uuid
+           and exists (select 1 from artifact_reviews r where r.artifact_id = $2::uuid
+                       and r.state = 'approved' and r.version > $3::int)`,
+        [c.o.ask ?? "", c.o.doc ?? "", c.o.approvedVersion ?? "0"]
+      ),
+  },
   // A conditional edit's admission into its document's queue (docs.admitConditionalEdit): an edit
   // with a document precondition, the token the document's text answered.
   {
@@ -5197,6 +5396,32 @@ export const SITES: Site[] = [
         [c.o.project ?? "", c.o.stateValue ?? ""]
       ),
   },
+  // A burst of state envelopes while the project's runner waits on a whole read the stand-in
+  // daemon does not answer (legion-read-in-flight) and another session holds the project's cursor
+  // row: the burst's first stateMaxWaiting messages wait on the runner, and each one past them runs
+  // on the project's crowded key (legion.Intake.judgeCrowded), whose cursor wait is then the one
+  // wait on the row.
+  {
+    id: "legion-crowded",
+    site: "legion.Intake.judgeCrowded, a state envelope past stateMaxWaiting while the project's runner waits on a whole read (legion/crowded.go:110-113: writeObservations' attempt finds the cursor row held, rolls back and awaitPosition waits outside any transaction at 29d65593; crowded.go:108-113: lockCursor waits inside judgeCrowded's own transaction at 31c9b42d)",
+    lock: "legion-position",
+    key: (c) => c.o.project ?? "",
+    setup: ["legion-project", "legion-state-event", "legion-read-in-flight"],
+    on: "intake",
+    eventual: true,
+    request: (c) => ({
+      method: "PUBLISH",
+      path: c.o.publishSubject ?? "",
+      as: "agent",
+      body: parseJSON(c.o.publishBodies ?? "[]"),
+    }),
+    proof: (c) =>
+      rowProof(
+        "the first envelope past stateMaxWaiting holding the read after the one in flight, in the cursor row after the release",
+        "select 1 from legion_event_cursors where project = $1 and read_holder is not null and read_holds = 1",
+        [c.o.project ?? ""]
+      ),
+  },
   // A write of a project's Legion setting while another writer holds the setting's row
   // (legion.PutSettings, writeSettingRows, writeSetting, awaitPosition).
   {
@@ -5261,6 +5486,151 @@ export const SITES: Site[] = [
         "a check-write attempt of the installation reserved after the hold",
         "select 1 from merge_window_post_attempts where installation = $1 and attempted_at >= to_timestamp($2::float8 / 1000000)",
         [INTAKE_INSTALLATION_SCOPE, c.o.heldUs ?? "0"]
+      ),
+  },
+  {
+    id: "window-facts-review",
+    site: "delivery.writeWindowFacts, a review envelope through the real NATS intake; windowPullHold waits for the facts row before RunHolding opens the transaction",
+    lock: "window-facts-row",
+    key: (c) => c.o.windowRow ?? "",
+    rowKey: (c) => [INTAKE_REPO, c.o.windowPull ?? ""],
+    setup: ["window-facts-row"],
+    on: "window-intake",
+    eventual: true,
+    waitingApplication: INTAKE_APPLICATION,
+    request: (c) => ({
+      method: "PUBLISH",
+      path: c.o.publishSubject ?? "",
+      as: "agent",
+      body: c.o.publishBody ?? "",
+    }),
+    proof: (c) =>
+      rowProof(
+        "the published review and its facts-row stamp committed",
+        "select 1 from pull_request_reviews where repo = $1 and number = $2::integer and review_id = $2::bigint and commit_sha = $3 and state = 'APPROVED'",
+        [INTAKE_REPO, c.o.windowPull ?? "", c.o.windowHead ?? ""]
+      ),
+  },
+  {
+    id: "window-checks-settlement",
+    site: "delivery.recordWindowObservation, a checks settlement through the real NATS intake; windowChecksHold waits for its checks row before RunHolding opens the transaction",
+    lock: "window-checks-row",
+    key: (c) => c.o.windowRow ?? "",
+    rowKey: (c) => [INTAKE_REPO, c.o.windowPull ?? "", c.o.windowHead ?? ""],
+    setup: ["window-checks-row"],
+    on: "window-intake",
+    eventual: true,
+    waitingApplication: INTAKE_APPLICATION,
+    request: (c) => ({
+      method: "PUBLISH",
+      path: c.o.publishSubject ?? "",
+      as: "agent",
+      body: c.o.publishBody ?? "",
+    }),
+    proof: (c) =>
+      rowProof(
+        "the published settlement's lint failure committed at its head",
+        "select 1 from pull_request_window_checks where repo = $1 and number = $2::integer and head_sha = $3 and 'lint' = any(failed_checks) and not unread",
+        [INTAKE_REPO, c.o.windowPull ?? "", c.o.windowHead ?? ""]
+      ),
+  },
+  {
+    id: "window-group-event",
+    site: "delivery.recordWindowMergeGroup, a merge group envelope through the real NATS intake; RunHolding's busy-insert probe waits outside the transaction that writes the group's metadata",
+    lock: "window-group-row",
+    key: (c) => c.o.windowRow ?? "",
+    baseAbsent:
+      "31c9b42d's checks_requested insert does nothing on conflict (delivery/window_facts.go:566-568), so it neither replaces a queue fallback's metadata nor waits on its row; main commit 67d27b26a9c1dff51995b48505eddfb15a59e583 adds the replace",
+    rowKey: (c) => [INTAKE_REPO, c.o.windowHead ?? ""],
+    setup: ["window-group-row"],
+    on: "window-intake",
+    eventual: true,
+    waitingApplication: INTAKE_APPLICATION,
+    request: (c) => ({
+      method: "PUBLISH",
+      path: c.o.publishSubject ?? "",
+      as: "agent",
+      body: c.o.publishBody ?? "",
+    }),
+    proof: (c) =>
+      rowProof(
+        "the published merge group's GitHub metadata replaced its queue fallback",
+        "select 1 from merge_window_merge_groups where repo = $1 and head_sha = $2 and head_ref = $3",
+        [INTAKE_REPO, c.o.windowHead ?? "", c.o.windowGroupRef ?? ""]
+      ),
+  },
+  {
+    id: "window-repo-queue",
+    site: "delivery.WindowReconcile.readQueue, a complete pass's write of the merge queue read; windowReposHold waits for the repository's facts rows before RunHolding opens the transaction",
+    lock: "window-facts-row",
+    key: (c) => c.o.windowRow ?? "",
+    rowKey: (c) => [INTAKE_REPO, c.o.windowPull ?? ""],
+    setup: ["window-queued-row"],
+    on: "intake",
+    reach: "boot",
+    eventual: true,
+    waitingApplication: WINDOW_APPLICATION,
+    request: (c) => ({
+      method: "BOOT",
+      path: "boot the merge window's queue read",
+      as: "agent",
+      env: parseJSON(c.o.windowEnv ?? "{}") as Record<string, string>,
+    }),
+    proof: (c) =>
+      rowProof(
+        "the queue read unqueued the staged pull request that GitHub no longer queues",
+        "select 1 from pull_request_window_facts where repo = $1 and number = $2::integer and not queued and queue_head = ''",
+        [INTAKE_REPO, c.o.windowPull ?? ""]
+      ),
+  },
+  {
+    id: "merge-bot-judgement-row",
+    site: "mergebotstore.Store.RecordGroup, a print-mode boot's record of the evaluator's group; RunHolding waits for the repository's judgement marker before it opens the write transaction",
+    lock: "merge-bot-judgement-row",
+    key: () => INTAKE_REPO,
+    setup: ["window-approved-pull", "merge-bot-judgement-row"],
+    on: "intake",
+    reach: "boot",
+    eventual: true,
+    waitingApplication: WINDOW_APPLICATION,
+    baseAbsent:
+      "31c9b42d has no merge bot or judgement marker; main commit 67d27b26a9c1dff51995b48505eddfb15a59e583 adds RecordGroup and merge_bot_judgements",
+    request: (c) => ({
+      method: "BOOT",
+      path: "boot the merge window and print-mode merge bot",
+      as: "agent",
+      env: parseJSON(c.o.windowEnv ?? "{}") as Record<string, string>,
+    }),
+    proof: () =>
+      rowProof(
+        "the print-mode boot recorded a group and advanced its repository's judgement marker",
+        "select 1 from merge_bot_judgements j where j.repo = $1 and j.judgement > 0 and exists(select 1 from merge_bot_groups g where g.repo = j.repo and g.judgement = j.judgement)",
+        [INTAKE_REPO]
+      ),
+  },
+  {
+    id: "merge-bot-outcome-claim",
+    site: "mergebotstore.Store.ClaimOutcomeStep, a print-mode boot's claim of its repository's outcome step after it records the evaluator's group; RunHolding waits for the repository's claim key before it opens the claim's transaction (mergebot/mergebotstore/outcome_claims.go:18-28)",
+    lock: "merge-bot-outcome-claim",
+    key: () => INTAKE_REPO,
+    setup: ["window-approved-pull", "merge-bot-judgement-row", "merge-bot-outcome-claim"],
+    on: "intake",
+    reach: "boot",
+    eventual: true,
+    waitingApplication: WINDOW_APPLICATION,
+    baseAbsent:
+      "31c9b42d has no merge bot or outcome claim; main commit 67d27b26a9c1dff51995b48505eddfb15a59e583 adds ClaimOutcomeStep and merge_bot_outcome_claims",
+    request: (c) => ({
+      method: "BOOT",
+      path: "boot the merge window and print-mode merge bot",
+      as: "agent",
+      env: parseJSON(c.o.windowEnv ?? "{}") as Record<string, string>,
+    }),
+    proof: (c) =>
+      rowProof(
+        "the print-mode boot claimed its repository's outcome step after the hold",
+        "select 1 from merge_bot_outcome_claims where repo = $1 and claimed_at >= to_timestamp($2::float8 / 1000000)",
+        [INTAKE_REPO, c.o.heldUs ?? "0"]
       ),
   },
   {
@@ -5556,11 +5926,11 @@ export const SITES: Site[] = [
     id: "project-proven-sessions",
     site: "api.putProjectProvenSessions (PUT /api/v1/projects/{key}/proven-sessions)",
     lock: "owner",
-    key: (c) => `project:${c.otherProject}`,
-    setup: [],
+    key: (c) => `project:${c.o.project}`,
+    setup: ["owned-project"],
     request: (c) => ({
       method: "PUT",
-      path: `/api/v1/projects/${c.otherProject}/proven-sessions`,
+      path: `/api/v1/projects/${c.o.project}/proven-sessions`,
       as: "agent",
       body: withActor(c, {}),
     }),
@@ -7251,7 +7621,437 @@ export const SITES: Site[] = [
         [INTAKE_REPO, c.o.intakeNumber ?? "", c.o.key ?? "", c.o.events ?? "0"]
       ),
   },
+  {
+    id: "registry-register",
+    site: "processes.Register/tryRegister, a second Dispatch's admission before it listens",
+    lock: "registry",
+    key: () => "",
+    setup: [],
+    reach: "boot",
+    waitingApplication: "short-transactions-register",
+    request: () => ({
+      method: "BOOT",
+      path: "boot registry-register",
+      as: "agent",
+      env: { PGAPPNAME: "short-transactions-register" },
+    }),
+    proof: (c) =>
+      rowProof(
+        "the boot registered a new live process after the hold began",
+        "select 1 from server_processes where started_at >= to_timestamp($1::float8 / 1000000) and heartbeat_at > clock_timestamp() - interval '20 seconds'",
+        [c.o.heldUs ?? "0"]
+      ),
+  },
+  {
+    id: "search-items-fill",
+    site: "store.FillSearchItems/fillSearchItemsBatch, the final batch of a boot's leased fill",
+    lock: "search-items",
+    key: () => "",
+    setup: [],
+    afterHold: ["restart-search-fill"],
+    reach: "boot",
+    eventual: true,
+    waitingApplication: "short-transactions-search-fill",
+    request: () => ({
+      method: "BOOT",
+      path: "boot search-items-fill",
+      as: "agent",
+      env: { PGAPPNAME: "short-transactions-search-fill" },
+    }),
+    proof: (c) =>
+      rowProof(
+        "the fill's final batch committed its completed cursor after the staged reset",
+        "select 1 from search_items_fill where done and completed_at >= to_timestamp($1::float8 / 1000000)",
+        [c.o.heldUs ?? "0"]
+      ),
+  },
+  {
+    id: "production-deploy-program",
+    site: "delivery.RecordProductionDeploys/recordProductionDeploysOnce, the intake's deploy-program lock before its claim",
+    lock: "deploy-program",
+    key: () => `deploy:${INTAKE_REPO}:delivery`,
+    setup: ["intake-run"],
+    eventual: true,
+    waitingApplication: INTAKE_APPLICATION,
+    request: (c) => ({
+      method: "PUBLISH",
+      path: c.o.publishSubject ?? "",
+      as: "agent",
+      body: c.o.publishBody ?? "",
+    }),
+    proof: (c) =>
+      rowProof(
+        "the completed run's production deploy",
+        "select 1 from deploys where repo = $1 and program = 'delivery' and run_id = $2::bigint",
+        [INTAKE_REPO, c.o.intakeRun ?? "0"]
+      ),
+  },
+  {
+    id: "legion-settings-delete",
+    site: "legion.DeleteSettings/writeSettingRows, the setting row held before the delete and cursor reset",
+    lock: "legion-setting",
+    key: (c) => c.o.project ?? "",
+    setup: ["legion-project", "legion-setting"],
+    request: (c) => ({
+      method: "DELETE",
+      path: `/api/v2/projects/${c.o.project}/legion/daemon`,
+      as: "person",
+    }),
+    proof: (c) => ({
+      what: "the project's Legion setting deleted",
+      sql: "select not exists(select 1 from legion_settings where project = $1) as ok",
+      params: [c.o.project ?? ""],
+    }),
+  },
+  sessionGroupWriteSite("rename", 1),
+  sessionGroupWriteSite("create", 2),
+  sessionGroupWriteSite("rename", 2),
+  sessionGroupWriteSite("delete", 2),
+  {
+    id: "legacy-issue-patch",
+    site: "api.writeIssueAgainOnStale, replay of an issue PATCH beside a protocol-0 process",
+    lock: "owner-row",
+    key: (c) => c.o.key ?? "",
+    setup: ["issue", "settled-documents"],
+    afterHold: ["legacy-process"],
+    request: (c) => ({
+      method: "PATCH",
+      path: `/api/v1/issues/${c.o.key}`,
+      as: "agent",
+      body: withActor(c, { title: "A write replayed after the legacy owner row became free" }),
+    }),
+    proof: (c) =>
+      rowProof(
+        "the replayed issue patch committed its title",
+        "select 1 from issues where key = $1 and title = $2",
+        [c.o.key ?? "", "A write replayed after the legacy owner row became free"]
+      ),
+  },
+  {
+    id: "project-copy-reconciliation",
+    site: "docs.Service.settleRoomWithin, reconciliation of an unindexed ask in a project document",
+    lock: "copy",
+    key: (c) => c.project,
+    setup: ["project-document"],
+    send: "first",
+    eventual: true,
+    request: (c) => {
+      c.o.copyBlock = `copy-reconcile-${crypto.randomUUID().slice(0, 8)}`;
+      return {
+        method: "POST",
+        path: `/api/v1/artifacts/${c.o.projectDocument}/edits`,
+        as: "agent",
+        body: withActor(c, {
+          ops: [
+            {
+              op: "insert",
+              after: "end",
+              markdown: `:::ask{#${c.o.copyBlock} urgency="med"}\nShip it?\n:::\n`,
+            },
+          ],
+        }),
+      };
+    },
+    proof: (c) =>
+      rowProof(
+        "the new project ask opened and its document settled",
+        `select 1 from asks where block_artifact_id = $1::uuid and block_id = $2 and state = 'open'
+         and not exists(select 1 from doc_settlements_pending where artifact_id = $1::uuid)`,
+        [c.o.projectDocument ?? "", c.o.copyBlock ?? ""]
+      ),
+  },
+  {
+    id: "project-copy-stamp",
+    site: "docs.Service.settleRoomWithin, lockCopiesBeforeStamp on a project document holding an ask",
+    lock: "copy",
+    key: (c) => c.project,
+    setup: ["project-block-ask", "project-browser"],
+    send: "first",
+    eventual: true,
+    request: (c) => ({
+      method: "BROWSER",
+      path: c.o.projectDocument ?? "",
+      as: "person",
+      body: c.o.browserText,
+    }),
+    proof: (c) =>
+      rowProof(
+        "the browser paragraph's stamped version settled",
+        `select 1 from artifact_versions where artifact_id = $1::uuid and position($2 in markdown) > 0
+         and not exists(select 1 from doc_settlements_pending where artifact_id = $1::uuid)`,
+        [c.o.projectDocument ?? "", c.o.browserText ?? ""]
+      ),
+  },
+  {
+    id: "counts-reconcile",
+    site: "embedqueue.CountsDeps.recountGroups, a boot recount's final reconciliation under the counts lock after its ledger parts (reconcileLocking: tables, then countsTry and waitForCountsKey outside the transaction)",
+    lock: "counts",
+    key: () => "",
+    setup: ["stale-coverage-fill"],
+    afterHold: ["staged-coverage-delta"],
+    send: "first",
+    reach: "boot",
+    eventual: true,
+    waitingApplication: "short-transactions-counts-reconcile",
+    baseAbsent:
+      "31c9b42d has no reconcileLocking or ledger parts before a final reconciliation; branch commits 98e0781c and ddb9e3a3 add them",
+    // The groups' recount takes the counts lock too, before any part: a hold taken once a part's
+    // lock is granted to the boot's recount leaves the final reconciliation the next to want it.
+    holdWhen: () => ({
+      what: "the boot's recount holds a window ledger part's lock",
+      sql: `select exists(
+        select 1 from pg_locks l join pg_stat_activity a on a.pid = l.pid
+        where a.application_name = 'short-transactions-counts-reconcile'
+          and l.locktype = 'advisory' and l.granted and l.objsubid = 2
+          and l.classid = any(array(
+            select (hashtext('search-coverage-window-parts:' || k)::bigint & 4294967295)::oid
+            from unnest(array['document_block', 'comment_block', 'message_block', 'ask_part']) k))) as ok`,
+      params: [],
+    }),
+    contention: {
+      release_after_ms: 0,
+      deadline_ms: 1000,
+      reason:
+        "The holder lets go as soon as pg_locks shows the reconcile's counts-key wait, inside waitForCountsKey's 1 s bound (counts.go:402-411), so the same recount's reconciliation goes on and deletes the staged delta.",
+    },
+    request: () => ({
+      method: "BOOT",
+      path: "boot counts recount",
+      as: "agent",
+      env: {
+        PGAPPNAME: "short-transactions-counts-reconcile",
+        PGOPTIONS: "-c log_statement=all -c log_duration=on",
+      },
+    }),
+    proof: (c) => ({
+      what: "the staged zero coverage delta deleted once the reconciliation took the counts lock",
+      sql: "select not exists (select 1 from search_coverage_deltas where id = $1::bigint) as ok",
+      params: [c.o.coverageDelta ?? "0"],
+    }),
+  },
+  {
+    id: "counts-part-repair",
+    site: "embedqueue.CountsDeps.repairParts, a boot's recount of document_block window part 0 under its part lock",
+    lock: "counts-part",
+    key: () => "search-coverage-window-parts:document_block",
+    setup: ["stale-coverage-fill"],
+    afterHold: ["staged-window-part"],
+    reach: "boot",
+    eventual: true,
+    waitingApplication: "short-transactions-counts-part",
+    baseAbsent:
+      "31c9b42d has no search_coverage_window_parts ledger, partKey or repairParts; branch commits 98e0781c and ddb9e3a3 add them",
+    request: () => ({
+      method: "BOOT",
+      path: "boot counts recount",
+      as: "agent",
+      env: { PGAPPNAME: "short-transactions-counts-part" },
+    }),
+    proof: () => ({
+      what: "the boot's recount replaced the staged ledger row of document_block part 0",
+      sql: "select not exists(select 1 from search_coverage_window_parts where kind = 'document_block' and part = 0 and model = 'short-transactions') as ok",
+      params: [],
+    }),
+  },
+  {
+    id: "shutdown-cursor",
+    site: "docs.settleRoomWithin, Shutdown's lockSettlementCursor (docs/service.go:2611-2627 try at the head; :2597-2617 lock_timeout 100ms in a savepoint at 31c9b42d)",
+    lock: "room",
+    key: (c) => c.o.doc ?? "",
+    setup: [],
+    request: () => ({ method: "STOP", path: "shutdown", as: "agent" }),
+    proof: (c) =>
+      rowProof(
+        "the shutdown's settlement",
+        "select 1 from artifact_versions where artifact_id = $1::uuid",
+        [c.o.doc ?? ""]
+      ),
+    baseBound: {
+      bound_ms: 100,
+      bound:
+        "docs/service.go:2597-2617 at 31c9b42d: lock_timeout=100ms inside savepoint shutdown_settlement_lock",
+    },
+    contention: {
+      release_after_ms: 0,
+      deadline_ms: 100,
+      reason: "Release as soon as pg_locks shows Shutdown's bounded cursor request.",
+    },
+  },
+  {
+    id: "spec-terms-named-version",
+    site: "api.retryingSpecTerms' carry of an approval, a named version of the approved spec's text (POST /api/v1/artifacts/{id}/versions), on a server with DISPATCH_SPEC_ROOTS",
+    lock: "spec-terms",
+    key: (c) => c.o.root ?? "",
+    setup: ["spec-tree", "approved-spec"],
+    on: "spec",
+    request: (c) => ({
+      method: "POST",
+      path: `/api/v1/artifacts/${c.o.doc}/versions`,
+      as: "agent",
+      body: withActor(c, { summary: "Keep the approved text behind a held list of terms" }),
+    }),
+    proof: (c) =>
+      rowProof(
+        "the approval carried to the named version",
+        "select 1 from artifact_reviews where artifact_id = $1::uuid and state = 'approved' and version > 1",
+        [c.o.doc ?? ""]
+      ),
+  },
+  {
+    id: "spec-terms-edit-version",
+    site: "api.retryingSpecTerms' carry of an approval, an edit restoring the approved spec's text (POST /api/v1/artifacts/{id}/edits), on a server with DISPATCH_SPEC_ROOTS",
+    lock: "spec-terms",
+    key: (c) => c.o.root ?? "",
+    setup: ["spec-tree", "approved-spec", "changed-spec"],
+    on: "spec",
+    request: (c) => ({
+      method: "POST",
+      path: `/api/v1/artifacts/${c.o.doc}/edits`,
+      as: "agent",
+      body: withActor(c, {
+        ops: [{ op: "replace", find: "A different design.", with: "The covered design." }],
+        summary: "Restore the approved text behind a held list of terms",
+      }),
+    }),
+    proof: (c) =>
+      rowProof(
+        "the approval carried to the edit's version",
+        "select 1 from artifact_reviews where artifact_id = $1::uuid and state = 'approved' and version > $2::int",
+        [c.o.doc ?? "", c.o.changedVersion ?? "0"]
+      ),
+  },
+  {
+    id: "spec-terms-comment-accept",
+    site: "api.retryingSpecTerms' carry of an approval, an accepted suggestion restoring the approved spec's text (POST /api/v1/comments/{id}/accept), on a server with DISPATCH_SPEC_ROOTS",
+    lock: "spec-terms",
+    key: (c) => c.o.root ?? "",
+    setup: ["spec-tree", "approved-spec", "changed-spec", "suggestion-comment"],
+    on: "spec",
+    request: (c) => ({
+      method: "POST",
+      path: `/api/v1/comments/${c.o.comment}/accept`,
+      as: "person",
+      body: {},
+    }),
+    proof: (c) =>
+      rowProof(
+        "the approval carried to the accepted suggestion's version",
+        "select 1 from artifact_reviews where artifact_id = $1::uuid and state = 'approved' and version > $2::int",
+        [c.o.doc ?? "", c.o.changedVersion ?? "0"]
+      ),
+  },
+  {
+    id: "spec-terms-approval-answer",
+    site: "api.retryingSpecTerms' approval answer, a person's Approve of an approval request on a covered spec (POST /api/v1/asks/{id}/answer, closeAskPrepared), on a server with DISPATCH_SPEC_ROOTS",
+    lock: "spec-terms",
+    key: (c) => c.o.root ?? "",
+    setup: ["spec-tree", "approval-request"],
+    on: "spec",
+    request: (c) => ({
+      method: "POST",
+      path: `/api/v1/asks/${c.o.ask}/answer`,
+      as: "person",
+      body: {
+        selected: ["Approve"],
+        expected_edited_at: JSON.parse(c.o.askEditedAt ?? "") as string | null,
+      },
+    }),
+    proof: (c) =>
+      rowProof(
+        "the person's approval answer reviewed the covered spec",
+        "select 1 from artifact_reviews where artifact_id = $1::uuid and state = 'approved'",
+        [c.o.doc ?? ""]
+      ),
+  },
+  {
+    id: "spec-terms-rebuild",
+    site: "api.retryingSpecTerms' carry of an approval, a rebuild restoring the approved spec's text (POST /api/v1/artifacts/{id}/rebuild), on a server with DISPATCH_SPEC_ROOTS",
+    lock: "spec-terms",
+    key: (c) => c.o.root ?? "",
+    setup: [
+      "spec-tree",
+      "approved-spec",
+      "changed-spec",
+      "rebuild-room-idle",
+      "unloadable-history",
+    ],
+    on: "spec",
+    request: (c) => ({
+      method: "POST",
+      path: `/api/v1/artifacts/${c.o.doc}/rebuild`,
+      as: "person",
+      body: { markdown: SPEC_TREE_TEXT },
+    }),
+    proof: (c) =>
+      rowProof(
+        "the approval carried to the rebuilt version",
+        "select 1 from artifact_reviews where artifact_id = $1::uuid and state = 'approved' and version > $2::int",
+        [c.o.doc ?? "", c.o.changedVersion ?? "0"]
+      ),
+  },
+  {
+    id: "comment-anchored-carry",
+    site: "api.beginCommentWrite, an anchored comment on an approved covered spec whose LiveWriteReservation holds its carry's list of terms",
+    lock: "spec-terms",
+    key: (c) => c.o.root ?? "",
+    setup: ["spec-tree", "approved-spec"],
+    on: "spec",
+    request: (c) => ({
+      method: "POST",
+      path: `/api/v1/issues/${c.o.key}/comments`,
+      as: "person",
+      body: {
+        body: "An anchored comment behind a held list of terms.",
+        anchor: { artifact: c.o.doc, quote: "The covered design." },
+      },
+    }),
+    proof: (c) =>
+      rowProof(
+        "the anchored comment on the approved spec committed",
+        "select 1 from comments where issue_key = $1 and body = $2",
+        [c.o.key ?? "", "An anchored comment behind a held list of terms."]
+      ),
+  },
 ];
+
+function sessionGroupWriteSite(action: "create" | "rename" | "delete", version: 1 | 2): Site {
+  const collection = version === 1 ? "/api/v1/delivery/session-groups" : "/api/v2/session-groups";
+  return {
+    id: `session-group-${action}${version === 1 ? "" : "-v2"}`,
+    site: `delivery.${action === "create" ? "Create" : action === "rename" ? "Update" : "Delete"}SessionGroup, the v${version} ${action} route`,
+    lock: "session-groups",
+    key: () => "",
+    setup: action === "create" ? [] : ["session-group"],
+    request: (c) => {
+      c.o.groupName = `Lock wait group ${crypto.randomUUID()}`;
+      return {
+        method: action === "create" ? "POST" : action === "rename" ? "PATCH" : "DELETE",
+        path: action === "create" ? collection : `${collection}/${c.o.group}`,
+        as: "agent",
+        body: withActor(
+          c,
+          action === "delete"
+            ? {}
+            : action === "create"
+              ? { name: c.o.groupName, sessions: [`${c.session}-${crypto.randomUUID()}`] }
+              : { name: c.o.groupName }
+        ),
+      };
+    },
+    proof: (c) =>
+      action === "delete"
+        ? {
+            what: "the session group gone",
+            sql: "select not exists(select 1 from delivery_session_groups where id = $1::uuid) as ok",
+            params: [c.o.group ?? ""],
+          }
+        : rowProof(
+            `the session group ${action === "create" ? "created" : "renamed"}`,
+            "select 1 from delivery_session_groups where name = $1",
+            [c.o.groupName ?? ""]
+          ),
+  };
+}
 
 /**
  * renameLineRefused proves the rename pass's drive past 5 s: the boot's pass logged that the line
@@ -7479,6 +8279,8 @@ interface IntakeServer {
   stopGitHub: () => void;
   /** Puts back the delivery settings that stood before the intake staged its own. */
   restoreSettings: () => Promise<void>;
+  /** Whether it records INTAKE_REPO's merge window facts (DISPATCH_MERGE_WINDOW_REPOS). */
+  window: boolean;
 }
 
 /**
@@ -7488,10 +8290,12 @@ interface IntakeServer {
  * boot, because the server reads them at its boot (delivery.SettingsCache): the deploy repository
  * INTAKE_REPO, its deploy workflow and production job, and INTAKE_AUTHOR as the population. It
  * answers once the server listens and its log says it took the hold of both durables: the
- * delivery intake's and the Legion state intake's.
+ * delivery intake's and the Legion state intake's. With window, it also records INTAKE_REPO's
+ * merge window facts from the envelopes it takes; an intake booted the other way is stopped first.
  */
-async function intakeServer(phase: Phase): Promise<IntakeServer> {
-  if (phase.intake !== null) return phase.intake;
+async function intakeServer(phase: Phase, window = false): Promise<IntakeServer> {
+  if (phase.intake?.window === window) return phase.intake;
+  await stopIntake(phase);
   if (phase.bootScript === undefined || phase.natsUrl === undefined)
     throw new Error("the intake server needs --boot-script and --nats-url");
   if (phase.aux?.nats === true) {
@@ -7718,7 +8522,17 @@ async function intakeServer(phase: Phase): Promise<IntakeServer> {
   const booted = bootServer(
     phase.bootScript,
     logName,
-    { ...githubEnv, BASELINE_NATS_URL: phase.natsUrl, PGAPPNAME: INTAKE_APPLICATION },
+    {
+      ...githubEnv,
+      BASELINE_NATS_URL: phase.natsUrl,
+      PGAPPNAME: INTAKE_APPLICATION,
+      ...(window
+        ? {
+            DISPATCH_MERGE_WINDOW_REPOS: INTAKE_REPO,
+            DISPATCH_MERGE_WINDOW_WORKER_URL: WINDOW_WORKER_URL,
+          }
+        : {}),
+    },
     phase.plan.boot_reach_limit_s
   );
   const stopAll = async (): Promise<void> => {
@@ -7765,6 +8579,7 @@ async function intakeServer(phase: Phase): Promise<IntakeServer> {
     stopGitHub: () => server.stop(true),
     restoreSettings,
     githubEnv,
+    window,
   };
   return phase.intake;
 }
@@ -7793,15 +8608,19 @@ async function stopIntake(phase: Phase): Promise<void> {
 }
 
 /**
- * natsPublish publishes body on subject over a NATS connection of its own to url, as Envoy's relay
- * publishes a GitHub webhook's envelope (a subject the notification stream carries, so JetStream
- * stores it for the intake's durable), and answers once the server's PONG says it took it.
+ * natsPublish publishes each of bodies on subject, in order, over a NATS connection of its own to
+ * url, as Envoy's relay publishes a GitHub webhook's envelope (a subject the notification stream
+ * carries, so JetStream stores it for the intake's durable), and answers once the server's PONG
+ * says it took them.
  */
-async function natsPublish(url: string, subject: string, body: string): Promise<Answer> {
+async function natsPublish(url: string, subject: string, bodies: string[]): Promise<Answer> {
   const startUs = nowMicros();
   const address = new URL(url);
   const done = Promise.withResolvers<void>();
   let buffer = "";
+  let published = "";
+  for (const body of bodies)
+    published += `PUB ${subject} ${Buffer.byteLength(body)}\r\n${body}\r\n`;
   const socket = await Bun.connect({
     hostname: address.hostname,
     port: Number(address.port),
@@ -7809,7 +8628,8 @@ async function natsPublish(url: string, subject: string, body: string): Promise<
       open(socket) {
         socket.write(
           'CONNECT {"verbose":false,"pedantic":false,"lang":"bun","version":"short-transactions","protocol":1}\r\n' +
-            `PUB ${subject} ${Buffer.byteLength(body)}\r\n${body}\r\nPING\r\n`
+            published +
+            "PING\r\n"
         );
       },
       data(socket, bytes) {
@@ -7930,9 +8750,10 @@ function deliverySettingsBody(c: SiteContext, marker: string): Record<string, un
 /**
  * intakeEnvelope is the envelope Envoy's relay publishes for one GitHub webhook delivery: GitHub's
  * delivery id as its source event, the subject as its topic and the webhook's facts as its
- * payload, a JSON object of strings (delivery.flatPayload), as the delivery tests publish it.
+ * payload, the webhook's facts as a JSON object (delivery.flatPayload takes its string fields), as
+ * the delivery tests publish it.
  */
-function intakeEnvelope(delivery: string, topic: string, payload: Record<string, string>): string {
+function intakeEnvelope(delivery: string, topic: string, payload: Record<string, unknown>): string {
   const id = `short-transactions-${crypto.randomUUID()}`;
   return JSON.stringify({
     event_id: id,
@@ -7947,140 +8768,145 @@ function intakeEnvelope(delivery: string, topic: string, payload: Record<string,
   });
 }
 
-export interface ReadTrapSample {
+export interface ReadRelationWait {
   t_us: number;
-  blocking_pids: number[];
-  holder: Record<string, unknown> | null;
-  blockers: Record<string, unknown>[];
-  relation_holders: Record<string, unknown>[];
-}
-
-export interface ReadTrapRecord {
-  table: string;
   pid: number;
   backend_start_us: number;
-  budget_ms: number;
-  started_us: number;
-  ended_us: number;
-  taken: boolean;
-  samples: ReadTrapSample[];
-  timeout: ReadTrapSample | null;
-  /** No request was queued: a waiting transaction already held the read table's relation lock. */
-  skipped?: string;
-  error?: string;
+  application_name: string;
+  query: string;
+  mode: string;
+  holder: boolean;
 }
 
-/**
- * One queued request, with the same total 5 s budget as the old ten 500 ms attempts.
- * Cancelling and requeuing let fresh readers enter ahead of the trap. Every sampled blocker
- * and the timeout's remaining relation holders stay evidence; no waiting work is excluded.
- */
-export async function takeReadTrap(
-  holder: SQL,
-  watch: SQL,
+export interface ReadWitness {
+  table: string;
+  pid: number | null;
+  backend_start_us: number | null;
+  vxid: string | null;
+  seen_us: number | null;
+  held_mode?: string;
+  xact_start_us?: number;
+  activity?: ReadActivity[];
+  ended_us?: number | null;
+  table_waits?: ReadRelationWait[];
+  /** The statement log's read of the same window (openWitnessLog, statementLogWitness). */
+  statement_log?: StatementLogRead | null;
+}
+
+interface ReadObservation {
+  t_us: number;
+  readers: ReadActivity[];
+  waits: ReadRelationWait[];
+}
+
+/** A relation lock can outlive the SELECT; its own query and backend must also be the waiter's. */
+export function pickProtectedRead(
+  readers: ReadActivity[],
+  waiters: Pick<Waiter, "pid" | "backend_start_us" | "vxid" | "last_us">[],
   table: string
-): Promise<ReadTrapRecord> {
-  const identity = await sessionOf(holder);
-  const record: ReadTrapRecord = {
-    table,
-    pid: identity.pid,
-    backend_start_us: identity.backend_start_us,
-    budget_ms: 5000,
-    started_us: nowMicros(),
-    ended_us: 0,
-    taken: false,
-    samples: [],
-    timeout: null,
-  };
-  const deadline = performance.now() + record.budget_ms;
-  const sample = async (): Promise<ReadTrapSample> => {
-    const rows: ReadTrapSample[] = await watch`
-      with waiting as materialized (
-        select pg_blocking_pids(${identity.pid}) as pids
-      ), backends as materialized (
-        select a.pid, (extract(epoch from a.backend_start) * 1000000)::float8 as backend_start_us,
-          coalesce((select l.virtualxid from pg_locks l where l.pid=a.pid
-            and l.locktype='virtualxid' and l.granted limit 1), '') as vxid,
-          (extract(epoch from a.xact_start) * 1000000)::float8 as xact_start_us,
-          a.state, a.wait_event_type, a.wait_event, a.query
-        from pg_stat_activity a
-      )
-      select (extract(epoch from clock_timestamp()) * 1000000)::float8 as t_us,
-        waiting.pids as blocking_pids,
-        (select row_to_json(a) from backends a where a.pid=${identity.pid}) as holder,
-        (select coalesce(json_agg(a), '[]') from backends a where a.pid=any(waiting.pids)) as blockers,
-        (select coalesce(json_agg(a), '[]') from backends a where a.pid<>${identity.pid}
-          and exists(select 1 from pg_locks l where l.pid=a.pid and l.locktype='relation'
-            and l.relation=${table}::regclass and l.granted)) as relation_holders
-      from waiting`;
-    const value = rows[0];
-    if (value === undefined) throw new Error("the read trap's blocker census returned no row");
-    // Bun returns int4[] as Int32Array; keep the journal's PID list a JSON array.
-    if (!Array.isArray(value.blocking_pids))
-      value.blocking_pids = Array.from<number>(value.blocking_pids);
-    return value;
-  };
-  await holder.unsafe("begin");
-  let failure: unknown;
-  let done = false;
-  let acquiring: Promise<unknown> | undefined;
-  try {
-    const remaining = Math.max(1, Math.floor(deadline - performance.now()));
-    await holder.unsafe(`set local lock_timeout = '${remaining}ms'`);
-    acquiring = holder
-      .unsafe(`lock table public.${table} in access exclusive mode`)
-      .then(
-        () => {
-          record.taken = true;
-        },
-        (error) => {
-          failure = error;
-        }
-      )
-      .finally(() => {
-        done = true;
-      });
-    while (!done) {
-      record.samples.push(await sample());
-      if (!done) await Bun.sleep(CONTENTION_INTERVAL_MS);
-    }
-    await acquiring;
-    if (failure !== undefined) {
-      record.error = messageOf(failure);
-      record.timeout = await sample();
-    }
-  } catch (error) {
-    record.error = messageOf(error);
-    await acquiring;
-    record.taken = false;
-  } finally {
-    record.ended_us = nowMicros();
-    if (!record.taken) await holder.unsafe("rollback");
-  }
-  return record;
+): ReadActivity | undefined {
+  return readers.find(
+    (read) =>
+      read.mode === "AccessShareLock" &&
+      typeof read.xact_start_us === "number" &&
+      isProtectedSelect(read.query, table) &&
+      waiters.some((waiter) => {
+        if (
+          read.pid !== waiter.pid ||
+          read.backend_start_us !== waiter.backend_start_us ||
+          typeof read.query_start_us !== "number" ||
+          read.query_start_us < waiter.last_us
+        )
+          return false;
+        const [backend, local] = read.vxid.split("/");
+        const [waitBackend, waitLocal] = waiter.vxid.split("/");
+        return backend === waitBackend && Number(local) >= Number(waitLocal);
+      })
+  );
 }
 
-/**
- * Follow a preheld relation lock through the protected SELECT to the transaction's end. Read
- * continuously across release: these SELECTs can finish between the regular sampler's ticks.
- * Every observation keeps activity and the relation lock together; ownership without the
- * actual SELECT, a changed transaction start or a missing end supplies no read witness.
- */
+/** No table lock is taken: short reads missed by observation fail the attempt and are driven again. */
+export async function watchProtectedRead(
+  watch: SQL,
+  table: string,
+  holderPid: number,
+  waiters: Waiter[],
+  reachMs: number,
+  completeMs: number
+): Promise<ReadWitness> {
+  const witness: ReadWitness = {
+    table,
+    pid: null,
+    backend_start_us: null,
+    vxid: null,
+    seen_us: null,
+    activity: [],
+    table_waits: [],
+  };
+  const pids = `{${[...new Set(waiters.map(({ pid }) => pid))].join(",")}}`;
+  const by = performance.now() + reachMs;
+  while (performance.now() < by) {
+    const samples: ReadObservation[] = await watch`
+      select (extract(epoch from clock_timestamp()) * 1000000)::float8 as t_us,
+        (select coalesce(json_agg(row_to_json(r)), '[]') from (
+          select (extract(epoch from clock_timestamp()) * 1000000)::float8 as t_us,
+            a.pid, (extract(epoch from a.backend_start) * 1000000)::float8 as backend_start_us,
+            (extract(epoch from a.xact_start) * 1000000)::float8 as xact_start_us,
+            (extract(epoch from a.query_start) * 1000000)::float8 as query_start_us,
+            coalesce(a.query, '') as query, l.virtualtransaction as vxid, l.mode
+          from pg_locks l join pg_stat_activity a on a.pid = l.pid
+          where l.locktype = 'relation' and l.relation = ${table}::regclass and l.granted
+            and l.mode = 'AccessShareLock' and l.pid = any(${pids}::int[])
+        ) r) as readers,
+        (select coalesce(json_agg(row_to_json(w)), '[]') from (
+          select (extract(epoch from clock_timestamp()) * 1000000)::float8 as t_us,
+            a.pid, (extract(epoch from a.backend_start) * 1000000)::float8 as backend_start_us,
+            a.application_name, a.query, l.mode, (l.pid = ${holderPid}) as holder
+          from pg_locks l join pg_stat_activity a on a.pid = l.pid
+          where l.locktype = 'relation' and l.relation = ${table}::regclass and not l.granted
+        ) w) as waits`;
+    const sample = samples[0];
+    if (sample === undefined) throw new Error("observing the protected read returned no row");
+    witness.table_waits?.push(...sample.waits);
+    const selected = pickProtectedRead(sample.readers, waiters, table);
+    if (selected === undefined) continue;
+    witness.pid = selected.pid;
+    witness.backend_start_us = selected.backend_start_us;
+    witness.vxid = selected.vxid;
+    witness.seen_us = Math.round(selected.t_us);
+    witness.xact_start_us = selected.xact_start_us ?? undefined;
+    witness.activity?.push(selected);
+    await followReadTransaction(watch, witness, holderPid, completeMs);
+    return witness;
+  }
+  return witness;
+}
+
 async function followReadTransaction(
   watch: SQL,
-  witness: NonNullable<WaitRecord["read_witness"]>,
+  witness: ReadWitness,
+  holderPid: number,
   limitMs: number
 ): Promise<void> {
-  witness.activity = [];
+  witness.activity ??= [];
+  witness.table_waits ??= [];
   witness.ended_us = null;
   const by = performance.now() + limitMs;
   while (performance.now() < by) {
-    const rows: ReadActivity[] = await watch`
+    const rows: (ReadActivity & { table_waits: ReadRelationWait[] })[] = await watch`
       select (extract(epoch from clock_timestamp()) * 1000000)::float8 as t_us,
              a.pid, (extract(epoch from a.backend_start) * 1000000)::float8 as backend_start_us,
              (extract(epoch from a.xact_start) * 1000000)::float8 as xact_start_us,
              (extract(epoch from a.query_start) * 1000000)::float8 as query_start_us,
-             coalesce(a.query, '') as query, coalesce(l.virtualtransaction, '') as vxid, l.mode
+             coalesce(a.query, '') as query, coalesce(l.virtualtransaction, '') as vxid, l.mode,
+             (select coalesce(json_agg(row_to_json(w)), '[]') from (
+               select (extract(epoch from clock_timestamp()) * 1000000)::float8 as t_us,
+                 b.pid, (extract(epoch from b.backend_start) * 1000000)::float8 as backend_start_us,
+                 b.application_name, b.query, pending.mode, (b.pid = ${holderPid}) as holder
+               from pg_locks pending join pg_stat_activity b on b.pid = pending.pid
+               where pending.locktype = 'relation' and pending.relation = ${witness.table}::regclass
+                 and not pending.granted
+             ) w) as table_waits
       from (values (1)) seed(n)
       left join pg_stat_activity a on a.pid = ${witness.pid}
       left join lateral (
@@ -8091,15 +8917,17 @@ async function followReadTransaction(
       ) l on true`;
     const row = rows[0];
     if (row === undefined) throw new Error("following the protected read returned no row");
-    row.t_us = Math.round(row.t_us);
-    witness.activity.push(row);
+    const { table_waits, ...activity } = row;
+    witness.table_waits.push(...table_waits);
+    activity.t_us = Math.round(activity.t_us);
+    witness.activity.push(activity);
     if (
-      row.pid !== witness.pid ||
-      row.backend_start_us !== witness.backend_start_us ||
-      row.xact_start_us !== witness.xact_start_us ||
-      (row.vxid !== "" && row.vxid !== witness.vxid)
+      activity.pid !== witness.pid ||
+      activity.backend_start_us !== witness.backend_start_us ||
+      activity.xact_start_us !== witness.xact_start_us ||
+      (activity.vxid !== "" && activity.vxid !== witness.vxid)
     ) {
-      witness.ended_us = row.t_us;
+      witness.ended_us = activity.t_us;
       return;
     }
   }
@@ -8290,6 +9118,12 @@ const SPEC_ASK_OPTION = "East";
 const SPEC_ASK_TEXT = `${SPEC_TREE_TEXT}\n:::ask{#${SPEC_ASK_BLOCK} urgency="low" multiple="false"}\nWhich region goes first?\n\n- ${SPEC_ASK_OPTION}: The quiet one.\n- West: The busy one.\n:::\n`;
 
 /**
+ * The spec sites whose child's spec holds that block ask: the settlement carries, whose answer
+ * writes its server-owned attributes.
+ */
+const SPEC_ASK_SITES = ["settlement-carry", "settlement-moved-root"];
+
+/**
  * The document the restore drive stages as a build before's decisions document: a section and a
  * block ask in it, the form docs' restore fixtures give a decisions document
  * (decision_restore_test.go), which the restore moves into the spec whatever its answer state.
@@ -8311,6 +9145,52 @@ const RESTORE_LOCK_OBJID = 1414484549;
  * rule takes (api's legionStateURL) and a read of which the intake records as failed.
  */
 const LEGION_SETTING_MOVED = "http://127.0.0.1:9";
+
+/**
+ * How many state envelopes legion-crowded publishes at once: the project's runner keeps
+ * stateMaxWaiting (16) of them waiting, and each one after them runs on the project's crowded key
+ * (legion/intake.go messageKey, legion/crowded.go judgeCrowded).
+ */
+const LEGION_CROWDED_BURST = 20;
+
+/**
+ * The application name a settlement's transaction and its hold's waits carry where the server's
+ * test hooks are on (docs.SettlementApplicationName, the same at 31c9b42d).
+ */
+const SETTLEMENT_APPLICATION = "dispatch-settlement";
+
+/**
+ * legionStateEnvelope is the envelope a project's Legion daemon publishes for its state event at
+ * seq, as Envoy's outbox wraps it: a boot naming dispatchUrl as its settings' dispatch_url, of the
+ * store the setup's whole read recorded (c.o.stateRun, c.o.stateId), under the event id event.
+ */
+function legionStateEnvelope(
+  c: SiteContext,
+  event: string,
+  seq: number,
+  dispatchUrl: string
+): string {
+  const topic = c.o.publishSubject ?? "";
+  return JSON.stringify({
+    event_id: event,
+    source: "agent",
+    source_event_id: event,
+    topic,
+    dedupe_key: `legion-outbox:${event}`,
+    issued_at: Date.now(),
+    payload_summary: `${c.o.project} state ${seq}`,
+    trace_id: event,
+    payload: JSON.stringify({
+      project: c.o.project,
+      run: c.o.stateRun,
+      stateId: c.o.stateId,
+      firstSeq: seq,
+      seq,
+      at: new Date().toISOString(),
+      events: [{ seq, kind: "boot", schemaVersion: 1, settings: { dispatch_url: dispatchUrl } }],
+    }),
+  });
+}
 
 /** legionSettingWrite is the agent's write of the drive's project's Legion daemon, naming url. */
 function legionSettingWrite(c: SiteContext, url: string): SiteRequest {
@@ -8352,6 +9232,7 @@ interface LockPlan {
     base_bound?: BaseBound;
     /** The table a read-only site's protected SELECT reads (Site.readWitness). */
     read_witness?: string;
+    base_absent?: string;
   }[];
   /** The sites no request reaches, each with its reason (UNDRIVEN_SITES). */
   not_driven: { id: string; reason: string }[];
@@ -8398,14 +9279,17 @@ interface LockPlan {
  * fold with room for the queue's backoff.
  */
 const LOCK_PLAN: LockPlan = {
-  sites: SITES.map(({ id, lock, expectedAnswer, contention, baseBound, readWitness }) => ({
-    id,
-    lock,
-    ...(expectedAnswer === undefined ? {} : { expected_answer: expectedAnswer }),
-    ...(contention === undefined ? {} : { contention }),
-    ...(baseBound === undefined ? {} : { base_bound: baseBound }),
-    ...(readWitness === undefined ? {} : { read_witness: readWitness }),
-  })),
+  sites: SITES.map(
+    ({ id, lock, expectedAnswer, contention, baseBound, readWitness, baseAbsent }) => ({
+      id,
+      lock,
+      ...(expectedAnswer === undefined ? {} : { expected_answer: expectedAnswer }),
+      ...(contention === undefined ? {} : { contention }),
+      ...(baseBound === undefined ? {} : { base_bound: baseBound }),
+      ...(readWitness === undefined ? {} : { read_witness: readWitness }),
+      ...(baseAbsent === undefined ? {} : { base_absent: baseAbsent }),
+    })
+  ),
   not_driven: UNDRIVEN_SITES.map(({ id, reason }) => ({ id, reason })),
   hold_after_reached_s: 8,
   reach_limit_s: 20,
@@ -8649,7 +9533,9 @@ interface CaptureOverhead {
 
 /** WaitRecord is what lock-waits.json keeps of one driven site. */
 export interface WaitRecord {
-  read_trap?: ReadTrapRecord;
+  shutdown?: ShutdownRecord;
+  /** The counts reconcile's statement-log evidence (reconcileEvidence). */
+  reconcile?: ReconcileEvidence;
   id: string;
   site: string;
   /**
@@ -8696,9 +9582,10 @@ export interface WaitRecord {
   /** A site with Site.contention: its second drive, in which the waiting call succeeds. */
   contention_drive: WaitRecord | null;
   /**
-   * Earlier attempts whose window held a shared node pause, each driven again
-   * (runLockWaits, DRIVE_AGAINS). Timings and positive bad sightings remain evidence;
-   * only the last attempt supplies the successful-drive proof.
+   * Earlier attempts driven again (runLockWaits, DRIVE_AGAINS): one whose window held a shared
+   * node pause, or a read-only site's whose protected read was not seen tied to its waiting
+   * request. Timings and positive bad sightings remain evidence; only the last attempt supplies
+   * the successful-drive proof.
    */
   paused_attempts?: WaitRecord[];
   /** The no-wait site's three invocations (the cursor's drive), null for every other site. */
@@ -8718,27 +9605,13 @@ export interface WaitRecord {
    * or on the row's tuple lock.
    */
   row_lock?: { table: string; key: string; rows: CapturedRow[] } | null;
+  owner_row?: { key: string; advisory: [number, number, number] } | null;
   /**
    * The change-log site's two settings writes, one with no holder and one under the hold, each
    * from its commit to its change row's arrival in delivery_changes (followChangeLog).
    */
   change_log?: { free: ChangeArrival | null; held: ChangeArrival } | null;
-  /**
-   * The protected read's relation lock. With held_mode it was already granted while this same
-   * virtualtransaction waited; activity then follows that backend's SELECT after release until
-   * xact_start changes or clears. Otherwise the relation lock request was trapped after release.
-   */
-  read_witness?: {
-    table: string;
-    pid: number | null;
-    backend_start_us: number | null;
-    vxid: string | null;
-    seen_us: number | null;
-    held_mode?: string;
-    xact_start_us?: number;
-    activity?: ReadActivity[];
-    ended_us?: number | null;
-  } | null;
+  read_witness?: ReadWitness | null;
 }
 
 /** One drive read of a preheld read transaction's activity and its relation lock identity. */
@@ -8786,6 +9659,7 @@ interface NoWaitRecord {
 
 interface LockWaitsFile {
   version: number;
+  arm?: "base" | "head";
   plan: LockPlan;
   database: string;
   started_us: number;
@@ -8793,6 +9667,8 @@ interface LockWaitsFile {
   sessions: RecipeSession[];
   waits: WaitRecord[];
   failures: string[];
+  /** Base-absent sites a base phase recorded and did not drive (Site.baseAbsent). */
+  not_applicable?: { id: string; reason: string }[];
   capture: CaptureRecord;
   /** The site attempt the phase had started and not ended when it last wrote the file. */
   in_flight: InFlight | null;
@@ -8882,8 +9758,8 @@ const CAPTURE_ROW_FUNCTION = "short_transactions_capture_row";
  * The tables whose every row write the capture records, whoever writes it (CapturedRow): the
  * suggestion outcome cursor and the suggestions it judges, the protected writes of the cursor's
  * no-wait drive, which no waiting backend makes; the delivery claims, whose wait is on another
- * transaction rather than on a lock the holder names; and a Legion project's cursor and setting,
- * the rows the row lock sites hold (ROW_HOLDS), whose waits are on the holder's transaction too.
+ * transaction rather than on a lock the holder names; and the rows the row lock sites hold
+ * (ROW_HOLDS) but an issue's, whose waits are on the holder's transaction too.
  * Each is written a few times a minute at most.
  */
 const CAPTURE_ROW_TABLES = [
@@ -8892,6 +9768,10 @@ const CAPTURE_ROW_TABLES = [
   "applied_deliveries",
   "legion_event_cursors",
   "legion_settings",
+  "pull_request_window_facts",
+  "pull_request_window_checks",
+  "merge_window_merge_groups",
+  "merge_bot_judgements",
 ];
 
 /** How many probe statements each of the capture's calibration's means is over. */
@@ -9028,7 +9908,11 @@ async function installWriteCapture(stage: SQL): Promise<CaptureRecord> {
       capture.failures.push(`no write capture on ${name}: ${messageOf(error)}`);
     }
   }
-  for (const table of CAPTURE_ROW_TABLES) {
+  // The base has no merge bot, so no merge_bot_judgements to write.
+  const rowTables: { name: string }[] = await stage`
+    select t as name from unnest(${`{${CAPTURE_ROW_TABLES.join(",")}}`}::text[]) t
+    where to_regclass('public.' || t) is not null`;
+  for (const { name: table } of rowTables) {
     try {
       await stage.begin(async (tx) => {
         await tx`set local lock_timeout = '5s'`;
@@ -9158,6 +10042,220 @@ async function runCapture(flags: Flags, items: string[]): Promise<number> {
   } finally {
     await stage.close();
   }
+}
+
+/** The end of the message of the server's Warn line for a statement past its server bound. */
+export const ROLLBACK_MESSAGE = "a statement passed its server bound and rolled back";
+
+/** The paths a rollback line names, in the order the analysis lists them. */
+export const ROLLBACK_PATHS = [
+  "claim",
+  "renewal",
+  "commit",
+  "owed",
+  "retry",
+  "coverage",
+  "window-prewrite",
+  "window-final",
+];
+
+/** embedding_window_states' kinds: a window-final line's id is the owner key of one of them. */
+const WINDOW_STATE_KINDS = ["document_block", "comment_block", "message_block", "ask_part"];
+
+/** One of the server's rollback lines: its time, its path, kind and id, and the log it is in. */
+export interface RollbackLine {
+  at_us: number;
+  path: string;
+  kind: string;
+  id: string;
+  log: string;
+}
+
+/**
+ * rollbackLines reads a server log, in slog's text form or its JSON form, for the Warn lines whose
+ * message ends with ROLLBACK_MESSAGE, each with its time and its path, kind and id attributes.
+ */
+export function rollbackLines(text: string, log: string): RollbackLine[] {
+  const lines: RollbackLine[] = [];
+  for (const line of text.split("\n")) {
+    if (!line.includes(ROLLBACK_MESSAGE)) continue;
+    // slog's text form: key=value, a value with a space or a quote quoted as Go quotes it.
+    const pairs: Record<string, unknown> = {};
+    for (const [, key, value] of line.matchAll(/(\w+)=("(?:[^"\\]|\\.)*"|\S*)/g)) {
+      if (key !== undefined) pairs[key] = value?.startsWith('"') ? parseJSON(value) : value;
+    }
+    const fields: unknown = line.startsWith("{") ? parseJSON(line) : pairs;
+    const at = rfc3339Micros(stringMember(fields, "time") ?? "");
+    if (
+      stringMember(fields, "level") !== "WARN" ||
+      !(stringMember(fields, "msg") ?? "").endsWith(ROLLBACK_MESSAGE) ||
+      Number.isNaN(at)
+    )
+      continue;
+    lines.push({
+      at_us: at,
+      path: stringMember(fields, "path") ?? "",
+      kind: stringMember(fields, "kind") ?? "",
+      id: stringMember(fields, "id") ?? "",
+      log,
+    });
+  }
+  return lines;
+}
+
+/** The server logs of a run directory a rollback line can stand in: every serving or command log. */
+function serverLogs(dir: string): { name: string; text: string }[] {
+  const logs = `${dir}/logs`;
+  if (!existsSync(logs)) return [];
+  return readdirSync(logs)
+    .filter((name) => /^(boot1|measured|boot-.+|command-.+)\.log$/.test(name))
+    .sort()
+    .map((name) => ({ name: `logs/${name}`, text: readFileSync(`${logs}/${name}`, "utf8") }));
+}
+
+/** The rows a run's rollback lines name, as rollback-rows read them by key at the run's end. */
+export interface RollbackRows {
+  read_us: number;
+  /** Each embeddings row a line names: committed where its embedded_hash is its content_hash. */
+  embeddings: { kind: string; id: string; matched: boolean; embedded_at_us: number | null }[];
+  /** Each embedding_window_states row a window-final line's owner key names. */
+  window_states: { kind: string; owner_key: string; written_at_us: number }[];
+}
+
+/**
+ * runRollbackRows reads, once no server writes any more, the rows the run's rollback lines name,
+ * each by its key (a lateral lookup on the primary key, never a scan of the table): the embeddings
+ * row of each line but claim's and window-final's, and the owner's embedding_window_states rows of
+ * each window-final line, of its kind or, where the line names another kind, of each window kind.
+ */
+async function runRollbackRows(flags: Flags): Promise<number> {
+  refuseUnknown(flags, ["--database-env", "--run", "--out"]);
+  const conninfo = parseConninfo(secretFrom(flags, "--database-env"));
+  const dir = required(flags, "--run");
+  const out = required(flags, "--out");
+  const lines = serverLogs(dir).flatMap(({ name, text }) => rollbackLines(text, name));
+  const embeddings = new Map<string, { kind: string; id: string }>();
+  const owners = new Map<string, { kind: string; owner_key: string }>();
+  for (const line of lines) {
+    if (line.path === "window-final") {
+      const kinds = WINDOW_STATE_KINDS.includes(line.kind) ? [line.kind] : WINDOW_STATE_KINDS;
+      for (const kind of kinds)
+        owners.set(JSON.stringify([kind, line.id]), { kind, owner_key: line.id });
+    } else if (line.path !== "claim") {
+      embeddings.set(JSON.stringify([line.kind, line.id]), { kind: line.kind, id: line.id });
+    }
+  }
+  const embeddingKeys = [...embeddings.values()];
+  const ownerKeys = [...owners.values()];
+  const sql = connect(conninfo);
+  const rows: RollbackRows = { read_us: nowMicros(), embeddings: [], window_states: [] };
+  try {
+    await nameSession(sql, "stage", "short-transactions-rollback-rows");
+    for (let n = 0; n < embeddingKeys.length; n += 500) {
+      const keys = JSON.stringify(embeddingKeys.slice(n, n + 500));
+      rows.embeddings.push(
+        ...(await sql`
+          select e.kind, e.id, e.embedded_hash is not distinct from e.content_hash as matched,
+            (extract(epoch from e.embedded_at) * 1000000)::float8 as embedded_at_us
+          from json_to_recordset(${keys}::json) k(kind text, id text)
+          cross join lateral (
+            select kind, id, embedded_hash, content_hash, embedded_at from embeddings
+            where kind = k.kind and id = k.id
+          ) e`)
+      );
+    }
+    for (let n = 0; n < ownerKeys.length; n += 500) {
+      const keys = JSON.stringify(ownerKeys.slice(n, n + 500));
+      rows.window_states.push(
+        ...(await sql`
+          select w.kind, w.owner_key,
+            (extract(epoch from w.written_at) * 1000000)::float8 as written_at_us
+          from json_to_recordset(${keys}::json) k(kind text, owner_key text)
+          cross join lateral (
+            select kind, owner_key, written_at from embedding_window_states
+            where kind = k.kind and owner_key = k.owner_key
+          ) w`)
+      );
+    }
+  } finally {
+    await sql.close();
+  }
+  writeFileSync(out, canonical(rows));
+  console.log(
+    `rollback rows: ${lines.length} lines; ${rows.embeddings.length} of ${embeddings.size} embeddings rows and ${rows.window_states.length} window states of ${owners.size} keys read`
+  );
+  return 0;
+}
+
+/** One path's rollbacks in one phase: its lines, the rows they name and those committed later. */
+export interface RollbackPathCount {
+  path: string;
+  lines: number;
+  /** Distinct rows its lines name; null for claim, whose lines name none. */
+  rows: number | null;
+  /**
+   * Its rows committed after the last of their lines in the phase: an embeddings row embedded at
+   * its content (embedded_hash = content_hash) later, or for window-final the owner's window state
+   * written later. Null for claim, and where no read of the rows is there.
+   */
+  committed: number | null;
+}
+
+/** The analysis' table of the server's statement-timeout rollbacks (statement_rollbacks). */
+export interface StatementRollbacks {
+  message: string;
+  /** When rollback-rows read the rows, or null where the run read none. */
+  rows_read_at: string | null;
+  phases: Record<string, RollbackPathCount[]>;
+}
+
+/**
+ * rollbackTable counts, for each phase and each path of ROLLBACK_PATHS (and any other path a line
+ * names), the rollback lines whose time falls in the phase, the rows they name, and the rows of
+ * them that committed after their phase's last line of each (rollbackRows, read at the run's end).
+ */
+export function rollbackTable(
+  lines: RollbackLine[],
+  rows: RollbackRows | null,
+  phases: { name: string; from_us: number; to_us: number }[]
+): Record<string, RollbackPathCount[]> {
+  const paths = [...new Set([...ROLLBACK_PATHS, ...lines.map((line) => line.path)])];
+  const table: Record<string, RollbackPathCount[]> = {};
+  for (const phase of phases) {
+    const inPhase = lines.filter((line) => line.at_us >= phase.from_us && line.at_us < phase.to_us);
+    table[phase.name] = paths.map((path) => {
+      const ofPath = inPhase.filter((line) => line.path === path);
+      if (path === "claim") return { path, lines: ofPath.length, rows: null, committed: null };
+      const last = new Map<string, RollbackLine>();
+      for (const line of ofPath) {
+        const key = JSON.stringify([line.kind, line.id]);
+        if ((last.get(key)?.at_us ?? Number.NEGATIVE_INFINITY) <= line.at_us) last.set(key, line);
+      }
+      const committed = [...last.values()].filter((line) =>
+        path === "window-final"
+          ? (rows?.window_states ?? []).some(
+              (state) =>
+                state.owner_key === line.id &&
+                (!WINDOW_STATE_KINDS.includes(line.kind) || state.kind === line.kind) &&
+                state.written_at_us > line.at_us
+            )
+          : (rows?.embeddings ?? []).some(
+              (row) =>
+                row.kind === line.kind &&
+                row.id === line.id &&
+                row.matched &&
+                (row.embedded_at_us ?? Number.NEGATIVE_INFINITY) > line.at_us
+            )
+      );
+      return {
+        path,
+        lines: ofPath.length,
+        rows: last.size,
+        committed: rows === null ? null : committed.length,
+      };
+    });
+  }
+  return table;
 }
 
 /**
@@ -9543,6 +10641,8 @@ function answerProblems(record: WaitRecord, expected?: ExpectedAnswer): string[]
  */
 function waitProblems(record: WaitRecord, plan: LockPlan, readOnly = false): string[] {
   const problems = [...record.failures];
+  if (record.id === "counts-reconcile")
+    problems.push(...reconcileProblems(record.reconcile ?? null, record.mode));
   const planned = plan.sites.find((site) => site.id === record.id);
   if (record.reached === null) {
     problems.push(
@@ -9577,7 +10677,11 @@ function waitProblems(record: WaitRecord, plan: LockPlan, readOnly = false): str
     problems.push(`its work did not complete: ${record.completion?.detail ?? "nothing was read"}`);
   }
   if (record.mode === "hold") {
-    if (planned?.contention !== undefined && record.contention_drive === null) {
+    if (
+      planned?.contention !== undefined &&
+      record.contention_drive === null &&
+      !(record.id === "shutdown-cursor" && record.waiters.length === 0)
+    ) {
       problems.push("the plan's contention drive did not run");
     }
     if (record.contention_drive !== null) {
@@ -9624,8 +10728,12 @@ interface ContentionVerdict {
 }
 
 /** Every hold/contention attempt, including retries, remains evidence of regressions. */
+function allWaitAttempts(record: WaitRecord): WaitRecord[] {
+  return [...(record.paused_attempts ?? []).flatMap(allWaitAttempts), record];
+}
+
 function allWaitDrives(record: WaitRecord): WaitRecord[] {
-  return [...(record.paused_attempts ?? []), record].flatMap((attempt) => [
+  return allWaitAttempts(record).flatMap((attempt) => [
     attempt,
     ...(attempt.contention_drive === null ? [] : [attempt.contention_drive]),
   ]);
@@ -9685,6 +10793,20 @@ function contentionVerdict(
   const requests = evidence.requests.filter(
     (request) => held !== undefined && request.last_us >= held.t_us
   );
+  if (record.shutdown !== undefined && record.mode === "hold") {
+    const released = record.marks.find((mark) => mark.what === "released");
+    const asked = requests.filter(
+      (request) => released !== undefined && request.first_us <= released.t_us
+    );
+    problems.push(...shutdownProblems(record.shutdown));
+    return {
+      verdict: problems.length > 0 ? null : asked.length === 0 ? "no-wait" : "waited",
+      pairs: [],
+      samples: evidence.samples,
+      max_gap_ms: evidence.max_gap_ms,
+      problems,
+    };
+  }
   if (record.holder.lock === "cursor") {
     const released = record.marks.find((mark) => mark.what === "released");
     const asked = requests.filter(
@@ -9707,79 +10829,84 @@ function contentionVerdict(
   }
   if (requests.length === 0)
     problems.push("no read of pg_locks saw a lock request the holder blocked");
-  // A read-only site (readTable): its protected operation is a read, so the waiting backend's
-  // protected SELECT, the relation lock request on the table it reads that the holder's lock kept
-  // standing (driveSite's read trap), takes the protected write's place (Verification v11). The
-  // pair is the request and that read, of the same backend-session. Its held read transaction
-  // must write nothing, even after the external read trap has let it through.
+  // A read-only site (readTable): its protected operation is a read, so the waiting invocation's
+  // protected SELECT takes the protected write's place (Verification v11). Its read transaction is
+  // the waiting one, already holding the table's lock before the wait, or one seen granted the
+  // table's lock after the release, in the waiting transaction or a later one of the same backend,
+  // with the table's SELECT as its statement before the invocation ended; either is followed to
+  // its end. A read too short for pg_locks' reads is the SELECT's own line in the statement log
+  // after the release, under the same terms (loggedReadTies). No lock request of the drive's own
+  // may queue on the table, and the held read transaction must write nothing.
   if (readTable !== undefined) {
-    const reads = requests.filter(
-      (request) =>
-        request.locktype === "relation" &&
-        request.relation === readTable &&
-        isProtectedSelect(request.query, readTable) &&
-        typeof request.query_start_us === "number" &&
-        request.query_start_us >= (record.answer?.sent_us ?? Number.POSITIVE_INFINITY)
-    );
-    // Ownership alone proves no SELECT. The drive must see it after release in this same
-    // backend-session, with the waiting transaction's unchanged start and granted relation lock.
-    const owned = record.read_witness?.held_mode === undefined ? null : record.read_witness;
-    const ended = owned?.activity?.at(-1);
+    const witness = record.read_witness ?? null;
+    const ended = witness?.activity?.at(-1);
     const releasedUs = record.marks.find((mark) => mark.what === "released")?.t_us ?? Infinity;
+    // A resumed process and a boot answer before their work: the proof's completion ends them.
+    const endUs =
+      record.request.method === "RESUME" || record.request.method === "BOOT"
+        ? (record.completion?.t_us ?? Number.NEGATIVE_INFINITY)
+        : (record.answer?.end_us ?? Number.NEGATIVE_INFINITY);
+    const followed =
+      witness !== null &&
+      witness.pid !== null &&
+      witness.vxid !== null &&
+      witness.seen_us !== null &&
+      typeof witness.xact_start_us === "number" &&
+      typeof witness.ended_us === "number" &&
+      ended !== undefined &&
+      ended.t_us === witness.ended_us &&
+      (ended.xact_start_us !== witness.xact_start_us ||
+        ended.backend_start_us !== witness.backend_start_us ||
+        (ended.vxid !== "" && ended.vxid !== witness.vxid));
+    const logged = witness?.statement_log?.witness ?? null;
     const pairs: ContentionPair[] = [];
     for (const request of requests) {
       if (request.locktype !== "advisory") continue;
-      const read = reads.find(
-        (candidate) =>
-          typeof request.backend_start_us === "number" &&
-          candidate.pid === request.pid &&
-          candidate.backend_start_us === request.backend_start_us &&
-          candidate.first_us >= request.first_us
-      );
-      if (read !== undefined) {
+      if (followed && witness !== null) {
+        const [backend, local] = (witness.vxid ?? "").split("/");
+        const [requestBackend, requestLocal] = request.vxid.split("/");
+        const transaction =
+          witness.held_mode !== undefined
+            ? witness.vxid === request.vxid
+            : backend === requestBackend &&
+              Number(local) >= Number(requestLocal) &&
+              (witness.seen_us ?? Number.POSITIVE_INFINITY) <= endUs;
+        if (
+          transaction &&
+          witness.pid === request.pid &&
+          witness.backend_start_us === request.backend_start_us &&
+          (witness.activity ?? []).some(
+            (row) =>
+              row.pid === request.pid &&
+              row.backend_start_us === request.backend_start_us &&
+              row.xact_start_us === witness.xact_start_us &&
+              row.vxid === witness.vxid &&
+              typeof row.mode === "string" &&
+              row.t_us >= releasedUs &&
+              row.t_us < (witness.ended_us ?? 0) &&
+              isProtectedSelect(row.query, readTable) &&
+              (row.query_start_us ?? 0) >= request.last_us
+          )
+        ) {
+          pairs.push({
+            pid: request.pid,
+            request_vxid: request.vxid,
+            request_first_seen: isoOf(request.first_us),
+            write_vxid: witness.vxid ?? "",
+            write_at: isoOf(witness.seen_us ?? 0),
+            relation: `${readTable} (${witness.held_mode === undefined ? "read after the wait" : `${witness.held_mode} held before the wait`})`,
+          });
+          continue;
+        }
+      }
+      if (logged !== null && loggedReadTies(logged, request, releasedUs, endUs)) {
         pairs.push({
           pid: request.pid,
           request_vxid: request.vxid,
           request_first_seen: isoOf(request.first_us),
-          write_vxid: read.vxid,
-          write_at: isoOf(read.first_us),
-          relation: `${readTable} (read)`,
-        });
-      } else if (
-        owned !== null &&
-        owned.pid === request.pid &&
-        typeof owned.backend_start_us === "number" &&
-        owned.backend_start_us === request.backend_start_us &&
-        owned.seen_us !== null &&
-        owned.vxid === request.vxid &&
-        typeof owned.xact_start_us === "number" &&
-        owned.ended_us !== null &&
-        owned.ended_us !== undefined &&
-        ended !== undefined &&
-        ended.t_us === owned.ended_us &&
-        (ended.xact_start_us !== owned.xact_start_us ||
-          ended.backend_start_us !== owned.backend_start_us ||
-          (ended.vxid !== "" && ended.vxid !== owned.vxid)) &&
-        (owned.activity ?? []).some(
-          (row) =>
-            row.pid === request.pid &&
-            row.backend_start_us === request.backend_start_us &&
-            row.xact_start_us === owned.xact_start_us &&
-            row.vxid === request.vxid &&
-            typeof row.mode === "string" &&
-            row.t_us >= releasedUs &&
-            row.t_us < (owned.ended_us ?? 0) &&
-            isProtectedSelect(row.query, readTable) &&
-            (row.query_start_us ?? 0) >= request.last_us
-        )
-      ) {
-        pairs.push({
-          pid: request.pid,
-          request_vxid: request.vxid,
-          request_first_seen: isoOf(request.first_us),
-          write_vxid: owned.vxid ?? "",
-          write_at: isoOf(owned.seen_us),
-          relation: `${readTable} (${owned.held_mode} held before the wait)`,
+          write_vxid: logged.vxid,
+          write_at: isoOf(logged.at_ms * 1000),
+          relation: `${readTable} (read after the wait, its statement log line)`,
         });
       }
     }
@@ -9788,12 +10915,16 @@ function contentionVerdict(
       pairs.length < requests.filter((request) => request.locktype === "advisory").length
     ) {
       problems.push(
-        `no read of pg_locks saw a waiting backend's protected SELECT on ${readTable} after its request`
+        `no read of pg_locks saw a waiting backend's protected SELECT on ${readTable} after its request, nor did the statement log`
       );
     }
-    if (pairs.some((pair) => pair.request_vxid === "" || pair.write_vxid === "")) {
-      problems.push("a waiting request or its protected SELECT has no virtualtransaction");
-    }
+    const queued = [
+      ...new Set(
+        (witness?.table_waits ?? []).filter((wait) => wait.holder).map((wait) => wait.mode)
+      ),
+    ];
+    if (queued.length > 0)
+      problems.push(`the drive's holder queued a ${queued.join(", ")} request on ${readTable}`);
     // The capture watches the same backend-session through completion. A later transaction
     // may write; the protected read transaction itself may not.
     for (const pair of readOnly ? pairs : []) {
@@ -9842,24 +10973,28 @@ function contentionVerdict(
         ? request.locktype === "transactionid"
           ? claimed
           : undefined
-        : isRowLock(record.holder.lock)
-          ? // A held row's protected write is the call's first committed write of that row at or
-            // after the request, whichever connection made it: a request is a wait for the
-            // holder's transaction or for the row's tuple lock (WaitRecord.row_lock).
-            request.locktype === "transactionid" || request.locktype === "tuple"
-            ? record.row_lock?.rows.find((row) => row.at_us >= request.first_us)
-            : undefined
-          : (evidence.writes.find(
+        : record.owner_row !== undefined && record.owner_row !== null
+          ? evidence.writes.find(
               (candidate) =>
-                candidate.pid === request.pid &&
-                candidate.backend_start_us === request.backend_start_us &&
-                underKey(request, candidate)
-            ) ??
-            // The call waited on one connection and wrote on another (a try that rolled back and
-            // waited, then began again on the connection the pool handed it), the key its own.
-            evidence.writes.find(
-              (candidate) => candidate.pid !== request.pid && underKey(request, candidate)
-            ));
+                candidate.at_us >= request.first_us &&
+                candidate.advisory.some((key) =>
+                  record.owner_row?.advisory.every((value, index) => value === key[index])
+                )
+            )
+          : isRowLock(record.holder.lock)
+            ? // A held row's protected write can run on another connection after a rolled-back try.
+              request.locktype === "transactionid" || request.locktype === "tuple"
+              ? record.row_lock?.rows.find((row) => row.at_us >= request.first_us)
+              : undefined
+            : (evidence.writes.find(
+                (candidate) =>
+                  candidate.pid === request.pid &&
+                  candidate.backend_start_us === request.backend_start_us &&
+                  underKey(request, candidate)
+              ) ??
+              evidence.writes.find(
+                (candidate) => candidate.pid !== request.pid && underKey(request, candidate)
+              ));
     if (write !== undefined) {
       pairs.push({
         pid: request.pid,
@@ -9886,6 +11021,12 @@ function contentionVerdict(
         ? "shared"
         : "separate";
   return { verdict, pairs, samples: evidence.samples, max_gap_ms: evidence.max_gap_ms, problems };
+}
+
+export function readWitnessMissing(record: WaitRecord, table: string): boolean {
+  return contentionVerdict(record, table).problems.some((problem) =>
+    problem.startsWith("no read of pg_locks saw a waiting backend's protected SELECT")
+  );
 }
 
 /** Only the named table's actual SELECT can witness a protected read. */
@@ -10196,6 +11337,7 @@ export function siteBounds(plan: LockPlan): Record<string, number> {
 async function runLockWaits(flags: Flags): Promise<number> {
   refuseUnknown(flags, [
     "--url",
+    "--arm",
     "--token-env",
     "--database-env",
     "--stats-env",
@@ -10220,6 +11362,8 @@ async function runLockWaits(flags: Flags): Promise<number> {
   const listenerUrl = optional(flags, "--listener-url")?.replace(/\/+$/, "");
   const natsUrl = optional(flags, "--nats-url");
   const listenerIdentity = optional(flags, "--listener-token-file");
+  const arm = optional(flags, "--arm") ?? "head";
+  if (arm !== "base" && arm !== "head") throw new InputError("--arm must be base or head");
   // The whole phase's bound, checked before each site and raced against the site in flight: a
   // site a node's storage or a held lock keeps past it ends the phase with a named failure, and
   // every site already driven keeps its record. The default is four hours; a bound hit is a
@@ -10289,6 +11433,7 @@ async function runLockWaits(flags: Flags): Promise<number> {
     const named: { name: string }[] = await watch`select current_database() as name`;
     const file: LockWaitsFile = {
       version: LOCK_WAITS_VERSION,
+      arm,
       plan,
       database: named[0]?.name ?? "",
       started_us: nowMicros(),
@@ -10412,6 +11557,11 @@ async function runLockWaits(flags: Flags): Promise<number> {
           break;
         }
         const site = SITES.find((candidate) => candidate.id === id) as Site;
+        if (arm === "base" && site.baseAbsent !== undefined) {
+          file.not_applicable = [...(file.not_applicable ?? []), { id, reason: site.baseAbsent }];
+          console.log(`${isoOf(nowMicros())} not applicable ${id}: ${site.baseAbsent}`);
+          continue;
+        }
         const siteLimitS = siteBoundS(plan, site);
         console.log(
           `${isoOf(nowMicros())} start ${id} (site ${index + 1} of ${plan.sites.length}; attempt bound ${siteLimitS} s, phase bound ${Math.round(phaseLeftMs() / 1000)} s left)`
@@ -10453,11 +11603,16 @@ async function runLockWaits(flags: Flags): Promise<number> {
         // A site whose drive past 5 s ends in a refusal is driven again, its holder letting go
         // before the site's own deadline, so the waiting call succeeds (Site.contention).
         // All samplers' actual shared-pause rule selects retries, including a contention gap
-        // at most 100 ms that joins another sampler's wide gap. Every attempt remains evidence.
+        // at most 100 ms that joins another sampler's wide gap, and so does a read-only site's
+        // protected read that was not seen or not tied to its waiting request. Every attempt
+        // remains evidence.
         const drive = async (): Promise<WaitRecord> => {
           const record = await driveSite(phase, site, "hold");
-          // A bound that stopped the hold drive leaves the contention drive unstarted.
-          if (site.contention !== undefined && stoppedSite === null)
+          if (
+            site.contention !== undefined &&
+            stoppedSite === null &&
+            !(site.id === "shutdown-cursor" && record.waiters.length === 0)
+          )
             record.contention_drive = await driveSite(phase, site, "contention");
           return record;
         };
@@ -10543,11 +11698,19 @@ async function runLockWaits(flags: Flags): Promise<number> {
         }
         let record = first;
         let bounded: { bound: string; atS: number } | null = null;
-        while (paused.length < DRIVE_AGAINS && (await gapped(record))) {
+        const againReason = async (record: WaitRecord): Promise<string | null> =>
+          (await gapped(record))
+            ? "its drive has a proved node pause or a sampler coverage gap over 100 ms"
+            : site.readWitness !== undefined && readWitnessMissing(record, site.readWitness)
+              ? `its protected read of ${site.readWitness} was not seen tied to its waiting request`
+              : null;
+        for (
+          let reason = await againReason(record);
+          paused.length < DRIVE_AGAINS && reason !== null;
+          reason = await againReason(record)
+        ) {
           paused.push(record);
-          console.log(
-            `${isoOf(nowMicros())} again ${id}: its drive has a proved node pause or a sampler coverage gap over 100 ms; earlier evidence is retained`
-          );
+          console.log(`${isoOf(nowMicros())} again ${id}: ${reason}; earlier evidence is retained`);
           const again = await withinBounds(attempt(), drive());
           if ("bound" in again) {
             bounded = again;
@@ -10656,6 +11819,33 @@ interface SiteResources {
   cleanups: (() => void | Promise<void>)[];
 }
 
+/** Waits until an issue's ordinary document settlement, indexing and windowing are finished. */
+async function awaitQuietOwner(
+  phase: Phase,
+  key: string,
+  record: Pick<WaitRecord, "setup">
+): Promise<void> {
+  const by = performance.now() + phase.plan.boot_reach_limit_s * 1000;
+  while (true) {
+    const rows: { ready: boolean }[] = await phase.watch`
+      select not exists(
+        select 1 from artifacts a join document_block_versions b on b.artifact_id=a.id
+        where a.issue_key=${key} and (b.version is null or b.windows_owed_at is not null))
+      and not exists(
+        select 1 from doc_settlements_pending p join artifacts a on a.id=p.artifact_id
+        where a.issue_key=${key}) as ready`;
+    if (rows[0]?.ready === true) break;
+    if (performance.now() >= by)
+      throw new Error("the owner's ordinary creation work did not settle before staging");
+    await Bun.sleep(phase.plan.poll_ms);
+  }
+  record.setup.push({
+    name: "quiet-owner",
+    status: 200,
+    detail: "the owner's document creation, settlement and windowing finished before its hold",
+  });
+}
+
 /**
  * setupSite makes, through the API, what site's request needs, each step in turn (SetupName), and
  * fills c.o with what it made. A step answered anything but 2xx throws, naming it.
@@ -10701,7 +11891,42 @@ export async function setupSite(
     return found;
   };
   for (const name of site.setup) {
-    if (name === "issue" || name === "second-issue") {
+    if (name === "owned-project") {
+      c.o.project = ownProjectKey();
+      await send(name, "POST", "/api/v1/projects", "person", {
+        key: c.o.project,
+        name: `Lock wait ${site.id}`,
+      });
+    } else if (name === "quiet-owner") {
+      await awaitQuietOwner(phase, c.o.key ?? "", record);
+    } else if (name === "legacy-process") {
+      const old: { seen_at: string }[] =
+        await phase.stage`select seen_at::text from owner_lock_legacy_mark`;
+      const legacy: { instance: string }[] = await phase.stage`
+        insert into server_processes
+        select (jsonb_populate_record(null::server_processes,
+          to_jsonb(p) || jsonb_build_object(
+            'instance', gen_random_uuid(), 'commit', 'earlier0build', 'owner_lock_protocol', 0,
+            'started_at', clock_timestamp(), 'heartbeat_at', clock_timestamp()))).*
+        from server_processes p where heartbeat_at > clock_timestamp() - interval '20 seconds'
+        limit 1 returning instance::text`;
+      const instance = id(legacy[0]?.instance, name);
+      const stamped: { seen_at: string }[] =
+        await phase.stage`select seen_at::text from owner_lock_legacy_mark`;
+      resources.cleanups.push(async () => {
+        await phase.stage`delete from server_processes where instance = ${instance}::uuid`;
+        if (old[0] === undefined)
+          await phase.stage`delete from owner_lock_legacy_mark where seen_at = ${stamped[0]?.seen_at ?? ""}::timestamptz`;
+        else
+          await phase.stage`update owner_lock_legacy_mark set seen_at = ${old[0].seen_at}::timestamptz
+            where seen_at = ${stamped[0]?.seen_at ?? ""}::timestamptz`;
+      });
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged protocol-0 process ${instance} before the route chooses its owner mode; the owner row models that process's writer`,
+      });
+    } else if (name === "issue" || name === "second-issue" || name === "rebuild-issue") {
       const created = await send(
         name,
         "POST",
@@ -10712,7 +11937,8 @@ export async function setupSite(
           title: `Lock wait ${site.id}${name === "second-issue" ? " (second)" : ""}`,
           spec: lockWaitMarkdown(site.id),
           force: true,
-        })
+        }),
+        name === "rebuild-issue" ? (await auxServer(phase, false)).url : phase.url
       );
       const suffix = name === "second-issue" ? "2" : "";
       c.o[`key${suffix}`] = id(stringMember(created, "key"), name);
@@ -11246,25 +12472,34 @@ export async function setupSite(
       if (!(pid > 0)) throw new Error("the paused room's process named no pid");
       const socket = await openDocumentSocket(base, await signIn(base, c.login), c.o.doc ?? "");
       resources.sockets.push(socket);
-      // Paused only with no transaction of its own open, so nothing it holds stops the writes.
-      const busy = async (): Promise<number> => {
-        const rows: { open: number }[] = await phase.watch`
-          select count(*)::int as open from pg_stat_activity
-          where datname = current_database() and application_name = ${REPLACED_HISTORY_APPLICATION}
-            and (state <> 'idle' or xact_start is not null)`;
-        return rows[0]?.open ?? 0;
+      // Paused only with no transaction of its own open, so nothing it holds stops the writes. A
+      // process the load keeps busy is stopped first and its statements in flight run out: an
+      // autocommit statement's backend goes idle, one inside a transaction stays idle in it, which
+      // a resume and another try answer.
+      const sessions = async (): Promise<{ active: number; open: number }> => {
+        const rows: { active: number; open: number }[] = await phase.watch`
+          select count(*) filter (where state = 'active')::int as active,
+                 count(*) filter (where state <> 'idle' or xact_start is not null)::int as open
+          from pg_stat_activity
+          where datname = current_database() and application_name = ${REPLACED_HISTORY_APPLICATION}`;
+        return rows[0] ?? { active: 0, open: 0 };
       };
       const idleBy = performance.now() + phase.plan.boot_reach_limit_s * 1000;
       for (;;) {
-        if ((await busy()) === 0) {
-          process.kill(pid, "SIGSTOP");
-          resources.paused.push(pid);
-          if ((await busy()) === 0) break;
-          process.kill(pid, "SIGCONT");
-          resources.paused.pop();
+        process.kill(pid, "SIGSTOP");
+        resources.paused.push(pid);
+        // A statement whose answer the stopped process does not read can stay active: 2 s at most.
+        const settledBy = performance.now() + 2000;
+        let now = await sessions();
+        while (now.active > 0 && performance.now() < settledBy) {
+          await Bun.sleep(phase.plan.poll_ms);
+          now = await sessions();
         }
+        if (now.open === 0) break;
+        process.kill(pid, "SIGCONT");
+        resources.paused.pop();
         if (performance.now() >= idleBy)
-          throw new Error("the paused room's process never stood idle");
+          throw new Error("the paused room's process never stood with no transaction open");
         await Bun.sleep(phase.plan.poll_ms);
       }
       c.o.pausedPid = String(pid);
@@ -11551,6 +12786,25 @@ export async function setupSite(
         name,
         status: 200,
         detail: `staged document_block_versions.windows_owed_at for ${c.o.doc} under the holder; the running block-index tick must rewrite its windows`,
+      });
+    } else if (name === "rebuild-room-idle") {
+      const writer = await auxServer(phase, false, c.o.root);
+      const by = performance.now() + phase.plan.complete_limit_s * 1000;
+      for (;;) {
+        const answer = await call(writer.url, "GET", "/api/v1/artifacts/_test/rooms", phase.bearer);
+        const rooms = member(parseJSON(answer.text), "rooms");
+        if (answer.status !== 200 || !Array.isArray(rooms))
+          throw new Error("the rebuild writer did not report its resident rooms");
+        if (!rooms.includes(c.o.doc)) break;
+        if (performance.now() >= by)
+          throw new Error("the rebuild document's room did not leave residency before staging");
+        await Bun.sleep(phase.plan.poll_ms);
+      }
+      record.setup.push({
+        name,
+        status: 200,
+        detail:
+          "the writer reports no resident room of the document before the drive stages its stored history",
       });
     } else if (name === "unloadable-history") {
       // After the spec's stored updates, one update ygo refuses from its clocks (client 7 deletes
@@ -12050,6 +13304,29 @@ export async function setupSite(
         status: 200,
         detail: `staged: lens ${c.o.staleLens} recording another row than the one at its document's address, under the holder, because only a build before this one that makes a new document at a removed one's address leaves it; the block-index tick's stale lens sweep must state it gone`,
       });
+    } else if (name === "stale-coverage-fill") {
+      // A fill recorded a day earlier makes a boot's counts loop recount at once (RunCounts).
+      const staged: { id: boolean }[] = await phase.stage`
+        update search_coverage_filled set done_at = done_at - interval '1 day' returning id`;
+      if (staged.length !== 1) throw new Error("the counts hold no record of their fill");
+      resources.cleanups.push(async () => {
+        await phase.stage`update search_coverage_filled set done_at = done_at + interval '1 day'`;
+      });
+      record.setup.push({
+        name,
+        status: 200,
+        detail: "staged search_coverage_filled.done_at a day earlier",
+      });
+    } else if (name === "staged-window-part") {
+      await phase.stage`
+        insert into search_coverage_window_parts (kind, part, model, matched, dead, items)
+        values ('document_block', 0, 'short-transactions', false, false, 1)`;
+      record.setup.push({
+        name,
+        status: 200,
+        detail:
+          "staged one document_block part 0 ledger row under the holder; the recount's repair deletes it",
+      });
     } else if (name === "staged-coverage-delta") {
       // Under the hold: a delta of nothing (0 items) on a class the counts already hold, as a
       // counting trigger appends one, so the fold that takes the counts lock after the release
@@ -12063,6 +13340,16 @@ export async function setupSite(
         name,
         status: 200,
         detail: `staged search_coverage_deltas ${c.o.coverageDelta}, 0 items on a class the counts hold, under the holder`,
+      });
+    } else if (name === "restart-search-fill") {
+      await phase.stage`
+        update search_items_fill set kind = 'message', id = coalesce((select max(id::text) from messages), ''),
+          done = false, completed_at = null`;
+      record.setup.push({
+        name,
+        status: 200,
+        detail:
+          "staged the fill at the end of its final kind, as a stopped fill leaves its cursor; only its final batch remains",
       });
     } else if (name === "rename-pair") {
       // The other project's default repository written through the API under a name of the
@@ -12162,7 +13449,7 @@ export async function setupSite(
         key: c.o.project,
         name: `Lock wait ${site.id}`,
       });
-      const issue = async (title: string, spec: string, parent?: string) =>
+      const issue = async (title: string, spec: string, parent?: string, url?: string) =>
         await send(
           name,
           "POST",
@@ -12174,17 +13461,36 @@ export async function setupSite(
             spec,
             force: true,
             ...(parent === undefined ? {} : { parent }),
-          })
+          }),
+          url
         );
       c.o.root = id(
         stringMember(await issue("The root of the lock wait", "# The Spec\n\nThe root.\n"), "key"),
         name
       );
-      // The settlement carry's child holds a block ask, whose answer the drive sends.
+      c.o.specRoots = c.o.root;
+      if (site.id === "settlement-moved-root") {
+        // The second root the drive moves the child under while the settlement waits for its owner.
+        c.o.movedRoot = id(
+          stringMember(
+            await issue("The second root of the lock wait", "# The Spec\n\nThe second root.\n"),
+            "key"
+          ),
+          name
+        );
+        c.o.specRoots = `${c.o.root},${c.o.movedRoot}`;
+      }
+      // The settlement carries' child holds a block ask, whose answer the drive sends. A rebuild's
+      // and the reopen's child is written on the spec process alone: a room the measured server
+      // warmed would leave the person's rebuild refused DOCUMENT_LIVE for up to two minutes, and
+      // would hold the reopen's document resident past its staged update.
       const child = await issue(
         "A covered spec",
-        site.id === "settlement-carry" ? SPEC_ASK_TEXT : SPEC_TREE_TEXT,
-        c.o.root
+        SPEC_ASK_SITES.includes(site.id) ? SPEC_ASK_TEXT : SPEC_TREE_TEXT,
+        c.o.root,
+        site.id === "spec-terms-rebuild" || site.id === "reopen-carry"
+          ? (await auxServer(phase, false, c.o.root)).url
+          : undefined
       );
       c.o.key = id(stringMember(child, "key"), name);
       c.o.doc = id(stringMember(child, "primary_artifact_id"), name);
@@ -12200,7 +13506,7 @@ export async function setupSite(
       }
     } else if (name === "approved-spec") {
       // The person's approval of the covered spec's first version, which a new version carries.
-      const spec = await auxServer(phase, false, c.o.root ?? "");
+      const spec = await auxServer(phase, false, c.o.specRoots ?? "");
       await send(
         name,
         "POST",
@@ -12209,6 +13515,10 @@ export async function setupSite(
         { state: "approved" },
         spec.url
       );
+      const approved: { version: number | null }[] = await phase.watch`
+        select max(version)::int as version from artifact_reviews
+        where artifact_id = ${c.o.doc}::uuid and state = 'approved'`;
+      c.o.approvedVersion = String(approved[0]?.version ?? 0);
     } else if (name === "carry-ask") {
       // The covered spec's block ask, which its settlement opened, and the newest version the
       // person approved, past which the answer's settled version must carry the approval.
@@ -12235,6 +13545,172 @@ export async function setupSite(
         name,
         status: 200,
         detail: `the covered spec's block ask ${c.o.ask} is open and the person approved version ${c.o.approvedVersion}`,
+      });
+    } else if (name === "moved-root") {
+      // Before the hold: the staging session takes the spec's issue's owner, the answer's
+      // settlement reads its hold on the pool, the first root's lock of the list of terms, and
+      // waits for that owner (dispatch-settlement, the settlement's name under the test hooks).
+      // Staging then moves the issue under the second root, as a reparent leaves it, so the
+      // settlement's transaction finds another root than its hold holds.
+      const stagePid = phase.sessions.find((session) => session.role === "stage")?.pid ?? 0;
+      const owner = `issue:${c.o.key}`;
+      await phase.stage`select pg_advisory_lock(${OWNER_LOCK_NAMESPACE}::int, hashtext(${owner}::text))`;
+      c.o.stagedOwner = owner;
+      resources.cleanups.push(async () => {
+        if (c.o.stagedOwner)
+          await phase.stage`select pg_advisory_unlock(${OWNER_LOCK_NAMESPACE}::int, hashtext(${owner}::text))`;
+      });
+      const by = performance.now() + phase.plan.reach_limit_s * 1000;
+      for (;;) {
+        const rows: { queued: boolean }[] = await phase.watch`
+          select exists(select 1 from pg_stat_activity a
+                        where a.datname = current_database()
+                          and a.application_name = ${SETTLEMENT_APPLICATION}
+                          and ${stagePid}::int = any(pg_blocking_pids(a.pid))) as queued`;
+        if (rows[0]?.queued === true) break;
+        if (performance.now() >= by)
+          throw new Error(
+            "the answer's settlement did not wait for the owner the staging session holds"
+          );
+        await Bun.sleep(phase.plan.poll_ms);
+      }
+      const moved: { key: string }[] = await phase.stage`
+        update issues set parent_key = ${c.o.movedRoot ?? ""}
+        where key = ${c.o.key ?? ""} and parent_key = ${c.o.root ?? ""}
+        returning key`;
+      if (moved.length !== 1)
+        throw new Error("the covered spec's issue was not under the first root");
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: ${c.o.key}'s parent moved from ${c.o.root} to ${c.o.movedRoot} while the staging session held its owner and the answer's settlement waited for it, because only a move between the settlement's read of its hold and its transaction's try leaves the hold on another root than the transaction reads`,
+      });
+    } else if (name === "release-owner") {
+      // Under the holder: the staging session lets go of the owner moved-root took, so the
+      // settlement goes on to its transaction.
+      const freed: { freed: boolean }[] =
+        await phase.stage`select pg_advisory_unlock(${OWNER_LOCK_NAMESPACE}::int, hashtext(${c.o.stagedOwner ?? ""}::text)) as freed`;
+      if (freed[0]?.freed !== true)
+        throw new Error("the staging session did not hold the owner it was to let go of");
+      c.o.stagedOwner = "";
+      record.setup.push({
+        name,
+        status: 200,
+        detail:
+          "the staging session let go of the issue's owner once the holder held the second root's lock",
+      });
+    } else if (name === "closed-browser-spec") {
+      // A person's browser on the spec server adds a paragraph to the approved covered spec,
+      // which settles into a version the approval does not carry; then the browser leaves and
+      // the issue closes on the spec server, so the document's room can leave residency
+      // (rebuild-room-idle) before restored-update stages the browser's deletion of the paragraph.
+      const spec = await auxServer(phase, false, c.o.specRoots ?? "");
+      const browser = await openDocumentSocket(
+        spec.url,
+        await signIn(spec.url, c.login),
+        c.o.doc ?? ""
+      );
+      resources.sockets.push(browser);
+      const paragraph = `A browser paragraph the closed issue's edit takes out ${crypto.randomUUID()}.`;
+      const client = crypto.getRandomValues(new Uint32Array(1))[0] || 1;
+      await browser.send(browserParagraphUpdate(paragraph, client));
+      const approved = c.o.approvedVersion ?? "0";
+      const changedBy = performance.now() + phase.plan.complete_limit_s * 1000;
+      for (;;) {
+        const rows: { changed: number | null }[] = await phase.watch`
+          select (select max(v.number) from artifact_versions v
+                  where v.artifact_id = ${c.o.doc}::uuid and position(${paragraph} in v.markdown) > 0)::int
+                 as changed
+          where not exists (select 1 from doc_settlements_pending where artifact_id = ${c.o.doc}::uuid)
+            and not exists (select 1 from artifact_reviews where artifact_id = ${c.o.doc}::uuid
+                              and state = 'approved' and version > ${approved}::int)`;
+        const changed = rows[0]?.changed ?? null;
+        if (changed !== null) {
+          c.o.changedVersion = String(changed);
+          break;
+        }
+        if (performance.now() >= changedBy)
+          throw new Error(
+            "the browser's paragraph did not settle into a version the approval does not carry"
+          );
+        await Bun.sleep(phase.plan.poll_ms);
+      }
+      browser.close();
+      await send(
+        name,
+        "PATCH",
+        `/api/v1/issues/${c.o.key}`,
+        "agent",
+        withActor(c, { status: "done" }),
+        spec.url
+      );
+      c.o.browserClient = String(client);
+      c.o.browserParagraphLength = String(paragraph.length);
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `the browser's paragraph settled as version ${c.o.changedVersion}, the approval still at version ${approved}; the browser left and the issue closed`,
+      });
+    } else if (name === "restored-update") {
+      // Staged: the browser's deletion of its paragraph in doc_updates, and the document owing its
+      // settlement a minute and more (doc_settlements_pending), as the browser's room would have
+      // left them had it taken the deletion with the issue closed, which a closed issue's room
+      // does not (linux2878-drives5-reopen-head2-9rplp), and had the close's own settlement not
+      // saved a deletion sent before it while the issue was open, which it does
+      // (linux2878-drives5-reopen-head3-p74sp). The server's settlement resumption
+      // (docs.resumeOwedSettlements, rows a minute old) arms that settlement, which saves the
+      // approved text again on the closed issue, carrying nothing (versionWrite.closedIssue), as
+      // api/held_carry_openers_test.go's newCarriedRestore leaves its spec.
+      const update = Buffer.from(
+        browserDeleteUpdate(Number(c.o.browserClient), Number(c.o.browserParagraphLength))
+      ).toString("hex");
+      const staged: { version: string | null }[] = await phase.stage`
+        with stored as (
+          insert into doc_updates (artifact_id, version, update, content_changed)
+          select ${c.o.doc}::uuid, coalesce(max(version), 0) + 1, decode(${update}, 'hex'), true
+          from doc_updates where artifact_id = ${c.o.doc}::uuid
+          returning version),
+        owed as (
+          insert into doc_settlements_pending (artifact_id, marked_at)
+          values (${c.o.doc}::uuid, now() - interval '2 minutes')
+          on conflict (artifact_id) do update set marked_at = excluded.marked_at
+          returning artifact_id)
+        select (select version::text from stored) as version
+        where exists (select 1 from owed)`;
+      const storedVersion = id(staged[0]?.version, name);
+      const approved = c.o.approvedVersion ?? "0";
+      const restoredBy = performance.now() + phase.plan.complete_limit_s * 1000;
+      let last = "no version past the browser's paragraph";
+      for (;;) {
+        const rows: { latest: number; restored: boolean; carried: boolean }[] = await phase.watch`
+          select v.number::int as latest, v.markdown = a.markdown as restored,
+                 exists (select 1 from artifact_reviews r where r.artifact_id = v.artifact_id
+                           and r.state = 'approved' and r.version > ${approved}::int) as carried
+          from artifact_versions v
+          join artifact_versions a on a.artifact_id = v.artifact_id and a.number = ${approved}::int
+          where v.artifact_id = ${c.o.doc}::uuid and v.number > ${c.o.changedVersion}::int
+            and exists (select 1 from issues where key = ${c.o.key} and closed_at is not null)
+            and not exists (select 1 from doc_settlements_pending where artifact_id = ${c.o.doc}::uuid)
+          order by v.number desc limit 1`;
+        const latest = rows[0];
+        if (latest?.carried === true)
+          throw new Error(`the approval was carried to version ${latest.latest} before the reopen`);
+        if (latest?.restored === true) {
+          c.o.closedVersion = String(latest.latest);
+          break;
+        }
+        if (latest !== undefined)
+          last = `version ${latest.latest}, whose text is not the approved one`;
+        if (performance.now() >= restoredBy)
+          throw new Error(
+            `the closed issue's settlement saved no version holding the approved text, carrying nothing: ${last}`
+          );
+        await Bun.sleep(phase.plan.poll_ms);
+      }
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: the browser's deletion of its paragraph as doc_updates version ${storedVersion} of ${c.o.doc}, and its settlement owed for two minutes, because a closed issue's room takes no browser update and the close saves one sent before it; the settlement resumption saved it on the closed issue as version ${c.o.closedVersion}, the approved version ${approved}'s text, carrying nothing`,
       });
     } else if (name === "legion-project") {
       // A project of the drive's own, whose Legion setting no other process writes or reads, and
@@ -12275,31 +13751,49 @@ export async function setupSite(
       const event = crypto.randomUUID();
       c.o.stateValue = `${phase.url}/legion-state-${event}`;
       c.o.publishSubject = `notifications.legion.${c.o.project?.toLowerCase()}.state`;
-      c.o.publishBody = JSON.stringify({
-        event_id: event,
-        source: "agent",
-        source_event_id: event,
-        topic: c.o.publishSubject,
-        dedupe_key: `legion-outbox:${event}`,
-        issued_at: Date.now(),
-        payload_summary: `${c.o.project} state 2`,
-        trace_id: event,
-        payload: JSON.stringify({
-          project: c.o.project,
-          run: position.run,
-          stateId: position.state_id,
-          firstSeq: 2,
-          seq: 2,
-          at: new Date().toISOString(),
-          events: [
-            { seq: 2, kind: "boot", schemaVersion: 1, settings: { dispatch_url: c.o.stateValue } },
-          ],
-        }),
-      });
+      c.o.stateRun = position.run;
+      c.o.stateId = position.state_id;
+      c.o.publishBody = legionStateEnvelope(c, event, 2, c.o.stateValue);
       record.setup.push({
         name,
         status: 200,
         detail: `whole read committed at sequence 1; prepared unique state envelope ${event} on ${c.o.publishSubject}, changing dispatch_url to ${c.o.stateValue}; the holder takes its lock before publication`,
+      });
+    } else if (name === "legion-read-in-flight") {
+      // The project's setting moved to the stand-in daemon's held address: the write's wake makes
+      // the starting read of it once due, a minute after the setup's read began at the most, on
+      // the project's runner, and the stand-in answers it only as the site ends, so the read stays
+      // in flight through the drive. The burst's envelopes follow the store at sequence 1.
+      const daemon = resources.daemons.at(-1);
+      if (daemon === undefined) throw new Error("the drive has no stand-in Legion daemon");
+      const intake = await intakeServer(phase);
+      await send(
+        name,
+        "PUT",
+        `/api/v2/projects/${c.o.project}/legion/daemon`,
+        "agent",
+        withActor(c, { state_url: daemon.heldUrl }),
+        intake.url
+      );
+      const limitS = phase.plan.complete_limit_s;
+      const asked = await Promise.race([
+        daemon.heldAsked.then(() => true),
+        Bun.sleep(limitS * 1000).then(() => false),
+      ]);
+      if (!asked)
+        throw new Error(`the intake made no whole read of the held address within ${limitS} s`);
+      const free: { free: boolean }[] = await phase.watch`
+        select read_holder is null as free from legion_event_cursors where project = ${c.o.project}`;
+      if (free[0]?.free !== true)
+        throw new Error("the project's cursor named a holder of its read before the burst");
+      const bodies = Array.from({ length: LEGION_CROWDED_BURST }, (_, index) =>
+        legionStateEnvelope(c, crypto.randomUUID(), index + 2, c.o.stateValue ?? "")
+      );
+      c.o.publishBodies = JSON.stringify(bodies);
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `the setting names the stand-in's held address ${daemon.heldUrl}, whose whole read is in flight on the project's runner, unanswered, and the cursor names no holder of a read; prepared ${LEGION_CROWDED_BURST} state envelopes at sequences 2 to ${LEGION_CROWDED_BURST + 1} on ${c.o.publishSubject}, of which the runner keeps stateMaxWaiting waiting`,
       });
     } else if (name === "window-approved-pull") {
       // An open pull request of INTAKE_REPO, approved at its head by an account that can write
@@ -12347,10 +13841,140 @@ export async function setupSite(
         DISPATCH_MERGE_WINDOW_WORKER_URL: WINDOW_WORKER_URL,
         PGAPPNAME: WINDOW_APPLICATION,
       });
+      const waitedMs = await awaitUnservedReconcilePeriod(phase);
       record.setup.push({
         name,
         status: 200,
-        detail: `staged: the merge window's owed read of ${INTAKE_REPO}#${number}, which no head row answers, as an issue's PATCH of its link writes it on a server with DISPATCH_MERGE_WINDOW_REPOS (delivery.Attributor.QueueLinkedReads), because the server the phase drives runs no merge window and a server that does makes its complete pass at its boot, before any write of its own`,
+        detail: `staged: the merge window's owed read of ${INTAKE_REPO}#${number}, which no head row answers, as an issue's PATCH of its link writes it on a server with DISPATCH_MERGE_WINDOW_REPOS (delivery.Attributor.QueueLinkedReads), because the server the phase drives runs no merge window and a server that does makes its complete pass at its boot, before any write of its own; waited ${waitedMs} ms for a reconcile period no process has served, because only a complete pass parks (readLinkedHeads) and a boot runs one only in such a period`,
+      });
+    } else if (
+      name === "window-facts-row" ||
+      name === "window-checks-row" ||
+      name === "window-group-row"
+    ) {
+      // A pull request of INTAKE_REPO with the merge window row its next review, checks
+      // settlement or merge group writes, staged as the intake writes it, and that event's
+      // envelope, which an intake that records the window's facts takes (recordWindowFields).
+      await intakeServer(phase, true);
+      const number = 100000 + ((crypto.getRandomValues(new Uint32Array(1))[0] ?? 1) % 100000000);
+      const head = Array.from(crypto.getRandomValues(new Uint8Array(20)), (byte) =>
+        byte.toString(16).padStart(2, "0")
+      ).join("");
+      const pull = `notifications.github.${INTAKE_OWNER}.${INTAKE_NAME}.pr.${number}`;
+      c.o.delivery = `short-transactions-${crypto.randomUUID()}`;
+      c.o.windowPull = String(number);
+      c.o.windowHead = head;
+      let payload: Record<string, unknown>;
+      if (name === "window-facts-row") {
+        await phase.stage`
+          insert into pull_request_window_facts (repo, number, head_sha)
+          values (${INTAKE_REPO}, ${number}, ${head})`;
+        c.o.windowRow = JSON.stringify([INTAKE_REPO, String(number)]);
+        c.o.publishSubject = `${pull}.review`;
+        payload = {
+          kind: "review",
+          action: "submitted",
+          repo: INTAKE_REPO,
+          number: String(number),
+          head_sha: head,
+          author: INTAKE_AUTHOR,
+          review_id: String(number),
+          state: "approved",
+          commit_id: head,
+          submitted_at: new Date().toISOString(),
+        };
+      } else if (name === "window-checks-row") {
+        await phase.stage`
+          insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks)
+          values (${INTAKE_REPO}, ${number}, ${head}, '{}'::jsonb, '{}')`;
+        c.o.windowRow = JSON.stringify([INTAKE_REPO, String(number), head]);
+        c.o.publishSubject = `${pull}.checks`;
+        payload = {
+          kind: "checks",
+          repo: INTAKE_REPO,
+          number: String(number),
+          sha: head,
+          // A run the staged checks do not hold makes the settlement newer (reduceWindowChecks).
+          generation: 1,
+          check_runs: [{ name: "lint", id: 1, conclusion: "failure" }],
+          failed: { count: 1, checks: ["lint"] },
+        };
+      } else {
+        await phase.stage`
+          insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha)
+          values (${INTAKE_REPO}, ${head}, '', ${INTAKE_BASE_SHA})`;
+        c.o.windowRow = JSON.stringify([INTAKE_REPO, head]);
+        c.o.windowGroupRef = `gh-readonly-queue/main/pr-${number}-${head}`;
+        c.o.publishSubject = `notifications.github.${INTAKE_OWNER}.${INTAKE_NAME}.merge_group`;
+        payload = {
+          kind: "merge_group",
+          action: "checks_requested",
+          repo: INTAKE_REPO,
+          head_sha: head,
+          head_ref: c.o.windowGroupRef,
+          base_sha: INTAKE_BASE_SHA,
+        };
+      }
+      c.o.publishBody = intakeEnvelope(c.o.delivery, c.o.publishSubject, payload);
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: ${name.slice(0, -4)} row ${c.o.windowRow} as the intake writes it; an intake with DISPATCH_MERGE_WINDOW_REPOS=${INTAKE_REPO} takes the ${String(payload.kind)} envelope published on ${c.o.publishSubject}`,
+      });
+    } else if (name === "window-queued-row") {
+      // A pull request of INTAKE_REPO the window holds as queued, which GitHub's merge queue (the
+      // loopback answers it empty) no longer holds, so a complete pass's queue read
+      // (WindowReconcile.readQueue) writes it unqueued; and the settings of a boot with the window.
+      const intake = await intakeServer(phase);
+      const number = 100000 + ((crypto.getRandomValues(new Uint32Array(1))[0] ?? 1) % 100000000);
+      const head = Array.from(crypto.getRandomValues(new Uint8Array(20)), (byte) =>
+        byte.toString(16).padStart(2, "0")
+      ).join("");
+      await phase.stage`
+        insert into pull_request_window_facts (repo, number, head_sha, queued, queue_head)
+        values (${INTAKE_REPO}, ${number}, ${head}, true, ${head})`;
+      c.o.windowPull = String(number);
+      c.o.windowRow = JSON.stringify([INTAKE_REPO, String(number)]);
+      c.o.windowEnv = JSON.stringify({
+        ...intake.githubEnv,
+        BASELINE_NATS_URL: phase.natsUrl ?? "",
+        DISPATCH_MERGE_WINDOW_REPOS: INTAKE_REPO,
+        DISPATCH_MERGE_WINDOW_WORKER_URL: WINDOW_WORKER_URL,
+        PGAPPNAME: WINDOW_APPLICATION,
+      });
+      const waitedMs = await awaitUnservedReconcilePeriod(phase);
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: ${INTAKE_REPO}#${number} queued at ${head} in the window's facts, as an enqueue writes it, while the loopback GitHub answers an empty merge queue; waited ${waitedMs} ms for a reconcile period no process has served, because a boot runs its complete pass, the one that reads the queue, only in such a period (duty.Exclusive over duty_passes)`,
+      });
+    } else if (name === "merge-bot-judgement-row") {
+      // INTAKE_REPO's judgement marker as an earlier record left it, and the boot's merge bot in
+      // print mode, whose loop records the group the evaluator's first pass judges.
+      await phase.stage`
+        insert into merge_bot_judgements (repo, judgement) values (${INTAKE_REPO}, 0)
+        on conflict (repo) do nothing`;
+      c.o.windowRow = JSON.stringify([INTAKE_REPO]);
+      c.o.windowEnv = JSON.stringify({
+        ...(parseJSON(c.o.windowEnv ?? "{}") as Record<string, string>),
+        DISPATCH_MERGE_BOT_MODES: `${INTAKE_REPO}=print`,
+        DISPATCH_MERGE_BOT_GROUP_SIZES: `${INTAKE_REPO}=4`,
+      });
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: ${INTAKE_REPO}'s judgement marker; the boot's merge bot runs in print mode`,
+      });
+    } else if (name === "merge-bot-outcome-claim") {
+      // No claim of INTAKE_REPO's outcome step within the bot's interval (mergebot.OutcomeInterval,
+      // 7 min), as a repository no bot has claimed lately: an earlier drive's boot may have claimed
+      // it, and a claim inside the interval writes nothing after its wait.
+      const cleared = await phase.stage`
+        delete from merge_bot_outcome_claims where repo = ${INTAKE_REPO} returning repo`;
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: no outcome claim of ${INTAKE_REPO} (${cleared.length} removed), because a claim within the bot's 7-minute interval would leave the boot's claim nothing to write`,
       });
     } else if (name === "legion-setting") {
       // The project's first setting, naming its stand-in daemon, which the held write then moves.
@@ -12379,6 +14003,57 @@ export async function setupSite(
       // document precondition.
       const text = await send(name, "GET", `/api/v1/artifacts/${c.o.doc}/text`, "agent");
       c.o.docToken = id(stringMember(text, "token"), name);
+    } else if (name === "changed-spec") {
+      // A changed text of the approved spec, which leaves the approval stale; the drive's write
+      // restores the approved text and carries the approval to its version.
+      const spec = await auxServer(phase, false, c.o.root ?? "");
+      const token = await send(name, "GET", `/api/v1/artifacts/${c.o.doc}/text`, "agent");
+      const uploaded = await send(
+        name,
+        "POST",
+        `/api/v1/issues/${c.o.key}/artifacts`,
+        "agent",
+        withActor(c, {
+          name: "spec.md",
+          content: "# The Spec\n\nA different design.\n",
+          precondition: { document: id(stringMember(token, "token"), name) },
+        }),
+        spec.url
+      );
+      c.o.changedVersion = String(member(member(uploaded, "version"), "number") ?? "");
+      if (c.o.changedVersion === "") throw new Error("the changed spec's upload named no version");
+    } else if (name === "suggestion-comment") {
+      const spec = await auxServer(phase, false, c.o.root ?? "");
+      const written = await send(
+        name,
+        "POST",
+        `/api/v1/issues/${c.o.key}/comments`,
+        "person",
+        {
+          body: "Restore the approved design.",
+          anchor: { artifact: c.o.doc, quote: "A different design." },
+          suggestion: { replace_with: "The covered design." },
+        },
+        spec.url
+      );
+      c.o.comment = id(stringMember(written, "id"), name);
+    } else if (name === "approval-request") {
+      const spec = await auxServer(phase, false, c.o.root ?? "");
+      const requested = await send(
+        name,
+        "POST",
+        `/api/v1/artifacts/${c.o.doc}/approval-requests`,
+        "agent",
+        withActor(c, {}),
+        spec.url
+      );
+      c.o.ask = id(stringMember(member(requested, "ask"), "id"), name);
+      const ask = await send(name, "GET", `/api/v1/asks/${c.o.ask}`, "person", undefined, spec.url);
+      const read = member(ask, "edited_at") !== undefined ? ask : member(ask, "ask");
+      const editedAt = member(read, "edited_at");
+      if (editedAt !== null && typeof editedAt !== "string")
+        throw new Error(`the approval ask ${c.o.ask} answered no edited_at`);
+      c.o.askEditedAt = JSON.stringify(editedAt);
     } else if (name === "project-block-ask") {
       // A document of the fixture's project holding a block ask, once its settlement opened the
       // ask's row: the ask the close resolves, under the project's copy lock.
@@ -12412,6 +14087,12 @@ export async function setupSite(
           throw new Error("the project document's block ask did not settle open");
         await Bun.sleep(phase.plan.poll_ms);
       }
+    } else if (name === "project-browser") {
+      const cookie = await signIn(phase.url, c.login);
+      resources.sockets.push(
+        await openDocumentSocket(phase.url, cookie, c.o.projectDocument ?? "")
+      );
+      c.o.browserText = `A paragraph whose settlement stamps a block id ${crypto.randomUUID()}.`;
     } else if (name === "project-document") {
       // A document of the fixture's project that no issue holds, once its first version is
       // stored and settled, so the correction is the document's only writer.
@@ -12671,6 +14352,13 @@ export function browserParagraphUpdate(text: string, client: number): Uint8Array
     ...wireString(text),
     0,
   ]);
+}
+
+/** A browser's deletion of the paragraph browserParagraphUpdate(text, client) wrote: no structs
+ *  and one delete range over its element, text type and string. A delete of a settled paragraph
+ *  needs no block-id stamp, so a closing room's settlement can commit it. */
+export function browserDeleteUpdate(client: number, textLength: number): Uint8Array {
+  return Uint8Array.from([0, 1, ...wireUint(client), 1, 0, ...wireUint(textLength + 2)]);
 }
 
 /** A browser connection following loadtest/editors.go. SyncStatus means the room accepted
@@ -12940,14 +14628,16 @@ const SITE_COMMANDS = [
  * runCommand runs `envoy-dispatch <command> <args...>` through the boot script and answers 200
  * only where the command exits 0, with its exit code and the last lines of its log, which it
  * writes as `<name>.log` among the harness's logs: each run under a name of its own, so a later
- * run leaves an earlier one's log whole.
+ * run leaves an earlier one's log whole. specRoots is the command's DISPATCH_SPEC_ROOTS, which the
+ * boot script reads from ST_COMMAND_SPEC_ROOTS.
  */
 function runCommand(
   script: string,
   limitS: number,
   command: string,
   args: string[],
-  name: string
+  name: string,
+  specRoots = ""
 ): BootedServer {
   const startUs = nowMicros();
   if (!SITE_COMMANDS.includes(command)) {
@@ -12963,6 +14653,7 @@ function runCommand(
     };
   }
   const child = Bun.spawn(["bash", script, name, "--command", command, ...args], {
+    env: { ...process.env, ST_COMMAND_SPEC_ROOTS: specRoots },
     stdout: "ignore",
     stderr: "ignore",
   });
@@ -13332,9 +15023,14 @@ function startStandInModel(): StandInModel {
  * with the state a daemon of no issue serves, its settings' dispatch_url and a daemon block of one
  * committed state event, which a whole read records as good, with the settings' observation
  * (legion.fetchWhole, recordObservations), before the state-envelope drives publish sequence 2.
+ * A second port, heldUrl, answers the same read only once the daemon stops, so a whole read of it
+ * stays in flight on the project's runner until the site ends or the read's own RequestTimeout;
+ * heldAsked settles once that read has come.
  */
 interface StandInDaemon {
   url: string;
+  heldUrl: string;
+  heldAsked: Promise<void>;
   stop: () => void;
 }
 
@@ -13360,9 +15056,30 @@ function startStandInDaemon(project: string, dispatchUrl: string): StandInDaemon
       return new Response(state, { headers: { "Content-Type": "application/json" } });
     },
   });
+  const asked = Promise.withResolvers<void>();
+  const stopped = Promise.withResolvers<void>();
+  const held = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    idleTimeout: 0,
+    async fetch(request) {
+      if (request.method !== "GET" || new URL(request.url).pathname !== "/legion/v1/state") {
+        return Response.json({ error: "no such route" }, { status: 404 });
+      }
+      asked.resolve();
+      await stopped.promise;
+      return new Response(state, { headers: { "Content-Type": "application/json" } });
+    },
+  });
   return {
     url: `http://127.0.0.1:${server.port}`,
-    stop: () => server.stop(true),
+    heldUrl: `http://127.0.0.1:${held.port}`,
+    heldAsked: asked.promise,
+    stop: () => {
+      stopped.resolve();
+      server.stop(true);
+      held.stop(true);
+    },
   };
 }
 
@@ -13456,6 +15173,824 @@ export async function runSiteCleanups(
   }
 }
 
+interface ShutdownState {
+  versions: number;
+  version_at: string;
+  pending: boolean;
+}
+
+interface ShutdownInvocation {
+  name: string;
+  started_us: number;
+  ended_us: number;
+  state: ShutdownState;
+}
+
+interface ShutdownRecord {
+  document: string;
+  before: ShutdownState;
+  held_pass: ShutdownInvocation | null;
+  later_pass: ShutdownInvocation | null;
+  further_pass: ShutdownInvocation | null;
+  /** The base's bounded wait, read from the PostgreSQL log of the waiting backend. */
+  bounded?: BoundedShutdown;
+}
+
+interface BoundedShutdown {
+  lock_timeout_lines: string[];
+  aborted_lines: string[];
+  transaction_ms: number | null;
+}
+
+/**
+ * A line of PostgreSQL's log under the recipe's log_line_prefix ('%m [%p] %u@%d %a xid=%x '), or
+ * under a read witness's (WITNESS_LOG_PREFIX), which adds the statement's virtual transaction and
+ * the backend's session.
+ */
+interface StatementLogEntry {
+  at_ms: number;
+  pid: number;
+  app: string;
+  level: string;
+  ended_ms?: number;
+  /** The message with every run of white space made one space, continuation lines included. */
+  text: string;
+  /** %v: the virtual transaction the line was logged in, "" outside one. */
+  vxid?: string;
+  /** %c's first part: the backend's start, in whole seconds since the epoch. */
+  session_start_s?: number;
+}
+
+const STATEMENT_LOG_LINE =
+  /^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}) \S+ \[(\d+)\] \S*@\S* (.*?) ?xid=\d+ (?:vxid=(\S*) session=([0-9a-f]+)\.([0-9a-f]+) )?([A-Z]+):\s+(.*)$/;
+
+function statementLogEntries(log: string): StatementLogEntry[] {
+  const entries: StatementLogEntry[] = [];
+  for (const line of log.split("\n")) {
+    const match = STATEMENT_LOG_LINE.exec(line);
+    const last = entries.at(-1);
+    if (match === null) {
+      if (last !== undefined) last.text = `${last.text} ${line}`.replace(/\s+/g, " ").trim();
+      continue;
+    }
+    const session = match[5] === undefined ? undefined : Number.parseInt(match[5], 16);
+    entries.push({
+      at_ms: Date.parse(`${(match[1] ?? "").replace(" ", "T")}Z`),
+      pid: Number(match[2]),
+      app: match[3] ?? "",
+      level: match[7] ?? "",
+      text: (match[8] ?? "").replace(/\s+/g, " ").trim(),
+      // %c names the backend's pid too; a line whose two pids differ is no session's.
+      ...(session === undefined || Number.parseInt(match[6] ?? "", 16) !== Number(match[2])
+        ? {}
+        : { vxid: match[4] ?? "", session_start_s: session }),
+    });
+  }
+  const active = new Map<number, StatementLogEntry>();
+  for (const entry of entries) {
+    if (loggedStatement(entry) !== null) active.set(entry.pid, entry);
+    else if (entry.level === "LOG" && /^duration: [\d.]+ ms$/.test(entry.text)) {
+      const statement = active.get(entry.pid);
+      if (statement !== undefined) statement.ended_ms = entry.at_ms;
+      active.delete(entry.pid);
+    } else if (entry.level === "ERROR") active.delete(entry.pid);
+  }
+  return entries;
+}
+
+/** The SQL a LOG line of log_statement names, simple or extended protocol, or null. */
+function loggedStatement(entry: StatementLogEntry): string | null {
+  if (entry.level !== "LOG") return null;
+  const match = /^(?:statement|execute [^:]*): (.*)$/.exec(entry.text);
+  return match === null ? null : (match[1] ?? "");
+}
+
+// The final reconciliation's statements (counts.go): its tables taken NOWAIT, then its try of the
+// counts key (countsWork); the counts key's session-level wait (countsHold), which both
+// waitForCountsKey and the groups' recount send; its write (reconcileWindowParts); and the parts'
+// writes it follows (windowPartStatement, rowPartStatement).
+const COUNTS_TABLES =
+  "lock table artifact_versions, embeddings, check_results, handoffs in access share mode nowait";
+const COUNTS_TRY = "pg_try_advisory_xact_lock(hashtext('search-coverage-counts'))";
+const COUNTS_HOLD = "pg_advisory_lock(hashtext('search-coverage-counts'))";
+const COUNTS_RECONCILE_WRITE =
+  "from search_coverage_window_parts group by kind, model, matched, dead";
+const COUNTS_PART_WRITES = [
+  "delete from search_coverage_window_parts where kind = $1::text and part = $2::smallint",
+  "delete from search_coverage_row_parts where kind = $1::text and part = $2::smallint",
+];
+/** A recount repairs every part before it reconciles: 5,440 window and 768 row parts (counts.go:62-64). */
+const COUNTS_RECOUNT_PARTS = 6208;
+
+interface ReconcileLogMark {
+  pid: number;
+  at_ms: number;
+  text: string;
+}
+
+export interface ReconcileEvidence {
+  /** The reconcile's try that found the counts key held, the first from the hold on. */
+  busy_try: ReconcileLogMark | null;
+  /** The boot's first counts-key wait after that try: waitForCountsKey's. */
+  wait: ReconcileLogMark | null;
+  /** Whether that wait is the first waiter the samples saw (its pid and query start). */
+  waiter_bound: boolean;
+  /** The wait's lock timeout (55P03), where it was refused. */
+  refusal: ReconcileLogMark | null;
+  /** The first committed reconcile write after the wait, and its commit. */
+  write: ReconcileLogMark | null;
+  write_commit: ReconcileLogMark | null;
+  writes_before_refusal: number;
+  writes_after_release: number;
+  /** Counts-key waits of the boot between the wait and the write: another invocation's. */
+  holds_between_wait_and_write: number;
+  /** Part repairs committed after the refusal (or from the log's start) before the write. */
+  parts_committed_before_write: number;
+  parts_open_at_write: number;
+  /** The boot's other counts-key waits while the holder held: the failed recount's retries. */
+  later_waits: ReconcileLogMark[];
+}
+
+/**
+ * reconcileEvidence reads the boot's statement log (log_statement=all, its sessions alone) for the
+ * counts reconcile's drive. The counts key's wait reads the same whoever sends it, so the wait is
+ * bound to the reconcile by order: the first counts-key wait of the boot after the reconcile's try
+ * found the key held, which the samples' first waiter must be. The write is the reconcile's
+ * statement, committed, and the parts it follows are the commits of their repairs before it.
+ */
+export function reconcileEvidence(
+  log: string,
+  application: string,
+  marks: { held_ms: number; released_ms: number },
+  waiter: { pid: number; query_start_us?: number | null } | undefined
+): ReconcileEvidence {
+  const all = statementLogEntries(log);
+  const boot = new Set(all.filter((entry) => entry.app === application).map(({ pid }) => pid));
+  const entries = all.filter((entry) => boot.has(entry.pid));
+  const sql = entries.map(loggedStatement);
+  const mark = (index: number): ReconcileLogMark | null => {
+    const entry = entries[index];
+    return entry === undefined ? null : { pid: entry.pid, at_ms: entry.at_ms, text: entry.text };
+  };
+  // The next statement or error of index's backend after it.
+  const next = (index: number): number =>
+    entries.findIndex(
+      (entry, at) =>
+        at > index &&
+        entry.pid === entries[index]?.pid &&
+        (sql[at] !== null || entry.level === "ERROR")
+    );
+  const previous = (index: number): number =>
+    entries.findLastIndex(
+      (entry, at) => at < index && entry.pid === entries[index]?.pid && sql[at] !== null
+    );
+  const busy = sql.findIndex(
+    (statement, index) =>
+      statement?.includes(COUNTS_TRY) === true &&
+      (entries[index]?.at_ms ?? 0) >= Math.floor(marks.held_ms) &&
+      sql[previous(index)]?.includes(COUNTS_TABLES) === true &&
+      sql[next(index)] === "rollback"
+  );
+  const wait =
+    busy < 0
+      ? -1
+      : sql.findIndex((statement, index) => index > busy && statement?.includes(COUNTS_HOLD));
+  const waitEntry = entries[wait];
+  const after = wait < 0 ? -1 : next(wait);
+  const refusal =
+    entries[after]?.level === "ERROR" &&
+    entries[after]?.text.includes("canceling statement due to lock timeout")
+      ? after
+      : -1;
+  const committed = sql.flatMap((statement, index) => {
+    if (statement?.includes(COUNTS_RECONCILE_WRITE) !== true) return [];
+    let end = next(index);
+    while (end >= 0 && sql[end] !== null && !["commit", "rollback"].includes(sql[end] ?? ""))
+      end = next(end);
+    return sql[end] === "commit" && entries[end]?.ended_ms !== undefined
+      ? [{ index, commit: end }]
+      : [];
+  });
+  const write = committed.find(({ index }) => wait >= 0 && index > wait);
+  let partsCommitted = 0;
+  const open = new Set<number>();
+  if (write !== undefined) {
+    for (let index = Math.max(refusal, 0); index < write.index; index++) {
+      const entry = entries[index];
+      const statement = sql[index];
+      if (entry === undefined || statement === null || statement === undefined) continue;
+      if (COUNTS_PART_WRITES.some((part) => statement.includes(part))) open.add(entry.pid);
+      else if (
+        open.has(entry.pid) &&
+        statement === "commit" &&
+        entry.ended_ms !== undefined &&
+        entry.ended_ms <= (entries[write.index]?.at_ms ?? 0)
+      ) {
+        open.delete(entry.pid);
+        partsCommitted++;
+      } else if (statement === "rollback") open.delete(entry.pid);
+    }
+  }
+  const holds = (from: number, to: number) =>
+    sql.flatMap((statement, index) =>
+      index > from && index < to && statement?.includes(COUNTS_HOLD) ? [index] : []
+    );
+  return {
+    busy_try: mark(busy),
+    wait: mark(wait),
+    waiter_bound:
+      waitEntry !== undefined &&
+      waiter !== undefined &&
+      waiter.pid === waitEntry.pid &&
+      typeof waiter.query_start_us === "number" &&
+      Math.abs(waiter.query_start_us / 1000 - waitEntry.at_ms) <= 50,
+    refusal: mark(refusal),
+    write: write === undefined ? null : mark(write.index),
+    write_commit: write === undefined ? null : mark(write.commit),
+    writes_before_refusal:
+      refusal < 0
+        ? 0
+        : sql.filter(
+            (statement, index) =>
+              index > busy && index < refusal && statement?.includes(COUNTS_RECONCILE_WRITE)
+          ).length,
+    writes_after_release: committed.filter(
+      ({ index }) => (entries[index]?.at_ms ?? 0) >= Math.floor(marks.released_ms)
+    ).length,
+    holds_between_wait_and_write: write === undefined ? 0 : holds(wait, write.index).length,
+    parts_committed_before_write: partsCommitted,
+    parts_open_at_write: open.size,
+    later_waits: holds(wait, entries.length)
+      .filter((index) => (entries[index]?.at_ms ?? 0) < marks.released_ms)
+      .flatMap((index) => mark(index) ?? []),
+  };
+}
+
+/** reconcileProblems is why a counts reconcile drive's statement log does not show its mode's outcome. */
+export function reconcileProblems(
+  evidence: ReconcileEvidence | null,
+  mode: WaitRecord["mode"]
+): string[] {
+  if (evidence === null) return ["the reconcile drive recorded no statement-log evidence"];
+  const problems: string[] = [];
+  if (evidence.busy_try === null)
+    problems.push("no reconcile try found the counts key held after the hold");
+  if (evidence.wait === null)
+    problems.push("no counts-key wait of the boot followed the reconcile's held try");
+  else if (!evidence.waiter_bound)
+    problems.push(
+      "the first waiter the samples saw is not the reconcile's counts-key wait after its held try"
+    );
+  if (evidence.write === null || evidence.write_commit === null)
+    problems.push("no committed reconcile write followed its wait");
+  if (evidence.writes_after_release !== 1)
+    problems.push(
+      `${evidence.writes_after_release} committed reconcile writes after the release, not one`
+    );
+  if (evidence.parts_open_at_write > 0)
+    problems.push(
+      `${evidence.parts_open_at_write} part repairs were open at the reconcile's write`
+    );
+  if (evidence.parts_committed_before_write !== COUNTS_RECOUNT_PARTS)
+    problems.push(
+      `${evidence.parts_committed_before_write} part repairs committed before the reconcile's write, not the recount's ${COUNTS_RECOUNT_PARTS}`
+    );
+  if (mode === "hold") {
+    if (evidence.refusal === null || evidence.wait === null)
+      problems.push("the held reconcile's wait logged no lock timeout (55P03)");
+    else if (evidence.refusal.at_ms - evidence.wait.at_ms > LONG_US / 1000)
+      problems.push("the held reconcile's wait lasted past 5 s");
+    if (evidence.writes_before_refusal > 0)
+      problems.push("the held reconcile wrote before its wait was refused");
+    if (
+      evidence.write !== null &&
+      evidence.refusal !== null &&
+      evidence.write.at_ms < evidence.refusal.at_ms
+    )
+      problems.push("the reconcile's write came before its refusal");
+  } else {
+    if (evidence.refusal !== null)
+      problems.push("the reconcile's wait was refused though the holder let go inside its bound");
+    if (evidence.holds_between_wait_and_write > 0)
+      problems.push(
+        "another counts-key wait came between the reconcile's wait and its write, so the write is another invocation's"
+      );
+  }
+  return problems;
+}
+
+/**
+ * openStatementLog grants the boot's role log_statement, which the boot sets for its own sessions
+ * (PGOPTIONS) and which a role that is no superuser may set only once granted, and notes where
+ * PostgreSQL's log stands, through the administrative login, the one that may read it. It answers
+ * the read of what the log gained since; the grant goes when the drive's resources are released.
+ */
+async function openStatementLog(
+  phase: Phase,
+  cleanups: SiteResources["cleanups"]
+): Promise<() => Promise<string>> {
+  const roles: { role: string; log_statement: boolean; log_duration: boolean }[] =
+    await phase.watch`
+    select current_user as role,
+      has_parameter_privilege(current_user, 'log_statement', 'SET') as log_statement,
+      has_parameter_privilege(current_user, 'log_duration', 'SET') as log_duration`;
+  const role = roles[0];
+  if (role === undefined) throw new Error("the watch could not read its role");
+  const parameters = (["log_statement", "log_duration"] as const).filter((name) => !role[name]);
+  if (parameters.length > 0) {
+    const quoted = `"${role.role.replaceAll('"', '""')}"`;
+    await phase.stage.unsafe(`grant set on parameter ${parameters.join(", ")} to ${quoted}`);
+    cleanups.push(async () => {
+      await phase.stage.unsafe(`revoke set on parameter ${parameters.join(", ")} from ${quoted}`);
+    });
+  }
+  const logs: { path: string | null; bytes: number | null }[] = await phase.stage`
+    select pg_current_logfile() as path,
+      (pg_stat_file(pg_current_logfile())).size::float8 as bytes`;
+  const start = logs[0];
+  if (!start?.path || start.bytes === null)
+    throw new Error("the drive needs the PostgreSQL collector's log");
+  const { path, bytes } = start;
+  return async () => {
+    const read: { text: string }[] = await phase.stage`
+      select pg_read_file(${path}, ${bytes}::bigint, (pg_stat_file(${path})).size - ${bytes}::bigint) as text`;
+    return read[0]?.text ?? "";
+  };
+}
+
+/**
+ * The log_line_prefix a read witness's statement log is written under: postgres-start's, then the
+ * statement's virtual transaction (%v) and the backend's session (%c, its start in hexadecimal
+ * seconds and its pid in hexadecimal), which bind a line to one transaction of one backend.
+ */
+export const WITNESS_LOG_PREFIX = "%m [%p] %u@%d %a xid=%x vxid=%v session=%c ";
+
+/** A waiting backend's protected SELECT, as its own line of the statement log names it. */
+export interface StatementLogWitness {
+  pid: number;
+  session_start_s: number;
+  vxid: string;
+  at_ms: number;
+  statement: string;
+}
+
+/** What a read of the statement log found: how many of its lines carried WITNESS_LOG_PREFIX. */
+export interface StatementLogRead {
+  prefixed_lines: number;
+  witness: StatementLogWitness | null;
+}
+
+/**
+ * loggedReadTies is whether a logged SELECT is the waiting request's own read after the release:
+ * the same pid and backend start (%c holds it in whole seconds), a virtual transaction of the same
+ * backend no older than the request's, and a start at or after both the release and the request's
+ * last sighting, and at or before the invocation's end, all in the log's whole milliseconds.
+ */
+export function loggedReadTies(
+  logged: StatementLogWitness,
+  request: { pid: number; backend_start_us: number | null; vxid: string; last_us: number },
+  releasedUs: number,
+  endUs: number
+): boolean {
+  const [backend, local] = logged.vxid.split("/");
+  const [requestBackend, requestLocal] = request.vxid.split("/");
+  return (
+    logged.pid === request.pid &&
+    request.backend_start_us !== null &&
+    logged.session_start_s === Math.floor(request.backend_start_us / 1_000_000) &&
+    backend !== undefined &&
+    backend === requestBackend &&
+    Number(local) >= Number(requestLocal) &&
+    logged.at_ms >= Math.floor(releasedUs / 1000) &&
+    logged.at_ms >= Math.floor(request.last_us / 1000) &&
+    logged.at_ms <= Math.ceil(endUs / 1000)
+  );
+}
+
+/**
+ * statementLogWitness finds in log, read under WITNESS_LOG_PREFIX, the first SELECT of table that
+ * a waiter sent after the release in its own virtual transaction or a later one of its backend
+ * (loggedReadTies, with no end yet: the verdict bounds it by the invocation's end).
+ */
+export function statementLogWitness(
+  log: string,
+  waiters: Pick<Waiter, "pid" | "backend_start_us" | "vxid" | "last_us">[],
+  table: string,
+  releasedUs: number
+): StatementLogRead {
+  const entries = statementLogEntries(log).filter(
+    (entry) => entry.vxid !== undefined && entry.session_start_s !== undefined
+  );
+  for (const entry of entries) {
+    const statement = loggedStatement(entry);
+    if (statement === null || !isProtectedSelect(statement, table)) continue;
+    const logged: StatementLogWitness = {
+      pid: entry.pid,
+      session_start_s: entry.session_start_s ?? 0,
+      vxid: entry.vxid ?? "",
+      at_ms: entry.at_ms,
+      statement: statement.slice(0, 500),
+    };
+    if (waiters.some((waiter) => loggedReadTies(logged, waiter, releasedUs, Infinity)))
+      return { prefixed_lines: entries.length, witness: logged };
+  }
+  return { prefixed_lines: entries.length, witness: null };
+}
+
+/** A read witness's statement log: what PostgreSQL's log gained since it opened, and its close. */
+interface WitnessLog {
+  read: () => Promise<string>;
+  close: () => Promise<void>;
+}
+
+/**
+ * openWitnessLog has PostgreSQL log every statement of every session under WITNESS_LOG_PREFIX
+ * (ALTER SYSTEM of log_statement and log_line_prefix and a reload, through the administrative
+ * login, which may read the log), once the reload has reached the staging session, and notes where
+ * the log stands then. Neither the settings nor the reload takes a lock. Its close puts both
+ * settings back as they stood, in postgresql.auto.conf or not, and reloads; the site's cleanups
+ * close it too.
+ */
+async function openWitnessLog(
+  phase: Phase,
+  cleanups: SiteResources["cleanups"]
+): Promise<WitnessLog> {
+  const before: { name: string; setting: string; sourcefile: string | null }[] = await phase.stage`
+    select name, setting, sourcefile from pg_settings
+    where name in ('log_statement', 'log_line_prefix')`;
+  const literal = (value: string) => `'${value.replaceAll("'", "''")}'`;
+  const reload = async () => {
+    const requestedUs = nowMicros();
+    await phase.stage`select pg_reload_conf()`;
+    const loadedBy = performance.now() + 10_000;
+    for (;;) {
+      const loaded: { loaded: boolean }[] = await phase.stage`
+        select pg_conf_load_time() >= to_timestamp(${requestedUs / 1_000_000}) as loaded`;
+      if (loaded[0]?.loaded) return;
+      if (performance.now() >= loadedBy)
+        throw new Error("PostgreSQL did not load its configuration within 10 s of a reload");
+      await Bun.sleep(20);
+    }
+  };
+  let open = true;
+  const close = async () => {
+    if (!open) return;
+    open = false;
+    for (const { name, setting, sourcefile } of before) {
+      await phase.stage.unsafe(
+        sourcefile?.endsWith("postgresql.auto.conf")
+          ? `alter system set ${name} = ${literal(setting)}`
+          : `alter system reset ${name}`
+      );
+    }
+    await reload();
+  };
+  cleanups.push(close);
+  await phase.stage.unsafe("alter system set log_statement = 'all'");
+  await phase.stage.unsafe(`alter system set log_line_prefix = ${literal(WITNESS_LOG_PREFIX)}`);
+  await reload();
+  const logs: { path: string | null; bytes: number | null }[] = await phase.stage`
+    select pg_current_logfile() as path,
+      (pg_stat_file(pg_current_logfile())).size::float8 as bytes`;
+  const start = logs[0];
+  if (!start?.path || start.bytes === null)
+    throw new Error("the read witness needs the PostgreSQL collector's log");
+  const { path, bytes } = start;
+  const read = async () => {
+    const rows: { text: string; current: string | null }[] = await phase.stage`
+      select pg_read_file(${path}, ${bytes}::bigint, (pg_stat_file(${path})).size - ${bytes}::bigint) as text,
+        pg_current_logfile() as current`;
+    const first = rows[0];
+    if (first?.current === null || first?.current === undefined || first.current === path)
+      return first?.text ?? "";
+    // The collector moved to a new file since the open: the rest of the old one, then the new.
+    const next: { text: string }[] = await phase.stage`
+      select pg_read_file(${first.current}) as text`;
+    return `${first.text}${next[0]?.text ?? ""}`;
+  };
+  return { read, close };
+}
+
+/**
+ * boundedShutdownEvidence reads pid's lines of a PostgreSQL log: its 55P03 lock timeout, the
+ * transaction around it from begin to its end, and any 25P02 lines. At 31c9b42d the undo batch is
+ * prepared inside the aborted transaction, so a 25P02 and a full rollback follow the timeout.
+ */
+export function boundedShutdownEvidence(text: string, pid: number): BoundedShutdown {
+  const lines = text.split("\n").filter((line) => line.includes(`[${pid}]`));
+  const at = (line: string) => Date.parse(`${line.slice(0, 23).replace(" ", "T")}Z`);
+  const timeout = lines.findIndex((line) =>
+    line.includes("canceling statement due to lock timeout")
+  );
+  let begin = -1;
+  for (let index = timeout - 1; index >= 0 && begin < 0; index--) {
+    if (/statement: begin\b/.test(lines[index] ?? "")) begin = index;
+  }
+  const end =
+    timeout < 0
+      ? -1
+      : lines.findIndex(
+          (line, index) => index > timeout && /statement: (rollback|commit)\s*$/.test(line)
+        );
+  const first = lines[begin];
+  const last = lines[end];
+  return {
+    lock_timeout_lines: timeout < 0 ? [] : [lines[timeout] ?? ""],
+    aborted_lines: lines.filter((line) => line.includes("current transaction is aborted")),
+    transaction_ms: first === undefined || last === undefined ? null : at(last) - at(first),
+  };
+}
+
+export function shutdownProblems(record: ShutdownRecord): string[] {
+  const problems: string[] = [];
+  const held = record.held_pass;
+  if (held === null || !held.state.pending)
+    problems.push("the held shutdown left no settlement owed");
+  if (
+    held !== null &&
+    (held.state.versions !== record.before.versions ||
+      held.state.version_at !== record.before.version_at)
+  )
+    problems.push("a pass wrote a version during the held shutdown");
+  const later = record.later_pass;
+  if (later === null || later.state.pending || later.state.versions !== record.before.versions + 1)
+    problems.push("the later boot did not settle exactly one new version");
+  const further = record.further_pass;
+  if (
+    further === null ||
+    later === null ||
+    JSON.stringify(further.state) !== JSON.stringify(later.state)
+  )
+    problems.push("after the further pass the settlement's recorded state changed");
+  const bounded = record.bounded;
+  if (bounded !== undefined) {
+    if (bounded.lock_timeout_lines.length === 0)
+      problems.push("the bounded cursor wait logged no lock timeout (55P03)");
+    if (bounded.transaction_ms === null || bounded.transaction_ms > LONG_US / 1000)
+      problems.push(
+        "a transaction of the shutdown settlement stayed open past 5 s or logged no end"
+      );
+  }
+  return problems;
+}
+
+async function shutdownState(watch: SQL, document: string): Promise<ShutdownState> {
+  const rows: ShutdownState[] = await watch`
+    select count(*)::int as versions, coalesce(max(v.created_at)::text, '') as version_at,
+      exists(select 1 from doc_settlements_pending where artifact_id = ${document}::uuid) as pending
+    from artifact_versions v where v.artifact_id = ${document}::uuid`;
+  const state = rows[0];
+  if (state === undefined) throw new Error("the shutdown document's state was not read");
+  return state;
+}
+
+async function driveShutdown(
+  phase: Phase,
+  site: Site,
+  mode: WaitRecord["mode"]
+): Promise<WaitRecord> {
+  const record: WaitRecord = {
+    id: site.id,
+    site: site.site,
+    mode,
+    holder: { lock: "room", statement: HOLDS.room.take, args: [], vxid: "" },
+    setup: [],
+    request: { method: "STOP", path: "shutdown", as: "agent" },
+    marks: [],
+    reached: null,
+    held_ms: null,
+    cursor_calls: null,
+    waiters: [],
+    polls: 0,
+    answer: null,
+    completion: null,
+    failures: [],
+    contention: null,
+    contention_drive: null,
+  };
+  const mark = (what: string): Mark => {
+    const at = { what, t_us: nowMicros(), mono_ms: performance.now() };
+    record.marks.push(at);
+    return at;
+  };
+  const servers: BootedServer[] = [];
+  const sockets: SiteResources["sockets"] = [];
+  let sampler: ContentionSampler | null = null;
+  let held = false;
+  try {
+    if (phase.bootScript === undefined) throw new Error("no --boot-script drives Shutdown");
+    const c: SiteContext = { ...phase.context, o: {} };
+    const created = await call(
+      phase.url,
+      "POST",
+      "/api/v1/issues",
+      phase.bearer,
+      withActor(c, {
+        project: c.project,
+        title: `Shutdown cursor ${crypto.randomUUID()}`,
+        spec: "# Shutdown cursor\n\nA stored version.\n",
+        force: true,
+      })
+    );
+    if (created.status !== 201)
+      throw new Error(`the shutdown issue answered ${created.status}: ${created.text}`);
+    const document = stringMember(parseJSON(created.text), "primary_artifact_id") ?? "";
+    const paragraph = `A shutdown settlement deletes this paragraph ${crypto.randomUUID()}.`;
+    const client = crypto.getRandomValues(new Uint32Array(1))[0] || 1;
+    const stamped = await openDocumentSocket(phase.url, await signIn(phase.url, c.login), document);
+    sockets.push(stamped);
+    await stamped.send(browserParagraphUpdate(paragraph, client));
+    const readyBy = performance.now() + phase.plan.complete_limit_s * 1000;
+    for (;;) {
+      const rows: { ready: boolean }[] = await phase.watch`
+        select exists(select 1 from artifact_versions where artifact_id = ${document}::uuid
+          and position(${paragraph} in markdown) > 0)
+          and not exists(select 1 from doc_settlements_pending where artifact_id = ${document}::uuid)
+          as ready`;
+      if (rows[0]?.ready === true) break;
+      if (performance.now() >= readyBy)
+        throw new Error("the shutdown paragraph was not stamped and settled before its deletion");
+      await Bun.sleep(phase.plan.poll_ms);
+    }
+    stamped.close();
+    const before: { updates: number }[] = await phase.watch`
+      select count(*)::int as updates from doc_updates where artifact_id = ${document}::uuid`;
+    const name = `boot-shutdown-cursor-${mode}`;
+    const server = bootServer(
+      phase.bootScript,
+      name,
+      {
+        DISPATCH_TEST_HOOKS: "1",
+        DISPATCH_TEST_SETTLE_DELAY: "24h",
+        PGAPPNAME: "short-transactions-shutdown",
+        PGOPTIONS: "-c log_statement=all",
+      },
+      phase.plan.boot_reach_limit_s
+    );
+    servers.push(server);
+    const boot = await server.answer;
+    if (boot.status !== 200) throw new Error(`the shutdown process did not boot: ${boot.error}`);
+    const base = stringMember(parseJSON(boot.text), "address") ?? "";
+    const socket = await openDocumentSocket(base, await signIn(base, c.login), document);
+    sockets.push(socket);
+    await socket.send(browserDeleteUpdate(client, paragraph.length));
+    const appendedBy = performance.now() + phase.plan.reach_limit_s * 1000;
+    for (;;) {
+      const rows: { ready: boolean }[] = await phase.watch`
+        select (select count(*) from doc_updates where artifact_id = ${document}::uuid) > ${before[0]?.updates ?? 0}
+          and exists(select 1 from doc_settlements_pending where artifact_id = ${document}::uuid) as ready`;
+      if (rows[0]?.ready === true) break;
+      if (performance.now() >= appendedBy)
+        throw new Error("the browser's deletion did not become durable and owed");
+      await Bun.sleep(phase.plan.poll_ms);
+    }
+    const shutdown: ShutdownRecord = {
+      document,
+      before: await shutdownState(phase.watch, document),
+      held_pass: null,
+      later_pass: null,
+      further_pass: null,
+    };
+    record.shutdown = shutdown;
+    record.setup.push({
+      name: "issue",
+      status: 201,
+      detail: `document ${document} owes its durable browser edit on ${name}`,
+    });
+    mark("set up");
+    const holderPid = phase.sessions.find((session) => session.role === "holder")?.pid ?? 0;
+    sampler = await phase.contention.start(holderPid);
+    await phase.holder.unsafe(HOLDS.room.take, [document]);
+    held = true;
+    record.holder.args = [document];
+    const heldAt = mark("held");
+    const logs: { path: string; bytes: number }[] = await phase.watch`
+      select pg_current_logfile() as path,
+        (pg_stat_file(pg_current_logfile())).size::float8 as bytes`;
+    const logStart = logs[0];
+    if (!logStart?.path) throw new Error("the shutdown drive needs the PostgreSQL collector's log");
+    const sent = mark("sent");
+    let stopped = false;
+    const stopping = server.stop().then(() => {
+      stopped = true;
+    });
+    const by = performance.now() + phase.plan.reach_limit_s * 1000;
+    while (record.reached === null && performance.now() < by) {
+      const rows: (Waiter & { t_us: number })[] = await phase.watch`
+        select a.pid, (extract(epoch from a.backend_start)*1000000)::float8 as backend_start_us,
+          (extract(epoch from a.query_start)*1000000)::float8 as query_start_us,
+          l.virtualtransaction as vxid, a.application_name, a.query,
+          a.wait_event_type || ':' || a.wait_event as wait_event,
+          (extract(epoch from clock_timestamp())*1000000)::float8 as t_us
+        from pg_stat_activity a join pg_locks l on l.pid = a.pid
+        where a.application_name in ('short-transactions-shutdown', 'dispatch-settlement')
+          and l.locktype = 'advisory' and not l.granted
+          and ${holderPid}::int = any(pg_blocking_pids(a.pid))`;
+      record.polls++;
+      const row = rows[0];
+      if (row !== undefined) {
+        record.waiters.push({ ...row, first_us: row.t_us, last_us: row.t_us, sightings: 1 });
+        record.reached = { how: "blocked waiter", ...mark("reached") };
+        await sampler.mark();
+      } else if (stopped) {
+        record.reached = { how: "skipped attempt", ...mark("reached") };
+      } else await Bun.sleep(2);
+    }
+    if (record.reached === null)
+      throw new Error("Shutdown neither reached its cursor lock nor ended");
+    if (mode === "hold") {
+      const until = record.reached.mono_ms + phase.plan.hold_after_reached_s * 1000;
+      while (performance.now() < until) await Bun.sleep(10);
+      await stopping;
+      const log = readIfPresent(`${process.env.ST_BOOT_WORK ?? ""}/logs/${name}.log`) ?? "";
+      if (!log.includes("skip shutdown document settlement while cursor lock is held"))
+        throw new Error("the held shutdown logged no refused cursor attempt");
+      shutdown.held_pass = {
+        name,
+        started_us: sent.t_us,
+        ended_us: nowMicros(),
+        state: await shutdownState(phase.watch, document),
+      };
+      const logged: { text: string }[] = await phase.watch`
+        select pg_read_file(${logStart.path}, ${logStart.bytes}::bigint,
+          (pg_stat_file(${logStart.path})).size - ${logStart.bytes}::bigint) as text`;
+      const waiter = record.waiters[0];
+      if (waiter !== undefined)
+        shutdown.bounded = boundedShutdownEvidence(logged[0]?.text ?? "", waiter.pid);
+    }
+    await phase.holder.unsafe(HOLDS.room.free, [document]);
+    held = false;
+    const released = mark("released");
+    record.held_ms = released.mono_ms - heldAt.mono_ms;
+    await stopping;
+    record.answer = { status: 200, sent_us: sent.t_us, end_us: mark("answered").t_us };
+    const settlePass = async (pass: "later" | "further"): Promise<ShutdownInvocation> => {
+      const started = nowMicros();
+      const passName = `boot-shutdown-cursor-${mode}-${pass}`;
+      const fresh = bootServer(
+        phase.bootScript ?? "",
+        passName,
+        { PGAPPNAME: `short-transactions-shutdown-${pass}` },
+        phase.plan.boot_reach_limit_s
+      );
+      servers.push(fresh);
+      const answer = await fresh.answer;
+      if (answer.status !== 200)
+        throw new Error(`the ${pass} process did not boot: ${answer.error}`);
+      const address = stringMember(parseJSON(answer.text), "address") ?? "";
+      const peer = await openDocumentSocket(address, await signIn(address, c.login), document);
+      sockets.push(peer);
+      // A load arms a settlement only for a document that owes one. Five seconds is past the
+      // default 2 s settle delay, so a settlement this further load armed would have committed.
+      if (pass === "further") await Bun.sleep(5000);
+      const completeBy = performance.now() + phase.plan.complete_limit_s * 1000;
+      while ((await shutdownState(phase.watch, document)).pending) {
+        if (performance.now() >= completeBy)
+          throw new Error(`the ${pass} boot did not settle the owed document`);
+        await Bun.sleep(20);
+      }
+      peer.close();
+      await fresh.stop();
+      return {
+        name: passName,
+        started_us: started,
+        ended_us: nowMicros(),
+        state: await shutdownState(phase.watch, document),
+      };
+    };
+    if (mode === "hold") {
+      shutdown.later_pass = await settlePass("later");
+      shutdown.further_pass = await settlePass("further");
+      const problems = shutdownProblems(shutdown);
+      record.completion = {
+        ok: problems.length === 0,
+        detail:
+          problems.join("; ") ||
+          "held shutdown left the settlement owed; later boot committed it once; further boot wrote nothing",
+        t_us: nowMicros(),
+      };
+    } else {
+      const state = await shutdownState(phase.watch, document);
+      record.completion = {
+        ok: !state.pending && state.versions === shutdown.before.versions + 1,
+        detail: "the contended shutdown's own settlement committed its one new version",
+        t_us: nowMicros(),
+      };
+    }
+    mark("completed");
+    record.contention = await sampler.stop();
+    sampler = null;
+  } catch (error) {
+    record.failures.push(`the shutdown drive failed: ${messageOf(error)}`);
+  } finally {
+    if (held) await phase.holder.unsafe(HOLDS.room.free, record.holder.args);
+    for (const socket of sockets) socket.close();
+    for (const server of servers) await server.stop();
+    if (sampler !== null) record.contention = await sampler.stop();
+  }
+  return record;
+}
+
 /**
  * driveSite drives one site: its setup, then the holder takes the site's lock, the real request
  * is sent, and for the cursor the newest event is read once that edit is answered, the event that
@@ -13471,6 +16006,7 @@ export async function runSiteCleanups(
  * completes after the release reads its proof again each second (Site.eventual).
  */
 async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Promise<WaitRecord> {
+  if (site.id === "shutdown-cursor") return driveShutdown(phase, site, mode);
   const { url, plan, holder, watch } = phase;
   const c: SiteContext = { ...phase.context, o: {} };
   const resources: SiteResources = {
@@ -13608,11 +16144,11 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
     let base =
       site.on === "aux"
         ? (await auxServer(phase, site.nats ?? false)).url
-        : site.on === "intake"
-          ? (await intakeServer(phase)).url
+        : site.on === "intake" || site.on === "window-intake"
+          ? (await intakeServer(phase, site.on === "window-intake")).url
           : url;
     if (site.on === "aux") mark("auxiliary server listening");
-    if (site.on === "intake") mark("intake server listening");
+    if (site.on === "intake" || site.on === "window-intake") mark("intake server listening");
     await setupSite(
       phase,
       mode === "contention" && site.contentionSetup !== undefined
@@ -13623,32 +16159,14 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
       resources
     );
     if (site.on === "spec") {
-      base = (await auxServer(phase, false, c.o.root ?? "")).url;
+      base = (await auxServer(phase, false, c.o.specRoots ?? "")).url;
       mark("auxiliary server listening");
     }
     if (site.afterHold !== undefined && c.o.key !== undefined) {
       // Finish ordinary creation work first: its windowing must not stand in for this loop's
       // later wait on the same owner. Only the afterHold stage introduces the debt being tested.
       // A site with no issue of its own has no owner's work to wait for.
-      const by = performance.now() + plan.boot_reach_limit_s * 1000;
-      while (true) {
-        const rows: { ready: boolean }[] = await watch`
-          select not exists(
-            select 1 from artifacts a join document_block_versions b on b.artifact_id=a.id
-            where a.issue_key=${c.o.key} and (b.version is null or b.windows_owed_at is not null))
-          and not exists(
-            select 1 from doc_settlements_pending p join artifacts a on a.id=p.artifact_id
-            where a.issue_key=${c.o.key}) as ready`;
-        if (rows[0]?.ready === true) break;
-        if (performance.now() >= by)
-          throw new Error("the owner's ordinary creation work did not settle before staging");
-        await Bun.sleep(plan.poll_ms);
-      }
-      record.setup.push({
-        name: "quiet-owner",
-        status: 200,
-        detail: "the owner's document creation, settlement and windowing finished before its hold",
-      });
+      await awaitQuietOwner(phase, c.o.key, record);
     }
     mark("set up");
     // The proof's watermarks: what the event log and the graph held before the hold.
@@ -13693,6 +16211,18 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
           plan.boot_reach_limit_s + plan.complete_limit_s
         );
         pending = booted.answer;
+      } else if (request.method === "BROWSER") {
+        const socket = resources.sockets[0];
+        if (socket === undefined) throw new Error("the browser write has no document socket");
+        const startUs = nowMicros();
+        pending = socket
+          .send(
+            browserParagraphUpdate(
+              String(request.body ?? ""),
+              crypto.getRandomValues(new Uint32Array(1))[0] || 1
+            )
+          )
+          .then(() => ({ status: 200, text: "", startUs, endUs: nowMicros() }));
       } else if (request.method === "COMMAND") {
         if (phase.bootScript === undefined) throw new Error("no --boot-script runs the command");
         booted =
@@ -13703,7 +16233,8 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
                 plan.command_complete_limit_s,
                 request.path,
                 request.args ?? [],
-                `command-${site.id}${mode === "contention" ? "-contention" : ""}`
+                `command-${site.id}${mode === "contention" ? "-contention" : ""}`,
+                request.env?.DISPATCH_SPEC_ROOTS ?? ""
               );
         pending = booted.answer;
       } else if (request.method === "RESUME") {
@@ -13723,7 +16254,11 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
         // A GitHub webhook's envelope, published on its subject as Envoy's relay publishes it,
         // which the intake server's durable hands to its intake (intakeServer).
         if (phase.natsUrl === undefined) throw new Error("no --nats-url publishes the delivery");
-        pending = natsPublish(phase.natsUrl, request.path, String(request.body ?? ""));
+        // A burst's envelopes (legion-crowded) are the request's body as an array.
+        const bodies = Array.isArray(request.body)
+          ? request.body.map(String)
+          : [String(request.body ?? "")];
+        pending = natsPublish(phase.natsUrl, request.path, bodies);
       } else {
         pending = call(
           base,
@@ -13747,13 +16282,22 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
         );
       }
     };
+    const statementLog =
+      site.id === "counts-reconcile" ? await openStatementLog(phase, resources.cleanups) : null;
     if (site.send === "first") {
       send();
-      await answered();
-      const status = record.answer?.status ?? 0;
-      if (status < 200 || status >= 300) {
-        throw new Error(`its request answered ${status} before the hold, so it armed nothing`);
+      // A boot's own pass can reach its hold state before the boot answers that it listens.
+      if (site.holdWhen === undefined) {
+        await answered();
+        const status = record.answer?.status ?? 0;
+        if (status < 200 || status >= 300) {
+          throw new Error(`its request answered ${status} before the hold, so it armed nothing`);
+        }
       }
+    }
+    if (site.beforeHold !== undefined) {
+      await setupSite(phase, { ...site, setup: site.beforeHold }, c, record, resources);
+      mark("staged before hold");
     }
     // A gated site's request goes first, and the holder takes the lock once the call the gate
     // names has come to its door; the call goes on once the lock is held. The watermarks are read
@@ -13832,21 +16376,42 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
     } else if (isRowLock(site.lock)) {
       // The row as another writer of it holds it, in a transaction of the holder's own, rolled
       // back at the release (ROW_HOLDS).
-      const { table } = ROW_HOLDS[site.lock];
+      const { table, columns, mode: rowMode } = ROW_HOLDS[site.lock];
       const key = site.key(c);
-      record.holder.statement = `begin; select 1 from ${table} where project = $1 for update`;
-      record.holder.args = [key];
-      record.row_lock = { table, key, rows: [] };
+      const values = site.rowKey?.(c) ?? [key];
+      if (values.length !== columns.length)
+        throw new Error(
+          `${site.id} gives ${values.length} values for ${table}'s ${columns.join(", ")}`
+        );
+      const take = `select 1 from ${table} where ${columns.map((column, index) => `${column} = $${index + 1}`).join(" and ")} for ${rowMode}`;
+      record.holder.statement = `begin; ${take}`;
+      record.holder.args = values;
+      if (site.lock === "owner-row") {
+        const keys: { classid: number; objid: number; objsubid: number }[] = await phase.stage`
+          insert into short_transactions_watched_keys (classid, objid, objsubid)
+          values (${OWNER_LOCK_NAMESPACE}, (hashtext(${`issue:${key}`})::bigint & 4294967295), 2)
+          on conflict (classid, objid, objsubid) do update set objsubid = excluded.objsubid
+          returning classid::float8, objid::float8, objsubid`;
+        const heldKey = keys[0];
+        if (heldKey === undefined) throw new Error("the legacy row has no watched owner key");
+        record.owner_row = { key, advisory: [heldKey.classid, heldKey.objid, heldKey.objsubid] };
+      } else {
+        record.row_lock = {
+          table,
+          key: JSON.stringify(
+            Object.fromEntries(columns.map((column, index) => [column, values[index]]))
+          ),
+          rows: [],
+        };
+      }
       await holder.unsafe("begin");
       release = async () => {
         await holder.unsafe("rollback");
         return true;
       };
-      const rows: unknown[] = await holder.unsafe(
-        `select 1 from ${table} where project = $1 for update`,
-        [key]
-      );
-      if (rows.length !== 1) throw new Error(`${table} holds ${rows.length} rows of ${key}`);
+      const rows: unknown[] = await holder.unsafe(take, values);
+      if (rows.length !== 1)
+        throw new Error(`${table} holds ${rows.length} rows of ${values.join(", ")}`);
       const own: { vxid: string }[] = await holder`
         select coalesce((select virtualxid from pg_locks where pid = pg_backend_pid()
                           and locktype = 'virtualxid' and mode = 'ExclusiveLock' limit 1), '') as vxid`;
@@ -13903,6 +16468,16 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
         if (c.o.lastActorXid === "")
           throw new Error("the committed close left no pending-settlement row");
       } else {
+        if (site.holdWhen !== undefined) {
+          const condition = site.holdWhen(c);
+          const by = performance.now() + reachLimitS(plan, site.id, site.lock) * 1000;
+          while (!(await proofHolds(watch, condition))) {
+            if (performance.now() >= by)
+              throw new Error(`the holder's state never came: ${condition.what}`);
+            await Bun.sleep(10);
+          }
+          mark("hold state");
+        }
         await holder.unsafe(hold.take, args);
       }
     }
@@ -13926,7 +16501,7 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
       };
     }
     if (site.send !== "first" && site.gate === undefined) send();
-    if (site.id === "decisions-restore-issue") {
+    if (site.afterHold?.includes("restore-gate")) {
       // The staged state is owed now, so the third-phase lock passes to the command's backend
       // before any server tick can take it (restore-gate, passRestoreGate).
       let ended = false;
@@ -13987,11 +16562,13 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
     // Every backend waiting now is watched before it is granted, so the write capture records the
     // writes it makes once it holds the lock (startContention).
     await sampler?.mark();
-    // A waiting transaction can already hold the read table's lock, including one acquired
-    // while preparing a batched SELECT. Queueing ACCESS EXCLUSIVE then makes a deadlock with
-    // the holder's advisory lock. Check first and record why no trap was queued.
+    // The protected read is witnessed without a lock of the recipe's on its table, so no session
+    // of the load queues behind the drive: a waiting transaction that already holds the table's
+    // lock is followed from there, and any other waiter's read is found from just before the
+    // release by the relation lock its own read transaction is granted (watchProtectedRead).
     let followingRead: Promise<void> | undefined;
     if (site.readWitness !== undefined) {
+      const table = site.readWitness;
       const pids = `{${[...new Set(record.waiters.map((waiter) => waiter.pid))].join(",")}}`;
       const owned: (ReadActivity & { mode: string })[] = await watch`
         select l.pid, (extract(epoch from a.backend_start) * 1000000)::float8 as backend_start_us,
@@ -13999,7 +16576,7 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
                l.virtualtransaction as vxid, l.mode,
                (extract(epoch from clock_timestamp()) * 1000000)::float8 as t_us
         from pg_locks l join pg_stat_activity a on a.pid = l.pid
-        where l.locktype = 'relation' and l.relation = ${site.readWitness}::regclass
+        where l.locktype = 'relation' and l.relation = ${table}::regclass
           and l.granted and l.pid = any(${pids}::int[])
           and ${holderPid}::int = any(pg_blocking_pids(l.pid))
           and exists (select 1 from pg_locks pending
@@ -14014,47 +16591,41 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
             row.vxid === waiter.vxid
         )
       );
+      let followed: Promise<void>;
       if (own === undefined) {
-        record.read_trap = await takeReadTrap(holder, watch, site.readWitness);
-        if (!record.read_trap.taken)
-          record.failures.push(
-            `the holder could not acquire the ${site.readWitness} read trap within its 5 s budget. See read_trap for blockers.`
-          );
+        followed = watchProtectedRead(
+          watch,
+          table,
+          holderPid,
+          record.waiters,
+          plan.reach_limit_s * 1000,
+          plan.complete_limit_s * 1000
+        ).then((witness) => {
+          record.read_witness = witness;
+        });
       } else {
-        record.read_trap = {
-          table: site.readWitness,
-          pid: holderPid,
-          backend_start_us:
-            phase.sessions.find((session) => session.role === "holder")?.backend_start_us ?? 0,
-          budget_ms: 5000,
-          started_us: Math.round(own.t_us),
-          ended_us: Math.round(own.t_us),
-          taken: false,
-          skipped: `waiting transaction ${own.vxid} of backend ${own.pid} already holds ${own.mode} on ${site.readWitness}`,
-          samples: [],
-          timeout: null,
-        };
-        record.read_witness = {
-          table: site.readWitness,
+        const witness: ReadWitness = {
+          table,
           pid: own.pid,
           backend_start_us: own.backend_start_us,
           vxid: own.vxid,
           seen_us: Math.round(own.t_us),
           held_mode: own.mode,
           xact_start_us: own.xact_start_us ?? undefined,
+          table_waits: [],
         };
-        const followed = followReadTransaction(
-          watch,
-          record.read_witness,
-          plan.complete_limit_s * 1000
-        );
-        followingRead = followed;
-        resources.cleanups.push(() => followed);
-        // Attach a handler before release so a failed observation cannot become an unhandled rejection.
-        void followingRead.catch(() => {});
+        record.read_witness = witness;
+        followed = followReadTransaction(watch, witness, holderPid, plan.complete_limit_s * 1000);
       }
+      followingRead = followed;
+      resources.cleanups.push(() => followed);
+      // Attach a handler before release so a failed observation cannot become an unhandled rejection.
+      void followingRead.catch(() => {});
     }
-    const trapped = record.read_trap?.taken === true;
+    // A read too short for any read of pg_locks to see still leaves its own line, with its virtual
+    // transaction and backend session, in the statement log from just before the release.
+    const witnessLog =
+      site.readWitness === undefined ? null : await openWitnessLog(phase, resources.cleanups);
     const freed = await release();
     release = null;
     const released = mark("released");
@@ -14062,42 +16633,48 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
     c.o.releasedUs = String(released.t_us);
     record.held_ms = released.mono_ms - held.mono_ms;
     if (!freed) record.failures.push("the holder's session no longer held the lock it released");
-    if (trapped && site.readWitness !== undefined) {
-      try {
-        const pids = `{${[...new Set(record.waiters.map((waiter) => waiter.pid))].join(",")}}`;
-        const by = performance.now() + plan.reach_limit_s * 1000;
-        let seen: { pid: number; backend_start_us: number; vxid: string; t_us: number } | undefined;
-        while (seen === undefined && performance.now() < by) {
-          const rows: { pid: number; backend_start_us: number; vxid: string; t_us: number }[] =
-            await watch`
-            select l.pid, (extract(epoch from a.backend_start) * 1000000)::float8 as backend_start_us,
-                   l.virtualtransaction as vxid,
-                   (extract(epoch from clock_timestamp()) * 1000000)::float8 as t_us
-            from pg_locks l join pg_stat_activity a on a.pid = l.pid
-            where l.locktype = 'relation' and l.relation = ${site.readWitness}::regclass
-              and not l.granted and l.pid = any(${pids}::int[])
-            limit 1`;
-          seen = rows[0];
-          if (seen === undefined) await Bun.sleep(10);
-        }
-        // The sampler's own reads, which the verdict reads, see the request before it goes.
-        if (seen !== undefined) {
-          await Bun.sleep(CONTENTION_INTERVAL_MS * 2);
-          await sampler?.mark();
-        }
-        record.read_witness = {
-          table: site.readWitness,
-          pid: seen?.pid ?? null,
-          backend_start_us: seen?.backend_start_us ?? null,
-          vxid: seen?.vxid ?? null,
-          seen_us: seen === undefined ? null : Math.round(seen.t_us),
-        };
-      } finally {
-        await holder.unsafe("rollback");
-        mark("read trap released");
+    await followingRead;
+    if (witnessLog !== null && site.readWitness !== undefined) {
+      const table = site.readWitness;
+      const at = released.t_us;
+      // The waiter reads as soon as it is granted; the collector writes its line a moment later.
+      // The log stays on until the line is found or 5 s have passed, so the whole server's
+      // statements are logged for as short a time as the read allows.
+      const readBy = performance.now() + 5000;
+      let logged = statementLogWitness(await witnessLog.read(), record.waiters, table, at);
+      while (logged.witness === null && performance.now() < readBy) {
+        await Bun.sleep(250);
+        logged = statementLogWitness(await witnessLog.read(), record.waiters, table, at);
+      }
+      await witnessLog.close();
+      record.read_witness ??= {
+        table,
+        pid: null,
+        backend_start_us: null,
+        vxid: null,
+        seen_us: null,
+      };
+      record.read_witness.statement_log = logged;
+    }
+    if (statementLog !== null) {
+      const completeBy = released.mono_ms + plan.complete_limit_s * 1000;
+      const evidence = async () =>
+        reconcileEvidence(
+          await statementLog(),
+          site.waitingApplication ?? "",
+          { held_ms: held.t_us / 1000, released_ms: released.t_us / 1000 },
+          record.waiters[0]
+        );
+      record.reconcile = await evidence();
+      // The measured process's fold also deletes the staged delta: only the boot's own
+      // reconcile statement and completed commit can end the drive's observation.
+      while (record.reconcile.write_commit === null) {
+        if (performance.now() >= completeBy)
+          throw new Error("the boot did not commit its reconcile after the release");
+        await Bun.sleep(1000);
+        record.reconcile = await evidence();
       }
     }
-    await followingRead;
     if (site.proofBeforeAnswer) await prove(released);
     await answered();
     const expected = mode === "contention" ? undefined : site.expectedAnswer;
@@ -14142,7 +16719,8 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
                r.vxid, r.relation, r.operation, r.row
         from public.short_transactions_rows r
         where r.at >= to_timestamp(${held.t_us / 1_000_000}) and r.relation = ${record.row_lock.table}
-          and r.row->>'project' = ${record.row_lock.key}
+          and not exists (select 1 from jsonb_each_text(${record.row_lock.key}::text::jsonb) expected
+                          where r.row->>expected.key is distinct from expected.value)
         order by r.at
         limit 100`;
     }
@@ -14151,6 +16729,15 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
         free: parseJSON(c.o.changeFree ?? "null") as ChangeArrival | null,
         held: await changeFollow,
       };
+    }
+    if (statementLog !== null) {
+      const released = record.marks.find((mark) => mark.what === "released");
+      record.reconcile = reconcileEvidence(
+        await statementLog(),
+        site.waitingApplication ?? "",
+        { held_ms: held.t_us / 1000, released_ms: (released?.t_us ?? 0) / 1000 },
+        record.waiters[0]
+      );
     }
     record.contention = await sampler.stop();
     sampler = null;
@@ -14430,6 +17017,85 @@ const CACHE_STATE_LABELS = ["cold-start", "measured-start", "measured-end"] as c
  * and the embedding commit's time per block read from the measured window's start to them.
  */
 const LOAD_SPAN_END = "load-span-end";
+
+export interface LoadSpanRead {
+  attempt: number;
+  end_us: number;
+  read_us: number;
+  statements_us: number;
+  cache_us: number;
+  elapsed_ms: number;
+  status: "selected" | "refused-before-end" | "refused-bound";
+}
+
+function loadSpanReads(
+  dir: string,
+  endUs: number,
+  readUs: number | undefined,
+  cacheUs: number | undefined,
+  failures: string[]
+): LoadSpanRead[] {
+  const text = readIfPresent(`${dir}/load-span-reads.ndjson`);
+  if (text === undefined) {
+    failures.push("load-span-reads.ndjson is missing: no recorded selection of the boundary reads");
+    return [];
+  }
+  let reads: LoadSpanRead[];
+  try {
+    reads = text
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as LoadSpanRead);
+  } catch (error) {
+    failures.push(`load-span-reads.ndjson cannot be read: ${messageOf(error)}`);
+    return [];
+  }
+  if (reads.length === 0 || reads.length > 3)
+    failures.push("the load-span boundary records no tries or more than its three-try bound");
+  for (const [index, read] of reads.entries()) {
+    if (
+      read.attempt !== index + 1 ||
+      read.end_us !== endUs ||
+      !Number.isFinite(read.elapsed_ms) ||
+      read.elapsed_ms < 0 ||
+      (index > 0 && read.elapsed_ms < (reads[index - 1]?.elapsed_ms ?? 0))
+    )
+      failures.push(`load-span read ${index + 1} has no valid ordered attempt record`);
+  }
+  const selected = reads.filter((read) => read.status === "selected");
+  const used = selected[0];
+  if (
+    selected.length !== 1 ||
+    used === undefined ||
+    used !== reads.at(-1) ||
+    used.elapsed_ms > 5000 ||
+    used.read_us !== readUs ||
+    used.cache_us !== cacheUs ||
+    ![used.read_us, used.statements_us, used.cache_us].every(
+      (at) => Number.isSafeInteger(at) && at >= endUs
+    )
+  ) {
+    failures.push("no unique selected load-span read is at or after the end within its 5 s bound");
+  } else {
+    for (const [canonical, attempt] of [
+      ["statements-load-span-end.json", `statements-load-span-end-try-${used.attempt}.json`],
+      [
+        "statements-load-span-end-info.json",
+        `statements-load-span-end-try-${used.attempt}-info.json`,
+      ],
+      ["cache-state-load-span-end.json", `cache-state-load-span-end-try-${used.attempt}.json`],
+    ]) {
+      const snapshot = readIfPresent(`${dir}/${attempt}`);
+      if (snapshot === undefined || snapshot !== readIfPresent(`${dir}/${canonical}`))
+        failures.push(`${canonical} is not the selected load-span try ${used.attempt}`);
+    }
+    const info = readIfPresent(`${dir}/statements-load-span-end-info.json`);
+    if (info !== undefined && member(JSON.parse(info), "read_us") !== used.statements_us)
+      failures.push("the selected load-span statements timestamp differs from its snapshot");
+  }
+  return reads;
+}
 
 /**
  * How long after the load span's end its reads may begin: their connections and pg_buffercache's
@@ -15237,8 +17903,8 @@ function judgeNodePauses(input: NodePauseInput): NodePauseJudgement {
   }
   const lockWindows: { from: number; to: number; site: string; final: boolean }[] = [];
   for (const record of input.waits) {
-    for (const [n, attempt] of [...(record.paused_attempts ?? []), record].entries()) {
-      const final = n === (record.paused_attempts?.length ?? 0);
+    for (const [n, attempt] of allWaitAttempts(record).entries()) {
+      const final = attempt === record;
       for (const drive of [
         attempt,
         ...(attempt.contention_drive === null ? [] : [attempt.contention_drive]),
@@ -15554,6 +18220,29 @@ function readLockWaits(dir: string, plan: LockPlan, failures: string[]): LockWai
   }
   failures.push(...file.failures.map((failure) => `the lock-wait phase: ${failure}`));
   return file;
+}
+
+/**
+ * notApplicableAtBase is whether a base phase recorded id as a base-absent site and drove it not:
+ * the site must still carry the same baseAbsent reason, and one explicit record must say so.
+ */
+export function notApplicableAtBase(
+  expect: string,
+  id: string,
+  plan: Pick<LockPlan, "sites">,
+  file: Pick<LockWaitsFile, "arm" | "not_applicable" | "waits"> | null
+): boolean {
+  const site = SITES.find((candidate) => candidate.id === id);
+  const planned = plan.sites.find((candidate) => candidate.id === id);
+  return (
+    expect === "baseline" &&
+    file?.arm === "base" &&
+    site?.baseAbsent !== undefined &&
+    planned?.base_absent === site.baseAbsent &&
+    !file.waits.some((wait) => wait.id === id) &&
+    file.not_applicable?.filter((record) => record.id === id && record.reason === site.baseAbsent)
+      .length === 1
+  );
 }
 
 /** rfc3339Micros reads an RFC 3339 time, its fraction to the microsecond, or NaN. */
@@ -17351,6 +20040,10 @@ async function runAnalyze(flags: Flags): Promise<number> {
     }
   }
   const spanEndTaken = cacheStates.get(LOAD_SPAN_END)?.taken_us;
+  const boundaryReads =
+    coldCase === null
+      ? loadSpanReads(dir, loadSpanEnd, run.load_span_read_us, spanEndTaken, evidenceFailures)
+      : [];
   if (
     spanEndTaken !== undefined &&
     !(spanEndTaken >= loadSpanEnd && spanEndTaken <= loadSpanEnd + LOAD_SPAN_READ_SLACK_US)
@@ -18587,9 +21280,11 @@ async function runAnalyze(flags: Flags): Promise<number> {
 
   // Each driven site of the plan as the lock-wait phase drove it, with every transaction the phase
   // saw wait on its holder as the samples and R3 saw it; none where the run drove no phase.
-  const waits: WaitReport[] = (drivesRan ? run.inputs.lock_waits.sites : []).map(
+  const waitReports: (WaitReport | null)[] = (drivesRan ? run.inputs.lock_waits.sites : []).map(
     ({ id, lock, base_bound, read_witness }) => {
       const record = lockWaits?.waits.find((candidate) => candidate.id === id) ?? null;
+      if (record === null && notApplicableAtBase(expect, id, run.inputs.lock_waits, lockWaits))
+        return null;
       const site = SITES.find((candidate) => candidate.id === id);
       const problems =
         record === null
@@ -18651,6 +21346,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
       };
     }
   );
+  const waits = waitReports.filter((wait): wait is WaitReport => wait !== null);
 
   // The census: every transaction of a census path that the samples saw open past 5 s or could
   // not judge against it, and every one R3 confirmed long that is no target, each with its path,
@@ -19874,7 +22570,10 @@ async function runAnalyze(flags: Flags): Promise<number> {
       }
     }
     for (const wait of waits) {
-      for (const [attempt, prior] of (wait.phase?.paused_attempts ?? []).entries()) {
+      for (const [attempt, prior] of (wait.phase === null
+        ? []
+        : allWaitAttempts(wait.phase).slice(0, -1)
+      ).entries()) {
         for (const drive of allWaitDrives(prior)) {
           const table = run.inputs.lock_waits.sites.find(
             (site) => site.id === wait.id
@@ -19915,12 +22614,12 @@ async function runAnalyze(flags: Flags): Promise<number> {
       if (!wait.driven) {
         failures.push(`moved wait ${wait.id} was not driven: ${wait.problems.join("; ")}`);
       } else if (
-        wait.lock === "cursor"
+        wait.lock === "cursor" || wait.id === "shutdown-cursor"
           ? wait.contention?.verdict !== "no-wait"
           : wait.contention?.verdict !== "separate"
       ) {
         failures.push(
-          wait.lock === "cursor"
+          wait.lock === "cursor" || wait.id === "shutdown-cursor"
             ? `moved wait ${wait.id}: a pass asked for the held cursor row and waited, where the head leaves its page to a later pass (${describePairs(wait.contention)})`
             : `moved wait ${wait.id}: its waiting request and the same call's protected writes share a virtualtransaction, so the wait stood inside the protected transaction (${describePairs(wait.contention)})`
         );
@@ -20269,6 +22968,24 @@ async function runAnalyze(flags: Flags): Promise<number> {
     role: PATHS[judgement.path]?.role ?? "census",
     ...describe(judgement),
   });
+  // The server's statement-timeout rollbacks of each phase the analysis judges, and the rows they
+  // name as rollback-rows read them at the run's end (rollback-rows.json; a run of an earlier
+  // recipe has none, and its committed counts are unknown).
+  const rollbackText = readIfPresent(`${dir}/rollback-rows.json`);
+  const rollbackRows =
+    rollbackText === undefined ? null : (JSON.parse(rollbackText) as RollbackRows);
+  const statementRollbacks: StatementRollbacks = {
+    message: ROLLBACK_MESSAGE,
+    rows_read_at: rollbackRows === null ? null : isoOf(rollbackRows.read_us),
+    phases: rollbackTable(
+      serverLogs(dir).flatMap(({ name, text }) => rollbackLines(text, name)),
+      rollbackRows,
+      [
+        { name: "cold", from_us: windowStart, to_us: measuredStart },
+        { name: "measured", from_us: measuredStart, to_us: windowEnd + 1 },
+      ]
+    ),
+  };
   const analysis = {
     run: dir,
     expect,
@@ -20319,6 +23036,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
                 to: isoOf(loadSpanEnd),
                 length_s: run.inputs.duration_s,
                 reads_at: run.load_span_read_us === undefined ? null : isoOf(run.load_span_read_us),
+                read_attempts: boundaryReads,
               },
         lock_wait_phase: coldCase !== null ? null : lockWaitPhase,
         lock_waits_start:
@@ -20403,6 +23121,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
     // The base's R3 coverage records of each phase, apart from the failures; null under other
     // expectations, whose handling of R3's problems is unchanged.
     base_r3_coverage: baseR3Coverage,
+    statement_rollbacks: statementRollbacks,
     stub: { batches: stubBatches, query_vector_answers: queryVectorAnswers },
     load: load.kinds,
   };
@@ -20523,6 +23242,7 @@ function analysisMarkdown(
     meaning_search: { phases: Record<string, unknown>; deciding_verdict: string };
     write_capture: CaptureRecord | null;
     base_r3_coverage: { cold: R3CoverageListed[]; measured: R3CoverageListed[] } | null;
+    statement_rollbacks: StatementRollbacks;
   },
   pressureLines: string[],
   paths: PathReport[],
@@ -20649,6 +23369,22 @@ function analysisMarkdown(
           `| ${row.phase === "cold" ? "cold phase" : "measured window"} | ${row.reason} | ${row.tx ?? "-"} | ${row.code_path ?? "-"} |`
         );
       }
+    }
+  }
+  // The server's statement-timeout rollbacks, whole in analysis.json (statement_rollbacks).
+  const rollbacks = analysis.statement_rollbacks;
+  lines.push(
+    "",
+    `Statement-timeout rollbacks (the server's Warn lines ending "${rollbacks.message}"; rows read by key at the run's end${rollbacks.rows_read_at === null ? ": not read in this run" : `, ${rollbacks.rows_read_at}`}; fails nothing):`,
+    "",
+    "| phase | path | lines | rows | committed later |",
+    "| --- | --- | --- | --- | --- |"
+  );
+  for (const [phase, counts] of Object.entries(rollbacks.phases)) {
+    for (const count of counts) {
+      lines.push(
+        `| ${phase} | ${count.path} | ${count.lines} | ${count.rows ?? "-"} | ${count.committed ?? "-"} |`
+      );
     }
   }
   lines.push("");
