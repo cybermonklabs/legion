@@ -183,7 +183,7 @@ const BOXES = new Map<StoreName, KeptDraftBox>([
           initialThread={thread(openAsk)}
         />
       ),
-      field: () => screen.findByLabelText<HTMLTextAreaElement>("Your answer"),
+      field: () => screen.findByLabelText<HTMLTextAreaElement>("Ask a question back"),
       keep: (_client, draft) => setAnswerDraft(openAsk.id, draft),
     },
   ],

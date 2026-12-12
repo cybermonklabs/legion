@@ -230,13 +230,15 @@ type lockGraph struct {
 	implementations map[*types.Func][]*lockFunction
 }
 
-// listedPackage is the part of `go list -json` the guard reads.
+// listedPackage is the part of `go list -json` the guards read. DepOnly marks a package go list
+// read only as a dependency of the patterns it was given.
 type listedPackage struct {
 	ImportPath string
 	Dir        string
 	GoFiles    []string
 	Export     string
 	Module     *struct{ Main bool }
+	DepOnly    bool
 }
 
 // moduleImporter type-checks this module's packages from source, recording their syntax and type
@@ -291,50 +293,13 @@ func copyLockGraph(t *testing.T) *lockGraph {
 // buildCopyLockGraph reads the packages from its own go list and the files on disk, which
 // `go test -overlay` does not reach: a mutation probe of the guard edits the file itself.
 func buildCopyLockGraph() (*lockGraph, error) {
-	dir, err := testcheckout.Find()
+	root, modules, err := listModule(&types.Info{
+		Defs:       map[*ast.Ident]types.Object{},
+		Uses:       map[*ast.Ident]types.Object{},
+		Selections: map[*ast.SelectorExpr]*types.Selection{},
+	}, "./cmd/dispatch")
 	if err != nil {
 		return nil, err
-	}
-	root, err := filepath.Abs(filepath.Join(dir, "../../.."))
-	if err != nil {
-		return nil, err
-	}
-	command := exec.Command("go", "list", "-deps", "-export", "-json=ImportPath,Dir,GoFiles,Export,Module", "./cmd/dispatch")
-	command.Dir = root
-	var stderr strings.Builder
-	command.Stderr = &stderr
-	output, err := command.Output()
-	if err != nil {
-		return nil, fmt.Errorf("list the Dispatch server's packages: %w\n%s", err, stderr.String())
-	}
-	listed := map[string]listedPackage{}
-	decoder := json.NewDecoder(bytes.NewReader(output))
-	for {
-		var pkg listedPackage
-		if err := decoder.Decode(&pkg); errors.Is(err, io.EOF) {
-			break
-		} else if err != nil {
-			return nil, fmt.Errorf("decode go list: %w", err)
-		}
-		listed[pkg.ImportPath] = pkg
-	}
-	fset := token.NewFileSet()
-	modules := &moduleImporter{
-		fset:   fset,
-		listed: listed,
-		exported: importer.ForCompiler(fset, "gc", func(path string) (io.ReadCloser, error) {
-			pkg, ok := listed[path]
-			if !ok || pkg.Export == "" {
-				return nil, fmt.Errorf("no export data for %s", path)
-			}
-			return os.Open(pkg.Export)
-		}),
-		checked: map[string]*types.Package{},
-		info: &types.Info{
-			Defs:       map[*ast.Ident]types.Object{},
-			Uses:       map[*ast.Ident]types.Object{},
-			Selections: map[*ast.SelectorExpr]*types.Selection{},
-		},
 	}
 	if _, err := modules.Import("github.com/sjawhar/envoy/cmd/dispatch"); err != nil {
 		return nil, fmt.Errorf("type-check the Dispatch server: %w", err)
@@ -379,6 +344,54 @@ func buildCopyLockGraph() (*lockGraph, error) {
 		}
 	}
 	return graph, nil
+}
+
+// listModule runs `go list -deps -export` over patterns in the envoy module's root in the checkout
+// and returns that root with the importer of what it listed: each package of the module is
+// type-checked from its source when imported, recording into info, and every other package is
+// imported from its export data. Nothing is checked until a caller imports a package.
+func listModule(info *types.Info, patterns ...string) (string, *moduleImporter, error) {
+	dir, err := testcheckout.Find()
+	if err != nil {
+		return "", nil, err
+	}
+	root, err := filepath.Abs(filepath.Join(dir, "../../.."))
+	if err != nil {
+		return "", nil, err
+	}
+	command := exec.Command("go", append([]string{"list", "-deps", "-export", "-json=ImportPath,Dir,GoFiles,Export,Module,DepOnly"}, patterns...)...)
+	command.Dir = root
+	var stderr strings.Builder
+	command.Stderr = &stderr
+	output, err := command.Output()
+	if err != nil {
+		return "", nil, fmt.Errorf("list %s: %w\n%s", strings.Join(patterns, " "), err, stderr.String())
+	}
+	listed := map[string]listedPackage{}
+	decoder := json.NewDecoder(bytes.NewReader(output))
+	for {
+		var pkg listedPackage
+		if err := decoder.Decode(&pkg); errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			return "", nil, fmt.Errorf("decode go list: %w", err)
+		}
+		listed[pkg.ImportPath] = pkg
+	}
+	fset := token.NewFileSet()
+	return root, &moduleImporter{
+		fset:   fset,
+		listed: listed,
+		exported: importer.ForCompiler(fset, "gc", func(path string) (io.ReadCloser, error) {
+			pkg, ok := listed[path]
+			if !ok || pkg.Export == "" {
+				return nil, fmt.Errorf("no export data for %s", path)
+			}
+			return os.Open(pkg.Export)
+		}),
+		checked: map[string]*types.Package{},
+		info:    info,
+	}, nil
 }
 
 // newLockGraph builds the call graph over the packages modules type-checked from source, as the
