@@ -1019,7 +1019,8 @@ export function IssueTree({
   // not grow in the frame after that read. Rows below must provide their real scroll room:
   // at their skipped height the page can clamp the correction, leaving the row too low for a
   // frame until those rows are laid out. Count actual heights, not a fixed number of rows.
-  // Both render effects and batches without a tree render use the last committed landing inputs.
+  // Commits place the landing unless publication has a held placing; then the batch places
+  // after the commit. Both paths read the last committed landing inputs, even without a tree render.
   // The rows no longer near the landing are let go of only after every read, by the write this
   // answers: each keeps the height it was last laid out at (`contain-intrinsic-block-size: auto`,
   // `styles.css`), so letting go moves no row, and a batch makes that write after the reads that
@@ -1062,7 +1063,7 @@ export function IssueTree({
   useLayoutEffect(() => {
     paint.drawFrom(namedKey, keys);
     landingRow.current = { acts: addressActs, following: landingKey, key: namedKey };
-    placeLanding()();
+    if (!paint.placesAfterPublication) placeLanding()();
   });
 
   // The page opens with the keyboard focus on the first open question that waits on the reader,
@@ -1529,7 +1530,7 @@ export function IssueTree({
     };
   }, [landing]);
 
-  const { acknowledgment, measure: measureAcknowledgment } = useDrawingRows(body, pending);
+  const { acknowledgment, measure: measureAcknowledgment } = useDrawingRows(body, pending, paint);
   // The row the reader is at stays where they last saw it while later slices draw rows above
   // it, whatever the browser's own scroll anchoring does: its place is read before each slice
   // draws (`readersRow`) and held after the slice (`holdReadersRow`), where no landing place holds

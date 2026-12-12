@@ -15515,6 +15515,79 @@ test("a slice of the outline's rows reads no layout before it draws its first ro
   }
 });
 
+// The preparatory timer can run before the drawing task, or be overtaken and dropped. Either
+// way the first batch must put the pending line below its rows before the landing's next frame.
+// happy-dom lays nothing out, so the boxes stack 100 px rows from 300 px down the page.
+test.each(["taken", "dropped"] as const)(
+  "the first batch places its pending line before the landing's frame with its preparatory read %s",
+  async (read) => {
+    setViewport(1440);
+    const first = addressedComment("first", "The first entry.");
+    const target = addressedComment("target", "The entry the address names.");
+    const last = addressedComment("last", "The last entry.");
+    const root = issueOf([first, target, last]);
+    const boxes = htmlBoxes(function (this: HTMLElement) {
+      if (this.matches("[data-node-row]")) {
+        const rows = [...(this.parentElement?.querySelectorAll("[data-node-row]") ?? [])];
+        return new DOMRect(12, 300 + 100 * rows.indexOf(this), 800, 100);
+      }
+      if (this.firstElementChild?.hasAttribute(ROW_PAINT_PENDING_ATTRIBUTE)) {
+        const rows = this.parentElement?.querySelectorAll("[data-node-row]").length ?? 0;
+        return new DOMRect(12, 300 + 100 * rows, 800, 28);
+      }
+      return new DOMRect();
+    });
+    const frames = framesByHand();
+    let timers: HeldTimers | undefined;
+    try {
+      jest.useFakeTimers();
+      const heldTimers = timersByHand();
+      timers = heldTimers;
+      const view = renderTree(root, { reveal: [root, target] });
+      const line = view.getByRole("status");
+      expect(drawnRowIds(view.container)).toEqual([]);
+      expect(line.style.transform).toBe("translate(12px, 300px)");
+      if (read === "taken") {
+        await act(async () => {
+          for (const [timer, delay] of heldTimers.due()) {
+            if (delay === 0) heldTimers.run(timer);
+          }
+        });
+      }
+      const beforeFrame = heldTimers.due();
+      await frames.run();
+      const task = [...heldTimers.due()].find(
+        ([timer, delay]) => delay === 0 && !beforeFrame.has(timer)
+      )?.[0];
+      if (task === undefined) throw new Error("the drawing frame scheduled no task");
+      await act(async () => heldTimers.run(task));
+      expect(drawnRowIds(view.container)).toEqual(["first", "target", "last"]);
+      expect(view.getByRole("status")).toBe(line);
+      expect(
+        line.style.transform,
+        "the first batch left its pending line over the rows until another frame"
+      ).toBe("translate(12px, 600px)");
+      expect(line.style.width).toBe("800px");
+      expect(
+        focusedRow(view.container),
+        "the address took the focus before its landing frame"
+      ).toBeUndefined();
+      await frames.run();
+      expect(focusedRow(view.container), "the address took no focus in its landing frame").toBe(
+        "target"
+      );
+    } finally {
+      cleanUpInOrder(
+        cleanup,
+        () => timers?.restore(),
+        realClock,
+        () => frames.restore(),
+        () => boxes.mockRestore()
+      );
+    }
+  }
+);
+
 test("End waits for an undrawn row, and a later reader act cancels that pending focus", async () => {
   setViewport(1440);
   const first = addressedComment("first", "The first entry.");

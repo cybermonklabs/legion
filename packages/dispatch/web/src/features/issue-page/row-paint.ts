@@ -55,6 +55,7 @@ export class RowPaint {
   #state = { pending: false };
   #stop: (() => void) | undefined;
   #drawing = false;
+  #publishing = false;
 
   readonly subscribe = (listener: () => void): (() => void) => {
     this.#listeners.add(listener);
@@ -62,6 +63,13 @@ export class RowPaint {
   };
 
   readonly snapshot = (): { readonly pending: boolean } => this.#state;
+
+  /** Whether this synchronous batch publication has a held placing to run after its commit,
+   *  in the same task before paint. Other commits place their own geometry, including a first
+   *  batch whose preparatory read was dropped (`add`). */
+  get placesAfterPublication(): boolean {
+    return this.#publishing && this.#placing !== undefined;
+  }
 
   /** Draws row `key` as the page's own focus will leave it, and before the rows nothing needs
    *  (`#next`), until the answer is handed to `arrived`. Each call is its own arrival, so two
@@ -273,9 +281,11 @@ export class RowPaint {
       this.#seen = true;
       this.#woken = false;
       this.#drawing = true;
+      this.#publishing = true;
       try {
         flushSync(() => this.#publish(true));
       } finally {
+        this.#publishing = false;
         this.#drawing = false;
       }
     }

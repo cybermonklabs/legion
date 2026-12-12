@@ -3,7 +3,7 @@ import { type ReactNode, type RefObject, useCallback, useLayoutEffect, useRef } 
 import { pageChrome } from "./page-structure";
 import { useRowPainting } from "./page-style-flags";
 import { STATE_LINES } from "./page-words";
-import { ROW_PAINT_PENDING_ATTRIBUTE } from "./row-paint";
+import { ROW_PAINT_PENDING_ATTRIBUTE, type RowPaint } from "./row-paint";
 
 /** A row near an address landing is laid out before its place is read (`layoutLandingRows`). */
 export const LAID_OUT_ATTRIBUTE = "data-row-laid-out";
@@ -48,7 +48,8 @@ export function layoutLandingRows(row: Element, previous: ReadonlySet<Element>):
  *  it writes any (`IssueTree.tsx`'s placing around the slices). */
 export function useDrawingRows(
   tree: RefObject<HTMLElement | null>,
-  pending: boolean
+  pending: boolean,
+  paint: RowPaint
 ): { readonly acknowledgment: ReactNode; readonly measure: () => () => void } {
   useRowPainting(tree, pending);
   const anchor = useRef<HTMLDivElement | null>(null);
@@ -66,9 +67,11 @@ export function useDrawingRows(
     };
   }, []);
   const place = useCallback(() => measure()(), [measure]);
-  // Called after the tree's landing correction in this commit, before observers sample the
-  // frame. The observer also follows later layout changes, such as a font or picture arriving.
-  useLayoutEffect(place);
+  // The batch's held placing owns publication geometry. Other commits place the line after the
+  // tree's landing correction; observers also follow later changes, such as a font or picture.
+  useLayoutEffect(() => {
+    if (!paint.placesAfterPublication) place();
+  });
   useLayoutEffect(() => {
     if (!pending) return;
     const sizes = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(place);
