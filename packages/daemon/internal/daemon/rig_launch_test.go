@@ -37,11 +37,12 @@ import (
 // TestRigLaunch is the label's own code for the skill-scenario rig's launches
 // (packages/pi-legion/scripts/skill-scenarios/label-texts.sh launch): the system prompt, the pane's
 // environment and the gh files of one claim's launch, each made as this label's daemon and its
-// tmux runtime make them, and the publish of each notice of the request to the run's Envoy
-// listener, as the outbox's notice executor publishes it. With RIG_TEXTS_REQUEST and
-// RIG_TEXTS_ANSWER it reads the launch request (scored-runs-contracts.ts, LaunchRequest) and
-// writes the launch answer; with neither it runs its own cases. It reads those two variables and
-// sets none, so it runs beside the package's other tests.
+// tmux runtime make them, and each notice of the request as the outbox's notice executors publish
+// it: an owner's published to the run's Envoy listener, and a controller's answered for the rig's
+// daemon stand-in to publish once the controller holds its role (rigLaunch says why). With
+// RIG_TEXTS_REQUEST and RIG_TEXTS_ANSWER it reads the launch request (scored-runs-contracts.ts,
+// LaunchRequest) and writes the launch answer; with neither it runs its own cases. It reads those
+// two variables and sets none, so it runs beside the package's other tests.
 func TestRigLaunch(t *testing.T) {
 	t.Parallel()
 	request, answer := os.Getenv("RIG_TEXTS_REQUEST"), os.Getenv("RIG_TEXTS_ANSWER")
@@ -144,19 +145,26 @@ func TestRigLaunch(t *testing.T) {
 				t.Errorf("the pane has %s=%q, want no %s in a controller's pane", name, value, name)
 			}
 		}
-		want := rigLaunchPublish{Topic: "notifications.role.legion-rig-controller", Message: "tick on RIG", Key: record.OutboxKey(controllerNotice.Row)}
-		if !slices.Equal(got.Published, []rigLaunchPublish{want}) {
-			t.Errorf("the answer's publishes = %+v, want %+v", got.Published, want)
+		// The tick the outbox's controllerNotice publishes: on the controller's role topic, under its
+		// row's key, marked as the daemon's own notice with its class. The launch publishes nothing,
+		// since that executor publishes only to the controller's live holder.
+		want := rigLaunchPublish{Topic: "notifications.role.legion-rig-controller", Message: "tick on RIG",
+			Key: record.OutboxKey(controllerNotice.Row), Issue: "RIG"}
+		if len(got.Published) != 1 {
+			t.Fatalf("the answer's publishes = %+v, want one: %+v with its notice", got.Published, want)
 		}
-		publishes := listener.publishes()
-		if len(publishes) != 1 || publishes[0].Topic != want.Topic || !publishes[0].Keep ||
-			!publishes[0].OptedOut || publishes[0].Bearer != "Bearer rig-envoy-token" ||
-			publishes[0].Message != want.Message || publishes[0].Key != want.Key {
-			t.Fatalf("the listener received %+v, want %+v, kept, opted out of the hand-off, with the run's Envoy bearer", publishes, want)
+		published := got.Published[0]
+		if published.Topic != want.Topic || published.Message != want.Message || published.Key != want.Key || published.Issue != want.Issue {
+			t.Errorf("the answer's publish = %+v, want %+v with its notice", published, want)
 		}
-		var tick record.Notice
-		if err := json.Unmarshal([]byte(publishes[0].Payload), &tick); err != nil || tick.Kind != record.TickNotice {
-			t.Errorf("the listener's payload = %q, want the tick notice: %v", publishes[0].Payload, err)
+		var marked markedNotice
+		if err := json.Unmarshal(published.Notice, &marked); err != nil || marked.Kind != record.TickNotice ||
+			marked.Origin != noticeOrigin || marked.Class != record.ClassWake || marked.Key != want.Key {
+			t.Errorf("the answer's notice = %s, want the tick marked with origin %s, class %s and key %s: %v",
+				published.Notice, noticeOrigin, record.ClassWake, want.Key, err)
+		}
+		if publishes := listener.publishes(); len(publishes) != 0 {
+			t.Errorf("the listener received %+v, want no publish: a controller notice goes to the controller's live holder alone", publishes)
 		}
 	})
 
@@ -397,10 +405,16 @@ type rigLaunchAnswer struct {
 	Published        []rigLaunchPublish `json:"published"`
 }
 
+// rigLaunchPublish is one notice of the launch: its topic, its one-line message and its dedupe
+// key, and for a controller's notice the issue of its row and the notice as the outbox publishes it
+// and keeps it for the controller's read-back (markedNotice), which the rig's daemon stand-in
+// publishes and answers.
 type rigLaunchPublish struct {
-	Topic   string `json:"topic"`
-	Message string `json:"message"`
-	Key     string `json:"key"`
+	Topic   string          `json:"topic"`
+	Message string          `json:"message"`
+	Key     string          `json:"key"`
+	Issue   string          `json:"issue,omitempty"`
+	Notice  json.RawMessage `json:"notice,omitempty"`
 }
 
 // decodeRigLaunchRequest reads a launch request, refusing a field this test does not handle by its
@@ -467,9 +481,17 @@ func rigNoticeAudience(kind record.NoticeKind) (controller, architect bool) {
 //   - the claim's gh files (ghconfig.WriteBundle, under runtime.GHConfigDir), its launch secret's
 //     file, and the pane's variables (tmux.PaneVariables), with the rig's boot token file and the
 //     PATH workerbin.Path makes;
-//   - each notice published to the claim's role topic as its outbox executor publishes it, using
-//     the row's role-specific payload and key. The rig asks the listener to keep the notice
-//     because the launch comes after the publish.
+//   - an owner's notice published to the claim's role topic as its outbox executor publishes it,
+//     using the row's role-specific payload and key. The rig asks the listener to keep the notice
+//     because the launch comes after the publish;
+//   - a controller's notice made as outbox.controllerNotice makes it, marked with its origin,
+//     class and key (markedNotice), and answered with its row's issue rather than published. That
+//     executor publishes it only once the registered controller holds its role live
+//     (controllerHolds), and names no source session; the listener keeps such a publish for no
+//     one, and the controller's plugin drops a message that names one as another session's. The
+//     rig's daemon stand-in publishes it at the controller's ready, which the controller reports
+//     once it holds its role, and answers the controller's read-back of it. An alert never reaches
+//     the controller: that executor sends it to the alert route.
 func rigLaunch(t *testing.T, req rigLaunchRequest) rigLaunchAnswer {
 	t.Helper()
 	ctx := context.Background()
@@ -597,6 +619,18 @@ func rigLaunch(t *testing.T, req rigLaunchRequest) rigLaunchAnswer {
 			t.Fatalf("notice row %d holds %+v, want a notice of kind %s", queued.Row, decoded, queued.Kind)
 		}
 		topic, message := notify.RoleTopicPrefix+string(token), noticeSummary(published.Kind, queued.Issue)
+		if role == claim.RoleController {
+			class, _ := record.ControllerNoticeClass(published.Kind)
+			if class == record.ClassAlert {
+				t.Fatalf("notice row %d: a %s notice is an alert, which goes to the alert route and never to the controller", queued.Row, published.Kind)
+			}
+			marked, err := json.Marshal(markedNotice{Notice: published, Origin: noticeOrigin, Class: class, Key: key})
+			if err != nil {
+				t.Fatalf("encode notice row %d: %v", queued.Row, err)
+			}
+			answer.Published = append(answer.Published, rigLaunchPublish{Topic: topic, Message: message, Key: key, Issue: queued.Issue, Notice: marked})
+			continue
+		}
 		if err := rigPublishKept(ctx, req.EnvoyURL, envoyToken, topic, message, published, key); err != nil {
 			t.Fatalf("publish notice row %d: %v", queued.Row, err)
 		}

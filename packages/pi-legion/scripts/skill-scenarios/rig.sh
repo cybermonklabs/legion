@@ -564,10 +564,12 @@
 # panels`), never in the run's.
 #
 # A controller's run (run_controller_p0, controller_session) uses the same label launch and RPC
-# mode against its own scratch Dispatch. The label's daemon composer keeps one tick on the
-# controller's role topic before launch. The rig sends no prompt. A run settles when the turn ends
-# before its deadline, its last agent_end has neither willContinue nor awaitingAsyncWork set, and
-# RPC confirms the session is idle. A controller sends no activity report.
+# mode against its own scratch Dispatch. The label's launch makes one tick as its daemon's outbox
+# makes it, which that daemon publishes only once the controller holds its role: the daemon
+# stand-in keeps it, publishes it at the controller's ready and answers the controller's read-back
+# of it (daemon-standin.ts --launch-answer). The rig sends no prompt. A run settles when the turn
+# ends before its deadline, its last agent_end has neither willContinue nor awaitingAsyncWork set,
+# and RPC confirms the session is idle. A controller sends no activity report.
 # The write log classifies a matching DISPATCH_TOKEN_FILE bearer with no cookie as own, and a
 # different bearer or a nonempty cookie as other. The proxy records neither credential value.
 # Only this scenario puts an agent-secrets stand-in on PATH. Before launch it checks the final pane
@@ -3072,8 +3074,9 @@ owner_daemon() {
   port=$(sed -n 's|^listening on http://127\.0\.0\.1:||p' "$R/logs/daemon.log")
 }
 
-# The sole notice of the controller launch is the first tick, kept by the label's daemon
-# composer. Pass the batch's NATS URL to jq through its environment, not its arguments.
+# The sole notice of the controller launch is the first tick, which the label's launch makes and
+# the daemon stand-in publishes at the controller's ready (controller_session). Pass the batch's
+# NATS URL to jq through its environment, not its arguments.
 controller_launch_request() {
   local tick
   tick=$(bun "$here/controller-p0.ts" tick "$1") || fail "controller-p0.ts tick failed"
@@ -3246,7 +3249,8 @@ controller_session() {
   project=$(jq -er .project "$fixture")
   mkdir -p "$R/texts" "$R/state"
   (umask 077 && mkdir "$R/secrets" && openssl rand -hex 16 >"$R/secrets/boot")
-  start_process daemon bun "$here/daemon-standin.ts" 0 "$R/daemon.log" "$R/secrets/boot" "$project" controller --label "$co"
+  start_process daemon bun "$here/daemon-standin.ts" 0 "$R/daemon.log" "$R/secrets/boot" "$project" controller --label "$co" \
+    --launch-answer "$R/texts/launch-answer.json" --envoy "$(service_value ENVOY_URL)" "$(service_value ENVOY_TOKEN_FILE)"
   await_start daemon "$daemon_pid" "$timeout_seconds" "the daemon stand-in to listen" grep -q '^listening on ' "$R/logs/daemon.log"
   port=$(sed -n 's|^listening on http://127\.0\.0\.1:||p' "$R/logs/daemon.log")
   start_process proxy bun "$here/dispatch-proxy.ts" 0 "http://127.0.0.1:$dispatch_port" "$R/dispatch-proxy.jsonl" \

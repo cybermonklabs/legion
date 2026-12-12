@@ -67,8 +67,24 @@
  * [--roles <file>] [--dispatch <url> [<token file>]] [--agent-file <file>]`
  *
  * `bun daemon-standin.ts <port> <log file> <boot token file> <project key> controller
- * [--label <checkout>]` serves registration, ready, grants, state and health alone. The
+ * [--label <checkout>] [--launch-answer <file> --envoy <url> <token file>]` serves registration,
+ * ready, grants, state and health, and the controller's read-back of its daemon's notices. The
  * controller has no tree or issue, and its state names the Dispatch project key.
+ *
+ * - `--launch-answer` is the controller's launch answer (`LaunchAnswer`), which the launch writes
+ *   after this stand-in starts, and `--envoy` the run's Envoy listener and the file of its bearer
+ *   token. The label's daemon publishes a controller notice only once the registered controller
+ *   holds its role live (`outbox.go` controllerNotice), so the label's launch answers each of its
+ *   controller notices with the notice as that daemon publishes it (`notice`, of the row's
+ *   `issue`) and publishes none. At the controller's first `claims/ready`, which it reports once it
+ *   holds its role and its topics, the stand-in reads the answer and publishes each such notice to
+ *   its topic on that listener as the daemon's publisher does (`notify.HTTPPublisher`): its message
+ *   and its notice as the payload, under its key as the dedupe key, with keep false, no hand-off
+ *   and no source session. A publish that fails is written to stderr; the ready is answered all
+ *   the same, as the daemon's outbox fails nothing but its own row. `POST
+ *   /legion/v1/controller/notice` answers the controller's read-back of each of those notices
+ *   (`api/controller_notice.go`), and `NOTICE_NOT_FOUND` for any other key. Without the two options
+ *   it publishes nothing and answers every read-back `NOTICE_NOT_FOUND`.
  *
  * - The claim is `<role>` of `<issue>` in the tree of `<root>`, `<issue>` itself without `--tree`.
  *   Its issue stands in the phase its role works (daemon-pane.go's `phase`), or in `<phase>` for a
@@ -115,6 +131,8 @@ import {
   LEGION_PHASES,
   LegionActivityRequest,
   LegionControllerGrantRequest,
+  LegionControllerNoticeRequest,
+  LegionControllerNoticeResponse,
   LegionControllerRegisterResponse,
   LegionGateRegisterRequest,
   LegionGrantRequest,
@@ -138,6 +156,7 @@ import { type LaunchRole, LaunchRoles } from "./deployment-roles";
 import { badRequestPath, goPathSegments } from "./go-request-path";
 import { cutBlocks, DispatchDocument, DispatchVersion } from "./plan-version";
 import {
+  LaunchAnswer,
   PlanAnswer,
   PlanRequest,
   positive,
@@ -149,7 +168,7 @@ import {
 const GRANT_TTL_MS = 60_000;
 const USAGE =
   "usage: bun daemon-standin.ts <port> <log file> <boot token file> <project> <issue> <role> <repository> <default branch> [<phase>] [--tree <root>] [--issues <file>] [--label <checkout>] [--roles <file>] [--dispatch <url> [<token file>]] [--agent-file <file>]\n" +
-  "   or: bun daemon-standin.ts <port> <log file> <boot token file> <project key> controller [--label <checkout>]";
+  "   or: bun daemon-standin.ts <port> <log file> <boot token file> <project key> controller [--label <checkout>] [--launch-answer <file> --envoy <url> <token file>]";
 
 function refuse(message: string): never {
   console.error(message);
@@ -174,7 +193,15 @@ const options: {
   roles?: string;
   dispatchUrl?: string;
   dispatchTokenFile?: string;
+  launchAnswer?: string;
+  envoyUrl?: string;
+  envoyTokenFile?: string;
 } = {};
+/** The options a controller's command line takes beside `--label`, and a tree's claim does not. */
+const CONTROLLER_ONLY: Readonly<Record<string, true>> = {
+  "--launch-answer": true,
+  "--envoy": true,
+};
 const optionWords = firstOption < 0 ? [] : words.slice(firstOption);
 const take = (option: string): string => {
   const value = optionWords.shift();
@@ -183,7 +210,9 @@ const take = (option: string): string => {
 };
 while (optionWords.length > 0) {
   const option = optionWords.shift() ?? "";
-  if (controller && option !== "--label") refuse(`${option} is no controller option; ${USAGE}`);
+  if (option !== "--label" && controller !== Object.hasOwn(CONTROLLER_ONLY, option)) {
+    refuse(`${option} is no ${controller ? "controller" : "tree claim"} option; ${USAGE}`);
+  }
   switch (option) {
     case "--tree":
       options.tree = take(option);
@@ -205,6 +234,13 @@ while (optionWords.length > 0) {
       if (optionWords[0] !== undefined && !optionWords[0].startsWith("--"))
         options.dispatchTokenFile = take(option);
       break;
+    case "--launch-answer":
+      options.launchAnswer = take(option);
+      break;
+    case "--envoy":
+      options.envoyUrl = take(option);
+      options.envoyTokenFile = take(option);
+      break;
     default:
       refuse(`${option} is no option of the stand-in; ${USAGE}`);
   }
@@ -215,6 +251,11 @@ if ((role === "sub-owner") !== (options.agentFile !== undefined))
   refuse("--agent-file is required for a sub-owner's claim and names no other role's");
 if (phaseArg !== undefined && !LEGION_PHASES.some((phase) => phase === phaseArg)) {
   refuse(`${phaseArg} is not a phase of the daemon's (${LEGION_PHASES.join(", ")})`);
+}
+if ((options.launchAnswer === undefined) !== (options.envoyUrl === undefined)) {
+  refuse(
+    `--launch-answer and --envoy go together: the notices it names are published there; ${USAGE}`
+  );
 }
 
 /** Encoded as the daemon encodes the claim's role token so the pane can claim it on Envoy. A
@@ -298,8 +339,8 @@ function deploymentRoles(file: string): LaunchRole[] {
   }
 }
 
-/** The run's Dispatch as the stand-in reads it: its root, and its bearer when it takes one. */
-interface StandinDispatch {
+/** A service of the run as the stand-in calls it: its root, and its bearer when it takes one. */
+interface StandinService {
   readonly url: string;
   readonly token: string | undefined;
 }
@@ -309,19 +350,26 @@ interface StandinDispatch {
 const DISPATCH =
   options.dispatchUrl === undefined
     ? undefined
-    : dispatchOf(options.dispatchUrl, options.dispatchTokenFile);
+    : serviceOf("--dispatch", options.dispatchUrl, options.dispatchTokenFile);
 
-function dispatchOf(url: string, tokenFile: string | undefined): StandinDispatch {
-  if (!URL.canParse(url)) refuse(`--dispatch ${url} is no URL`);
+/** The run's Envoy listener, which a controller's notices are published on, and its bearer token. */
+const ENVOY =
+  options.envoyUrl === undefined
+    ? undefined
+    : serviceOf("--envoy", options.envoyUrl, options.envoyTokenFile);
+
+/** The service `option` names at `url`, with the token its token file holds, none without one. */
+function serviceOf(option: string, url: string, tokenFile: string | undefined): StandinService {
+  if (!URL.canParse(url)) refuse(`${option} ${url} is no URL`);
   const at = url.replace(/\/+$/, "");
   if (tokenFile === undefined) return { url: at, token: undefined };
   let token: string;
   try {
     token = readFileSync(tokenFile, "utf8").trim();
   } catch (error) {
-    refuse(`--dispatch: cannot read the token file ${tokenFile}: ${error}`);
+    refuse(`${option}: cannot read the token file ${tokenFile}: ${error}`);
   }
-  if (token === "") refuse(`--dispatch: the token file ${tokenFile} is empty`);
+  if (token === "") refuse(`${option}: the token file ${tokenFile} is empty`);
   return { url: at, token };
 }
 
@@ -519,7 +567,7 @@ function resolveGrant(grantId: string): Response | undefined {
  * whether it answered a stored file's bytes, which the label's Dispatch client refuses unread
  * (`dispatch.ErrStoredFile`). */
 async function dispatchRead<T>(
-  dispatch: StandinDispatch,
+  dispatch: StandinService,
   route: string,
   schema: z.ZodType<T>
 ): Promise<
@@ -774,6 +822,8 @@ async function handle(route: string, body: unknown): Promise<Answer> {
       if (stringField(body, "secret") !== SESSION_SECRET) {
         return { response: forbidden("Invalid session secret") };
       }
+      // A controller reports ready once it holds its role, the moment its daemon publishes to it.
+      if (controller) await publishControllerNotices();
       return { response: new Response(null, { status: 204 }) };
     }
     case "/legion/v1/grants": {
@@ -786,20 +836,117 @@ async function handle(route: string, body: unknown): Promise<Answer> {
       }
       const grantId = randomUUID();
       const expiresAt = Date.now() + GRANT_TTL_MS;
-      // Only tree POST routes redeem grants.
-      if (!controller) grants.set(grantId, { expiresAt });
+      // A tree's POST routes and a controller's notice read-back redeem grants.
+      grants.set(grantId, { expiresAt });
       return {
         response: json(200, { grantId, expiresAt: new Date(expiresAt).toISOString() }),
         mintedGrantId: grantId,
       };
     }
     default:
-      return controller ? noPostRoute(route) : handleTreePost(route, body);
+      if (!controller) return handleTreePost(route, body);
+      return route === "/legion/v1/controller/notice"
+        ? controllerNoticeRead(body)
+        : noPostRoute(route);
   }
 }
 
 function noPostRoute(route: string): Answer {
   return { response: json(404, { error: `no route for ${route}` }) };
+}
+
+/** The controller notices the label's daemon published, by their outbox keys, as their read-back
+ * answers them: none until the controller's first ready reads the launch answer. */
+const controllerNotices = new Map<string, z.infer<typeof LegionControllerNoticeResponse>>();
+
+/** Whether the controller's first ready has read the launch answer. */
+let noticesRead = false;
+
+/**
+ * At the controller's first ready, publishes each controller notice the launch answer gives
+ * (`--launch-answer`) to its topic on the run's listener (`--envoy`), as the daemon's publisher
+ * does (`notify.HTTPPublisher`): its message, the notice as its payload, its key as the dedupe
+ * key, keep false, no hand-off and no source session. Each notice is kept for its read-back before
+ * its publish, as the daemon records a notice before it publishes it
+ * (`store.RetainControllerNotice`). A failure is written to stderr: the daemon's outbox fails its
+ * own row, never the controller's ready.
+ */
+async function publishControllerNotices(): Promise<void> {
+  if (noticesRead || options.launchAnswer === undefined || ENVOY === undefined) return;
+  noticesRead = true;
+  let answer: LaunchAnswer;
+  try {
+    answer = LaunchAnswer.parse(JSON.parse(readFileSync(options.launchAnswer, "utf8")));
+  } catch (error) {
+    console.error(
+      `daemon-standin: the launch answer ${options.launchAnswer} cannot be read, so no controller notice is published: ${error}`
+    );
+    return;
+  }
+  for (const published of answer.published) {
+    if (!("notice" in published)) continue;
+    controllerNotices.set(published.key, { issue: published.issue, notice: published.notice });
+    const what = `the publish of controller notice ${published.key} to ${published.topic}`;
+    try {
+      const sent = await fetch(`${ENVOY.url}/v1/messages/publish`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(ENVOY.token === undefined ? {} : { Authorization: `Bearer ${ENVOY.token}` }),
+        },
+        body: JSON.stringify({
+          topic: published.topic,
+          message: published.message,
+          payload: JSON.stringify(published.notice),
+          dedupe_key: published.key,
+          handoff: false,
+          keep: false,
+        }),
+      });
+      const said = await sent.text();
+      if (sent.status !== 200) {
+        console.error(`daemon-standin: the listener answered ${what} ${sent.status}: ${said}`);
+      }
+    } catch (error) {
+      console.error(`daemon-standin: ${what} failed: ${error}`);
+    }
+  }
+}
+
+/** The key a controller notice's delivery names (`record.OutboxKey`): its outbox row's id. */
+const OUTBOX_KEY = /^legion-outbox:[1-9][0-9]*$/;
+
+/**
+ * `POST /legion/v1/controller/notice`, the controller's read-back of a notice its daemon published
+ * (`api/controller_notice.go`), checked in that route's order: the body, the key, then the grant,
+ * every one of which this stand-in mints is a controller's. It answers the notice kept under the
+ * key with the issue of its row, and `NOTICE_NOT_FOUND` for a key no published notice has.
+ */
+function controllerNoticeRead(body: unknown): Answer {
+  const parsed = parseBody(
+    "LegionControllerNoticeRequest",
+    LegionControllerNoticeRequest.safeParse(body)
+  );
+  if ("refusal" in parsed) return { response: parsed.refusal };
+  const { grantId, key } = parsed.data;
+  if (!OUTBOX_KEY.test(key)) {
+    return {
+      response: failure(400, "INVALID_KEY", "key must be an outbox key, legion-outbox:<id>"),
+    };
+  }
+  const refused = resolveGrant(grantId);
+  if (refused) return { response: refused };
+  const kept = controllerNotices.get(key);
+  if (kept === undefined) {
+    return {
+      response: failure(
+        404,
+        "NOTICE_NOT_FOUND",
+        `this daemon published no notice to its project's controller under ${key}, or no longer keeps it`
+      ),
+    };
+  }
+  return { response: json(200, LegionControllerNoticeResponse.parse(kept)) };
 }
 
 async function handleTreePost(route: string, body: unknown): Promise<Answer> {

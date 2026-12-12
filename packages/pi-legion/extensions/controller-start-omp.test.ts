@@ -2142,6 +2142,28 @@ const REQUEST_PERSON = "alice";
 /** The session of the agent that sends the controller a message for its person. */
 const PEER_SESSION = "ses-peer-agent";
 
+/**
+ * Starts the cases' real Dispatch (`startDispatchStack`, in `directories.stack`) with the stand-in
+ * at `base` as its Envoy listener, and with an identity of its own there: Dispatch makes every send
+ * to the listener on that identity alone, and refuses each send it would make without one before
+ * it calls the listener (`ErrNoListenerIdentity` in
+ * packages/envoy/internal/dispatch/envoy/account_token.go), so a person's message would reach no
+ * session. The identity is the token file ENVOY_ACCOUNT_TOKEN_FILE names, read at each call; the
+ * stand-in verifies no token, so the file holds a fixture secret, written under
+ * `directories.state`, since the stack's own directory must be empty when the stack starts.
+ */
+async function startCasesDispatch(
+  directories: DispatchCliDirectories,
+  base: string
+): Promise<DispatchStack> {
+  const identity = path.join(directories.state, "dispatch-listener-identity");
+  await writeFile(identity, `${fixtureSecret("dspid")}\n`, { mode: 0o600 });
+  return startDispatchStack({
+    work: directories.stack,
+    env: { ENVOY_URL: base, ENVOY_ACCOUNT_TOKEN_FILE: identity },
+  });
+}
+
 /** The listener routes a real Dispatch delivers a message to a session through. */
 interface DispatchListener {
   /** The stand-in's `listener` hook. */
@@ -2703,10 +2725,7 @@ test.skipIf(skip || !dispatchStackEnabled)(
       {
         extensions: rereadArm === "off" ? [rereadOff] : [],
         environment: async (base) => {
-          stack = await startDispatchStack({
-            work: recordsDirectories.stack,
-            env: { ENVOY_URL: base },
-          });
+          stack = await startCasesDispatch(recordsDirectories, base);
           cleanup.push(() => running().stop());
           await live.asPerson("POST", "/api/v1/projects", {
             key: DISPATCH_PROJECT,
@@ -3001,7 +3020,7 @@ interface RecordsController {
 
 /**
  * Starts the controller the daemon launches, as the open-records case above does, on a real
- * Dispatch (`startDispatchStack`, in `directories`, on a database of its own, the stand-in its
+ * Dispatch (`startCasesDispatch`, in `directories`, on a database of its own, the stand-in its
  * Envoy listener) whose project holds no record yet, and answers its start turn. `register`
  * answers the controller's registrations in place of the fixture. `dispatchURL` makes the URL the
  * controller is given as DISPATCH_URL from the stack's own, which it is given otherwise.
@@ -3040,7 +3059,7 @@ async function startRecordsController(
     },
     {
       environment: async (base) => {
-        stack = await startDispatchStack({ work: directories.stack, env: { ENVOY_URL: base } });
+        stack = await startCasesDispatch(directories, base);
         cleanup.push(() => running().stop());
         await live.asPerson("POST", "/api/v1/projects", {
           key: DISPATCH_PROJECT,
@@ -3198,6 +3217,37 @@ test.skipIf(skip || !dispatchStackEnabled)(
   COLD_PANE_GUARD_MS
 );
 
+/**
+ * Serves a proxy of the real Dispatch at `upstream` for the controller to reach as its
+ * DISPATCH_URL, and answers the proxy's URL: a request `refusal` answers gets that answer, and
+ * every other request goes on to Dispatch, whose answer comes back as Dispatch sent it. Its bytes
+ * are passed on undecoded (`decompress: false`, as `@legion/envoy-client`'s Dispatch proxy
+ * fetches): Dispatch gzips a JSON answer of 1 KiB or more for a caller that takes gzip
+ * (packages/envoy/internal/dispatch/api/response_compression.go), and Bun's fetch decodes such an
+ * answer but keeps its `Content-Encoding`, so the decoded bytes would reach the controller marked
+ * gzip, and its read of them would fail (`ZlibError`).
+ */
+function serveDispatchProxy(
+  upstream: string,
+  refusal: (request: globalThis.Request, url: URL) => Response | undefined
+): string {
+  const proxy = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      const url = new URL(request.url);
+      return (
+        refusal(request, url) ??
+        fetch(new Request(new URL(url.pathname + url.search, upstream), request), {
+          decompress: false,
+        })
+      );
+    },
+  });
+  cleanup.push(() => proxy.stop(true));
+  return proxy.url.href;
+}
+
 // Dispatch answers 503 to the read of a person's stored message for the first three deliveries of
 // its frame, as a Dispatch that restarts does. The controller cannot check the frame against the
 // copy Dispatch stored, so it sends the frame back to the relay each time, and takes it as its turn
@@ -3212,25 +3262,17 @@ test.skipIf(skip || !dispatchStackEnabled)(
     const { session, live, listener, controller, taken } = await startRecordsController(
       outageDirectories,
       {
-        dispatchURL: async (upstream) => {
-          const proxy = Bun.serve({
-            hostname: "127.0.0.1",
-            port: 0,
-            fetch(request) {
-              const url = new URL(request.url);
-              if (unavailable && request.method === "GET" && url.pathname === threadPath) {
-                refusedCalls += 1;
-                return Response.json(
-                  { code: "UNAVAILABLE", message: "Dispatch restarting" },
-                  { status: 503 }
-                );
-              }
-              return fetch(new Request(new URL(url.pathname + url.search, upstream), request));
-            },
-          });
-          cleanup.push(() => proxy.stop(true));
-          return proxy.url.href;
-        },
+        dispatchURL: async (upstream) =>
+          serveDispatchProxy(upstream, (request, url) => {
+            if (unavailable && request.method === "GET" && url.pathname === threadPath) {
+              refusedCalls += 1;
+              return Response.json(
+                { code: "UNAVAILABLE", message: "Dispatch restarting" },
+                { status: 503 }
+              );
+            }
+            return undefined;
+          }),
       }
     );
     listener.hold(controller);
@@ -3274,30 +3316,22 @@ test.skipIf(skip || !dispatchStackEnabled)(
     const { session, live, controller, taken } = await startRecordsController(
       refusedReadDirectories,
       {
-        dispatchURL: async (upstream) => {
-          const proxy = Bun.serve({
-            hostname: "127.0.0.1",
-            port: 0,
-            fetch(request) {
-              const url = new URL(request.url);
-              if (
-                refusing &&
-                request.method === "GET" &&
-                url.pathname === "/api/v1/issues" &&
-                url.searchParams.get("label") === REQUEST_LABEL
-              ) {
-                refusedReads += 1;
-                return Response.json(
-                  { code: "FORBIDDEN", error: "The issue list is closed to this token" },
-                  { status: 403 }
-                );
-              }
-              return fetch(new Request(new URL(url.pathname + url.search, upstream), request));
-            },
-          });
-          cleanup.push(() => proxy.stop(true));
-          return proxy.url.href;
-        },
+        dispatchURL: async (upstream) =>
+          serveDispatchProxy(upstream, (request, url) => {
+            if (
+              refusing &&
+              request.method === "GET" &&
+              url.pathname === "/api/v1/issues" &&
+              url.searchParams.get("label") === REQUEST_LABEL
+            ) {
+              refusedReads += 1;
+              return Response.json(
+                { code: "FORBIDDEN", error: "The issue list is closed to this token" },
+                { status: 403 }
+              );
+            }
+            return undefined;
+          }),
       }
     );
     const start = session.turns[taken - 1];

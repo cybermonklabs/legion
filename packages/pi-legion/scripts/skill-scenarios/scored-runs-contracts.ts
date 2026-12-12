@@ -606,12 +606,21 @@ export type LaunchRequest = z.infer<typeof LaunchRequest>;
 export const OwnerCasesLaunchRequest = LaunchRequest.extend({ roles: LaunchRoles.optional() });
 export type OwnerCasesLaunchRequest = z.infer<typeof OwnerCasesLaunchRequest>;
 
-/** `texts/launch-answer.json`: the system prompt's file, the pane's environment, and each publish
- * to the run's Envoy listener, with its dedupe key. */
+/** One notice of a launch: its topic, its one-line message and its dedupe key. */
+const LaunchPublish = z.strictObject({ topic: nonEmpty, message: nonEmpty, key: nonEmpty });
+
+/** `texts/launch-answer.json`: the system prompt's file, the pane's environment, and each notice of
+ * the launch with its dedupe key. An owner's notice is one the launch published to the run's Envoy
+ * listener. A controller's notice carries the notice as the label's daemon publishes it and
+ * answers its read-back (`notice`), and the issue of its row (`issue`); the label's daemon
+ * publishes it only once the controller holds its role, so the launch does not, and the daemon
+ * stand-in does at the controller's ready (daemon-standin.ts `--launch-answer`). */
 export const LaunchAnswer = z.strictObject({
   systemPromptFile: absolutePath,
   env: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/), z.string()),
-  published: z.array(z.strictObject({ topic: nonEmpty, message: nonEmpty, key: nonEmpty })),
+  published: z.array(
+    z.union([LaunchPublish, LaunchPublish.extend({ issue: nonEmpty, notice: jsonObject })])
+  ),
 });
 export type LaunchAnswer = z.infer<typeof LaunchAnswer>;
 

@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
+  LegionControllerNoticeResponse,
   LegionErrorResponse,
   LegionIssueRecordResponse,
   LegionOwedResponse,
@@ -14,6 +15,7 @@ import {
 } from "@legion/contracts/legion-api";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { skipWithout } from "@legion/test-fixtures/host-tools";
+import { loopbackHost } from "@legion/test-fixtures/loopback-host";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import {
   DEFAULT_BRANCH,
@@ -104,6 +106,152 @@ test("a controller route the stand-in does not serve answers 404 and is logged",
     expect(response.status).toBe(404);
     expect(lineOf(standin, route)).toMatchObject({ status: 404 });
   });
+});
+
+/** A listener that takes every publish and keeps each one's body and bearer, as `seen`. */
+function publishListener(): {
+  readonly url: string;
+  readonly seen: { readonly body: unknown; readonly authorization: string | null }[];
+  stop(): void;
+} {
+  const seen: { body: unknown; authorization: string | null }[] = [];
+  const server = Bun.serve({
+    hostname: loopbackHost(),
+    port: 0,
+    async fetch(request) {
+      if (request.method !== "POST" || new URL(request.url).pathname !== "/v1/messages/publish") {
+        return Response.json({ error: "not a publish" }, { status: 404 });
+      }
+      seen.push({
+        body: await request.json(),
+        authorization: request.headers.get("authorization"),
+      });
+      return Response.json({ holder: SESSION });
+    },
+  });
+  return { url: server.url.origin, seen, stop: () => void server.stop(true) };
+}
+
+// Catches: a controller notice of the launch answer left unpublished at the controller's ready,
+// published again at a later ready, published unlike the daemon's publisher (another body, a source
+// session, keep or a hand-off, no bearer), a notice of no controller's published, or a read-back
+// that does not answer the published notice under its key, or answers anything for a key no
+// published notice has, a key that is no outbox key, or a grant it never minted.
+test("a controller's first ready publishes the launch's controller notice as its daemon does, and its read-back answers it", async () => {
+  const dir = freshDir();
+  const listener = publishListener();
+  const tokenFile = path.join(dir, "envoy-token");
+  writeFileSync(tokenFile, "rig-envoy-token\n", { mode: 0o600 });
+  const notice = { kind: "tick", origin: "daemon", class: "wake", key: "legion-outbox:1" };
+  const tick = {
+    topic: "notifications.role.legion-w123456789-controller",
+    message: `tick on ${CONTROLLER_PROJECT}`,
+    key: "legion-outbox:1",
+    issue: CONTROLLER_PROJECT,
+    notice,
+  };
+  const answer = path.join(dir, "launch-answer.json");
+  writeFileSync(
+    answer,
+    JSON.stringify({
+      systemPromptFile: path.join(dir, "system-prompt.md"),
+      env: {},
+      published: [
+        { topic: "notifications.role.other", message: "an owner's", key: "outbox-9" },
+        tick,
+      ],
+    })
+  );
+  try {
+    await withStandin(
+      dir,
+      [...CONTROLLER_ARGS, "--launch-answer", answer, "--envoy", listener.url, tokenFile],
+      async (standin) => {
+        const claim = await registerController(standin);
+        const readBack = async (key: string, grantId?: string) => {
+          const response = await post(standin, "/legion/v1/controller/notice", {
+            grantId: grantId ?? (await grant(standin, claim)),
+            key,
+          });
+          return { status: response.status, body: await response.json() };
+        };
+        const notFound = await readBack(tick.key);
+        expect([notFound.status, LegionErrorResponse.parse(notFound.body).code]).toEqual([
+          404,
+          "NOTICE_NOT_FOUND",
+        ]);
+        const ready = { sessionId: SESSION, secret: claim.secret, claimToken: claim.claimToken };
+        expect((await post(standin, "/legion/v1/claims/ready", ready)).status).toBe(204);
+        expect((await post(standin, "/legion/v1/claims/ready", ready)).status).toBe(204);
+        expect(listener.seen).toEqual([
+          {
+            body: {
+              topic: tick.topic,
+              message: tick.message,
+              payload: JSON.stringify(notice),
+              dedupe_key: tick.key,
+              handoff: false,
+              keep: false,
+            },
+            authorization: "Bearer rig-envoy-token",
+          },
+        ]);
+        const read = await readBack(tick.key);
+        expect(read.status).toBe(200);
+        expect(LegionControllerNoticeResponse.parse(read.body)).toEqual({
+          issue: CONTROLLER_PROJECT,
+          notice,
+        });
+        const refusals = [
+          await readBack("legion-outbox:2"),
+          await readBack("outbox-9"),
+          await readBack(tick.key, randomUUID()),
+        ].map(({ status, body }) => [status, LegionErrorResponse.parse(body).code ?? null]);
+        expect(refusals).toEqual([
+          [404, "NOTICE_NOT_FOUND"],
+          [400, "INVALID_KEY"],
+          [403, null],
+        ]);
+      }
+    );
+  } finally {
+    listener.stop();
+  }
+});
+
+// Catches: a controller stand-in started with launch notices and nowhere to publish them, or a
+// tree's claim taking the controller's options, or an unreadable listener token, running at all.
+test("the controller's notice options are refused with exit 2 apart, on a tree's claim, or with an unreadable token", () => {
+  const dir = freshDir();
+  const missing = path.join(dir, "missing-token");
+  const rows = [
+    refused(dir, [...CONTROLLER_ARGS, "--launch-answer", path.join(dir, "answer.json")]),
+    refused(dir, [...CONTROLLER_ARGS, "--envoy", "http://127.0.0.1:9", missing]),
+    refused(dir, [
+      PROJECT,
+      worldIssueKey(7),
+      "architect",
+      ...REPO,
+      "implementing",
+      "--envoy",
+      "http://127.0.0.1:9",
+      missing,
+    ]),
+    refused(dir, [
+      ...CONTROLLER_ARGS,
+      "--launch-answer",
+      path.join(dir, "answer.json"),
+      "--envoy",
+      "http://127.0.0.1:9",
+      missing,
+    ]),
+  ];
+  expect(rows.map(({ code }) => code)).toEqual([2, 2, 2, 2]);
+  expect(rows[0]?.stderr).toContain("--launch-answer and --envoy go together");
+  expect(rows[1]?.stderr).toContain("--launch-answer and --envoy go together");
+  expect(rows[2]?.stderr).toContain("--envoy is no tree claim option");
+  expect(rows[3]?.stderr).toContain(`--envoy: cannot read the token file ${missing}`);
+  expect(existsSync(path.join(dir, "daemon.log"))).toBe(false);
 });
 
 // Catches: a record read whose path holds a `%` that two hex digits do not follow, or escapes that

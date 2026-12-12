@@ -290,6 +290,33 @@ test("a launch request's claim is a tree's claim or the project's controller", (
   ).toEqual([]);
 });
 
+// A controller's launch answer gives each notice its daemon publishes once the controller holds its
+// role, with the notice and the issue of its row, which the daemon stand-in publishes and answers
+// on read-back; a notice without its issue, or an issue without its notice, is no answer's.
+test("a launch answer's controller notice carries its notice and its issue together", () => {
+  const tick = {
+    topic: "notifications.role.legion-demo-controller",
+    message: "tick on DEMO",
+    key: "legion-outbox:1",
+    issue: "DEMO",
+    notice: { kind: "tick", origin: "daemon", class: "wake", key: "legion-outbox:1" },
+  };
+  const controller = { ...LAUNCH_ANSWER, published: [tick] };
+  expect(LaunchAnswer.parse(controller)).toEqual(controller);
+  expect(
+    parsing({
+      "a notice without its issue": [
+        LaunchAnswer,
+        { ...controller, published: [without(tick, "issue")] },
+      ],
+      "an issue without its notice": [
+        LaunchAnswer,
+        { ...controller, published: [without(tick, "notice")] },
+      ],
+    })
+  ).toEqual([]);
+});
+
 test("a launch request with an absolute planGuidanceFile parses, and one with a relative path does not", () => {
   expect(
     parsing({
