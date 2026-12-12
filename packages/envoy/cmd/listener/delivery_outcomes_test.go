@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -1772,6 +1773,8 @@ func TestARelaysEndDropsItsIdentityRecord(t *testing.T) {
 	rig := startOutcomeRig(t)
 	const sessionID = "ses_outcome_dropped"
 	standIn, open := rig.openReceipt(t, sessionID)
+	// The pause below can forget the open frame, so its run is taken while the frame is live.
+	run := rig.runOf(t, open)
 	// The relay's clock is moved past the open message's store, so its age on that clock is
 	// above 0; no frame awaits its receipt, so the move ends no receipt wait.
 	rig.fake.Set(time.Now())
@@ -1781,7 +1784,6 @@ func TestARelaysEndDropsItsIdentityRecord(t *testing.T) {
 	if owed := seriesValue(t, rig.met, owedSeries(recipientLive)); owed < time.Minute.Seconds() {
 		t.Fatalf("%s = %g while the relay owes two messages, the older a minute old on its clock, want at least 60", owedSeries(recipientLive), owed)
 	}
-	run := rig.runOf(t, open)
 	rig.relays.setOwned(false)
 	awaitEnded(t, run)
 	awaitCounts(t, rig.met, outcomeCounts{openReceiptsTotalMetric: 1, openReceiptsMetric: 0, awaitingReceiptMetric: 0, owedSeries(recipientLive): 0})
@@ -2434,7 +2436,9 @@ func TestASocketWithheldAnswerIsNotASessionReceipt(t *testing.T) {
 	shared.waitHealthy(t)
 	broker := ciphertokentest.NewStubBroker(t)
 	caller := ciphertokentest.NewCaller(t)
-	edge := startEdgeListenerProcess(t, binary, uri, "outcome-socket-edge", "INFRA,PRIV", broker.Server.URL, edgeAccountToken)
+	// The edge writes its relay log records (ENVOY_RELAY_LOG), so the row can wait for its relay's
+	// first start below.
+	edge := startEdgeListenerProcess(t, binary, uri, "outcome-socket-edge", "INFRA,PRIV", broker.Server.URL, edgeAccountToken, config.RelayLogEnvVar+"=1")
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the shared listener's output:\n%s", shared.Output.String())
@@ -2467,6 +2471,12 @@ func TestASocketWithheldAnswerIsNotASessionReceipt(t *testing.T) {
 	if status, body := edgeProcessCall(t, caller, edge, registration, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-1")); status != http.StatusOK {
 		t.Fatalf("the session's registration: status %d %s", status, body)
 	}
+	// The relay's first consumer start reads the stream's last sequence as its boundary, and a
+	// receipt of a message at or below it counts as a hand-over receipt, not received
+	// (deliveryOutcomes.received). The registration answers without waiting for that start, so
+	// PRIV's message is stored only once the relay has written its relay_start record, which comes
+	// after the start: the message is then above the boundary.
+	awaitRelayRecords(t, edge.Output, relayEventStart, map[string]any{"session_id": sessionID}, 1)
 
 	served := func(series string) float64 {
 		status, body := callListener(t, edge.port, http.MethodGet, "/metrics", "")
