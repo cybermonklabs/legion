@@ -64,6 +64,20 @@ The same walk reads literal shell programs after `bash -c` or `sh -c`, after the
 It follows `builtin`, `command` (including `command -p`), and the command positions of `env`, `exec`, `nice`, `nohup`, `setsid` and `timeout`.
 It also reads a shell's literal `-c` text among a wrapper's arguments.
 A function argument that names a shell keeps that fact even beside `-c`, since the function may reorder its arguments.
+A quoted scalar argument binds one word to its own positional parameter, with that word's taint.
+Splits, `"$@"` and `"${@:N}"` remain argument lists, never single-word positional bindings.
+In a function, a plain `${@:N}` (quoted or unquoted) with a positive decimal safe-integer literal `N` (1 through 9007199254740991, with no leading zero) and no length carries only the arguments from that position onward when every scanned call's preceding words each have a known width of one.
+The included words keep their findings and unread origins, even when a splice makes the suffix's width unknown.
+A zero, negative, out-of-range or computed offset, a slice length, a preceding split or splice of unknown width, or a function with no known call keeps the combined argument taint instead.
+A function containing `shift` or a `set` that may reset its arguments, including through `builtin` or `command`, also keeps their combined taint rather than using stale call positions.
+For `set`, only literal option-only words or one `-o`/`+o` option with a single-word operand are known not to reset arguments; other forms carry their words into the combined argument taint.
+If one call cannot bind the suffix, its taint remains in the combined fallback even beside precise calls.
+A by-name positional read (`"${!N}"`, including its `-` and `:-` defaults) reads each variable whose literal name a call binds to `N`, carrying that variable's own findings and unread words.
+A computed or absent name remains refused even when another call supplies a literal name.
+`printf -v "$N"` writes the variable when that call supplies its literal name; a computed destination still refuses a tainted write.
+A by-name target uses the callee's local first, then the nearest local along each known caller path, otherwise the global variable.
+A caller path whose scope cannot be established, including an uncalled or recursive function, remains refused.
+The reader settles these bindings before carrying taint, so one unread quoted argument does not become every other positional parameter.
 Parameter defaults and array splices carry the variable's settings.
 Case operators also carry names that upper-casing makes secret-named; `${NAME@A}` reports a secret-named variable's assignment, and replacement words are read as words.
 These commands put no arguments in a new process because bash runs them itself: assignments before commands, declarations, `read`, `echo`, `printf -v`, and `printf` written as the bare command word.
@@ -110,8 +124,11 @@ Behind a runner word the reader cannot place, such as an option it cannot read o
 
 A row matches every real-tree refusal to its named exception by file, unread word and reason, not line.
 The reason either explains why no secret-named setting reaches process arguments or identifies a value outside this `NAME=` rule.
-In particular, `psql_env` gives psql a DSN that may carry a password; that argument is not a `NAME=value` setting, and this check does not make that leak safe.
+`psql_env` passes its caller's DSN to `pg_url_run`, which gives psql the URL without its password and sets `PGPASSWORD` for that command alone.
+The scan reads these functions' writes and arguments as it reads any other function; it treats none as a sanitizer.
+Its `NAME=value` rule does not detect a password carried only inside a bare DSN.
 A new refusal or an exception no longer refused fails the row.
+Resolving a reviewed write's destination moves its named exception to the reads that now carry the same origin, under the same reason; it does not make the value clean.
 Another row compares each complete finding, its carrier included, with the [no-credential list](#secret-named-settings-whose-value-is-no-credential); a new carrier at a listed line fails it too.
 The source scan reads scripts in name order.
 Its separate row permits only `plan-pointer-drive.sh`'s eval of a stand-in's recorded arguments, so an unread source elsewhere fails.
