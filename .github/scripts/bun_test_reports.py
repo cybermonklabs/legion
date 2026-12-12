@@ -79,29 +79,36 @@ These are every such line:
       did not run;
     - its artifact is missing or expired and has no usable cached files, or, with --offline, the
       store holds none for it;
-    - the artifact could not be downloaded or unpacked, the run lists no size for it, or its
-      compressed download or the files this reader extracts exceed ARTIFACT_LIMIT (a run's own
-      tests can write into it);
+    - the artifact could not be downloaded or unpacked (what the store holds at its name, or the
+      .partial directory an earlier download left, cannot be removed among them), the run lists no
+      size for it, or its compressed download or the files this reader extracts exceed
+      ARTIFACT_LIMIT (a run's own tests can write into it);
     - its artifact is not unpacked because it holds more than MEMBER_LIMIT zip members;
     - its known artifact has not been unpacked (a stopped read left it pending), or its cached
-      directory is missing from the offline store;
+      directory is missing from the offline store, or cannot be looked up there (a name longer
+      than the filesystem allows, from the store's jobs.json or artifacts.json);
     - a directory of its artifact cannot be listed (a directory of mode 000): one line for each,
       naming it from the artifact's root with the error, since the runs under it are unknown;
     - its artifact holds no run, and no directory it cannot list.
   {"run", "unknown"}, `run` null with --offline:
     - the run's job list or artifact list could not be read, or gh could not start;
+    - the store is no directory this reader can make or use;
     - with --offline, the store holds no jobs.json, or one this reader did not write;
     - with or without --offline, the store holds an artifacts.json that is malformed, unreadable,
       or not an artifact id/refusal map this reader accepts;
     - an artifact of the run (or a directory of the store) is named for no job that has a step
       named "Keep the bun test reports";
+    - the store cannot be listed (a directory of mode 0111), or an artifact directory in it cannot
+      be looked up: an artifact it keeps that its artifacts.json does not name is unknown;
+    - a live read's store cannot keep its inventory or job list (a store it may not write);
     - a bazel-bep-* artifact is missing or expired with no usable cached files, cannot be downloaded
       or unpacked, exceeds a bound above, has not been unpacked, or is known but missing from the
-      offline store; holds no bep.json, but for a leg that took no target (its targets.txt is empty),
-      or one that does not parse or has no started event; holds no bep.json this reader can look up
-      (a directory it may not search); or holds a bep.json with no buildFinished event (Bazel was
-      stopped before its build ended) and no targets.txt it can read, which would name the targets
-      Bazel had not reached;
+      offline store or cannot be looked up there; holds no bep.json, but for a leg that took no
+      target (its targets.txt is empty), or one that does not parse or has no started event; holds
+      no bep.json this reader can look up (a directory it may not search); holds a targets.txt that
+      cannot be read; or holds a bep.json with no buildFinished event (Bazel was stopped before its
+      build ended) and no targets.txt it can read, which would name the targets Bazel had not
+      reached;
     - a bazel-bep-* artifact's tests match no job of the run, or the run's job list holds no job's
       start to match them by (a store an older reader kept): they are printed with a null job_id,
       job and attempt;
@@ -141,6 +148,7 @@ import os
 import posixpath
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -150,7 +158,8 @@ from pathlib import Path, PurePosixPath
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from bun_test_record import PATTERN, PREFIX, UPLOAD_STEP, beside, held, read_report, read_run, runs  # noqa: E402
+from bun_test_record import (  # noqa: E402
+    NO_FILE, PATTERN, PREFIX, UPLOAD_STEP, beside, held, read_report, read_run, runs)
 
 # A job that ended so: its steps after the cancel did not run.
 CUT_SHORT = ("cancelled", "timed_out")
@@ -279,16 +288,43 @@ def inventory_record(old, artifact, kept: bool) -> dict:
     return {"id": ident, "refusal": refusal}
 
 
-def stored_artifacts(store: Path) -> set:
+def stored_artifacts(store: Path):
     """The names of the store's artifact directories: each named for a wrapper or Bazel artifact,
-    and none the .partial directory of a download cut short."""
-    return {p.name for p in store.iterdir()
-            if p.is_dir() and not p.name.endswith(PARTIAL) and p.name.startswith((PREFIX, BAZEL_PREFIX))}
+    and none the .partial directory of a download cut short; and, as (path, OSError), the store if
+    its listing failed and each such directory whose lookup did, read with the error sort runs()
+    reads its walk with."""
+    try:
+        entries = list(store.iterdir())
+    except OSError as error:
+        return set(), ([] if error.errno in NO_FILE else [(store, error)])
+    names, refused = set(), []
+    for path in entries:
+        if path.name.endswith(PARTIAL) or not path.name.startswith((PREFIX, BAZEL_PREFIX)):
+            continue
+        found, error = held(path, stat.S_ISDIR)
+        if error is not None:
+            refused.append((path, error))
+        elif found:
+            names.add(path.name)
+    return names, refused
 
 
 def run_artifacts(repo: str, run: str) -> dict:
     return {a["name"]: a for page in gh(repo, f"actions/runs/{run}/artifacts?per_page=100", paginate=True)
             for a in page["artifacts"] if a["name"].startswith((PREFIX, BAZEL_PREFIX))}
+
+
+def remove(path: Path):
+    """Removes the directory `path` and all it holds. None where nothing is left there; else the
+    OSError that stopped it (an entry the reader may not remove), so no old file stays to be read
+    as part of what replaces it."""
+    try:
+        shutil.rmtree(path)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        return error
+    return None
 
 
 def download(repo: str, artifact: dict, into: Path):
@@ -321,7 +357,9 @@ def download(repo: str, artifact: dict, into: Path):
         return f"could not be downloaded: gh could not start: {error}"
     # A download cut short leaves its .partial directory behind; the next one starts it again.
     partial = into.with_name(into.name + PARTIAL)
-    shutil.rmtree(partial, ignore_errors=True)
+    error = remove(partial)
+    if error is not None:
+        return f"could not be unpacked: the {partial} an earlier download left cannot be removed: {error}"
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as zipped:
             members = zipped.infolist()
@@ -337,7 +375,10 @@ def download(repo: str, artifact: dict, into: Path):
                 return f"is not unpacked: its members unpack to {unpacked:,} bytes, above {bound}"
             partial.mkdir(parents=True, exist_ok=True)
             zipped.extractall(partial, needed)
-            if bazel and (partial / BEP).is_file():
+            found, error = held(partial / BEP) if bazel else (False, None)
+            if error is not None:
+                return f"could not be unpacked: {error}"
+            if found:
                 leg, why = read_bep(partial / BEP, bun_target)
                 if not why:
                     reports = {selected.relative_to(partial).as_posix()
@@ -349,9 +390,9 @@ def download(repo: str, artifact: dict, into: Path):
                     if unpacked > ARTIFACT_LIMIT:
                         return f"is not unpacked: its members unpack to {unpacked:,} bytes, above {bound}"
                     zipped.extractall(partial, needed)
+        partial.rename(into)
     except (zipfile.BadZipFile, OSError) as error:
         return f"could not be unpacked: {error}"
-    partial.rename(into)
     return None
 
 
@@ -432,11 +473,13 @@ def read_bep(path: Path, bun):
 def leg_targets(where: Path):
     """The labels of the leg's targets.txt, which .github/actions/bazel-test runs and uploads (an
     empty one for a leg that took no target, which then runs nothing), or None where the artifact
-    holds none it can read."""
+    holds none it can read; and the error a read of one it holds raised (a NO_FILE error is none)."""
     try:
-        return (where / TARGETS).read_text().split()
-    except (OSError, UnicodeDecodeError):
-        return None
+        return (where / TARGETS).read_text().split(), None
+    except OSError as error:
+        return None, (None if error.errno in NO_FILE else error)
+    except UnicodeDecodeError as error:
+        return None, error
 
 
 def kept(where: Path, uri):
@@ -583,12 +626,15 @@ def leg_lines(run, name: str, where: Path, jobs: list, root: Path):
 
     bun = functools.partial(is_bun_target, root)
 
-    listed = leg_targets(where)
     found, error = held(where / BEP)
     if error is not None:
         yield leg_unknown(f"holds no {BEP} this reader can look up ({error}), so the bun_test targets its leg ran are "
                           "unknown")
         return
+    listed, unread = leg_targets(where)
+    if unread is not None:
+        yield leg_unknown(f"holds a {TARGETS} that cannot be read ({unread}), so a bun_test target only it names is "
+                          "unknown")
     if not found:
         if listed != []:
             yield leg_unknown(f"holds no {BEP}, so the bun_test targets its leg ran are unknown (a leg that took "
@@ -699,15 +745,28 @@ def main() -> int:
     args = parser.parse_args()
     if args.offline and not args.store or not args.offline and not args.run:
         parser.error("give a run id, or --store DIR with --offline")
-    tmp = None if args.store else tempfile.TemporaryDirectory()
-    store = Path(args.store or tmp.name)
-    store.mkdir(parents=True, exist_ok=True)
 
     def run_unknown(why: str) -> int:
         # Without the job list no job's record can be judged, so the whole run is UNKNOWN.
         print(json.dumps({"run": args.run, "unknown": why}))
         print("bun_test_reports: the run is UNKNOWN", file=sys.stderr)
         return 1
+
+    unknown = 0
+
+    def run_unknown_line(why: str) -> None:
+        # An unknown line of the run's own, beside the job_unknown lines of its jobs.
+        nonlocal unknown
+        print(json.dumps({"run": args.run, "unknown": why}))
+        unknown += 1
+
+    try:
+        tmp = None if args.store else tempfile.TemporaryDirectory()
+        store = Path(args.store or tmp.name)
+        store.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        return run_unknown(f"the store {args.store} is no directory this reader can use: {error}" if args.store
+                           else f"this reader cannot make a store in a temporary directory: {error}")
 
     inventory_path = store / "artifacts.json"
     try:
@@ -721,6 +780,36 @@ def main() -> int:
             pending = Path(staging) / inventory_path.name
             pending.write_text(json.dumps(inventory))
             pending.replace(inventory_path)
+
+    unkept = None
+
+    def keep(write) -> bool:
+        # A store this read cannot write keeps no more of it; the read goes on, and says so once.
+        nonlocal unkept
+        try:
+            write()
+            return True
+        except OSError as error:
+            if unkept is None:
+                unkept = error
+                run_unknown_line(f"the store {store} cannot keep this read's inventory or job list ({error}), so an "
+                                 "offline read of the store does not hold this read")
+            return False
+
+    refused = set()
+
+    def stored() -> set:
+        # The store's artifact directories. A listing or lookup that fails is named once: an artifact
+        # there that artifacts.json does not name would be passed over.
+        names, failed = stored_artifacts(store)
+        for path, error in failed:
+            if path not in refused:
+                refused.add(path)
+                what = f"the store {store} cannot be listed" if path == store else \
+                    f"the store's {path.name} cannot be looked up"
+                run_unknown_line(f"{what} ({error}), so an artifact it keeps that its artifacts.json does not name is "
+                                 "unknown")
+        return names
 
     if args.offline:
         try:
@@ -740,13 +829,14 @@ def main() -> int:
         except (ValueError, KeyError, TypeError) as error:
             return run_unknown(f"the run's jobs or artifacts could not be read: {type(error).__name__}: {error}")
         previous = inventory
-        directories = stored_artifacts(store)
+        directories = stored()
         inventory = {name: inventory_record(previous.get(name), artifacts.get(name), name in directories)
                      for name in previous.keys() | artifacts.keys() | directories}
-        # Publish the inventory before the job list and downloads: an empty job list must not hide
-        # known pending legs offline. A pending replacement must not make old files evidence of success.
-        save_inventory()
-        (store / "jobs.json").write_text(json.dumps(jobs))
+        # Publish the inventory before the job list and downloads, and no job list without it: an
+        # empty job list must not hide known pending legs offline. A pending replacement must not
+        # make old files evidence of success.
+        if keep(save_inventory):
+            keep(lambda: (store / "jobs.json").write_text(json.dumps(jobs)))
 
     def unpack(name: str, where: Path):
         record = inventory.get(name)
@@ -754,20 +844,16 @@ def main() -> int:
             if record is None:
                 record = inventory[name] = {"id": None, "refusal": MISSING}
             else:
-                shutil.rmtree(where, ignore_errors=True)
-                record["refusal"] = download(args.repo, artifacts[name], where)
-            save_inventory()
+                error = remove(where)
+                record["refusal"] = download(args.repo, artifacts[name], where) if error is None else \
+                    f"could not be unpacked: what the store holds at {where} cannot be removed: {error}"
+            keep(save_inventory)
         if record and record["refusal"]:
             return record["refusal"]
-        return None if where.is_dir() else f"is missing from the store {store}"
-
-    unknown = 0
-
-    def run_unknown_line(why: str) -> None:
-        # An unknown line of the run's own, beside the job_unknown lines of its jobs.
-        nonlocal unknown
-        print(json.dumps({"run": args.run, "unknown": why}))
-        unknown += 1
+        found, error = held(where, stat.S_ISDIR)
+        if error is not None:
+            return f"cannot be looked up in the store {store}: {error}"
+        return None if found else f"is missing from the store {store}"
 
     # The file of each test the run ran, for --require-file: a row of a reused result is none.
     entries = set()
@@ -789,9 +875,14 @@ def main() -> int:
         name = f"{PREFIX}{job['id']}"
         read.add(name)
         where = store / name
-        if args.offline and name not in inventory and not where.is_dir():
-            job_unknown(f"the store {store} holds no {name}; its upload step concluded {upload[0]['conclusion']}")
-            continue
+        if args.offline and name not in inventory:
+            found, error = held(where, stat.S_ISDIR)
+            if error is not None:
+                job_unknown(f"the artifact {name} cannot be looked up in the store {store}: {error}")
+                continue
+            if not found:
+                job_unknown(f"the store {store} holds no {name}; its upload step concluded {upload[0]['conclusion']}")
+                continue
         why = unpack(name, where)
         if why:
             upload_note = f"; its upload step concluded {upload[0]['conclusion']}" \
@@ -815,7 +906,7 @@ def main() -> int:
             for reason in reasons:
                 job_unknown(reason, report)
     # The artifacts the run lists, and those the store keeps.
-    available = set(inventory) | stored_artifacts(store)
+    available = set(inventory) | stored()
     # A job's artifact is found by the job's upload step, so an artifact of a job whose step has
     # another name, or of no job the run lists, would be passed over; it is named instead.
     named = {n for n in available if n.startswith(PREFIX)}

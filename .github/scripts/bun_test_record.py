@@ -71,6 +71,7 @@ import math
 import os
 import re
 import stat
+import sys
 import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 
@@ -117,13 +118,14 @@ def beside(report: Path, suffix: str) -> Path:
     return report.with_name(report.name + suffix)
 
 
-def held(path: Path):
-    """Whether `path` is a file, and None; or False and the OSError its lookup raised: a name or
-    component longer than the filesystem's name limit, or a directory it may not search. It stats
-    the path itself: from Python 3.14 Path.is_file returns False for every OSError, and so would
-    hide these errors. A NO_FILE error, or a NUL in the path (ValueError), is no file."""
+def held(path: Path, kind=stat.S_ISREG):
+    """Whether `path` is a file (or what `kind` tests its mode for: stat.S_ISDIR for a directory),
+    and None; or False and the OSError its lookup raised: a name or component longer than the
+    filesystem's name limit, or a directory it may not search. It stats the path itself: from
+    Python 3.14 Path.is_file and Path.is_dir return False for every OSError, and so would hide
+    these errors. A NO_FILE error, or a NUL in the path (ValueError), is nothing there."""
     try:
-        return stat.S_ISREG(path.stat().st_mode), None
+        return kind(path.stat().st_mode), None
     except OSError as error:
         return False, (None if error.errno in NO_FILE else error)
     except ValueError:
@@ -170,10 +172,15 @@ def literal_fault(pattern: str):
 
 
 def write_exit(path: Path, status: int, errors, start=None) -> None:
+    """Writes the run's `.exit`. Where the filesystem refuses it, the run keeps no exit status,
+    which clause 1 makes unknown, and an ::error:: line names the file and the error."""
     record = {"status": status, "errors": errors}
     if start is not None:
         record["start"] = start
-    path.write_text(json.dumps(record) + "\n")
+    try:
+        path.write_text(json.dumps(record) + "\n")
+    except OSError as error:
+        print(f"::error::the exit status file {path} could not be written: {error}", file=sys.stderr)
 
 
 def read_exit(path: Path):

@@ -380,6 +380,60 @@ set -e
 check "a directory removed as the walk comes to list it (ENOENT): exits 0 with no unknown line and no traceback, beside its job's other run and the next job's" \
   "$(is "$status:$(unknowns):$(contains "$out" Traceback):$([ -e "$vanishing_store/bun-test-reports-101/packages/gone" ] && echo kept || echo removed):$(contains "$out" '"job_id": 101, .*"report": "packages/ok/test.xml", .*"status": "pass"'):$(contains "$out" '"job_id": 102, .*"status": "pass"')" 0:0:false:removed:true:true)"
 
+echo "case: clause 1: an exit status file the wrapper cannot write is named on an ::error:: line, and the step fails with no traceback"
+# A directory where the run's .exit goes makes the wrapper's write of it fail with IsADirectoryError.
+# The wrapper names the file and the error, and the run keeps no exit status, which clause 1 makes
+# unknown: bun exited 0, so the wrapper fails the step.
+temp="$work/t-exit-dir"
+mkdir -p "$temp/bun-test-reports/packages/ok/exitdir.xml.exit"
+wrap "$temp" ok exitdir bun test
+check "a directory in place of the exit status file: the wrapper exits 1, naming the file, the error and clause 1, with no traceback" \
+  "$(is "$wrapped:$(contains "$wrap_log" '^::error::the exit status file .*/packages/ok/exitdir\.xml\.exit could not be written: \[Errno 21\] Is a directory: '):$(contains "$wrap_log" '^::error::bun exited 0 and its run .*/packages/ok/exitdir\.xml breaks clause 1: it has no exit status'):$(contains "$wrap_log" Traceback)" 1:true:true:false)"
+
+echo "case: a store that is no directory is UNKNOWN on one run line that names it, with no traceback"
+# --store names a regular file, so the reader cannot make the store: the read ends there, on a run
+# line that names the store and the error.
+printf 'not a directory\n' > "$work/s-store-file"
+read_store "$work/s-store-file"
+check "a regular file as the store: exits 1 with one run line naming the store and the error, and no traceback" \
+  "$(is "$status:$(unknowns):$(contains "$out" '^{"run": null, "unknown": "the store .*/s-store-file is no directory this reader can use: \[Errno 17\] File exists: '):$(contains "$out" Traceback)" 1:1:true:false)"
+
+echo "case: a store the reader may search but not list is UNKNOWN on a run line that names it, and the reader reads on"
+# A store of mode 0111 lets the reader open the files it names (jobs.json, each job's artifact), not
+# list the store for the artifacts its artifacts.json does not name. One run line names the store
+# and the error; the jobs' runs still print, and so does the line of a required file no record
+# holds. Root lists the store anyway, so the case needs an unprivileged user, as CI's runner is.
+if [ "$(id -u)" = 0 ]; then
+  check "runs as an unprivileged user, which this case needs" false
+else
+  unlistable_root_store="$work/s-unlistable-store"
+  two_job_store "$unlistable_root_store"
+  chmod 0111 "$unlistable_root_store"
+  read_store "$unlistable_root_store" --require-file scripts/bz/c.test.ts
+  chmod 755 "$unlistable_root_store"
+  check "a store of mode 0111: exits 1, naming the store and the error, with no traceback, beside both jobs' runs and the required file's line" \
+    "$(is "$status:$(unknowns):$(contains "$out" '^{"run": null, "unknown": "the store .*/s-unlistable-store cannot be listed (\[Errno 13\] Permission denied: .*), so an artifact it keeps that its artifacts.json does not name is unknown"}$'):$(contains "$out" Traceback):$(contains "$out" '"job_id": 101, .*"status": "pass"'):$(contains "$out" '"job_id": 102, .*"status": "pass"'):$(contains "$out" '^{"run": null, "unknown": "no record of the run holds an entry of the required file scripts/bz/c.test.ts')" 1:2:true:false:true:true:true)"
+fi
+
+echo "case: an artifact name longer than the filesystem allows, from the store's jobs.json or artifacts.json, is UNKNOWN by name"
+# The store's jobs.json can hold a job id of 300 digits, and its artifacts.json a bazel-bep name of
+# 300 characters: the lookup of either artifact's directory fails with ENAMETOOLONG. Each stays an
+# unknown line that names the artifact and the error, and the other jobs' runs still print.
+long_name_store="$work/s-long-names"
+two_job_store "$long_name_store"
+"$python" - "$long_name_store" <<'EOF'
+import json, sys
+from pathlib import Path
+store = Path(sys.argv[1])
+jobs = json.loads((store / "jobs.json").read_text())
+jobs.append({**jobs[0], "id": int("1" + "0" * 299), "name": "long / long"})
+(store / "jobs.json").write_text(json.dumps(jobs))
+(store / "artifacts.json").write_text(json.dumps({"bazel-bep-" + "a" * 300: {"id": None, "refusal": None}}))
+EOF
+read_store "$long_name_store"
+check "a job id of 300 digits and a bazel-bep name of 300 characters: exits 1, naming each artifact and the error, with no traceback, beside the other jobs' runs" \
+  "$(is "$status:$(unknowns):$(contains "$out" '"job": "long / long", "attempt": 1, "report": null, "unknown": "the artifact bun-test-reports-10\{299\} cannot be looked up in the store .*: \[Errno 36\] File name too long: '):$(contains "$out" '^{"run": null, "unknown": "the artifact bazel-bep-a\{300\} cannot be looked up in the store .*: \[Errno 36\] File name too long: .*, so the bun_test targets its leg ran are unknown"}$'):$(contains "$out" Traceback):$(contains "$out" '"job_id": 101, .*"status": "pass"'):$(contains "$out" '"job_id": 102, .*"status": "pass"')" 1:2:true:true:false:true:true)"
+
 echo "case: a signal sent to the wrapper itself is passed to bun, and bun's status is still written"
 temp="$work/t-term"
 start_slow "$temp"
@@ -1465,6 +1519,23 @@ else
     "$(is "$status:$(unknowns):$(contains "$out" '^{"run": null, "unknown": "the artifact bazel-bep-bz-bz-1 holds no bep.json this reader can look up (\[Errno 13\] Permission denied: '):$(contains "$out" Traceback):$(row 'c passes')" '1:1:true:false:{"attempt": 1, "file": "scripts/bz/c.test.ts", "job_id": 301, "line": 2, "report": "bazel-bep-bz-bz-2 //scripts/bz:bun_test", "status": "pass"}')"
 fi
 
+echo "case: a bazel-bep artifact whose targets.txt the reader cannot read is UNKNOWN, and its leg still reads"
+# A targets.txt of mode 000 makes its read fail with PermissionError. A target only it names would
+# be passed over, so the leg names the file and the error on an unknown line, and its rows from the
+# build events still print. Root reads the file anyway, so the case needs an unprivileged user, as
+# CI's runner is.
+if [ "$(id -u)" = 0 ]; then
+  check "runs as an unprivileged user, which this case needs" false
+else
+  unreadable_targets_store="$work/s-bazel-unreadable-targets"
+  bazel_store "$unreadable_targets_store" //scripts/bz:bun_test=PASSED
+  chmod 000 "$unreadable_targets_store/bazel-bep-bz-bz-1/targets.txt"
+  read_bazel "$unreadable_targets_store"
+  chmod 644 "$unreadable_targets_store/bazel-bep-bz-bz-1/targets.txt"
+  check "a targets.txt of mode 000: exits 1, naming the file and the error, with no traceback, beside the leg's row" \
+    "$(is "$status:$(unknowns):$(contains "$out" '^{"run": null, "unknown": "the artifact bazel-bep-bz-bz-1 holds a targets.txt that cannot be read (\[Errno 13\] Permission denied: .*/targets.txt.), so a bun_test target only it names is unknown"}$'):$(contains "$out" Traceback):$(row 'c passes')" '1:1:true:false:{"attempt": 1, "file": "scripts/bz/c.test.ts", "job_id": 301, "line": 2, "report": "bazel-bep-bz-bz-1 //scripts/bz:bun_test", "status": "pass"}')"
+fi
+
 echo "case: a bep.json event whose string holds U+0085, U+2028 or U+2029 raw is one event, and the leg reads whole"
 # A JSON string may hold these three raw (a progress event's stderr), and str.splitlines splits a
 # line at each. The file holds one event a line, so each event still parses.
@@ -1870,6 +1941,54 @@ answer "actions/runs/14/artifacts?per_page=100" '{"artifacts": [{"id": 16, "name
 read_run_of 14 --root "$ws"
 check "a job with no end and a start of 99999999999999999: exits 1, naming the start in seconds, with no traceback, and prints the leg's row with no job" \
   "$(is "$status:$(unknowns):$(contains "$out" '^{"run": "14", "unknown": "the artifact bazel-bep-bz-bz-1 holds a bun_test target, and no job of the run whose name begins with the job it names ran when its Bazel command started (100000000000000.0 s from the epoch, outside the years 1 to 9999), so its tests are printed with no job"}$'):$(contains "$out" Traceback):$(row 'c passes')" '1:1:true:false:{"attempt": null, "file": "scripts/bz/c.test.ts", "job_id": null, "line": 2, "report": "bazel-bep-bz-bz-1 //scripts/bz:bun_test", "status": "pass"}')"
+
+echo "case: a live read into a store it may not write names the store once, refuses each artifact by name, and writes nothing"
+# A store of mode 0555 lets the reader list and read it, not write it. Publishing the inventory
+# fails with PermissionError, so the job list is not written either (an offline read must never find
+# a job list without its inventory), and the artifact's .partial directory cannot be made. One run
+# line names the store, and the job's line says why its artifact is not read. Root writes the store
+# anyway, so the case needs an unprivileged user, as CI's runner is.
+if [ "$(id -u)" = 0 ]; then
+  check "runs as an unprivileged user, which this case needs" false
+else
+  zipped "$work/t-ok/bun-test-reports" "$(answer_file actions/artifacts/42/zip)"
+  answer "actions/runs/16" '{"id": 16, "run_attempt": 1}'
+  answer "actions/runs/16/attempts/1/jobs?per_page=30" "{\"jobs\": [$(job 101 'pkg / pkg' 2026-11-27T10:00:00Z yes)]}"
+  answer "actions/runs/16/artifacts?per_page=100" '{"artifacts": [{"id": 42, "name": "bun-test-reports-101", "expired": false, "size_in_bytes": 4096}]}'
+  unwritable_store="$work/s-unwritable"
+  mkdir -p "$unwritable_store"
+  chmod 0555 "$unwritable_store"
+  read_run_of 16 --store "$unwritable_store"
+  chmod 755 "$unwritable_store"
+  check "a store of mode 0555: exits 1, naming the store once and the artifact it cannot unpack, with no traceback, and leaves the store empty" \
+    "$(is "$status:$(grep -c 'cannot keep this read' <<<"$out"):$(contains "$out" '^{"run": "16", "unknown": "the store .*/s-unwritable cannot keep this read.s inventory or job list (\[Errno 13\] Permission denied: '):$(contains "$out" '"job_id": 101, .*"report": null, "unknown": "the artifact bun-test-reports-101 could not be unpacked: \[Errno 13\] Permission denied: '):$(contains "$out" Traceback):$(find "$unwritable_store" -mindepth 1 | wc -l)" 1:1:true:true:false:0)"
+fi
+
+echo "case: a live read that cannot remove an artifact's old files or a stale .partial refuses that artifact by name, and reads no old file"
+# The store's old copy of an artifact whose id changed, and the .partial directory a download cut
+# short left, each hold a directory of mode 0555 whose files the reader may not remove. No such file
+# may stay to be read as part of the new download: each artifact gets a refusal the store records,
+# named on its job's line, and no row. Root removes them anyway, so the case needs an unprivileged
+# user, as CI's runner is.
+if [ "$(id -u)" = 0 ]; then
+  check "runs as an unprivileged user, which this case needs" false
+else
+  zipped "$work/t-ok/bun-test-reports" "$(answer_file actions/artifacts/43/zip)"
+  zipped "$work/t-ok/bun-test-reports" "$(answer_file actions/artifacts/44/zip)"
+  answer "actions/runs/17" '{"id": 17, "run_attempt": 1}'
+  answer "actions/runs/17/attempts/1/jobs?per_page=30" "{\"jobs\": [$(job 101 'pkg / pkg' 2026-11-27T10:00:00Z yes), $(job 102 'ok / ok' 2026-11-27T10:00:00Z yes)]}"
+  answer "actions/runs/17/artifacts?per_page=100" '{"artifacts": [{"id": 43, "name": "bun-test-reports-101", "expired": false, "size_in_bytes": 4096}, {"id": 44, "name": "bun-test-reports-102", "expired": false, "size_in_bytes": 4096}]}'
+  stuck_store="$work/s-unremovable"
+  mkdir -p "$stuck_store/bun-test-reports-101/stuck" "$stuck_store/bun-test-reports-102.partial/stuck"
+  cp "$work/t-ok/bun-test-reports/packages/ok/test.xml"* "$stuck_store/bun-test-reports-101/stuck/"
+  cp "$work/t-ok/bun-test-reports/packages/ok/test.xml"* "$stuck_store/bun-test-reports-102.partial/stuck/"
+  printf '%s' '{"bun-test-reports-101": {"id": 41, "refusal": null}}' > "$stuck_store/artifacts.json"
+  chmod 0555 "$stuck_store/bun-test-reports-101/stuck" "$stuck_store/bun-test-reports-102.partial/stuck"
+  read_run_of 17 --store "$stuck_store"
+  chmod 755 "$stuck_store/bun-test-reports-101/stuck" "$stuck_store/bun-test-reports-102.partial/stuck"
+  check "an old copy and a stale .partial holding a directory of mode 0555: exits 1, refusing each artifact by name in the store's inventory too, with no row and no traceback" \
+    "$(is "$status:$(contains "$out" '"job_id": 101, .*"report": null, "unknown": "the artifact bun-test-reports-101 could not be unpacked: what the store holds at .*/s-unremovable/bun-test-reports-101 cannot be removed: \[Errno 13\] Permission denied: '):$(contains "$out" '"job_id": 102, .*"report": null, "unknown": "the artifact bun-test-reports-102 could not be unpacked: the .*/s-unremovable/bun-test-reports-102\.partial an earlier download left cannot be removed: \[Errno 13\] Permission denied: '):$(grep -c 'cannot be removed' "$stuck_store/artifacts.json"):$(grep -c '"status"' <<<"$out" || true):$(contains "$out" Traceback)" 1:true:true:1:0:false)"
+fi
 
 echo "case: a job list that cannot be read, or a gh that cannot start, makes the whole run UNKNOWN"
 rm -f "$(answer_file "actions/runs/7/attempts/2/jobs?per_page=30")"
