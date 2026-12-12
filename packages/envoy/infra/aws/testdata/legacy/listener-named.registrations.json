@@ -134,7 +134,7 @@
       "alarmActions": [
         "arn:example:example-listener-alarms"
       ],
-      "alarmDescription": "An Envoy listener start refused its durable consumer (`subscribe refused, shutting down`), so every replacement task exits 1 while the old task keeps serving, until the circuit breaker rolls the deployment back and the apply fails. Read the line's `error` in /ecs/example-listener: a durable carrying an idle heartbeat or an ack policy other than explicit, which NATS cannot change in place, is recreated by the recipe in cybermonklabs/legion packages/envoy/deploy/README.md (Recreating a listener's durable), which keeps its cursor; `bus: NATS denied the publish to \"\u003csubject\u003e\"` is the listener's NATS grant refusing the durable's read, create or update, which the grant must allow.",
+      "alarmDescription": "An Envoy listener start refused its durable consumer (`subscribe refused, shutting down`): the durable carries an idle heartbeat or an ack policy other than explicit, which NATS cannot change in place, so every replacement task exits 1 while the old task keeps serving, until the circuit breaker rolls the deployment back and the apply fails. Read /ecs/example-listener for the durable and the setting, then recreate the durable by the recipe in cybermonklabs/legion packages/envoy/deploy/README.md (Recreating a listener's durable), which keeps its cursor.",
       "comparisonOperator": "GreaterThanOrEqualToThreshold",
       "evaluationPeriods": 1,
       "metricName": "DurableRefusals",
@@ -517,7 +517,7 @@
       "alarmActions": [
         "arn:example:example-listener-alarms"
       ],
-      "alarmDescription": "An Envoy listener start gave up setting up its durable subscription 135 s after its first attempt (`subscribe failed after max attempts, shutting down`). ECS had already stopped the old task, so every replacement exits 1 the same way once its own bind gives up. Read the line's `error` in /ecs/example-listener: `consumer is already bound to a subscription` means something still holds the durable's push binding (find it with `nats consumer info ENVOY_NOTIFICATIONS listener-\u003cmachine id\u003e`, push_bound, and stop it); any other error is JetStream failing the consumer lookup, create or update.",
+      "alarmDescription": "An Envoy listener holding its machine's delivery lease has gone 135 s or more without receiving from its durable consumer (`lease holder cannot deliver from the durable`), so nothing on the machine's durable reaches its sessions; read the line's `consumer`, `reason` and `waited_ms` in /ecs/example-listener. Reason `another subscriber holds the durable's push binding`: usually a listener build from before the delivery lease still running; find it with `nats consumer info ENVOY_NOTIFICATIONS listener-\u003cmachine id\u003e` (push_bound; with ENVOY_CONSUMER_NAMES=fresh, the consumer that key `durable.listener-\u003cmachine id\u003e` of `envoy_session_consumers` names) and stop it. Any other reason is a failed read, create, update or subscribe of the durable: the holder gives the lease up to another task, unless the NATS grant refuses it (`durable consumer refused by the NATS grant; retrying`); the line repeats every 5 min while it lasts.",
       "comparisonOperator": "GreaterThanOrEqualToThreshold",
       "evaluationPeriods": 1,
       "metricName": "SubscribesExhausted",
@@ -551,7 +551,7 @@
         "namespace": "Envoy/example-listener",
         "value": "1"
       },
-      "pattern": "{ $.level = \"ERROR\" \u0026\u0026 $.msg = \"subscribe failed after max attempts, shutting down\" }"
+      "pattern": "{ $.level = \"ERROR\" \u0026\u0026 $.msg = \"lease holder cannot deliver from the durable\" }"
     },
     "protect": false,
     "retainOnDelete": false,
