@@ -1947,7 +1947,7 @@ func requireCustomPlans(tb testing.TB, caller string, sent map[string]int, befor
 // setting seven times, runs the session's generic plan and fails the same check.
 func TestTheTwoIssueSessionsReadsRunOnlyCustomPlans(t *testing.T) {
 	ctx := t.Context()
-	database, scope := openWidestScope(t)
+	database, scope := openWidestScope(t, widestScopeTemplate)
 	tracer := &metricsStatementTracer{}
 	single := storetest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0

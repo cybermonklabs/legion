@@ -456,6 +456,36 @@ var widestScopeTemplate = storetest.Filled{
 	Fill: writeWidestScope,
 }
 
+// widestScopeAtProductionsIndexDensity is widestScopeTemplate with issue_sessions_pkey as sparse as
+// production's. On 2026-12-12 at 06:23Z production's issue_sessions held 188,592 rows
+// (pg_class.reltuples) and its primary key 2,477 pages, 76 rows a page: the trigger inserts the
+// pairs of later events into the key's pages out of key order, and a page it splits stays part
+// empty. writeWidestScope inserts its pairs in key order, so its primary key holds about 119 rows a
+// page. This template rebuilds the key at fillfactor 58, about 78 rows a page, and analyzes
+// issue_sessions again; the heap, its rows and its visibility are writeWidestScope's.
+var widestScopeAtProductionsIndexDensity = storetest.Filled{
+	Key:  "the widest scope of the issue_sessions reads, its primary key as sparse as production's",
+	Fill: writeWidestScopeAtProductionsIndexDensity,
+}
+
+// writeWidestScopeAtProductionsIndexDensity writes widestScopeAtProductionsIndexDensity: the widest
+// scope's fixture, then its primary key rebuilt as sparse as production's, then a new ANALYZE.
+func writeWidestScopeAtProductionsIndexDensity(ctx context.Context, database *store.Store) error {
+	if err := writeWidestScope(ctx, database); err != nil {
+		return err
+	}
+	for _, statement := range []string{
+		`alter index issue_sessions_pkey set (fillfactor = 58)`,
+		`reindex index issue_sessions_pkey`,
+		`analyze issue_sessions`,
+	} {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			return fmt.Errorf("%s: %w", statement, err)
+		}
+	}
+	return nil
+}
+
 // writeWidestScope writes the projects, widestProject's issues with their trees, and every
 // project's pairs straight into issue_sessions, which no foreign key ties to issues, since the
 // reads under test read the pairs of widestProject's issues alone. The pairs go in in key order,
@@ -511,13 +541,14 @@ type widestScope struct {
 	keys, tree []string
 }
 
-// openWidestScope clones widestScopeTemplate and fails t unless the clone holds what its doc says:
-// several projects, widestProject's 40% or more of issue_sessions' rows, the table analyzed with no
-// all-visible page (writeWidestScope), and the issues of the largest tree.
-func openWidestScope(t *testing.T) (*store.Store, widestScope) {
+// openWidestScope clones template, widestScopeTemplate or a variant of it, and fails t unless the
+// clone holds what writeWidestScope's doc says: several projects, widestProject's 40% or more of
+// issue_sessions' rows, the table analyzed with no all-visible page, and the issues of the largest
+// tree.
+func openWidestScope(t *testing.T, template storetest.Filled) (*store.Store, widestScope) {
 	t.Helper()
 	ctx := t.Context()
-	database := storetest.OpenFilled(t, widestScopeTemplate)
+	database := storetest.OpenFilled(t, template)
 	var pairs, largePairs, projects int64
 	if err := database.Pool.QueryRow(ctx, `
 		select count(*), count(*) filter (where issue_key like $1 || '-%'), count(distinct split_part(issue_key, '-', 1))
@@ -615,7 +646,7 @@ func unreportedKeys(current legion.Current, keys []string) []string {
 // values, plan a Seq Scan of issue_sessions and fail the same check.
 func TestTheTwoIssueSessionsReadsReadThroughTheIndexAtTheWidestScope(t *testing.T) {
 	ctx := t.Context()
-	database, scope := openWidestScope(t)
+	database, scope := openWidestScope(t, widestScopeTemplate)
 	now := widestAt.Add(24 * time.Hour)
 	scopes := []struct {
 		name        string
@@ -694,6 +725,70 @@ func TestTheTwoIssueSessionsReadsReadThroughTheIndexAtTheWidestScope(t *testing.
 			requireBounded(t, "PhaseWorkOf", tracer, "readSessionIssues", headReadSessionIssuesSQL, keys)
 		})
 	}
+}
+
+// TestTheTwoIssueSessionsReadsReadThroughTheIndexAtProductionsIndexDensity (R1, ca-plan): over the
+// widest scope's fixture with its primary key as sparse as production's
+// (widestScopeAtProductionsIndexDensity), each of the two reads of issue_sessions, traced from the
+// real path of each caller that sends it at every key of widestProject - metrics.ReadIssues,
+// metrics.ReadProject, and legion.PhaseWorkOf as the Legion board calls it - plans for its values
+// with no scan that no index condition keys, and reads of issue_sessions the answer's rows alone
+// (checkBoundedRead).
+//
+// Production's primary key held 76 rows a page on 2026-12-12 at 06:23Z, and there, through the read
+// login with every INFRA key as literals, each head statement planned a Nested Loop over a Seq
+// Scan of issue_sessions with the keys as its filter, read all 3,061 pages and removed 113,601 rows
+// of other issues. The index's size is part of the cost of the bitmap scan the lower bound is to
+// win, so a statement that keeps a wide list on the index only while the index is dense does not
+// hold R1 on production.
+func TestTheTwoIssueSessionsReadsReadThroughTheIndexAtProductionsIndexDensity(t *testing.T) {
+	ctx := t.Context()
+	database, scope := openWidestScope(t, widestScopeAtProductionsIndexDensity)
+	var rows float64
+	var indexPages int64
+	if err := database.Pool.QueryRow(ctx, `
+		select reltuples, pg_relation_size('issue_sessions_pkey') / current_setting('block_size')::int
+		from pg_class where oid = 'issue_sessions'::regclass`).Scan(&rows, &indexPages); err != nil {
+		t.Fatalf("read issue_sessions' rows and its primary key's pages: %v", err)
+	}
+	if perPage := rows / float64(indexPages); perPage < 70 || perPage > 85 {
+		t.Fatalf("issue_sessions_pkey holds %.0f rows a page (%d pages), want about production's 76: the fixture is not production's index density", perPage, indexPages)
+	}
+	t.Logf("issue_sessions_pkey: %d pages, %.0f rows a page", indexPages, rows/float64(indexPages))
+	now := widestAt.Add(24 * time.Hour)
+
+	// requireBounded holds the plan for its values of the statement read sent, as tracer recorded
+	// it, to checkBoundedRead.
+	requireBounded := func(t *testing.T, caller string, tracer *metricsStatementTracer, read, headSQL string) {
+		t.Helper()
+		traced := tracer.find(t, caller, headSQL)
+		plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, traced.sql, nil, traced.args...)
+		explaintest.LogPlan(t, caller+" "+read+" under the plan for its values", plan)
+		checkBoundedRead(t, caller+" "+read, "custom", plan, true)
+	}
+	t.Run("ReadIssues at every key of "+widestProject, func(t *testing.T) {
+		tracer := &metricsStatementTracer{}
+		if _, err := ReadIssues(ctx, storetest.Traced(t, database.Pool, tracer, nil), widestProject, scope.keys, nil, now); err != nil {
+			t.Fatalf("ReadIssues: %v", err)
+		}
+		requireBounded(t, "ReadIssues", tracer, "readSessionIssues", headReadSessionIssuesSQL)
+		requireBounded(t, "ReadIssues", tracer, "readRoleEvents", headReadRoleEventsSQL)
+	})
+	t.Run("ReadProject at every key of "+widestProject, func(t *testing.T) {
+		tracer := &metricsStatementTracer{}
+		if _, err := ReadProject(ctx, storetest.Traced(t, database.Pool, tracer, nil), widestProject, now); err != nil {
+			t.Fatalf("ReadProject: %v", err)
+		}
+		requireBounded(t, "ReadProject", tracer, "readRoleEvents", headReadRoleEventsSQL)
+	})
+	t.Run("PhaseWorkOf as the board calls it at every key of "+widestProject, func(t *testing.T) {
+		keys := boardKeys(t, ctx, database.Pool, scope.keys)
+		tracer := &metricsStatementTracer{}
+		if _, err := legion.PhaseWorkOf(ctx, storetest.Traced(t, database.Pool, tracer, nil), keys); err != nil {
+			t.Fatalf("PhaseWorkOf: %v", err)
+		}
+		requireBounded(t, "PhaseWorkOf", tracer, "readSessionIssues", headReadSessionIssuesSQL)
+	})
 }
 
 // TestTheAskTurnIndexNamesTheTypesTheReadReads (R1, ca-plan): the partial index
