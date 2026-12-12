@@ -3,6 +3,7 @@ package contracts
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -103,10 +104,8 @@ func privateWakeTokens(subject string) ([]string, bool) {
 		if rest[i] != "notifications" || rest[i+1] != "legion" {
 			continue
 		}
-		for _, token := range rest[i+2:] {
-			if token == "wake" {
-				return rest, true
-			}
+		if slices.Contains(rest[i+2:], "wake") {
+			return rest, true
 		}
 		return nil, false
 	}
@@ -241,6 +240,9 @@ func SubjectProjectFamilies() []string {
 // preserves its outer project only when its inner token agrees with LegionProjectToken.
 // ok is false for a subject outside notifications. and that private wake family.
 func SubjectProject(subject string) (project, repo string, ok bool) {
+	if !strings.HasPrefix(subject, "notifications.") && !strings.HasPrefix(subject, "private.") {
+		return "", "", false
+	}
 	for _, row := range subjectProjectRows {
 		if row.match != nil {
 			if rest, matched := row.match(subject); matched {

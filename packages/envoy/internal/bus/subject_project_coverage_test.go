@@ -38,7 +38,7 @@ var subjectProjectCensus = map[string][]string{
 	"notifications.slack.>":  {"notifications.slack.>"},
 	// The Legion daemon's controller and issue notices, and the listener's wake lane.
 	"notifications.legion.>": {"notifications.legion.>"},
-	// The private project wake prerequisite; its producer and durable are supplied separately.
+	// A private project's wake lane, read for its outer project.
 	"private.*.notifications.legion.*.wake": {"private.*.notifications.legion.*.wake"},
 	"notifications.ghostwispr.>":            {"notifications.ghostwispr.>"},
 	"notifications.whatsapp.>":              {"notifications.whatsapp.>"},

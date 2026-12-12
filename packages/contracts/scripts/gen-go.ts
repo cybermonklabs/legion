@@ -307,11 +307,14 @@ const controllerRoleToken = goConcat(
   ["project"]
 );
 // Take the field-labelled refusal from the TypeScript contract rather than copying its words.
+const fieldSentinel = "zzfieldzz";
 const legionProjectTokenError = (() => {
   try {
-    legionProjectToken("", "%s");
+    legionProjectToken("", fieldSentinel);
   } catch (error) {
-    if (error instanceof Error) return error.message;
+    if (error instanceof Error) {
+      return goConcat(splitAtSentinels(error.message, fieldSentinel), ["field"]);
+    }
     throw error;
   }
   throw new Error("legionProjectToken must refuse an empty value");
@@ -1253,7 +1256,7 @@ func LegionProjectToken(value, field string) (string, error) {
 		return -1
 	}, value)
 	if token == "" {
-		return "", fmt.Errorf(${JSON.stringify(legionProjectTokenError)}, field)
+		return "", errors.New(${legionProjectTokenError})
 	}
 	return token, nil
 }
@@ -1717,6 +1720,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"

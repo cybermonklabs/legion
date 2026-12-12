@@ -764,6 +764,14 @@ func StoreServiceLaneOf(topic string) string {
 // the private daemon wake lane, the listener's own lanes and the store-service lanes.
 var streamCarriedSubjects = slices.Concat(streamSubjects, []string{privateLegionWakeSubject}, listenerOwnStreamLanes, storeServiceStreamLanes)
 
+var streamCarriedSubjectTokens = func() [][]string {
+	tokens := make([][]string, len(streamCarriedSubjects))
+	for i, subject := range streamCarriedSubjects {
+		tokens[i] = strings.Split(subject, ".")
+	}
+	return tokens
+}()
+
 // privateStreamSubjects are the carried subjects reserved for one session's payload or for
 // internal protocol records. A session may register no interest reaching one but its own agent
 // subject and its own project's controller notice lane (ReachesPrivateStreamSubject, which
@@ -925,9 +933,15 @@ func StreamCarriedSubjects() []string {
 }
 
 // StreamCaptures reports whether the stream retains topic under NATS token rules
-// (SubjectContains), including the private daemon wake lane's single-token wildcards.
+// (TokensContain), including the private daemon wake lane's single-token wildcards.
 func StreamCaptures(topic string) bool {
-	return subjectsCapture(streamCarriedSubjects, topic)
+	if !validSubject(topic) {
+		return false
+	}
+	tokens := strings.Split(topic, ".")
+	return slices.ContainsFunc(streamCarriedSubjectTokens, func(subject []string) bool {
+		return TokensContain(subject, tokens)
+	})
 }
 
 // capturesLiterally matches a literal subject or a literal prefix followed by `.>` against topic,
@@ -947,8 +961,9 @@ func subjectsCapture(subjects []string, topic string) bool {
 	if !validSubject(topic) {
 		return false
 	}
+	tokens := strings.Split(topic, ".")
 	return slices.ContainsFunc(subjects, func(subject string) bool {
-		return SubjectContains(subject, topic)
+		return TokensContain(strings.Split(subject, "."), tokens)
 	})
 }
 

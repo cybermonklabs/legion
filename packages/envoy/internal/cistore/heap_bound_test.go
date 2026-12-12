@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -427,10 +428,22 @@ func serveHeapBucket(in io.Reader, out io.Writer, storeDir string) error {
 	if err != nil {
 		return fmt.Errorf("the NATS server's JetStream: %w", err)
 	}
-	// No program makes a bucket: the server is provisioned as the deployment's provisioning step
-	// provisions it (bustest.Provision), which makes the CI bucket among the table's stores.
-	if err := bustest.Provision(conn, 1); err != nil {
+	// Keep bustest.Provision's one copy, fixture cap and omitted selection bucket.
+	// The CI row alone has no byte limit: memory is measured at both fill counts,
+	// without reserving the deployment's limit against the runner's available disk.
+	provision, cancel := context.WithTimeout(context.Background(), time.Minute)
+	_, err = testnats.Provision(provision, conn,
+		testnats.WithReplicas(1),
+		testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap),
+		testnats.WithoutSessionConsumersBucket(),
+		testnats.WithRowMaxBytes("KV_"+bus.CIStateBucket, -1),
+	)
+	cancel()
+	if err != nil {
 		return fmt.Errorf("make the CI bucket: %w", err)
+	}
+	if err := bustest.Mark(js); err != nil {
+		return err
 	}
 	fmt.Fprintf(out, "%surl=%s pid=%d\n", heapServerLine, srv.ClientURL(), os.Getpid())
 

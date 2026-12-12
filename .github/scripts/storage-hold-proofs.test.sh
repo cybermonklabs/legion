@@ -8,7 +8,7 @@ shopt -s inherit_errexit
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
-work=$(mktemp -d "${TMPDIR:-/legion/scratch/tmp}/storage-hold-proofs-test.XXXXXX")
+work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 export PYTHONDONTWRITEBYTECODE=1
 
@@ -231,7 +231,7 @@ dump(occupied / "verdict.json", {"preserve": "existing verdict"})
 contents = {path.name: path.read_bytes() for path in occupied.iterdir()}
 case("a nonempty evidence directory returns a JSON refusal without overwriting", "lower",
      ["--head", HEAD, "--evidence", occupied, "--checkout", WORK / "no-checkout"], "refused", 1,
-     lambda report: report["evidence_dir"] == str(occupied)
+     lambda report: report["evidence_dir"] == str(occupied.resolve())
      and any("--evidence must be a new or empty directory" in reason for reason in report["reasons"])
      and contents == {path.name: path.read_bytes() for path in occupied.iterdir()})
 PY

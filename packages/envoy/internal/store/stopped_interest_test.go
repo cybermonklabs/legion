@@ -322,9 +322,9 @@ func TestAStoppedRowKeepsNoPrivateStreamSubject(t *testing.T) {
 		// Sequential: each row uses the parent's registry and moves its clock past the reap allowance.
 		t.Run(pattern, func(t *testing.T) {
 			tokens := strings.Split(pattern, ".")
-			for i, token := range tokens {
+			for index, token := range tokens {
 				if token == "*" || token == ">" {
-					tokens[i] = "stopped-inventory"
+					tokens[index] = "stopped-inventory"
 				}
 			}
 			private := strings.Join(tokens, ".")

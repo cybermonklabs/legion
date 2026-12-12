@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -983,7 +984,7 @@ func LegionProjectToken(value, field string) (string, error) {
 		return -1
 	}, value)
 	if token == "" {
-		return "", fmt.Errorf("%s must include at least one alphanumeric character", field)
+		return "", errors.New(field + " must include at least one alphanumeric character")
 	}
 	return token, nil
 }

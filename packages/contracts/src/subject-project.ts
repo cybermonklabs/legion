@@ -211,6 +211,9 @@ export function subjectProjectFamilies(): string[] {
  * token is its normalized spelling. `ok` is false outside `notifications.` and that private lane.
  */
 export function subjectProject(subject: string): SubjectProject {
+  if (!subject.startsWith(NOTIFICATIONS) && !subject.startsWith("private.")) {
+    return { project: "", repo: "", ok: false };
+  }
   for (const row of SUBJECT_PROJECT_ROWS) {
     if (row.match !== undefined) {
       const rest = row.match(subject);
