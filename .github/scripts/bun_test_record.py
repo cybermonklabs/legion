@@ -133,7 +133,12 @@ def write_exit(path: Path, status: int, errors, start=None) -> None:
 
 
 def read_exit(path: Path):
-    if not path.is_file():
+    try:
+        held = path.is_file()
+    except OSError as error:
+        # A name longer than the filesystem's name limit, or a directory it may not search.
+        return None, f"its exit status file {path.name} cannot be looked up: {error}"
+    if not held:
         return None, None
     try:
         text = path.read_text()
@@ -151,7 +156,12 @@ def read_exit(path: Path):
 
 
 def read_pattern(path: Path):
-    if not path.is_file():
+    try:
+        held = path.is_file()
+    except OSError as error:
+        # A name longer than the filesystem's name limit, or a directory it may not search.
+        return None, f"its -t pattern {path.name} cannot be looked up: {error}"
+    if not held:
         return None, None
     try:
         pattern = path.read_text()
