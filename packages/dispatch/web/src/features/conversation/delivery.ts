@@ -288,7 +288,7 @@ export function queuedParts(session: AgentPart): AgentPart[] {
  *  sentence: the one wording of a queued attempt deferred for a role (`deferredForRole`), which
  *  `deferredForRoleParts` and the Activity tab's mention and message lines read. The hour is how
  *  long the listener defers a message for a role no live session holds, from the moment it stored
- *  it (`roleKeepWindow` in packages/envoy/cmd/listener/role_keep.go, `bus.KeptRoleWindow`,
+ *  it (`roleKeepWindow` in packages/envoy/cmd/listener/role_keep.go, `roleholder.KeptRoleWindow`,
  *  answered as the publish's `kept_until`). No contract carries that window, so it is stated
  *  here. */
 export const deferredForRoleWait =

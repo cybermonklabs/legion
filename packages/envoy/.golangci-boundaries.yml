@@ -464,6 +464,7 @@ linters:
             - '**/packages/envoy/dispatchwire/documents/**.go'
             - '**/packages/envoy/dispatchwire/events/documents.go'
             - '**/packages/envoy/internal/dispatch/docs/**.go'
+            - '**/packages/envoy/internal/dispatch/writerscan/**.go'
             - '!$test'
           deny:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/sessionanswers$
@@ -2093,6 +2094,7 @@ linters:
             - '**/packages/envoy/dispatchwire/documents/**.go'
             - '**/packages/envoy/dispatchwire/events/documents.go'
             - '**/packages/envoy/internal/dispatch/docs/**.go'
+            - '**/packages/envoy/internal/dispatch/writerscan/**.go'
             - '**/packages/envoy/internal/dispatch/githubapi/**.go'
             - '**/packages/envoy/internal/dispatch/githubreads/**.go'
             - '**/packages/envoy/internal/dispatch/githubapp/**.go'
@@ -2242,6 +2244,7 @@ linters:
             - '**/packages/envoy/dispatchwire/documents/**.go'
             - '**/packages/envoy/dispatchwire/events/documents.go'
             - '**/packages/envoy/internal/dispatch/docs/**.go'
+            - '**/packages/envoy/internal/dispatch/writerscan/**.go'
             - '**/packages/envoy/internal/dispatch/githubapi/**.go'
             - '**/packages/envoy/internal/dispatch/githubreads/**.go'
             - '**/packages/envoy/internal/dispatch/githubapp/**.go'

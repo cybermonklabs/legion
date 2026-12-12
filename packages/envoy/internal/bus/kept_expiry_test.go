@@ -180,10 +180,10 @@ func TestEachKeptCopyNoticeEncodesToTheKeysItsReaderDecodes(t *testing.T) {
 	const post = "dispatch-post:message:0a1b2c3d-4e5f-4a6b-8c7d-8e9f0a1b2c3d"
 	full := KeptCopyExpiry{
 		NoticedCopy: NoticedCopy{EventID: "evt_expired", SourceEventID: post, Role: "reviewer", DedupeKey: PublishDedupePrefix + "k1", Sequence: 42, KeptAt: 1700000000000},
-		Attempt:     2, DroppedAt: 1700003600000, ForwardUnconfirmed: true, Cause: listenerwire.KeptExpiryCauseDeliveryMode, Mode: "btw",
+		Attempt:     2, DroppedAt: 1700003600000, ForwardUnconfirmed: true, Cause: listenerwire.KeptExpiryCauseDeliveryMode, Mode: "btw", KeepFor: "3h0m0s",
 	}
 	checkNoticeWire(t, "an expiry notice with every key", full,
-		`{"event_id":"evt_expired","source_event_id":"`+post+`","role":"reviewer","attempt":2,"dedupe_key":"publish.k1","sequence":42,"kept_at":1700000000000,"dropped_at":1700003600000,"forward_unconfirmed":true,"cause":"delivery_mode","mode":"btw"}`)
+		`{"event_id":"evt_expired","source_event_id":"`+post+`","role":"reviewer","attempt":2,"dedupe_key":"publish.k1","sequence":42,"kept_at":1700000000000,"dropped_at":1700003600000,"forward_unconfirmed":true,"cause":"delivery_mode","mode":"btw","keep_for":"3h0m0s"}`)
 	bare := KeptCopyExpiry{
 		NoticedCopy: NoticedCopy{EventID: "dispatch-7", SourceEventID: "7", Role: "reviewer", DedupeKey: "dispatch-7", Sequence: 3, KeptAt: 1},
 		Attempt:     1, DroppedAt: 2,
