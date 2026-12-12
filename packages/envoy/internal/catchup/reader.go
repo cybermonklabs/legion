@@ -7,11 +7,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
-	"github.com/nats-io/nuid"
-
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -47,22 +44,21 @@ type capture struct {
 	at       time.Time
 }
 
-// captureTail reads the service's clock, then ENVOY_MAILBOXES' stream information, which the
-// stream's leader answers with its metadata and its state in one answer, so the identity and the
-// tail are of one moment of the stream and no stored copy's header enters either. The identity is
-// the metadata's consumernames.StreamIdentityMetadataKey; a stream that names none is refused,
-// since no frame may go out without one.
+// captureTail reads the service's clock, then ENVOY_MAILBOXES' state (bus.Client.StreamStatus),
+// which the stream's leader answers with its metadata and its state in one answer, so the identity
+// and the tail are of one moment of the stream and no stored copy's header enters either. The
+// identity is the metadata's consumernames.StreamIdentityMetadataKey; a stream that names none is
+// refused, since no frame may go out without one.
 func (s *Service) captureTail(ctx context.Context) (capture, error) {
 	at := s.now()
-	info, err := s.mailboxes.Info(ctx)
+	status, err := s.store.StreamStatus(ctx, native.MailboxStream, "")
 	if err != nil {
 		return capture{}, fmt.Errorf("read the stream information of %s: %w", native.MailboxStream, err)
 	}
-	identity := info.Config.Metadata[consumernames.StreamIdentityMetadataKey]
-	if !native.ValidStreamID(identity) {
-		return capture{}, fmt.Errorf("%s names no stream identity under its metadata key %s: %q", native.MailboxStream, consumernames.StreamIdentityMetadataKey, identity)
+	if !native.ValidStreamID(status.ID) {
+		return capture{}, fmt.Errorf("%s names no stream identity under its metadata key %s: %q", native.MailboxStream, consumernames.StreamIdentityMetadataKey, status.ID)
 	}
-	return capture{identity: identity, tail: info.State.LastSeq, at: at}, nil
+	return capture{identity: status.ID, tail: status.LastSequence, at: at}, nil
 }
 
 // position is the context's native position (native.NativePositionKey of sid and ctx) as the
@@ -87,19 +83,28 @@ func (s *Service) position(ctx context.Context, sid, cid string) (native.NativeP
 }
 
 // keyValue is the newest value of a key, whose subject in its bucket's stream is subject, as that
-// stream's leader holds it, and false when the key holds none: no write, a delete or a purge.
-func (s *Service) keyValue(ctx context.Context, stream, subject string) (*jetstream.RawStreamMsg, bool, error) {
-	msg, err := lastBySubject(ctx, s.js, stream, subject)
-	if errors.Is(err, jetstream.ErrMsgNotFound) {
-		return nil, false, nil
+// stream's leader holds it (bus.Client.LastBySubject), and false when the key holds none: no
+// write, a delete or a purge.
+func (s *Service) keyValue(ctx context.Context, stream, subject string) (bus.SubjectMessage, bool, error) {
+	msg, err := s.store.LastBySubject(ctx, stream, subject)
+	if errors.Is(err, bus.ErrNoMessage) {
+		return bus.SubjectMessage{}, false, nil
 	}
 	if err != nil {
-		return nil, false, err
+		return bus.SubjectMessage{}, false, err
 	}
-	if op := msg.Header.Get(kvOperationHeader); op == kvDeleted || op == kvPurged {
-		return nil, false, nil
+	if op := headerValue(msg.Header, kvOperationHeader); op == kvDeleted || op == kvPurged {
+		return bus.SubjectMessage{}, false, nil
 	}
 	return msg, true, nil
+}
+
+// headerValue is the first value header holds under name, exactly as named, and "" for none.
+func headerValue(header map[string][]string, name string) string {
+	if values := header[name]; len(values) > 0 {
+		return values[0]
+	}
+	return ""
 }
 
 // retentionDue reports whether a read whose service time is at is to report a retention gap under
@@ -262,102 +267,63 @@ type framed struct {
 	boundEnded, pageEnded bool
 }
 
-// sendFrames reads f.filter from just after f.start to f.tail through one short-lived ordered
-// consumer of ENVOY_MAILBOXES, made after the capture and deleted as the read ends (a reader), and
-// publishes each item it reads that is in its view as a catch-up frame on f.live, on the storage
-// connection (sendItem); an item a merged read's view excludes is passed over, so the read goes on
-// past it to the tail. The reader takes no acknowledgement and keeps no state on disk. Its read
-// ends at the first item above the tail, at the item after which the reader holds no more, when a
-// pull takes none and the reader then holds none, or, for a merged read, at the item in its view
-// that its page's byte budget holds back; a pull that takes none while the reader still holds some
-// is made again, so a read never ends before its tail by a pull that came back empty. A delivery
-// the reader lost, seen as a gap in the consumer's own sequence, makes it read again from just
-// after the last item it read, through a new reader. At ctx's deadline the read ends with
-// boundEnded; at ctx's other end it fails.
+// sendFrames reads f.filter from just after f.start to f.tail through one short-lived ordered read
+// of ENVOY_MAILBOXES (bus.Client.OpenReader), made after the capture and closed as the read ends
+// (a reader), and sends each item it reads that is in its view as a catch-up frame on f.live,
+// through the storage client (sendItem); an item a merged read's view excludes is passed over, so
+// the read goes on past it to the tail. The reader takes no acknowledgement and keeps no state on
+// disk. Its read ends at the first item above the tail, at the item after which the reader holds no
+// more, when a pull takes none and the reader then holds none, or, for a merged read, at the item in
+// its view that its page's byte budget holds back; a pull that takes none while the reader still
+// holds some is made again, so a read never ends before its tail by a pull that came back empty. A
+// delivery the reader lost never skips an item: the reader reads again from just after the last
+// item it answered (bus.Reader.Next). At ctx's deadline the read ends with boundEnded; at ctx's
+// other end it fails.
 func (s *Service) sendFrames(ctx context.Context, f framing) (framed, error) {
 	out := framed{last: f.start}
 	if f.start >= f.tail {
 		return out, nil
 	}
-	reader, err := s.openReader(ctx, f.filter, f.start+1)
+	reader, err := s.store.OpenReader(ctx, native.MailboxStream, f.filter, f.start+1,
+		bus.WithReaderIdle(s.settings.ReadBound+readerIdleMargin), bus.WithReaderName(readerPrefix))
 	if err != nil {
-		return s.endedOr(ctx, out, err)
+		return s.endedOr(ctx, out, fmt.Errorf("make a reader of %s from %d: %w", f.filter, f.start+1, err))
 	}
-	defer func() { s.closeReader(ctx, reader) }()
-	read := f.start
-	delivery := uint64(1)
-	pending := reader.CachedInfo().NumPending
-	for pending > 0 {
+	defer s.closeReader(ctx, reader)
+	for {
 		if ctx.Err() != nil {
 			return s.endedOr(ctx, out, ctx.Err())
 		}
-		batch, err := reader.FetchNoWait(readBatch)
+		batch, pending, err := reader.Next(ctx, readBatch)
 		if err != nil {
 			return s.endedOr(ctx, out, fmt.Errorf("pull the reader of %s: %w", f.filter, err))
 		}
-		took, done, lost := 0, false, false
-		for msg := range batch.Messages() {
-			if done || lost {
-				continue
-			}
-			took++
-			meta, err := msg.Metadata()
-			if err != nil {
-				return out, fmt.Errorf("read a delivery's metadata: %w", err)
-			}
-			if meta.Sequence.Consumer != delivery {
-				lost = true
-				continue
-			}
-			delivery++
-			if meta.Sequence.Stream > f.tail {
-				done = true
-				continue
+		for _, msg := range batch {
+			if msg.Sequence > f.tail {
+				return out, nil
 			}
 			if ctx.Err() != nil {
 				return s.endedOr(ctx, out, ctx.Err())
 			}
-			if err := s.sendItem(ctx, f, &out, msg, meta); err != nil {
+			if err := s.sendItem(ctx, f, &out, msg); err != nil {
 				return s.endedOr(ctx, out, err)
 			}
 			if out.pageEnded {
-				done = true
-				continue
+				return out, nil
 			}
-			read = meta.Sequence.Stream
-			pending = meta.NumPending
-			done = pending == 0
 		}
-		if err := batch.Error(); err != nil {
-			return s.endedOr(ctx, out, fmt.Errorf("pull the reader of %s: %w", f.filter, err))
-		}
-		switch {
-		case done:
+		if pending == 0 {
 			return out, nil
-		case lost:
-			s.closeReader(ctx, reader)
-			if reader, err = s.openReader(ctx, f.filter, read+1); err != nil {
-				return s.endedOr(ctx, out, err)
-			}
-			delivery = 1
-			pending = reader.CachedInfo().NumPending
-		case took == 0:
-			info, err := reader.Info(ctx)
-			if err != nil {
-				return s.endedOr(ctx, out, fmt.Errorf("read the reader of %s: %w", f.filter, err))
-			}
-			pending = info.NumPending
-			if pending > 0 {
-				pause := time.NewTimer(retryPause)
-				select {
-				case <-pause.C:
-				case <-ctx.Done():
-					pause.Stop()
-				}
+		}
+		if len(batch) == 0 {
+			pause := time.NewTimer(retryPause)
+			select {
+			case <-pause.C:
+			case <-ctx.Done():
+				pause.Stop()
 			}
 		}
 	}
-	return out, nil
 }
 
 // endedOr is out with boundEnded when ctx has reached its deadline, the read bound D; any other
@@ -370,35 +336,14 @@ func (s *Service) endedOr(ctx context.Context, out framed, err error) (framed, e
 	return out, err
 }
 
-// openReader makes a reader of filter from sequence from: a consumer of ENVOY_MAILBOXES filtered on
-// filter, a context's own mailbox or every session mailbox of a session, in memory with one
-// replica, delivering in stream order and taking no acknowledgement, which the server also removes
-// once no pull has reached it for the read bound D and readerIdleMargin.
-func (s *Service) openReader(ctx context.Context, filter string, from uint64) (jetstream.Consumer, error) {
-	reader, err := s.js.CreateConsumer(ctx, native.MailboxStream, jetstream.ConsumerConfig{
-		Name:              readerPrefix + nuid.Next(),
-		DeliverPolicy:     jetstream.DeliverByStartSequencePolicy,
-		OptStartSeq:       from,
-		AckPolicy:         jetstream.AckNonePolicy,
-		FilterSubject:     filter,
-		MemoryStorage:     true,
-		Replicas:          1,
-		InactiveThreshold: s.settings.ReadBound + readerIdleMargin,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("make a reader of %s from %d: %w", filter, from, err)
-	}
-	return reader, nil
-}
-
-// closeReader deletes reader, under a bound of its own, so a read that ended at its bound still
-// deletes it. A delete that fails is logged; the server removes the reader once it is idle.
-func (s *Service) closeReader(ctx context.Context, reader jetstream.Consumer) {
+// closeReader closes reader, which deletes its consumer, under a bound of its own, so a read that
+// ended at its bound still deletes it. A delete that fails is logged; the server removes the reader
+// once no pull has reached it for the read bound D and readerIdleMargin (bus.WithReaderIdle).
+func (s *Service) closeReader(ctx context.Context, reader *bus.Reader) {
 	deleteCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), requestWait)
 	defer cancel()
-	name := reader.CachedInfo().Name
-	if err := s.js.DeleteConsumer(deleteCtx, native.MailboxStream, name); err != nil {
-		s.logger.Warn("catch-up could not delete a reader", "stream", native.MailboxStream, "reader", name, "error", err)
+	if err := reader.Close(deleteCtx); err != nil {
+		s.logger.Warn("catch-up could not delete a reader", "stream", native.MailboxStream, "error", err)
 	}
 }
 
@@ -414,27 +359,29 @@ func (s *Service) closeReader(ctx context.Context, reader jetstream.Consumer) {
 // whose frame would carry the page's frames past its byte budget, and ends its page there, with
 // out.pageEnded. A stored item the builder refuses cannot be sent: an item of the context's own
 // mailbox is logged and counted, and the next frame chains from the last one sent; another
-// mailbox's is in no view, and its own context's reads count it.
-func (s *Service) sendItem(ctx context.Context, f framing, out *framed, msg jetstream.Msg, meta *jetstream.MsgMetadata) error {
-	seq := meta.Sequence.Stream
+// mailbox's is in no view, and its own context's reads count it. Each frame is handed to the
+// storage client's connection (bus.Client.Send) with no flush of its own: the run flushes once
+// before its answer.
+func (s *Service) sendItem(ctx context.Context, f framing, out *framed, msg bus.SubjectMessage) error {
+	seq := msg.Sequence
 	headers, err := native.BuildServiceFrame(native.ServiceFrame{
 		Kind: native.FrameKindCatchup,
 		Stored: native.StoredCopy{
-			Subject:  msg.Subject(),
+			Subject:  msg.Subject,
 			Sequence: seq,
-			StoredAt: meta.Timestamp,
-			Headers:  msg.Headers(),
+			StoredAt: msg.Time,
+			Headers:  msg.Header,
 		},
 		ReadStreamID: f.identity,
 		RequestID:    f.request.Request.RequestID,
 		LastSequence: out.last,
 	})
 	if err != nil {
-		if f.view != nil && msg.Subject() != f.view.mailbox {
+		if f.view != nil && msg.Subject != f.view.mailbox {
 			return nil
 		}
 		s.copiesRefused.Inc()
-		s.logger.Error("catch-up could not send a stored item its frame builder refuses", "subject", msg.Subject(), "seq", seq, "error", err)
+		s.logger.Error("catch-up could not send a stored item its frame builder refuses", "subject", msg.Subject, "seq", seq, "error", err)
 		return nil
 	}
 	fields := headers.Map()
@@ -451,13 +398,13 @@ func (s *Service) sendItem(ctx context.Context, f framing, out *framed, msg jets
 		if err != nil || !in {
 			return err
 		}
-		size = frameBytes(headers, msg.Data())
+		size = frameBytes(headers, msg.Data)
 		if out.first != 0 && out.bytes+size > f.pageBytes {
 			out.pageEnded = true
 			return nil
 		}
 	}
-	if err := s.store.PublishMsg(&nats.Msg{Subject: f.live, Header: nats.Header(fields), Data: msg.Data()}); err != nil {
+	if err := s.store.Send(bus.SubjectWrite{Subject: f.live, Header: fields, Data: msg.Data}); err != nil {
 		return fmt.Errorf("publish the frame of %d on %s: %w", seq, f.live, err)
 	}
 	if out.first == 0 {
@@ -499,7 +446,7 @@ func frameBytes(headers native.Headers, data []byte) int64 {
 // builder (native.BuildServiceFrame) and read back with their frame decoder (native.DecodeFrame),
 // so its item, a copy with its digest, origin, source and stamp, a marker or a gap, is the one a
 // frame of it names. An item the builder refuses, which no frame carries, is its error.
-func storedFrame(msg *jetstream.RawStreamMsg, identity, requestID string) (native.Frame, error) {
+func storedFrame(msg bus.SubjectMessage, identity, requestID string) (native.Frame, error) {
 	headers, err := native.BuildServiceFrame(native.ServiceFrame{
 		Kind:         native.FrameKindCatchup,
 		Stored:       native.StoredCopy{Subject: msg.Subject, Sequence: msg.Sequence, StoredAt: msg.Time, Headers: msg.Header},

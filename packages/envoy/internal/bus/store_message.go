@@ -38,13 +38,33 @@ var ErrNoPublicationID error = refusal("a stored write with no publication id")
 // before anything is sent (ErrNoPublicationID). A subject this build stores that the deployed
 // stream does not capture is ErrSubjectNotDeployed, and a client made WithoutStreamSubjects, which
 // holds no deployed subjects to judge the subject by, refuses every Store with ErrNoStreamSubjects,
-// an ErrRefused, each before anything is sent. A send nothing answered is ErrUnacknowledged; the
-// caller sends the envelope again under the same id.
+// an ErrRefused, each before anything is sent. A refusal of the stream that none of those values
+// names (a refusal other than ErrStreamFull and ErrDuplicateInProcess, such as an envelope past
+// the stream's max_msg_size) is ErrStreamRefused beside the server's answer: nothing was stored
+// (storeRefusal). A send nothing answered is ErrUnacknowledged; the caller sends the envelope again
+// under the same id.
 func (c *Client) Store(ctx context.Context, subject string, id PublicationID, item contracts.Envelope) (StoredAck, error) {
 	if id == "" {
 		return StoredAck{}, fmt.Errorf("bus: store on %s: %w", subject, ErrNoPublicationID)
 	}
-	return c.PublishStoredAck(ctx, subject, item, string(id))
+	ack, err := c.PublishStoredAck(ctx, subject, item, string(id))
+	if err != nil {
+		return StoredAck{}, storeRefusal(err)
+	}
+	return ack, nil
+}
+
+// storeRefusal is err, the error of Store's stored publish, wrapped in ErrStreamRefused where it is
+// the stream's answer refusing the write (a *nats.APIError) that no other error value names: not
+// ErrStreamFull or ErrDuplicateInProcess, which the stored publish has named already
+// (storedRefusal), and not the answer to a resend after a send nothing answered
+// (ErrUnacknowledged), which the first send may have stored. Any other error is returned as it is.
+func storeRefusal(err error) error {
+	var answer *nats.APIError
+	if !errors.As(err, &answer) || errors.Is(err, ErrStreamFull) || errors.Is(err, ErrDuplicateInProcess) || errors.Is(err, ErrUnacknowledged) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrStreamRefused, err)
 }
 
 // StoreMessage stores msg in stream under the publication id id, with Nats-Expected-Stream naming

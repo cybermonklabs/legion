@@ -76,6 +76,41 @@ func TestStoreStoresAnEnvelopeOnTheNotificationStreamUnderItsID(t *testing.T) {
 	}
 }
 
+// A Store the stream refuses for a reason no other error value names, here an envelope past the
+// stream's max_msg_size, which the server's max payload admits, is ErrStreamRefused, with the
+// server's own answer still matched beside it, and is no ErrUnacknowledged: the stream stores
+// nothing.
+func TestStoreIsStreamRefusedForAnEnvelopePastTheStreamsMaxMessageSize(t *testing.T) {
+	t.Parallel()
+	const subject = "notifications.agent.ses_a"
+	uri := testnats.URL(t)
+	admin := testnats.Connect(t, uri)
+	t.Cleanup(admin.Close)
+	legacy, err := admin.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	config := *streamCfg
+	config.Storage = nats.MemoryStorage
+	config.MaxMsgSize = 256
+	if _, err := legacy.AddStream(&config); err != nil {
+		t.Fatalf("create %s: %v", Stream, err)
+	}
+	client := serverClient(t, uri)
+	ctx := testwait.Context(t)
+	envelope := contracts.Envelope{EventID: "evt-1", Source: "agent", SourceEventID: "src-1", Topic: subject, DedupeKey: "key-1", IssuedAt: contracts.NowMillis(),
+		PayloadSummary: "a notice", Payload: string(make([]byte, 512)), TraceID: "trace-1"}
+
+	_, err = client.Store(ctx, subject, "notice-1", envelope)
+	var answer *nats.APIError
+	if !errors.Is(err, ErrStreamRefused) || !errors.As(err, &answer) || answer.ErrorCode != nats.ErrorCode(jetstream.JSErrCodeStreamMessageExceedsMaximum) || errors.Is(err, ErrUnacknowledged) {
+		t.Fatalf("Store of an envelope past the stream's max_msg_size = %v, want ErrStreamRefused beside the stream's answer %d and no ErrUnacknowledged", err, jetstream.JSErrCodeStreamMessageExceedsMaximum)
+	}
+	if message, err := client.MessageAt(ctx, Stream, 1); !errors.Is(err, ErrNoMessage) {
+		t.Errorf("the stream holds %+v (%v) after the refused Store, want nothing", message, err)
+	}
+}
+
 // StoreMessage stores a message under its publication id, with the caller's other headers, on the
 // stream it names, and answers that stream and the sequence; the same id sent again stores nothing
 // and is answered Duplicate, naming the first copy's sequence, which MessageAt reads back.

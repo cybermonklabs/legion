@@ -7,8 +7,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nats-io/nats.go/jetstream"
-
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/routing"
@@ -181,8 +179,8 @@ func (s *Service) registrationOf(ctx context.Context, subject, sid, cid string, 
 		return state.record, state.seq, nil
 	}
 	named := state.registrationSeq()
-	msg, err := nextBySubject(ctx, s.js, bus.Stream, subject, named)
-	if err != nil && !errors.Is(err, jetstream.ErrMsgNotFound) {
+	msg, err := s.store.NextBySubject(ctx, bus.Stream, subject, named)
+	if err != nil && !errors.Is(err, bus.ErrNoMessage) {
 		return listenerwire.CatchupContextRecord{}, 0, fmt.Errorf("read the registration %d of %s: %w", named, subject, err)
 	}
 	if err != nil || msg.Sequence != named {

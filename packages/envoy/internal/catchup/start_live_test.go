@@ -101,6 +101,30 @@ func TestStartRefusesADurableWhoseAckWaitIsLongerThan10Seconds(t *testing.T) {
 	requireHealthAnswers(t, service, health, http.StatusServiceUnavailable, http.StatusServiceUnavailable)
 }
 
+// The service refuses to start on a sender-budget store that allows no per-message TTL, naming the
+// store: every write of a sender's budget record carries one (Nats-TTL), which such a stream
+// refuses, so no reservation could be counted. It is then unhealthy: /healthz and /readyz each
+// answer 503. Every other test starts it on the declared store, which allows them.
+func TestStartRefusesASenderBudgetStoreWithoutMessageTTLs(t *testing.T) {
+	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	for _, store := range catchuptest.Stores() {
+		if store.Name() == "KV_"+topology.SenderBudgetBucket {
+			store.Stream.AllowMsgTTL = false
+		}
+		catchuptest.Create(t, cluster, store)
+	}
+	service := catchuptest.New(t, cluster)
+	err := service.Start(testnats.Context(t))
+	if err == nil || !strings.Contains(err.Error(), topology.SenderBudgetBucket) || !strings.Contains(err.Error(), "per-message TTL") {
+		t.Fatalf("the start on a sender-budget store that allows no per-message TTL returned %v, want a refusal naming the store %s and its per-message TTLs", err, topology.SenderBudgetBucket)
+	}
+	health := service.Health()
+	if health.Status != listenerwire.HealthUnhealthy || health.Error != err.Error() {
+		t.Fatalf("the refused service reports %+v, want unhealthy with its refusal", health)
+	}
+	requireHealthAnswers(t, service, health, http.StatusServiceUnavailable, http.StatusServiceUnavailable)
+}
+
 // ENVOY_CATCHUP_PAGE_BYTES is at least the stored-read page budget of one source at the deployed
 // source limit, ENVOY_NOTIFICATIONS's max_msg_size: one byte below it refuses the start naming the
 // setting, and the budget itself starts.

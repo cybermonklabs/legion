@@ -29,13 +29,13 @@ var ErrNoStream = errors.New("bus: the stream does not exist")
 // hold.
 var ErrNoConsumer = errors.New("bus: the durable does not exist")
 
-// ErrStreamRefused is wrapped by the error of a stored write (StoreMessage,
+// ErrStreamRefused is wrapped by the error of a stored write (Store, StoreMessage,
 // PublishIfLastSubjectSequence) that the stream refused for a reason none of the other error
 // values names: a subject that already holds its one message on a stream that discards a new one,
-// an expected stream that does not capture the subject, a Nats-TTL on a stream that allows none,
-// and the rest. Nothing was stored, and the same write sent again as it is is refused again until
-// the stream's state changes. The server's answer is wrapped beside it, so its text names the
-// server's error code and description.
+// an expected stream that does not capture the subject, a Nats-TTL on a stream that allows none, a
+// message past the stream's max_msg_size, and the rest. Nothing was stored, and the same write sent
+// again as it is is refused again until the stream's state changes. The server's answer is wrapped
+// beside it, so its text names the server's error code and description.
 var ErrStreamRefused = errors.New("bus: the stream refused the write")
 
 // streamAnswer is the server's error answer to a stream API request, named as the bus value it
