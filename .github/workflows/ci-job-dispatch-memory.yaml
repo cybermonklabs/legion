@@ -1,9 +1,10 @@
 name: CI job dispatch-memory
 
 # The steps of ci.yaml's dispatch-memory and dispatch-memory-group callers share this file.
-# Each caller passes its id as job. Each sub-job tests its caller and its Bazel unit's presence.
-# The memory suite runs on arm64 under its lane label or in the merge queue.
-# The memory-group proof runs on amd64 on ordinary pull requests when Bazel reaches its unit.
+# Each caller passes its id as job. Each sub-job tests its caller and its unit's presence in the
+# configured plan (.github/ci/configurations.json).
+# The memory suite runs on arm64 off pull requests: in the merge queue and on main.
+# The memory-group proof runs on amd64 on ordinary pull requests when the plan reaches its unit.
 # why: .github/ci-notes/ci.md#the-memory-group-test
 #
 # Each job's last step reports ci-ok for its caller: on a merge-group run the job's own result
@@ -45,7 +46,7 @@ env:
 
 jobs:
   dispatch-memory:
-    if: inputs.job == 'dispatch-memory' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-memory']['dispatch-memory'] != null
+    if: inputs.job == 'dispatch-memory' && github.event_name != 'pull_request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-memory']['dispatch-memory'] != null
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 75
     services:
@@ -66,10 +67,7 @@ jobs:
           --health-retries 5
     env:
       JOB_TIMEOUT_MINUTES: 75 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-      BAZEL_UNIT: dispatch-memory/dispatch-memory
-      BAZEL_TARGETS: >-
-        //packages/envoy/cmd/dispatch:dispatch_test
-        //.github/ci/jobs:dispatch-memory_steps
+      CONFIGURED_GROUP: dispatch-memory/dispatch-memory
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -112,13 +110,8 @@ jobs:
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           export-go-env: 'true'
-      # Only what the memory tag adds: envoy-go runs untagged tests of cmd/dispatch, so the filter
-      # comes from go-tagged-tests.sh at run time.
-      - name: List the memory-tagged tests to run
-        id: tagged-tests
-        run: |
-          filter=$(.github/scripts/go-tagged-tests.sh memory packages/envoy/cmd/dispatch)
-          echo "filter=$filter" >> "$GITHUB_OUTPUT"
+      # Only what the memory tag adds: envoy-go runs untagged tests of cmd/dispatch, so
+      # the plan's --test_filter for the tag (configurations.TaggedFilter) takes the tagged tests alone.
       # why: .github/ci-notes/ci.md#the-real-process-memory-tests-and-why-they-are-a-job-of-their-own
       - name: Memory tests of the Dispatch server
         env:
@@ -129,7 +122,6 @@ jobs:
           job: dispatch-memory
           changes: ${{ inputs.ci-ok-changes }}
           unit: dispatch-memory
-          flags: --config=memory --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=3600 --local_test_jobs=1 --test_env=DISPATCH_TEST_DATABASE_URL
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
@@ -149,9 +141,7 @@ jobs:
     timeout-minutes: 45
     env:
       JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-      BAZEL_UNIT: dispatch-memory/cistore
-      BAZEL_TARGETS: >-
-        //packages/envoy/internal/cistore:cistore_test
+      CONFIGURED_GROUP: dispatch-memory/cistore
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -169,13 +159,8 @@ jobs:
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
-      # Only what the memory tag adds: envoy-go runs untagged tests of internal/cistore, so the
-      # filter comes from go-tagged-tests.sh at run time.
-      - name: List the memory-tagged tests to run
-        id: tagged-tests
-        run: |
-          filter=$(.github/scripts/go-tagged-tests.sh memory packages/envoy/internal/cistore)
-          echo "filter=$filter" >> "$GITHUB_OUTPUT"
+      # Only what the memory tag adds: envoy-go runs untagged tests of internal/cistore, so
+      # the plan's --test_filter for the tag (configurations.TaggedFilter) takes the tagged tests alone.
       # why: .github/ci-notes/ci.md#the-real-process-memory-tests-and-why-they-are-a-job-of-their-own
       - name: Memory tests of the CI store
         uses: ./.github/actions/bazel-test
@@ -184,7 +169,6 @@ jobs:
           job: dispatch-memory
           changes: ${{ inputs.ci-ok-changes }}
           unit: cistore
-          flags: --config=memory --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=2400
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
@@ -218,10 +202,7 @@ jobs:
           --health-retries 5
     env:
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@127.0.0.1:5432/postgres?sslmode=disable
-      BAZEL_UNIT: dispatch-memory-group/dispatch-memory-group
-      BAZEL_TARGETS: >-
-        //packages/envoy/cmd/dispatch:dispatch_test
-        //.github/ci/jobs:dispatch-memory-group_steps
+      CONFIGURED_GROUP: dispatch-memory-group/dispatch-memory-group
       # The test skips with its reason unless this is set, so envoy-go's untagged run leaves it be.
       DISPATCH_TEST_MEMORY_GROUP: "1"
     steps:
