@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -260,6 +261,32 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{"DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW": "1s"}, "DISPATCH_TEST_HOOKS=1 required")
 	},
+	"DISPATCH_TEST_DEFINE_BOUND": func(t *testing.T) {
+		if boot := resolveWith(t, map[string]string{}); boot.DefineBound != 0 {
+			t.Errorf("DISPATCH_TEST_DEFINE_BOUND unset: DefineBound = %v, want 0 (the server's own 150 seconds)", boot.DefineBound)
+		}
+		const shortBound = 10 * time.Second
+		boot := resolveWith(t, map[string]string{
+			"DISPATCH_TEST_HOOKS":        "1",
+			"DISPATCH_TEST_DEFINE_BOUND": shortBound.String(),
+		})
+		if boot.DefineBound != shortBound {
+			t.Errorf("DISPATCH_TEST_DEFINE_BOUND: DefineBound = %v, want %v", boot.DefineBound, shortBound)
+		}
+		if options := appContextOptions(boot, routes.AppContextOptions{}); options.DefineBound != shortBound {
+			t.Errorf("DISPATCH_TEST_DEFINE_BOUND: the router is handed DefineBound = %v, want %v", options.DefineBound, shortBound)
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_DEFINE_BOUND": "150s"}); boot.DefineBound != 150*time.Second {
+			t.Errorf("DISPATCH_TEST_DEFINE_BOUND=150s: DefineBound = %v, want 2m30s", boot.DefineBound)
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_DEFINE_BOUND": "150.001s"},
+			`DISPATCH_TEST_DEFINE_BOUND="150.001s" (expected at most 2m30s`)
+		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_DEFINE_BOUND": invalid},
+				fmt.Sprintf("DISPATCH_TEST_DEFINE_BOUND=%q (expected a positive Go duration)", invalid))
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_DEFINE_BOUND": "10s"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
 	"DISPATCH_TEST_HORIZON_STALL_AFTER": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{}); boot.HorizonStallAfter != 0 {
 			t.Errorf("DISPATCH_TEST_HORIZON_STALL_AFTER unset: HorizonStallAfter = %v, want 0 (the horizon's own horizonStallAfter, five seconds)", boot.HorizonStallAfter)
@@ -449,6 +476,35 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				fmt.Sprintf("DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL=%q (expected a positive Go duration)", invalid))
 		}
 		refusedWith(t, map[string]string{"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL": "1s"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
+	"DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE": func(t *testing.T) {
+		if boot := resolveWith(t, map[string]string{}); boot.TaskProgressMaintenance != 0 {
+			t.Errorf("DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE unset: TaskProgressMaintenance = %v, want 0 (the document service's minute)", boot.TaskProgressMaintenance)
+		}
+		const quick = 2 * time.Second
+		boot := resolveWith(t, map[string]string{
+			"DISPATCH_TEST_HOOKS":                     "1",
+			"DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE": quick.String(),
+		})
+		if boot.TaskProgressMaintenance != quick {
+			t.Errorf("DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE: TaskProgressMaintenance = %v, want %v", boot.TaskProgressMaintenance, quick)
+		}
+		// Its reader: the document service main builds (documentDeps), which ticks its task
+		// progress reconciliation at it under the test hooks (docs' testhooks_task_progress_test.go).
+		if deps := documentDeps(boot, "", docs.Deps{}); deps.TaskProgressMaintenance != quick || !deps.TestHooks {
+			t.Errorf("DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE: the document service is built with TaskProgressMaintenance %v and TestHooks %t, want %v and true",
+				deps.TaskProgressMaintenance, deps.TestHooks, quick)
+		}
+		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE": invalid},
+				fmt.Sprintf("DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE=%q (expected a positive Go duration)", invalid))
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE": "1m"}); boot.TaskProgressMaintenance != time.Minute {
+			t.Errorf("DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE=1m: got %v, want the default minute", boot.TaskProgressMaintenance)
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE": "61s"},
+			`DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE="61s" (expected at most 1m0s`)
+		refusedWith(t, map[string]string{"DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE": "1s"}, "DISPATCH_TEST_HOOKS=1 required")
 	},
 	"DISPATCH_TEST_PROCESS_HEARTBEAT": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{}); boot.ProcessHeartbeat != 0 {

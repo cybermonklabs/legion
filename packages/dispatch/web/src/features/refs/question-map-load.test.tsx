@@ -3,7 +3,6 @@ import { focusManager, type QueryClient, QueryClientProvider } from "@tanstack/r
 import { act, type RenderResult, render } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { api } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
@@ -16,6 +15,7 @@ import type { AskRead, DispatchEvent, EventType, ReferenceQuestions } from "../.
 import { appClient } from "../issue-page/window-focus-fixture";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
+import { WHOLE_TEXT } from "./task-comments";
 import type { TextSource } from "./text-references";
 
 /**
@@ -89,6 +89,7 @@ function PageView({ client, without }: { client: QueryClient; without?: string }
         {TEXTS.filter((source) => source.id !== without).map((source) => (
           <section data-source={source.id} key={source.id}>
             <MarkdownBody
+              taskComments={WHOLE_TEXT}
               markdown={
                 source.issue === "CORE-1" ? "Holding on #q2, see #6224." : "Copied as #copy."
               }

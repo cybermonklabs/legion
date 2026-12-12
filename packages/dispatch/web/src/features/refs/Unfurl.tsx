@@ -3,7 +3,6 @@ import { parseGitHubAddress } from "@legion/contracts/github-addresses";
 import { referenceSpans, trimReference } from "@legion/contracts/reference-spans";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
-
 import { api } from "../../api/client";
 import { dispatchOrigins } from "../../api/origins";
 import { GITHUB } from "../../api/queries";
@@ -20,6 +19,7 @@ import { DeletedBody, EditedMark } from "./PostMarks";
 import { ReferenceHostIs } from "./reference-host";
 import { useReferenceHref, useReferenceTarget } from "./reference-target";
 import { buildDispatchReference, type DispatchReferenceRoute, referenceHref } from "./routes";
+import { WHOLE_TEXT } from "./task-comments";
 import {
   readTextReferences,
   type TextReading,
@@ -113,6 +113,7 @@ function DispatchUnfurl({ card }: { card: DispatchCard }): ReactNode {
             </span>
             {description === undefined ? null : (
               <MarkdownPreview
+                taskComments={WHOLE_TEXT}
                 className={CARD_BODY_CLASS}
                 lines={2}
                 markdown={description}
@@ -154,6 +155,7 @@ function GitHubUnfurl({ href, path }: { href: string; path: string }): ReactNode
           // No `source`: a GitHub issue's body is no record of Dispatch's reference graph
           // (`DISPATCH_READING_SURFACES`, `github-reference-card`).
           <MarkdownPreview
+            taskComments={WHOLE_TEXT}
             className={CARD_BODY_CLASS}
             lines={2}
             markdown={issue.data.body}

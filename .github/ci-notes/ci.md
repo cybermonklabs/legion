@@ -56,8 +56,8 @@ The `changes` job runs `bazel run --config=ci //tools/bazelci/cmd/bazel-shards -
 
 Each modelled sub-job downloads `configured-plan` and runs `.github/actions/bazel-test`, which
 invokes `bazel-shards list` and `bazel-shards run` using the same plan digest (`--selection`) and
-the existing `bazel-cache verdict` reader, writing `targets.txt`, `invocation.json`, `bep.json`,
-`verdict.json` and `testlogs/` into `bazel-bep-<job>-<unit>-<leg>`. A missing, malformed,
+the existing `bazel-cache verdict` reader, writing `targets.txt`, `invocation.json`, `verdict.json`,
+`testlogs/` and the BEP file `bep.json` into `bazel-bep-<job>-<unit>-<leg>`. A missing, malformed,
 wrong-head, wrong-run or missing-group manifest fails, as does an invalid or future plan-producer attempt.
 A failed-only rerun may consume a retained plan from an earlier attempt of the same run; the action never reconstructs
 targets from workflow declarations or treats a missing plan as an empty pass.
@@ -148,7 +148,17 @@ Standalone jobs whose membership is fixed keep their display names.
 The job has no Bun install step: Bazel's own Bun installs the packages inside the Bazel step (`.github/actions/bazel-test`).
 Two runs of the job that restored neither Bazel cache (the repository cache and the disk cache both missed) fetched and built all its targets need.
 They took 363 s and 373 s: the Bazel step 318 s and 348 s of that, nearly all of it the `bun_test` target's 301 s and 322 s, and every other step 19 s or less.
-The 12-minute limit, 720 s, rests on those two runs alone: it holds the slower of them nearly twice over.
+The 12-minute limit, 720 s, was first set from those two runs: it held the slower of them nearly twice over.
+
+At `a4abda8c`, when the test script ran every file one after another in one process, job 150464797697 took 11 min 55 s and `bun_test` took 643.3 s.
+The JUnit report records 631.7 s in tests: `answers-claude.test.ts` took 150.1 s, `open-asks-hook.test.ts` 105.8 s, `legion-phase-hook-claude.test.ts` 73.2 s and `codex-real.test.ts` 47.9 s.
+The test script ran one file at a time on the four-CPU runner, while the job's other targets took 2.8 s (`lint`), 8.9 s (`typecheck`), 2.4 s (`verify_build`) and 4.1 s (`pack`) beside `bun_test`'s 643.3 s.
+Now `bun_test` runs every file but five with `--parallel=4` (the script's `test:main`), and `bun_test_alone` runs those five one after another in one process (`test:alone`), each file once, as the script names them: `open-asks-hook.test.ts`, then `answers-claude.test.ts`, then `legion-phase-hook-claude.test.ts`, then `stop-open-asks-claude.test.ts` and then `codex-real.test.ts`.
+`open-asks-hook.test.ts`'s six broker-route rows and its large-summary row must finish their reads within the hook's 3 s production bound, so no other test file runs beside them: the package's `"//"` note (`packages/claude-envoy/package.json`) gives why and the readings.
+The other four drive a real Claude Code or Codex binary, and `codex-real.test.ts`'s real-references row hung beside other files in `bun_test` in job 150545040111 and passed in runs of the files one after another, so those four run beside no other test file either.
+Both commands keep `--timeout=150000` and the row-deadline preload: Bun 1.4.4 forwards the explicit timeout and preload into every parallel worker, so its native kill and shared waits keep the same guard.
+Bazel runs the two targets in either order and never at once, since both reserve all four CPUs of this runner, and each writes its own JUnit report.
+Job 150517883287, the first run with two targets, when the second was `bun_test_open_asks` with `open-asks-hook.test.ts` alone, took 6 min 34 s: `//.github/ci/jobs:claude-envoy_steps` first, in 0.6 s, then `bun_test` 177.8 s, then `bun_test_open_asks` 106.8 s, then the job's other four targets (`lint`, `verify_build`, `typecheck` and `pack`), which waited for the CPUs, in 16 s, leaving 326 s under the limit.
 
 The sections from here on are `.github/workflows/ci.yaml`'s own, the router's, in the order
 their comment blocks stood in it.
@@ -245,7 +255,7 @@ of docs-pages.yaml, which saves it), go-envoy (envoy-e2e-local, envoy-session-st
 envoy-refill, which build the same listener and natsd, listener-server-change and
 envoy-go-build, which builds the listener and the paired architecture-check and spec-check commands;
 envoy-go-build's readme-guard job builds the Dispatch server twice), go-envoy-test (envoy-go,
-whose Bazel tests start host go builds, the multiprocess
+whose Bazel tests start host go builds, the multiprocess, multiprocess-witness
 and visual jobs of dispatch-browser.yaml, which build the Dispatch server with cgo on out of
 that same set, the two jobs of ci-job-dispatch-two-builds.yaml,
 whose ceiling step and twobuild test step build out of it too, the dispatch-memory job of
@@ -1272,7 +1282,7 @@ A failed planner, unreadable plan or repeated leg returns `refused` and fails th
 The planned legs come from the immutable `configured-plan` artifact (`configured-plan.json` and its
 digest-bound label files), never from whichever legs finished.
 Each leg's evidence is the `bazel-bep-<job>-<unit>-<leg>` artifact that `.github/actions/bazel-test`
-uploads: its `targets.txt`, `invocation.json`, `bep.json`, `verdict.json` and each target's native report.
+uploads: its `targets.txt`, `invocation.json`, `verdict.json`, each target's native report and the BEP file `bep.json`.
 The evaluator reads each from a directory of that artifact's name, refuses a planned leg that has
 none, so one artifact never proves two planned legs, and refuses mismatched head, run, plan digest, plan-producer attempt, workflow, entry or configuration.
 Each invocation's execution attempt must be at least the plan-producer attempt and at most the evaluator's current attempt.
@@ -2180,7 +2190,9 @@ holds).
 Every browser row of the Dispatch suite, which .github/workflows/dispatch-browser.yaml
 holds: the binaries job that builds the Go commands the lanes run, the dashboard job that
 builds the SPA they serve, the shard legs, the three
-`-alone` projects a machine each, the two-process job, the fake-embedder job that runs on the
+`-alone` projects a machine each, the two-process job, the two-process witness job (the
+two-process witness file's rows, which the two-process job leaves out:
+.github/ci-notes/dispatch-browser.md#two-process-witness-job), the fake-embedder job that runs on the
 pull-request and full lanes, the ask-card job that runs on the pull-request lane alone, the
 containerised visual review, and the merge job that joins the shard and alone reports into one
 and posts its caller's ci-ok report, and beside it the pull-request lane's merge job for the
@@ -2190,7 +2202,7 @@ Two lanes, with admission decided by the configured plan and measured placement.
 `dispatch-browser-pr` runs `pull-request` on pull requests and scheduled main, over the `@pr`
 rows (.github/ci-notes/ci.md#what-the-lane-input-reads), followed by the reference rows.
 `dispatch-browser` runs the full lane's admitted producers. The measured policy holds its slow
-shard producer on pull requests, not its fast siblings, and does not replace the pull-request caller.
+shard and two-process witness producers on pull requests, not their fast siblings, and does not replace the pull-request caller.
 Merge groups, schedules and ordinary dispatches request the full eligible browser population.
 The nightly workflow (.github/workflows/dispatch-browser-nightly.yaml) also calls the full lane
 from main under the job id `dispatch-browser`.
@@ -2200,7 +2212,7 @@ The reference rows remain a preview on pull requests
 Two inputs, each a literal of its caller's. `lane` decides the projects each job of the called
 workflow runs, so nothing here chooses them a second time; it picks no browser to install any
 more: the shard and alone jobs run in the image this repository builds, which carries all three
-engines, and the two-process job installs Chromium whatever the lane.
+engines, and the two two-process jobs install Chromium whatever the lane.
 `job` is the caller's own id. GitHub names each job of a called workflow `<caller> / <job>`.
 A pull request's browser checks include `dispatch-browser-pr / shard-share (1)` and the
 admitted fast producers under `dispatch-browser`; the held full-lane shard does not run.
@@ -2235,11 +2247,11 @@ that job's last step, the ci-ok report.
 literal: dispatch-browser-pr `pull-request`, which runs chromium, iphone, stub and stub-phone over
 the `@pr` rows and then, in the same legs, Chromium over the reference rows' spec files
 (.github/ci-notes/ci.md#the-reference-rows-run-on-the-pull-request-lanes-legs); and
-dispatch-browser `full`, which runs every project, the three `-alone` ones, the two-process job
+dispatch-browser `full`, which runs every project, the three `-alone` ones, the two two-process jobs
 and the visual review over every row.
 Which lane a run gets is which caller runs: dispatch-browser-pr on a pull request or on scheduled main, and dispatch-browser wherever its `dispatch_browser` output is true.
 On the pull-request lane
-the alone, multiprocess and visual jobs of the called file are skipped by their own `if:`, as
+the alone, multiprocess, multiprocess-witness and visual jobs of the called file are skipped by their own `if:`, as
 jobs of a lane it does not run.
 The ask-card job runs on the pull-request lane alone; the full lane's shards run its rows there.
 No other job of this file passes a lane: a job runs all its steps wherever it runs, and a job

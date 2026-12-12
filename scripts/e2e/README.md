@@ -79,6 +79,10 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [dispatch-search-two-builds.sh](docs/dispatch-search-two-builds.md)
 
+## [dispatch-task-form-rows.sh](docs/dispatch-task-form-rows.md)
+
+## [dispatch-witness-classes.sh](docs/dispatch-witness-classes.md)
+
 ## [hook-prompt-two-builds.sh](docs/hook-prompt-two-builds.md)
 
 ## [dispatch-github-verified.sh](docs/dispatch-github-verified.md)
@@ -123,6 +127,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [live-rig-smoke.sh](docs/live-rig-smoke.md)
 
+## [message-refused-rig.sh](docs/message-refused-rig.md)
+
 ## [mode-switch.sh](docs/mode-switch.md)
 
 ## [stalled-work.sh](docs/stalled-work.md)
@@ -150,6 +156,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [merger-queued-conflict.sh](docs/merger-queued-conflict.md)
 
 ## [dispatch-broker.sh](docs/dispatch-broker.md)
+
+## [broker-boot-recovery.sh](docs/broker-boot-recovery.md)
 
 ## [issue-create-receiver.sh](docs/issue-create-receiver.md)
 
@@ -218,6 +226,10 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [lib/subreaper.sh and lib/subreaper.py](docs/lib/subreaper.md)
 
 ## [lib/built-from.sh](docs/lib/built-from.md)
+
+## [lib/dispatch-driver.sh](docs/lib/dispatch-driver.md)
+
+## [lib/witness-closure.ts](docs/lib/witness-closure.md)
 
 ## [lib/pack-plugin.sh](docs/lib/pack-plugin.md)
 

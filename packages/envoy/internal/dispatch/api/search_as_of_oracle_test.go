@@ -297,7 +297,7 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	database, cut := built.database, built.cut
 	// The search of the corpus's project, the one with the most issues, as alice, whose model ($11)
 	// is the stand-in embedder's identity, under which the corpus's windows are embedded.
-	args := searchMeaningQueryArguments(searchParameters{text: searchAtCutQuery, project: built.project, limit: searchDefaultLimit,
+	args := searchMeaningQueryArguments(asof.WithCut(t.Context(), cut), searchParameters{text: searchAtCutQuery, project: built.project, limit: searchDefaultLimit,
 		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}, queryVector(), (&fakeEmbedder{}).Identity())
 	liveSQL, err := asof.Bind(searchAsOfMeaningScopedQuery(store.TextVersions{Cut: cut.Time()}, true, 0), cut)
 	if err != nil {
@@ -560,7 +560,7 @@ func cutSearchAt(t *testing.T, database *store.Store, cut asof.Cut, identity, na
 	if err != nil {
 		t.Fatalf("bind main's statement of %s to the cut: %v", query.Encode(), err)
 	}
-	args := searchMeaningQueryArguments(parameters, queryVector(), identity)
+	args := searchMeaningQueryArguments(asof.WithCut(t.Context(), cut), parameters, queryVector(), identity)
 	search := cutSearch{name: name, query: query,
 		live: explaintest.Statement{SQL: live, Args: args}, main: explaintest.Statement{SQL: main, Args: args}}
 	walked := args
@@ -1094,7 +1094,7 @@ func cutRoutedPages(t *testing.T, database *store.Store, served *server, stateme
 		}
 		cutRoutedStatement(t, routed, live, offset, label+" "+page.stage)
 		answered := decodeBody[displaymodel.SearchResponse](t, capture.last)
-		cutHitsVisible(t, database, answered.Results, routed.Args[len(routed.Args)-1], label+" "+page.stage)
+		cutHitsVisible(t, database, answered.Results, routed.Args[searchMeaningSeenParam-1], label+" "+page.stage)
 		page.head = cutReadResponse(t, database, routed, offset)
 		page.main = cutReadResponse(t, database, explaintest.Statement{SQL: main.SQL, Args: routed.Args}, offset)
 		page.absent = capture.last.Header().Get(contracts.DispatchAsOfAbsentHeader)
@@ -1863,8 +1863,8 @@ func cutControlReadsMainAsHead(t *testing.T, database *store.Store, main explain
 		}
 		head, mainArm := again[searchMeaningArmKinds[kind]], mainReads[searchMeaningArmKinds[kind]]
 		if head.blocks != mainArm.blocks {
-			t.Errorf("%s: the %s arm reads %.0f blocks as the head's side and %.0f as main's, a ratio of %.3f, want exactly 1",
-				label, kind, head.blocks, mainArm.blocks, head.blocks/mainArm.blocks)
+			t.Errorf("%s: the %s arm reads %.0f blocks as the head's side and %.0f as main's, a ratio of %.3f, want exactly 1; the counted runs read %v blocks of the catalogs as the head's side and %v as main's",
+				label, kind, head.blocks, mainArm.blocks, head.blocks/mainArm.blocks, head.catalogReads, mainArm.catalogReads)
 		}
 	}
 }

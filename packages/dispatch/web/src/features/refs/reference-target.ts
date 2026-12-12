@@ -12,7 +12,6 @@ import {
   useQuery,
 } from "@tanstack/react-query";
 import { useContext } from "react";
-
 import { ApiError, api, artifactVersionPath, isRefusal } from "../../api/client";
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
 import { issueCollaboratorsQuery, issueQuery, usersQuery } from "../../api/queries";
@@ -58,6 +57,7 @@ import {
   referenceHref,
 } from "./routes";
 import { referenceTargetKind } from "./target-id";
+import { WHOLE_TEXT } from "./task-comments";
 import { prefixReference, routeWithWholeIds, type TextSource } from "./text-references";
 
 /**
@@ -1046,7 +1046,13 @@ export function useReferenceTarget(
   // only where `tree` is undefined, so a stored text that came with its tree is still parsed
   // nowhere (`e2e/parse-count.e2e.ts`). The title reads none of the references in it, so each
   // `dispatch://` one reads as its short form with either reading (`TITLE_NAMING`).
-  const headline = useMarkdownHeadline(authoredTree, linkTitleMax(route), authored, TITLE_NAMING);
+  const headline = useMarkdownHeadline(
+    authoredTree,
+    linkTitleMax(route),
+    WHOLE_TEXT,
+    authored,
+    TITLE_NAMING
+  );
   const post =
     kind === "comment" ? comment?.comment : kind === "message" ? message?.message : undefined;
   const deleted = kind === "block" ? blockDeletion : postDeletion(post);

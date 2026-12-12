@@ -265,6 +265,8 @@ type testServerOptions struct {
 	// testTakeoverWindow. A test proving the window itself passes its own, listenerTakeoverWindow
 	// for the production twelve seconds.
 	takeoverWindow time.Duration
+	// defineBound replaces the bound of one Define (Deps.DefineBound); zero keeps DefineBound.
+	defineBound time.Duration
 	// tracer is installed on every connection of the server's pool (storetest.Traced), so a test
 	// sees each statement the server runs; nil leaves the pool untraced. The xid window tests
 	// (xid_window_test.go) pass a storetest.XidTracer.
@@ -401,6 +403,10 @@ type testServerOptions struct {
 	questionBlocksCache *refs.QuestionBlocksCache
 	// questionMapHooks installs synchronization hooks inside readSourceQuestionMap for snapshot tests.
 	questionMapHooks *questionMapReadHooks
+	// graphExcerptLogs is where the reference graph's read logs its excerpts' task-form comments
+	// (server.graphExcerptLogs); nil is the default logger. A test that counts a read's events
+	// passes a logger of its own, so it runs beside the others.
+	graphExcerptLogs *slog.Logger
 }
 
 // testTakeoverWindow is the listener take-over window of a test server that sets none. A send to
@@ -625,6 +631,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		// check no bearer.
 		EnvoyAccountTokenFile:  testEnvoyAccountTokenFile(t, options.envoyURL),
 		ListenerTakeoverWindow: cmp.Or(options.takeoverWindow, testTakeoverWindow),
+		DefineBound:            options.defineBound,
 		// The horizon warns of a stall at horizontest.StallWarning rather than at the production
 		// five and thirty seconds, as a cmd/dispatch test process's does, so a row's output names
 		// whoever holds the horizon while it waits; the wait itself reads no warning
@@ -685,6 +692,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		served.questionBlocksCache = options.questionBlocksCache
 	}
 	served.questionMapHooks = options.questionMapHooks
+	served.graphExcerptLogs = options.graphExcerptLogs
 	served.withRelatedBound(options.relatedBound)
 	// The quiet wait (awaitQuietDatabase) finds the server by its database's name and waits out its
 	// background work and its document service's; registerQuietServerUntil counts its read workers too.

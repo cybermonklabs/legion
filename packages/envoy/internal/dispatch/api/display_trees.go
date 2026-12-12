@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -607,8 +608,11 @@ type graphEdgeRead struct {
 // end the cut leaves out, a fenced code block among them, which then holds the stand-in
 // definitions read after it: that excerpt keeps the tree of its text alone (registerBlockTree),
 // so every excerpt with a text carries a tree (graphExcerptRead). Each excerpt is read in the mode
-// of the node it was cut from, the edge's node (graphTextMode).
-func graphEdgeReads(edges []model.GraphEdge, trees bool, excerpts map[int]blockTreeSource) []graphEdgeRead {
+// of the node it was cut from, the edge's node (graphTextMode). An excerpt whose index hidden names
+// leaves out of its tree the task-form comments at the Starts it lists (graph_excerpt_comments.go):
+// its tree is read where it stands with those nodes taken out (excerptTreeWithout), and its text
+// keeps every byte.
+func graphEdgeReads(edges []refs.Edge, trees bool, excerpts map[int]blockTreeSource, hidden map[int][]int) []graphEdgeRead {
 	if edges == nil {
 		return nil
 	}
@@ -620,10 +624,15 @@ func graphEdgeReads(edges []model.GraphEdge, trees bool, excerpts map[int]blockT
 				Kind: edge.Kind, Direction: edge.Direction, Node: edge.Node, Block: edge.Block,
 				CreatedAt: edge.CreatedAt, SourceSeq: edge.SourceSeq,
 			}
-			if edge.Excerpt != nil {
-				read.Excerpt = &graphExcerptRead{GraphExcerpt: *edge.Excerpt}
-				registerBlockTree(reader, graphTextMode(edge.Node), &read.Excerpt.TextTree, edge.Excerpt.Text, excerpts[index])
+			if edge.Excerpt == nil {
+				continue
 			}
+			read.Excerpt = &graphExcerptRead{GraphExcerpt: *edge.Excerpt}
+			if left := hidden[index]; reader != nil && len(left) > 0 {
+				read.Excerpt.TextTree = excerptTreeWithout(graphTextMode(edge.Node), edge.Excerpt.Text, excerpts[index], left)
+				continue
+			}
+			registerBlockTree(reader, graphTextMode(edge.Node), &read.Excerpt.TextTree, edge.Excerpt.Text, excerpts[index])
 		}
 	})
 	return reads

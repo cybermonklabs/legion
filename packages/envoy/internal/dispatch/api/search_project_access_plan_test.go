@@ -136,12 +136,12 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		if scope != nil {
 			scope(&parameters)
 		}
-		arguments := searchQueryArguments(parameters)
+		arguments := searchQueryArguments(t.Context(), parameters)
 		if meaning {
-			arguments = searchMeaningQueryArguments(parameters, queryVector(), identity)
+			arguments = searchMeaningQueryArguments(t.Context(), parameters, queryVector(), identity)
 		}
 		if present {
-			arguments = presentSearchArguments(t, context.Background(), f.database, parameters, arguments)
+			arguments = presentSearchArguments(t, t.Context(), f.database, parameters, arguments)
 		}
 		return planCorpusStatement{name, sql, arguments}
 	}
@@ -165,7 +165,8 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		if excluding {
 			arguments = append(arguments, []string{"OPEN-1"})
 		}
-		return planCorpusStatement{name, sql, append(arguments, refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer))}
+		arguments = append(arguments, refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer))
+		return planCorpusStatement{name, sql, appendSearchOrigins(t.Context(), arguments, false)}
 	}
 	cut := func(sql string) string {
 		bound, err := asof.Bind(sql, asof.CutAt(versions.Cut))

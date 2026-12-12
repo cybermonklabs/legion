@@ -168,12 +168,42 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 	}); err != nil {
 		return fmt.Errorf("index references: %w", err)
 	}
+	// The count of a primary document is recorded at its latest version by the writer of the
+	// schema the database carries: on one with issue_task_progress_rules (taskProgressRules), the
+	// server's own, which stamps it, so the server's reconciliation counts no seeded issue again;
+	// on an older one, the statement of the releases before that table
+	// (recordTaskProgressBeforeRules).
 	if document.Primary {
-		if err := docs.RecordTaskProgressMarkdown(ctx, tx, document.ID, latest.markdown); err != nil {
+		if r.taskProgressRules {
+			err = docs.RecordTaskProgressMarkdown(ctx, tx, document.ID, latest.markdown)
+		} else {
+			err = recordTaskProgressBeforeRules(ctx, tx, document.ID, document.Versions, latest.markdown)
+		}
+		if err != nil {
 			return fmt.Errorf("record task progress: %w", err)
 		}
 	}
 	return nil
+}
+
+// recordTaskProgressBeforeRules records the task count of the primary document artifactID at
+// version, its latest, for a database another commit migrated without issue_task_progress_rules
+// (--no-migrate, seedRun.taskProgressRules): the count docs.RecordTaskProgressMarkdown takes, read
+// from the markdown by the same reader (pmdoc.CountTasksMarkdown), written to the three count
+// columns alone, since the stamp that writer adds names a table that schema does not carry and
+// a statement naming it fails whole. The releases of that schema read no stamp, so the count it
+// writes is current to them; a release that carries the table counts it again once it migrates
+// the database, as it counts every count an earlier build wrote.
+func recordTaskProgressBeforeRules(ctx context.Context, tx pgx.Tx, artifactID string, version int, markdown string) error {
+	progress, err := pmdoc.CountTasksMarkdown(markdown)
+	if err != nil {
+		return fmt.Errorf("count the stored document's task items: %w", err)
+	}
+	_, err = tx.Exec(ctx, `
+		update issues set tasks_done = $2, tasks_total = $3, tasks_version = $4
+		where key = (select issue_key from artifacts where id = $1 and is_primary)
+	`, artifactID, progress.Done, progress.Total, version)
+	return err
 }
 
 // recordExcerptsBeforeFreshness is the statement the release before 20261204150510 queued to record

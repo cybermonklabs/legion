@@ -7,6 +7,7 @@ import { paintInlineMarkdown } from "./paint-inline-markdown";
 import { usePlainHeadline } from "./plain-text";
 import { RecordIssue } from "./role-holders";
 import { SEARCH_HIGHLIGHT_SELECTOR, SearchHighlightClassName } from "./search-highlight";
+import type { TaskCommentScope } from "./task-comments";
 import type { TextSource } from "./text-references";
 import { type DecorateMarkdown, useRenderedMarkdown } from "./useRenderedMarkdown";
 import { useTextReferences } from "./useTextReferences";
@@ -71,6 +72,7 @@ export function MarkdownPreview({
   markdown,
   source,
   surface,
+  taskComments,
   tree,
 }: {
   /** Styles the element: its place in a layout, a margin, a colour. Not its size: a `text-*` or
@@ -98,6 +100,10 @@ export function MarkdownPreview({
    *  unit test ties each mount to its row (`surface-lists.test.ts`), and the plain-text title
    *  is drawn on the same surface. */
   surface?: DispatchReadingSurface;
+  /** Which `<!-- -->` nodes of `tree` are the task form's comment, which the preview and its
+   *  title draw as nothing (`TaskCommentScope`): `WHOLE_TEXT` for a complete stored text and the
+   *  producer's cut scope for a tree or text cut out of one. */
+  taskComments: TaskCommentScope;
   /** The reading Go made of this stored text, which the preview draws; absent only for a text
    *  Dispatch does not store (`MarkdownBody`). */
   tree?: DisplayTree;
@@ -131,6 +137,7 @@ export function MarkdownPreview({
       // draws as nothing and any other raw HTML as its own characters (`MarkdownBody`).
       rawHtml: "text",
       references,
+      taskComments,
     }
   );
   // The whole text for a pointer reader is the one plain-text projection, where a reference
@@ -141,7 +148,7 @@ export function MarkdownPreview({
   const { reads, text: title } = usePlainHeadline(
     fullTitle ? tree : undefined,
     fullTitle ? markdown : undefined,
-    { source, surface }
+    { source, surface, taskComments }
   );
 
   return (

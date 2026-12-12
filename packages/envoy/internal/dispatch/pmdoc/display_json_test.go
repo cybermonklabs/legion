@@ -149,7 +149,7 @@ func TestDisplaySnippetJSONReadsTheBalancedSnippet(t *testing.T) {
 		"after it for the rest of the week until friday comes around again"
 	headline := "eight nine ten eleven twelve thirteen fourteen fifteen sixteen the new " + start + "anchor" + stop +
 		" build today** and then more words after it for the rest"
-	tree := DisplaySnippetJSON(SearchSnippet(headline, source, start, stop, DisplayLatest), start, stop, DisplayLatest)
+	tree := DisplaySnippetJSON(SearchSnippet(headline, source, start, stop, DisplayLatest).Markdown, start, stop, DisplayLatest)
 	if bytes.Contains(tree, []byte("**")) {
 		t.Errorf("the cut's unmatched delimiter reached the tree: %s", tree)
 	}
@@ -233,7 +233,7 @@ func TestASnippetMarksALinksWordsAndNeverItsAddress(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			snippet := SearchSnippet(test.headline, test.source, start, stop, DisplayLatest)
+			snippet := SearchSnippet(test.headline, test.source, start, stop, DisplayLatest).Markdown
 			tree := DisplaySnippetJSON(snippet, start, stop, DisplayLatest)
 			var text, highlighted strings.Builder
 			linked := false
@@ -306,12 +306,12 @@ func TestASnippetMarksAMatchInsideHTML(t *testing.T) {
 	for _, test := range []struct{ name, snippet, text string }{
 		{
 			name:    "a block of HTML set back into its headline",
-			snippet: SearchSnippet("Notes \nThe  "+start+"zqai"+stop, details, start, stop, DisplayLatest),
+			snippet: SearchSnippet("Notes \nThe  "+start+"zqai"+stop, details, start, stop, DisplayLatest).Markdown,
 			text:    details,
 		},
 		{
 			name:    "a short body whose headline stands in it as it is",
-			snippet: SearchSnippet(start+"zqai"+stop, "<p>Use the zqai rig</p>", start, stop, DisplayLatest),
+			snippet: SearchSnippet(start+"zqai"+stop, "<p>Use the zqai rig</p>", start, stop, DisplayLatest).Markdown,
 			text:    "<p>Use the zqai rig</p>",
 		},
 	} {

@@ -114,6 +114,10 @@ type bootConfig struct {
 	// zero for the server's own twelve seconds; only DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW, under
 	// the test hooks, sets it.
 	ListenerTakeoverWindow time.Duration
+	// DefineBound is how long one Define may run, zero for the server's own 150 seconds
+	// (api.DefineBound); only DISPATCH_TEST_DEFINE_BOUND, under the test hooks, sets it, and only
+	// shorter.
+	DefineBound time.Duration
 	// HorizonStallAfter is how long a pending event-horizon observation waits before the process
 	// logs its stall warning, and HorizonWarnEvery how often every event-horizon warning repeats
 	// - that stall warning, the failed-observation warning and the failed-persist warning - both
@@ -152,6 +156,11 @@ type bootConfig struct {
 	// DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL, under the test hooks, sets it, since no
 	// process-level test can wait a minute for a pass.
 	MaintenanceSweepInterval time.Duration
+	// TaskProgressMaintenance is how often the task progress reconciliation runs a round after its
+	// boot round, zero for the document service's own minute (docs.Deps.TaskProgressMaintenance);
+	// only DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE, under the test hooks, sets it, so a
+	// process-level test reaches the round of the maintenance tick without a minute's wait.
+	TaskProgressMaintenance time.Duration
 	// ProcessHeartbeat is how often this process stamps its row in the registry of live server
 	// processes, zero for processes.HeartbeatInterval; only
 	// DISPATCH_TEST_PROCESS_HEARTBEAT, under the test hooks, sets it, and processes.LiveWindow

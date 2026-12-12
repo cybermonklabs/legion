@@ -13,6 +13,7 @@ import { overflowing, wordsScrollSheet } from "../features/issue-page/words-scro
 import { MarkdownBody } from "../features/refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { ReferenceNamesProvider } from "../features/refs/reference-names";
+import { WHOLE_TEXT } from "../features/refs/task-comments";
 import { PARKED_SCROLLER, type RowFocus, useNamedScrollers } from "./scroll-box-names";
 import { SCROLLER_LABELS } from "./scroller-labels";
 
@@ -279,7 +280,12 @@ function ManagedBody({
   useOutOfTabOrder(box, true, { rowFocus });
   return (
     <div data-node-words="" ref={box}>
-      <MarkdownBody markdown={markdown} surface="node-row-words" tree={tree} />
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown={markdown}
+        surface="node-row-words"
+        tree={tree}
+      />
     </div>
   );
 }
@@ -351,7 +357,12 @@ test("an outer watcher never touches ProseMirror DOM, while a MarkdownBody in an
           </table>
           <div contentEditable={false} data-dispatch-ask-footer="">
             <div data-node-words="">
-              <MarkdownBody markdown={markdown} surface="answered-ask" tree={tree} />
+              <MarkdownBody
+                taskComments={WHOLE_TEXT}
+                markdown={markdown}
+                surface="answered-ask"
+                tree={tree}
+              />
             </div>
           </div>
         </div>

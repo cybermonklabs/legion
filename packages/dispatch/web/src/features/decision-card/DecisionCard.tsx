@@ -1,7 +1,6 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { type FormEvent, type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
-
 import type { Actor, DisplayTree } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { PAGE_LOOKS } from "../../components/RefusableButton";
@@ -36,6 +35,7 @@ import { MentionField } from "../conversation/MentionField";
 import { useAgentText } from "../refs/AgentName";
 import { usePlainHeadline } from "../refs/plain-text";
 import { Timestamp } from "../refs/Timestamp";
+import { blockTextScope } from "../refs/task-comments";
 import { SendInterruptedError, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { type KeptSurfaceWrite, keptNote } from "../writes/useKeyedWrite";
 import { DISCARD_LABEL } from "../writes/write-words";
@@ -288,6 +288,7 @@ function StatementLink({
 }): ReactNode {
   const tones = TONES[palette];
   const { reads, text } = usePlainHeadline(link.text_tree, link.text, {
+    taskComments: blockTextScope(link.text_tree),
     firstLine: true,
     surface: "decision-statement-line",
   });

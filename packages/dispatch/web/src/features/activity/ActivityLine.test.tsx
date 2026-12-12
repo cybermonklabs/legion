@@ -2,10 +2,10 @@ import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-
 import { api } from "../../api/client";
 import type { Artifact, DispatchEvent, IssueDetails } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { ActivityLine } from "./ActivityLine";
 import { activityDescription } from "./activity-model";
 import type { SentencePart } from "./SentenceParts";
@@ -226,6 +226,7 @@ test("an artifact's link lands on the artifact though the quote beside it names 
       {
         prose: "Does **cu-update-2026-09-15.md** replace the plan?",
         source: undefined,
+        taskComments: WHOLE_TEXT,
         tree: undefined,
       },
       "” and added cu-update-2026-09-15.md",
@@ -324,6 +325,45 @@ test("a comment activity keeps its view link", () => {
     );
   } finally {
     cleanup();
+  }
+});
+
+// A comment's line and its view link are two words: an issue comment's line ends in "commented",
+// a word, so with nothing between them a person reads "commentedview", and the same for a
+// quoted line ("“Step one.”view").
+test("a comment activity's view link reads as a word of its own after the line", () => {
+  for (const [description, line] of [
+    ["commented", "commented view"],
+    ["commented on spec.md: “Step one.”", "commented on spec.md: “Step one.” view"],
+  ] as const) {
+    const event = {
+      ...base,
+      id: 8,
+      payload: {
+        anchor: null,
+        artifact_name: "",
+        ask_id: null,
+        author: { id: "alice", kind: "user" },
+        body: "On the issue itself.",
+        created_at: "2026-09-15T00:00:00Z",
+        edited_at: null,
+        id: "comment-2",
+        issue_key: "OPS-52",
+        reply_to: null,
+        resolved: false,
+        resolved_at: null,
+        resolved_by: null,
+        suggestion: null,
+      },
+      seq: 8,
+      type: "comment.created",
+    } as DispatchEvent;
+    const { cleanup, view } = renderLine(event, [description]);
+    try {
+      expect(view.container.textContent).toBe(line);
+    } finally {
+      cleanup();
+    }
   }
 });
 

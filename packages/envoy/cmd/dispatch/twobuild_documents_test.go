@@ -634,11 +634,13 @@ func TestAMoveByThePreviousBuildChangesNoDefinitionOfTheListOfTerms(t *testing.T
 // markdown for the parsers' fixtures, which a server does not have to be able to store.
 var corpusSkipped = map[string]string{
 	"requirements-tasks-and-checks.md":               "its plan tasks and checks point at blocks of a document no project this row creates holds, and a stored block pointer is held to a block the database has (CheckBlockPointers)",
+	"task-form-typed-check.md":                       "its check points at a block of a document no project this row creates holds, and a stored block pointer is held to a block the database has (CheckBlockPointers)",
+	"task-form-typed-plan_task.md":                   "its plan task points at a block of a document no project this row creates holds, and a stored block pointer is held to a block the database has (CheckBlockPointers)",
 	"ask-opening-with-a-list.md":                     "its ask writes its options and no question, which a whole write refuses, whichever build takes it (pmdoc.AskWrittenContentError)",
 	"footnote-definition-ask-opening-with-a-list.md": "its ask writes its options and no question, which a whole write refuses, whichever build takes it (pmdoc.AskWrittenContentError)",
 }
 
-// corpusSkips reports whether this row leaves a corpus document out: by name, for the three
+// corpusSkips reports whether this row leaves a corpus document out: by name, for the five
 // above, or by what the document HOLDS, for the one class a name cannot be trusted for. A
 // document carrying U+0000 is refused by either build at the create (NUL_CHARACTER, decodeJSON),
 // and the corpus gains such documents as the parsers gain fixtures, so this reads the markdown

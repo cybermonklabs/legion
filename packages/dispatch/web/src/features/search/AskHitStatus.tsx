@@ -1,13 +1,21 @@
 import { actorActText } from "@legion/contracts/actor-label";
-import { Fragment, type ReactNode } from "react";
-
-import type { SearchAsk } from "../../api/types";
+import { Fragment, type ReactNode, useLayoutEffect, useMemo, useState } from "react";
+import type { DisplayTree, SearchAsk } from "../../api/types";
 import { badgeLow, textMutedOnSelectedCard, textPrimaryOnSurface } from "../../theme/classes";
 import { textSecondaryOnSurface } from "../../theme/shell-classes";
 import { AskResolutionLine } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
+import { drawWithEngine, loadedEngine } from "../refs/markdown-engine";
 import { Timestamp } from "../refs/Timestamp";
+import {
+  commentCount,
+  cutScope,
+  EMPTY_CUT,
+  type TaskCommentScope,
+  taskFormOrdinals,
+  WHOLE_TEXT,
+} from "../refs/task-comments";
 import type { TextSource } from "../refs/text-references";
 import { textHead, treeHead } from "../refs/tree-fragment";
 
@@ -22,6 +30,39 @@ function askStateLabel(ask: SearchAsk): string {
  *  left whole (up to 1 MiB) would sit inside the row, which a screen reader then reads as the
  *  row's name from start to end. */
 export const ANSWER_PREVIEW_CHARS = 280;
+
+/**
+ * The scope the start of an answer is drawn with (`TaskCommentScope`): `head`, a cut of `whole`
+ * that `treeHead` made, hides the comments of the whole text that are the task form's and that
+ * the cut kept. `treeHead` keeps a prefix of the tree in document order, so the head's i-th
+ * `<!-- -->` node is the whole tree's i-th, and the head keeps the first ones it holds. The
+ * whole tree is classified, by the shared predicate, never the head: the head can drop the task
+ * around a comment or the words after it. With no tree, the scope is the empty cut, and the
+ * preview parses its Markdown, which draws every HTML comment as nothing. The scope is the empty
+ * cut too until the engine answers, before which the preview draws nothing of the tree.
+ */
+function useAnswerHeadScope(
+  whole: DisplayTree | undefined,
+  head: DisplayTree | undefined
+): TaskCommentScope {
+  const [scope, setScope] = useState<TaskCommentScope>(EMPTY_CUT);
+  useLayoutEffect(() => {
+    if (whole === undefined || head === undefined) {
+      setScope(EMPTY_CUT);
+      return;
+    }
+    return drawWithEngine(whole, (document) => {
+      const cut = document === undefined ? undefined : loadedEngine()?.draw(head);
+      if (document === undefined || cut === undefined) {
+        setScope(EMPTY_CUT);
+        return;
+      }
+      const kept = commentCount(cut);
+      setScope(cutScope(taskFormOrdinals(document).filter((ordinal) => ordinal < kept)));
+    });
+  }, [head, whole]);
+  return scope;
+}
 
 /** Where an ask hit stands, under its excerpt: a badge for its state, who closed it and when,
  *  and its latest answer - who gave it, when, the options chosen, each drawn from the tree of its
@@ -40,6 +81,12 @@ export function AskHitStatus({
   source?: TextSource;
 }): ReactNode {
   const answer = ask.state === "open" ? undefined : ask.answer;
+  const whole = answer?.text_tree;
+  const head = useMemo(
+    () => (whole === undefined ? undefined : treeHead(whole, ANSWER_PREVIEW_CHARS)),
+    [whole]
+  );
+  const headScope = useAnswerHeadScope(whole, head);
   // `resolution` is on an ask the server resolved alone, so the state and the record are read
   // together: a resolved hit whose record did not come carries no line of its own.
   const resolution = ask.resolution;
@@ -75,6 +122,7 @@ export function AskHitStatus({
                         the renderer then parses it, as it parses every stored text of that
                         server's answers. */}
                     <MarkdownBody
+                      taskComments={WHOLE_TEXT}
                       markdown={label}
                       source={source}
                       surface="search-ask-chosen-options"
@@ -95,11 +143,8 @@ export function AskHitStatus({
           markdown={textHead(answer.text, ANSWER_PREVIEW_CHARS)}
           source={source}
           surface="search-ask-status"
-          tree={
-            answer.text_tree === undefined
-              ? undefined
-              : treeHead(answer.text_tree, ANSWER_PREVIEW_CHARS)
-          }
+          taskComments={headScope}
+          tree={head}
         />
       )}
     </div>

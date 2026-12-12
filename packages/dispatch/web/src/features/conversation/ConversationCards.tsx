@@ -2,7 +2,6 @@ import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-cons
 import { type MutationKey, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-
 import { api } from "../../api/client";
 import { readAfterOwnEdit } from "../../api/corrected-post";
 import type {
@@ -25,7 +24,7 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { deliveryAttempts } from "../agents/attempts";
+import { deliveryAttempts, replyRetry } from "../agents/attempts";
 import { conversationItemId } from "../issue/pins";
 import { ThreadCard } from "../margin/ThreadCard";
 import type { CommentActionFailure } from "../margin/useCommentActionQueue";
@@ -45,6 +44,7 @@ import { sessionOfAddress } from "../refs/party-mention";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { documentItemPath } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
 import { quoteInto } from "../threads/quote-reply";
@@ -67,8 +67,9 @@ import {
   endedByDeleteText,
   failureGuidance,
   isSafeRetry,
+  keptForRole,
   MODE_LABELS,
-  queuedParts,
+  queuedAttemptParts,
   resendable,
   withGuidance,
 } from "./delivery";
@@ -225,6 +226,7 @@ function ConversationReply({
           }
         >
           <PostBody
+            taskComments={WHOLE_TEXT}
             deleted={postDeletion(reply)}
             markdown={reply.body}
             source={textSourceOf("message", reply.id, issueKey)}
@@ -242,14 +244,8 @@ function ConversationReply({
           ? undefined
           : {
               answeredBy: answer?.author,
-              attempts: deliveryAttempts(reply.deliveries ?? [], targetName),
-              retry: {
-                canAside: capabilities?.includes("aside") !== false,
-                canBtw: capabilities?.includes("btw") !== false,
-                canSteer: capabilities?.includes("steer") !== false,
-                onRetry: retry.mutate,
-                retrying: retry.isPending,
-              },
+              attempts: deliveryAttempts(reply.deliveries ?? [], targetName, root.root.target),
+              retry: replyRetry(capabilities, retry),
               targetName,
             }
       }
@@ -413,6 +409,7 @@ function MessageTurnText({
     >
       {item.kind === "message" ? (
         <PostBody
+          taskComments={WHOLE_TEXT}
           deleted={deleted}
           markdown={item.root.body}
           source={source}
@@ -421,6 +418,7 @@ function MessageTurnText({
         />
       ) : (
         <PostBody
+          taskComments={WHOLE_TEXT}
           deleted={deleted}
           markdown={item.root.body}
           source={source}
@@ -582,7 +580,12 @@ function CommentDeliveryList({
             <span>
               <AgentParts parts={[recipient]} /> ·{" "}
               {delivery.state === "queued" ? (
-                <AgentParts parts={queuedParts(recipient)} />
+                <AgentParts
+                  parts={queuedAttemptParts(
+                    recipient,
+                    keptForRole(delivery.target, delivery.session_id)
+                  )}
+                />
               ) : delivery.duplicate === true ? (
                 duplicateText
               ) : ended ? (
@@ -915,7 +918,7 @@ export function TargetedMessageTurn({
       canSteer={capabilities?.includes("steer") !== false}
       current={current}
       deleted={postDeletion(item.root)}
-      deliveries={deliveryAttempts(item.root.deliveries ?? [], targetName)}
+      deliveries={deliveryAttempts(item.root.deliveries ?? [], targetName, item.root.target)}
       header={<Avatar actor={asker} />}
       onReply={() => onReply(replyTargetFor(item.root, item, issueKey))}
       onRetry={retry.mutate}

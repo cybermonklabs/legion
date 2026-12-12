@@ -442,6 +442,7 @@ describe("the inventory is complete", () => {
         "MyReplyRow",
         "OutgoingReference",
         "ReferenceMember",
+        "StoredVersionAnswer",
       ],
       routes: [
         "GET /api/v1/agents/{session_id}/artifacts 200",
@@ -459,6 +460,7 @@ describe("the inventory is complete", () => {
         "GET /api/v1/projects/{key}/artifacts/{slug} 200",
         "PATCH /api/v1/artifacts/{id} 200",
         "POST /api/v1/agents/{session_id}/artifacts 201",
+        "POST /api/v1/artifacts/{id}/_test/stored-version 200",
         "POST /api/v1/artifacts/{id}/approval-requests 200",
         "POST /api/v1/artifacts/{id}/approval-requests 201",
         "POST /api/v1/artifacts/{id}/edits 200",
@@ -491,6 +493,7 @@ describe("the inventory is complete", () => {
         "PageOfReferenceRowV2",
         "PageOfVersion",
         "ReferenceRowV2",
+        "StoredVersionAnswer",
       ],
       routes: [
         "GET /api/v2/agents/{session_id}/artifacts 200",
@@ -503,6 +506,7 @@ describe("the inventory is complete", () => {
         "GET /api/v2/issues/{key}/references 200",
         "GET /api/v2/projects/{key}/artifacts 200",
         "PATCH /api/v2/artifacts/{id} 200",
+        "POST /api/v2/_test/artifacts/{id}/stored-version 200",
         "POST /api/v2/agents/{session_id}/artifacts 201",
         "POST /api/v2/artifacts/{id}/approval-requests 200",
         "POST /api/v2/artifacts/{id}/approval-requests 201",

@@ -609,7 +609,7 @@ func TestASearchOfThePresentReadsOneSnapshot(t *testing.T) {
 		if _, err := database.Pool.Exec(ctx, "update issues set status = 'done' where key = $1", key); err != nil {
 			t.Fatalf("change the issue's status on another connection: %v", err)
 		}
-		rows, err := tx.Query(ctx, parameters.kinds.statements().keyword, searchBM25StatementArguments(searchQueryArguments(parameters), read)...)
+		rows, err := tx.Query(ctx, parameters.kinds.statements().keyword, searchBM25StatementArguments(searchQueryArguments(ctx, parameters), read)...)
 		if err != nil {
 			t.Fatalf("run the page statement: %v", err)
 		}
@@ -699,7 +699,7 @@ func bm25ReadAnswered(t testing.TB, ctx context.Context, database *store.Store, 
 // presentKeywordArguments is presentSearchArguments for the keyword statement of the present.
 func presentKeywordArguments(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters) []any {
 	t.Helper()
-	return presentSearchArguments(t, ctx, database, parameters, searchQueryArguments(parameters))
+	return presentSearchArguments(t, ctx, database, parameters, searchQueryArguments(ctx, parameters))
 }
 
 // presentMeaningArguments is presentSearchArguments for a meaning statement of the present, the
@@ -707,7 +707,7 @@ func presentKeywordArguments(t testing.TB, ctx context.Context, database *store.
 func presentMeaningArguments(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters, vector []float32, identity string) []any {
 	t.Helper()
 	return presentSearchArguments(t, ctx, database, parameters,
-		searchMeaningQueryArguments(parameters, vector, identity))
+		searchMeaningQueryArguments(ctx, parameters, vector, identity))
 }
 
 // mainAt4975Arguments is what main's statements at 497581c7 (search_oracle_test.go) bind for the
@@ -716,8 +716,9 @@ func presentMeaningArguments(t testing.TB, ctx context.Context, database *store.
 // words it excludes, before the four this build's opener binds, and both are empty for the query
 // as typed, which is every search's first run. Main's list has two empty texts
 // after the statement's own eight, or its eleven for a meaning statement, and
-// predates the viewer argument at the end.
+// predates the viewer and the two snippet-origin arguments at the end.
 func mainAt4975Arguments(arguments []any, meaning bool) []any {
+	arguments = searchArgumentsWithoutOrigins(arguments)
 	opener := 8
 	if meaning {
 		opener = 11

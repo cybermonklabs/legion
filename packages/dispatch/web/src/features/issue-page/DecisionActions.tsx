@@ -9,7 +9,6 @@ import {
   useRef,
   useState,
 } from "react";
-
 import { api } from "../../api/client";
 import type { Artifact, DecisionEntry, DisplayTree, IssueDecisions } from "../../api/types";
 import { heldPress } from "../../components/held-press";
@@ -50,6 +49,7 @@ import { issueDecisionsQuery } from "../doc/spec-marks";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
 import { usePlainHeadline } from "../refs/plain-text";
 import { EVENT_FRESH } from "../refs/reference-target";
+import { EMPTY_CUT } from "../refs/task-comments";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import { SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
 import { refusedRetryNote, useKeyedWrite } from "../writes/useKeyedWrite";
@@ -503,6 +503,7 @@ function ChangeComposer({
   // anchored to the document's own words (`quote`), which the server matches. Until the
   // projection answers, the form quotes those words.
   const { reads: quoteReads, text: quoted } = usePlainHeadline(block, undefined, {
+    taskComments: EMPTY_CUT,
     source,
     surface: "decision-change-quote",
   });
