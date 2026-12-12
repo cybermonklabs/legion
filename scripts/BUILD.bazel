@@ -199,6 +199,13 @@ exports_files(
     ],
 )
 
+# The merge-order script, for the wrapper of //packages/daemon:worker_image, which runs it to set
+# LEGION_CONTRACT_ORDER (packages/daemon/worker-image.sh), and for that wrapper's harness.
+exports_files(
+    ["daemon-contract-order.sh"],
+    visibility = ["//packages/daemon:__pkg__"],
+)
+
 # Files the tests of other packages read, each named in the data of that test.
 exports_files(
     [

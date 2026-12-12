@@ -74,10 +74,13 @@
 #             PostgreSQL 18 service, the PostgreSQL 18 client (install-postgresql-client.sh),
 #             failing the leg by name when the install fails; where a target of the part, or the
 #             inner test of a wrapper it holds, links the daemon API's contract order (x_defs
-#             naming STABLE_DAEMON_CONTRACT_ORDER, a bazel query), the stamp daemon-go's
-#             merge-order unit gave its run: the whole history of HEAD without its files, which
-#             bazel/go/contract-order-status.sh reads (origin/main stays the change base), and
-#             runtime.bazelrc.d/stamp.bazelrc, two lines, `test:ci --stamp=true` and
+#             naming STABLE_DAEMON_CONTRACT_ORDER, a bazel query), or the part holds
+#             //packages/daemon:worker_image, whose wrapper sets the build's
+#             LEGION_CONTRACT_ORDER, the whole history of HEAD without its files, fetched once and
+#             failing the leg by name when the fetch fails, which scripts/daemon-contract-order.sh
+#             reads (origin/main stays the change base);
+#             and, for the targets that link the order, the stamp daemon-go's merge-order unit gave
+#             its run: runtime.bazelrc.d/stamp.bazelrc, two lines, `test:ci --stamp=true` and
 #             `test:ci --workspace_status_command=bazel/go/contract-order-status.sh`, which the
 #             service step adds to runtime.bazelrc, recorded with those targets in leg/stamp;
 #             leg/go-tests, the part's Go tests, one label a line (go_tests: each go_test, and
@@ -361,11 +364,21 @@ cmd_prepare() {
     timeout -k 5 300 bash "$script_dir/install-postgresql-client.sh" ||
       fail "installing the PostgreSQL 18 client failed, so api_group2_test's restore test cannot dump the service (its output above)"
   fi
-  # The targets that link the daemon API's contract order (x_defs naming
-  # STABLE_DAEMON_CONTRACT_ORDER): a test of the part, or the inner test a wrapper holds in its data.
-  local stamped
+  # The targets that read HEAD's whole history through scripts/daemon-contract-order.sh: those
+  # that link the daemon API's contract order (x_defs naming STABLE_DAEMON_CONTRACT_ORDER), a test
+  # of the part or the inner test a wrapper holds in its data, whose stamp's status command runs
+  # it; and the worker image's target, whose wrapper runs it for the build's LEGION_CONTRACT_ORDER
+  # (packages/daemon/worker-image.sh). One fetch serves them all, before any test runs.
+  local stamped readers
   stamped=$(query_part "the part's targets that link the contract order" \
     "attr(x_defs, \"\\bSTABLE_DAEMON_CONTRACT_ORDER\\b\", deps($(part_set), 1))")
+  readers=$stamped
+  if holds //packages/daemon:worker_image; then
+    readers=$(printf '%s\n' "$stamped" //packages/daemon:worker_image | sed '/^$/d')
+  fi
+  if [ -n "$readers" ]; then
+    fetch_history "$readers"
+  fi
   if [ -n "$stamped" ]; then
     stamp_leg "$stamped"
   fi
@@ -431,23 +444,31 @@ go_tests() {
     | .name' <<<"$rules"
 }
 
+# fetch_history <targets, one a line>: the whole history of HEAD, without its files, for the
+# targets that read it through scripts/daemon-contract-order.sh, which refuses a shallow clone and
+# reads main's first-parent line from origin/main. The fetch is the one daemon-go's merge-order unit
+# and the worker image's build job ran; HEAD's history holds the change base, and origin/main stays
+# the base validate pointed it at. A checkout that is not shallow fetches nothing.
+fetch_history() {
+  local readers=$1
+  echo "ci-leg: $job leg $leg: the checkout holds HEAD's whole history for scripts/daemon-contract-order.sh, for:"
+  sed 's/^/  /' <<<"$readers"
+  if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+    timeout -k 5 180 git fetch --no-tags --filter=blob:none --unshallow origin "$GITHUB_SHA" ||
+      fail "fetching the history of $GITHUB_SHA failed, so scripts/daemon-contract-order.sh cannot read the contract order for $(paste -sd ' ' - <<<"$readers")"
+  fi
+}
+
 # stamp_leg <targets, one a line>: stamps the leg's test runs with the daemon API's contract order,
 # as daemon-go's merge-order unit stamped its run (--stamp
 # --workspace_status_command=bazel/go/contract-order-status.sh), and records the targets in
 # leg/stamp. The two options go in runtime.bazelrc.d/stamp.bazelrc, which the service step adds to
 # the frozen runtime.bazelrc, so the ordinary and the daily runs take them and no other leg does.
-# The status command runs scripts/daemon-contract-order.sh, which refuses a shallow clone and reads
-# main's first-parent line from origin/main, so this first fetches the whole history of HEAD,
-# without its files, as that unit did; HEAD's history holds the change base, and origin/main stays
-# the base validate pointed it at.
+# The status command runs scripts/daemon-contract-order.sh over the history fetch_history fetched.
 stamp_leg() {
   local stamped=$1
   echo "ci-leg: $job leg $leg: stamping the leg's test runs with the contract order, for:"
   sed 's/^/  /' <<<"$stamped"
-  if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
-    timeout -k 5 180 git fetch --no-tags --filter=blob:none --unshallow origin "$GITHUB_SHA" ||
-      fail "fetching the history of $GITHUB_SHA failed, so bazel/go/contract-order-status.sh cannot read the contract order for $(paste -sd ' ' - <<<"$stamped")"
-  fi
   mkdir -p "$rc_lines" "$legdir"
   printf '%s\n' "test:ci --stamp=true" "test:ci --workspace_status_command=bazel/go/contract-order-status.sh" > "$rc_lines/stamp.bazelrc"
   printf '%s\n' "$stamped" > "$legdir/stamp"

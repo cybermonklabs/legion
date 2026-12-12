@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# packages/daemon/worker-image.sh: what //packages/daemon:worker_image runs before its build. The
+# Dockerfile's go stage refuses to build without two build arguments. This script sets both, as
+# worker-image.yaml's build job computes them for its build step. Then it runs the command it is
+# given: the target's `docker buildx build`, whose `--build-arg NAME` takes each value from this
+# environment. The two variables:
+#   LEGION_REVISION        the commit the build builds: the checkout's HEAD.
+#   LEGION_CONTRACT_ORDER  that commit's daemon API contract entries in main's merge order: the
+#                          stamp that `scripts/daemon-contract-order.sh --stamp <HEAD>` prints. That
+#                          script reads main's first-parent line from refs/remotes/origin/main and
+#                          the whole history of HEAD, and refuses a shallow clone, naming the fetch
+#                          it needs. In a CI leg, `.github/scripts/ci-leg.sh validate` points
+#                          origin/main at the change base, and `ci-leg.sh prepare` fetches HEAD's
+#                          whole history before any test runs, where the leg's part holds this
+#                          target. This script fetches nothing, so the checkout does not change
+#                          while other tests run in it.
+# When this script cannot set a variable, it stops before the command, naming the variable and the
+# reason.
+#
+# Usage: packages/daemon/worker-image.sh <command> [<argument>...]
+# It runs from the root of its checkout, wherever it is started.
+# Exit: the command's status; 1 when a variable cannot be set; 2 a usage error.
+# packages/daemon/worker-image.test.sh tests it.
+set -euo pipefail
+
+name=worker-image.sh
+fail() {
+  echo "$name: $*" >&2
+  exit 1
+}
+if [ $# -eq 0 ]; then
+  echo "usage: $name <command> [<argument>...]" >&2
+  exit 2
+fi
+cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+
+revision=$(git rev-parse --verify --quiet 'HEAD^{commit}') ||
+  fail "LEGION_REVISION cannot be set: $PWD has no HEAD commit (git rev-parse HEAD)"
+
+order=$(bash scripts/daemon-contract-order.sh --stamp "$revision") ||
+  fail "LEGION_CONTRACT_ORDER cannot be set: scripts/daemon-contract-order.sh --stamp $revision failed (its reason above)"
+[ -n "$order" ] ||
+  fail "LEGION_CONTRACT_ORDER cannot be set: scripts/daemon-contract-order.sh --stamp $revision printed no stamp"
+
+export LEGION_REVISION=$revision LEGION_CONTRACT_ORDER=$order
+echo "$name: LEGION_REVISION=$LEGION_REVISION"
+echo "$name: LEGION_CONTRACT_ORDER=$LEGION_CONTRACT_ORDER"
+exec "$@"

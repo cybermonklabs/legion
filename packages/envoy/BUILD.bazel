@@ -1,7 +1,8 @@
 load("@bazel_skylib//rules:build_test.bzl", "build_test")  # keep
+load("@rules_shell//shell:sh_library.bzl", "sh_library")  # keep
 load("//bazel/go:defs.bzl", "all_files", "go_vet_darwin")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
-load("//bazel/sh:defs.bzl", "step_test")  # keep
+load("//bazel/sh:defs.bzl", "harness_test", "step_test")  # keep
 
 # This package's all_files, context_files and go_files (bazel/go/defs.bzl).
 all_files()
@@ -883,25 +884,27 @@ exports_files(
 
 # Job test-x86_64: "Build the merge window worker's image", its image target, which runs that step's
 # build: the root context through its .dockerignore, this Dockerfile, loaded into the runner's
-# Docker under the tag MERGE_WINDOW_IMAGE names, which it inherits. Its data are the Dockerfile, the
-# .dockerignore and each COPY source: the two notices scripts, go.mod and go.sum, and the three
-# directories the Dockerfile copies whole, as the context_files of each package under them (every
-# file but the test files and testdata the .dockerignore drops, BUILD.bazel included), so a test
-# file of them reaches no image build and Bazel compiles nothing of the command on the host before
-# Docker compiles it inside the image. .github/scripts/check-image-trigger-paths.sh holds the list
-# to the Dockerfile.
+# Docker under the tag MERGE_WINDOW_IMAGE, legion-merge-window:<commit>, the tag that step gave it.
+# Its job set that tag in its environment. Here the target's wrapper, merge-window-image.sh, sets it
+# from the checkout's HEAD and fails naming it when there is none. Then the wrapper runs
+# `docker buildx build --tag` with that tag and with the options, the Dockerfile and the context
+# this command names. Its data are the Dockerfile, the .dockerignore and each COPY source: the two
+# notices scripts, go.mod and go.sum, and the three directories the Dockerfile copies whole, as the
+# context_files of each package under them (every file but the test files and testdata the
+# .dockerignore drops, BUILD.bazel included), so a test file of them reaches no image build and
+# Bazel compiles nothing of the command on the host before Docker compiles it inside the image.
+# .github/scripts/check-image-trigger-paths.sh holds the list to the Dockerfile. The wrapper is in
+# its deps (merge_window_image_build), not its data: it runs the build and is not a file the build
+# reads, and that check lets the data hold only files the build reads.
 # keep
 step_test(
     name = "merge_window_image",
     timeout = "long",
     command = [
-        "docker",
-        "buildx",
-        "build",
+        "bash",
+        "packages/envoy/merge-window-image.sh",
         "--load",
         "--provenance=false",
-        "--tag",
-        "$${MERGE_WINDOW_IMAGE}",
         "--file",
         "packages/envoy/docker/merge-window.Dockerfile",
         ".",
@@ -918,12 +921,28 @@ step_test(
         "//scripts:assemble-third-party-notices.sh",
         "//scripts:go-third-party-notices.sh",
     ],
-    env_inherit = ["MERGE_WINDOW_IMAGE"],
     tags = [
         "no-sandbox",
         "requires-network",
         "x86_64",
     ],
+    deps = [":merge_window_image_build"],
+)
+
+# The wrapper of //packages/envoy:merge_window_image, which sets the image's tag and runs its build.
+# keep
+sh_library(
+    name = "merge_window_image_build",
+    srcs = ["merge-window-image.sh"],
+)
+
+# Job test-arm64: the wrapper's harness (bash packages/envoy/merge-window-image.test.sh), over a
+# stand-in docker and scratch git checkouts of its own.
+# keep
+harness_test(
+    name = "merge_window_image_test",
+    src = "merge-window-image.test.sh",
+    data = ["merge-window-image.sh"],
 )
 
 # Job test-x86_64: "Build the listener image the smoke test runs against", its image target, which
