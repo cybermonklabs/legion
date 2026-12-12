@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -124,10 +125,13 @@ func measuredKind(p string) string {
 	return ""
 }
 
-// classifyBuild compares a BUILD file's statements at both commits. It is external-tag only when
-// exactly one statement differs, that statement is one test rule, and the rule's only difference
-// is the string "external" added to its tags, as a new element of its tags list or as a new tags
-// attribute, optionally with Gazelle's `# keep` comment on it.
+// classifyBuild compares a BUILD file's whole parsed content at both commits. It is external-tag
+// when the head file, with each allowed addition taken out, prints exactly as the base file, so
+// every statement, argument and comment of the file counts. An allowed addition is the string
+// "external" added to the tags list of a test rule, or a new tags = ["external"] argument on a
+// test rule, each with Gazelle's `# keep` marker where its line carries one; any number of test
+// rules may gain one. Both files print without buildifier's rewrite, which sorts lists and
+// shortens labels and so would hide a reordered list or a changed label.
 func classifyBuild(name string, before, after []byte) (class, reason string) {
 	b, err := build.ParseBuild(name, before)
 	if err != nil {
@@ -140,118 +144,165 @@ func classifyBuild(name string, before, after []byte) (class, reason string) {
 	if len(b.Stmt) != len(h.Stmt) {
 		return "other", "a statement is added or removed"
 	}
-	changed := -1
-	for i := range b.Stmt {
-		if build.FormatString(b.Stmt[i]) != build.FormatString(h.Stmt[i]) {
-			if changed >= 0 {
-				return "other", "more than one statement changes"
-			}
-			changed = i
+	added := 0
+	for i := range h.Stmt {
+		gained, reason := takeOutExternal(b.Stmt[i], h.Stmt[i])
+		if reason != "" {
+			return "other", reason
+		}
+		if gained {
+			added++
 		}
 	}
-	if changed < 0 {
-		return "other", "only the layout changes"
+	if bytes.Equal(build.FormatWithoutRewriting(b), build.FormatWithoutRewriting(h)) {
+		if added == 0 {
+			return "other", "only the layout changes"
+		}
+		return "external-tag", ""
 	}
-	bc, ok := b.Stmt[changed].(*build.CallExpr)
-	hc, ok2 := h.Stmt[changed].(*build.CallExpr)
-	if !ok || !ok2 {
-		return "other", "a statement that is not a rule changes"
-	}
-	kind := (&build.Rule{Call: hc}).Kind()
-	if !strings.HasSuffix(kind, "_test") && !strings.Contains(kind, "_test_") {
-		return "other", "rule " + kind + " is not a test rule"
-	}
-	if build.FormatString(bc.X) != build.FormatString(hc.X) || !slices.Equal(comments(false, &bc.Comments, &bc.End.Comments), comments(false, &hc.Comments, &hc.End.Comments)) {
-		return "other", "the rule's kind or its own comments change"
-	}
-	bt, bargs := splitTags(bc.List)
-	ht, hargs := splitTags(hc.List)
-	if len(bargs) != len(hargs) {
-		return "other", "an argument other than tags is added or removed"
-	}
-	for i := range bargs {
-		if build.FormatString(bargs[i]) != build.FormatString(hargs[i]) {
-			return "other", "an argument other than tags changes"
+	for i := range h.Stmt {
+		if !bytes.Equal(formatStatement(b, b.Stmt[i]), formatStatement(h, h.Stmt[i])) {
+			return "other", describeStatement(h.Stmt[i]) + " changes beyond an added external tag"
 		}
 	}
-	if ht == nil {
-		return "other", "the rule has no tags"
-	}
-	hl, ok := ht.RHS.(*build.ListExpr)
+	return "other", "a comment outside the statements changes"
+}
+
+// takeOutExternal takes an "external" tag that the head statement adds out of it, with Gazelle's
+// `# keep` marker on the tag's line, and reports whether it took one out. The base statement at
+// the same place is the one the head must then print as. A reason refuses the tag on a rule that
+// is not a test, and any other comment on the added tag.
+func takeOutExternal(base, head build.Expr) (bool, string) {
+	hc, ok := head.(*build.CallExpr)
 	if !ok {
-		return "other", "tags is not a list"
+		return false, ""
 	}
-	added := -1
-	for i, e := range hl.List {
-		if s, ok := e.(*build.StringExpr); ok && s.Value == "external" {
-			if added >= 0 {
-				return "other", "tags holds external twice"
-			}
-			added = i
+	hi, ht, hl := tagsList(hc)
+	if hl == nil {
+		return false, ""
+	}
+	at := slices.IndexFunc(hl.List, isExternal)
+	if at < 0 {
+		return false, ""
+	}
+	bc, _ := base.(*build.CallExpr)
+	var bt *build.AssignExpr
+	var bl *build.ListExpr
+	if bc != nil {
+		_, bt, bl = tagsList(bc)
+	}
+	if bl != nil && slices.ContainsFunc(bl.List, isExternal) {
+		return false, ""
+	}
+	if kind := (&build.Rule{Call: hc}).Kind(); !strings.HasSuffix(kind, "_test") && !strings.Contains(kind, "_test_") {
+		return false, describeStatement(head) + " is not a test rule"
+	}
+	if !onlyKeep(hl.List[at].Comment()) {
+		return false, describeStatement(head) + " gains an external tag with a comment other than Gazelle's # keep"
+	}
+	hl.List = slices.Delete(hl.List, at, at+1)
+	if len(hl.List) == 0 && bt == nil {
+		if !onlyKeep(&ht.Comments, &hl.Comments, &hl.End.Comments) {
+			return false, describeStatement(head) + " gains a tags argument with a comment other than Gazelle's # keep"
 		}
+		hc.List = slices.Delete(hc.List, hi, hi+1)
+		if bc != nil {
+			hc.ForceCompact, hc.ForceMultiLine = bc.ForceCompact, bc.ForceMultiLine
+		}
+		return true, ""
 	}
-	if added < 0 {
-		return "other", "tags does not gain external"
-	}
-	var base []build.Expr
-	var baseNotes []*build.Comments
+	// The tag's line may also gain the marker, on the argument or on the list, and the list may
+	// change its layout: the base list's layout and markers are the ones the head must keep.
+	var btc, blc, ble *build.Comments
 	if bt != nil {
-		bl, ok := bt.RHS.(*build.ListExpr)
-		if !ok {
-			return "other", "the base tags is not a list"
-		}
-		base, baseNotes = bl.List, []*build.Comments{&bt.Comments, &bl.Comments, &bl.End.Comments}
+		btc = &bt.Comments
 	}
-	// The comments of tags as a whole: where the parser attaches a line's comment depends on the
-	// layout of the list, which the tag change may rewrite.
-	headNotes := []*build.Comments{&ht.Comments, &hl.Comments, &hl.End.Comments, hl.List[added].Comment()}
-	was, is := comments(true, baseNotes...), comments(true, headNotes...)
-	if !slices.Equal(was, is) || len(comments(false, baseNotes...))-len(was) > len(comments(false, headNotes...))-len(is) {
-		return "other", "a comment on tags changes, beyond Gazelle's # keep"
+	if bl != nil {
+		blc, ble = &bl.Comments, &bl.End.Comments
+		hl.ForceMultiLine = bl.ForceMultiLine
 	}
-	rest := slices.Delete(slices.Clone(hl.List), added, added+1)
-	if len(base) != len(rest) {
-		return "other", "tags changes beyond external"
-	}
-	for i := range base {
-		if build.FormatString(base[i]) != build.FormatString(rest[i]) {
-			return "other", "tags changes beyond external"
-		}
-	}
-	return "external-tag", ""
+	dropAddedKeep(&ht.Comments, btc)
+	dropAddedKeep(&hl.Comments, blc)
+	dropAddedKeep(&hl.End.Comments, ble)
+	return true, ""
 }
 
-// splitTags returns a call's tags attribute and its other arguments, in order.
-func splitTags(args []build.Expr) (*build.AssignExpr, []build.Expr) {
-	var tags *build.AssignExpr
-	var rest []build.Expr
-	for _, a := range args {
+// tagsList returns the index of a call's tags argument, the argument, and its list, which is nil
+// when the call has no tags or they are not a list.
+func tagsList(c *build.CallExpr) (int, *build.AssignExpr, *build.ListExpr) {
+	for i, a := range c.List {
 		if x, ok := a.(*build.AssignExpr); ok {
-			if id, ok := x.LHS.(*build.Ident); ok && id.Name == "tags" && tags == nil {
-				tags = x
-				continue
+			if id, ok := x.LHS.(*build.Ident); ok && id.Name == "tags" {
+				l, _ := x.RHS.(*build.ListExpr)
+				return i, x, l
 			}
 		}
-		rest = append(rest, a)
 	}
-	return tags, rest
+	return -1, nil, nil
 }
 
-// comments lists the comment texts of nodes, in order, leaving out Gazelle's `# keep` where
-// dropKeep is true.
-func comments(dropKeep bool, nodes ...*build.Comments) []string {
-	var out []string
+func isExternal(e build.Expr) bool {
+	s, ok := e.(*build.StringExpr)
+	return ok && s.Value == "external"
+}
+
+func isKeep(c build.Comment) bool {
+	return strings.TrimSpace(c.Token) == "# keep"
+}
+
+// onlyKeep reports whether every comment of the nodes is Gazelle's `# keep` marker.
+func onlyKeep(nodes ...*build.Comments) bool {
 	for _, c := range nodes {
 		for _, group := range [][]build.Comment{c.Before, c.Suffix, c.After} {
-			for _, comment := range group {
-				if dropKeep && strings.TrimSpace(comment.Token) == "# keep" {
-					continue
-				}
-				out = append(out, strings.TrimSpace(comment.Token))
+			if slices.ContainsFunc(group, func(c build.Comment) bool { return !isKeep(c) }) {
+				return false
 			}
 		}
 	}
-	return out
+	return true
+}
+
+// dropAddedKeep removes from each comment group of head the `# keep` markers beyond those of the
+// same group of base, which is nil where the base has no such node.
+func dropAddedKeep(head, base *build.Comments) {
+	var was [3][]build.Comment
+	if base != nil {
+		was = [3][]build.Comment{base.Before, base.Suffix, base.After}
+	}
+	for i, group := range []*[]build.Comment{&head.Before, &head.Suffix, &head.After} {
+		extra := countKeep(*group) - countKeep(was[i])
+		for j := len(*group) - 1; j >= 0 && extra > 0; j-- {
+			if isKeep((*group)[j]) {
+				*group = slices.Delete(*group, j, j+1)
+				extra--
+			}
+		}
+	}
+}
+
+func countKeep(group []build.Comment) int {
+	n := 0
+	for _, c := range group {
+		if isKeep(c) {
+			n++
+		}
+	}
+	return n
+}
+
+// formatStatement prints one statement of a file as a file of its own, with all its comments.
+func formatStatement(f *build.File, stmt build.Expr) []byte {
+	return build.FormatWithoutRewriting(&build.File{Type: f.Type, Stmt: []build.Expr{stmt}})
+}
+
+// describeStatement names a head statement for a reason: a rule by its kind, name and line.
+func describeStatement(stmt build.Expr) string {
+	start, _ := stmt.Span()
+	if c, ok := stmt.(*build.CallExpr); ok {
+		r := &build.Rule{Call: c}
+		return fmt.Sprintf("rule %s %q at line %d", r.Kind(), r.Name(), start.Line)
+	}
+	return fmt.Sprintf("the statement at line %d", start.Line)
 }
 
 // classifyWorkflow compares a workflow's parsed YAML at both commits. It is upload-overlay only

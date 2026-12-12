@@ -179,8 +179,11 @@ A base report's source head must equal `base_sha`, or the bound `measurement_com
 For a base report from the measurement commit, the provider requires `original_base_sha` to equal `base_sha` and reads the commit itself: its only parent must be `base_sha`.
 It also lists every file the measurement commit changes against `base_sha`, with no rename or copy detection, and classifies each file from its parsed contents at both commits.
 A file that is added, deleted or of another type, or whose mode changes or is not `100644`, is `other`, also when its text change alone would be allowed.
-A `BUILD.bazel` or `BUILD` file, parsed with Bazel's `buildtools` `build` package, is `external-tag` only when exactly one statement differs and that statement is one test rule, a rule whose kind ends in `_test` or holds `_test_`.
-That rule's only difference must be the string `"external"` added to its `tags`, as a new element of its `tags` list or as a new `tags` attribute; every other argument, comment and element stays the same, except that Gazelle's `# keep` comment may come with the tag.
+A `BUILD.bazel` or `BUILD` file, parsed with Bazel's `buildtools` `build` package, is `external-tag` only when the head file, with each allowed addition taken out, prints exactly as the base file.
+An allowed addition is the string `"external"` added to the `tags` list of a test rule, a rule whose kind ends in `_test` or holds `_test_`, or a new `tags = ["external"]` argument on a test rule, each with Gazelle's `# keep` marker where the tag's line carries one.
+Any number of test rules in one file may gain the tag, such as both of a package's test rules.
+Both files print whole, without buildifier's rewrite, which sorts lists and shortens labels: every statement, argument and comment of the file counts, also a comment at the end of another statement's line or on the line after it, and only layout does not.
+The tag on a rule that is not a test, a tag that replaces another, and any other change are `other`, with a reason that names the first rule or statement that differs.
 A workflow file under `.github/workflows/`, parsed with `gopkg.in/yaml.v3`, is `upload-overlay` only when one job's `steps` list gains exactly one step and every other key and step stays the same; comments and layout are not keys.
 The added step must equal a `go-test-events-upload` step that some workflow at `base_sha` declares, with the same keys and values.
 Every other file is `other`.

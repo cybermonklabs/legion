@@ -59,7 +59,36 @@ go_srcs(
 )
 `
 
-func TestClassifyBuildAcceptsOnlyAnExternalTagOnOneTestRule(t *testing.T) {
+// busRules is packages/envoy/internal/bus/BUILD.bazel at b7563a8277b6f7c0f422231635dc920d5f053ce0,
+// cut to its two test rules, the first cut to the arguments around its tags.
+const busRules = `load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+go_test(
+    name = "bus_test",
+    embed = [":bus"],
+    # Under --config=natslive its live tests start NATS containers through testcontainers.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    # forced-order.sh's runs of this package compile its tests (go_srcs of
+    # //packages/envoy/scripts:forced_order_go_srcs).
+    visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
+)
+
+# The one test the race build cannot run (//go:build !race), for envoy-go's race-impossible unit.
+# keep
+go_test_part(
+    name = "bus_norace_test",
+    of = "bus_test",
+    args = [
+        "-test.run",
+        anchored(["TestHoldsSeedAllocatesAtMostOneCopyPerDecoding"]),
+    ],
+)
+`
+
+func TestClassifyBuildAcceptsOnlyExternalTagsOnTestRules(t *testing.T) {
 	t.Parallel()
 	tagsBlock := "    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.\n    tags = [\n        \"no-sandbox\",\n        \"requires-network\",\n    ],  # keep\n"
 	untagged := strings.Replace(smokeBuild, tagsBlock, "", 1)
@@ -74,20 +103,32 @@ func TestClassifyBuildAcceptsOnlyAnExternalTagOnOneTestRule(t *testing.T) {
 		}
 		return out
 	}
+	smokeTagged := edit(smokeBuild, `        "no-sandbox",`, "        \"external\",\n        \"no-sandbox\",")
+	busTagged := edit(busRules, `        "no-sandbox",`, "        \"external\",\n        \"no-sandbox\",")
+	noraceArgs := "        anchored([\"TestHoldsSeedAllocatesAtMostOneCopyPerDecoding\"]),\n    ],\n"
+	// A comment line right after a statement, before a blank line or the end, is that statement's
+	// own After comment, which buildtools' FormatString does not print.
+	smokeNoted := smokeBuild + "# The probe's sources end the package.\n"
 	for _, c := range []struct {
-		name, base, head, class string
+		name, base, head, class, reason string
 	}{
-		{"a new element of a tags list", smokeBuild, edit(smokeBuild, `        "no-sandbox",`, "        \"external\",\n        \"no-sandbox\","), "external-tag"},
-		{"the list rewritten on one line", smokeBuild, edit(smokeBuild, "tags = [\n        \"no-sandbox\",\n        \"requires-network\",\n    ],", `tags = ["external", "no-sandbox", "requires-network"],`), "external-tag"},
-		{"a new tags attribute with Gazelle's keep", untagged, edit(untagged, "    deps = [\n        \"//packages/envoy/internal/bus\",", "    tags = [\"external\"],  # keep\n    deps = [\n        \"//packages/envoy/internal/bus\","), "external-tag"},
-		{"external in another list of the rule", smokeBuild, edit(smokeBuild, `        "listener_test.go",`, "        \"external\",\n        \"listener_test.go\","), "other"},
-		{"external on a rule that is not a test", smokeBuild, edit(smokeBuild, `    name = "commands_go_srcs",`, "    name = \"commands_go_srcs\",\n    tags = [\"external\"],"), "other"},
-		{"another tag beside external", smokeBuild, edit(smokeBuild, `        "no-sandbox",`, "        \"external\",\n        \"manual\",\n        \"no-sandbox\","), "other"},
-		{"a new tags attribute with another comment", untagged, edit(untagged, "    deps = [\n        \"//packages/envoy/internal/bus\",", "    # Measured alone.\n    tags = [\"external\"],\n    deps = [\n        \"//packages/envoy/internal/bus\","), "other"},
-		{"a changed comment beside the tag", smokeBuild, edit(edit(smokeBuild, `        "no-sandbox",`, "        \"external\",\n        \"no-sandbox\","), "# keep\ngo_srcs(", "# keep this\ngo_srcs("), "other"},
+		{"a new element of a tags list", smokeBuild, smokeTagged, "external-tag", ""},
+		{"the list rewritten on one line", smokeBuild, edit(smokeBuild, "tags = [\n        \"no-sandbox\",\n        \"requires-network\",\n    ],", `tags = ["external", "no-sandbox", "requires-network"],`), "external-tag", ""},
+		{"a new tags attribute with Gazelle's keep", untagged, edit(untagged, "    deps = [\n        \"//packages/envoy/internal/bus\",", "    tags = [\"external\"],  # keep\n    deps = [\n        \"//packages/envoy/internal/bus\","), "external-tag", ""},
+		{"external on both test rules of one file", busRules, edit(busTagged, noraceArgs, noraceArgs+"    tags = [\"external\"],  # keep\n"), "external-tag", ""},
+		{"external in another list of the rule", smokeBuild, edit(smokeBuild, `        "listener_test.go",`, "        \"external\",\n        \"listener_test.go\","), "other", `rule go_test "smoke_test"`},
+		{"external on a rule that is not a test", smokeBuild, edit(smokeBuild, `    name = "commands_go_srcs",`, "    name = \"commands_go_srcs\",\n    tags = [\"external\"],"), "other", "is not a test rule"},
+		{"another tag beside external", smokeBuild, edit(smokeBuild, `        "no-sandbox",`, "        \"external\",\n        \"manual\",\n        \"no-sandbox\","), "other", `rule go_test "smoke_test"`},
+		{"external in place of another tag", smokeBuild, edit(smokeBuild, `        "no-sandbox",`, `        "external",`), "other", `rule go_test "smoke_test"`},
+		{"a new tags attribute with another comment", untagged, edit(untagged, "    deps = [\n        \"//packages/envoy/internal/bus\",", "    # Measured alone.\n    tags = [\"external\"],\n    deps = [\n        \"//packages/envoy/internal/bus\","), "other", "a comment other than Gazelle's # keep"},
+		{"a changed comment beside the tag", smokeBuild, edit(smokeTagged, "# keep\ngo_srcs(", "# keep this\ngo_srcs("), "other", `rule go_srcs "commands_go_srcs"`},
+		{"a tag and an edited trailing comment on another statement", smokeBuild, edit(smokeTagged, `"go_srcs")  # keep`, `"go_srcs")  # keep: the probe's sources`), "other", "the statement at line 2"},
+		{"a tag and an edited comment after another statement", smokeNoted, edit(smokeTagged+"# The probe's sources end the package.\n", "end the package", "close the package"), "other", `rule go_srcs "commands_go_srcs"`},
+		{"a tag on one rule and a changed argument on another", busRules, edit(busTagged, `"-test.run",`, `"-test.skip",`), "other", `rule go_test_part "bus_norace_test"`},
 	} {
-		if class, reason := classifyBuild("BUILD.bazel", []byte(c.base), []byte(c.head)); class != c.class {
-			t.Errorf("%s: %s (%s), want %s", c.name, class, reason, c.class)
+		class, reason := classifyBuild("BUILD.bazel", []byte(c.base), []byte(c.head))
+		if class != c.class || !strings.Contains(reason, c.reason) {
+			t.Errorf("%s: %s (%s), want %s (%s)", c.name, class, reason, c.class, c.reason)
 		}
 	}
 }
