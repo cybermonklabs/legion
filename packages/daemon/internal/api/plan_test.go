@@ -72,8 +72,7 @@ func registerPlan(h *harness, grant, issue, artifactID string, version int) *htt
 }
 
 // assertPlanRefused holds the answer to a 409 PLAN_REFUSED with exactly reasons, in their order,
-// and the sentence that holds every one of them. A different refusal is reported and the test goes
-// on, so a test that registers several versions reports each version whose answer is wrong.
+// and the sentence that holds every one of them.
 func assertPlanRefused(t *testing.T, recorder *httptest.ResponseRecorder, reasons ...PlanReason) {
 	t.Helper()
 	if recorder.Code != http.StatusConflict {
@@ -87,7 +86,7 @@ func assertPlanRefused(t *testing.T, recorder *httptest.ResponseRecorder, reason
 	}
 	want := PlanRefusal{Code: "PLAN_REFUSED", Error: "Legion refused this plan and recorded nothing: " + strings.Join(texts, " "), Reasons: reasons}
 	if !reflect.DeepEqual(refusal, want) {
-		t.Errorf("refusal = %+v, want %+v", refusal, want)
+		t.Fatalf("refusal = %+v, want %+v", refusal, want)
 	}
 }
 
@@ -114,69 +113,84 @@ var implementerReviewer = []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}
 // The fault it catches is a plan of several tasks with one task that no task needs refused (its
 // control: the Supported of the release before, under which version 7 is refused for its two
 // tasks and for b's need of a, and versions 1, 3 and 6 each get the reason of their two tasks too).
+// The refusals and the taken versions run as two subtests, each on a harness of its own, so under
+// that control each reaches its own assertion: version 1's refusal holds a reason too many, and
+// version 7 is not taken.
 func TestRegisterPlanTakesAPlanAndRefusesWithReasons(t *testing.T) {
-	h, facts, statuses := planHarness(t)
-	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	worker := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
-	statuses.givePlan(planDoc, 1, taskBlock("a", "implementer reviewer"), taskBlock("b", "implementer reviewer"))
-	statuses.givePlan(planDoc, 2, taskBlock("a", "implementer prober"))
-	statuses.givePlan(planDoc, 3, taskBlock("a", "implementer reviewer"), taskBlock("b", "implementer prober"))
-	statuses.givePlan(planDoc, 4, taskBlock("a", "implementer reviewer"))
-	statuses.givePlan(planDoc, 5, taskBlock("a", ""))
-	statuses.givePlan(planDoc, 6, taskBlock(plan.DefaultTask, ""), taskBlock("a", "implementer reviewer"))
-	statuses.givePlan(planDoc, 7, taskBlock("a", "implementer reviewer"), needing(taskBlock("b", "implementer reviewer"), "a"))
-
-	refused(t, registerPlan(h, worker.grant(t), "LEGION-208", planDoc, 4), http.StatusForbidden, "ARCHITECT_REQUIRED")
-	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 10), http.StatusConflict, "VERSION_NOT_IN_DISPATCH",
-		"Dispatch shows "+planDoc+" at version 9, not 10; give register_plan a version that Dispatch has")
-	twoSinks := PlanReason{Reason: "the plan has 2 tasks that no task needs (a, b), and this release allows only one such task. This release of Legion does not carry it out yet."}
-	twoMerges := PlanReason{Reason: "the plan has 2 tasks that merge (a, b), and this release merges one task of an issue. This release of Legion does not carry it out yet."}
-	assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1), twoSinks, twoMerges)
-	assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 2),
-		PlanReason{Task: "a", Reason: "step 2 of task a names the role prober, which neither the deployment nor the plan defines."})
-	assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 3), twoSinks, twoMerges,
-		PlanReason{Task: "b", Reason: "step 2 of task b names the role prober, which neither the deployment nor the plan defines."})
-	// A version that keeps the task of the default steps and adds a second that neither needs is a
-	// plan of two tasks whose work would each merge, like any other: the route refuses it, so the
-	// workflow never takes it.
-	assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 6),
-		PlanReason{Reason: "the plan has 2 tasks that no task needs (a, default), and this release allows only one such task. This release of Legion does not carry it out yet."},
-		PlanReason{Reason: "the plan has 2 tasks that merge (a, default), and this release merges one task of an issue. This release of Legion does not carry it out yet."})
-	if got := facts.recorded(); len(got) != 0 {
-		t.Fatalf("refused registrations recorded %#v, want nothing", got)
+	// planVersionsHarness is a plan harness whose Dispatch holds every version of planDoc these
+	// cases give.
+	planVersionsHarness := func(t *testing.T) (*harness, *factRecorder, liveClaim, liveClaim) {
+		t.Helper()
+		h, facts, statuses := planHarness(t)
+		architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+		worker := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+		statuses.givePlan(planDoc, 1, taskBlock("a", "implementer reviewer"), taskBlock("b", "implementer reviewer"))
+		statuses.givePlan(planDoc, 2, taskBlock("a", "implementer prober"))
+		statuses.givePlan(planDoc, 3, taskBlock("a", "implementer reviewer"), taskBlock("b", "implementer prober"))
+		statuses.givePlan(planDoc, 4, taskBlock("a", "implementer reviewer"))
+		statuses.givePlan(planDoc, 5, taskBlock("a", ""))
+		statuses.givePlan(planDoc, 6, taskBlock(plan.DefaultTask, ""), taskBlock("a", "implementer reviewer"))
+		statuses.givePlan(planDoc, 7, taskBlock("a", "implementer reviewer"), needing(taskBlock("b", "implementer reviewer"), "a"))
+		return h, facts, architect, worker
 	}
 
-	for range 2 {
-		taken := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 4)
-		if taken.Code != http.StatusOK || strings.TrimSpace(taken.Body.String()) != `{"plan":{"version":4,"added":[],"tasks":[{"id":"a","steps":["implementer","reviewer"],"needs":[]}]}}` {
-			t.Fatalf("register version 4 = %d %s, want 200 with its one task and two steps", taken.Code, taken.Body)
+	t.Run("the refused registrations", func(t *testing.T) {
+		h, facts, architect, worker := planVersionsHarness(t)
+		refused(t, registerPlan(h, worker.grant(t), "LEGION-208", planDoc, 4), http.StatusForbidden, "ARCHITECT_REQUIRED")
+		refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 10), http.StatusConflict, "VERSION_NOT_IN_DISPATCH",
+			"Dispatch shows "+planDoc+" at version 9, not 10; give register_plan a version that Dispatch has")
+		twoSinks := PlanReason{Reason: "the plan has 2 tasks that no task needs (a, b), and this release allows only one such task. This release of Legion does not carry it out yet."}
+		twoMerges := PlanReason{Reason: "the plan has 2 tasks that merge (a, b), and this release merges one task of an issue. This release of Legion does not carry it out yet."}
+		assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1), twoSinks, twoMerges)
+		assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 2),
+			PlanReason{Task: "a", Reason: "step 2 of task a names the role prober, which neither the deployment nor the plan defines."})
+		assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 3), twoSinks, twoMerges,
+			PlanReason{Task: "b", Reason: "step 2 of task b names the role prober, which neither the deployment nor the plan defines."})
+		// A version that keeps the task of the default steps and adds a second that neither needs is a
+		// plan of two tasks whose work would each merge, like any other: the route refuses it, so the
+		// workflow never takes it.
+		assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 6),
+			PlanReason{Reason: "the plan has 2 tasks that no task needs (a, default), and this release allows only one such task. This release of Legion does not carry it out yet."},
+			PlanReason{Reason: "the plan has 2 tasks that merge (a, default), and this release merges one task of an issue. This release of Legion does not carry it out yet."})
+		if got := facts.recorded(); len(got) != 0 {
+			t.Fatalf("refused registrations recorded %#v, want nothing", got)
 		}
-	}
-	// A task that names no steps runs the project's default steps when its work starts, and the
-	// answer says it names none rather than guessing what the project will run then.
-	if bare := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 5); bare.Code != http.StatusOK ||
-		strings.TrimSpace(bare.Body.String()) != `{"plan":{"version":5,"added":[],"tasks":[{"id":"a","steps":[],"needs":[]}]}}` {
-		t.Fatalf("register version 5 = %d %s, want 200 with task a naming no step", bare.Code, bare.Body)
-	}
-	const several = `{"plan":{"version":7,"added":[],"tasks":[{"id":"a","steps":["implementer","reviewer"],"needs":[]},` +
-		`{"id":"b","steps":["implementer","reviewer"],"needs":["a"]}]}}`
-	if taken := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 7); taken.Code != http.StatusOK || strings.TrimSpace(taken.Body.String()) != several {
-		t.Fatalf("register version 7 = %d %s, want 200 with %s: b needs a, and b alone is a task that no task needs", taken.Code, taken.Body, several)
-	}
-	want := []intake.Fact{
-		givenPlan("LEGION-208", 1, architect.token, planDoc, 4, implementerReviewer...),
-		givenPlan("LEGION-208", 1, architect.token, planDoc, 4, implementerReviewer...),
-		givenPlan("LEGION-208", 1, architect.token, planDoc, 5),
-	}
-	got := facts.recorded()
-	if len(got) != len(want)+1 || !reflect.DeepEqual(got[:len(want)], want) {
-		t.Fatalf("facts = %#v, want %#v and then version 7's: one for each registration, version 4's second among them", got, want)
-	}
-	if seven, ok := got[len(want)].(intake.PlanGiven); !ok || seven.Plan.Version != 7 || len(seven.Plan.Tasks) != 2 ||
-		seven.Plan.Tasks[1].ID != "b" || !slices.Equal(seven.Plan.Tasks[1].Needs, []string{"a"}) {
-		t.Fatalf("the fact of version 7 = %#v, want its tasks a and b, b needing a", got[len(want)])
-	}
-	assertProcessedEvent(t, h, "plan:LEGION-208:1:"+planDoc+":4")
+	})
+
+	t.Run("the taken versions", func(t *testing.T) {
+		h, facts, architect, _ := planVersionsHarness(t)
+		for range 2 {
+			taken := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 4)
+			if taken.Code != http.StatusOK || strings.TrimSpace(taken.Body.String()) != `{"plan":{"version":4,"added":[],"tasks":[{"id":"a","steps":["implementer","reviewer"],"needs":[]}]}}` {
+				t.Fatalf("register version 4 = %d %s, want 200 with its one task and two steps", taken.Code, taken.Body)
+			}
+		}
+		// A task that names no steps runs the project's default steps when its work starts, and the
+		// answer says it names none rather than guessing what the project will run then.
+		if bare := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 5); bare.Code != http.StatusOK ||
+			strings.TrimSpace(bare.Body.String()) != `{"plan":{"version":5,"added":[],"tasks":[{"id":"a","steps":[],"needs":[]}]}}` {
+			t.Fatalf("register version 5 = %d %s, want 200 with task a naming no step", bare.Code, bare.Body)
+		}
+		const several = `{"plan":{"version":7,"added":[],"tasks":[{"id":"a","steps":["implementer","reviewer"],"needs":[]},` +
+			`{"id":"b","steps":["implementer","reviewer"],"needs":["a"]}]}}`
+		if taken := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 7); taken.Code != http.StatusOK || strings.TrimSpace(taken.Body.String()) != several {
+			t.Fatalf("register version 7 = %d %s, want 200 with %s: b needs a, and b alone is a task that no task needs", taken.Code, taken.Body, several)
+		}
+		want := []intake.Fact{
+			givenPlan("LEGION-208", 1, architect.token, planDoc, 4, implementerReviewer...),
+			givenPlan("LEGION-208", 1, architect.token, planDoc, 4, implementerReviewer...),
+			givenPlan("LEGION-208", 1, architect.token, planDoc, 5),
+		}
+		got := facts.recorded()
+		if len(got) != len(want)+1 || !reflect.DeepEqual(got[:len(want)], want) {
+			t.Fatalf("facts = %#v, want %#v and then version 7's: one for each registration, version 4's second among them", got, want)
+		}
+		if seven, ok := got[len(want)].(intake.PlanGiven); !ok || seven.Plan.Version != 7 || len(seven.Plan.Tasks) != 2 ||
+			seven.Plan.Tasks[1].ID != "b" || !slices.Equal(seven.Plan.Tasks[1].Needs, []string{"a"}) {
+			t.Fatalf("the fact of version 7 = %#v, want its tasks a and b, b needing a", got[len(want)])
+		}
+		assertProcessedEvent(t, h, "plan:LEGION-208:1:"+planDoc+":4")
+	})
 }
 
 // deploymentWith is Legion's own roles of a step and one role of the deployment, name, of the
