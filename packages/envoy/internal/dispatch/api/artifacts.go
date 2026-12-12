@@ -428,7 +428,7 @@ func (s *server) storeUpload(w http.ResponseWriter, r *http.Request, input artif
 	if target.IssueKey != nil {
 		writer = s.specWriterOf(r, actor)
 	}
-	s.storeArtifact(w, r, input, writer, kind, target, answer)
+	s.storeAfterPayingOwedIndex(w, r, input, writer, kind, target, answer)
 }
 
 // jsonArtifactUpload reads an inline upload's JSON body. As decodeJSON does, it ignores a member
@@ -815,7 +815,41 @@ func (s *server) personScoped(r *http.Request, actor model.Actor) bool {
 	return actor.Kind != "user" && s.callerHoldsScope(r, model.ScopePerson)
 }
 
-func (s *server) storeArtifact(
+// earlierVersionIndexOwedRetryAfter is the Retry-After, in whole seconds, of a version write's 409
+// EARLIER_VERSION_INDEX_OWED (docs.ErrBlockIndexOwed): the requested next version was not written,
+// and what the caller waits for is a payment of an earlier version's block index another
+// transaction is making or a pass that failed for a reason of its own, no budget this caller spent,
+// so the wait is the shortest HTTP can ask for, as CHECK_CONTENDED's is (checkContendedRetryAfter).
+const earlierVersionIndexOwedRetryAfter = 1
+
+// uploadedDocumentID is the id of the document an upload of kind under name writes over, found as
+// the upload's transaction finds it, by the name or slug under its owner
+// (lookupArtifactByNameOrSlug), on the pool and with no lock, so that its owed block index is paid
+// before that transaction opens (storeAfterPayingOwedIndex). The transaction finds the document
+// again under the owner's lock and reads there whether the document it finds owes its index
+// (storeArtifact). It is the empty string for an upload that finds nothing, for a retired document,
+// which storeArtifact refuses without paying its debt, and for any artifact that is no document,
+// which has no block index.
+func (s *server) uploadedDocumentID(ctx context.Context, kind string, target artifactTarget, name string) (string, error) {
+	if kind != "doc" {
+		return "", nil
+	}
+	artifact, err := lookupArtifactByNameOrSlug(ctx, s.deps.Store.Pool, target, name)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return "", nil
+	case err != nil:
+		return "", err
+	case artifact.Kind != "doc" || artifact.Retired:
+		return "", nil
+	}
+	return artifact.ID, nil
+}
+
+// storeAfterPayingOwedIndex stores an upload (storeArtifact) through
+// docs.Service.WriteAfterPayingOwedBlockIndex. The first try pays the document the lookup before
+// the transaction finds (uploadedDocumentID), and nothing where that lookup finds none.
+func (s *server) storeAfterPayingOwedIndex(
 	w http.ResponseWriter,
 	r *http.Request,
 	input artifactUploadInput,
@@ -824,6 +858,30 @@ func (s *server) storeArtifact(
 	target artifactTarget,
 	answer uploadAnswer,
 ) {
+	document, err := s.uploadedDocumentID(r.Context(), kind, target, input.name)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := s.deps.Docs.WriteAfterPayingOwedBlockIndex(r.Context(), document, func(kept docs.KeptDebt) string {
+		return s.storeArtifact(w, r, input, writer, kind, target, answer, kept)
+	}); err != nil {
+		s.writeHandlerError(w, r, err)
+	}
+}
+
+// storeArtifact is one try of an upload's transaction, from its begin to its answer: the write
+// docs.Service.WriteAfterPayingOwedBlockIndex runs.
+func (s *server) storeArtifact(
+	w http.ResponseWriter,
+	r *http.Request,
+	input artifactUploadInput,
+	writer specWriter,
+	kind string,
+	target artifactTarget,
+	answer uploadAnswer,
+	kept docs.KeptDebt,
+) (owed string) {
 	actor := writer.actor
 	checksum := sha256.Sum256(input.content)
 	sha := hex.EncodeToString(checksum[:])
@@ -1021,6 +1079,19 @@ func (s *server) storeArtifact(
 		if err := refuseRetiredUnderOwnerLock(r.Context(), tx, artifact, input.name); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
+		}
+	}
+	// The debt read under the owner's lock is that of the document found here, whatever the lookup
+	// before the transaction found, since another upload may have created it or written its
+	// version since.
+	if kind == "doc" && !created && !converted {
+		owes, err := s.deps.Docs.OwesBlockIndex(r.Context(), tx, artifact.ID, kept)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if owes {
+			return artifact.ID
 		}
 	}
 
@@ -1253,6 +1324,7 @@ func (s *server) storeArtifact(
 	} else {
 		WriteJSON(w, http.StatusCreated, responsePayload)
 	}
+	return ""
 }
 
 func (s *server) getArtifact(w http.ResponseWriter, r *http.Request) {
@@ -2086,6 +2158,18 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	if _, held := specWriterDocumentName(artifact); held {
 		writer = s.specWriterOf(r, actor)
 	}
+	if err := s.deps.Docs.WriteAfterPayingOwedBlockIndex(r.Context(), artifact.ID, func(kept docs.KeptDebt) string {
+		return s.applyEditsInTransaction(w, r, input, actor, personScoped, artifact, writer, release, kept)
+	}); err != nil {
+		s.writeHandlerError(w, r, err)
+	}
+}
+
+// applyEditsInTransaction is one try of applyEdits' transaction, from its begin to its answer: the
+// write docs.Service.WriteAfterPayingOwedBlockIndex runs.
+func (s *server) applyEditsInTransaction(w http.ResponseWriter, r *http.Request, input editArtifactInput, actor model.Actor,
+	personScoped bool, artifact model.Artifact, writer specWriter, release func(), kept docs.KeptDebt,
+) (owed string) {
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -2104,6 +2188,14 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	if err := refuseRetiredUnderOwnerLock(r.Context(), tx, artifact, artifact.Name); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	owes, err := s.deps.Docs.OwesBlockIndex(r.Context(), tx, artifact.ID, kept)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if owes {
+		return artifact.ID
 	}
 	// The check of who writes an issue's spec or Verification document, under the owner's lock and
 	// before ApplyOps, so an edit that would change nothing is refused too.
@@ -2232,6 +2324,7 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	advice.SupersededApproval = superseded
 	advice.MovedApprovalRequest = moved
 	WriteJSON(w, http.StatusOK, withAdvice(responsePayload, advice))
+	return ""
 }
 
 // artifactIssueKey is the issue a document belongs to, or the empty string for a project

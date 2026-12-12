@@ -104,6 +104,11 @@ var (
 	editLostRefusal              = apicode.Refusal{Condition: apicode.EditLost, Code: apicode.EditLostToConcurrentChange}
 )
 
+// earlierVersionIndexOwedRefusal is a version write's refusal where its document's latest version
+// still owes its block index and the write could not pay it first (docs.ErrBlockIndexOwed): the
+// edit routes and the upload routes declare it.
+var earlierVersionIndexOwedRefusal = apicode.Refusal{Condition: apicode.EarlierVersionIndexUnpaid, Code: apicode.EarlierVersionIndexOwed}
+
 // markdownWriteRefusals are the refusals of markdown a write puts into a document whole or in
 // part, after more, the route's own: markdown that is no Proof document or names a block it may
 // not, an ask block that does not read or an open one it changes, a check block breaking a rule

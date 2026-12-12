@@ -244,6 +244,7 @@ go_test(
         "older_build_test.go",
         "one_answer_test.go",
         "outbox_load_steps_test.go",
+        "owed_versions_routes_test.go",
         "parallel_rule_memory_test.go",
         "parallelism_memory_test.go",
         "parent_status_fix_boot_test.go",

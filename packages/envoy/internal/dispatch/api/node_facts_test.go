@@ -749,44 +749,104 @@ func TestABlockSeenFirstAtItsDocumentsFirstIndexingHasNoMaker(t *testing.T) {
 // removed it, and part of the latest version indexed before that, the last known to hold it.
 func TestAPinnedBlockCarriesItsFacts(t *testing.T) {
 	t.Parallel()
-	handler, database := blockIndexHandler(t)
-	ctx := context.Background()
-	createReferenceAPIProject(t, handler, "CORE")
-	issue, blockRef := createShipItSpec(t, handler, "CORE")
-	spec := issue.PrimaryArtifactID
-	ofSpec := &model.NodeParent{Kind: "artifact", ID: spec, Ref: "dispatch://" + issue.Key + "/spec"}
-	v2 := editIssueDocumentAs(t, handler, issue.Key, "spec", "bob", []map[string]any{{"op": "replace", "find": "Ship it.", "with": "Ship it now."}})
-	v1At, v2At := versionOf(t, database, spec, 1).CreatedAt, versionOf(t, database, spec, v2.Number).CreatedAt
+	for _, tc := range []struct {
+		name              string
+		prediction        string
+		liveAhead         bool
+		wantParentVersion int
+		wantIndexed       []int64
+	}{
+		{
+			name:              "unpaid_v3_live_text_ahead_keeps_parent_v2",
+			prediction:        "Version 3 stays unindexed because live text is ahead; deletion writes v4 and the removed pin belongs to v2.",
+			liveAhead:         true,
+			wantParentVersion: 2,
+			wantIndexed:       []int64{1, 2, 4},
+		},
+		{
+			name:              "paid_v3_matching_live_text_advances_parent_v3",
+			prediction:        "Deletion pays version 3 whose stored text matches live text, then writes v4; the removed pin belongs to v3.",
+			wantParentVersion: 3,
+			wantIndexed:       []int64{1, 2, 3, 4},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Log(tc.prediction)
+			handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+			ctx := context.Background()
+			createReferenceAPIProject(t, handler, "CORE")
+			issue, blockRef := createShipItSpec(t, handler, "CORE")
+			spec := issue.PrimaryArtifactID
+			ofSpec := &model.NodeParent{Kind: "artifact", ID: spec, Ref: "dispatch://" + issue.Key + "/spec"}
+			v2 := editIssueDocumentAs(t, handler, issue.Key, "spec", "bob", []map[string]any{{"op": "replace", "find": "Ship it.", "with": "Ship it now."}})
+			v1At, v2At := versionOf(t, database, spec, 1).CreatedAt, versionOf(t, database, spec, v2.Number).CreatedAt
 
-	current := readNode(t, handler, blockRef)
-	pinned := readNode(t, handler, blockRef+"@v1")
-	if pinned.Pin == nil || pinned.Pin.State != "changed" {
-		t.Fatalf("the pin to version 1 = %#v, want changed", pinned.Pin)
-	}
-	requireSameNode(t, "the pin to the current block", pinned, current)
-	requireFacts(t, "the current block", current, nodeFacts{
-		MadeBy: []string{"user:alice"}, MadeAt: &v1At, ChangedBy: []string{"user:bob"}, ChangedAt: &v2At, Parent: ofSpec, ParentVersion: &v2.Number,
-	})
+			current := readNode(t, handler, blockRef)
+			pinned := readNode(t, handler, blockRef+"@v1")
+			if pinned.Pin == nil || pinned.Pin.State != "changed" {
+				t.Fatalf("the pin to version 1 = %#v, want changed", pinned.Pin)
+			}
+			requireSameNode(t, "the pin to the current block", pinned, current)
+			requireFacts(t, "the current block", current, nodeFacts{
+				MadeBy: []string{"user:alice"}, MadeAt: &v1At, ChangedBy: []string{"user:bob"}, ChangedAt: &v2At, Parent: ofSpec, ParentVersion: &v2.Number,
+			})
 
-	// Version 3 is one an older build wrote and no block-aware build indexed.
-	if _, err := database.Pool.Exec(ctx, `
-		insert into artifact_versions (artifact_id, number, markdown, authors)
-		select artifact_id, 3, markdown, authors from artifact_versions where artifact_id = $1 and number = $2
-	`, spec, v2.Number); err != nil {
-		t.Fatalf("write a version as an older build would: %v", err)
+			// An older build wrote version 3 without indexing it; the version trigger leaves real debt.
+			var v3Markdown string
+			if err := database.Pool.QueryRow(ctx, `
+				insert into artifact_versions (artifact_id, number, markdown, authors)
+				select artifact_id, 3, markdown, authors from artifact_versions where artifact_id = $1 and number = $2
+				returning markdown
+			`, spec, v2.Number).Scan(&v3Markdown); err != nil {
+				t.Fatalf("write a version as an older build would: %v", err)
+			}
+			if tc.liveAhead {
+				// This live write saves no version and leaves a pending settlement, so the real
+				// payment skips v3 rather than dating the later live text's blocks to it.
+				if err := insertLiveBlocks(database, deps.Docs, spec, "Typing no version holds yet.\n", model.Actor{Kind: "user", ID: "bob"}); err != nil {
+					t.Fatalf("move the live text past version 3: %v", err)
+				}
+				var pending bool
+				if err := database.Pool.QueryRow(ctx, `
+					select exists (select 1 from doc_settlements_pending where artifact_id = $1)
+				`, spec).Scan(&pending); err != nil || !pending {
+					t.Fatalf("the live write left a pending settlement = %v (%v), want true", pending, err)
+				}
+			}
+			live, _, err := deps.Docs.TextWithBlocks(ctx, spec)
+			if err != nil {
+				t.Fatalf("read the live text before deletion: %v", err)
+			}
+			if differs := live != v3Markdown; differs != tc.liveAhead {
+				t.Fatalf("live text = %q, version 3 text = %q, want their difference = %v", live, v3Markdown, tc.liveAhead)
+			}
+			if latest := latestVersion(t, database, spec).Number; latest != 3 {
+				t.Fatalf("the version before deletion is %d, want 3", latest)
+			}
+			if indexed := blockIndexVersion(t, database, spec); indexed != nil {
+				t.Fatalf("the block index is at version %d, want version 3 still owed", *indexed)
+			}
+			if indexed := owedIndexedVersions(t, database, spec); !slices.Equal(indexed, []int64{1, 2}) {
+				t.Fatalf("indexed versions before deletion = %v, want [1 2]", indexed)
+			}
+
+			removed := editIssueDocumentAs(t, handler, issue.Key, "spec", "bob", []map[string]any{{"op": "delete", "block": "ship_it"}})
+			if removed.Number != 4 {
+				t.Fatalf("the deletion is version %d, want 4", removed.Number)
+			}
+			removedAt := versionOf(t, database, spec, removed.Number).CreatedAt
+			if indexed := owedIndexedVersions(t, database, spec); !slices.Equal(indexed, tc.wantIndexed) {
+				t.Fatalf("indexed versions after deletion = %v, want %v", indexed, tc.wantIndexed)
+			}
+			pin := readNode(t, handler, blockRef+"@v2")
+			if pin.Pin == nil || pin.Pin.State != "removed" || pin.Pin.RemovedVersion != removed.Number {
+				t.Fatalf("the pin to version 2 = %#v, want removed in version %d", pin.Pin, removed.Number)
+			}
+			requireFacts(t, "the pin to the removed block", pin, nodeFacts{
+				MadeBy: []string{"user:alice"}, MadeAt: &v1At, ChangedBy: []string{"user:bob"}, ChangedAt: &removedAt, Parent: ofSpec, ParentVersion: &tc.wantParentVersion,
+			})
+		})
 	}
-	removed := editIssueDocumentAs(t, handler, issue.Key, "spec", "bob", []map[string]any{{"op": "delete", "block": "ship_it"}})
-	if removed.Number != 4 {
-		t.Fatalf("the deletion is version %d, want 4", removed.Number)
-	}
-	removedAt := versionOf(t, database, spec, removed.Number).CreatedAt
-	pin := readNode(t, handler, blockRef+"@v2")
-	if pin.Pin == nil || pin.Pin.State != "removed" || pin.Pin.RemovedVersion != removed.Number {
-		t.Fatalf("the pin to version 2 = %#v, want removed in version %d", pin.Pin, removed.Number)
-	}
-	requireFacts(t, "the pin to the removed block", pin, nodeFacts{
-		MadeBy: []string{"user:alice"}, MadeAt: &v1At, ChangedBy: []string{"user:bob"}, ChangedAt: &removedAt, Parent: ofSpec, ParentVersion: &v2.Number,
-	})
 }
 
 // R12: a block ask belongs to its document at the version that added its block, the version

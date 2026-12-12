@@ -1076,6 +1076,12 @@ func (s *Service) reindexScope(ctx context.Context, doc string) error {
 // of a higher marking rule (refs.OwedMarkListed); otherwise another writer has indexed it or will,
 // and it does nothing.
 //
+// It is also the one pass that pays a version's owed index ahead of the next version: a version
+// write run through WriteAfterPayingOwedBlockIndex has it called for the document each try pays,
+// before that try's transaction opens, so the version the write makes is indexed, or left owed,
+// against the rows this pass writes for the version before it. A test hook reads how long each
+// pass that commits held the owner's lock (AfterOwedIndexPassForTest).
+//
 // The live text is indexed only where it is the latest version's text: when the document owes no
 // settlement, or owes one but its live markdown equals the version's stored markdown byte for
 // byte. A document whose live text is ahead of its latest version, and differs from it, is
@@ -1153,6 +1159,11 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	if err != nil {
 		return false, false, err
 	}
+	var locked time.Time
+	passHook := s.hooks.owedIndexPassHook()
+	if passHook != nil {
+		locked = time.Now()
+	}
 	var version int
 	var stored string
 	var versionAt time.Time
@@ -1222,8 +1233,14 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 			return false, false, err
 		}
 	}
+	if err := s.hooks.owedIndexPassFault(document.id); err != nil {
+		return false, false, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, false, err
+	}
+	if passHook != nil {
+		passHook(OwedIndexPass{ArtifactID: document.id, Version: version, HeldOwnerLock: time.Since(locked)})
 	}
 	return true, false, nil
 }

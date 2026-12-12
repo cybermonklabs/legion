@@ -45,7 +45,11 @@ import (
 // (RunBlockIndexReconciliation, block_index.go). The settlement the write queues indexes them
 // only where it writes a version of its own, which it does only where the document changed after
 // that write (contentChangedSinceVersion, mutation.go), so an upload nothing follows is the
-// reconciliation's. The 8,000-item list pays nothing instead of 347 ms.
+// reconciliation's. A write of the document's next version run through
+// WriteAfterPayingOwedBlockIndex pays them first, in a transaction of its own before the try of
+// its own transaction that writes, and that try reads the debt again under its owner lock, so they
+// are indexed at their own version and not at the next one's. The 8,000-item list pays nothing
+// instead of 347 ms.
 const deferBlockIndexBlocks = 2000
 
 // IndexDocumentReferences indexes version's markdown, which the calling transaction has just
