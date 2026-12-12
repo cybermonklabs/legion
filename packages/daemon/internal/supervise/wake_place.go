@@ -105,11 +105,10 @@ func wakeReason(c *Claim) WakeReason {
 	return ""
 }
 
-// placeFor is the place a paced launch of this claim waits in: carried, the place its caller took
-// for it (RequestSpawn.Place, RecordedDeath.Place), by the rule RequestSpawn.Place states; else,
-// where a suspension or stop kept an unspent position for the claim's launch (Machine.keptPlace),
-// that position taken back (wakepace.KeptPlace.Rejoin), in the first queue where it was kept there
-// or where the claim's current reason names the first, and in the second otherwise. A position
+// placeFor is the place a paced launch of this claim waits in. A saved position from an earlier
+// boot replaces a still-waiting carried place. Otherwise the caller's carried place wins, or a
+// kept position is rejoined when the caller carried none. The kept position returns in First where
+// it was kept there or the claim's current reason names First, and in Second otherwise. A position
 // spent before Rejoin joins afresh, as does a launch with no position. A carried place that waits
 // in the second queue while the claim's current reason names the first moves there
 // (wakepace.Place.Mark), as a mark moves a waiting wake (markMessage, markSignOff). A carried
@@ -122,6 +121,9 @@ func (m *Machine) placeFor(carried *wakepace.Place, now time.Time) *wakepace.Pla
 			return kept.Rejoin(queue)
 		}
 		return m.deps.WakePace.Pacer.Join(queue)
+	}
+	if returned, ok := m.keptPlace.ReplaceLaterBootPlace(carried, queue); ok {
+		return returned
 	}
 	let, out := carried.Let()
 	if !out {

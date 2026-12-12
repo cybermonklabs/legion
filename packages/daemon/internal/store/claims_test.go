@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
@@ -639,6 +640,29 @@ func TestAClaimsWakePlaceRoundTripsAndOldStateWritesClearIt(t *testing.T) {
 	want.Generation++
 	want.WakePlace = nil
 	sameClaim(t, onlyClaim(t, st), want)
+}
+
+func TestWakePlaceMigrationRollsBackAndForwards(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	c := tmuxClaim("legion-LEGION-209-implementer")
+	c.WakePlace = &wakepace.SavedPlace{Boot: 7, Sequence: 3, Queue: wakepace.Second, JoinedAt: at(2)}
+	if err := st.PutClaim(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	back, err := migrations.WayBack(20261212070919)
+	if err != nil {
+		t.Fatal(err)
+	}
+	execAll(t, st, back)
+	execAll(t, st, "update claims set session = 'old-release-session'")
+	applied, err := st.Migrate(ctx)
+	if err != nil || applied != 1 {
+		t.Fatalf("roll forward applied %d migrations, err %v; want one", applied, err)
+	}
+	c.Session, c.WakePlace = "old-release-session", nil
+	sameClaim(t, onlyClaim(t, st), c)
 }
 
 // A claim's plugin contract and the daemon contract its last stale relaunch was made for are

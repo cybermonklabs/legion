@@ -223,6 +223,7 @@ func TestInvalidSavedPositionsAreRefused(t *testing.T) {
 	valid := SavedPlace{Boot: 1, Sequence: 1, Queue: Second, JoinedAt: origin}
 	for _, invalid := range []SavedPlace{
 		{}, {Boot: -1, Sequence: 1, Queue: Second, JoinedAt: origin},
+		{Boot: 1, TurnBoot: -1, Sequence: 1, Queue: Second, JoinedAt: origin},
 		{Boot: 1, Sequence: 1, Queue: Queue(3), JoinedAt: origin},
 		{Boot: 1, Sequence: 1, Queue: Second, JoinedAt: origin, Joined: -1},
 	} {
@@ -232,5 +233,32 @@ func TestInvalidSavedPositionsAreRefused(t *testing.T) {
 	}
 	if _, err := p.Restore(valid); err != nil {
 		t.Fatalf("refused valid saved position: %v", err)
+	}
+}
+
+func TestSavedPositionDoesNotReplaceAnAlreadyReleasedBootPlace(t *testing.T) {
+	t.Parallel()
+	older, _ := newPacer(rate, 1)
+	older.SetBoot(1)
+	older.Join(Second)
+	kept, waiting := older.Join(Second).Keep()
+	if !waiting {
+		t.Fatal("the old position did not wait")
+	}
+	current, _ := newPacer(rate, 1)
+	current.SetBoot(2)
+	restored, err := current.Restore(*kept.Save())
+	if err != nil {
+		t.Fatal(err)
+	}
+	released := current.Join(Second)
+	if _, out := released.Let(); !out {
+		t.Fatal("the boot place was not let out by the burst")
+	}
+	if _, replaced := restored.ReplaceLaterBootPlace(released, Second); replaced {
+		t.Fatal("the already released boot place was charged a second turn")
+	}
+	if restored.Save() == nil {
+		t.Fatal("the refusal spent the saved position")
 	}
 }

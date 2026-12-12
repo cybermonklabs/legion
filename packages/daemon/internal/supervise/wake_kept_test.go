@@ -558,3 +558,39 @@ func TestAReleasedKeptPositionIsNotReusedAfterARefusedWrite(t *testing.T) {
 
 	wantFreshPlaceBehind(t, h, younger, joined, "the refused write's rebuild", keptAfter)
 }
+
+func TestARestartedLaunchPrefersItsSavedPlaceToTheBootsCarriedPlace(t *testing.T) {
+	t.Parallel()
+	h := pacedHarness(t, wakeRate)
+	old := h.deps.WakePace.Pacer
+	old.SetBoot(1)
+	old.Join(wakepace.Second)
+	kept, waiting := old.Join(wakepace.Second).Keep()
+	if !waiting {
+		t.Fatal("the original position was not waiting")
+	}
+	saved := kept.Save()
+	if saved == nil {
+		t.Fatal("the original position was not saved")
+	}
+	h.restart()
+	pacer := h.deps.WakePace.Pacer
+	pacer.SetBoot(2)
+	restored, err := pacer.Restore(*saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pacer.Join(wakepace.Second)
+	carried := pacer.Join(wakepace.Second)
+	younger := pacer.Join(wakepace.Second)
+	h.m.mu.Lock()
+	h.m.keptPlace = restored
+	returned := h.m.placeFor(carried, h.clock.Now())
+	h.m.mu.Unlock()
+	if returned == carried || !returned.Before(younger) || !returned.JoinedAt().Equal(saved.JoinedAt) {
+		t.Fatal("the boot's carried place replaced the saved position instead of preserving it")
+	}
+	if !carried.Estimate().IsZero() {
+		t.Fatal("the unused boot place still occupies the queue")
+	}
+}
