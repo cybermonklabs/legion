@@ -30,4 +30,5 @@ go_test(
         "//packages/envoy/internal/contracts:generated.go",  # keep
     ],
     embed = [":claim"],
+    tags = ["x86_64"],
 )

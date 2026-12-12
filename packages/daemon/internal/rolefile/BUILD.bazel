@@ -12,6 +12,7 @@ go_test(
     name = "rolefile_test",
     srcs = ["rolefile_test.go"],
     embed = [":rolefile"],
+    tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",

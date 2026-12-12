@@ -39,6 +39,7 @@ go_test(
         "testmain_test.go",
     ],
     embed = [":sessionproxy"],
+    tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/procgroup",

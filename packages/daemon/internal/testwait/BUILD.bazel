@@ -24,4 +24,5 @@ go_test(
         "until_test.go",
     ],
     embed = [":testwait"],
+    tags = ["x86_64"],
 )

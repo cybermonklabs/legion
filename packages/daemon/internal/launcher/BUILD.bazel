@@ -144,6 +144,7 @@ go_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],  # keep
     deps = [
         "//packages/daemon/internal/claudelaunch",
@@ -201,4 +202,5 @@ go_test_part(
         "-test.run",
         anchored(["TestEveryChildTheLaunchersProcessWaitsForStartsWhereNoReapTakesIt"]),
     ],
+    tags = ["x86_64"],
 )

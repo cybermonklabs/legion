@@ -26,6 +26,7 @@ go_test(
     name = "controller_test",
     srcs = ["liveness_test.go"],
     embed = [":controller"],
+    tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/testport",

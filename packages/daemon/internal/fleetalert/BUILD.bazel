@@ -12,6 +12,7 @@ go_test(
     name = "fleetalert_test",
     srcs = ["fleetalert_test.go"],
     embed = [":fleetalert"],
+    tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/testlog",

@@ -11,4 +11,5 @@ go_test(
     name = "reviewround_test",
     srcs = ["reviewround_test.go"],
     embed = [":reviewround"],
+    tags = ["x86_64"],
 )

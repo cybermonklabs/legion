@@ -124,6 +124,7 @@ bun_test(
         "cpu:4",
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )
 
@@ -141,6 +142,7 @@ bun_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )
 

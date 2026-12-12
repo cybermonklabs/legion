@@ -24,6 +24,7 @@ go_test(
         "ghconfig_test.go",
     ],
     embed = [":ghconfig"],
+    tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/testfifo",

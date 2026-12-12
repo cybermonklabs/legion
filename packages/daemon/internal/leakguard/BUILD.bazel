@@ -130,6 +130,7 @@ go_test(
         "//packages/daemon/cmd/legion:testdata/gh-help/workflow_run.txt",  # keep
     ],
     embed = [":leakguard"],
+    tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",
@@ -184,5 +185,6 @@ go_test_part(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )

@@ -927,6 +927,7 @@ step_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )
 
@@ -973,6 +974,7 @@ step_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
     visibility = [
         "//packages/envoy/infra/host/heldportwrapper:__pkg__",
@@ -1109,7 +1111,10 @@ step_test(
 # (.github/workflows/ci-job-envoy-go-build.yaml), as the step runs it (bazel/go/defs.bzl,
 # go_vet_darwin). The unit passes the step's own GOCACHE (--test_env=GOCACHE).
 # keep
-go_vet_darwin(name = "go_vet_darwin")
+go_vet_darwin(
+    name = "go_vet_darwin",
+    tags = ["x86_64"],
+)
 
 # The Go server's binaries the Dispatch browser suite runs (dispatch-browser.yaml's binaries job
 # builds them for the legs, and the multiprocess and embedder jobs build the server), and the

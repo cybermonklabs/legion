@@ -27,6 +27,7 @@ go_test(
         "transport_test.go",
     ],
     embed = [":githubrest"],
+    tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/githubtest",

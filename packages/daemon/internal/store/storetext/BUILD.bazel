@@ -15,5 +15,6 @@ go_test(
     name = "storetext_test",
     srcs = ["storetext_test.go"],
     embed = [":storetext"],
+    tags = ["x86_64"],
     deps = ["//packages/daemon/internal/redact"],
 )

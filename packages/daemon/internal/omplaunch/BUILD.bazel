@@ -19,5 +19,6 @@ go_test(
         "omplaunch_test.go",
     ],
     embed = [":omplaunch"],
+    tags = ["x86_64"],
     deps = ["//packages/daemon/internal/envlisting"],
 )

@@ -35,6 +35,7 @@ go_test(
         "//packages/contracts:fixtures/subject-project.json",  # keep
     ],
     embed = [":notify"],
+    tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/notify/publishfixture",
         "//packages/daemon/internal/testport",
