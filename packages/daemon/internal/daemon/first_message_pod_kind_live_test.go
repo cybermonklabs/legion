@@ -118,6 +118,7 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 		}
 	}
 
+	serveFirstMessageGitHub(t, r, issue)
 	o := r.overrides()
 	tokens := &firstMessagePodTokens{workflowTokenRecorder: &workflowTokenRecorder{}}
 	o.workflowTokens = tokens
@@ -189,6 +190,8 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 	firstMessagePodOneProcess(t, r, kubeconfig, kubecontext, tester, pod)
 	firstMessagePodSessionCount(t, r, 2)
 
+	// The reviewer reviews only a recorded pull request (INFRA-8837 R1).
+	recordFirstMessagePullRequest(t, r, issue)
 	comment := "FIRST-POD-DISPATCH-" + issue
 	postFirstMessageComment(t, r.scratch.base, issue, reviewer, comment)
 	firstMessagePodInput(t, r, sessions, reviewer, comment, pod)

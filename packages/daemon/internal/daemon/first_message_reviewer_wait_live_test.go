@@ -22,19 +22,13 @@
 package daemon
 
 import (
-	"context"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -80,14 +74,7 @@ func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
 		rigSeed{issue: issue2, phase: phase.Implementing, role: claim.RoleImplementer, task: "Implement the issue."})
 	seedFirstMessagePlan(t, r, issue, implementer)
 	seedFirstMessagePlan(t, r, issue2, implementer2)
-	// The GitHub stand-in answers GET /pulls/86 for the PR the in-keep step records, and the
-	// repository-role ref read every launch makes.
-	const prNumber = 86
-	const prHead = "1111111111111111111111111111111111111111"
-	github := &liveGitHub{t: t, base: "main", sha: prHead, key: issue, number: prNumber,
-		also: map[string]any{}}
-	github.url = githubtest.Server(t, githubtest.Spec{Handle: github.ServeHTTP})
-	r.githubAPI = github.url
+	serveFirstMessageGitHub(t, r, issue)
 
 	// No pull request is recorded yet.
 	assertNoFirstMessageClaim(t, r, reviewer)
@@ -119,13 +106,8 @@ func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
 			t.Fatalf("the reviewer has a process before its PR: pid %d", pane.pid)
 		}
 
-		// Record the pull request. The GitHub stand-in already answers GET /pulls/86.
-		if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			return r.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue, Repo: liveRepo, Number: prNumber, Branch: "legion/" + issue,
-				HeadSHA: prHead, State: record.PullRequestOpen, Failing: []string{}})
-		}); err != nil {
-			t.Fatal(err)
-		}
+		// Record the pull request: the waiting launch starts the reviewer on its next retry.
+		recordFirstMessagePullRequest(t, r, issue)
 		r.front.unblockRole(reviewer)
 		firstMessageAwaitInput(t, r, reviewer, text)
 		waitFirstMessageStartSettled(t, r, issue, reviewer)

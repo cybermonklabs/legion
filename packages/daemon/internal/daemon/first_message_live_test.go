@@ -55,16 +55,7 @@ func TestFirstMessageStartsFutureRolesLive(t *testing.T) {
 	seedFirstMessagePlan(t, r, issue, implementer)
 	assertFirstMessageClaimVisible(t, r, implementer)
 	assertNoFirstMessageClaim(t, r, tester)
-	// A reviewer waits for a recorded pull request (INFRA-8837 R1). The GitHub stand-in answers
-	// GET /pulls/<number> for the PR the reviewer step records, and the repository-role ref read
-	// every launch makes.
-	const prNumber = 86
-	const prHead = "1111111111111111111111111111111111111111"
-	const prBase = "2222222222222222222222222222222222222222"
-	github := &liveGitHub{t: t, base: "main", sha: prHead, key: issue, number: prNumber,
-		also: map[string]any{}}
-	github.url = githubtest.Server(t, githubtest.Spec{Handle: github.ServeHTTP})
-	r.githubAPI = github.url
+	serveFirstMessageGitHub(t, r, issue)
 	assertNoFirstMessageClaim(t, r, reviewer)
 	r.boot()
 	r.awaitReady(implementer)
@@ -94,14 +85,9 @@ func TestFirstMessageStartsFutureRolesLive(t *testing.T) {
 		assertOneFirstMessageProcess(t, r, tester)
 	})
 	r.step("a-real-dispatch-mention-starts-the-future-reviewer", func() {
-		// The reviewer waits for a recorded pull request (INFRA-8837 R1); seed one so the
-		// first message can start it. The GitHub stand-in already answers GET /pulls/86.
-		if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			return r.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue, Repo: liveRepo, Number: prNumber, Branch: "legion/" + issue,
-				HeadSHA: prHead, State: record.PullRequestOpen, Failing: []string{}})
-		}); err != nil {
-			t.Fatal(err)
-		}
+		// A reviewer reviews only a recorded pull request, and waits for one (INFRA-8837 R1);
+		// TestAReviewerFirstMessageWaitsForItsPullRequest proves the wait.
+		recordFirstMessagePullRequest(t, r, issue)
 		r.front.blockRole(reviewer)
 		text := "FIRST-DISPATCH-INPUT-" + issue
 		postFirstMessageComment(t, r.scratch.base, issue, reviewer, text)
@@ -111,6 +97,38 @@ func TestFirstMessageStartsFutureRolesLive(t *testing.T) {
 		waitFirstMessageStartSettled(t, r, issue, reviewer)
 		assertOneFirstMessageProcess(t, r, reviewer)
 	})
+}
+
+// firstMessagePullRequest and firstMessagePullRequestHead are the pull request a first-message
+// proof records for its issue, so that its reviewer, which reviews only recorded commits
+// (INFRA-8837 R1), can start.
+const (
+	firstMessagePullRequest     = 86
+	firstMessagePullRequestHead = "1111111111111111111111111111111111111111"
+)
+
+// serveFirstMessageGitHub points the rig's daemon at a GitHub stand-in that answers the
+// repository-role ref read every launch makes and GET /pulls/86 for issue's pull request, which
+// a reviewer's launch reads for its base. Call it before the daemon boots.
+func serveFirstMessageGitHub(t *testing.T, r *rig, issue string) {
+	t.Helper()
+	github := &liveGitHub{t: t, base: "main", sha: firstMessagePullRequestHead, key: issue,
+		number: firstMessagePullRequest, also: map[string]any{}}
+	github.url = githubtest.Server(t, githubtest.Spec{Handle: github.ServeHTTP})
+	r.githubAPI = github.url
+}
+
+// recordFirstMessagePullRequest records issue's open pull request, the one
+// serveFirstMessageGitHub answers.
+func recordFirstMessagePullRequest(t *testing.T, r *rig, issue string) {
+	t.Helper()
+	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue, Repo: liveRepo,
+			Number: firstMessagePullRequest, Branch: "legion/" + issue, HeadSHA: firstMessagePullRequestHead,
+			State: record.PullRequestOpen, Failing: []string{}})
+	}); err != nil {
+		t.Fatalf("record %s's pull request: %v", issue, err)
+	}
 }
 
 func seedFirstMessagePlan(t *testing.T, r *rig, issue string, owner claim.Token) {
