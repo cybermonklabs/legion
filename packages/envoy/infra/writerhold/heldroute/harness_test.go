@@ -1693,15 +1693,22 @@ func (s *stack) connectAdmin(ctx context.Context) *admin {
 // makeDeclared makes every declared store but skip as the build makes it under the fixture's
 // settings: each copied bucket as `envoy-infra buckets create` does, with its row's configuration
 // (streamset.BucketConfig), and every other store as `envoy-infra streams update` does
-// (streamset.Ensure). Then it stamps each store it made with the topology version before this
-// head's and the default inputs' digest, as the earlier provisioning left them.
+// (streamset.Ensure). Each create JetStream refuses to place is sent again, as those commands send
+// theirs (writerhold.RetryPlacement): the meta leader of a cluster that has just started can hold a
+// member offline until it has that member's stats. Each retry's line goes to the test's log. Then
+// it stamps each store it made with the topology version before this head's and the default
+// inputs' digest, as the earlier provisioning left them.
 func (a *admin) makeDeclared(ctx context.Context, skip ...string) {
 	a.t.Helper()
+	out := a.t.Output()
 	for _, bucket := range bus.CopiedBuckets() {
 		if slices.Contains(skip, "KV_"+bucket) {
 			continue
 		}
-		if _, err := a.legacy.CreateKeyValue(streamset.BucketConfig(bucket, a.settings)); err != nil {
+		if err := writerhold.RetryPlacement(ctx, 0, "create KV_"+bucket, out, func() error {
+			_, err := a.legacy.CreateKeyValue(streamset.BucketConfig(bucket, a.settings))
+			return err
+		}); err != nil {
 			a.t.Fatalf("make the copied bucket %s: %v", bucket, err)
 		}
 	}
@@ -1711,7 +1718,9 @@ func (a *admin) makeDeclared(ctx context.Context, skip ...string) {
 			continue
 		}
 		if !stream.Copied {
-			if err := streamset.Ensure(ctx, a.nc, a.legacy, stream); err != nil {
+			if err := writerhold.RetryPlacement(ctx, 0, "make "+stream.Name, out, func() error {
+				return streamset.Ensure(ctx, a.nc, a.legacy, stream)
+			}); err != nil {
 				a.t.Fatalf("make %s: %v", stream.Name, err)
 			}
 		}
