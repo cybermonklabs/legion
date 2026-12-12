@@ -65,7 +65,9 @@ const (
 	catchupRecordPart
 )
 
-// catchupField is one field of a shape, or a list's item, which has no name.
+// catchupField is one field of a shape, or a list's item, which has no name. A maxBytes or
+// maxItems of 0 is no bound of the field's own: the token answer's scope and projects, and lists
+// the encoding of their record bounds.
 type catchupField struct {
 	json, goName       string
 	kind               catchupKind
@@ -211,11 +213,11 @@ func lowerHex(value string, n int) bool {
 }
 
 // validCatchupTopic reports whether subject is a followed subject: under notifications., of at
-// most native.SubjectMaxBytes, its tokens non-empty with '*' and '>' only as whole tokens and '>'
+// most CatchupTopicMaxBytes, its tokens non-empty with '*' and '>' only as whole tokens and '>'
 // only last, and no white space or control character. The rule of a transfer's followed subjects,
 // restated because native does not export it.
 func validCatchupTopic(subject string) bool {
-	if !strings.HasPrefix(subject, "notifications.") || len(subject) > native.SubjectMaxBytes {
+	if !strings.HasPrefix(subject, "notifications.") || len(subject) > CatchupTopicMaxBytes {
 		return false
 	}
 	if strings.ContainsFunc(subject, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
@@ -422,8 +424,8 @@ func validCatchupText(field catchupField, text string) (string, bool) {
 	case catchupStreamID:
 		return "a stream identity", native.ValidStreamID(text)
 	case catchupText:
-		return fmt.Sprintf("non-empty text of at most %d bytes with no control character", field.maxBytes),
-			text != "" && len(text) <= field.maxBytes && !strings.ContainsFunc(text, unicode.IsControl)
+		return fmt.Sprintf("non-empty text with no control character, of at most %d bytes where 0 is no bound", field.maxBytes),
+			text != "" && (field.maxBytes == 0 || len(text) <= field.maxBytes) && !strings.ContainsFunc(text, unicode.IsControl)
 	case catchupWord:
 		return fmt.Sprintf("one lowercase word of at most %d bytes", field.maxBytes),
 			len(text) <= field.maxBytes && catchupWordPattern.MatchString(text)
@@ -447,8 +449,8 @@ func decodeCatchupList(what string, field catchupField, raw json.RawMessage, out
 	if isJSONNull(raw) || json.Unmarshal(raw, &items) != nil {
 		return catchupFail(what, "not a list")
 	}
-	if n := uint64(len(items)); n < field.minItems || n > field.maxItems {
-		return catchupFail(what, "not a list of %d to %d items", field.minItems, field.maxItems)
+	if n := uint64(len(items)); n < field.minItems || (field.maxItems > 0 && n > field.maxItems) {
+		return catchupFail(what, "not a list of %d to %d items, where 0 is no bound", field.minItems, field.maxItems)
 	}
 	list := reflect.MakeSlice(out.Type(), len(items), len(items))
 	keys := make([]string, len(items))
