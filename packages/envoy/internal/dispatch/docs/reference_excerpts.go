@@ -652,7 +652,7 @@ func (s *Service) indexUnrenderedVersion(ctx context.Context, tx pgx.Tx, artifac
 // that build's own version write does, so that build serves no excerpt of an older version and its
 // reconciliation finds the document.
 func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, located []text.Located, moved []refs.Target, excerpts map[refs.Target]model.GraphExcerpt, blocksIndexed bool, held []refs.Target, readHeld bool) (model.ReferenceChanges, error) {
-	replacement, err := planReplacementOver(ctx, tx, "artifact", artifactID, text.Refs(located), &versionAt, held, readHeld)
+	replacement, _, err := planReplacementOver(ctx, tx, "artifact", artifactID, text.Refs(located), &versionAt, held, readHeld)
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}

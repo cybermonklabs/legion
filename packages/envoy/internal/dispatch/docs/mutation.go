@@ -3480,7 +3480,10 @@ func (s *Service) strippedAskBlocks(
 	// copy verdict. Missing metadata alone may require a holder read before classification.
 	var copies map[string]bool
 	if keeping {
-		wordings, err := s.askWordingsForCopy(ctx, &rendered, write, blocks, rows)
+		wordings, err := s.askWordingsForCopy(ctx, &rendered, write, blocks, func(id string) bool {
+			_, indexed := rows[id]
+			return indexed
+		})
 		if err != nil {
 			return nil, err
 		}

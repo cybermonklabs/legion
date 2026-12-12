@@ -90,9 +90,7 @@ func readCopiedAskSources(
 	}
 	wordings := make([]copiedAskWording, 0, len(blocks))
 	for _, block := range blocks {
-		wordings = append(wordings, copiedAskWording{id: block.id, wording: canonicalAskWording(model.AskEditPrevious{
-			Question: block.question, Options: block.options, Multiple: block.multiple, Urgency: block.urgency,
-		})})
+		wordings = append(wordings, copiedAskWording{id: block.id, wording: block.canonicalWording()})
 	}
 	return readCopiedWordingSources(ctx, tx, artifactID, owner, wordings, unindexed)
 }
@@ -100,6 +98,12 @@ func readCopiedAskSources(
 type copiedAskWording struct {
 	id      string
 	wording *pmdoc.AskWording
+}
+
+func (block askBlock) canonicalWording() *pmdoc.AskWording {
+	return canonicalAskWording(model.AskEditPrevious{
+		Question: block.question, Options: block.options, Multiple: block.multiple, Urgency: block.urgency,
+	})
 }
 
 // readCopiedWordingSources keeps the transaction's source ordering, queued rows and historical

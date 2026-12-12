@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -124,11 +123,11 @@ type askBlockRead struct {
 // askWordingsForCopy borrows the layout's canonical wording. A nil entry is a recorded malformed
 // ask, not a reason to read it again. A rendering without a record reads that holder once and
 // retains the extracted facts for this classification and its holder for any ensuing strip.
-func (s *Service) askWordingsForCopy(ctx context.Context, rendered *renderedTree, write *liveWrite, blocks []renderedAskBlock, rows map[string]model.Ask) (map[string]*pmdoc.AskWording, error) {
+func (s *Service) askWordingsForCopy(ctx context.Context, rendered *renderedTree, write *liveWrite, blocks []renderedAskBlock, indexed func(string) bool) (map[string]*pmdoc.AskWording, error) {
 	wordings := make(map[string]*pmdoc.AskWording)
 	wanted := make(map[string]bool)
 	for _, block := range blocks {
-		if _, indexed := rows[block.id]; !indexed && block.stored {
+		if !indexed(block.id) && block.stored {
 			wanted[block.id] = true
 		}
 	}
@@ -156,9 +155,7 @@ func (s *Service) askWordingsForCopy(ctx context.Context, rendered *renderedTree
 	for id, read := range nodes {
 		wordings[id] = nil
 		if block, err := parseAskBlock(read.node); err == nil {
-			wordings[id] = canonicalAskWording(model.AskEditPrevious{
-				Question: block.question, Options: block.options, Multiple: block.multiple, Urgency: block.urgency,
-			})
+			wordings[id] = block.canonicalWording()
 		}
 		holders[read.top] = read.holder
 	}
