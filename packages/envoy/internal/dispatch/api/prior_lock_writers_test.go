@@ -820,8 +820,8 @@ func priorGoneRunReplan(t *testing.T, backfill, omit bool) {
 	}
 	if err := database.Pool.QueryRow(ctx, `select
 		(select count(*) from going_requests where id = $1::uuid),
-		(select count(*) from graph_tuples where from_kind = 'interaction' and from_id = $1 and kind = 'frame')
-	`, id).Scan(&requests, &frameValues); err != nil {
+		(select count(*) from graph_tuples where from_kind = 'interaction' and from_id = $2 and kind = 'frame')
+	`, id, id).Scan(&requests, &frameValues); err != nil {
 		t.Fatal(err)
 	}
 	if requests != 0 || frameValues != 1 {
