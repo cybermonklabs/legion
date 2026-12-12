@@ -14,10 +14,10 @@ import (
 )
 
 const (
-	// Workers is how many tasks run at once by default (Config.Workers).
+	// Workers is the default and maximum number of concurrent tasks (Config.Workers).
 	Workers = 8
-	// QueueBound is how many tasks wait or run at once by default (Config.QueueBound). A Submit
-	// past it waits for a place holding nothing.
+	// QueueBound is the default and maximum number of tasks waiting or running
+	// (Config.QueueBound). A Submit past it waits for a place holding nothing.
 	QueueBound = 1024
 	// MaxReroutes is how many times Submit runs a task again on the keys its Route moved it to.
 	MaxReroutes = 2
@@ -34,11 +34,11 @@ type Config struct {
 	Project string
 	// Owners is the owner table Submit checks each fact against; nil checks none.
 	Owners *Owners
-	// Messages are the handlers of the message kinds the pump delivers, one per kind.
+	// Messages are the handlers of the message kinds the pump delivers, one per kind, at most PumpBatch.
 	Messages []MessageHandler
-	// Workers is how many tasks run at once; 0 is Workers.
+	// Workers is how many tasks run at once; 0 is Workers, which is also the maximum.
 	Workers int
-	// QueueBound is how many tasks wait or run at once; 0 is QueueBound.
+	// QueueBound is how many tasks wait or run at once; 0 is QueueBound, which is also the maximum.
 	QueueBound int
 	// Log is where the engine writes; nil is slog.Default().
 	Log *slog.Logger
