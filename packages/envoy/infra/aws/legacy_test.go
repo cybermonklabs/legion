@@ -141,7 +141,7 @@ func TestLegacyInputsReproduceMain(t *testing.T) {
 							MasterUsername: "postgres", SecurityGroupId: pulumi.String("sg-database"),
 						}
 					}
-					args.EcsExec, args.DatabaseTls = true, "require"
+					args.EcsExec, args.DatabaseTls, args.DatabaseClientImage = true, "require", "postgres:16.11-alpine"
 					if placement == "made" {
 						args.DatabaseMasterSecretProtection = "none"
 					}
@@ -149,8 +149,10 @@ func TestLegacyInputsReproduceMain(t *testing.T) {
 					children, err = runDefaultDispatch(t, args)
 					require.NoError(t, err)
 				case "broker":
+					args := minimalBrokerArgs()
+					args.DatabaseClientImage = "postgres:17.11-alpine"
 					var err error
-					children, err = runDefaultBroker(t, minimalBrokerArgs())
+					children, err = runDefaultBroker(t, args)
 					require.NoError(t, err)
 				}
 				for name, registration := range children {

@@ -96,6 +96,7 @@ func dispatchSeedRows() []seedRow[envoyaws.DispatchArgs] {
 			a.ExistingDatabaseServer = nil
 			a.DatabaseMasterSecretProtection = v
 		}, testSeed, "policy"),
+		str("databaseClientImage", func(a *A, v string) { a.DatabaseClientImage = v }, "example.registry/"+lowerSeed+":16", "postgres:16.11-alpine"),
 		str("listener.listenerArn", func(a *A, v string) { a.Listener.ListenerArn = pulumi.String(v) },
 			"arn:aws:elasticloadbalancing:us-west-2:000000000000:listener/"+testSeed, "arn:aws:elasticloadbalancing:us-west-2:000000000000:listener/other"),
 		str("listener.loadBalancerArnSuffix", func(a *A, v string) { a.Listener.LoadBalancerArnSuffix = pulumi.String(v) }, "app/"+lowerSeed+"/1", "app/other/1"),

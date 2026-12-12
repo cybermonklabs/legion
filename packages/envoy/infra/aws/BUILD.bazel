@@ -76,6 +76,7 @@ go_test(
         "dispatch_tls_test.go",
         "ecsexec_test.go",
         "export_test.go",
+        "images_test.go",
         "ingress_test.go",
         "legacy_test.go",
         "natsservice_callout_test.go",

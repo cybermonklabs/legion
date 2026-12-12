@@ -102,6 +102,10 @@ type SecretsBrokerArgs struct {
 	DatabaseStorageAwsManagedKey bool                       `pulumi:"databaseStorageAwsManagedKey,optional"`
 	// The whole SQL the bootstrap runs as the master; a change to it reruns the bootstrap.
 	BootstrapSql string `pulumi:"bootstrapSql,optional"`
+	// DatabaseClientImage is the PostgreSQL client the bootstrap runs; unset, brokerPostgresImage,
+	// by digest. A tag is taken too: postgres:17.11-alpine keeps the image earlier versions ran,
+	// whatever the tag names when the task starts.
+	DatabaseClientImage string `pulumi:"databaseClientImage,optional"`
 	// The descriptions of the task's and the database's security groups and of the backup
 	// schedule's boundary policy, each of which replaces its resource when it changes; unset, the
 	// component's own words.
@@ -230,6 +234,7 @@ type brokerSettings struct {
 	name, iamPath, base, secretsPrefix, environment  string
 	metricNamespace, backupMetricNamespace, schedule string
 	metadataSid, bootstrapSQL, albDescription        string
+	databaseClientImage                              string // the bootstrap's PostgreSQL client
 	taskGroupDescription, dbGroupDescription         string
 	scheduleBoundaryDescription                      string
 	storageAwsManagedKey                             bool
@@ -439,6 +444,7 @@ func resolveSecretsBroker(name string, args *SecretsBrokerArgs) (brokerSettings,
 		schedule:              cmp.Or(args.BackupSchedule, "cron(30 0 * * ? *)"),
 		metadataSid:           cmp.Or(args.KmsMetadataReadsSid, "MetadataReads"),
 		bootstrapSQL:          cmp.Or(args.BootstrapSql, defaultBrokerBootstrapSQL),
+		databaseClientImage:   cmp.Or(args.DatabaseClientImage, brokerPostgresImage),
 		albDescription:        cmp.Or(args.AlbSecurityGroupDescription, "Internal load balancer of the secrets broker "+base),
 		taskGroupDescription:  cmp.Or(args.TaskSecurityGroupDescription, "The task of the secrets broker "+base),
 		dbGroupDescription:    cmp.Or(args.DatabaseSecurityGroupDescription, "The database of the secrets broker "+base+": admits its task alone"),

@@ -24,11 +24,11 @@ import (
 
 const (
 	// brokerAuroraEngineVersion is the Aurora PostgreSQL the broker's store runs, and
-	// brokerPostgresImage the client of the same major the bootstrap runs; the dump runs that
-	// client by digest, so nothing that reads the whole store moves under it.
+	// brokerPostgresImage the client of the same major the bootstrap and the dump run, by digest,
+	// so a tag pushed again changes nothing a task runs and nothing that reads the whole store moves
+	// under it. databaseClientImage replaces it for the bootstrap, never for the dump.
 	brokerAuroraEngineVersion = "17.11"
-	brokerPostgresImage       = "postgres:17.11-alpine"
-	brokerPostgresDumpImage   = "postgres:17.11-alpine@sha256:266d3c257594e195b309ae9d1805e54c788f1d7b375f56bf6c367aac6c917e7b"
+	brokerPostgresImage       = "postgres:17.11-alpine@sha256:266d3c257594e195b309ae9d1805e54c788f1d7b375f56bf6c367aac6c917e7b"
 	// rdsCABundleFile is where the bootstrap and the dump write the region's RDS CA bundle.
 	rdsCABundleFile = "/tmp/rds-ca-bundle.pem"
 )
@@ -321,7 +321,7 @@ func (b *brokerBuild) newBootstrap() error {
 		}
 		return core.PyJSON([]core.Object{{
 			{Key: "name", Value: container},
-			{Key: "image", Value: brokerPostgresImage},
+			{Key: "image", Value: s.databaseClientImage},
 			{Key: "essential", Value: true},
 			{Key: "entryPoint", Value: []string{"/bin/sh", "-ec"}},
 			{Key: "command", Value: []string{brokerBootstrapScript(bundle, b.db.masterUsername, s.bootstrapSQL)}},

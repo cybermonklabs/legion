@@ -97,6 +97,10 @@ type DispatchArgs struct {
 	DatabaseTls string `pulumi:"databaseTls,optional"`
 	// DatabaseMasterSecretProtection selects key-and-policy (default), policy, or none.
 	DatabaseMasterSecretProtection string `pulumi:"databaseMasterSecretProtection,optional"`
+	// DatabaseClientImage is the PostgreSQL client the database bootstrap and the restore run;
+	// unset, postgresImage, by digest. A tag is taken too: postgres:16.11-alpine keeps the image
+	// earlier versions ran, whatever the tag names when a task starts.
+	DatabaseClientImage string `pulumi:"databaseClientImage,optional"`
 
 	// The way in: exactly one.
 	Listener *DispatchListenerArgs `pulumi:"listener,optional"`
@@ -259,6 +263,7 @@ type dispatchSettings struct {
 	backupBucket                           string // the backup bucket's name, "" for the derived one
 	metricNamespace, backupMetricNamespace string
 	databaseName, databaseUser, schedule   string
+	databaseClientImage                    string // the bootstrap's and the restore's PostgreSQL client
 	protect, scheduleBoundary, disposable  bool
 	startService                           bool
 	scheduleBoundaryDescription            string
@@ -416,6 +421,7 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 		databaseName:          cmp.Or(args.DatabaseName, "dispatch"),
 		databaseUser:          cmp.Or(args.DatabaseUser, "dispatch"),
 		schedule:              cmp.Or(args.BackupSchedule, "cron(0 0 * * ? *)"),
+		databaseClientImage:   cmp.Or(args.DatabaseClientImage, postgresImage),
 		protect:               args.DeletionProtection == nil || *args.DeletionProtection,
 		scheduleBoundary:      args.ScheduleRoleBoundary == nil || *args.ScheduleRoleBoundary,
 		disposable:            args.Disposable,
