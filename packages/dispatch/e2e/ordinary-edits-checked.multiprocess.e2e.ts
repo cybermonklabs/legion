@@ -612,35 +612,44 @@ async function deletions(
         })
         .toBe(1);
     }
-    // Each page's editor cannot build the merged table, a header row with no body row, so it
-    // deletes the table (y-prosemirror's `createNodeFromYElement`), and the page sends that repair
-    // as soon as no edit of its own is unanswered. The hold keeps it from the server, so the
-    // rooms, the store and the API read hold the bare merge here.
+    // Each page's editor builds the merged table, a header row with no body row, as it stands
+    // (`relaxTableContentCheck`), and its table repair (`tableRepairPlugin`, both in
+    // packages/proof-editor's `src/table-repair.ts`) then inserts a body row of empty cells after
+    // the header row, which the page writes in an Update of its own. The hold keeps that update
+    // from the server, so the rooms, the store and the API read hold the bare merge here.
     const outcome: {
       rooms: Record<string, unknown>;
       loads: Record<string, unknown>;
       reads: Record<string, { status: number; body: unknown }>;
     } = { loads: {}, reads: {}, rooms: {} };
     const expected = readTree(mergedState, { keepIds: false }).tree;
+    const expectRoomAndLoad = async (
+      target: DispatchProcess,
+      tree: TreeNode[],
+      what: "merge" | "repairs"
+    ) => {
+      // A process with no page of the document holds no room of it until a read loads one.
+      const resident = placement.includes(target);
+      await expect
+        .poll(
+          async () => {
+            const { live } = await yjsStateOn(target, id);
+            if (live === null) return resident ? undefined : "no room";
+            return readTree(live, { keepIds: false }).tree;
+          },
+          { message: `Dispatch ${target.toUpperCase()}'s room holds the ${what}`, timeout: 30_000 }
+        )
+        .toEqual(resident ? tree : "no room");
+      const { stored } = await yjsStateOn(target, id);
+      expect(
+        stored === null ? undefined : readTree(stored, { keepIds: false }).tree,
+        `a fresh load on ${target.toUpperCase()} holds the ${what}`
+      ).toEqual(tree);
+      return resident;
+    };
     for (const target of ["a", "b"] as const) {
       if (observe.via === "hook") {
-        // A process with no page of the document holds no room of it until a read loads one.
-        const resident = placement.includes(target);
-        await expect
-          .poll(
-            async () => {
-              const { live } = await yjsStateOn(target, id);
-              if (live === null) return resident ? undefined : "no room";
-              return readTree(live, { keepIds: false }).tree;
-            },
-            { message: `Dispatch ${target.toUpperCase()}'s room holds the merge`, timeout: 30_000 }
-          )
-          .toEqual(resident ? expected : "no room");
-        const { stored } = await yjsStateOn(target, id);
-        expect(
-          stored === null ? undefined : readTree(stored, { keepIds: false }).tree,
-          `a fresh load on ${target.toUpperCase()} holds the merge`
-        ).toEqual(expected);
+        const resident = await expectRoomAndLoad(target, expected, "merge");
         outcome.rooms[target] = resident ? { tree: expected } : "no room";
         outcome.loads[target] = { tree: expected };
       } else {
@@ -684,36 +693,25 @@ async function deletions(
       }
     }
     testInfo.annotations.push({
-      description: `${first.transport.heldClientFrames().length + second.transport.heldClientFrames().length} frames the pages wrote after the deletions, held through the assertions`,
+      description: `${first.transport.heldClientFrames().length + second.transport.heldClientFrames().length} frames the pages wrote after the deletions, held while the merge was read`,
       type: `deletions on ${placement.join(" and ")}`,
     });
     if (observe.via === "hook") {
-      // The table's item, which each page's repair deletes.
-      const baseDoc = new Y.Doc();
-      Y.applyUpdate(baseDoc, baseState);
-      const tableItem = baseDoc
-        .getXmlFragment("prosemirror")
-        .toArray()
-        .find((node) => node instanceof Y.XmlElement && node.nodeName === "table")?._item;
-      if (!tableItem) throw new Error("no table in the base");
-      const { client, clock } = tableItem.id;
       // The held frames go now, each page's repair among them, and the server takes them as it
       // takes any page update.
       const released: DocumentFrame[] = [];
-      for (const page of [first, second]) {
-        const which = page === first ? "first" : "second";
+      for (const [page, deletion, which] of [
+        [first, deletionOne, "first"],
+        [second, deletionTwo, "second"],
+      ] as const) {
         await expect
           .poll(
             () =>
               page.transport
                 .heldClientFrames()
-                .some((frame) =>
-                  frame.deletes.some(
-                    (range) => range.client === client && range.from <= clock && clock < range.to
-                  )
-                ),
+                .some((frame) => frame.sync === "update" && frame.index > deletion.index),
             {
-              message: `the page that deleted the ${which} body row wrote its repair, a deletion of the table, and the hold keeps it`,
+              message: `the page that deleted the ${which} body row wrote an Update after its deletion, its editor's repair of the merged table, and the hold keeps it`,
               timeout: 30_000,
             }
           )
@@ -732,33 +730,13 @@ async function deletions(
       // The repairs reach every room: each process's room and a fresh load hold the merge with
       // the released frames applied, not the bare merge, and the API read, which answers a
       // document outside the schema 409 DOC_SCHEMA, answers 200 with its markdown.
-      const repairedDoc = new Y.Doc();
-      Y.applyUpdate(repairedDoc, mergedState);
       for (const frame of released) {
-        if (frame.update !== undefined) Y.applyUpdate(repairedDoc, frame.update);
+        if (frame.update !== undefined) Y.applyUpdate(merged, frame.update);
       }
-      const repaired = readTree(Y.encodeStateAsUpdate(repairedDoc), { keepIds: false }).tree;
+      const repaired = readTree(Y.encodeStateAsUpdate(merged), { keepIds: false }).tree;
       expect(repaired, "the repairs change the merge").not.toEqual(expected);
       for (const target of ["a", "b"] as const) {
-        const resident = placement.includes(target);
-        await expect
-          .poll(
-            async () => {
-              const { live } = await yjsStateOn(target, id);
-              if (live === null) return resident ? undefined : "no room";
-              return readTree(live, { keepIds: false }).tree;
-            },
-            {
-              message: `Dispatch ${target.toUpperCase()}'s room holds the repairs`,
-              timeout: 30_000,
-            }
-          )
-          .toEqual(resident ? repaired : "no room");
-        const { stored } = await yjsStateOn(target, id);
-        expect(
-          stored === null ? undefined : readTree(stored, { keepIds: false }).tree,
-          `a fresh load on ${target.toUpperCase()} holds the repairs`
-        ).toEqual(repaired);
+        await expectRoomAndLoad(target, repaired, "repairs");
         await expect
           .poll(
             async () => {

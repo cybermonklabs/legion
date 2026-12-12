@@ -216,12 +216,13 @@ function firstParagraph(doc: Y.Doc): { paragraph: Y.XmlElement; text: Y.XmlText 
 
 /** A pending row of client `x` past one of the read's nesting bounds, built from `state` as the Go
  *  row whose name starts with `kind` builds it (`checkedPageRefusalRows` in
- *  `cmd/dispatch/page_update_check_multiprocess_test.go`): 6, a node attribute of 101 arrays
- *  around a scalar, which ygo's decoder cannot read; 7, a node attribute nested 101 deep; 8, a mark
- *  attribute nested 100 deep; 9, a node 1,001 levels deep. For each refused kind, a dependent row
- *  of `x` after it builds on what it inserts. `refusedAt` is the smallest clock the server
- *  refuses: for 9, the 999 quotes and the paragraph stand within the depth bound, and the text, at
- *  level 1,001, is the first node past it. */
+ *  `cmd/dispatch/page_update_check_multiprocess_test.go`): a node attribute of 101 arrays around a
+ *  scalar, which ygo's decoder cannot read; a node attribute nested 101 deep; a mark attribute
+ *  nested 100 deep; a node 1,001 levels deep. For each refused kind, a dependent row of `x` after it
+ *  builds on what it inserts. `refusedAt` is the smallest clock the server refuses: for the
+ *  deep-node update, the 999 quotes and the paragraph stand within the depth bound, and the text,
+ *  at level 1,001, is the first node past it.
+ */
 function depthRows(kind: "6" | "7" | "8" | "9", state: Uint8Array, x: number) {
   const doc = clientDoc(x, state);
   switch (kind) {
