@@ -26,9 +26,10 @@ name: CI job lint
 # the quality report compare with that the checkout lacks. Those two are the job's only fetches
 # with a depth, which write the checkout's shallow file under a lock, so no second such fetch may
 # run beside either; after them none of those three fetches a commit. Before the three commands
-# that run go: setup-go and the go-notices restore, since each pooled command takes the PATH the
-# steps before it left, and no go command may write the module cache while the restore extracts
-# into it. After every pooled command is queued, and running while they do: the citation check,
+# that run go: setup-bazel, whose host go is the Go SDK Bazel fetches for go.work's version, and
+# the go-notices restore, since each pooled command takes the PATH the steps before it left, and
+# no go command may write the module cache while the restore extracts into it. After every
+# pooled command is queued, and running while they do: the citation check,
 # the boundary step (golangci-lint over Dispatch's server), the quality
 # report's build and the worktree of HEAD the report reads, and the steps that ask Bazel about
 # the tree (the image trigger check, the inventory cases, the Gazelle diff and the test
@@ -373,15 +374,12 @@ jobs:
           export -f pooled_quality_class_census
           .github/scripts/harness-pool.sh start quality-class-census bash -e -c pooled_quality_class_census
 
-      # Bazel's Go SDK is the host go of every pooled command below that runs go (gofmt, the
-      # citation check's go run of its scanner, the notices and release-path checks, the module
-      # boundary and the quality report), so Bazel is set up before they are queued; each takes the
-      # PATH this step leaves. No Go cache here: gofmt needs none, nor does the citation scanner,
-      # which compiles only standard-library packages, and the notices step keeps its own
-      # (go-notices, the restore right after this step), keyed on the Go version this step gives,
-      # which the release-path check reads too. check-image-trigger-paths.sh and each step from it
-      # to the waits run bazel, which one Bazel server runs one command at a time, so they run one
-      # after another while the pools work.
+      # No Go cache here: gofmt needs none, nor does the citation check's go run of its scanner,
+      # which compiles only standard-library packages (4 s from an empty build cache, measured on
+      # a development machine), and the notices step below keeps its own (go-notices, the restore
+      # right after this step), keyed on the Go version this step gives, which the release-path
+      # check reads too. A plain step, as the restore is: each pooled command below that runs go
+      # takes the PATH this step leaves.
       # why: .github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk
       - id: setup-go
         name: Set up Bazel
@@ -451,7 +449,7 @@ jobs:
         if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
         run: .github/scripts/harness-pool.sh start go-release-notices .github/scripts/go-release-notices.sh "$RUNNER_TEMP/notices"
 
-      # After the go-notices restore, which runs right after setup-go: it runs `go list -deps
+      # After the go-notices restore, which runs right after setup-bazel: it runs `go list -deps
       # ./cmd/legion` in packages/daemon for each target .github/go-release-targets.json lists for
       # legion, and holds release.yaml's LEGION_VERSION_ARGS to every package of this repository
       # those listings print and to the go.work the build reads, so a package the legion binary
@@ -492,7 +490,7 @@ jobs:
       # drifts with every edit of the cited file, and a rename anywhere in the repository can
       # break a name, so this job, which every change runs, holds them
       # (.github/ci-notes/ci.md#a-citation-names-a-symbol-never-a-line).
-      # After the install and setup-go: the check reads each cited TypeScript and JavaScript
+      # After the install and setup-bazel: the check reads each cited TypeScript and JavaScript
       # file through the typescript package under node_modules, with Bun, and each cited Go file
       # through go/scanner, with go run. The check runs as a plain step after every pooled command
       # is queued, so it runs while the pool works.
@@ -581,6 +579,9 @@ jobs:
           BASE: ${{ fromJSON(inputs.ci-ok-changes).outputs.base }}
         run: HARNESS_POOL_DIR="$RUNNER_TEMP/harness-pool/quality" .github/scripts/harness-pool.sh start --minutes 15 quality-report bash -c 'tools/quality/cmd/quality/quality report --repo "$RUNNER_TEMP/quality-head" ${BASE:+--base "$BASE"} --out "$RUNNER_TEMP/quality" --summary "$GITHUB_STEP_SUMMARY" --job-timeout "${JOB_TIMEOUT_MINUTES}m"'
 
+      # check-image-trigger-paths.sh queries Bazel for each gated image build's image target. Each
+      # step from here to the waits runs bazel, which one Bazel server runs one command at a time,
+      # so they run one after another while the pools work.
       - name: Check image triggers cover every image input
         run: .github/scripts/check-image-trigger-paths.sh
 

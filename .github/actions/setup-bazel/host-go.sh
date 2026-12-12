@@ -36,9 +36,11 @@ want=$(sed -n 's/^toolchain go\([0-9][0-9.a-z]*\)$/\1/p' "$work")
 unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
 query=$(bazel cquery --config=ci --output=files @rules_go//go/tools/go_bin_runner:go_bin_for_host) ||
   fail "bazel cquery of @rules_go//go/tools/go_bin_runner:go_bin_for_host failed (its output is above)"
+[ -n "$query" ] ||
+  fail "bazel cquery of @rules_go//go/tools/go_bin_runner:go_bin_for_host named no file, not the one go of Bazel's Go SDK"
 mapfile -t files <<<"$query"
 named=$(printf "'%s', " "${files[@]}")
-[ "${#files[@]}" -eq 1 ] && [ -n "${files[0]}" ] ||
+[ "${#files[@]}" -eq 1 ] ||
   fail "bazel cquery of @rules_go//go/tools/go_bin_runner:go_bin_for_host named ${#files[@]} files (${named%, }), not the one go of Bazel's Go SDK"
 output_base=$(bazel info --config=ci output_base) || fail "bazel info output_base failed (its output is above)"
 go="$output_base/${files[0]}"

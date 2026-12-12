@@ -27,9 +27,10 @@ The boundary step, the quality report's build and the report's worktree step com
 report runs in a second pool of its own (`$RUNNER_TEMP/harness-pool/quality`, `--minutes 15`) with
 its own `continue-on-error` wait after the job pool's wait, so it overlaps the required checks
 without entering their verdict.
-The steps that ask Bazel about the tree come last: setup-bazel, the image trigger check, the
-inventory cases of `.github/scripts/ci-bazel-jobs.test.sh`, the Gazelle diff and
-`bazel/test-inventory.sh`.
+The steps that ask Bazel about the tree come last: the image trigger check, the inventory cases of
+`.github/scripts/ci-bazel-jobs.test.sh`, the Gazelle diff and `bazel/test-inventory.sh`.
+setup-bazel runs earlier, before the four commands that run `go` are queued, since its Go SDK is
+their host go.
 One Bazel server runs one command at a time, and a second command waits for the first, so a
 pooled Bazel command would run no sooner than a plain step does; as plain steps after every pooled
 command is queued, they run one after another while both pools work.

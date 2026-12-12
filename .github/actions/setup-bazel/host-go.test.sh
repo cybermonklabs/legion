@@ -117,10 +117,10 @@ check "it fails" "$(is "$status" 1)"
 check "naming the SDK's version and go.work's" "$(contains "$out" "^::error::setup-bazel host-go: Bazel's Go SDK at $dir/base/$SDK_PATH is go1.26.7, and go.work names go1.27.3$")"
 check "and writes nothing for the job" "$(is "$(cat "$dir/env" "$dir/path" "$dir/output")" '')"
 
-echo "case: a query that names no file fails, naming the count"
+echo "case: a query that names no file fails, saying it named none"
 run none "$GOWORK" STUB_FILES=
 check "it fails" "$(is "$status" 1)"
-check "naming no file" "$(contains "$out" "named 1 files (''), not the one go of Bazel's Go SDK$")"
+check "naming no file" "$(contains "$out" "^::error::setup-bazel host-go: bazel cquery of @rules_go//go/tools/go_bin_runner:go_bin_for_host named no file, not the one go of Bazel's Go SDK$")"
 
 echo "case: a query that names two files fails, naming both"
 run two "$GOWORK" STUB_FILES=$'external/a/bin/go\nexternal/b/bin/go'

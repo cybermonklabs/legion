@@ -46,8 +46,8 @@ name: CI job text-checks
 # (.github/ci-notes/ci-job-text-checks.md#why-no-step-of-the-job-runs-in-the-harness-pool).
 #
 # setup-bazel restores the repository cache ci-caches.yaml's bazel-repository job fills and the disk
-# cache its bazel job fills for this job's units (bazel/cache-fill.sh), and setup-go caches nothing
-# (`cache: false`), as in every job of ci.yaml.
+# cache its bazel job fills for this job's units (bazel/cache-fill.sh), and its host go, the Go SDK
+# Bazel fetches for go.work's version, brings no Go cache.
 #
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -118,6 +118,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # All three modules pin the same Go in their go.mod, go.work's version, so one host go serves
+      # the three directories below.
       # why: .github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk
       - id: setup-go
         name: Set up Bazel

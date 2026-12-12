@@ -256,9 +256,7 @@ jobs:
         run: python3 -m unittest -v pg_test stream_test measure_test quality_set_test quality_run_test quality_score_test quality_judge_test quality_outcome_test quality_gate_test quality_candidates_test dispatch_read_test
         working-directory: scripts/search-measure
 
-      # Bazel for the selector harnesses below (the replacement selector and the shared workflow and
-      # cache rules, run whole; this setup executes no deferred Bazel port), and its Go SDK as the
-      # host go every harness from here on builds its native fixtures with.
+      # Native fixture builds use this Go toolchain.
       # why: .github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk
       - id: setup-go
         name: Set up Bazel for the selector harnesses
@@ -290,6 +288,8 @@ jobs:
       - name: Check that every checksum a download in the root or the envoy workspace needs is committed
         run: .github/scripts/check-go-work-sum.sh
 
+      # These regression suites test the replacement selector and shared workflow/cache rules.
+      # They run whole; the Bazel setup above does not execute any deferred Bazel port.
       - name: Test the workflow rules
         run: .github/scripts/harness-pool.sh start .github/scripts/ci-workflow-rules.test.sh .github/scripts/ci-workflow-rules.test.sh
       - name: Test fetching main's history

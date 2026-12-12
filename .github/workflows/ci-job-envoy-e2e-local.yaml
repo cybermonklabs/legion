@@ -150,9 +150,10 @@ jobs:
           restore-keys: ${{ format('go-envoy-{0}-{1}-', runner.os, runner.arch) }}
       # Every scenario of the proof (INFRA-261): reread, interrupt (stop and restart),
       # recreate-live (both shapes) and refuse (//packages/envoy/scripts:e2e_refill). The script
-      # needs curl, flock, go, jq and setsid, which the runner image carries and setup-go adds. Each
-      # scenario's listener and NATS logs, polls and judge commands, less the binaries the script
-      # built, are the target's undeclared outputs, which this step uploads beside its BEP file.
+      # needs curl, flock, go, jq and setsid, which the runner image carries and setup-bazel's host
+      # go adds. Each scenario's listener and NATS logs, polls and judge commands, less the
+      # binaries the script built, are the target's undeclared outputs, which this step uploads
+      # beside its BEP file.
       - name: Refill live proof
         uses: ./.github/actions/bazel-test
         with:
