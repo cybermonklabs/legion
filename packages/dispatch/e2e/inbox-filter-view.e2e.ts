@@ -586,9 +586,7 @@ test("c-nothing-lost: the census reaches Done's row, pane, drawer, keyboard, sel
     await page.setViewportSize(size);
     await expect(inboxRow(page, seed.open)).toBeVisible();
     await openAnsweredByYou(page);
-    await expect(
-      page.getByRole("heading", { exact: true, name: "Answered by you" })
-    ).toBeVisible();
+    await expect(page.getByRole("heading", { exact: true, name: "Answered by you" })).toBeVisible();
     await page
       .locator(`[data-answer-row="${seed.answered}"]`)
       .getByRole("button", { exact: true, name: "Change answer" })
