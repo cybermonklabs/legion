@@ -62,7 +62,7 @@ type AttemptRun struct {
 // on that head, or neutral, so it ran and proved nothing. The listener puts both in that group, by
 // the one table of conclusion classes, where a listener of an earlier release put a neutral run in
 // passed; GitHubConclusion tells the two apart. Every decision takes a skipped run exactly as a
-// succeeded one (dispatch://INFRA-4135 R2): neither makes its name red, each is a run on the head
+// succeeded one: neither makes its name red, each is a run on the head
 // GitHub reported it on, and each makes its name green there (classify.GreenContexts), since
 // GitHub's branch protection takes a skipped or neutral required check as passing. Only the texts
 // the roles read name it differently, so no role is told that a check which never ran, or proved
