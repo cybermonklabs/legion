@@ -21,13 +21,10 @@
 -- such row for each retry, for as long as the family lives. With active in the key those rows fall
 -- outside the range, so a family's retries add nothing to the check.
 --
--- The index is not partial on active, because the planner reads the selectivity of an indexed
--- expression only from the statistics of a non-partial index. Measured: partial on active, the
--- generic plan estimated a third of a family's rows for the range and read the family through
--- oauth_refresh_tokens_request instead, 1,209,324 shared blocks for one call of 1,000 candidates
--- of a 10,000-row family. Without the predicate the planner reads the expression's statistics and
--- chooses this index under the custom and the generic plan. The key keeps the inactive rows, a
--- revoked family's and the ended branches, out of the range as the predicate would.
+-- The index is not partial on active, because it replaces oauth_refresh_tokens_request for every
+-- read by request_id, and RevokeRefreshToken's read of a family's credential reads its inactive
+-- rows too. The key keeps the inactive rows, a revoked family's and the ended branches, out of the
+-- family check's range as a predicate would.
 --
 -- With families whose client retried a refresh at every tenth rotation, as RotateRefreshToken
 -- leaves them (9 ended branches in a 100-row family, 999 in the 10,000-row one), and the same
@@ -35,8 +32,23 @@
 -- of 100 and 10,000 rows with the index keyed on request_id and the grace alone, and 3,210 and
 -- 3,209 with active in the key, under the custom and the generic plan alike.
 --
--- oauth_refresh_tokens_request stays: a migration that drops an index waits a release, since the
--- previous release can still be serving the same database (packages/envoy/AGENTS.md).
+-- The migration drops oauth_refresh_tokens_request (0016_oauth_machine_login.up.sql), which keys
+-- request_id alone. This index leads with request_id and holds every row, so it serves every read
+-- that one served: RotateRefreshToken's and RevokeRefreshToken's reads of a family. Left in place,
+-- the old index competes for the family check: where families of one row far outnumber the large
+-- ones, the planner prices a family's probe at about one row through either index and takes the
+-- narrower old one, which reads every row of the family. Measured with 50,000 families of one row
+-- beside eleven of 100 rows and one of 10,000, all as rotation leaves them: 1,209,324 shared blocks
+-- for one call over 1,000 candidates of the 10,000-row family with both indexes, and 4,324 with the
+-- old one dropped, under the custom and the generic plan alike. With it dropped, the plan also
+-- needs none of this index's expression statistics, which no ANALYZE has gathered when the
+-- migration commits: on a table analyzed before the index existed, both plans read this index at
+-- once.
+--
+-- The drop does not wait a release. A migration must leave the release before it able to read and
+-- write the schema (packages/envoy/cmd/dispatch/README.md, "Database migrations"), and that release
+-- still can: no statement names oauth_refresh_tokens_request, no on conflict infers it, and the
+-- previous release's reads by request_id read this index's leading key instead.
 --
 -- Plain create index, which holds off writes to oauth_refresh_tokens (inserts, updates and
 -- deletes) while it builds: the runner applies every pending migration in one transaction, where
@@ -50,10 +62,10 @@
 -- squawk-ignore require-concurrent-index-creation
 create index if not exists oauth_refresh_tokens_redeemable on oauth_refresh_tokens (request_id, active, coalesce(grace_until, 'infinity'::timestamptz));
 --
--- CREATE INDEX gathers no statistics of the indexed expression; only ANALYZE does, and until it
--- has, the planner prices the range at a third of a family's rows as it does for a partial index,
--- and keeps reading each family through oauth_refresh_tokens_request. So the migration analyzes the
--- table itself rather than leaving the sweep on the old index until an autovacuum next analyzes it.
--- ANALYZE takes no lock that holds off writes, but it runs in the migration's transaction after the
--- create index, whose SHARE lock does, so writes also wait out the sampling of the table.
-analyze oauth_refresh_tokens;
+-- DROP INDEX takes an ACCESS EXCLUSIVE lock on oauth_refresh_tokens, which holds off reads as well
+-- as writes, until the migration transaction commits; it is this migration's last statement, so
+-- the lock is held for the drop and the commit. Before it is granted it waits for the statements
+-- already using the table, under the runner's lock_timeout, and a timeout fails the broker's start.
+-- CONCURRENTLY is refused here for the reason it is refused for the build above.
+-- squawk-ignore require-concurrent-index-deletion
+drop index if exists oauth_refresh_tokens_request;

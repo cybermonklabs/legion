@@ -893,6 +893,16 @@ func (s *Store) DeleteRefreshTokenSession(ctx context.Context, signature string)
 	return nil
 }
 
+// The statements that read a refresh token family by its request_id outside the sweep:
+// RotateRefreshToken's end of an earlier branch, and RevokeRefreshToken's read of the family's
+// credentials and its revoke of the family. 0061's oauth_refresh_tokens_redeemable leads with
+// request_id and holds every row, inactive ones included, so it serves each of them.
+const (
+	refreshFamilyEndOtherBranches = `update oauth_refresh_tokens set active = false where request_id = $1 and signature <> $2 and active`
+	refreshFamilyCredentials      = `select distinct credential_id::text from oauth_refresh_tokens where request_id = $1 and credential_id is not null`
+	refreshFamilyRevoke           = `update oauth_refresh_tokens set active = false where request_id = $1 and active`
+)
+
 // RotateRefreshToken starts the redeemed refresh token's grace (refreshGrace from its first
 // rotation; a retry within it does not extend it) and revokes the request's access tokens. A
 // token redeemed again within its grace (a client retrying a refresh whose answer it lost) ends
@@ -906,7 +916,7 @@ func (s *Store) RotateRefreshToken(ctx context.Context, requestID string, signat
 		return fmt.Errorf("rotate refresh token: %w", err)
 	}
 	if again {
-		if _, err := s.db(ctx).Exec(ctx, `update oauth_refresh_tokens set active = false where request_id = $1 and signature <> $2 and active`, requestID, signature); err != nil {
+		if _, err := s.db(ctx).Exec(ctx, refreshFamilyEndOtherBranches, requestID, signature); err != nil {
 			return fmt.Errorf("end the earlier redemption's branch: %w", err)
 		}
 	}
@@ -938,7 +948,7 @@ func (s *Store) RevokeRefreshToken(ctx context.Context, requestID string) error 
 	if s.Reused == nil {
 		return errors.New("oauthstore: a reused refresh token's credential has no Reused step to end it")
 	}
-	rows, err := state.tx.Query(ctx, `select distinct credential_id::text from oauth_refresh_tokens where request_id = $1 and credential_id is not null`, requestID)
+	rows, err := state.tx.Query(ctx, refreshFamilyCredentials, requestID)
 	if err != nil {
 		return fmt.Errorf("read a reused family's credential: %w", err)
 	}
@@ -951,7 +961,7 @@ func (s *Store) RevokeRefreshToken(ctx context.Context, requestID string) error 
 			return fmt.Errorf("end a reused family's credential: %w", err)
 		}
 	}
-	if _, err := state.tx.Exec(ctx, `update oauth_refresh_tokens set active = false where request_id = $1 and active`, requestID); err != nil {
+	if _, err := state.tx.Exec(ctx, refreshFamilyRevoke, requestID); err != nil {
 		return fmt.Errorf("revoke refresh tokens: %w", err)
 	}
 	return nil
