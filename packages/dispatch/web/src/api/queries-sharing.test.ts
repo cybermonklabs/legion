@@ -297,7 +297,10 @@ test("Open's count is the total of a one-row page of the open listing", async ()
         params.get("offset") !== "0"
       )
         return Response.json(
-          { code: "INVALID_PAGINATION", error: "Request the first one-row page of open CORE issues." },
+          {
+            code: "INVALID_PAGINATION",
+            error: "Request the first one-row page of open CORE issues.",
+          },
           { status: 400 }
         );
       return Response.json({

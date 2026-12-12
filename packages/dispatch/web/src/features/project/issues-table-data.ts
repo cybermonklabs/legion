@@ -288,8 +288,7 @@ export function useProjectTableItems(
     // Only a pager step within the same window keeps a placeholder. An hourly step takes both
     // its rows and their facts from the disabled observers until the new reads have answered.
     placeholderData: (previous, previousQuery) =>
-      previousQuery !== undefined &&
-      sameDoneWindow(previousQuery.queryKey, pageRead.queryKey)
+      previousQuery !== undefined && sameDoneWindow(previousQuery.queryKey, pageRead.queryKey)
         ? previous
         : undefined,
     enabled: paged,

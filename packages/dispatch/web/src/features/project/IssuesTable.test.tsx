@@ -84,6 +84,7 @@ function issue(key: string, overrides: Partial<IssueSummary> = {}): IssueSummary
     labels: [],
     parent: null,
     blocked_by: [],
+    needs: [],
     assignee: null,
     claim: null,
     components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
@@ -4630,12 +4631,10 @@ test("a listing table holds the Closed clock of its rows through selection and m
       closed_at: "2026-11-17T11:30:00Z",
     }),
   ];
-  const { client } = table(
-    rows,
-    "?w.status=done&w.f.closed=7d",
-    undefined,
-    { listing: { advances: "PRI-7" }, stateKey: "w" }
-  );
+  const { client } = table(rows, "?w.status=done&w.f.closed=7d", undefined, {
+    listing: { advances: "PRI-7" },
+    stateKey: "w",
+  });
   await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
   expect(listedKeys()).toEqual(["CORE-1", "CORE-2"]);
   expect(await headerOptions(user, "Priority")).toEqual(["P1, 1 issue", "P2, 1 issue"]);

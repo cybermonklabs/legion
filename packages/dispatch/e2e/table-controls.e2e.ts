@@ -114,12 +114,7 @@ import {
   readingView,
   readingViewOf,
 } from "./inbox-pane";
-import {
-  holdReadMarks,
-  seedAgentThread,
-  seedCommentThread,
-  THREAD_SESSION,
-} from "./inbox-threads";
+import { holdReadMarks, seedAgentThread, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import {
   bandHeadings,
   bandLabel,

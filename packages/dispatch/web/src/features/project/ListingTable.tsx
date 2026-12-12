@@ -149,8 +149,7 @@ export function ListingTable({
   const loadingRest = paged && loaded && !issues.allIn;
   const rowsIn = issues.data?.length ?? 0;
   const waitingForRows =
-    loadingRest &&
-    (flags.needsYou || flags.unread || !viewAnsweredByRead(view, wholeIn, rowsIn));
+    loadingRest && (flags.needsYou || flags.unread || !viewAnsweredByRead(view, wholeIn, rowsIn));
   const closedIn = !closed || wholeIn;
   const state = useIssueTable({
     actions,
