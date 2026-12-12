@@ -564,14 +564,14 @@ func readsAsBlock(block *pmdoc.SyntaxNode, content string) (bool, error) {
 		}
 		return false, nil
 	}
-	return sameShape(block.Children, tree.Children), nil
+	return sameNodeTypes(block.Children, tree.Children), nil
 }
 
-// sameShape reports whether two lists of syntax nodes are of the same types, in the same order,
-// each holding a list of the same shape.
-func sameShape(a, b []pmdoc.SyntaxNode) bool {
+// sameNodeTypes reports whether two lists of syntax nodes are of the same types, in the same
+// order, each holding a list of the same types.
+func sameNodeTypes(a, b []pmdoc.SyntaxNode) bool {
 	return slices.EqualFunc(a, b, func(x, y pmdoc.SyntaxNode) bool {
-		return x.Type == y.Type && sameShape(x.Children, y.Children)
+		return x.Type == y.Type && sameNodeTypes(x.Children, y.Children)
 	})
 }
 
