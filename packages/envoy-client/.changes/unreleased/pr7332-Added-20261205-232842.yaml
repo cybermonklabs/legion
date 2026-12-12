@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  dispatch steps prints the role profile of each run's agent launch, as profile <profile> after
+  the models that answered it, where the record names one; a run whose record names none prints
+  nothing of it.
+time: 2026-12-05T23:28:42Z
+custom:
+  Issue: pr7332
