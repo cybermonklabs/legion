@@ -1680,6 +1680,18 @@ function ledgerOf(runDir: string, session: string): LedgerLine[] {
 }
 /** The ledger's name of a `dispatch` command's tool. */
 const toolOf = (call: DispatchCall) => `dispatch_${call.command.replace(/[- ]/g, "_")}`;
+/** Each `dispatch` command of a transcript's tool calls, in order (operations): its name as the
+ * scorer reads it, the ledger's name of its tool (toolOf), and the refusal the call's result shows
+ * for it, or undefined where the result shows none. */
+export function dispatchOperations(
+  entries: SessionEntry[]
+): { command: string; tool: string; refusal: string | undefined }[] {
+  return operations(entries).flatMap((operation) => {
+    if (operation.kind !== "dispatch") return [];
+    const { call, refusal } = operation;
+    return [{ command: call.command, tool: toolOf(call), refusal }];
+  });
+}
 /** refusals: one block per refused call that no later call fixed from its refusal alone.
  * - The refusals: each ledger line with an `error`, and each refusal a call's output shows
  *   (operationsOf) that no ledger line belongs to, which is a refusal the CLI printed and did not
