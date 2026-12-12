@@ -20,7 +20,7 @@ import (
 // require_loopback_dsn in scripts/e2e/lib/loopback-dsn.sh says what the shell reads before a live
 // proof starts. Those are the two places the frames of a live proof are written.
 //
-// The check rests on pgx reading these DSNs as libpq does. pgx v5.11.0's own pgconn/parse_url.go
+// The check rests on pgx reading these DSNs as libpq does. pgx v5.13.0's own pgconn/parse_url.go
 // is written to match libpq's URI parser and says so in its first comment. That comment also
 // lists the differences pgx makes on purpose, and the cases below meet one: pgx takes a query
 // parameter libpq does not know, where libpq refuses the whole string. Why nothing watches that

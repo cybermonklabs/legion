@@ -853,13 +853,14 @@ type graphExcerptRead struct {
 // so an answer without the trees header is the bytes model.GraphEdge writes, and one with it
 // differs only by the `text_tree` inside each excerpt.
 type graphEdgeRead struct {
-	Kind      string            `json:"kind"`
-	Direction string            `json:"direction"`
-	Node      graphNodeRead     `json:"node"`
-	Block     *graphNodeRead    `json:"block,omitempty"`
-	Excerpt   *graphExcerptRead `json:"excerpt,omitempty"`
-	CreatedAt time.Time         `json:"created_at"`
-	SourceSeq *int64            `json:"source_seq"`
+	Kind           string            `json:"kind"`
+	DependencyKind string            `json:"dependency_kind,omitempty" enum:"build,runtime"`
+	Direction      string            `json:"direction"`
+	Node           graphNodeRead     `json:"node"`
+	Block          *graphNodeRead    `json:"block,omitempty"`
+	Excerpt        *graphExcerptRead `json:"excerpt,omitempty"`
+	CreatedAt      time.Time         `json:"created_at"`
+	SourceSeq      *int64            `json:"source_seq"`
 }
 
 // graphEdgeReads is a read's edges shaped for the dashboard, an absent list staying absent, each
@@ -883,7 +884,7 @@ func graphEdgeReads(edges []model.GraphEdge, trees bool, excerpts map[int]blockT
 		for index := range edges {
 			edge, read := &edges[index], &reads[index]
 			*read = graphEdgeRead{
-				Kind: edge.Kind, Direction: edge.Direction,
+				Kind: edge.Kind, DependencyKind: edge.DependencyKind, Direction: edge.Direction,
 				CreatedAt: edge.CreatedAt, SourceSeq: edge.SourceSeq,
 			}
 			shapeNodeRead(&read.Node, edge.Node, reader)

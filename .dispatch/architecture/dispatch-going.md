@@ -1,7 +1,7 @@
 ---
 title: Dispatch Going answers
 parent: dispatch-server
-depends_on: [dispatch-issues, dispatch-documents, dispatch-search]
+depends_on: {dispatch-issues: build, dispatch-documents: build, dispatch-search: build}
 paths:
   - packages/envoy/going
   - packages/envoy/internal/contracts/dispatch_tool*.go

@@ -85,6 +85,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [verification-results.sh](docs/verification-results.md)
 
+## [architecture-kinds.sh](docs/architecture-kinds.md)
+
 ## [typed-block-parity.sh](docs/typed-block-parity.md)
 
 ## [child-adoption.sh](docs/child-adoption.md)
