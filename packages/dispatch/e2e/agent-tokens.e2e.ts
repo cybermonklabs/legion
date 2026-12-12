@@ -11,6 +11,7 @@ import {
 import { inlineWarningText } from "../web/src/theme/classes";
 import { baseUrl, createIssue, createProject, e2eAgentToken, getIssue, userHeaders } from "./api";
 import { type CliRun, runDispatch } from "./dispatch-cli";
+import { answerTo, keyedWrite } from "./keyed-writes";
 import { expect, type Locator, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
@@ -219,6 +220,104 @@ test("read-only tokens made in Settings list their scopes, read whoami, and are 
   }
 });
 
+// This row carries no `@pr` tag: the pull-request lane's real-stack share is at its cap
+// (`realStackBudget`, e2e/__tests__/pull-request-lane.test.ts), so the full lane runs it.
+test("Settings mints Create issues and saves its removal and addition on a token", async ({
+  page,
+}) => {
+  const label = "Issue filer";
+  const path = "/api/v1/me/agent-tokens";
+  const withCreation = ["person", "approve", "issue-create"];
+  const withoutCreation = ["person", "approve"];
+  /** The one token Dispatch lists for alice after a save: it is labelled `label`, holds `scopes`
+   *  and keeps the minted expiry. Answers its id. */
+  const savedScopes = async (scopes: readonly string[], expiresAt: string): Promise<string> => {
+    const tokens = await aliceTokens();
+    expect(tokens.length, "the saved token list holds one token").toBe(1);
+    const [saved] = tokens;
+    if (saved === undefined) throw new Error("the saved token is missing from the list");
+    expect(saved.name, "the saved token's label").toBe(label);
+    expect(saved.scopes, "the token list's saved scopes").toEqual([...scopes]);
+    expect(saved.expires_at, "scope changes keep the token's expiry").toBe(expiresAt);
+    return saved.id;
+  };
+
+  await page.goto("/settings");
+  await expect(page.getByText("No agent tokens yet.")).toBeVisible();
+  const newToken = await openNewToken(page);
+  const newChoice = newToken.getByRole("checkbox", {
+    exact: true,
+    name: "Create issues (new token)",
+  });
+  // A build before Create issues has no such box in the New token dialog, so it fails here.
+  await expect(
+    newChoice,
+    'the New token dialog has a "Create issues (new token)" box'
+  ).toBeVisible();
+  await expect(newChoice).not.toBeChecked();
+  await newChoice.check();
+  await expect(newChoice).toBeChecked();
+  await expect(newToken.getByRole("radio", { name: "90 days" })).toBeChecked();
+  const minting = answerTo(page, "POST", path);
+  const made = await makeToken(page, label);
+  const minted = await minting;
+  expect(minted.status(), "POST /api/v1/me/agent-tokens").toBe(201);
+  expect(keyedWrite(minted.request()).input).toEqual({
+    expires_at: new Date(made.expires_at).toISOString(),
+    name: label,
+    scopes: withCreation,
+  });
+  const lived = Date.parse(made.expires_at) - Date.parse(made.created_at);
+  expect(
+    Math.abs(lived - 90 * DAY_MS),
+    `expires_at ${made.expires_at} against created_at ${made.created_at}`
+  ).toBeLessThan(60_000);
+  const id = await savedScopes(withCreation, made.expires_at);
+  expect(id, "the token list holds the minted token").toBe(made.id);
+  await openNewToken(page);
+  await expect(newChoice).not.toBeChecked();
+  await newToken.getByRole("button", { name: "Cancel" }).click();
+  await expect(newToken).toHaveCount(0);
+
+  const edit = page.getByRole("dialog", { name: `Edit ${label}` });
+  const choice = edit.getByRole("checkbox", {
+    exact: true,
+    name: `Create issues (${label})`,
+  });
+  for (const [checked, scopes] of [
+    [false, withoutCreation],
+    [true, withCreation],
+  ] as const) {
+    await page.getByRole("button", { exact: true, name: `Edit ${label}` }).click();
+    await expect(edit).toBeVisible();
+    await expect(choice).toBeChecked({ checked: !checked });
+    await choice.setChecked(checked);
+    await expect(choice).toBeChecked({ checked });
+    const saving = answerTo(page, "PATCH", `${path}/${id}`);
+    await edit.getByRole("button", { name: "Save" }).click();
+    const saved = await saving;
+    expect(saved.status(), "PATCH the token's scopes").toBe(200);
+    expect(keyedWrite(saved.request()).input).toEqual({ scopes });
+    await expect(edit).toHaveCount(0);
+    expect(
+      await savedScopes(scopes, made.expires_at),
+      "the scope change keeps the same token"
+    ).toBe(id);
+    await expect(
+      page.getByRole("list", { exact: true, name: `Scopes of ${label}` }).getByRole("listitem")
+    ).toHaveText(
+      checked ? ["Act as you", "Approve", "Create issues"] : ["Act as you", "Approve"]
+    );
+  }
+  await page.reload();
+  expect(await savedScopes(withCreation, made.expires_at), "reload keeps the same token").toBe(id);
+  await page.getByRole("button", { exact: true, name: `Edit ${label}` }).click();
+  await expect(edit).toBeVisible();
+  await expect(choice).toBeChecked();
+  await edit.getByRole("button", { name: "Cancel" }).click();
+  await expect(edit).toHaveCount(0);
+});
+
 /** The `--priority` row of a command's help: the flag's own line and the lines of its
  *  description under it, up to the next flag. */
 function priorityRow(help: string): string {
@@ -371,7 +470,7 @@ test("Settings gives p0 only where its box is ticked, and the command sets P0 on
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** Mints a personal token for alice through the API, as a script would: `fields` are the mint's
- *  own, and a mint that names no scopes holds every scope but p0. */
+ *  own, and a mint that names no scopes holds person and approve. */
 async function mintAsAlice(fields: CreateAgentTokenInput): Promise<CreatedAgentToken> {
   const response = await fetch(new URL("/api/v1/me/agent-tokens", baseUrl), {
     body: JSON.stringify(fields),
@@ -536,7 +635,7 @@ async function mintExpiryNoticeTokens(shortLivedMs: number) {
   const longName = await mintAsAlice({ name: hundred });
   const everyScope = await mintAsAlice({
     name: "Every scope",
-    scopes: ["person", "approve", "p0"],
+    scopes: ["person", "approve", "p0", "issue-create"],
   });
   return { everyScope, eightDays, hundred, longName, revoked, shortLived, sixDays };
 }
@@ -662,14 +761,19 @@ test("c-c-expiry-notice: at 1440 px each token is a card in main's column and on
   };
   await expectOneLineEach(["Six days left", "Eight days left", tokens.hundred, "Every scope"]);
 
-  // The every-scope token's three labels stand on its line, with no description beside them.
+  // All of the every-scope token's labels stand on its line, with no description beside them.
   const labels = tokenRow(page, "Every scope").getByRole("list", {
     exact: true,
     name: "Scopes of Every scope",
   });
-  await expect(labels.getByRole("listitem")).toHaveText(["Act as you", "Approve", "Set P0"]);
+  await expect(labels.getByRole("listitem")).toHaveText([
+    "Act as you",
+    "Approve",
+    "Set P0",
+    "Create issues",
+  ]);
   const cell = await labels.locator("xpath=ancestor::td[1]").boundingBox();
-  // The assertion above waited for all three labels, so this read holds every one.
+  // The assertion above waited for every label, so this read holds every one.
   for (const label of await labels.getByRole("listitem").all()) {
     const each = await label.boundingBox();
     expect(
@@ -830,7 +934,7 @@ test("c-c-expiry-notice: at 390 px the page does not scroll sideways and each to
     await expect(card).toHaveCount(1);
     expect(await linesOf(card), `the lines of ${name}'s card`).toBeLessThanOrEqual(3);
   }
-  // The every-scope card's second line, its prefix and its three labels, is the widest: it stands
+  // The every-scope card's second line, its prefix and all its labels, is the widest: it stands
   // inside the card's padding, cut nowhere. The widths are kept beside the run's other output.
   const widths = await tokenCard(page, "Every scope").evaluate((card) => {
     const line = card.children[1] as HTMLElement;
@@ -1058,10 +1162,10 @@ test("c-c-token-layout (2): in a 1,072 px Settings column each token is one line
 // The Settings column at 1,072 px, as in (2), with tokens whose table is wider than that: three
 // hold every scope, two of them named with 40 characters, a fourth expires in 6 days, and the
 // page's clock stands 10 minutes after their making and their use, so Created and Last used read
-// "10 minutes ago". Their table needs 1,124 px in the pod's font (DejaVu Sans, measured on the
-// built page), so each token is a card, and each 40-character name stands whole on its card. A
-// switch at a fixed width below that need, 1,060 px, draws the table here, whose Name column cuts
-// both names, so the names' check fails.
+// "10 minutes ago". Their table cannot hold all the scope labels and names at 1,072 px, so each
+// token is a card, and each 40-character name stands whole on its card. A switch at a fixed
+// width below that need, 1,060 px, draws the table here, whose Name column cuts both names, so
+// the names' check fails.
 test("c-c-token-layout (2b): in a 1,072 px Settings column that cannot hold these tokens' table, each token is a card and each 40-character name stands whole", async ({
   page,
 }, testInfo) => {
@@ -1070,7 +1174,7 @@ test("c-c-token-layout (2b): in a 1,072 px Settings column that cannot hold thes
   for (const name of forties) expect(name).toHaveLength(40);
   const minted: CreatedAgentToken[] = [];
   for (const name of [...forties, "ci-runner deploy bot"]) {
-    minted.push(await mintAsAlice({ name, scopes: ["person", "approve", "p0"] }));
+    minted.push(await mintAsAlice({ name, scopes: ["person", "approve", "p0", "issue-create"] }));
   }
   minted.push(
     await mintAsAlice({ expires_at: new Date(now + 6 * DAY_MS).toISOString(), name: "laptop" })
@@ -1269,7 +1373,7 @@ test("c-c-token-layout (5): after Create token, Tab and Enter alone copy the mad
 test("c-c-token-layout (6): at main's 896 px column a 6-day token's card writes its days left in full", async ({
   page,
 }, testInfo) => {
-  await mintAsAlice({ name: NAME_40, scopes: ["person", "approve", "p0"] });
+  await mintAsAlice({ name: NAME_40, scopes: ["person", "approve", "p0", "issue-create"] });
   await mintAsAlice({
     expires_at: new Date(Date.now() + 6 * DAY_MS).toISOString(),
     name: "Six days left",

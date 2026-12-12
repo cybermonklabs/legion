@@ -11,11 +11,11 @@ var _ = declareRow(func(s *server) routeRow {
 		Method: http.MethodPost, Pattern: "/me/agent-tokens", Auth: authAny, Versions: onlyV2,
 		CreatesCredential: true,
 		Description: "Mint a personal agent token: scopes is the set the new token holds, defaulting " +
-			"to every scope the caller's own credential holds but p0 and issue-create; a token holds p0 only where " +
-			"the body names it, and no mint gives issue-create. [] is a token that holds none. A blank name is 400 " +
+			"to the caller's own scopes except p0 and issue-create; a browser's default remains person and approve. " +
+			"A token holds p0 or issue-create only where the body names it, either may be held alone, and [] holds none. A blank name is 400 " +
 			"AGENT_TOKEN_INPUT. Read alone or with person mints a read-only token. An unknown scope, approve without " +
-			"person, or read with approve or p0 is 400 TOKEN_SCOPES_INPUT. Except for read, a scope the caller does not " +
-			"hold itself, p0 among them, is 403 OAUTH_SCOPE_REQUIRED. expires_at, an RFC 3339 time, is when the " +
+			"person, or read with approve, p0 or issue-create is 400 TOKEN_SCOPES_INPUT. Except for read, a scope the caller does not " +
+			"hold itself, including p0 and issue-create, is 403 OAUTH_SCOPE_REQUIRED. expires_at, an RFC 3339 time, is when the " +
 			"token stops working: after now and at most 366 days after it by the database's clock, and 400 " +
 			"AGENT_TOKEN_INPUT otherwise; with none the token expires 90 days after the mint, and from its expires_at " +
 			"on it is refused 401 TOKEN_EXPIRED. Answers 201 the " +

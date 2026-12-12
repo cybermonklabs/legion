@@ -21,6 +21,9 @@ go_test(
     ],
     embed = [":dispatch-readme-guard_lib"],
     # Its Git tests read the real checkout through testcheckout, outside the runfiles tree.
-    tags = ["no-sandbox"],  # keep
+    tags = [
+        "no-sandbox",
+        "x86_64",
+    ],  # keep
     deps = ["//packages/envoy/testcheckout"],
 )

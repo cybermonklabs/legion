@@ -334,6 +334,7 @@ LENS_INPUT 400 # #4193, invalid input to POST /api/v1/issues/{key}/lenses
 LENS_KIND_REQUIRED 400 # #4193, a lens invocation names a kind from the lens catalogue
 NEAR_COPY_CHECK_ID_INPUT 400 # #4103, record every answer of the near-copy gate
 NEAR_COPY_CHECK_NOT_FOUND 404 # #4103, record every answer of the near-copy gate
+NEEDS_INPUT 400 # #8958, invalid needs on an issue create or patch
 NEGATIVE_CONTROL_REQUIRED 400 # INFRA-1253, a passing before_merge result states its negative control
 NODE_GONE 409 # #4193, a gone node takes no further write
 NODE_NOT_PROPOSED 409 # #4193, only a proposed node may be settled

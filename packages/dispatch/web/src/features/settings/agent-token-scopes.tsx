@@ -9,6 +9,7 @@ import {
   ACT_AS_YOU,
   APPROVE,
   type DispatchScopeChoice,
+  ISSUE_CREATE,
   READ_ONLY,
   SET_P0,
 } from "./dispatch-scope-choices";
@@ -27,6 +28,7 @@ export const WRITING_SCOPES: readonly DispatchScopeChoice<WritingTokenScope>[] =
   ACT_AS_YOU,
   APPROVE,
   SET_P0,
+  ISSUE_CREATE,
 ];
 
 /** Every word the New token dialog offers, in the order it shows them (`DISPATCH_TOKEN_SCOPES`). */
@@ -34,22 +36,23 @@ export const MINT_SCOPES: readonly DispatchScopeChoice<DispatchTokenScope>[] = [
   ACT_AS_YOU,
   APPROVE,
   SET_P0,
+  ISSUE_CREATE,
   READ_ONLY,
 ];
 
-/** `offered` without Set P0: what the Edit and New token dialogs offer until Dispatch says the
- *  person at the browser holds `p0` (`offersP0` in `AgentTokensSection`). A build before p0 knows
- *  no such word, and a credential gives no scope it does not hold itself, so a box drawn before
- *  then would be a refusal waiting to happen. */
-function withoutSetP0<Id extends DispatchTokenScope>(
-  offered: readonly DispatchScopeChoice<Id>[]
+/** `offered` with Set P0 and Create issues drawn only once whoami says the caller holds their
+ *  scopes (`offersP0` and `offersIssueCreate` in `AgentTokensSection`): an older server cannot
+ *  grant a scope it does not name, and a credential gives no scope it does not hold itself. Held
+ *  scopes stay in the whole set `scopesAfterChoice` sends. */
+export function offeredScopes<Id extends DispatchTokenScope>(
+  offered: readonly DispatchScopeChoice<Id>[],
+  offersP0: boolean,
+  offersIssueCreate: boolean
 ): readonly DispatchScopeChoice<Id>[] {
-  return offered.filter(({ id }) => id !== "p0");
+  return offered.filter(
+    ({ id }) => (id !== "p0" || offersP0) && (id !== "issue-create" || offersIssueCreate)
+  );
 }
-
-export const WRITING_SCOPES_WITHOUT_P0 = withoutSetP0(WRITING_SCOPES);
-
-export const MINT_SCOPES_WITHOUT_P0 = withoutSetP0(MINT_SCOPES);
 
 /** What the New token dialog starts and resets to, matching Dispatch's current default mint:
  *  `person` and `approve`, independent of the scopes a writing token can hold. */
@@ -65,15 +68,11 @@ export function heldScopes(scopes: readonly string[] | null): DispatchTokenScope
 }
 
 /** The whole set after one box is ticked or cleared: the words `offered` draws, in its order, and
- *  after them each word of `held` it does not draw, kept as it is. The Edit dialog draws Set P0
- *  only once Dispatch says the person at the browser holds `p0`, so a change made there before
- *  then still sends the `p0` its token holds, and no change drops it in silence. No token holds
- *  `approve` without `person`, so ticking Approve ticks Act as you and clearing Act as you clears
- *  Approve, and leaves Set P0, which needs no other scope; and no token holds `read` beside
- *  `approve` or `p0`, since approving and setting P0 are writes, so ticking Read only clears both
- *  and ticking either clears Read only. The server refuses every such pair (400
- *  TOKEN_SCOPES_INPUT), and a form that offered one would be a refusal waiting to happen. No box
- *  is ever disabled for these rules: each press is taken, and the other boxes follow it. */
+ *  after them each word of `held` it does not draw, kept as it is. Until whoami names `p0` or
+ *  `issue-create`, the Edit dialog hides that box but keeps the scope when another box changes.
+ *  Ticking Approve ticks Act as you; clearing Act as you clears Approve but leaves the independent
+ *  Set P0 and Create issues scopes. Read only excludes Approve, Set P0 and Create issues in both
+ *  directions. No box is disabled for these rules: each press is taken, and the others follow it. */
 function scopesAfterChoice<Id extends DispatchTokenScope>(
   offered: readonly DispatchScopeChoice<Id>[],
   held: readonly Id[],
@@ -87,10 +86,11 @@ function scopesAfterChoice<Id extends DispatchTokenScope>(
       next.add("person");
       next.delete("read");
     }
-    if (scope === "p0") next.delete("read");
+    if (scope === "p0" || scope === "issue-create") next.delete("read");
     if (scope === "read") {
       next.delete("approve");
       next.delete("p0");
+      next.delete("issue-create");
     }
   } else {
     next.delete(scope);
@@ -179,6 +179,7 @@ export function ReadOnlyScopes({
  *  has its label here. */
 const SCOPE_LABELS: Readonly<Record<DispatchTokenScope, string>> = {
   approve: "Approve",
+  "issue-create": ISSUE_CREATE.label,
   p0: SET_P0.label,
   person: ACT_AS_YOU.label,
   read: READ_ONLY.label,
