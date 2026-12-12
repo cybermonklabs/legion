@@ -1,0 +1,3 @@
+# The root .gitignore's logs and *.log would drop the servers' own logs that the denial-log tests read.
+!captured/taps/logs/
+!captured/taps/logs/*.log
