@@ -355,6 +355,27 @@ _SHARDS = 6
     ]
 ]
 
+# Both complete nesting-layout specs, beside the regular shards, on four real-stack workers.
+step_test(
+    name = "e2e_layout",
+    timeout = "eternal",
+    command = [
+        "../../.github/scripts/dispatch-browser-layout-suite.sh",
+        "$${DISPATCH_E2E_PG_CONNECTIONS}",
+    ],
+    data = [
+        ":e2e_data",
+        "//.github/scripts:dispatch-browser-layout-suite.sh",
+        "//.github/scripts:dispatch-browser-samples.sh",
+    ],
+    directory = "packages/dispatch",
+    env_inherit = _CI_IDENTITY,
+    tags = [
+        "cpu:4",
+        "no-sandbox",
+    ],
+)
+
 # The multiprocess job (the full lane), against the harness's Postgres in Docker: the two-builds
 # rows with B serving the previous release's dashboard, which the job's steps before it build
 # under $RUNNER_TEMP/dispatch-previous, and the retention build its retention step found on

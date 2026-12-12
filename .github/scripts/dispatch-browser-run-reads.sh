@@ -294,11 +294,12 @@ case "$mode" in
     # outer job's name or not), so the caller is read as a whole segment. A segment that merely
     # starts with the caller's id is another caller's,
     # `dispatch-browser-pr` being no `dispatch-browser`. After the caller's segment, the rest of the
-    # name must be one of this workflow's nine reported jobs, with a complete anchored suffix.
+    # name must be one of this workflow's ten reported jobs, with a complete anchored suffix.
     # `merge-references` reads the pull-request lane's reference rows separately and is not one
     # of them: its legs are the shard legs, which the `shard-share` name already holds.
     #
     # `shard-share (3)` becomes `shard-3` and `alone-share (webkit-alone)` becomes `alone-webkit-alone`.
+    # The standalone `layout` job becomes the blob leg `layout`.
     # `binaries`, `dashboard`, `merge`, `multiprocess`, `embedder`, `ask-card` and `visual` are
     # this workflow's other seven jobs: they pass the name filter and get a null leg, so reading
     # one passes them over and reading three names them as holding no row. `binaries` and
@@ -323,11 +324,12 @@ case "$mode" in
         | select($segments[$at] == $caller) | $segments[$at + 1:] | join(" / ");
       [.[].jobs[]
         | first(.name | after_caller
-            | select(test("^(binaries|dashboard|multiprocess|embedder|ask-card|visual|merge|shard-share \\([0-9]+\\)|alone-share \\([^)]*\\))$")))
+            | select(test("^(binaries|dashboard|multiprocess|embedder|ask-card|visual|merge|layout|shard-share \\([0-9]+\\)|alone-share \\([^)]*\\))$")))
           as $job
         | {id, name, conclusion,
             leg: (($job | capture("^shard-share \\((?<n>[0-9]+)\\)$") | "shard-\(.n)")
               // ($job | capture("^alone-share \\((?<p>[^)]*)\\)$") | "alone-\(.p)")
+              // ($job | select(. == "layout"))
               // null)}]' "$pages" > "$out_file"
     ;;
   blobs-refused)

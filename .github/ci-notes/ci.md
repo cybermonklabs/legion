@@ -137,7 +137,7 @@ graph reach and measured placement are applied. Their display names distinguish 
 | `tooling-checks / tooling-checks` | `tooling-checks / tooling-checks-share` |
 
 Job IDs and artifact keys do not change.
-The browser readers normalize `shard-share (1)` to `shard-1` and `alone-share (webkit-alone)` to `alone-webkit-alone`.
+The browser readers normalize `shard-share (1)` to `shard-1`, `alone-share (webkit-alone)` to `alone-webkit-alone`, and the standalone `layout` job to `layout`.
 They match whole caller segments, including an outer approval caller, so sibling callers remain separate.
 Standalone jobs whose membership is fixed keep their display names.
 `envoy-go / envoy-go (leg N)` (N=1–5), `envoy-go-race-docs / envoy-go-race-docs (leg N)` (N=1–3), `test / test` and `dispatch-browser-pr / ask-card` keep their names as complete native fallbacks at the switch.
@@ -1055,6 +1055,7 @@ and the native ask-card unit, whose target is `//packages/dispatch:e2e_ask_card`
 Its modelled shard and embedder jobs still read their own unit selection.
 On a pull request, `.github/ci/pull-request-held-back.json` holds back `dispatch-browser`'s full
 `shard` producer while preserving fast siblings and `dispatch-browser-pr`'s PR lane.
+The full lane's `layout` producer has no pull-request measurement yet and is not held, so a pull request whose change Bazel reaches it runs it, as it runs the alone producer; it is held once its measured 90th percentile passes 10 minutes.
 In the merge queue, `dispatch-browser` runs the full lane and `dispatch-browser-pr` is skipped.
 
 ## Which lane a job runs in: the pull request or the merge queue
@@ -2180,9 +2181,10 @@ holds).
 Every browser row of the Dispatch suite, which .github/workflows/dispatch-browser.yaml
 holds: the binaries job that builds the Go commands the lanes run, the dashboard job that
 builds the SPA they serve, the shard legs, the three
-`-alone` projects a machine each, the two-process job, the fake-embedder job that runs on the
+`-alone` projects a machine each, the full lane's layout job, which runs the two complete
+nesting-layout specs beside the shards, the two-process job, the fake-embedder job that runs on the
 pull-request and full lanes, the ask-card job that runs on the pull-request lane alone, the
-containerised visual review, and the merge job that joins the shard and alone reports into one
+containerised visual review, and the merge job that joins the shard, alone and layout reports into one
 and posts its caller's ci-ok report, and beside it the pull-request lane's merge job for the
 reference rows. Two jobs of this file call it.
 
@@ -2235,11 +2237,11 @@ that job's last step, the ci-ok report.
 literal: dispatch-browser-pr `pull-request`, which runs chromium, iphone, stub and stub-phone over
 the `@pr` rows and then, in the same legs, Chromium over the reference rows' spec files
 (.github/ci-notes/ci.md#the-reference-rows-run-on-the-pull-request-lanes-legs); and
-dispatch-browser `full`, which runs every project, the three `-alone` ones, the two-process job
-and the visual review over every row.
+dispatch-browser `full`, which runs every project, the three `-alone` ones, the layout job's
+`chromium-layout`, the two-process job and the visual review over every row.
 Which lane a run gets is which caller runs: dispatch-browser-pr on a pull request or on scheduled main, and dispatch-browser wherever its `dispatch_browser` output is true.
 On the pull-request lane
-the alone, multiprocess and visual jobs of the called file are skipped by their own `if:`, as
+the alone, layout, multiprocess and visual jobs of the called file are skipped by their own `if:`, as
 jobs of a lane it does not run.
 The ask-card job runs on the pull-request lane alone; the full lane's shards run its rows there.
 No other job of this file passes a lane: a job runs all its steps wherever it runs, and a job

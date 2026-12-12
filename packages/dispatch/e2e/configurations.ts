@@ -382,6 +382,13 @@ export const busSpecPattern = new RegExp(
   `(${busSpecNames.map((name) => name.replaceAll(".", "\\.")).join("|")})\\.e2e\\.ts`
 );
 
+/** The two complete nesting-layout specs, which `chromium-layout` alone runs, on the full lane's
+ *  layout job: the `testMatch` of that project in `e2e/playwright.config.ts` and the `testIgnore`
+ *  of `chromium`, `iphone`, `webkit` and `firefox`, so the files the one takes are the files the
+ *  others drop. The tests that check that ownership read a listed row's file with this one value.
+ *  The pattern matches a whole file name, after a `/` or at the start of the path. */
+export const nestingLayoutSpecs = /(?:^|\/)(?:deep-layout|shallow-layout)\.e2e\.ts$/;
+
 /** Whether a run of `projects` - the names of Playwright's `config.filteredProjects`, the
  *  projects the run selected - is a bus run: true when every one of them is a bus project
  *  (`busProjectNames`), false when none is. A run that selects both kinds is refused, naming

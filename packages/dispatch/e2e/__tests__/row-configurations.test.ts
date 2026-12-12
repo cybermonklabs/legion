@@ -10,6 +10,7 @@ import {
   duplicateRows,
   type ListedRow,
   listedProjects,
+  nestingLayoutSpecs,
   projectConfigurations,
   projectsOnCommandLine,
   rowsOfListing,
@@ -156,6 +157,12 @@ test(
           .map((row) => row.project),
         "the Dismissed timing runs once, only in Chromium on its own worker"
       ).toEqual(["chromium-alone"]);
+      const layoutRows = rows.filter((row) => nestingLayoutSpecs.test(row.file));
+      expect(layoutRows.length, "the nesting-layout rows").toBeGreaterThan(0);
+      expect(
+        [...new Set(layoutRows.map((row) => row.project))],
+        "the complete nesting-layout specs run in their separate Chromium project alone"
+      ).toEqual(["chromium-layout"]);
     }
 
     // The config as it stands has no repeat - that is what this run found when it was first

@@ -25,6 +25,7 @@ import { readFileSync } from "node:fs";
 import { laneArm, laneProjects, laneValue } from "../../web/src/__tests__/reference-lane";
 import {
   type ListedRow,
+  nestingLayoutSpecs,
   pullRequestLaneProjects,
   rowsOfListing,
   stubProjectNames,
@@ -162,4 +163,57 @@ test(
     expect(stubbed.length).toBeGreaterThan(0);
   },
   rowLimit("listing")
+);
+
+/** The layout job's browser-step script, whose Playwright selection the row below lists. */
+const layoutSuiteScript = readFileSync(
+  new URL("../../../../.github/scripts/dispatch-browser-layout-suite.sh", import.meta.url),
+  "utf8"
+);
+
+// The two complete nesting-layout specs run in the full lane's layout job, beside the regular
+// shards. The full and pull-request lanes are listed whole with the shard script's own projects;
+// a row a lane lacks is on none of its legs. The layout job is listed with its script's own
+// selection, and only once the four listings this file starts at its top have ended, fulfilled or
+// rejected, so the file holds no more listings at once than they do.
+test(
+  "no regular shard lane holds a nesting-layout row, and the layout job lists each once",
+  async () => {
+    await Promise.allSettled([lane, defaultSelection, fullSelection, askCardSelection]);
+    const selection = /--project=(\S+)\s*(?:\\\r?\n)?\s+'([^']+)'/.exec(layoutSuiteScript);
+    expect(selection, "the layout suite's --project and file filter").not.toBeNull();
+    const [, project = "", filter = ""] = selection ?? [];
+    const layout = rowsOfListing(
+      await listing(import.meta.url, "e2e/playwright.config.ts", {}, [
+        `--project=${project}`,
+        filter,
+      ])
+    );
+    const inLayoutFile = (row: Pick<ListedRow, "file">) => nestingLayoutSpecs.test(row.file);
+    expect(layout.length).toBeGreaterThan(0);
+    expect(
+      layout.filter((row) => !inLayoutFile(row) || row.project !== project).map(rowKey)
+    ).toEqual([]);
+    expect(layout.some((row) => row.file.endsWith("deep-layout.e2e.ts"))).toBe(true);
+    expect(layout.some((row) => row.file.endsWith("shallow-layout.e2e.ts"))).toBe(true);
+    expect(new Set(layout.map(rowKey)).size).toBe(layout.length);
+    const everyListed = rowsOfListing(await defaultSelection);
+    expect(
+      everyListed.filter(inLayoutFile).map(rowKey).sort(),
+      "the layout job's rows against every row of both specs in the default selection"
+    ).toEqual(layout.map(rowKey).sort());
+    for (const [name, listed] of [
+      ["the full lane", fullSelection],
+      ["the pull-request lane", lane],
+    ] as const) {
+      const rows = rowsOfListing(await listed);
+      expect(rows.length, `${name}'s rows`).toBeGreaterThan(0);
+      expect(
+        rows.filter((row) => inLayoutFile(row) || row.project === project).map(rowKey),
+        `${name}'s rows that belong to the layout job`
+      ).toEqual([]);
+    }
+  },
+  // The four listings started at the top of this file, together, then the layout job's own.
+  rowLimit("listing", "listing")
 );

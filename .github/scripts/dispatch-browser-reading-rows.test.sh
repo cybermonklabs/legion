@@ -434,6 +434,51 @@ check "and marks each leg's blob held" "$(is "$(table_rows "$root" '| yes |$')" 
 check "and reads the shard legs' row lists once, from the selected rows, for the shards alone" \
   "$(is "$(bun_calls "$root")" "packages/dispatch/e2e/tools/leg-rows.ts $root/temp/selected-blobs/rows shard-1 shard-2 shard-3 shard-4")"
 
+echo "case: layout alone owes its blob and its complete row count"
+for state in missing wrong-count complete; do
+  root=$(fixture "layout-$state")
+  cat > "$root/.github/scripts/jobs.dispatch-browser.json" <<'JOBS'
+[
+  {"id": 21, "name": "dispatch-browser / layout", "conclusion": "success", "leg": "layout"},
+  {"id": 22, "name": "dispatch-browser / merge", "conclusion": null, "leg": null}
+]
+JOBS
+  merged "$root" 29 0 0 0
+  case "$state" in
+    missing) ;;
+    wrong-count) leg "$root" layout 30 ;;
+    complete) leg "$root" layout 29 ;;
+  esac
+  run_rows "$root" success success
+  case "$state" in
+    complete)
+      check "complete layout-only evidence passes" "$(is "$status" 0)"
+      check "layout's count and blob are read" \
+        "$(is "$(table_rows "$root" '^| layout | 29 | yes |$')" 1)"
+      ;;
+    missing)
+      check "missing layout evidence fails" "$(is "$status" 1)"
+      check "names layout's missing blob" \
+        "$(contains "$(error_line)" 'no blob report arrived from: layout; the merged report is short')"
+      ;;
+    wrong-count)
+      check "a wrong layout row count fails" "$(is "$status" 1)"
+      check "names the count mismatch" \
+        "$(contains "$(error_line)" 'merged report holds 29 rows and the legs printed 30')"
+      ;;
+  esac
+  check "layout is never treated as a shard needing row lists" "$(is "$(bun_calls "$root")" "")"
+done
+
+echo "case: a failed layout leg still owes evidence"
+root=$(fixture layout-failed)
+cat > "$root/.github/scripts/jobs.dispatch-browser.json" <<'JOBS'
+[{"id": 21, "name": "dispatch-browser / layout", "conclusion": "failure", "leg": "layout"}]
+JOBS
+run_rows "$root" success success
+check "fails when the failed layout job uploaded nothing" "$(is "$status" 1)"
+check "names its missing blob" "$(contains "$(error_line)" 'no blob report arrived from: layout;')"
+
 echo "case: the pull-request lane reads its own legs and none of the full lane's"
 # The fixture holds full and pull-request legs under the same leg names to test caller
 # isolation. The script hands the jobs read its caller's id and keeps that caller's jobs alone.

@@ -542,8 +542,9 @@ DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin \
 
 `e2e/playwright.config.ts` declares the projects. `chromium` runs every spec except the two plain-HTTP specs,
 the wall-clock specs (`aloneProjects` in `e2e/playwright.config.ts`), the one `chromium-bus`
-takes (below) and the stubbed layer's own (packages/dispatch/e2e/stub/README.md, "The stubbed layer"), which the
-last three projects of the list run.
+takes (below), the two nesting-layout specs `chromium-layout` takes (below) and the stubbed
+layer's own (packages/dispatch/e2e/stub/README.md, "The stubbed layer"), which the last three
+projects of the list run.
 
 `e2e/conversation-refresh-retention.e2e.ts` holds comment responses to check that older ask and handoff controls keep their original elements and local state when a refresh adds another page.
 It also moves a thread above an already-read cursor and checks its original Reply field through the complete walk that omits it and the owed refetch.
@@ -551,7 +552,7 @@ The two rows in `e2e/conversation-page-boundary.e2e.ts` cover an arriving root d
 
 `e2e/deep-layout.e2e.ts` draws the five deepest documents of the pmdoc corpus on an issue's spec, on version 1 of it and on a priority's description at 1280 by 720, and `e2e/shallow-layout.e2e.ts` draws every other corpus document as a stored version at 1280 by 720 and reads it again on the same page resized to 390 by 844.
 Their head comments name each step, and `e2e/nesting-layout.ts` holds their readers.
-Both run in `chromium` on the full lane, each step or document under a deadline the row holds.
+Both run in `chromium-layout` alone, which the full lane's layout job runs beside the regular shards (.github/ci-notes/dispatch-browser.md#layout-job), each step or document under a deadline the row holds.
 The deep rows attach a JSON record and screenshots under each row's output directory, and the shallow rows a JSON record.
 Each compares against a base, and its record names it.
 By default the base is the head's own page with the nesting gates taken out of its stylesheets (`nestingGates` in `e2e/nesting-layout.ts`).
@@ -562,7 +563,7 @@ Build the base and run both specs against it, from the repository root, with the
 packages/envoy/scripts/build-dispatch-build.sh --commit <base> --web-only --out "$TMPDIR/layout-base"
 cd packages/dispatch
 DISPATCH_E2E_LAYOUT_BASE_WEB_DIST="$TMPDIR/layout-base/web" \
-  bun run e2e -- e2e/deep-layout.e2e.ts e2e/shallow-layout.e2e.ts --project=chromium
+  bun run e2e -- e2e/deep-layout.e2e.ts e2e/shallow-layout.e2e.ts --project=chromium-layout
 ```
 
 `iphone` runs, from those same specs, only the tests tagged `@phone` (written at the end of the
@@ -1407,6 +1408,17 @@ context, so the browser has no `navigator.locks`: there a tab holds the person's
 another tab's sign-out on the lease that tab renews (`SIGN_OUT_RENEW_MS`,
 `SIGN_OUT_LEASE_MS`), which a secure context never reaches.
 
+`nestingLayoutProject`:
+`chromium-layout`, the one project of `e2e/deep-layout.e2e.ts` and `e2e/shallow-layout.e2e.ts`
+(`nestingLayoutSpecs`, e2e/configurations.ts), which `chromium`, `iphone`, `webkit` and `firefox` ignore.
+The full lane's layout job runs it with four workers beside the regular shards, whose lanes name
+their projects and leave this one out (.github/ci-notes/dispatch-browser.md#layout-job).
+It stays in the default selection, unlike the `-alone` and bus projects: the duplicate-row guard
+(`e2e/__tests__/row-configurations.test.ts`) and the no-browser listing name no project, so a
+project out of the default selection would drop both files from them.
+`retries: 0`, so a layout check that fails once fails the job rather than passing on a retry,
+and the job's browser-step budget, read from one attempt per row, holds each run.
+
 `aloneProjects`:
 The projects a command names: the rows whose claim is a wall-clock time, with the machine to
 themselves.
@@ -1437,8 +1449,8 @@ For those files, the refusal at the top of `e2e/playwright.config.ts` (`clockFil
 `bun run e2e:clock` names it too.
 Each still caps its own workers at one, which holds a project's own rows to one at a time
 however wide the run is: `workers: 1` in `e2e/playwright.config.ts` is that config's default, which a command
-line replaces, and CI names its own (.github/scripts/dispatch-browser-shard-suite.sh and
-dispatch-browser-alone-suite.sh). Playwright 1.64.1 takes that cap per project -
+line replaces, and CI names its own (.github/scripts/dispatch-browser-shard-suite.sh,
+dispatch-browser-alone-suite.sh and dispatch-browser-layout-suite.sh). Playwright 1.64.1 takes that cap per project -
 `testProject.workers`, "The maximum number of concurrent worker processes to use for
 parallelizing tests from this project"
 (node_modules/.bun/playwright@1.64.1/node_modules/playwright/types/test.d.ts:761), which its
@@ -1624,9 +1636,9 @@ One retry on CI, none locally. A row that fails once and passes on the retry is 
 `flaky` rather than failed, which is what the merged report of the dispatch-browser lane
 publishes its flake rate from. Locally a retry would hide a failure the developer is looking
 at, and `bun run e2e` is read as pass or fail. This is the value of every project that sets
-none of its own: the three `-alone` projects, `chromium-bus`, the two `visual` ones, the three
-stubbed ones and the multiprocess one each set `retries: 0`, each for a reason its own
-paragraph gives.
+none of its own: the three `-alone` projects, `chromium-bus`, `chromium-layout`, the two `visual`
+ones, the three stubbed ones and the multiprocess one each set `retries: 0`, each for a reason its
+own paragraph gives.
 
 `reporter`:
 `failure-reporter.ts` writes nothing and prints nothing, and is the one way `globalTeardown`
@@ -1634,8 +1646,8 @@ learns how this run's rows ended, which is what decides whether its stack logs a
 (e2e/run-outcome.ts says why no other way reaches it). It is in every run that takes this
 list - and a `--reporter` on the command line REPLACES this list rather than adding to it,
 which is why a run given one keeps its logs whatever it did, and why
-.github/scripts/dispatch-browser-shard-suite.sh and dispatch-browser-alone-suite.sh name
-this file in theirs. `shard-reporter.ts` does nothing in a run without `--shard`, and in one
+.github/scripts/dispatch-browser-shard-suite.sh, dispatch-browser-alone-suite.sh and
+dispatch-browser-layout-suite.sh name this file in theirs. `shard-reporter.ts` does nothing in a run without `--shard`, and in one
 with it places the rows on the legs by measured row time in place of Playwright's split by
 count (e2e/shard-split.ts says why), so a local `--shard` run holds the rows the CI leg of
 that number holds; the shard job names it in its own list for the same reason as above. With
