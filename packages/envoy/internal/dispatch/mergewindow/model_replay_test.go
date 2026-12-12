@@ -2,6 +2,7 @@ package mergewindow_test
 
 import (
 	"cmp"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -393,9 +394,10 @@ var modelScenarios = []modelScenario{
 // model's own rule under the code's rank (merge_window.qnt, rankControlAt), and the control's three rules between the
 // code's and the model's name the gap (rankCause). The replay counts each gap's failures apart, never as agreement,
 // logs each, goes on through the state and the trace, and states in its log that full conformance stays FAIL while
-// one remains. Any other difference fails the trace at its state, a state that holds a known failure too. The
-// allowance closes itself: a probe of the base's CompareRank (rankProbe) finds whether it has the one board order,
-// and on a base that has it every difference the code's rank causes fails as any other does (classify, allowance).
+// one remains. Any other semantic difference fails the test after every valid independent state has been compared;
+// malformed records and evaluation errors still fail immediately. The allowance closes itself: a probe of the base's
+// CompareRank (rankProbe) finds whether it has the one board order, and on a base that has it every difference the
+// code's rank causes fails as any other does (classify, allowance).
 // The queue cap's and the read gap's states are compared as every other: the replay maps the model's cap, read age
 // and repository never read into the code's inputs (modelSnapshot), and its verdicts of the cap, the layer wait and
 // the give-way into the code's (modelKinds, modelWaitFields); it compares the run the code keeps at each head
@@ -743,12 +745,37 @@ func (r *rankControls) of(facts modelFacts, own *modelControl, ownErr error) (*m
 	return r.last, nil
 }
 
+// modelVerdictDifference marks a semantic comparison that has no structured member disagreement.
+// Plain structural and evaluation errors must still stop the replay, even beside a semantic difference.
+type modelVerdictDifference struct{ error }
+
+func (d modelVerdictDifference) Unwrap() error { return d.error }
+
+func onlyModelVerdictDifferences(err error) bool {
+	switch e := err.(type) {
+	case *modelreplay.Disagreement, modelVerdictDifference:
+		return true
+	case interface{ Unwrap() []error }:
+		for _, each := range e.Unwrap() {
+			if !onlyModelVerdictDifferences(each) {
+				return false
+			}
+		}
+		return true
+	case interface{ Unwrap() error }:
+		return onlyModelVerdictDifferences(e.Unwrap())
+	default:
+		return false
+	}
+}
+
 // replayModelVerdicts compares every state of trace that posts a verdict with the verdict function: every head and
 // every pull request of the state, on the facts its posts were computed from, and against the rank control of those
 // facts (rankControls): the trace's own rankControl, or, for a trace that records none (the saved race), start, the
 // control of the model's start. A known failure of the rank (compareModelHead) is counted apart by its gap, logged
-// once, and the replay goes on through the state and the trace (Verification v33, c-conformance). It fails at the
-// first state with any other difference or malformed record, and a trace in which no state posts a verdict.
+// once, and the replay goes on through the state and the trace (Verification v33, c-conformance). Every other semantic
+// difference is reported at the end with its original state; malformed records and evaluation errors fail immediately.
+// A trace in which no state posts a verdict fails too.
 // seen, when set, is given each post compared with no difference but a known failure. reach is the scripted run's:
 // each disagreement at a head names, as its fact reach, the 1-based place of each reach that head's post is.
 func replayModelVerdicts(t *testing.T, trace modelreplay.Trace, count *modelReplayCount, seen func(modelPost), start *modelControl, reach []modelReach) {
@@ -759,6 +786,27 @@ func replayModelVerdicts(t *testing.T, trace modelreplay.Trace, count *modelRepl
 	}
 	controls := rankControls{last: start}
 	posted := 0
+	type difference struct {
+		state  int
+		action string
+		err    error
+	}
+	var differences []difference
+	defer func() {
+		for _, difference := range differences {
+			for _, d := range modelreplay.Disagreements(difference.err) {
+				fields := map[string]string{"test": t.Name(), "state": strconv.Itoa(difference.state), "action": difference.action, "kind": d.Kind}
+				for name, value := range d.Facts {
+					if _, taken := fields[name]; !taken {
+						fields[name] = value
+					}
+				}
+				line, _ := json.Marshal(fields)
+				t.Logf("%s%s", modelreplay.DisagreementPrefix, line)
+			}
+			t.Errorf("state %d (%s): %v", difference.state, difference.action, difference.err)
+		}
+	}()
 	modelreplay.Replay(t, trace, func(state modelreplay.State) error {
 		d := &modelDecoder{}
 		posts := d.posts(state.Vars[vars.state])
@@ -799,7 +847,11 @@ func replayModelVerdicts(t *testing.T, trace modelreplay.Trace, count *modelRepl
 					}
 				}
 			}
-			return err
+			if !onlyModelVerdictDifferences(err) {
+				return err
+			}
+			differences = append(differences, difference{state.Index, state.Action, err})
+			return nil
 		}
 		count.states++
 		return nil
@@ -813,7 +865,7 @@ func replayModelVerdicts(t *testing.T, trace modelreplay.Trace, count *modelRepl
 // (codeEvaluation) and the rank control's (compareJudged), and the code's admission list with the one the posts
 // imply (compareAdmissions). One evaluation posts every head (merge_window.qnt, evaluateWith and startState), so the
 // posts of a state share their facts. It answers each known failure of the rank, and an error naming every other
-// difference.
+// difference. Semantic differences are marked for continuation; structural and evaluation errors are not.
 func compareModelPosts(posts []modelPost, facts modelFacts, control *modelControl, count *modelReplayCount, seen func(modelPost)) ([]string, error) {
 	evaluation, err := codeEvaluation(facts)
 	if err != nil {
@@ -824,10 +876,13 @@ func compareModelPosts(posts []modelPost, facts modelFacts, control *modelContro
 		return nil, err
 	}
 	known, err := compareJudged(posts, control, judged, count, seen)
-	admitted, differences := compareAdmissions(posts, control, evaluation.Admissions, count)
+	admitted, differences, invalid := compareAdmissions(posts, control, evaluation.Admissions, count)
 	known = append(known, admitted...)
+	if invalid != nil {
+		err = errors.Join(err, invalid)
+	}
 	if len(differences) > 0 {
-		err = errors.Join(err, errors.New(strings.Join(differences, "; ")))
+		err = errors.Join(err, modelVerdictDifference{errors.New(strings.Join(differences, "; "))})
 	}
 	return known, err
 }
@@ -1000,7 +1055,7 @@ func compareModelHead(want modelPost, control controlVerdicts, got mergewindow.H
 		if got.Kept {
 			kept = ", and it keeps the run published there, which no model verdict keeps"
 		}
-		differences = append(differences, fmt.Errorf("the model's verdict passes is %t, and the code's conclusion is %q%s%s", want.passes, got.Conclusion, kept, closedGap(gap)))
+		differences = append(differences, modelVerdictDifference{fmt.Errorf("the model's verdict passes is %t, and the code's conclusion is %q%s%s", want.passes, got.Conclusion, kept, closedGap(gap))})
 	}
 	return known, differences
 }
@@ -1150,29 +1205,29 @@ func (w admissionWant) equal(o admissionWant) bool {
 // not name, and a time of readiness (Since), of which the model records none (README, "The queue cap and the read
 // gap"), each differ too. The list's order and its text (Reason, Rank, Readiness) are not compared: the model has no
 // admission list (README, "The queue cap and the read gap"), and its verdicts imply only which pull requests the list
-// holds, and each one's kind. It answers each known failure and each difference, and counts each head
-// (admissionTally).
-func compareAdmissions(posts []modelPost, control *modelControl, admissions []mergewindow.Admission, count *modelReplayCount) (known, differences []string) {
+// holds, and each one's kind. It answers each known failure and each semantic difference, returns structural errors
+// separately, and counts each head (admissionTally).
+func compareAdmissions(posts []modelPost, control *modelControl, admissions []mergewindow.Admission, count *modelReplayCount) (known, differences []string, err error) {
 	listed := map[int]map[int]string{}
 	for _, a := range admissions {
 		head, ok := modelCommitOf(a.Head)
 		kind, named := modelKinds[a.Kind]
 		switch {
 		case !ok:
-			differences = append(differences, fmt.Sprintf("the admission list: the code lists #%d at %q, which is no model head", a.Number, a.Head))
+			err = errors.Join(err, fmt.Errorf("the admission list: the code lists #%d at %q, which is no model head", a.Number, a.Head))
 			continue
 		case !named:
-			differences = append(differences, fmt.Sprintf("head %d: the admission list: the code lists #%d as the kind %d, which is no kind of the model", head, a.Number, a.Kind))
+			err = errors.Join(err, fmt.Errorf("head %d: the admission list: the code lists #%d as the kind %d, which is no kind of the model", head, a.Number, a.Kind))
 			continue
 		case !a.Since.IsZero():
-			differences = append(differences, fmt.Sprintf("head %d: the admission list: the code lists #%d ready since %s, and the model records no time of readiness",
+			err = errors.Join(err, fmt.Errorf("head %d: the admission list: the code lists #%d ready since %s, and the model records no time of readiness",
 				head, a.Number, a.Since.Format(time.RFC3339)))
 		}
 		if listed[head] == nil {
 			listed[head] = map[int]string{}
 		}
 		if _, twice := listed[head][a.Number]; twice {
-			differences = append(differences, fmt.Sprintf("head %d: the admission list: the code lists #%d twice", head, a.Number))
+			err = errors.Join(err, fmt.Errorf("head %d: the admission list: the code lists #%d twice", head, a.Number))
 		}
 		listed[head][a.Number] = kind
 	}
@@ -1208,10 +1263,10 @@ func compareAdmissions(posts []modelPost, control *modelControl, admissions []me
 	}
 	for _, head := range sortedKeys(listed) {
 		if !posted[head] {
-			differences = append(differences, fmt.Sprintf("the admission list: the code lists %v at head %d, where the model posts no verdict", listed[head], head))
+			err = errors.Join(err, fmt.Errorf("the admission list: the code lists %v at head %d, where the model posts no verdict", listed[head], head))
 		}
 	}
-	return known, differences
+	return known, differences, err
 }
 
 // rankOutcome is how one comparison of the code with the model came out (Verification v33).

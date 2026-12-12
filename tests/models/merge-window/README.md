@@ -54,8 +54,11 @@ That inventory is historical source evidence, not a retained runtime manifest.
   The manifest checks it from `boundedInit` with `depthOne`, `depthTwo` and `depthThree`, through the aliases it declares ("Every original check and where it runs").
 - `temporal_scenarios.qnt`: two four-request fixtures for the temporal co-violations of the approval-only and window-dequeues faults.
   The manifest checks the temporal properties on each fixture, from its own init and step, through the aliases it declares.
-- `faults/`: 22 physical model patches and 12 `code-*.patch` files of the window's production code. Every patch has native coverage. `cap-while-optional` forces cap enforcement on an optional check and must violate `capApplicability` after a full passing baseline at both depths. The carry comparison retains both code faults and their complete baselines.
-- `controls/`: the eighteen definition controls, each a patch of one definition of `merge_window.qnt`, and one control of the Go replays' allowance of known rank failures, a patch of the window's production code ("Definition controls").
+- `faults/`: 22 physical model patches and 13 `code-*.patch` files of the window's production code.
+  Every patch has native coverage.
+  `cap-while-optional` forces cap enforcement on an optional check and must violate `capApplicability` after a full passing baseline at both depths.
+  The carry comparison retains both code faults and their complete baselines.
+- `controls/`: the eighteen definition controls, each a patch of one definition of `merge_window.qnt`, and two manual production controls of the Go replays' allowance of known rank failures ("Definition controls").
 - `traces/accepted-race.itf.json`: the canonical two-transition lost-enqueue trace in Informal Trace Format (ITF), with `merge_window_full::W::state` and `transitions`. `traces/accepted-race-original.itf.json` preserves the historical JSON values, source metadata, `enterAny` actions and choices as an archival control; only its whitespace follows the repository formatter. It is not a replay input of the current schema.
 - The replay-only `rankControl` metadata records the model's own verdicts under the window's code's rank (`CODE_RANK`) and the three rules between it and the model's (`rankControlAt`). `model_rank_replay_test.go` checks the real comparator against actual model and `Needed`/`Evaluate` results, including unrelated member, head, queue and Dispatch-record errors beside a known rank failure, and holds the allowance of known rank failures to the base (`TestKnownRankFailuresCloseOnTheOneRank`).
 
@@ -1292,10 +1295,20 @@ The Go replays use `modelreplay.Quint(t).Run(t, modelreplay.RunOptions{...})` an
   Each replay logs the probe's answer.
   On a base with that order, no difference is a known rank failure: `classify`, `compareAdmissions` and `compareSequenceEntry` reject the historical allowance, and `rankTally.allowance` rejects a tally that retains one.
   `TestKnownRankFailuresCloseOnTheOneRank` keeps both probe answers as controls.
-  The current `one-rank-restored-dependency-gap` production control keeps `CompareRank` and the probe canonical while removing inherited effective rank only from holds; the complete verdict comparison must fail without an allowance ("Definition controls").
+  The `one-rank-restored-dependency-gap` production control keeps `CompareRank` canonical while removing inherited effective rank only from holds.
+  The additional `one-rank-restored-old-comparator` production control restores priority-first, per-project, own-rank comparisons for ordering and holds while retaining the canonical creation-time/key tiebreak.
+  Both controls leave `rankProbe` unchanged; its same-project, same-priority facts must still find creation-before-key and key fallback in both directions, keeping every known-failure allowance closed.
+  The complete verdict comparison must reject both controls without an allowance ("Definition controls").
   The old `one-rank-tie-break` measurements below are historical, not a current procedure.
   `modelSnapshot` supplies each issue's immutable creation time as raw `deliveryrank.Fact.Own.CreatedAt`, and the sequence replay creates the issue at it (`Harness.IssueAt`).
 - The shared comparator checks every member and the head conclusion. Conflict-holder numbers and unread categories are compared separately. It aggregates unexpected differences across the head and state, including those beside a known rank failure. The sequence replay also runs its dequeue, queue-content, Dispatch-record and no-evaluation-owed checks regardless of a known verdict failure, and continues each trace after that failure. `crossProjectRankGap` requires a later agreeing evaluation after the rank gap; the regression test proves that unrelated same-member, later-head, live queue and record errors still fail.
+- **Independent verdict states.** The stateless verdict replay builds a fresh snapshot from each state's posted facts.
+  After a semantic verdict, head-conclusion or admission-list difference, it continues comparing every later valid state.
+  At the end it fails for each differing state and emits each original structured `model disagreement:` record with its original test, state, action, kind and facts, including directed `reach`.
+  Only comparisons that agree earn agreement credit; the coverage minimums are unchanged.
+  Malformed or unavailable input, structural comparison errors and evaluation errors still stop immediately, even beside a semantic difference.
+  Differences collected from earlier states are reported when the replay exits, including after a fatal error.
+  This continuation is local to the stateless verdict replay; generic `modelreplay.Replay` and stateful replay behavior are unchanged.
 - **Entry after a known check refusal.** Before an `enter` step, `compareSequenceEntry` compares the actual latest check at that exact head with the preceding model post and its rank control over that post's recorded facts. The control comes from the model with the code's rank substituted, never from the code under test. A missing or malformed check, wrong head, missing or stale control, or unrelated kind/conclusion/holder difference fails. Continuation is allowed only when the model post permits entry and the whole parsed failing check equals that post's control for one of the four retained rank causes, on a base without the one board order.
   `sequenceCount.entryRefusals` counts and logs those refusals separately, with the scenario/trace, state, head, model verdict, actual check and matching control. They earn no agreement credit. `sequenceStep` then supplies the external queue input directed by the trace through the same `moveQueue` delivered/lost-event path. It changes no check, conclusion or evaluator output. This establishes neither that a real deployment would admit the request nor that it would refuse it. All later queue, dequeue, record and verdict assertions still run; full conformance stays FAIL.
   `TestSequenceEntryRankFailuresStaySeparate` uses the model's `priorityRankEntryRefusal` script to check exact classification and complete continuation through a later queued verdict. Missing/malformed/wrong-head checks, missing/stale controls and unrelated holder/conclusion changes must fail. Its live regression checks that the refusal gets no agreement credit, the actual check is unchanged, and a corrupted queue after the injected entry still fails. The existing sampler's seed, sample count, steps and listed actions are unchanged. Known cases remain separate, and every trace continues through them.
@@ -1897,14 +1910,37 @@ Eighteen registrations carry at least one permitted co-violation: the sixteen ea
 ### Definition controls
 
 Each model control in `controls/` changes one definition of `merge_window.qnt`, never a test or the planted faults' `evaluate` call.
-The current production control is `controls/one-rank-restored-dependency-gap.patch`, applied alone to an isolated copy of the tree.
-It changes only `compareEffective` from `Ranked.Effective` to `Ranked.Own`.
-`CompareRank` and `rankProbe` remain canonical, and no test or model changes.
-First require the complete unpatched `TestVerdictAgreesWithTheModel` comparison to pass.
-Then run the same complete comparison with the isolated control.
-Require a real `blockedByRaised` verdict disagreement for `pr=4 head=4 model=free code=held`, with no known-failure allowance.
-A different assertion failure, panic, timeout or missing baseline does not detect this control.
-This is a manual definition-control procedure, not a native part or step.
+The two current production controls are applied separately, each alone to an isolated copy of the tree.
+
+- `controls/one-rank-restored-dependency-gap.patch` changes only `compareEffective` from `Ranked.Effective` to `Ranked.Own`.
+  `CompareRank` remains canonical.
+  The complete verdict comparison must report a real `blockedByRaised` disagreement for `pr=4 head=4 model=free code=held`, with no known-failure allowance.
+
+- `controls/one-rank-restored-old-comparator.patch` changes only `mergewindow/rank.go`.
+  `CompareRank` compares lower numeric priority first, treating `nil` as `math.MaxInt`, then returns equal for different projects at equal priority.
+  Within one project at equal priority, it compares `Ranked.Own` through the unchanged `deliveryrank.Compare`: board rank, then creation time, then key.
+  `compareEffective` calls that same comparator, so holds also ignore inherited effective rank.
+  Priority-first ordering must make `boardBeforePriority` disagree, cross-project equality must make `crossProjectRankGap` disagree, and own-rank holds must make `blockedByRaised` disagree.
+
+Both controls preserve the no-issue ordering and leave unread-rank handling, tests, probes, model rules and inputs unchanged.
+The old-comparator control's priority and project comparisons cannot distinguish the probe's equal-priority, same-project facts.
+Its canonical own-rank tiebreak must therefore keep `rankProbe` strict in both directions, with every known-failure allowance closed.
+The separate `faults/code-creation-key-swapped.patch` keeps its native coverage; neither manual control replaces or changes it.
+These are manual definition-control procedures, not native parts or steps.
+
+First require one complete passing unpatched comparison, BaselineB, through `python3 .github/scripts/model-results.py go hold //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestVerdictAgreesWithTheModel 0`.
+For each patched comparison, use the existing wrapper's `go violation` mode with the same Bazel target, complete test selection and source bound.
+Point `MODEL_BASELINES` at that same BaselineB and keep `MODEL_RUN`, `MODEL_COMMIT` and `MODEL_ROW` identical to the baseline's identity.
+The complete comparison retains every scripted scenario, the saved race, the existing sample and all coverage minimums.
+Run the dependency-gap control's complete comparison separately with its required disagreement above.
+
+For the old-comparator control, run three separate full patched comparisons on three fresh candidate copies.
+Each full run must report real verdict disagreements in `boardBeforePriority`, `crossProjectRankGap` and `blockedByRaised`.
+Use one exact structured verdict matcher per run, respectively for those three scenarios, with the corresponding `test`, `kind`, `reach`, `pr`, `head`, `model` and `code` fields.
+Do not filter the test by scenario, combine the three runs or reuse a cached test result.
+Require the canonical creation/key probe results and zero comparisons counted or allowed as known rank failures in every patched run.
+A build failure, setup error, panic, timeout, different assertion failure or missing complete passing baseline detects neither control.
+Current applicability checks, probe logs and patched disagreement fields for these production controls are unmeasured.
 
 The rows below preserve the historical measurements, not results on version 41. Those runs applied each control on a patched copy, then ran `go -C tools run ./models/cmd/models run merge-window --depth ci --stage test --jobs 1`.
 The named test must fail, and the unpatched test stage must pass.
