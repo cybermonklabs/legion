@@ -29,7 +29,7 @@ import { withinBudget } from "@legion/pi-shared/daemon-client";
 /** The budget of one check; a check still pending at it is a failing row. */
 export const CAPABILITY_CHECK_TIMEOUT_MS = 8_000;
 /** The budget of the whole report; a row still pending at it is a failing row. */
-export const CAPABILITY_REPORT_TIMEOUT_MS = 10_000;
+const CAPABILITY_REPORT_TIMEOUT_MS = 10_000;
 /** The one query the web-search check runs, against a subject every provider answers. */
 export const WEB_SEARCH_PROBE_QUERY = "jujutsu version control";
 

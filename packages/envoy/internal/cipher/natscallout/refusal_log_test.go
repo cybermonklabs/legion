@@ -143,8 +143,9 @@ func requireHoldsNothing(t *testing.T, service *Service) {
 // A refused client must hear the replica's answer while the broker's log cannot be written.
 // A refusing bound of one would run out of room if even one refusal kept its place while
 // waiting on the log.
+//
+//nolint:paralleltest // each refusal must be heard within half a second (requireRefusedAtOnce).
 func TestARefusalIsAnsweredWhileTheLogCannotBeWritten(t *testing.T) {
-	// Not parallel: each refusal must be heard within half a second (requireRefusedAtOnce).
 	for name, row := range map[string]struct {
 		waitingBound, refusingBound int
 	}{
@@ -173,8 +174,9 @@ func TestARefusalIsAnsweredWhileTheLogCannotBeWritten(t *testing.T) {
 // A refusal must release its decision slot even when the broker's log cannot be written.
 // A live session admitted through the only slot proves refusals did not keep it while the
 // reporter's write was stalled.
+//
+//nolint:paralleltest // each refusal and the live admission must be heard within half a second (requireRefusedAtOnce, requireLiveAdmittedAtOnce).
 func TestARefusalStuckOnTheLogHoldsNoDecisionSlot(t *testing.T) {
-	// Not parallel: each refusal and the live admission must be heard within half a second (requireRefusedAtOnce, requireLiveAdmittedAtOnce).
 	keys := testnats.NewCalloutKeys(t)
 	server, url := startDebugCalloutServer(t, keys)
 	live := newSession(t, "ses_live", 15*time.Minute)

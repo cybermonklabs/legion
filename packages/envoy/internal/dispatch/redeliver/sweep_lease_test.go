@@ -93,8 +93,9 @@ func (g *countingGitHub) Redeliver(context.Context, int64) error {
 // sweep - holds the webhook-redelivery lease. The lease is not what makes a redelivery safe (the
 // KV compare-and-set on each delivery's record is); it is what keeps N processes from spending N
 // times the listing calls on one installation's rate limit for one result.
+//
+//nolint:paralleltest // it replaces the default logger (captureDefaultLogs), where the lease logs.
 func TestARunningSweepWhoseLeaseIsHeldElsewhereListsNothing(t *testing.T) {
-	// Not parallel: it replaces the default logger (captureDefaultLogs), where the lease logs.
 	leases := redeliverTestLeases(t)
 	logs := captureDefaultLogs(t)
 	// 0: this caller stands for the other process's sweep while it is inside it, which is all
@@ -281,9 +282,9 @@ func (s *drawSequence) calls() []time.Duration {
 // a wait of 1.099999999s). The bubble's lease is this test's own; that a wait longer than the
 // period always reaches the next period, which is what keeps a sweep from being skipped as served,
 // is the row below against the real one.
+//
+//nolint:paralleltest // it writes the package variable jittered (redeliver.FixJitter), which every sweep loop draws its waits from.
 func TestTheRunningSweepSweepsAtStartThenWaitsMoreThanNineTenthsAndAtMostOneInterval(t *testing.T) {
-	// Not parallel: it writes the package variable jittered (redeliver.FixJitter), which every
-	// sweep loop draws its waits from.
 	const (
 		interval = time.Minute
 		tenth    = interval / 10
@@ -380,9 +381,9 @@ func TestTheRunningSweepSweepsAtStartThenWaitsMoreThanNineTenthsAndAtMostOneInte
 // sweep and reads the order everything came in: each sweep listed and then ended, the loop asked
 // for one wait after each sweep and before the next one listed, and the first sweep listed before
 // any wait.
+//
+//nolint:paralleltest // it writes the package variable jittered (redeliver.FixJitter) and replaces the default logger (captureDefaultLogs).
 func TestNoSweepOfALoneProcessIsSkippedAsAPeriodAlreadyServed(t *testing.T) {
-	// Not parallel: it writes the package variable jittered (redeliver.FixJitter) and replaces the
-	// default logger (captureDefaultLogs).
 	const sweeps = 4
 	wait := duty.LeasePeriod(redeliver.Interval) + time.Nanosecond
 	leases := redeliverTestLeases(t)

@@ -208,15 +208,6 @@ func splitAtAnswer(thread []commentStep, answer *replayAskAnswer) (before, after
 
 // --- anchors -------------------------------------------------------------------------------------
 
-// loggedQuote is the logged quote an anchor is recreated on, when it can hold it: it is not
-// orphaned and occurs exactly once in the document's text.
-func loggedQuote(text string, a *replayAnchor) (string, bool) {
-	if a == nil || a.Orphaned || a.Quote == "" || strings.Count(text, a.Quote) != 1 {
-		return "", false
-	}
-	return a.Quote, true
-}
-
 // fallbackSyntax are the characters a fallback sentence never holds: markdown syntax, HTML and
 // escapes, so the sentence reads the same in the markdown and in the document's text.
 const fallbackSyntax = "`*_~[](){}<>#|\\!:=&\"$^@"

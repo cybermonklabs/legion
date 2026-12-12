@@ -13,7 +13,7 @@ import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { linkOmpNatives } from "./omp-natives";
 import { ompScratch } from "./test-paths";
 
-export const SPILL_THRESHOLD_BYTES = 50 * 1024;
+const SPILL_THRESHOLD_BYTES = 50 * 1024;
 /** The repository root, where `skills/` and the prepack script live. */
 export const REPO_ROOT = path.resolve(import.meta.dir, "../../..");
 const PREPACK_SCRIPT = path.join(REPO_ROOT, "scripts/pi-plugin-prepack.sh");
@@ -51,7 +51,7 @@ export function files(directory: string): string[] {
 }
 
 /** Every `<skillsRoot>/<name>/SKILL.md`. */
-export function skillFiles(skillsRoot: string): string[] {
+function skillFiles(skillsRoot: string): string[] {
   return readdirSync(skillsRoot)
     .map((name) => path.join(skillsRoot, name, "SKILL.md"))
     .filter((file) => existsSync(file));
@@ -62,7 +62,7 @@ export function skillFiles(skillsRoot: string): string[] {
  * three or more backticks or tildes (up to three spaces in), closes on a line holding only a run of
  * the same character at least as long, and an unclosed fence runs to the end of the file.
  */
-export function outsideFences(markdown: string): string[] {
+function outsideFences(markdown: string): string[] {
   const kept: string[] = [];
   let fence: string | undefined;
   for (const line of markdown.split("\n")) {
@@ -99,7 +99,7 @@ const LINE_TERMINATOR = /[\n\r\u2028\u2029]/;
  * oddities included: the group must match one character, so `## ###` is the heading `#`, and the
  * trailing hashes are dropped only where they end the line, so `## a  ##  ` is the heading `a  ##`.
  */
-export function headingText(line: string): string | undefined {
+function headingText(line: string): string | undefined {
   // The hashes `#{1,6}` matches are the line's whole leading run: after a shorter run stands a `#`,
   // which is no whitespace, so a line opening with seven leaves `\s+` nothing to match.
   const opener = /^(#{1,6})(\s+)/.exec(line);
@@ -132,7 +132,7 @@ export function headingText(line: string): string | undefined {
 }
 
 /** GitHub's heading anchor: lower-cased, punctuation dropped, each space a hyphen. */
-export function anchors(markdown: string): Set<string> {
+function anchors(markdown: string): Set<string> {
   return new Set(
     outsideFences(markdown).flatMap((line) => {
       const heading = headingText(line);
@@ -249,7 +249,7 @@ export function brokenRelativeLinks(partitionRoot: string): string[] {
     );
 }
 
-export interface AgentDispatch {
+interface AgentDispatch {
   /** The Markdown file holding the dispatch. */
   readonly source: string;
   readonly name: string;
@@ -260,7 +260,7 @@ export interface AgentDispatch {
  * excluded: the daemon's gate reads a prompt whole, and a dispatch shown in a fence is still what a
  * model copies.
  */
-export function agentDispatches(roots: readonly string[]): AgentDispatch[] {
+function agentDispatches(roots: readonly string[]): AgentDispatch[] {
   return roots
     .flatMap(files)
     .filter((file) => file.endsWith(".md"))

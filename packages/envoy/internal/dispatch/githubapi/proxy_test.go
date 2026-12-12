@@ -419,8 +419,9 @@ func accessLine(t *testing.T, logged *logtest.Buffer) string {
 // no WARN, whether it left during the token mint or during the read. It is still answered as a
 // failure, which a client that only half-closed its side and still reads takes for what it is,
 // as the API's routes answer such a request (accesslog.ClosedByClient).
+//
+//nolint:paralleltest // it swaps the default logger (captureProxyLog, logtest.SetDefault).
 func TestProxyLogsAReaderThatLeftAs499WithNoWarning(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureProxyLog, logtest.SetDefault).
 	for _, stage := range []string{"token mint", "read"} {
 		t.Run(stage, func(t *testing.T) {
 			client, fake := newProxyRig(t)
@@ -470,8 +471,9 @@ func TestProxyLogsAReaderThatLeftAs499WithNoWarning(t *testing.T) {
 
 // A GitHub failure for a reader still connected is logged at WARN and answered 502, at the token
 // mint and at the read alike, and its access-log line says 502: only a reader that left is quiet.
+//
+//nolint:paralleltest // it swaps the default logger (captureProxyLog, logtest.SetDefault).
 func TestProxyWarnsOfAGitHubFailureForAConnectedReader(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureProxyLog, logtest.SetDefault).
 	for _, tc := range []struct {
 		stage, path, warning string
 		// cause is what the WARN line must say of why; answered, the words the reader is answered.

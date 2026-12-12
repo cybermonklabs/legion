@@ -19,8 +19,9 @@ import (
 // runs. The save reads the retirement beside the owner's lock it takes (lockArtifactOwner), stores
 // the typed update, as every settlement stores what it read, and logs that it writes no version of
 // the retired document; the document holds the versions it held before the typing, and no more.
+//
+//nolint:paralleltest // it sets the process's default logger (logtest.SetDefault) to read the save's line.
 func TestTheSaveOfARetiredDocumentsTypingKeepsItAndWritesNoVersion(t *testing.T) {
-	// Not parallel: it sets the process's default logger (logtest.SetDefault) to read the save's line.
 	logs := &storetest.LockedLog{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	service, artifactID := newTestService(t)
@@ -73,8 +74,9 @@ func TestTheSaveOfARetiredDocumentsTypingKeepsItAndWritesNoVersion(t *testing.T)
 // refused with ErrDocumentRetired, and logged at Info naming the document - a refusal a route
 // answers 409 for in ordinary use, not a fault - where it takes the document owner's lock
 // (joinLiveWrite), the lock the retirement takes: it writes no version and no update.
+//
+//nolint:paralleltest // it sets the process's default logger (logtest.SetDefault) to read the refusal's line.
 func TestALiveWriteIntoARetiredDocumentIsRefusedUnderItsOwnersLock(t *testing.T) {
-	// Not parallel: it sets the process's default logger (logtest.SetDefault) to read the refusal's line.
 	logs := &storetest.LockedLog{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	service, artifactID := newTestService(t)

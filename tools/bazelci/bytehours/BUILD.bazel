@@ -17,7 +17,6 @@ go_test(
         "bytehours_test.go",
         "lifecycle_test.go",
     ],
-    data = glob(["testdata/**"]),
     deps = [
         ":bytehours",
         "//tools/bazelci/bucket",

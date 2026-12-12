@@ -26,7 +26,7 @@ The checker reports the shared loader's action-input refusals without discarding
 It also checks the `private-names` check's conditions and permitted posting jobs, so another job cannot substitute a passing check for the private-name guard.
 The harness symlinks the real checker into miniature repositories and uses `.github/scripts/test-lib.sh`, as the other shell harnesses do.
 It does not test the local 64,000-byte or 46-call margins, timeout bookkeeping, Postgres test settings or ordinary CI check-name conventions.
-The same job runs `.github/scripts/ci-workflow-rules.test.sh` for rules 12 to 19.
+The same job runs `.github/scripts/ci-workflow-rules.test.sh` for the workflow rules that guard private names and keep stored secrets, ID tokens and private-network access out of the results workflows, and for GitHub's branch-filter restriction.
 
 The same job runs `.github/scripts/workflow_paths.test.sh` only for the YAML loader's duplicate-key and aliased-merge-key refusals and its valid alias/merge controls, not for the CI path model.
 YAML requires unique mapping keys and treats an alias as another occurrence of its node ([YAML 1.2.2, representation graph](https://yaml.org/spec/1.2.2/#321-representation-graph)); a written key may override a merged key ([YAML merge type](https://yaml.org/type/merge.html)).

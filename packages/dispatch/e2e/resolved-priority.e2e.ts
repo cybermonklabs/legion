@@ -348,8 +348,8 @@ const ARCHITECT_CHILD = "Write the escape incident timeline";
 
 // The command's claims are checked softly where nothing later reads them, so one run says every
 // one that fails; what a later step reads is checked hard.
-// This row carries no `@pr` tag: the pull-request lane's real-stack share is at its cap
-// (`realStackBudget`, e2e/__tests__/pull-request-lane.test.ts), so the full lane runs it.
+// This row carries no `@pr` tag: the pull-request lane's real-stack share is at its cap,
+// so the full lane runs it.
 // SLOW(>=2s): eleven cold `bun` starts of the real `dispatch` command around a role holder
 // published, and one issue page read.
 test("the command prints an inherited priority, and refuses a move, a clear and a new child of a P0 issue without p0", async ({

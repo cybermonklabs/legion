@@ -151,8 +151,9 @@ type phaseEntryConvergeLive struct {
 // a start waiting for its paced launch, a backward move queuing the implementing entry, a
 // held-task completion refused before obsolete work retires unsent and entry 2 is worked,
 // recovery after a lost start row, and the state's two entry numbers.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestAPhaseEntryConvergesOnARunningDaemonLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newPhaseEntryConvergeLive(t)
 	r.step("run1-the-testers-start-waits-for-the-launch-the-pace-holds", r.theStartWaitsForTheLaunch)

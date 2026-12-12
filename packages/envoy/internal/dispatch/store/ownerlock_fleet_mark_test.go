@@ -30,8 +30,9 @@ const ownerLockLegacyGateVersion = 20261115200014
 // Without the migration's insert the earlier build's write goes through while this build's is
 // held, and is lost under it. The write's mode is read as the process recorded it
 // (lastOwnerLockMode) and as its own statement answered it (modeTx).
+//
+//nolint:paralleltest // it reads the mode the process's latest owner lock took (lastOwnerLockMode), which every owner lock of the test binary writes.
 func TestTheMigrationMarksAnEarlierBuildThatPublishedBeforeIt(t *testing.T) {
-	// Not parallel: it reads the mode the process's latest owner lock took (lastOwnerLockMode), which every owner lock of the test binary writes.
 	cases := []struct {
 		name    string
 		publish bool
@@ -191,8 +192,9 @@ const (
 // the window, or one beside the earlier build in a transaction begun after the window moved. The
 // window moves under markWindowMoving, which this build's writers hold across their owner lock, so
 // none of them reads it as it moves.
+//
+//nolint:paralleltest // it moves the package variable OwnerLockMarkWindow, the window every owner lock of the test binary gives its fleet read (ownerLockArgs).
 func TestTheMarkExpiresWhileWritersOfBothModesAreInFlight(t *testing.T) {
-	// Not parallel: it moves the package variable OwnerLockMarkWindow, the window every owner lock of the test binary gives its fleet read (ownerLockArgs).
 	s, owners := openFleetStore(t)
 	window := OwnerLockMarkWindow
 	t.Cleanup(func() { OwnerLockMarkWindow = window })

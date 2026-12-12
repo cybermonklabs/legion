@@ -21,8 +21,7 @@
 # non-zero exits are hits (1) and a search that failed (2).
 #
 # Run from anywhere: .github/scripts/check-plugin-names.sh
-# CI runs it over the repository in ci.yaml's lint job, beside ci-job-lint.yaml's private-names job,
-# and its tests (check-plugin-names.test.sh) in ci.yaml's test job.
+# CI runs it over the repository in ci.yaml's lint job, beside ci-job-lint.yaml's private-names job.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -79,9 +78,8 @@ allowlist=(
   # paragraph that says why.
   .github/workflows/release.yaml
   .github/ci-notes/release.md
-  # This check and its test spell the name they hunt.
+  # This check spells the name it hunts.
   .github/scripts/check-plugin-names.sh
-  .github/scripts/check-plugin-names.test.sh
 )
 
 # allowed <path>: whether an allowlist entry is the path or a directory above it.

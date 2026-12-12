@@ -143,8 +143,8 @@ func lostReplyAfterTheCancel(t *testing.T, eventID string, hold time.Duration) {
 	}
 }
 
+//nolint:paralleltest // its cancel has to land inside the commit reply's 300 ms hold, a margin the load of tests beside it can eat.
 func TestAFactWhoseCommitReplyComesAfterTheCancelIsAppliedAndRunsItsHooks(t *testing.T) {
-	// Not parallel: its cancel has to land inside the commit reply's 300 ms hold, a margin the load of tests beside it can eat.
 	lostReplyAfterTheCancel(t, "event-reply-after-the-cancel", 300*time.Millisecond)
 }
 

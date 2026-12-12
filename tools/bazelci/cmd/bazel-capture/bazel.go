@@ -27,7 +27,7 @@ var passTargets = []string{"//:pass_test", "//:reports_test", "@ext//:ext_test",
 func newBazel(opts *options, _, stderr io.Writer) *cobra.Command {
 	return &cobra.Command{
 		Use:   "bazel",
-		Short: "Capture a build-event stream and a compact execution log for each shape, bazel-remote's bucket objects and a deps query",
+		Short: "Capture a build-event stream and a compact execution log for each shape, and bazel-remote's bucket objects",
 		Args:  usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if err := opts.resolve(); err != nil {
@@ -300,24 +300,6 @@ func (o *options) captureBazel(ctx context.Context, stderr io.Writer) (err error
 				return nil
 			}
 			return o.captureVariants(ctx, session, stderr, out, scratch)
-		},
-		func() error {
-			if o.bazelVersion != defaultBazelVersion {
-				return nil
-			}
-			dir := filepath.Join(out, "query")
-			if err := os.MkdirAll(dir, 0o755); err != nil {
-				return err
-			}
-			r := &recorder{stderr: stderr}
-			c := o.bazelCommand("query", "--lockfile_mode=off", "deps(//...)", "--output=streamed_jsonproto")
-			c.stdout = filepath.Join(dir, "deps.streamed_jsonproto")
-			err := r.expect(ctx, c, 0)
-			session.lines = append(session.lines, r.lines...)
-			if err != nil {
-				return err
-			}
-			return r.write(dir, "bazel query 'deps(//...)' --output=streamed_jsonproto over capture-ws.")
 		},
 		func() error {
 			br.stop()

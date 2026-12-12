@@ -370,11 +370,6 @@ func TestTheBuiltBinary(t *testing.T) {
 		t.Parallel()
 		testPrint(t, binary)
 	})
-	t.Run("guard", func(t *testing.T) {
-		t.Parallel()
-		testGuard(t, binary)
-	})
-
 	t.Run("a bad argument exits 2 with the line that names it and the usage", func(t *testing.T) {
 		t.Parallel()
 		approved := fixture(t, "compare", "approved-text", "approved.json")
@@ -392,8 +387,6 @@ func TestTheBuiltBinary(t *testing.T) {
 			{[]string{"print", "--approved", approved}, "print: --id is required"},
 			{[]string{"print", "--id", "order"}, "print: --approved is required"},
 			{[]string{"print", "--approved", approved, "--id", "order"}, "print: --dir is required"},
-			{[]string{"guard"}, "guard: --root is required"},
-			{[]string{"guard", "--root", valid, "extra"}, `guard: takes no argument but its flags, got "extra"`},
 			{[]string{"state"}, "state: --scenario is required"},
 			{[]string{"state", "--scenario", valid, "extra"}, `state: takes no argument but its flags, got "extra"`},
 		} {

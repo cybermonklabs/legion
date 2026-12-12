@@ -199,16 +199,18 @@ type lateAnswer struct {
 // finished tester call handoff_complete again, and has the reviewer complete after its own
 // approval moved the issue to accepting, each call made by the `legion` tool the panes load; then
 // judges the three late answers.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestLateCompletionsThroughTheRealLegionToolLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	newLateCompletionLive(t, runtime.BackendOmp).proveLateCompletions()
 }
 
 // TestLateCompletionsThroughTheRealClaudeLegionToolLive runs the late-completion scenario with
 // a real Claude Code implementer, tester and reviewer, each loading this checkout's MCP plugin.
+//
+//nolint:paralleltest // fixtureenv.Live restores the process environment, including LEGION_OMP_PATH, with t.Setenv.
 func TestLateCompletionsThroughTheRealClaudeLegionToolLive(t *testing.T) {
-	// Not parallel: fixtureenv.Live restores the process environment, including LEGION_OMP_PATH, with t.Setenv.
 	fixtureenv.Live(t)
 	newLateCompletionLive(t, runtime.BackendClaude).proveLateCompletions()
 }

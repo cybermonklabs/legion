@@ -91,8 +91,9 @@ func serveClosedClient(t *testing.T, name string, handler http.Handler, request 
 // the walk, so it is not parallel; a row is counted once its request has been read, and the count
 // is held to the rows the registered server mounts (its two route indexes, /api/v1's and
 // /api/v2's), so a walk that skipped a row, or walked none, fails.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestEveryRouteLogsARequestItsClientClosedWithNoErrorLine(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	_, _, _, served := newRegisteredTestServer(t, testServerOptions{})
 	logged := captureLog(t)
 

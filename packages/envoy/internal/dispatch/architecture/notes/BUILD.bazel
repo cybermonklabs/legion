@@ -19,7 +19,6 @@ go_test(
     name = "notes_test",
     srcs = [
         "notes_test.go",
-        "parallel_rule_test.go",
         "parse_test.go",
         "readset_test.go",
     ],
@@ -28,7 +27,6 @@ go_test(
     deps = [
         "//packages/envoy/internal/runnerlog",
         "//packages/envoy/testcheckout",
-        "//packages/envoy/testparallel",
     ],
 )
 

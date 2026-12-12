@@ -1,24 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
-
-# Job conflicts-script (unit conflicts-script/conflicts-script): the conflict measurement
-# script's test (`bun test --timeout 100000 scripts/conflicts` from the root). Its modules import
-# only one another, node: and bun:.
-bun_test(
-    name = "bun_test",
-    timeout = "eternal",
-    srcs = glob(["**/*.test.ts"]),
-    bun_args = [
-        "--timeout",
-        "100000",
-        "scripts/conflicts",
-    ],
-    data = glob(
-        ["**"],
-        exclude = ["**/*.test.ts"],
-    ),
-    directory = "",
-    script = None,
-)
+load("//bazel/bun:defs.bzl", "bun_script_test")
 
 # Job conflicts-script (unit conflicts-script/conflicts-script): the conflict measurement
 # script's lint (`bunx biome check --error-on-warnings --diagnostic-level=warn

@@ -13,9 +13,9 @@ import (
 // never thawed: only the deadline ends the write, and Close, which waits for the lock, then takes
 // it. Without the option the write would hold the lock, and Close with it, for nats.go's default
 // minute.
+//
+//nolint:paralleltest // it reads back something the whole process shares, every goroutine's stack, which HoldStalledWrite reads to find its stalled write, and that read stops the world.
 func TestAClientWithAWriteDeadlineClosesWithinItWhileAWriteIsFrozen(t *testing.T) {
-	// Not parallel: it reads back something the whole process shares, every goroutine's stack,
-	// which HoldStalledWrite reads to find its stalled write, and that read stops the world.
 	testnats.RequireSocketQueues(t)
 	const deadline = 2 * time.Second
 	client, hold := heldHandshakeClient(t, WithName(t.Name()), WithWriteDeadline(deadline))

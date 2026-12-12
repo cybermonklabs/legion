@@ -17,7 +17,7 @@
 # how large. Go reads a module from the tree it extracted it to; the zip is read only to extract
 # that tree again when it is missing, and by `go mod download` and `go mod verify`. No job that
 # restores these entries runs `go mod verify`, and the one script that ran `go mod download` on a
-# module they hold, packages/envoy/scripts/forced-order.sh (daemon-go's leg 2, envoy-go-race),
+# module they hold, packages/envoy/scripts/forced-order.sh (envoy-go-race),
 # reads that module's tree through `go list -m` instead. The .ziphash, .mod
 # and .info files beside each zip stay: a build checks the .ziphash
 # (cmd/go/internal/modfetch/fetch.go, DownloadDir). A zip does not
@@ -151,7 +151,7 @@ end)
   if [[ -s $state/before && $reused -eq 0 ]]; then
     echo "::warning::go-cache-working-set: the build marked none of the $(wc -l <"$state/before") entries the restore" \
       "held, so the saved entry holds only what it compiled. A restore of another Go version does this; so would a Go" \
-      "that no longer marks the cache entries it reads (cmd/go/internal/cache's markUsed), which go-cache-working-set.test.sh checks."
+      "that no longer marks the cache entries it reads (cmd/go/internal/cache's markUsed)."
   fi
   zips
   ;;

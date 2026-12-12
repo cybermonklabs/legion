@@ -90,7 +90,6 @@ _LANE_DATA = _PACK_DATA + _GUARD_DATA + _COMPILED + _SUITE_GO + glob(["**/*.test
     "//:.gitignore",
     "//:go_work",
     "//:reads_pi_legion",
-    "//docs/site:src/content/docs/legion/concepts.md",
     "//packages/contracts:reads_pi_legion",
     # rig.sh reads the worker image's ARG OMP_SHA256 for the Oh My Pi it installs.
     "//packages/daemon:docker/worker.Dockerfile",

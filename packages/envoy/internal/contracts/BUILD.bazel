@@ -101,7 +101,6 @@ go_test(
         "golden_test.go",
         "message_envelope_test.go",
         "normalize_test.go",
-        "parallel_rule_test.go",
         "plan_rating_test.go",
         "push_subject_test.go",
         "step_answers_test.go",
@@ -125,7 +124,6 @@ go_test(
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/webhook",
-        "//packages/envoy/testparallel",
     ],
 )
 

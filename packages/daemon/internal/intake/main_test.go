@@ -14,7 +14,7 @@ import (
 
 // intakeTestParallelism is how many of this package's tests run at once when the command line
 // names no -parallel. Every test calls t.Parallel but those whose assertion holds only inside a
-// wall-clock margin that other tests' load can eat (each says which in a `Not parallel:` comment),
+// wall-clock margin that other tests' load can eat (each gives its reason in a `//nolint:paralleltest` directive above the function),
 // which run first, one at a time. Each parallel test clones a database and holds a NATS server of
 // testnats' pool, which starts one server for each test that holds one at the same moment, and go
 // test's default of GOMAXPROCS would run as many at once as the machine has cores: four on CI's

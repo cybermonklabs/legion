@@ -58,8 +58,9 @@ func scrape(t *testing.T, registry *metrics.Registry) string {
 // from the last park to the end, so no statement falls between two. The sender's claim refresh
 // ticks once an hour here (withMentionClaimRefresh), so it writes nothing in a window, and the
 // held gauges are registered again on that sender.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAHeldMentionSendIsCountedAndReportedOnce(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	logs := &storetest.LockedLog{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
 	database := storetest.Open(t)

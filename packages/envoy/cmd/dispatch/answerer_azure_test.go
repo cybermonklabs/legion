@@ -105,8 +105,9 @@ func serveHostsLocally(t *testing.T, byHost map[string]string) {
 // The embedder's own rows stand refused beside it - DISPATCH_AZURE_EMBED_* is read only with
 // DISPATCH_EMBEDDER=azure - which TestResolveBootConfigRefusesEveryEmbedderShapeItCannotUse holds
 // for every one of them, under the default and under bedrock alike.
+//
+//nolint:paralleltest // it swaps http.DefaultClient.
 func TestNewAnswererOnAzureBesideABedrockEmbedderSignsInAtTheConfiguredScope(t *testing.T) {
-	// Not parallel: it swaps http.DefaultClient.
 	if azureChatScope == embed.DefaultEntraScope {
 		t.Fatalf("the configured scope is %s, the embedder's own: this test says nothing unless they differ", azureChatScope)
 	}

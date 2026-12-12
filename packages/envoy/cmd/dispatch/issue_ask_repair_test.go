@@ -67,8 +67,9 @@ func seedClosedBootRepair(t *testing.T, ctx context.Context, database *store.Sto
 
 // The boot's repair withdraws the open ask a close by an older release left on a closed issue,
 // naming that close's actor, and logs its counts.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 func TestRepairIssueAsksAtBootWithdrawsAndLogsItsCounts(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	ctx := store.WithTransactionTracking(context.Background())
 	database := storetest.Open(t)
 	broker, ask := seedClosedBootRepair(t, ctx, database)
@@ -98,8 +99,8 @@ func TestRepairIssueAsksAtBootWithdrawsAndLogsItsCounts(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it replaces the default logger with logtest.SetDefault.
 func TestRepairIssueAsksAtBootLogsNoDocumentText(t *testing.T) {
-	// Not parallel: it replaces the default logger with logtest.SetDefault.
 	const address = "person-7@example.com"
 	ctx := store.WithTransactionTracking(context.Background())
 	database := storetest.Open(t)
@@ -181,8 +182,8 @@ func TestRepairIssueAsksAtBootLogsNoDocumentText(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it replaces the default logger with logtest.SetDefault.
 func TestBootTaskKeepsNonDocumentErrorDiagnostics(t *testing.T) {
-	// Not parallel: it replaces the default logger with logtest.SetDefault.
 	logs := &logtest.Recorder{}
 	logtest.SetDefault(t, logs)
 	failure := errors.New("storage diagnostic detail")

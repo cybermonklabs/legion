@@ -71,8 +71,8 @@ func useInquiryAsTheWaitingType(t *testing.T, database *store.Store) {
 	}
 }
 
+//nolint:paralleltest // installs pmdoc's process-wide block schema through schemanodes.InstallFromStore.
 func TestATypeWaitsOnAPersonByTheStoresManifest(t *testing.T) {
-	// Not parallel: installs pmdoc's process-wide block schema through schemanodes.InstallFromStore.
 	pmdoctest.UseBlockSchema(t, installedSchema(t))
 	database := storetest.Open(t)
 	useInquiryAsTheWaitingType(t, database)
@@ -111,8 +111,9 @@ func TestATypeWaitsOnAPersonByTheStoresManifest(t *testing.T) {
 // `inquiry` waiting and `ask` cleared, the read holds the document's inquiry block q1 as an ask
 // block and not its ask block a1, both in the block index's rows it selects and in the type it
 // reads off each. A read that names the type `ask` holds a1 and not q1.
+//
+//nolint:paralleltest // installs pmdoc's process-wide block schema through schemanodes.InstallFromStore.
 func TestTheRestoreReadsTheBlocksOfATypeThatWaitsOnAPersonByTheStoresManifest(t *testing.T) {
-	// Not parallel: installs pmdoc's process-wide block schema through schemanodes.InstallFromStore.
 	pmdoctest.UseBlockSchema(t, installedSchema(t))
 	database := storetest.Open(t)
 	useInquiryAsTheWaitingType(t, database)

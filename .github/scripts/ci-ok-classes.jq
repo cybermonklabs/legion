@@ -29,7 +29,7 @@
 # on a run that selects that output, where ci-ok, reading the job as selected by it or by another,
 # or as running on every change, would fail the skip (a job with such a term is CI_OK_EXEMPT's).
 # No reader works the classes out a second way: check-workflow-files.sh refuses each job this program
-# leaves unclassified, and ci-ok-report.test.sh holds the program to each shape of `if:`.
+# leaves unclassified.
 #
 # Read by ci-ok-classes.sh (the ci-ok job and ci-ok-report.sh) and by ci_ok_classes.py
 # (ci_workflow_rules.py, bazel/coverage-list.py, ci-bazel-jobs.test.sh and the placement reader).

@@ -378,8 +378,9 @@ var ciRepoBreaks = []struct {
 // whose ci_check and ci_repo keep every rule is written and reads back with its ci_repo as
 // written. The writes run under the next release's manifest, which creates ci_repo, and the read
 // after this build's own is put back, so the test holds both builds alike.
+//
+//nolint:paralleltest // it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
 func TestEveryDocumentWriteRefusesACIRepoThatBreaksARule(t *testing.T) {
-	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
 	handler, _, broken := newBrokenTestServer(t)
 	issue := createInteractionIssue(t, handler, "CIP", "CI repositories", "A spec\n")
 	verification := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciCheckBlock("c1", ciCheckOrdinary))
@@ -434,8 +435,9 @@ func TestEveryDocumentWriteRefusesACIRepoThatBreaksARule(t *testing.T) {
 // such a document: a retype that takes the check's ci_check away and a replacement that makes its
 // ci_repo no repository are each refused 400 INVALID_CI_CHECK naming the block and its ci_repo,
 // and nothing of them is stored.
+//
+//nolint:paralleltest // it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
 func TestThisBuildHoldsTheCIRepoRulesInADocumentThatHoldsOne(t *testing.T) {
-	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
 	handler, _, _ := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "CIT", "CI repositories", "A spec\n")
 	verification := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", "Intro.\n\n"+ciCheckBlock("c1", ciCheckKept))
@@ -485,8 +487,9 @@ func TestThisBuildHoldsTheCIRepoRulesInADocumentThatHoldsOne(t *testing.T) {
 // both. The peer writes under the next release's manifest, which creates ci_repo; the reads, and
 // the second settlement after the peer edits elsewhere, run under this build's own, and that
 // settlement repairs nothing again.
+//
+//nolint:paralleltest // it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
 func TestSettlementRefusesEachBrokenCIRepoABrowserPeerWrites(t *testing.T) {
-	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
 	documents, handler, _ := browserDocumentService(t)
 	issue := createInteractionIssue(t, handler, "CIU", "CI repositories", "A spec\n")
 	verification := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciCheckBlock("c1", ciCheckOrdinary))

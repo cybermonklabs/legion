@@ -48,7 +48,7 @@ job that does to one), and is not listed.
 
 --store DIR keeps each artifact it downloads, unpacked, under DIR/<artifact name>/, with the run's
 job list as DIR/jobs.json, and reads a kept one before it downloads, so a second read of a run
-costs no download. --offline reads DIR alone. Its tests are in bun_test_reports.test.sh.
+costs no download. --offline reads DIR alone.
 """
 import argparse
 import io

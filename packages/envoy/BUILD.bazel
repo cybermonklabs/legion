@@ -23,17 +23,6 @@ exports_files(
 # keep
 exports_files(
     [
-        ".changes/unreleased/pr4183-Added-20261116-091606.yaml",
-    ],
-    visibility = [
-        "//packages/envoy/cmd/spec-check:__pkg__",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
         ".gitignore",
     ],
     visibility = [
@@ -446,7 +435,6 @@ filegroup(
         "//packages/envoy/testnatscallout:all_files",
         "//packages/envoy/testnatsimages:all_files",
         "//packages/envoy/testnatsinprocess:all_files",
-        "//packages/envoy/testparallel:all_files",
         "//packages/envoy/testpool:all_files",
         "//packages/envoy/testwait:all_files",
         "//packages/envoy/tlstimeout:all_files",
@@ -849,7 +837,6 @@ filegroup(
         "//packages/envoy/testnatscallout:context_files",
         "//packages/envoy/testnatsimages:context_files",
         "//packages/envoy/testnatsinprocess:context_files",
-        "//packages/envoy/testparallel:context_files",
         "//packages/envoy/testpool:context_files",
         "//packages/envoy/testwait:context_files",
         "//packages/envoy/tlstimeout:context_files",
@@ -1683,7 +1670,6 @@ go_srcs(
         "//packages/envoy/testnatscallout",
         "//packages/envoy/testnatsimages",
         "//packages/envoy/testnatsinprocess",
-        "//packages/envoy/testparallel",
         "//packages/envoy/testpool",
         "//packages/envoy/testwait",
         "//packages/envoy/tlstimeout",
@@ -2067,7 +2053,6 @@ filegroup(
         "//packages/envoy/testnatscallout:go_files",
         "//packages/envoy/testnatsimages:go_files",
         "//packages/envoy/testnatsinprocess:go_files",
-        "//packages/envoy/testparallel:go_files",
         "//packages/envoy/testpool:go_files",
         "//packages/envoy/testwait:go_files",
         "//packages/envoy/tlstimeout:go_files",

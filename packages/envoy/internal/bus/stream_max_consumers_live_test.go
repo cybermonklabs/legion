@@ -19,9 +19,7 @@
 // behind the natslive tag, and the envoy-go CI job runs the tests that tag adds to this package,
 // their names read off the source by .github/scripts/go-tagged-tests.sh
 // (.github/workflows/ci-job-envoy-go.yaml, "Test the container-backed NATS matrix (natslive)").
-// The runtime is reached only through testnats.StartImageConfig, as every package outside the
-// three container rigs must (TestNoPackageOutsideTheRigsImportsOrDrivesAContainerRuntime,
-// textcheck/container_runtime_test.go).
+// The runtime is reached only through testnats.StartImageConfig.
 
 package bus
 

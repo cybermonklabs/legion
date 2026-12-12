@@ -2062,8 +2062,7 @@ func TestHolderDiagnosisSaysAQueryItMayNotSeeIsNotVisible(t *testing.T) {
 // (idle in transaction (aborted)) and the advisory lock waiter check (waits past the 1 s sleep)
 // fail, while the reader of a still answers inside 500 ms.
 //
-// Not parallel: the 500 ms bounds are read on the wall clock, and the package's parallel tests
-// would load Postgres and this process beside it.
+//nolint:paralleltest // the 500 ms bounds are read on the wall clock, and the package's parallel tests would load Postgres and this process beside it.
 func TestADiagnosisRunsAfterRollbackAndHoldsNoLock(t *testing.T) {
 	const (
 		lockWait          = 200 * time.Millisecond

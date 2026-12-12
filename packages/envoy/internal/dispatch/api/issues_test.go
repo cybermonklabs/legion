@@ -1074,8 +1074,9 @@ func TestIssueCreateIgnoresAMemberItDoesNotDeclare(t *testing.T) {
 // The members a body carries that its route does not declare are logged at debug with the route,
 // so a client that sends one is found. encoding/json matches a member to a field ignoring case, so
 // `Title` is the declared `title`, not an ignored member.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAnIgnoredMemberIsLoggedAtDebugWithItsRoute(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	handler := newTestHandler(t)
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "CORE", "name": "Core",
@@ -1338,9 +1339,9 @@ func TestIssuePatchExternalLinkTakenWhileThePatchRunsIsRefused(t *testing.T) {
 // A read or a write per link after the first write is twenty statements more in the transaction's
 // xid window, which this test fails on; so does a patch that reads the owners a link at a time,
 // or not before that write.
+//
+//nolint:paralleltest // the xid rig's Measure refuses a test that runs beside another test of the process (a parallel one fails before it measures).
 func TestIssuePatchExternalLinksReadTheirOwnersBeforeTheFirstWrite(t *testing.T) {
-	// Not parallel: the xid rig's Measure refuses a test that runs beside another test of the
-	// process (a parallel one fails before it measures).
 	tracer := storetest.NewXidTracer()
 	handler, database, _ := newTestServer(t, testServerOptions{tracer: tracer})
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{

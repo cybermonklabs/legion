@@ -556,8 +556,9 @@ func TestTheGuardWalkReadsNothingThroughAChildSwappedForARelativeLinkCrossingAnA
 // more than a megabyte over the heap before the walk. The negative control is the level read
 // whole, as fs.ReadDir read it at b7085e21, which held every name's entry and lstat for as long
 // as the level was being visited.
+//
+//nolint:paralleltest // it measures the whole process's heap, which parallel tests allocate on.
 func TestTheGuardWalkHoldsABatchOfALevelsNamesAndNotAllOfThem(t *testing.T) {
-	// Not parallel: it measures the whole process's heap, which parallel tests allocate on.
 	const names, sample, bound = 20000, 2000, 1 << 20
 	dir := t.TempDir()
 	wide := filepath.Join(dir, "entry", "wide")
@@ -910,8 +911,9 @@ func threadCwdNames(t *testing.T, cwd string) bool {
 
 // TestVolumeGuardNamespaceHelper is the child the case clones into a role's namespaces: it
 // starts the four processes the case looks for and then waits to be killed with its namespace.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestVolumeGuardNamespaceHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	encoded := os.Getenv(volumeGuardNamespaceEnv)
 	if encoded == "" {
 		return
@@ -955,8 +957,9 @@ func TestVolumeGuardNamespaceHelper(t *testing.T) {
 
 // TestVolumeGuardProcessHelper is one process inside those namespaces: it takes hold of the one
 // thing its kind is for, reports itself ready and waits.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestVolumeGuardProcessHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	encoded := os.Getenv(volumeGuardProcessEnv)
 	if encoded == "" {
 		return

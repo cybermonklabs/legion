@@ -121,9 +121,9 @@ func heldLoadWithOfferedPreload(t *testing.T) (service *Service, artifactID stri
 // store (insideFirstLoadStore), which LoadDoc makes once takePreload has found nothing; the test
 // takes weak pointers to the offer's tree and rendering while the offer is stored, lets the load
 // finish, keeps the socket open, and after two collections both are gone.
+//
+//nolint:paralleltest // it forces collections of the whole process (runtime.GC) to see the swept offer's tree and rendering go.
 func TestASweptPreloadIsReleasedWhileItsSocketStaysOpen(t *testing.T) {
-	// Not parallel: it forces collections of the whole process (runtime.GC) to see the swept
-	// offer's tree and rendering go.
 	service, artifactID, finish := heldLoadWithOfferedPreload(t)
 	treeHeld, renderingHeld := offeredRendering(t, service, artifactID)
 

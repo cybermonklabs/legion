@@ -39,8 +39,9 @@ import (
 // waits count every reply as one over a live link:
 // with stored.go's waits so changed, the probe and the consumer request answer only when the
 // attempt ends; with nats.go's, the forward does.
+//
+//nolint:paralleltest // each answer has a wall-clock bound, heldBound and heldMargin.
 func TestAClientsRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t *testing.T) {
-	// Not parallel: each answer has a wall-clock bound, heldBound and heldMargin.
 	client, hold := heldHandshakeClient(t)
 	conn := client.Connection()
 	responder := testnats.Connect(t, testnats.URL(t))

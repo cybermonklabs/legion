@@ -249,7 +249,7 @@ func heldGauges(t *testing.T, registry *metrics.Registry) string {
 // it waiting. When the event is published the row's copy goes and the gauges read none: the
 // control, as is the scrape before any pass.
 //
-// Not parallel: it swaps the default logger (logtest.SetDefault).
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAHeldFallbackCopyIsCountedAndReportedOnce(t *testing.T) {
 	ctx := store.WithTransactionTracking(context.Background())
 	logs := &storetest.LockedLog{}

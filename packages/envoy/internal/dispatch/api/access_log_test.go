@@ -60,8 +60,9 @@ func accessLines(t *testing.T, logged *logBuffer) []string {
 // A person's read writes one line naming the route, the person, the Host it was sent to as the
 // client wrote it and the answer, and no request after it writes a second line for the same
 // request.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestAPersonsRequestWritesOneAccessLogLineNamingThem(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	handler, database := newTestHandlerWithStore(t)
 	seedTestProject(t, database)
 	logged := captureLog(t)
@@ -91,8 +92,9 @@ func TestAPersonsRequestWritesOneAccessLogLineNamingThem(t *testing.T) {
 
 // A bearer's write is named by the session it acts as, never by the token it sent, and the line
 // holds neither the token nor the body the caller wrote.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestABearersRequestIsNamedByItsSessionAndCarriesNoToken(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	handler, database := newTestHandlerWithStore(t)
 	seedTestProject(t, database)
 	logged := captureLog(t)
@@ -128,8 +130,9 @@ func TestABearersRequestIsNamedByItsSessionAndCarriesNoToken(t *testing.T) {
 
 // A request no credential authenticates is logged with its refusal, its Host and no caller, so a
 // flood of refused requests is visible too, at the address it was sent to.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestARefusedRequestIsLoggedWithNoCaller(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	handler := newTestHandler(t)
 	logged := captureLog(t)
 
@@ -160,8 +163,8 @@ func oneAccessLogLine(t *testing.T, logged *logBuffer) string {
 	return lines[0]
 }
 
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestConversationUploadLogsOnlyACommittedFilePickerUpload(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	handler, database := newTestHandlerWithStore(t)
 	const filenamePrefix = "private-attachment-name-"
 	const fileText = "private attachment content"
@@ -341,8 +344,8 @@ func TestConversationUploadLogsOnlyACommittedFilePickerUpload(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestDirectPersonSendLogsStoredMessageAndLiveViewSource(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	live := true
 	var sent []map[string]any
 	listener := sessionListener(t, &live, &sent)
@@ -567,8 +570,9 @@ func requireLineCarriesNoSeededText(t *testing.T, database *store.Store, line st
 // both, which dismisses none, and 3 for the list's filters through a mark over three threads. A
 // dismissal refused for naming both threads and filters (400) and one nobody signed in sent (401)
 // name none of the Inbox fields. No line carries a thread id, a mark sent or a text the seed wrote.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestTheDismissRouteNamesHowManyThreadsItDismissed(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	seed := seedInboxRead(t)
 	handler, database := seed.handler, seed.database
 	named := []string{inboxDismissReplyPrefix + seed.first, inboxDismissReplyPrefix + seed.second}
@@ -627,8 +631,9 @@ func TestTheDismissRouteNamesHowManyThreadsItDismissed(t *testing.T) {
 // and one it restores 1, only one it restores 0, and only a read mark no field; PATCH
 // /api/v2/me/marks/{kind}/{id} dismissing its one thread 1; and the filter form dismissing two
 // threads 2. No line carries a thread id, a mark sent or a text the seed wrote.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestTheMarksRoutesNameHowManyThreadsTheyDismissed(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	seed := seedInboxRead(t)
 	handler, database := seed.handler, seed.database
 	var marks []string
@@ -716,8 +721,9 @@ func TestTheMarksRoutesNameHowManyThreadsTheyDismissed(t *testing.T) {
 // the Inbox. The write's line is the drive's last line of a request that is no read: a drive's
 // seeding writes come before its write, and its Inbox reads are reads. No line carries an id or a
 // text the test seeded.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestEachOwnWriteThatDismissesNamesItsCountOnItsLine(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	f := newOwnDismissFixture(t)
 	type ownWriteRow struct {
 		name  string
@@ -859,8 +865,9 @@ func TestEachOwnWriteThatDismissesNamesItsCountOnItsLine(t *testing.T) {
 // cursor=. A state the route refuses (400), a read nobody signed in sent (401) and a read by a
 // person-scope agent token (200, caller_kind=token) name none of the Inbox fields. No line
 // carries the cursor, its thread id or a text the seed wrote.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestTheRepliesReadNamesItsStateAndPage(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "PAGE", "A page of dismissed threads", "A spec")
 	// One dismissed thread more than a Dismissed page holds, so the first page answers the
@@ -949,8 +956,9 @@ func TestTheRepliesReadNamesItsStateAndPage(t *testing.T) {
 // the project document - names inbox_gated=2 and inbox_quoted=1. Each count is held against the
 // rows the route answered, and an empty Inbox names 0 for both on each route. No line carries an
 // id or a text the test seeded.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestTheInboxReadsNameTheirGatedAndQuotedRows(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	handler, database := newTestHandlerWithStore(t)
 	logged := captureLog(t)
 	const asksRoute, repliesRoute = "/api/v1/inbox", "/api/v1/me/replies"
@@ -1061,8 +1069,9 @@ func TestTheInboxReadsNameTheirGatedAndQuotedRows(t *testing.T) {
 // line, as a dismiss that dismisses none does. PATCH /api/v2/me/marks naming the Agent row the
 // person had already dismissed, and the single-item route that dismisses that row again, each
 // answer 200 and change nothing, and each line names inbox_dismissed=0, not no field.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestAMarksRequestThatAsksToDismissAndDismissesNoneNamesZero(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	seed := seedInboxRead(t)
 	handler, database := seed.handler, seed.database
 	agentRow := inboxDismissAgentPrefix + seed.agent
@@ -1108,8 +1117,9 @@ func TestAMarksRequestThatAsksToDismissAndDismissesNoneNamesZero(t *testing.T) {
 // answer's own backend (oneConnectionHandler). Once the restore commits, the answer dismisses the
 // thread the restore put back, and the restore's own line names inbox_dismissed=0. No line carries
 // an id or a text the test seeded.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestAnOwnAnswerThatWaitedForARestoreNamesTheDismissalItWrote(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	const project = "RSTR"
 	for _, row := range []struct {
 		name, method, route string
@@ -1192,8 +1202,9 @@ func TestAnOwnAnswerThatWaitedForARestoreNamesTheDismissalItWrote(t *testing.T) 
 // at its own moment, later than the reply's: it answers that it changed the thread, and its line
 // names inbox_dismissed=1. The filter form's dismissed_through is read once the reply has queued,
 // so it is later than the reply's moment. No line carries an id or a text the test seeded.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestADismissThatWaitedForAnOwnReplyNamesItsDismissal(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	for _, row := range []struct {
 		name, method, route string
 		// draw reads, before the reply starts, what the Dismiss of the Agent row root names
@@ -1273,8 +1284,9 @@ func TestADismissThatWaitedForAnOwnReplyNamesItsDismissal(t *testing.T) {
 // naming the Agent row alone, waits at that root. Once the test lets go, the first names
 // inbox_dismissed=2 and the second inbox_dismissed=0. No line carries an id or a text the test
 // seeded.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestADismissThatWaitedForAnotherDismissOfItsRowNamesNoDismissal(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	seed := seedHeldInboxRead(t)
 	first := dismissBody(t, seed.database, "alice", []string{
 		inboxDismissReplyPrefix + seed.document, inboxDismissAgentPrefix + seed.agent,
@@ -1368,8 +1380,9 @@ func requireWaitsOnBackend(t *testing.T, hold gateHold, pid, holder uint32, lock
 // open until ten of those resolutions have returned, so the line is written after them. The
 // heartbeats are the server's own, at the production interval, on the server's clock: a fake the
 // handler moves through ten of them (driveHeartbeats), each only once the socket has armed it.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestASocketsHeartbeatLeavesTheSessionItWasAdmittedAs(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	fake := clocktest.New(time.Now())
 	opened := fake.Now()
 	_, _, deps := newTestServer(t, testServerOptions{clock: fake})
@@ -1416,8 +1429,9 @@ func TestASocketsHeartbeatLeavesTheSessionItWasAdmittedAs(t *testing.T) {
 // waits on a fetch from a listener that answers 40 ms late, and its roster_wait_ms is at least
 // that. A list with no routed issue reads no roster, and its line carries 0 there. Both lines
 // count the statements their reads ran.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestAListReadsLineNamesItsWaitForTheListenersSessions(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	const late = 40 * time.Millisecond
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/sessions" {
@@ -1549,8 +1563,9 @@ func unkeyedHashes(t *testing.T, query url.Values) []string {
 // (R5b): not the SHA-256 of q, not the SHA-256 of the normalized request, and not its HMAC under
 // the empty key. The fixture is TestEverySearchStatementRunsInsideItsBoundedTransaction's, which
 // reaches each shape.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	const degradedQuery = "lighthouse keeper"
 	embedder := refusingQueryEmbedder{fakeEmbedder: &fakeEmbedder{}, refused: degradedQuery}
 	// The query's embedding runs under searchEmbedTimeout on the server's clock (embedQuery),
@@ -1762,8 +1777,9 @@ func awaitTextVersionsPast(t *testing.T, database *store.Store, cut asof.Cut) {
 // a timer of another process that no test clock reaches; it bounds statements over the row's few
 // rows and decides no verdict. The query's embedding runs under searchEmbedTimeout on the server's
 // clock (embedQuery), which this row holds, so the bound never ends it.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestASearchAtACutNamesItsKeyAndShape(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	const degradedQuery = "lighthouse keeper"
 	embedder := refusingQueryEmbedder{fakeEmbedder: &fakeEmbedder{vectors: map[string][]float32{}}, refused: degradedQuery}
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, clock: clocktest.Held()})
@@ -1829,8 +1845,9 @@ func TestASearchAtACutNamesItsKeyAndShape(t *testing.T) {
 // statement runs under Postgres's own statement_timeout (searchStatementBound, 15 s), a timer of
 // another process that no test clock reaches; it bounds statements over the row's few rows and
 // decides no verdict.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestEachSearchParameterMovesTheKey(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	createInteractionIssue(t, handler, "MOVE", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 	awaitBackgroundWrites(t, served)
@@ -1911,8 +1928,9 @@ func TestEachSearchParameterMovesTheKey(t *testing.T) {
 // The key is made when a server is registered and never written: two servers registered in one
 // test answer the same search under two keys, each server holds a key of 32 bytes, and no line
 // either server wrote, from its registration to its answer, holds either key in hex.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestTwoServersKeyTheSameSearchDifferently(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	logged := captureLog(t)
 	first, _, _, firstServer := newRegisteredTestServer(t, testServerOptions{})
 	second, _, _, secondServer := newRegisteredTestServer(t, testServerOptions{})
@@ -1943,8 +1961,9 @@ func TestTwoServersKeyTheSameSearchDifferently(t *testing.T) {
 // carries that request's line, and names no search on it: it holds no key, so it notes no
 // shape either, and the going line carries neither field. The search finds the issue, so a
 // statement ran and would have been noted.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestTheAnswerersSearchNamesNoSearchOnItsRequestLine(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	const goingRoute = "/api/v1/going/requests"
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "GOING", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
@@ -1977,8 +1996,9 @@ func TestTheAnswerersSearchNamesNoSearchOnItsRequestLine(t *testing.T) {
 // cut=as_of. The token's cut wins over as_of.
 // A read served without a cut, including either identity read, logs no cut. The 403 from
 // refuseLimitedToken and the two 400s from asOfGate also log no cut.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestARequestLineNamesWhereItsCutCameFrom(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	rig := newAsOfRig(t)
 	issue := createInteractionIssue(t, rig.handler, "CUTLOG", "Read at a cut", "")
 	rig.settle(t)

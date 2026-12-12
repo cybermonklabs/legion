@@ -103,8 +103,6 @@ job's artifact into a temporary directory of its own, which it removes at the en
 reads no network: <dir> holds one directory `harness-times-<job id>` per job, each the artifact's
 files, and <file> the jobs payload of the run (`GET /repos/{owner}/{repo}/actions/runs/{run_id}/
 jobs`) or a JSON list of its pages.
-
-Its tests are in harness_case_times.test.sh.
 """
 
 import argparse

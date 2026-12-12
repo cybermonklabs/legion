@@ -211,9 +211,7 @@ export function duplicateRows<Row extends ListedRow>(
 }
 
 /** The projects of the stubbed layer, which run a real browser against a recording of the API
- *  (`e2e/stub/`). They are named here rather than in the config so that the config, a bun test
- *  and a tool all read one list: a project added to the layer and missed in the budget test
- *  would leave that test measuring a lane the shard job does not run. */
+ *  (`e2e/stub/`). The config and harness selection read this shared list. */
 export const stubProjectNames: readonly string[] = ["stub", "stub-phone", "stub-layout"];
 
 /** The project that takes the ask card's 25 pictures (`ask-card-pictures.e2e.ts`,
@@ -240,16 +238,6 @@ export const stubSpecs = /\.stub\.e2e\.ts$/;
 // the proxy's own routes; two-process mode (DISPATCH_E2E_PROCESSES=2, `bun run e2e:multiprocess`)
 // runs them alone, in Chromium, since every other spec runs against one server already.
 export const multiprocessSpecs = /\.multiprocess\.e2e\.ts$/;
-
-/** The projects the pull-request lane runs, which is what
- *  `.github/workflows/dispatch-browser.yaml`'s shard job names for `lane: pull-request`. The
- *  lane is these five and the `@pr` tag; every other project, and every row without the tag,
- *  runs on the full lane at the merge queue and on the nightly. */
-export const pullRequestLaneProjects: readonly string[] = [
-  "chromium",
-  "iphone",
-  ...stubProjectNames,
-];
 
 /** A title tag as this suite selects one: `@phone`, `@webkit`, `@firefox`, `@pr`. The pattern is
  *  anchored so a tag matches only as a whole whitespace-separated token, never inside a longer

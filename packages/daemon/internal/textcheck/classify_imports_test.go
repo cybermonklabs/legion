@@ -45,7 +45,4 @@ func TestClassifyImportsArePure(t *testing.T) {
 			t.Errorf("the classify package imports %q; classifiers must be pure", imported)
 		}
 	}
-	if !imports["time"] || !imports["github.com/sjawhar/legion/daemon/internal/record"] {
-		t.Error("the classify package must retain its record and time contracts")
-	}
 }

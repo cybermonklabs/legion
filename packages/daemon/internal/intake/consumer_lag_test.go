@@ -24,8 +24,9 @@ import (
 // and none handled since it opened, and not once it acknowledges one, until 60 more seconds pass
 // with none handled — a message it keeps naking is not progress. A poison message it terminates is
 // handled.
+//
+//nolint:paralleltest // its exact readings hold only while each NATS read beats consumerOldestBound, 1 s, a wall-clock bound the load of tests beside it can cross.
 func TestConsumerLagCountsWhatWaitsAndCallsAConsumerStalledWhenNoneIsHandledFor60Seconds(t *testing.T) {
-	// Not parallel: its exact readings hold only while each NATS read beats consumerOldestBound, 1 s, a wall-clock bound the load of tests beside it can cross.
 	ctx := context.Background()
 	pool := migratedPool(t)
 	createWrites(t, pool)
@@ -110,8 +111,9 @@ func TestConsumerLagCountsWhatWaitsAndCallsAConsumerStalledWhenNoneIsHandledFor6
 // returns every consumer: a CONSUMER.INFO that fails leaves waiting and stalled unknown; a
 // STREAM.MSG.GET that fails or never answers leaves only the oldest unknown, the never-answered
 // read cut at its own bound, before the consumer's.
+//
+//nolint:paralleltest // it bounds Lag between consumerOldestBound and consumerLagBound, 1 to 2 s, a wall-clock bound the load of tests beside it can cross.
 func TestConsumerLagNamesWhatNATSDidNotAnswer(t *testing.T) {
-	// Not parallel: it bounds Lag between consumerOldestBound and consumerLagBound, 1 to 2 s, a wall-clock bound the load of tests beside it can cross.
 	ctx := context.Background()
 	served, stream := testJetStream(t)
 	standIn := &lagStandIn{JetStream: served}
@@ -180,8 +182,9 @@ func TestConsumerLagNamesWhatNATSDidNotAnswer(t *testing.T) {
 // consumerLagBound while the others' infos answer all the same. Each consumer whose oldest
 // message could not be read keeps its waiting count and stalled flag and names that read, and Lag
 // as a whole stays within one consumerLagBound.
+//
+//nolint:paralleltest // it bounds Lag at consumerLagBound plus 1 s, a wall-clock bound the load of tests beside it can cross.
 func TestConsumerLagCountsEveryConsumerWhileNATSRefusesTheOldestMessageRead(t *testing.T) {
-	// Not parallel: it bounds Lag at consumerLagBound plus 1 s, a wall-clock bound the load of tests beside it can cross.
 	ctx := context.Background()
 	daemonSeed, daemonPublic := testnkeys.User(t)
 	adminSeed, adminPublic := testnkeys.User(t)

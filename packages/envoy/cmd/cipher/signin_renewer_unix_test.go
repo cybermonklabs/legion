@@ -652,8 +652,9 @@ func notLive(w http.ResponseWriter, _ *http.Request) {
 // command registered enrollment-2 meanwhile and wrote it to the record: the renewer renews that
 // one. The refused enrollment is recorded in the lock file, so a renewer started later sends it
 // no more, and no command starts one for it.
+//
+//nolint:paralleltest // it replaces the package variable launchRenewer, which the commands of the package's other tests call.
 func TestARenewerRefusedForGoodRenewsThatEnrollmentOnce(t *testing.T) {
-	// Not parallel: it replaces the package variable launchRenewer, which the commands of the package's other tests call.
 	t.Run("a use meanwhile", func(t *testing.T) {
 		clock := &renewerClock{t: t, at: time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)}
 		var renewer *signInRenewer

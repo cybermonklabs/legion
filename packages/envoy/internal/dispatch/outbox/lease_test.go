@@ -622,8 +622,7 @@ func TestOnlyOneOutboxPublishesAtATime(t *testing.T) {
 // A process that stops gracefully releases the publisher hold, and the other takes it over at once
 // rather than when the hold would have lapsed.
 //
-// Not parallel: neither process's timer clock moves; only a wake can let the standby try before
-// its lapse timer.
+//nolint:paralleltest // neither process's timer clock moves; only a wake can let the standby try before its lapse timer.
 func TestAStoppedOutboxHandsThePublisherToTheOtherAtOnce(t *testing.T) {
 	_, url := testnats.Start(t)
 	database := storetest.Open(t)
@@ -830,7 +829,7 @@ func requireSilentStandby(t *testing.T, silent, working *process) {
 // for natsLossGrace, and the other process, whose NATS works, takes the hold and publishes what is
 // written after the cut.
 //
-// Not parallel: it swaps the default logger (logtest.SetDefault).
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAnOutboxThatLosesNATSReleasesThePublisher(t *testing.T) {
 	recorder := &logtest.Recorder{}
 	logtest.SetDefault(t, recorder)
@@ -874,8 +873,9 @@ func TestAnOutboxThatLosesNATSReleasesThePublisher(t *testing.T) {
 // taken the hold, published the event and stopped. How soon the other process publishes is
 // TestAPublisherCutFromNATSHandsOverWithin10Seconds's subject (cmd/dispatch/multiprocess_test.go),
 // which bounds it at 10 s across two processes.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAnOutboxWhoseNATSGoesSilentGivesThePublisherToTheOther(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	recorder := &logtest.Recorder{}
 	logtest.SetDefault(t, recorder)
 	_, url := testnats.Start(t)
@@ -1156,7 +1156,7 @@ func TestAHolderConnectedAgainWhenTheGraceEndsKeepsTheHold(t *testing.T) {
 // that deadline but bracket the store that turned Publishing() false, so this is the row that
 // holds their order.
 //
-// Not parallel: it swaps the default logger (logtest.SetDefault).
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal(t *testing.T) {
 	recorder := &logtest.Recorder{}
 	logtest.SetDefault(t, recorder)
@@ -1338,7 +1338,7 @@ func loggedMessages(recorder *logtest.Recorder) []string {
 // attribute names the moment the process stopped publishing rather than the moment it was
 // written.
 //
-// Not parallel: it swaps the default logger (logtest.SetDefault).
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestTheLostLineIsWrittenBeforeTheReleaseAndDatesTheStop(t *testing.T) {
 	recorder := &logtest.Recorder{}
 	logtest.SetDefault(t, recorder)
@@ -1532,7 +1532,7 @@ func failedClaims(logged *lockedBuffer) int {
 // the timer by itself, its error path answering retry.BaseDelay, whatever serve made of the
 // pass's failure.
 //
-// Not parallel: it swaps the default logger (logtest.SetDefault).
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAFallbackPassWhoseClaimFailedHasTheHolderPassAgain(t *testing.T) {
 	var logged lockedBuffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))

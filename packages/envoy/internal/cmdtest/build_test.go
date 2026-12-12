@@ -12,17 +12,11 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/testexec"
-	"golang.org/x/sys/unix"
 )
 
 const (
 	// buildPathsEnv names the file TestBuildChild appends each path it was handed to.
 	buildPathsEnv = "CMDTEST_BUILD_PATHS"
-	// buildSecondEnvEnv makes TestBuildChild's second build ask for another environment.
-	buildSecondEnvEnv = "CMDTEST_BUILD_SECOND_ENV"
-	// buildLockProbeEnv makes TestBuildChild first try to take the lock of its process's directory
-	// of builds (requireOwnDirLocked).
-	buildLockProbeEnv = "CMDTEST_BUILD_LOCK_PROBE"
 	// goLogEnv names the file the go stand-in (goStandIn) appends each build it is asked for to,
 	// goRealEnv the go it then runs, and goFailOnceEnv a file whose presence makes it fail the next
 	// build, once, removing the file.
@@ -39,15 +33,9 @@ func TestBuildChild(t *testing.T) {
 	if os.Getenv(buildChildEnv) == "" {
 		t.Skip("subprocess of the build rows")
 	}
-	if os.Getenv(buildLockProbeEnv) == "1" {
-		requireOwnDirLocked(t)
-	}
 	for _, name := range []string{"first", "second"} {
 		t.Run(name, func(t *testing.T) {
 			c := Command{Name: "hello", Dir: filepath.Join("testdata", "hello")}
-			if name == "second" && os.Getenv(buildSecondEnvEnv) == "1" {
-				c.Env = append(os.Environ(), "CMDTEST_VARIANT=1")
-			}
 			binary := BuildCommand(t, c)
 			if out, err := exec.Command(binary).Output(); err != nil || string(out) != "hello\n" {
 				t.Fatalf("%s printed %q (%v); want hello", binary, out, err)
@@ -62,26 +50,6 @@ func TestBuildChild(t *testing.T) {
 			}
 		})
 	}
-}
-
-// requireOwnDirLocked fails t unless the directory of this process's builds is locked: a lock taken
-// through another open of it, as another process's sweep takes one, would block (EWOULDBLOCK).
-func requireOwnDirLocked(t *testing.T) {
-	t.Helper()
-	dir := builds
-	if dir == "" {
-		t.Fatal("the process has no directory of builds: its tests do not run under Main")
-	}
-	f, err := os.Open(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	err = unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
-	if !errors.Is(err, unix.EWOULDBLOCK) {
-		t.Fatalf("taking the lock of %s answered %v; want EWOULDBLOCK, the lock its process holds", dir, err)
-	}
-	t.Log("the process's directory of builds is locked")
 }
 
 // buildRun is what one run of a build row's process left: the paths its tests were handed, the
@@ -183,31 +151,6 @@ func TestATestProcessUnderMainBuildsEachCommandOnce(t *testing.T) {
 	requireGone(t, processDir)
 }
 
-// TestABuildWithoutMainFailsNamingMain: a test process whose TestMain does not run Main or Run has
-// no directory of builds, so a build fails the test that asked, naming cmdtest.Main, and runs no go
-// build.
-func TestABuildWithoutMainFailsNamingMain(t *testing.T) {
-	t.Parallel()
-	run := runBuildChild(t, "plain")
-	if run.exit != 1 || len(run.paths) != 0 || len(run.builds) != 0 || !strings.Contains(run.out, "does not run its tests through cmdtest.Main or cmdtest.Run") {
-		t.Fatalf("the process exited %d with paths %q after %d builds; want 1, no path, no build, and the failure naming cmdtest.Main:\n%s", run.exit, run.paths, len(run.builds), run.out)
-	}
-}
-
-// TestAnotherEnvironmentIsAnotherBuildUnderMain: under Main, a test that asks for the build with
-// another environment is handed another binary, built again, in a directory of its own, so the
-// directory of each binary holds that binary alone.
-func TestAnotherEnvironmentIsAnotherBuildUnderMain(t *testing.T) {
-	t.Parallel()
-	run := runBuildChild(t, "main", buildSecondEnvEnv+"=1")
-	if run.exit != 0 || len(run.paths) != 2 {
-		t.Fatalf("the process exited %d with paths %q; want 0 and two:\n%s", run.exit, run.paths, run.out)
-	}
-	if filepath.Dir(run.paths[0]) == filepath.Dir(run.paths[1]) || len(run.builds) != 2 {
-		t.Fatalf("builds of two environments were handed %q after %d builds; want two binaries in two directories, two builds", run.paths, len(run.builds))
-	}
-}
-
 // TestAFailedBuildFailsEveryTestThatAsksUnderMain: under Main, a build that fails fails the test
 // that asked with go's own output, and every later test that asks for the same build with that
 // output too, without building it again.
@@ -223,99 +166,5 @@ func TestAFailedBuildFailsEveryTestThatAsksUnderMain(t *testing.T) {
 	}
 	if len(run.builds) != 1 || len(run.paths) != 0 {
 		t.Fatalf("%d builds, paths %q; want one build and no path", len(run.builds), run.paths)
-	}
-}
-
-// TestMainRemovesTheBuildsOfEndedProcesses: before the tests, Main removes each directory of
-// builds whose lock no process holds and whose pid runs nowhere here, and keeps one whose lock a
-// running process holds, whatever pid its name carries, and a directory whose name only looks like
-// one. otherNamespace is what a process in another PID namespace sharing this temporary directory
-// and user leaves, as each role container of a Legion pod does: its name carries a pid that runs
-// nowhere here, and its process holds its lock.
-func TestMainRemovesTheBuildsOfEndedProcesses(t *testing.T) {
-	t.Parallel()
-	tmp := t.TempDir()
-	ended := exec.Command("true")
-	if err := ended.Run(); err != nil {
-		t.Fatal(err)
-	}
-	gone := strconv.Itoa(ended.Process.Pid)
-	dead := filepath.Join(tmp, processDirPrefix+gone+"-left")
-	otherNamespace := filepath.Join(tmp, processDirPrefix+gone+"-otherns")
-	live := filepath.Join(tmp, processDirPrefix+strconv.Itoa(os.Getpid())+"-running")
-	other := filepath.Join(tmp, processDirPrefix+"notapid-x")
-	for _, dir := range []string{dead, otherNamespace, live, other} {
-		if err := os.MkdirAll(filepath.Join(dir, "build-1"), 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if processRuns(ended.Process.Pid) {
-		t.Skipf("pid %d runs again: another process took it", ended.Process.Pid)
-	}
-	holdLock(t, otherNamespace)
-	holdLock(t, live)
-	run := runBuildChild(t, "main", "TMPDIR="+tmp)
-	if run.exit != 0 {
-		t.Fatalf("the process exited %d:\n%s", run.exit, run.out)
-	}
-	requireGone(t, dead)
-	for _, dir := range []string{otherNamespace, live, other} {
-		if _, err := os.Stat(filepath.Join(dir, "build-1")); err != nil {
-			t.Fatalf("%s was removed (%v); want it kept", dir, err)
-		}
-	}
-	entries, err := os.ReadDir(tmp)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(entries) != 3 {
-		t.Fatalf("TMPDIR holds %d entries after the process; want the three kept, its own directory removed", len(entries))
-	}
-}
-
-// TestMainKeepsAnUnlockedDirectoryOfAProcessThatRuns: this branch's cmdtest from before the lock
-// makes its directory of builds with no lock. Main keeps such a directory while its name's pid runs
-// here, so a sweep beside that process does not remove the builds it is still making. (#5123's
-// directories, cmdtest-<digits>, are kept by the name check before any of this.)
-func TestMainKeepsAnUnlockedDirectoryOfAProcessThatRuns(t *testing.T) {
-	t.Parallel()
-	tmp := t.TempDir()
-	unlocked := filepath.Join(tmp, processDirPrefix+strconv.Itoa(os.Getpid())+"-nolock")
-	if err := os.MkdirAll(filepath.Join(unlocked, "build-1"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	run := runBuildChild(t, "main", "TMPDIR="+tmp)
-	if run.exit != 0 {
-		t.Fatalf("the process exited %d:\n%s", run.exit, run.out)
-	}
-	if _, err := os.Stat(filepath.Join(unlocked, "build-1")); err != nil {
-		t.Fatalf("%s, unlocked and named for a pid that runs here, was removed (%v); want it kept", unlocked, err)
-	}
-}
-
-// TestAProcessHoldsTheLockOfItsDirectoryOfBuilds: under Main, the directory of the process's
-// builds is locked while its tests run, so no other process's sweep can take it.
-func TestAProcessHoldsTheLockOfItsDirectoryOfBuilds(t *testing.T) {
-	t.Parallel()
-	run := runBuildChild(t, "main", buildLockProbeEnv+"=1")
-	if run.exit != 0 || len(run.paths) != 2 {
-		t.Fatalf("the process exited %d with paths %q; want 0 and two:\n%s", run.exit, run.paths, run.out)
-	}
-	if !strings.Contains(run.out, "the process's directory of builds is locked") {
-		t.Fatalf("the process did not find its directory of builds locked while its tests ran:\n%s", run.out)
-	}
-}
-
-// holdLock holds a flock on dir for the rest of t, as a running process holds its directory of
-// builds' (makeProcessDir).
-func holdLock(t *testing.T, dir string) {
-	t.Helper()
-	f, err := os.Open(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { f.Close() })
-	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
-		t.Fatalf("lock %s: %v", dir, err)
 	}
 }

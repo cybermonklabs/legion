@@ -136,19 +136,8 @@ filegroup(
 )
 
 filegroup(
-    name = "reads_claude_envoy_build",
-    srcs = [
-        # tests/build-inputs.test.ts holds its $CLAUDE_ENVOY_VERSION_ARGS to scripts/build-inputs.txt.
-        ".github/workflows/release.yaml",
-    ],
-    visibility = ["//packages/claude-envoy:__pkg__"],
-)
-
-filegroup(
     name = "reads_dispatch_harness",
     srcs = [
-        # e2e/__tests__/shard-split.test.ts reads the shard job's matrix.
-        ".github/workflows/dispatch-browser.yaml",
         # e2e/__tests__/census-scripts.test.ts runs the census's scripts group over this
         # repository, including the testing index and its per-rule guides.
         "docs/testing.md",
@@ -164,15 +153,6 @@ filegroup(
         ".omp-pin",
     ],
     visibility = ["//packages/pi-legion:__pkg__"],
-)
-
-filegroup(
-    name = "reads_pi_shared",
-    srcs = [
-        # test/skills-partition.test.ts parses it for the rows that hold its skill lists.
-        ".github/workflows/release.yaml",
-    ],
-    visibility = ["//packages/pi-shared:__pkg__"],
 )
 
 filegroup(
@@ -265,17 +245,6 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/appauth:__pkg__",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        ".github/workflows/cache-upload.yaml",
-    ],
-    visibility = [
-        "//tools/bazelci/cmd/bazel-sweep:__pkg__",
     ],
 )
 
@@ -1222,7 +1191,6 @@ filegroup(
         "//packages/envoy/testnatscallout:all_files",
         "//packages/envoy/testnatsimages:all_files",
         "//packages/envoy/testnatsinprocess:all_files",
-        "//packages/envoy/testparallel:all_files",
         "//packages/envoy/testpool:all_files",
         "//packages/envoy/testwait:all_files",
         "//packages/envoy/tlstimeout:all_files",

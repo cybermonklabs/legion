@@ -6,7 +6,7 @@ in intake `testpg.Clone` and a NATS server of `testnats`' pool, one per test tha
 
 A test stays serial when it, or a helper it calls, changes or measures something the whole test process shares:
 the default logger (`logtest.SetDefault`, `slog.SetDefault`), the environment (`t.Setenv`), a package variable, flags, the GC or `GOMAXPROCS`, heap statistics or goroutine counts, or pmdoc's schema manifest, display tree version or block ID generator (`pmdoc.UseManifestForTest`, `pmdoc.UseStagedBlockForTest`, `pmdoctest.UseBlockSchema`, `pmdoc.SetDisplayTreeVersionForTest`, `pmdoc.SetBlockIDGenerator`), or holds a wall-clock bound that missed under parallel load, or writes through another package's test hook.
-Its first line says which ([the rule above](a-test-in-a-package-whose-tests-run-beside-each-other.md#a-test-in-a-package-whose-tests-run-beside-each-other)).
+A `//nolint:paralleltest // reason` directive immediately above the function says which ([the rule above](a-test-in-a-package-whose-tests-run-beside-each-other.md#a-test-in-a-package-whose-tests-run-beside-each-other)).
 A docs test that reads the document service's lines gives each service it builds a logger of its own (`Deps.Logger`, which also reaches the store `New` builds, the service's ygo server and its duty loops), sets its own in the `logger` field of each store it builds itself, and runs beside the others;
 only a test of the default itself sets the default logger (`TestAServiceWithNoLoggerWritesWhereTheDefaultPointsAtEachLine`).
 
@@ -22,6 +22,6 @@ testing keeps a finished parallel test, and every closure its cleanups captured,
 `testcleanup.Add` lets go of it once the cleanup has run.
 Under the race detector every live byte costs about three (the heap and the detector's shadow of it), and envoy-go-race-docs fails its step when the binary passes 8 GB (`.github/workflows/ci-job-envoy-go-race-docs.yaml`).
 
-A docs test stays serial, and says so on its first line with what it measured, when run alone it adds far more memory than the others:
+A docs test stays serial, and gives what it measured in that directive, when run alone it adds far more memory than the others:
 a few hundred megabytes or more of live heap after a collection, about three times that under the race detector.
 Beside the package's other tests such a test would take the binary toward the step's limit.

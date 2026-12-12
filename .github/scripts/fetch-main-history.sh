@@ -16,7 +16,7 @@
 # the script kills every git and git-remote-http process of the runner, waits until none is left
 # and deletes each lock file under .git. It exits 0 on the first attempt that completes, printing
 # the counts of commits in HEAD's history and of release tags, and 1 with an error annotation when
-# all three fail. Its tests are in fetch-main-history.test.sh, which ci.yaml's test job runs.
+# all three fail.
 set -euo pipefail
 
 for attempt in 1 2 3; do

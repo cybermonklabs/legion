@@ -270,7 +270,6 @@ func TestReportWritesJSONAndSummary(t *testing.T) {
 // TestReportWritesBoundedCheckSummaryAndFullStepSummary: summary.md, the job summary, keeps every
 // finding, and check-summary.md, the check run's, fits GitHub's limit: the same text for a report
 // that fits it, and for one that does not the findings that fit and how many it left out.
-// TestSummaryTruncatesAtTheLimitAndSaysHowMany holds the whole lines and the closed <details>.
 func TestReportWritesBoundedCheckSummaryAndFullStepSummary(t *testing.T) {
 	// GitHub refuses a check run's summary longer than this many characters; a summary of no more
 	// bytes is within it.

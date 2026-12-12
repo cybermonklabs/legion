@@ -84,8 +84,9 @@ func requireEdgeSources(t *testing.T, stage string, edges []model.GraphEdge, wan
 // A3: a saved claim whose serves attribute names a requirement is a link named serves from the
 // claim's block to the requirement, listed and queried by that name, and is the only link the
 // pointer makes: neither the claim nor its document lists a mentions edge beside it.
+//
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process (pmdoctest.UseBlockSchema).
 func TestASavedBlockPointerIsALinkNamedByItsAttribute(t *testing.T) {
-	// Not parallel: it swaps pmdoc's block schema for the whole process (pmdoctest.UseBlockSchema).
 	pmdoctest.UseBlockSchema(t, pmdoctest.BlockPointerSchema(nil))
 	handler, database := blockIndexHandler(t)
 	issue, _ := pointerSpec(t, handler)
@@ -139,8 +140,9 @@ func TestASavedBlockPointerIsALinkNamedByItsAttribute(t *testing.T) {
 // A pointer and a prose citation of one target are separate edges, each from the block holding
 // it: the claim's serves and supports edges from the claim, and the mention from the claim's
 // paragraph. Dropping the prose keeps the pointer's edge as it was first written.
+//
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process (pmdoctest.UseBlockSchema).
 func TestAPointerAndAProseCitationOfOneTargetAreTwoEdges(t *testing.T) {
-	// Not parallel: it swaps pmdoc's block schema for the whole process (pmdoctest.UseBlockSchema).
 	pmdoctest.UseBlockSchema(t, pmdoctest.BlockPointerSchema(pmdoc.BlockAttributes{
 		{Name: "serves", BlockAttributeSchema: pmdoc.BlockAttributeSchema{Kind: pmdoc.BlockAttributeBlockList, Targets: []string{"requirement"}}},
 		{Name: "supports", BlockAttributeSchema: pmdoc.BlockAttributeSchema{Kind: pmdoc.BlockAttributeBlockList}},
@@ -194,8 +196,9 @@ func TestAPointerAndAProseCitationOfOneTargetAreTwoEdges(t *testing.T) {
 // twice by an unpinned and a pinned value, which refs.pointerPairs counts as one target. That case
 // comes first, on a claim with no link yet: two equal pairs there are one insert writing one new
 // row twice, which the store refuses, while against a link already stored they change nothing.
+//
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process (pmdoctest.UseBlockSchema).
 func TestABlockPointerAttributeLinksEachDistinctTargetOnce(t *testing.T) {
-	// Not parallel: it swaps pmdoc's block schema for the whole process (pmdoctest.UseBlockSchema).
 	pmdoctest.UseBlockSchema(t, pmdoctest.BlockPointerSchema(nil))
 	handler, database := blockIndexHandler(t)
 	createReferenceAPIProject(t, handler, "ACME")
@@ -237,8 +240,9 @@ func TestABlockPointerAttributeLinksEachDistinctTargetOnce(t *testing.T) {
 // other edge stands in for it while it is hidden; the document-level outgoing read lists the
 // citation whatever the target's type (D7). A target retyped back, or deleted and restored, is
 // listed again.
+//
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process (pmdoctest.UseBlockSchema).
 func TestABlockPointerIsListedOnlyWhileItsTargetHasAnAllowedType(t *testing.T) {
-	// Not parallel: it swaps pmdoc's block schema for the whole process (pmdoctest.UseBlockSchema).
 	pmdoctest.UseBlockSchema(t, pmdoctest.BlockPointerSchema(nil))
 	handler, database := blockIndexHandler(t)
 	// BlockPointerSchema(nil)'s claim: a serves pointer at requirements alone.

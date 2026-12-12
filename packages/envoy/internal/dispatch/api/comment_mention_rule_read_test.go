@@ -120,8 +120,9 @@ func TestASendWhoseRuleReadFailsKeepsItsPlaceAndItsClaim(t *testing.T) {
 // issue's events first is the control in the same run: the gauges count its two sends, and the
 // WARN of each is logged as it goes. Parking the failed first read as a wait behind an event (in
 // serve, park's waited without `&& !again.unread`) makes the second row fail on the gauges.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestASendWhoseRuleReadsKeepFailingReadsTheRuleAloneUntilOneAnswers(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	const warning = `msg="dispatch: a comment mention's send waits behind an earlier event of its owner"`
 	for _, row := range []struct {
 		name string

@@ -73,8 +73,7 @@ jobs:
   #
   # .github/scripts/select-e2e-proofs.sh holds that logic, beside the repository's other checks:
   # which rows a run selects, the matrix each one becomes, and every refusal, each of which names
-  # the file, the row and the remedy. Its harness, select-e2e-proofs.test.sh, runs in ci.yaml's
-  # test job.
+  # the file, the row and the remedy.
   select:
     if: github.event_name != 'pull_request' || github.event.label.name == 'e2e'
     runs-on: ubuntu-24.04-arm

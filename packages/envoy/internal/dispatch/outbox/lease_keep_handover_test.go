@@ -122,7 +122,7 @@ func startKeepHandoverRow(t *testing.T, name string, kept int) *keepHandoverRow 
 // as it does for a silence. Neither path can send a second keep while the first handover fails.
 // The process whose NATS still works takes over and publishes what was written after the loss.
 //
-// Not parallel: it swaps the default logger (logtest.SetDefault).
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAnOutboxThatLosesNATSInAKeepsHandoverGivesThePublisherToTheOther(t *testing.T) {
 	t.Run("cut", func(t *testing.T) {
 		row := startKeepHandoverRow(t, "cut", 1)

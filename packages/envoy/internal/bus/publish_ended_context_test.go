@@ -218,8 +218,9 @@ func TestAPublishConfirmedWithASpentDeadlinePublishesNothing(t *testing.T) {
 // The controls: a publish with a live ctx before the hold and once the connection is back is
 // confirmed. The negative control is publishConfirmed that returns reconnectWaitEnded alone: its
 // answer is not ErrWindowEndedBeforePublish.
+//
+//nolint:paralleltest // each answer has a wall-clock bound, heldBound and heldMargin.
 func TestAPublishWhoseStateReadItsContextEndedIsAWindowEndedBeforeThePublish(t *testing.T) {
-	// Not parallel: each answer has a wall-clock bound, heldBound and heldMargin.
 	client, hold := heldHandshakeClient(t)
 	conn := client.Connection()
 	subject := fmt.Sprintf("held-handshake.ended-read.%d", time.Now().UnixNano())

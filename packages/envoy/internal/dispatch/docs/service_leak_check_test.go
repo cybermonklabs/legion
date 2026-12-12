@@ -50,11 +50,9 @@ var leakCheckReported = regexp.MustCompile(`still alive after (\S+)\n`)
 //   - one service never shut down: the check fails it by the name of the test that built it, and
 //     no later than leakWaitBudget allows, far sooner than the child's deadline, at which a
 //     shut-down service would be given up on.
+//
+//nolint:paralleltest // it runs three more copies of this race binary at once, each holding a service until its end-of-run check, and holds the never-shut-down child's check to leakWaitBudget plus 30 s of wall clock; beside the package's parallel tests those children would share the runner's 4 vCPU and its memory with them.
 func TestTheLeakCheckWaitsForAShutDownServiceAndFailsOneNeverShutDown(t *testing.T) {
-	// Not parallel: it runs three more copies of this race binary at once, each holding a service
-	// until its end-of-run check, and holds the never-shut-down child's check to leakWaitBudget
-	// plus 30 s of wall clock; beside the package's parallel tests those children would share the
-	// runner's 4 vCPU and its memory with them.
 	if os.Getenv("DISPATCH_TEST_DATABASE_URL") == "" {
 		t.Skip("DISPATCH_TEST_DATABASE_URL is unset, so the child builds no service and nothing here is tested")
 	}
@@ -136,10 +134,9 @@ func leakCheckWaited(t *testing.T, output []byte) time.Duration {
 
 // TestLeakCheckChild is the child of TestTheLeakCheckWaitsForAShutDownServiceAndFailsOneNeverShutDown:
 // it builds one service and leaves it to the end-of-run check as its case says.
+//
+//nolint:paralleltest // as the child process of TestTheLeakCheckWaitsForAShutDownServiceAndFailsOneNeverShutDown it writes the package variable leakCheckHeld, which the end-of-run leak check reads.
 func TestLeakCheckChild(t *testing.T) {
-	// Not parallel: as the child process of
-	// TestTheLeakCheckWaitsForAShutDownServiceAndFailsOneNeverShutDown it writes the package
-	// variable leakCheckHeld, which the end-of-run leak check reads.
 	child := os.Getenv(leakCheckChildEnv)
 	if child == "" {
 		t.Skip(leakCheckChildEnv + " is not set: this test is the child of TestTheLeakCheckWaitsForAShutDownServiceAndFailsOneNeverShutDown")

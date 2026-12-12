@@ -63,8 +63,7 @@
 #
 # Run from anywhere: .github/scripts/dispatch-browser-latest-blobs.sh <download-dir> <out-dir> <job>
 # CI runs it in dispatch-browser.yaml's merge job, at the step "Take the newest attempt of each
-# leg's blob report", and its tests in ci.yaml's test job, at "Test the browser lane's blob
-# attempt selection".
+# leg's blob report".
 set -euo pipefail
 # Each listing is read through a pipeline whose last part, the loop that reads it, runs in this
 # shell (lastpipe); pipefail gives the status of find and sort, so a listing that failed is refused

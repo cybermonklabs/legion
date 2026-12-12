@@ -286,7 +286,6 @@ go_test(
         "next_change_test.go",
         "next_change_write_test.go",
         "no_count_gates_test.go",
-        "notice_writers_doc_test.go",
         "nul_test.go",
         "owed_start_test.go",
         "owed_turn_steps_row_test.go",
@@ -422,7 +421,6 @@ go_test(
         "verifying_tree_test.go",
         "view_task_test.go",
         "volume_test.go",
-        "waiting_line_band_test.go",
         "wake_backstop_test.go",
         "wake_release_teardown_test.go",
         "wake_release_test.go",
@@ -442,15 +440,7 @@ go_test(
     ],
     data = [
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
-        "//packages/daemon/cmd/legion:main.go",  # keep
-        "//packages/daemon/internal/admit:admit.go",  # keep
-        "//packages/daemon/internal/admit:awaiting_person_test.go",  # keep
-        "//packages/daemon/internal/admit:hold_test.go",  # keep
-        "//packages/daemon/internal/api:state.go",  # keep
-        "//packages/daemon/internal/daemon:awaiting_catchup.go",  # keep
         "//packages/daemon/internal/intake:all_files",  # keep
-        "//packages/daemon/internal/phase:phase.go",  # keep
-        "//packages/daemon/internal/record:all_files",  # keep
     ],
     embed = [":workflow"],
     # Its tests start NATS containers through the runner's Docker (testnats).
@@ -492,7 +482,6 @@ go_test(
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/wait",
         "//packages/envoy/dispatchbody",
-        "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",

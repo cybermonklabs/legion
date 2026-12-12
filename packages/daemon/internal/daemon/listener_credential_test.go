@@ -481,8 +481,9 @@ runtime:
 // (invalid_grant), and the boot refuses in the broker's words rather than ask again for ever.
 // Behind that refusal the broker mints a token again and the listener answers that nobody holds
 // the role, so a boot that asked again would go on, which fails the row rather than hang it.
+//
+//nolint:paralleltest // it writes the package variable readinessRetry (fastReadiness).
 func TestTheBootRefusesAListenerThatRefusesTheDaemonsToken(t *testing.T) {
-	// Not parallel: it writes the package variable readinessRetry (fastReadiness).
 	fastReadiness(t, bootprobe.Retry{Initial: time.Millisecond, Max: 4 * time.Millisecond})
 	const (
 		unclaimed = `{"error":"no claim","reason":"` + roleholder.Unclaimed + `"}`

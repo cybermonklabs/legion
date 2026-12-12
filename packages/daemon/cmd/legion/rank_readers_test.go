@@ -14,8 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 )
 
+//nolint:paralleltest // workflowConfig sets process-wide executable paths.
 func TestRankReaders(t *testing.T) {
-	// Not parallel: workflowConfig sets process-wide executable paths.
 	const since = "2026-12-01T14:00:00Z"
 	const token = "dispatch-token" // workflowConfig writes this bearer beside legion.yaml.
 	const old = `{"project":"A","admission":{"cap":4},"observed_at":"2026-12-01T14:01:00Z"}`

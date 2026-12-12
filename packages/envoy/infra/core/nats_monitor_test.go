@@ -94,8 +94,9 @@ var monitorArgs = []string{"--http_port", "-1"}
 // The control, TestAStartScriptWithoutPrivateProjectsServesMonitoringAsBefore, runs the same
 // arguments without privateProjects: the listener is on every address, as before, so the outside
 // address reaches it. It shows this test's outside read can succeed.
+//
+//nolint:paralleltest // natsserver.ConfigureOptions (startFromScript) writes nats-server's package-level FlagSnapshot, which every in-process server's Reload reads
 func TestAPrivateStartScriptServesMonitoringOnLoopbackAlone(t *testing.T) {
-	// Not parallel: natsserver.ConfigureOptions (startFromScript) writes nats-server's package-level FlagSnapshot, which every in-process server's Reload reads
 	configPath := filepath.Join(t.TempDir(), "nats-server.conf")
 	script, err := privateOnly().StartScript(nil, monitorArgs, configPath)
 	require.NoError(t, err)
@@ -114,8 +115,9 @@ func TestAPrivateStartScriptServesMonitoringOnLoopbackAlone(t *testing.T) {
 // TestAStartScriptWithoutPrivateProjectsServesMonitoringAsBefore is the control above, and R9's
 // row for the start script: without privateProjects the configuration sets no monitoring host,
 // so the listener is on every address, as before.
+//
+//nolint:paralleltest // natsserver.ConfigureOptions (startFromScript) writes nats-server's package-level FlagSnapshot, which every in-process server's Reload reads
 func TestAStartScriptWithoutPrivateProjectsServesMonitoringAsBefore(t *testing.T) {
-	// Not parallel: natsserver.ConfigureOptions (startFromScript) writes nats-server's package-level FlagSnapshot, which every in-process server's Reload reads
 	configPath := filepath.Join(t.TempDir(), "nats-server.conf")
 	script, err := withCallout().StartScript(nil, monitorArgs, configPath)
 	require.NoError(t, err)

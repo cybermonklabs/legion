@@ -165,12 +165,10 @@ go_test(
         "handshake_hold_test.go",
         "handshake_stalled_test.go",
         "image_test.go",
-        "image_url_test.go",
         "loopback_test.go",
         "nats_test.go",
         "past_give_up_test.go",
         "proxy_test.go",
-        "relay_test.go",
         "reply_test.go",
         "responsetimer_test.go",
         "silent_websocket_test.go",
@@ -190,8 +188,6 @@ go_test(
     ],  # keep
     deps = [
         "//packages/envoy/internal/testwait",
-        "@com_github_docker_docker//api/types/container",
-        "@com_github_docker_go_connections//nat",
         "@com_github_nats_io_nats_go//:nats_go",
     ] + select({
         "@rules_go//go/platform:aix": [

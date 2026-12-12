@@ -758,8 +758,9 @@ func (s gateBoundStandIn) read(ctx context.Context) error {
 // exact copy of an open issue goes in rather than being refused, is told that no near-copy check
 // was made in that time, and the server logs the bound it ran out of. The test moves the
 // server's clock once the read has begun and the production bound is armed.
+//
+//nolint:paralleltest // it swaps the default logger (captureLogs, logtest.SetDefault).
 func TestCreateIssueGoesInUncheckedWhenTheGateRunsPastItsBound(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault).
 	fake := clocktest.New(fakeClockEpoch)
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{clock: fake})
 	createDuplicateTestProject(t, handler, "BOUND")

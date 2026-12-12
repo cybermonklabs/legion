@@ -14,14 +14,3 @@ go_test(
     embed = [":phase"],
     deps = ["//packages/daemon/internal/claim"],
 )
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        "phase.go",
-    ],
-    visibility = [
-        "//packages/daemon/internal/workflow:__pkg__",
-    ],
-)

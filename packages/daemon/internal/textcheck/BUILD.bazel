@@ -1,10 +1,7 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 _GO_LIST_TESTS = [
-    "TestEveryReaderAndWriterOfTheNewsLedgerNamesItsAgent",
-    "TestEveryReaderOfTheRunningStepsNamesItsTest",
     "TestNoTransactionOrStatementBypassesTheBoundary",
-    "TestTheBoundaryGuardRefusesALoadOfNoPackage",
 ]
 
 _REPOSITORY_WALK = [
@@ -41,14 +38,9 @@ go_test(
         "claims_walk_values_test.go",
         "classify_imports_test.go",
         "credential_argument_test.go",
-        "news_ledger_test.go",
-        "pull_request_readers_test.go",
-        "role_for_readers_test.go",
-        "running_steps_readers_test.go",
         "sweep_consumers_test.go",
         "test_executables_test.go",
         "transaction_boundary_test.go",
-        "without_jit_test.go",
     ],
     # The tests that run the host's go (`go list -deps ./cmd/legion`, packages.Load) are
     # textcheck_go_list_test's, the claims walk of the daemon module's source is

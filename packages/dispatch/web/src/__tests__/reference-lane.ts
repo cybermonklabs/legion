@@ -7,7 +7,7 @@ const LANE_SCRIPT = new URL(
 );
 
 /** The body of the script's `<lane>)` arm, its comments and indentation dropped. */
-export function laneArm(lane: string): string {
+function laneArm(lane: string): string {
   const script = readFileSync(LANE_SCRIPT, "utf8")
     .split("\n")
     .map((line) => line.trim())
@@ -19,15 +19,8 @@ export function laneArm(lane: string): string {
 /** The value of an arm's `<name>="..."` assignment as the shell reads it, with each `\\`, `\$` and
  *  `` \` `` read as the one character it escapes, or undefined when the arm makes no such
  *  assignment. */
-export function laneValue(arm: string, name: string): string | undefined {
+function laneValue(arm: string, name: string): string | undefined {
   return new RegExp(`^${name}="([^"]*)"`, "mu").exec(arm)?.[1]?.replace(/\\([$`\\])/gu, "$1");
-}
-
-/** The `--project=` names of an arm's `projects` assignment. */
-export function laneProjects(arm: string): string[] {
-  return [...(laneValue(arm, "projects") ?? "").matchAll(/--project=(\S+)/gu)].map(
-    (match) => match[1]
-  );
 }
 
 /** The files in the `references)` arm's `lane_files` assignment, relative to packages/dispatch. */

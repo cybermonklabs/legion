@@ -506,9 +506,9 @@ print("probe: done", flush=True)
 // …`). The last is `live: verdict PASS <reason>` or `live: verdict FAIL <reason>`. Once
 // LEGION_MEMORY_GUARD_LIVE=1 the test fails, and never skips, where it is not PID 1, finds no
 // python3, or cannot read the cgroup's files or meminfo.
+//
+//nolint:paralleltest // the gated live test runs the guard on the whole machine's memory as the container's first process.
 func TestControllerPodMemoryGuardLiveSandbox(t *testing.T) {
-	// Not parallel: the gated live test runs the guard on the whole machine's memory as the
-	// container's first process.
 	if os.Getenv(memoryGuardLiveEnv) != "1" {
 		t.Skip("the live test runs only where " + memoryGuardLiveEnv + "=1: it runs the controller pod's guard on this machine's own memory, as the container's first process")
 	}
@@ -2885,9 +2885,9 @@ const (
 // and last `live: verdict PASS checks=…` or `live: verdict FAIL …`. Once LEGION_MEMORY_GUARD_LIVE=1
 // the test fails, and never skips, where it is not PID 1, its binary is under a directory a role's
 // namespace covers, or role-init cannot make a role's namespaces here.
+//
+//nolint:paralleltest // the gated live test runs the guard on the whole machine's memory as the container's first process, and it changes the process's working directory (t.Chdir).
 func TestIssuePodMemoryGuardLiveSandbox(t *testing.T) {
-	// Not parallel: the gated live test runs the guard on the whole machine's memory as the
-	// container's first process, and it changes the process's working directory (t.Chdir).
 	if os.Getenv(memoryGuardLiveEnv) != "1" {
 		t.Skip("the live test runs only where " + memoryGuardLiveEnv + "=1: it runs an issue pod's guard on this machine's own memory, as the container's first process")
 	}

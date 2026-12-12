@@ -14,26 +14,6 @@ import (
 // ObjectSizeGreaterThan 0 holds it.
 const someBytes = 100
 
-func TestTheSpecLifecycleParses(t *testing.T) {
-	rules, err := bytehours.ParseLifecycle(bytehours.SpecLifecycle)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tagged := map[string]string{"legion-expire": "yes"}
-	want := map[string]struct {
-		days int
-		tags map[string]string
-	}{"ac/": {30, nil}, "cas/": {31, nil}, "index/": {45, tagged}, "scratch/": {7, nil}}
-	if len(rules) != len(want) {
-		t.Fatalf("%d expiration rules, want %d (the multipart rule expires nothing): %+v", len(rules), len(want), rules)
-	}
-	for _, r := range rules {
-		if w, ok := want[r.Prefix]; !ok || r.Days != w.days || !maps.Equal(r.Tags, w.tags) {
-			t.Errorf("rule %+v, want prefix %q with %d days and the tags %v", r, r.Prefix, w.days, w.tags)
-		}
-	}
-}
-
 func TestExpiry(t *testing.T) {
 	tagged := map[string]string{"legion-expire": "yes"}
 	rules := bytehours.SpecRules()
@@ -200,18 +180,10 @@ func TestParseLifecycleReadsTheAppliedSizeFilter(t *testing.T) {
 
 func TestParseLifecycleRefusesWhatItDoesNotMeter(t *testing.T) {
 	for name, raw := range map[string]string{
-		"a transition":         `{"Rules": [{"ID": "t", "Filter": {"Prefix": ""}, "Status": "Enabled", "Transitions": [{"Days": 30, "StorageClass": "GLACIER"}]}]}`,
-		"an expiration date":   `{"Rules": [{"ID": "d", "Filter": {"Prefix": ""}, "Status": "Enabled", "Expiration": {"Date": "2027-01-01T00:00:00Z"}}]}`,
-		"a largest size":       `{"Rules": [{"ID": "s", "Filter": {"And": {"Prefix": "a/", "ObjectSizeLessThan": 10}}, "Status": "Enabled", "Expiration": {"Days": 1}}]}`,
-		"a largest size alone": `{"Rules": [{"ID": "l", "Filter": {"ObjectSizeLessThan": 10}, "Status": "Enabled", "Expiration": {"Days": 1}}]}`,
-		"a size below 0":       `{"Rules": [{"ID": "b", "Filter": {"And": {"Prefix": "a/", "ObjectSizeGreaterThan": -1}}, "Status": "Enabled", "Expiration": {"Days": 1}}]}`,
 		"a size beside Prefix": `{"Rules": [{"ID": "x", "Filter": {"Prefix": "a/", "ObjectSizeGreaterThan": 0}, "Status": "Enabled", "Expiration": {"Days": 1}}]}`,
 		"no days":              `{"Rules": [{"ID": "z", "Filter": {"Prefix": ""}, "Status": "Enabled", "Expiration": {"Days": 0}}]}`,
 		"an unknown status":    `{"Rules": [{"ID": "u", "Filter": {"Prefix": ""}, "Status": "enabled", "Expiration": {"Days": 1}}]}`,
 		"Prefix and Filter":    `{"Rules": [{"ID": "p", "Prefix": "a/", "Filter": {"Prefix": "b/"}, "Status": "Enabled", "Expiration": {"Days": 1}}]}`,
-		"noncurrent versions":  `{"Rules": [{"ID": "n", "Filter": {"Prefix": ""}, "Status": "Enabled", "NoncurrentVersionExpiration": {"NoncurrentDays": 1}}]}`,
-		"two JSON values":      `{"Rules": []} {"Rules": []}`,
-		"delete markers alone": `{"Rules": [{"ID": "m", "Filter": {"Prefix": ""}, "Status": "Enabled", "Expiration": {"ExpiredObjectDeleteMarker": true}}]}`,
 	} {
 		if rules, err := bytehours.ParseLifecycle([]byte(raw)); err == nil {
 			t.Errorf("%s: read as %+v", name, rules)

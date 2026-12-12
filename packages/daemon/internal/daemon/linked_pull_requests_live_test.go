@@ -267,8 +267,9 @@ func TestAClosedIssueIsNotReopenedByItsLinks(t *testing.T) {
 // The fault it catches: a boot that looks at the task's branch alone or skips an issue whose
 // implementer has not handed off, under which the record lacks one or both pull requests, or
 // GitHub intake does not hear acme/deploy.
+//
+//nolint:paralleltest // it stops and starts a daemon over the scratch-Dispatch rig, which holds the boot, Dispatch's readiness (2 min) and each read of the record (stepRecordsWait) to fixed spans that the load of rigs running beside it can push it past.
 func TestTheSetIsFoundAgainAtBoot(t *testing.T) {
-	// Not parallel: it stops and starts a daemon over the scratch-Dispatch rig, which holds the boot, Dispatch's readiness (2 min) and each read of the record (stepRecordsWait) to fixed spans that the load of rigs running beside it can push it past.
 	r := newStepRecordsRigSeeded(t, newLiveProofOn(t, workflowNATS(t)), behindTheWebhookCheck(t, startScratchDispatchOn(t, scratchDispatchOptions{})), 1,
 		func(r *stepRecordsRig, created createdIssue, spec string) bool {
 			// Close the rig's default pull request on GitHub before the first boot so the record

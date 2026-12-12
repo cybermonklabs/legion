@@ -186,9 +186,9 @@ func TestAPrecreatedCandidateIsAdoptedOnlyAsTheFamilyCreatesIt(t *testing.T) {
 // nothing (paused), answered every pull 409 (max batch 1), or was refused only for headers only.
 // The control is that five-setting reset applied to each such candidate in place, over which the
 // session receives nothing whole.
+//
+//nolint:paralleltest // it requires the adopted candidate's message within 3 s of the pull, and holds a 3 s quiet window in which the control's reset candidate must deliver nothing whole.
 func TestAPrecreatedCandidateThatWouldNotDeliverIsCorrectedOrRefused(t *testing.T) {
-	// Not parallel: it requires the adopted candidate's message within 3 s of the pull, and holds a
-	// 3 s quiet window in which the control's reset candidate must deliver nothing whole.
 	dayAhead := time.Now().Add(24 * time.Hour).UTC()
 	for _, tc := range []struct {
 		name    string

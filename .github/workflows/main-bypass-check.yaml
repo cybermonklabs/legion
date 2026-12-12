@@ -77,8 +77,7 @@ jobs:
       # true of a pipeline a later change adds: a `gh` that GitHub answered with a 502 or a rate
       # limit at the head of a pipeline must end the step, because the alternative is a decision
       # handed an empty reading, going green having started nothing — the one outcome this
-      # backstop exists to prevent. main-bypass-check.test.sh holds every `run:` step of this
-      # workflow to that shell.
+      # backstop exists to prevent.
       - name: Start ci.yaml when this push's head was never tested
         shell: bash
         env:

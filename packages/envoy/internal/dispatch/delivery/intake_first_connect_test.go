@@ -39,10 +39,9 @@ var givingUpLines = []string{intakeHoldLost, durableDeliversElsewhere}
 // with the hold's first renewal beside it. After them the durable still delivers to the subject
 // this intake bound, the hold is still this intake's and was renewed by the move, no line says it
 // stopped delivering, and a message published after the callback is handled by it.
+//
+//nolint:paralleltest // bus.HoldFirstConnectForTest holds every background client's first connect in the process. The row orders the intake's bind against its client's own "envoy nats connected" line, so both take the test's logger.
 func TestAHolderKeepsTheDurableThroughAFirstConnectCallbackThatLandsInsideItsBind(t *testing.T) {
-	// Not parallel: bus.HoldFirstConnectForTest holds every background client's first connect in
-	// the process. The row orders the intake's bind against its client's own "envoy nats connected"
-	// line, so both take the test's logger.
 	logs, logger := captureTestLogs(t)
 	_, uri := testnats.Start(t)
 	// A client that connects in the foreground creates the stream before the intake's client

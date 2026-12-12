@@ -480,8 +480,9 @@ func seedSearchItemsToWalk(t *testing.T, store *Store) searchItemsFixture {
 // whatever the cursor says (afterQuery replaced by firstQuery) fails on the bound of batches
 // below, since such a fill never leaves the issue kind. A pass that begins at its most logs a
 // first batch of SearchItemsFillBatch and fails the began line's check; seen failing so.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the line the resumed fill logs as it begins.
 func TestSearchTableFillResumesFromItsKey(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault) to read the line the resumed fill logs as it begins.
 	ctx := context.Background()
 	store := openMigratedTestStore(t, latestVersion)
 	seedSearchItemsToWalk(t, store)

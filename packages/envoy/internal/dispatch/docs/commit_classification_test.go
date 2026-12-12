@@ -3535,8 +3535,9 @@ func warmWriteRows() []warmWriteRow {
 // parked deletion of the write's own items at the fork read (noPendingDeletes). Each row's
 // noteReused (NoteReusedForTest) rises by one for each publish that takes a rendering and by none
 // for any other: head only.
+//
+//nolint:paralleltest // countRenders records every document render the process makes, in the package variable documentRenders.
 func TestAWarmWritesPublishTakesItsRenderingOnlyOnItsForksState(t *testing.T) {
-	// Not parallel: countRenders records every document render the process makes, in the package variable documentRenders.
 	for _, row := range warmWriteRows() {
 		t.Run(row.name, func(t *testing.T) {
 			fixture := identifiedFixture(t, row.markdown(t))

@@ -29,7 +29,7 @@ type Rule struct {
 	Days            int
 }
 
-// specRules is SpecLifecycle parsed once; TestTheSpecLifecycleParses holds that it parses.
+// specRules is SpecLifecycle parsed once.
 var specRules = mustParse(SpecLifecycle)
 
 func mustParse(data []byte) []Rule {

@@ -324,10 +324,8 @@ func TestAProjectIsFreeOnceItsHolderLetsGo(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // the hold's 1 s idle bound, which the server ends a silent session at and which checks 200 ms apart must keep a live one from, is a wall-clock bound the parallel tests' load could make either side miss.
 func TestASilentHolderLosesItsProjectWithinItsIdleBound(t *testing.T) {
-	// Not parallel: the hold's 1 s idle bound, which the server ends a silent session at and which
-	// checks 200 ms apart must keep a live one from, is a wall-clock bound the parallel tests' load
-	// could make either side miss.
 	st := emptyStore(t)
 	silent := ProjectLockOptions{IdleBound: time.Second, pid: 4242, host: "holder.example"}
 

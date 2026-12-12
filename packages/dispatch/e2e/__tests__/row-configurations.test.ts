@@ -42,8 +42,7 @@ const ambientProcessCount: Record<string, string> =
 // which carry `default: false` since dispatch://INFRA-1280, and the bus project beside them
 // (`busProjectNames`, the same module), which carries it too. A listing that names no project
 // holds none of their rows. This listing includes the wall-clock and bus rows in one subprocess
-// rather than one subprocess for each group. A listing of the full config uses 300 to 500 MiB
-// (e2e/__tests__/shard-split.test.ts).
+// rather than one subprocess for each group. A listing of the full config uses 300 to 500 MiB.
 //
 // It is taken only where the run has one Dispatch process, because the ambient count reaches
 // these listings and two-process mode declares one project, the multiprocess one: measured at

@@ -44,8 +44,9 @@ func renderedTimeout(t *testing.T, text string) int {
 // the rendered timeout, and at the stated 1.5 s budget. A rendered timeout of 3 s or more moves the
 // first row's target to 2.5 s or later, beyond the first-PING boundary. The rig logs its local
 // phases; only the successful client connection establishes that the server admitted the client.
+//
+//nolint:paralleltest // the 1.5 s answer must arrive inside nats-server's 2 s auth timeout on a one-CPU container.
 func TestACalloutAnswerInsideTheRenderedTimeoutAdmitsTheClient(t *testing.T) {
-	// Not parallel: the 1.5 s answer must arrive inside nats-server's 2 s auth timeout on a one-CPU container.
 	rig := newCalloutRig(t, false)
 	text := rig.render(t, true)
 	timeout := renderedTimeout(t, text)

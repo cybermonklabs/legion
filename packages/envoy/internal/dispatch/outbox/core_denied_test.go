@@ -94,7 +94,7 @@ var holderSubject = contracts.LegacyAgentSubject(roleHolder)
 // event published, and backs it off for a retry, logging the route, the holder's subject and the
 // violation. The grant covers the role's topic, and nothing crosses it.
 //
-// Not parallel: it swaps the default logger (logtest.SetDefault).
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestRunRetriesARoleForwardNATSDenies(t *testing.T) {
 	var logged lockedBuffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))

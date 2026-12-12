@@ -171,8 +171,9 @@ func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
 
 // TestAMisnamedPastTimeAnswerRefusesWithoutPanickingInServerMode drives serveAtCut with its real
 // reporter in server mode. A misnamed member must refuse the whole handler answer, not panic.
+//
+//nolint:paralleltest // it saves, sets and restores misnamedAbsentPanics, which the whole test binary shares.
 func TestAMisnamedPastTimeAnswerRefusesWithoutPanickingInServerMode(t *testing.T) {
-	// Not parallel: it saves, sets and restores misnamedAbsentPanics, which the whole test binary shares.
 	saved := misnamedAbsentPanics
 	misnamedAbsentPanics = false
 	defer func() { misnamedAbsentPanics = saved }()
@@ -326,8 +327,9 @@ func TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed(t *testing.T) {
 // The store binds each statement under a cut and refuses a write (asof.Bind), so a store of the
 // trees under the cut fails each time and logs a warning; the read stores nothing and logs
 // nothing. A tree is keyed by its text alone, so the present read stores it.
+//
+//nolint:paralleltest // it swaps the default logger (captureLogs, logtest.SetDefault).
 func TestAPastTimeReadStoresNoDisplayTrees(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault).
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "ASTR", "name": "Trees at a cut"}, "alice")
 	issue := asOfIssue(t, handler, map[string]any{"project": "ASTR", "title": "A thread read with its trees"})

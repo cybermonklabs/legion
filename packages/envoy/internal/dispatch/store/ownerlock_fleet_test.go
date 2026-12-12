@@ -702,7 +702,7 @@ func heartbeatAsThisBuild(ctx context.Context, t *testing.T, s *Store, instance 
 // lastOwnerLockMode is the mode the latest read-phase owner lock of this process took, as
 // noteOwnerLockMode recorded it (latestOwnerLockMode): the mode the process logs it runs in. Every
 // owner lock of the test binary writes that record, so a test that reads it runs serially, beside
-// no other owner lock, and says so on its first line.
+// no other owner lock, and gives its reason in a //nolint:paralleltest directive above the function.
 func lastOwnerLockMode() ownerLockMode { return ownerLockMode(latestOwnerLockMode.Load()) }
 
 // modeTx is a transaction that keeps the mode the read-phase owner locks run on it took: the fleet
@@ -805,8 +805,9 @@ func (r *modeRows) Scan(dest ...any) error {
 // TryLockOwners. A process of an earlier build whose heartbeat and mark are older than the window,
 // or a live process of this build, makes it take no row. Each lock's mode is read as the process
 // recorded it (lastOwnerLockMode) and as its own statement answered it (modeTx).
+//
+//nolint:paralleltest // it reads the mode the process's latest owner lock took (lastOwnerLockMode), which every owner lock of the test binary writes.
 func TestTheOwnerLockTakesTheOwnerRowWhileAnEarlierBuildIsInTheFleet(t *testing.T) {
-	// Not parallel: it reads the mode the process's latest owner lock took (lastOwnerLockMode), which every owner lock of the test binary writes.
 	s, owners := openFleetStore(t)
 	ctx := context.Background()
 	locks := []struct {

@@ -665,8 +665,9 @@ func TestAMintThatPassesItsReleasesBoundIsAnUpstreamFailure(t *testing.T) {
 // lists, with one RefusedMessage line, so the grant's next release answers ErrGrantNotLive and runs
 // no minter, as every unservable secret's does. A new value stored and decoded serves it again,
 // and the same grant mints, since a value's version moves no policy Version.
+//
+//nolint:paralleltest // it reads policy.RefusedMessage, a line the policy package writes to the process's default logger (policy.Current's publish), through policytest.CaptureLog's log.SetOutput and log.SetFlags.
 func TestAMintThatRefusesTheStoredValueRefusesTheSecret(t *testing.T) {
-	// Not parallel: it reads policy.RefusedMessage, a line the policy package writes to the process's default logger (policy.Current's publish), through policytest.CaptureLog's log.SetOutput and log.SetFlags.
 	machine, enrollmentID, key, _ := newAppFixture(t, "REFUSED_APP_KEY")
 	secret := requestTypeSecret("REFUSED_APP_KEY", policy.TypeGitHubApp, policy.TierAgent, "")
 	retag(t, machine, secret)
@@ -716,8 +717,9 @@ func TestAMintThatRefusesTheStoredValueRefusesTheSecret(t *testing.T) {
 //
 // The named revert: write no line and refuse nothing for every mint failure of a release whose
 // caller went away, and this release leaves the secret served.
+//
+//nolint:paralleltest // it reads policy.RefusedMessage, a line the policy package writes to the process's default logger (policy.Current's publish), through policytest.CaptureLog's log.SetOutput and log.SetFlags.
 func TestAStoredValueRefusedAsItsCallerLeavesStillRefusesTheSecret(t *testing.T) {
-	// Not parallel: it reads policy.RefusedMessage, a line the policy package writes to the process's default logger (policy.Current's publish), through policytest.CaptureLog's log.SetOutput and log.SetFlags.
 	machine, enrollmentID, key, _ := newAppFixture(t, "LEFT_APP_KEY")
 	retag(t, machine, requestTypeSecret("LEFT_APP_KEY", policy.TypeGitHubApp, policy.TierAgent, ""))
 	ctx, cancel := context.WithCancel(t.Context())

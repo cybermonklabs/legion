@@ -91,8 +91,9 @@ func TestAResidentReadAfterTwoUndrainedCommitsAnswersTheSecond(t *testing.T) {
 // TestConcurrentFirstReadsOfOneVersionShareOneBuild holds the first build after it has taken its
 // snapshot and before it installs its entry until all eight readers have started or joined a build.
 // All must answer the edited version, from one build and at most one whole render.
+//
+//nolint:paralleltest // countRenders installs documentRenders.
 func TestConcurrentFirstReadsOfOneVersionShareOneBuild(t *testing.T) {
-	// Not parallel: countRenders installs documentRenders.
 	const changed = "The edit that all eight readers see."
 	prose := residentLead + proseFixture100KiB(t)
 	service, id := newResidentReadService(t, prose)

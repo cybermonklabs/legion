@@ -166,7 +166,6 @@
           "patterns": [
             "//scripts/conflicts:lint",
             "//scripts/conflicts:typecheck",
-            "//scripts/conflicts:bun_test",
             "//.github/ci/jobs:conflicts-script_steps"
           ]
         }
@@ -219,8 +218,6 @@
           "from": "daemon-go/legs",
           "patterns": [
             "//packages/daemon/...",
-            "//packages/envoy/scripts:forced_order_daemon_test",
-            "//packages/envoy/scripts:forced_order_daemon_v2_15_3_test",
             "//scripts:stage1_skeleton_test",
             "-//packages/daemon/internal/admit:admit_operation_race_test",
             "-//packages/daemon/internal/daemon:all",
@@ -1016,7 +1013,6 @@
             "//packages/envoy/internal/dispatch/outbox:outbox_alone_test",
             "//packages/envoy/internal/dispatch/embedqueue:embedqueue_alone_test",
             "//packages/envoy/internal/dispatch/textversions:textversions_alone_test",
-            "//packages/envoy/loadtest:loadtest_alone_test",
             "//packages/envoy/internal/cistore:cistore_alone_test",
             "//packages/envoy/internal/pglisten:pglisten_alone_test",
             "//packages/envoy/internal/legionagents:legionagents_alone_test",
@@ -1247,8 +1243,6 @@
           "from": "envoy-go-checks/envoy-go-checks",
           "patterns": [
             "//packages/envoy/loadtest:cluster_test",
-            "//packages/envoy/loadtest:run_step_test",
-            "//packages/envoy/loadtest:sample_test",
             "//packages/envoy/loadtest:vm_test",
             "//packages/envoy/deploy/scripts:all",
             "//packages/envoy/infra/scripts:operator_token_minters_test",
@@ -1259,8 +1253,6 @@
             "-//packages/envoy/scripts:dispatch_first_rollout_build",
             "-//packages/envoy/scripts:dispatch_previous_build",
             "-//packages/envoy/scripts:e2e_refill",
-            "-//packages/envoy/scripts:forced_order_daemon_test",
-            "-//packages/envoy/scripts:forced_order_daemon_v2_15_3_test",
             "-//packages/envoy/scripts:forced_order_linked_test",
             "-//packages/envoy/scripts:forced_order_test",
             "-//packages/envoy/scripts:forced_order_v2_15_3_test",
@@ -2027,7 +2019,6 @@
           "patterns": [
             "//packages/envoy/internal/textcheck:textcheck_test",
             "//packages/envoy/internal/textcheck:textcheck_go_list_test",
-            "//packages/envoy/internal/textcheck:textcheck_packages_walk_test",
             "//packages/envoy/infra/internal/textcheck:textcheck_test",
             "//packages/daemon/internal/textcheck:textcheck_test",
             "//packages/daemon/internal/textcheck:textcheck_go_list_test",

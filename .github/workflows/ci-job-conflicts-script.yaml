@@ -51,8 +51,7 @@ jobs:
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
-      # The Biome lint, the typecheck and the tests of scripts/conflicts, on Bazel's own Bun and
-      # install.
+      # The Biome lint and the typecheck of scripts/conflicts, on Bazel's own Bun and install.
       - name: Run the reached conflict measurement script targets with Bazel
         uses: ./.github/actions/bazel-test
         with:

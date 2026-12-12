@@ -74,8 +74,9 @@ func loggedAs(capture *logtest.Recorder, message string) []map[string]any {
 // release route, it is still refused. B is listed, so it registers P_B under a name of its own:
 // what refuses it S is A's binding of the name, not B's login, its entry in the list or any row of
 // A's. Every failure names S.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestASessionNameStaysWithItsFirstRegistrar(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	ts := newTestServer(t)
@@ -152,8 +153,9 @@ const notThisRegistrarsMessage = "broker: the token exchange refused a pod's tra
 // the pod, S, B and A. P_B's trade under S_B is answered. Both pods run as one account, which is
 // one principal at the exchange, so the claim on the name, which binds a name to a principal,
 // cannot be what refuses P_B: A's binding of S is, at the route and at the exchange alike.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestAPodAnotherDaemonRegisteredCannotTradeUnderAHeldName(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	ts := newTestServer(t)
@@ -214,8 +216,9 @@ const boundToNoDaemonMessage = "broker: the token exchange refused a pod's trade
 // and A and no holder, and no line of a name another daemon holds. Once A registers P for S at
 // the route, which binds S to A, P's trade under S is answered: a registration that binds the
 // name to the pod's registrar admits the pod.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestATradeUnderANameBoundToNoDaemonIsRefused(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	ts := newTestServer(t)

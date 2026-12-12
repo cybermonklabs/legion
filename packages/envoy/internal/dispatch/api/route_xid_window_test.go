@@ -53,9 +53,9 @@ type routeXidWindowCase struct {
 var routeXidWindowTable = slices.Concat(documentRouteXidWindows, issueRouteXidWindows, messageRouteXidWindows)
 
 // TestXidWindowRouteTable measures every row of routeXidWindowTable.
+//
+//nolint:paralleltest // the xid rig measures only in a test that runs alone in the process (XidTracer.Measure fails in a parallel test, or in a subtest of one).
 func TestXidWindowRouteTable(t *testing.T) {
-	// Not parallel: the xid rig measures only in a test that runs alone in the process
-	// (XidTracer.Measure fails in a parallel test, or in a subtest of one).
 	for _, row := range routeXidWindowTable {
 		t.Run(row.name, func(t *testing.T) { measureRouteXidWindow(t, row) })
 	}

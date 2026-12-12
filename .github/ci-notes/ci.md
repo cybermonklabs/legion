@@ -1640,7 +1640,6 @@ The mode script chooses the check by the event and by the diff from the first pa
 A move's map renames the generated entries and runs no `write`, so a move's head is held to the decisions, and a head that changes an output is held to the bytes.
 A manifest's name alone makes no move: `tools/moves/registry/registry_test.go#TestRegistryMoves`, which the text-checks job runs, holds each registry directory that a head adds to its map applied to the merge base, and without that test an ordinary pull request could add a manifest to skip `check --exact`.
 On a pull request the script fetches the first parent with `.github/scripts/fetch-depth-if-shallow.sh --depth=2`, as `.github/scripts/edited-migrations-base.sh` does, and fails with an `::error` when it cannot read that commit, rather than fall back to `check`.
-`.github/scripts/dispatch-modules-mode.test.sh`, the test job's target `//.github/scripts:dispatch_modules_mode_test`, holds each row in fixture repositories cloned one commit deep, as `actions/checkout` leaves a run's tree.
 
 To change a module note or the baseline, edit it, run `go run ./cmd/dispatch-modules write` from `packages/envoy`, and commit each file it changed, rather than edit the generated sections of `.golangci-boundaries.yml` or the list by hand.
 A pull request that adds a Dispatch package or any `*test` package anywhere in `packages/envoy`, or renames one outside a move's map, runs `write` too, since `check` names the package, with `write` as the remedy, until it does: the test-support rule denies each package of test support in `packages/envoy`, whether a module holds it or not.
@@ -1694,7 +1693,7 @@ before), while it exits 0; the script fails naming each such file from that diag
 its severity mark. `--files-max-size` would not stand in for it: it does not change the limit of a
 nested biome.json that sets none (packages/claude-envoy's), which stays at Biome's default of
 1 MiB. With the mark read as one exact letter, the pinned Biome's `!` made the script blind to
-every skipped file: .github/scripts/check-biome-tree.test.sh's size cases are what failed.
+every skipped file.
 
 ## Why Biome is pinned
 
@@ -1722,9 +1721,8 @@ Biome and no install moves it. These facts set the pin, and a move of it reads e
 - 2.5.15 panics ("path is expected to be under the root") on a file symlink that points outside
   the project while `vcs.useIgnoreFile` is on (biomejs/biome#12984, fixed in 2.6.9). No tracked
   file is such a link, so the panic is loud where it can happen: a change that adds one fails
-  every Biome step until it goes or the pin moves to 2.6.9. For this reason
-  .github/scripts/check-biome-tree.test.sh copies the script into its fixtures rather than linking
-  it. 2.6.9 is not the pin yet: on this tree it checks 6,740 files in place of 3,155 and reports
+  every Biome step until it goes or the pin moves to 2.6.9.
+  2.6.9 is not the pin yet: on this tree it checks 6,740 files in place of 3,155 and reports
   2,787 errors.
 - 2.5.15's launcher, the `bin/biome` script that `bunx biome` runs and that starts the native
   binary, exits 0 when a signal kills that binary: it takes its exit code from the child's exit
@@ -1936,6 +1934,13 @@ The workflow, input-coverage and verdict checks read the configured-plan and mea
 The plugin build, changelog check, guides' layout, lints and typechecks remain in the modelled
 `tooling-checks` job in the same file.
 
+The conformance harnesses under `.github/scripts/` check the outside systems' rules, not the repository's policy tables.
+`check-azure-cli-lock.test.sh` checks PEP 503 distribution-name normalization.
+`check-biome-tree.test.sh` checks GitHub workflow-command file-property escaping for commas and colons.
+`check-image-trigger-paths.test.sh` checks BuildKit instruction whitespace and continuations and GitHub's case-insensitive input and result comparisons.
+`main-bypass-check.test.sh` checks GitHub's skip markers and trailer syntax.
+Each has a target in `.github/scripts/BUILD.bazel` and a step in `.github/workflows/ci-job-test.yaml`.
+
 ## Shared source packages
 
 The shared test-fixtures package has no build: nothing imports it at run time, and its consumers read its sources through the workspace.
@@ -2027,8 +2032,8 @@ that trapped that TERM would report and exit 1, and the shutdown of a job whose 
 runs would read as a failure of the change. A job cancelled before the wait began runs "Name the
 script harnesses a cancelled job left" (`wait --now`, which exits 1) instead. A recorder killed
 before its command ended is a failure, and the pool ends that command's session before its slot
-goes to another. `start --minutes <n>` bounds one command as a step's timeout-minutes did and
-hands it HARNESS_POOL_DEADLINE_MS. The runner ends a step's leftover processes only at the job's
+goes to another. `start --minutes <n>` bounds one command as a step's timeout-minutes did.
+The runner ends a step's leftover processes only at the job's
 end, so a command outlives the step that queued it and the job's timeout-minutes still bounds it.
 
 A pooled step whose command is a script of more than one line holds that script as the body of a shell function, `pooled_<name>` with each `-` of the entry's name a `_`, which the step exports and queues as `bash -e -c pooled_<name>`.
@@ -2075,10 +2080,6 @@ step, the job and its ci-ok report keep the commands' verdict, and the reader's 
 with no artifact covers the lost record. The one thing the pool changes for a command is
 PYTHONUNBUFFERED=1, so that a Python program's lines reach the log when it prints them rather than
 when it ends and carry their own times.
-
-.github/scripts/harness-pool.test.sh and harness_case_times.test.sh, Bazel targets of the test
-job's unit (`//.github/scripts:harness_pool_test`, `//.github/scripts:harness_case_times_test`),
-hold the pool and the reader to this.
 
 ## Why the daemon's Go suite is a job of its own
 
@@ -2289,7 +2290,7 @@ which are the lane's); it carries `continue-on-error` too, so GitHub shows its f
 job's own red check, `dispatch-browser-pr / merge-references`, and lets the run of the called
 workflow pass: ci.yaml's dispatch-browser-pr job, and ci-ok through it, read no failure of it. What a
 required check runs is the repository owner's decision, and the `@pr` budget the pull-request lane is
-held to (packages/dispatch/e2e/__tests__/pull-request-lane.test.ts) stays as it is, so these rows add
+held to stays as it is, so these rows add
 rows to no check that gates. A red here does not block a merge: it is a reading for the author and
 the reviewer of the pull request. What gates these rows is the merge queue: every merge group whose
 change reaches them runs the dispatch-browser job on the full lane, whose shard targets read the
@@ -2560,12 +2561,6 @@ waits for a runner of its own on the run's critical path.
 `envoy-go-race-api-database-skips` still waits for its modelled legs to count their combined
 database skips, because the package's tests can fall in several selected legs.
 The native `envoy-go` unit legs count their own complete packages directly.
-`.github/scripts/ci-ok.test.sh` holds each caller to its combined verdict and permits only
-the modelled unit-presence and existing fail-open conditions inside a split workflow.
-It also hands ci-ok.sh
-each caller's result as GitHub would make it: a failed caller fails ci-ok and names it, a failed
-caller whose leg the platform killed reads as a runner shutdown, and a caller that succeeded
-passes.
 
 ## The gorilla/websocket hold
 
@@ -2754,8 +2749,7 @@ Go-test callers install the pinned Go before bazel-test.
 Non-Go callers need no Go toolchain.
 A leg whose share of a unit holds no Go test target keeps no `*.jsonl`, and passes.
 A Bazel test that runs `go test` itself gets no `GOFLAGS` from the job, so the binaries it runs
-write no nested row. `.github/scripts/go-cpu.test.sh` holds the wrapper to passing arguments and
-exit status unchanged.
+write no nested row.
 Two steps around each job's tests print what the rows add up to:
 
 - "Record the runner's facts and start its CPU sample" (`.github/actions/go-cpu-start`), right after

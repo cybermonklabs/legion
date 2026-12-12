@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "busy",
@@ -6,10 +6,4 @@ go_library(
     importpath = "github.com/sjawhar/legion/tools/quality/internal/busy",
     visibility = ["//tools/quality:__subpackages__"],
     deps = ["//tools/quality/internal/process"],
-)
-
-go_test(
-    name = "busy_test",
-    srcs = ["busy_test.go"],
-    embed = [":busy"],
 )

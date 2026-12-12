@@ -59,8 +59,9 @@ func (c *reconnectErrClock) Reads() int {
 // reconnecting, nats.go's ForceReconnect cuts its wait between two attempts short, so the attempt
 // comes at once rather than after that wait. The client reads its seed from an environment of its
 // own (WithEnvironment) and logs to a logger of its own (WithLogger).
+//
+//nolint:paralleltest // its quiet check reads every goroutine of the process (callbackLinesWritten).
 func TestAFailedReconnectAttemptLogsOneWarnAMinute(t *testing.T) {
-	// Not parallel: its quiet check reads every goroutine of the process (callbackLinesWritten).
 	seed, public := testnats.User(t)
 	srv, _ := testnats.StartNkeyAuthorizedServer(t, public)
 	gate := testnats.StartGate(t, srv)

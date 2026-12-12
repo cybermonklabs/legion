@@ -332,8 +332,9 @@ func TestCarriesVersionMigrationMeasuresTheWholeAsksRelationAgainstItsBound(t *t
 // it, and fails, naming the sizes it read, where asks is not exactly that size. It writes more
 // than a gigabyte of rows and checkpoints after each batch, so it runs only on the server
 // carriesVersionSizeURLEnv names.
+//
+//nolint:paralleltest // it fills asks past 1 GiB and checkpoints after each batch, which the package's tests beside it would contend with.
 func TestCarriesVersionMigrationRefusesARealAsksTableAboveOneGiB(t *testing.T) {
-	// Not parallel: it fills asks past 1 GiB and checkpoints after each batch, which the package's tests beside it would contend with.
 	server := os.Getenv(carriesVersionSizeURLEnv)
 	if server == "" {
 		t.Skip(carriesVersionSizeURLEnv + " is unset: it must name a Postgres server of this test's own, which it may fill past " +

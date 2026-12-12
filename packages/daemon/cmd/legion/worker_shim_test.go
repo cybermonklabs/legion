@@ -114,8 +114,9 @@ func TestWorkerShimRefusesBeforeDialOrSpawn(t *testing.T) {
 // The command end to end: the hello carries the file's token, the providers directory reaches
 // the child's environment only, and the shim's exit status is the child's — which is what the
 // pane, and the runtime watching it, see.
+//
+//nolint:paralleltest // it runs `legion worker-shim` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 func TestWorkerShimBridgesTheChildAndExitsWithItsStatus(t *testing.T) {
-	// Not parallel: it runs `legion worker-shim` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 	dir := t.TempDir()
 	socket := testtmp.Socket(t, "s")
 	ln, err := net.Listen("unix", socket)
@@ -667,8 +668,9 @@ exit 9
 // quoted in its refusal: each shows the URL as the URL rule writes it (redact.URLCredentials, read
 // from the rule, never written out here), and neither the user name nor the token reaches the
 // pane.
+//
+//nolint:paralleltest // it runs `legion worker-shim` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 func TestWorkerShimWritesNoURLCredentials(t *testing.T) {
-	// Not parallel: it runs `legion worker-shim` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 	dir := t.TempDir()
 	socket := testtmp.Socket(t, "s")
 	ln, err := net.Listen("unix", socket)
@@ -735,8 +737,9 @@ func TestWorkerShimWritesNoURLCredentials(t *testing.T) {
 // received before hello_ack"). A cut made before the URL rule would stop inside a URL's userinfo,
 // before its "@", where the rule finds no userinfo in what is left and keeps the start of the user
 // name and the password as the URL's host. The shim writes no part of either.
+//
+//nolint:paralleltest // it runs `legion worker-shim` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 func TestWorkerShimWritesNoPartOfAUserinfoCutBeforeItsAt(t *testing.T) {
-	// Not parallel: it runs `legion worker-shim` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 	// Built as the other tests of this package build one, so the pre-push leak check reads no
 	// credential in the source. The line's first 80 bytes end inside the password, before the "@".
 	const user, pass = "legion-reader", "demopass-not-a-secret-48c1-48c1-48c1-48c1-48c1-48c1"

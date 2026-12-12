@@ -64,8 +64,6 @@ type RunResult struct {
 	Wall, Runner float64
 	// TestSeconds is the seconds of the tests the run requests, what a cold run executes.
 	TestSeconds float64
-	// Executed is the seconds of the targets the run executed.
-	Executed float64
 	// RanAgain is, for a merge-group build, the seconds it executed of a target and shard that a
 	// build ahead had begun to execute with the same key.
 	RanAgain float64
@@ -135,19 +133,6 @@ type Target struct {
 	Configured
 	Job   string
 	Build bool
-}
-
-// Path returns the result under p.
-func (r *Result) Path(p writePath) *PathResult { return &r.Paths[p] }
-
-// Run returns run id's result, or nil.
-func (p *PathResult) Run(id int64) *RunResult {
-	for i := range p.Runs {
-		if p.Runs[i].Run.ID == id {
-			return &p.Runs[i]
-		}
-	}
-	return nil
 }
 
 // unit is one test shard the scheduler runs.
@@ -928,7 +913,6 @@ func (s *sim) done(e *event) {
 			}
 		}
 	} else {
-		rs.res.Executed += secs
 		s.out.Executed[e.u.target] += secs
 		if e.again {
 			rs.res.RanAgain += secs

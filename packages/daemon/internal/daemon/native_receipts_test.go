@@ -17,8 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+//nolint:paralleltest // production owns the process-wide GitHub REST transport.
 func TestNativeReceiptDaemonLifecycle(t *testing.T) {
-	// Not parallel: production owns the process-wide GitHub REST transport.
 	t.Cleanup(func() { githubrest.SetTransport(nil) })
 	fixture := filepath.Join("..", "..", "..", "envoy", "githubrate", "testdata", "native")
 	var manifest githubrate.NativeManifest

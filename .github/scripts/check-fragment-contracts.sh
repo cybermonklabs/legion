@@ -36,7 +36,7 @@
 #
 # Run from anywhere: .github/scripts/check-fragment-contracts.sh [--main <ref>], after a blobless
 # fetch of main (`git fetch --filter=blob:none origin refs/heads/main:refs/remotes/origin/main`).
-# <ref> defaults to refs/remotes/origin/main. Its tests: check-fragment-contracts.test.sh.
+# <ref> defaults to refs/remotes/origin/main.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."

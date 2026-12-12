@@ -88,17 +88,13 @@ type attemptSpec struct {
 	conclusion string
 }
 
-// runSpec is a fake run of ci.yaml (or of path, where set), at the head commit sha (the captured
-// run's where empty).
+// runSpec is a fake run of ci.yaml at the head commit sha (the captured run's where empty).
 type runSpec struct {
-	id         int64
-	event      string
-	branch     string
-	sha        string
-	path       string
-	fork       bool
-	attempts   []attemptSpec
-	inProgress bool
+	id       int64
+	event    string
+	branch   string
+	sha      string
+	attempts []attemptSpec
 }
 
 // t0 is the start of every fake run's first attempt.
@@ -167,19 +163,8 @@ func (g *githubFake) answerCompare(sha string, status int) {
 func (g *githubFake) addRun(spec runSpec) {
 	t := g.t
 	t.Helper()
-	path := spec.path
-	if path == "" {
-		path = ciWorkflow
-	}
 	run := clone(t, jsonFile(t, "github", "run-pull-request.json"))
 	head := clone(t, run["repository"].(map[string]any))
-	if spec.fork {
-		head["id"] = float64(1470000001)
-		head["full_name"] = "a-contributor/legion"
-		head["name"] = "legion"
-		head["fork"] = true
-		head["owner"] = map[string]any{"login": "a-contributor", "id": float64(1), "type": "User"}
-	}
 	last := spec.attempts[len(spec.attempts)-1]
 	set := func(m map[string]any, a attemptSpec, n int) {
 		m["id"] = float64(spec.id)
@@ -188,17 +173,13 @@ func (g *githubFake) addRun(spec runSpec) {
 		if spec.sha != "" {
 			m["head_sha"] = spec.sha
 		}
-		m["path"] = path
+		m["path"] = ciWorkflow
 		m["head_repository"] = head
 		m["run_attempt"] = float64(n)
 		m["run_started_at"] = github.Stamp(a.start)
 		m["updated_at"] = github.Stamp(a.end)
 		m["status"] = "completed"
 		m["conclusion"] = a.conclusion
-		if spec.inProgress && n == len(spec.attempts) {
-			m["status"] = "in_progress"
-			m["conclusion"] = nil
-		}
 	}
 	set(run, last, len(spec.attempts))
 	g.mu.Lock()

@@ -45,7 +45,6 @@ ci-ok's class.
 The verdict step hands the class to ci-ok.sh as MERGE_GROUP_ONLY.
 `.github/scripts/ci-ok.jq#selection` selects that class on a merge group and a scheduled run when `worker_image` is true.
 A skip, cancellation or failure then fails ci-ok, including on the daily run.
-`ci-ok.test.sh` and `ci-ok-report.test.sh` hold the class.
 
 A pull request and a dispatch of ci.yaml skip this job, whatever their change.
 Main's published image comes from `release.yaml`'s call of worker-image.yaml, which builds and probes the image or keeps the image its commit's tag already names ([its section](#why-the-build-keeps-the-image-its-commits-tag-already-names)).
@@ -74,7 +73,6 @@ The merge group runs `envoy-smoke` and `merge-window-image` whenever a change se
 Its forward check refuses data that miss a file the context keeps: with the daemon test line gone from the `.dockerignore`, the data would leave out test files the build copies, and the check names one.
 Its rule 6 refuses data that hold a file no build reads, for a merge-group trigger the changes job's Bazel answer selects as for a pull request, outside a directory a COPY reads.
 It passes the worker-image job over, since the job runs its image target with Bazel beside its build and so does more than build an image; nothing but `CONTEXT_EXCLUDED` keeps a test file out of the data.
-`.github/scripts/check-image-trigger-paths.test.sh` holds both refusals on a miniature of the router's merge-group call, and the data that leave out a test file and a testdata file pass there.
 
 ## Why the worker image reads the tools module
 
@@ -417,7 +415,6 @@ The job `.github/workflows/release.yaml#worker_image_attest` passes `needs.worke
 Five hosted proofs run the worker image of their checkout's own commit, ghcr.io/cybermonklabs/legion-worker:sha-<12 hex of HEAD>, which `scripts/e2e/lib/kind-sandbox.sh#kind_sandbox_worker_image` reads by digest.
 They are shared-clone-kind.sh, shared-review-kind.sh, cache-remake-kind.sh, issue-pod-start-kind.sh, and issue-pod-start-small-kind.sh, which runs issue-pod-start-kind.sh with --small.
 Their rows in .github/e2e-scripts.json carry `"head_worker_image": true`.
-The last case of .github/scripts/select-e2e-proofs.test.sh holds that list to what scripts/e2e calls: it fails for a script that calls kind_sandbox_worker_image, or execs one that does, and is not on it.
 
 No pull request builds that image now.
 The router's job runs on merge groups and the daily full run ([its section](#why-the-job-runs-on-merge-groups-and-the-daily-full-run)), and neither call pushes an image ([its section](#why-a-merge-group-pushes-and-attests-nothing)).

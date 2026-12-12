@@ -1365,8 +1365,9 @@ func TestSearchFallbackReasonReadsTheContexts(t *testing.T) {
 // its meaning statement is ended rather than answered, and the keyword read, which reads no
 // embedding, answers. A server that hedges (Deps.SearchHedgeAfter) starts that read beside the
 // meaning statement (runHedgedMeaningSearch), and its record lists the same steps.
+//
+//nolint:paralleltest // it shortens the package variable searchStatementBound (endSearchStatementsAt).
 func TestASearchWhoseMeaningStatementTimedOutRecordsItsKeywordFallback(t *testing.T) {
-	// Not parallel: it shortens the package variable searchStatementBound (endSearchStatementsAt).
 	const bound = 100 * time.Millisecond
 	endSearchStatementsAt(t, bound)
 	for _, server := range []struct {
@@ -1622,8 +1623,9 @@ func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 // end (timed_out, 503 SEARCH_TIMEOUT); and a search whose client went away while its statement
 // waited (canceled, 499, the access log's status for it). A search that failed after runSearch
 // answered keeps in its record what runSearch answered, though its own answer, a 500, is no page.
+//
+//nolint:paralleltest // it shortens the package variable searchStatementBound (endSearchStatementsAt).
 func TestARouteSearchRecordsTheHandlersTimeAndStatus(t *testing.T) {
-	// Not parallel: it shortens the package variable searchStatementBound (endSearchStatementsAt).
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	createInteractionIssue(t, handler, "STATUS", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 	requireRecord := func(t *testing.T, words, status string, httpStatus int) storedSearchRecord {
@@ -1765,8 +1767,9 @@ func TestARouteSearchRecordsTheHandlersTimeAndStatus(t *testing.T) {
 // endSearchStatementsAt makes it end (timed_out, the status a route's search records with its 503
 // SEARCH_TIMEOUT); and one whose statement fails (failed). The two whose statement ended or failed
 // answered no hits, and their records hold none.
+//
+//nolint:paralleltest // it shortens the package variable searchStatementBound (endSearchStatementsAt).
 func TestAnAnswerersSearchStoresItsRecordWhenRunSearchReturns(t *testing.T) {
-	// Not parallel: it shortens the package variable searchStatementBound (endSearchStatementsAt).
 	answerer := &scriptedAnswerer{searches: map[string][]string{
 		"is the lighthouse lit?":    {"lighthouse"},
 		"is the lighthouse late?":   {"lighthouse late"},

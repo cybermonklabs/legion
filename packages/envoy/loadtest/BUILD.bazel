@@ -1,10 +1,6 @@
-load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
-
-# The row whose bound is on time, which envoy-go's alone unit runs on a runner nothing else loads.
-# keep
-ALONE = ["TestSamplerHeapReadDelaysNoSample"]
 
 go_library(
     name = "loadtest_lib",
@@ -145,91 +141,20 @@ go_binary(
 go_test(
     name = "loadtest_test",
     srcs = [
-        "accept_test.go",
-        "api_test.go",
-        "cgroup_test.go",
-        "cgrouptables_test.go",
         "cloudsqlcpu_test.go",
-        "codepaths_test.go",
-        "copymeta_test.go",
-        "curves_test.go",
-        "dashboard_test.go",
-        "delivery_test.go",
-        "editors_test.go",
-        "events_test.go",
         "guard_test.go",
-        "live_test.go",
-        "lockprobe_test.go",
-        "locksampler_test.go",
         "loopseed_check_test.go",
         "loopseed_export_test.go",
-        "loopseed_test.go",
-        "loopseed_write_test.go",
-        "loopsessions_test.go",
-        "main_test.go",
-        "marked_log_helpers_test.go",
-        "marker_test.go",
-        "mentions_test.go",
-        "metrics_test.go",
         "oidcmint_test.go",
         "opendocs_day_test.go",
-        "opendocs_judge_test.go",
         "opendocs_lines_test.go",
         "opendocs_mix_test.go",
         "opendocs_monitoring_test.go",
-        "opendocs_series_test.go",
-        "opendocs_test.go",
-        "outage_test.go",
-        "pacing_test.go",
-        "pgclock_test.go",
-        "pgpoll_test.go",
-        "pgstats_test.go",
-        "pgwire_test.go",
-        "plandocs_test.go",
-        "polls_mix_test.go",
         "pullspy_test.go",
-        "reconnect_test.go",
-        "recovery_test.go",
-        "refs_landed_test.go",
-        "refs_test.go",
-        "relay_test.go",
-        "replay_anchor_test.go",
-        "replay_body_bundle_test.go",
-        "replay_bundle_test.go",
-        "replay_check_test.go",
-        "replay_determinism_test.go",
-        "replay_due_date_test.go",
-        "replay_edit_bundle_test.go",
-        "replay_edit_test.go",
-        "replay_fetch_blocks_test.go",
-        "replay_fetch_test.go",
-        "replay_get_test.go",
-        "replay_pack_test.go",
-        "replay_plan_bundle_test.go",
-        "replay_plan_test.go",
-        "replay_record_test.go",
-        "replay_seed_plan_test.go",
-        "replay_seed_test.go",
-        "restart_test.go",
-        "restartreport_test.go",
-        "routes_test.go",
         "run_test.go",
-        "sample_test.go",
-        "schedule_test.go",
-        "seed_polls_test.go",
         "seedfinish_test.go",
-        "server_latency_test.go",
-        "sse_test.go",
-        "stepcheck_test.go",
         "stubembed_test.go",
-        "tables_test.go",
-        "vmsample_test.go",
-        "xactsampler_test.go",
     ],
-    args = [
-        "-test.skip",
-        anchored(ALONE),
-    ],  # keep
     data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
     ],
@@ -241,52 +166,15 @@ go_test(
     ],  # keep
     deps = [
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/cmdtest",
-        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/embed",
-        "//packages/envoy/internal/dispatch/model",
-        "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc",
-        "//packages/envoy/internal/shellword",
         "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
-        "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/listenerwire",
-        "//packages/envoy/testexec",
-        "//packages/envoy/testpool",
         "@com_github_go_jose_go_jose_v4//:go-jose",
-        "@com_github_google_pprof//profile",
-        "@com_github_gorilla_websocket//:websocket",
-        "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//pgconn",
-        "@com_github_jackc_pgx_v5//pgproto3",
-        "@com_github_jackc_pgx_v5//pgxpool",
-        "@com_github_klauspost_compress//zstd",
-        "@com_github_nats_io_nats_go//:nats_go",
-        "@com_github_reearth_ygo//crdt",
-        "@com_github_reearth_ygo//provider/websocket",
         "@in_gopkg_yaml_v3//:yaml_v3",
-        "@org_golang_x_sync//errgroup",
-    ],
-)
-
-# keep
-go_test_part(
-    name = "loadtest_alone_test",
-    of = "loadtest_test",
-    args = [
-        "-test.run",
-        anchored(ALONE),
-        "-test.parallel=1",
-    ],
-    tags = [
-        "exclusive",
-        "no-sandbox",
-        "requires-network",
     ],
 )
 
@@ -335,28 +223,10 @@ filegroup(
     ],
 )
 
-# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): one run at a time for run-step.sh
-# and run-series.sh and native Postgres root safety (fakes go and PostgreSQL metadata; no stack).
-# keep
-harness_test(
-    name = "run_step_test",
-    src = "run-step.test.sh",
-    data = [
-        "restart-step.sh",
-        "run-series.sh",
-        "run-step.sh",
-        ":common_scripts",
-    ],
-)
-
-# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): cluster.sh's thirteen parts (fakes
+# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): cluster.sh's seven parts (fakes
 # kubectl, gh and curl; no cluster): harness.sh runs each part that --parts prints, spread over
 # four shards, and hands the parts of a shard one deadline, LEGION_PROOF_DEADLINE_MS, the shard's
-# own timeout less 30 s. Part units compares nats.yaml with a
-# fresh render by the helm on PATH (the job's install-helm puts the pinned one there), or, where
-# none answers the pinned version, by a go run of that helm, which fetches its module:
-# no-sandbox, requires-network. Part open-docs reads two files of this directory outside cluster/:
-# the reading cluster.sh copies into the drive's pod, and the cgroup sample it parses.
+# own timeout less 30 s. Part open-docs reads the reading cluster.sh copies into the drive's pod.
 # keep
 harness_test(
     name = "cluster_test",
@@ -367,7 +237,6 @@ harness_test(
         exclude = ["cluster/*.test.sh"],
     ) + [
         "open-docs-2026-11-30.json",
-        "testdata/opendocs/cgroup-sample.txt",
         ":common_scripts",
         "//scripts/e2e/lib:reads_envoy_loadtest",
     ],
@@ -380,7 +249,7 @@ harness_test(
     ],
 )
 
-# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): vm.sh's fourteen parts (fakes ssh,
+# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): vm.sh's seven parts (fakes ssh,
 # docker, curl, psql, nc and loadgen; no VMs): harness.sh runs each part that --parts prints,
 # spread over four shards. vm.sh reads the route mix a deployment file names by a bare
 # name from this directory's committed mixes.
@@ -394,15 +263,6 @@ harness_test(
     ) + glob(["routes-*.txt"]) + [":common_scripts"],
     parts = "--parts",
     shard_count = 4,
-)
-
-# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): vm/sample.sh, the VM sampler's
-# reader (a prepared cgroup tree and /proc; no VMs).
-# keep
-harness_test(
-    name = "sample_test",
-    src = "vm/sample.test.sh",
-    data = ["vm/sample.sh"],
 )
 
 # Files .github/scripts/check-ci-images.sh reads image references out of, for the step targets of

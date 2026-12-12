@@ -11,21 +11,13 @@ export interface HeldDeadlines {
   /** Ends every deadline held so far, with the reason `AbortSignal.timeout` ends one with; one of
    *  the held length armed after it is held too. */
   end(): void;
-  /** Ends every deadline held so far, as `end` does, and holds no more: one of the held length
-   *  armed after it is the real one, so the code's later bounds of that length (a later call's
-   *  share, say) run as they would. */
-  letGo(): void;
-  /** Puts the real `AbortSignal.timeout` back; a row's `afterEach(() => mock.restore())` does
-   *  the same. */
-  restore(): void;
 }
 
 export function holdDeadlines(ms: number): HeldDeadlines {
   const real = AbortSignal.timeout.bind(AbortSignal);
   const held: AbortController[] = [];
-  let holding = true;
-  const spy = spyOn(AbortSignal, "timeout").mockImplementation((delay: number) => {
-    if (delay !== ms || !holding) return real(delay);
+  spyOn(AbortSignal, "timeout").mockImplementation((delay: number) => {
+    if (delay !== ms) return real(delay);
     const controller = new AbortController();
     held.push(controller);
     return controller.signal;
@@ -40,10 +32,5 @@ export function holdDeadlines(ms: number): HeldDeadlines {
   return {
     held,
     end,
-    letGo: () => {
-      holding = false;
-      end();
-    },
-    restore: () => spy.mockRestore(),
   };
 }

@@ -252,8 +252,9 @@ func TestTooLargeToPublishRefusesWhatThePublishWouldWithoutSendingIt(t *testing.
 // up at its floor (readWithin), and TooLargeToPublish refuses nothing, leaving the refusal to the
 // check before each send. The control: once the lock is free, the same envelope under the same
 // ended ctx is refused, naming the server's max payload.
+//
+//nolint:paralleltest // the control's read under an ended ctx has a wall-clock bound, ConnLockWait.
 func TestTooLargeToPublishRefusesNothingWithoutAnAnsweredLimitRead(t *testing.T) {
-	// Not parallel: the control's read under an ended ctx has a wall-clock bound, ConnLockWait.
 	client, hold := heldHandshakeClient(t)
 	conn := client.Connection()
 	if client.ConnectedConn() != conn {

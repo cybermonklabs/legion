@@ -45,7 +45,7 @@ func armTakeover(t *testing.T, database *store.Store, deps *Deps) *atomic.Bool {
 // the takeover goes through while the record is still open, and the old holder commits after the
 // new one holds the hold.
 //
-// Not parallel: this row can observe a second process's lock wait in the database.
+//nolint:paralleltest // this row can observe a second process's lock wait in the database.
 func TestATakeoverOfThePublisherHoldWaitsForAnOpenExpiryRecord(t *testing.T) {
 	ctx := testwait.Context(t)
 	rig := newRoleRig(t)
@@ -177,7 +177,7 @@ func TestATakeoverBeforeTheFinalLockMakesTheRecordRollBack(t *testing.T) {
 // no renewal does not lose the hold: the record holds the hold's row only across its commit, so
 // the hold's renewals go on while the record waits.
 //
-// Not parallel: this row observes the record and renewal backends' locks.
+//nolint:paralleltest // this row observes the record and renewal backends' locks.
 func TestAnExpiryRecordWaitingOnTheOwnerLockKeepsThePublisherHold(t *testing.T) {
 	ctx := testwait.Context(t)
 	fake := clocktest.New(time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC))
