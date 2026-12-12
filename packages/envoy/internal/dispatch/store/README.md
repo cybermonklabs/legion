@@ -364,14 +364,15 @@ A run-only object restatement declares both the restated node and its run's inte
 `graphstore.StateNodes` reads roots and, for a gone state, every current non-gone `part_of` descendant, including nodes hidden from the caller.
 `WriteState` registers that set through the existing `graphstore.RegisterWrite` and queues the same recursive read and decoder on that batch.
 The store takes the declared heads before the queued read runs.
-A changed set returns `ErrStatePlanChanged` before any state write; the caller rolls back the whole transaction and a fresh attempt replans it.
+Both state writes and document removal compare their planned and current node-key sets through `graphstore.CheckStatePlan`.
+A changed set makes `WriteState` return `ErrStatePlanChanged` before any state write; the caller rolls back the whole transaction and a fresh attempt replans it.
 The state route and an untouched document's removal replan on the server for up to three total attempts (`api.statePlanAttempts`).
 Only if every attempt meets a changed subtree do they answer `409 STATE_CONTENDED` with `Retry-After: 1` and nothing written; read again and retry under a new Idempotency-Key, since the key keeps this 409.
 Background writers keep their existing failure paths and try again on a later pass.
 An already-open transaction whose first plan omitted a hidden descendant is refused by the store's own `GraphPlanError`, without writing it.
 Document removal declares its complete same-transaction lens cascade before writing the document node, then compares the placement and subtree again under the held plan before deleting the row.
 
-`graphstore/integration#TestEveryReasoningStateAndRunWriterHasATransactionPlan` executes `WriteState` and all 14 Cr call-site rows against real Postgres.
+`graphstore/integration#TestEveryReasoningStateAndRunWriterHasATransactionPlan` executes `WriteState` and all 14 reasoning, state and run-only call-site rows against real Postgres.
 Its separate binary imports the real API and document service without changing graphstore's closed read-registry and author-only refusal fixtures.
 The identically named root test retains the source registry partition and omitted-key control as supplementary coverage.
 The graphstore, API and census lock drivers trace their real transactions with `lockstep.PlanTrace`, compare the first opening plan with the held and written node sets, and retain their `pg_locks` ordering assertions.

@@ -464,7 +464,8 @@ func siteKey(relative, function string) string {
 	return strings.TrimPrefix(relative, "internal/dispatch/") + "#" + function
 }
 
-// The reasoning/run additions remain a closed partition. The conversion calls
+// Reasoning, state and run-only sites are partitioned between these drivers and
+// priorLockPlanSites, whose sites take a prior node row lock. The conversion calls
 // existing writers, so it adds no key. Behavioral rows live in ./integration to
 // keep api/refs initialization out of this package's closed-registry binary.
 var reasoningStateAndRunPlanDrivers = map[string]string{

@@ -345,6 +345,12 @@ func (s *server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, suppli
 
 // writeNodeStateAttempt owns one transaction and returns only after it commits or
 // rolls back. It writes no response, so a changed plan can be retried by its caller.
+// It takes the issue's owner lock (store.LockOwner) before it reads any node: the store's
+// lock order on api/inbox_read.go's markInboxReadThreads puts that lock before every row of
+// the store, so the attempt never waits for it while it holds a lock on a graph table. The
+// lock is taken whether or not a row holds the key, so an issue nobody holds is still
+// findWrittenNode's 404, and writeNodeState's own lockIssueOwner returns at once under it.
+// Each attempt takes the lock in its own transaction, whose commit or rollback lets it go.
 func (s *server) writeNodeStateAttempt(ctx context.Context, proving, writer model.Actor, key, id, asked string, rule nodeStateRule) (nodeStateWritten, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -352,6 +358,9 @@ func (s *server) writeNodeStateAttempt(ctx context.Context, proving, writer mode
 	}
 	defer tx.Rollback(ctx)
 	if err := store.EnableGraphTransaction(tx, graphstore.WriterOf(writer)); err != nil {
+		return nodeStateWritten{}, err
+	}
+	if err := store.LockOwner(ctx, tx, store.IssueOwner(key)); err != nil {
 		return nodeStateWritten{}, err
 	}
 	at, err := transactionNow(ctx, tx)

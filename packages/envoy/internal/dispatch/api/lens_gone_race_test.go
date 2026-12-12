@@ -10,10 +10,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// holdGone takes the node target names to gone in a transaction it holds open - writeNodeState,
-// which takes the issue's owner lock first and then moves the node, and its whole part_of subtree
-// with it - sends post meanwhile, waits until post waits on that transaction or answers,
-// commits it, and answers what post answered. name names the post in a failure.
+// holdGone takes the node target names to gone in a transaction it holds open - the issue's owner
+// lock first, then the read of the node, then writeNodeState, whose own owner lock returns at once
+// under it, which moves the node, and its whole part_of subtree with it - sends post meanwhile,
+// waits until post waits on that transaction or answers, commits it, and answers what post
+// answered. name names the post in a failure.
 func holdGone(t *testing.T, rig reasoningRig, name string, target stateTarget, post func() *httptest.ResponseRecorder) *httptest.ResponseRecorder {
 	t.Helper()
 	ctx := context.Background()
@@ -22,6 +23,9 @@ func holdGone(t *testing.T, rig reasoningRig, name string, target stateTarget, p
 		t.Fatalf("begin the gone of %s: %v", target.address, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := store.LockOwner(ctx, tx, store.IssueOwner(rig.issue)); err != nil {
+		t.Fatalf("take the owner lock of %s for the gone of %s: %v", rig.issue, target.address, err)
+	}
 	held, found, err := graphstore.ReadAnyNode(ctx, tx, target.end.kind, target.end.id)
 	if err != nil || !found {
 		t.Fatalf("read the %s %s: found %t, %v", target.kind, target.address, found, err)
@@ -64,10 +68,11 @@ func holdGone(t *testing.T, rig reasoningRig, name string, target stateTarget, p
 			return true
 		default:
 		}
-		// The post waits at the issue's owner lock (lockIssueOwner), the lock the gone holds:
-		// only then has it found what it names live and not yet written. It may wait there
-		// behind a pass of the server's own that queued at that lock first, so it is found as
-		// one more session waiting on the gone at the owner lock's statement.
+		// The post takes the issue's owner lock, the lock the gone holds, before its write
+		// transaction reads a node - a lens on a document has read the document already, in a
+		// read it released - so it waits there having written nothing. It may wait there behind a
+		// pass of the server's own that queued at that lock first, so it is found as one more
+		// session waiting on the gone at the owner lock's statement.
 		return waitingOnGone() > before
 	})
 	if answer != nil {
@@ -95,12 +100,12 @@ func lensTarget(lens lensInvoked) stateTarget {
 // TestAFindingOrARiskWrittenWhileItsLensIsTakenGoneIsRefused holds open, in a transaction, the
 // gone of a lens (holdGone), posts a finding to that lens through POST .../nodes/{id}/findings
 // meanwhile, and then commits the gone; and the same for a risk under a pre-mortem lens through
-// POST .../risks. Each post finds its lens live before the gone commits and then waits at the
-// issue's owner lock, so it reads the lens again once the gone has committed (refuseGoneParents)
-// and is refused 409 NODE_GONE naming the lens, and no finding and no risk stands under the gone
-// lens. A write that did not read its lens again under that lock would wait there and then write
-// under the gone lens, and its finding or its risk would stand live under it, since the gone read
-// what stood under the lens before the post wrote anything.
+// POST .../risks. Each post takes the issue's owner lock before it reads its lens, so it waits
+// behind the gone, reads the lens once the gone has committed (findWrittenNode) and is refused
+// 409 NODE_GONE naming the lens, and no finding and no risk stands under the gone lens. A write
+// that read its lens before that lock and not again under it would find the lens live, wait, and
+// then write under the gone lens, and its finding or its risk would stand live under it, since the
+// gone read what stood under the lens before the post wrote anything.
 func TestAFindingOrARiskWrittenWhileItsLensIsTakenGoneIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)

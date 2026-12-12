@@ -89,20 +89,15 @@ func Write(ctx context.Context, tx pgx.Tx, nodes []Node, tuples []Tuple) error {
 // Before the first graph lock, a gone write reads and declares the complete subtree,
 // hidden descendants included. It repeats that read under the declared heads and refuses
 // a changed set with ErrStatePlanChanged before writing any state. The caller must roll
-// back the whole transaction and plan a fresh attempt. The HTTP state and removal writers
-// replan for up to three total attempts, then answer 409 STATE_CONTENDED; background writers
-// keep their existing failure paths and try again on a later pass. If an earlier batch
-// already opened the graph transaction, that batch must have declared this subtree too.
+// back the whole transaction and make a fresh plan. If an earlier batch already
+// opened the graph transaction, that batch must have declared this subtree too.
 func WriteState(ctx context.Context, tx pgx.Tx, roots []Node, state string, at time.Time, who model.Actor) ([]Node, error) {
 	nodes, err := StateNodes(ctx, tx, roots, state)
 	if err != nil || len(nodes) == 0 {
 		return nil, err
 	}
 	if state == StateGone {
-		planned := make(map[store.GraphNode]struct{}, len(nodes))
-		for _, node := range nodes {
-			planned[store.GraphNode{Kind: node.Kind, ID: node.ID}] = struct{}{}
-		}
+		planned := nodes
 		var reread func() []Node
 		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 			RegisterWrite(b, Uncaused{Nodes: nodes})
@@ -112,13 +107,8 @@ func WriteState(ctx context.Context, tx pgx.Tx, roots []Node, state string, at t
 			return nil, err
 		}
 		nodes = reread()
-		if len(nodes) != len(planned) {
-			return nil, ErrStatePlanChanged
-		}
-		for _, node := range nodes {
-			if _, declared := planned[store.GraphNode{Kind: node.Kind, ID: node.ID}]; !declared {
-				return nil, ErrStatePlanChanged
-			}
+		if err := CheckStatePlan(planned, nodes); err != nil {
+			return nil, err
 		}
 	}
 	for index := range nodes {
@@ -146,6 +136,24 @@ func StateNodes(ctx context.Context, q store.Queryer, roots []Node, state string
 // ErrStatePlanChanged refuses a state write whose subtree changed while it took its
 // declared heads. The caller rolls back the whole transaction, not just this batch.
 var ErrStatePlanChanged = errors.New("the nodes a state write planned changed before it held them")
+
+// CheckStatePlan compares the planned and current sets of node keys (kind, id).
+// Each slice must contain at most one node per key. Other fields are ignored.
+func CheckStatePlan(planned, current []Node) error {
+	keys := make(map[store.GraphNode]struct{}, len(planned))
+	for _, node := range planned {
+		keys[store.GraphNode{Kind: node.Kind, ID: node.ID}] = struct{}{}
+	}
+	if len(current) != len(keys) {
+		return ErrStatePlanChanged
+	}
+	for _, node := range current {
+		if _, declared := keys[store.GraphNode{Kind: node.Kind, ID: node.ID}]; !declared {
+			return ErrStatePlanChanged
+		}
+	}
+	return nil
+}
 
 // QueueWrite queues the write of every node and the append of every tuple on b. It appends only:
 // no statement here updates or deletes a tuple row, so the log a read walks is whatever every
