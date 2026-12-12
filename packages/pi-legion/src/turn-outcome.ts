@@ -46,8 +46,9 @@ import { createRunEnds, turnGoesOn } from "./turn-end";
  * `pi.sendMessage`, an Envoy message, a background job's result — has no prompt result, so the
  * daemon judges it from this report alone, as it judges a prompted turn from that prompt's result
  * (dispatch://INFRA-4508's R4): a refusal whose status cannot clear fails the claim and holds the
- * issue, and any other refusal counts in the claim's run of provider-error turns. No status is
- * ever read out of the refusal's words.
+ * issue, and any other refusal counts in the claim's run of provider-error turns, unless the clean
+ * report of a later turn reached the daemon first. No status is ever read out of the refusal's
+ * words.
  *
  * A refused turn the host classes as OpenAI's cyber-policy refusal carries `code: "cyber_policy"`.
  * The class is the host's own: its `isCyberPolicyRefusal` (`@oh-my-pi/pi-ai/error`), handed the
