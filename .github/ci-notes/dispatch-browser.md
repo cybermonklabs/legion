@@ -94,12 +94,12 @@ A budget on each Bazel step would cost the rule's two-minute floor twice, where 
 The browser step's bound is then what the job's ceiling leaves, in whole minutes, but never less than the step's own longest run plus 15 per cent, which would cancel a run that passes, and never more than the bound the step's own section derives:
 
   job           set-up  data build  browser step, longest  x 1.15 ->  bound  job sum                 ceiling
-  shard            4 s        59 s  1,068 s                21 min     34   3,369 s, 56 min 9 s         56, 9 s short
+  shard            4 s        59 s  1,068 s                21 min     34   3,371 s, 56 min 11 s        56, 11 s short
   alone            5 s        62 s    224 s                5 min      5   1,255 s, 20 min 55 s        18, 175 s short
   multiprocess     2 s        43 s    431 s                9 min     10   1,945 s, 32 min 25 s        33
   embedder         3 s        47 s     94 s                2 min      3   1,086 s, 18 min 6 s         19
   stub-values      6 s        52 s    103 s                2 min      2     794 s, 13 min 14 s        13, 14 s short
-  visual           2 s        45 s    183 s                4 min      4     944 s, 15 min 44 s        15, 44 s short
+  visual           2 s        45 s    183 s                4 min      4     946 s, 15 min 46 s        15, 46 s short
 
 The cold rows' set-up and data-build maxima are over that job's own legs in that run (six shard legs, four alone legs, one of each other cold-run job), read from the jobs API; the browser step's longest is the most over that run, an earlier run of the same jobs, 40 green merge-group runs of main (72 alone legs at most 64 s, 18 embedder runs at most 94 s, 18 visual runs at most 130 s) and the runs its own section reads.
 Each job sum is the sum its own section writes, with the browser step's bound replaced by the one above and the two Bazel steps added at their maxima; each job's head comment writes it out.
@@ -111,7 +111,7 @@ Its bound is 10 minutes, which its ceiling of 33 leaves, under the 11 those sect
 The shard, alone, stub-values and visual jobs do not fit.
 The shard job's browser step has 34 minutes, the hang guard its own section derives, and not the 33 the ceiling leaves: 33 minutes, 1,980 s, are under the 2,000 s that guard reads before it rounds up to whole minutes (a p90 leg on the slowest runner seen, under a table up to a week old), so they would cut such a leg, and 21 minutes (the longest plus 15 per cent) is under both.
 Every other bound in the alone and visual jobs is a download attempt at the rule's two-minute floor (their first attempts took 7 s and 3 s at most in main's runs above, the second never ran), and the rest of each sum is the measured maxima its section counts.
-So their ceilings stay 56, 18, 13 and 15 minutes, 9 s, 175 s, 14 s and 44 s below their sums, since no change raises a ceiling.
+So their ceilings stay 56, 18, 13 and 15 minutes, 11 s, 175 s, 14 s and 46 s below their sums, since no change raises a ceiling.
 The shard legs pass `LC_ALL` and `LANG` through `--test_env`: they are the image's C.UTF-8, which Bazel's test environment drops, and Chromium on Linux turns a download's name into a file name in the locale's own encoding, so in the C locale a name outside ASCII cannot be one and the file saves as `download` (net/base/filename_util_internal.cc, FilePathToString16, through base's SysNativeMBToWide).
 The suite script reads the placed binaries under GITHUB_WORKSPACE, writes its reports under RUNNER_TEMP, where the steps after the browser step read them, and runs the image's browsers from its PLAYWRIGHT_BROWSERS_PATH, so the legs pass those too.
 The shard job's step has a 34-minute hang guard; under it the legs ran 670 to 1,048 s in the runs above, and main's 72 legs of its section's census 627 to 1,068 s.
@@ -139,11 +139,10 @@ Leg `<n>` runs `//packages/dispatch:e2e_<lane>_shard_<n>`, whose `--shard=<n>/6`
 The embedder job's unit is its one target, a unit of each of the two jobs whose lanes run it, and each job's own step files (`//.github/ci/jobs:<job>_steps`, which a change to one of its actions or scripts reaches, running the job whole).
 They stand in this unit and not in the first, the shard legs: those run in the CI container, and the embedder job on the runner whose python3 the target's check (bazel/sh/job-steps.sh) runs with.
 
-The stub-values job follows the embedder job's unit pattern: the configurations `dispatch-browser-stub-values` and `dispatch-browser-pr-stub-values` of `.github/ci/configurations.json` take the pattern sets `dispatch-browser/stub-values` and `dispatch-browser-pr/stub-values`, each naming `//packages/dispatch:e2e_stub_values` and its caller's own `//.github/ci/jobs:<job>_steps`, and the job names both in its `CONFIGURED_GROUP` entries.
+The stub-values job follows the embedder job's unit pattern, with `//packages/dispatch:e2e_stub_values` as its target.
 The target reads `:e2e_data` and runs `bun run e2e:stub:values` in the checkout, so handler, contract and builder changes reach the value check.
-Both configurations' flags, and the nightly's target-by-name step, pass the Postgres image and connection limit, the capture directory, HOME, GITHUB_WORKSPACE, RUNNER_TEMP and the locale through `--test_env`.
-HOME preserves the Go caches `run-server.sh` reads when it checks the server build.
-Both also pass `--test_output=all`: `.bazelrc` sets `test --test_output=errors`, which prints a test's log only when the test fails, so a passing run's job log would otherwise hold none of the value test's PASS lines and not its closing `ran <k> of <n> inventory entries`.
+Its configurations and the nightly's target-by-name step pass HOME through `--test_env`, which preserves the Go caches `run-server.sh` reads when it checks the server build.
+They also pass `--test_output=all`: `.bazelrc` sets `test --test_output=errors`, which prints a test's log only when the test fails, so a passing run's job log would otherwise hold none of the value test's PASS lines and not its closing `ran <k> of <n> inventory entries`.
 
 ci.yaml's call runs the legs of its job's shard unit, and of its alone unit, where the first job listed it; a caller that passes no ci-ok-changes (the nightly) lists no unit and runs every leg.
 The alone job's unit is its four projects' targets, which hold the same data, so ci.yaml's first job lists all four legs or none; each project runs the leg its target is at in the unit's sorted labels.
@@ -1955,7 +1954,7 @@ six columns above, the sixth being run 42614920253 (job 129152410516). So the su
 that table, 37 s at its maximum, now runs in the producer. The steps without a budget total
 333 - 37 + 1 = 297 s with dashboard placement. The browser step, those steps, the container pull
 and both downloads sum to 240 + 297 + 120 + 240 = 897 s, or 14 min 57 s. The job allows 15 minutes.
-The browser step's bound is 4 minutes, and with the two Bazel steps the job's sum is 44 s above its ceiling of 15: [the section on the Bazel steps](#bazel-budgets).
+The browser step's bound is 4 minutes, and with the two Bazel steps the job's sum is 46 s above its ceiling of 15: [the section on the Bazel steps](#bazel-budgets).
 
 ## Visual cache
 

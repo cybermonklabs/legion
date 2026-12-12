@@ -785,11 +785,9 @@ jobs:
       - name: Build the legs' data with Bazel
         run: bazel build --config=ci //packages/dispatch:e2e_data
       - name: Check stubbed builder answers against the real Dispatch server
-        # Run 47666269656, job 146141958358, measured the maximum, 103 s on one harness stack:
-        # 103 s x 1.15 = 118.5 s -> 2 min.
         # why: .github/ci-notes/dispatch-browser.md#the-stub-values-job-the-lanes-it-runs-on-and-its-budgets
         if: inputs.ci-ok-changes != ''
-        timeout-minutes: 2
+        timeout-minutes: 2 # 103 s × 1.15 = 118.5 s -> 2 min.
         uses: ./.github/actions/bazel-test
         env:
           DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
