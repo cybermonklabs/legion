@@ -4,8 +4,6 @@
 // never reads envoy.natsSeed: a run against a NATS that requires a user needs NATS_NKEY_SEED_FILE.
 package main
 
-import probecontracts "github.com/sjawhar/envoy/internal/contracts"
-
 import (
 	"context"
 	"encoding/json"
@@ -108,5 +106,3 @@ func tail(ctx context.Context, urls []string, subject string, count int, out io.
 	}
 	return nil
 }
-
-func probeIdless(c *bus.Client) { _ = c.Publish(probecontracts.Envelope{}) }
