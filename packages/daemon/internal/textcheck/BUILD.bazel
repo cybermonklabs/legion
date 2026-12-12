@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 _GO_LIST_TESTS = [
     "TestEveryReaderAndWriterOfTheNewsLedgerNamesItsAgent",
     "TestEveryReaderOfTheRunningStepsNamesItsTest",
+    "TestEveryWriterOfAnIssueRecordIsACaseOfItsNamingTest",
     "TestNoTransactionOrStatementBypassesTheBoundary",
     "TestTheBoundaryGuardRefusesALoadOfNoPackage",
 ]
@@ -41,6 +42,7 @@ go_test(
         "claims_walk_values_test.go",
         "classify_imports_test.go",
         "credential_argument_test.go",
+        "issue_record_writers_test.go",
         "news_ledger_test.go",
         "pull_request_readers_test.go",
         "role_for_readers_test.go",
