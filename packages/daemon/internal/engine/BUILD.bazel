@@ -23,6 +23,7 @@ go_library(
 go_test(
     name = "engine_test",
     srcs = [
+        "bounds_test.go",
         "export_test.go",
         "hooks_savepoint_test.go",
         "key_internal_test.go",
