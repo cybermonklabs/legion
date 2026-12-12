@@ -488,11 +488,8 @@ func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, s TaskScope, rows 
 	return at, nil
 }
 
-// taskPull keeps a pull request read for a task's text. decided marks a read that also chooses
-// the pull request of a new run: the own pull request of its branch (startPull), or a handler's
-// read of the task's open run (startPullFrom), which names that same own pull request.
-// A historical read stays useful for judging and resuming its run, but cannot decide a new run.
-// A task's first start names none in its text; its actual start resolves the row its run works.
+// A historical pull-request read can judge or resume its run, but cannot select a new run.
+// First starts omit the own-pull-request line without implying a known absence.
 type taskPull struct {
 	row     *record.PullRequest
 	read    bool
@@ -505,8 +502,6 @@ type taskPull struct {
 	first bool
 }
 
-// readPull is the pull request of a step's task as its caller read it, nil where the task has
-// none (taskPull).
 func readPull(row *record.PullRequest) taskPull { return taskPull{row: row, read: true} }
 
 // decidedPull is one decision shared by a start's text, commit and recorded pull request.
@@ -514,8 +509,6 @@ func decidedPull(row *record.PullRequest) taskPull {
 	return taskPull{row: row, read: true, decided: true}
 }
 
-// startPullFrom reuses a handler's read of the task's open run. Only open runs name today's
-// own pull request of their branch; an ended run keeps its historical identity.
 func startPullFrom(s TaskScope, row *record.PullRequest) taskPull {
 	if s.run != (record.StepRef{}) {
 		return decidedPull(row)
@@ -523,9 +516,7 @@ func startPullFrom(s TaskScope, row *record.PullRequest) taskPull {
 	return taskPull{}
 }
 
-// startPull decides which pull request a new run works: the current own pull request of the
-// scope's stored task, read by its TaskID (record.Store.PullRequestRowOfTask), independently of
-// ended runs at its place. A branch that no one task holds gives no task a pull request.
+// A restart must select the task's current pull request, not inherit an ended run's selection.
 func (e *Engine) startPull(ctx context.Context, tx pgx.Tx, s TaskScope, pull taskPull) (taskPull, error) {
 	if pull.decided || pull.first || pull.legacy {
 		return pull, nil

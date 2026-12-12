@@ -656,6 +656,10 @@
       "needs": "a Linux host with go, bun and bunx, the local Git object store with the commit named by --base, writable TMPDIR, and a real model key file (CLAUDE_BRIDGE_STOP_MODEL_KEY_FILE, default /var/run/model-gateway-key/key); optionally ANTHROPIC_BASE_URL for a model gateway. It runs the worker image's pinned Claude Code, two builds of the bridge and no database"
     },
     {
+      "script": "completion-rollback.sh",
+      "needs": "the remote-test builds-Job route, the published canonical support-release tag (--support-ref) with its recorded image and archive digests and entry stamp, the rollback-promise inventory bound to the head under test (--pairings or LATE_COMPLETION_PAIRINGS), the pinned Oh My Pi (LEGION_OMP_PATH) and, for --claude, Claude Code (LEGION_TEST_CLAUDE), a PostgreSQL 18 with pgvector and pg_textsearch whose login creates databases (LEGION_TEST_PG_DSN), a writable TMPDIR, tmux, psql, Go, Bun with the checkout's node_modules, jj, git, jq, awk, tar and python3"
+    },
+    {
       "script": "clean-session-stop-tmux.sh",
       "needs": "a Legion pod: tmux, its own model route for both harnesses (LEGION_E2E_MODEL_BASE_URL, LEGION_E2E_MODEL_KEY_FILE, LEGION_E2E_MODEL_ID and LEGION_E2E_CLAUDE_MODEL), the worker image's Oh My Pi and Claude Code pin, and a loopback PostgreSQL (CLEAN_SESSION_STOP_PG_DSN); it starts its own NATS, listener and legion daemon"
     },

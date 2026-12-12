@@ -223,7 +223,7 @@ func owAdmitted(t *testing.T, rule record.SlotRule) (*pgxpool.Pool, *Admission, 
 // running at implementing on an agent of its own, the phase of a's held start among them: each
 // starts once through the admission pass, the issue stands in implementing, where they put it, and
 // holds the one slot the slot rule gives an issue there, counted once, while a's wait stands
-// unchanged and a starts nothing (owAdmitted). Three subcases go on from there:
+// unchanged and a starts nothing (owAdmitted).
 //
 //   - sibling-completion: c's implementer completes c, a free task, as the completion route
 //     applies a completion (the pull request open on c's branch at the completion's commit, then
@@ -249,6 +249,77 @@ func TestAnUnrelatedTaskKeepsAdmissionWhileItsSiblingWaitsForChildren(t *testing
 			t.Parallel()
 			pool, admission, wait := owAdmitted(t, rule)
 			keeps := func(at phase.Phase) int { return owKept(t, pool, rule, at) }
+
+			t.Run("later-independent-task", func(t *testing.T) {
+				pool, admission, wait := owAdmitted(t, rule)
+				applyOwnersCall(t, pool, admission, "version-3", intake.PlanGiven{Issue: spParent, Generation: 1,
+					GivenBy: architectClaim(t, spParent), Plan: plan.Plan{ArtifactID: owArtifact, Version: 3,
+						Tasks: []plan.Task{
+							{ID: "a", Text: "Do a.", Steps: []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}},
+							{ID: "b", Text: "Do b.", Steps: []plan.Step{{Role: "implementer", Key: "b"}}},
+							{ID: "c", Text: "Do c.", Steps: []plan.Step{{Role: "implementer", Key: "c"}}},
+							{ID: "d", Text: "Do d.", Steps: []plan.Step{{Role: "implementer", Key: "d"}}},
+							{ID: "z", Text: "Do z.", Needs: []string{"a", "b", "c", "d"}, Steps: []plan.Step{{Role: "tester"}}},
+						}}})
+				owJoinsEnd(t, pool, admission, "d")
+
+				t.Run("running-place", func(t *testing.T) {
+					if d := owTask(t, pool, "d"); d.State != record.TaskRunning ||
+						d.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) ||
+						d.StepWait != record.StepWaitNone || d.StepWaitSince != nil {
+						t.Fatalf("task d of %s after its join = %+v, want it running at step 1 with no step wait", spParent, d)
+					}
+				})
+				t.Run("queued-starts", func(t *testing.T) {
+					if starts := owStarts(t, pool); starts["a"] != 0 || starts["b"] != 1 || starts["c"] != 1 || starts["d"] != 1 {
+						t.Fatalf("the implementer's starts of each task of %s after version 3 = %v, want a0/b1/c1/d1", spParent, starts)
+					}
+				})
+				var request record.SuperviseRequest
+				for _, start := range workerStartsOf(t, pool, spParent) {
+					if start.PlanTask == "d" {
+						request = start
+					}
+				}
+				t.Run("implementing-request", func(t *testing.T) {
+					if request.PlanTask != "d" || request.Role != claim.RoleImplementer ||
+						request.Phase != phase.Implementing || !request.NeedsSlot {
+						t.Fatalf("task d's start of %s = %+v, want its own implementer's implementing request marked NeedsSlot", spParent, request)
+					}
+				})
+				t.Run("owned-wait", func(t *testing.T) {
+					if got := issue(t, pool, spParent); !owSameWait(got.ChildrenWait, wait) {
+						t.Fatalf("%s after version 3 holds %+v, want a's unchanged owned wait: %+v", spParent, got.ChildrenWait, wait)
+					}
+					if a := owTask(t, pool, "a"); a.State != record.TaskRunning || a.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) {
+						t.Fatalf("task a of %s after version 3 = %+v, want it running at its held step 1", spParent, a)
+					}
+				})
+				t.Run("aggregate", func(t *testing.T) {
+					if got := issue(t, pool, spParent); got.Phase != phase.Implementing {
+						t.Fatalf("%s after version 3 = phase %s, want implementing, where b, c and d put it", spParent, got.Phase)
+					}
+				})
+				t.Run("slots", func(t *testing.T) {
+					if held, want := owSlots(t, pool), owKept(t, pool, rule, phase.Implementing); held != want {
+						t.Fatalf("the slots %s holds after version 3 under %q = %d, want %d, the rule's in implementing", spParent, rule.Name, held, want)
+					}
+				})
+				var startID int64
+				for _, start := range convergeStarts(t, pool, spParent) {
+					if start.role == request.Role && start.task == request.Task && start.entry == request.Entry {
+						startID = start.id
+					}
+				}
+				t.Run("start-due", func(t *testing.T) {
+					if startID == 0 || !keptDue(t, pool, spParent, startID) {
+						t.Fatalf("task d's implementing start row %d of %s is not due", startID, spParent)
+					}
+				})
+				t.Run("start-claimable", func(t *testing.T) {
+					keptClaimsStartOf(t, pool, startID, claim.RoleImplementer, phase.Implementing)
+				})
+			})
 
 			t.Run("sibling-completion", func(t *testing.T) {
 				// c's completion ends c, which the two subcases after this one stop and read on the

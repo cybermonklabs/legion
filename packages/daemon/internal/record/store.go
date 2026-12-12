@@ -2144,13 +2144,8 @@ func ownOfTask(ctx context.Context, tx pgx.Tx, issue, task, readBy string) (*Pul
 	return &pr, nil
 }
 
-// ownOnBranch reads the own pull request of issue on branch, chosen by the ownPullRequest ranking
-// among its rows in the issue's own repository (ownRepo), marked with readBy ("" loads settled
-// heads), nil where that repository has none on branch: a row of another repository, linked or
-// not, is no task's (ofTask), and a reader waiting for the issue's own pull request on that branch
-// must not take it for one. The reads of a branch by its name
-// (PullRequestOnBranch, PullRequestRowOnBranch) read it, and so do the start of a run and a write
-// that names a run's pull request (insertRun, nameRunsPullRequest).
+// Linked rows can share a branch name with an own pull request, so repository ownership
+// must constrain the ranking.
 func ownOnBranch(ctx context.Context, tx pgx.Tx, issue, branch, describe, readBy string) (*PullRequest, error) {
 	rows, err := tx.Query(ctx, "select "+pullRequestColumns+" from pull_requests where issue = $1 and branch = $2 order by number", issue, branch)
 	if err != nil {

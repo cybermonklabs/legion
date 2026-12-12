@@ -122,6 +122,8 @@ const (
 	lateTesterProvider      = "testerpane"
 	lateReviewerProvider    = "reviewerpane"
 	lateSpareProvider       = "sparepane"
+	lateMergerProvider      = "mergerpane"
+	lateArchitectProvider   = "architectpane"
 )
 
 // lateCompletionAnswered is the completion route's one line per answer (api's handoffComplete).
@@ -151,6 +153,10 @@ func lateRepeatTask(marker string) string {
 // lateCompletionLive is one run of the proof: the booted daemon over the real Dispatch, the one
 // issue, the three panes' stand-ins, and what steps 2, 4 and 5 recorded for step 6 to judge.
 type lateCompletionLive struct {
+	twoTree       *twoTreeHarness
+	twoTreeInputs *twoTreeInputs
+	mergerCall    *paneCall
+	unrelatedKey  string
 	liveAgentProof
 	dispatch *handoffDispatch
 	tokens   *workflowTokenRecorder
@@ -221,6 +227,8 @@ func (r *lateCompletionLive) proveLateCompletions() {
 	r.step("step4-the-finished-tester-calls-handoff-complete-again-and-one-request-reaches-the-daemon", r.finishedTesterRepeats)
 	r.step("step5-the-reviewer-pane-completes-after-its-own-approval-moved-the-issue-to-accepting", r.reviewerCompletesLate)
 	r.step("step6-each-repeat-is-refused-not-current-phase-in-one-request-and-the-late-completion-is-taken-naming-the-review-record", r.eachAnswerIsTheBranchs)
+	r.step("step7-the-merger-completes-after-the-merge-in-verifying", r.mergerCompletesLate)
+	r.recordTwoTreePairing()
 }
 
 // newLateCompletionLive readies everything the panes need before the daemon boots: the real
@@ -230,6 +238,7 @@ func (r *lateCompletionLive) proveLateCompletions() {
 // daemon booted over the local runtime. Only the driven roles use backend; spare roles use OMP.
 func newLateCompletionLive(t *testing.T, backend runtime.Backend) *lateCompletionLive {
 	t.Helper()
+	inputs := loadTwoTreeInputs(t)
 	omp := os.Getenv(liveOmpPathEnv)
 	if omp == "" {
 		if backend != runtime.BackendClaude {
@@ -251,7 +260,9 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend) *lateCompletio
 		}
 	}
 	var proof liveProof
-	if backend == runtime.BackendClaude && os.Getenv(liveNATSURLEnv) == "" {
+	if inputs != nil {
+		proof = newLiveProofWith(t, os.Getenv(liveNATSURLEnv), true, false)
+	} else if backend == runtime.BackendClaude && os.Getenv(liveNATSURLEnv) == "" {
 		// CI's step-models-chain job runs this test through Bazel before TestStepModelsLive, with
 		// LEGION_E2E_DAEMON_LOG in that test's evidence directory, which only that test makes. This
 		// proof's daemon, Dispatch and pane logs, which go beside the daemon log, get a directory of
@@ -273,7 +284,7 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend) *lateCompletio
 	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}
 	if backend == runtime.BackendClaude {
 		proof.cfg.WorkerBackends = map[claim.Role]runtime.Backend{
-			claim.RoleImplementer: backend, claim.RoleTester: backend, claim.RoleReviewer: backend,
+			claim.RoleImplementer: backend, claim.RoleTester: backend, claim.RoleReviewer: backend, claim.RoleMerger: backend, claim.RoleArchitect: backend,
 		}
 	}
 	var err error
@@ -290,6 +301,7 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend) *lateCompletio
 		title:          "a role completes a phase the issue has left",
 		number:         int(number) + 1,
 		panes:          map[claim.Token]*completionStandin{},
+		twoTreeInputs:  inputs,
 	}
 	version, err := exec.Command(omp, "--version").Output()
 	if err != nil {
@@ -316,7 +328,11 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend) *lateCompletio
 	r.setUpDispatch()
 
 	work := t.TempDir()
-	r.legion = buildProofLegion(t, root, work)
+	if inputs != nil {
+		r.legion = inputs.Client.Legion
+	} else {
+		r.legion = buildProofLegion(t, root, work)
+	}
 	r.home = filepath.Join(work, "omp-home")
 	r.profile = "legion-late-completion-" + strings.ToLower(r.cfg.Project)
 	installProofPlugins(t, root, work, r.home, r.profile, omp)
@@ -328,6 +344,8 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend) *lateCompletio
 	r.panes[r.token(claim.RoleTester)] = newCompletionStandin(t, lateTesterProvider, backend)
 	r.panes[r.token(claim.RoleReviewer)] = newCompletionStandin(t, lateReviewerProvider, backend)
 	r.spare = newPaneStandin(t, lateSpareProvider)
+	r.panes[r.token(claim.RoleMerger)] = newCompletionStandin(t, lateMergerProvider, backend)
+	r.panes[r.token(claim.RoleArchitect)] = newCompletionStandin(t, lateArchitectProvider, backend)
 	r.writeOmpProfile()
 	r.writeOverlays(work)
 
@@ -343,6 +361,7 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend) *lateCompletio
 	}
 
 	r.rt = newLocalRuntime(t, r.cfg.StateDir, r.legion, omp, r.home, r.profile)
+	r.canonicalLocalWorkspace()
 	r.rt.daemonURL, r.rt.envoyURL, r.rt.natsURLs = r.cfg.DaemonURL, newPaneListener(t), r.cfg.NatsURLs
 	r.rt.dispatchURL, r.rt.dispatchTokenFile = r.cfg.DispatchURL, r.cfg.DispatchTokenFile
 	r.rt.overlays = func(token claim.Token) []string {
@@ -362,7 +381,12 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend) *lateCompletio
 			return claudeEnvironments[token]
 		}
 	}
-	r.initWorkspace(work)
+	if inputs == nil {
+		r.initWorkspace(work)
+	} else {
+		r.initTwoTreeWorkspace(work)
+		claude = r.twoTreeClaude(claude, work)
+	}
 	r.serveGitHub()
 
 	// Each pane's first turn is armed before the boot, since the task that starts it is sent the
@@ -375,10 +399,15 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend) *lateCompletio
 		map[string]any{"op": "handoff_complete", "summary": "Tested the head the test record names: it passes.", "verdict": "pass"}, true)
 	r.reviewerCall = r.panes[r.token(claim.RoleReviewer)].arm("Phase: reviewing.",
 		map[string]any{"op": "handoff_complete", "summary": "Reviewed the head the review record names and approved it."}, true)
-
-	r.seed()
+	r.mergerCall = r.panes[r.token(claim.RoleMerger)].arm("Phase: merging.",
+		map[string]any{"op": "handoff_complete", "summary": "Merged the reviewed head; reporting after the merge."}, true)
+	r.seedLateCompletionFixture()
 	r.daemon = newRecordingLog(r.log())
-	r.d = startDaemonLogging(t, r.cfg, r.overrides(), slog.New(r.daemon))
+	if inputs == nil {
+		r.d = startDaemonLogging(t, r.cfg, r.overrides(), slog.New(r.daemon))
+	} else {
+		r.bootTwoTree(work, backend, claude)
+	}
 	r.note("Dispatch %s (database of its own, NATS off), project %s with default repository %s, issue %s; daemon at dispatch_url %s, each pane told it as DISPATCH_URL",
 		r.dispatch.base, r.cfg.Project, liveRepo, r.key, r.cfg.DispatchURL)
 	return r
@@ -511,6 +540,12 @@ func (r *lateCompletionLive) seed() {
 	if _, err := r.st.OpenTreeLifecycle(ctx, r.project, r.key, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatalf("open the lifecycle of %s: %v", r.key, err)
 	}
+	if r.twoTreeInputs != nil {
+		for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger, claim.RoleArchitect} {
+			writePrompt(t, r.cfg, r.token(role))
+		}
+		return
+	}
 	implementer := r.token(claim.RoleImplementer)
 	if _, err := r.st.AdmitClaim(ctx, supervise.Claim{
 		Token: implementer, Project: r.project, Tree: r.key, Issue: r.key, Role: claim.RoleImplementer,
@@ -525,7 +560,7 @@ func (r *lateCompletionLive) seed() {
 	}); err != nil {
 		t.Fatalf("record the task the implementer's start left pending: %v", err)
 	}
-	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer} {
+	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger} {
 		writePrompt(t, r.cfg, r.token(role))
 	}
 	r.note("seeded %s in %s on pull request #%d at head %s (mergeable, clean), with its implementer mid-launch holding %q",
@@ -794,6 +829,9 @@ func (r *lateCompletionLive) heldTurn(role claim.Role, p phase.Phase, call *pane
 	r.await("the daemon to start the "+string(role), 2*time.Minute, func() bool {
 		return slices.ContainsFunc(r.d.claims(), func(c api.OperatorClaim) bool { return c.Token == token })
 	})
+	if r.twoTree != nil {
+		r.twoTree.observeRegistration(token)
+	}
 	task := call.awaitReached(r.t, paneReady)
 	held := r.claim(token)
 	if r.panes[token].harness == runtime.BackendClaude {
@@ -801,19 +839,28 @@ func (r *lateCompletionLive) heldTurn(role claim.Role, p phase.Phase, call *pane
 		if !claudelaunch.IsSessionID(held.Session) || !isTranscript || session != held.Session {
 			r.t.Fatalf("%s registered session %q with file %q; want a real Claude Code session and its own transcript", token, held.Session, held.SessionFile)
 		}
-		if held.PluginContract != api.DaemonAPIVersion() {
-			r.t.Fatalf("%s registered plugin contract %d, want this checkout's %d", token, held.PluginContract, api.DaemonAPIVersion())
+		expectedContract := api.DaemonAPIVersion()
+		if r.twoTree != nil {
+			expectedContract = r.twoTree.helper.Contract
 		}
-		launches := r.rt.LaunchesOf(token)
-		if len(launches) == 0 {
-			r.t.Fatalf("%s registered with no launch recorded by the local runtime", token)
+		if held.PluginContract != expectedContract {
+			r.t.Fatalf("%s registered plugin contract %d, want declared client %d", token, held.PluginContract, expectedContract)
 		}
-		for _, launch := range launches {
-			if runtime.Of(launch.Backend) != runtime.BackendClaude {
-				r.t.Fatalf("a launch of %s ran on %s, want claude", token, launch.Backend)
+		if r.twoTree == nil {
+			launches := r.rt.LaunchesOf(token)
+			if len(launches) == 0 {
+				r.t.Fatalf("%s registered with no launch recorded by the local runtime", token)
 			}
+			for _, launch := range launches {
+				if runtime.Of(launch.Backend) != runtime.BackendClaude {
+					r.t.Fatalf("a launch of %s ran on %s, want claude", token, launch.Backend)
+				}
+			}
+			r.note("%s registered the Claude Code session %s, transcript %s, over %d launches on claude", token, held.Session, held.SessionFile, len(launches))
 		}
-		r.note("%s registered the Claude Code session %s, transcript %s, over %d launches on claude", token, held.Session, held.SessionFile, len(launches))
+	}
+	if r.twoTree != nil {
+		r.twoTree.pane(token)
 	}
 	r.note("%s is %s in session %s, plugin contract %d, process %s", token, held.State, held.Session, held.PluginContract, held.Locator.Label())
 	r.note("the %s's pane is in the turn its %s task began, held at the stand-in: %q", role, p, task)
@@ -866,6 +913,11 @@ func (r *lateCompletionLive) commitAsTester() string {
 
 // answersSince is every line the daemon wrote for token's claim after mark, oldest first.
 func (r *lateCompletionLive) answersSince(mark time.Time, token claim.Token) []loggedRecord {
+	if r.twoTree != nil {
+		return r.twoTree.completionLogs(func(l loggedRecord) bool {
+			return l.Message == lateCompletionAnswered && l.Attrs["claim"] == string(token) && l.at.After(mark)
+		})
+	}
 	return r.logs(func(l loggedRecord) bool {
 		return l.Message == lateCompletionAnswered && l.Attrs["claim"] == string(token) && l.at.After(mark)
 	})
@@ -935,7 +987,7 @@ func (r *lateCompletionLive) serveGitHub() {
 			"head": map[string]any{"ref": branch, "sha": r.head, "repo": map[string]string{"full_name": liveRepo}},
 		}}},
 	}
-	r.github.url = githubtest.Server(r.t, githubtest.Spec{Handle: r.github.ServeHTTP})
+	r.github.url = githubtest.Server(r.t, githubtest.Spec{Handle: r.serveLateGitHub})
 }
 
 // ---- the Oh My Pi profile and the overlays -----------------------------------------------------------
@@ -953,7 +1005,8 @@ func (r *lateCompletionLive) writeOmpProfile() {
 	models.WriteString("# Written by packages/daemon/internal/daemon/late_completion_live_test.go.\nproviders:\n")
 	for _, stand := range []*modelStandin{
 		r.panes[r.token(claim.RoleImplementer)].modelStandin, r.panes[r.token(claim.RoleTester)].modelStandin,
-		r.panes[r.token(claim.RoleReviewer)].modelStandin, r.spare.modelStandin,
+		r.panes[r.token(claim.RoleReviewer)].modelStandin, r.panes[r.token(claim.RoleMerger)].modelStandin,
+		r.panes[r.token(claim.RoleArchitect)].modelStandin, r.spare.modelStandin,
 	} {
 		fmt.Fprintf(&models, "  %s:\n    baseUrl: %s\n    api: anthropic-messages\n    apiKey: a-literal-key-no-endpoint-checks\n"+
 			"    models:\n      - id: %s\n        name: %s\n        contextWindow: 200000\n        maxTokens: 8192\n",
@@ -984,7 +1037,7 @@ func (r *lateCompletionLive) writeOverlays(work string) {
 	writeProofFile(t, operator, "# The operator's pane overlay (runtime.tmux.pi_config_files).\nretry:\n  enabled: false\n")
 	r.overlays = map[claim.Token][]string{}
 	for role, provider := range map[claim.Role]string{
-		claim.RoleImplementer: lateImplementerProvider, claim.RoleTester: lateTesterProvider, claim.RoleReviewer: lateReviewerProvider,
+		claim.RoleImplementer: lateImplementerProvider, claim.RoleTester: lateTesterProvider, claim.RoleReviewer: lateReviewerProvider, claim.RoleMerger: lateMergerProvider, claim.RoleArchitect: lateArchitectProvider,
 	} {
 		path := filepath.Join(dir, string(role)+".yml")
 		writeRoleOverlay(t, path, standinModel(provider))

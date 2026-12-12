@@ -67,17 +67,8 @@ func TestAMissingPullRequestIsToldOnlyWhileTheCompletionWaitsForOne(t *testing.T
 	}
 }
 
-// A pull request the issue links in another repository is none of the issue's own on its branch,
-// so it holds back no missing-pull-request notice: LEGION-208, of acme/widgets, has no pull
-// request of its own and links acme/gadgets#7, open on legion/LEGION-208. Its implementer's
-// completion waits in implementing for a pull request of acme/widgets, which the read of that
-// branch finds none of, and the architect is told pull-request-missing.
-//
-// The fault it catches is a read of the issue's own pull request on a branch that answers a row of
-// another repository where the issue's repository has none on it
-// (record.Store.PullRequestRowOnBranch), under which the open acme/gadgets#7 reads as the pull
-// request that lets the issue move, the handler tells nothing, and the fact is applied with no one
-// told that the completion waits.
+// A linked pull request can share the task's branch name without being its own pull request.
+// Suppressing the missing-pull-request notice on that linked row would strand the completion.
 func TestAMissingPullRequestIsToldBesideALinkedOneOfAnotherRepositoryOnItsBranch(t *testing.T) {
 	t.Parallel()
 	const key, repo = "LEGION-208", "acme/widgets"

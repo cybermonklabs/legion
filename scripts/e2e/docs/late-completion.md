@@ -39,7 +39,7 @@ The job's `LEGION_E2E_DAEMON_LOG` names a file in the evidence directory of `Tes
 A whole run of the default mode took 134 s measured in a Legion worker pod (omp/18.16.0) with a warm Go build cache: 50 s building the driver and 78 s of proof, of which building Dispatch was 12 s and the six steps 23 s, the first of them waiting for the implementer's pane to start; the 9f1d4789 negative control's run below took 141 s the same way.
 The proof waits on no clock of its own beyond the 3 s it watches after each completion for a second request.
 The four checks are [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh)'s;
-before them the script refuses an argument other than `--claude` with exit 2, a `--claude` run whose `LEGION_TEST_CLAUDE` names no executable, and a host with no `bun`, no `jj`, no `git` or no `node_modules`, and exports `LEGION_E2E_REPO_ROOT`, the checkout the driver builds Dispatch from.
+before them the script refuses an unknown argument or a missing option value with exit 2, a `--claude` run whose `LEGION_TEST_CLAUDE` names no executable, and a host with no `bun`, no `jj`, no `git` or no `node_modules`, and exports `LEGION_E2E_REPO_ROOT`, the checkout the driver builds Dispatch from.
 
 | check | what it holds |
 | :--- | :--- |
@@ -95,3 +95,64 @@ That historical line predates `took` and `started`; each current answer includes
 What the proof stands in for lies outside the completion: the broker is the script's native `nats-server` (in CI, the package's own broker), GitHub is the REST stand-in the issue proofs share (`liveGitHub`, in `internal/daemon/live_issue_proof_test.go`), which this driver starts for the one pull request (no reviews, mergeable, its merge state `clean`, and listed open on the issue's branch for the implementer's completion to read), the origin is a bare git repository of the run's own, the review is the GitHub envelope Envoy relays, Envoy's listener is the package's `noticeListener`, the two Apps' tokens are placeholders, and each pane's provider is a stand-in of the driver's own.
 `LATE_COMPLETION_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, or `/tmp` when it is unset, kept and printed) keeps the transcript, the `nats-server`'s log, the daemon's own, Dispatch's (`dispatch.log`), each pane's (`panes/`) and the driver's output;
 the run's work directory, the driver binary among it, is under `TMPDIR` too.
+
+## Explicit server and plugin trees
+
+The default invocation keeps the same-tree, in-process daemon and local runtime used by the hosted runner.
+An explicit `--server-ref REF` or `--plugins-ref OLD` selects the real-host Job route instead.
+These modes need a real `tmux` executable and use an isolated tmux socket, HOME, state directory and workspace under the run's `TMPDIR`.
+They do not change the hosted entry in `.github/e2e-scripts.json`.
+
+```sh
+bash scripts/e2e/late-completion.sh --server-ref "$R"
+bash scripts/e2e/late-completion.sh --server-ref "$H"
+bash scripts/e2e/late-completion.sh --server-ref "$R" --claude
+bash scripts/e2e/late-completion.sh --server-ref "$H" --claude
+bash scripts/e2e/late-completion.sh --server-ref "$H" --plugins-ref "$OLD"
+bash scripts/e2e/late-completion.sh --server-ref "$H" --plugins-ref "$OLD" --claude
+```
+
+The same `LEGION_OMP_PATH`, `LEGION_TEST_PG_DSN` and optional `LEGION_TEST_CLAUDE` inputs apply.
+The caller provisions both hosts before these commands.
+Only the model and GitHub endpoints are stand-ins; Dispatch, PostgreSQL, NATS, the daemon process, tmux, host, worker shim and shipped plugins are real.
+
+The wrapper fetches a selected tag by its full named tag ref and resolves `REF^{commit}` before any host starts.
+An unresolvable ref exits 2 with `FAIL server-ref` and starts no host.
+It fetches main's history, computes each build's release-order stamp with `scripts/daemon-contract-order.sh --stamp`, and only then archives that tree under `TMPDIR`.
+A missing history or failed stamp is a prerequisite failure, not permission to build with id-order numbering.
+The binary is explicitly a source rebuild, not the published release archive.
+
+Each daemon and helper build links its own stamp as `github.com/sjawhar/legion/daemon/internal/api.contractOrder`.
+The input manifest records the resolved commit, tree, stamp, contract number, binary digest and `legion version --contracts` entry map.
+Plugin manifests and bundles declare that tree's total contract number; they do not embed the daemon's ordered entry map.
+The proof records the plugin files' digests beside their tree's stamped daemon map.
+Before a support run, the wrapper prints the selected server's actual contract-entry paths and the source of the defect-calls and unread-merger-completion entries where present.
+A missing behavior is a pairing failure, never a different label on the binary.
+
+The tmux runtime starts helpers from its daemon's executable, while a deployment can pin its worker image separately from its daemon image.
+The harness therefore records the running daemon's `/proc/<pid>/exe` digest, then atomically renames the helper binary over its launch path without replacing the running daemon's inode.
+Every observed pane must actually run the declared helper digest, including its Claude bridge where present.
+A digest or recorded tree different from the row's declaration fails `tree-identities` or `pane-identities`.
+`TWO_TREE_CONTROL=server-is-client` substitutes the client build for the declared server and must fail `tree-identities` when their trees differ.
+`TWO_TREE_EXPECT_SERVER_TREE` and `TWO_TREE_EXPECT_CLIENT_TREE` can also supply independent expected tree ids.
+
+Before a fresh registration, the proof prints what those exact contracts predict.
+On tmux, differing contracts normally refuse registration and relaunch; Claude's Kubernetes no-plugin-install exemption does not apply.
+An observed refusal proves that fence, not the required fresh-pane acceptance.
+An old pane already mid-turn at the daemon swap is a separate lifecycle observation: its real calls must demonstrate the mid-turn exemption, and its subsequent registration or relaunch is recorded separately.
+Neither a synthetic contract nor a synthetic exemption is used.
+
+With `--plugins-ref OLD`, OLD supplies the first daemon, plugins and helpers.
+The proof retains the actual panes across the stop of OLD and boot of the selected server, H by default, on that store.
+It records session ids, pane and helper PIDs, plugin digests, contracts, requests, answers and state before and after the swap.
+Matching contracts require the observed no-relaunch path; mismatching contracts require the observed stale refusal and relaunch before the current plugin takes its next task.
+
+## Receipts
+
+An explicit-tree run appends one receipt to `LATE_COMPLETION_RECEIPTS`, or to `receipts.jsonl` in the evidence directory, only after its behavior assertions pass.
+Its row is `server-ref:<ref>:omp|claude` or `plugins-ref:<ref>:omp|claude`; the rollback driver writes `rollback:<ref>:omp|claude`.
+The receipt holds the row's server, client and next-client builds and the promise resolutions the caller supplies in `LATE_COMPLETION_PROMISE_RESOLUTIONS`.
+One row judges no inventory coverage.
+Once the matrix has run, [the receipt checker](lib/two-tree-required-pairings.md) reads every row's receipts against the rollback-promise inventory.
+See [the build helper](lib/two-tree-completion.md).
+

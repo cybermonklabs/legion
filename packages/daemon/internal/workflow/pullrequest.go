@@ -1762,22 +1762,10 @@ func leftMergingAt(issue record.Issue, lingers bool, pr *record.PullRequest, rep
 	return ""
 }
 
-// pullRequestMissing tells the architect that the issue's implementer completed and GitHub shows
-// no open pull request on its branch (intake.PullRequestMissing, the daemon's per-issue read of
-// GitHub): the issue waits in implementing for a pull request recorded open at the handoff commit
-// (heldImplementationReady), and nothing else tells anybody it is missing - the implementer's
-// completion was applied with GitHub unread, or the pull request it read was closed without
-// merging since. The notice names the issue, the repository, the branch and the handoff commit,
-// and the topic of the implementer to tell: the claim that works the implementer's step
-// (taskWorkerOf, on its stored task's run). It says what to do. It tells
-// nothing when the issue has left implementing, its implementer's handoff is another commit, or an
-// open or merged pull request is recorded: the read asked GitHub before the record changed, or the
-// merge told the architect (merged) and a completion moves the issue on it. A pull request
-// recorded open at another head than the handoff commit is told where the workflow records it
-// (tellPullRequestAtAnotherHead). The fact is of the task whose branch it names
-// (issueOfPullRequest), read where that task stands (TaskScope.at), so a held task is told
-// nothing; the pull request that lets it move is the one scopePullRequestRow reads: its applicable
-// run's, else its task's own by TaskID, else the issue's merge pull request.
+// GitHub is read before this fact is applied, so the task or its handoff may have changed.
+// An applicable run's recorded pull request, including none, remains authoritative.
+// Only the absence of an applicable run permits the task-level lookup; the issue's merge
+// lookup is reserved for scopes without a task row.
 func (e *Engine) pullRequestMissing(ctx context.Context, tx pgx.Tx, fact intake.PullRequestMissing) (intake.Result, error) {
 	s, ok, err := e.issueOfPullRequest(ctx, tx, record.PullRequest{Issue: fact.Issue, Repo: fact.Repo, Branch: fact.Branch})
 	if err != nil || !ok || s.at() != phase.Implementing {

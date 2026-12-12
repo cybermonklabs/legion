@@ -117,6 +117,14 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [late-completion.sh](docs/late-completion.md)
 
+The default runs same-tree panes; explicit server and plugin refs use the separate-process tmux proof.
+
+### [Two-tree build and launch helper](docs/lib/two-tree-completion.md)
+
+### [Required pairing receipts](docs/lib/two-tree-required-pairings.md)
+
+### [Release-owned fixture seed](docs/lib/two-tree-seed.md)
+
 ## [role-holders-real-sessions.sh](docs/role-holders-real-sessions.md)
 
 ## [busy-relaunch-delivery.sh](docs/busy-relaunch-delivery.md)

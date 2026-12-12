@@ -678,17 +678,9 @@ func (e *Engine) startWaited(ctx context.Context, tx pgx.Tx, s TaskScope, role c
 // resume task each hand a role the work of a phase the issue already stands in, and the owed-entry
 // sweep runs every minute, so none of them revives the architect.
 //
-// begun composes the start's task from where the work stands (standingPart), which start reads
-// only for a worker it starts or an owner it tells: a phase that starts nobody is told no task, and
-// done, which holds no place in the line of an issue's plan, has no standing to name. s is the
-// scope of the started task as its caller read it, after any move of its task (moveTask), which the
-// standing and the entry read in place of a read of their own: a transition reads its walk once.
-// pull is a decision for this start, the caller's historical read, none named at a task's first
-// start (firstStartPull), or none read. startPull keeps a decision and otherwise chooses the own
-// pull request of the task's branch once. A first start is resolved at its actual start, after any
-// wait and before its task is composed (resolvedFirst), so its text still names none. The given
-// task's snapshot, start commit and new run's identity all use one decision, rather than a read of
-// an ended run at the destination.
+// One selection must govern the given text, start commit and new run; an ended run at the
+// destination cannot select the restart's pull request. A deferred first start resolves after
+// its wait without adding an own-pull-request line to its text.
 //
 // It is the one place a phase worker's step starts, and an agent does one step at a time: where
 // the step's agent does a step of another task, or a step of another task has waited for it since
