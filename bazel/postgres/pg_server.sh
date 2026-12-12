@@ -5,9 +5,12 @@
 # Its settings are CI's job services' (.github/scripts/postgres-service-settings.sh) and their
 # image's defaults: the superuser postgres with the password ci, scram-sha-256 over TCP, UTF8 with
 # the locale en_US.utf8, no fsync, full-page writes or synchronous commit, 1030 connections, 10
-# prepared transactions and pg_textsearch preloaded. So a test moved off the job's server meets the
-# server it met there. The server listens on no Unix socket: a socket's path must fit in 108 bytes,
-# and Bazel's $TEST_TMPDIR is longer than that inside a sandbox.
+# prepared transactions, pg_textsearch preloaded and pg_textsearch.compress_segments=off. So a test
+# moved off the job's server meets the server it met there. The last is production's Cloud SQL
+# flag too: pg_textsearch 1.5.1, the archive's, cannot read a compressed posting block near a
+# segment's end, and an index holding one refuses every read until REINDEX
+# (timescale/pg_textsearch#584, fixed in 1.6.0). The server listens on no Unix socket: a socket's
+# path must fit in 108 bytes, and Bazel's $TEST_TMPDIR is longer than that inside a sandbox.
 #
 # Usage: PORT=<port> POSTGRES=<runfiles path of the archive's bin/postgres> pg_server.sh [option...]
 #   Each option goes on postgres' command line after the settings above, and a later -c wins
@@ -84,4 +87,5 @@ exec "$bin/postgres" -D "$data" -p "$PORT" \
   -c listen_addresses=127.0.0.1 -c unix_socket_directories= \
   -c fsync=off -c full_page_writes=off -c synchronous_commit=off \
   -c max_connections=1030 -c max_prepared_transactions=10 -c shared_preload_libraries=pg_textsearch \
+  -c pg_textsearch.compress_segments=off \
   "$@" >>"$log" 2>&1

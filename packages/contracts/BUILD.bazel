@@ -124,6 +124,10 @@ filegroup(
         "fixtures/decision-blocks/**",
         "fixtures/live/**",
     ]) + [
+        # The web client's captured approval reads and writes, also compiled by its typecheck.
+        "fixtures/approval-readers/v1-artifact-trees.json",
+        "fixtures/approval-readers/v1-reviews-trees.json",
+        "fixtures/approval-readers/write-answers.json",
         # The sign-ins' key label table the web app and the CLI share (signins.test.ts).
         "fixtures/short-thumbprint.json",
         # The stop control's stream fixture that web/src/features/agent-view/conversation.test.ts
@@ -136,6 +140,13 @@ filegroup(
 filegroup(
     name = "reads_envoy_client",
     srcs = [
+        "fixtures/approval-readers/events.json",
+        "fixtures/approval-readers/v1-artifact.json",
+        "fixtures/approval-readers/v1-artifact-trees.json",
+        "fixtures/approval-readers/v1-reviews.json",
+        "fixtures/approval-readers/v2-artifact.json",
+        "fixtures/approval-readers/v2-reviews.json",
+        "fixtures/approval-readers/write-answers.json",
         "fixtures/ask-reply-recipients.json",
         "fixtures/dispatch-frame-property.json",
         "fixtures/dispatch-frame-verdicts.json",
@@ -144,8 +155,9 @@ filegroup(
         "fixtures/envelope-without-role.json",
         "fixtures/envoy-session-no-interests.json",
         "fixtures/session-grant.json",
-        # The entries gen-api.ts assembles schemas/dispatch-openapi.json from, which
-        # test/route-answers.ts reads.
+        "testdata/approval-readers.json",
+        # The entries gen-api.ts assembles both schemas/dispatch-openapi*.json documents from,
+        # which test/route-answers.ts reads.
         ":api_documents",
     ],
     visibility = ["//packages/envoy-client:__pkg__"],
@@ -155,6 +167,10 @@ filegroup(
     name = "reads_pi_envoy",
     srcs = [
         "fixtures/command-reply-outcomes.json",
+        "fixtures/daemon-notice/controller-alert.json",
+        "fixtures/daemon-notice/controller-architect-escalation.json",
+        "fixtures/daemon-notice/controller-escalation.json",
+        "fixtures/daemon-notice/controller-wake.json",
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/envelope-without-role.json",
         "fixtures/session-grant.json",
@@ -170,6 +186,8 @@ filegroup(
     srcs = [
         "fixtures/capability-redaction.json",
         "fixtures/capability-redaction-plugin-report.json",
+        "fixtures/daemon-notice/controller-wake.json",
+        "fixtures/whole-plan-refusals.json",
     ],
     visibility = ["//packages/pi-legion:__pkg__"],
 )
@@ -213,7 +231,10 @@ filegroup(
 
 # //:bun_install_inputs holds the manifest of every workspace package.
 exports_files(
-    ["package.json"],
+    [
+        "ARCHITECTURE.md",
+        "package.json",
+    ],
     visibility = ["//:__pkg__"],
 )
 
@@ -243,6 +264,63 @@ filegroup(
         exclude = CONTEXT_EXCLUDED,
     ),
     visibility = ["//visibility:public"],
+)
+
+# The inventory the consumer packages' own scans read through envoy-client:test_support, the
+# daemon's dispatch_test reads beside its scan of //packages/daemon:tree, and the envoy api tests
+# read beside their scan of //packages/envoy.
+# keep
+exports_files(
+    ["testdata/approval-readers.json"],
+    visibility = [
+        "//packages/daemon/internal/dispatch:__pkg__",
+        "//packages/envoy-client:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__pkg__",
+    ],
+)
+
+# The default artifact and review answers replayed by the daemon and compared with real routes.
+# keep
+exports_files(
+    [
+        "fixtures/approval-readers/v1-artifact.json",
+        "fixtures/approval-readers/v1-reviews.json",
+    ],
+    visibility = [
+        "//packages/daemon/internal/dispatch:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__pkg__",
+    ],
+)
+
+# The daemon's request/decode golden is not an output of the route capture.
+# keep
+exports_files(
+    ["fixtures/approval-readers/daemon-approval-reads.json"],
+    visibility = ["//packages/daemon/internal/dispatch:__pkg__"],
+)
+
+# The captured events replayed by the daemon and edge frame reader and compared with real routes.
+# keep
+exports_files(
+    ["fixtures/approval-readers/events.json"],
+    visibility = [
+        "//packages/daemon/internal/intake:__pkg__",
+        "//packages/envoy/internal/contracts:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__pkg__",
+    ],
+)
+
+# The other route captures, compared byte-for-byte by api_test without -update.
+# keep
+exports_files(
+    [
+        "fixtures/approval-readers/v1-artifact-trees.json",
+        "fixtures/approval-readers/v1-reviews-trees.json",
+        "fixtures/approval-readers/v2-artifact.json",
+        "fixtures/approval-readers/v2-reviews.json",
+        "fixtures/approval-readers/write-answers.json",
+    ],
+    visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.
@@ -309,6 +387,17 @@ exports_files(
 # keep
 exports_files(
     [
+        "fixtures/whole-plan-refusals.json",
+    ],
+    visibility = [
+        "//packages/daemon/internal/plan:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
         "fixtures/dispatch-public-url.json",
     ],
     visibility = [
@@ -320,12 +409,10 @@ exports_files(
 # keep
 exports_files(
     [
-        ".changes/unreleased/pr2989-Added-20261108-074056.yaml",
         "src/legion-api.ts",
     ],
     visibility = [
         "//packages/daemon/internal/api:__pkg__",
-        "//packages/daemon/internal/textcheck:__pkg__",
     ],
 )
 
@@ -620,4 +707,11 @@ filegroup(
     visibility = [
         "//packages/daemon/internal/api:__pkg__",
     ],
+)
+
+# The server's command-reply classifier is held to the same outcomes as the agent hosts.
+# keep
+exports_files(
+    ["fixtures/command-reply-outcomes.json"],
+    visibility = ["//packages/envoy/internal/dispatch/sessionanswers:__pkg__"],
 )
