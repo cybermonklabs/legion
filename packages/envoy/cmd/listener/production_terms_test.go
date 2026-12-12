@@ -1,6 +1,15 @@
 package main
 
-import "testing"
+import (
+	"go/ast"
+	"go/parser"
+	"go/types"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
 
 // TestEveryWriterOfTheSessionInterestAndKnownBucketsHasATerm holds bucketWriterTerms to the code:
 // every write of the session, interest and known-session buckets the production check reads is
@@ -76,4 +85,137 @@ func TestTheWritesOfEachPathToTheSessionInterestAndKnownBuckets(t *testing.T) {
 			runTermWeight(t, path)
 		})
 	}
+}
+
+// TestTheWriterInventoryRefusesAWriteThroughAHeadNoChunkWriteIsHanded holds the inventory's walk
+// to failing closed: a write of the known-session bucket that no member reaches fails it whether
+// the write goes straight through the watcher's handle or through the handle parameter of a
+// function literal of kvchunk.Write's head type that its own function calls with a handle of its
+// choosing. The walk may read a head's handle parameter as the Write call's own handle only where
+// kvchunk.Write is the caller that hands the head that handle; a head called anywhere else writes
+// through whatever handle its caller chose.
+//
+// check reports through t, so each plant runs in a process of its own, the test binary again
+// running only this test with writerPlantChildEnv naming the plant, as
+// TestHoldsSeedAllocatesAtMostOneCopyPerDecoding measures in internal/bus. The child type-checks
+// the plant into internal/session as loaded and runs check over it; the parent requires the
+// child to fail naming the plant's function. The direct plant is the control that a planted write
+// the walk can trace fails the check.
+func TestTheWriterInventoryRefusesAWriteThroughAHeadNoChunkWriteIsHanded(t *testing.T) {
+	t.Parallel()
+	if plant := os.Getenv(writerPlantChildEnv); plant != "" {
+		program, err := loadWriterProgram()
+		if err != nil {
+			t.Fatal(err)
+		}
+		program.plantSessionFile(t, writerPlants[plant])
+		program.check(t, bucketWriterTerms)
+		return
+	}
+	for _, name := range []string{"direct", "head"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			plant := writerPlants[name]
+			child := exec.Command(os.Args[0], "-test.run", "^TestTheWriterInventoryRefusesAWriteThroughAHeadNoChunkWriteIsHanded$", "-test.count=1", "-test.v")
+			child.Env = append(os.Environ(), writerPlantChildEnv+"="+name)
+			output, err := child.CombinedOutput()
+			if err == nil || !strings.Contains(string(output), plant.function) {
+				t.Fatalf("with %s planted in internal/session, the inventory's check must fail naming %s; the child exited %v:\n%s", plant.file, plant.function, err, output)
+			}
+		})
+	}
+}
+
+// writerPlantChildEnv marks the child process of
+// TestTheWriterInventoryRefusesAWriteThroughAHeadNoChunkWriteIsHanded and names its plant.
+const writerPlantChildEnv = "ENVOY_LISTENER_WRITER_PLANT_CHILD"
+
+// writerPlant is a file planted in internal/session and the function of it that writes the
+// known-session bucket outside every member of the inventory.
+type writerPlant struct {
+	file, function, source string
+}
+
+var writerPlants = map[string]writerPlant{
+	"direct": {
+		file:     "zz_writer_plant_direct.go",
+		function: "plantDirectWrite",
+		source: `package session
+
+import "context"
+
+func plantDirectWrite(ctx context.Context, s *KnownSessions, key string) error {
+	kv, _ := s.watcher.Handle()
+	_, err := kv.PutWithin(ctx, key, nil)
+	return err
+}
+`,
+	},
+	"head": {
+		file:     "zz_writer_plant_head.go",
+		function: "plantHeadCalledDirectly",
+		source: `package session
+
+import (
+	"context"
+
+	"github.com/sjawhar/envoy/internal/bus"
+)
+
+func plantHeadCalledDirectly(ctx context.Context, s *KnownSessions, key string) error {
+	kv, _ := s.watcher.Handle()
+	head := func(ctx context.Context, kv bus.KeyValue, value []byte) (uint64, error) {
+		return kv.PutWithin(ctx, key, value)
+	}
+	_, err := head(ctx, kv, nil)
+	return err
+}
+`,
+	},
+}
+
+// plantSessionFile type-checks plant into internal/session as loaded, adds it to the package's
+// files and indexes the program again, so check walks it as one of the package's own files.
+func (p *writerProgram) plantSessionFile(t *testing.T, plant writerPlant) {
+	t.Helper()
+	var session *types.Package
+	for object := range p.functions {
+		if object.Pkg().Path() == writerSessionPackage {
+			session = object.Pkg()
+			break
+		}
+	}
+	if session == nil {
+		t.Fatalf("the loaded program declares no function of %s", writerSessionPackage)
+	}
+	file, err := parser.ParseFile(p.fset, filepath.Join(p.root, "internal", "session", plant.file), plant.source, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatal(err)
+	}
+	imports := writerPlantImports{}
+	for _, imported := range session.Imports() {
+		imports[imported.Path()] = imported
+	}
+	if err := types.NewChecker(&types.Config{Importer: imports}, p.fset, session, p.info).Files([]*ast.File{file}); err != nil {
+		t.Fatalf("type-check %s into %s: %v", plant.file, writerSessionPackage, err)
+	}
+	p.files[writerSessionPackage] = append(p.files[writerSessionPackage], file)
+	p.functions = map[*types.Func]*writerFunction{}
+	p.byName = map[string]*writerFunction{}
+	p.params = map[*types.Var]writerParam{}
+	p.literalParams = map[*types.Var]*ast.FuncLit{}
+	p.assigned = map[*types.Var][]writerValue{}
+	p.fieldSets = map[*types.Var][]writerValue{}
+	p.callers = map[*types.Func][]writerCall{}
+	p.index()
+}
+
+// writerPlantImports imports a plant's packages as internal/session itself imported them.
+type writerPlantImports map[string]*types.Package
+
+func (m writerPlantImports) Import(path string) (*types.Package, error) {
+	if pkg, ok := m[path]; ok {
+		return pkg, nil
+	}
+	return nil, os.ErrNotExist
 }
