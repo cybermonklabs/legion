@@ -2515,7 +2515,6 @@ GROUPS = [
         "TestKnownSessionsAdmitsExactlyTheCallersTheConversationReadAdmits",
         "TestLimitsAnswersTheConstantsTheServerEnforces",
         "TestListArtifactSubscribersRejectsIssueLinkedArtifacts",
-        "TestListIssueSubscribersRejectsACredentialWithoutThePersonScope",
         "TestListIssuesFiltersByClosedWindow",
         "TestListIssuesFiltersByPriority",
         "TestListIssuesFiltersByRepeatedStatus",

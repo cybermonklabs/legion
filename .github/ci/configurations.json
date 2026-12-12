@@ -140,6 +140,7 @@
             "//packages/claude-envoy:typecheck",
             "//packages/claude-envoy:verify_build",
             "//packages/claude-envoy:bun_test",
+            "//packages/claude-envoy:bun_test_alone",
             "//packages/claude-envoy:pack",
             "//.github/ci/jobs:claude-envoy_steps"
           ]
@@ -221,6 +222,7 @@
             "//packages/envoy/scripts:forced_order_daemon_test",
             "//packages/envoy/scripts:forced_order_daemon_v2_15_3_test",
             "//scripts:stage1_skeleton_test",
+            "-//packages/daemon/internal/admit:admit_operation_race_test",
             "-//packages/daemon/internal/daemon:all",
             "-//packages/daemon/internal/intake:all",
             "-//packages/daemon/internal/sessionproxy:all",
@@ -278,6 +280,7 @@
         {
           "from": "daemon-go/race",
           "patterns": [
+            "//packages/daemon/internal/admit:admit_operation_race_test",
             "//packages/daemon/internal/intake:intake_test",
             "//packages/daemon/internal/launcher:launcher_test",
             "//packages/daemon/internal/sessionproxy:sessionproxy_test",
@@ -1544,6 +1547,7 @@
             "//packages/envoy-client:bun_test_design_gate_advice",
             "//packages/envoy-client:bun_test_dispatch_keyed_resend",
             "//packages/envoy-client:bun_test_moved_approval_advice",
+            "//packages/envoy-client:bun_test_followers",
             "//packages/envoy-client:bun_test_typed_block_insert",
             "//packages/envoy-client:bun_test_retired_document_read",
             "//packages/envoy-client:bun_test_result_role",

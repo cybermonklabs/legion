@@ -523,11 +523,11 @@ Without it the file fails on GitHub Actions (`GITHUB_ACTIONS=true`) with an erro
 Its reference rows (`real references: …`) also need NATS: `referenceNats` uses `LEGION_TEST_NATS_URL` when set, otherwise it starts a test-owned native `natsd` declared through `LEGION_TEST_NATSD`.
 For native developer runs without `LEGION_TEST_NATS_URL`, set `LEGION_TEST_NATSD` to the executable's absolute path.
 The SessionStart/inbox, side-question and Stop rows need no NATS server.
-Run it from the repository root with the package's `test` script; `/path/to/codex` is the native Codex binary:
+Run it from the repository root with the guard and preload of the package's `test:alone` command; `/path/to/codex` is the native Codex binary:
 
 ```bash
 cd packages/claude-envoy
-LEGION_TEST_CODEX=/path/to/codex bun run test tests/codex-real.test.ts
+LEGION_TEST_CODEX=/path/to/codex bun test --timeout=150000 --preload @legion/test-fixtures/row-deadline tests/codex-real.test.ts
 ```
 
 `scripts/check-codex-shared.sh <case>` runs the shared app-server checks with pinned Codex binaries.
@@ -1153,7 +1153,7 @@ bash packages/claude-envoy/scripts/smoke-session-title.sh
 bun run --cwd packages/claude-envoy lint
 bun run --cwd packages/claude-envoy typecheck
 bun run --cwd packages/claude-envoy test
-(cd packages/claude-envoy && bun run test tests/mod.test.ts)   # one file
+(cd packages/claude-envoy && bun test --timeout=150000 --preload @legion/test-fixtures/row-deadline tests/mod.test.ts)   # one file
 bun packages/claude-envoy/scripts/build.ts --out "$(mktemp -d)"
 ```
 
