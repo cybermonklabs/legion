@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/steprecord"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -408,9 +409,21 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		number, _ := strconv.Atoi(path[strings.LastIndex(path, "/")+1:])
 		document, _, _ := strings.Cut(strings.TrimPrefix(path, "/api/v1/artifacts/"), "/")
 		text := cmp.Or(b.texts[document], b.markdown)
-		if err := json.NewEncoder(w).Encode(map[string]any{"markdown": text, "number": number}); err != nil && !clientGone(req, err) {
+		answer := map[string]any{"markdown": text, "number": number}
+		if req.Header.Get("Dispatch-Trees") == "1" {
+			version, err := dispatchtest.RecordedVersion(text)
+			if err != nil {
+				b.t.Errorf("serve the version %s: %v", path, err)
+				http.Error(w, err.Error(), http.StatusServiceUnavailable)
+				return
+			}
+			answer["markdown_tree"], answer["typed_blocks"] = version.MarkdownTree, version.TypedBlocks
+		}
+		if err := json.NewEncoder(w).Encode(answer); err != nil && !clientGone(req, err) {
 			b.t.Errorf("write the version %s: %v", path, err)
 		}
+	case req.Method == http.MethodPost && path == "/api/v2/body-checks":
+		_, _ = io.WriteString(w, "{}")
 	case req.Method == http.MethodGet && key != "" && path == "/api/v1/issues/"+key+"/artifacts" && b.documents != "":
 		_, _ = io.WriteString(w, b.documents)
 	case req.Method == http.MethodGet && strings.HasPrefix(path, "/api/v1/artifacts/") && strings.HasSuffix(path, "/reviews") &&

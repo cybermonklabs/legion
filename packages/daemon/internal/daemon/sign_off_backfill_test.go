@@ -124,8 +124,8 @@ func TestTheSignOffBackfillMarksOnlyWhatTheRecordsProve(t *testing.T) {
 	sentBack := func(key string) {
 		t.Helper()
 		backs++
-		applyFact(t, r.pool, "api", fmt.Sprintf("back-%d", backs), intake.BackwardMove{Issue: key,
-			Requester: claim.RoleMerger, To: phase.Retro, Reason: "the retro missed a finding"}, engine)
+		applyFact(t, r.pool, "api", fmt.Sprintf("back-%d", backs), checkedMove(t, r.pool, intake.BackwardMove{Issue: key,
+			Requester: claim.RoleMerger, To: phase.Retro, Reason: "the retro missed a finding"}), engine)
 		r.wantPhase(key, phase.Retro, "the merger's move back")
 	}
 	unprovedOf := func(key string) string {

@@ -323,6 +323,11 @@ func (s *server) planAt(w http.ResponseWriter, r *http.Request, artifactID, refe
 			"Dispatch gave version %d of %s without its blocks, so Legion cannot read a plan from it: that Dispatch predates the plan's blocks. Nothing was recorded; give the plan again once Dispatch is upgraded",
 			version, artifactID))
 		return plan.Plan{}, false
+	case errors.Is(err, dispatch.ErrNoBlockContent):
+		s.writeFailure(w, r, http.StatusBadGateway, "PLAN_UNREADABLE", fmt.Sprintf(
+			"Dispatch gave version %d of %s with blocks but without each block's content range, so Legion cannot read a task's text from it: that Dispatch predates the content range. Nothing was recorded; give the plan again once Dispatch is upgraded",
+			version, artifactID))
+		return plan.Plan{}, false
 	case dispatch.Missing(err), err == nil && document.IssueKey != issue:
 		s.writeFailure(w, r, http.StatusNotFound, "ARTIFACT_NOT_ON_ISSUE", fmt.Sprintf("%s is not a document of %s", artifactID, issue))
 		return plan.Plan{}, false

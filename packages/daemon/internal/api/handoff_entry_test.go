@@ -54,8 +54,8 @@ func TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases(t *testing.T) {
 	// The tester sends the work back with its own backward move while its turn goes on. The
 	// issue goes back to implementing, the implementer starts at once, and the tester's turn, its
 	// process and its claim are untouched: its delivery is still pending and confirmed.
-	if result, err := intake.ApplyFact(ctx, h.store.Pool(), "api", "move-back", intake.BackwardMove{Issue: "LEGION-208",
-		Requester: claim.RoleTester, To: phase.Implementing, Reason: "the fix does not cover the empty list"}, engine); err != nil || result.Refusal != nil {
+	if result, err := intake.ApplyFact(ctx, h.store.Pool(), "api", "move-back", checkedMove(t, h.store.Pool(), intake.BackwardMove{Issue: "LEGION-208",
+		Requester: claim.RoleTester, To: phase.Implementing, Reason: "the fix does not cover the empty list"}), engine); err != nil || result.Refusal != nil {
 		t.Fatalf("apply the tester's move back = %+v, %v", result.Refusal, err)
 	}
 	assertIssuePhase(t, h, phase.Implementing)

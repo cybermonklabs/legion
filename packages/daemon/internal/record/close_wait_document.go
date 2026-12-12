@@ -178,92 +178,101 @@ type WaitChangeEnd struct {
 // ErrNoStoredWait is CloseWaitDocument's answer for an issue whose row holds no stored wait.
 var ErrNoStoredWait = errors.New("the issue holds no stored wait")
 
-// CloseWaitDocument renders the stored wait of issue (Issue.CloseWait) as the markdown of its
-// document close-wait.md: since when the issue waits, then each item with its state and since
-// when it stands, or that the issue closed, and when. It reads the record as it is handed, so the
-// close_wait_publish row renders the wait the record holds when the row runs.
-func CloseWaitDocument(issue Issue) (string, error) {
+// CloseWaitDocument builds the stored wait's document tree. Dispatch's serializer writes the
+// Markdown at publication, so an agent's text is a code node, never interpolated into markup.
+func CloseWaitDocument(issue Issue) (dispatchbody.Node, error) {
 	if len(issue.CloseWait) == 0 {
-		return "", fmt.Errorf("render close-wait.md of %s: %w", issue.Key, ErrNoStoredWait)
+		return dispatchbody.Node{}, fmt.Errorf("build close-wait.md of %s: %w", issue.Key, ErrNoStoredWait)
 	}
 	var wait StoredWait
 	if err := json.Unmarshal(issue.CloseWait, &wait); err != nil {
-		return "", fmt.Errorf("render close-wait.md of %s: decode its stored wait: %w", issue.Key, err)
+		return dispatchbody.Node{}, fmt.Errorf("build close-wait.md of %s: decode its stored wait: %w", issue.Key, err)
 	}
-	var doc strings.Builder
-	fmt.Fprintf(&doc, "# What the close of %s waits for\n\n", issue.Key)
+	doc := waitDocument{tree: dispatchbody.Node{Type: "doc"}}
+	doc.heading(1, fmt.Sprintf("What the close of %s waits for", issue.Key))
+	var opening []string
 	if issue.CloseWaitSince != nil {
-		fmt.Fprintf(&doc, "%s waits since %s.\n", issue.Key, waitTime(*issue.CloseWaitSince))
+		opening = append(opening, fmt.Sprintf("%s waits since %s.", issue.Key, waitTime(*issue.CloseWaitSince)))
 	}
 	if !wait.Entered.IsZero() {
-		fmt.Fprintf(&doc, "It entered verifying at %s.\n", waitTime(wait.Entered))
+		opening = append(opening, fmt.Sprintf("It entered verifying at %s.", waitTime(wait.Entered)))
+	}
+	if len(opening) > 0 {
+		doc.paragraph(waitText(strings.Join(opening, " ")))
 	}
 	if wait.Ended != nil {
-		doc.WriteString("\n## The change that ended\n\n")
+		doc.heading(2, "The change that ended")
 		if wait.Ended.PullRequest != 0 {
-			fmt.Fprintf(&doc, "Change %d merged as pull request #%d at %s.\n", wait.Ended.Generation, wait.Ended.PullRequest, waitTime(wait.Ended.At))
+			doc.paragraph(waitText(fmt.Sprintf("Change %d merged as pull request #%d at %s.", wait.Ended.Generation, wait.Ended.PullRequest, waitTime(wait.Ended.At))))
 		} else {
-			fmt.Fprintf(&doc, "Change %d ended with no pull request at %s.\n", wait.Ended.Generation, waitTime(wait.Ended.At))
+			doc.paragraph(waitText(fmt.Sprintf("Change %d ended with no pull request at %s.", wait.Ended.Generation, waitTime(wait.Ended.At))))
 		}
 	}
 	if len(wait.Withdrawn) > 0 {
-		doc.WriteString("\n## Withdrawn defects\n\n")
+		doc.heading(2, "Withdrawn defects")
+		var items []dispatchbody.Node
 		for _, withdrawn := range wait.Withdrawn {
-			fmt.Fprintf(&doc, "- defect %d, withdrawn at %s, because:\n", withdrawn.ID, waitTime(withdrawn.At))
-			writeAgentText(&doc, "  ", strings.TrimSpace(dispatchbody.LineFeeds(withdrawn.Reason)))
-			doc.WriteString("  The defect was:\n")
-			writeAgentText(&doc, "  ", strings.TrimSpace(dispatchbody.LineFeeds(withdrawn.Text)))
+			items = append(items, waitItem(
+				waitParagraph(waitText(fmt.Sprintf("defect %d, withdrawn at %s, because:", withdrawn.ID, waitTime(withdrawn.At)))),
+				waitCodeBlock(strings.TrimSpace(dispatchbody.LineFeeds(withdrawn.Reason))),
+				waitParagraph(waitText("The defect was:")),
+				waitCodeBlock(strings.TrimSpace(dispatchbody.LineFeeds(withdrawn.Text))),
+			))
 		}
+		doc.list(items)
 	}
 	if wait.Closed != nil {
-		fmt.Fprintf(&doc, "\n## Closed\n\n%s closed at %s. Nothing holds it now.\n", issue.Key, waitTime(*wait.Closed))
-		return doc.String(), nil
+		doc.heading(2, "Closed")
+		doc.paragraph(waitText(fmt.Sprintf("%s closed at %s. Nothing holds it now.", issue.Key, waitTime(*wait.Closed))))
+		return doc.tree, nil
 	}
 	items := 0
 	section := func(heading string) {
 		items++
-		fmt.Fprintf(&doc, "\n## %s\n\n", heading)
+		doc.heading(2, heading)
 	}
 	if wait.Unread != nil {
 		section("Unread")
-		// The cause keeps Dispatch's own words (a failed read's message, what it said of each check),
-		// so it is written as code, never read as markdown (writeAgentText).
-		fmt.Fprintf(&doc, "The newest read of the checks does not count, since %s:\n", waitTime(wait.Unread.Since))
-		writeAgentText(&doc, "", dispatchbody.LineFeeds(wait.Unread.Cause))
+		doc.paragraph(waitText(fmt.Sprintf("The newest read of the checks does not count, since %s:", waitTime(wait.Unread.Since))))
+		doc.tree.Content = append(doc.tree.Content, waitCodeBlock(dispatchbody.LineFeeds(wait.Unread.Cause)))
 	}
 	if wait.Unapproved != nil {
 		section("Unapproved")
-		fmt.Fprintf(&doc, "A person must approve the current Verification document. Since %s, these checks changed:\n\n", waitTime(wait.Unapproved.Since))
+		doc.paragraph(waitText(fmt.Sprintf("A person must approve the current Verification document. Since %s, these checks changed:", waitTime(wait.Unapproved.Since))))
+		var checks []dispatchbody.Node
 		for _, check := range wait.Unapproved.Checks {
-			fmt.Fprintf(&doc, "- %s\n", codeSpan(check))
+			checks = append(checks, waitItem(waitParagraph(waitCode(check))))
 		}
+		doc.list(checks)
 	}
 	if len(wait.Checks) > 0 {
 		section("Checks")
+		var checks []dispatchbody.Node
 		for _, check := range wait.Checks {
-			// The when, the answer and the reason are Dispatch's words, each a code span.
-			state := codeSpan(check.Answer)
+			state := []dispatchbody.Node{waitCode(check.ID), waitText(" ("), waitCode(check.When), waitText("): "), waitCode(check.Answer)}
 			if check.Reason != "" {
-				state += ", " + codeSpan(check.Reason)
+				state = append(state, waitText(", "), waitCode(check.Reason))
 			}
-			fmt.Fprintf(&doc, "- %s (%s): %s, since %s\n", codeSpan(check.ID), codeSpan(check.When), state, waitTime(check.Since))
+			state = append(state, waitText(", since "+waitTime(check.Since)))
+			checks = append(checks, waitItem(waitParagraph(state...)))
 		}
+		doc.list(checks)
 	}
 	if holds := wait.ProductionHolds(); len(holds) > 0 {
 		section("Production check")
 		for _, production := range holds {
-			fmt.Fprintf(&doc, "The production check of generation %d", production.Generation)
+			line := []dispatchbody.Node{waitText(fmt.Sprintf("The production check of generation %d", production.Generation))}
 			if production.MergeSHA != "" {
-				fmt.Fprintf(&doc, " at merge `%s`", production.MergeSHA)
+				line = append(line, waitText(" at merge "), waitCode(production.MergeSHA))
 			}
-			fmt.Fprintf(&doc, " is %s, since %s.", production.State, waitTime(production.Since))
+			tail := fmt.Sprintf(" is %s, since %s.", production.State, waitTime(production.Since))
 			switch {
 			case production.Outcome != "":
-				fmt.Fprintf(&doc, " Its outcome is %s.", production.Outcome)
+				tail += fmt.Sprintf(" Its outcome is %s.", production.Outcome)
 			case production.NextLookAt != nil:
-				fmt.Fprintf(&doc, " Its next look is at %s.", waitTime(*production.NextLookAt))
+				tail += fmt.Sprintf(" Its next look is at %s.", waitTime(*production.NextLookAt))
 			}
-			doc.WriteString("\n")
+			doc.paragraph(append(line, waitText(tail))...)
 		}
 	}
 	waitIssues := func(heading string, issues []WaitIssue) {
@@ -271,109 +280,108 @@ func CloseWaitDocument(issue Issue) (string, error) {
 			return
 		}
 		section(heading)
+		var items []dispatchbody.Node
 		for _, waiting := range issues {
-			fmt.Fprintf(&doc, "- %s (%s), since %s\n", waiting.Key, waiting.Status, waitTime(waiting.Since))
+			items = append(items, waitItem(waitParagraph(waitText(fmt.Sprintf("%s (%s), since %s", waiting.Key, waiting.Status, waitTime(waiting.Since))))))
 		}
+		doc.list(items)
 	}
 	waitIssues("Issues beneath", wait.Beneath)
 	waitIssues("Open children", wait.OpenChildren)
 	if len(wait.PullRequests) > 0 {
 		section("Pull requests")
+		var items []dispatchbody.Node
 		for _, held := range wait.PullRequests {
-			fmt.Fprintf(&doc, "- %s#%d (%s), since %s\n", held.Repo, held.Number, held.Hold, waitTime(held.Since))
+			items = append(items, waitItem(waitParagraph(waitText(fmt.Sprintf("%s#%d (%s), since %s", held.Repo, held.Number, held.Hold, waitTime(held.Since))))))
 		}
+		doc.list(items)
 	}
 	if len(wait.Defects) > 0 {
 		section("Reported defects")
+		var items []dispatchbody.Node
 		for _, defect := range wait.Defects {
-			writeWaitReason(&doc, defect)
+			items = append(items, waitReason(defect))
 		}
+		doc.list(items)
 	}
 	if change := wait.NextChange; change != nil {
 		section("Next change")
-		fmt.Fprintf(&doc, "Change %d is open since %s. It carries these reasons:\n\n", change.Generation, waitTime(change.Since))
+		doc.paragraph(waitText(fmt.Sprintf("Change %d is open since %s. It carries these reasons:", change.Generation, waitTime(change.Since))))
+		var items []dispatchbody.Node
 		for _, reason := range change.Reasons {
-			writeWaitReason(&doc, reason)
+			items = append(items, waitReason(reason))
 		}
+		doc.list(items)
 	}
 	if items == 0 {
-		doc.WriteString("\nNothing holds the close now.\n")
+		doc.paragraph(waitText("Nothing holds the close now."))
 	}
-	return doc.String(), nil
+	return doc.tree, nil
 }
 
-// writeWaitReason writes one reason of a change, or one reported defect, as an item of the list:
-// its kind and id, the check it is about where it names one, the role that reported it and the
-// head it saw it at where the reason has them, since when it stands, and its text beneath, each
-// line of it indented under the item.
-func writeWaitReason(doc *strings.Builder, reason WaitReason) {
-	fmt.Fprintf(doc, "- %s %d", reason.Kind, reason.ID)
+type waitDocument struct{ tree dispatchbody.Node }
+
+func (d *waitDocument) heading(level int, text string) {
+	d.tree.Content = append(d.tree.Content, dispatchbody.Node{Type: "heading", Attrs: map[string]any{"level": level}, Content: []dispatchbody.Node{waitText(text)}})
+}
+
+func (d *waitDocument) paragraph(content ...dispatchbody.Node) {
+	d.tree.Content = append(d.tree.Content, waitParagraph(content...))
+}
+
+func (d *waitDocument) list(items []dispatchbody.Node) {
+	if len(items) > 0 {
+		d.tree.Content = append(d.tree.Content, dispatchbody.Node{Type: "bullet_list", Content: items})
+	}
+}
+
+func waitText(text string) dispatchbody.Node {
+	return dispatchbody.Node{Type: "text", Text: text}
+}
+
+func waitParagraph(content ...dispatchbody.Node) dispatchbody.Node {
+	return dispatchbody.Node{Type: "paragraph", Content: content}
+}
+
+func waitItem(content ...dispatchbody.Node) dispatchbody.Node {
+	return dispatchbody.Node{Type: "list_item", Content: content}
+}
+
+func waitCodeBlock(text string) dispatchbody.Node {
+	node := dispatchbody.Node{Type: "code_block"}
+	if text != "" {
+		node.Content = []dispatchbody.Node{waitText(text)}
+	}
+	return node
+}
+
+// waitCode keeps the text of each former code span, including its line-ending normalization.
+// The server's serializer chooses delimiters and padding from the code mark.
+func waitCode(text string) dispatchbody.Node {
+	text = strings.NewReplacer("\n", " ", "\r", " ").Replace(dispatchbody.LineFeeds(text))
+	return dispatchbody.Node{Type: "text", Text: text, Marks: []dispatchbody.Mark{{Type: "inlineCode"}}}
+}
+
+func waitReason(reason WaitReason) dispatchbody.Node {
+	line := []dispatchbody.Node{waitText(fmt.Sprintf("%s %d", reason.Kind, reason.ID))}
 	if reason.Check != "" {
-		fmt.Fprintf(doc, " about %s", codeSpan(reason.Check))
+		line = append(line, waitText(" about "), waitCode(reason.Check))
 	}
 	if reason.Role != "" {
-		fmt.Fprintf(doc, ", reported by the %s", reason.Role)
+		line = append(line, waitText(fmt.Sprintf(", reported by the %s", reason.Role)))
 	}
 	if reason.Head != "" {
-		fmt.Fprintf(doc, " at head %s", codeSpan(reason.Head))
+		line = append(line, waitText(" at head "), waitCode(reason.Head))
 	}
-	fmt.Fprintf(doc, ", since %s", waitTime(reason.Since))
+	line = append(line, waitText(", since "+waitTime(reason.Since)))
 	if text := strings.TrimSpace(dispatchbody.LineFeeds(reason.Text)); text != "" {
-		doc.WriteString(":\n")
-		writeAgentText(doc, "  ", text)
-		return
+		line = append(line, waitText(":"))
+		return waitItem(waitParagraph(line...), waitCodeBlock(text))
 	}
-	doc.WriteString("\n")
+	return waitItem(waitParagraph(line...))
 }
 
 // waitTime is a moment as close-wait.md writes it: UTC, to the second.
 func waitTime(at time.Time) string {
 	return at.UTC().Format("2006-01-02 15:04:05 UTC")
-}
-
-// writeAgentText writes text under indent as an indented code block: a blank line, then each line
-// of it four spaces past the content column of the item it stands in, which CommonMark reads as
-// code whatever the line holds. A block quote would not do: `> ## Closed` is an h2 inside the
-// quote, since a quote moves a heading rather than stopping one. The caller normalises the line
-// feeds first (dispatchbody.LineFeeds): Dispatch turns each lone CR of an upload into a line feed,
-// so a text split on "\n" alone would write a CR inside a line that the document then breaks
-// there, outside the block.
-func writeAgentText(doc *strings.Builder, indent, text string) {
-	doc.WriteString("\n")
-	for line := range strings.SplitSeq(text, "\n") {
-		if strings.TrimSpace(line) == "" {
-			doc.WriteString("\n")
-			continue
-		}
-		fmt.Fprintf(doc, "%s    %s\n", indent, line)
-	}
-	doc.WriteString("\n")
-}
-
-// codeSpan is word as a markdown code span whose fence is one backtick longer than the longest run
-// of backticks in it, with a space inside each fence where the word begins or ends with one, so a
-// word an agent chose cannot end the span early. A word that holds a line feed is written with its
-// feeds as spaces, since a code span holds no line break.
-func codeSpan(word string) string {
-	word = strings.Map(func(r rune) rune {
-		if r == '\n' || r == '\r' {
-			return ' '
-		}
-		return r
-	}, dispatchbody.LineFeeds(word))
-	longest, run := 0, 0
-	for _, r := range word {
-		if r == '`' {
-			run++
-			longest = max(longest, run)
-			continue
-		}
-		run = 0
-	}
-	fence := strings.Repeat("`", longest+1)
-	pad := ""
-	if strings.HasPrefix(word, "`") || strings.HasSuffix(word, "`") || strings.HasPrefix(word, " ") || strings.HasSuffix(word, " ") {
-		pad = " "
-	}
-	return fence + pad + word + pad + fence
 }

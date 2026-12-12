@@ -22,6 +22,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchblocks"
+	"github.com/sjawhar/envoy/dispatchbody"
+
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -369,8 +372,15 @@ func (noArtifacts) Artifacts(context.Context, string) ([]dispatch.Artifact, erro
 	return nil, nil
 }
 func (noArtifacts) Reviews(context.Context, string) ([]dispatch.Review, error) { return nil, nil }
-func (noArtifacts) DocumentVersion(context.Context, string, int) (string, error) {
-	return "", &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "not found"}
+func (noArtifacts) DocumentBlocks(context.Context, string, int) ([]dispatchblocks.Block, error) {
+	return nil, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "not found"}
+}
+func (noArtifacts) CheckBody(context.Context, string) (*dispatch.BodyRefusal, error) { return nil, nil }
+
+// WriteMarkdown stands in for Dispatch's serializer with the tree's words, which is what this
+// package's tests read in an uploaded document.
+func (noArtifacts) WriteMarkdown(_ context.Context, doc dispatchbody.Node) (string, error) {
+	return doc.PlainText(), nil
 }
 func (noArtifacts) UploadArtifact(_ context.Context, _, name, _ string) (string, error) {
 	return name, nil

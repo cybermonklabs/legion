@@ -18,8 +18,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchblocks"
+
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -135,12 +138,14 @@ func (d *seedDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, 
 	return issue, nil
 }
 
-func (d *seedDispatch) DocumentVersion(_ context.Context, artifact string, version int) (string, error) {
+// DocumentBlocks answers Dispatch's recorded typed blocks of the version's markdown
+// (dispatchtest.RecordedBlocks).
+func (d *seedDispatch) DocumentBlocks(_ context.Context, artifact string, version int) ([]dispatchblocks.Block, error) {
 	markdown, ok := d.versions[fmt.Sprintf("%s@%d", artifact, version)]
 	if !ok {
-		return "", fmt.Errorf("no version %d of %s", version, artifact)
+		return nil, fmt.Errorf("no version %d of %s", version, artifact)
 	}
-	return markdown, nil
+	return dispatchtest.RecordedBlocks(markdown)
 }
 
 type seedRig struct {

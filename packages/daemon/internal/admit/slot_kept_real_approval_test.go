@@ -100,8 +100,8 @@ func TestARealApprovalKeepsApprovedWorkMovingUnderTheCap(t *testing.T) {
 		// The engine alone applies the move back, so the reading after it is of the start the
 		// transition wrote, before any admission pass could grant the issue a slot.
 		by, generation, entry := rootArchitectsRead(t, pool, reviewed)
-		accepted(t, pool, "sent-back", intake.BackwardMove{Issue: reviewed, Requester: claim.RoleArchitect,
-			To: phase.Implementing, Reason: "the change needs work the acceptance found", By: by, Generation: generation, Entry: entry},
+		accepted(t, pool, "sent-back", checkedMove(t, pool, intake.BackwardMove{Issue: reviewed, Requester: claim.RoleArchitect,
+			To: phase.Implementing, Reason: "the change needs work the acceptance found", By: by, Generation: generation, Entry: entry}),
 			admission.engine)
 		standsIn(t, pool, reviewed, phase.Implementing, "the architect sent the work back to implementing")
 		onItsSlot(t, pool, reviewed, claim.RoleImplementer, "the send-back starts the implementer on the slot the issue kept")

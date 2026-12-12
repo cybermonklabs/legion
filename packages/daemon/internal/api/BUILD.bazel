@@ -361,6 +361,7 @@ go_test(
         "//packages/contracts:files_fixtures_daemon_api_all",  # keep
         "//packages/contracts:files_fixtures_daemon_api_any",  # keep
         "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep
+        "//packages/contracts:files_fixtures_dispatch_version_trees_any",  # keep
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
         "//packages/contracts:files_testdata_entry_fixture_examples_any",  # keep
         "//packages/contracts:src/legion-api.ts",  # keep

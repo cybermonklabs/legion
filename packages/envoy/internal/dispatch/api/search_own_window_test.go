@@ -11,9 +11,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/blockaddr"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -565,7 +565,7 @@ func TestAKeywordDocumentHitNamesItsNearestWindowsBlock(t *testing.T) {
 		}
 		t.Fatalf("the document's hit names the block %s, want %s, the south section's paragraph, whose window is nearest", named, south)
 	}
-	if anchor := "#b-" + text.EncodeBlockID(south); !strings.HasSuffix(hit.Href, anchor) {
+	if anchor := "#b-" + blockaddr.EncodeBlockID(south); !strings.HasSuffix(hit.Href, anchor) {
 		t.Fatalf("the document's href is %q, want it to end in %q", hit.Href, anchor)
 	}
 }

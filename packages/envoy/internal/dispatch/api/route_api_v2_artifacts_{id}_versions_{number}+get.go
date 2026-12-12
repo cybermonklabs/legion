@@ -22,8 +22,11 @@ var _ = declareRow(func(s *server) routeRow {
 			".md when the stored name has no Markdown extension. A version's author carries proven: true only when the " +
 			"credential of every write that author made to the version proved it. include=blocks adds to a document " +
 			"version's JSON that version's typed blocks, each under the id its opening line writes, with byte ranges into " +
-			"the markdown of the same answer: the version as this build renders it. 404 VERSION_NOT_FOUND for a number " +
-			"that names no version of it, 404 ARTIFACT_NOT_FOUND.",
+			"the markdown of the same answer: the version as this build renders it. A document version read that " +
+			"sent Dispatch-Trees: 1 also carries markdown_tree, the version as the tree a reader is shown, and " +
+			"typed_blocks, that tree's typed blocks in document order, each with its id, its type and the references " +
+			"its block[] attributes hold, as GET /api/v1/artifacts/{id}/versions/{number} describes them. " +
+			"404 VERSION_NOT_FOUND for a number that names no version of it, 404 ARTIFACT_NOT_FOUND.",
 		Handler:  s.getArtifactVersionV2,
 		Resource: "versions", Kind: kindBytes, Key: "{number}",
 		Query: artifactVersionV2Query{},

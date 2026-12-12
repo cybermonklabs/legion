@@ -17,6 +17,18 @@ files and its human tier through the local secretsd daemon, which asks for a Yub
 installation tokens for `github-app` secrets.
 The App configuration below uses `agent-secrets`; `provider_keys` can still read secretsd keys.
 
+## Deploy Dispatch before the daemon
+
+Deploy a Dispatch build that serves `POST /api/v2/body-checks` and `POST /api/v2/markdown-writes` before this daemon.
+That build must also answer document versions with `typed_blocks` under `Dispatch-Trees: 1`, and with `content_from` and `content_to` on each block under `?blocks=true`.
+The daemon links no Markdown engine: it reads those facts and asks Dispatch to check delayed posts and serialize close-wait.md.
+
+Against an older Dispatch, the affected gate registrations, root closes, defect reports and withdrawals, and backward moves answer `502 DISPATCH_FAILED` and record nothing.
+Plan registration answers `502 PLAN_UNREADABLE` if a version block has no content range.
+Close-wait publication retries a missing serializer route instead of finishing its queued row.
+Upgrade Dispatch before retrying these operations; the daemon never substitutes a local parse or treats missing facts as an empty document.
+The same order applies to Kubernetes deployments.
+
 ## Rebuilt role resources
 
 Every project uses the rebuilt role prompts, per-role skill rows, task agents and controller input policy.

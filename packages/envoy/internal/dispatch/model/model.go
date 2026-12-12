@@ -2205,16 +2205,45 @@ type ArtifactHumanEditedEventPayload struct {
 // the block (BlockEmbedded, BlockEmbeddingPending, BlockNotEmbedded), which the blocks route
 // sets and nothing that only indexes blocks does.
 type ArtifactBlock struct {
-	ID            string                `json:"id"`
-	Type          string                `json:"type"`
-	From          int                   `json:"from"`
-	To            int                   `json:"to"`
+	ID   string `json:"id"`
+	Type string `json:"type"`
+	From int    `json:"from"`
+	To   int    `json:"to"`
+	// ContentFrom and ContentTo are a typed block's content in the same markdown, as the parser
+	// read it: from the line after its opening line to the end of the last line before its closing
+	// fence's line, or to the block's end where no fence closes it. Only a document version's
+	// typed blocks carry them (docs.VersionBlocks); every other answer leaves both out.
+	ContentFrom   *int                  `json:"content_from,omitempty"`
+	ContentTo     *int                  `json:"content_to,omitempty"`
 	Token         string                `json:"token"`
 	References    BlockReferences       `json:"references"`
 	Attributes    []BlockAttributeValue `json:"attributes,omitempty"`
 	Table         *BlockTable           `json:"table,omitempty"`
 	Embedding     string                `json:"embedding,omitempty"`
 	DescendantIDs []string              `json:"-"`
+}
+
+// VersionTypedBlock is one typed block of a version's display tree, in document order. A later
+// typed block repeating an earlier typed block's id is left out, as the block index leaves it.
+// Refs holds each canonical reference of the block's block[] attributes, attributes by name.
+type VersionTypedBlock struct {
+	ID   string            `json:"id"`
+	Type string            `json:"type"`
+	Refs []VersionBlockRef `json:"refs,omitempty"`
+}
+
+// VersionBlockRef is one canonical block reference of a typed block's block[] attribute. Primary
+// names an issue's primary document; Slug names every other document. Block is the decoded block
+// id, and Pin is 0 for an unpinned reference.
+type VersionBlockRef struct {
+	Attribute string `json:"attribute"`
+	Text      string `json:"text"`
+	Issue     string `json:"issue,omitempty"`
+	Project   string `json:"project,omitempty"`
+	Primary   bool   `json:"primary"`
+	Slug      string `json:"slug,omitempty"`
+	Block     string `json:"block"`
+	Pin       int    `json:"pin"`
 }
 
 // TextAsk is one entry of the asks member the text routes answer (GET

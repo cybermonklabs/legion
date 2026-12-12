@@ -50,8 +50,8 @@ func TestAMoveBackOfAnEntryRaisedSinceMovesNothing(t *testing.T) {
 			}
 
 			entry := tc.entry(first, second.Entry)
-			result := applyFacts(t, pool, engine)("tester-back", intake.BackwardMove{Issue: root.Key, Requester: claim.RoleTester, To: phase.Implementing,
-				Reason: "the build is broken", PhaseEntry: entry})
+			result := applyFacts(t, pool, engine)("tester-back", checkedMove(t, pool, intake.BackwardMove{Issue: root.Key, Requester: claim.RoleTester, To: phase.Implementing,
+				Reason: "the build is broken", PhaseEntry: entry}))
 			if tc.moves {
 				if result.Refusal != nil {
 					t.Fatalf("the tester's move back of entry %d, with entry %d standing, was refused: %+v", entry, second.Entry, result.Refusal)
@@ -103,8 +103,8 @@ func TestOnlyTheStepsWorkerMovesItsIssueBack(t *testing.T) {
 			}
 
 			by := tc.by(keyed, own)
-			result := applyFacts(t, pool, engine)("tester-back", intake.BackwardMove{Issue: root.Key, Requester: claim.RoleTester, To: phase.Implementing,
-				Reason: "the build is broken", By: by})
+			result := applyFacts(t, pool, engine)("tester-back", checkedMove(t, pool, intake.BackwardMove{Issue: root.Key, Requester: claim.RoleTester, To: phase.Implementing,
+				Reason: "the build is broken", By: by}))
 			if tc.moves {
 				if result.Refusal != nil {
 					t.Fatalf("the move back by %q was refused: %+v", by, result.Refusal)

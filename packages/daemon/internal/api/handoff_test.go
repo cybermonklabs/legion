@@ -213,7 +213,7 @@ func newWorkflowHandoffHarness(t *testing.T, github *handoffGitHub, logs io.Writ
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
-		Handlers: append(before, engine), Dispatch: h.handoffs, Log: slog.New(slog.NewTextHandler(logs, nil)),
+		Handlers: append(before, engine), Dispatch: h.handoffs, Acceptance: engine, Log: slog.New(slog.NewTextHandler(logs, nil)),
 		Tokens: handoffTokens{}, GitHubAPI: github.url,
 	}).Handler
 	return h
@@ -1736,8 +1736,8 @@ func TestAMoveBacksCompletionIsTheNewPassesAndNotTheLastOnes(t *testing.T) {
 	// Testing, review and retro pass; the issue stands in merging.
 	issue.Phase, issue.Status = phase.Merging, "retro"
 	h.recordIssue(issue)
-	if result, err := intake.ApplyFact(ctx, h.store.Pool(), "api", "merger-move-back", intake.BackwardMove{Issue: "LEGION-208",
-		Requester: claim.RoleMerger, To: phase.Implementing, Reason: "the head drops the migration"}, engine); err != nil || result.Refusal != nil {
+	if result, err := intake.ApplyFact(ctx, h.store.Pool(), "api", "merger-move-back", checkedMove(t, h.store.Pool(), intake.BackwardMove{Issue: "LEGION-208",
+		Requester: claim.RoleMerger, To: phase.Implementing, Reason: "the head drops the migration"}), engine); err != nil || result.Refusal != nil {
 		t.Fatalf("apply the merger's move back = %+v, %v", result.Refusal, err)
 	}
 	if got := phaseNow(); got != phase.Implementing {

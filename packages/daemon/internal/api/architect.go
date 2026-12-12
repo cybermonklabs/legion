@@ -15,8 +15,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/dispatchbody"
-
 	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -1655,9 +1653,12 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		s.applyFact(w, r, requestFactID("phase/backward"),
-			intake.BackwardMove{Issue: req.Issue, Requester: claim.RoleArchitect, To: req.To, Reason: req.Reason,
-				By: architect.Claim, Generation: recorded.Generation, Entry: entry, Task: req.Task}, PhaseBackwardResponse{})
+		fact := intake.BackwardMove{Issue: req.Issue, Requester: claim.RoleArchitect, To: req.To, Reason: req.Reason,
+			By: architect.Claim, Generation: recorded.Generation, Entry: entry, Task: req.Task}
+		if !s.checkBackwardReason(w, r, &fact) {
+			return
+		}
+		s.applyFact(w, r, requestFactID("phase/backward"), fact, PhaseBackwardResponse{})
 		return
 	}
 	grant, ok = s.phaseWorkerGrant(w, r, req.GrantID)
@@ -1693,8 +1694,41 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 	if machine, running := s.supervisor.Machine(grant.Claim); running {
 		entry = machine.Claim().ServingEntry()
 	}
-	s.applyFact(w, r, requestFactID("phase/backward"),
-		intake.BackwardMove{Issue: grant.Issue, Requester: grant.Role, To: req.To, Reason: req.Reason, By: grant.Claim, PhaseEntry: entry, Task: task}, PhaseBackwardResponse{})
+	fact := intake.BackwardMove{Issue: grant.Issue, Requester: grant.Role, To: req.To, Reason: req.Reason, By: grant.Claim, PhaseEntry: entry, Task: task}
+	if !s.checkBackwardReason(w, r, &fact) {
+		return
+	}
+	s.applyFact(w, r, requestFactID("phase/backward"), fact, PhaseBackwardResponse{})
+}
+
+// checkBackwardReason composes the backward move's post for the phase the workflow reads now and
+// asks Dispatch to check it before the fact. The workflow composes it again under the fact's lock
+// and refuses a move whose phase moved after this check. A server built with no workflow has no
+// phase to read, and its handlers decide the fact.
+func (s *server) checkBackwardReason(w http.ResponseWriter, r *http.Request, fact *intake.BackwardMove) bool {
+	if s.acceptance == nil {
+		return true
+	}
+	err := store.TransactWith(r.Context(), s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		fact.CheckedReason, err = s.acceptance.BackwardReasonText(ctx, tx, *fact)
+		return err
+	})
+	if err != nil {
+		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the issue record")
+		return false
+	}
+	if fact.CheckedReason == "" {
+		return true
+	}
+	over, checked := s.checkPost(w, r, record.LongestPost(fact.CheckedReason), "the reason", "request_backward_move")
+	if !checked {
+		return false
+	}
+	if over != nil {
+		fact.ReasonRefusal = &intake.PostRefusal{Message: over.Message, DecisionBlock: over.DecisionBlock()}
+	}
+	return true
 }
 
 // taskOfAgent is the task of the plan of issue key whose step the claim token runs (by the name of
@@ -1806,17 +1840,21 @@ func (s *server) closeRoot(w http.ResponseWriter, r *http.Request) {
 	// row). Dispatch refuses a body past the bounds it publishes, so a reason it would refuse is
 	// refused here, before anything is written or recorded. Refused on the post instead, the
 	// reason would be on no issue while Dispatch and the daemon's record both read done. The text
-	// measured is the post the outbox makes, not the reason alone (record.LongestPost), and the
-	// reader is the server's own, so the daemon refuses exactly what Dispatch refuses
-	// (dispatchbody.Check). That one read answers the ask block too: the post's marker is an
-	// HTML comment, which the document parser refuses, and the server reads a refused body for the
-	// card its reader would draw all the same (pmdoc.FindDecisionCard).
-	if over := dispatchbody.Check(record.LongestPost(fact.Message())); over != nil {
+	// measured is the post the outbox makes, not the reason alone (record.LongestPost), and
+	// Dispatch checks it with its own reader, so the daemon refuses exactly what Dispatch
+	// refuses. That one check answers the ask block too: the post's
+	// marker is an HTML comment, which the document parser refuses, and the server reads a refused
+	// body for the card its reader would draw all the same.
+	over, checked := s.checkPost(w, r, record.LongestPost(fact.Message()), "the reason", "close_root")
+	if !checked {
+		return
+	}
+	if over != nil {
 		// What the reason is refused for decides what the architect does about it. An ask block
 		// is refused however short the reason is, since a question in a message is one nobody can
 		// answer, so the refusal names the block as the cause and where the question belongs
 		// rather than asking for a shorter reason.
-		if dispatchbody.IsDecisionBlock(over) {
+		if over.DecisionBlock() {
 			s.writeFailure(w, r, http.StatusBadRequest, "CLOSE_REASON_DECISION_BLOCK",
 				fmt.Sprintf("the reason holds an ask block, and the close posts the reason on the issue as a message, where nobody can answer one: %s; the close was not applied, so close again with a reason that states the decision rather than asking for it", over))
 			return

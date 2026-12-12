@@ -902,8 +902,8 @@ func TestProductionOnlyWaitIsVisibleAndReconciled(t *testing.T) {
 			t.Fatalf("the stored wait = %+v, want the production check alone, not_run, at generation %d and %s", stored, waitGeneration, waitRootMerge)
 		}
 		document, err := record.CloseWaitDocument(rig.issue(waitRoot))
-		if err != nil || !strings.Contains(document, waitRootMerge) || !strings.Contains(document, "not_run") {
-			t.Fatalf("close-wait.md = %q, %v; want it to name the production check's merge and not_run", document, err)
+		if err != nil || !strings.Contains(document.PlainText(), waitRootMerge) || !strings.Contains(document.PlainText(), "not_run") {
+			t.Fatalf("close-wait.md reads %q, %v; want it to name the production check's merge and not_run", document.PlainText(), err)
 		}
 		rig.fact(intake.ControllerTick{})
 		told := noticesOfKind(t, rig.pool, waitRoot, "close-wait-standing")

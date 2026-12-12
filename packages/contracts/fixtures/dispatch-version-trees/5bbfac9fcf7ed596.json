@@ -1,0 +1,27 @@
+{
+  "markdown": "# R\n\nDelivers: dispatch://LEGION-150/spec#b-p2@v3, the whole of P2.\n",
+  "markdown_tree": {
+    "type": "doc",
+    "content": [
+      {
+        "type": "heading",
+        "content": [
+          {
+            "type": "text",
+            "text": "R"
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "Delivers: dispatch://LEGION-150/spec#b-p2@v3, the whole of P2."
+          }
+        ]
+      }
+    ]
+  },
+  "typed_blocks": []
+}

@@ -1,0 +1,43 @@
+{
+  "markdown": ":::requirement{#r1}\n**R1.** The first requirement.\n:::\n",
+  "markdown_tree": {
+    "type": "doc",
+    "content": [
+      {
+        "type": "requirement",
+        "attrs": {
+          "blockId": "r1"
+        },
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "R1.",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": " The first requirement."
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "typed_blocks": [
+    {
+      "id": "r1",
+      "type": "requirement"
+    }
+  ]
+}

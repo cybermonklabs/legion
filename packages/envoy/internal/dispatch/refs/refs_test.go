@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/blockaddr"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -165,7 +166,7 @@ func TestReplaceWritesRefKeysAndSkipsExternalURLs(t *testing.T) {
 // The target id the grammar bounds is the one an edge stores, and every key holding it fits: a
 // block reference whose target is at text.MaxTargetBytes, an issue's document's or a
 // project's, is written to refs from a comment, and to block_refs from a block whose id is
-// text.MaxBlockIDBytes long, the widest key either table has, each to_id exactly the bound. The
+// blockaddr.MaxBlockIDBytes long, the widest key either table has, each to_id exactly the bound. The
 // slug and the citing block's id are incompressible, so no index holds them by compressing them.
 func TestABlockTargetAtTheGrammarsBoundIsStoredWhole(t *testing.T) {
 	t.Parallel()
@@ -200,10 +201,10 @@ func TestABlockTargetAtTheGrammarsBoundIsStoredWhole(t *testing.T) {
 			}
 			createReferenceProject(t, tx, "ACME")
 			citer, _ := createReferenceArtifact(t, tx, "", "ACME", "citer")
-			citingBlock := random(t, text.MaxBlockIDBytes)
+			citingBlock := random(t, blockaddr.MaxBlockIDBytes)
 			blocks := []model.ArtifactBlock{{ID: citingBlock, Type: "paragraph", From: 0, To: len(markdown)}}
 			if _, _, _, err := IndexBlocks(ctx, tx, citer, 1, time.Now(), markdown, blocks, located, nil, text.Origins{}, TypedFacts{}); err != nil {
-				t.Fatalf("write the reference at the bound from a block of %d bytes: %v", text.MaxBlockIDBytes, err)
+				t.Fatalf("write the reference at the bound from a block of %d bytes: %v", blockaddr.MaxBlockIDBytes, err)
 			}
 			var fromComment, fromBlock int
 			if err := tx.QueryRow(ctx, `select length(to_id) from refs where to_kind = 'block'`).Scan(&fromComment); err != nil || fromComment != text.MaxTargetBytes {
@@ -221,7 +222,7 @@ func TestABlockTargetAtTheGrammarsBoundIsStoredWhole(t *testing.T) {
 // upload under a long session id, an ask's, a comment's and a message's id and a component's, all
 // at the bound, are written to refs from a document (`artifact`, the widest source kind, under its
 // uuid) beside the widest target kind, `component`, and to block_refs from a block whose id is
-// text.MaxBlockIDBytes long. Each run is incompressible, so no index holds it by compressing it.
+// blockaddr.MaxBlockIDBytes long. Each run is incompressible, so no index holds it by compressing it.
 func TestEveryTargetAtTheGrammarsBoundIsStoredWhole(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -280,10 +281,10 @@ func TestEveryTargetAtTheGrammarsBoundIsStoredWhole(t *testing.T) {
 	if _, err := replaceRefs(ctx, tx, "artifact", citer, mustExtract(t, markdown, text.NewOrigins(server)), nil, true); err != nil {
 		t.Fatalf("write the references at the bound from a document: %v", err)
 	}
-	citingBlock := random(t, text.MaxBlockIDBytes)
+	citingBlock := random(t, blockaddr.MaxBlockIDBytes)
 	blocks := []model.ArtifactBlock{{ID: citingBlock, Type: "paragraph", From: 0, To: len(markdown)}}
 	if _, _, _, err := IndexBlocks(ctx, tx, citer, 1, time.Now(), markdown, blocks, located, nil, text.Origins{}, TypedFacts{}); err != nil {
-		t.Fatalf("write the references at the bound from a block of %d bytes: %v", text.MaxBlockIDBytes, err)
+		t.Fatalf("write the references at the bound from a block of %d bytes: %v", blockaddr.MaxBlockIDBytes, err)
 	}
 	for _, table := range []string{"refs", "block_refs"} {
 		var count, shortest, longest int

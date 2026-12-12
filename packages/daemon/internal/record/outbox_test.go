@@ -1537,15 +1537,12 @@ func TestGatedStepsPublishAtBoot(t *testing.T) {
 	}
 }
 
-// LongestPost is what a caller checks before a message is recorded, and Posted is what the runner
-// posts, so no row's post may pass a bound the text its caller checked clears: the post of the
-// smallest row id and of the largest are the same text but for the marker's digits, and the
-// marker of math.MaxInt64 is the longest there is. Each body here stands on a bound — the body
-// one block or one unit longer makes a post Dispatch refuses, which the case asserts — so a post
-// of some row that measured above LongestPost is refused below rather than passing unnoticed.
-// The shapes are the ones where the marker changes the measure: a body ending in a paragraph,
-// where the marker is a block of its own, and one ending in an open code fence, where it is code
-// inside the last block.
+// LongestPost is what a caller sends to Dispatch to check before a message is recorded, and
+// Posted is what the runner posts. Each row's post is the same body followed by the same HTML
+// comment, with only its decimal row id shorter than math.MaxInt64's: no Markdown syntax or
+// marker byte changes, so no row's post measures above the text its caller checked. The server's
+// body-check route tests hold the accepted and refused bounds for these shapes: a last paragraph
+// beside the marker and an open code fence holding it.
 func TestNoRowsPostMeasuresAboveLongestPost(t *testing.T) {
 	// The blank line and the longest marker LongestPost puts after a body, which the fenced body
 	// below leaves room for inside its last block.
@@ -1563,15 +1560,14 @@ func TestNoRowsPostMeasuresAboveLongestPost(t *testing.T) {
 			fence + strings.Repeat("y", dispatchbody.BlockUnits-len("```\n")-marker+1)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if over := dispatchbody.Check(LongestPost(tc.body)); over != nil {
-				t.Fatalf("the longest post of this body = %v, want one Dispatch takes", over)
-			}
-			if dispatchbody.Check(LongestPost(tc.longer)) == nil {
-				t.Fatalf("the longest post of this body one block or one unit longer is taken too, so the body is not on the bound and no post below could measure above it")
+			longest := LongestPost(tc.body)
+			if len(LongestPost(tc.longer)) <= len(longest) {
+				t.Fatalf("the longer control is no longer than this body's longest post")
 			}
 			for _, id := range []int64{1, 9, 10, 99, 100, 1_000_000, math.MaxInt64 - 1, math.MaxInt64} {
-				if over := dispatchbody.Check((MessagePost{Body: tc.body}).Posted(id)); over != nil {
-					t.Errorf("the post of row %d = %v while the text its caller checked passes, so a body checked here is refused at the post", id, over)
+				post := (MessagePost{Body: tc.body}).Posted(id)
+				if !strings.HasPrefix(post, tc.body) || len(post) > len(longest) {
+					t.Errorf("the post of row %d has %d bytes, want the same body and no more than the checked post's %d", id, len(post), len(longest))
 				}
 			}
 		})

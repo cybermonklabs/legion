@@ -178,8 +178,8 @@ func TestSlotKeptFromApprovalToMerge(t *testing.T) {
 		// The engine alone applies the move back, so the reading after it is of the start the
 		// transition wrote, before any admission pass could grant the issue a slot.
 		by, generation, entry := rootArchitectsRead(t, pool, sentBack)
-		accepted(t, pool, "sent-back", intake.BackwardMove{Issue: sentBack, Requester: claim.RoleArchitect,
-			To: phase.Implementing, Reason: "the change needs work the acceptance found", By: by, Generation: generation, Entry: entry},
+		accepted(t, pool, "sent-back", checkedMove(t, pool, intake.BackwardMove{Issue: sentBack, Requester: claim.RoleArchitect,
+			To: phase.Implementing, Reason: "the change needs work the acceptance found", By: by, Generation: generation, Entry: entry}),
 			admission.engine)
 		standsIn(t, pool, sentBack, phase.Implementing, "the architect sent the work back to implementing")
 		assertSlots(t, pool, kept)
@@ -369,7 +369,7 @@ func sendBackKeptWork(t *testing.T, pool *pgxpool.Pool, admission *Admission, ke
 	t.Helper()
 	role := phase.RoleFor(from)
 	entry := spPhaseRow(t, pool, key, role).Entry
-	accepted(t, pool, "sent-back-"+key, intake.BackwardMove{Issue: key, Requester: role,
-		To: phase.Implementing, Reason: "the change needs another implementation pass", PhaseEntry: entry}, admission.engine)
+	accepted(t, pool, "sent-back-"+key, checkedMove(t, pool, intake.BackwardMove{Issue: key, Requester: role,
+		To: phase.Implementing, Reason: "the change needs another implementation pass", PhaseEntry: entry}), admission.engine)
 	standsIn(t, pool, key, phase.Implementing, "the worker sent the task back to implementing")
 }

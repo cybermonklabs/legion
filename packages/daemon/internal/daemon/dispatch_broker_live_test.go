@@ -81,6 +81,7 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/dispatchbody"
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/cipher"
@@ -1945,7 +1946,13 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	call("Artifacts", true, func() error { _, err := client.Artifacts(ctx, issueKey); return err })
 	call("Ask", true, func() error { _, err := client.Ask(ctx, refs.ask); return err })
 	call("Reviews", true, func() error { _, err := client.Reviews(ctx, refs.document); return err })
-	call("DocumentVersion", true, func() error { _, err := client.DocumentVersion(ctx, refs.edited, 2); return err })
+	call("DocumentBlocks", true, func() error { _, err := client.DocumentBlocks(ctx, refs.edited, 2); return err })
+	call("CheckBody", true, func() error { _, err := client.CheckBody(ctx, "A body the broker's read reaches."); return err })
+	call("WriteMarkdown", true, func() error {
+		_, err := client.WriteMarkdown(ctx, dispatchbody.Node{Type: "doc", Content: []dispatchbody.Node{
+			{Type: "paragraph", Content: []dispatchbody.Node{{Type: "text", Text: "A tree the broker's read reaches."}}}}})
+		return err
+	})
 	call("EventsAfter", true, func() error { _, err := client.EventsAfter(ctx, issueKey, 0); return err })
 	call("IssueEvent", true, func() error {
 		events, err := client.EventsAfter(ctx, issueKey, 0)

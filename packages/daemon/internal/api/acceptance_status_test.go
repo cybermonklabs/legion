@@ -41,6 +41,8 @@ type acceptanceJudge struct {
 	asked     []string
 	judged    []bool
 	facts     []intake.Fact
+	// backwardText is the post a backward move makes, as the workflow composes it.
+	backwardText string
 }
 
 func (j *acceptanceJudge) judge(tx pgx.Tx, act, issue string, fact intake.Fact) *intake.Refusal {
@@ -56,6 +58,12 @@ func (j *acceptanceJudge) SignOffRefusal(_ context.Context, tx pgx.Tx, fact inta
 
 func (j *acceptanceJudge) CloseRootRefusal(_ context.Context, tx pgx.Tx, fact intake.CloseRoot) (*intake.Refusal, error) {
 	return j.judge(tx, "close_root", fact.Issue, fact), j.err
+}
+
+// BackwardReasonText answers backwardText, "" for a judge that stands for a workflow which
+// composes no post for the move.
+func (j *acceptanceJudge) BackwardReasonText(context.Context, pgx.Tx, intake.BackwardMove) (string, error) {
+	return j.backwardText, j.err
 }
 
 // newAcceptanceHarness is newArchitectHarness with judge as the workflow's judgement of sign_off
@@ -905,6 +913,8 @@ func TestACloseRootRefusedByTheParentStatusRuleNamesTheChildrenThatHoldIt(t *tes
 			w.Header().Set(dispatch.IdempotencyKeyHeader, key)
 		}
 		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/body-checks":
+			_, _ = w.Write([]byte(`{}`))
 		// The daemon reads one issue through its row (dispatch.Client.IssueRow).
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/LEGION-208" && r.URL.RawQuery == "exclude=artifacts":
 			_, _ = w.Write([]byte(`{"key":"LEGION-208","title":"LEGION-208","status":"todo","last_seq":7}`))

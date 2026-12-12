@@ -272,7 +272,7 @@ func TestAConflictRoundIsExcusedOnlyWhileItsMergeRequestIsOpen(t *testing.T) {
 				t.Fatalf("the reads, the technical review and the merge request counted %d rounds, want none: none of them moves the issue", rounds)
 			}
 			if tc.clearing != nil {
-				applyRefusingNothing(t, pool, engine, tc.clearing)
+				applyRefusingNothing(t, pool, engine, checkedFact(t, pool, tc.clearing))
 			}
 			if got := recordedHead(t, pool); got != tc.head {
 				t.Fatalf("the recorded head is %q, want %q", got, tc.head)

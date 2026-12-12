@@ -595,7 +595,7 @@ func pwHoldsMove(t *testing.T, move pwMove) {
 		move.seed(t, pool)
 	}
 
-	pwApplied(t, pool, admission, move.source, "move", move.fact)
+	pwApplied(t, pool, admission, move.source, "move", checkedFact(t, pool, move.fact))
 
 	pwHeld(t, pool, spParent, move.start, move.cause, spChild+" (todo)")
 	notice := pwNotice(t, pool, move.from, move.start, move.cause, spChild+" (todo)")
@@ -693,7 +693,7 @@ func pwPaths(t *testing.T) []pwPath {
 				return admission
 			},
 			move: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-				pwApplied(t, pool, admission, move.source, "move", move.fact)
+				pwApplied(t, pool, admission, move.source, "move", checkedFact(t, pool, move.fact))
 			}})
 	}
 	return append(paths,
@@ -1930,8 +1930,8 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		pwPullRequest(t, pool, spParent, record.PullRequestOpen)
 		seedMirrorChild(t, pool, spChild, "backlog", spParent)
 
-		pwApplied(t, pool, admission, "api", "back", intake.BackwardMove{Issue: spParent, Requester: claim.RoleImplementer,
-			To: phase.Implementing, Reason: pwBackFromRetro})
+		pwApplied(t, pool, admission, "api", "back", checkedMove(t, pool, intake.BackwardMove{Issue: spParent, Requester: claim.RoleImplementer,
+			To: phase.Implementing, Reason: pwBackFromRetro}))
 
 		if got := issue(t, pool, spParent); got.Phase != phase.Implementing || got.ChildrenWait != nil {
 			t.Fatalf("the parent = phase %s, held start %+v; want implementing, nothing held", got.Phase, got.ChildrenWait)
@@ -1957,8 +1957,8 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		spSeedParent(t, pool, spParent, phase.Retro, false, nil)
 		pwPullRequest(t, pool, spParent, record.PullRequestOpen)
 		seedMirrorChild(t, pool, spChild, "backlog", spParent)
-		pwApplied(t, pool, admission, "api", "back", intake.BackwardMove{Issue: spParent, Requester: claim.RoleImplementer,
-			To: phase.Implementing, Reason: pwBackFromRetro})
+		pwApplied(t, pool, admission, "api", "back", checkedMove(t, pool, intake.BackwardMove{Issue: spParent, Requester: claim.RoleImplementer,
+			To: phase.Implementing, Reason: pwBackFromRetro}))
 		if row := spPhaseRow(t, pool, spParent, claim.RoleImplementer); row.EntryFrom != phase.Retro || !row.EntryMovedBack {
 			t.Fatalf("the implementer's phases row = %+v, want its entry raised by the move back out of retro", row)
 		}
@@ -1989,8 +1989,8 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		spSeedParent(t, pool, spParent, phase.Retro, false, nil)
 		pwPullRequest(t, pool, spParent, record.PullRequestOpen)
 		seedMirrorChild(t, pool, spChild, "backlog", spParent)
-		pwApplied(t, pool, admission, "api", "back", intake.BackwardMove{Issue: spParent, Requester: claim.RoleImplementer,
-			To: phase.Implementing, Reason: pwBackFromRetro})
+		pwApplied(t, pool, admission, "api", "back", checkedMove(t, pool, intake.BackwardMove{Issue: spParent, Requester: claim.RoleImplementer,
+			To: phase.Implementing, Reason: pwBackFromRetro}))
 		runStart(t, pool, spParent)
 		pwApplied(t, pool, admission, "supervisor", "failed", intake.ClaimFailed{Issue: spParent, Role: claim.RoleImplementer,
 			Reason: "the launch budget ran out"})

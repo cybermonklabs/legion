@@ -46,8 +46,8 @@ func TestAPullRequestOfTheSetHoldsTheClose(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const line = "\n## Pull requests\n\n- acme/gadgets#8 (open), since 2026-12-05 09:00:00 UTC\n"
-	if !strings.Contains(doc, line) || strings.Contains(doc, "Nothing holds the close now.") {
-		t.Fatalf("close-wait.md of ACME-1 is %q, want it to hold %q", doc, line)
+	const lines = "Pull requests\nacme/gadgets#8 (open), since 2026-12-05 09:00:00 UTC\n"
+	if text := doc.PlainText(); !strings.Contains(text, lines) || strings.Contains(text, "Nothing holds the close now.") {
+		t.Fatalf("close-wait.md of ACME-1 reads %q, want it to hold %q", text, lines)
 	}
 }

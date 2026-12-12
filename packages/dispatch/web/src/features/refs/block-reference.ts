@@ -105,7 +105,7 @@ export function parseBlockReference(
 
 /** The `#b-` fragment every link to a block of a document, an ask, a comment or a message
  *  carries: the id as `encodeBlockId` writes it, the one encoding the server's
- *  `text.EncodeBlockID` shares. */
+ *  `blockaddr.EncodeBlockID` shares. */
 export function blockFragment(blockId: string): string {
   return `#b-${encodeBlockId(blockId)}`;
 }

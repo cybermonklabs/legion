@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/blockaddr"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -15,7 +16,7 @@ import (
 // A search hit for an ask a document's typed block holds links the block only while the block is
 // a node of the reference graph, since an agent opens the hit with `dispatch read`, which reads
 // the href's `#b-` fragment as the block's node. An ask whose block id is past
-// text.MaxBlockIDBytes (stored, never a node) or whose block a later edit removed links the ask
+// blockaddr.MaxBlockIDBytes (stored, never a node) or whose block a later edit removed links the ask
 // itself (`?ask=`), as a document ask with no block does. Each href names the reference the
 // agent client's reader of a dashboard URL names - text.ParseRef, held to the same shared href
 // table as the client's dispatchRefFromUrl - and the graph reads that reference. Every list a
@@ -119,7 +120,7 @@ func TestSearchLinksAnAskBlockOnlyWhileTheBlockIsANode(t *testing.T) {
 	want := func(index int) (string, string) {
 		ask := asks[index]
 		if ask.node {
-			return "/issues/" + issue.Key + "/spec#b-" + text.EncodeBlockID(ask.block), "dispatch://" + issue.Key + "/spec#b-" + text.EncodeBlockID(ask.block)
+			return "/issues/" + issue.Key + "/spec#b-" + blockaddr.EncodeBlockID(ask.block), "dispatch://" + issue.Key + "/spec#b-" + blockaddr.EncodeBlockID(ask.block)
 		}
 		return "/issues/" + issue.Key + "/spec?ask=" + ask.id, "dispatch://" + issue.Key + "/ask/" + ask.id
 	}

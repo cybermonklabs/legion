@@ -226,8 +226,8 @@ func TestAChildsNextPhaseStartRestartsItsFailedArchitect(t *testing.T) {
 		if got := architectStartsOf(t, pool, reviveChild); len(got) != 1 {
 			t.Fatalf("the child's architect starts after the planner's completion = %#v; want one", got)
 		}
-		if result := applyFacts(t, pool, engine)("moved-back", intake.BackwardMove{Issue: reviveChild, Requester: claim.RoleImplementer,
-			To: phase.Planning, Reason: "the plan leaves out the migration"}); result.Refusal != nil {
+		if result := applyFacts(t, pool, engine)("moved-back", checkedMove(t, pool, intake.BackwardMove{Issue: reviveChild, Requester: claim.RoleImplementer,
+			To: phase.Planning, Reason: "the plan leaves out the migration"})); result.Refusal != nil {
 			t.Fatalf("the implementer's move back = %+v, want it applied", result.Refusal)
 		}
 		if got := phaseOf(t, pool, reviveChild); got != phase.Planning {

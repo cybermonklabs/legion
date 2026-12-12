@@ -1149,31 +1149,15 @@ func decodeReviews(artifactID string, response []reviewResponse) ([]Review, erro
 	return reviews, nil
 }
 
-// DocumentVersion reads GET /api/v1/artifacts/{id}/versions/{number} and returns the markdown that
-// version of the document holds, as Dispatch stored it. A version the document does not have is
-// Dispatch's 404 (Missing). It reads a document's version alone (Artifact.Document): a stored
-// file's version answers ErrStoredFile, never an empty document.
-func (c *HTTPClient) DocumentVersion(ctx context.Context, artifactID string, version int) (string, error) {
-	var response struct {
-		Markdown *string `json:"markdown"`
-	}
-	if err := c.request(ctx, http.MethodGet, "/api/v1/artifacts/"+url.PathEscape(artifactID)+"/versions/"+strconv.Itoa(version), nil, &response); err != nil {
-		return "", err
-	}
-	if response.Markdown == nil {
-		return "", fmt.Errorf("Dispatch artifact %q version %d answered no markdown: it is no document", artifactID, version)
-	}
-	return *response.Markdown, nil
-}
-
 // PlanDocument reads one version of a document with its typed blocks: GET
 // /api/v1/artifacts/{id}/versions/{version}?blocks=true, whose blocks Dispatch reads from that
 // version's own text, then GET /api/v1/artifacts/{id} for the issue carrying it. Each block's
-// text is its body, cut from the markdown of the same answer at the block's byte range, without
-// its opening line and its closing fence. A Dispatch that answers no blocks key predates that read
-// and gives ErrNoBlocks. An answer for another version, or a block whose range is not a fenced
-// block of its markdown, is an error naming it; a refusal of Dispatch's passes through (Missing).
-// A stored file's version answers ErrStoredFile, never a plan with no blocks.
+// text is its content as Dispatch's parser read it, the markdown of the same answer between the
+// block's content_from and content_to, so the daemon reads no opening line or fence itself. A
+// Dispatch that answers no blocks key predates that read and gives ErrNoBlocks, and one that
+// answers a block without its content range gives ErrNoBlockContent. An answer for another
+// version, or a range outside its markdown, is an error naming it; a refusal of Dispatch's passes
+// through (Missing). A stored file's version answers ErrStoredFile, never a plan with no blocks.
 func (c *HTTPClient) PlanDocument(ctx context.Context, artifactID string, version int) (DocumentVersion, error) {
 	if version < 1 {
 		return DocumentVersion{}, fmt.Errorf("read Dispatch document %s at version %d: a version is 1 or more", artifactID, version)
@@ -1191,20 +1175,18 @@ func (c *HTTPClient) PlanDocument(ctx context.Context, artifactID string, versio
 	}
 	document := DocumentVersion{ArtifactID: artifactID, Version: version, Blocks: make([]DocumentBlock, 0, len(*response.Blocks))}
 	for _, block := range *response.Blocks {
-		if block.From < 0 || block.To < block.From || block.To > len(response.Markdown) {
-			return DocumentVersion{}, fmt.Errorf("read Dispatch document %s at version %d: block %s spans %d to %d of %d bytes", artifactID, version, block.ID, block.From, block.To, len(response.Markdown))
+		if block.ContentFrom == nil || block.ContentTo == nil {
+			return DocumentVersion{}, fmt.Errorf("read Dispatch document %s at version %d: block %s: %w", artifactID, version, block.ID, ErrNoBlockContent)
 		}
-		rendering := response.Markdown[block.From:block.To]
-		_, rest, opened := strings.Cut(rendering, "\n")
-		closing := strings.LastIndexByte(rest, '\n')
-		if !opened || closing < 0 {
-			return DocumentVersion{}, fmt.Errorf("read Dispatch document %s at version %d: block %s is %q, not a fenced block", artifactID, version, block.ID, rendering)
+		from, to := *block.ContentFrom, *block.ContentTo
+		if from < 0 || to < from || to > len(response.Markdown) {
+			return DocumentVersion{}, fmt.Errorf("read Dispatch document %s at version %d: block %s holds content from %d to %d of %d bytes", artifactID, version, block.ID, from, to, len(response.Markdown))
 		}
 		attributes := make(map[string]string, len(block.Attributes))
 		for _, attribute := range block.Attributes {
 			attributes[attribute.Name] = string(attribute.Value)
 		}
-		document.Blocks = append(document.Blocks, DocumentBlock{ID: block.ID, Type: block.Type, Attributes: attributes, Text: rest[:closing]})
+		document.Blocks = append(document.Blocks, DocumentBlock{ID: block.ID, Type: block.Type, Attributes: attributes, Text: response.Markdown[from:to]})
 	}
 	// The artifact read is decoded for its issue key alone, so no shape of its approval fails a
 	// plan read: the plan reads no approval.
@@ -1362,6 +1344,10 @@ func (c *HTTPClient) callKeyed(ctx context.Context, method, path, key string, bo
 
 // callThrough is callKeyed sent through client, one of the HTTPClient's own.
 func (c *HTTPClient) callThrough(ctx context.Context, client *http.Client, method, path, key string, body any, decoded bool) ([]byte, error) {
+	return c.callWithTrees(ctx, client, method, path, key, body, decoded, false)
+}
+
+func (c *HTTPClient) callWithTrees(ctx context.Context, client *http.Client, method, path, key string, body any, decoded, trees bool) ([]byte, error) {
 	bounded, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 
@@ -1380,6 +1366,9 @@ func (c *HTTPClient) callThrough(ctx context.Context, client *http.Client, metho
 	}
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("User-Agent", c.userAgent)
+	if trees {
+		request.Header.Set("Dispatch-Trees", "1")
+	}
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
@@ -1423,8 +1412,8 @@ func (c *HTTPClient) callThrough(ctx context.Context, client *http.Client, metho
 // ErrStoredFile is a read of Dispatch's JSON that Dispatch answered with a stored file's bytes: a
 // 2xx whose Content-Disposition names an attachment (callKeyed). Dispatch serves every version of a
 // file or an image that way, whatever its type, and so each version a document keeps from the file
-// it was before a Markdown upload under its name made it one. DocumentVersion and PlanDocument
-// answer it for such a version, never an empty document or a plan with no blocks. Reading the
+// it was before a Markdown upload under its name made it one. DocumentBlocks and PlanDocument
+// answer it for such a version, never a document with no blocks or a plan with no blocks. Reading the
 // version again answers it again: only a version written as Markdown holds a document's text.
 var ErrStoredFile = errors.New("the answer is a stored file's bytes (Content-Disposition: attachment), not Dispatch's JSON")
 

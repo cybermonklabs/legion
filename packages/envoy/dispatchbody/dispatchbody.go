@@ -1,27 +1,14 @@
-// Package dispatchbody answers whether Dispatch would refuse a body, for a caller outside this
-// module. A caller that must know before it writes anything — one whose post is recorded first
-// and sent later, where a refusal costs the text rather than the call — asks here and refuses
-// its own caller with Dispatch's own answer, which that caller can act on: by sending a shorter
-// text, or by taking out the ask block the text holds.
-//
-// The answer is the server's own. Check splits the body with the splitter behind every Dispatch
-// route that takes one (internal/dispatch/itemblocks) and returns its refusal unchanged, so a
-// caller refuses exactly what Dispatch refuses rather than approximating it with a reader of its
-// own. NulInJSON is the walk Dispatch's input layer reads every JSON request body with for a
-// U+0000, so a caller that stores a body's strings in PostgreSQL finds
-// the string Dispatch would refuse, by the same reading. That splitter and that walk are internal
-// packages, unreachable from another module; this package is the one public door onto them, which
-// is why it exists at all.
+// Package dispatchbody holds the body facts a caller outside this module needs without reading
+// Markdown: Dispatch's published bounds, its block-id rule, its U+0000 JSON walk, its line-ending
+// normalization and the tree shape its serializer route takes. A caller asks Dispatch's
+// body-check and markdown-write routes for every answer that needs the Markdown engine.
 package dispatchbody
 
 import (
-	"errors"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/blockaddr"
 	"github.com/sjawhar/envoy/internal/dispatch/text/nuljson"
 )
 
@@ -35,45 +22,21 @@ func NulInJSON(data []byte) (place, value string, found bool) {
 	return nuljson.NulInJSON("", data)
 }
 
-// Check answers the first rule Dispatch holds body to that it breaks, or nil when it breaks
-// none: an *itemblocks.CountExceeded for a body of more blocks than ItemBlocks, else an
-// *itemblocks.CapExceeded naming the first block over BlockUnits, else an
-// *itemblocks.DecisionBlock naming the first block that holds an ask block, which
-// IsDecisionBlock reads the answer apart by. The refusal is the server's, wording and all, over
-// the field name "body", which is what the server's own body routes pass, so a caller's refusal
-// of a text reads exactly as Dispatch's refusal of it would.
-func Check(body string) error {
-	return itemblocks.Check("body", body)
-}
-
-// IsDecisionBlock says whether err, an error Check answered, is the refusal of a body for the
-// ask block it holds — an `:::ask` block, which the reader draws a decision card for and
-// nobody can answer where it stands — rather than the refusal of one for a bound it passes. A
-// caller outside this module cannot name that refusal's type, since it belongs to an internal
-// package (*itemblocks.DecisionBlock), so it asks here instead; the answer is errors.As over
-// Check's own error, so a refusal another error wraps is still read for what it is. A nil error
-// is no refusal at all, and reads false.
-func IsDecisionBlock(err error) bool {
-	var decision *itemblocks.DecisionBlock
-	return errors.As(err, &decision)
-}
-
 // BlockUnits is the longest one block of a body may be, in UTF-16 code units as Dispatch counts
 // them, and ItemBlocks the most blocks one body may hold. They are here for a caller that must
 // build a text at the bound rather than ask about one it already holds. Nothing here checks a
-// body against them: the server enforces both itself on every route that takes a body, and Check
-// reads them through the server's own splitter.
+// body against them: the server enforces both itself on every route that takes a body.
 const (
 	BlockUnits = contracts.DispatchBlockUnits
 	ItemBlocks = contracts.DispatchItemBlocks
 )
 
 // MaxBlockIDBytes is the most bytes a typed block's id holds, Dispatch's own bound
-// (internal/dispatch/text), whose twin is MAX_BLOCK_ID_BYTES in @legion/contracts. A caller that
+// (internal/dispatch/blockaddr), whose twin is MAX_BLOCK_ID_BYTES in @legion/contracts. A caller that
 // takes a block id of a document from an agent holds it to this and to BlockIDHoldsControl, and to
 // nothing narrower: an id may hold any character that is not a control character, `q:1`,
 // `décision` and `a b` among them.
-const MaxBlockIDBytes = text.MaxBlockIDBytes
+const MaxBlockIDBytes = blockaddr.MaxBlockIDBytes
 
 // BlockIDHoldsControl reports whether id holds a character Dispatch's parser would not keep in a
 // typed block's id: a control character, which is every rune below U+0020, U+007F, and the C1
@@ -83,11 +46,14 @@ func BlockIDHoldsControl(id string) bool {
 	return strings.ContainsFunc(id, func(r rune) bool { return r < 0x20 || r >= 0x7f && r <= 0x9f })
 }
 
-// LineFeeds is body with each CRLF and each lone CR a line feed, the normalisation Dispatch's
-// parser makes of every upload (internal/dispatch/pmdoc). A caller that writes an agent's text
-// into a markdown document normalises it with this before it indents or quotes the lines, since
-// Dispatch would otherwise turn a CR inside a line into a line break of its own and set that part
-// of the text at the start of a line.
+// LineFeeds is body with each CRLF and each lone CR a line feed, the normalization Dispatch makes
+// of caller text before it reads it (pmdoc.LineFeeds, which the package's test holds this to). A
+// caller normalises an agent's text with this before it builds a document tree around its lines.
 func LineFeeds(body string) string {
-	return pmdoc.LineFeeds(body)
+	if !strings.Contains(body, "\r") {
+		return body
+	}
+	return lineEndings.Replace(body)
 }
+
+var lineEndings = strings.NewReplacer("\r\n", "\n", "\r", "\n")

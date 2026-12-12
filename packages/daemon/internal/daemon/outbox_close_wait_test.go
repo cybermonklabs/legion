@@ -146,7 +146,7 @@ func TestTheCloseWaitDocumentIsWrittenOverItsToken(t *testing.T) {
 		if err != nil {
 			t.Fatalf("render the stored wait: %v", err)
 		}
-		return content
+		return content.PlainText()
 	}
 	if render(first) == render(second) || render(second) == render(third) {
 		t.Fatal("two stored waits render one document, so this test cannot tell which wait a row wrote")

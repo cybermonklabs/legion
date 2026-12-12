@@ -502,8 +502,8 @@ func TestABackwardMoveStartsTheImplementerWhileTheTesterIsStillInItsTurn(t *test
 		return count
 	}
 
-	if result, err := intake.ApplyFact(ctx, pool, "api", "move-back", intake.BackwardMove{Issue: issue.Key, Requester: claim.RoleTester,
-		To: phase.Implementing, Reason: reason}, engine); err != nil || result.Refusal != nil {
+	if result, err := intake.ApplyFact(ctx, pool, "api", "move-back", checkedMove(t, pool, intake.BackwardMove{Issue: issue.Key, Requester: claim.RoleTester,
+		To: phase.Implementing, Reason: reason}), engine); err != nil || result.Refusal != nil {
 		t.Fatalf("apply the tester's move back = %+v, %v", result, err)
 	}
 	run("the send-back's effects")
@@ -896,7 +896,7 @@ func TestASameRoleBackwardMoveNeverStopsTheWorkerInItsNewPhase(t *testing.T) {
 
 	// It asks to go back to implementing while the runtime cannot stop its pane.
 	rt.FailSuspend(errors.New("the pane did not stop"))
-	if _, err := intake.ApplyFact(ctx, pool, "api", "retro-back", intake.BackwardMove{Issue: issue.Key, Requester: claim.RoleImplementer, To: phase.Implementing, Reason: "rework"}, engine); err != nil {
+	if _, err := intake.ApplyFact(ctx, pool, "api", "retro-back", checkedMove(t, pool, intake.BackwardMove{Issue: issue.Key, Requester: claim.RoleImplementer, To: phase.Implementing, Reason: "rework"}), engine); err != nil {
 		t.Fatalf("move back to implementing: %v", err)
 	}
 	run := func() {

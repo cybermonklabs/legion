@@ -214,7 +214,7 @@ func TestADefaultStepThatStartsWhileTheMergeIsOpenIsHeldOnlyOutsideARound(t *tes
 			pool := seedConflictIssue(t, tc.from, PhaseStatus(tc.from), settledGreen("lint"))
 			confirmsConflict(t, pool, requiresCurrent)
 			legacyRoundAsk(t, pool, conflictConfirmWait, why)
-			applyRefusingNothing(t, pool, readsAfter(2*time.Minute), tc.start)
+			applyRefusingNothing(t, pool, readsAfter(2*time.Minute), checkedFact(t, pool, tc.start))
 			if got := issuePhase(t, pool); got != tc.to {
 				t.Fatalf("after the start the issue is in %s, want %s", got, tc.to)
 			}

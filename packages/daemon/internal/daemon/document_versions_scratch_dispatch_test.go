@@ -115,16 +115,16 @@ func TestTheDaemonReadsNoVersionThatStoresNoMarkdownAsEmptyAgainstScratchDispatc
 		{what: "the file saved as JSON", artifact: jsonPlan},
 		{what: "the file saved as text", artifact: textPlan},
 	} {
-		if markdown, err := client.DocumentVersion(ctx, stored.artifact, 1); !errors.Is(err, dispatch.ErrStoredFile) {
-			t.Errorf("DocumentVersion of version 1, %s = %q, %v; want dispatch.ErrStoredFile, never a document", stored.what, markdown, err)
+		if blocks, err := client.DocumentBlocks(ctx, stored.artifact, 1); !errors.Is(err, dispatch.ErrStoredFile) {
+			t.Errorf("DocumentBlocks of version 1, %s = %+v, %v; want dispatch.ErrStoredFile, never a document", stored.what, blocks, err)
 		}
 		if plan, err := client.PlanDocument(ctx, stored.artifact, 1); !errors.Is(err, dispatch.ErrStoredFile) {
 			t.Errorf("PlanDocument of version 1, %s = %+v, %v; want dispatch.ErrStoredFile, never a plan", stored.what, plan, err)
 		}
 	}
 
-	if got, err := client.DocumentVersion(ctx, jsonPlan, 2); err != nil || got != convertedPlanMarkdown {
-		t.Errorf("DocumentVersion of the plan's Markdown version 2 = %q, %v; want %q", got, err, convertedPlanMarkdown)
+	if got, err := client.DocumentBlocks(ctx, jsonPlan, 2); err != nil || len(got) != 1 || got[0].ID != "t1" || got[0].Type != "plan_task" {
+		t.Errorf("DocumentBlocks of the plan's Markdown version 2 = %+v, %v; want its one plan_task t1, read from the tree Dispatch serves", got, err)
 	}
 	plan, err := client.PlanDocument(ctx, jsonPlan, 2)
 	if err != nil || plan.ArtifactID != jsonPlan || plan.IssueKey != jsonIssue || plan.Version != 2 || len(plan.Blocks) != 1 {
@@ -134,19 +134,19 @@ func TestTheDaemonReadsNoVersionThatStoresNoMarkdownAsEmptyAgainstScratchDispatc
 		t.Errorf("the plan's task = %+v; want plan_task t1 whose steps are implementer reviewer, with its body", task)
 	}
 
-	if got, err := client.DocumentVersion(ctx, lostPlan, 2); err != nil || got != "" {
-		t.Errorf("DocumentVersion of the version recorded as \"\" = %q, %v; want \"\"", got, err)
+	if got, err := client.DocumentBlocks(ctx, lostPlan, 2); err != nil || len(got) != 0 {
+		t.Errorf("DocumentBlocks of the version recorded as \"\" = %+v, %v; want no block and no error", got, err)
 	}
 	if plan, err := client.PlanDocument(ctx, lostPlan, 2); err != nil || plan.IssueKey != lostIssue || plan.Version != 2 || len(plan.Blocks) != 0 {
 		t.Errorf("PlanDocument of the version recorded as \"\" = %+v, %v; want version 2 of %s with no blocks", plan, err, lostIssue)
 	}
 
-	_, err = client.DocumentVersion(ctx, lostPlan, 1)
-	requireDispatchRefusal(t, "DocumentVersion of the version that stores nothing", err, http.StatusServiceUnavailable, "FILE_STORE_UNAVAILABLE", 0)
+	_, err = client.DocumentBlocks(ctx, lostPlan, 1)
+	requireDispatchRefusal(t, "DocumentBlocks of the version that stores nothing", err, http.StatusServiceUnavailable, "FILE_STORE_UNAVAILABLE", 0)
 	_, err = client.PlanDocument(ctx, lostPlan, 1)
 	requireDispatchRefusal(t, "PlanDocument of the version that stores nothing", err, http.StatusServiceUnavailable, "FILE_STORE_UNAVAILABLE", 0)
-	if got, err := client.DocumentVersion(ctx, jsonPlan, 9); !dispatch.Missing(err) {
-		t.Errorf("DocumentVersion of a version the plan lacks = %q, %v; want Dispatch's 404", got, err)
+	if got, err := client.DocumentBlocks(ctx, jsonPlan, 9); !dispatch.Missing(err) {
+		t.Errorf("DocumentBlocks of a version the plan lacks = %+v, %v; want Dispatch's 404", got, err)
 	}
 	if got, err := client.PlanDocument(ctx, jsonPlan, 9); !dispatch.Missing(err) {
 		t.Errorf("PlanDocument of a version the plan lacks = %+v, %v; want Dispatch's 404", got, err)

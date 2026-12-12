@@ -63,9 +63,13 @@ func (r *outbox) closeWaitPublish(ctx context.Context, row record.OutboxRow, pay
 		r.log.Warn(closeWaitNoneStored, "row", row.ID, "issue", row.Issue, "generation", payload.Generation)
 		return nil
 	}
-	content, err := record.CloseWaitDocument(*issue)
+	tree, err := record.CloseWaitDocument(*issue)
 	if err != nil {
 		return err
+	}
+	content, err := r.dispatch.WriteMarkdown(ctx, tree)
+	if err != nil {
+		return r.closeWaitFailed(row, fmt.Errorf("write the Markdown of %s of %s: %w", record.CloseWaitDocumentName, row.Issue, err))
 	}
 	var shown record.StoredWait
 	if err := json.Unmarshal(issue.CloseWait, &shown); err != nil {
