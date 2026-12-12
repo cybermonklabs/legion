@@ -2244,6 +2244,42 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 	WriteJSON(w, http.StatusCreated, commentWriteResponse{shapedComment: newShapedComment(reply, wantsDisplayTrees(r)), AskWaitingOn: waitingOn})
 }
 
+func commentReplyRecipientRefusal(actor model.Actor, attempt *model.CommentDelivery, role roleHolderReply) error {
+	if (attempt.SessionID == nil || *attempt.SessionID != actor.ID) && !role.allows(attempt.Target) {
+		return errorf(apicode.ReplyForbidden, replyForbiddenSession)
+	}
+	return nil
+}
+
+func (s *server) commentReplyHolder(r *http.Request, actor model.Actor, input commentReplyInput) (roleHolderReply, error) {
+	if !fitsIntegerColumn(input.Attempt) {
+		return roleHolderReply{}, nil
+	}
+	return s.roleHolderReplyOf(r, actor, r.PathValue("id"), `
+		select m.target, d.session_id
+		from comment_mentions m
+		left join comment_deliveries d on d.comment_id = m.comment_id and d.target = m.target and d.attempt = $3
+		where m.comment_id = $1 and m.target = coalesce($2, m.target)
+		order by m.target
+		limit 1
+	`, input.Target, input.Attempt)
+}
+
+func commentReplyTarget(targets []string, supplied *string) (string, error) {
+	if supplied == nil {
+		if len(targets) != 1 {
+			return "", errorf(apicode.MentionInput, "target is required when a comment has multiple mentions")
+		}
+		return targets[0], nil
+	}
+	for _, target := range targets {
+		if target == *supplied {
+			return target, nil
+		}
+	}
+	return "", errorf(apicode.MentionInput, "target must name one of the comment mentions")
+}
+
 // answeredDelivery is what one answer makes of the attempt it answers: the session that attempt
 // names, the state the row recorded before the answer, and the thing the attempt carried as the
 // store addresses it. itemID is empty for a thing whose delivery this store records no tuple of

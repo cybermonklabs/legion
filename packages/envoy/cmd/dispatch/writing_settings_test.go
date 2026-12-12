@@ -1,16 +1,22 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"maps"
+	"net/http"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const (
@@ -455,5 +461,68 @@ func TestAnAnthropicGroupCallsPlainHTTPOnlyInsideTheCluster(t *testing.T) {
 			rewriteDefineModel+"ENDPOINT="+strconv.Quote(endpoint)+" is http to a host outside the cluster, which would carry Rewrite and Define's model group's key in clear text")
 		refusedWith(t, testModelsEnv(map[string]string{"DISPATCH_TEST_MODELS_ANTHROPIC_ENDPOINT": endpoint}),
 			"DISPATCH_TEST_MODELS_ANTHROPIC_ENDPOINT="+strconv.Quote(endpoint)+" is http to a host outside the cluster")
+	}
+}
+
+// productionWriting is every writing setting production's deployment sets, at its value there,
+// except each model group's key file, which is the stand-in path anthropicGroup uses.
+var productionWriting = map[string]string{
+	"DISPATCH_WRITING_RULES_REFUSAL":         "off",
+	"DISPATCH_WRITING_RULES_EXTRA":           "",
+	"DISPATCH_WORD_RECORDS":                  "on",
+	rewriteDefineModel + "KIND":              "anthropic",
+	rewriteDefineModel + "ENDPOINT":          gatewayEndpoint,
+	rewriteDefineModel + "DEPLOYMENT":        "claude-opus-5-5",
+	rewriteDefineModel + "KEY_FILE":          "/var/run/model-gateway-key/key",
+	rewriteDefineModel + "TOKENS_PER_MINUTE": "200000",
+	recordsModelPrefix + "KIND":              "anthropic",
+	recordsModelPrefix + "ENDPOINT":          gatewayEndpoint,
+	recordsModelPrefix + "DEPLOYMENT":        "claude-sonnet-5-5",
+	recordsModelPrefix + "KEY_FILE":          "/var/run/model-gateway-key/key",
+	recordsModelPrefix + "TOKENS_PER_MINUTE": "200000",
+}
+
+// Production's writing settings boot as main boots them: the written rules refuse nothing and add
+// no rule set, which the settings route tells the CLI; Rewrite and Define are built on their
+// group; and the records job is built on its group from the default first event time.
+func TestProductionsWritingSettingsBoot(t *testing.T) {
+	t.Parallel()
+	boot := resolveWith(t, productionWriting)
+	writing := boot.Writing
+	if writing.WritingRules.Refusal || len(writing.WritingRules.Extra) != 0 || !writing.WordRecords {
+		t.Errorf("refusal %t, extra %v, records %t; want off, none and on", writing.WritingRules.Refusal, writing.WritingRules.Extra, writing.WordRecords)
+	}
+	if want := time.Date(2026, 10, 16, 0, 0, 0, 0, time.UTC); !writing.WordRecordsFrom.Equal(want) {
+		t.Errorf("the records job starts at %s, want %s", writing.WordRecordsFrom, want)
+	}
+	for name, c := range map[string]struct{ got, want modelGroup }{
+		"Rewrite and Define's group": {writing.RewriteDefineModel, modelGroup{Kind: "anthropic", Endpoint: gatewayEndpoint,
+			Deployment: "claude-opus-5-5", KeyFile: "/var/run/model-gateway-key/key", TokensPerMinute: 200000}},
+		"the records group": {writing.WordRecordsModel, modelGroup{Kind: "anthropic", Endpoint: gatewayEndpoint,
+			Deployment: "claude-sonnet-5-5", KeyFile: "/var/run/model-gateway-key/key", TokensPerMinute: 200000}},
+	} {
+		if c.got != c.want {
+			t.Errorf("%s = %+v, want %+v", name, c.got, c.want)
+		}
+	}
+
+	pacer := modelpace.New(modelpace.Config{Quotas: writing.DeploymentQuotas})
+	rewriteDefine, err := newRewriteDefine(writing, pacer)
+	if err != nil || rewriteDefine == nil {
+		t.Fatalf("Rewrite and Define = %v (%v), want them built", rewriteDefine, err)
+	}
+	if records, err := newWordRecords(writing, pacer, &store.Store{}); err != nil || records == nil {
+		t.Fatalf("the records job = %v (%v), want it built", records, err)
+	}
+
+	handler := routerFor(t, boot, routes.AppContextOptions{Store: storetest.Open(t), RewriteDefine: rewriteDefine})
+	answer := serve(handler, personRequest(t, http.MethodGet, "/api/v2/settings/writing-rules", nil, "alice"))
+	var settings struct {
+		Refusal string   `json:"refusal"`
+		Extra   []string `json:"extra"`
+	}
+	if err := json.Unmarshal(answer.Body.Bytes(), &settings); err != nil || answer.Code != http.StatusOK ||
+		settings.Refusal != "off" || settings.Extra == nil || len(settings.Extra) != 0 {
+		t.Errorf("GET /api/v2/settings/writing-rules: %d %s (%v), want 200 with refusal off and extra []", answer.Code, answer.Body.String(), err)
 	}
 }

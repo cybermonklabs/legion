@@ -3,7 +3,6 @@ package wordrecords
 import (
 	"cmp"
 	"context"
-	"fmt"
 	"log/slog"
 	"sync"
 	"time"
@@ -72,12 +71,9 @@ func (j *Job) Run(ctx context.Context, leases duty.Leases) {
 // Pass first consumes pages to the safe horizon, then classifies a bounded batch.
 // A horizon that has proven nothing is awaited, never replaced with max(events.id).
 func (j *Job) Pass(ctx context.Context) error {
-	safe, err := j.cfg.Horizon.Safe(ctx)
-	if err == nil && safe == 0 {
-		safe, err = j.cfg.Horizon.Await(ctx)
-	}
+	safe, err := j.cfg.Horizon.SafeOrAwait(ctx)
 	if err != nil {
-		return fmt.Errorf("read the event log's safe horizon: %w", err)
+		return err
 	}
 	for {
 		full, err := j.cfg.Store.WordRecordsIntake(ctx, j.cfg.From, safe, j.cfg.Page, PersonTexts)
@@ -116,10 +112,17 @@ func (j *Job) Pass(ctx context.Context) error {
 func (j *Job) classify(ctx context.Context, q store.WordQuestion) {
 	input, answers, err := j.reader.input(ctx, q)
 	if err == nil {
-		verdict := Verdict{Verdict: None, Words: []string{}}
-		if input != "" {
-			verdict, err = j.cfg.Classifier.Classify(ctx, input)
+		if input == "" {
+			if ctx.Err() != nil {
+				return
+			}
+			if err := j.cfg.Store.DiscardWordQuestion(ctx, q.ID); err != nil && ctx.Err() == nil {
+				slog.Warn("dispatch: the records job could not discard a record with no person text; the event is read again", "record", q.ID, "error", err)
+			}
+			return
 		}
+		var verdict Verdict
+		verdict, err = j.cfg.Classifier.Classify(ctx, input)
 		if err == nil {
 			if ctx.Err() != nil {
 				return

@@ -198,16 +198,18 @@ func TestASettlementsStampCarriesTheAuthorAnotherProcessRecorded(t *testing.T) {
 	requireNoRecordedAskAuthors(t, pair.database, pair.artifactID)
 }
 
-// Typed live writes record new and reworded ask blocks. A different process settles their
-// opening and rewording with the mark, which ends at settlement rather than marking later edits.
 func TestAPersonTypedLiveWriteKeepsItsMarkWhenAnotherProcessSettlesItsAskBlocks(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		typed bool
+		name         string
+		typed        bool
+		latestEditor string
 	}{
-		{"person typed", true},
-		{"untyped session", false},
+		{"person typed, writer settles", true, "writer"},
+		{"person typed, same person edits last", true, "same person"},
+		{"person typed, another person edits last", true, "another person"},
+		{"untyped session, writer settles", false, "writer"},
+		{"untyped session, another person edits last", false, "another person"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pair := newProcessPair(t)
@@ -247,7 +249,19 @@ func TestAPersonTypedLiveWriteKeepsItsMarkWhenAnotherProcessSettlesItsAskBlocks(
 						t.Fatalf("the write of %q recorded authors %+v, want the session with its owner", step.question, recorded)
 					}
 				}
-				makeAliceTheLatestEditSource(t, pair.taskA, pair.artifactID)
+				wantActor := actor
+				wantTyped := step.typed
+				switch {
+				case previous == "":
+					makeAliceTheLatestEditSource(t, pair.taskA, pair.artifactID)
+				case tc.latestEditor == "another person":
+					wantActor = makeAliceTheLatestEditSource(t, pair.taskA, pair.artifactID)
+					wantTyped = false
+				case tc.latestEditor == "same person":
+					wantActor = model.Actor{Kind: "user", ID: owner}
+					editAsBrowserPeer(t, pair.taskA, pair.artifactID, 2, wantActor, appendBlocks(t, "Bob's later line.\n"))
+					waitForLandedAppends(t, pair.taskA, pair.artifactID)
+				}
 				if previous != "" {
 					// The pair runs no room sync; catch up task B after its first settlement loads it.
 					if outcome, err := pair.taskB.catchUpRoom(context.Background(), pair.database.Pool, pair.artifactID, pair.taskB.srv.GetDoc(pair.artifactID)); err != nil || outcome != catchUpApplied {
@@ -258,18 +272,24 @@ func TestAPersonTypedLiveWriteKeepsItsMarkWhenAnotherProcessSettlesItsAskBlocks(
 				if author := blockAskAuthor(t, pair.taskB, pair.artifactID, "session-ask"); !reflect.DeepEqual(author, actor) {
 					t.Fatalf("the ask's author after %q is %+v, want the original session %+v", step.question, author, actor)
 				}
-				var eventTyped bool
+				var eventTyped, markPresent bool
+				var eventActorJSON []byte
 				var scope string
 				if err := pair.database.Pool.QueryRow(context.Background(), `
-					select coalesce((e.payload->>'person_typed')::boolean, false), coalesce(e.payload->>'scope_artifact_id', '')
+					select e.actor, e.payload ? 'person_typed',
+						coalesce((e.payload->>'person_typed')::boolean, false), coalesce(e.payload->>'scope_artifact_id', '')
 					from events e
 					join asks a on e.payload->>'id' = a.id::text
 					where e.type = $1 and a.block_artifact_id = $2 and e.payload->>'question' = $3
-				`, step.event, pair.artifactID, step.question).Scan(&eventTyped, &scope); err != nil {
+				`, step.event, pair.artifactID, step.question).Scan(&eventActorJSON, &markPresent, &eventTyped, &scope); err != nil {
 					t.Fatalf("read the %s for %q: %v", step.event, step.question, err)
 				}
-				if eventTyped != step.typed || scope != pair.artifactID {
-					t.Fatalf("%s for %q has person_typed %t, scope %q; want %t, %q", step.event, step.question, eventTyped, scope, step.typed, pair.artifactID)
+				var eventActor model.Actor
+				if err := json.Unmarshal(eventActorJSON, &eventActor); err != nil {
+					t.Fatalf("decode the %s actor for %q: %v", step.event, step.question, err)
+				}
+				if !reflect.DeepEqual(eventActor, wantActor) || eventTyped != wantTyped || markPresent != wantTyped || scope != pair.artifactID {
+					t.Fatalf("%s for %q has actor %+v, person_typed %t (present %t), scope %q; want actor %+v, mark %t, scope %q", step.event, step.question, eventActor, eventTyped, markPresent, scope, wantActor, wantTyped, pair.artifactID)
 				}
 				requireNoRecordedAskAuthors(t, pair.database, pair.artifactID)
 				previous = step.question

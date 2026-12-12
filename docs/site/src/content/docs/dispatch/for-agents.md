@@ -268,10 +268,14 @@ it is reviewed.
 
 The CLI's optional written-rules refusal is separate from the server's [record-only writing check](/legion/dispatch/running-dispatch/#writing-check).
 `DISPATCH_WRITING_RULES_REFUSAL` defaults to `off`, and `DISPATCH_WRITING_RULES_EXTRA` defaults to empty.
-With refusal `on`, the first agent `dispatch ask`, `issue`, `comment` or `message` shows the actual reader's written rules instead of posting.
+With refusal `on`, an agent's first write that is an ask, a new issue, a comment or a message shows the actual reader's written rules instead of posting.
 Compare each sentence with those rules.
 Revise the text where needed, then resend the command.
 The next call meets AskGate normally and posts if it passes.
+
+The commands that can make such a write are `dispatch ask`, `issue`, `comment`, `message`, `edit-ask`, `edit-comment`, `edit-message`, `request-approval`, `suggest`, `send-to-agent`, `issue-update --reason`, and `api` with a write to one of those `/api/v1` routes or to `/api/v1/broadcasts`.
+The CLI judges a call by its first write.
+So `issue-update` without `--reason`, an `api` read and an `api` write of another kind run as before, and the next write of the four kinds is still refused.
 
 The refusal runs after the session and Dispatch configuration checks, before AskGate spends a marker or records its warning.
 A broken or unreadable AskGate record still refuses first.
@@ -331,7 +335,8 @@ A server without the writing check ignores the header everywhere.
 ### Person-typed commands
 
 `Dispatch-Person-Typed: 1` identifies a person's own command.
-The CLI sends it on writes, never reads, and both API versions honor it on every write route.
+For a person-typed call, the CLI sends it on every request except GET and HEAD, including POST computations that store nothing, such as `related` and the Markdown round trips.
+Both API versions honor it on every write route.
 The server marks supported comment, message, ask, issue and review event payloads, and `artifact.created` and `artifact.version` maps, with `person_typed: true`.
 Other appended events remain unmarked.
 In Oh My Pi, a person's direct `!dispatch ...` line sets `DISPATCH_PERSON_TYPED=1` for that first command alone.

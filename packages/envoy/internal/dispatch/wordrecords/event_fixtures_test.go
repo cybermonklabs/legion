@@ -9,10 +9,74 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Each event type the records job reads has a stored payload capture. Restored asks and carried
-// approvals retain the metadata that distinguishes them from ordinary events.
+// writerPaths are the captures of the writers that append one person text more than once, or a
+// text that is not the event actor's: each capture's events in the order the writers appended
+// them, and how many person texts the path holds.
+var writerPaths = []struct {
+	name       string
+	eventTypes []string
+	distinct   int
+}{
+	{"review.request", []string{"ask.answered", "artifact.approved", "artifact.approved"}, 1},
+	{"approval.carry.request", []string{"ask.answered", "artifact.approved"}, 0},
+	{"asks.reopened", []string{"ask.opened", "ask.opened", "ask.opened", "ask.opened"}, 1},
+	{"approval.reopened.refused", []string{"ask.resolved"}, 0},
+	{"command.comment", []string{"message.created", "comment.created"}, 1},
+}
+
+type writerPathCapture struct {
+	Command  string
+	Producer string
+	Events   []struct {
+		Event json.RawMessage
+		Texts []store.WordRecordsText
+	}
+}
+
+func capturedWriterPath(t *testing.T, name string) writerPathCapture {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", "events", name+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var capture writerPathCapture
+	if err := json.Unmarshal(data, &capture); err != nil {
+		t.Fatal(err)
+	}
+	if capture.Command == "" || capture.Producer == "" {
+		t.Fatalf("%s has no capture command or producer", name)
+	}
+	return capture
+}
+
+// Each event type the records job reads has a stored payload capture, and so does each writer path
+// of writerPaths. Restored asks and carried approvals retain the metadata that distinguishes them
+// from ordinary events.
 func TestEveryRecordsEventTypeHasACapturedPayload(t *testing.T) {
 	t.Parallel()
+	for _, path := range writerPaths {
+		t.Run(path.name, func(t *testing.T) {
+			capture := capturedWriterPath(t, path.name)
+			if len(capture.Events) != len(path.eventTypes) {
+				t.Fatalf("captured %d events, want %d", len(capture.Events), len(path.eventTypes))
+			}
+			for i, item := range capture.Events {
+				var envelope map[string]json.RawMessage
+				if err := json.Unmarshal(item.Event, &envelope); err != nil {
+					t.Fatal(err)
+				}
+				for _, field := range []string{"id", "type", "actor", "payload", "issue_key", "artifact_id", "project_key", "created_at"} {
+					if _, ok := envelope[field]; !ok {
+						t.Errorf("event %d has no %s", i, field)
+					}
+				}
+				event := decodeCapturedEvent(t, item.Event)
+				if event.Type != path.eventTypes[i] {
+					t.Errorf("event %d type = %q, want %q", i, event.Type, path.eventTypes[i])
+				}
+			}
+		})
+	}
 	type fixture struct {
 		name, eventType string
 		restored        bool

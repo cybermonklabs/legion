@@ -121,6 +121,16 @@ func (s *server) lockedCommentForCorrection(
 	return comment, true
 }
 
+func commentCorrectionRefusal(comment *model.Comment, actor model.Actor, verb string) error {
+	if !comment.Author.SameAs(actor) {
+		return errorf(apicode.NotAuthor, "only the comment author may %s it", verb)
+	}
+	if comment.DeletedAt != nil {
+		return deletedPostError(refs.ItemComment)
+	}
+	return nil
+}
+
 // lockOwnerOfComment reads the comment and locks its owner, answering whether that owner is
 // open.
 func (s *server) lockOwnerOfComment(ctx context.Context, tx pgx.Tx, id string) (bool, error) {

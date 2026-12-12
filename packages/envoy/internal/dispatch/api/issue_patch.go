@@ -76,24 +76,27 @@ type updateIssueInput struct {
 	RefuseOpenForeignChildren bool `json:"refuse_open_foreign_children"`
 }
 
-// issueLabelsAfterPatch is the label projection used by the write and its authorization-only
-// computation. A merge error stays separate because the write raises it after its access checks.
-func issueLabelsAfterPatch(before *model.Issue, input *updateIssueInput, additions []string) (after *[]string, mergeErr error, err error) {
+// issueLabelsAfterPatch is the labels input leaves the issue holding, for the write and its
+// authorization-only computation: the labels it names in place of before's, else its labels_add
+// merged into them; nil where it names neither. The error is the refusal of the labels it names:
+// a labels_add merge's refusal, which the write raises only after its access checks, or a
+// replacement's.
+func issueLabelsAfterPatch(before *model.Issue, input *updateIssueInput, additions []string) (*[]string, error) {
+	own := ownRepoLabel(before.Labels, before.ExternalLinks)
 	var labels []string
-	if input.LabelsAdd != nil {
-		labels, mergeErr = mergeIssueLabels(before.Labels, additions, ownRepoLabel(before.Labels, before.ExternalLinks))
-		if mergeErr == nil {
-			after = &labels
-		}
+	var err error
+	switch {
+	case input.Labels != nil:
+		labels, err = normalizeLabels(*input.Labels, replacementLabelLimit(own))
+	case input.LabelsAdd != nil:
+		labels, err = mergeIssueLabels(before.Labels, additions, own)
+	default:
+		return nil, nil
 	}
-	if input.Labels != nil {
-		labels, err = normalizeLabels(*input.Labels, replacementLabelLimit(ownRepoLabel(before.Labels, before.ExternalLinks)))
-		if err != nil {
-			return nil, mergeErr, err
-		}
-		after = &labels
+	if err != nil {
+		return nil, err
 	}
-	return after, mergeErr, nil
+	return &labels, nil
 }
 
 // patchIssue is PATCH /api/v1/issues/{key}: it decodes the body, resolves who writes it, and
@@ -644,9 +647,9 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	}
 	// The same projected labels drive authorization and the eventual row update. A failed
 	// labels_add merge keeps its existing refusal position below the access checks.
-	labelsAfter, labelsMerged, err := issueLabelsAfterPatch(&before, &input, labelsAdd)
-	if err != nil {
-		return issueWriteResult{}, err
+	labelsAfter, labelsErr := issueLabelsAfterPatch(&before, &input, labelsAdd)
+	if labelsErr != nil && input.Labels != nil {
+		return issueWriteResult{}, labelsErr
 	}
 	if labelsAfter != nil {
 		labels = *labelsAfter
@@ -766,8 +769,8 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		set("parent_key", parentValue)
 	}
 	if input.LabelsAdd != nil {
-		if labelsMerged != nil {
-			return issueWriteResult{}, labelsMerged
+		if labelsErr != nil {
+			return issueWriteResult{}, labelsErr
 		}
 		set("labels", labels)
 	}

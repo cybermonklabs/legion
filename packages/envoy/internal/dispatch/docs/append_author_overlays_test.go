@@ -145,7 +145,7 @@ func TestAQueuedAskBlockAuthorKeepsTheFirstActorAndLatestChangedMark(t *testing.
 				var plan appendPlan
 				if err := queueAskAuthorRows(ctx, tx, &plan, artifactID, map[string]model.Actor{
 					"ask": author.actor, "": author.actor, "bad\x00id": author.actor,
-				}, author.personTyped, author.changed); err != nil {
+				}, askAuthorRegistration{personTyped: author.personTyped, wordingChanged: author.changed}); err != nil {
 					return err
 				}
 				return plan.send(ctx, tx)

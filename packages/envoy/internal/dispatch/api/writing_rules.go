@@ -12,6 +12,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -107,12 +109,6 @@ func (s *server) postWritingRules(w http.ResponseWriter, r *http.Request) {
 			writeError(w, pending, apicode.InvalidBody, fmt.Sprintf("body is not the JSON a write to %s sends: %v", pending.Pattern, err))
 			return
 		}
-		if create, ok := fields.(createIssueInput); ok {
-			if err := s.writingRulesIssueCreate(pending, actor, create); err != nil {
-				s.writeHandlerError(w, pending, err)
-				return
-			}
-		}
 		if err := s.writingRulesAuthorization(pending, route, actor, input.Body, fields, operation); err != nil {
 			if route.Version == apiV2 && route.Method == http.MethodPatch && route.Pattern == "/api/v2/issues/{key}" &&
 				v2Body[patchIssueV2Input](pending).isStatusChange() {
@@ -127,6 +123,16 @@ func (s *server) postWritingRules(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, pending, err)
 			return
 		}
+		if reader != "" {
+			visible, err := s.writingRulesReaderVisible(pending, caller, route.Writing.Reader, fields)
+			if err != nil {
+				s.writeHandlerError(w, pending, err)
+				return
+			}
+			if !visible {
+				reader = ""
+			}
+		}
 		text, err := s.writingRulesText(pending.Context(), route.Writing.Reader, reader, readsWordsOf(caller, human, reader))
 		if err != nil {
 			s.writeHandlerError(w, pending, err)
@@ -134,39 +140,63 @@ func (s *server) postWritingRules(w http.ResponseWriter, r *http.Request) {
 		}
 		WriteJSON(w, http.StatusOK, writingRulesResponse{Reader: reader, Text: text})
 	}
-	s.authorizeRulesTarget(route, serve)(w, pending)
-}
-
-// authorizeRulesTarget reuses the target's pre-handler access gates, without invoking its
-// handler or keyed layer. Body-project checks remain shared with createIssueFrom.
-func (s *server) authorizeRulesTarget(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	var decoder *v2Decoder
+	var handler http.HandlerFunc = serve
 	if route.decoded() {
 		decoder = mustV2Decoder(route)
 		handler = s.readV2Upload(decoder, handler)
 	}
-	if keyedMethod(route) {
-		handler = s.gateApproveOnlyAskAnswer(route, handler)
+	withMountedRoute(route, loneCRWarner{callers: &s.loneCRCallers, clock: s.clock()}, s.routeGates(route, decoder, handler))(w, pending)
+}
+
+// writingRulesReaderVisible answers whether the caller may read the record rule takes its reader
+// from, by the read rule that record's own reads apply, so a reader's login and words reach only
+// a caller who could read them there.
+func (s *server) writingRulesReaderVisible(r *http.Request, caller model.Actor, rule readerRule, input any) (bool, error) {
+	pool, err := s.readyPool()
+	if err != nil {
+		return false, err
 	}
-	if decoder != nil {
-		handler = s.gateV2Authorities(route, handler)
-		handler = s.gateApproveOnlyStates(route, handler)
-		handler = s.gateCredentialCreationStates(route, handler)
-		handler = s.readV2Body(decoder, handler)
-		handler = s.readV2Query(decoder, handler)
+	key, id := r.PathValue("key"), r.PathValue("id")
+	var visible string
+	var subject any
+	switch rule {
+	case readerNewIssue:
+		create, _ := input.(createIssueInput)
+		visible, subject = access.ProjectClause("$1::text", "$2"), strings.TrimSpace(create.Project)
+	case readerIssue, readerMessage:
+		visible, subject = access.IssueProjectClause("$1::text", "$2"), key
+	case readerProject:
+		visible, subject = access.ProjectClause("$1::text", "$2"), key
+	case readerNewAsk, readerComment:
+		if key != "" {
+			visible, subject = access.IssueProjectClause("$1::text", "$2"), key
+		} else {
+			visible, subject = `exists (select 1 from artifacts ar where ar.id = $1::uuid and `+access.DocumentClause("ar", "$2")+`)`, id
+		}
+	case readerDocument:
+		visible, subject = `exists (select 1 from artifacts ar where ar.id = $1::uuid and `+access.DocumentClause("ar", "$2")+`)`, id
+	case readerConversation:
+		visible, subject = `exists (select 1 from (`+conversationRoot+`) m where `+access.MessageClause("m", "$2")+`)`, "session:"+r.PathValue("session_id")
+	case readerAsk, readerAskReply:
+		visible, subject = `exists (select 1 from asks a where a.id = $1::uuid and `+
+			access.ItemOwnerClause("a.issue_key", "coalesce(a.artifact_id, a.block_artifact_id)", "$2")+`)`, id
+	case readerCommentReply, readerCommentEdit:
+		visible, subject = `exists (select 1 from comments c where c.id = $1::uuid and `+access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$2")+`)`, id
+	case readerMessageReply, readerMessageEdit:
+		visible, subject = `exists (select 1 from messages m where m.id = $1::uuid and `+access.MessageClause("m", "$2")+`)`, id
+	case readerResult:
+		visible, subject = `exists (select 1 from check_results c where c.id = $1::uuid and `+access.IssueProjectClause("c.issue_key", "$2")+`)`, id
+	default:
+		return false, nil
 	}
-	handler = s.withinProjectScope(route, handler)
-	handler = s.withinSessionScope(route, handler)
-	handler = s.writeNeedsASignedInPerson(handler)
-	handler = s.refuseChangedLogin(handler)
-	handler = s.resolveIDPrefixes(route, handler)
-	handler = s.refuseUnstorableParameters(route.Pattern, handler)
-	if len(route.OAuthScopes) > 0 {
-		handler = s.gateRouteScopes(route.OAuthScopes, handler)
+	viewer, err := s.viewerOf(r, caller)
+	if err != nil {
+		return false, err
 	}
-	handler = s.asOfGate(route, handler)
-	handler = s.refuseLimitedToken(route, handler)
-	return withMountedRoute(route, loneCRWarner{callers: &s.loneCRCallers, clock: s.clock()}, handler)
+	var readable bool
+	err = pool.QueryRow(r.Context(), `select `+visible, subject, access.VisibilityArgument(viewer)).Scan(&readable)
+	return readable, err
 }
 
 func (s *server) writingRulesText(ctx context.Context, rule readerRule, reader string, mayReadWords bool) (string, error) {
@@ -273,6 +303,9 @@ func pendingWriteRequest(original *http.Request, route string, body json.RawMess
 	request.Method, request.URL, request.RequestURI = method, parsed, parsed.String()
 	request.Body, request.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
 	request.Header.Set("Content-Type", "application/json")
+	// The computation's own key is no key of the target's: a target gate that defers to the keyed
+	// layer would otherwise find this request's claim and pass it unjudged.
+	request.Header.Del(contracts.IdempotencyKeyHeader)
 	pendingWriteRoutes().ServeHTTP(discardedRulesAnswer{}, request)
 	return match.request, match.route
 }

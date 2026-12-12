@@ -442,7 +442,9 @@ It checks agent prose for a person through both API versions, using each route's
 It runs before the write's transaction and applies the enabled structure rules, not the phrase detector or a model.
 `GET /api/v1/writing-check` and `GET /api/v2/writing-check` report the rules, omitted rules and detector reason, with `refuses: false`.
 
-The check records `clean` or `findings`, with the broken rules and fields, or an exemption:
+The check records an exemption, or reads the text and records `clean` or `findings`, with the broken rules and fields.
+It records `check_fault` where its checker failed on the write, with the checker's panic in the detail, and the write went on.
+The exemptions:
 
 - `exempt_person`, `exempt_daemon` or `exempt_system`, from the actor rule (`writingcheck.Exemption`).
 
@@ -562,7 +564,6 @@ Words are grouped without case, shown as last written, and counted once per reco
 A person signed in through a browser reads only their own words.
 Agent tokens retain the existing cross-reader policy: any agent's token reads any reader's words.
 Another browser person receives `403 READER_WORDS_FORBIDDEN`.
-The public query has no `before` parameter.
 
 `limit` is 1 to 200, default 50, and `offset` is nonnegative, default 0.
 Out-of-range page values receive `400 INVALID_LIMIT` or `400 INVALID_OFFSET`, respectively.
@@ -572,7 +573,6 @@ The generated [HTTP API reference](/legion/dispatch/reference/api/) and [HTTP AP
 
 Every boot reserves the job's lease caller (`word records`), even when the job is off or its model group is unset.
 The job takes the `word-records` lease through `wordrecords.Job.Run`.
-Its reservation transfers one slot from the shared pool: 34 lease connections and 63 shared connections, with the process ceiling unchanged at 124.
 The generated [Limits reference](/legion/dispatch/reference/limits/) lists the pools and connection bounds.
 
 ## Writing counts
@@ -606,7 +606,6 @@ The response is `{first, last, days, items, total, limit, offset}`:
   Define uses have their own count, and `rewrite_uses` counts recorded requests, not completed rewrites.
   Answer counts exclude restorations and typed-session answers.
   `asks_replied_before_answer` counts answered asks with a person's comment before the answer, excluding comments made through an acting session.
-  No reviewer, held-text or posted-over-finding metric fields are emitted.
 
 - `total` counts grouped rows, not days or texts, and remains present with its full value on a page past the end.
 

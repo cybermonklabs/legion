@@ -560,27 +560,35 @@ func (s *Service) SettleCopiesOf(ctx context.Context, ask model.Ask) error {
 	return nil
 }
 
-// CopiesOf answers, sorted and once each, every other document of ask's owner showing a copy of
-// it. A live writer joins its transaction and holds the ask's owner lock: this read then takes
-// the copy lock (lockedCopiesOf) before any pending row or event, as SettleCopiesOf does later in
-// the same transaction. Without a joined transaction, it reads the same selection from the pool
-// without locks or writes, for a rules computation that promises no later write.
-// ask is a block ask, its BlockID and BlockArtifactID set.
+// CopiesOf answers, sorted and once each, every other document of ask's owner showing a copy of it
+// (lockedCopiesOf), read in the transaction ctx joined, and marks nothing: a route that settles the
+// copies later in the same transaction (SettleCopiesOf) reads them first, to check who may write
+// each copy before its first document call. It takes the copy lock as lockedCopiesOf does, before
+// any pending row or event, and SettleCopiesOf takes it again in the same session, where an advisory
+// lock is re-entrant. ask is a block ask, its BlockID and BlockArtifactID set, and the caller holds
+// its owner lock, under which it read the ask.
 func (s *Service) CopiesOf(ctx context.Context, ask model.Ask) ([]string, error) {
-	if _, joined := txFromContext(ctx); !joined {
-		document, err := readBlockAskDocument(ctx, s.store.Pool, ask)
-		if err != nil {
-			return nil, err
-		}
-		copies, err := copiesOf(ctx, s.store.Pool, document)
-		slices.Sort(copies)
-		return slices.Compact(copies), err
-	}
 	tx, document, err := blockAskDocument(ctx, ask)
 	if err != nil {
 		return nil, err
 	}
 	return lockedCopiesOf(ctx, tx, document)
+}
+
+// ReadCopiesOf answers what CopiesOf answers, read from the pool with no transaction, lock or
+// mark, for the rules computation, which promises no later write. A live writer takes CopiesOf,
+// whose copy lock orders its read with the settlement it makes later.
+func (s *Service) ReadCopiesOf(ctx context.Context, ask model.Ask) ([]string, error) {
+	document, err := readBlockAskDocument(ctx, s.store.Pool, ask)
+	if err != nil {
+		return nil, err
+	}
+	copies, err := copiesOf(ctx, s.store.Pool, document)
+	if err != nil {
+		return nil, err
+	}
+	slices.Sort(copies)
+	return slices.Compact(copies), nil
 }
 
 // blockAskDocument is the transaction ctx joined and the document of ask, a block ask, with the

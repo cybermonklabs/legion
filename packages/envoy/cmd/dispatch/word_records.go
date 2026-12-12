@@ -5,14 +5,24 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/wordrecords"
 )
 
-// newWordRecords joins the existing pacer and API horizon without reading a key or calling a model.
-func newWordRecords(cfg writingSettings, pacer *modelpace.Pacer, database *store.Store, horizon *events.Horizon) (*wordrecords.Job, error) {
+func (startup *startupState) prepareWordRecords() error {
+	records, err := newWordRecords(startup.boot.Writing, startup.pacer, startup.database)
+	if err != nil {
+		return err
+	}
+	startup.wordRecords = records
+	return nil
+}
+
+// newWordRecords is the records job's configuration, nil where its settings turn the job off. It
+// joins the existing pacer without reading a key or calling a model. Its Horizon is left to the
+// caller: the API's one horizon exists only once the server is built.
+func newWordRecords(cfg writingSettings, pacer *modelpace.Pacer, database *store.Store) (*wordrecords.Config, error) {
 	switch {
 	case !cfg.WordRecords:
 		slog.Info("dispatch: the records of the words people ask about are off", "setting", "DISPATCH_WORD_RECORDS")
@@ -32,8 +42,9 @@ func newWordRecords(cfg writingSettings, pacer *modelpace.Pacer, database *store
 	slog.Info("dispatch: records the words people ask agents about", "kind", cfg.WordRecordsModel.Kind,
 		"deployment", cfg.WordRecordsModel.Deployment, "stand_in", cfg.WordRecordsModel.StandIn,
 		"from", cfg.WordRecordsFrom.Format(time.RFC3339))
-	return wordrecords.New(wordrecords.Config{
-		Store: database, Horizon: horizon,
-		Classifier: wordrecords.Classifier{Model: model, Pace: pace}, From: cfg.WordRecordsFrom,
-	}), nil
+	return &wordrecords.Config{
+		Store:      database,
+		Classifier: wordrecords.Classifier{Model: model, Pace: pace},
+		From:       cfg.WordRecordsFrom,
+	}, nil
 }

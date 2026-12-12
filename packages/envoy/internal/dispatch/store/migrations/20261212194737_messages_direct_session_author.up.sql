@@ -1,0 +1,31 @@
+-- pgmigrate:non-transactional
+-- 20261212194737_messages_direct_session_author.up.sql: the issue-less messages of each session,
+-- newest first, built concurrently.
+--
+-- Why it exists. The records job finds the agent text a person's issue-less message answers, where
+-- the message names no reply, by reading the session's latest issue-less messages before the
+-- person's text and the root of each one's thread (wordrecords' lastInConversationStatement). Its
+-- read names `author->>'id' = <session>`, `issue_key is null` and `author->>'kind' = 'session'`,
+-- orders by created_at desc, id desc and takes 50. With no index that leads with the session, that
+-- read walks every issue-less message of every session newer than the session's 50th
+-- (messages_issue_roots); this index reads the 50 of the one session and stops.
+--
+-- What it costs. The predicate holds only issue-less messages a session wrote, so a person's direct
+-- message and every issue message add no entry.
+--
+-- Why it is built concurrently. A plain build takes SHARE on messages for one read of the table,
+-- which blocks every write of a message, a direct message's included. A migration whose first line
+-- is `-- pgmigrate:non-transactional` and that holds exactly one non-unique
+-- CREATE INDEX CONCURRENTLY IF NOT EXISTS - this one - runs outside the runner's transaction
+-- (pgmigrate/nontransactional.go, concurrentIndex). The build takes SHARE UPDATE EXCLUSIVE on
+-- messages, which no ordinary read or write of messages waits on.
+--
+-- What a failed build leaves. A build that fails, or that is cancelled or killed, leaves an index
+-- of this name that is marked invalid, which the planner does not use; the read stays correct on
+-- messages_issue_roots, and slower. The runner records the version only after a build that
+-- finished, and at the next boot it drops the invalid index with DROP INDEX CONCURRENTLY and builds
+-- it again (pgmigrate/nontransactional.go, ExecNonTransactional and dropOwnLeftover). Nothing
+-- depends on the index, so rolling back past it is an image rollback alone.
+create index concurrently if not exists messages_direct_session_author
+    on messages ((author->>'id'), created_at desc, id desc)
+    where issue_key is null and author->>'kind' = 'session';

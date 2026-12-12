@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/wordrecords"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/pglisten"
@@ -84,6 +85,7 @@ type startupState struct {
 	gitHubCalls     *githubrate.Counter
 	answersLatency  *sessionanswers.Latency
 	pacer           *modelpace.Pacer
+	wordRecords     *wordrecords.Config
 	built           routes.AppContextOptions
 	met             *metrics.Registry
 

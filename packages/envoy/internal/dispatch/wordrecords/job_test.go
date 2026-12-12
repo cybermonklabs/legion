@@ -226,6 +226,60 @@ func TestMalformedEventFailuresAreRereadAndRecover(t *testing.T) {
 	}
 }
 
+func TestMalformedEventThatReadsAsNoPersonsTextLeavesNoRecord(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, fixture string
+		changes       map[string]any
+	}{
+		{"agent text", "comment.created", map[string]any{"body": "An agent's text.", "person_typed": false}},
+		{"empty text", "comment.created", map[string]any{"body": " \n\t"}},
+		{"approval answer", "ask.answered", map[string]any{"kind": "approval"}},
+		{"command", "message.created", map[string]any{"body": "!dispatch comment --issue WORD-1 --body 'What is a shard?'"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			stand := modeltest.New(t, modeltest.Rule{Reply: modeltest.Reply{Text: `{"verdict":"none","words":[]}`}})
+			job, db, now := testJob(t, stand)
+			valid := eventWith(t, capturedEvent(t, c.fixture), nil, c.changes)
+			if c.name == "agent text" {
+				valid.Actor = json.RawMessage(`{"kind":"session","id":"agent"}`)
+			}
+			broken := valid
+			broken.Payload = json.RawMessage(`{"body":17}`)
+			id := appendCaptured(t, db, broken)
+			pass(t, job)
+			if failed := onlyQuestion(t, db); failed.State != "failed" || failed.Attempts != 1 {
+				t.Fatalf("decode failure = %+v", failed)
+			}
+			if _, err := db.Pool.Exec(t.Context(), `update events set payload = $2 where id = $1`, id, valid.Payload); err != nil {
+				t.Fatal(err)
+			}
+			now.Advance(DefaultBackoff)
+			pass(t, job)
+			var count int
+			if err := db.Pool.QueryRow(t.Context(), `select count(*) from word_questions`).Scan(&count); err != nil {
+				t.Fatal(err)
+			}
+			if count != 0 || len(stand.Requests()) != 0 {
+				t.Fatalf("non-person text retained %d records and made %d calls", count, len(stand.Requests()))
+			}
+			counts, err := db.CountWritingCheck(t.Context(), valid.CreatedAt, valid.CreatedAt, 50, 0, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, row := range counts.Items {
+				if row.Texts != 0 || row.TextsUnread != 0 || row.WordQuestions != 0 {
+					t.Errorf("non-person text still counted: %+v", row)
+				}
+			}
+			pass(t, job)
+			if err := db.Pool.QueryRow(t.Context(), `select count(*) from word_questions`).Scan(&count); err != nil || count != 0 {
+				t.Fatalf("settled non-text returned: %d, %v", count, err)
+			}
+		})
+	}
+}
+
 // Observations still execute against PostgreSQL. The channel only reports that they began.
 type observedHorizonDB struct {
 	*store.Pool
@@ -381,5 +435,67 @@ func TestAnIssuelessMessageReadsTheAgentsAnswerInThatPersonsConversation(t *test
 	bobReply := message(`{"kind":"user","id":"bob@example.test"}`, "What is that word?", &bobAnswer, &target, 5*time.Minute)
 	if _, answers := read("bob@example.test", bobReply, &bobAnswer); answers != "message:"+bobAnswer {
 		t.Fatalf("the explicit reply chain answered %q, want %s rather than the fallback %s", answers, bobAnswer, bobSecondAnswer)
+	}
+	carolRoot := message(`{"kind":"user","id":"carol@example.test"}`, "What is a lease?", nil, &target, 4*time.Minute+31*time.Second)
+	for n := range 50 {
+		message(agent, "CAROL_ANSWER: The lease holds one unit of work.", &carolRoot, &target, 4*time.Minute+32*time.Second+time.Duration(n)*time.Microsecond)
+	}
+	if input, answers := read("bob@example.test", bobLater, nil); answers != "" || strings.Contains(input, "_ANSWER") {
+		t.Fatalf("the bounded fallback reached an older candidate: %q, %q", answers, input)
+	}
+}
+
+func TestConversationFallbackReadsTheSessionsMessagesByIndex(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	tx, err := db.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	if _, err := tx.Exec(t.Context(), `set local enable_seqscan = off`); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := tx.Query(t.Context(), "explain (costs off) "+lastInConversationStatement, "shared-session", time.Now(), mostReplySteps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var plan strings.Builder
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			t.Fatal(err)
+		}
+		plan.WriteString(line)
+		plan.WriteByte('\n')
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(plan.String(), "messages_direct_session_author") {
+		t.Fatalf("the conversation candidates do not read the session's messages by its index:\n%s", plan.String())
+	}
+}
+
+func TestRecordsIntakeCountsCapturedWriterTextsOnce(t *testing.T) {
+	t.Parallel()
+	for _, path := range writerPaths {
+		t.Run(path.name, func(t *testing.T) {
+			db := storetest.Open(t)
+			var safe int64
+			for _, item := range capturedWriterPath(t, path.name).Events {
+				safe = appendCaptured(t, db, decodeCapturedEvent(t, item.Event))
+			}
+			for range 2 {
+				if _, err := db.WordRecordsIntake(t.Context(), time.Time{}, safe, 500, PersonTexts); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var count int
+			if err := db.Pool.QueryRow(t.Context(), `select count(*) from word_questions`).Scan(&count); err != nil || count != path.distinct {
+				t.Fatalf("records = %d, want %d (%v)", count, path.distinct, err)
+			}
+		})
 	}
 }

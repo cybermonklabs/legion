@@ -8,8 +8,8 @@ import (
 )
 
 // Every rule package rules carries is either enabled by the bundle or turned off by its
-// measurement with a reason, never both, and a rule the measurement turned off refused more
-// than the 5% ceiling.
+// measurement with a reason, never both, and a rule the measurement turned off matched more
+// than the 5% ceiling of the drawn writes.
 func TestTheBundleNamesEveryRuleOnceAndOffRulesAreOverTheCeiling(t *testing.T) {
 	off := map[string]RuleMeasurement{}
 	for _, m := range MeasuredOff {

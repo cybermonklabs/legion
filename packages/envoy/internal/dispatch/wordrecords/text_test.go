@@ -18,6 +18,11 @@ func capturedEvent(t *testing.T, name string) store.WordRecordsEvent {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return decodeCapturedEvent(t, data)
+}
+
+func decodeCapturedEvent(t *testing.T, data []byte) store.WordRecordsEvent {
+	t.Helper()
 	var e struct {
 		ID             int64
 		Type           string
@@ -65,6 +70,25 @@ func eventWith(t *testing.T, e store.WordRecordsEvent, actor map[string]any, cha
 
 func TestPersonTextsReadsWhoWroteEachText(t *testing.T) {
 	t.Parallel()
+	for _, path := range writerPaths {
+		t.Run(path.name, func(t *testing.T) {
+			capture := capturedWriterPath(t, path.name)
+			keys := map[string]bool{}
+			for _, item := range capture.Events {
+				event := decodeCapturedEvent(t, item.Event)
+				got := PersonTexts(event)
+				if !slices.Equal(got, item.Texts) {
+					t.Errorf("%s event %d: texts = %+v, want %+v", event.Type, event.ID, got, item.Texts)
+				}
+				for _, text := range got {
+					keys[text.Key] = true
+				}
+			}
+			if len(keys) != path.distinct {
+				t.Errorf("path holds %d distinct person texts, want %d", len(keys), path.distinct)
+			}
+		})
+	}
 	for _, c := range []struct {
 		name, kind string
 		person     bool
@@ -98,6 +122,44 @@ func TestPersonTextsReadsWhoWroteEachText(t *testing.T) {
 			}
 		})
 	}
+	t.Run("one text per authored question or review", func(t *testing.T) {
+		person := map[string]any{"kind": "user", "id": "alice"}
+		agent := map[string]any{"kind": "session", "id": "writer", "owner": "bob"}
+		for _, c := range []struct {
+			name, fixture string
+			actor         map[string]any
+			payload       map[string]any
+			want          []store.WordRecordsText
+		}{
+			{"review answer", "ask.answered", person, map[string]any{"kind": "approval"}, nil},
+			{"carry answer", "ask.answered", person, map[string]any{"kind": "approval", "answer": map[string]any{"text": "Carried forward from the approval of version 1."}}, nil},
+			{"refused restoration", "ask.resolved", person, map[string]any{"kind": "approval"}, nil},
+			{"restored agent ask", "ask.opened", person, map[string]any{"author": agent}, nil},
+			{"person ask under reopener", "ask.opened", agent, map[string]any{"id": "question", "author": person}, []store.WordRecordsText{{Key: "ask:question", Person: "alice", Kind: "ask"}}},
+			{"typed ask owner", "ask.opened", agent, map[string]any{"id": "typed-question", "author": agent, "person_typed": true}, []store.WordRecordsText{{Key: "ask:typed-question", Person: "bob", Kind: "ask"}}},
+			{"typed reopen of an agent ask", "ask.opened", map[string]any{"kind": "session", "id": "reopener", "owner": "carol"}, map[string]any{"author": agent, "person_typed": true}, nil},
+			{"reviewed spec", "artifact.approved", person, map[string]any{"ask_id": "request"}, []store.WordRecordsText{{Key: "review:request", Person: "alice", Kind: "review"}}},
+			{"reviewed verification", "artifact.changes_requested", person, map[string]any{"ask_id": "request"}, []store.WordRecordsText{{Key: "review:request", Person: "alice", Kind: "review"}}},
+			{"command send", "message.created", person, map[string]any{"body": "!dispatch comment --issue WORD-1 --body 'What is a shard?'"}, nil},
+			{"command reply", "message.answered", person, map[string]any{"body": "/dispatch comment --issue WORD-1 --body 'What is a shard?'"}, nil},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				event := eventWith(t, capturedEvent(t, c.fixture), c.actor, c.payload)
+				if got := PersonTexts(event); !slices.Equal(got, c.want) {
+					t.Errorf("texts = %+v, want %+v", got, c.want)
+				}
+			})
+		}
+		first := eventWith(t, capturedEvent(t, "ask.opened"), person, map[string]any{"id": "question", "author": person})
+		reopened := first
+		reopened.ID++
+		want := []store.WordRecordsText{{Key: "ask:question", Person: "alice", Kind: "ask"}}
+		for _, event := range []store.WordRecordsEvent{first, reopened} {
+			if got := PersonTexts(event); !slices.Equal(got, want) {
+				t.Errorf("ask occurrence %d = %+v, want %+v", event.ID, got, want)
+			}
+		}
+	})
 	base := capturedEvent(t, "comment.created")
 	for _, c := range []struct {
 		name   string

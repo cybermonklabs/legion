@@ -170,7 +170,7 @@ func (w *writeRecipientWriter) writeJSON(status int, body any) {
 		}
 	}
 	object := len(encoded) > 0 && encoded[0] == '{'
-	_, keyed := w.ResponseWriter.(*keyedAnswer)
+	keyed := keyedBeneath(w.ResponseWriter)
 	preferred := wantsWriteRecipients(w.request)
 	if !object && !keyed && !preferred {
 		w.Header().Add("Vary", "Prefer")
@@ -200,6 +200,22 @@ func (w *writeRecipientWriter) writeJSON(status int, body any) {
 		status = http.StatusOK
 	}
 	WriteJSON(w.ResponseWriter, status, writeValueResponse{Value: body, writeRecipientFields: writeRecipientFields{Recipients: recipients}})
+}
+
+// keyedBeneath reports whether w is a keyed write's writer (keyedAnswer) or wraps one, through the
+// writers between them that unwrap (http.ResponseController's convention), such as the writing
+// check's statusWriter (recordTakenWrites).
+func keyedBeneath(w http.ResponseWriter) bool {
+	for {
+		switch layer := w.(type) {
+		case *keyedAnswer:
+			return true
+		case interface{ Unwrap() http.ResponseWriter }:
+			w = layer.Unwrap()
+		default:
+			return false
+		}
+	}
 }
 
 type recipientJSON struct {

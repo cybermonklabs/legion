@@ -12,9 +12,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -214,36 +217,50 @@ func TestTheWritingCheckCountsAnswerNoCallerWhoCannotReadEveryProject(t *testing
 	if err := r.database.RecordDefineUse(t.Context(), r.database.Pool, store.DefineUse{DefinitionID: "private-count", Person: "alice", Project: "OTH", Words: []string{"private fixture word"}, At: time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)}); err != nil {
 		t.Fatal(err)
 	}
-	// If any count runs before refusal, its read queues behind these table locks.
-	locked, err := r.database.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer locked.Rollback(context.Background())
-	if _, err := locked.Exec(t.Context(), `lock table word_questions,writing_check_events in access exclusive mode`); err != nil {
-		t.Fatal(err)
-	}
+	handler, pid := oneConnectionHandler(t, r.srv.deps)
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		target := version + "/writing-check/counts?first=2026-12-10&last=2026-12-12"
 		for _, credential := range []struct{ login, token string }{
 			{login: bob}, {login: carol}, {token: "agent-token"}, {token: writer.Token}, {token: reader.Token},
 		} {
-			response := make(chan *httptest.ResponseRecorder, 1)
-			go func() {
-				if credential.token != "" {
-					response <- agentRequest(t, r.handler, http.MethodGet, target, nil, credential.token)
-				} else {
-					response <- dispatchRequest(t, r.handler, http.MethodGet, target, nil, credential.login)
+			func() {
+				locked, err := r.database.Pool.Begin(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				response := make(chan *httptest.ResponseRecorder, 1)
+				sent, drained := false, false
+				defer func() {
+					_ = locked.Rollback(context.Background())
+					if sent && !drained {
+						testwait.Receive(t, "the counts request to answer once its lock is released", response)
+					}
+				}()
+				// If any count runs before the refusal, its read queues behind these table locks.
+				if _, err := locked.Exec(t.Context(), `lock table word_questions,writing_check_events in access exclusive mode`); err != nil {
+					t.Fatal(err)
+				}
+				go func() {
+					if credential.token != "" {
+						response <- agentRequest(t, handler, http.MethodGet, target, nil, credential.token)
+					} else {
+						response <- dispatchRequest(t, handler, http.MethodGet, target, nil, credential.login)
+					}
+				}()
+				sent = true
+				answer, answered := storetest.WaitForQueuedBehind(t, locked, pid, response)
+				if !answered {
+					if err := locked.Rollback(t.Context()); err != nil {
+						t.Fatal(err)
+					}
+					answer = testwait.Receive(t, "the counts answer once its queued backend is released", response)
+				}
+				drained = true
+				if answer.Code != http.StatusNotFound || !strings.Contains(answer.Body.String(), `"code":"NOT_FOUND"`) || !strings.Contains(answer.Body.String(), writingCheckCountsUnreadable) || strings.Contains(answer.Body.String(), "private fixture word") {
+					t.Errorf("private credential: %d %s", answer.Code, answer.Body.String())
 				}
 			}()
-			answer := testwait.Receive(t, "the every-project refusal before any count", response)
-			if answer.Code != http.StatusNotFound || !strings.Contains(answer.Body.String(), `"code":"NOT_FOUND"`) || !strings.Contains(answer.Body.String(), writingCheckCountsUnreadable) || strings.Contains(answer.Body.String(), "private fixture word") {
-				t.Errorf("private credential: %d %s", answer.Code, answer.Body.String())
-			}
 		}
-	}
-	if err := locked.Rollback(t.Context()); err != nil {
-		t.Fatal(err)
 	}
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		target := version + "/writing-check/counts?first=2026-12-10&last=2026-12-12"
@@ -256,6 +273,167 @@ func TestTheWritingCheckCountsAnswerNoCallerWhoCannotReadEveryProject(t *testing
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		if answer := dispatchRequest(t, r.handler, http.MethodGet, version+"/writing-check/counts", nil, bob); answer.Code != http.StatusOK {
 			t.Errorf("newly granted reader: %d %s", answer.Code, answer.Body.String())
+		}
+	}
+}
+
+func TestTheWritingCheckCountsRefuseAnUnavailableDatabase(t *testing.T) {
+	t.Parallel()
+	for _, database := range []*store.Store{nil, {}} {
+		mux := http.NewServeMux()
+		testcleanup.Add(t, Register(mux, t.Context(), Deps{
+			Store: database, AgentTokens: sharedAgentTokens(t, "agent-token"),
+		}).Wait)
+		for _, version := range []string{"/api/v1", "/api/v2"} {
+			answer := agentRequest(t, mux, http.MethodGet, version+"/writing-check/counts", nil, "agent-token")
+			requireRefused(t, answer, http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE")
+		}
+	}
+}
+
+func TestTheWritingCheckCountsBoundEveryCountStatement(t *testing.T) {
+	t.Parallel()
+	statements := &backendStatements{}
+	handler, _, _ := newTestServer(t, testServerOptions{tracer: statements})
+	for _, offset := range []string{"0", "1"} {
+		answer := agentRequest(t, handler, http.MethodGet, "/api/v2/writing-check/counts?offset="+offset, nil, "agent-token")
+		if answer.Code != http.StatusOK {
+			t.Fatalf("counts: %d %s", answer.Code, answer.Body.String())
+		}
+	}
+	seen := statements.statements()
+	counted := 0
+	for at, statement := range seen {
+		if !strings.Contains(statement.sql, "from writing_check_events where") && !strings.Contains(statement.sql, "from word_questions") {
+			continue
+		}
+		counted++
+		if why := unboundedBecause(seen, at, false, store.StatementTimeoutSetting(10*time.Second)); why != "" {
+			t.Errorf("counts statement %.80q is unbounded: %s", statement.sql, why)
+		}
+	}
+	if counted != 5 {
+		t.Errorf("saw %d count statements, want both daily reads, both pages and the past-end total", counted)
+	}
+}
+
+// A count that Postgres ends at its statement bound answers 503 WRITING_CHECK_COUNTS_TIMEOUT, not
+// a 500 and not an empty count; the same read answers once nothing holds its tables.
+func TestTheWritingCheckCountsAnswerTheirTimeoutWhenACountRunsPastItsBound(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	served.writingCheckCountsBound = 200 * time.Millisecond
+	locked, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = locked.Rollback(context.Background()) }()
+	if _, err := locked.Exec(t.Context(), `lock table word_questions,writing_check_events in access exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		answer := agentRequest(t, handler, http.MethodGet, version+"/writing-check/counts", nil, "agent-token")
+		requireRefused(t, answer, http.StatusServiceUnavailable, "WRITING_CHECK_COUNTS_TIMEOUT")
+		if !strings.Contains(answer.Body.String(), "not a count of zero") {
+			t.Errorf("%s timeout body: %s", version, answer.Body.String())
+		}
+	}
+	if err := locked.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if answer := agentRequest(t, handler, http.MethodGet, "/api/v2/writing-check/counts", nil, "agent-token"); answer.Code != http.StatusOK {
+		t.Errorf("counts once the lock is gone: %d %s", answer.Code, answer.Body.String())
+	}
+}
+
+func TestTheWritingCheckEventSweepRunsAtStartupAndOnItsClock(t *testing.T) {
+	t.Parallel()
+	r := newRecordsRig(t)
+	cleanCountDecisions(t, r)
+	clk := clocktest.New(time.Now())
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	insertOld := func() {
+		t.Helper()
+		insertCountDecision(t, r, "alice", store.WritingCheckClean, time.Now().Add(-91*24*time.Hour))
+	}
+	assertEmpty := func() {
+		t.Helper()
+		var n int
+		if err := r.database.Pool.QueryRow(t.Context(), `select count(*) from writing_check_events`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n != 0 {
+			t.Errorf("the sweep left %d expired rows", n)
+		}
+	}
+	insertOld()
+	go func() {
+		defer close(done)
+		RunWritingCheckEventSweep(ctx, r.database, clk)
+	}()
+	defer func() {
+		cancel()
+		testwait.Receive(t, "the writing-check sweep to stop", done)
+	}()
+	clk.AwaitArmedAt(t, "the sweep after its startup pass", clk.Now().Add(24*time.Hour))
+	assertEmpty()
+	insertOld()
+	clk.Advance(24 * time.Hour)
+	clk.AwaitArmedAt(t, "the sweep after its daily pass", clk.Now().Add(24*time.Hour))
+	assertEmpty()
+}
+
+func TestTheCountsExcludeTheAnswerAnApprovalCarryWrites(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := settlingCarryDocuments(t, 20*time.Millisecond)
+	document := approveThenChange(t, handler, "A carry is not a person's answer", "", nil)
+	request := requestApproval(t, handler, document.artifactID)
+	if open := readBlockAsk(t, handler, request.ID); open.State != "open" {
+		t.Fatalf("approval request before the carry = %q, want open", open.State)
+	}
+	agentEdit(t, handler, document.artifactID, 3, replaceOp("behind a flag and a canary.", "behind a flag."))
+	requireReviewCarriedWith(t, handler, document.artifactID, 3, 1, restoreSentence(1), &request.ID)
+	if closed := readBlockAsk(t, handler, request.ID); closed.State != "answered" {
+		t.Fatalf("approval request after the carry = %q, want answered", closed.State)
+	}
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		answer := dispatchRequest(t, handler, http.MethodGet, version+"/writing-check/counts", nil, "alice")
+		if answer.Code != http.StatusOK {
+			t.Fatalf("counts: %d %s", answer.Code, answer.Body.String())
+		}
+		counts := decodeBody[store.WritingCheckCounts](t, answer)
+		for _, row := range counts.Items {
+			if row.Person == "alice" && (row.AsksAnswered != 0 || row.AsksRepliedBeforeAnswer != 0) {
+				t.Errorf("a carry answered an ask for alice: %+v", row)
+			}
+		}
+	}
+}
+
+func TestTheCountsIncludeTheAskAPersonReviews(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := settlingCarryDocuments(t, 20*time.Millisecond)
+	issue := createInteractionIssue(t, handler, "TEST", "A person's review answers one ask", "A paragraph to review.\n")
+	request := requestApproval(t, handler, issue.PrimaryArtifactID)
+	reviewDocument(t, handler, issue.PrimaryArtifactID, "alice", "approved", "The retry is bounded.")
+	if closed := readBlockAsk(t, handler, request.ID); closed.State != "answered" {
+		t.Fatalf("approval request after the review = %q, want answered", closed.State)
+	}
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		answer := dispatchRequest(t, handler, http.MethodGet, version+"/writing-check/counts", nil, "alice")
+		if answer.Code != http.StatusOK {
+			t.Fatalf("counts: %d %s", answer.Code, answer.Body.String())
+		}
+		counts := decodeBody[store.WritingCheckCounts](t, answer)
+		answered := 0
+		for _, row := range counts.Items {
+			if row.Project == "TEST" && row.Person == "alice" {
+				answered += row.AsksAnswered
+			}
+		}
+		if answered != 1 {
+			t.Errorf("%s counts %d answered asks, want one", version, answered)
 		}
 	}
 }

@@ -234,16 +234,21 @@ func documentReader(ctx context.Context, q queryer, id string) (string, error) {
 	return readerOrNone(login, err, "document "+id)
 }
 
+// conversationRoot is the newest issue-less thread a person opened to the session $1 names
+// ("session:<id>"), the one row conversationReader reads its person from and the rules
+// computation holds to the conversation's read rule (messages_session_roots serves the read).
+const conversationRoot = `
+	select m.id, m.issue_key, m.author
+	from messages m
+	where m.target = $1 and m.in_reply_to is null and m.issue_key is null and m.author ->> 'kind' = 'user'
+	order by m.created_at desc
+	limit 1`
+
 // conversationReader is the person in the direct conversation with session: the author of the
-// newest issue-less thread a person opened to it (messages_session_roots serves the read).
+// newest issue-less thread a person opened to it.
 func conversationReader(ctx context.Context, q queryer, session string) (string, error) {
 	var login string
-	err := q.QueryRow(ctx, `
-		select coalesce(author ->> 'id', '')
-		from messages
-		where target = $1 and in_reply_to is null and issue_key is null and author ->> 'kind' = 'user'
-		order by created_at desc
-		limit 1`, "session:"+session).Scan(&login)
+	err := q.QueryRow(ctx, `select coalesce(root.author ->> 'id', '') from (`+conversationRoot+`) root`, "session:"+session).Scan(&login)
 	return readerOrNone(model.CanonicalLogin(login), err, "the direct conversation with session "+session)
 }
 

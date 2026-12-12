@@ -358,7 +358,7 @@ func askAuthorsArgs(room string, authors map[string]model.Actor, personTyped boo
 // recordAskAuthors sends it as a write of its own. A wording change uses the same queue helper
 // with the changed-row statement instead, so both forms have an exact read-your-writes overlay.
 func queueAskAuthors(ctx context.Context, tx pgx.Tx, plan *appendPlan, room string, authors map[string]model.Actor, personTyped bool) error {
-	return queueAskAuthorRows(ctx, tx, plan, room, authors, personTyped, false)
+	return queueAskAuthorRows(ctx, tx, plan, room, authors, askAuthorRegistration{personTyped: personTyped})
 }
 
 // askAuthorOverlay is the ledger holding the ask author rows tx has queued and not yet sent:
@@ -375,21 +375,28 @@ func askAuthorOverlay(ctx context.Context, tx pgx.Tx) *Ledger {
 	return nil
 }
 
-// queueAskAuthorRows keeps each statement and its read-your-writes overlay together: a
-// declaration (askAuthorsStatement) or, where changed, a wording change
-// (changedAskAuthorsStatement).
-func queueAskAuthorRows(ctx context.Context, tx pgx.Tx, plan *appendPlan, room string, authors map[string]model.Actor, personTyped, changed bool) error {
-	args, blocks, err := askAuthorsArgs(room, authors, personTyped)
+// askAuthorRegistration is how queueAskAuthorRows records its blocks' authors: personTyped is the
+// mark each row carries, and wordingChanged makes the rows a wording change
+// (changedAskAuthorsStatement), which replaces a stored mark, rather than a declaration
+// (askAuthorsStatement), which keeps the first.
+type askAuthorRegistration struct {
+	personTyped    bool
+	wordingChanged bool
+}
+
+// queueAskAuthorRows keeps each statement and its read-your-writes overlay together.
+func queueAskAuthorRows(ctx context.Context, tx pgx.Tx, plan *appendPlan, room string, authors map[string]model.Actor, registration askAuthorRegistration) error {
+	args, blocks, err := askAuthorsArgs(room, authors, registration.personTyped)
 	if err != nil || args == nil {
 		return err
 	}
 	statement := askAuthorsStatement
-	if changed {
+	if registration.wordingChanged {
 		statement = changedAskAuthorsStatement
 	}
 	plan.queue("record the document's ask block authors", statement, args...)
 	if ledger := askAuthorOverlay(ctx, tx); ledger != nil {
-		ledger.queuedAskAuthors(room, blocks, authors, personTyped, changed)
+		ledger.queuedAskAuthors(room, blocks, authors, registration)
 	}
 	return nil
 }
@@ -443,10 +450,10 @@ func recordChangedAskAuthors(ctx context.Context, tx pgx.Tx, room string, change
 		}
 	}
 	var plan appendPlan
-	if err := queueAskAuthorRows(ctx, tx, &plan, room, unmarked, false, true); err != nil {
+	if err := queueAskAuthorRows(ctx, tx, &plan, room, unmarked, askAuthorRegistration{wordingChanged: true}); err != nil {
 		return err
 	}
-	if err := queueAskAuthorRows(ctx, tx, &plan, room, marked, true, true); err != nil {
+	if err := queueAskAuthorRows(ctx, tx, &plan, room, marked, askAuthorRegistration{personTyped: true, wordingChanged: true}); err != nil {
 		return err
 	}
 	return plan.send(ctx, tx)
@@ -485,7 +492,7 @@ func queueBrowserAskChanges(ctx context.Context, tx pgx.Tx, plan *appendPlan, ro
 		_, reworded := changed[block]
 		return !reworded
 	})
-	return queueAskAuthorRows(ctx, tx, plan, room, recorded, false, true)
+	return queueAskAuthorRows(ctx, tx, plan, room, recorded, askAuthorRegistration{wordingChanged: true})
 }
 
 // recordStampedAskAuthors records, in tx, the transaction that stores a stamp, the author of each

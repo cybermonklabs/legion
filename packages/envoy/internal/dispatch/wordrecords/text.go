@@ -26,37 +26,37 @@ import (
 // mostReplySteps bounds the walk up a text's replies.
 const mostReplySteps = 32
 
-// eventActor is the part of a stored actor the job reads (model.Actor's JSON).
-type eventActor struct {
-	Kind  string  `json:"kind"`
-	ID    string  `json:"id"`
-	Owner *string `json:"owner"`
-	Act   *struct {
-		Session string `json:"session"`
-	} `json:"act"`
-}
-
-func (a eventActor) actSession() string {
-	if a.Act == nil {
+func actSession(actor model.Actor) string {
+	if actor.Act == nil {
 		return ""
 	}
-	return a.Act.Session
+	return actor.Act.Session
 }
 
-// agent is whether the writing check reads the actor's writes: an agent session that is not a
+// isAgent is whether the writing check reads the actor's writes: an agent session that is not a
 // project's daemon, or a person's credential acting for one (writingcheck.Exemption).
-func (a eventActor) agent() bool {
-	return writingcheck.Exemption(a.Kind, a.ID, a.actSession()) == ""
+func isAgent(actor model.Actor) bool {
+	return writingcheck.Exemption(actor.Kind, actor.ID, actSession(actor)) == ""
 }
 
 // writtenBy follows the shared actor-to-person rule, never the current reader.
-func writtenBy(actor eventActor, personTyped bool) (person string, written bool) {
-	written = actor.Kind == "user" && actor.actSession() == "" ||
+func writtenBy(actor model.Actor, personTyped bool) (person string, written bool) {
+	written = actor.Kind == "user" && actSession(actor) == "" ||
 		personTyped && (actor.Kind == "user" || actor.Kind == "session")
 	if written {
-		person = model.ActorPerson(model.Actor{Kind: actor.Kind, ID: actor.ID, Owner: actor.Owner})
+		person = model.ActorPerson(actor)
 	}
 	return person, written
+}
+
+// writer is the person whose text an event of eventType holds. An ask.opened holds its author's
+// question whoever appended it, since a reopen appends each restored ask under the reopener, and
+// its typed mark is the author's only where the author made the write.
+func (p payload) writer(eventType string, actor model.Actor) (person string, written bool) {
+	if eventType != "ask.opened" {
+		return writtenBy(actor, p.PersonTyped)
+	}
+	return writtenBy(p.Author, p.PersonTyped && actor.SameAs(p.Author))
 }
 
 // payload is the part of a text event's payload the job reads: a comment's, a message's, an ask's
@@ -86,12 +86,13 @@ type payload struct {
 		Kind   string `json:"kind"`
 		Reason string `json:"reason"`
 	} `json:"resolution"`
-	ArtifactID     string  `json:"artifact_id"`
-	Version        int     `json:"version"`
-	Reason         *string `json:"reason"`
-	PersonTyped    bool    `json:"person_typed"`
-	Restored       bool    `json:"restored"`
-	CarriesVersion *int    `json:"carries_version"`
+	ArtifactID     string      `json:"artifact_id"`
+	Version        int         `json:"version"`
+	Reason         *string     `json:"reason"`
+	Author         model.Actor `json:"author"`
+	PersonTyped    bool        `json:"person_typed"`
+	Restored       bool        `json:"restored"`
+	CarriesVersion *int        `json:"carries_version"`
 }
 
 // anchor is the part of a document a comment points to.
@@ -124,7 +125,10 @@ func (p payload) askText() string {
 // textOf is the kind and the words of the text an event of eventType holds, "" for an event that
 // holds none: a comment, a message, a question ask (an approval's question is Dispatch's), an
 // answer with words, a note that declines, retracts or resolves an ask, and a review's reason
-// (not the one Dispatch writes when it carries an approval forward).
+// (not the one Dispatch writes when it carries an approval forward). A message that is a command
+// line holds none, since the command's own write holds its text. An approval request's answer
+// and resolution hold none: a review's events hold the person's reason, and a carry's or a
+// refused restore's words are Dispatch's.
 func (p payload) textOf(eventType string) (kind, text string) {
 	if p.Restored || p.CarriesVersion != nil {
 		return "", ""
@@ -133,6 +137,9 @@ func (p payload) textOf(eventType string) (kind, text string) {
 	case "comment.created", "comment.answered":
 		return "comment", p.Body
 	case "message.created", "message.answered":
+		if model.IsCommandLine(p.Body) {
+			return "", ""
+		}
 		return "message", p.Body
 	case "ask.opened":
 		if p.Kind == "approval" {
@@ -140,10 +147,16 @@ func (p payload) textOf(eventType string) (kind, text string) {
 		}
 		return "ask", p.askText()
 	case "ask.answered":
+		if p.Kind == "approval" {
+			return "", ""
+		}
 		if p.Answer != nil {
 			return "answer", deref(p.Answer.Text)
 		}
 	case "ask.resolved":
+		if p.Kind == "approval" {
+			return "", ""
+		}
 		if p.Resolution != nil {
 			switch p.Resolution.Kind {
 			case "declined", "retracted", "resolved":
@@ -157,8 +170,8 @@ func (p payload) textOf(eventType string) (kind, text string) {
 }
 
 // decodeEvent is shared by intake and every retry, so a corrected parser can recover a failed row.
-func decodeEvent(event store.WordRecordsEvent) (eventActor, payload, error) {
-	var actor eventActor
+func decodeEvent(event store.WordRecordsEvent) (model.Actor, payload, error) {
+	var actor model.Actor
 	var p payload
 	if err := json.Unmarshal(event.Actor, &actor); err != nil || !bytes.HasPrefix(bytes.TrimSpace(event.Actor), []byte{'{'}) {
 		return actor, p, fmt.Errorf("read event %d's actor: invalid actor object: %v", event.ID, err)
@@ -170,7 +183,8 @@ func decodeEvent(event store.WordRecordsEvent) (eventActor, payload, error) {
 }
 
 // PersonTexts preserves a recognized decode failure, even when its person is unknown.
-// Every copy of a person's broadcast shares one key.
+// Copies of one text share one key: a broadcast's copies, each ask.opened of one ask, and the
+// reviews one answer to an approval request writes on each document it names.
 func PersonTexts(event store.WordRecordsEvent) []store.WordRecordsText {
 	if !slices.Contains(store.WordRecordsEventTypes, event.Type) {
 		return nil
@@ -179,12 +193,12 @@ func PersonTexts(event store.WordRecordsEvent) []store.WordRecordsText {
 	actor, p, err := decodeEvent(event)
 	if err != nil {
 		person := ""
-		if actor.Kind == "user" && actor.actSession() == "" {
-			person = model.ActorPerson(model.Actor{Kind: actor.Kind, ID: actor.ID})
+		if actor.Kind == "user" && actSession(actor) == "" {
+			person = model.ActorPerson(actor)
 		}
 		return []store.WordRecordsText{{Key: key, Person: person, DecodeError: err.Error()}}
 	}
-	person, written := writtenBy(actor, p.PersonTyped)
+	person, written := p.writer(event.Type, actor)
 	if !written || event.Carried {
 		return nil
 	}
@@ -194,6 +208,10 @@ func PersonTexts(event store.WordRecordsEvent) []store.WordRecordsText {
 	}
 	if broadcast := deref(p.BroadcastID); kind == "message" && broadcast != "" {
 		key = "broadcast:" + broadcast
+	} else if event.Type == "ask.opened" {
+		key = "ask:" + p.ID
+	} else if kind == "review" && deref(p.AskID) != "" {
+		key = "review:" + *p.AskID
 	}
 	return []store.WordRecordsText{{Key: key, Person: person, Kind: kind}}
 }
@@ -220,7 +238,7 @@ func (r reader) input(ctx context.Context, q store.WordQuestion) (string, string
 	if err != nil {
 		return "", "", err
 	}
-	person, written := writtenBy(actor, p.PersonTyped)
+	person, written := p.writer(eventType, actor)
 	if !written {
 		return "", "", nil
 	}
@@ -343,25 +361,36 @@ func (r reader) answered(ctx context.Context, eventType string, p payload, issue
 	return r.lastOnIssue(ctx, issue, eventID)
 }
 
+// lastInConversationStatement takes the session's 50 latest issue-less messages before the text,
+// newest first, and reads each one's thread root. An answer older than those 50 supplies no
+// fallback. Its first read states the predicate and the key of messages_direct_session_author
+// (migration 20261212194737) as the index does, so the planner reads that session's entries alone.
+const lastInConversationStatement = `
+	with recursive candidates as (
+		select id, in_reply_to, author, target, created_at, body
+		from messages
+		where issue_key is null and author->>'kind' = 'session'
+			and author->>'id' = $1 and created_at < $2
+		order by created_at desc, id desc limit 50
+	), ancestry as (
+		select id as candidate, id, in_reply_to, author, target, 0 as depth
+		from candidates
+		union all
+		select a.candidate, p.id, p.in_reply_to, p.author, p.target, a.depth + 1
+		from ancestry a join messages p on p.id = a.in_reply_to
+		where p.issue_key is null and a.depth < $3
+	)
+	select m.id::text, m.body, a.author
+	from ancestry a join candidates m on m.id = a.candidate
+	where a.in_reply_to is null and a.target = 'session:' || $1
+	order by m.created_at desc, m.id desc`
+
 // lastInConversation reads each candidate's actual thread root. A session can answer several
 // people, so its name and a timestamp alone establish no conversation. person is the writer's
 // canonical login (writtenBy). Missing or cyclic ancestry, an unknown owner or another person's
 // root supplies no fallback.
 func (r reader) lastInConversation(ctx context.Context, session, person string, at time.Time) (Text, string, error) {
-	rows, err := r.pool.Query(ctx, `
-		with recursive ancestry as (
-			select id as candidate, id, in_reply_to, author, target, 0 as depth
-			from messages
-			where issue_key is null and author->>'kind' = 'session' and author->>'id' = $1 and created_at < $2
-			union all
-			select a.candidate, p.id, p.in_reply_to, p.author, p.target, a.depth + 1
-			from ancestry a join messages p on p.id = a.in_reply_to
-			where p.issue_key is null and a.depth < $3
-		)
-		select m.id::text, m.body, a.author
-		from ancestry a join messages m on m.id = a.candidate
-		where a.in_reply_to is null and a.target = 'session:' || $1
-		order by m.created_at desc, m.id desc`, session, at, mostReplySteps)
+	rows, err := r.pool.Query(ctx, lastInConversationStatement, session, at, mostReplySteps)
 	if err != nil {
 		return Text{}, "", fmt.Errorf("read the conversation's last agent message: %w", err)
 	}
@@ -409,9 +438,9 @@ func (r reader) lastOnIssue(ctx context.Context, issue string, before int64) (Te
 			rows.Close()
 			return Text{}, "", fmt.Errorf("read the issue's last agent text: %w", err)
 		}
-		var actor eventActor
+		var actor model.Actor
 		var p payload
-		if json.Unmarshal(actorJSON, &actor) != nil || !actor.agent() || json.Unmarshal(payloadJSON, &p) != nil {
+		if json.Unmarshal(actorJSON, &actor) != nil || !isAgent(actor) || json.Unmarshal(payloadJSON, &p) != nil {
 			continue
 		}
 		if kind, text := p.textOf(eventType); kind != "" && strings.TrimSpace(text) != "" {
@@ -498,9 +527,9 @@ func (r reader) readRef(ctx context.Context, ref string) (text Text, agent bool,
 	if err != nil {
 		return Text{}, false, "", noRow(err, ref)
 	}
-	var writer eventActor
+	var writer model.Actor
 	if json.Unmarshal(author, &writer) == nil {
-		agent = writer.agent()
+		agent = isAgent(writer)
 	}
 	return text, agent, next, nil
 }
@@ -520,11 +549,11 @@ func (r reader) readVersion(ctx context.Context, ref, id string) (Text, bool, st
 	if err != nil {
 		return Text{}, false, "", noRow(err, ref)
 	}
-	var writers []eventActor
+	var writers []model.Actor
 	agent := false
 	if json.Unmarshal(authors, &writers) == nil {
 		for _, writer := range writers {
-			agent = agent || writer.agent()
+			agent = agent || isAgent(writer)
 		}
 	}
 	return Text{Kind: "document", Text: deref(markdown)}, agent, "", nil

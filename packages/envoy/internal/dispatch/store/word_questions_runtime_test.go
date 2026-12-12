@@ -305,7 +305,7 @@ func TestTheRecordsVerdictsWordsAndCounts(t *testing.T) {
 	if err != nil || len(before) != 1 || before[0].Word != "Store" {
 		t.Errorf("time-position words = %+v %v", before, err)
 	}
-	counts, err := db.CountWritingCheck(ctx, day, day.Add(48*time.Hour), 50, 0)
+	counts, err := db.CountWritingCheck(ctx, day, day.Add(48*time.Hour), 50, 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -318,7 +318,7 @@ func TestTheRecordsVerdictsWordsAndCounts(t *testing.T) {
 		t.Errorf("counts = %+v, want rows %+v", counts, want)
 	}
 	for _, offset := range []int{1, 3, 9} {
-		page, err := db.CountWritingCheck(ctx, day, day.Add(48*time.Hour), 1, offset)
+		page, err := db.CountWritingCheck(ctx, day, day.Add(48*time.Hour), 1, offset, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -342,5 +342,34 @@ func TestAWordOneRecordNamesTwiceCountsOnce(t *testing.T) {
 	words, err := db.ReaderWords(ctx, "alice", time.Time{})
 	if err != nil || len(words) != 1 || words[0].Times != 1 {
 		t.Fatalf("words = %+v %v", words, err)
+	}
+}
+
+func TestDiscardingANonTextKeepsCompletedRecords(t *testing.T) {
+	t.Parallel()
+	db := openTestStore(t)
+	ctx := t.Context()
+	if _, err := db.Pool.Exec(ctx, `
+		insert into word_questions (source, text_key, event_id, person, written_at, day, state, verdict, last_error)
+		values ('event', 'failed', 1, 'alice', '2026-10-20', '2026-10-20', 'failed', null, 'decode failure'),
+			('event', 'pending', 2, 'alice', '2026-10-20', '2026-10-20', 'pending', null, null),
+			('event', 'done', 3, 'alice', '2026-10-20', '2026-10-20', 'done', 'none', null),
+			('define', 'define:kept', null, 'alice', '2026-10-20', '2026-10-20', 'done', 'asks_word_meaning', null)`); err != nil {
+		t.Fatal(err)
+	}
+	rows := records(t, db)
+	for _, row := range rows {
+		var id int64
+		if err := db.Pool.QueryRow(ctx, `select id from word_questions where text_key = $1`, row.Key).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.DiscardWordQuestion(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	remaining := records(t, db)
+	if len(remaining) != 2 || remaining[0].Key != "done" || remaining[0].Verdict != "none" ||
+		remaining[1].Key != "define:kept" || remaining[1].Verdict != "asks_word_meaning" {
+		t.Fatalf("remaining records = %+v", remaining)
 	}
 }

@@ -1,13 +1,11 @@
 package api
 
 import (
-	"context"
-	"log/slog"
+	"cmp"
+	"errors"
 	"net/http"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -23,27 +21,14 @@ type writingCheckCountsQuery struct {
 }
 
 func (s *server) getWritingCheckCounts(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
-	viewer, err := s.callerViewer(r)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	var everyProject bool
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), searchCoverageReaderSQL, access.VisibilityArgument(viewer)).Scan(&everyProject); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if !everyProject {
-		writeError(w, r, apicode.NotFound, writingCheckCountsUnreadable)
+	if !s.requireEveryProjectReader(w, r, writingCheckCountsUnreadable) {
 		return
 	}
 	query := v2Query[writingCheckCountsQuery](r)
 	now := s.clock().Now().UTC()
 	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
 	last := today
+	var err error
 	if query.Last != "" {
 		last, err = time.Parse(time.DateOnly, query.Last)
 		if err != nil {
@@ -63,30 +48,16 @@ func (s *server) getWritingCheckCounts(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidQuery, "first and last must name an ordered range of at most 366 UTC days, starting no earlier than 365 days before today")
 		return
 	}
-	counts, err := s.deps.Store.CountWritingCheck(r.Context(), first, last, query.Limit, query.Offset)
+	counts, err := s.deps.Store.CountWritingCheck(r.Context(), first, last, query.Limit, query.Offset, s.writingCheckCountsBound)
+	if errors.Is(err, store.ErrWritingCheckCountsTimedOut) {
+		s.writeHandlerError(w, r, errorf(apicode.WritingCheckCountsTimeout,
+			"the writing-check counts did not finish within their %s bound, so they are unknown: this is not a count of zero; try again later",
+			cmp.Or(s.writingCheckCountsBound, store.WritingCheckCountsStatementTimeout)))
+		return
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, counts)
-}
-
-const WritingCheckEventSweepInterval = 24 * time.Hour
-
-// RunWritingCheckEventSweep runs at startup and daily, on the ordinary pool without a lease.
-func RunWritingCheckEventSweep(ctx context.Context, database *store.Store) {
-	ticks := clock.NewTicker(clock.Real(), WritingCheckEventSweepInterval, true)
-	defer ticks.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticks.C():
-			ticks.Took()
-			if _, err := database.SweepWritingCheckEvents(ctx); err != nil && ctx.Err() == nil {
-				slog.Warn("dispatch: writing check event sweep failed", "error", err)
-			}
-			ticks.Next()
-		}
-	}
 }

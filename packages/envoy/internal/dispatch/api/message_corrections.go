@@ -93,6 +93,19 @@ func (s *server) lockedMessageForCorrection(
 	return message, now.UTC(), true
 }
 
+func messageCorrectionRefusal(message *model.Message, actor model.Actor, verb, past string) error {
+	if !message.Author.SameAs(actor) {
+		return errorf(apicode.NotAuthor, "only the message author may %s it", verb)
+	}
+	if message.IssueKey == nil {
+		return errorf(apicode.NotAnIssueMessage, "only a message on an issue is %s: this one belongs to a conversation", past)
+	}
+	if message.DeletedAt != nil {
+		return deletedPostError(refs.ItemMessage)
+	}
+	return nil
+}
+
 // editMessage answers PATCH /api/v1/messages/{id}: the edit editMessageAs makes, by the caller
 // correctionActor resolves from the body's actor.
 func (s *server) editMessage(w http.ResponseWriter, r *http.Request) {

@@ -794,6 +794,12 @@ var (
 	ReferenceQueryInvalid = Condition{"reference query invalid"}
 	// WritingCheckCountsRangeInvalid is a malformed, inverted, overlong or expired UTC-day range.
 	WritingCheckCountsRangeInvalid = Condition{"writing-check counts range invalid"}
+	// WritingCheckCountsOutOfReach is a writing-check counts read by a caller that may not read
+	// every project: the counts cover every project, so it is refused as a read nobody holds, 404
+	// NOT_FOUND.
+	WritingCheckCountsOutOfReach = Condition{"writing-check counts of a caller that may not read every project"}
+	// WritingCheckCountsTimedOut is a writing-check counts read whose statement ran past its bound.
+	WritingCheckCountsTimedOut = Condition{"writing-check counts timed out"}
 )
 
 // The conditions of what the caller's credential covers.

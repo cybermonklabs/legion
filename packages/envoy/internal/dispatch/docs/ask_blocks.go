@@ -1104,7 +1104,8 @@ func (s *Service) reconcileAskBlocks(
 				return settlementReconciliation{}, fmt.Errorf("index the parts of reconciled ask %s: %w", ask.ID, err)
 			}
 			payload := model.NewAskEditEventPayload(ask, previous, actor, changes, artifactID)
-			payload.PersonTyped = typed[block.id]
+			person := model.ActorPerson(actor)
+			payload.PersonTyped = typed[block.id] && person != "" && person == model.ActorPerson(credit.askSources.recorded[block.id])
 			reconciled.events = append(reconciled.events, documentAskEvent(
 				owner,
 				artifactID,

@@ -20,7 +20,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"of day/project/person rows in that ascending order, with word_questions, texts, texts_unread, asks_answered, " +
 			"asks_replied_before_answer, rewrite_uses and define_uses. limit is 1 to 200, default 50. offset is zero or more. " +
 			"Days covers the whole range even on an empty page. Retained decisions have 366 days of retention, " +
-			"other raw decisions 90, so older raw outcome totals can be partial.",
+			"other raw decisions 90, so older raw outcome totals can be partial. Each count runs under a 10 s " +
+			"statement_timeout; a count that runs past it answers 503 WRITING_CHECK_COUNTS_TIMEOUT, whose counts are " +
+			"unknown and no count of zero, to be asked again later.",
 		Handler:  s.getWritingCheckCounts,
 		Resource: "counts", Kind: kindCollection,
 		Query: writingCheckCountsQuery{},
@@ -28,6 +30,7 @@ var _ = declareRow(func(s *server) routeRow {
 			NoETag: "Its default range follows the server's UTC clock (getWritingCheckCounts)."},
 		Refusals: listRefusals(
 			apicode.Refusal{Condition: apicode.WritingCheckCountsRangeInvalid, Code: apicode.InvalidQuery},
-			apicode.Refusal{Condition: apicode.SearchCoverageOutOfReach, Code: apicode.NotFound}),
+			apicode.Refusal{Condition: apicode.WritingCheckCountsOutOfReach, Code: apicode.NotFound},
+			apicode.Refusal{Condition: apicode.WritingCheckCountsTimedOut, Code: apicode.WritingCheckCountsTimeout}),
 	}
 })

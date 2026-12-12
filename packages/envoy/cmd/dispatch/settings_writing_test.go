@@ -34,7 +34,7 @@ func writingSettingCases() map[string]func(t *testing.T) {
 			if resolveWith(t, map[string]string{"DISPATCH_WRITING_RULES_REFUSAL": "off"}).Writing.WritingRules.Refusal {
 				t.Fatal("off enabled the refusal")
 			}
-			refusedWith(t, map[string]string{"DISPATCH_WRITING_RULES_REFUSAL": "yes"}, "DISPATCH_WRITING_RULES_REFUSAL must be on or off")
+			refusedWith(t, map[string]string{"DISPATCH_WRITING_RULES_REFUSAL": "yes"}, `DISPATCH_WRITING_RULES_REFUSAL="yes" (expected on, off or unset)`)
 			boot := resolveWith(t, map[string]string{"DISPATCH_WRITING_RULES_REFUSAL": "on"})
 			handler := routerFor(t, boot, routes.AppContextOptions{Store: storetest.Open(t)})
 			answer := serve(handler, personRequest(t, http.MethodGet, "/api/v1/settings/writing-rules", nil, "alice"))
@@ -53,8 +53,10 @@ func writingSettingCases() map[string]func(t *testing.T) {
 			if !slices.Equal(got, []reviewer.RuleSet{reviewer.RuleAskParts, reviewer.RuleReaderWords}) {
 				t.Fatalf("the extras reached their reader as %v", got)
 			}
-			for _, bad := range []string{"noslop", "ask_parts, reader_words", "reader_words,", " reader_words"} {
-				refusedWith(t, map[string]string{"DISPATCH_WRITING_RULES_EXTRA": bad}, "DISPATCH_WRITING_RULES_EXTRA must be a comma list")
+			refusedWith(t, map[string]string{"DISPATCH_WRITING_RULES_EXTRA": "noslop"}, `DISPATCH_WRITING_RULES_EXTRA names "noslop", which is not one of reader_words, ask_parts`)
+			for _, bad := range []string{"ask_parts, reader_words", "reader_words,", " reader_words"} {
+				refusedWith(t, map[string]string{"DISPATCH_WRITING_RULES_EXTRA": bad},
+					"DISPATCH_WRITING_RULES_EXTRA="+strconv.Quote(bad)+" (expected empty, or a comma list of reader_words and ask_parts with no spaces and no empty entry)")
 			}
 			boot := resolveWith(t, map[string]string{"DISPATCH_WRITING_RULES_EXTRA": "ask_parts,reader_words"})
 			handler := routerFor(t, boot, routes.AppContextOptions{Store: storetest.Open(t)})

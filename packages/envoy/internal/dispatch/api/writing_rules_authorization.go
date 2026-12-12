@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -103,12 +104,128 @@ func (s *server) writingRulesActor(w http.ResponseWriter, r *http.Request, route
 	return actor, true
 }
 
+type rulesTargetKind string
+
+const (
+	rulesGatesOnly     rulesTargetKind = "gates"
+	rulesNewIssue      rulesTargetKind = "new_issue"
+	rulesNewAsk        rulesTargetKind = "new_ask"
+	rulesResult        rulesTargetKind = "result"
+	rulesComment       rulesTargetKind = "comment"
+	rulesMessage       rulesTargetKind = "message"
+	rulesCommentEdit   rulesTargetKind = "comment_edit"
+	rulesMessageEdit   rulesTargetKind = "message_edit"
+	rulesMessageReply  rulesTargetKind = "message_reply"
+	rulesCommentReply  rulesTargetKind = "comment_reply"
+	rulesAsk           rulesTargetKind = "ask"
+	rulesAskReply      rulesTargetKind = "ask_reply"
+	rulesIssuePatch    rulesTargetKind = "issue_patch"
+	rulesCheckResult   rulesTargetKind = "check_result"
+	rulesDocumentWrite rulesTargetKind = "document_write"
+	rulesOpenDocument  rulesTargetKind = "open_document"
+	rulesRebuild       rulesTargetKind = "rebuild"
+	rulesIssueUpload   rulesTargetKind = "issue_upload"
+)
+
+type rulesTargetCheck struct {
+	kind   rulesTargetKind
+	reason string
+}
+
+// writingRulesTargetChecks is the rules computation's decision for every route that names a
+// reader: the checks inside its handler that the shared gates do not make. A route missing here is
+// refused, so a new prose route gets no reader or rules until its checks are decided.
+var writingRulesTargetChecks = map[string]rulesTargetCheck{
+	"POST /api/v1/agents/{session_id}/artifacts":            {rulesGatesOnly, "the session gate decides who may upload; reader visibility is checked separately"},
+	"POST /api/v2/agents/{session_id}/artifacts":            {rulesGatesOnly, "the session gate decides who may upload; reader visibility is checked separately"},
+	"POST /api/v1/agents/{session_id}/messages":             {rulesGatesOnly, "the person scope authorizes a send to another session"},
+	"POST /api/v2/agents/{session_id}/messages":             {rulesGatesOnly, "the person scope authorizes a send to another session"},
+	"POST /api/v1/broadcasts":                               {rulesGatesOnly, "the person and deployment gates authorize a broadcast"},
+	"POST /api/v2/broadcasts":                               {rulesGatesOnly, "the person and deployment gates authorize a broadcast"},
+	"POST /api/v1/artifacts/{id}/approval-requests":         {rulesOpenDocument, ""},
+	"POST /api/v2/artifacts/{id}/approval-requests":         {rulesOpenDocument, ""},
+	"POST /api/v1/artifacts/{id}/asks":                      {rulesNewAsk, ""},
+	"POST /api/v2/artifacts/{id}/asks":                      {rulesNewAsk, ""},
+	"POST /api/v1/artifacts/{id}/comments":                  {rulesComment, ""},
+	"POST /api/v2/artifacts/{id}/comments":                  {rulesComment, ""},
+	"POST /api/v1/artifacts/{id}/edits":                     {rulesDocumentWrite, ""},
+	"POST /api/v2/artifacts/{id}/edits":                     {rulesDocumentWrite, ""},
+	"POST /api/v1/artifacts/{id}/versions":                  {rulesDocumentWrite, ""},
+	"POST /api/v2/artifacts/{id}/versions":                  {rulesDocumentWrite, ""},
+	"POST /api/v1/artifacts/{id}/rebuild":                   {rulesRebuild, ""},
+	"POST /api/v2/artifacts/{id}/rebuilds":                  {rulesRebuild, ""},
+	"POST /api/v1/artifacts/{id}/reviews":                   {rulesOpenDocument, ""},
+	"POST /api/v2/artifacts/{id}/reviews":                   {rulesOpenDocument, ""},
+	"POST /api/v1/artifacts/{id}/versions/{number}/reviews": {rulesOpenDocument, ""},
+	"PATCH /api/v1/asks/{id}":                               {rulesAsk, ""},
+	"PATCH /api/v2/asks/{id}":                               {rulesAsk, ""},
+	"POST /api/v1/asks/{id}/answer":                         {rulesAskReply, ""},
+	"POST /api/v1/asks/{id}/decline":                        {rulesAskReply, ""},
+	"POST /api/v1/asks/{id}/resolve":                        {rulesAskReply, ""},
+	"PUT /api/v2/asks/{id}/state":                           {rulesAskReply, ""},
+	"PATCH /api/v1/comments/{id}":                           {rulesCommentEdit, ""},
+	"PATCH /api/v2/comments/{id}":                           {rulesCommentEdit, ""},
+	"PUT /api/v2/comments/{id}/body":                        {rulesCommentEdit, ""},
+	"POST /api/v1/comments/{id}/reply":                      {rulesCommentReply, ""},
+	"POST /api/v2/comments/{id}/replies":                    {rulesCommentReply, ""},
+	"POST /api/v1/issues":                                   {rulesNewIssue, ""},
+	"POST /api/v2/issues":                                   {rulesNewIssue, ""},
+	"PATCH /api/v1/issues/{key}":                            {rulesIssuePatch, ""},
+	"PATCH /api/v2/issues/{key}":                            {rulesIssuePatch, ""},
+	"POST /api/v1/issues/{key}/artifacts":                   {rulesIssueUpload, ""},
+	"POST /api/v2/issues/{key}/artifacts":                   {rulesIssueUpload, ""},
+	"POST /api/v1/issues/{key}/artifacts/{slug}/edits":      {rulesDocumentWrite, ""},
+	"POST /api/v1/issues/{key}/artifacts/{slug}/versions":   {rulesDocumentWrite, ""},
+	"POST /api/v1/issues/{key}/asks":                        {rulesNewAsk, ""},
+	"POST /api/v2/issues/{key}/asks":                        {rulesNewAsk, ""},
+	"POST /api/v1/issues/{key}/comments":                    {rulesComment, ""},
+	"POST /api/v2/issues/{key}/comments":                    {rulesComment, ""},
+	"POST /api/v1/issues/{key}/messages":                    {rulesMessage, ""},
+	"POST /api/v2/issues/{key}/messages":                    {rulesMessage, ""},
+	"POST /api/v1/issues/{key}/results":                     {rulesCheckResult, ""},
+	"POST /api/v2/issues/{key}/results":                     {rulesCheckResult, ""},
+	"PATCH /api/v1/messages/{id}":                           {rulesMessageEdit, ""},
+	"PATCH /api/v2/messages/{id}":                           {rulesMessageEdit, ""},
+	"POST /api/v1/messages/{id}/reply":                      {rulesMessageReply, ""},
+	"POST /api/v2/messages/{id}/replies":                    {rulesMessageReply, ""},
+	"POST /api/v1/projects/{key}/artifacts":                 {rulesGatesOnly, "project documents have no issue's spec-writer or closed-owner check"},
+	"POST /api/v2/projects/{key}/artifacts":                 {rulesGatesOnly, "project documents have no issue's spec-writer or closed-owner check"},
+	"POST /api/v1/projects/{key}/artifacts/{slug}/edits":    {rulesDocumentWrite, ""},
+	"POST /api/v1/projects/{key}/artifacts/{slug}/versions": {rulesDocumentWrite, ""},
+	"POST /api/v1/results/{id}/retract":                     {rulesResult, ""},
+	"PUT /api/v2/results/{id}/state":                        {rulesResult, ""},
+}
+
 // writingRulesAuthorization performs the target's remaining read-only access checks. It never
 // calls a target handler, a document edit, a delivery acknowledgement or a write transaction.
 func (s *server) writingRulesAuthorization(r *http.Request, route apiRoute, actor model.Actor, body json.RawMessage, fields any, operation string) error {
-	ctx, pool := r.Context(), s.deps.Store.Pool
-	switch route.Writing.Reader {
-	case readerResult:
+	decision, found := writingRulesTargetChecks[route.Method+" "+route.Pattern]
+	if !found {
+		return errorf(apicode.InvalidBody, "route %q has no writing-rules access decision", route.Method+" "+route.Pattern)
+	}
+	if decision.kind == rulesGatesOnly {
+		return nil
+	}
+	pool, err := s.readyPool()
+	if err != nil {
+		return err
+	}
+	ctx := r.Context()
+	switch decision.kind {
+	case rulesNewIssue:
+		input, _ := fields.(createIssueInput)
+		return s.writingRulesIssueCreate(r, actor, input)
+	case rulesNewAsk:
+		owner := issueOwner(r.PathValue("key"))
+		if r.PathValue("key") == "" {
+			var err error
+			_, owner, err = s.documentOwnerFromRequest(ctx, pool, r)
+			if err != nil {
+				return err
+			}
+		}
+		return s.refuseOwnerBeforeResolving(ctx, owner, refusedWhenClosed)
+	case rulesResult:
 		person := s.callerHoldsScope(r, model.ScopePerson)
 		result, err := readRetractedResult(ctx, pool, r.PathValue("id"))
 		if err != nil {
@@ -119,7 +236,7 @@ func (s *server) writingRulesAuthorization(r *http.Request, route apiRoute, acto
 			return err
 		}
 		return s.refuseRetractionBy(ctx, pool, actor, person, result)
-	case readerComment:
+	case rulesComment:
 		input, _ := fields.(commentInput)
 		owner := issueOwner(r.PathValue("key"))
 		if r.PathValue("key") == "" {
@@ -129,43 +246,45 @@ func (s *server) writingRulesAuthorization(r *http.Request, route apiRoute, acto
 				return err
 			}
 		}
-		_, err := s.readCommentThreadTarget(ctx, pool, actor, owner, input)
-		return err
-	case readerMessage:
+		if _, err := s.readCommentThreadTarget(ctx, pool, actor, owner, input); err != nil || input.Suggestion == nil {
+			return err
+		}
+		return s.refuseOwnerBeforeResolving(ctx, owner, refusedWhenClosed)
+	case rulesMessage:
 		input, _ := fields.(createMessageInput)
 		key := r.PathValue("key")
 		_, err := loadMessageReplyParent(ctx, pool, &key, input.Target, input.InReplyTo)
 		return err
-	case readerCommentEdit:
+	case rulesCommentEdit:
 		comment, err := s.loadComment(ctx, pool, r.PathValue("id"))
 		if err != nil {
 			return err
 		}
 		return commentCorrectionRefusal(&comment, actor, "edit")
-	case readerMessageEdit:
+	case rulesMessageEdit:
 		message, err := s.loadMessage(ctx, pool, "", r.PathValue("id"))
 		if err != nil {
 			return err
 		}
 		return messageCorrectionRefusal(&message, actor, "edit", "edited")
-	case readerMessageReply:
+	case rulesMessageReply:
 		var input messageReplyInput
 		if err := json.Unmarshal(body, &input); err != nil {
 			return err
 		}
 		return s.writingRulesMessageReply(r, actor, input)
-	case readerCommentReply:
+	case rulesCommentReply:
 		var input commentReplyInput
 		if err := json.Unmarshal(body, &input); err != nil {
 			return err
 		}
 		return s.writingRulesCommentReply(r, actor, input)
-	case readerAsk:
-		if operation == "asked_of" {
-			return nil
-		}
+	case rulesAsk:
 		ask, err := s.loadAsk(ctx, pool, r.PathValue("id"))
 		if err != nil {
+			return err
+		}
+		if err := s.refuseOwnerBeforeResolving(ctx, ownerOf(ask.IssueKey, ask.ArtifactID), refusedWhenClosed); err != nil || operation == "asked_of" {
 			return err
 		}
 		if _, err := askRewordActor(&ask, actor, nil); err != nil {
@@ -179,9 +298,12 @@ func (s *server) writingRulesAuthorization(r *http.Request, route apiRoute, acto
 			return err
 		}
 		return refuseSpecWriterOfDocuments(ctx, pool, s.specWriterOf(r, actor), artifact)
-	case readerAskReply:
+	case rulesAskReply:
 		ask, err := s.loadAsk(ctx, pool, r.PathValue("id"))
 		if err != nil {
+			return err
+		}
+		if err := s.refuseOwnerBeforeResolving(ctx, ownerOf(ask.IssueKey, ask.ArtifactID), refusedWhenClosed); err != nil {
 			return err
 		}
 		switch operation {
@@ -201,13 +323,12 @@ func (s *server) writingRulesAuthorization(r *http.Request, route apiRoute, acto
 			if err := approvalResolutionRefusal(&ask, actor, writer.person); err != nil {
 				return err
 			}
-			return s.refuseSpecWriterOfAsk(ctx, pool, writer, ask)
+			return s.refuseSpecWriterOfAskCopies(ctx, pool, writer, ask, s.deps.Docs.ReadCopiesOf)
 		default:
 			// Declines are the person's act. Their scope was checked by writingRulesActor.
 			return nil
 		}
-	}
-	if route.Method == http.MethodPatch && route.Writing.Reader == readerIssue && !strings.Contains(route.Pattern, "/artifacts/") {
+	case rulesIssuePatch:
 		if route.Version == apiV2 {
 			input := v2Body[patchIssueV2Input](r)
 			if input.isStatusChange() {
@@ -220,8 +341,7 @@ func (s *server) writingRulesAuthorization(r *http.Request, route apiRoute, acto
 			return err
 		}
 		return s.writingRulesIssuePatch(r, &input)
-	}
-	if route.Writing.Reader == readerIssue && strings.HasSuffix(route.Pattern, "/results") {
+	case rulesCheckResult:
 		caller, scoped := s.callerProject(r)
 		if !scoped {
 			return nil
@@ -235,21 +355,32 @@ func (s *server) writingRulesAuthorization(r *http.Request, route apiRoute, acto
 			return err
 		}
 		return refuseUncoveredCheck(ctx, pool, caller, check.IssueKey, input.Check)
-	}
-	if strings.HasSuffix(route.Pattern, "/edits") || strings.HasSuffix(route.Pattern, "/versions") {
+	case rulesDocumentWrite:
 		artifact, err := s.loadArtifactForRequest(ctx, pool, r)
 		if err != nil {
 			return err
 		}
-		return refuseSpecWriterOfDocument(ctx, pool, s.specWriterOf(r, actor), artifact)
-	}
-	if route.Writing.Reader == readerIssue && strings.HasSuffix(route.Pattern, "/artifacts") {
-		if err := s.refuseOwnerBeforeResolving(ctx, issueOwner(r.PathValue("key")), refusedWhenClosed); err != nil {
-			if route.Version == apiV2 && errors.Is(err, pgx.ErrNoRows) {
-				return errorf(apicode.IssueNotFound, "no issue %s", r.PathValue("key"))
-			}
+		if err := refuseSpecWriterOfDocument(ctx, pool, s.specWriterOf(r, actor), artifact); err != nil {
 			return err
 		}
+		return s.refuseOwnerBeforeResolving(ctx, ownerForArtifact(artifact), refusedWhenClosed)
+	case rulesOpenDocument:
+		artifact, err := s.loadArtifactForRequest(ctx, pool, r)
+		if err != nil {
+			return err
+		}
+		return s.refuseOwnerBeforeResolving(ctx, ownerForArtifact(artifact), refusedWhenClosed)
+	case rulesRebuild:
+		var input rebuildArtifactInput
+		if err := json.Unmarshal(body, &input); err != nil || input.Markdown == nil {
+			return err
+		}
+		artifact, err := s.loadArtifactForRequest(ctx, pool, r)
+		if err != nil {
+			return err
+		}
+		return s.refuseOwnerBeforeResolving(ctx, ownerForArtifact(artifact), refusedWhenClosed)
+	case rulesIssueUpload:
 		var input struct {
 			Name string `json:"name"`
 		}
@@ -276,7 +407,7 @@ func (s *server) writingRulesAuthorization(r *http.Request, route apiRoute, acto
 		}
 		return refuseSpecWriterOfDocument(ctx, pool, s.specWriterOf(r, actor), artifact)
 	}
-	return nil
+	return errorf(apicode.InvalidBody, "route %q has an unsupported writing-rules access decision", route.Method+" "+route.Pattern)
 }
 
 // writingRulesIssueCreate keeps the create's access checks ahead of external resolution. An
@@ -419,8 +550,8 @@ func (s *server) writingRulesIssuePatch(r *http.Request, input *updateIssueInput
 			return err
 		}
 	}
-	labels, _, err := issueLabelsAfterPatch(&before, input, additions)
-	if err != nil {
+	labels, err := issueLabelsAfterPatch(&before, input, additions)
+	if err != nil && input.Labels != nil {
 		return err
 	}
 	plan := issueWritePlanOfPatch(before, status, parentProvided, parent, labels)
@@ -461,6 +592,9 @@ func (s *server) writingRulesStatusChange(r *http.Request, body patchIssueV2Inpu
 func (s *server) writingRulesMessageReply(r *http.Request, actor model.Actor, input messageReplyInput) error {
 	if err := deliveryReplyActorRefusal(actor, input.Attempt, input.Body, input.Error); err != nil {
 		return err
+	}
+	if _, err := uuid.Parse(r.PathValue("id")); err != nil {
+		return errorf(apicode.MessageNotFound, "message not found")
 	}
 	ctx, pool := r.Context(), s.deps.Store.Pool
 	if requestAPIVersion(r) == apiV1 {

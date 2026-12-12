@@ -498,6 +498,20 @@ func (s *server) recordResolution(w http.ResponseWriter, r *http.Request, actor 
 	return ask, true
 }
 
+func approvalResolutionRefusal(ask *model.Ask, actor model.Actor, person bool) error {
+	if ask.Kind == "approval" && actor.Kind == "session" && !person && !ask.Author.SameAs(actor) {
+		return errorf(apicode.NotAuthor, "only the session that asked for an approval request, or a credential holding the person scope, may resolve or retract it")
+	}
+	return nil
+}
+
+func answererRefusal(answer *model.AskAnswer, actor model.Actor) error {
+	if answer != nil && model.CanonicalLogin(answer.User) != model.CanonicalLogin(actor.ID) {
+		return errorf(apicode.NotAnswerer, "only the person who gave the current answer may change it")
+	}
+	return nil
+}
+
 // writeClosedBlockState settles again each copy of a closed block ask on another document of its
 // owner, which shows its state (docs.SettleCopiesOf), as the resolve and the decline both must,
 // and keeps the ask's own block in step with its resolution while a process of the release before

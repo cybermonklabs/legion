@@ -182,6 +182,16 @@ func (s *Store) DueWordQuestions(ctx context.Context, limit int, at time.Time) (
 	return due, rows.Err()
 }
 
+// DiscardWordQuestion deletes an event's record that, read again, holds no person's text: a row
+// intake wrote for an event it could not decode. The counts read every event row as a text, so
+// such a row would count as one. A done row and a Define use stay.
+func (s *Store) DiscardWordQuestion(ctx context.Context, id int64) error {
+	if _, err := s.Pool.Exec(ctx, `delete from word_questions where id = $1 and source = 'event' and state <> 'done'`, id); err != nil {
+		return fmt.Errorf("discard record %d with no person text: %w", id, err)
+	}
+	return nil
+}
+
 type WordVerdict struct {
 	Verdict string
 	Words   []string

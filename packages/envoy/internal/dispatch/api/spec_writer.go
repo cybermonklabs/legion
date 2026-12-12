@@ -475,10 +475,16 @@ func refuseSpecWriterOfDocuments(ctx context.Context, q queryer, writer specWrit
 // document and into each copy of the ask (writeClosedBlockState): the block's document first, then
 // the copies (docs.API.CopiesOf). The copies are read only when the block's document does not
 // decide: a document the check holds decides alone, and a copy is a document of the same owner, so
-// a block on a document of no issue has no copy the check holds. A live writer joins ctx to its
-// transaction and holds the ask's owner lock. A rules computation reads without locks or writes.
-// An ask with no block writes no document.
+// a block on a document of no issue has no copy the check holds. ctx is joined to the caller's
+// transaction tx, which holds the ask's owner lock. An ask with no block writes no document.
 func (s *server) refuseSpecWriterOfAsk(ctx context.Context, tx queryer, writer specWriter, ask model.Ask) error {
+	return s.refuseSpecWriterOfAskCopies(ctx, tx, writer, ask, s.deps.Docs.CopiesOf)
+}
+
+// refuseSpecWriterOfAskCopies is that check with the copies read by readCopies: a live writer
+// passes docs.API.CopiesOf, which takes the copy lock in its joined transaction, and the rules
+// computation, which joins none and writes nothing, passes docs.API.ReadCopiesOf.
+func (s *server) refuseSpecWriterOfAskCopies(ctx context.Context, tx queryer, writer specWriter, ask model.Ask, readCopies func(context.Context, model.Ask) ([]string, error)) error {
 	if writer.person || ask.BlockID == nil {
 		return nil
 	}
@@ -493,7 +499,7 @@ func (s *server) refuseSpecWriterOfAsk(ctx context.Context, tx queryer, writer s
 	if _, held := specWriterDocumentName(artifact); held || artifact.IssueKey == nil {
 		return refuseSpecWriterOfDocument(ctx, tx, writer, artifact)
 	}
-	copies, err := s.deps.Docs.CopiesOf(ctx, ask)
+	copies, err := readCopies(ctx, ask)
 	if err != nil {
 		return err
 	}

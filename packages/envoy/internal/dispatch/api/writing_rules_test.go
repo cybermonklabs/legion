@@ -125,25 +125,28 @@ func requestWrittenRules(t *testing.T, handler http.Handler, endpoint, route str
 	return decodeBody[writingRulesResponse](t, answer)
 }
 
-// This test replaces the composed rules with its own marker, a process-global value.
 func TestTheWritingRulesAnswerTheSkillForTheWritesReader(t *testing.T) {
-	before := writingRulesBase
-	writingRulesBase = "test-composition-marker-935"
-	defer func() { writingRulesBase = before }()
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{writingRules: WritingRulesConfig{Extra: []reviewer.RuleSet{reviewer.RuleReaderWords, reviewer.RuleAskParts}}})
 	key := createTestIssue(t, handler, "RUL", "Rules composition")
+	base := requestWrittenRules(t, handler, "/api/v1/writing-rules", "POST /api/v1/issues/"+key+"/comments", map[string]any{"body": "A note."}, "alice")
+	if base.Reader != "alice" || base.Text == "" {
+		t.Fatalf("base rules = %+v", base)
+	}
+	const word = "test-composition-marker-935"
+	recordWords(t, database, "alice", time.Date(2026, 1, 5, 12, 0, 0, 0, time.UTC), word)
 	var eventsBefore int
 	if err := database.Pool.QueryRow(t.Context(), `select count(*) from events`).Scan(&eventsBefore); err != nil {
 		t.Fatal(err)
 	}
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		comment := requestWrittenRules(t, handler, version+"/writing-rules", "POST "+version+"/issues/"+key+"/comments", map[string]any{"body": "The deploy finished."}, "alice")
-		if comment.Reader != "alice" || comment.Text != writingRulesBase {
-			t.Fatalf("comment rules = %+v", comment)
+		if comment.Reader != "alice" || !strings.HasPrefix(comment.Text, base.Text+"\n") || !strings.Contains(comment.Text, word) {
+			t.Fatalf("comment rules did not compose the base and reader words: %+v", comment)
 		}
 		ask := requestWrittenRules(t, handler, version+"/writing-rules", "POST "+version+"/issues/"+key+"/asks", map[string]any{"question": "Which window?"}, "alice")
-		if ask.Reader != comment.Reader || !strings.HasPrefix(ask.Text, writingRulesBase+"\n") {
-			t.Fatalf("ask rules did not compose the marker and the ask renderer: %+v", ask)
+		if ask.Reader != comment.Reader || !strings.HasPrefix(ask.Text, comment.Text+"\n") {
+			t.Fatalf("ask rules did not append the ask rules after the reader words: %+v", ask)
 		}
 		created := requestWrittenRules(t, handler, version+"/writing-rules", "POST "+version+"/issues", map[string]any{"project": "RUL", "title": "Next", "assignee": "bob"}, "alice")
 		if created.Reader != "bob" {
@@ -298,6 +301,47 @@ func TestTheWritingRulesEnvelopeUsesOneBoundAtBothVersions(t *testing.T) {
 		over := dispatchRequest(t, handler, http.MethodPost, path, input, "alice")
 		if over.Code != http.StatusRequestEntityTooLarge {
 			t.Fatalf("an oversized rules envelope: %d %s", over.Code, over.Body.String())
+		}
+	}
+}
+
+func TestTheWritingRulesHideAConversationReaderFromACallerWhoCannotReadIt(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{writingRules: WritingRulesConfig{Extra: []reviewer.RuleSet{reviewer.RuleReaderWords}}})
+	const session, word = "rules-private-conversation", "test-conversation-reader-word-469"
+	opened := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/agents/"+session+"/messages", map[string]any{
+		"body": "Please check the deployment.", "delivery": "btw",
+	}, "alice")
+	if opened.Code != http.StatusCreated {
+		t.Fatalf("open the conversation: %d %s", opened.Code, opened.Body.String())
+	}
+	rig.makePrivate(t)
+	// The session acted in the private project and is alice's, so its conversation is readable by
+	// those who see that project (access.MessageClause) and by nobody else.
+	for _, statement := range []string{
+		`insert into session_owners (session_id, login) values ($1, 'alice')`,
+		`insert into session_projects (session_id, project_key) values ($1, '` + privateTestProject + `')`,
+	} {
+		if _, err := rig.database.Pool.Exec(t.Context(), statement, session); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := rig.database.Pool.Exec(t.Context(), `insert into session_projects_filled default values`); err != nil {
+		t.Fatal(err)
+	}
+	recordWords(t, rig.database, "alice", time.Date(2026, 1, 5, 12, 0, 0, 0, time.UTC), word)
+	base := requestWrittenRules(t, rig.handler, "/api/v1/writing-rules", "POST /api/v1/agents/no-conversation/artifacts",
+		map[string]any{"name": "notes.md", "content": "No reader."}, "bob")
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		route := "POST " + version + "/agents/" + session + "/artifacts"
+		body := map[string]any{"name": "notes.md", "content": "The deploy finished."}
+		hidden := requestWrittenRules(t, rig.handler, version+"/writing-rules", route, body, "bob")
+		if hidden.Reader != "" || hidden.Text != base.Text || strings.Contains(hidden.Text, word) {
+			t.Errorf("a non-reader learned the conversation's reader or words: %+v", hidden)
+		}
+		shown := requestWrittenRules(t, rig.handler, version+"/writing-rules", route, body, "alice")
+		if shown.Reader != "alice" || !strings.Contains(shown.Text, word) {
+			t.Errorf("the conversation's reader lost its rules: %+v", shown)
 		}
 	}
 }

@@ -1,14 +1,19 @@
 package store
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // WritingCheckRewriteRequested is the outcome of the row a person's Rewrite request writes, whose
-// reader is the person who asked for it (WritingCheckEvent.Reader). Migrations 20261119050001 and
-// 20261119050002 list every outcome writing_check_events admits.
+// reader is the person who asked for it (WritingCheckEvent.Reader). Migration 20261212193654 lists
+// every outcome writing_check_events admits.
 const WritingCheckRewriteRequested = "rewrite_requested"
 
 // The outcomes the writing check records for a write that took place (api/writing_check.go).
@@ -33,6 +38,9 @@ const (
 	WritingCheckExemptPersonTyped = "exempt_person_typed"
 	// WritingCheckExemptNoReader is an agent's write whose text no person reads.
 	WritingCheckExemptNoReader = "exempt_no_reader"
+	// WritingCheckFault is a write whose checker failed while it read the write's text: the write
+	// went on, and the row's detail holds the checker's panic.
+	WritingCheckFault = "check_fault"
 )
 
 // WritingCheckOutcomes are the outcomes this build writes. The migrations reserve the others,
@@ -40,7 +48,7 @@ const (
 var WritingCheckOutcomes = []string{
 	WritingCheckRewriteRequested, WritingCheckFindings, WritingCheckClean, WritingCheckExemptPerson,
 	WritingCheckExemptDaemon, WritingCheckExemptSystem, WritingCheckExemptUnreadUpload,
-	WritingCheckExemptGenerated, WritingCheckExemptPersonTyped, WritingCheckExemptNoReader,
+	WritingCheckExemptGenerated, WritingCheckExemptPersonTyped, WritingCheckExemptNoReader, WritingCheckFault,
 }
 
 // WritingCheckEvent is one row of writing_check_events: what the writing check decided for one
@@ -117,6 +125,14 @@ const (
 	WritingCheckCountedRetention = 366 * 24 * time.Hour
 )
 
+// WritingCheckCountsStatementTimeout ends a count over the 366-day window while its caller still
+// waits, as the search coverage report's bound does (embedqueue.CoverageStatementTimeout).
+const WritingCheckCountsStatementTimeout = 10 * time.Second
+
+// ErrWritingCheckCountsTimedOut is a count Postgres ended at its statement bound: its counts are
+// unknown, which is no count of zero.
+var ErrWritingCheckCountsTimedOut = errors.New("the writing-check counts ran past their statement bound")
+
 // This is the deployed partial index's compatibility predicate, not the emitted metric set.
 const countedRow = `(outcome in ('rewrite_requested', 'held', 'rewrite_posted', 'passed', 'posted_unreviewed')
 	or (outcome in ('findings', 'posted_as_written')
@@ -175,12 +191,11 @@ type WritingCheckRow struct {
 	DefineUses              int    `json:"define_uses"`
 }
 
-// countedLoginWhitespace is the set strings.TrimSpace removes. As in graphcensus's
-// canonicalLoginSQL, btrim needs this explicit set and translate must lower ASCII alone.
-const countedLoginWhitespace = "\t\n\v\f\r \u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
-
 // Each source is grouped independently, then summed by day/project/person.
 // Answer metrics intentionally count user actors without an acting session, not typed sessions.
+// An approval-kind ask.answered holds no answer of the person: the review route writes one beside
+// its reviews, and an approval carry writes one in the reviewer's name. A person answers an
+// approval request by a review that names the ask and carries no earlier approval.
 var countWritingCheckRows = `
 select day::text, project, person,
 	sum(word_questions)::int, sum(texts)::int, sum(texts_unread)::int, sum(asks_answered)::int,
@@ -198,24 +213,29 @@ from (
 	union all
 	select (e.created_at at time zone 'UTC')::date,
 		coalesce(e.project_key, i.project_key, ar.project_key, ai.project_key, ''),
-		translate(btrim(e.actor->>'id', '` + countedLoginWhitespace + `'), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') collate "C", 0, 0, 0,
-		count(distinct e.payload->>'id'),
-		count(distinct e.payload->>'id') filter (where exists (
+		` + CanonicalLoginSQL("e.actor->>'id'") + ` collate "C", 0, 0, 0,
+		count(distinct e.answered_ask_id),
+		count(distinct e.answered_ask_id) filter (where exists (
 			select 1 from comments c
-			where c.ask_id = ` + CastableUUID("e.payload->>'id'") + ` and c.created_at < e.created_at
+			where c.ask_id = ` + CastableUUID("e.answered_ask_id") + ` and c.created_at < e.created_at
 				and c.author->>'kind' = 'user' and coalesce(c.author->'act'->>'session', '') = '')),
 		0, 0
-	from events e
+	from (
+		select events.*, case when type = 'ask.answered' then payload->>'id' else payload->>'ask_id' end as answered_ask_id
+		from events
+		where (type = 'ask.answered' and coalesce(payload->>'kind', '') <> 'approval'
+			or type in ('artifact.approved', 'artifact.changes_requested')
+				and payload->>'ask_id' is not null and payload->>'carries_version' is null)
+	) e
 	left join issues i on i.key = e.issue_key
 	left join artifacts ar on ar.id = e.artifact_id
 	left join issues ai on ai.key = ar.issue_key
-	where e.type = 'ask.answered' and e.actor->>'kind' = 'user'
-		and coalesce(e.actor->'act'->>'session', '') = ''
+	where e.actor->>'kind' = 'user' and coalesce(e.actor->'act'->>'session', '') = ''
 		and coalesce(e.payload->>'restored', 'false') <> 'true'
 		and e.created_at >= $3 and e.created_at < $4
 	group by 1, 2, 3
 	union all
-	select (created_at at time zone 'UTC')::date, coalesce(project, ''), coalesce(reader, ''),
+	select (created_at at time zone 'UTC')::date, coalesce(project, ''), ` + CanonicalLoginSQL("coalesce(reader, '')") + ` collate "C",
 		0, 0, 0, 0, 0, count(*), 0
 	from writing_check_events
 	where created_at >= $3 and created_at < $4 and outcome = 'rewrite_requested'
@@ -223,8 +243,18 @@ from (
 ) counted
 group by 1, 2, 3`
 
-// CountWritingCheck returns a stable page of grouped rows and every requested UTC day.
-func (s *Store) CountWritingCheck(ctx context.Context, first, last time.Time, limit, offset int) (WritingCheckCounts, error) {
+// CountWritingCheck returns a stable page of grouped rows and every requested UTC day. Each of its
+// statements runs under bound, WritingCheckCountsStatementTimeout where it is zero.
+func (s *Store) CountWritingCheck(ctx context.Context, first, last time.Time, limit, offset int, bound time.Duration) (WritingCheckCounts, error) {
+	counts, err := s.countWritingCheck(ctx, first, last, limit, offset, cmp.Or(bound, WritingCheckCountsStatementTimeout))
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "57014" { // query_canceled: the statement bound ended it
+		return WritingCheckCounts{}, fmt.Errorf("%w: %w", ErrWritingCheckCountsTimedOut, err)
+	}
+	return counts, err
+}
+
+func (s *Store) countWritingCheck(ctx context.Context, first, last time.Time, limit, offset int, bound time.Duration) (WritingCheckCounts, error) {
 	first, last = first.UTC(), last.UTC()
 	from := time.Date(first.Year(), first.Month(), first.Day(), 0, 0, 0, 0, time.UTC)
 	through := time.Date(last.Year(), last.Month(), last.Day(), 0, 0, 0, 0, time.UTC)
@@ -240,7 +270,15 @@ func (s *Store) CountWritingCheck(ctx context.Context, first, last time.Time, li
 	for i := range counts.Days {
 		byDay[counts.Days[i].Day] = &counts.Days[i]
 	}
-	rows, err := s.Pool.Query(ctx, `
+	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return WritingCheckCounts{}, fmt.Errorf("count writing check events: %w", err)
+	}
+	defer endRead(ctx, tx)
+	if _, err := tx.Exec(ctx, StatementTimeoutSetting(bound)); err != nil {
+		return WritingCheckCounts{}, fmt.Errorf("bound writing check counts: %w", err)
+	}
+	rows, err := tx.Query(ctx, `
 		select (created_at at time zone 'UTC')::date::text, outcome, method || ' ' || route, count(*)::int
 		from writing_check_events where created_at >= $1 and created_at < $2 group by 1, 2, 3`, from, until)
 	if err != nil {
@@ -263,7 +301,7 @@ func (s *Store) CountWritingCheck(ctx context.Context, first, last time.Time, li
 	if err := rows.Err(); err != nil {
 		return WritingCheckCounts{}, fmt.Errorf("count writing check events: %w", err)
 	}
-	rows, err = s.Pool.Query(ctx, `select *, count(*) over ()::int from (`+countWritingCheckRows+`) listed
+	rows, err = tx.Query(ctx, `select *, count(*) over ()::int from (`+countWritingCheckRows+`) listed
 		order by 1, 2, 3 limit $5 offset $6`, from, through, from, until, limit, offset)
 	if err != nil {
 		return WritingCheckCounts{}, fmt.Errorf("count the records: %w", err)
@@ -282,7 +320,7 @@ func (s *Store) CountWritingCheck(ctx context.Context, first, last time.Time, li
 		return WritingCheckCounts{}, fmt.Errorf("count the records: %w", err)
 	}
 	if len(counts.Items) == 0 && offset > 0 {
-		if err := s.Pool.QueryRow(ctx, `select count(*)::int from (`+countWritingCheckRows+`) listed`,
+		if err := tx.QueryRow(ctx, `select count(*)::int from (`+countWritingCheckRows+`) listed`,
 			from, through, from, until).Scan(&counts.Total); err != nil {
 			return WritingCheckCounts{}, fmt.Errorf("count the records: %w", err)
 		}

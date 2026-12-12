@@ -58,7 +58,7 @@ func TestTheWritingCheckSweepKeepsEachRowTheCountsReadForItsRetention(t *testing
 	slices.Sort(keptOutcomes)
 	assertMetrics := func() {
 		t.Helper()
-		counts, err := db.CountWritingCheck(ctx, aged, aged, 200, 0)
+		counts, err := db.CountWritingCheck(ctx, aged, aged, 200, 0, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -95,7 +95,7 @@ func TestTheWritingCheckSweepKeepsEachRowTheCountsReadForItsRetention(t *testing
 		t.Errorf("kept aged=%v past=%v fresh=%d", kept[aged], kept[past], len(kept[fresh]))
 	}
 	assertMetrics()
-	counts, err := db.CountWritingCheck(ctx, aged, aged, 200, 0)
+	counts, err := db.CountWritingCheck(ctx, aged, aged, 200, 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,8 +226,14 @@ func TestAnswerCountsUseTheWritersCanonicalLogin(t *testing.T) {
 			index+1, login, fmt.Sprintf("answer-login-%d", index), day.Add(time.Hour)); err != nil {
 			t.Fatal(err)
 		}
+		if err := db.InsertWritingCheckEvent(t.Context(), WritingCheckEvent{
+			Route: "/rewrites", Method: "POST", ActorKind: "user", ActorID: login,
+			Reader: login, Outcome: WritingCheckRewriteRequested, At: day.Add(time.Hour),
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	counts, err := db.CountWritingCheck(t.Context(), day, day, 200, 0)
+	counts, err := db.CountWritingCheck(t.Context(), day, day, 200, 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,9 +245,115 @@ func TestAnswerCountsUseTheWritersCanonicalLogin(t *testing.T) {
 		if !held || row.AsksAnswered != n {
 			t.Errorf("answer row %+v, want %d answers, known canonical person %t", row, n, held)
 		}
+		if row.RewriteUses != n {
+			t.Errorf("rewrite row %+v, want %d uses", row, n)
+		}
 		delete(want, row.Person)
 	}
 	if len(want) != 0 {
 		t.Errorf("missing canonical people: %v", want)
+	}
+}
+
+func approvalCountAsk(t *testing.T, database *Store) string {
+	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into projects (key, name, default_assignee) values ('REV', 'Reviews', 'alice');
+		insert into issues (key, project_key, number, title, created_by, rank)
+		values ('REV-1', 'REV', 1, 'Review these documents', '{"kind":"session","id":"writer"}', 'U')`); err != nil {
+		t.Fatal(err)
+	}
+	return insertReturningID(t, database, `
+		insert into asks (issue_key, author, question, options, kind, approval)
+		values ('REV-1', '{"kind":"session","id":"writer"}', 'Approve these documents?',
+			'[{"label":"Approve"},{"label":"Request changes"}]', 'approval',
+			'{"artifact_id":"7c1e8a52-3f4b-4d6e-9a0b-1c2d3e4f5a6b","name":"spec.md","version":2,"requested_version":2}')
+		returning id::text`)
+}
+
+func TestCarriedApprovalsCountNoAnsweredAsk(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	ask := approvalCountAsk(t, database)
+	at := time.Now().UTC().Truncate(24 * time.Hour).Add(time.Hour)
+	actor := map[string]any{"kind": "user", "id": "alice"}
+	for _, kind := range []string{"ask.answered", "ask.resolved"} {
+		insertLogEvent(t, database, kind, actor, map[string]any{
+			"id": ask, "kind": "approval", "answer": "Carried forward from the approval of version 1.",
+		}, at)
+	}
+	insertLogEvent(t, database, "artifact.approved", actor, map[string]any{
+		"ask_id": ask, "carries_version": 1, "reason": "The same text.",
+	}, at)
+	counts, err := database.CountWritingCheck(t.Context(), at, at, 50, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(counts.Items) != 0 || counts.Total != 0 {
+		t.Errorf("a carried approval counted as a person's answer: %+v", counts)
+	}
+}
+
+func TestAPersonsReviewCountsItsApprovalAskOnce(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"artifact.approved", "artifact.changes_requested"} {
+		t.Run(kind, func(t *testing.T) {
+			database := openTestStore(t)
+			ask := approvalCountAsk(t, database)
+			at := time.Now().UTC().Truncate(24 * time.Hour).Add(time.Hour)
+			if _, err := database.Pool.Exec(t.Context(), `
+				insert into comments (issue_key, ask_id, author, body, created_at)
+				values ('REV-1', $1, '{"kind":"user","id":"alice"}', 'Explain the retry limit.', $2),
+					('REV-1', $1, '{"kind":"user","id":"alice"}', 'Then I can decide.', $2)`,
+				ask, at.Add(-time.Minute)); err != nil {
+				t.Fatal(err)
+			}
+			for _, document := range []string{"spec.md", "plan.md"} {
+				if _, err := database.Pool.Exec(t.Context(), `
+					insert into events (seq, type, issue_key, actor, payload, notify, created_at)
+					values ((select coalesce(max(seq), 0) + 1 from events), $1, 'REV-1',
+						'{"kind":"user","id":" Alice "}',
+						jsonb_build_object('ask_id', $2::text, 'carries_version', null, 'name', $3::text), false, $4)`,
+					kind, ask, document, at); err != nil {
+					t.Fatal(err)
+				}
+			}
+			counts, err := database.CountWritingCheck(t.Context(), at, at, 50, 0, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []WritingCheckRow{{
+				Day: at.Format(time.DateOnly), Project: "REV", Person: "alice",
+				AsksAnswered: 1, AsksRepliedBeforeAnswer: 1,
+			}}
+			if !slices.Equal(counts.Items, want) || counts.Total != 1 {
+				t.Errorf("two documents reviewed for one ask = %+v, want %+v", counts, want)
+			}
+		})
+	}
+}
+
+func TestOnlyAPersonsDirectReviewOfAnAskCountsAnAnswer(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	ask := approvalCountAsk(t, database)
+	at := time.Now().UTC().Truncate(24 * time.Hour).Add(time.Hour)
+	for _, review := range []struct {
+		actor   map[string]any
+		payload map[string]any
+	}{
+		{map[string]any{"kind": "session", "id": "reviewer"}, map[string]any{"ask_id": ask}},
+		{map[string]any{"kind": "user", "id": "alice", "act": map[string]any{"session": "reviewer"}}, map[string]any{"ask_id": ask}},
+		{map[string]any{"kind": "user", "id": "alice"}, map[string]any{"ask_id": nil}},
+		{map[string]any{"kind": "user", "id": "alice"}, map[string]any{"ask_id": ask, "carries_version": 1}},
+	} {
+		insertLogEvent(t, database, "artifact.approved", review.actor, review.payload, at)
+	}
+	counts, err := database.CountWritingCheck(t.Context(), at, at, 50, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(counts.Items) != 0 || counts.Total != 0 {
+		t.Errorf("a review outside a person's direct answer counted: %+v", counts)
 	}
 }

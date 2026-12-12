@@ -1,11 +1,10 @@
 package main
 
 import (
-	"log/slog"
-	"os"
-
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
+	"github.com/sjawhar/envoy/internal/dispatch/wordrecords"
 )
 
 func (state *startupState) startLateBackgroundLoops() {
@@ -15,15 +14,11 @@ func (state *startupState) startLateBackgroundLoops() {
 	eventsWake := wakes.events
 	factsEventsWake, factsStateWake, factsChangesWake, factsWorkflow := wakes.factsEvents, wakes.factsState, wakes.factsChanges, wakes.factsWorkflow
 	legionFactsLeases, maintenanceSweepLeases := leases.legionFacts, leases.maintenanceSweep
-	records, err := newWordRecords(boot.Writing, state.pacer, database, background.EventHorizon())
-	if err != nil {
-		slog.Error("dispatch: build the records job", "error", err)
-		os.Exit(1)
+	if records := state.wordRecords; records != nil {
+		records.Horizon = background.EventHorizon()
+		go wordrecords.New(*records).Run(ctx, leases.wordRecords)
 	}
-	if records != nil {
-		go records.Run(ctx, leases.wordRecords)
-	}
-	go api.RunWritingCheckEventSweep(ctx, database)
+	go api.RunWritingCheckEventSweep(ctx, database, clock.Real())
 	// LEGION-550: resolves write_suggestions outcomes off the write path, from the events written
 	// since its last pass, woken by every event commit whichever process made it. It reads the log
 	// only up to the safe horizon of the API server's one events.Horizon, as the live event feed

@@ -65,6 +65,9 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
   A `/api/v1` file holds one `declareRoute(routeDecl{...})`; a `/api/v2` file holds one `declareRow` of a `routeRow` (`internal/dispatch/api/routes_table.go`).
   New routes use `/api/v2` row files, `route_api_v2_<path>+<method>.go`, except test hooks.
 
+- `internal/dispatch/api/writing_rules.go` and `writing_rules_authorization.go`: the written-rules computation (`POST /writing-rules`), which the CLI's refusal shows before an agent's write.
+  It applies the target route's access checks to the proposed write, names the person who would read it, and returns the plain-words rules with the extra rule sets the deployment enables, without running the write.
+
 - `internal/dispatch/api/writing_check.go` and `internal/dispatch/writingcheck`: the API writing check, which records structure-rule findings and exemptions without refusing writes.
   `recordTakenWrites` records decisions after successful writes, outside their transactions.
 
@@ -163,3 +166,5 @@ The notes in `.dispatch/architecture/` at the repository root that describe this
 - `.dispatch/architecture/dispatch-text.md`: text extraction and diff.
 
 - `.dispatch/architecture/dispatch-textversions.md`: the keyword fill of past text versions.
+
+- `.dispatch/architecture/dispatch-writing.md`: the writing check's rules, checker and exemptions.

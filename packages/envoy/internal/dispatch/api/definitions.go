@@ -1160,6 +1160,15 @@ func (s *server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 	return true
 }
 
+const definitionReplyNotTheWriter = "only the session a definition's side question went to answers it"
+
+func definitionReplyWriterRefusal(actor model.Actor, writer, question string) error {
+	if question == "" || writer != actor.ID {
+		return errorf(apicode.ReplyForbidden, definitionReplyNotTheWriter)
+	}
+	return nil
+}
+
 // replayDefinitionAnswer answers a keyed repeat of a reply to a definition's side question, whose
 // kept answer names the definition id where a reply's kept answer names the reply
 // (rereadMessageReply): no message row has that id, so the repeat is answered the first answer as

@@ -628,6 +628,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 				s.writeHandlerError(w, r, err)
 				return
 			}
+			dropWritingCheck(r)
 			s.respondWithExistingExternalIssue(w, r, existingKey, input.Project, actor)
 			return
 		}

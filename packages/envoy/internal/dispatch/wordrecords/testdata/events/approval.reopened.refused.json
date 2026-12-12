@@ -1,0 +1,87 @@
+{
+  "command": "WORD_RECORDS_CAPTURE_DIR=\u003cevents-directory\u003e WORD_RECORDS_CAPTURE_BINARY=\u003cenvoy-dispatch\u003e go -C packages/envoy test ./cmd/dispatch -run '^TestWordRecordsCaptureWriterPayloads$' -count=1",
+  "producer": "A booted Dispatch server's HTTP writers, driven by cmd/dispatch/word_records_test.go:TestWordRecordsCaptureWriterPayloads; envelopes read unchanged from PostgreSQL.",
+  "events": [
+    {
+      "event": {
+        "id": 34,
+        "type": "ask.resolved",
+        "actor": {
+          "id": "alice",
+          "kind": "user",
+          "proven": true
+        },
+        "payload": {
+          "id": "2d1a3b8a-54c4-40b2-a504-6b58e3f87020",
+          "kind": "approval",
+          "state": "resolved",
+          "anchor": null,
+          "answer": null,
+          "author": {
+            "id": "session-0123456789abcdef",
+            "kind": "session"
+          },
+          "options": [
+            {
+              "label": "Approve",
+              "description": "Approve this version of the document."
+            },
+            {
+              "label": "Request changes",
+              "description": "Say what must change before it can be approved."
+            }
+          ],
+          "urgency": "high",
+          "approval": {
+            "name": "spec.md",
+            "version": 1,
+            "documents": [
+              {
+                "name": "spec.md",
+                "version": 1,
+                "artifact_id": "9c73868b-3c2c-4fd7-900b-d35bff21507c",
+                "requested_version": 1
+              }
+            ],
+            "artifact_id": "9c73868b-3c2c-4fd7-900b-d35bff21507c",
+            "requested_version": 1
+          },
+          "asked_of": null,
+          "block_id": null,
+          "multiple": false,
+          "question": "Approve spec.md (version 1)?",
+          "edited_at": null,
+          "issue_key": "ACME-2",
+          "created_at": "2026-12-12T20:15:26.125821Z",
+          "resolution": {
+            "at": "2026-12-12T20:15:26.222702787Z",
+            "kind": "resolved",
+            "actor": {
+              "id": "alice",
+              "kind": "user",
+              "proven": true
+            },
+            "reason": "Dispatch did not open this approval request again, because 1 text breaks the form of The Spec.\n- statement store-comment in spec.md version 1: it has 3 sentences, and a statement has one or two.\nFix each text, then request approval again."
+          },
+          "artifact_id": null,
+          "asked_of_at": null,
+          "asked_of_by": null,
+          "thread_logins": [],
+          "opened_event_id": 28,
+          "approval_artifact": {
+            "name": "spec.md",
+            "slug": "spec",
+            "primary": true,
+            "project": "ACME"
+          },
+          "scope_artifact_id": "9c73868b-3c2c-4fd7-900b-d35bff21507c"
+        },
+        "issue_key": "ACME-2",
+        "created_at": "2026-12-12T20:15:26.210559+00:00",
+        "artifact_id": null,
+        "project_key": null
+      },
+      "texts": null
+    }
+  ]
+}

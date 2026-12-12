@@ -275,8 +275,9 @@ func (p *Pool) Sizes() PoolSizes { return p.sizes }
 // statements, two more when the issue had documents, two more when it had open asks, and one per
 // artifact; it now takes two batches),
 // so under ~240 agent requests a minute the API held all sixteen and every other request waited
-// seconds for one. The shared pool has 63 connections and the records job reserves one lease
-// caller, whether or not it runs. Both count in the fixed ConnectionsPerProcess budget of 124.
+// seconds for one. One shared connection funds the records job's lease rather than adding to
+// the process's total: production's pools already exceed the instance's connection limit during
+// a roll, and the shared pool's measured peak was 23 of 64 connections in use.
 // The database bounds it from above. Dispatch's database is the gcp:Dispatch
 // component's Cloud SQL Postgres instance, whose default max_connections follows its tier's
 // memory (https://cloud.google.com/sql/docs/postgres/flags, max_connections), and every server
@@ -592,7 +593,6 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // (api/suggestion_outcomes.go).
 //
 // The word-records caller above is reserved as "word records", whether or not its loop runs.
-// With 63 connections in the shared pool, ConnectionsPerProcess is 124.
 //
 // Each of the three intakes also holds its durable's hold, whose every statement is one statement
 // on a connection of this pool for that statement alone. Two can be in flight per intake at once:

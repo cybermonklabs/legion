@@ -216,6 +216,9 @@ type renderPathCounts struct {
 	// residentReadJoins counts resident reads that found a build of their generation in
 	// flight and waited for it instead of starting one.
 	residentReadJoins atomic.Uint64
+	// noteAskWordingsCompared counts commit notes that compared ask wordings
+	// (changedAskWordings), which a commit does only once it read an ask's wording again.
+	noteAskWordingsCompared atomic.Uint64
 }
 
 // maxTouchedBlocks is the most top-level blocks one commit may change, insert or delete and still
@@ -398,6 +401,9 @@ type noteScratch struct {
 	nodes       []*pmdoc.Node
 	runs        []pmdoc.BlockRun
 	spare       []roomBlock
+	// askWordingsRead is whether this commit read an ask block's wordings again; a commit that
+	// did not cannot have changed one, so its note skips the comparison.
+	askWordingsRead bool
 }
 
 // clear drops every reference the scratch holds, keeping its storage unless tops grew past
@@ -413,7 +419,7 @@ func (s *noteScratch) clear() {
 	clear(s.index)
 	clear(s.nodes)
 	clear(s.spare)
-	s.droppedAsks = false
+	s.droppedAsks, s.askWordingsRead = false, false
 	s.path, s.reread, s.nodes, s.runs, s.spare = s.path[:0], s.reread[:0], s.nodes[:0], s.runs[:0], s.spare[:0]
 }
 
@@ -475,7 +481,8 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 			r.blocks = appendChildBlocks(nil, view, fragment)
 			note.contentChanged, note.asks, note.verdict = true, nil, verdictUnknown
 			logTo(r.logger).Error("dispatch: the room's commit note failed; the commit counts as a content change", "room", r.room, "panic", recovered)
-		} else if hadRendering && note.contentChanged && r.rendering != nil {
+		} else if hadRendering && note.contentChanged && r.rendering != nil && r.scratch.askWordingsRead {
+			r.paths.noteAskWordingsCompared.Add(1)
 			note.changedAskBlockIDs = changedAskWordings(previousWordings, r.askWordings)
 		}
 		r.scratch.clear()
@@ -740,7 +747,11 @@ func (r *roomRendering) rereadAsks(view *crdt.ApplyView, blocks []roomBlock) boo
 			again = true
 		}
 		blocks[index].asks = asks
-		blocks[index].wordings = askWordings(tree)
+		wordings := askWordings(tree)
+		if len(wordings) > 0 || len(blocks[index].wordings) > 0 {
+			r.scratch.askWordingsRead = true
+		}
+		blocks[index].wordings = wordings
 		return true
 	}
 	if r.asks == nil {
@@ -892,6 +903,7 @@ func (r *roomRendering) renderWhole(view *crdt.ApplyView, fragment *crdt.YXmlFra
 	}
 	r.asks = asksOfTree(view, blocks, tree)
 	r.askWordings = askWordingUnion(blocks)
+	r.scratch.askWordingsRead = len(r.askWordings) > 0
 	r.take(note, before, rendering)
 }
 

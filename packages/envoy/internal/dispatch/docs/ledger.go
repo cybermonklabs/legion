@@ -522,10 +522,11 @@ type queuedAskAuthor struct {
 }
 
 // queuedAskAuthors mirrors both inserts: a declaration keeps the first actor and mark; a
-// wording change keeps that actor and replaces the mark. changed also tells the transaction's
-// read to replace a stored mark, not just an earlier queued one. Settlement deletes follow all
-// inserts, and nothing reads these rows between that delete and the end of the transaction.
-func (l *Ledger) queuedAskAuthors(artifactID string, blocks []string, authors map[string]model.Actor, personTyped, changed bool) {
+// wording change keeps that actor and replaces the mark. A wording change also tells the
+// transaction's read to replace a stored mark, not just an earlier queued one. Settlement deletes
+// follow all inserts, and nothing reads these rows between that delete and the end of the
+// transaction.
+func (l *Ledger) queuedAskAuthors(artifactID string, blocks []string, authors map[string]model.Actor, registration askAuthorRegistration) {
 	if l.askAuthors == nil {
 		l.askAuthors = make(map[string]map[string]queuedAskAuthor, 1)
 	}
@@ -537,9 +538,9 @@ func (l *Ledger) queuedAskAuthors(artifactID string, blocks []string, authors ma
 	for _, block := range blocks {
 		previous, recorded := queued[block]
 		if !recorded {
-			queued[block] = queuedAskAuthor{actor: authors[block], personTyped: personTyped, changed: changed}
-		} else if changed {
-			previous.personTyped, previous.changed = personTyped, true
+			queued[block] = queuedAskAuthor{actor: authors[block], personTyped: registration.personTyped, changed: registration.wordingChanged}
+		} else if registration.wordingChanged {
+			previous.personTyped, previous.changed = registration.personTyped, true
 			queued[block] = previous
 		}
 	}

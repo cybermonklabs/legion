@@ -675,6 +675,22 @@ func (wording askWording) applyTo(ask model.Ask) model.Ask {
 	return ask
 }
 
+func askRewordActor(ask *model.Ask, actor model.Actor, asThePerson *model.Actor) (model.Actor, error) {
+	if ask.State != "open" {
+		return model.Actor{}, errorf(apicode.AskNotOpen, "only open asks may be edited")
+	}
+	if ask.Kind == "approval" {
+		return model.Actor{}, errorf(apicode.AskKindFixed, "an approval ask's question and options are fixed; revise its document, then, once the human has agreed to every point in it, hand the request back with `dispatch request-approval`")
+	}
+	if actor.Kind == "session" && !ask.Author.SameAs(actor) {
+		if asThePerson == nil {
+			return model.Actor{}, errorf(apicode.NotAuthor, "only the asking session, or a credential holding the person scope, may edit an ask")
+		}
+		return *asThePerson, nil
+	}
+	return actor, nil
+}
+
 // writeAskEdit writes wording into the open ask as actor's edit, in tx, whose document context
 // is ctx and whose writes queue on ledger (docs.API.Join): the edit route's one path (rewordAsk),
 // which a Rewrite takes too (applyAskRewrite, rewriteDecisionBlock). The caller has taken the

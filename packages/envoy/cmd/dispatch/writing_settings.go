@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/agentloop"
@@ -266,29 +267,16 @@ func (g modelGroup) pace(pacer *modelpace.Pacer) (*modelpace.Caller, error) {
 // on its deployment.
 func resolveWritingSettings(env settingValues, testHooksEnabled bool, answerer answererConfig) (writingSettings, error) {
 	var cfg writingSettings
-	switch value := env.get("DISPATCH_WRITING_RULES_REFUSAL"); value {
-	case "", "off":
-	case "on":
-		cfg.WritingRules.Refusal = true
-	default:
-		return writingSettings{}, fmt.Errorf("DISPATCH_WRITING_RULES_REFUSAL must be on or off")
+	var err error
+	if cfg.WritingRules.Refusal, err = strictOnOffSetting(env, "DISPATCH_WRITING_RULES_REFUSAL", false); err != nil {
+		return writingSettings{}, err
 	}
-	cfg.WritingRules.Extra = []reviewer.RuleSet{}
-	if raw := env.get("DISPATCH_WRITING_RULES_EXTRA"); raw != "" {
-		for _, name := range strings.Split(raw, ",") {
-			set := reviewer.RuleSet(name)
-			if set != reviewer.RuleReaderWords && set != reviewer.RuleAskParts {
-				return writingSettings{}, fmt.Errorf("DISPATCH_WRITING_RULES_EXTRA must be a comma list of reader_words and ask_parts with no spaces")
-			}
-			if !slices.Contains(cfg.WritingRules.Extra, set) {
-				cfg.WritingRules.Extra = append(cfg.WritingRules.Extra, set)
-			}
-		}
+	if cfg.WritingRules.Extra, err = writingRulesExtra(env); err != nil {
+		return writingSettings{}, err
 	}
 	if err := testHookURL(env, "DISPATCH_TEST_MODEL_URL", testHooksEnabled, &cfg.TestModelURL); err != nil {
 		return writingSettings{}, err
 	}
-	var err error
 	if cfg.TestModels, err = resolveTestModels(env, testHooksEnabled, cfg.TestModelURL); err != nil {
 		return writingSettings{}, err
 	}
@@ -296,12 +284,8 @@ func resolveWritingSettings(env settingValues, testHooksEnabled bool, answerer a
 	if cfg.RewriteDefineModel, err = resolveModelGroup(env, spec.prefix, spec.whose, cfg.TestModelURL); err != nil {
 		return writingSettings{}, err
 	}
-	switch value := env.get("DISPATCH_WORD_RECORDS"); value {
-	case "", "on":
-		cfg.WordRecords = true
-	case "off":
-	default:
-		return writingSettings{}, fmt.Errorf("DISPATCH_WORD_RECORDS must be on or off")
+	if cfg.WordRecords, err = strictOnOffSetting(env, "DISPATCH_WORD_RECORDS", true); err != nil {
+		return writingSettings{}, err
 	}
 	if cfg.WordRecordsFrom, err = time.Parse(time.RFC3339, cmp.Or(env.get("DISPATCH_WORD_RECORDS_FROM"), defaultWordRecordsFrom)); err != nil {
 		return writingSettings{}, fmt.Errorf("DISPATCH_WORD_RECORDS_FROM must be an RFC3339 time: %w", err)
@@ -692,4 +676,18 @@ func listSetting(env settingValues, name string, known, fallback []reviewer.Rule
 		list = append(list, item)
 	}
 	return list, nil
+}
+
+// writingRulesExtraSets are the rule sets DISPATCH_WRITING_RULES_EXTRA may name.
+var writingRulesExtraSets = []reviewer.RuleSet{reviewer.RuleReaderWords, reviewer.RuleAskParts}
+
+// writingRulesExtra reads DISPATCH_WRITING_RULES_EXTRA as listSetting reads a list, empty when
+// unset, in the stricter form its settings row states: a space or an empty entry refuses the boot,
+// where listSetting would drop it.
+func writingRulesExtra(env settingValues) ([]reviewer.RuleSet, error) {
+	const name = "DISPATCH_WRITING_RULES_EXTRA"
+	if raw := env.get(name); strings.IndexFunc(raw, unicode.IsSpace) >= 0 || raw != "" && slices.Contains(strings.Split(raw, ","), "") {
+		return nil, fmt.Errorf("%s=%q (expected empty, or a comma list of %s with no spaces and no empty entry)", name, raw, strings.Join(ruleSetNames(writingRulesExtraSets...), " and "))
+	}
+	return listSetting(env, name, writingRulesExtraSets, []reviewer.RuleSet{})
 }

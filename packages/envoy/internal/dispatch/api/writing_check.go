@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"runtime/debug"
 	"slices"
 	"strings"
 
@@ -20,35 +21,10 @@ import (
 // writer resolved, and before it opens a transaction, takes a lock or writes anything: the check
 // reads the record to decide the write's reader, and no database transaction waits on it. The
 // check refuses no write: every write it reads goes on. Every decision the check makes for a write
-// that took place is one row of writing_check_events. The check keeps the row on the request
-// (keepWritingCheck), and the route's layer (recordTakenWrites) inserts it once the handler
-// answered the write 2xx, outside the write's transaction, which has ended by then, and before the
-// request ends. A write the route refused after the check - a closed issue, an unknown check, a
-// delivery never made - records nothing, as it writes nothing else. A call that a route answers
-// 2xx with none of the words the check read written records none either, since the route drops
-// its rows first (dropWritingCheck): a delivery reply on an attempt already answered that posts
-// nothing, an error report repeated on an attempt already failed, a document edit batch that
-// leaves the document as it was, an approval request that stores no summary, a comment body PUT
-// of the stored body, and a result retraction of a result already retracted.
-
-// routeOf is the method and the pattern of the route r was served on: the route as it is
-// mounted, at the version the request reached, never one rewritten to another version.
-func routeOf(r *http.Request) (method, route string) {
-	method, route, found := strings.Cut(r.Pattern, " ")
-	if !found {
-		method, route = r.Method, r.URL.Path
-	}
-	return method, route
-}
-
-// writingRouteOf is the prose policy of the route r was mounted at (routeRow.Writing), and the
-// zero policy for a request no mount served: a handler a test calls directly.
-func writingRouteOf(r *http.Request) writingRoute {
-	if route, ok := mountedRoute(r.Context()); ok {
-		return route.Writing
-	}
-	return writingRoute{}
-}
+// that took place is one row of writing_check_events. The check keeps the row on the request, and
+// the route's layer (recordTakenWrites) inserts it once the handler answered the write 2xx,
+// outside the write's transaction, which has ended by then, and before the request ends. A write
+// the route refused after the check records nothing, as it writes nothing else.
 
 // generatedText reports whether r is a plugin's generated text: a write on a route whose policy
 // accepts the mark (writingRoute.Generated, the two /api/v1 delivery replies alone) whose
@@ -96,28 +72,33 @@ func writingCheckExemption(actor model.Actor) string {
 	return writingcheck.Exemption(actor.Kind, actor.ID, actSession)
 }
 
+// wordsChecker is the checker the writing check runs over a write's fields: writingcheck.Checker's
+// Check.
+type wordsChecker interface {
+	Check(ctx context.Context, fields []writingcheck.Field) writingcheck.Result
+}
+
 // unreadUploadCarrier is an upload whose file the check does not read: unreadUpload answers the
 // file's media type, or "" for an upload the check reads.
 type unreadUploadCarrier interface{ unreadUpload() string }
 
+// previousVersionCarrier is a new version of a document uploaded whole, whose checked text is the
+// blocks it adds to the newest saved version (previousDocumentMarkdown, addedMarkdownBlocks):
+// previousUnread answers the failure of that version's read, nil where it answered. The check then
+// reads the whole text and records the failure.
+type previousVersionCarrier interface{ previousUnread() error }
+
 // writingCheck runs the writing check over the prose input carries (proseFieldsOf), for the write
 // actor makes, and keeps its decision for the record of the write once it took place
-// (keepWritingCheck). It refuses no write, so the write goes on whatever it finds. The decision,
+// (recordTakenWrites). It refuses no write, so the write goes on whatever it finds. The decision,
 // in order: a write a person typed (personTypedWrite) is exempt_person_typed; a plugin's
 // generated reply (generatedText) is exempt_generated; a write the actor rule exempts
 // (writingCheckExemption) records that exemption; a write no person reads (writingCheckReader) is
-// exempt_no_reader; any other write is read by the structure rules. Every row names the person
-// who reads the write. A write that carries no prose and no unread upload records nothing. Call it
-// once input is decoded and actor resolved, and before any transaction, lock or write.
-func (s *server) writingCheck(r *http.Request, actor model.Actor, input any, preparationFault ...error) {
-	var fault error
-	if len(preparationFault) > 0 {
-		fault = preparationFault[0]
-	}
-	if fault != nil {
-		method, route := routeOf(r)
-		slog.Warn("dispatch: prepare a write for the writing check", "route", method+" "+route, "error", fault)
-	}
+// exempt_no_reader; any other write is read by the structure rules, and is check_fault where the
+// checker fails on it. Every row names the person who reads the write. A write that carries no
+// prose and no unread upload records nothing. Call it once input is decoded and actor resolved,
+// and before any transaction, lock or write.
+func (s *server) writingCheck(r *http.Request, actor model.Actor, input any) {
 	fields := proseFieldsOf(input)
 	unread := ""
 	if carrier, ok := input.(unreadUploadCarrier); ok {
@@ -128,10 +109,18 @@ func (s *server) writingCheck(r *http.Request, actor model.Actor, input any, pre
 		// to read and nothing to record.
 		return
 	}
-	policy := writingRouteOf(r)
-	method, route := routeOf(r)
+	kept := writingCheckRowsFrom(r.Context())
+	route := kept.route.Method + " " + kept.route.Pattern
+	var fault error
+	if carrier, ok := input.(previousVersionCarrier); ok {
+		fault = carrier.previousUnread()
+	}
+	if fault != nil {
+		slog.Warn("dispatch: prepare a write for the writing check", "route", route, "error", fault)
+	}
+	policy := kept.route.Writing
 	event := store.WritingCheckEvent{
-		Route: route, Method: method, ActorKind: actor.Kind, ActorID: actor.ID,
+		Route: kept.route.Pattern, Method: kept.route.Method, ActorKind: actor.Kind, ActorID: actor.ID,
 		TokenID: writingCheckTokenID(r, actor),
 	}
 	if actor.Act != nil {
@@ -143,7 +132,7 @@ func (s *server) writingCheck(r *http.Request, actor model.Actor, input any, pre
 	reader, err := s.writingCheckReader(r.Context(), r, policy.Reader, actor, input)
 	if err != nil {
 		// The write is let through unread: the check never fails closed.
-		slog.Warn("dispatch: decide the reader of a write", "route", method+" "+route, "error", err)
+		slog.Warn("dispatch: decide the reader of a write", "route", route, "error", err)
 		event.Detail = strings.TrimSpace(event.Detail + " the reader could not be decided: " + err.Error())
 	}
 	event.Reader = reader
@@ -157,17 +146,49 @@ func (s *server) writingCheck(r *http.Request, actor model.Actor, input any, pre
 	case reader == "":
 		event.Outcome = store.WritingCheckExemptNoReader
 	default:
-		checkFields(&event, writingChecker.Check(r.Context(), fields), unread)
+		checker := wordsChecker(writingChecker)
+		if s.checker != nil {
+			checker = s.checker
+		}
+		result, panicked := checkWords(r.Context(), checker, fields)
+		if panicked == nil {
+			checkFields(&event, result, unread)
+			break
+		}
+		logged := []any{"route", kept.route.Pattern, "method", kept.route.Method, "panic", panicked.value, "stack", string(panicked.stack)}
+		if key := r.Header.Get(contracts.IdempotencyKeyHeader); key != "" {
+			logged = append(logged, "idempotency_key", key)
+		}
+		slog.Error("dispatch: the writing check's checker failed on a write, which goes on", logged...)
+		event.Outcome = store.WritingCheckFault
+		event.Detail = strings.TrimSpace(event.Detail + " the checker panicked: " + panicked.value)
 	}
-	s.keepWritingCheck(r, event)
+	kept.events = append(kept.events, event)
+}
+
+// checkFault is a panic of the writing check's checker: its value, and the stack it was raised on.
+type checkFault struct {
+	value string
+	stack []byte
+}
+
+// checkWords runs checker over fields. A panic of the checker is answered as its fault rather than
+// let fail the write: the checker reads an agent's text, whatever that text holds.
+func checkWords(ctx context.Context, checker wordsChecker, fields []writingcheck.Field) (result writingcheck.Result, fault *checkFault) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			fault = &checkFault{value: fmt.Sprint(recovered), stack: debug.Stack()}
+		}
+	}()
+	return checker.Check(ctx, fields), nil
 }
 
 // checkFields records on event what the check found in a write's fields: findings, with each
 // rule broken and each field it stands in, or clean; and, for an upload whose file the check does
-// not read, that file's type. The checker's own word for a check with findings
-// (writingcheck.OutcomeRefused) is recorded as findings: nothing is refused.
+// not read, that file's type. The check runs no detector (writingChecker), so the checker answers
+// a check with findings (writingcheck.OutcomeRefused), recorded as findings since nothing is
+// refused, or a clean one.
 func checkFields(event *store.WritingCheckEvent, result writingcheck.Result, unread string) {
-	event.Outcome = result.Outcome
 	for _, finding := range result.Findings {
 		if !slices.Contains(event.Rules, finding.Rule) {
 			event.Rules = append(event.Rules, finding.Rule)
@@ -184,7 +205,9 @@ func checkFields(event *store.WritingCheckEvent, result writingcheck.Result, unr
 		}
 	case unread != "":
 		event.Outcome = store.WritingCheckExemptUnreadUpload
-		event.Detail = "file of type " + unread + " not read; the outcome of its summary: " + result.Outcome
+		event.Detail = "file of type " + unread + " not read; the outcome of its summary: " + store.WritingCheckClean
+	default:
+		event.Outcome = store.WritingCheckClean
 	}
 }
 
@@ -206,12 +229,13 @@ func writingCheckTokenID(r *http.Request, actor model.Actor) string {
 }
 
 // writingCheckRowsKey carries a write's writingCheckRows from the route's layer that records them
-// (recordTakenWrites) to the check that decides them (keepWritingCheck).
+// (recordTakenWrites) to the check that decides them (writingCheck).
 type writingCheckRowsKey struct{}
 
 // writingCheckRows are the rows the writing check decided for one write, kept until its handler
-// has answered it.
+// has answered it, and the route the write was mounted at, as its rows name it.
 type writingCheckRows struct {
+	route  *apiRoute
 	events []store.WritingCheckEvent
 }
 
@@ -222,20 +246,8 @@ func writingCheckRowsFrom(ctx context.Context) *writingCheckRows {
 	return kept
 }
 
-// keepWritingCheck keeps event, the check's decision about r's write, for the route's layer to
-// record once the write took place (recordTakenWrites). A write served outside that layer, which
-// no write route of the table is, has it recorded at once, as no answer of its own is read.
-func (s *server) keepWritingCheck(r *http.Request, event store.WritingCheckEvent) {
-	if kept := writingCheckRowsFrom(r.Context()); kept != nil {
-		kept.events = append(kept.events, event)
-		return
-	}
-	s.recordWritingCheck(r.Context(), event)
-}
-
-// dropWritingCheck drops the rows the writing check kept for r (keepWritingCheck), for a route that
-// answers 2xx for a call that writes none of the words the check read: the calls the file's
-// header names.
+// dropWritingCheck drops the rows the writing check kept for r, for a route that answers 2xx for a
+// call that writes none of the words the check read.
 func dropWritingCheck(r *http.Request) {
 	if kept := writingCheckRowsFrom(r.Context()); kept != nil {
 		kept.events = nil
@@ -243,8 +255,8 @@ func dropWritingCheck(r *http.Request) {
 }
 
 // recordTakenWrites is a write route's layer for the writing check's rows: it records the rows
-// the check kept for the write (keepWritingCheck) once handler answered it 2xx. routeHandler puts
-// it inside the keyed-write layer, so a replay of a keyed write, which runs no handler, records no
+// the check kept for the write (writingCheck) once handler answered it 2xx. routeHandler puts it
+// inside the keyed-write layer, so a replay of a keyed write, which runs no handler, records no
 // row a second time. A write the handler refused leaves no row, as it leaves no other: a refusal
 // leaves every table as it found it. Every transaction of the handler has ended when it returns,
 // so the insert takes a connection of its own. It runs on a context the client's going away does
@@ -253,10 +265,11 @@ func dropWritingCheck(r *http.Request) {
 // and which is still live here, so the insert keeps the run's bound.
 func (s *server) recordTakenWrites(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		kept := &writingCheckRows{}
-		answer := &answerStatus{ResponseWriter: w}
+		route, _ := mountedRoute(r.Context())
+		kept := &writingCheckRows{route: route}
+		answer := &statusWriter{ResponseWriter: w}
 		handler(answer, r.WithContext(context.WithValue(r.Context(), writingCheckRowsKey{}, kept)))
-		if len(kept.events) == 0 || !answer.taken() {
+		if status := answer.answered(); len(kept.events) == 0 || status < 200 || status >= 300 {
 			return
 		}
 		ctx := outlivingTheClient(r)
@@ -264,29 +277,6 @@ func (s *server) recordTakenWrites(handler http.HandlerFunc) http.HandlerFunc {
 			s.recordWritingCheck(ctx, event)
 		}
 	}
-}
-
-// answerStatus is a handler's writer that keeps the status the handler answered with.
-type answerStatus struct {
-	http.ResponseWriter
-	// status is the first status the handler gave, 0 until it gives one.
-	status int
-}
-
-func (w *answerStatus) WriteHeader(status int) {
-	if w.status == 0 {
-		w.status = status
-	}
-	w.ResponseWriter.WriteHeader(status)
-}
-
-// Unwrap is the writer this one wraps, for http.ResponseController.
-func (w *answerStatus) Unwrap() http.ResponseWriter { return w.ResponseWriter }
-
-// taken reports whether the handler answered 2xx. A handler that gave no status, having written
-// a body or nothing, is answered 200 by net/http, so it is taken too.
-func (w *answerStatus) taken() bool {
-	return w.status == 0 || (w.status >= 200 && w.status < 300)
 }
 
 // writingCheckState is the body of GET /api/v1/writing-check and /api/v2/writing-check: the check
@@ -450,10 +440,10 @@ func tableRowCells(row string) []string {
 
 // previousDocumentMarkdown is the Markdown of the newest version a document has saved, "" where
 // it has none: what a new version uploaded whole is compared with (addedMarkdownBlocks). It reads
-// on the pool, before the write's transaction opens.
-func (s *server) previousDocumentMarkdown(ctx context.Context, artifactID string) (string, error) {
+// on pool, the one the write took through readyPool, before the write's transaction opens.
+func previousDocumentMarkdown(ctx context.Context, pool *store.Pool, artifactID string) (string, error) {
 	var markdown string
-	err := s.deps.Store.Pool.QueryRow(ctx, `
+	err := pool.QueryRow(ctx, `
 		select coalesce((select markdown from artifact_versions
 			where artifact_id = $1 and markdown is not null order by number desc limit 1), '')
 	`, artifactID).Scan(&markdown)

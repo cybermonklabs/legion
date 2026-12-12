@@ -150,10 +150,17 @@ type jsonArtifactUpload struct {
 	// unreadFile is the media type of an uploaded file the writing check does not read, one not
 	// stored as a Markdown document; "" for every upload it reads. It is no member of the body.
 	unreadFile string
+	// previousFault is the failure of the read of the version a new version uploaded whole
+	// replaces, which the writing check reads it against (previousDocumentMarkdown); nil where that
+	// read answered or none was made. It is no member of the body.
+	previousFault error
 }
 
 // unreadUpload answers the media type of an uploaded file the writing check does not read.
 func (upload jsonArtifactUpload) unreadUpload() string { return upload.unreadFile }
+
+// previousUnread answers the failure of the read of the version the upload replaces.
+func (upload jsonArtifactUpload) previousUnread() error { return upload.previousFault }
 
 func (s *server) uploadArtifact(w http.ResponseWriter, r *http.Request) {
 	issueKey := r.PathValue("key")
@@ -461,21 +468,27 @@ func (s *server) checkUploadWriting(
 		return
 	}
 	content := string(input.content)
-	existing, err := lookupArtifactByNameOrSlug(r.Context(), s.deps.Store.Pool, target, input.name)
+	pool, err := s.readyPool()
+	var existing model.Artifact
+	if err == nil {
+		existing, err = lookupArtifactByNameOrSlug(r.Context(), pool, target, input.name)
+	}
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		err = nil
 	case err != nil:
-		// The primary upload repeats this lookup under its own locks.
+		// The primary upload repeats this lookup under its own locks, and refuses an upload
+		// with no database to store it in.
 	case existing.Kind == "doc":
 		var previous string
-		previous, err = s.previousDocumentMarkdown(r.Context(), existing.ID)
+		previous, err = previousDocumentMarkdown(r.Context(), pool, existing.ID)
 		if err == nil {
 			content = addedMarkdownBlocks(previous, content)
 		}
 	}
 	checked.Content = &content
-	s.writingCheck(r, actor, checked, err)
+	checked.previousFault = err
+	s.writingCheck(r, actor, checked)
 }
 
 // jsonArtifactUpload reads an inline upload's JSON body. As decodeJSON does, it ignores a member

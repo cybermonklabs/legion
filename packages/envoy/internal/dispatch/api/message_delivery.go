@@ -1562,6 +1562,34 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 	WriteJSON(w, status, response)
 }
 
+func deliveryReplyActorRefusal(actor model.Actor, attempt int, body, report *string) error {
+	if actor.Kind != "session" || attempt < 1 || (body == nil) == (report == nil) {
+		return errorf(apicode.ReplyForbidden, "reply requires one body or error for a delivery attempt")
+	}
+	return nil
+}
+
+func messageReplyRecipientRefusal(actor model.Actor, message *model.Message, attempt *model.MessageDelivery, role roleHolderReply, outcome *model.SessionAnswerCommandOutcome) error {
+	if attempt.SessionID != actor.ID && !role.allows(messageTarget(message.Target)) {
+		return errorf(apicode.ReplyForbidden, replyForbiddenSession)
+	}
+	if outcome != nil && (!model.IsCommandLine(message.Body) || attempt.AcceptedAt == nil || attempt.SessionID != actor.ID) {
+		return errorf(apicode.ReplyForbidden, "command_outcome requires the original session of an accepted direct command Send or Aside")
+	}
+	return nil
+}
+
+func (s *server) messageReplyHolder(r *http.Request, actor model.Actor, input messageReplyInput) (roleHolderReply, error) {
+	if !fitsIntegerColumn(input.Attempt) {
+		return roleHolderReply{}, nil
+	}
+	return s.roleHolderReplyOf(r, actor, r.PathValue("id"), `
+		select coalesce(m.target, ''), d.session_id
+		from messages m left join message_deliveries d on d.message_id = m.id and d.attempt = $2
+		where m.id = $1
+	`, input.Attempt)
+}
+
 // keptMessageReplier is who may answer attempt of a targeted message when that attempt is one
 // Dispatch kept for a role (keptRoleAttempt), and nobody otherwise. It reads the attempt through
 // the pool and then the listener, before the reply's transaction opens; the transaction judges the

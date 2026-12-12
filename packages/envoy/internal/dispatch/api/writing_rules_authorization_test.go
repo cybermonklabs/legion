@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
@@ -903,5 +905,113 @@ func TestTheWritingRulesKeepUploadOwnerRefusalsAtBothVersions(t *testing.T) {
 	awaitBackgroundWrites(t, served)
 	if after := issueCreateRowCounts(t, database); !maps.Equal(after, before) {
 		t.Fatalf("upload rules or refused uploads changed stored rows from %v to %v", before, after)
+	}
+}
+
+// readerRoutesWithNoAccessDecision is every route of routes that names a reader rule and has no
+// entry in checks, or a gates-only entry that gives no reason: the routes
+// TestEveryWritingRulesTargetHasAnAccessDecision fails on.
+func readerRoutesWithNoAccessDecision(routes []apiRoute, checks map[string]rulesTargetCheck) []string {
+	var missing []string
+	for _, route := range routes {
+		if route.Writing.Reader == "" {
+			continue
+		}
+		name := route.Method + " " + route.Pattern
+		check, found := checks[name]
+		if !found || check.kind == "" || check.kind == rulesGatesOnly && check.reason == "" {
+			missing = append(missing, name)
+		}
+	}
+	slices.Sort(missing)
+	return missing
+}
+
+// TestEveryWritingRulesTargetHasAnAccessDecision holds every route of either version that names a
+// reader rule to an entry of writingRulesTargetChecks, and a gates-only entry to its reason.
+func TestEveryWritingRulesTargetHasAnAccessDecision(t *testing.T) {
+	t.Parallel()
+	routes := (&server{deps: Deps{TestHooksEnabled: true}}).routes()
+	for _, name := range readerRoutesWithNoAccessDecision(routes, writingRulesTargetChecks) {
+		t.Errorf("%s names a reader rule but has no writing-rules access decision with its reason", name)
+	}
+}
+
+// TestTheAccessDecisionGuardFindsAReaderRouteWithNoEntry is the guard's negative control: a route
+// with a reader and no entry, and one whose gates-only entry gives no reason, are found; a route
+// with an entry and one with no reader are not.
+func TestTheAccessDecisionGuardFindsAReaderRouteWithNoEntry(t *testing.T) {
+	t.Parallel()
+	route := func(pattern string, reader readerRule) apiRoute {
+		return apiRoute{routeRow: routeRow{Method: http.MethodPost, Pattern: pattern, Writing: writingRoute{Reader: reader}}}
+	}
+	routes := []apiRoute{
+		route("/api/v1/undecided/comments", readerIssue),
+		route("/api/v1/unreasoned/comments", readerIssue),
+		route("/api/v1/decided/comments", readerIssue),
+		route("/api/v1/plain/labels", ""),
+	}
+	checks := map[string]rulesTargetCheck{
+		"POST /api/v1/unreasoned/comments": {kind: rulesGatesOnly},
+		"POST /api/v1/decided/comments":    {kind: rulesComment},
+	}
+	want := []string{"POST /api/v1/undecided/comments", "POST /api/v1/unreasoned/comments"}
+	if got := readerRoutesWithNoAccessDecision(routes, checks); !slices.Equal(got, want) {
+		t.Errorf("routes with no access decision = %q, want %q", got, want)
+	}
+}
+
+func TestTheWritingRulesRefuseATargetWithoutAnAccessDecision(t *testing.T) {
+	t.Parallel()
+	route := apiRoute{routeRow: routeRow{
+		Method: http.MethodPost, Pattern: "/api/v2/unreviewed",
+		Writing: writingRoute{Reader: readerNone},
+	}}
+	request := httptest.NewRequest(route.Method, route.Pattern, nil)
+	err := (&server{}).writingRulesAuthorization(request, route, model.Actor{}, json.RawMessage(`{}`), nil, "")
+	var refusal *apiError
+	if !errors.As(err, &refusal) || refusal.code != apicode.InvalidBody {
+		t.Fatalf("an unreviewed target = %v, want the computation's INVALID_BODY refusal", err)
+	}
+}
+
+func TestTheWritingRulesRefuseANewAskOnAClosedIssue(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	key := createTestIssue(t, handler, "RQA", "A closed question owner")
+	closeIssue(t, handler, key)
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		path := version + "/issues/" + key + "/asks"
+		body := map[string]any{"question": "Which deployment window?"}
+		target := dispatchRequest(t, handler, http.MethodPost, path, body, "alice")
+		rules := dispatchRequest(t, handler, http.MethodPost, version+"/writing-rules", map[string]any{
+			"route": "POST " + path, "body": body,
+		}, "alice")
+		requireRefused(t, target, http.StatusConflict, "ISSUE_CLOSED")
+		requireRefused(t, rules, target.Code, "ISSUE_CLOSED")
+		if rules.Body.String() != target.Body.String() {
+			t.Fatalf("%s: rules returned %s; target returned %s", path, rules.Body.String(), target.Body.String())
+		}
+	}
+}
+
+func TestTheWritingRulesAnswerMessageNotFoundForANonUUIDReply(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	const path = "/api/v1/messages/not-a-uuid/reply"
+	body := map[string]any{
+		"attempt": 1, "body": "The deployment passed.",
+		"actor": map[string]any{"kind": "session", "id": "rules-reply-writer"},
+	}
+	target := bearerRequest(t, handler, http.MethodPost, path, body)
+	requireRefused(t, target, http.StatusNotFound, "MESSAGE_NOT_FOUND")
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		rules := bearerRequest(t, handler, http.MethodPost, version+"/writing-rules", map[string]any{
+			"route": "POST " + path, "body": body,
+		})
+		requireRefused(t, rules, target.Code, "MESSAGE_NOT_FOUND")
+		if rules.Body.String() != target.Body.String() {
+			t.Fatalf("%s: rules returned %s; target returned %s", version, rules.Body.String(), target.Body.String())
+		}
 	}
 }
