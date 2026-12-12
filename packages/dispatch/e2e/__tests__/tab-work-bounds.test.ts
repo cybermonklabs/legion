@@ -338,12 +338,29 @@ describe("the owner of a read", () => {
 
   // The server's conversation read of a session lists a message whose target or thread_target
   // names that session, whatever the message's issue (`agentConversationRootsCTE`).
-  test("a read of the session a message on an issue addresses is the event's own", () => {
-    expect(isOwnersRead(MESSAGES_S, ON_A_TO_SESSION, NONE)).toBe(true);
+  test("a conversation read of the session a message on an issue addresses is the event's own", () => {
+    for (const key of [
+      MESSAGES_S,
+      `${MESSAGES_S}?session=${SESSION}`,
+      `GET /api/v2/agents/${SESSION}/messages`,
+      `GET /api/v2/agents/${SESSION}/messages?limit=25&offset=25&unread=true`,
+    ]) {
+      expect(isOwnersRead(key, ON_A_TO_SESSION, NONE), key).toBe(true);
+    }
     expect(isOwnersRead(ISSUE_A, ON_A_TO_SESSION, NONE)).toBe(true);
   });
 
-  test("another session's read stays another owner's for a message on an issue, and the roster stays a list", () => {
+  test("a message on an issue owns no unrelated session read, another session's conversation or the roster", () => {
+    for (const key of [
+      `GET /api/v1/agents/${SESSION}/answers`,
+      `GET /api/v1/agents/${SESSION}/stream/history`,
+      `GET /api/v2/agents/${SESSION}/answers`,
+      `GET /api/v2/agents/${SESSION}/stream/history`,
+    ]) {
+      expect(ownerOfRead(key), key).toEqual({ ownerKey: SESSION, ownerKind: "session" });
+      expect(isOwnersRead(key, ON_A_TO_SESSION, NONE), key).toBe(false);
+      expect(isOwnersRead(key, TO_SESSION, NONE), key).toBe(true);
+    }
     expect(isOwnersRead(OTHER_SESSION_MESSAGES, ON_A_TO_SESSION, NONE)).toBe(false);
     expect(isOwnersRead(ROSTER, ON_A_TO_SESSION, NONE)).toBe(false);
   });

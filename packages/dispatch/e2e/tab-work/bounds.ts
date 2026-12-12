@@ -55,9 +55,9 @@
  * ask or a document that the server placed in the event's issue. For an event of
  * a project and no issue, it is the event's own when it names that project. For an event of a
  * session or of a priority, it is the event's own when it names that session or that priority, so
- * a read of another session is another owner's read. A read of a session that a `message.*`
- * event's `target` or `thread_target` names is also the event's own, whatever the event's owner,
- * since the server's conversation read of that session lists the message
+ * a read of another session is another owner's read. A conversation read of a session that a
+ * `message.*` event's `target` or `thread_target` names is also the event's own, whatever the
+ * event's owner, since the server's conversation read of that session lists the message
  * (`agentConversationRootsCTE`, `packages/envoy/internal/dispatch/api/messages.go`). A read of an
  * unresolved ask or document is another owner's read. So an issues list of P is no read of an
  * event of issue A: it is a list wider than A. A whole list is always another owner's read.
@@ -375,14 +375,21 @@ export function issueOfOwnerAnswer(kind: "ask" | "artifact", answer: TabAnswer):
 /** Whether the read `key` is a read of `event`'s own issue, document, project, session or
  *  priority, with the issue `ownerIssues` places each ask and document in. A read of a session or
  *  of a priority is the event's own when it names the owner the broker gives the event
- *  (`eventOwnerOf`), and a read of a session also when a message event addresses it
+ *  (`eventOwnerOf`), and a session's conversation read also when a message event addresses it
  *  (`messageSessions`). No read belongs to a references publication: its payload's artifact id is
  *  not frame document ownership. */
 export function isOwnersRead(key: string, event: EventReading, ownerIssues: OwnerIssues): boolean {
   const owner = ownerOfRead(key);
   if (owner.ownerKind === "list") return false;
   if (owner.ownerKind === "session" && messageSessions(event).includes(owner.ownerKey)) {
-    return true;
+    const { method, url } = parseReadKey(key);
+    const operation = routeOf(method, url.pathname)?.operation.operationId;
+    if (
+      operation === "getApiV1AgentsBySessionIdMessages" ||
+      operation === "getApiV2AgentsBySessionIdMessages"
+    ) {
+      return true;
+    }
   }
   if (owner.ownerKind === "session" || owner.ownerKind === "priority") {
     const eventOwner = eventOwnerOf(event);
@@ -457,7 +464,7 @@ export const BROAD_RULES: readonly BroadRule[] = [
 /** The hook-window rule, which the printed list of broad rules holds beside them. */
 export const HOOK_WINDOW_RULE = {
   reason:
-    "a hook event changes no row, so the server's answers cannot say which reads of its owner it would change: the owner is the one Dispatch's broker gives the event (its issue, else its document, else its project; else its priority, its access group, its references publication or the session it addresses; a message event also owns the read of each session its target or thread_target names, since the server's conversation read of that session lists the message whatever its owner: agentConversationRootsCTE, packages/envoy/internal/dispatch/api/messages.go), and a request to a read of that owner (no route reads one access group or one references publication; a publication's payload artifact_id is not document ownership) is counted and printed, not judged changed or unchanged, and still at most one for each shown read; a request to another owner's read or to a whole list, the roster among them, counts against the bound as in any window",
+    "a hook event changes no row, so the server's answers cannot say which reads of its owner it would change: the owner is the one Dispatch's broker gives the event (its issue, else its document, else its project; else its priority, its access group, its references publication or the session it addresses; a message event also owns the conversation read of each session its target or thread_target names, since the server's conversation read of that session lists the message whatever its owner: agentConversationRootsCTE, packages/envoy/internal/dispatch/api/messages.go), and a request to a read of that owner (no route reads one access group or one references publication; a publication's payload artifact_id is not document ownership) is counted and printed, not judged changed or unchanged, and still at most one for each shown read; a request to another owner's read or to a whole list, the roster among them, counts against the bound as in any window",
   rule: "a window the test hook makes is judged by the owner its event names",
 } as const;
 
