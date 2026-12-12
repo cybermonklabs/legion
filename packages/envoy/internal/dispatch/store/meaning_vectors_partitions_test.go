@@ -1,12 +1,14 @@
 package store
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 func TestMeaningVectorProjectRecreateAfterReset(t *testing.T) {
@@ -137,10 +139,8 @@ func TestMeaningVectorPartitionFailureDoesNotStopLaterAttachOrBuild(t *testing.T
 		update meaning_vectors_fill set done=true, paused=false, requires_backup=false`); err != nil {
 		t.Fatal(err)
 	}
-	var logs bytes.Buffer
-	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
-	defer slog.SetDefault(previous)
+	var logs logtest.Buffer
+	logtest.SetDefault(t, slog.NewJSONHandler(&logs, nil))
 
 	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatalf("per-project attach errors must not abort maintenance: %v", err)
@@ -185,10 +185,8 @@ func TestMeaningVectorPartitionLockTimeoutIsInformational(t *testing.T) {
 	if _, err := tx.Exec(ctx, `lock table public.meaning_vectors_default in access exclusive mode`); err != nil {
 		t.Fatal(err)
 	}
-	var logs bytes.Buffer
-	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
-	defer slog.SetDefault(previous)
+	var logs logtest.Buffer
+	logtest.SetDefault(t, slog.NewJSONHandler(&logs, nil))
 	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatalf("lock timeout must not abort maintenance: %v", err)
 	}
@@ -205,6 +203,50 @@ func TestMeaningVectorPartitionLockTimeoutIsInformational(t *testing.T) {
 		where inhparent='public.meaning_vectors'::regclass
 		and inhrelid='public.meaning_vectors_p_mvtime2'::regclass)`).Scan(&attached); err != nil || !attached {
 		t.Fatalf("partition attached after lock release=%t, error=%v", attached, err)
+	}
+}
+
+type cancelOnPartitionLog struct {
+	logtest.Buffer
+	cancel context.CancelFunc
+}
+
+func (w *cancelOnPartitionLog) Write(p []byte) (int, error) {
+	n, err := w.Buffer.Write(p)
+	w.cancel()
+	return n, err
+}
+
+func TestMeaningVectorPartitionCancellationStopsLaterProjects(t *testing.T) {
+	// Not parallel: it replaces the process-wide logger to cancel after the first failure.
+	db := openLabelTestStore(t)
+	ctx := context.Background()
+	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Pool.Exec(ctx, `insert into projects (key,name,default_assignee) values
+		('MVCA','Bad','alice@example.test'), ('MVCB','Also bad','alice@example.test'),
+		('MVCZ','Good','alice@example.test');
+		create table public.meaning_vectors_p_mvca (unrelated integer);
+		create table public.meaning_vectors_p_mvcb (unrelated integer)`); err != nil {
+		t.Fatal(err)
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	defer cancel()
+	logs := &cancelOnPartitionLog{cancel: cancel}
+	logtest.SetDefault(t, slog.NewJSONHandler(logs, nil))
+
+	err := db.EnsureMeaningVectorPartitions(cancelled)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("maintenance after cancellation: got %v, want context.Canceled", err)
+	}
+	assertMeaningVectorPartitionLog(t, logs.String(), "MVCA", "ERROR")
+	if strings.Contains(logs.String(), `"project":"MVCB"`) || strings.Contains(logs.String(), `"project":"MVCZ"`) {
+		t.Fatalf("maintenance logged later projects after cancellation: %s", logs.String())
+	}
+	var attached bool
+	if err := db.Pool.QueryRow(ctx, `select to_regclass('public.meaning_vectors_p_mvcz') is not null`).Scan(&attached); err != nil || attached {
+		t.Fatalf("later partition created=%t, error=%v", attached, err)
 	}
 }
 

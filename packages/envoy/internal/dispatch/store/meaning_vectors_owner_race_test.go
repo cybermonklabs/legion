@@ -10,7 +10,7 @@ import (
 func TestMeaningVectorOwnerMetadataDoesNotOverwriteConcurrentEmbedding(t *testing.T) {
 	t.Parallel()
 	for _, control := range []bool{false, true} {
-		t.Run(map[bool]string{false: "metadata only", true: "overwrite control"}[control], func(t *testing.T) {
+		t.Run(map[bool]string{false: "queue only", true: "overwrite control"}[control], func(t *testing.T) {
 			db := openLabelTestStore(t)
 			ctx := testwait.Context(t)
 			const id = "11111111-1111-4111-8111-111111111111"
@@ -20,6 +20,7 @@ func TestMeaningVectorOwnerMetadataDoesNotOverwriteConcurrentEmbedding(t *testin
 					t.Fatal(err)
 				}
 			}
+			exec(`insert into projects (key, name, default_assignee) values ('MVTO', 'Destination', 'alice@d.example')`)
 			exec(`insert into artifacts (id, project_key, slug, name, kind, created_by)
 				values ($1::uuid, 'LABL', 'doc', 'Document', 'doc', '{"kind":"user","id":"alice"}')`, id)
 			exec(`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
@@ -70,29 +71,70 @@ func TestMeaningVectorOwnerMetadataDoesNotOverwriteConcurrentEmbedding(t *testin
 			}
 			ownerDone := make(chan error, 1)
 			go func() {
-				_, err := owner.Exec(ctx, `update artifacts set created_by='{"kind":"agent","id":"bob"}' where id=$1::uuid`, id)
+				_, err := owner.Exec(ctx, `update artifacts set project_key='MVTO', created_by='{"kind":"agent","id":"bob"}' where id=$1::uuid`, id)
 				ownerDone <- err
 			}()
-			testwait.Until(t, "owner update to wait for the embedding writer", func() (bool, bool) {
-				select {
-				case err := <-ownerDone:
-					t.Fatalf("owner update returned before waiting for writer: %v", err)
-				default:
+			ownerReceived := false
+			defer func() {
+				if !ownerReceived {
+					_ = writer.Rollback(context.Background())
+					<-ownerDone
 				}
-				var blocked bool
-				if err := db.Pool.QueryRow(ctx, `select $2::int = any(pg_blocking_pids($1::int))`, ownerPID, writerPID).Scan(&blocked); err != nil {
+			}()
+			if control {
+				testwait.Until(t, "unsafe owner update to wait for the embedding writer", func() (bool, bool) {
+					select {
+					case err := <-ownerDone:
+						ownerReceived = true
+						t.Fatalf("unsafe owner update returned before waiting for writer: %v", err)
+					default:
+					}
+					var blocked bool
+					if err := db.Pool.QueryRow(ctx, `select $2::int = any(pg_blocking_pids($1::int))`, ownerPID, writerPID).Scan(&blocked); err != nil {
+						t.Fatal(err)
+					}
+					return blocked, blocked
+				})
+				if err := writer.Commit(ctx); err != nil {
 					t.Fatal(err)
 				}
-				return blocked, blocked
-			})
-			if err := writer.Commit(ctx); err != nil {
-				t.Fatal(err)
-			}
-			if err := testwait.Receive(t, "owner update to finish", ownerDone); err != nil {
-				t.Fatal(err)
-			}
-			if err := owner.Commit(ctx); err != nil {
-				t.Fatal(err)
+				ownerErr := testwait.Receive(t, "unsafe owner update", ownerDone)
+				ownerReceived = true
+				if ownerErr != nil {
+					t.Fatal(ownerErr)
+				}
+				if err := owner.Commit(ctx); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				ownerErr := testwait.Until(t, "owner update to finish without waiting for the embedding writer", func() (error, bool) {
+					select {
+					case err := <-ownerDone:
+						ownerReceived = true
+						return err, true
+					default:
+					}
+					var blocked bool
+					if err := db.Pool.QueryRow(ctx, `select $2::int = any(pg_blocking_pids($1::int))`, ownerPID, writerPID).Scan(&blocked); err != nil {
+						t.Fatal(err)
+					}
+					if blocked {
+						t.Fatal("owner update waited on an embedding writer")
+					}
+					return nil, false
+				})
+				if ownerErr != nil {
+					t.Fatal(ownerErr)
+				}
+				if err := owner.Commit(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if err := writer.Commit(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil {
+					t.Fatal(err)
+				}
 			}
 			var model, author string
 			var newVector bool

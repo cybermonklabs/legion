@@ -12,12 +12,6 @@ func TestMeaningVectorIndexesWaitForFillAndRepairLeftovers(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
 	ctx := context.Background()
-	builder, ok := any(db).(interface {
-		BuildMeaningVectorIndexes(context.Context) ([]string, error)
-	})
-	if !ok {
-		t.Fatal("meaning vector index builder is missing")
-	}
 	exec := func(sql string) {
 		t.Helper()
 		if _, err := db.Pool.Exec(ctx, sql); err != nil {
@@ -38,7 +32,7 @@ func TestMeaningVectorIndexesWaitForFillAndRepairLeftovers(t *testing.T) {
 		t.Fatal(err)
 	}
 	exec(`update meaning_vectors_fill set done = false, paused = true, requires_backup = true`)
-	if built, err := builder.BuildMeaningVectorIndexes(ctx); err != nil || len(built) != 0 {
+	if built, err := db.BuildMeaningVectorIndexes(ctx); err != nil || len(built) != 0 {
 		t.Fatalf("before fill: built %v, error %v", built, err)
 	}
 	var exists bool
@@ -46,7 +40,7 @@ func TestMeaningVectorIndexesWaitForFillAndRepairLeftovers(t *testing.T) {
 		t.Fatalf("index before fill = %t (%v), want absent", exists, err)
 	}
 	exec(`update meaning_vectors_fill set done = true`)
-	if built, err := builder.BuildMeaningVectorIndexes(ctx); err != nil || len(built) != 0 {
+	if built, err := db.BuildMeaningVectorIndexes(ctx); err != nil || len(built) != 0 {
 		t.Fatalf("paused after fill: built %v, error %v", built, err)
 	}
 	var pausedIndex bool
@@ -57,7 +51,7 @@ func TestMeaningVectorIndexesWaitForFillAndRepairLeftovers(t *testing.T) {
 	if _, err := db.Pool.Exec(ctx, `create unique index concurrently meaning_vectors_p_labl_hnsw on meaning_vectors_p_labl (author_kind)`); err == nil {
 		t.Fatal("control: duplicate user authors did not produce an invalid index")
 	}
-	built, err := builder.BuildMeaningVectorIndexes(ctx)
+	built, err := db.BuildMeaningVectorIndexes(ctx)
 	if err != nil {
 		t.Fatalf("build after fill and invalid leftover: %v", err)
 	}
@@ -99,7 +93,7 @@ func TestMeaningVectorIndexesWaitForFillAndRepairLeftovers(t *testing.T) {
 	if err := db.Pool.QueryRow(ctx, `select to_regclass('meaning_vectors_p_late_hnsw') is not null`).Scan(&exists); err != nil || exists {
 		t.Fatalf("new project's index before the next pass = %t (%v), want absent", exists, err)
 	}
-	built, err = builder.BuildMeaningVectorIndexes(ctx)
+	built, err = db.BuildMeaningVectorIndexes(ctx)
 	if err != nil || !slices.Contains(built, "meaning_vectors_p_late_hnsw") {
 		t.Fatalf("new project's next pass built %v, error %v", built, err)
 	}

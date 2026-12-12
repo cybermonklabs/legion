@@ -69,13 +69,21 @@ func TestQuestionMapsKeepTheirAnswersAcrossBothMigrationHistories(t *testing.T) 
 			qmRequireMigrationIdentities(t, database, history.firstText)
 			qmRequireOtherRevisionTriggers(t, database)
 			triggersAfter, bodyAfter := qmMessagesSchema(t, database)
-			const meaningTrigger = "CREATE TRIGGER meaning_vectors_message_changed AFTER INSERT OR DELETE OR UPDATE OF issue_key, author, deleted_at ON public.messages FOR EACH ROW EXECUTE FUNCTION meaning_vectors_owner_changed()"
-			if _, exists := triggersBefore["meaning_vectors_message_changed"]; !exists {
-				// This newer migration is pending in the first-text history.
-				triggersBefore["meaning_vectors_message_changed"] = meaningTrigger
-			}
-			if triggersAfter["meaning_vectors_message_changed"] != meaningTrigger {
-				t.Errorf("boot installed a different meaning-vector trigger: %q", triggersAfter["meaning_vectors_message_changed"])
+			for name, event := range map[string]string{
+				"meaning_vectors_message_changed": "AFTER UPDATE OF issue_key, deleted_at ON public.messages",
+				"meaning_vectors_message_insert":  "AFTER INSERT ON public.messages",
+				"meaning_vectors_message_deleted": "AFTER DELETE ON public.messages",
+			} {
+				definition, exists := triggersAfter[name]
+				if !exists || !strings.Contains(definition, event) ||
+					!strings.Contains(definition, "EXECUTE FUNCTION meaning_vectors_owner_changed()") ||
+					name == "meaning_vectors_message_changed" && !strings.Contains(definition, "WHEN (") {
+					t.Errorf("boot installed unexpected meaning-vector trigger %s: %q", name, definition)
+				}
+				if _, existed := triggersBefore[name]; !existed {
+					// These newer triggers are pending in the first-text history.
+					triggersBefore[name] = definition
+				}
 			}
 			if !maps.Equal(triggersAfter, triggersBefore) {
 				t.Errorf("boot changed enabled messages triggers: got %v, want %v", triggersAfter, triggersBefore)

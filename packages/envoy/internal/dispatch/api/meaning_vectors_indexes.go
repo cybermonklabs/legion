@@ -21,12 +21,7 @@ func RunMeaningVectorIndexBuild(ctx context.Context, database *store.Store) {
 	}
 }
 
-type meaningVectorIndexMaintenance interface {
-	EnsureMeaningVectorPartitions(context.Context) error
-	BuildMeaningVectorIndexes(context.Context) ([]string, error)
-}
-
-func runMeaningVectorIndexPass(ctx context.Context, database meaningVectorIndexMaintenance) {
+func runMeaningVectorIndexPass(ctx context.Context, database *store.Store) {
 	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil && ctx.Err() == nil {
 		slog.Error("dispatch: meaning vector partition maintenance failed", "error", err)
 	}

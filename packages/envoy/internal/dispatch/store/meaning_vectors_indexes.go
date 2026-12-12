@@ -54,8 +54,7 @@ func (s *Store) BuildMeaningVectorIndexes(ctx context.Context) (built []string, 
 	if err != nil {
 		return nil, fmt.Errorf("list meaning vector partitions: %w", err)
 	}
-	type partitionInfo struct{ name string }
-	var partitions []partitionInfo
+	var partitions []string
 	var missing []string
 	foundDefault := false
 	for rows.Next() {
@@ -73,7 +72,7 @@ func (s *Store) BuildMeaningVectorIndexes(ctx context.Context) (built []string, 
 			slog.Debug("dispatch: skipping a meaning vector partition with no project", "partition", name)
 			continue
 		}
-		partitions = append(partitions, partitionInfo{name})
+		partitions = append(partitions, name)
 		if !ready {
 			missing = append(missing, name)
 		}
@@ -99,38 +98,41 @@ func (s *Store) BuildMeaningVectorIndexes(ctx context.Context) (built []string, 
 	locking := s.locking
 	locking.WatchConn = s.searchIndexWatchConn
 	for _, part := range partitions {
-		if err := conn.QueryRow(ctx, `select done, paused from public.meaning_vectors_fill where singleton`).Scan(&done, &paused); err != nil {
-			return built, fmt.Errorf("read meaning vector fill: %w", err)
-		}
-		if !done || paused {
-			return built, nil
-		}
-		name := part.name + "_hnsw"
-		table := pgx.Identifier{"public", part.name}.Sanitize()
-		created, detached, err := s.createMeaningVectorIndex(ctx, pooled, locking, table, name)
-		outlived = detached
+		name := part + "_hnsw"
+		table := pgx.Identifier{"public", part}.Sanitize()
+		result, err := s.createMeaningVectorIndex(ctx, pooled, locking, table, name)
+		outlived = result.outlived
 		if err != nil {
 			return built, err
 		}
-		if created {
+		if result.paused {
+			return built, nil
+		}
+		if result.created {
 			built = append(built, name)
 		}
 	}
 	return built, nil
 }
 
-func (s *Store) createMeaningVectorIndex(ctx context.Context, pooled *pgxpool.Conn, locking pgmigrate.Locking, table, name string) (bool, bool, error) {
+type meaningVectorIndexResult struct {
+	created  bool
+	outlived bool
+	paused   bool
+}
+
+func (s *Store) createMeaningVectorIndex(ctx context.Context, pooled *pgxpool.Conn, locking pgmigrate.Locking, table, name string) (meaningVectorIndexResult, error) {
 	conn := pooled.Conn()
-	var done, paused bool
-	if err := conn.QueryRow(ctx, `select done, paused from public.meaning_vectors_fill where singleton`).Scan(&done, &paused); err != nil {
-		return false, false, err
-	}
-	if !done || paused {
-		return false, false, nil
-	}
 	state, err := searchIndexStateOn(ctx, conn, table, name)
 	if err != nil || state == searchIndexValid {
-		return false, false, err
+		return meaningVectorIndexResult{}, err
+	}
+	var done, paused bool
+	if err := conn.QueryRow(ctx, `select done, paused from public.meaning_vectors_fill where singleton`).Scan(&done, &paused); err != nil {
+		return meaningVectorIndexResult{}, fmt.Errorf("read meaning vector fill: %w", err)
+	}
+	if !done || paused {
+		return meaningVectorIndexResult{paused: true}, nil
 	}
 	statement := fmt.Sprintf(`create index concurrently if not exists %s on %s using hnsw
 		((subvector(embedding, 1, 1024)::halfvec(1024)) halfvec_cosine_ops)
@@ -143,8 +145,8 @@ func (s *Store) createMeaningVectorIndex(ctx context.Context, pooled *pgxpool.Co
 		return locking.ExecNonTransactionalOutlivingCancel(ctx, conn, migration, nil, sent)
 	})
 	if err != nil {
-		return false, outlived, fmt.Errorf("build meaning vector index %s: %w", name, err)
+		return meaningVectorIndexResult{outlived: outlived}, fmt.Errorf("build meaning vector index %s: %w", name, err)
 	}
 	slog.Info("dispatch: built a meaning vector index", "index", name, "took", time.Since(start).String())
-	return true, false, nil
+	return meaningVectorIndexResult{created: true, outlived: outlived}, nil
 }

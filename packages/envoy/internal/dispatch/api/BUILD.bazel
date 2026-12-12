@@ -154,7 +154,6 @@ go_library(
         "markdown_round_trip.go",
         "meaning_vectors_fill.go",
         "meaning_vectors_indexes.go",
-        "meaning_vectors_owner_repair.go",
         "merge_window_tail.go",
         "message_corrections.go",
         "message_delivery.go",

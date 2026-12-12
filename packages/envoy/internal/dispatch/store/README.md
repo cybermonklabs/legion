@@ -357,8 +357,10 @@ The search coverage statement's timeout leaves its counts unknown, not zero.
 document blocks. Each row carries its project, owner, author kind, model and a `halfvec(1536)`
 vector. The table is list-partitioned by project. A background pass creates missing project
 partitions and moves their rows from the default partition before attaching them; project creation
-does not run partition DDL. A project move can race a vector copy, leaving a row in its previous
-partition until repair. No search reads this table yet.
+does not run partition DDL. A project move leaves its vectors in the previous partition until
+repair, so the new project misses them in the meantime. Moves are rare; repair normally runs on
+the next minute's maintenance pass after older transactions end, but a backlog or busy source can
+delay it. No search reads this table yet.
 
 Before returning or re-ranking a candidate, the search arm must join its current owner and require
 the owner's current `project_key` to equal the searched partition's key. The
@@ -377,24 +379,28 @@ retries; it does not wait while holding an earlier row. It sleeps between batche
 (default `2097152` bytes). WAL is measured for the whole cluster, including other writers. A fresh
 database without existing vectors starts done. A database with existing vectors starts paused.
 
-Owner project or parent-link changes append repair entries in the same transaction. A short,
-leased background pass records when it first sees each committed entry. It repairs that owner
-only after earlier transactions of the Dispatch login in this database end and no prepared
-transactions remain. A long-running transaction can delay repair and retain a stale graph entry.
-The pass takes no owner-row locks and warns rather than repairing if transaction activity is hidden.
+Project and effective parent-link moves, and owner deletions whose source rows remain, enqueue
+repair entries in the same transaction. Normal owner inserts and text or author edits do not
+enqueue. An embedded source without a visible owner, or an owner arriving after such a source, is
+an exceptional enqueue. The expected queue rate follows rare moves and deletions, not the ordinary
+issue, comment or message write rate. Enqueue triggers take no owner-row locks and write no vectors.
+The maintenance pass records when it first sees each committed entry. It repairs that owner only
+after earlier transactions of the Dispatch login in this database end and no prepared transactions
+remain. Repair takes source embedding locks without waiting and
+leaves a busy owner queued. It takes no owner-row locks, warns rather than repairing if transaction
+activity is hidden, and logs the blocking transaction when an entry has waited ten minutes.
 This relies on the convention that the Dispatch login writes vectors; an operator's manual vector
 write under another login is not waited for.
 
-Vector writes and the search arm's owner check require PostgreSQL `READ COMMITTED` isolation.
-`embedqueue.commitEmbeddings` writes its embedding in one implicit transaction before its trigger
-reads the owner. The fill also runs in one implicit transaction and locks each source embedding
-before reading the owner. Both rely on the database's default isolation being `READ COMMITTED`;
-do not run those writes in `REPEATABLE READ` or `SERIALIZABLE`.
+Vector copies and the search arm's owner check require PostgreSQL `READ COMMITTED` isolation; do
+not run them in `REPEATABLE READ` or `SERIALIZABLE`.
 
 To run the first fill:
 
 1. Read `select done, paused, requires_backup, backup_ref, kind, id from meaning_vectors_fill;`.
 2. Take a backup after the deployment, and note its identifier and time.
+   Before resuming the production fill, confirm the server log shows INFRA-8789's maintenance
+   pass line with a gauge reading.
 3. Record the backup and start the fill in one statement:
    `update meaning_vectors_fill set backup_ref = '<backup identifier and time>', paused = false;`.
    The table refuses an unpause when it requires a backup and no backup is recorded.
@@ -402,8 +408,7 @@ To run the first fill:
    To pause the paced fill and each partition's first index build, run
    `update meaning_vectors_fill set paused = true;`. A batch stops at its next boundary; a sent
    concurrent index build runs to completion. Set `paused = false` to resume. The partition and
-   owner-repair passes still run while paused. Rebuilds and cleanup vacuums belong to INFRA-8789's
-   shared maintenance; this pause does not control them.
+   owner-repair passes still run while paused.
 
 Once the fill is done, a background task builds one unqualified HNSW index per named partition,
 smallest partition first. It indexes `subvector(embedding, 1, 1024)::halfvec(1024)` with cosine
@@ -415,10 +420,10 @@ the stored vector. Builds run concurrently, retry failed or invalid indexes, and
 new project partitions. The log `dispatch: meaning vector partitions awaiting indexes` names
 unready partitions before a build.
 
-INFRA-8789's maintenance manages `vacuum_index_cleanup` after each partition's first index build.
-The separate rebuilder must be in place to keep the graphs healthy before
-meaning search reads them. The builder logs partitions awaiting their first indexes and warns when
-the default partition contains rows. Neither the fill nor initial index builds block server startup.
+This release builds first indexes only; it runs no graph rebuild or index-cleanup tuning. The
+meaning arm must not read the graphs before a rebuilder exists. The builder logs partitions
+awaiting their first indexes and warns when the default partition contains rows. Neither the fill
+nor initial index builds block server startup.
 
 Do not ship the meaning arm until the embeddings cleanup, 104 GiB database tier and startup
 prewarming are in place. Its pull request must demonstrate that the cold path meets the search

@@ -2,172 +2,120 @@ package api
 
 import (
 	"context"
-	"errors"
-	"fmt"
-	"log/slog"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestMeaningVectorOwnerRepairRunsImmediatelyAndRetriesOnTheNextMinute(t *testing.T) {
-	t.Parallel()
+// Removing the repair from maintenancePass leaves this queued stale vector in the old project.
+func TestMaintenancePassRepairsMeaningVectorOwner(t *testing.T) {
+	// Not parallel: captureLogs replaces the process-wide default logger.
+	logs := captureLogs(t)
 	database := storetest.Open(t)
-	start := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
-	ticks := clocktest.New(start)
-	logs := &storetest.LockedLog{}
-	logger := slog.New(slog.NewTextHandler(logs, nil))
-	calls := make(chan int, 3)
-	attempt := 0
-	repair := func(_ context.Context, limit int) (int, error) {
-		attempt++
-		calls <- limit
-		if attempt == 1 {
-			return 0, errors.New("repair test failure")
-		}
-		return 7, nil
+	ctx := context.Background()
+	seedExec(t, database, "source and destination projects", `insert into projects (key, name, default_assignee) values ('MVFROM', 'From', 'alice'), ('MVTO', 'To', 'alice')`)
+	seedExec(t, database, "source issue", `insert into issues (key, project_key, number, title, status, created_by, rank)
+		values ('MVFROM-1', 'MVFROM', 1, 'Issue', 'todo', '{"kind":"user","id":"alice"}', 'U')`)
+	seedExec(t, database, "issue embedding", `insert into embeddings (kind, id, text_snapshot, content_hash, embedding, model, embedded_at)
+		values ('issue', 'MVFROM-1', 'test', 'v1', ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'test', now())
+		on conflict (kind,id) do update set embedding=excluded.embedding, model=excluded.model, embedded_at=excluded.embedded_at`)
+	seedExec(t, database, "clear creation repair", `delete from meaning_vectors_owner_repairs`)
+	seedExec(t, database, "move issue", `update issues set project_key='MVTO' where key='MVFROM-1'`)
+	// The queued move leaves the vector in the old project until the pass runs.
+	var oldRows, pending int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors where project_key='MVFROM' and kind='issue' and id='MVFROM-1'`).Scan(&oldRows); err != nil || oldRows != 1 {
+		t.Fatalf("control: stale vectors = %d, error %v; want 1", oldRows, err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		runMeaningVectorOwnerRepairOn(ctx, ticks, logger, database.Pool, repair)
-	}()
-	if limit := testwait.Receive(t, "the immediate repair attempt", calls); limit <= 0 || limit > 1000 {
-		t.Fatalf("repair batch limit = %d, want a positive bounded limit", limit)
+	if err := database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_owner_repairs where kind='issue' and owner_id='MVFROM-1'`).Scan(&pending); err != nil || pending != 1 {
+		t.Fatalf("control: queued owners = %d, error %v; want 1", pending, err)
 	}
-	first := start.Add(time.Minute)
-	ticks.AwaitArmedAt(t, "the retry after the failed repair", first)
-	if !strings.Contains(logs.String(), "repair test failure") || !strings.Contains(logs.String(), "meaning vector owner repair") {
-		t.Fatalf("repair error not named in log: %s", logs.String())
-	}
-	ticks.Set(first.Add(-time.Nanosecond))
-	select {
-	case <-calls:
-		t.Fatal("repair retried before the minute elapsed")
-	default:
-	}
-	ticks.Set(first)
-	if limit := testwait.Receive(t, "the next repair attempt", calls); limit <= 0 || limit > 1000 {
-		t.Fatalf("repair batch limit = %d, want a positive bounded limit", limit)
-	}
-	ticks.AwaitArmedAt(t, "the next tick after the successful repair", first.Add(time.Minute))
-	if !strings.Contains(logs.String(), "count=7") {
-		t.Fatalf("the processed count was not logged: %s", logs.String())
-	}
-	cancel()
-	testwait.Receive(t, "the repair loop to stop", done)
-}
 
-func TestMeaningVectorOwnerRepairReportsUnknownActivityAsWarning(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name      string
-		err       error
-		wantLevel string
-	}{
-		{"activity unknown", fmt.Errorf("activity check: %w", store.ErrMeaningVectorOwnerRepairStatisticsUnavailable), "WARN"},
-		{"other failure", errors.New("database failure"), "ERROR"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			database := storetest.Open(t)
-			start := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
-			ticks := clocktest.New(start)
-			logs := &storetest.LockedLog{}
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			done := make(chan struct{})
-			go func() {
-				defer close(done)
-				runMeaningVectorOwnerRepairOn(ctx, ticks, slog.New(slog.NewTextHandler(logs, nil)), database.Pool, func(context.Context, int) (int, error) {
-					return 0, tc.err
-				})
-			}()
-			ticks.AwaitArmedAt(t, "the tick after the failed repair", start.Add(time.Minute))
-			cancel()
-			testwait.Receive(t, "the repair loop to stop", done)
-			lines := logs.Lines("dispatch: meaning vector owner repair failed")
-			if strings.Count(lines, "level="+tc.wantLevel) != 1 || strings.Count(lines, "meaning vector owner repair failed") != 1 {
-				t.Fatalf("repair failure log = %q, want one %s line", lines, tc.wantLevel)
-			}
-		})
+	maintenancePass(ctx, database.Pool, nil)
+
+	var newRows int
+	if err := database.Pool.QueryRow(ctx, `select count(*) filter (where project_key='MVFROM'), count(*) filter (where project_key='MVTO') from meaning_vectors where kind='issue' and id='MVFROM-1'`).Scan(&oldRows, &newRows); err != nil || oldRows != 0 || newRows != 1 {
+		t.Fatalf("after maintenance: old vectors = %d, new vectors = %d, error %v; want 0, 1", oldRows, newRows, err)
+	}
+	if err := database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_owner_repairs where kind='issue' and owner_id='MVFROM-1'`).Scan(&pending); err != nil || pending != 0 {
+		t.Fatalf("after maintenance: queued owners = %d, error %v; want 0", pending, err)
+	}
+	if !strings.Contains(logs.String(), `level=INFO msg="dispatch: meaning vector owners repaired" count=1`) {
+		t.Fatalf("missing repaired count: %s", logs.String())
 	}
 }
 
-func TestMeaningVectorOwnerRepairSkipsHeldLeaseAndRunsAfterRelease(t *testing.T) {
+// A maintenance pass leaves work beyond its batch for the next pass.
+func TestMaintenancePassBoundsMeaningVectorOwnerRepair(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	other := storetest.SecondProcess(t, database)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	taken, release := make(chan struct{}), make(chan struct{})
-	releaseHolder := sync.OnceFunc(func() { close(release) })
-	defer releaseHolder()
-	held := make(chan bool, 1)
-	go func() {
-		held <- duty.Exclusive(ctx, nil, other.Pool, meaningVectorOwnerRepairLease, time.Time{}, 0, func(context.Context) {
-			close(taken)
-			<-release
-		})
-	}()
-	testwait.Receive(t, "the other process to hold the repair lease", taken)
-	start := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
-	ticks := clocktest.New(start)
-	calls := make(chan int, 2)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		runMeaningVectorOwnerRepairOn(ctx, ticks, nil, database.Pool, func(_ context.Context, limit int) (int, error) {
-			calls <- limit
-			return 0, nil
-		})
-	}()
-	first := start.Add(time.Minute)
-	ticks.AwaitArmedAt(t, "the next tick after the held lease skipped the immediate pass", first)
-	select {
-	case <-calls:
-		t.Fatal("repair ran while another process held its lease")
-	default:
+	ctx := context.Background()
+	seedExec(t, database, "101 queued owners", `insert into meaning_vectors_owner_repairs (kind, owner_id)
+		select 'issue', 'missing-' || n from generate_series(1, 101) n`)
+	maintenancePass(ctx, database.Pool, nil)
+	var pending int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_owner_repairs`).Scan(&pending); err != nil || pending != 1 {
+		t.Fatalf("after one pass: queued owners = %d, error %v; want 1", pending, err)
 	}
-	releaseHolder()
-	if !testwait.Receive(t, "the holder to release its lease", held) {
-		t.Fatal("the other process never held the lease")
+	maintenancePass(ctx, database.Pool, nil)
+	if err := database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_owner_repairs`).Scan(&pending); err != nil || pending != 0 {
+		t.Fatalf("after two passes: queued owners = %d, error %v; want 0", pending, err)
 	}
-	ticks.Set(first)
-	testwait.Receive(t, "the next tick to repair after the lease was released", calls)
-	cancel()
-	testwait.Receive(t, "the repair loop to stop", done)
 }
 
-func TestMeaningVectorOwnerRepairCancelsAnInFlightPass(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	ticks := clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	started, done := make(chan struct{}), make(chan struct{})
-	logs := &storetest.LockedLog{}
-	go func() {
-		defer close(done)
-		runMeaningVectorOwnerRepairOn(ctx, ticks, slog.New(slog.NewTextHandler(logs, nil)), database.Pool, func(ctx context.Context, _ int) (int, error) {
-			close(started)
-			<-ctx.Done()
-			return 0, ctx.Err()
-		})
-	}()
-	testwait.Receive(t, "the repair pass to start", started)
-	cancel()
-	testwait.Receive(t, "the cancelled repair loop to stop", done)
-	if strings.Contains(logs.String(), "meaning vector owner repair failed") {
-		t.Fatalf("cancellation was logged as a repair failure: %s", logs.String())
+// A real database error in repair must not prevent the following search sweep or delivery resume.
+func TestMaintenancePassContinuesAfterMeaningVectorRepairFailure(t *testing.T) {
+	// Not parallel: captureLogs replaces the process-wide default logger.
+	logs := captureLogs(t)
+	_, database, _, _ := newRegisteredTestServer(t, testServerOptions{})
+	records := seedSearchRecords(t, database, seededSearchRecord{callerID: "alice"})
+	ageSearchRecord(t, database, records[0], "90 days 1 second")
+	seedExec(t, database, "make repair queue unavailable", `alter table meaning_vectors_owner_repairs rename to meaning_vectors_owner_repairs_unavailable`)
+	resumed := false
+	maintenancePass(context.Background(), database.Pool, func(context.Context) error { resumed = true; return nil })
+	if left := searchRecordsLeft(t, database); len(left) != 0 {
+		t.Fatalf("search sweep did not run after repair failed: %v", left)
+	}
+	if !resumed {
+		t.Fatal("delivery resumption did not run after repair failed")
+	}
+	if !strings.Contains(logs.String(), `level=ERROR msg="dispatch: meaning vector owner repair failed"`) {
+		t.Fatalf("missing repair error: %s", logs.String())
+	}
+}
+
+// An unreadable transaction horizon warns once and keeps the repair while other maintenance runs.
+func TestMaintenancePassWarnsWhenRepairStatisticsAreUnavailable(t *testing.T) {
+	// Not parallel: captureLogs replaces the process-wide default logger.
+	logs := captureLogs(t)
+	_, database, _, _ := newRegisteredTestServer(t, testServerOptions{})
+	ctx := context.Background()
+	seedExec(t, database, "queued owner", `insert into meaning_vectors_owner_repairs(kind, owner_id, seen_at) values ('issue', 'missing', clock_timestamp()-interval '1 minute')`)
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `set local track_activities = off`); err != nil {
+		t.Skipf("cannot disable tracking for control: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `select 1`); err != nil {
+		t.Fatal(err)
+	}
+	records := seedSearchRecords(t, database, seededSearchRecord{callerID: "alice"})
+	ageSearchRecord(t, database, records[0], "90 days 1 second")
+	resumed := false
+	maintenancePass(ctx, database.Pool, func(context.Context) error { resumed = true; return nil })
+	if left := searchRecordsLeft(t, database); len(left) != 0 || !resumed {
+		t.Fatalf("other maintenance after unavailable statistics: search records %v, deliveries resumed %t", left, resumed)
+	}
+	var pending int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_owner_repairs where kind='issue' and owner_id='missing'`).Scan(&pending); err != nil || pending != 1 {
+		t.Fatalf("unavailable statistics: queued owners = %d, error %v; want 1", pending, err)
+	}
+	want := `level=WARN msg="dispatch: meaning vector owner repair failed"`
+	if strings.Count(logs.String(), want) != 1 || !strings.Contains(logs.String(), store.ErrMeaningVectorOwnerRepairStatisticsUnavailable.Error()) {
+		t.Fatalf("want one statistics warning, got: %s", logs.String())
 	}
 }

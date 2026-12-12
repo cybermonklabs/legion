@@ -236,11 +236,12 @@ func (l Locking) execNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 	}
 	// Session-local, as PinSession's lock_timeout is, which this replaces, and as the build's
 	// settings are (indexBuildSettings): the deferred restore above gives the caller's values back.
-	if err := l.setConcurrentIndexLockTimeout(ctx, conn); err != nil {
+	bound, args := setConfig(false, []setting{{"lock_timeout", l.indexBuildTimeoutSetting()}})
+	if _, err := conn.Exec(ctx, bound, args...); err != nil {
 		return fmt.Errorf("migration %s: set the statement's lock_timeout: %w", migration.Name, err)
 	}
 	if !statement.Drop {
-		if err := setConcurrentIndexBuildSettings(ctx, conn); err != nil {
+		if _, err := conn.Exec(ctx, indexBuildSettings, IndexBuildMaintenanceWorkMem); err != nil {
 			return fmt.Errorf("migration %s: set the index build's settings: %w", migration.Name, err)
 		}
 		if err := l.dropOwnLeftover(ctx, conn, migration, statement.Build, signIn); err != nil {

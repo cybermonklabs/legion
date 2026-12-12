@@ -63,11 +63,20 @@ func TestMeaningVectorsTrackIssueMove(t *testing.T) {
 	exec(`insert into embeddings (kind, id, text_snapshot, content_hash, embedding, model, embedded_at)
 	      values ('issue', 'LABL-1', 'test', 'hash', ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'test', now())`)
 	exec(`update issues set project_key = 'MVTO' where key = 'LABL-1'`)
+	if got := readProject(); got != "LABL" {
+		t.Fatalf("before repair vector belongs to %q, want LABL", got)
+	}
+	if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil {
+		t.Fatal(err)
+	}
 	if got := readProject(); got != "MVTO" {
 		t.Fatalf("after move vector belongs to %q, want MVTO", got)
 	}
 	exec(`alter table issues disable trigger meaning_vectors_issue_changed`)
 	exec(`update issues set project_key = 'LABL' where key = 'LABL-1'`)
+	if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil {
+		t.Fatal(err)
+	}
 	if got := readProject(); got != "MVTO" {
 		t.Fatalf("control: vector moved to %q with its owner trigger disabled", got)
 	}

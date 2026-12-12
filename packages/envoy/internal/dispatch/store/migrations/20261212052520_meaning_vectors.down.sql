@@ -1,13 +1,6 @@
-drop trigger if exists meaning_vectors_issue_changed on public.issues;
-drop trigger if exists meaning_vectors_artifact_changed on public.artifacts;
-drop trigger if exists meaning_vectors_comment_changed on public.comments;
-drop trigger if exists meaning_vectors_message_changed on public.messages;
-drop trigger if exists meaning_vectors_ask_changed on public.asks;
-drop trigger if exists meaning_vectors_insert on public.embeddings;
-drop trigger if exists meaning_vectors_update on public.embeddings;
-drop trigger if exists meaning_vectors_delete on public.embeddings;
-drop trigger if exists meaning_vectors_truncate on public.embeddings;
 drop function if exists public.meaning_vectors_owner_changed();
+drop function if exists public.meaning_vectors_repair_owner(text, text);
+drop function if exists public.meaning_vectors_queue_owner_if_source(text, text);
 drop function if exists public.meaning_vectors_sync_owner(text, text);
 drop function if exists public.meaning_vectors_embedding_insert();
 drop function if exists public.meaning_vectors_embedding_update();

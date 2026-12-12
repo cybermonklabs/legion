@@ -2,12 +2,10 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // EnsureMeaningVectorPartitions creates missing project partitions outside request transactions.
@@ -40,16 +38,21 @@ func (s *Store) EnsureMeaningVectorPartitions(ctx context.Context) error {
 		return fmt.Errorf("list missing meaning vector partitions: %w", err)
 	}
 	for _, p := range missing {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := s.attachMeaningVectorPartition(ctx, p.key, p.table); err != nil {
-			var pgErr *pgconn.PgError
-			if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if isLockNotAvailable(err) {
 				slog.Info("dispatch: meaning vector partition attach timed out", "project", p.key, "error", err)
 			} else {
 				slog.Error("dispatch: meaning vector partition attach failed", "project", p.key, "error", err)
 			}
 		}
 	}
-	return nil
+	return ctx.Err()
 }
 
 func (s *Store) attachMeaningVectorPartition(ctx context.Context, key, table string) error {

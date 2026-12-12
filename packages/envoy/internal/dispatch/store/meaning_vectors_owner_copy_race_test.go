@@ -64,45 +64,35 @@ func TestMeaningVectorProjectMoveRepairsConcurrentCopy(t *testing.T) {
 					<-moved
 				}
 			}()
-			if replacement {
-				testwait.Eventually(t, "move to wait for the replaced vector", func() bool {
-					var blocked bool
-					return db.Pool.QueryRow(ctx, `select $1 = any(pg_blocking_pids($2))`, writerPID, ownerPID).Scan(&blocked) == nil && blocked
-				})
-				if err := writer.Commit(ctx); err != nil {
-					t.Fatal(err)
+			moveErr := testwait.Until(t, "project move to enqueue without waiting for the copy", func() (error, bool) {
+				select {
+				case err := <-moved:
+					moveReceived = true
+					return err, true
+				default:
 				}
-				moveErr := testwait.Receive(t, "project move", moved)
-				moveReceived = true
-				if moveErr != nil {
-					t.Fatal(moveErr)
+				var blocked bool
+				if db.Pool.QueryRow(ctx, `select $1 = any(pg_blocking_pids($2))`, writerPID, ownerPID).Scan(&blocked) == nil && blocked {
+					t.Fatal("owner move waited on the embedding writer")
 				}
-				if err := owner.Commit(ctx); err != nil {
-					t.Fatal(err)
-				}
-			} else {
-				moveErr := testwait.Receive(t, "project move while copy is uncommitted", moved)
-				moveReceived = true
-				if moveErr != nil {
-					t.Fatal(moveErr)
-				}
-				if err := owner.Commit(ctx); err != nil {
-					t.Fatal(err)
-				}
-				// The copy's older transaction prevents repair, even though the move committed.
-				if _, err := db.RepairMeaningVectorOwners(ctx, 20); err != nil {
-					t.Fatal(err)
-				}
-				if _, err := db.RepairMeaningVectorOwners(ctx, 20); err != nil {
-					t.Fatal(err)
-				}
-				var pending int
-				if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_owner_repairs where kind='issue' and owner_id='LABL-1'`).Scan(&pending); err != nil || pending == 0 {
-					t.Fatalf("older copy: pending=%d error=%v", pending, err)
-				}
-				if err := writer.Commit(ctx); err != nil {
-					t.Fatal(err)
-				}
+				return nil, false
+			})
+			if moveErr != nil {
+				t.Fatal(moveErr)
+			}
+			if err := owner.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			// The copy's older transaction prevents repair, even though the move committed.
+			if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil {
+				t.Fatal(err)
+			}
+			var pending int
+			if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_owner_repairs where kind='issue' and owner_id='LABL-1'`).Scan(&pending); err != nil || pending == 0 {
+				t.Fatalf("older copy: pending=%d error=%v", pending, err)
+			}
+			if err := writer.Commit(ctx); err != nil {
+				t.Fatal(err)
 			}
 			var rawOld, safeOld int
 			if err := db.Pool.QueryRow(ctx, `select count(*), count(*) filter (where public.meaning_vectors_owner_matches_project(kind,id,project_key))
@@ -113,10 +103,10 @@ func TestMeaningVectorProjectMoveRepairsConcurrentCopy(t *testing.T) {
 				t.Fatalf("before repair: raw old rows=%d, checked old rows=%d; want 1,0", rawOld, safeOld)
 			}
 			// Without the repair call the raw wrong-partition row above remains.
-			if _, err := db.RepairMeaningVectorOwners(ctx, 20); err != nil {
+			if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := db.RepairMeaningVectorOwners(ctx, 20); err != nil {
+			if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil {
 				t.Fatal(err)
 			}
 			var oldRows, newRows, safeNew int
@@ -133,7 +123,7 @@ func TestMeaningVectorProjectMoveRepairsConcurrentCopy(t *testing.T) {
 }
 
 // An issue's title update enqueues its embedding while holding the issue row.
-func TestMeaningVectorOwnerLockDoesNotDeadlockIssueEdit(t *testing.T) {
+func TestMeaningVectorIssueEditDoesNotDeadlockEmbeddingWrite(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
 	ctx := testwait.Context(t)

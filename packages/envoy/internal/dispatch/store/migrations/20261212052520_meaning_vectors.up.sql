@@ -94,18 +94,28 @@ begin
    where e.kind = p_kind and e.id = p_id and e.embedding is not null and e.model is not null;
   delete from public.meaning_vectors
    where kind = p_kind and id = p_id and project_key is distinct from v_project;
-  if v_project is null then return; end if;
+  if v_project is null then
+    if p_kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part') and exists (
+      select 1 from public.embeddings e where e.kind = p_kind and e.id = p_id
+        and e.embedding is not null and e.model is not null
+    ) then
+      perform public.meaning_vectors_sync_owner(p_kind, case when p_kind = 'issue' then p_id else split_part(p_id, '#', 1) end);
+    end if;
+    return;
+  end if;
   delete from public.meaning_vectors v using public.embeddings e
    where v.project_key = v_project and v.kind = p_kind and v.id = p_id
      and e.kind = p_kind and e.id = p_id
      and (v.model, v.embedding) is distinct from (e.model, e.embedding::public.halfvec(1536));
-  insert into public.meaning_vectors (project_key, kind, id, owner_id, author_kind, model, embedding)
+  insert into public.meaning_vectors as v (project_key, kind, id, owner_id, author_kind, model, embedding)
   select o.project_key, e.kind, e.id, o.owner_id, o.author_kind,
          e.model, e.embedding::public.halfvec(1536)
     from public.embeddings e cross join lateral public.meaning_vectors_owner(e.kind, e.id) o
    where e.kind = p_kind and e.id = p_id and e.embedding is not null and e.model is not null
-     and not exists (select 1 from public.meaning_vectors v where v.project_key = o.project_key and v.kind = e.kind and v.id = e.id)
-  on conflict (project_key, kind, id) do nothing;
+  on conflict (project_key, kind, id) do update
+     set model = excluded.model, embedding = excluded.embedding,
+         owner_id = excluded.owner_id, author_kind = excluded.author_kind
+   where (v.model, v.embedding) is distinct from (excluded.model, excluded.embedding);
 end;
 $$;
 
@@ -141,14 +151,36 @@ begin
 end;
 $$;
 
--- Owner changes never replace a vector copied by a concurrent embedding writer.
+-- Owner writes only enqueue work; they never wait on embeddings or vectors.
 create function public.meaning_vectors_sync_owner(p_kind text, p_owner text) returns void
+language sql as $$
+  insert into public.meaning_vectors_owner_repairs (kind, owner_id) values (p_kind, p_owner)
+$$;
+
+-- An owner can reappear after an earlier source-miss repair already ran.
+create function public.meaning_vectors_queue_owner_if_source(p_kind text, p_owner text) returns void
+language sql as $$
+  insert into public.meaning_vectors_owner_repairs (kind, owner_id)
+  select p_kind, p_owner where exists (
+    select 1 from public.embeddings e
+     where e.kind = p_kind and (p_kind = 'issue' and e.id = p_owner
+       or e.kind in ('document_block', 'comment_block', 'message_block', 'ask_part') and split_part(e.id, '#', 1) = p_owner)
+       and e.embedding is not null and e.model is not null
+  )
+$$;
+
+-- Repair may replace vectors only while it holds each source row without waiting.
+create function public.meaning_vectors_repair_owner(p_kind text, p_owner text) returns void
 language plpgsql as $$
 declare
   v_owner text := case when p_kind in ('issue', 'document_block') then p_owner else split_part(p_owner, '/', 2) end;
   v_probe text := case when p_kind = 'issue' then p_owner else p_owner || '#' end;
   v_metadata record;
 begin
+  perform 1 from public.embeddings e
+   where e.kind = p_kind and (p_kind = 'issue' and e.id = p_owner
+          or e.kind in ('document_block', 'comment_block', 'message_block', 'ask_part') and split_part(e.id, '#', 1) = p_owner)
+   order by e.kind, e.id for share nowait;
   select * into v_metadata from public.meaning_vectors_owner(p_kind, v_probe);
   if not found then
     delete from public.meaning_vectors where kind = p_kind and owner_id = v_owner;
@@ -156,7 +188,10 @@ begin
   end if;
   delete from public.meaning_vectors v
    where v.kind = p_kind and v.owner_id = v_owner
-     and v.project_key is distinct from v_metadata.project_key;
+     and (v.project_key is distinct from v_metadata.project_key or not exists (
+       select 1 from public.embeddings e
+        where e.kind = v.kind and e.id = v.id and e.embedding is not null and e.model is not null
+     ));
   insert into public.meaning_vectors as v (project_key, kind, id, owner_id, author_kind, model, embedding)
   select v_metadata.project_key, e.kind, e.id, v_metadata.owner_id, v_metadata.author_kind,
          e.model, e.embedding::public.halfvec(1536)
@@ -164,8 +199,11 @@ begin
    where e.kind = p_kind and (p_kind = 'issue' and e.id = p_owner
           or e.kind in ('document_block', 'comment_block', 'message_block', 'ask_part') and split_part(e.id, '#', 1) = p_owner)
      and e.embedding is not null and e.model is not null
-  on conflict (project_key, kind, id) do update set author_kind = excluded.author_kind
-   where v.author_kind is distinct from excluded.author_kind;
+  on conflict (project_key, kind, id) do update
+     set model = excluded.model, embedding = excluded.embedding,
+         owner_id = excluded.owner_id, author_kind = excluded.author_kind
+   where (v.model, v.embedding, v.owner_id, v.author_kind) is distinct from
+         (excluded.model, excluded.embedding, excluded.owner_id, excluded.author_kind);
 end;
 $$;
 
@@ -176,78 +214,81 @@ declare
   v_issue text;
   v_artifact uuid;
   v_kind text;
+  v_old_project text;
+  v_new_project text;
   r record;
 begin
   if tg_table_name = 'issues' then
     v_issue := case when tg_op = 'DELETE' then old.key else new.key end;
-    perform public.meaning_vectors_sync_owner('issue', v_issue);
-    if tg_op = 'UPDATE' and old.project_key is not distinct from new.project_key then return null; end if;
-    if tg_op <> 'INSERT' then
-      insert into public.meaning_vectors_owner_repairs (kind, owner_id) values ('issue', v_issue);
+    if tg_op = 'INSERT' then
+      perform public.meaning_vectors_queue_owner_if_source('issue', v_issue);
+      return null;
     end if;
+    perform public.meaning_vectors_sync_owner('issue', v_issue);
     for r in select id from public.comments where issue_key = v_issue loop
       perform public.meaning_vectors_sync_owner('comment_block', 'comment/' || r.id::text);
-      if tg_op <> 'INSERT' then
-        insert into public.meaning_vectors_owner_repairs (kind, owner_id) values ('comment_block', 'comment/' || r.id::text);
-      end if;
     end loop;
     for r in select id from public.messages where issue_key = v_issue loop
       perform public.meaning_vectors_sync_owner('message_block', 'message/' || r.id::text);
-      if tg_op <> 'INSERT' then
-        insert into public.meaning_vectors_owner_repairs (kind, owner_id) values ('message_block', 'message/' || r.id::text);
-      end if;
     end loop;
     for r in select id from public.asks where issue_key = v_issue loop
       perform public.meaning_vectors_sync_owner('ask_part', 'ask/' || r.id::text);
-      if tg_op <> 'INSERT' then
-        insert into public.meaning_vectors_owner_repairs (kind, owner_id) values ('ask_part', 'ask/' || r.id::text);
-      end if;
     end loop;
     return null;
   elsif tg_table_name = 'artifacts' then
     v_artifact := case when tg_op = 'DELETE' then old.id else new.id end;
-    perform public.meaning_vectors_sync_owner('document_block', v_artifact::text);
-    if tg_op = 'UPDATE' and (old.project_key, old.kind) is not distinct from (new.project_key, new.kind) then return null; end if;
-    if tg_op <> 'INSERT' then
-      insert into public.meaning_vectors_owner_repairs (kind, owner_id) values ('document_block', v_artifact::text);
+    if tg_op = 'INSERT' then
+      perform public.meaning_vectors_queue_owner_if_source('document_block', v_artifact::text);
+      return null;
+    else
+      perform public.meaning_vectors_sync_owner('document_block', v_artifact::text);
     end if;
-    for r in select id from public.comments where artifact_id = v_artifact loop
+    if tg_op = 'UPDATE' and old.project_key is not distinct from new.project_key then return null; end if;
+    for r in select c.id from public.comments c left join public.issues i on i.key = c.issue_key
+              where c.artifact_id = v_artifact and i.project_key is null loop
       perform public.meaning_vectors_sync_owner('comment_block', 'comment/' || r.id::text);
-      if tg_op <> 'INSERT' then
-        insert into public.meaning_vectors_owner_repairs (kind, owner_id) values ('comment_block', 'comment/' || r.id::text);
-      end if;
     end loop;
-    for r in select id from public.asks where artifact_id = v_artifact or block_artifact_id = v_artifact loop
+    for r in select k.id from public.asks k left join public.issues i on i.key = k.issue_key
+              where coalesce(k.artifact_id, k.block_artifact_id) = v_artifact and i.project_key is null loop
       perform public.meaning_vectors_sync_owner('ask_part', 'ask/' || r.id::text);
-      if tg_op <> 'INSERT' then
-        insert into public.meaning_vectors_owner_repairs (kind, owner_id) values ('ask_part', 'ask/' || r.id::text);
-      end if;
     end loop;
     return null;
   end if;
   v_id := case when tg_op = 'DELETE' then old.id::text else new.id::text end;
   case tg_table_name
-    when 'comments' then v_kind := 'comment_block'; v_id := 'comment/' || v_id;
-    when 'messages' then v_kind := 'message_block'; v_id := 'message/' || v_id;
-    when 'asks' then v_kind := 'ask_part'; v_id := 'ask/' || v_id;
+    when 'comments' then
+      v_kind := 'comment_block'; v_id := 'comment/' || v_id;
+      if tg_op = 'UPDATE' then
+        select case when old.deleted_at is null then coalesce(
+          (select i.project_key from public.issues i where i.key = old.issue_key),
+          (select a.project_key from public.artifacts a where a.id = old.artifact_id)) end,
+          case when new.deleted_at is null then coalesce(
+          (select i.project_key from public.issues i where i.key = new.issue_key),
+          (select a.project_key from public.artifacts a where a.id = new.artifact_id)) end
+          into v_old_project, v_new_project;
+      end if;
+    when 'messages' then
+      v_kind := 'message_block'; v_id := 'message/' || v_id;
+      if tg_op = 'UPDATE' then
+        select case when old.deleted_at is null then (select i.project_key from public.issues i where i.key = old.issue_key) end,
+               case when new.deleted_at is null then (select i.project_key from public.issues i where i.key = new.issue_key) end
+          into v_old_project, v_new_project;
+      end if;
+    when 'asks' then
+      v_kind := 'ask_part'; v_id := 'ask/' || v_id;
+      if tg_op = 'UPDATE' then
+        select coalesce((select i.project_key from public.issues i where i.key = old.issue_key),
+                 (select a.project_key from public.artifacts a where a.id = coalesce(old.artifact_id, old.block_artifact_id))),
+               coalesce((select i.project_key from public.issues i where i.key = new.issue_key),
+                 (select a.project_key from public.artifacts a where a.id = coalesce(new.artifact_id, new.block_artifact_id)))
+          into v_old_project, v_new_project;
+      end if;
   end case;
-  perform public.meaning_vectors_sync_owner(v_kind, v_id);
-  if tg_op = 'DELETE' then
-    insert into public.meaning_vectors_owner_repairs (kind, owner_id) values (v_kind, v_id);
-  elsif tg_op = 'UPDATE' then
-    if tg_table_name = 'comments' then
-      if (old.issue_key, old.artifact_id, old.deleted_at) is distinct from (new.issue_key, new.artifact_id, new.deleted_at) then
-        insert into public.meaning_vectors_owner_repairs (kind, owner_id) values (v_kind, v_id);
-      end if;
-    elsif tg_table_name = 'messages' then
-      if (old.issue_key, old.deleted_at) is distinct from (new.issue_key, new.deleted_at) then
-        insert into public.meaning_vectors_owner_repairs (kind, owner_id) values (v_kind, v_id);
-      end if;
-    elsif tg_table_name = 'asks' then
-      if (old.issue_key, old.artifact_id, old.block_artifact_id) is distinct from (new.issue_key, new.artifact_id, new.block_artifact_id) then
-        insert into public.meaning_vectors_owner_repairs (kind, owner_id) values (v_kind, v_id);
-      end if;
-    end if;
+  if tg_op = 'UPDATE' and v_old_project is not distinct from v_new_project then return null; end if;
+  if tg_op = 'INSERT' then
+    perform public.meaning_vectors_queue_owner_if_source(v_kind, v_id);
+  else
+    perform public.meaning_vectors_sync_owner(v_kind, v_id);
   end if;
   return null;
 end;
@@ -330,14 +371,18 @@ begin
       raise exception 'meaning vector fill span has a locked embedding' using errcode = '55P03';
     end if;
   end if;
-  insert into public.meaning_vectors (project_key, kind, id, owner_id, author_kind, model, embedding)
+  insert into public.meaning_vectors as v (project_key, kind, id, owner_id, author_kind, model, embedding)
   select o.project_key, e.kind, e.id, o.owner_id, o.author_kind,
          e.model, e.embedding::public.halfvec(1536)
     from unnest(v_valid_kinds, v_valid_ids) as k(kind, id)
     join public.embeddings e on e.kind = k.kind and e.id = k.id
     cross join lateral public.meaning_vectors_owner(e.kind, e.id) o
    where e.embedding is not null and e.model is not null
-  on conflict (project_key, kind, id) do nothing;
+  on conflict (project_key, kind, id) do update
+     set model = excluded.model, embedding = excluded.embedding,
+         owner_id = excluded.owner_id, author_kind = excluded.author_kind
+   where (v.model, v.embedding, v.owner_id, v.author_kind) is distinct from
+         (excluded.model, excluded.embedding, excluded.owner_id, excluded.author_kind);
   get diagnostics v_written = row_count;
   update public.meaning_vectors_fill
      set kind = v_kinds[array_length(v_kinds, 1)], id = v_ids[array_length(v_ids, 1)]
