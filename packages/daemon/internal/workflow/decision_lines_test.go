@@ -384,3 +384,27 @@ func TestAConflictRuleLineLeavesOutTheBaseTheAnswerDidNotCarry(t *testing.T) {
 	rules[0].WantValues(t, map[string]any{"site": "merge-state-read", "base": "main"})
 	rules[0].Object(t, "read").WantMissing(t, "base")
 }
+
+// The conflict state at a move names the entry the move's start raised by the number and the time
+// the record holds for it. The store keeps a time to the microsecond, so on a clock that reads
+// finer the line names the time as the phases row holds it, and a reader joins the line to that row
+// and to every line that names the stored time.
+func TestAPhaseEntryConflictLineNamesTheEntryTimeTheRecordHolds(t *testing.T) {
+	t.Parallel()
+	pool := seedConflictIssue(t, phase.Retro, "retro", settledGreen("lint"))
+	var logged bytes.Buffer
+	engine := mergingEngineAt(firstConflictRead.Add(2*time.Minute + 123456789*time.Nanosecond))
+	engine.log = testlog.ProductionLogger(&logged)
+	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
+		Role: claim.RoleImplementer, Claim: "implement-claim", Summary: "retro done", Commit: conflictHead})
+	entries := testlog.LoggedLines(t, logged.String(), PhaseEntryConflictLine)
+	if len(entries) != 1 {
+		t.Fatalf("retro's completion logged %d conflict states at an entry, want the move into merging's one", len(entries))
+	}
+	merger := phaseRowOf(t, pool, claim.RoleMerger)
+	if merger.Entry == 0 {
+		t.Fatalf("the merger's phases row is %+v, want the entry the move into merging raised", merger)
+	}
+	entries[0].WantValues(t, map[string]any{"phase": "merging", "entry": float64(merger.Entry),
+		"entryRaisedAt": testlog.JSONTime(merger.EntryRaisedAt)})
+}
