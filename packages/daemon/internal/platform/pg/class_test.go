@@ -3,6 +3,8 @@ package pg
 import (
 	"context"
 	"errors"
+	"os"
+	"os/exec"
 	"reflect"
 	"slices"
 	"sync"
@@ -336,5 +338,16 @@ func testClassWait(t *testing.T) {
 		if count != want {
 			t.Fatalf("wait %f seconds: bucket %d has %d, want %d", wait.Sum, i, count, want)
 		}
+	}
+}
+
+func TestReviewGazelle(t *testing.T) {
+	cmd := exec.Command("bazel", "--output_user_root=/scratch/bazel", "run", "--spawn_strategy=local", "//:gazelle", "--", "-mode=diff")
+	cmd.Dir = "../../../../.."
+	cmd.Env = append(os.Environ(), "BAZELISK_HOME=/opt/bazelisk")
+	out, err := cmd.CombinedOutput()
+	t.Logf("Gazelle output:\n%s", out)
+	if err != nil {
+		t.Fatalf("Gazelle: %v", err)
 	}
 }
