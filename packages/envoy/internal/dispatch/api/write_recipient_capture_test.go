@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -602,10 +603,10 @@ func TestWriteRecipientSessionSightFailureNamesNoSession(t *testing.T) {
 	}
 }
 
-// refusedEventRead is a statement Postgres refuses, which a row stands in for the read of which
-// events of a write its reader may read (server.writeRecipientEventsStatement), so that read alone
-// fails while the request around it answers.
-const refusedEventRead = `select id from no_such_relation_for_the_write_answer where id = any($1::bigint[])`
+// errEventRead is the failure a row has the read of which events of a write its reader may read
+// answer (server.writeRecipientEventsFailure), so that read alone fails while the request around
+// it answers.
+var errEventRead = errors.New("the read of which events of the write its reader may read fails")
 
 // eventReadWrites is twoProjectWrites on a world whose HUSH is private, so every audience
 // rlsMember is answered is masked for him, with a selector stub that has OPEN's event alone reach
@@ -640,8 +641,8 @@ func namesPerson(audience model.WriteRecipients, login string) bool {
 
 // A fresh answer whose read of which events of the write its writer may read fails names nobody:
 // no event id, no recipient and known false, though an answer of the same write whose read works
-// names rlsOwner, whom an event the writer may read reached. Postgres refuses that read alone
-// (refusedEventRead), so the write still answers 201. The key keeps the write's own record whole,
+// names rlsOwner, whom an event the writer may read reached. That read alone fails
+// (errEventRead), so the write still answers 201. The key keeps the write's own record whole,
 // so a replay once the read works again names her again.
 func TestWriteRecipientsFreshAnswerWhoseEventReadFailsNamesNobody(t *testing.T) {
 	t.Parallel()
@@ -650,9 +651,9 @@ func TestWriteRecipientsFreshAnswerWhoseEventReadFailsNamesNobody(t *testing.T) 
 		t.Fatalf("rlsMember's answer with a working event read = %+v, want %s named, event ids [%d] and known true: the row would prove nothing", working, rlsOwner, open)
 	}
 	const key = "fresh-event-read-fails"
-	world.served.writeRecipientEventsStatement = refusedEventRead
+	world.served.writeRecipientEventsFailure = errEventRead
 	_, failed := send(key)
-	world.served.writeRecipientEventsStatement = ""
+	world.served.writeRecipientEventsFailure = nil
 	if failed.Known {
 		t.Errorf("rlsMember's fresh answer under a failed event read reads known true, want false: %+v", failed)
 	}
@@ -676,8 +677,8 @@ func TestWriteRecipientsFreshAnswerWhoseEventReadFailsNamesNobody(t *testing.T) 
 
 // A keyed replay whose read of which events of the write its writer may read fails names nobody:
 // no event id, no recipient and known false, though the first answer under the same key, whose
-// read worked, named rlsOwner, whom an event the writer may read reached. Postgres refuses that
-// read alone (refusedEventRead), so the replay still answers 201. The key keeps the write's own
+// read worked, named rlsOwner, whom an event the writer may read reached. That read alone fails
+// (errEventRead), so the replay still answers 201. The key keeps the write's own
 // record whole, so a later replay whose read works names her again.
 func TestWriteRecipientsReplayWhoseEventReadFailsNamesNobody(t *testing.T) {
 	t.Parallel()
@@ -686,9 +687,9 @@ func TestWriteRecipientsReplayWhoseEventReadFailsNamesNobody(t *testing.T) {
 	if _, first := send(key); !slices.Equal(first.EventIDs, []int64{open}) || !namesPerson(first, rlsOwner) || !first.Known {
 		t.Fatalf("rlsMember's first answer with a working event read = %+v, want %s named, event ids [%d] and known true: the row would prove nothing", first, rlsOwner, open)
 	}
-	world.served.writeRecipientEventsStatement = refusedEventRead
+	world.served.writeRecipientEventsFailure = errEventRead
 	response, failed := send(key)
-	world.served.writeRecipientEventsStatement = ""
+	world.served.writeRecipientEventsFailure = nil
 	if !replayed(response) {
 		t.Fatalf("rlsMember's repeat under a failed event read was run again, want it replayed: %s", response.Body)
 	}

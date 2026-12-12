@@ -47,13 +47,13 @@ type serverWriteState struct {
 	// not what it measures, and a case whose walk hangs gives it a short one, which the hanging
 	// statement never finishes inside.
 	claimWalkBound time.Duration
-	// writeRecipientEventsStatement replaces writeRecipientEventsQuery as the statement a write
-	// answer's read of which of its events its reader may read runs (readableWriteEvents); empty,
-	// which every server the deployment builds leaves it, runs writeRecipientEventsQuery. Only a
-	// test sets it, between two of its own requests: it stands a statement Postgres refuses in for
-	// that read on that test's own server, so that read alone fails while the request around it
-	// answers, which a cancelled request, whose every read ends, cannot show.
-	writeRecipientEventsStatement string
+	// writeRecipientEventsFailure is the error a write answer's read of which of its events its
+	// reader may read answers in place of the read's own answer (readableWriteEvents); nil, which
+	// every server the deployment builds leaves it, answers the read's own. Only a test sets it,
+	// between two of its own requests: that read alone then fails on that test's own server, through
+	// the read's failed path, while the request around it answers, which a cancelled request, whose
+	// every read ends, cannot show.
+	writeRecipientEventsFailure error
 	// requestKeyLease, requestKeyRenewal and requestKeyRunLimit replace a keyed request's lease
 	// (IdempotencyLease, a minute), how often a running handler renews it (keyedLeaseRenewal) and
 	// how long a handler runs (IdempotencyRunLimit); zero, which every server the deployment builds

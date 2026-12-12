@@ -2,7 +2,6 @@ package api
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -586,10 +585,13 @@ func (s *server) readableWriteEvents(ctx context.Context, answer *model.WriteRec
 	if len(answer.EventIDs) == 0 {
 		return nil
 	}
-	rows, err := s.deps.Store.Pool.Query(ctx, cmp.Or(s.writeRecipientEventsStatement, writeRecipientEventsQuery), answer.EventIDs)
+	rows, err := s.deps.Store.Pool.Query(ctx, writeRecipientEventsQuery, answer.EventIDs)
 	var readable []int64
 	if err == nil {
 		readable, err = pgx.CollectRows(rows, pgx.RowTo[int64])
+	}
+	if s.writeRecipientEventsFailure != nil {
+		err = s.writeRecipientEventsFailure
 	}
 	if err != nil {
 		slog.Warn("dispatch: a write answer could not read which of its events its writer may read", "error", err)
@@ -609,8 +611,7 @@ func (s *server) readableWriteEvents(ctx context.Context, answer *model.WriteRec
 	return readable
 }
 
-// writeRecipientEventsQuery is the ids of $1 whose events the viewer may read, in id order; only a
-// test runs another (server.writeRecipientEventsStatement).
+// writeRecipientEventsQuery is the ids of $1 whose events the viewer may read, in id order.
 const writeRecipientEventsQuery = `select id from events where id = any($1::bigint[]) order by id`
 
 // These are the existing person and role rules. The role function reads its holders as owner,
