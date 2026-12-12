@@ -150,7 +150,7 @@ func countScanEstimate(t *testing.T, ctx context.Context, database *store.Store,
 		t.Fatalf("begin the plan's transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	read, err := readBM25(ctx, tx, parameters, SearchStatementBound)
+	read, err := readBM25ForTest(ctx, tx, parameters, SearchStatementBound)
 	if err != nil {
 		t.Fatalf("run the bm25 read of %q: %v", parameters.text, err)
 	}
