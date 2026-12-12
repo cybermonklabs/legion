@@ -54,9 +54,9 @@ type waited struct {
 // binary. The longest completed wait is named in a collateral failure; a first spent wait with no
 // completed wait does not make a false causal claim. A deadline bound that ended while its test
 // ran counts as completed once its timer runs (endedBounds). A wait or a bound that began on a
-// synctest bubble's clock is not recorded, because that clock is not the real one (inBubble).
-// stacksPrinted says a give-up of the binary has printed the goroutine stacks, which a spent wait
-// prints only where none has.
+// synctest bubble's clock is not recorded (inBubble).
+// stacksPrinted says a give-up of the binary has printed the goroutine stacks, which a collateral
+// give-up prints only where none has.
 var binary struct {
 	sync.Mutex
 	longest       *waited
@@ -69,8 +69,9 @@ var binary struct {
 var processStart = time.Now()
 
 // inBubble says began was read on a testing/synctest bubble's clock (processStart). That clock is
-// not the real one the test binary's deadline runs on, so how long a wait or a bound that began on
-// it waited says nothing of how much of that deadline it used, and the binary records neither.
+// not the one the test binary's deadline runs on, so the binary neither records a wait or a bound
+// that began on it nor calls such a wait collateral: how long such a wait waited, or how far after
+// its end it began, says nothing of that deadline.
 func inBubble(began time.Time) bool { return began.Before(processStart) }
 
 // longer is whichever of a and b waited longer, a where they waited as long; nil is neither.
@@ -90,11 +91,12 @@ func record(c *waited) {
 }
 
 // diagnostics is the stack text that follows the failure of wait in t, and whether that text holds
-// the goroutine stacks. A wait that reached its end records itself, unless it began on a synctest
-// bubble's clock, which is not the real one (inBubble), and prints a dump. A wait that began after
-// its own end (Began is not before End) did not wait: its line says it is collateral,
-// how long it waited, how far after its caller's end it began, and names the longest completed
-// testwait wait recorded so far, a deadline bound of a test still running that has ended among them
+// the goroutine stacks. A wait whose Began was read on a synctest bubble's clock (inBubble) records
+// nothing and prints a dump, whether or not it reached its end. Any other wait that reached its end
+// records itself and prints a dump. A spent wait not read on a bubble's clock, one that began after
+// its own end (Began is not before End), did not wait: its line says it is collateral, how long it
+// waited, how far after its caller's end it began, and names the longest completed testwait wait
+// recorded so far, a deadline bound of a test still running that has ended among them
 // (endedBounds); it records nothing of its own. Where no give-up of the binary has printed the
 // goroutine stacks yet, it prints them after that line, so a binary whose deadline a wait outside
 // testwait used up still prints them once; otherwise it prints the line alone, as the earlier dump
@@ -110,7 +112,7 @@ func diagnostics(t testing.TB, wait Wait, when string) (string, bool) {
 	if when == "" {
 		when = "as the wait gave up"
 	}
-	spent := !wait.Began.Before(wait.End)
+	spent := !wait.Began.Before(wait.End) && !inBubble(wait.Began)
 	if !spent {
 		binary.Lock()
 		// Only a wait longer than the one recorded allocates a waited record, reads t.Name, and escapes What.
@@ -170,7 +172,7 @@ func printStacks(t testing.TB, stacks string) {
 // or for some doubles by a panic) or returns, and each runs the step Fail defers: where t.Failed
 // then reports true, it marks t's watch explicit (markExplicit) and prints wait's diagnostics,
 // which records a wait that reached its end in the binary's state (a spent wait records none, nor
-// does one that began on a synctest bubble's clock, which is not the real one) and
+// does one that began on a synctest bubble's clock, as inBubble says) and
 // reads the stacks on the waiting goroutine inside Fatalf's exit, so that goroutine's stack is
 // still first and still runs through the wait's frames. A test, or a double that keeps its test's
 // Fatalf, so prints its failure line, then the stacks, then --- FAIL; a double's give-up in a test
