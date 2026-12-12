@@ -12,9 +12,11 @@ import {
   type CatchupRefusal,
   type CatchupTailResult,
   type NativeHeaders,
+  type NativeOrigin,
   parseAgentStreamHistoryRequest,
   parseAgentStreamInterrupt,
   parseSessionMailboxSubject,
+  roleMailboxSubject,
   sessionLiveSubject,
   sessionMailboxSubject,
   sessionReplyPrefix,
@@ -48,12 +50,31 @@ import {
   isAcceptedGap,
   type LiveBufferBound,
 } from "./frame-acceptance";
-import { frameGapReport, type NativeGapReport, type NativeHost } from "./host";
+import { frameGapReport, type HandleOutcome, type NativeGapReport, type NativeHost } from "./host";
 import type { RandomBytes, RandomId128 } from "./ids";
 import { ContextInbox, INBOX_DROP_REASONS, type InboxDropReason } from "./inbox";
 import { copyOrigin } from "./origin";
 import { natsPositionStore, type PositionEvent, PositionKeeper } from "./positions";
 import { type NativePresenceMetadata, presenceEntry, putPresence } from "./presence";
+import {
+  inboxRoleServiceTransport,
+  ROLE_RECEIPT_COUNTERS,
+  type RoleReceiptCounter,
+  type RoleReceiptQueueView,
+  RoleReceipts,
+} from "./receipts";
+import {
+  type NativeRoleReads,
+  type RoleCatchupOutcome,
+  type RoleCatchupRequest,
+  type RoleDecision,
+  type RoleDropReason,
+  type RoleHold,
+  RoleMailboxes,
+  type RolePositionOutcome,
+  type RoleReadAnswer,
+  type RoleReadToken,
+} from "./roles";
 
 /**
  * One native session context, started by `startNativeSession`: the order of "Client processing
@@ -78,6 +99,16 @@ import { type NativePresenceMetadata, presenceEntry, putPresence } from "./prese
  *    refuses is dead-lettered through catch-up and its position written as `refused` only once
  *    the dead letter is durable; a gap with its report; a replay with no position move. While the
  *    host answers `wait`, nothing further is handed over and no position moves.
+ *
+ * A held role's frames go to the role adapter (`RoleMailboxes`), never to the position writer: it
+ * releases them by the role's committed position, which the session reads through the caller's
+ * `roleReads` for each hold and again after a replaced stream, and asks the caller's ordered role
+ * catch-up read when a frame waits on its predecessor. Each role copy it releases goes to the host
+ * in the same order as every other item, and then its receipt to the role service through
+ * `RoleReceipts`: a handled receipt, or a refusal receipt for an agent-input copy the origin rule
+ * refuses (never a catch-up dead letter). Each role gap goes to the host as a gap, and moves no
+ * position and sends no receipt. Each reconnect starts the recovery of every receipt whose answer
+ * was outstanding.
  *
  * The heartbeat sends a tail check every `heartbeatMs` and the presence is put every `presenceMs`,
  * both on the injected clock. Each reconnect confirms the subscriptions again and asks a new tail
@@ -132,8 +163,10 @@ export interface NativeSessionCounters {
   readonly refused: Readonly<Record<AgentInputRefusalCase, number>>;
   /** Dead letters the catch-up service answered `copy_not_found`: the copy was gone. */
   readonly deadLettersNotFound: number;
-  /** Gap reads a held role's frame asked for, which this library's session does not serve. */
-  readonly roleGapReads: number;
+  /** The role adapter's drops. */
+  readonly roles: Readonly<Record<RoleDropReason, number>>;
+  /** The role receipts' counts. */
+  readonly receipts: Readonly<Record<RoleReceiptCounter, number>>;
   /** Presence puts that failed. */
   readonly presenceFailures: number;
   /** Position writes that failed other than by a conflict; the keeper writes again after the
@@ -165,6 +198,9 @@ export interface NativeSessionOptions {
   readonly presence: NativePresenceMetadata;
   /** Each agent-stream control message that decoded. */
   readonly onAgentStreamControl: (control: AgentStreamControl) => void;
+  /** The role catch-up read and the committed-position read, which the session calls for each
+   *  role it holds. */
+  readonly roleReads: NativeRoleReads;
 }
 
 export interface NativeSession {
@@ -172,10 +208,13 @@ export interface NativeSession {
   readonly context: string;
   readonly admissionProfile: NativeAdmissionProfile;
   counters(): NativeSessionCounters;
-  /** The context holds the role mailbox of `project` and `role` at its committed position: its
-   *  role frames are taken from now on. */
-  holdRole(project: string, role: string, committedPosition: bigint): void;
+  /** The context holds `hold`'s role under its epoch pair: once the pair's committed position is
+   *  read, its role frames are taken from there. A hold of a role held already at another pair
+   *  ends the earlier pair's receipts. */
+  holdRole(hold: RoleHold): void;
   releaseRole(project: string, role: string): void;
+  /** The receipt queue of a held role's mailbox. */
+  roleReceiptQueue(project: string, role: string): RoleReceiptQueueView | undefined;
   /** Resolves when the session stops. */
   readonly ended: Promise<NativeSessionEnd>;
   /** Stops the session and closes its connection; the context stays registered. */
@@ -185,6 +224,8 @@ export interface NativeSession {
 /** One item the session hands its host, in order. */
 type Work =
   | { readonly kind: "frame"; readonly accepted: AcceptedFrame }
+  /** A held role's copy, whose receipt goes under `hold` once the host has answered. */
+  | { readonly kind: "role_copy"; readonly accepted: AcceptedCopy; readonly hold: RoleHold }
   | { readonly kind: "gap"; readonly report: NativeGapReport }
   /** A read accounted for every copy of the mailbox through its tail, once every frame before
    *  this item is handled. */
@@ -253,6 +294,8 @@ class Session implements NativeSession {
   private client: CatchupClient | undefined;
   private keeper: PositionKeeper | undefined;
   private acceptance: FrameAcceptance | undefined;
+  private readonly roles: RoleMailboxes;
+  private receipts: RoleReceipts | undefined;
   private inbox: ContextInbox | undefined;
   private subscriptions: Subscription[] = [];
   private readonly timers = new Set<() => void>();
@@ -275,7 +318,6 @@ class Session implements NativeSession {
   private readonly controlDrops = zeroCounts(AGENT_STREAM_CONTROL_DROP_REASONS);
   private readonly refusedCases = zeroCounts(AGENT_INPUT_REFUSAL_CASES);
   private deadLettersNotFound = 0;
-  private roleGapReads = 0;
   private presenceFailures = 0;
   private positionWriteFailures = 0;
 
@@ -291,6 +333,7 @@ class Session implements NativeSession {
     this.periods = options.periods;
     this.host = options.host;
     this.ownMailbox = sessionMailboxSubject(this.session, this.context);
+    this.roles = new RoleMailboxes({ session: this.session, bound: options.liveBuffer });
     const { promise, resolve } = Promise.withResolvers<NativeSessionEnd>();
     this.ended = promise;
     this.endWith = resolve;
@@ -303,20 +346,28 @@ class Session implements NativeSession {
       control: { ...this.controlDrops },
       refused: { ...this.refusedCases },
       deadLettersNotFound: this.deadLettersNotFound,
-      roleGapReads: this.roleGapReads,
+      roles: this.roles.counters(),
+      receipts: this.receipts?.counters() ?? zeroCounts(ROLE_RECEIPT_COUNTERS),
       presenceFailures: this.presenceFailures,
       positionWriteFailures: this.positionWriteFailures,
     };
   }
 
-  holdRole(project: string, role: string, committedPosition: bigint): void {
-    if (this.stopped || this.acceptance === undefined) return;
-    this.act(this.acceptance.holdRole(project, role, committedPosition));
+  holdRole(hold: RoleHold): void {
+    if (this.stopped || this.receipts === undefined) return;
+    const decisions = this.roles.hold(hold);
+    this.receipts.hold(hold);
+    this.actRoles(decisions);
   }
 
   releaseRole(project: string, role: string): void {
-    if (this.stopped || this.acceptance === undefined) return;
-    this.act(this.acceptance.releaseRole(project, role));
+    if (this.stopped || this.receipts === undefined) return;
+    this.receipts.release(project, role);
+    this.actRoles(this.roles.release(project, role));
+  }
+
+  roleReceiptQueue(project: string, role: string): RoleReceiptQueueView | undefined {
+    return this.receipts?.queue(project, role);
   }
 
   async close(): Promise<void> {
@@ -372,6 +423,12 @@ class Session implements NativeSession {
           this.positionWriteFailures += 1;
         },
       });
+      this.receipts = new RoleReceipts({
+        session: this.session,
+        transport: inboxRoleServiceTransport(inbox, this.session, this.context, periods),
+        clock: this.clock,
+        periods,
+      });
       const position = await this.keeper.load();
       this.acceptance = new FrameAcceptance({
         session: this.session,
@@ -385,6 +442,7 @@ class Session implements NativeSession {
               },
             }),
         bound: options.liveBuffer,
+        heldRole: (mailbox) => this.roles.holds(mailbox),
       });
       this.subscriptions.push(
         connection.subscribe(sessionLiveSubject(this.session, this.context), {
@@ -426,9 +484,11 @@ class Session implements NativeSession {
         connection
           .flush()
           .then(() => {
-            if (!this.stopped && this.registered && this.acceptance !== undefined) {
+            if (this.stopped) return;
+            if (this.registered && this.acceptance !== undefined) {
               this.act(this.acceptance.connected());
             }
+            this.receipts?.reconnected();
           })
           .catch(() => {});
       }
@@ -606,15 +666,14 @@ class Session implements NativeSession {
         case "deliver":
           this.queue.push({ kind: "frame", accepted: decision.frame });
           break;
+        case "role":
+          this.actRoles(this.roles.receive(decision.frame, decision.bytes));
+          break;
         case "stream_replaced":
           this.streamReplaced(decision.current);
           break;
         case "read_gap":
-          if (parseSessionMailboxSubject(decision.mailbox)?.sid === this.session) {
-            this.requestCatchup();
-          } else {
-            this.roleGapReads += 1;
-          }
+          this.requestCatchup();
           break;
         case "catchup_chain_break":
           if (this.attempt?.id === decision.requestId) {
@@ -650,6 +709,102 @@ class Session implements NativeSession {
       },
     });
     this.requestCatchup();
+    this.actRoles(this.roles.streamReplaced());
+  }
+
+  // ---- the role adapter's decisions ----
+
+  private actRoles(decisions: readonly RoleDecision[]): void {
+    for (const decision of decisions) {
+      switch (decision.type) {
+        case "deliver":
+          this.queue.push({ kind: "role_copy", accepted: decision.copy, hold: decision.hold });
+          break;
+        case "gap":
+          this.queue.push({ kind: "gap", report: decision.report });
+          break;
+        case "drop":
+          break;
+        case "read":
+          this.later(decision.delayed, () => this.readRole(decision.token, decision.request));
+          break;
+        case "read_position":
+          this.later(decision.delayed, () => this.readRolePosition(decision.token, decision.hold));
+          break;
+      }
+    }
+    this.drain();
+  }
+
+  /** Runs `run` now, or after the unavailable interval when `delayed`. */
+  private later(delayed: boolean, run: () => void): void {
+    if (delayed) this.after(this.periods.unavailableRetryMs, run);
+    else run();
+  }
+
+  /** The caller's ordered role catch-up read; a read that throws got no answer, and so does an
+   *  answer whose gaps the contracts' digests refuse. */
+  private readRole(token: RoleReadToken, request: RoleCatchupRequest): void {
+    const read = (outcome: RoleCatchupOutcome) => {
+      if (this.stopped) return;
+      const answer = outcome.type === "answer" ? this.takeRoleAnswer(request, outcome) : undefined;
+      let decisions: readonly RoleDecision[] | undefined;
+      try {
+        if (answer !== undefined) decisions = this.roles.catchupAnswered(token, answer);
+      } catch {
+        decisions = undefined;
+      }
+      this.actRoles(decisions ?? this.roles.catchupLost(token));
+    };
+    this.options.roleReads.catchup(request).then(read, () => read({ type: "lost" }));
+  }
+
+  /**
+   * A role catch-up answer as the role adapter takes it: each frame through the frame-acceptance
+   * rule for frames of a read. Undefined, so the read counts as lost, when the answer read another
+   * identity than the one held (a held one asks the tail check, which settles which is current),
+   * or when a frame is refused.
+   */
+  private takeRoleAnswer(
+    request: RoleCatchupRequest,
+    answer: Extract<RoleCatchupOutcome, { readonly type: "answer" }>
+  ): RoleReadAnswer | undefined {
+    const acceptance = this.acceptance as FrameAcceptance;
+    const held = acceptance.heldIdentity();
+    if (answer.mailboxStreamId !== held) {
+      if (held !== undefined) this.sendTail();
+      return undefined;
+    }
+    const mailbox = roleMailboxSubject(request.project, request.role);
+    const items: RoleReadAnswer["items"][number][] = [];
+    for (const item of answer.items) {
+      if (item.type === "gap") {
+        items.push(item);
+        continue;
+      }
+      const frame = acceptance.acceptReadFrame(mailbox, item.headers, item.payload);
+      if (frame === undefined) return undefined;
+      items.push({ type: "frame", frame });
+    }
+    return { mailboxStreamId: answer.mailboxStreamId, items };
+  }
+
+  /** The caller's read of the hold's committed position; a read that throws got no answer, and so
+   *  does a position that is no sequence. */
+  private readRolePosition(token: RoleReadToken, hold: RoleHold): void {
+    const read = (outcome: RolePositionOutcome) => {
+      if (this.stopped) return;
+      let decisions: readonly RoleDecision[] | undefined;
+      try {
+        if (outcome.type === "position") {
+          decisions = this.roles.positionRead(token, outcome.position);
+        }
+      } catch {
+        decisions = undefined;
+      }
+      this.actRoles(decisions ?? this.roles.positionLost(token));
+    };
+    this.options.roleReads.committedPosition(hold).then(read, () => read({ type: "lost" }));
   }
 
   // ---- tail checks ----
@@ -884,6 +1039,8 @@ class Session implements NativeSession {
         return this.reportGap(work.report);
       case "frame":
         return this.handleFrame(work.accepted);
+      case "role_copy":
+        return this.handleRoleCopy(work.accepted, work.hold);
     }
   }
 
@@ -907,11 +1064,41 @@ class Session implements NativeSession {
     // those headers; today it reads none, and a read's gap comes in its answer alone.
     const verified = copyOrigin(accepted);
     if ("refused" in verified) return this.refuse(accepted, verified.refused.case);
+    const answer = await this.show(accepted, verified.origin);
+    if (answer === "wait") return "wait";
+    const event = this.copyEvent(accepted, answer === "applied" ? "handled" : "repeat");
+    if (event !== undefined) await (this.keeper as PositionKeeper).commit(event);
+    return "done";
+  }
+
+  /**
+   * A held role's copy: shown to the host with its verified origin, then its handled receipt
+   * queued under `hold`. An agent-input copy the origin rule refuses reaches no host callback; its
+   * refusal receipt takes the copy's place in the receipt order, since only the role service moves
+   * a role mailbox's position past a refused copy.
+   */
+  private async handleRoleCopy(accepted: AcceptedCopy, hold: RoleHold): Promise<Handled> {
+    const receipts = this.receipts as RoleReceipts;
+    const { sequence } = accepted.frame;
+    const verified = copyOrigin(accepted);
+    if ("refused" in verified) {
+      const { reason, case: refusalCase } = verified.refused;
+      this.refusedCases[refusalCase] += 1;
+      receipts.enqueue(hold, sequence, { reason, detail: refusalCase });
+      return "done";
+    }
+    if ((await this.show(accepted, verified.origin)) === "wait") return "wait";
+    receipts.enqueue(hold, sequence);
+    return "done";
+  }
+
+  /** Hands the host one accepted copy, keyed by the receiving session and its digest. */
+  private show(accepted: AcceptedCopy, origin: NativeOrigin): Promise<HandleOutcome> {
     const { frame, payload, replay, session } = accepted;
-    const answer = await this.host.handle({
+    return this.host.handle({
       session,
       publicationDigest: frame.item.copy.publication_digest,
-      origin: verified.origin,
+      origin,
       envelope: payload,
       mailbox: {
         subject: frame.subject,
@@ -920,10 +1107,6 @@ class Session implements NativeSession {
       },
       replay,
     });
-    if (answer === "wait") return "wait";
-    const event = this.copyEvent(accepted, answer === "applied" ? "handled" : "repeat");
-    if (event !== undefined) await (this.keeper as PositionKeeper).commit(event);
-    return "done";
   }
 
   /** The position event of a copy of one of the session's mailboxes, none for a replay or a
@@ -1060,6 +1243,7 @@ class Session implements NativeSession {
     for (const cancel of this.timers) cancel();
     this.timers.clear();
     for (const wake of [...this.sleepers]) wake();
+    this.receipts?.close();
     this.inbox?.close();
     this.keeper?.close();
     for (const subscription of this.subscriptions) subscription.unsubscribe();

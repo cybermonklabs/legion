@@ -39,6 +39,7 @@ import { NATS_START_HOOK_MS, NATS_STOP_HOOK_MS, natsHookDeadline } from "../../t
 import { startStallProxy } from "../../test/stall-proxy";
 import { type NativePeriods, nativePeriods } from "../native/clock";
 import { randomId128 } from "../native/ids";
+import type { NativeRoleReads, RoleCatchupRequest } from "../native/roles";
 import type { AgentStreamControl, NativeSession } from "../native/session";
 
 // libs-v-frame-identity's six cases on the three-server cluster, with the catch-up and role
@@ -120,6 +121,7 @@ describe.skipIf(!nativeClusterEnabled)("the native session's frame identity case
       readonly servers?: readonly string[];
       readonly controls?: AgentStreamControl[];
       readonly periods?: NativePeriods;
+      readonly roleReads?: NativeRoleReads;
     } = {}
   ) {
     const clock = drivenClock(START_MS);
@@ -132,6 +134,7 @@ describe.skipIf(!nativeClusterEnabled)("the native session's frame identity case
       periods: options.periods ?? periods,
       ...(options.controls === undefined ? {} : { controls: options.controls }),
       ...(options.servers === undefined ? {} : { servers: options.servers }),
+      ...(options.roleReads === undefined ? {} : { roleReads: options.roleReads }),
     });
     sessions.push(session);
     return { clock, host, session };
@@ -246,7 +249,13 @@ describe.skipIf(!nativeClusterEnabled)("the native session's frame identity case
   test("(4a) a catch-up frame and a role frame with the contract's headers are taken, and the same two each missing one required header are dropped and counted", async () => {
     // Stored before the session subscribes, the copy reaches it in a catch-up frame alone.
     const copy = await storeCopy(cluster, harness, SERVICE, { label: "read" });
-    const { host, session } = await begin(SERVICE);
+    // The role it holds next is at committed position 4999, the forged frames' predecessor.
+    const { host, session } = await begin(SERVICE, {
+      roleReads: {
+        catchup: async () => ({ type: "lost" }),
+        committedPosition: async () => ({ type: "position", position: 4_999n }),
+      },
+    });
     await until("the copy delivered", () => shown(host, SERVICE.sid).length === 1);
     expect(requests("catchup", SERVICE).length).toBeGreaterThan(0);
     const mailbox = sessionMailboxSubject(SERVICE.sid, SERVICE.ctx);
@@ -297,7 +306,11 @@ describe.skipIf(!nativeClusterEnabled)("the native session's frame identity case
     const unheaded = roleFrame(5_001n);
     if (!catchupFrame.ok || !taken.ok || !unheaded.ok)
       throw new Error("the contracts refused a frame");
-    session.holdRole(PROJECT, auditor, 4_999n);
+    session.holdRole({
+      project: PROJECT,
+      role: auditor,
+      pair: { holder_generation: 1n, holder_epoch: 1n },
+    });
     const payload = new TextEncoder().encode('{"label":"forged"}');
     harness.publish(live, payload, { headers: msgHeaders(taken.value) });
     harness.publish(live, payload, {
@@ -391,7 +404,19 @@ describe.skipIf(!nativeClusterEnabled)("the native session's frame identity case
   });
 
   test("(6) role copies 20 and 30 whose live frames come as 30 then 20 reach the host as 20 then 30", async () => {
-    const { host, session } = await begin(ROLES);
+    // The committed position is the earlier copy's predecessor; the role catch-up read the later
+    // frame asks for is recorded and never answered, so only the live frames bring the copies.
+    let committed = 0n;
+    const roleReads: RoleCatchupRequest[] = [];
+    const { host, session } = await begin(ROLES, {
+      roleReads: {
+        catchup: (request) => {
+          roleReads.push(request);
+          return new Promise(() => {});
+        },
+        committedPosition: async () => ({ type: "position", position: committed }),
+      },
+    });
     await until("the context's first read", () => requests("catchup", ROLES).length > 0);
     const origin = `notifications.role.${PROJECT}.${ROLE}`;
     const ids = [randomId128(), randomId128()] as const;
@@ -410,13 +435,15 @@ describe.skipIf(!nativeClusterEnabled)("the native session's frame identity case
       envelope: new TextEncoder().encode('{"label":"30"}'),
     });
     expect(later.predecessor).toBe(earlier.sequence);
-    session.holdRole(PROJECT, ROLE, earlier.predecessor);
+    committed = earlier.predecessor;
+    session.holdRole({
+      project: PROJECT,
+      role: ROLE,
+      pair: { holder_generation: 1n, holder_epoch: 1n },
+    });
     await roles.sendFrame(later.sequence);
-    await until(
-      "the later frame waiting on its predecessor",
-      () => session.counters().roleGapReads === 1
-    );
-    expect(host.events()).toEqual([]);
+    await until("the later frame waiting on its predecessor", () => roleReads.length === 1);
+    expect(roleReads).toEqual([{ project: PROJECT, role: ROLE, after: earlier.predecessor }]);
     await roles.sendFrame(earlier.sequence);
     await until("both role copies handled", () => shown(host, ROLES.sid).length === 2);
     expect(shown(host, ROLES.sid)).toEqual(

@@ -30,6 +30,7 @@ import {
 } from "../../test/native/cluster";
 import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
 import { type HostStandIn, hostStandIn } from "../../test/native/host-stand-in";
+import { rolePlaceholderReads } from "../../test/native/role-placeholder-reads";
 import { type RoleStandIn, roleStandIn } from "../../test/native/role-stand-in";
 import {
   copyHeaders,
@@ -507,20 +508,21 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
     expect(position.outcome).toBe("handled");
   });
 
-  test("an agent-input family copy in a held role's mailbox reaches no host callback and is dead-lettered as role_mailbox", async () => {
+  test("an agent-input family copy in a held role's mailbox reaches no host callback and goes to the role service as a refusal receipt, never as a catch-up dead letter, ahead of the next copy's receipt", async () => {
     const stand = hostStandIn({ directory: hostDirectory() });
     const recorder = recording(stand);
     const clock = drivenClock(START_MS);
+    const stand_ = roles as RoleStandIn;
     const session = await startSession({
       cluster,
       user: ROLE_INPUT,
       clock,
       host: recorder.host,
       periods,
+      roleReads: rolePlaceholderReads(ROLE_INPUT.sid, [stand_]),
     });
     sessions.push(session);
     await until("the context's first read", () => requests("catchup", ROLE_INPUT).length > 0);
-    const stand_ = roles as RoleStandIn;
     const planted = await stand_.storeCopy({
       originSubject: agentInputSubject("infra", ROLE_INPUT.sid, "instruction"),
       sender: "sender-session",
@@ -535,19 +537,36 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
       originProject: PROJECT,
       envelope: new TextEncoder().encode('{"label":"role mail"}'),
     });
-    session.holdRole(PROJECT, ROLE, planted.predecessor);
+    stand_.setPosition(planted.predecessor);
+    session.holdRole({
+      project: PROJECT,
+      role: ROLE,
+      pair: { holder_generation: 1n, holder_epoch: 1n },
+    });
     await stand_.sendFrame(planted.sequence);
     await stand_.sendFrame(ordinary.sequence);
     await until("the role mail handled", () => recorder.copies.length === 1);
     expect(recorder.copies[0]?.mailbox.sequence).toBe(ordinary.sequence);
-    expect(requests("deadletter", ROLE_INPUT).map((record) => record.request)).toEqual([
+    await until("both receipts committed", () => session.counters().receipts.completed === 2);
+    expect(stand_.receipts.map((receipt) => receipt.request)).toEqual([
       {
-        request_id: expect.any(String),
-        mailbox_seq: Number(planted.sequence),
-        reason: AGENT_INPUT_REFUSED,
-        detail: "role_mailbox",
+        role: ROLE,
+        project: PROJECT,
+        receipt_seq: planted.sequence,
+        holder_generation: 1n,
+        holder_epoch: 1n,
+        refusal: { reason: AGENT_INPUT_REFUSED, detail: "role_mailbox" },
+      },
+      {
+        role: ROLE,
+        project: PROJECT,
+        receipt_seq: ordinary.sequence,
+        holder_generation: 1n,
+        holder_epoch: 1n,
       },
     ]);
+    expect(stand_.position).toBe(ordinary.sequence);
+    expect(requests("deadletter", ROLE_INPUT)).toEqual([]);
     expect(session.counters().refused.role_mailbox).toBe(1);
   });
 

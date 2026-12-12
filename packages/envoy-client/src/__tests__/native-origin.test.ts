@@ -18,8 +18,7 @@ import {
   OTHER_SID,
   OWN_MAILBOX,
   REQUEST_A,
-  ROLE,
-  ROLE_PROJECT,
+  ROLE_MAILBOX,
   republished,
   roleCopyHeaders,
   roleFrame,
@@ -36,12 +35,14 @@ const TAIL = "d".repeat(32);
 const TOKEN = "infra";
 const FAMILY = agentInputSubject(TOKEN, SID, "instruction");
 
+/** A machine that holds identity I and the role mailbox. */
 function holding(): FrameAcceptance {
   const m = new FrameAcceptance({
     session: SID,
     context: CTX,
     position: { mailboxStreamId: IDENTITY_I, seq: 10n },
     bound: { frames: 64, bytes: 1 << 20 },
+    heldRole: (mailbox) => mailbox === ROLE_MAILBOX,
   });
   m.connected();
   m.tailSent(TAIL);
@@ -60,7 +61,9 @@ function acceptedCopy(
 ): AcceptedCopy {
   const delivered = m
     .receive(live(headers, payload))
-    .flatMap((d) => (d.type === "deliver" && isAcceptedCopy(d.frame) ? [d.frame] : []));
+    .flatMap((d) =>
+      (d.type === "deliver" || d.type === "role") && isAcceptedCopy(d.frame) ? [d.frame] : []
+    );
   expect(delivered.length).toBe(1);
   return delivered[0] as AcceptedCopy;
 }
@@ -119,9 +122,10 @@ describe("the verified origin of an accepted copy", () => {
   });
 
   test("a family copy in a held role's mailbox is refused", () => {
-    const m = holding();
-    m.holdRole(ROLE_PROJECT, ROLE, 10n);
-    const copy = acceptedCopy(m, roleFrame(roleCopyHeaders(10n, { originSubject: FAMILY }), 11n));
+    const copy = acceptedCopy(
+      holding(),
+      roleFrame(roleCopyHeaders(10n, { originSubject: FAMILY }), 11n)
+    );
     expect(copyOrigin(copy)).toEqual(refused("role_mailbox"));
   });
 

@@ -5,9 +5,7 @@ import {
   IDENTITY_I,
   live,
   OWN_MAILBOX,
-  ROLE,
   ROLE_MAILBOX,
-  ROLE_PROJECT,
   republished,
   roleFrame,
   roleGapHeaders,
@@ -34,13 +32,14 @@ import { copyOrigin } from "../native/origin";
 
 const TAIL = "d".repeat(32);
 
-/** A machine that holds identity I and the role mailbox at position 10. */
+/** A machine that holds identity I and the role mailbox. */
 function holding(): FrameAcceptance {
   const m = new FrameAcceptance({
     session: SID,
     context: CTX,
     position: { mailboxStreamId: IDENTITY_I, seq: 10n },
     bound: { frames: 64, bytes: 1 << 20 },
+    heldRole: (mailbox) => mailbox === ROLE_MAILBOX,
   });
   m.connected();
   m.tailSent(TAIL);
@@ -49,15 +48,14 @@ function holding(): FrameAcceptance {
     tail_seq: 50,
     tail_at: "2026-12-12T00:00:00Z",
   });
-  m.holdRole(ROLE_PROJECT, ROLE, 10n);
   return m;
 }
 
-/** The one frame `headers` delivers. */
+/** The one frame `headers` delivers, or hands the role adapter. */
 function accepted(m: FrameAcceptance, headers: NativeHeaders): AcceptedFrame {
   const delivered = m
     .receive(live(headers))
-    .flatMap((d) => (d.type === "deliver" ? [d.frame] : []));
+    .flatMap((d) => (d.type === "deliver" || d.type === "role" ? [d.frame] : []));
   expect(delivered.length).toBe(1);
   return delivered[0] as AcceptedFrame;
 }

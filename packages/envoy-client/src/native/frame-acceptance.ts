@@ -14,7 +14,6 @@ import {
   type NativeFrame,
   type NativeHeaders,
   parseSessionMailboxSubject,
-  roleMailboxSubject,
   SEQUENCE_MAX,
   sessionLiveSubject,
   sessionMailboxSubject,
@@ -24,13 +23,14 @@ import {
  * The live-message decision of one context's live subscription: a state machine with no I/O and no
  * clock. The session hands it each message of the live subject and each event of its own requests
  * (the subscription confirmed, a tail request sent and answered, a catch-up attempt sent and
- * answered, a role held or let go), and acts on the decisions it returns, in their order.
+ * answered), and acts on the decisions it returns, in their order.
  *
  * A message is a frame only when it arrives on the context's live subject with no reply subject
  * and `decodeFrame` takes its headers: `Nats-Stream` exactly ENVOY_MAILBOXES, every header its kind
  * requires and none its kind forbids (`Nats-TTL` on a republished frame alone). Its `Nats-Subject`
  * must be a mailbox the context may read: one of its own session's, a predecessor's mailbox the
- * session listed, or the mailbox of a role it holds. Anything else is dropped and counted.
+ * session listed, or the mailbox of a role it holds (`heldRole`). Anything else is dropped and
+ * counted.
  *
  * A frame then waits in a bounded buffer until the context holds the mailbox stream's identity
  * from a tail answer to a request sent after the subscription was confirmed. Until then no frame is
@@ -41,22 +41,21 @@ import {
  * identity other than the one the positions count in is a replaced stream: `stream_replaced` comes
  * first, and every release position starts again from 0, before any sequence is used.
  *
- * Frames of the held identity are released in each mailbox's stored order. A catch-up frame is
- * taken only for the pending attempt and only in its `Nats-Last-Sequence` chain; a break, or an
- * answer naming another last frame than the chain reached, ends the attempt. A live frame, a
- * republished one or a role frame, is taken when its predecessor p is at or below its mailbox's
- * release position and its sequence s above it, and dropped as a repeat when s is at or below it;
- * when p is above it, it waits while the session reads the gap. A role gap (a gap frame or a stored
- * gap marker) is never dropped by position: it is reported once its predecessor is passed, and a
- * retention descriptor (`from`, `through`] once `from` is, after which its whole interval counts as
- * passed. A replay frame is given as a replay and moves no position. A full buffer discards every
- * frame it holds, each counted, and ends the attempt, so the session asks again from its durable
- * position, which loses no stored copy.
+ * A role mailbox's frame of the held identity goes to the role adapter (`role`) in the order it
+ * arrived, which decides it by the role's committed position (roles.ts); nothing here reads its
+ * sequence. A session mailbox's frames of the held identity are released in each mailbox's stored
+ * order. A catch-up frame is taken only for the pending attempt and only in its
+ * `Nats-Last-Sequence` chain; a break, or an answer naming another last frame than the chain
+ * reached, ends the attempt. A republished frame is taken when its predecessor p is at or below
+ * its mailbox's release position and its sequence s above it, and dropped as a repeat when s is at
+ * or below it; when p is above it, it waits while the session reads the gap. A replay frame is
+ * given as a replay and moves no position. A full buffer discards every frame it holds, each
+ * counted, and ends the attempt, so the session asks again from its durable position, which loses
+ * no stored copy.
  *
  * A release position starts at the durable position the session hands in (the context's own
- * mailbox position, a held role's committed position) and moves as frames are released, so a frame
- * is delivered after each earlier one of its mailbox has been delivered, and the session hands them
- * to the host in delivery order.
+ * mailbox position) and moves as frames are released, so a frame is delivered after each earlier
+ * one of its mailbox has been delivered, and the session hands them to the host in delivery order.
  */
 
 /** Why a message, or an answer, was dropped. Each has a counter. */
@@ -137,6 +136,9 @@ export type FrameDecision =
     }
   /** Hand the frame to the host, after every frame delivered before it. */
   | { readonly type: "deliver"; readonly frame: AcceptedFrame }
+  /** A role mailbox's frame of the held identity, for the role adapter, with the header and
+   *  payload bytes it holds while it waits there. */
+  | { readonly type: "role"; readonly frame: AcceptedFrame; readonly bytes: number }
   /** The mailbox stream was replaced: read every mailbox again from its oldest retained copy. */
   | { readonly type: "stream_replaced"; readonly previous: string; readonly current: string }
   /** A frame of `mailbox` waits on copies above `after` that no frame brought: read them. */
@@ -173,6 +175,8 @@ export interface FrameAcceptanceInput {
    *  context that has handled nothing, which starts at 0. */
   readonly position?: { readonly mailboxStreamId: string; readonly seq: bigint };
   readonly bound: LiveBufferBound;
+  /** Whether the context holds the role whose mailbox is `mailbox` (the role adapter's holds). */
+  readonly heldRole: (mailbox: string) => boolean;
 }
 
 /** A mailbox a predecessor context of the succession chain read. */
@@ -202,8 +206,18 @@ function checkSequence(seq: bigint, what: string): void {
   if (seq < 0n || seq > SEQUENCE_MAX) throw new RangeError(`${what} ${seq} is no sequence`);
 }
 
-function maxOf(a: bigint, b: bigint): bigint {
-  return a > b ? a : b;
+/** `bound` once each count is checked: a whole number of frames and of bytes, at least 1. */
+export function liveBufferBound(bound: LiveBufferBound): LiveBufferBound {
+  const { frames, bytes } = bound;
+  for (const [what, value] of [
+    ["frames", frames],
+    ["bytes", bytes],
+  ] as const) {
+    if (!Number.isSafeInteger(value) || value < 1) {
+      throw new RangeError(`the live buffer's ${what} bound ${value} is no positive count`);
+    }
+  }
+  return { frames, bytes };
 }
 
 export class FrameAcceptance {
@@ -224,7 +238,7 @@ export class FrameAcceptance {
   private tails: { readonly id: string; readonly sentAt: number }[] = [];
   private attempt: Attempt | undefined;
   private readonly released = new Map<string, bigint>();
-  private readonly roles = new Set<string>();
+  private readonly heldRole: (mailbox: string) => boolean;
   private predecessors = new Set<string>();
   /** The release position at which a gap read of each mailbox was last asked for. */
   private readonly gapAsked = new Map<string, bigint>();
@@ -237,16 +251,8 @@ export class FrameAcceptance {
     this.ownMailbox = sessionMailboxSubject(input.session, input.context);
     this.liveSubject = sessionLiveSubject(input.session, input.context);
     this.session = input.session;
-    const { frames, bytes } = input.bound;
-    for (const [what, value] of [
-      ["frames", frames],
-      ["bytes", bytes],
-    ] as const) {
-      if (!Number.isSafeInteger(value) || value < 1) {
-        throw new RangeError(`the live buffer's ${what} bound ${value} is no positive count`);
-      }
-    }
-    this.bound = { frames, bytes };
+    this.heldRole = input.heldRole;
+    this.bound = liveBufferBound(input.bound);
     if (input.position === undefined) {
       this.released.set(this.ownMailbox, 0n);
     } else {
@@ -345,27 +351,34 @@ export class FrameAcceptance {
     return out;
   }
 
-  /** The context holds the role mailbox of `project` and `role`, at its committed position. */
-  holdRole(project: string, role: string, committedPosition: bigint): FrameDecision[] {
-    const mailbox = roleMailboxSubject(project, role);
-    checkSequence(committedPosition, "the committed position");
-    this.roles.add(mailbox);
-    this.released.set(mailbox, committedPosition);
-    this.gapAsked.delete(mailbox);
-    const out: FrameDecision[] = [];
-    this.drain(out);
-    return out;
-  }
-
-  /** The context no longer holds the role: its waiting frames are dropped. */
-  releaseRole(project: string, role: string): FrameDecision[] {
-    const mailbox = roleMailboxSubject(project, role);
-    this.roles.delete(mailbox);
-    this.released.delete(mailbox);
-    this.gapAsked.delete(mailbox);
-    const out: FrameDecision[] = [];
-    this.drain(out);
-    return out;
+  /**
+   * A frame of an ordered role catch-up read of `mailbox`, which the read's answer carries rather
+   * than the live subject: taken when `decodeFrame` takes it, it is an item of `mailbox` while the
+   * role is held, and it names the held identity. Otherwise it is dropped and counted, and the
+   * result is undefined.
+   */
+  acceptReadFrame(
+    mailbox: string,
+    headers: NativeHeaders,
+    payload: Uint8Array
+  ): AcceptedFrame | undefined {
+    const decoded = decodeFrame(headers);
+    if (!decoded.ok) {
+      const { reason, header } = decoded.refusal;
+      const wrongStream = reason === "invalid_header" && header === NATS_STREAM_HEADER;
+      this.drop(wrongStream ? "wrong_stream" : reason, header);
+      return undefined;
+    }
+    const frame = decoded.value;
+    if (frame.mailbox !== "role" || frame.subject !== mailbox || !this.heldRole(mailbox)) {
+      this.drop("unreadable_mailbox", NATS_SUBJECT_HEADER);
+      return undefined;
+    }
+    if (this.held === undefined || frame.mailbox_stream_id !== this.held) {
+      this.drop("other_identity");
+      return undefined;
+    }
+    return this.accepted({ frame, payload, replay: false });
   }
 
   /** The predecessor mailboxes the catch-up answer listed, in place of any listed before. */
@@ -435,18 +448,21 @@ export class FrameAcceptance {
     return (
       parseSessionMailboxSubject(mailbox)?.sid === this.session ||
       this.predecessors.has(mailbox) ||
-      this.roles.has(mailbox)
+      this.heldRole(mailbox)
     );
   }
 
-  private deliver(buffered: Buffered): FrameDecision {
-    const accepted = {
+  private accepted(taken: Pick<Buffered, "frame" | "payload" | "replay">): AcceptedFrame {
+    return {
       session: this.session,
-      frame: buffered.frame,
-      payload: buffered.payload,
-      replay: buffered.replay,
+      frame: taken.frame,
+      payload: taken.payload,
+      replay: taken.replay,
     } as AcceptedFrame;
-    return { type: "deliver", frame: accepted };
+  }
+
+  private deliver(buffered: Buffered): FrameDecision {
+    return { type: "deliver", frame: this.accepted(buffered) };
   }
 
   private isAttemptFrame(buffered: Buffered): boolean {
@@ -503,7 +519,15 @@ export class FrameAcceptance {
       if (chainWaits) return false;
       return this.stepInChain(buffered, this.attempt as Attempt, out);
     }
+    if (frame.mailbox === "role") {
+      out.push(this.toRole(buffered));
+      return true;
+    }
     return this.stepLive(buffered, out);
+  }
+
+  private toRole(buffered: Buffered): FrameDecision {
+    return { type: "role", frame: this.accepted(buffered), bytes: buffered.bytes };
   }
 
   /** A catch-up frame of the pending attempt, in the order its chain arrived. */
@@ -516,38 +540,28 @@ export class FrameAcceptance {
       return true;
     }
     attempt.last = frame.sequence;
+    // A role mailbox's item keeps the chain and goes to the role adapter, which reads its stored
+    // predecessor, not its place in the chain.
+    if (frame.mailbox === "role") {
+      out.push(this.toRole(buffered));
+      return true;
+    }
     const position = this.released.get(frame.subject);
-    const { item } = frame;
-    if (frame.mailbox === "role" && item.type === "gap") {
-      const through = item.gap.form === "range" ? (item.gap.through as bigint) : 0n;
-      this.released.set(frame.subject, maxOf(maxOf(position ?? 0n, frame.sequence), through));
-    } else if (position !== undefined && frame.sequence <= position) {
+    if (position !== undefined && frame.sequence <= position) {
       out.push(this.drop("repeat", undefined, frame.subject));
       return true;
-    } else {
-      this.released.set(frame.subject, frame.sequence);
     }
+    this.released.set(frame.subject, frame.sequence);
     out.push(this.deliver(buffered));
     return true;
   }
 
-  /** A republished or role frame, by its mailbox's release position. */
+  /** A republished frame, by its mailbox's release position. */
   private stepLive(buffered: Buffered, out: FrameDecision[]): boolean {
     const { frame } = buffered;
     const position = this.released.get(frame.subject);
     if (position === undefined) return false;
-    const { item } = frame;
     const predecessorPassed = frame.last_sequence <= position;
-    if (frame.mailbox === "role" && item.type === "gap") {
-      const range = item.gap.form === "range";
-      if (!predecessorPassed && !(range && (item.gap.from as bigint) <= position)) return false;
-      // A recorded descriptor passes its whole interval, and with it a predecessor inside it.
-      let next = range ? maxOf(position, item.gap.through as bigint) : position;
-      if (frame.last_sequence <= next) next = maxOf(next, frame.sequence);
-      this.released.set(frame.subject, next);
-      out.push(this.deliver(buffered));
-      return true;
-    }
     if (frame.sequence <= position) {
       out.push(this.drop("repeat", undefined, frame.subject));
       return true;

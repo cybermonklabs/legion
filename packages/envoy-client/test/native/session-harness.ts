@@ -27,6 +27,7 @@ import { type NativePeriods, nativePeriods } from "../../src/native/clock";
 import type { NativeHost } from "../../src/native/host";
 import { cryptoRandomBytes, randomId128 } from "../../src/native/ids";
 import type { NativePresenceMetadata } from "../../src/native/presence";
+import type { NativeRoleReads } from "../../src/native/roles";
 import {
   type AgentStreamControl,
   type NativeSession,
@@ -193,7 +194,15 @@ export interface SessionStart {
   readonly connect?: (options: ConnectionOptions) => Promise<NatsConnection>;
   /** The token answer the session presents: TOKEN unless given. */
   readonly token?: TokenAnswer;
+  /** The role reads the session calls for a role it holds: none answered unless given. */
+  readonly roleReads?: NativeRoleReads;
 }
+
+/** Role reads that answer nothing, for a session that holds no role. */
+export const UNANSWERED_ROLE_READS: NativeRoleReads = {
+  catchup: async () => ({ type: "lost" }),
+  committedPosition: async () => ({ type: "lost" }),
+};
 
 /** Starts `user`'s session on the cluster with the driven clock and `start.token`, TOKEN unless
  *  given. */
@@ -221,5 +230,6 @@ export function startSession(start: SessionStart): Promise<NativeSession> {
       start.controls?.push(control);
       start.onControl?.(control);
     },
+    roleReads: start.roleReads ?? UNANSWERED_ROLE_READS,
   });
 }

@@ -5,6 +5,7 @@ import {
   FANOUT_COPY_TTL,
   FRAME_REFUSAL_REASONS,
   headerBlockBytes,
+  NATS_LAST_SEQUENCE_HEADER,
   NATS_TTL_HEADER,
   type NativeHeaders,
   SESSION_CONTEXTS_HEADER,
@@ -24,9 +25,7 @@ import {
   OWN_MAILBOX,
   REQUEST_A,
   REQUEST_B,
-  ROLE,
   ROLE_MAILBOX,
-  ROLE_PROJECT,
   replayFrame,
   republished,
   roleCopyHeaders,
@@ -58,9 +57,13 @@ function machine(input: Partial<FrameAcceptanceInput> = {}): FrameAcceptance {
     context: CTX,
     position: { mailboxStreamId: IDENTITY_I, seq: 10n },
     bound: { frames: 64, bytes: 1 << 20 },
+    heldRole: () => false,
     ...input,
   });
 }
+
+/** A context that holds the role of ROLE_MAILBOX. */
+const HOLDS_ROLE = { heldRole: (mailbox: string) => mailbox === ROLE_MAILBOX };
 
 function tail(identity: string): CatchupTailResult {
   return { mailbox_stream_id: identity, tail_seq: 100, tail_at: "2026-12-12T00:00:00Z" };
@@ -100,6 +103,8 @@ function said(decisions: readonly FrameDecision[]): string[] {
           frame.item.type === "gap" ? ` gap ${frame.item.gap.form ?? frame.item.gap.kind}` : "";
         return `deliver ${frame.kind}${item} ${frame.sequence}${replay ? " replay" : ""}`;
       }
+      case "role":
+        return `role ${decision.frame.frame.kind} ${decision.frame.frame.sequence}`;
       case "drop":
         return `drop ${decision.reason}${decision.header === undefined ? "" : ` ${decision.header}`}`;
       case "stream_replaced":
@@ -167,27 +172,37 @@ describe("a live message that is no frame of a readable mailbox", () => {
   });
 
   test("catch-up and role frames with every contract header are taken; each frame missing one header is dropped and counted", () => {
-    const cases: { name: string; frame: NativeHeaders; ready: (m: FrameAcceptance) => void }[] = [
+    const cases: {
+      name: string;
+      frame: NativeHeaders;
+      input: Partial<FrameAcceptanceInput>;
+      ready: (m: FrameAcceptance) => void;
+      taken: string;
+    }[] = [
       {
         name: "catchup",
         frame: catchupFrame(sessionCopyHeaders(11n), 11n, 10n),
+        input: {},
         ready: (m) => m.catchupSent(REQUEST_A, 10n),
+        taken: "deliver catchup 11",
       },
       {
         name: "role",
         frame: roleFrame(roleCopyHeaders(10n), 11n),
-        ready: (m) => m.holdRole(ROLE_PROJECT, ROLE, 10n),
+        input: HOLDS_ROLE,
+        ready: () => {},
+        taken: "role role 11",
       },
     ];
-    for (const { name, frame, ready } of cases) {
-      const whole = holding();
+    for (const { name, frame, input, ready, taken } of cases) {
+      const whole = holding(input);
       ready(whole);
-      expect(said(whole.receive(live(frame)))).toEqual([`deliver ${name} 11`]);
+      expect({ name, said: said(whole.receive(live(frame))) }).toEqual({ name, said: [taken] });
       frame.forEach(([header], at) => {
         // The contracts take a session copy that names no session contexts (`readItem`), so
         // that header is the one whose absence is no refusal.
         if (header === SESSION_CONTEXTS_HEADER) return;
-        const m = holding();
+        const m = holding(input);
         ready(m);
         const decisions = m.receive(live(frame.filter((_, i) => i !== at)));
         expect({ header, decisions: decisions.map((d) => d.type) }).toEqual({
@@ -202,7 +217,8 @@ describe("a live message that is no frame of a readable mailbox", () => {
   });
 
   test("frames of the own, a same-session, a listed predecessor's and a held role's mailbox are taken; any other mailbox is dropped and counted", () => {
-    const m = holding();
+    const held = new Set<string>();
+    const m = holding({ heldRole: (mailbox) => held.has(mailbox) });
     m.catchupSent(REQUEST_A, 0n);
     const of = (mailbox: string, seq: bigint, last: bigint) =>
       live(catchupFrame(sessionCopyHeaders(seq, { mailbox }), seq, last, { mailbox }));
@@ -215,8 +231,8 @@ describe("a live message that is no frame of a readable mailbox", () => {
     expect(said(m.receive(of(OTHER_MAILBOX, 13n, 12n)))).toEqual(["deliver catchup 13"]);
     const role = live(roleFrame(roleCopyHeaders(10n), 14n));
     expect(said(m.receive(role))).toEqual(["drop unreadable_mailbox Nats-Subject"]);
-    m.holdRole(ROLE_PROJECT, ROLE, 10n);
-    expect(said(m.receive(role))).toEqual(["deliver role 14"]);
+    held.add(ROLE_MAILBOX);
+    expect(said(m.receive(role))).toEqual(["role role 14"]);
     expect(counted(m)).toEqual({ unreadable_mailbox: 2 });
   });
 });
@@ -330,107 +346,45 @@ describe("the mailbox stream's identity", () => {
   });
 });
 
-describe("stored order", () => {
-  test("case 6: role copies 20 and 30 arriving 30 first reach the host 20 first", () => {
-    const m = holding();
-    m.holdRole(ROLE_PROJECT, ROLE, 10n);
-    expect(said(m.receive(live(roleFrame(roleCopyHeaders(20n), 30n))))).toEqual([
-      "buffer",
-      "read_gap role after 10",
-    ]);
-    expect(said(m.receive(live(roleFrame(roleCopyHeaders(10n), 20n))))).toEqual([
-      "deliver role 20",
-      "deliver role 30",
-    ]);
+describe("a held role's frames", () => {
+  test("go to the role adapter in arrival order once the identity is held, and no sequence of theirs is read here", () => {
+    const m = machine(HOLDS_ROLE);
+    m.connected();
+    m.tailSent(TAIL_0);
+    expect(said(m.receive(live(roleFrame(roleCopyHeaders(20n), 30n))))).toEqual(["buffer"]);
+    expect(said(m.tailAnswered(TAIL_0, tail(IDENTITY_I)))).toEqual(["role role 30"]);
+    expect(said(m.receive(live(roleFrame(roleCopyHeaders(10n), 20n))))).toEqual(["role role 20"]);
+    const gap = roleFrame(roleGapHeaders(5n, { kind: "expired", covered: 6n }), 6n);
+    expect(said(m.receive(live(gap)))).toEqual(["role role 6"]);
+    expect(counted(m)).toEqual({});
   });
 
-  test("a role copy at or below the position is dropped as a repeat, and gap evidence at or below it is still reported", () => {
-    const m = holding();
-    m.holdRole(ROLE_PROJECT, ROLE, 30n);
-    expect(said(m.receive(live(roleFrame(roleCopyHeaders(20n), 25n))))).toEqual(["drop repeat"]);
-    const gap = roleFrame(roleGapHeaders(20n, { kind: "expired", covered: 20n }), 25n);
-    expect(said(m.receive(live(gap)))).toEqual(["deliver role gap scalar 25"]);
-    expect(said(m.receive(live(roleFrame(roleCopyHeaders(30n), 40n))))).toEqual([
-      "deliver role 40",
-    ]);
-  });
-
-  test("a recorded gap marker counts as passed and releases the copy whose predecessor names it", () => {
-    const m = holding();
-    m.holdRole(ROLE_PROJECT, ROLE, 20n);
-    expect(said(m.receive(live(roleFrame(roleCopyHeaders(25n), 30n))))).toEqual([
-      "buffer",
-      "read_gap role after 20",
-    ]);
-    const marker = roleFrame(roleGapHeaders(20n, { kind: "expired", covered: 20n }), 25n);
-    expect(said(m.receive(live(marker)))).toEqual([
-      "deliver role gap scalar 25",
-      "deliver role 30",
-    ]);
-  });
-
-  test("a retention descriptor is reported before any copy above its from, and its interval then counts as passed", () => {
-    const m = holding();
-    m.holdRole(ROLE_PROJECT, ROLE, 10n);
-    expect(said(m.receive(live(roleFrame(roleCopyHeaders(35n), 40n))))).toEqual([
-      "buffer",
-      "read_gap role after 10",
-    ]);
-    const first = roleFrame(
-      roleGapHeaders(10n, { kind: "retention", from: 10n, through: 30n }),
-      30n
-    );
-    expect(said(m.receive(live(first)))).toEqual([
-      "deliver role gap range 30",
-      "read_gap role after 30",
-    ]);
-    const wider = roleFrame(
-      roleGapHeaders(10n, { kind: "retention", from: 10n, through: 35n }),
-      35n
-    );
-    expect(said(m.receive(live(wider)))).toEqual(["deliver role gap range 35", "deliver role 40"]);
-  });
-
-  test("a descriptor stored after the interval it covers is reported once its from is passed, and its interval counts as passed", () => {
-    const m = holding();
-    m.holdRole(ROLE_PROJECT, ROLE, 10n);
-    // The descriptor (10, 30] stored at 31, after the compacted copy 30 it names as its
-    // predecessor, and copy 40 after the descriptor.
-    expect(said(m.receive(live(roleFrame(roleCopyHeaders(31n), 40n))))).toEqual([
-      "buffer",
-      "read_gap role after 10",
-    ]);
-    const descriptor = roleFrame(
-      roleGapHeaders(30n, { kind: "retention", from: 10n, through: 30n }),
-      31n
-    );
-    expect(said(m.receive(live(descriptor)))).toEqual([
-      "deliver role gap range 31",
-      "deliver role 40",
-    ]);
-  });
-
-  test("a replaced stream voids a recorded descriptor's interval, so a new copy at a lower sequence is no repeat", () => {
-    const m = holding();
-    m.holdRole(ROLE_PROJECT, ROLE, 10n);
-    const descriptor = roleFrame(
-      roleGapHeaders(10n, { kind: "retention", from: 10n, through: 35n }),
-      35n
-    );
-    expect(said(m.receive(live(descriptor)))).toEqual(["deliver role gap range 35"]);
+  test("of a replaced stream's new identity wait for the tail answer and go to the role adapter after the stream_replaced decision", () => {
+    const m = holding(HOLDS_ROLE);
     const lost = roleFrame(roleGapHeaders(30n, { kind: "lost" }), 31n, { identity: IDENTITY_N });
     expect(said(m.receive(live(lost)))).toEqual(["buffer", "start_tail_read"]);
     m.tailSent(TAIL_1);
     expect(said(m.tailAnswered(TAIL_1, tail(IDENTITY_N)))).toEqual([
       "stream_replaced I->N",
-      "read_gap role after 0",
+      "role role 31",
     ]);
-    // The session reads the lease again: its committed position under the new identity.
-    expect(said(m.holdRole(ROLE_PROJECT, ROLE, 30n))).toEqual(["deliver role gap scalar 31"]);
-    const copy = roleFrame(roleCopyHeaders(31n, { identity: IDENTITY_N }), 32n, {
+  });
+
+  test("of an ordered role read are taken by the same rule: the contracts' decoder, the held role's mailbox and the held identity", () => {
+    const held = new Set([ROLE_MAILBOX]);
+    const m = holding({ heldRole: (mailbox) => held.has(mailbox) });
+    const frame = roleFrame(roleCopyHeaders(10n), 11n);
+    expect(m.acceptReadFrame(ROLE_MAILBOX, frame, envelope(11n))?.frame.sequence).toBe(11n);
+    expect(m.acceptReadFrame(OWN_MAILBOX, frame, envelope(11n))).toBeUndefined();
+    const other = roleFrame(roleCopyHeaders(10n, { identity: IDENTITY_N }), 11n, {
       identity: IDENTITY_N,
     });
-    expect(said(m.receive(live(copy)))).toEqual(["deliver role 32"]);
+    expect(m.acceptReadFrame(ROLE_MAILBOX, other, envelope(11n))).toBeUndefined();
+    const unheaded = frame.filter(([name]) => name !== NATS_LAST_SEQUENCE_HEADER);
+    expect(m.acceptReadFrame(ROLE_MAILBOX, unheaded, envelope(11n))).toBeUndefined();
+    held.clear();
+    expect(m.acceptReadFrame(ROLE_MAILBOX, frame, envelope(11n))).toBeUndefined();
+    expect(counted(m)).toEqual({ unreadable_mailbox: 2, other_identity: 1, missing_header: 1 });
   });
 });
 
