@@ -98,7 +98,7 @@ from collections import Counter
 from difflib import SequenceMatcher
 
 VERSION_GO = "packages/daemon/internal/api/version.go"
-WORKFLOW = ".github/workflows/ci-job-lint.yaml"
+WORKFLOW = ".github/workflows/ci.yaml"
 SCRIPT = ".github/scripts/check-daemon-api-contract.sh"
 DAEMON_API = "packages/contracts/fixtures/daemon-api/"
 RELEASED = DAEMON_API + "released-contracts.json"

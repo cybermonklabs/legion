@@ -20,10 +20,9 @@ description: >-
   where its caller holds it and public-only where it does not. It runs that shell script, tar and
   mkdir and nothing else, so it brings no dependency code into the job that calls it
   (.github/scripts/check-release-credentials.sh reads these steps).
-  ci-job-claude-envoy.yaml's claude-envoy job calls it with directory, over the tarball it has
-  just packed, public-only, since a pull request's own workflow files run it; release.yaml's
-  claude_envoy_names calls it with artifact and the list, from the release Environment. Each
-  keeps its own needs, conditions, permissions and checkout. This action passes over the Codex
+  release.yaml's claude_envoy_names calls it with artifact and the list, from the release
+  Environment; it keeps its own needs, conditions, permissions and checkout. No caller passes
+  directory now. This action passes over the Codex
   plugin's tarball, which pull-request CI packs into the same directory beside this one
   (//packages/claude-envoy:pack) and the release uploads as an artifact of its own: its dist/ is
   the checked dist/ this tarball carries, copied byte for byte (scripts/build.ts --codex-out
@@ -39,8 +38,8 @@ inputs:
     default: ""
   directory:
     description: >-
-      The directory that holds the packed sjawhar-claude-envoy tarball, for the job that packed it
-      (ci-job-claude-envoy.yaml's claude-envoy job). Give this or artifact, not both.
+      The directory that holds the packed sjawhar-claude-envoy tarball, for a job that packed it
+      itself. Give this or artifact, not both.
     required: false
     default: ""
   private-name-terms:

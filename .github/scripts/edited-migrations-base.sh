@@ -1,24 +1,18 @@
 #!/usr/bin/env bash
-# edited-migrations-base picks the base the edited-migrations check, migration lint and pmdoc
-# differential compare a run's tree with (.github/workflows/ci-job-envoy-go-build.yaml, the step
-# with id migration-base), fetches it into the checkout, and prints its sha, which that step writes
-# as its base output for all three checks. actions/checkout leaves the tree one commit deep, and
-# each check reads the base with git, so fetch it before they run.
-# That file's readme-guard job runs it too (the step "Write the base the README guard compares
-# with"), for the guard, which reads the base's README and builds its server.
-# ci.yaml's changes job runs it too, on a pull request, on a merge group and on a dispatch, and
-# hands the base it prints to bazel-shards plan as --base, the commit bazel-diff compares the head
-# with on pull requests and history checks read on every run
-# (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). The text-checks job runs it
-# too (.github/workflows/ci-job-text-checks.yaml, the step "Point origin/main at the commit this
-# run's tree lands onto"), for tools/moves/registry's TestRegistryMoves. On a merge group the
-# lint job's step "Find main's commit under this merge group" runs it once for the daemon API
-# contract check and the ShellCheck step, the tool-fallback job checks the base it prints out for
-# its negative control, dispatch-ui's clone gate (packages/dispatch/web/scripts/clone-gate.ts)
-# reads the base's clone baseline, and .github/scripts/merge-group-entries.sh lists the pull
-# requests from it to the group's head for the two checks that read them: priority-conflicts.sh,
-# which runs that script in a repository it fetched, and find-pr-payload.sh, through which the
-# pr-title job checks each one's text.
+# edited-migrations-base picks the commit a run's tree is measured against, fetches it into the
+# checkout, and prints its sha. actions/checkout leaves the tree one commit deep, and each reader
+# reads the base with git, so the fetch comes before them.
+# The `targets` job of .github/workflows/ci.yaml runs it, on every route, and writes what it prints
+# to base.txt: .github/scripts/ci-targets/impacted.sh hands it to bazel-diff as the base it compares
+# the head with, and the test legs give it to the tests that read history as LEGION_BASE_SHA
+# (.github/scripts/with-legion-base.sh;
+# .github/ci-notes/ci.md#the-commit-a-change-is-measured-against). Each test leg runs it again,
+# with --require-ancestor, in `ci-leg.sh validate`, so its own checkout holds that same base.
+# On a merge group, .github/scripts/merge-group-entries.sh runs it to list the pull requests from
+# the base to the group's head for the two checks that read them: priority-conflicts.sh, which runs
+# that script in a repository it fetched, and find-pr-payload.sh, through which the pr-title job
+# checks each one's text. dispatch-ui's clone gate (packages/dispatch/web/scripts/clone-gate.ts)
+# reads the base's clone baseline.
 #
 # The base is the commit the run's tree lands onto:
 #   * any event but workflow_dispatch and merge_group: the first parent of the commit the run

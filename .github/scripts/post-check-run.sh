@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Posts one completed check run on a commit as this workflow's GITHUB_TOKEN, which is the GitHub
 # Actions App (integration 15368, the source main's ruleset names for its required checks): the
-# way ci-ok-report.sh reports the failing ci-ok of a merge-group run one job's result has already
-# decided, from a step of a job that already holds a runner. It is the one script here that posts
+# way .github/scripts/quality-report-post.sh posts the quality report's check from the job of
+# .github/workflows/quality-report-post.yaml, which already holds a runner. It is the one script here that posts
 # a check run, so the measurement that decides what may be posted at all is kept whole in this
 # header and the callers point at it.
 #
@@ -31,24 +31,21 @@
 #   SUMMARY_FILE       a file whose text is the check's summary (markdown), cut to GitHub's limit.
 #   DETAILS_URL        where the check links: the job that decided it.
 #   EXTERNAL_ID        the posted check run's `external_id`: the one field that tells a check run
-#                      posted here from a job's own check run of the same name, which
-#                      ci-ok-reconcile.sh reads to decide which ci-ok it may rewrite. It has
-#                      three shapes. A `ci-ok-post:<the posting run's id>` prefix is a post of
-#                      this release, which every ci-ok posted here carries. An empty field is a
-#                      post of the release before that marker existed. A UUID is a job's own
-#                      check run, which GitHub writes and GitHub alone concludes: measured on
-#                      both job check runs of INFRA-1066's k28 probe head and on
+#                      posted here from a job's own check run of the same name. It has two
+#                      shapes. A post carries the prefix its caller gives it:
+#                      quality-report-post.sh passes `quality-report:<the posting run's id>`. A
+#                      UUID is a job's own check run, which GitHub writes and GitHub alone
+#                      concludes: measured on both job check runs of a probe head and on
 #                      4a53aeee-0d45-5854-8639-11c4a3f4d78f, the ci-ok job's own check run
 #                      127905818541 of the run that read them (2026-11-06). So the test is the
-#                      field's shape: a prefix or an empty field is a post, and a UUID is a job's
-#                      own check run.
+#                      field's shape: a prefix is a post, and a UUID is a job's own check run.
 #   GH_RETRY_SECONDS   optional: transient refusals use gh-read.sh's three-attempt ladder,
 #                      this many seconds and then twice as many apart (10 by default).
 #                      A permanent refusal stops at once. Either final refusal returns status 1.
 #
 # Run from anywhere: HEAD_SHA=... CHECK_NAME=... CONCLUSION=... TITLE=... SUMMARY_FILE=...
 #   DETAILS_URL=... EXTERNAL_ID=... .github/scripts/post-check-run.sh
-# Its tests are in ci-ok-report.test.sh, which ci.yaml's test job runs.
+# Its tests are the Bazel test //.github/scripts:post_check_run_test.
 set -euo pipefail
 shopt -s inherit_errexit
 

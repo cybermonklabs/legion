@@ -35,7 +35,7 @@ fail:
    skip or an empty set reads exactly like a pass.
 6. **Make CI select it.** A test that reads a file outside its module declares it in a
    `//ci:reads` line at the top of the test file, from which the changes job computes its job's
-   filter (`docs/solutions/github/join-a-job-to-the-ci-router.md`).
+   filter (the router guide `docs/solutions/github/join-a-job-to-the-ci-router.md` held then).
 7. **When a review round rewrites how the fence finds or derives what it checks, re-run every
    mutation the previous version caught.** For each one that now passes, either restore the check
    or put the gap in the pull request body's *Not proven / risk*. Change the failure message so it

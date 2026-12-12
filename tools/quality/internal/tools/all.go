@@ -48,7 +48,7 @@ var pinFiles = []string{
 	"tools/quality/npm/bun.lock",
 	".github/ci-images.yaml",
 	"bun.lock",
-	".github/workflows/ci-job-lint.yaml",
+	".github/workflows/ci.yaml",
 }
 
 // PinFile reports whether the repository path p holds a tool's pin: a change to it changes what

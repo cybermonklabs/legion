@@ -41,7 +41,7 @@
 #     step still running 7.5 s after its INT cannot cut the report short. A TERM that reaches
 #     the wait while it still waits ends it at once, with status 143 and no report, as a TERM
 #     ends the shell of a plain step. The runner records no exit status for a step it stopped
-#     itself, so .github/scripts/runner-shutdown.sh can read a shutdown only where a TERM from
+#     itself, so a step's status shows a shutdown only where a TERM from
 #     outside the runner ended the step before the runner cancelled it; a wait that trapped that
 #     TERM would print its report and exit 1, and the shutdown of a job whose suites the pool
 #     runs would read as a failure of the change. --now prints the same report at once and
@@ -490,7 +490,7 @@ wait_all() {
   # action, so a TERM ends the wait at once with 143 and no report, also while it waits on the
   # poll's sleep, as a TERM ends a plain step's shell. The runner sends an INT first on a cancel,
   # a timeout and its own shutdown, and records no exit status for a step it stopped itself, so
-  # runner-shutdown.sh can read a shutdown only where a TERM from outside the runner ended the
+  # a step's status shows a shutdown only where a TERM from outside the runner ended the
   # step before the cancel; the pool must not hide that TERM for the jobs whose suites it runs
   # (the header says more).
   trap 'stopped=1' INT
