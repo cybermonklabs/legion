@@ -299,7 +299,10 @@ func (s *supervisor) Create(ctx context.Context, c supervise.Claim, rolePrompt s
 	return m, release, created, err
 }
 
-// MachineOf pins a supervised machine or reconstructs it from this project's stored claim.
+// MachineOf pins a supervised machine or reconstructs it from this project's stored claim. Once the
+// daemon is stopping it still pins a machine it holds in memory, which a decision begun before the
+// stop goes on deciding (an operator's close stops the tree's other claims over their connections),
+// and builds none.
 func (s *supervisor) MachineOf(ctx context.Context, token claim.Token) (*supervise.Machine, func(), bool, error) {
 	m, release, found, _, err := s.acquire(ctx, token, nil, "")
 	return m, release, found, err
@@ -309,11 +312,12 @@ func (s *supervisor) MachineOf(ctx context.Context, token claim.Token) (*supervi
 func (s *supervisor) acquire(ctx context.Context, token claim.Token, create *supervise.Claim, rolePrompt string) (*supervise.Machine, func(), bool, bool, error) {
 	for {
 		s.mu.Lock()
-		if s.stopped {
+		held, ok := s.supervisedMember(token)
+		if s.stopped && (create != nil || !ok) {
 			s.mu.Unlock()
 			return nil, nil, false, false, errors.New("the daemon is stopping")
 		}
-		if held, ok := s.supervisedMember(token); ok {
+		if ok {
 			release := s.pinLocked(token, held)
 			s.mu.Unlock()
 			return held.machine, release, true, false, nil

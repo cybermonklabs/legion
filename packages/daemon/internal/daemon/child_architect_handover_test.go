@@ -81,10 +81,10 @@ func TestAHandedOverChildKeepsItsArchitectsSession(t *testing.T) {
 	rig.apply("handover-event", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo",
 		Title: doorChild, Parent: doorRoot, Rank: "V", HandedOver: true, DaemonActor: true})
 	rig.drain()
-	if again := rig.machine(doorChild, claim.RoleArchitect); again != machine {
-		t.Fatal("the handed-over child's root architect is a new claim, want the claim its first phase start created")
-	}
-	after := machine.Claim()
+	// The linger's end retired the architect, and the supervisor evicted its machine: the start
+	// rebuilds the same claim from its row (Supervisor.MachineOf), so the claim, not the machine
+	// value, is what stays, read on the machine the supervisor holds now.
+	after := rig.machine(doorChild, claim.RoleArchitect).Claim()
 	if after.Tree != doorChild || after.Issue != doorChild || after.Session != before.Session || after.SessionFile != before.SessionFile {
 		t.Fatalf("the child's architect after the hand-over = %+v, want it re-pointed at the tree of %s with its session %s kept", after, doorChild, before.Session)
 	}
