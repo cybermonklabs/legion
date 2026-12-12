@@ -314,6 +314,59 @@ func TestRecordedEndReplayAndMessageMarkedWakeReleasedClaim(t *testing.T) {
 	})
 }
 
+// A claim the machine released with no work, whose message wake the store refused at its
+// admission, is read again released with the listener's mark standing. Nothing else owes that
+// mark its wake: the rebuild drops the owed wake, the failed wake owes none again while the
+// refusal stands, and no message comes again. So the read owes it, and the claim resumes once,
+// at the end of the window the refused write opened.
+func TestARereadOfAReleasedMarkedClaimOwesItsWakeAfterTheWindow(t *testing.T) {
+	h, s := refusingHarness(t, queuedClaim(), func(h *harness) {
+		h.deps.ReleaseWithoutWorkReady = func(context.Context) (bool, string) { return true, "ok" }
+	})
+	h.reach(StateReady)
+	h.observeDisplaced(runtime.Gone)
+	h.wantCalls("Resume", 0)
+	if c := h.claim(); !c.Released() || c.Locator != nil || HoldsTask(c.Pending) {
+		t.Fatalf("after the displacement the claim = %+v, want it released with no process or task", c)
+	}
+
+	// The listener's report writes the mark on the row before it posts MessageMarked; no claim
+	// write of the machine sets it (Claim.MessageMarkAt), so the read after the refusal finds it.
+	row := h.store.load(h.token)
+	row.MessageMarkAt = h.clock.Now().Add(time.Second)
+	if err := h.store.PutClaim(h.ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	mark, reads := s.mark(), s.readCount()
+	s.refuseCalls("AdmitClaim")
+
+	if err := h.handle(MessageMarked{Claim: h.token, At: row.MessageMarkAt}); !errors.Is(err, s.err) {
+		t.Fatalf("the message wake returned %v, want the store's refusal", err)
+	}
+
+	s.wantOneRefusalLast(t, mark, "AdmitClaim")
+	s.refuseWhere(nil)
+	if got := s.readCount() - reads; got != 1 {
+		t.Fatalf("the refused message wake read the row %d times, want once", got)
+	}
+	wantStoreLines(t, h, RereadLine, "AdmitClaim", 1)
+	if c := h.claim(); !c.Released() || !c.MessageMarked() || !c.MessageMarkAt.Equal(row.MessageMarkAt) {
+		t.Fatalf("after the reread the claim = %s by %s marked at %s, want it released with the listener's mark standing at %s",
+			c.State, c.SuspendedBy, c.MessageMarkAt, row.MessageMarkAt)
+	}
+	h.wantCalls("Resume", 0)
+
+	// No further message or request arrives. The reread owes the wake, but its admission
+	// must wait until the refused write's window ends.
+	h.advance(testProbe - time.Nanosecond)
+	h.wantCalls("Resume", 0)
+	h.advance(time.Second)
+	if got := len(h.rt.CallsOf("Resume")); got != 1 {
+		t.Fatalf("the released claim read again after its refused message wake resumed %d times after the writes window, want once", got)
+	}
+	h.wantState(StateLaunching)
+}
+
 // releaseTransaction is the daemon's release transaction as a double (Deps.ReleaseWithoutWorkTx):
 // it writes the claim, and the delivery the claim carries, as the plain write would, and records
 // each call. What the daemon's transaction does beside the claim row

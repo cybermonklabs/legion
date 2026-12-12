@@ -939,7 +939,7 @@ func (r *pauseDaemonRig) enqueue(issue string, payload record.OutboxPayload) int
 	var id int64
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		id, err = r.records.EnqueueID(r.ctx, tx, row)
+		id, err = r.records.EnqueueID(ctx, tx, row)
 		return err
 	}); err != nil {
 		r.t.Fatalf("queue the outbox row of %s: %v", issue, err)

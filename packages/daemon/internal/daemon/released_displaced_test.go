@@ -5,6 +5,7 @@ package daemon
 // recovery behavior without copying the implementation into the control.
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,11 +16,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -369,46 +374,107 @@ func TestABootedDaemonReleasesAClaimWithNoWorkWhosePodWent(t *testing.T) {
 		r.seed(r.root(issueMark, phase.Implementing), cMark)
 		r.seed(r.root(issueAfter, phase.Implementing), cAfter)
 
-		// Pause right as cRace's displaced observation enters its feeder goroutine so a listener
-		// wake report runs concurrently while the claim still reads live in Postgres, then release
-		// the observation so both events race through the machine.
-		reached := make(chan struct{})
-		proceed := make(chan struct{})
-		var once sync.Once
-		r.o.beforeDecision = func(token claim.Token, ev supervise.Event) {
-			if token != cRace.Token {
-				return
+		// Gate cRace's release transaction where it writes the claim row released: a trigger on
+		// claims, for cRace's token alone, names its backend and waits on an advisory lock the test
+		// holds. The release reads the row for update before it writes it (store's lockedClaim), so
+		// the waiting transaction holds the claim row's lock.
+		const gate = "message-during-release"
+		for _, statement := range []string{
+			fmt.Sprintf(`create function message_during_release_gate() returns trigger language plpgsql as $$
+			begin
+				if new.token = '%s' and new.state = '%s' and new.suspended_by = '%s' then
+					perform set_config('application_name', '%s', true);
+					perform pg_advisory_xact_lock(hashtext('%s'));
+				end if;
+				return new;
+			end $$`, strings.ReplaceAll(string(cRace.Token), "'", "''"), supervise.StateSuspended, supervise.SuspendedByReleased, gate, gate),
+			`create trigger message_during_release_gate before insert or update on claims
+				for each row execute function message_during_release_gate()`,
+		} {
+			if _, err := r.pool.Exec(r.ctx, statement); err != nil {
+				t.Fatalf("gate the release of %s: %v", cRace.Token, err)
 			}
-			if _, ok := ev.(supervise.RuntimeObservation); !ok {
-				return
-			}
-			once.Do(func() {
-				close(reached)
-				<-proceed
+		}
+		dropGate := dropOnLift(t, fmt.Sprintf("the gate of %s's release", cRace.Token), r, []string{
+			`drop trigger if exists message_during_release_gate on claims`,
+			`drop function if exists message_during_release_gate()`,
+		})
+		holding, held, free := make(chan int, 1), make(chan error, 1), make(chan struct{})
+		go func() {
+			defer close(holding)
+			held <- store.Transact(store.ForConcurrentWorker(r.ctx), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+				if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext($1))`, gate); err != nil {
+					return err
+				}
+				var pid int
+				if err := tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+					return err
+				}
+				holding <- pid
+				<-free
+				return nil
 			})
+		}()
+		openGate := sync.OnceFunc(func() { close(free) })
+		t.Cleanup(openGate)
+		holder := testwait.Receive(t, "the test's hold of the gate's advisory lock", holding)
+		if holder == 0 {
+			t.Fatalf("hold the gate's advisory lock: %v", <-held)
 		}
 
 		r.boot()
 
-		// 1. Concurrent listener report while cRace's release is in progress.
+		// 1. A listener's report that comes while cRace's release is made wakes it. The displaced
+		// end's decision reads no message mark and releases the claim, and the release's
+		// transaction waits at the gate. The report then finds the claim live, and its mark waits on
+		// the claim row behind the release. Once the gate opens, the release commits, the mark lands
+		// on the released row, and the report reads the claim again after its mark, finds it
+		// released and wakes it (workflow's listenerWake). The report's mark reaches the released
+		// claim's machine too (MessageMarked), and the two make one launch between them.
 		r.rt.Emit(runtime.Observation{Locator: *cRace.Locator, Kind: runtime.Gone, At: r.clock.Now(), Displaced: true})
-		testwait.Receive(t, "displaced observation to reach cRace's machine", reached)
+		var releasing int
+		testwait.Eventually(t, "cRace's release transaction to wait at the gate", func() bool {
+			return r.pool.QueryRow(r.ctx, `select pid from pg_stat_activity where datname = current_database()
+				and application_name = $1 and $2::integer = any(pg_blocking_pids(pid))`, gate, holder).Scan(&releasing) == nil
+		})
 
-		r.applyFact("wake", "wake-during-release", intake.ListenerWake{
+		wake := intake.ListenerWake{
 			Kind:   intake.ListenerWakeRole,
 			Role:   string(cRace.Token),
 			At:     r.clock.Now().Add(time.Second),
 			Report: "wake-during-release",
+		}
+		applied := make(chan struct{})
+		go func() {
+			defer close(applied)
+			r.applyFact("wake", "wake-during-release", wake)
+		}()
+		testwait.Eventually(t, "the listener's mark of cRace to wait on the claim row behind the release", func() bool {
+			return r.count(`select count(*) from pg_stat_activity where datname = current_database()
+				and query like '%update claims set message_mark_at%' and $1::integer = any(pg_blocking_pids(pid))`, releasing) == 1
 		})
-		close(proceed)
+		openGate()
+		if err := testwait.Receive(t, "the test's hold of the gate's advisory lock to end", held); err != nil {
+			t.Fatalf("hold the gate's advisory lock: %v", err)
+		}
+		testwait.Receive(t, "the listener's report of cRace to be applied", applied)
+		dropGate()
 
-		testwait.Eventually(t, "cRace to wake and launch after concurrent listener report", func() bool {
-			if len(r.rt.launchesOf(cRace.Token)) == 1 {
-				return true
-			}
-			r.clock.advance(15 * time.Second)
-			return false
+		wantBootedDecisionLog(t, r, cRace.Token, issueRace, "displaced", "released", map[string]any{
+			"hasTask":               false,
+			"messageMarked":         false,
+			"waitingSuspension":     false,
+			"controller":            false,
+			"recoveryPrerequisites": true,
+			"prerequisiteReason":    "ok",
 		})
+		r.awaitLaunch(cRace.Token, 1)
+		drained := make(chan struct{})
+		r.supervisor().drained(cRace.Token, drained)
+		testwait.Receive(t, "cRace's machine to decide every event posted to it", drained)
+		if got := len(r.rt.launchesOf(cRace.Token)); got != 1 {
+			t.Fatalf("cRace launched %d times, want 1: the report's wake and its mark's wake make one launch", got)
+		}
 
 		// 2. Direct MessageMarked reaching a released claim wakes it.
 		r.rt.Emit(runtime.Observation{Locator: *cMark.Locator, Kind: runtime.Gone, At: r.clock.Now(), Displaced: true})
@@ -441,6 +507,94 @@ func TestABootedDaemonReleasesAClaimWithNoWorkWhosePodWent(t *testing.T) {
 			r.clock.advance(15 * time.Second)
 			return false
 		})
+	})
+
+	t.Run("notice-and-phase-start-each-wake-a-claim-released-after-its-pod-ended-from-outside", func(t *testing.T) {
+		r := newPauseDaemonRig(t, nil)
+		r.o.orphanSweep = 100 * time.Millisecond
+
+		issueNotice := r.issue(1)
+		issueStart := r.issue(2)
+		cArch := r.running(issueNotice, claim.RoleArchitect, supervise.StateIdle)
+		cImpl := r.running(issueStart, claim.RoleImplementer, supervise.StateIdle)
+		r.seed(r.root(issueNotice, phase.Implementing), cArch)
+		r.seed(r.root(issueStart, phase.Implementing), cImpl)
+		r.rt.ScriptIssuePod(issueNotice, "pod-"+strings.ToLower(issueNotice))
+		r.rt.ScriptIssuePod(issueStart, "pod-"+strings.ToLower(issueStart))
+		r.boot()
+
+		// Both pods end from outside, and each claim, holding no work, is released.
+		for _, c := range []supervise.Claim{cArch, cImpl} {
+			r.rt.ScriptPodGone(c.Token, true)
+			r.rt.Emit(runtime.Observation{
+				Locator:    *c.Locator,
+				Kind:       runtime.Gone,
+				At:         r.clock.Now(),
+				EndReading: runtime.PodEndNotOurs,
+				Detail:     "cluster evicted pod from outside",
+			})
+		}
+		for _, c := range []supervise.Claim{cArch, cImpl} {
+			got := r.awaitState(c.Token, supervise.StateSuspended, "claim with no work released")
+			if got.SuspendedBy != supervise.SuspendedByReleased || got.Locator != nil || len(r.rt.launchesOf(c.Token)) != 0 {
+				t.Fatalf("%s after its pod ended = %s by %s with locator %+v and %d launches, want released with no locator and no launch",
+					c.Token, got.State, got.SuspendedBy, got.Locator, len(r.rt.launchesOf(c.Token)))
+			}
+		}
+		r.awaitFullSweep()
+		for _, c := range []supervise.Claim{cArch, cImpl} {
+			if got := len(r.rt.launchesOf(c.Token)); got != 0 {
+				t.Fatalf("%s launched %d times before any notice or start, want 0", c.Token, got)
+			}
+		}
+
+		// 1. A notice for the released architect wakes it. The row's first attempt wakes the
+		// architect before it publishes (deliverNotice's wakeForDelivery), and the publish is
+		// refused while no session holds the role, so the row stays and its attempts rise only
+		// after the wake: once they do, the architect is no longer released.
+		notice := r.enqueue(issueNotice, record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"})
+		noticeAttempts := heldRowAttempts(t, r, notice)
+		testwait.Eventually(t, "the first attempt of the architect's notice row", func() bool {
+			return noticeAttempts() != 0
+		})
+		if c := r.claim(cArch.Token); c.Released() {
+			t.Fatalf("%s after the first attempt of notice row %d is %s by %s, want woken: a notice of a claim released with no work wakes it",
+				cArch.Token, notice, c.State, c.SuspendedBy)
+		}
+		r.awaitLaunch(cArch.Token, 1)
+		r.advance(time.Minute)
+		drained := make(chan struct{})
+		r.supervisor().drained(cArch.Token, drained)
+		testwait.Receive(t, "the architect's machine to decide every event posted to it", drained)
+		if got := len(r.rt.launchesOf(cArch.Token)); got != 1 {
+			t.Fatalf("%s launched %d times for notice row %d, want 1", cArch.Token, got, notice)
+		}
+
+		// 2. A start of the released implementer's phase wakes it. The start row runs the
+		// claim's resume before the row ends (outbox's supervise), so once the row has left the
+		// outbox the implementer is no longer released.
+		rec := r.recordOf(issueStart)
+		if rec == nil {
+			t.Fatalf("no record of %s", issueStart)
+		}
+		start := r.enqueue(issueStart, record.SuperviseRequest{Op: "start", Tree: issueStart, Role: claim.RoleImplementer,
+			Task: "Start the implementing phase.", Generation: rec.GenerationOf("start", claim.RoleImplementer)})
+		testwait.Eventually(t, "the implementer's start row to leave the outbox", func() bool {
+			_, queued := r.outboxRows(issueStart)[start]
+			return !queued
+		})
+		if c := r.claim(cImpl.Token); c.Released() {
+			t.Fatalf("%s after start row %d ran is %s by %s, want woken: a phase start of a claim released with no work wakes it",
+				cImpl.Token, start, c.State, c.SuspendedBy)
+		}
+		r.awaitLaunch(cImpl.Token, 1)
+		r.advance(time.Minute)
+		drained = make(chan struct{})
+		r.supervisor().drained(cImpl.Token, drained)
+		testwait.Receive(t, "the implementer's machine to decide every event posted to it", drained)
+		if got := len(r.rt.launchesOf(cImpl.Token)); got != 1 {
+			t.Fatalf("%s launched %d times for start row %d, want 1", cImpl.Token, got, start)
+		}
 	})
 
 	t.Run("restart-replay-releases-no-work-outside-end-and-keeps-work-and-faulted-deaths", func(t *testing.T) {

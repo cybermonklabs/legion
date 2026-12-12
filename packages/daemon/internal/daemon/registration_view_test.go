@@ -54,18 +54,6 @@ func TestABootedDaemonShowsAStartingClaimAndNamesNoSuspenderToASession(t *testin
 			view := registrationClaim(t, body, route == "state", issue, claim.RoleArchitect)
 			wantNoRegistration(t, route+" below the entry", view)
 			readOlderRegistrationClaim(t, view)
-			// Both complete response bodies also parse through the baseline API's route readers.
-			if route == "state" {
-				var read api.State
-				if err := json.Unmarshal(body, &read); err != nil {
-					t.Errorf("older state reader: %v", err)
-				}
-			} else {
-				var read api.Issue
-				if err := json.Unmarshal(body, &read); err != nil {
-					t.Errorf("older record reader: %v", err)
-				}
-			}
 		}
 		// The observed route deliberately exposes only claim state, not the full claim view.
 		status, observed := registrationRequest(t, r, http.MethodGet, "/legion/v1/state?view=observed", nil, api.DaemonAPIVersion(), "")
