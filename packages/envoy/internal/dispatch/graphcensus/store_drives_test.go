@@ -435,12 +435,11 @@ const (
 	seedCommentsDrive  = "cmd/dispatch-seed/write_items.go#writeComments"
 )
 
-// seedScale is the scale the seed runs at: the smallest of those tried at which it runs whole,
-// writing four issues, eight documents, sixteen asks with their followers and seventy-four
-// comments, the asks and the comments each in one batch (cmd/dispatch-seed's batchItems). Every
-// count of its data set is at least one at any scale (its scaled), but below this the seed fails:
-// at 0.000175, 0.00015 and 0.0001 its report reads a parent with no children and exits 1, and at
-// 0.000001, with one issue, its issue links index past the issues it has.
+// seedScale is the scale the seed runs at, the one these drives were measured on: it writes four
+// issues, eight documents, sixteen asks with their followers and seventy-four comments, the asks
+// and the comments each in one batch (cmd/dispatch-seed's batchItems). Every count of its data
+// set is at least one at any scale (its scaled), and the command refuses a scale below its
+// minScale, 0.0001.
 const seedScale = "0.0002"
 
 // seedStatementSpace is a run of whitespace in a statement, which the seed's waits fold.

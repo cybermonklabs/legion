@@ -1713,7 +1713,8 @@ go run ./cmd/dispatch-seed --database-url <url> [--profile expert-press] [--scal
 ```
 
 `--database-url` is required.
-`--scale` defaults to 1 and multiplies the selected profile's row counts.
+`--scale` defaults to 1, takes a value from 0.0001 to 1000, and multiplies the selected profile's row counts.
+A scale outside that range is refused with exit status 2 before any row is written.
 Each count rounds separately and small runs keep the minimum rows needed by their fixture.
 In the default profile, `--scale 0.01` seeds about 200 issues.
 The command migrates the database itself with `store.Migrate`, as the other subcommands do, and never by booting a server, whose background loops would write to the data set it is building;
