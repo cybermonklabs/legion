@@ -344,12 +344,20 @@ func generatedHeldBody(shape string) []byte {
 	return []byte(`{"type":"event_callback","event":{"type":"app_mention","text":"x"}}`)
 }
 
+// postGCHeap is the smallest HeapAlloc read right after each of five forced collections. A
+// client or timer goroutine that allocates between a collection's end and the read can add its
+// garbage to that one sample; the smallest sample is the retained heap each comparison means.
 func postGCHeap() int64 {
-	runtime.GC()
-	runtime.GC()
-	var m runtime.MemStats
-	runtime.ReadMemStats(&m)
-	return int64(m.HeapAlloc)
+	low := int64(-1)
+	for range 5 {
+		runtime.GC()
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+		if low < 0 || int64(m.HeapAlloc) < low {
+			low = int64(m.HeapAlloc)
+		}
+	}
+	return low
 }
 
 func measureHeldCalibration(ctx context.Context, role string) (calibrationRead, error) {
