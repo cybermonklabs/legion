@@ -9,6 +9,7 @@ package catchuptest
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
@@ -100,6 +102,16 @@ func Stores() []topology.Store {
 
 // Create makes store on cluster as its operator: its stream, which every member applies and one
 // leads before Create goes on (AwaitStreamApplied), then each of its consumers.
+//
+// The meta leader places a stream's copies only on members whose JetStream statistics it holds,
+// and a route's registration between two members forgets them until that member's next STATSZ
+// (testnats.Cluster.AwaitStatistics). A cluster's route pools are dialled again in its first
+// seconds, about a second after a pool closes as a duplicate, so a member can lose a peer's
+// statistics after the cluster's start, and after an earlier wait, has seen them held. So the
+// create goes once every member holds every member's statistics, and one that the meta leader
+// refuses all the same for a peer it holds offline (placementRefused), as a pool registered
+// between the wait and the create leaves it, goes again once they are held again: a refused
+// create made nothing.
 func Create(t testing.TB, cluster *testnats.CatchupCluster, store topology.Store) {
 	t.Helper()
 	admin, err := cluster.Connect(t, 0, cluster.Operator).JetStream(testnats.MaxWait(t))
@@ -107,9 +119,17 @@ func Create(t testing.TB, cluster *testnats.CatchupCluster, store topology.Store
 		t.Fatalf("open the operator's JetStream: %v", err)
 	}
 	config := store.Config()
-	if _, err := admin.AddStream(&config, natsgo.Context(testnats.Context(t))); err != nil {
-		t.Fatalf("make %s: %v", config.Name, err)
-	}
+	testwait.Until(t, "the meta leader to place "+config.Name+" once every member holds every member's statistics", func() (error, bool) {
+		cluster.AwaitStatistics(t)
+		_, err := admin.AddStream(&config, natsgo.Context(testnats.Context(t)))
+		if placementRefused(err) {
+			return err, false
+		}
+		if err != nil {
+			t.Fatalf("make %s: %v", config.Name, err)
+		}
+		return nil, true
+	})
 	cluster.AwaitStreamApplied(t, testnats.CatchupStoreAccount, config.Name)
 	for _, consumer := range store.Consumers {
 		durable := consumer.Config
@@ -117,6 +137,15 @@ func Create(t testing.TB, cluster *testnats.CatchupCluster, store topology.Store
 			t.Fatalf("make the durable %s of %s: %v", durable.Durable, config.Name, err)
 		}
 	}
+}
+
+// placementRefused reports whether err is the meta leader's refusal of a create for a peer it
+// holds no statistics of, or holds offline: nats-server v2.15.1's JSClusterNoPeersErrF (10005) for
+// a selectPeerError of offline, "no suitable peers for placement, peer offline"
+// (server/jetstream_cluster.go:10763-10767 and 10866-10872).
+func placementRefused(err error) bool {
+	var refusal *natsgo.APIError
+	return errors.As(err, &refusal) && refusal.ErrorCode == 10005 && strings.Contains(refusal.Description, "peer offline")
 }
 
 // CreateStores makes each of Stores on cluster.
