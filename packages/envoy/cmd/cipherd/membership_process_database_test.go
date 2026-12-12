@@ -163,6 +163,18 @@ func membershipClass(sql string) string {
 		return "reconcile_anchors"
 	case strings.Contains(q, "with page as materialized") && strings.Contains(q, "from credential_requests where id>"):
 		return "reconcile_sources"
+	case strings.Contains(q, "with page as materialized") && strings.Contains(q, "from pending_membership_entries where record_id>"):
+		return "reconcile_entries"
+	case strings.Contains(q, "from pg_trigger") && strings.Contains(q, "tgname='pending_membership_entry'"):
+		return "active_exists"
+	case strings.Contains(q, "lock table pending_memberships in share row exclusive mode"):
+		return "active_lock"
+	case strings.Contains(q, "select pending_membership_install_entries()"):
+		return "active_install"
+	case strings.Contains(q, "pg_try_advisory_lock(hashtextextended('cipher-migration-runner:'"):
+		return "runner_lock"
+	case strings.Contains(q, "pg_advisory_unlock(hashtextextended('cipher-migration-runner:'"):
+		return "runner_unlock"
 	case strings.Contains(q, "select id from credential_requests where id>"):
 		return "seed_select"
 	case strings.Contains(q, "insert into pending_memberships(record_id,approver,created_at)") && strings.Contains(q, "select id,approver,created_at"):
@@ -193,12 +205,11 @@ func membershipClass(sql string) string {
 		return "legacy_list"
 	case strings.Contains(q, "from pending_memberships"):
 		return "anchor_read"
-	case strings.Contains(q, "insert into broker_schema_migrations"):
+	// pgmigrate.Record quotes the version table's name.
+	case strings.Contains(strings.ReplaceAll(q, `"`, ""), "insert into broker_schema_migrations"):
 		return "migration_record"
 	case strings.Contains(q, "create index concurrently"):
 		return "concurrent_index"
-	case strings.Contains(q, "pg_advisory_unlock"):
-		return "runner_unlock"
 	case strings.HasPrefix(q, "begin"):
 		return "begin"
 	case q == "commit":
@@ -208,6 +219,20 @@ func membershipClass(sql string) string {
 	default:
 		return "other"
 	}
+}
+
+// membershipTransaction labels a transaction from its BEGIN text. A bare BEGIN takes
+// the session's default isolation, which the observer does not read: "default".
+func membershipTransaction(sql string) (isolation string, readOnly bool) {
+	q := strings.ToLower(strings.Join(strings.Fields(sql), " "))
+	isolation = "default"
+	for _, level := range []string{"serializable", "repeatable read", "read committed", "read uncommitted"} {
+		if strings.Contains(q, "isolation level "+level) {
+			isolation = level
+			break
+		}
+	}
+	return isolation, strings.Contains(q, "read only")
 }
 
 // Wire frames are bounded as PostgreSQL's int32 framing is. Raw SQL and Bind
@@ -361,6 +386,8 @@ func (p *membershipProxy) serve(client net.Conn) {
 				stage := string(m.Parameters[1])
 				class := ""
 				switch stage {
+				case "cutover":
+					class = "cutover_stage"
 				case "reconciliation":
 					class = "reconcile_stage"
 				case "backfill":
@@ -376,7 +403,7 @@ func (p *membershipProxy) serve(client net.Conn) {
 				}
 			}
 			class := membershipClass(sql)
-			if (class == "reconcile_anchors" || class == "reconcile_sources") && len(m.Parameters) > 0 {
+			if (class == "reconcile_anchors" || class == "reconcile_sources" || class == "reconcile_entries") && len(m.Parameters) > 0 {
 				cursor = string(m.Parameters[0])
 			}
 		case 'Q':
@@ -387,20 +414,20 @@ func (p *membershipProxy) serve(client net.Conn) {
 			sql = m.String
 		}
 		if sql != "" {
-			low := strings.ToLower(sql)
-			if strings.HasPrefix(low, "begin") {
-				iso = "read committed"
-				if strings.Contains(low, "repeatable read") {
-					iso = "repeatable read"
-				}
-				ro = strings.Contains(low, "read only")
+			class := membershipClass(sql)
+			if class == "begin" {
+				iso, ro = membershipTransaction(sql)
 			}
 			stateMu.Lock()
 			backend := pid
-			activeClass = membershipClass(sql)
+			activeClass = class
 			stateMu.Unlock()
-			if !p.statement(membershipClass(sql), sql, backend, cursor, iso, ro) {
+			if !p.statement(class, sql, backend, cursor, iso, ro) {
 				return
+			}
+			// COMMIT and ROLLBACK carry the label of the transaction they end.
+			if class == "commit" || class == "rollback" {
+				iso, ro = "", false
 			}
 		}
 		if _, err := server.Write(raw); err != nil {

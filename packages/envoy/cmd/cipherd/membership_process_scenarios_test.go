@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -118,41 +120,162 @@ func (s *membershipSuite) singleConnection(t *testing.T) {
 	dsn := s.clone(t, 1)
 	db := membershipConnect(t, dsn)
 	proxy := membershipDatabaseProxy(t, dsn)
+	files := proxy.arm("migration_record", membershipPendingRecords(t, db, s.e.manifest.Source))
+	defer files.open()
 	gate := proxy.arm("seed_select", 1)
 	defer gate.open()
 	r := membershipStartMigrate(t, s.inputs, dsn, "membership-size-one", proxy)
-	// A second-pool-acquisition control cannot reach this gate. Observe its one
-	// live runner and its lack of progress for a bounded pool-acquire assertion.
-	var entered membershipStatement
+	// A second-pool-acquisition control runs every migration file on the runner's
+	// connection, then cannot reach the seed gate. Observe its one live runner and
+	// its lack of progress for five seconds from the last version record.
+	recorded := membershipAwaitGate(t, files, r)
+	files.open()
 	reached := false
 	timer := time.NewTimer(5 * time.Second)
 	defer timer.Stop()
 	select {
-	case entered = <-gate.entered:
+	case <-gate.entered:
 		reached = true
 	case <-timer.C:
 	case <-r.p.Exited:
 	}
 	var count int
-	err := db.QueryRow(t.Context(), `select count(*) from pg_stat_activity where datname=current_database() and application_name=$1`, r.app).Scan(&count)
+	var backend int32
+	err := db.QueryRow(t.Context(), `select count(*),coalesce(min(pid),0) from pg_stat_activity where datname=current_database() and application_name=$1`, r.app).Scan(&count, &backend)
 	if !reached {
 		r.p.Terminate(t)
 	}
 	gate.open()
 	a := r.finish(t, db)
-	pids := map[uint32]bool{}
-	isolationOK := true
-	for _, stmt := range proxy.snapshot() {
-		switch stmt.Class {
-		case "seed_select", "backfill_select":
-			pids[stmt.PID] = true
-			isolationOK = isolationOK && stmt.Isolation == "read committed"
-		case "reconcile_anchors", "reconcile_sources":
-			pids[stmt.PID] = true
-			isolationOK = isolationOK && stmt.Isolation == "repeatable read" && stmt.ReadOnly
+	problems := membershipRunnerProblems(proxy.snapshot(), recorded.PID)
+	ok := reached && err == nil && count == 1 && uint32(backend) == recorded.PID && len(problems) == 0 && a.Exit == 0
+	s.e.judge(t, "runner/size-one-owned-connection", ok, map[string]any{"attempt": a, "connection_count": count, "activity_pid": backend, "runner_pid": recorded.PID, "last_migration_record": recorded, "seed_gate_reached": reached, "phase_problems": problems})
+}
+
+// membershipPendingRecords is how many version records migrate writes on db: one for
+// each migration file of the source tree that the clone has not applied.
+func membershipPendingRecords(t *testing.T, db *pgx.Conn, source string) int {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(source, "internal/cipher/store/migrations/*.up.sql"))
+	if err != nil || len(files) == 0 {
+		t.Fatal("read migration files")
+	}
+	versions := make([]int64, 0, len(files))
+	for _, file := range files {
+		version, err := strconv.ParseInt(strings.SplitN(filepath.Base(file), "_", 2)[0], 10, 64)
+		if err != nil {
+			t.Fatal("read migration version")
+		}
+		versions = append(versions, version)
+	}
+	var pending int
+	if db.QueryRow(t.Context(), `select count(*) from unnest($1::bigint[]) f(version) where not exists(select 1 from broker_schema_migrations m where m.version=f.version)`, versions).Scan(&pending) != nil || pending == 0 {
+		t.Fatal("the size-one row needs migration files the clone has not applied")
+	}
+	return pending
+}
+
+// membershipRunnerOrder is the order initializePendingMembership and migrateAll give the
+// runner's backend after its last migration file commits: active maintenance, the seed
+// trigger and batches, the full-tracking cutover, backfill, the three reconciliation
+// loops, the readiness commit and the runner's unlock.
+var membershipRunnerOrder = []string{"active_exists", "active_lock", "active_install", "seed_lock", "seed_install", "seed_select",
+	"cutover_lock", "tracking_install", "backfill_select", "reconcile_anchors", "reconcile_sources", "reconcile_entries", "ready_commit", "runner_unlock"}
+
+// membershipRunnerProblem is one failure of the size-one row's judgment. Reason and Class
+// identify it. Reason is one of other_backend, missing, out_of_order, isolation,
+// reconciliation_split, reconciliation_uncommitted and cursor. Class is the statement
+// class the failure concerns, empty when it concerns the reconciliation transaction as a
+// whole. Detail describes the failure for a person, holds no SQL or payload, and no check
+// compares it.
+type membershipRunnerProblem struct {
+	Reason string `json:"reason"`
+	Class  string `json:"class,omitempty"`
+	Detail string `json:"detail"`
+}
+
+// membershipRunnerProblems judges one migrate run's observed statements for the size-one
+// row and returns each failure; none means the phase proof holds. The runner lock, every
+// version record and every membershipRunnerOrder class run on backend pid alone. The
+// lock precedes the first version record, the last version record's commit precedes the
+// active install, and the classes keep membershipRunnerOrder. Seed and backfill batches
+// run at an explicit READ COMMITTED. Every reconciliation page runs in one REPEATABLE
+// READ, read-only BEGIN that commits, each loop from the empty cursor.
+func membershipRunnerProblems(statements []membershipStatement, pid uint32) []membershipRunnerProblem {
+	var own []membershipStatement
+	foreign := map[string]int{}
+	for _, stmt := range statements {
+		if stmt.PID == pid {
+			own = append(own, stmt)
+		} else {
+			foreign[stmt.Class]++
 		}
 	}
-	s.e.judge(t, "runner/size-one-owned-connection", reached && err == nil && count == 1 && len(pids) == 1 && pids[entered.PID] && isolationOK && a.Exit == 0, map[string]any{"attempt": a, "connection_count": count, "phase_pids": pids, "isolation_ok": isolationOK})
+	first, last := map[string]int{}, map[string]int{}
+	for i, stmt := range own {
+		if _, seen := first[stmt.Class]; !seen {
+			first[stmt.Class] = i
+		}
+		last[stmt.Class] = i
+	}
+	var problems []membershipRunnerProblem
+	fail := func(reason, class, detail string) {
+		problems = append(problems, membershipRunnerProblem{Reason: reason, Class: class, Detail: detail})
+	}
+	for _, class := range append([]string{"runner_lock", "migration_record"}, membershipRunnerOrder...) {
+		if n := foreign[class]; n != 0 {
+			fail("other_backend", class, fmt.Sprintf("%d %s statements ran on a backend other than %d", n, class, pid))
+		}
+		if _, seen := first[class]; !seen {
+			fail("missing", class, fmt.Sprintf("no %s statement ran on backend %d", class, pid))
+		}
+	}
+	if len(problems) != 0 {
+		return problems
+	}
+	if last["runner_lock"] > first["migration_record"] {
+		fail("out_of_order", "runner_lock", "the runner lock followed a version record")
+	}
+	committed := slices.IndexFunc(own[last["migration_record"]:], func(s membershipStatement) bool { return s.Class == "commit" })
+	if committed < 0 || last["migration_record"]+committed > first["active_exists"] {
+		fail("out_of_order", "migration_record", "the active install began before the last migration file committed")
+	}
+	for i := 1; i < len(membershipRunnerOrder); i++ {
+		if before, after := membershipRunnerOrder[i-1], membershipRunnerOrder[i]; last[before] > first[after] {
+			fail("out_of_order", before, before+" ran after "+after+" began")
+		}
+	}
+	if len(problems) != 0 {
+		return problems
+	}
+	for _, class := range []string{"seed_select", "backfill_select"} {
+		if slices.ContainsFunc(own, func(s membershipStatement) bool { return s.Class == class && s.Isolation != "read committed" }) {
+			fail("isolation", class, class+" ran outside an explicit READ COMMITTED transaction")
+		}
+	}
+	boundary := func(s membershipStatement) bool {
+		return s.Class == "begin" || s.Class == "commit" || s.Class == "rollback"
+	}
+	pagesFrom, pagesTo := first["reconcile_anchors"], last["reconcile_entries"]
+	begin := pagesFrom - 1
+	for begin >= 0 && !boundary(own[begin]) {
+		begin--
+	}
+	if begin < 0 || own[begin].Class != "begin" || own[begin].Isolation != "repeatable read" || !own[begin].ReadOnly {
+		fail("isolation", "reconcile_anchors", "the first reconciliation page is not inside a REPEATABLE READ, read-only BEGIN")
+	}
+	if slices.ContainsFunc(own[pagesFrom:pagesTo+1], boundary) {
+		fail("reconciliation_split", "", "the reconciliation pages span more than one transaction")
+	}
+	if end := slices.IndexFunc(own[pagesTo+1:], boundary); end < 0 || own[pagesTo+1+end].Class != "commit" {
+		fail("reconciliation_uncommitted", "", "the reconciliation transaction did not commit")
+	}
+	for _, class := range []string{"reconcile_anchors", "reconcile_sources", "reconcile_entries"} {
+		if own[first[class]].Cursor != "" {
+			fail("cursor", class, class+" did not start from the empty cursor")
+		}
+	}
+	return problems
 }
 func (s *membershipSuite) reconciliation(t *testing.T) {
 	dsn := s.clone(t, 1)
@@ -227,11 +350,19 @@ func (s *membershipSuite) deadline(t *testing.T, stage string) {
 	dsn := membershipDSN(t, s.clone(t, 1), "idle_in_transaction_session_timeout", "0")
 	db := membershipConnect(t, dsn)
 	proxy := membershipDatabaseProxy(t, dsn)
-	class := map[string]string{"unfinished-seed": "seed_select", "continuous-cutover-contention": "cutover_lock", "unfinished-backfill": "backfill_select", "unfinished-reconciliation": "reconcile_anchors"}[stage]
-	gate := proxy.arm(class, 2)
-	if stage == "continuous-cutover-contention" {
-		gate.remaining = 1
-	}
+	// Each unfinished-phase case holds its phase's second batch. The contention case
+	// holds the cutover stage marker, whose transaction then commits: an attempt that
+	// succeeds spends none of the run's shared lock-retry budget, however long it waited.
+	held := map[string]struct {
+		class, failing string
+		n              int
+	}{
+		"unfinished-seed":               {"seed_select", "seed", 2},
+		"continuous-cutover-contention": {"cutover_stage", "cutover", 1},
+		"unfinished-backfill":           {"backfill_select", "backfill", 2},
+		"unfinished-reconciliation":     {"reconcile_anchors", "reconciliation", 2},
+	}[stage]
+	gate := proxy.arm(held.class, held.n)
 	defer gate.open()
 	var files *membershipGate
 	if s.e.label == "phase-local-deadline-reset" {
@@ -246,18 +377,20 @@ func (s *membershipSuite) deadline(t *testing.T, stage string) {
 		membershipSleepUntil(t, r, r.start.Add(time.Minute))
 		files.open()
 	}
-	membershipAwaitGate(t, gate, r)
+	marker := membershipAwaitGate(t, gate, r)
 	var holder pgx.Tx
+	var released time.Time
 	if stage == "continuous-cutover-contention" {
 		holder = membershipBegin(t, membershipConnect(t, dsn), "read_committed")
 		if _, err := holder.Exec(t.Context(), `lock table credential_request_dismissals in row exclusive mode`); err != nil {
 			t.Fatal("hold real cutover writer")
 		}
 		defer holder.Rollback(t.Context())
-		// Keep the real writer open throughout; release the gate for the final
-		// minute so NOWAIT genuinely retries without spending the earlier
-		// three-minute contention budget before the command's own deadline.
-		membershipSleepUntil(t, r, r.start.Add(1740*time.Second))
+		// Keep the real writer open throughout. Release the marker 150 s before the
+		// original end: the NOWAIT refusals and pauses after it would spend the shared
+		// 180-second budget in about 174 s, so only the original timer ends the command.
+		membershipSleepUntil(t, r, r.start.Add(1650*time.Second))
+		released = time.Now()
 		gate.open()
 	}
 	membershipSleepUntil(t, r, r.start.Add(1800*time.Second))
@@ -274,16 +407,30 @@ func (s *membershipSuite) deadline(t *testing.T, stage string) {
 	if holder != nil {
 		_ = holder.Rollback(t.Context())
 	}
-	retries := 0
+	var refusals []membershipStatement
 	for _, stmt := range proxy.snapshot() {
 		if stmt.SQLState == "55P03" {
-			retries++
+			refusals = append(refusals, stmt)
 		}
 	}
 	served := a.Exit == 0 && a.Progress.complete()
-	ok := a.Exit == 1 && a.ReadbackValid && !a.Progress.Ready && !served && a.DurationSeconds >= 1800 && a.DurationSeconds < 1810
+	ok := a.Exit == 1 && a.ReadbackValid && !a.Progress.Ready && !served && a.DurationSeconds >= 1800 && a.DurationSeconds < 1810 &&
+		a.Progress.Stage == held.failing && slices.Contains(a.Readback, "migrate: pending membership failing_stage="+held.failing)
+	evidence := map[string]any{"expired": a, "expected_failing_stage": held.failing, "held_statement": marker, "serving_mutation_permitted": served, "nowait_refusals": len(refusals), "job_result": "external deployment readback required"}
 	if stage == "continuous-cutover-contention" {
-		ok = ok && retries >= 2
+		// Contention starts at the runner's first refusal, at most 150 s before the original end.
+		contended := len(refusals) >= 2 && !refusals[0].At.Before(r.start.Add(1650*time.Second))
+		for _, refusal := range refusals {
+			contended = contended && refusal.PID == marker.PID
+		}
+		ok = ok && contended
+		since := func(at time.Time) float64 { return at.Sub(r.start).Seconds() }
+		contention := map[string]any{"marker_held_at_seconds": since(marker.At), "marker_released_at_seconds": since(released), "runner_pid": marker.PID, "contended": contended}
+		if len(refusals) > 0 {
+			contention["first_refusal_at_seconds"] = since(refusals[0].At)
+			contention["last_refusal_at_seconds"] = since(refusals[len(refusals)-1].At)
+		}
+		evidence["contention"] = contention
 	}
 	resumedProxy := membershipDatabaseProxy(t, dsn)
 	resumed := membershipStartMigrate(t, s.headInputs(), dsn, "membership-deadline-resume", resumedProxy).finish(t, db)
@@ -298,7 +445,9 @@ func (s *membershipSuite) deadline(t *testing.T, stage string) {
 		}
 	}
 	ok = ok && cursorOK && resumed.Exit == 0 && resumed.ReadbackValid && resumed.Progress.complete()
-	s.e.judge(t, "deadline/"+stage, ok, map[string]any{"expired": a, "serving_mutation_permitted": served, "resume": resumed, "nowait_refusals": retries, "reconciliation_restarted": cursorOK, "job_result": "external deployment readback required"})
+	evidence["resume"] = resumed
+	evidence["reconciliation_restarted"] = cursorOK
+	s.e.judge(t, "deadline/"+stage, ok, evidence)
 }
 func membershipSleepUntil(t *testing.T, r *membershipRunning, at time.Time) {
 	t.Helper()
