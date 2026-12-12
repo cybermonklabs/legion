@@ -15,11 +15,19 @@ def sample($i): {
 # Every sample of that day, oldest first.
 def day: [range(0; 1440) | sample(.)];
 
-# The day with its first $n samples made samples that do not count, in turn: the GitHub consumer
+# $n minutes spread over the day, 23 apart from minute 0, so no two are adjacent and no run of
+# them is longer than a minute.
+def spread($n): [range(0; $n) | . * 23];
+
+# The day with $n spread samples made samples that do not count, in turn: the GitHub consumer
 # reads unavailable, its oldestAgeSeconds is null while 5 messages wait, or the sampler could not
 # read the state at all.
-def uncounted($n): day | to_entries | map(
-  if .key >= $n then .value
-  elif .key % 3 == 0 then .value | .consumers[1].unavailable = "consumer info: context deadline exceeded"
-  elif .key % 3 == 1 then .value | .consumers[1].waiting = 5 | .consumers[1].oldestAgeSeconds = null
+def uncounted($n): spread($n) as $at | day | to_entries | map(
+  (.key as $k | $at | index($k)) as $i |
+  if $i == null then .value
+  elif $i % 3 == 0 then .value | .consumers[1].unavailable = "read the consumer's info: context deadline exceeded"
+  elif $i % 3 == 1 then .value | .consumers[1].waiting = 5 | .consumers[1].oldestAgeSeconds = null
   else {at: .value.at, error: "legion state: connection refused"} end);
+
+# The unavailable text of a consumer or stream NATS does not find, as nats.go's APIError prints it.
+def not_found($code; $what): "read the consumer's info: nats: API error: code=404 err_code=\($code) description=\($what) not found";

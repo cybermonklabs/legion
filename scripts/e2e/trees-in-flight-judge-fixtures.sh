@@ -2,12 +2,15 @@
 # Runs scripts/e2e/trees-in-flight-judge.sh over each fixture of testdata/trees-in-flight/: a jq
 # program `<name>.jq` that prints the `gcloud logging read --format=json` output the judge reads
 # (day.jq is their shared day of minute lines), `<name>.expect`, `pass` or `fail`, and, where the
-# fixture judges from another start, `<name>.from`. Each verdict must match, and each verdict line
-# must be its fixture's own. An empty log must read UNKNOWN. It exits non-zero at the first fixture
-# that does not hold, and when a fixture is missing or has no expected verdict line here.
+# fixture judges from another start, `<name>.from`. Each fixture is judged as c-production's run
+# line judges INFRA's, with its three consumers named (here project ACME's), and then the consumer
+# fixtures again with none named. Each verdict must match, and each verdict line must be its
+# fixture's own. An empty log must read UNKNOWN. It exits non-zero at the first fixture that does
+# not hold, and when a fixture is missing or has no expected verdict line here.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 fixtures="$here/testdata/trees-in-flight"
+named=legion-go-ACME-dispatch,legion-go-ACME-github,legion-go-ACME-wake
 
 declare -A reason=(
   [pass]='PASS: 1440 distinct minutes'
@@ -17,8 +20,8 @@ declare -A reason=(
   [wait-max]='FAIL: exclusive wait exceeds 5 seconds'
   [missing-minutes]='FAIL: fewer than 1380 distinct minutes'
   [missing-field]='FAIL: missing or invalid minute-line field'
-  [missing-consumer]='FAIL: a minute line lacks the github consumer'
-  [wake-absent]='FAIL: a minute line lacks the wake consumer'
+  [missing-consumer]='FAIL: a minute line lacks legion-go-ACME-github'
+  [wake-absent]='FAIL: a minute line lacks legion-go-ACME-wake'
   [wrong-type]='FAIL: missing or invalid minute-line field'
   [wrong-revision]='FAIL: wrong revision'
   [outside]='FAIL: minute outside range'
@@ -35,7 +38,8 @@ for name in "${!reason[@]}"; do
   from=2026-01-01T00:00:00Z
   [ ! -f "$fixtures/$name.from" ] || from=$(cat "$fixtures/$name.from")
   input=$(jq -n -L "$fixtures" -f "$fixtures/$name.jq")
-  output=$(printf '%s' "$input" | bash "$here/trees-in-flight-judge.sh" --revision fixture --from "$from" --to 2026-01-02T00:00:00Z 2>&1) && status=0 || status=$?
+  output=$(printf '%s' "$input" | bash "$here/trees-in-flight-judge.sh" --revision fixture --from "$from" --to 2026-01-02T00:00:00Z \
+    --consumers "$named" 2>&1) && status=0 || status=$?
   case "$expected:$status" in
     pass:0 | fail:1) ;;
     *) echo "FAIL $name: expected $expected, exit $status: $output" >&2; exit 1 ;;
@@ -49,10 +53,23 @@ for program in "$fixtures"/*.jq; do
   [ "$name" = day ] || [ -n "${reason[$name]+set}" ] || { echo "FAIL: fixture $name has no expected verdict line here" >&2; exit 1; }
 done
 
-# The expected consumers can be named: a day naming only two of three is refused.
+# With no consumers named, the judge expects a -dispatch, a -github and a -wake consumer.
+declare -A unnamed=(
+  [pass]='PASS: 1440 distinct minutes'
+  [missing-consumer]='FAIL: a minute line lacks the github consumer'
+  [wake-absent]='FAIL: a minute line lacks the wake consumer'
+)
+for name in "${!unnamed[@]}"; do
+  output=$(jq -n -L "$fixtures" -f "$fixtures/$name.jq" |
+    bash "$here/trees-in-flight-judge.sh" --revision fixture --from 2026-01-01T00:00:00Z --to 2026-01-02T00:00:00Z 2>&1) && status=0 || status=$?
+  [ "$output" = "${unnamed[$name]}" ] || { echo "FAIL $name with no consumers named: exit $status: $output" >&2; exit 1; }
+  echo "PASS $name with no consumers named: $output"
+done
+
+# A named consumer the lines never carry is refused: the passing day names three of four.
 output=$(jq -n -L "$fixtures" 'include "day"; day' |
   bash "$here/trees-in-flight-judge.sh" --revision fixture --from 2026-01-01T00:00:00Z --to 2026-01-02T00:00:00Z \
-    --consumers legion-go-ACME-dispatch,legion-go-ACME-github,legion-go-ACME-wake,legion-go-ACME-other 2>&1) && status=0 || status=$?
+    --consumers "$named,legion-go-ACME-other" 2>&1) && status=0 || status=$?
 [ "$status:$output" = '1:FAIL: a minute line lacks legion-go-ACME-other' ] || { echo "FAIL named consumers: exit $status: $output" >&2; exit 1; }
 echo "PASS named consumers: $output"
 

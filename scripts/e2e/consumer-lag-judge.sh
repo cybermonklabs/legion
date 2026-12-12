@@ -4,13 +4,16 @@
 #   consumer-lag-judge.sh --project P --from S --to E --started T
 # T is the daemon.startedAt of the first sample at or after S; it refuses a T before S. Of the
 # samples in [S, E), every readable one must be of project P, of that boot (its startedAt and boots),
-# and name P's Dispatch, GitHub and wake consumers, legion-go-<P>-dispatch, -github and -wake. In
-# every readable sample, each consumer entry the daemon read (not unavailable, and an age where
-# messages wait) must have an oldestAgeSeconds of at most 300. A sample the sampler could not read,
-# or in which a consumer reads unavailable or has a null oldestAgeSeconds while waiting is above 0,
-# does not count toward coverage: the counted samples must cover at least 1,380 distinct minutes.
-# stalled is not judged. An empty input is UNKNOWN. It prints one verdict line and exits 0 for PASS,
-# 1 otherwise.
+# and name P's Dispatch, GitHub and wake consumers, legion-go-<P>-dispatch, -github and -wake. A
+# consumer NATS does not find fails at once: its unavailable begins "read the consumer's info:" and
+# carries err_code=10014 (consumer not found) or err_code=10059 (stream not found) followed by a
+# character that is not a digit. In every readable sample, counted or not, each consumer entry that
+# reads an oldestAgeSeconds must have it at most 300. A sample the sampler could not read, or in
+# which a consumer reads unavailable or has a null oldestAgeSeconds while waiting is above 0, does
+# not count: a run of more than 5 minute buckets in a row with no counted sample fails, the spans
+# from S to the first counted sample and from the last one to E included, and the counted samples
+# must cover at least 1,380 distinct minutes. stalled is not judged. An empty input is UNKNOWN. It
+# prints one verdict line and exits 0 for PASS, 1 otherwise.
 set -euo pipefail
 project= from= to= started=
 while [ "$#" -gt 0 ]; do
@@ -53,7 +56,16 @@ result=$(jq -sr --argjson from_us "$from_us" --argjson to_us "$to_us" --arg star
   def counted: readable and all(.consumers[]; read_entry);
   def expected: ["dispatch", "github", "wake"] | map("legion-go-\($project)-\(.)");
   def lacking: . as $s | expected | map(select(. as $n | $s.consumers | any(.name == $n) | not)) | first;
-  def over: [.[] | select(readable) | .consumers[] | select(read_entry and (.oldestAgeSeconds // 0) > 300) | .name] | first;
+  # NATS found no such consumer or stream: the error code, not the free-text description.
+  def not_found: (.unavailable // "") | startswith("read the consumer'"'"'s info:") and test("err_code=(10014|10059)[^0-9]");
+  def missing: [.[] | select(readable) | .consumers[] | select(not_found) | .name] | first;
+  def over: [.[] | select(readable) | .consumers[] | select(.oldestAgeSeconds != null and .oldestAgeSeconds > 300) | .name] | first;
+  # The longest run of minute buckets of [S, E) with no counted sample, the two ends included:
+  # {length, start} where start is its first bucket.
+  def longest_gap: ([.[] | select(counted) | .minute] | unique) as $counted |
+    (($from_us / 60000000) | floor) as $first_bucket | ((($to_us - 1) / 60000000) | floor) as $last_bucket |
+    [$first_bucket - 1] + $counted + [$last_bucket + 1] |
+    [range(1; length) as $i | {length: (.[$i] - .[$i - 1] - 1), start: (.[$i - 1] + 1)}] | max_by(.length);
   if length == 0 then "UNKNOWN: no samples"
   elif any(.[]; valid | not) then "FAIL: invalid sample"
   else [.[] | (.at | micros) as $at | select($at >= $from_us and $at < $to_us) | . + {minute: (($at / 60000000) | floor)}] |
@@ -61,12 +73,13 @@ result=$(jq -sr --argjson from_us "$from_us" --argjson to_us "$to_us" --arg star
     else
       ([.[] | select(readable)] | first) as $first |
       ([.[] | select(readable and .project != $project) | .project] | first) as $other |
-      if $first == null then "FAIL: fewer than 1380 distinct minutes"
-      elif $other != null then "FAIL: a sample of another project: \($other)"
-      elif any(.[]; readable and (.startedAt != $started or .boots != $first.boots)) then "FAIL: a sample from another boot"
+      if $first != null and $other != null then "FAIL: a sample of another project: \($other)"
+      elif $first != null and any(.[]; readable and (.startedAt != $started or .boots != $first.boots)) then "FAIL: a sample from another boot"
       elif ([.[] | select(readable) | lacking | select(. != null)] | first) as $l | $l != null
         then "FAIL: a sample lacks \([.[] | select(readable) | lacking | select(. != null)] | first)"
+      elif missing != null then "FAIL: NATS did not find \(missing)"
       elif over != null then "FAIL: \(over)'"'"'s oldest message is over 300 s old"
+      elif longest_gap.length > 5 then "FAIL: \(longest_gap.length) minutes in a row with no counted sample, from \(longest_gap.start * 60 | todate)"
       elif ([.[] | select(counted) | .minute] | unique | length) < 1380 then "FAIL: fewer than 1380 distinct minutes"
       else "PASS: \([.[] | select(counted) | .minute] | unique | length) distinct minutes" end
     end

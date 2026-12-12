@@ -24,6 +24,14 @@ declare -A reason=(
   [duplicate-minutes]='FAIL: fewer than 1380 distinct minutes'
   [started-before]='FAIL: the boot started before --from'
   [empty]='UNKNOWN: no samples'
+  [not-found-one]='FAIL: NATS did not find legion-go-ACME-github'
+  [stream-not-found-one]='FAIL: NATS did not find legion-go-ACME-github'
+  [not-found-near-miss]='PASS: 1439 distinct minutes'
+  [not-found-last-60]='FAIL: NATS did not find legion-go-ACME-github'
+  [no-sample-last-60]='FAIL: 60 minutes in a row with no counted sample, from 2026-01-01T23:00:00Z'
+  [late-first-sample]='FAIL: 6 minutes in a row with no counted sample, from 2026-01-01T00:00:00Z'
+  [gap-6]='FAIL: 6 minutes in a row with no counted sample, from 2026-01-01T11:40:00Z'
+  [gap-5]='PASS: 1435 distinct minutes'
 )
 
 count=0
@@ -51,9 +59,12 @@ done
 
 # The sampler, against a stand-in `legion` that writes a diagnostic to stderr on every read and whose
 # second read fails: it writes a sample the judge reads (the diagnostic left out), then an unreadable
-# one that keeps the failure's stderr, then a sample again.
+# one that keeps the failure's stderr, then a sample again. The stand-in's boot starts now, and the
+# judge reads the samples over the 3 minutes from it, which no run rule can fail.
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
+export STANDIN_STARTED
+STANDIN_STARTED=$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)
 cat >"$scratch/legion" <<'STANDIN'
 #!/usr/bin/env bash
 test "$1 $2" = "state --json" || { echo "stand-in: unexpected arguments $*" >&2; exit 2; }
@@ -61,18 +72,18 @@ n=$(($(cat "$(dirname "$0")/reads" 2>/dev/null || echo 0) + 1))
 echo "$n" >"$(dirname "$0")/reads"
 echo 'legion: the TLS handshake took 4s' >&2
 test "$n" -ne 2 || { echo 'Get "http://127.0.0.1:1/legion/v1/state": connection refused' >&2; exit 1; }
-printf '%s\n' '{"daemon":{"project":"ACME","boots":3,"startedAt":"2026-01-01T00:00:00.123456789Z"},"consumers":[{"name":"legion-go-ACME-dispatch","waiting":0,"oldestAt":null,"oldestAgeSeconds":null,"lastHandledAt":null,"stalled":false},{"name":"legion-go-ACME-github","waiting":2,"oldestAt":"2026-01-01T00:00:01Z","oldestAgeSeconds":4,"lastHandledAt":null,"stalled":false},{"name":"legion-go-ACME-wake","waiting":0,"oldestAt":null,"oldestAgeSeconds":null,"lastHandledAt":null,"stalled":false,"unavailable":"consumer info: timeout"}]}'
+printf '%s\n' '{"daemon":{"project":"ACME","boots":3,"startedAt":"'"$STANDIN_STARTED"'"},"consumers":[{"name":"legion-go-ACME-dispatch","waiting":0,"oldestAt":null,"oldestAgeSeconds":null,"lastHandledAt":null,"stalled":false},{"name":"legion-go-ACME-github","waiting":2,"oldestAt":"2026-01-01T00:00:01Z","oldestAgeSeconds":4,"lastHandledAt":null,"stalled":false},{"name":"legion-go-ACME-wake","waiting":0,"oldestAt":null,"oldestAgeSeconds":null,"lastHandledAt":null,"stalled":false,"unavailable":"consumer info: timeout"}]}'
 STANDIN
 chmod +x "$scratch/legion"
 LEGION="$scratch/legion" bash "$here/consumer-lag-sample.sh" --until "$(date -u -d '+4 seconds' +%Y-%m-%dT%H:%M:%SZ)" --every 1 --out "$scratch/samples.jsonl"
 first=$(sed -n 1p "$scratch/samples.jsonl" | jq -c 'del(.at)')
-want='{"project":"ACME","startedAt":"2026-01-01T00:00:00.123456789Z","boots":3,"consumers":[{"name":"legion-go-ACME-dispatch","waiting":0,"oldestAgeSeconds":null,"stalled":false,"unavailable":null},{"name":"legion-go-ACME-github","waiting":2,"oldestAgeSeconds":4,"stalled":false,"unavailable":null},{"name":"legion-go-ACME-wake","waiting":0,"oldestAgeSeconds":null,"stalled":false,"unavailable":"consumer info: timeout"}]}'
+want='{"project":"ACME","startedAt":"'"$STANDIN_STARTED"'","boots":3,"consumers":[{"name":"legion-go-ACME-dispatch","waiting":0,"oldestAgeSeconds":null,"stalled":false,"unavailable":null},{"name":"legion-go-ACME-github","waiting":2,"oldestAgeSeconds":4,"stalled":false,"unavailable":null},{"name":"legion-go-ACME-wake","waiting":0,"oldestAgeSeconds":null,"stalled":false,"unavailable":"consumer info: timeout"}]}'
 test "$first" = "$want" || { echo "FAIL sampler: first sample $first, want $want" >&2; exit 1; }
 second=$(sed -n 2p "$scratch/samples.jsonl" | jq -r '.error')
 case "$second" in *'connection refused'*) ;; *) echo "FAIL sampler: second sample's error is $second" >&2; exit 1 ;; esac
 test "$(sed -n 3p "$scratch/samples.jsonl" | jq -r '.boots')" = 3 || { echo 'FAIL sampler: no third sample' >&2; exit 1; }
-output=$(bash "$here/consumer-lag-judge.sh" --project ACME --from 2026-01-01T00:00:00Z --to 2100-01-01T00:00:00Z \
-  --started 2026-01-01T00:00:00.123456789Z <"$scratch/samples.jsonl" 2>&1) && status=0 || status=$?
+output=$(bash "$here/consumer-lag-judge.sh" --project ACME --from "$STANDIN_STARTED" --to "$(date -u -d "$STANDIN_STARTED + 3 minutes" +%Y-%m-%dT%H:%M:%S.%NZ)" \
+  --started "$STANDIN_STARTED" <"$scratch/samples.jsonl" 2>&1) && status=0 || status=$?
 test "$status:$output" = '1:FAIL: fewer than 1380 distinct minutes' || { echo "FAIL sampler: the judge read its samples as: $output" >&2; exit 1; }
 echo "PASS sampler: $(wc -l <"$scratch/samples.jsonl") samples, the second unreadable; the judge reads them: $output"
 

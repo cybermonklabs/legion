@@ -268,10 +268,10 @@ A reading of `state-consumers.jsonl` whose state route answered other than 200 h
 ## Production minute-line judge
 
 Pipe the JSON array returned by `gcloud logging read --format=json` for the daemon's minute lines into
-`bash scripts/e2e/trees-in-flight-judge.sh --revision <revision> --from <start> --to <end>`.
+`bash scripts/e2e/trees-in-flight-judge.sh --revision <revision> --from <start> --to <end> --consumers legion-go-INFRA-dispatch,legion-go-INFRA-github,legion-go-INFRA-wake`.
 A line whose minute ends at or before `<start>` is refused; the minute the daemon booted in, which
 starts before `<start>`, is allowed. A line whose minute starts at or after `<end>` is refused.
-Each line must name each consumer: those `--consumers a,b,c` names, else a name ending in
+Each line must name each `--consumers` name; with none given, it must name one ending in
 `-dispatch`, `-github` and `-wake`. An empty log is `UNKNOWN` and exits nonzero. Run
 `bash scripts/e2e/trees-in-flight-judge-fixtures.sh` to exercise the passing day and fault cases.
 
@@ -286,12 +286,15 @@ which appends one line a minute with `legion state --json`'s `daemon.project`, `
 standard error goes into `error` when the read fails. Judge it with
 `bash scripts/e2e/consumer-lag-judge.sh --project <project> --from <start> --to <end> --started <the first sample's startedAt> < <file>`.
 It refuses a `--started` before `<start>`, a sample of another project or another boot, and a sample
-that lacks `legion-go-<project>-dispatch`, `-github` or `-wake`. In every readable sample, each
-consumer entry the daemon read (not `unavailable`, and with an age wherever messages wait) must have
-an `oldestAgeSeconds` of at most 300, even when another consumer's read in the same sample failed.
-A failed read, and a sample in which a consumer reads `unavailable` or has a null
-`oldestAgeSeconds` while messages wait, does not count toward coverage: the counted samples must
-cover at least 1,380 distinct minutes. Run
+that lacks `legion-go-<project>-dispatch`, `-github` or `-wake`. A consumer NATS does not find fails
+at once: its `unavailable` begins `read the consumer's info:` and carries `err_code=10014` (consumer
+not found) or `err_code=10059` (stream not found) followed by a character that is not a digit; the
+judge matches the code, not the description. In every readable sample, counted or not, each
+consumer entry that reads an `oldestAgeSeconds` must have it at most 300. A failed read, and a
+sample in which a consumer reads `unavailable` or has a null `oldestAgeSeconds` while messages
+wait, does not count: more than 5 minute buckets in a row with no counted sample fail, the spans
+from `<start>` to the first counted sample and from the last one to `<end>` included, and the
+counted samples must cover at least 1,380 distinct minutes. Run
 `bash scripts/e2e/consumer-lag-judge-fixtures.sh` to exercise its fixtures and the sampler.
 
 ## Hot-tree controls
