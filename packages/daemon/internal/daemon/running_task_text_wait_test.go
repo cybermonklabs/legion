@@ -45,6 +45,10 @@ func mergedDuringTheWait(parent, child string, number int) string {
 	return fmt.Sprintf(" %s%s (pull request %s#%d).", mergedOpening(parent), child, liveRepo, number)
 }
 
+// noOpenPullRequest is what the outbox adds to an owner-step it delivers once the issue has no
+// open pull request left (ownerStepCurrentPulls): A's own pull request and its child's both merged.
+const noOpenPullRequest = " Current Pull request: none."
+
 // holdsTextThen fails the test unless task ends with want as the text of its owner's part, between
 // two fence lines of three backticks (workflow's ownersText for a text that holds no backtick),
 // then the line then after the closing fence and nothing more, and holds no was.
@@ -277,17 +281,18 @@ func (r *ownerStepsRig) waitsForTheSlot(holder, after string) {
 // acceptingWaitsAfterItsMerge walks the walk's issue A, a root whose owner's task a runs
 // `implementer acceptance:owner` with the text one, to awaiting_children holding accepting after
 // its own pull request merged: its implementer completes, A enters accepting, and its owner, A's
-// architect, is told the step once, with one; a Dispatch child released under A moves A to
-// awaiting_children holding accepting, on the task of the acceptance; A's own pull request merges
-// and is recorded merged; and the owner gives version 2, whose one change is the text two. It
-// answers the plan's artifact and the child's key.
+// architect, is told the step once, with one, then the line that names A's open pull request at
+// the head the implementer passed (workflow.AcceptancePart); a Dispatch child released under A
+// moves A to awaiting_children holding accepting, on the task of the acceptance; A's own pull
+// request merges and is recorded merged; and the owner gives version 2, whose one change is the
+// text two. It answers the plan's artifact and the child's key.
 func (r *ownerStepsRig) acceptingWaitsAfterItsMerge(one, two string) (plan, child string) {
 	t := r.t
 	t.Helper()
 	plan = r.startsImplementing("implementer acceptance:owner", one)
 	r.runStep("implementer", answerPass, phase.Accepting)
 	first := r.waitArchitectNotices(r.key, string(record.OwnerStepNotice), 1)
-	holdsTextThen(t, "first owner-step", first[0].Payload, one, "", two)
+	holdsTextThen(t, "first owner-step", first[0].Payload, one, fmt.Sprintf(" Pull request: %s#%d at %s.", liveRepo, r.number, stepRecordsHead), two)
 
 	child = r.childHoldsTheRoot()
 	r.github.merged(r.number)
@@ -324,8 +329,8 @@ func (r *ownerStepsRig) ownerStepsAfter(told int, was string) []listenerPublish 
 // (acceptingWaitsAfterItsMerge). The child's pull request opens and merges and a person sets the
 // child done. A goes back to accepting, and the first owner-step notice published to the owner's
 // role topic after version 2 is taken, the return's, holds "Text two" in its owner's part, followed
-// by the sentence that names the child that merged with its pull request, and no owner-step
-// published after version 2 holds "Text one".
+// by the sentence that names the child that merged with its pull request and the line that says no
+// pull request is open, and no owner-step published after version 2 holds "Text one".
 func TestTheOwnersAcceptanceAfterAMergeDuringTheWaitTellsTheLaterText(t *testing.T) {
 	t.Parallel()
 	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
@@ -338,7 +343,7 @@ func TestTheOwnersAcceptanceAfterAMergeDuringTheWaitTellsTheLaterText(t *testing
 	r.personSetsChildDone(child)
 	r.waitPhase(phase.Accepting)
 	after := r.ownerStepsAfter(told, one)
-	holdsTextThen(t, "returned owner-step", after[0].Payload, two, mergedDuringTheWait(r.key, child, number), one)
+	holdsTextThen(t, "returned owner-step", after[0].Payload, two, mergedDuringTheWait(r.key, child, number)+noOpenPullRequest, one)
 }
 
 // A version given after the return and before the publish of the owner-step. Issue A waits in
@@ -349,8 +354,9 @@ func TestTheOwnersAcceptanceAfterAMergeDuringTheWaitTellsTheLaterText(t *testing
 // 3, "Text three", and a later publish the topic still refuses holds "Text three": the row is
 // leased to one attempt at a time, so every attempt after that one reads version 3. Then the topic
 // takes publishes again: the owner-step the outbox publishes on its retry holds "Text three", then
-// the sentence that names the child that merged, and neither earlier text. A notice that took its
-// text when the return queued it, rather than at its publish, goes out with "Text two".
+// the sentence that names the child that merged and the line that says no pull request is open, and
+// neither earlier text. A notice that took its text when the return queued it, rather than at its
+// publish, goes out with "Text two".
 func TestAVersionBetweenTheReturnAndThePublishReachesTheOwnerStep(t *testing.T) {
 	t.Parallel()
 	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
@@ -370,7 +376,7 @@ func TestAVersionBetweenTheReturnAndThePublishReachesTheOwnerStep(t *testing.T) 
 		tried = r.notices.refusedOn(topic)[refused:]
 		return len(tried) > 0
 	})
-	merged := mergedDuringTheWait(r.key, child, number)
+	merged := mergedDuringTheWait(r.key, child, number) + noOpenPullRequest
 	_, reason := decodeNotice(t, tried[0].Payload)
 	holdsTextThen(t, "refused owner-step", reason, two, merged, one)
 
