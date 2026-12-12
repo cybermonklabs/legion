@@ -75,8 +75,9 @@ jobs:
     # The unit step's -timeout must fire before the runner cancels the job, so a hung test prints
     # the dump that names it: about 2 minutes of setup, then the unit step's own timeout-minutes of
     # 30 (its comment below says why 30), then the connections report's own 1, and the CPU
-    # record's 3 (its start's 1 and its report's 2), then the round-trip probe's 7 (5+2), within 45.
-    timeout-minutes: 45
+    # record's 3 (its start's 1 and its report's 2), then the round-trip probe's 7 (5+2), within 45;
+    # leg 2 adds its PostgreSQL 18 server install's own 5, within 48.
+    timeout-minutes: ${{ matrix.leg == 2 && 48 || 45 }}
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
@@ -114,7 +115,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: ${{ matrix.leg == 2 && 48 || 45 }} # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       # The runner VM is discarded after the job, so testcontainers' Ryuk reaper has nothing to
@@ -151,6 +152,14 @@ jobs:
           base=$(../../.github/scripts/edited-migrations-base.sh)
           echo "base=$base" >> "$GITHUB_OUTPUT"
         working-directory: packages/envoy
+      # Leg 2's storetest starts Postgres servers of its own from a native initdb and postgres of 17
+      # or later, and the runner's own are 16.
+      # why: .github/ci-notes/ci-job-envoy-go.md#why-leg-2-installs-the-postgresql-18-server-programs
+      - name: Install the PostgreSQL 18 server programs (storetest's own servers)
+        if: matrix.leg == 2
+        # The key's fetch, the index update and the install.
+        timeout-minutes: 5
+        run: .github/scripts/install-postgres-18-server.sh
       # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
       - name: Record the runner's facts and start its CPU sample
         continue-on-error: true

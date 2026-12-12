@@ -800,10 +800,14 @@ job_steps_test(
         "//.github/scripts:go-cpu-exec.py",
         "//.github/scripts:go_build_tags.py",
         "//.github/scripts:go_legs.py",
+        "//.github/scripts:install-postgres-18-server.sh",
         "//.github/scripts:postgres-roundtrips.sh",
         "//.github/scripts:postgres-service-address.sh",
         "//:go_work",
         "//:native_go_legs",
+        # Leg 2's PostgreSQL 18 server step (.github/scripts/install-postgres-18-server.sh) reads
+        # ARG PGDG_KEY_SHA256 from it.
+        "//packages/daemon:docker/worker.Dockerfile",
         "//packages/envoy:go.mod",
         # backend-count.sh counts a store for each non-test Go file of the registry, by its name
         # and whatever its build constraint (packages/envoy/scripts/backend-count.sh).

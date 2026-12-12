@@ -91,6 +91,36 @@ The matrix's `include` gives leg 2 alone `comparison.postgres`, and the service'
 The include names leg 2's existing combination, so it adds no job, and `strategy.job-total`, which the unit step hands `.github/scripts/go_legs.py`, stays 5.
 The flag is a matrix object rather than `matrix.leg == 2` because `.github/scripts/check-ci-images.sh` reads a conditional service image only in the form `${{ matrix.<name>.<flag> && '<image>' || '' }}` ([the tree-mode image check](ci.md#what-the-ci-images-job-copies-and-why-the-order-is-the-point)).
 
+## Why leg 2 installs the PostgreSQL 18 server programs
+
+`.github/go-legs.yaml` puts `internal/cipher/store/storetest` in leg 2.
+Its native tests run on Postgres servers of their own (`ownServer`).
+`TestAnInvalidTemplateIsMadeAgain` mutates `pg_database` to invalidate a template, so it must not share a server with another test process that uses that template.
+`TestTheTemplateLockIsTheServersWhateverDatabaseTheURLNames` and `TestABuilderBehindAHeldTemplateLockGivesUpNamingIt` hold the server's template lock, which every broker test binary on a shared server takes to build its template.
+The test process makes that server's data directory with `initdb` and starts and stops the server with `postgres`, native programs on the runner.
+The job's services cannot stand in: each is a container that the runner starts before the first step, apart from the test process, with `postgres` shared by every test of the leg and `hot-reads-postgres` held for the comparison test alone ([above](#why-leg-2-starts-a-second-postgres-service)).
+
+The programs must be of PostgreSQL 17 or later, the supported floor: the migrations' index builds pin `transaction_timeout`, which PostgreSQL 17 added (`packages/envoy/internal/pgmigrate/lock.go#indexBuildSettings`).
+The runner image's own server programs are PostgreSQL 16, and Ubuntu noble carries no later major.
+So “Install the PostgreSQL 18 server programs (storetest's own servers)” runs .github/scripts/install-postgres-18-server.sh.
+That script installs PostgreSQL 18, the major of the services' image, from apt.postgresql.org; the floor stays 17, and a machine with 17 alone runs the tests too.
+
+`packages/envoy/internal/cipher/store/storetest/ownserver_test.go#serverPrograms` takes the first directory whose `initdb` and `postgres` both run and print one major of 17 or later: the directory of the `initdb` on the PATH, then the one `pg_config --bindir` names, then each `/usr/lib/postgresql/<major>/bin`, newest first.
+An older PATH or `pg_config` hides no installed pair, so the step sets no PATH and writes no `GITHUB_ENV` or `GITHUB_PATH` line.
+It never takes an `initdb` and a `postgres` of two majors or from two directories, since a `postgres` serves only a data directory that an `initdb` of its own major made.
+Where no directory gives such a pair, `ownServer` fails each of the three tests on GitHub Actions, naming each pair tried, and skips them elsewhere; an `initdb` that fails fails them everywhere, with what it wrote.
+The tests install nothing.
+
+The script holds apt.postgresql.org's signing key to the SHA-256 that `packages/daemon/docker/worker.Dockerfile#ARG PGDG_KEY_SHA256` pins before apt reads one index the key signs, as daemon-go-race-rest's PostgreSQL step and envoy-go-race-api's client step do.
+It sets `create_main_cluster = false` before the install, so apt creates and starts no cluster, which could take a port the job's services publish.
+It installs `postgresql-18` with no recommended package and builds no extension: the three tests create none.
+It ends by checking that the `initdb` and the `postgres` in `/usr/lib/postgresql/18/bin` each print 18.
+
+The step runs in leg 2 alone, before the job's CPU record and round-trip probe start, so neither measures it.
+Its own 5-minute bound holds the key's fetch, the index update and the install.
+The job's `timeout-minutes` and `JOB_TIMEOUT_MINUTES` are one expression, 48 in leg 2 and 45 in the other legs: the sum written above `timeout-minutes` adds that bound for leg 2 alone.
+Leg 2's 3 more minutes give no test more time: the unit step's 30 minutes and its package `--timeout` of 20m are unchanged, so a hung test still prints the dump that names it before the runner cancels the job.
+
 ## Why the unit leg samples its Postgres connections
 
 “Unit test envoy Go package” runs each leg's packages in one native `go test`, with several test binaries using the same Postgres service at once.
