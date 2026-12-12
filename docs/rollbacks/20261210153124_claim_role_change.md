@@ -11,7 +11,11 @@ A session the claim keeps can hold in its transcript a GitHub token of the earli
 
 The release before this one names each column of `claims` it reads and writes, so it neither reads nor writes `role_change`, and every row it inserts takes null.
 A daemon of this release reads and writes the column with every claim, so it fails every read and write of a claim once the way back has dropped it: every daemon on the database rolls back together.
-This release also records in `claims.session_run` the role and the backend each session last ran as, under the keys `role` and `backend`: the release before decodes `session_run` with plain `json.Unmarshal`, so it ignores both keys and drops them at its next write of the claim, and a session recorded before the roll-forward resumes as before until its next launch records them again.
+This release also records in `claims.session_run` the role and the backend each session last ran as, under the keys `role` and `backend`: the release before decodes `session_run` with plain `json.Unmarshal`, so it ignores both keys and drops them at its next write of the claim.
+A session whose run names neither, as every session the release before recorded, is judged at its next launch on what that release's record shows, and that launch records both again.
+Its backend is the one its session file shows: Claude Code for a file of the shape Claude Code writes its transcripts in, `<CLAUDE_CONFIG_DIR>/projects/<cwd>/<session>.jsonl`, and Oh My Pi for any other file.
+Its role is the role its claim held before the first role change this release made that the agent has not yet been told of, and otherwise the role the claim holds, since the release before never changes a claim's role.
+So the roll-forward starts a session fresh only where its launch runs on another backend than that session ran on, or on Claude Code as another role than it ran as.
 
 This release also writes a new key of a supervise start, `refusedPod`, the uid of the issue pod whose refusal of a claim's launch queued the start: a pod whose launcher of the claim's slot was built before the credential wait or before role-init by the start's role refused a launch that would start the slot as another App or another role.
 An earlier release refuses a queued row that carries it.
@@ -20,3 +24,4 @@ At the rollback, with every project's daemon on that database stopped and before
 It ships with the release that stores step runs, so run it where [the release rollback order](20261207052831_step_runs.md#release-rollback-order) places it, in the reverse of the store's recorded application order, only where recorded and absent from the destination release.
 The way back leaves `claims.role` unchanged.
 What the way back costs is each record not yet told: the agent of a claim that took another role before the rollback is not told after the roll-forward that the tokens of its earlier role are no longer its to use.
+The record of the change goes with the column too, so where the release before has written such a claim since, its session reads after the roll-forward as one that ran as the role the claim holds, and a launch on Claude Code resumes it rather than start a fresh session.

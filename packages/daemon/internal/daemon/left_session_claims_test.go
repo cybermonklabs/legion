@@ -550,6 +550,13 @@ func (r *leftRig) bringUp(token claim.Token, session string) {
 // leftSessionFile is the transcript an agent of these tests records for session.
 func leftSessionFile(session string) string { return "/tmp/" + session + ".jsonl" }
 
+// leftClaudeTranscript is a transcript Claude Code writes in an issue pod,
+// `<CLAUDE_CONFIG_DIR>/projects/<cwd>/<session>.jsonl`, named for a session id Claude Code chose
+// (internal/claudebridge/testdata/api-error-529.jsonl). A seeded Claude Code claim records it: a
+// launch reads the backend of a session whose run names none off its file's shape (supervise's
+// sessionBackend), and reads any other file as an Oh My Pi session.
+const leftClaudeTranscript = "/legion/scratch/state/implementer/claude/projects/-legion-workspaces-acme-widgets/c5bf6f0d-3134-4b64-b262-04fbf21a87de.jsonl"
+
 // takeTask is the agent of token's claim working the task it has been given through its turn and
 // its prompt's result; it does nothing for a claim that holds no task.
 func (r *leftRig) takeTask(token claim.Token) {
@@ -1560,8 +1567,10 @@ var leftPaths = []leftPath{
 		r.specs.claude[token], r.specs.rebuilt[token] = true, true
 		r.specs.mu.Unlock()
 		// The claim's launch recorded no profile, which reads as legacy, and this launch runs rebuilt.
+		// Its run names no backend either, and its file is a Claude Code transcript, so the launch
+		// reads the session as Claude Code's and judges its profile.
 		r.seedClaim(supervise.Claim{Token: token, Project: "legion", Tree: leftRoot, Issue: leftRoot, Role: claim.RoleImplementer,
-			State: supervise.StateQueued, Session: "ses-profile", SessionFile: leftSessionFile("ses-profile")})
+			State: supervise.StateQueued, Session: "ses-profile", SessionFile: leftClaudeTranscript})
 		r.dispatch.takes(leftRoot, "ses-profile")
 		r.must(token, supervise.RequestSpawn{Claim: token})
 		return token, "ses-profile"

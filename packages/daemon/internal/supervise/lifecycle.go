@@ -637,9 +637,12 @@ var ErrRunsAProcess = errors.New("the claim still runs a process")
 // resumes it, and that session can hold a GitHub token of the earlier role that the agent printed:
 // the claim records the change (RoleChange), unless one it has not told yet stands, and the first
 // prompt its agent takes says such a token is no longer its to use (roleChangedTask). A Claude Code
-// launch as another role than the session's run records (SessionRun.Role), or a launch on another
-// backend than it records, forgets the session and spawns a fresh agent instead (start,
-// SessionLossRoleChanged, SessionLossBackendChanged); an Oh My Pi launch resumes it as the new role.
+// launch as another role than the session ran as — the role its run records (SessionRun.Role),
+// else, for a session the release before recorded, the role its claim held then
+// (Claim.sessionRole) — or a launch on another backend than the session ran on
+// (Claim.sessionBackend), forgets the session and spawns a fresh agent instead (start,
+// SessionLossRoleChanged, SessionLossBackendChanged); an Oh My Pi launch resumes it as the new
+// role.
 //
 // The start read the step, the look or the retro from the record before this lock, so it asks
 // with its standing (Standing), judged here under the lock: a step its issue has left since, by a
