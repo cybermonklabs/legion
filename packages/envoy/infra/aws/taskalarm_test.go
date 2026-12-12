@@ -72,6 +72,8 @@ func TestRunningTaskAlarmDescriptionNamesDispatchService(t *testing.T) {
 	run := runRunningTask(t, "dispatch")
 	description := inputsOf(t, run.children, run.alarm)["alarmDescription"].(string)
 	require.Contains(t, description, "dispatch-service")
+	require.Contains(t, description, "about 6 minutes after the last task stops")
+	require.Contains(t, description, "after the task has already resumed")
 }
 
 // If the expression itself reports no data, the alarm treats it as breaching.

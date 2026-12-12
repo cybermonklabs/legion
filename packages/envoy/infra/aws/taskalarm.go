@@ -42,7 +42,7 @@ func clusterNameOf(arn string) string {
 // runningTaskAlarmDescription is the alarm's description for what, the service's one task, whose
 // logs are in logGroup.
 func runningTaskAlarmDescription(what, logGroup string) string {
-	return what + " has run no task for at least 3 minutes: FILL treats missing ECS CPU samples as zero. " +
-		"A deployment stops the one task before it starts the next, so this alarm waits that out. " +
+	return what + " ran no task: FILL treats missing ECS CPU samples as zero. " +
+		"In a sandbox this paged about 6 minutes after the last task stops, sometimes after the task has already resumed; an OK action follows when metrics return. " +
 		"Read the service events and the stopped task's stoppedReason, then " + logGroup + "."
 }

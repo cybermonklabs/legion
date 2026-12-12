@@ -3614,12 +3614,17 @@ An existing topic is updated in place and keeps its subscriptions.
 On a tailnet, Dispatch (with `startService`) and the broker register `<N>-no-running-task`. It
 evaluates `FILL(m1, 0)` over the service's one-minute `AWS/ECS` `CPUUtilization` sample count:
 missing minutes are zeros, and three consecutive values below one trigger the alarm. Missing
-expression data also counts as breaching. It pages and clears on the alarm topic. The metric is
-free and the alarm costs $0.10 a month. A planned stop of Dispatch, such as a restore, also pages
-if it lasts longer than the window. Before the stop, set `runningTaskAlarm: false` and apply, or
-disable the alarm's actions; restore the setting or actions after the service resumes. Behind a
-load balancer `no-healthy-targets` watches the task instead; NATS makes no alarm topic and has no
-such alarm.
+expression data also counts as breaching. It pages and clears on the alarm topic. In the sandbox,
+two stops paged about six minutes after the last task stopped. A shorter outage paged after the task
+had resumed and cleared a minute later, so a page can describe an outage that has already ended.
+On a fresh stack, the alarm can page on missing samples from before the service started, then clear
+once its metrics arrive; waiting for the service to reach steady state before creating the alarm did
+not prevent that page in the sandbox. The metric is free and the alarm costs $0.10 a month.
+
+A planned stop of Dispatch, such as a restore, can also page. Before the stop, set
+`runningTaskAlarm: false` and apply, or disable the alarm's actions; restore the setting or actions
+after the service resumes. Behind a load balancer `no-healthy-targets` watches the task instead;
+NATS makes no alarm topic and has no such alarm.
 
 For a listener on the NATS service's network, give `clients` the groups of the listener's callers,
 including the load balancer's group when it has one, or name their CIDRs in `ingressCidrBlocks`.
