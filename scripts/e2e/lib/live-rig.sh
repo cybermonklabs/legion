@@ -230,6 +230,12 @@ live_rig_cleanup() {
     "$proof_label e2e: FAIL at $check after $((SECONDS - started))s (evidence: $evidence)"
 }
 
+live_rig_prepare_driver() {
+  local driver=$1
+  cp "$LIVE_RIG_PREBUILT/driver" "$driver" || fail "could not take the prebuilt driver"
+  chmod 0755 "$driver" || fail "could not make the prebuilt driver executable"
+}
+
 live_rig_proof() {
   local slug=$2 pattern=$3 expect=${5:-pass} wanted=${6:-either} test_name nats_bin choice
   local base model_id key_from name repo listener_from grants_from build_info changed missing leftovers removed
