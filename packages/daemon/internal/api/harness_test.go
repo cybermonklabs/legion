@@ -255,6 +255,7 @@ type harness struct {
 	conns      *fake.Conns
 	tokens     *BootTokens
 	supervisor *testSupervisor
+	decisions  *RouteDecisions
 	handler    http.Handler
 	// rankHandlers is the server's handler chain used to answer rank asks after a request.
 	rankHandlers []intake.Handler
@@ -372,6 +373,7 @@ func newHarnessIn(t *testing.T, relaunchable bool, deployment plan.Deployment) *
 	serverLog := &lockedLog{}
 	h := &harness{
 		t: t, ctx: ctx, store: st, runtime: rt, conns: conns, tokens: tokens, supervisor: sup,
+		decisions:          NewRouteDecisions(),
 		readied:            readied,
 		reported:           reported,
 		reportedContextErr: reportedContextErr,
@@ -385,6 +387,7 @@ func newHarnessIn(t *testing.T, relaunchable bool, deployment plan.Deployment) *
 		Supervisor: sup, BootTokens: tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: st,
 		Log:  slog.New(slog.NewTextHandler(serverLog, nil)),
 		Pool: st.Pool(), Record: record.NewStore(), Releaser: rt, Trees: st, ReleaseRecords: st, ClaimActivity: st,
+		Decisions:          h.decisions,
 		PluginRelaunchable: relaunchable, Deployment: deployment,
 		ClaimReady:      func(c supervise.Claim) { *readied = append(*readied, c) },
 		PromptAgents:    testPromptAgents,

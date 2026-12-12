@@ -99,7 +99,8 @@ func (h *pauseHarness) pauseOptions(svc PauseService) Options {
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject,
 		OperatorToken: testOperatorToken, Controller: h.store, Grants: credential.New(nil), Log: quiet,
 		Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store,
-		Handlers: []intake.Handler{&factRecorder{}}, Dispatch: h.statuses, Pause: svc,
+		Decisions: h.decisions,
+		Handlers:  []intake.Handler{&factRecorder{}}, Dispatch: h.statuses, Pause: svc,
 	}
 }
 

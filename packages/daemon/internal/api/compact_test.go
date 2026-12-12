@@ -34,7 +34,8 @@ func compactHarnessLogging(t *testing.T, backend func(claim.Role) runtime.Backen
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: h.store,
 		Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store,
-		Handlers: []intake.Handler{&phaseRestarter{}}, Backend: byRole(backend), Log: log,
+		Decisions: h.decisions,
+		Handlers:  []intake.Handler{&phaseRestarter{}}, Backend: byRole(backend), Log: log,
 	}).Handler
 	return h
 }

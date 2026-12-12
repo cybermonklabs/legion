@@ -1233,7 +1233,7 @@ func routeServer(h *harness) *server {
 		project:    testProject,
 		stopping:   context.Background(),
 		drained:    context.Background(),
-		decisions:  NewRouteDecisions(),
+		decisions:  h.decisions,
 	}
 }
 
