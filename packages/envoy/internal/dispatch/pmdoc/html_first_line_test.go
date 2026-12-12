@@ -730,6 +730,33 @@ func TestEachWriterKeepsABlockThatOpensWithHTML(t *testing.T) {
 	}
 }
 
+func TestGoKeepsUnclosedFirstLineHTMLBeforeAHardBreakInAFootnote(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, value string }{
+		{"pre followed by a form feed and text", "<PRE\fx"},
+		{"style followed by a form feed", "<style\f"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			container := htmlFirstLineContainerOf(t, "a footnote definition before a list and another paragraph",
+				"Text[^z].\n\n[^z]: PHX\n\n    - Bravo\n    - Charlie\n\n    After\n")
+			tree := cloneNode(container.tree)
+			nodeAtPath(tree, container.path).Children = []*Node{
+				htmlFirstLineNode(row.value),
+				{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}},
+				{Type: "text", Text: "next"},
+			}
+			want := cloneNode(tree)
+			nodeAtPath(want, container.path).Children[0] = &Node{Type: "text", Text: row.value}
+			written, err := Render(tree)
+			if err != nil {
+				t.Fatalf("Render: %v", err)
+			}
+			checkHTMLFirstLineGoWriting(t, row.name, written, want, false, htmlFirstLineVerdict{Displays: [2]bool{true, true}})
+		})
+	}
+}
+
 // htmlFirstLineProbeWriting is what a writer's writing of a probe judges the rows in the same
 // container before the same follower by: what the writer writes after the probe's text on its line
 // (htmlFirstLineRest), and the verdict on the writing (htmlFirstLineVerdict), which each row's

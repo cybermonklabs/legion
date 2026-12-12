@@ -310,6 +310,165 @@ describe("the directive-like line escape", () => {
   });
 });
 
+describe("the first-write repair witnesses", () => {
+  const text = (value: string): DocumentJSON => ({ type: "text", text: value });
+  const html = (value: string): DocumentJSON => ({ type: "html", attrs: { value } });
+  const hardBreak: DocumentJSON = { type: "hardbreak" };
+  const after: DocumentJSON = { type: "paragraph", content: [text("After")] };
+  const blocks: readonly DocumentJSON[] = [
+    { type: "paragraph" },
+    { type: "heading", attrs: { level: 1 } },
+    { type: "heading", attrs: { level: 2 } },
+  ];
+
+  for (const value of ["<script\f>", "<PRE\fx", "<style\f"]) {
+    test(`both writers substitute the form-feed raw start ${JSON.stringify(value)} without changing the block or later paragraph`, async () => {
+      const engine = await createHeadlessProof({ blockSchema: serverBlockSchema });
+      const got: unknown[] = [];
+      const want: unknown[] = [];
+      await withMarksEditor(
+        "",
+        ({ handle }) => {
+          for (const writer of [headlessWriter(engine), liveWriter(handle)]) {
+            for (const block of blocks) {
+              const tree: DocumentJSON = {
+                type: "doc",
+                content: [
+                  { ...block, content: [html(value), text(" tail"), hardBreak, text("next")] },
+                  after,
+                ],
+              };
+              const expected: DocumentJSON = {
+                type: "doc",
+                content: [
+                  { ...block, content: [text(`${value} tail`), hardBreak, text("next")] },
+                  after,
+                ],
+              };
+              const written = writer.write(tree);
+              // The engine reads these lines as text either way: only the escaped `<` keeps
+              // Goldmark, whose `\s` takes a form feed, from opening a raw-text block there.
+              got.push([
+                writer.name,
+                block,
+                written.split("\n", 1)[0],
+                shown(engineRead(engine, written)),
+              ]);
+              want.push([writer.name, block, `\\${value} tail\\`, treeJSON(engine, expected)]);
+            }
+          }
+        },
+        EDITOR_OPTIONS
+      );
+      expect(got).toEqual(want);
+    });
+  }
+
+  // A tag of kind 7 opens a block only with nothing but spaces or tabs after it on its line, so
+  // `</kbd>` with its trailing space or tab is in R1 alone.
+  const substitutions: readonly (readonly [string, readonly string[]])[] = [
+    [
+      "<div> ",
+      [
+        "alone",
+        "before strong text",
+        "before linked text",
+        "before inline code",
+        "before a hard break and next",
+        "before the html node <i>",
+      ],
+    ],
+    ["</kbd> ", ["alone"]],
+    ["</kbd>\t", ["alone"]],
+  ];
+
+  for (const [value, followerNames] of substitutions) {
+    test(`both writers substitute whitespace-ending HTML ${JSON.stringify(value)} and keep its followers and sublist separate`, async () => {
+      const engine = await createHeadlessProof({ blockSchema: serverBlockSchema });
+      const witnesses = { ...grid, values: [{ html: value, class: "composite" as const }] };
+      const row: GridRow = {
+        value: 0,
+        container: grid.containers.findIndex(
+          ({ name }) => name === "in a bullet item before its sublist and a sibling"
+        ),
+        markdown: [],
+      };
+      const got: unknown[] = [];
+      const want: unknown[] = [];
+      await withMarksEditor(
+        "",
+        ({ handle }) => {
+          for (const writer of [headlessWriter(engine), liveWriter(handle)]) {
+            for (const name of followerNames) {
+              const follower = grid.followers.findIndex((candidate) => candidate.name === name);
+              const written = writer.write(rowTree(witnesses, row, follower));
+              got.push([writer.name, name, shown(engineRead(engine, written))]);
+              want.push([
+                writer.name,
+                name,
+                treeJSON(engine, wantTree(witnesses, row, follower, true)),
+              ]);
+            }
+          }
+        },
+        EDITOR_OPTIONS
+      );
+      expect(got).toEqual(want);
+    });
+  }
+
+  for (const ending of [" ", "\t"]) {
+    test(`both writers keep every character of a ${JSON.stringify(ending)}-ending follower in a block opening with preserved HTML`, async () => {
+      const engine = await createHeadlessProof({ blockSchema: serverBlockSchema });
+      const got: unknown[] = [];
+      const want: unknown[] = [];
+      await withMarksEditor(
+        "",
+        ({ handle }) => {
+          for (const writer of [headlessWriter(engine), liveWriter(handle)]) {
+            for (const block of blocks) {
+              const content = [
+                html("<div>"),
+                ...(block.type === "heading" ? [hardBreak] : []),
+                text(`${block.type === "heading" ? "tail" : " tail"}${ending}`),
+              ];
+              const tree: DocumentJSON = {
+                type: "doc",
+                content: [{ ...block, content }, after],
+              };
+              const written = writer.write(tree);
+              got.push([writer.name, block, shown(engineRead(engine, written))]);
+              want.push([writer.name, block, treeJSON(engine, tree)]);
+            }
+          }
+        },
+        EDITOR_OPTIONS
+      );
+      expect(got).toEqual(want);
+    });
+  }
+
+  test("the live writer keeps ordinary text-first space and tab bytes unchanged", async () => {
+    const got: string[] = [];
+    await withMarksEditor(
+      "",
+      ({ handle }) => {
+        const writer = liveWriter(handle);
+        for (const ending of [" ", "\t"]) {
+          got.push(
+            writer.write({
+              type: "doc",
+              content: [{ type: "paragraph", content: [text(`Q tail${ending}`)] }, after],
+            })
+          );
+        }
+      },
+      EDITOR_OPTIONS
+    );
+    expect(got).toEqual(["Q tail \n\nAfter\n", "Q tail\t\n\nAfter\n"]);
+  });
+});
+
 /** The tree after the second Enter and both writers' writing of it, for the browser golden. */
 let secondEnter: BrowserGrid["enter"]["second"];
 
