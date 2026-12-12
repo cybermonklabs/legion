@@ -259,7 +259,7 @@ func (m *Meter) MeasureWriteTwice(ctx context.Context, statement *Statement, for
 		return result, fmt.Errorf("measure the second write: %w", err)
 	}
 	if os.Getenv("LEGION_WAKE_IO_DIAG") == "1" {
-		if err := m.ioProbe(ctx, pool, statement, form); err != nil {
+		if err := m.ioProbe(ctx, pool, statement, form, result.First); err != nil {
 			return result, fmt.Errorf("relation I/O probe: %w", err)
 		}
 	}

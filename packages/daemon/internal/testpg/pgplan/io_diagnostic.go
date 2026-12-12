@@ -16,6 +16,11 @@ import (
 
 type ioCounts struct{ hits, reads int64 }
 
+type ioPlanCounts struct {
+	Hits  int64 `json:"Shared Hit Blocks"`
+	Reads int64 `json:"Shared Read Blocks"`
+}
+
 type ioDiagnostic struct {
 	t        testing.TB
 	observer *pgxpool.Conn
@@ -144,7 +149,7 @@ func (d *ioDiagnostic) control(ctx context.Context, q queryer, token any) error 
 
 // ioProbe measures one autocommitted write on a new backend after the same preparation as
 // measureOn. Its disposable database is the write pair's private copy.
-func (m *Meter) ioProbe(ctx context.Context, pool *pgxpool.Pool, statement *Statement, form Form) error {
+func (m *Meter) ioProbe(ctx context.Context, pool *pgxpool.Pool, statement *Statement, form Form, expected Measurement) error {
 	observer, err := pool.Acquire(ctx)
 	if err != nil {
 		return err
@@ -224,20 +229,28 @@ func (m *Meter) ioProbe(ctx context.Context, pool *pgxpool.Pool, statement *Stat
 		return err
 	}
 	var top []struct {
-		Plan struct {
-			Hits  int64 `json:"Shared Hit Blocks"`
-			Reads int64 `json:"Shared Read Blocks"`
-		} `json:"Plan"`
+		Plan ioPlanCounts `json:"Plan"`
 	}
 	if err := json.Unmarshal(raw, &top); err != nil || len(top) != 1 {
 		return fmt.Errorf("decode I/O diagnostic plan: %v", err)
 	}
 	m.t.Logf("IO-DIAG %s cold-plan hits=%d reads=%d", d.label, top[0].Plan.Hits, top[0].Plan.Reads)
+	var original ioPlanCounts
+	if err := json.Unmarshal(expected.Plan, &original); err != nil {
+		return fmt.Errorf("decode original measured plan: %w", err)
+	}
+	m.t.Logf("IO-DIAG %s original-cold-plan hits=%d reads=%d", d.label, original.Hits, original.Reads)
 	if _, err := d.finish(ctx, target, "cold"); err != nil {
 		return err
 	}
 	if len(statement.Args) == 0 {
 		return fmt.Errorf("I/O diagnostic upsert has no claim token")
 	}
-	return d.control(ctx, target, statement.Args[0])
+	if err := d.control(ctx, target, statement.Args[0]); err != nil {
+		return err
+	}
+	if got, want := top[0].Plan.Hits+top[0].Plan.Reads, original.Hits+original.Reads; got != want {
+		return fmt.Errorf("I/O diagnostic cold plan used %d blocks; original measurement used %d", got, want)
+	}
+	return nil
 }
