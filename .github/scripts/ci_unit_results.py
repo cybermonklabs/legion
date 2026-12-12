@@ -176,7 +176,8 @@ def selected_plan(unit, path, head, run_id, attempt):
         if not requested:
             raise Refused(f"{unit}: selected group has no requested targets")
         plan[entry["leg"]] = {"labels": requested, "entry": entry["entry"],
-                              "workflow": entry["workflow"],
+                              "workflow": entry["workflow"], "job": entry["job"],
+                              "matrix": entry["matrix"],
                               "configuration": entry["groups"][0]["configuration"]}
     meta = (document["profile"], document["run_attempt"], document["plan_sha256"])
     return ((plan, "planned", [], *meta) if plan

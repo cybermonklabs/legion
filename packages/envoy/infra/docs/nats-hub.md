@@ -996,44 +996,22 @@ Every listener that reaches it answers 503 to each write and names the missing b
 `/healthz` until the operator creates them: a running one as 200 `degraded`, and one that starts
 meanwhile as 503 `waiting`, since its start serves no route, so its health check fails.
 
-The steps below are for a `gcp:NatsHub` that its clients still use. A deployment that has moved
-its clients to [the clustered hub](#the-clustered-hub-gcpclusterednatshub) creates a missing bucket
-on that hub, as [the module README](../README.md#envoy-infra-buckets) says, and runs none of these
-steps against its former VM.
+The steps below are for a `gcp:NatsHub` that its clients still use.
+A deployment that has moved its clients to
+[the clustered hub](#the-clustered-hub-gcpclusterednatshub) creates a missing bucket on that hub,
+as [the module README](../README.md#envoy-infra-buckets) says, and runs none of these steps
+against its former VM.
 
-The normal `envoy-infra buckets create` connects as a user of the hub's `users` whose
-`permissions` grant the command's subjects (`buckets.Grant`, which
-[the module README](../README.md#envoy-infra-buckets) lists), with that user's seed in
-`NATS_NKEY_SEED_FILE`. A create that makes a bucket first takes a writer proof, and refuses while
-the proof finds any listener running, the hub's own included. The proof is best effort: it covers
-only the clusters and machines its inventory names, recognizes writers by container or process
-name, and does not prevent a listener from starting after it.
-It reads the VM's processes through `--host`, over ssh or the program `--ssh` names.
-A machine it cannot reach blocks the run. So:
-
-1. Before `pulumi up`, stop every listener and envoy-dispatch that reaches the hub.
-2. `pulumi up`. The new VM starts its own listener with the VM (`envoy-listener.service`), which
-   waits for its buckets; stop it on the VM: `sudo systemctl stop envoy-listener.service`.
-3. Confirm on each host that its listener has ended, then run `envoy-infra buckets create --nats
-   nats://<h>.<tailnetDnsName>:4222` with that user's seed and the inventory of every writer
-   (`--host` for each machine, the hub's VM included). Its check is best effort; your stop in
-   steps 1 and 2 is what it confirms.
-4. Start the hub's listener (`sudo systemctl start envoy-listener.service`), then every other.
-
-A first deployment of a hub is the same from step 2: its VM's listener starts with the VM and
-creates the `ENVOY_NOTIFICATIONS` stream at its first connect, so run `create` without
-`--first-deployment`. A replacement that keeps the disk (`recreate-instances`, a new template)
-keeps every bucket, and needs none of this.
-
-An operator who holds no such user's seed creates each missing bucket with
-`envoy-infra buckets create --break-glass` instead, until the auth service's cutover gives the
-operator an identity the auth service admits
-([the module README](../README.md#until-the-cutover-create---break-glass) has the command). It
-runs as the NATS user of a listener of the same hub, with one `--bucket` for each missing bucket.
-Read that user's seed for that run alone, through a pipe, and never write it to disk. It creates
-only buckets the hub reports missing, takes no writer proof and needs no listener stopped: run it
-after `pulumi up`, with none of the stops and starts in steps 1, 2 and 4. The pull request that
-removes the listener users' create grant at the cutover deletes the flag and this paragraph.
+The VM hub runs no writer hold, and until the auth service's cutover admits an operator
+identity, the clustered hub runs no hold either.
+After `pulumi up`, create each missing copied bucket with `envoy-infra buckets create
+--break-glass`, as a listener's NATS user of that same hub, with one `--bucket` for each missing
+bucket ([the module README](../README.md#until-the-cutover-create---break-glass) has the command).
+Read that user's seed for that run alone, through a pipe, and never write it to disk.
+It creates only buckets the hub reports missing, leaves each existing bucket as it is, takes no
+writer proof and needs no listener or Dispatch stopped.
+A replacement that keeps the disk (`recreate-instances`, a new template) keeps every bucket,
+and needs none of this.
 
 ## What a first Google Cloud deployment proves
 
@@ -1227,40 +1205,17 @@ VM rendered, with `ListenerPermissions(envoy-hub)`, and its durable is the VM li
 `listener-envoy-hub`, so a durable restored with the streams is the one the new listener binds.
 The hub runs one listener, in a pod of its own, as that machine id.
 
-A move that restores the VM hub's streams into the clustered hub (`nats stream restore`) restores
-each key-value bucket from its snapshot, a bucket created again, so every writer of the buckets
-must have ended first: a write the old hub acknowledged after the snapshot is in no restored bucket
-(the module README's [`envoy-infra buckets`](../README.md#envoy-infra-buckets)).
-Before you stop any writer, hold a credential the destination clustered hub accepts for each stream
-you restore:
-
-- for the copied buckets, a user granted `buckets.Grant`. That grant holds each copied bucket's
-  restore subjects, `$JS.API.STREAM.RESTORE.KV_<bucket>` and `$JS.SNAPSHOT.RESTORE.KV_<bucket>.*`,
-  and no other stream's.
-- for `ENVOY_NOTIFICATIONS`, and for each other stream you restore, a user granted that stream's
-  restore and upload subjects, `$JS.API.STREAM.RESTORE.<stream>` and
-  `$JS.SNAPSHOT.RESTORE.<stream>.*`, and the inbox its restore's replies take.
-
-Hold also a complete inventory of every place a writer of either hub runs. Do not start without
-all of them. `create --break-glass` cannot replace `check` or a restore credential. In this order:
-
-1. Stop every listener and envoy-dispatch that reaches either hub, the clustered hub's own listener
-   included (scale it to 0), and confirm on each host that it has ended.
-2. Run `envoy-infra buckets check` against the destination clustered hub as the buckets user, with
-   the complete inventory.
-   It must pass.
-3. Restore each copied bucket's stream as the buckets user, with
-   `--inbox-prefix=_INBOX_envoy_buckets`.
-4. Restore `ENVOY_NOTIFICATIONS`, and each other stream you move, under the credential granted that
-   stream's restore subjects.
-5. While every writer is still at zero, run `envoy-infra buckets create` against the same hub as
-   the buckets user, with the same inventory: it creates any copied bucket the restore did not
-   bring, and leaves the others.
-6. Start them.
-
-Nothing holds the state `check` found through the restores: a writer that starts between steps 2
-and 6 gets past it, the "unheld restore" the command warns of on every run, until
-the coming server-side hold lands, which leaves no writer but the operator a connection.
+A move from the VM hub to the clustered hub carries no key-value bucket in this build.
+`envoy-infra buckets backup` runs only inside the writer hold, and the VM hub runs none, so no
+bucket can be backed up there; and `envoy-infra buckets restore --from <dir>` takes only a
+directory whose `manifest.json` a `buckets backup` wrote (the module README's
+[`envoy-infra buckets`](../README.md#envoy-infra-buckets)).
+So the clustered hub's buckets are made new and empty, with three copies: inside its writer
+hold with `envoy-infra buckets create --reason <why> --replicas 3`, or, before the hold runs
+there, with `create --break-glass --replicas 3` as
+[the module README](../README.md#until-the-cutover-create---break-glass) gives.
+With no `--replicas`, a bucket gets `ENVOY_NATS_REPLICAS` copies, or 1 where that is unset.
+Never restore a bucket with `nats stream restore`, which nothing holds.
 
 The rendered `auth.conf` is a key of the chart's ConfigMap `<n>-config`, beside `nats.conf`, which
 includes it; like the VM's metadata, the ConfigMap holds it in the clear, public keys only.

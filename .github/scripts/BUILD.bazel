@@ -619,6 +619,18 @@ harness_test(
     ],
 )
 
+# Job test: writer-hold's per-leg native evidence, producer provenance and CLI refusal policy.
+harness_test(
+    name = "writer_hold_proofs_test",
+    src = "writer-hold-proofs.test.sh",
+    data = [
+        "ci_unit_results.py",
+        "test-lib.sh",
+        "writer_hold_proofs.py",
+        "//bazel:bazel_patterns.py",
+    ],
+)
+
 # Job test: ci-ok's verdict and measured producer/receipt placement.
 harness_test(
     name = "ci_ok_test",
@@ -1337,6 +1349,7 @@ exports_files(
         "tool-fallback-row-call-sites.sh",
         "worker-image-keep-tag.sh",
         "workflow_paths.py",
+        "writer_hold_forced_order.py",
     ],
     visibility = [
         "//.github/ci/jobs:__pkg__",

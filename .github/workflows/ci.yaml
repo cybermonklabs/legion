@@ -119,6 +119,7 @@ jobs:
       envoy_go_checks: ${{ steps.select.outputs.envoy_go_checks }}
       envoy_infra_go: ${{ steps.select.outputs.envoy_infra_go }}
       envoy_infra_build: ${{ steps.select.outputs.envoy_infra_build }}
+      envoy_infra_hold: ${{ steps.select.outputs.envoy_infra_hold }}
       text_checks: ${{ steps.select.outputs.text_checks }}
       envoy_go_race: ${{ steps.select.outputs.envoy_go_race }}
       envoy_go_race_api: ${{ steps.select.outputs.envoy_go_race_api }}
@@ -644,6 +645,17 @@ jobs:
       job: envoy-infra-build
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
+  # The hold proofs use the same configured plan as the other infra callers.
+  envoy-infra-hold:
+    needs: changes
+    if: needs.changes.outputs.envoy_infra_hold == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    permissions: *bazel-cache
+    secrets: *cache-secrets
+    uses: ./.github/workflows/ci-job-envoy-infra-go.yaml
+    with:
+      job: envoy-infra-hold
+      ci-ok-changes: ${{ toJSON(needs.changes) }}
+
   # why: .github/ci-notes/ci.md#the-checks-whose-subject-is-text-each-modules-internaltextcheck-package-the-dispatch
   text-checks:
     needs: changes
@@ -1029,6 +1041,7 @@ jobs:
       - envoy-go
       - envoy-infra-go
       - envoy-infra-build
+      - envoy-infra-hold
       - text-checks
       - envoy-go-race
       - envoy-go-race-api

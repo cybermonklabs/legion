@@ -126,7 +126,13 @@ filegroup(
         "//packages/envoy/infra/routes:all_files",
         "//packages/envoy/infra/scripts:all_files",
         "//packages/envoy/infra/seed:all_files",
+        "//packages/envoy/infra/streams:all_files",
         "//packages/envoy/infra/topology:all_files",
+        "//packages/envoy/infra/writerhold:all_files",
+        "//packages/envoy/infra/writerhold/heldcmd:all_files",
+        "//packages/envoy/infra/writerhold/holdnative:all_files",
+        "//packages/envoy/infra/writerhold/holdnative/holddriver:all_files",
+        "//packages/envoy/infra/writerhold/holdtest:all_files",
         "//packages/envoy/internal/alonetest:all_files",
         "//packages/envoy/internal/buildversion:all_files",
         "//packages/envoy/internal/bus:all_files",
@@ -389,6 +395,7 @@ filegroup(
         "//packages/envoy/internal/sockettest:all_files",
         "//packages/envoy/internal/stacktest:all_files",
         "//packages/envoy/internal/store:all_files",
+        "//packages/envoy/internal/streamset:all_files",
         "//packages/envoy/internal/testbaseline:all_files",
         "//packages/envoy/internal/testcleanup:all_files",
         "//packages/envoy/internal/testnats:all_files",
@@ -530,7 +537,13 @@ filegroup(
         "//packages/envoy/infra/routes:context_files",
         "//packages/envoy/infra/scripts:context_files",
         "//packages/envoy/infra/seed:context_files",
+        "//packages/envoy/infra/streams:context_files",
         "//packages/envoy/infra/topology:context_files",
+        "//packages/envoy/infra/writerhold:context_files",
+        "//packages/envoy/infra/writerhold/heldcmd:context_files",
+        "//packages/envoy/infra/writerhold/holdnative:context_files",
+        "//packages/envoy/infra/writerhold/holdnative/holddriver:context_files",
+        "//packages/envoy/infra/writerhold/holdtest:context_files",
         "//packages/envoy/internal/alonetest:context_files",
         "//packages/envoy/internal/buildversion:context_files",
         "//packages/envoy/internal/bus:context_files",
@@ -793,6 +806,7 @@ filegroup(
         "//packages/envoy/internal/sockettest:context_files",
         "//packages/envoy/internal/stacktest:context_files",
         "//packages/envoy/internal/store:context_files",
+        "//packages/envoy/internal/streamset:context_files",
         "//packages/envoy/internal/testbaseline:context_files",
         "//packages/envoy/internal/testcleanup:context_files",
         "//packages/envoy/internal/testnats:context_files",
@@ -1342,6 +1356,19 @@ go_srcs(
     ],
 )
 
+# The writerhold and streams tests the three forced-order profiles run with the host go
+# (//.github/ci/jobs:envoy-infra-hold_steps). The sources, compiling nothing.
+# keep
+go_srcs(
+    name = "writer_hold_proof_go_srcs",
+    testonly = True,
+    visibility = ["//.github/ci/jobs:__pkg__"],
+    deps = [
+        "//packages/envoy/infra/streams:streams_test",
+        "//packages/envoy/infra/writerhold:writerhold_test",
+    ],
+)
+
 # What go_tree's globs miss: the files the Go packages under this directory outside a Go module
 # of its own below it embed, and the sources of every package of this repository they import.
 # bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
@@ -1648,6 +1675,7 @@ go_srcs(
         "//packages/envoy/internal/sockettest",
         "//packages/envoy/internal/stacktest",
         "//packages/envoy/internal/store",
+        "//packages/envoy/internal/streamset",
         "//packages/envoy/internal/testbaseline",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testnats",
@@ -2027,6 +2055,7 @@ filegroup(
         "//packages/envoy/internal/sockettest:go_files",
         "//packages/envoy/internal/stacktest:go_files",
         "//packages/envoy/internal/store:go_files",
+        "//packages/envoy/internal/streamset:go_files",
         "//packages/envoy/internal/testbaseline:go_files",
         "//packages/envoy/internal/testcleanup:go_files",
         "//packages/envoy/internal/testnats:go_files",

@@ -185,7 +185,6 @@ readonly applier_res="//iam.googleapis.com/projects/example-project/serviceAccou
 readonly relay=relay@example-project.iam.gserviceaccount.com
 readonly relay_res="//iam.googleapis.com/projects/example-project/serviceAccounts/relay@example-project.iam.gserviceaccount.com"
 readonly route_pair=envoy-route/envoy-route-password-reader
-readonly fixture="${OPERATOR_MINTERS_FIXTURE:-$script_dir/testdata/operator-token-minters-report.json}"
 readonly wi_member="serviceAccount:example-project.svc.id.goog[envoy-operator/envoy-operator]"
 readonly control_wi_member="serviceAccount:example-project.svc.id.goog[envoy-operator-control/envoy-operator]"
 readonly broker_wi_member="serviceAccount:example-project.svc.id.goog[secrets-broker/secrets-broker]"
@@ -383,8 +382,9 @@ hook_config() {
       + (if $rules != null then {rules: $rules} else {} end)]}]'
 }
 # The broker's pod fence's world (broker-fence.sh), which the rows of test-rows-fence-1.sh to
-# test-rows-fence-4.sh and the report fixture's (z) run in: comment-delivery's Google account and
-# its resource, the broker's Workload Identity member, and the contract the check under test carries.
+# test-rows-fence-4.sh and row (z) of test-rows-run-1.sh run in: comment-delivery's Google account
+# and its resource, the broker's Workload Identity member, and the contract the check under test
+# carries.
 readonly comment_delivery=comment-delivery@example-project.iam.gserviceaccount.com
 readonly comment_delivery_res="//iam.googleapis.com/projects/$project/serviceAccounts/$comment_delivery"
 readonly fence_wi_member="serviceAccount:example-project.svc.id.goog[dispatch/envoy-broker]"

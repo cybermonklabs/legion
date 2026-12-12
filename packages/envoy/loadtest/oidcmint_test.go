@@ -297,7 +297,7 @@ type issuerAnswer[T any] struct {
 // issuerAnswered asks read until the copy's issuer has answered it, and returns that answer. A read
 // the issuer did not answer ended in a transport error, a *url.Error somewhere in its chain: the
 // connection was refused, or the verifier's own attempt bound ended it (internal/oidc:
-// discoveryAttemptTimeout 10 s, no second discovery within discoveryRetrySpacing 5 s, the key
+// DiscoveryAttemptTimeout 10 s, no second discovery within discoveryRetrySpacing 5 s, the key
 // read's FetchTimeout; go-oidc returns the request's error as it is, and Keys.read wraps it with
 // %w). Such a read is no verdict, since a loaded machine can end it, and the row asks again. Every
 // other answer is the issuer answering and is returned at once: the refusals this row reads, and a

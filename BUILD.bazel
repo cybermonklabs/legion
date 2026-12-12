@@ -418,6 +418,7 @@ exports_files(
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
+        "//packages/envoy/infra/writerhold/holdnative/holddriver:__pkg__",
     ],
 )
 
@@ -704,6 +705,7 @@ filegroup(
         "//bazel:all_files",
         "//bazel/bun:all_files",
         "//bazel/go:all_files",
+        "//bazel/nats:all_files",
         "//bazel/sh:all_files",
         "//docs/site:all_files",
         "//packages/cipher-client:all_files",
@@ -902,7 +904,13 @@ filegroup(
         "//packages/envoy/infra/routes:all_files",
         "//packages/envoy/infra/scripts:all_files",
         "//packages/envoy/infra/seed:all_files",
+        "//packages/envoy/infra/streams:all_files",
         "//packages/envoy/infra/topology:all_files",
+        "//packages/envoy/infra/writerhold:all_files",
+        "//packages/envoy/infra/writerhold/heldcmd:all_files",
+        "//packages/envoy/infra/writerhold/holdnative:all_files",
+        "//packages/envoy/infra/writerhold/holdnative/holddriver:all_files",
+        "//packages/envoy/infra/writerhold/holdtest:all_files",
         "//packages/envoy/internal/alonetest:all_files",
         "//packages/envoy/internal/buildversion:all_files",
         "//packages/envoy/internal/bus:all_files",
@@ -1165,6 +1173,7 @@ filegroup(
         "//packages/envoy/internal/sockettest:all_files",
         "//packages/envoy/internal/stacktest:all_files",
         "//packages/envoy/internal/store:all_files",
+        "//packages/envoy/internal/streamset:all_files",
         "//packages/envoy/internal/testbaseline:all_files",
         "//packages/envoy/internal/testcleanup:all_files",
         "//packages/envoy/internal/testnats:all_files",

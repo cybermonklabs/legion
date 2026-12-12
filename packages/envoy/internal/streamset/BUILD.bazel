@@ -1,0 +1,26 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "streamset",
+    srcs = ["streamset.go"],
+    importpath = "github.com/sjawhar/envoy/internal/streamset",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/legiontasks",
+        "//packages/envoy/natsgrant",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_test(
+    name = "streamset_test",
+    srcs = ["streamset_test.go"],
+    deps = [
+        ":streamset",
+        "//packages/envoy/internal/bus",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_stretchr_testify//require",
+    ],
+)

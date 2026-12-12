@@ -5,4 +5,5 @@ go_library(
     srcs = ["flagerr.go"],
     importpath = "github.com/sjawhar/envoy/infra/internal/flagerr",
     visibility = ["//packages/envoy/infra:__subpackages__"],
+    deps = ["//packages/envoy/internal/bus"],
 )

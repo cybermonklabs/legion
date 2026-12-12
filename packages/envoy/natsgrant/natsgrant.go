@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/legiontasks"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -529,13 +530,13 @@ func KVRecordStore(bucket string) []string {
 //     awaitStream, from ensureKeyValue's awaitReplicasCurrent and awaitStreamLeader), the handle's
 //     open (internal/bus/kv.go, wrapKeyValue), the read of an age raise, an update's read-back
 //     (internal/bus/stream.go, updateStream) and the keeper's read of the bucket it raises
-//     (kv_ensure.go, readBucketStream, from internal/bus/keeper.go, bus.Client.keepPass): nats.go's
+//     (kv_ensure.go, readBucketStream, from internal/bus/keeper.go, bus.Client.keepBuckets): nats.go's
 //     (*js).StreamInfo in jsm.go and jetstream's (*jetStream).Stream in jetstream/jetstream.go.
 //   - $JS.API.STREAM.CREATE.KV_envoy_listener: the create of an absent bucket (internal/bus/
 //     kv_create.go, createBucketStream, from ensureKeyValue's createBucket): nats.go's AddStream in
 //     jsm.go, from (*js).CreateKeyValue in nats.go's kv.go.
 //   - $JS.API.STREAM.UPDATE.KV_envoy_listener: the copy raise (ensureKeyValue to raiseStream to
-//     updateStream), the age raise, the keeper's raise (keepPass to raiseStream) and nats.go's
+//     updateStream), the age raise, the keeper's raise (keepBuckets to raiseStream) and nats.go's
 //     update of a bucket another pod created first (nats.go's CreateKeyValue): UpdateStream in
 //     nats.go's jsm.go.
 //   - $JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.<key>, one subject for each key family
@@ -1156,6 +1157,77 @@ const MeasureInbox = ReplyRoot + "._measure"
 // export does not reach it.
 const legacyMeasureInbox = "_INBOX_envoy_measure"
 
+// streamConfigurationCalls are the JetStream API calls that make a stream, change its
+// configuration or remove it: a create, an update, a delete, and a restore, which makes the stream
+// a snapshot carries with that snapshot's configuration.
+var streamConfigurationCalls = []string{
+	jsAPI + "STREAM.CREATE.>",
+	jsAPI + "STREAM.UPDATE.>",
+	jsAPI + "STREAM.DELETE.>",
+	jsAPI + "STREAM.RESTORE.>",
+}
+
+// ForCallout is p as the auth service answers it: no publish entry can reach a stream create,
+// update, delete or restore (streamConfigurationCalls), and every other subject p allows it still
+// allows, in lists of its own. An entry those calls contain (a create of one stream, or of every
+// stream) is dropped; an entry that reaches one of them and other subjects too (a wildcard such as
+// $JS.API.> or >) stays, and each call it reaches is added to the publish deny list, which
+// nats-server applies after the allow list. internal/cipher/natscallout answers every connection
+// but the operator's through it once the broker's BROKER_NATS_STREAMS_OPERATOR_MADE is true, and
+// infra/core renders every static user beside a callout through it once the hub's
+// streamsOperatorMade input is true (core.Authorization.StreamsOperatorMade), so no client but the
+// operator can make, change or remove a stream: a create or an update carries a configuration of
+// the caller's choosing, and a source or a republish in it reads every stream of the account, since
+// nats-server checks a republish destination only against the stream's own subjects. Every stream
+// is made at deploy time by the operator instead (envoy-infra streams), and a start beside the auth
+// service reads its streams and makes none (bus.StreamsOperatorMadeEnvVar).
+//
+// A bucket's writer (KVWrite) keeps its stream info, its direct and stream gets, its key writes,
+// its watchers' consumer calls and their flow-control replies; the listener's grant keeps the
+// notification stream's info and stored-message get. Measure holds no stream call to remove. No
+// grant of this package holds a wildcard that reaches one of the calls, so none of them is answered
+// with a deny. The static sets stay as they are: a hub that runs no auth service renders them, and
+// so does a hub beside one whose streamsOperatorMade input is unset, and the programs of either
+// make their own streams. An auth service whose BROKER_NATS_STREAMS_OPERATOR_MADE is false answers
+// each grant whole too.
+func ForCallout(p Permissions) Permissions {
+	var publish []string
+	if p.Publish != nil {
+		publish = make([]string, 0, len(p.Publish))
+	}
+	deny := slices.Clone(p.PublishDeny)
+	for _, entry := range p.Publish {
+		tokens := strings.Split(entry, ".")
+		if slices.ContainsFunc(streamConfigurationCallTokens, func(call []string) bool { return bus.TokensContain(call, tokens) }) {
+			continue
+		}
+		publish = append(publish, entry)
+		for index, call := range streamConfigurationCallTokens {
+			if bus.TokensOverlap(tokens, call) && !slices.Contains(deny, streamConfigurationCalls[index]) {
+				deny = append(deny, streamConfigurationCalls[index])
+			}
+		}
+	}
+	return Permissions{
+		Publish:       publish,
+		Subscribe:     slices.Clone(p.Subscribe),
+		PublishDeny:   deny,
+		SubscribeDeny: slices.Clone(p.SubscribeDeny),
+	}
+}
+
+// streamConfigurationCallTokens are streamConfigurationCalls split into their tokens, in the same
+// order, once for every ForCallout: the auth service answers every connection but the operator's
+// through it while its BROKER_NATS_STREAMS_OPERATOR_MADE is true, so each entry of a grant is split
+// once and weighed against these.
+var streamConfigurationCallTokens = func() [][]string {
+	tokens := make([][]string, len(streamConfigurationCalls))
+	for index, call := range streamConfigurationCalls {
+		tokens[index] = strings.Split(call, ".")
+	}
+	return tokens
+}()
+
 // OperatorPhase is the phase of the hold row in the broker's Postgres (public.nats_hold), which
 // decides the operator's grant (Operator). The row holds one of the three phases below, and the
 // auth service answers the operator with OperatorPhaseReleased's grant whenever it cannot read the
@@ -1182,10 +1254,11 @@ const OperatorInbox = ReplyRoot + "._operator"
 // grant names it exactly; envoy-infra's streams census and its hold take it from here.
 const HoldBarrierStream = "ENVOY_HOLD_BARRIER"
 
-// measureStream is the measurement job's stream, the one stream no client depends on, which the
-// operator creates only inside a hold (envoy-infra streams update): a create carries a
-// configuration of the caller's choosing, whose republish or source can write any subject.
-const measureStream = topology.MeasureStream
+// MeasureStream is the measurement job's stream, ENVOY_MEASURE, the one stream no client depends
+// on, which the operator creates only inside a hold (envoy-infra streams update): a create carries
+// a configuration of the caller's choosing, whose republish or source can write any subject.
+// internal/streamset and the grants use the topology table's name.
+const MeasureStream = topology.MeasureStream
 
 // copiedBuckets are the buckets envoy-infra buckets copies: their infos are read outside a hold,
 // and their streams are snapshotted, made, changed, removed and restored only inside one, since a
@@ -1255,7 +1328,7 @@ func operatorReleased() []string {
 		jsAPI+"STREAM.MSG.GET."+kvStream+consumernames.SessionBucket,
 		jsAPI+"CONSUMER.NAMES."+bus.Stream,
 		jsAPI+"CONSUMER.INFO."+bus.Stream+".*",
-		jsAPI+"STREAM.INFO."+measureStream,
+		jsAPI+"STREAM.INFO."+MeasureStream,
 	)
 }
 
@@ -1276,9 +1349,15 @@ func operatorPrepare() []string {
 // operatorHeld is prepare's list, then the writes the hold makes while every other client is
 // refused: the barrier stream's create and delete; the stream and consumer lists the writer census
 // reads; the retired consumer names' delete; the create of ENVOY_MEASURE (envoy-infra streams
-// update); the session consumers' records, their bucket's create, snapshot and restore; each copied
-// bucket's create, update, delete, snapshot and restore with its chunks, and its per-bucket barrier
-// key; envoy-infra streams update's creates and updates of every protected stream; the census's
+// update); the info, create and update of the Legion task bucket (legiontasks.Bucket), a declared
+// stream that envoy-infra streams update makes and raises and the hold does not protect; the
+// session consumers' records, their bucket's create, snapshot and restore; each copied bucket's
+// create, update, delete, snapshot and restore with its chunks, its barrier key and the read of
+// that key back (STREAM.MSG.GET, which writes nothing and reads no more than its snapshot does);
+// the purge of the session consumers' bucket and of each copied bucket, which hold release and
+// hold abort send, filtered to the barrier key, to remove that key before the row leaves held (a
+// purge removes records alone, and held already holds the delete of every stream);
+// envoy-infra streams update's creates and updates of every protected stream; the census's
 // removals of every undeclared stream and consumer; and the snapshot and restore of every other
 // protected stream. Every snapshot is here, since its requester chooses where its chunks go.
 func operatorHeld() []string {
@@ -1289,13 +1368,16 @@ func operatorHeld() []string {
 		jsAPI+"STREAM.NAMES",
 		jsAPI+"CONSUMER.LIST.*",
 		jsAPI+"CONSUMER.DELETE."+bus.Stream+".*",
-		jsAPI+"STREAM.CREATE."+measureStream,
+		jsAPI+"STREAM.CREATE."+MeasureStream,
+		jsAPI+"STREAM.INFO."+kvStream+legiontasks.Bucket,
+		jsAPI+"STREAM.CREATE."+kvStream+legiontasks.Bucket,
 		kvSubjects+consumernames.SessionBucket+".>",
 		jsAPI+"STREAM.CREATE."+kvStream+consumernames.SessionBucket,
 		jsAPI+"STREAM.SNAPSHOT."+kvStream+consumernames.SessionBucket,
 		"$JS.SNAPSHOT.ACK."+kvStream+consumernames.SessionBucket+".>",
 		jsAPI+"STREAM.RESTORE."+kvStream+consumernames.SessionBucket,
 		"$JS.SNAPSHOT.RESTORE."+kvStream+consumernames.SessionBucket+".*",
+		jsAPI+"STREAM.PURGE."+kvStream+consumernames.SessionBucket,
 	)
 	for _, bucket := range copiedBuckets() {
 		stream := kvStream + bucket
@@ -1307,7 +1389,9 @@ func operatorHeld() []string {
 			"$JS.SNAPSHOT.ACK."+stream+".>",
 			jsAPI+"STREAM.RESTORE."+stream,
 			"$JS.SNAPSHOT.RESTORE."+stream+".*",
-			kvSubjects+bucket+".hold.barrier.*",
+			kvSubjects+bucket+".hold.barrier",
+			jsAPI+"STREAM.MSG.GET."+stream,
+			jsAPI+"STREAM.PURGE."+stream,
 		)
 	}
 	for _, stream := range otherDeclaredStreams() {
@@ -1316,6 +1400,10 @@ func operatorHeld() []string {
 	for _, stream := range otherDeclaredStreams() {
 		publish = append(publish, jsAPI+"STREAM.UPDATE."+stream)
 	}
+	// ENVOY_MEASURE's and the Legion task bucket's updates, which envoy-infra streams update sends
+	// to raise their copies: no grant outside a hold holds a stream update, whose republish could
+	// write any subject.
+	publish = append(publish, jsAPI+"STREAM.UPDATE."+MeasureStream, jsAPI+"STREAM.UPDATE."+kvStream+legiontasks.Bucket)
 	publish = append(publish, jsAPI+"STREAM.DELETE.*", jsAPI+"CONSUMER.DELETE.*.*")
 	for _, stream := range otherDeclaredStreams() {
 		publish = append(publish,

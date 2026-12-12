@@ -419,7 +419,7 @@ func edgeRoleEnvelope(topic, summary string) contracts.Envelope {
 // every listener bucket but that one; the shared listener starts first, with no broker URL, and
 // leaves bus.DPoPProofBucket in place at the configuration a broker-token listener makes
 // (ensureSpentProofBucket): file storage, one copy at this rig's count, one value per key and
-// spentProofRetention as its age. The edge then starts, and registers its session under a broker
+// ciphertoken.SpentProofRetention as its age. The edge then starts, and registers its session under a broker
 // token, which records the token's proof in that bucket.
 func TestASharedListenerMakesTheSpentProofBucketAnEdgeListenerStartsAgainst(t *testing.T) {
 	t.Parallel()
@@ -432,7 +432,7 @@ func TestASharedListenerMakesTheSpentProofBucketAnEdgeListenerStartsAgainst(t *t
 		t.Fatalf("the shared listener's start left no %s bucket: %v\n%s", bus.DPoPProofBucket, err, shared.Output.String())
 	}
 	got := fmt.Sprintf("storage %s, %d copies, %d per key, max age %s", info.Config.Storage, info.Config.Replicas, info.Config.MaxMsgsPerSubject, info.Config.MaxAge)
-	want := fmt.Sprintf("storage %s, 1 copies, 1 per key, max age %s", natsgo.FileStorage, spentProofRetention)
+	want := fmt.Sprintf("storage %s, 1 copies, 1 per key, max age %s", natsgo.FileStorage, ciphertoken.SpentProofRetention)
 	if got != want {
 		t.Fatalf("the %s bucket the shared listener made is %s, want %s", bus.DPoPProofBucket, got, want)
 	}

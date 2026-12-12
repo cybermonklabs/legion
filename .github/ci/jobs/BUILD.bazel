@@ -929,7 +929,8 @@ job_steps_test(
     ],
 )
 
-# envoy-infra-build: .github/workflows/ci-job-envoy-infra-go.yaml.
+# envoy-infra-build: .github/workflows/ci-job-envoy-infra-go.yaml. Its one configured group
+# runs through bazel-test; the quoted-path controls remain native steps.
 job_steps_test(
     name = "envoy-infra-build_steps",
     data = [
@@ -939,6 +940,7 @@ job_steps_test(
         ":action_go_test_events_upload",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-envoy-infra-go.yaml",
+        "//:go_work",
         "//packages/daemon:go.mod",
         "//packages/daemon:go.sum",
         "//packages/envoy:go.mod",
@@ -952,7 +954,36 @@ job_steps_test(
     ],
 )
 
-# envoy-infra-go: .github/workflows/ci-job-envoy-infra-go.yaml.
+# envoy-infra-hold: the two configured proof groups and each matrix runner's Postgres service.
+# The writer-hold group also owns the separate forced-order leg's runner, Go closure and hooks.
+job_steps_test(
+    name = "envoy-infra-hold_steps",
+    data = [
+        ":action_bazel_test",
+        ":action_ci_ok_report",
+        ":action_go_test_events_upload",
+        ":action_setup_bazel",
+        ":postgres_service_settings",
+        "//:.github/ci-images.yaml",
+        "//:.github/workflows/ci-job-envoy-infra-go.yaml",
+        "//.github/scripts:writer_hold_forced_order.py",
+        "//:go_work",
+        "//packages/daemon:go.mod",
+        "//packages/daemon:go.sum",
+        "//packages/envoy:go.mod",
+        "//packages/envoy:go.sum",
+        "//packages/envoy:writer_hold_proof_go_srcs",
+        "//packages/envoy/infra:go.mod",
+        "//packages/envoy/infra:go.sum",
+        "//packages/envoy/internal/testnats:all_files",
+        "//packages/envoy/scripts:forced-order.sh",
+        "//tools:go.mod",
+        "//tools:go.sum",
+    ],
+)
+
+# envoy-infra-go: .github/workflows/ci-job-envoy-infra-go.yaml. Its one live unit runs through
+# bazel-test.
 job_steps_test(
     name = "envoy-infra-go_steps",
     data = [

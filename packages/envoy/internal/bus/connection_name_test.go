@@ -112,3 +112,32 @@ func TestAConnectionOfABuildThatHoldsNoCommitNamesNoBuild(t *testing.T) {
 		t.Fatalf("connectionName(envoy) with no build = %q, want envoy", got)
 	}
 }
+
+// TestCutConnectionBuildTakesOffTheOneBuildWordConnectionNameAppends: what connectionName appended
+// in a stamped binary, CutConnectionBuild takes off again, whatever the client's name, as the
+// writer hold's report reads the auth service's name. Controls: a name with no build, a word after
+// the build, a build that is not a whole commit id, and a commit with no `legion@` are each
+// returned as they are, so a reader of the end of a name sees no build where there is none.
+func TestCutConnectionBuildTakesOffTheOneBuildWordConnectionNameAppends(t *testing.T) {
+	// Not parallel: it swaps connectionBuild, the package variable every connection's name is
+	// built from.
+	const build = "legion@0123456789abcdef0123456789abcdef01234567"
+	previous := connectionBuild
+	connectionBuild = func() string { return build }
+	t.Cleanup(func() { connectionBuild = previous })
+	for _, name := range []string{"envoy", "envoy-auth 0123456789ab hold-aware"} {
+		if got, cut := CutConnectionBuild(connectionName(name)); !cut || got != name {
+			t.Fatalf("CutConnectionBuild(%q) = %q, %v; want %q, true", connectionName(name), got, cut, name)
+		}
+	}
+	for _, name := range []string{
+		"envoy-auth 0123456789ab hold-aware",
+		"envoy-auth 0123456789ab hold-aware " + build + " extra",
+		"envoy-auth 0123456789ab hold-aware " + build[:len(build)-1],
+		"envoy-auth 0123456789ab hold-aware " + build[len("legion@"):],
+	} {
+		if got, cut := CutConnectionBuild(name); cut || got != name {
+			t.Fatalf("control: CutConnectionBuild(%q) = %q, %v; want it as it is, false", name, got, cut)
+		}
+	}
+}

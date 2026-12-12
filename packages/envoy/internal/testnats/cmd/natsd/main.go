@@ -13,8 +13,18 @@
 // server's configuration (nats.conf); a later start on the same dir keeps them, so a restarted
 // server still answers to the brokers that read them.
 //
+// Behind the callout it also makes every protected stream of the declared set (internal/streamset;
+// each copied bucket with its own KV create, the rest with EnsureStreams) once it accepts
+// connections, as an admin user of its own that only this process holds: the configuration names
+// the admin's public key, made at each start, and its seed never leaves this process's memory. The
+// dev stack's brokers answer no client but the operator with a stream create or update
+// (BROKER_NATS_STREAMS_OPERATOR_MADE=true, natsgrant.ForCallout), and its listener and Dispatch run
+// beside them with ENVOY_STREAMS_OPERATOR_MADE=1 and only read their streams, so the streams exist
+// before any of them connects, as the operator's update makes them in a deployment. The admin's
+// connection closes once they are made.
+//
 // It is a test fixture, not a product. Nothing deployed runs it: it listens on loopback only, has
-// no users but the callout's, keeps its JetStream store wherever the caller says and never cleans
+// no users but the callout's and its own admin's, keeps its JetStream store wherever the caller says and never cleans
 // it up, and lives under internal/testnats so nothing outside this module can import it. The
 // server the tests run is the one testnats starts (nats.go); this is the same server for a shell
 // script's sake.
@@ -32,6 +42,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -44,8 +55,10 @@ import (
 	"time"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 
+	"github.com/sjawhar/envoy/internal/streamset"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 )
@@ -86,8 +99,16 @@ func run(args []string) error {
 		return err
 	}
 	defer release()
+	var admin nkeys.KeyPair
 	if *calloutDir != "" {
-		config, err := calloutConfig(*calloutDir)
+		if admin, err = nkeys.CreateUser(); err != nil {
+			return err
+		}
+		adminKey, err := admin.PublicKey()
+		if err != nil {
+			return err
+		}
+		config, err := calloutConfig(*calloutDir, adminKey)
 		if err != nil {
 			return err
 		}
@@ -111,12 +132,12 @@ func run(args []string) error {
 	// The signals are caught before the server starts, so one that comes as soon as the log names
 	// the address (a script stops a stack it has only just started) still shuts the server down
 	// and releases the claim, rather than killing the process with the claim left behind. The wait
-	// for the server to accept connections runs beside the wait for a signal, so one that comes
-	// while the server is still starting (JetStream reading back its store, say) does the same.
+	// for readiness and the admin's stream creation run beside the wait for a signal, so a signal
+	// during either shuts down the server and releases the claim.
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
 	go srv.Start()
-	ready := make(chan struct{})
+	ready := make(chan error, 1)
 	go func() {
 		for !srv.ReadyForConnections(readyPace) {
 			select {
@@ -125,10 +146,19 @@ func run(args []string) error {
 			default:
 			}
 		}
-		close(ready)
+		if admin != nil {
+			ready <- makeStreams(srv.ClientURL(), admin)
+			return
+		}
+		ready <- nil
 	}()
 	select {
-	case <-ready:
+	case err := <-ready:
+		if err != nil {
+			srv.Shutdown()
+			srv.WaitForShutdown()
+			return err
+		}
 		<-signals
 	case <-signals:
 	case <-stopped:
@@ -177,11 +207,64 @@ func listenHost(requested string, claimFor int) (string, func(), error) {
 // calloutSeeds are the files -callout-keys keeps the three keys in.
 var calloutSeeds = [3]string{"service.seed", "issuer.seed", "xkey.seed"}
 
+// adminUser is the admin user's grant behind the callout: the JetStream API, which making the
+// declared streams calls, and the reply inboxes its answers come to.
+func adminUser(nkey string) testnats.StaticUser {
+	return testnats.StaticUser{NKey: nkey, Publish: []string{"$JS.API.>"}, Subscribe: []string{"_INBOX.>"}}
+}
+
+// makeStreamsWait bounds making the declared streams.
+const makeStreamsWait = time.Minute
+
+// makeStreams makes every protected stream of the declared set on the server at url as admin, at
+// one copy with no byte limit and the session bucket's own age, the settings the dev stack's
+// programs run with, and closes its connection. A copied bucket (streamset.Stream.Copied) it
+// creates directly, with the admin's own KV create and only when the server has none, as the
+// writer hold's bucket workflows do: no program of a deployment creates one, so
+// streamset.EnsureStreams, which opens it, is never what creates it.
+func makeStreams(url string, admin nkeys.KeyPair) error {
+	adminKey, err := admin.PublicKey()
+	if err != nil {
+		return err
+	}
+	conn, err := nats.Connect(url, nats.Nkey(adminKey, admin.Sign), nats.Name("natsd-admin"))
+	if err != nil {
+		return fmt.Errorf("connect as the admin user: %w", err)
+	}
+	defer conn.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), makeStreamsWait)
+	defer cancel()
+	js, err := conn.JetStream(nats.Context(ctx))
+	if err != nil {
+		return err
+	}
+	for _, stream := range streamset.Declared(streamset.Settings{}) {
+		if !stream.Copied {
+			continue
+		}
+		if _, err := js.KeyValue(stream.Bucket.Bucket); !errors.Is(err, nats.ErrBucketNotFound) {
+			if err != nil {
+				return fmt.Errorf("read the copied bucket %s as the admin user: %w", stream.Name, err)
+			}
+			continue
+		}
+		if _, err := js.CreateKeyValue(stream.Bucket); err != nil {
+			return fmt.Errorf("create the copied bucket %s as the admin user: %w", stream.Name, err)
+		}
+	}
+	if err := streamset.EnsureStreams(ctx, conn, streamset.Settings{}); err != nil {
+		return fmt.Errorf("make the declared streams as the admin user: %w", err)
+	}
+	fmt.Println("natsd: made the declared streams as its admin user")
+	return nil
+}
+
 // calloutConfig returns the path of the callout server's configuration in dir, written from the
-// keys dir holds: made and written there the first time, when dir holds none of the three seeds,
-// and read back on every start after, so the keys a broker read stay the server's. A dir holding
-// some of the seeds but not all is refused naming the first one missing.
-func calloutConfig(dir string) (string, error) {
+// keys dir holds and adminKey, the admin user's public key: the keys are made and written there
+// the first time, when dir holds none of the three seeds, and read back on every start after, so
+// the keys a broker read stay the server's. A dir holding some of the seeds but not all is refused
+// naming the first one missing.
+func calloutConfig(dir, adminKey string) (string, error) {
 	keys, err := readCalloutKeys(dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		keys, err = writeCalloutKeys(dir)
@@ -190,7 +273,7 @@ func calloutConfig(dir string) (string, error) {
 		return "", err
 	}
 	path := filepath.Join(dir, "nats.conf")
-	if err := os.WriteFile(path, []byte(testnats.CalloutConfig(keys)), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(testnats.CalloutConfig(keys, adminUser(adminKey))), 0o600); err != nil {
 		return "", fmt.Errorf("write the callout configuration: %w", err)
 	}
 	return path, nil

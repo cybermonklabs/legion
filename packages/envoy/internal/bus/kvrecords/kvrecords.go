@@ -19,8 +19,8 @@
 // manifest's SHA-256 (Manifest.ManifestSHA256), which its writer records where the operator signs
 // (the hold's selection record), and a copy put in another's place does not read.
 //
-// Every stored message is in the copy, whatever its key: the sentinel envoy.bucket, each hold's
-// hold.barrier.<hold id>, each listener durable's record durable.<name>, and any other key. A
+// Every stored message is in the copy, whatever its key: the sentinel envoy.bucket, the hold
+// barrier hold.barrier, each listener durable's record durable.<name>, and any other key. A
 // restore writes back only ForRestore's entries.
 package kvrecords
 
@@ -80,20 +80,20 @@ const (
 // does not end a walk whose pass bound the test reads.
 var walkClock = clock.Real()
 
-// The keys ForRestore knows by name. SentinelKey and HoldBarrierKeyPrefix are the bucket's system
-// keys, which a restore skips: the bucket's re-creation writes its own sentinel, and a barrier key
-// belongs to its hold alone. DurableKeyPrefix begins each listener durable's record, which a
-// restore keeps: consumernames.DurableKey makes those keys ("durable." and the escaped name), and
-// this is its prefix, named here since consumernames keeps its own unexported.
+// The keys ForRestore knows by name. SentinelKey and HoldBarrierKey are the bucket's system keys,
+// which a restore skips: the bucket's re-creation writes its own sentinel, and the barrier key
+// belongs to a hold's read barrier alone. DurableKeyPrefix begins each listener durable's record,
+// which a restore keeps: consumernames.DurableKey makes those keys ("durable." and the escaped
+// name), and this is its prefix, named here since consumernames keeps its own unexported.
 const (
-	SentinelKey          = "envoy.bucket"
-	HoldBarrierKeyPrefix = "hold.barrier."
-	DurableKeyPrefix     = "durable."
+	SentinelKey      = "envoy.bucket"
+	HoldBarrierKey   = "hold.barrier"
+	DurableKeyPrefix = "durable."
 )
 
 // ForRestore is the records a restore writes back, in file order, each with only the headers a
 // fresh stream takes (restorable). It skips every key skip names, which the restore's caller
-// chooses, and the system keys, SentinelKey and each HoldBarrierKeyPrefix key, by name. It keeps
+// chooses, and the system keys, SentinelKey and HoldBarrierKey, by name. It keeps
 // each DurableKeyPrefix key and every key holding no '.', and refuses any other key holding a '.',
 // naming the key and its sequence: such a key may be a system key of a later build, and a restore
 // that guessed could drop a record or write a stale marker. Any client that may send a JetStream
@@ -107,7 +107,7 @@ func ForRestore(records []Record, skip []string) ([]Record, error) {
 		switch {
 		case slices.Contains(skip, record.Key):
 			continue
-		case record.Key == SentinelKey || strings.HasPrefix(record.Key, HoldBarrierKeyPrefix):
+		case record.Key == SentinelKey || record.Key == HoldBarrierKey:
 			continue
 		case strings.HasPrefix(record.Key, DurableKeyPrefix) || !strings.Contains(record.Key, "."):
 			record.Headers = restorable(record.Headers)

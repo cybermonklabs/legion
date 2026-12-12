@@ -46,6 +46,7 @@ func dispatchListenerEnv(s dispatchSettings, natsCredential corev1.EnvVarArgs, l
 		StreamMaxBytes:          s.streamMaxBytes,
 		SenderMessagesPerMinute: s.senderMessagesPerMinute,
 		SenderMessageBurst:      s.senderMessageBurst,
+		StreamsOperatorMade:     s.streamsOperatorMade,
 		ConsumerNames:           s.consumerNames,
 	}).Env([]string{url})
 	if err != nil {

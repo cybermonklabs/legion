@@ -133,7 +133,7 @@ type IssuerRead struct {
 	Read   bool
 }
 
-// Boot tries every issuer's discovery at once, each try bounded by discoveryAttemptTimeout or by
+// Boot tries every issuer's discovery at once, each try bounded by DiscoveryAttemptTimeout or by
 // the set's arm (WithWaitArm), and answers, in the set's order, each issuer and whether it was
 // read. A failed try is no error of Boot's: Run reads that issuer in the background, and until
 // then its keys are ErrIssuerUnavailable.

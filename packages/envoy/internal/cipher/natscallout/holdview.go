@@ -13,9 +13,9 @@ import (
 
 // HoldView is the auth service's view of the NATS writer hold: the hold row in the broker's
 // Postgres, which its read reads (natshold.Read on a pool of its own), and which decides the
-// operator's grant (natsgrant.Operator of the row's phase) and, while it cannot be read, refuses
-// every other client (decide.go). Deps.Hold holds it, and nil there is a broker whose
-// BROKER_NATS_HOLD_READ is false.
+// operator's grant (natsgrant.Operator of the row's phase) and, while it holds held or cannot be
+// read, refuses every other client (decide.go, outsideTheHold). Deps.Hold holds it, and nil there
+// is a broker whose BROKER_NATS_HOLD_READ is false.
 //
 // It reads the row at every State, and caches nothing. A reading it cannot trust is unknown at
 // once, whatever it read before: a callout replica that kept prepare across a failed read while the
