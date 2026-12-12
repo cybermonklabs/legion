@@ -4,8 +4,6 @@ package catchuptest
 
 import (
 	"cmp"
-	"crypto/sha256"
-	"encoding/hex"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -401,12 +399,17 @@ func (w *Writer) notifications() *jetstream.StreamInfo {
 }
 
 // RegistrationStream is the registration_stream of a registration whose commit record landed in
-// ENVOY_NOTIFICATIONS under its identity now (NotificationsIdentity): the SHA-256 of that identity,
-// as 64 lowercase hexadecimal characters, which a native position names with registration_seq.
+// ENVOY_NOTIFICATIONS under its identity now (NotificationsIdentity), which a native position names
+// with registration_seq: native.RegistrationStream of that identity. An identity it refuses fails
+// the test.
 func (w *Writer) RegistrationStream() string {
 	w.t.Helper()
-	sum := sha256.Sum256([]byte(w.NotificationsIdentity()))
-	return hex.EncodeToString(sum[:])
+	identity := w.NotificationsIdentity()
+	stream, err := native.RegistrationStream(identity)
+	if err != nil {
+		w.t.Fatalf("the registration_stream of %s's identity %q: %v", bus.Stream, identity, err)
+	}
+	return stream
 }
 
 // Transfer puts transfer in envoy_transfers under its session's key (native.TransferKey), and a

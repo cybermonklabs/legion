@@ -204,7 +204,7 @@ const (
 // derivation; catchup_live_test.go measures each. The context record states none.
 const (
 	CatchupBudgetRecordMaxBytes  = 966050
-	CatchupQueuedRequestMaxBytes = 12341
+	CatchupQueuedRequestMaxBytes = 10320
 )
 
 // The sender budget's bounds: the largest effective burst, which every writer refuses a setting
