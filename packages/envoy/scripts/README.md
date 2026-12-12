@@ -66,6 +66,73 @@ stopped on exit with the listener and the two fake clients. CI runs it as the
 `envoy-e2e-local` job of `.github/workflows/ci.yaml` on every change that reaches
 a file the run reads (`//.github/ci/jobs:envoy-e2e-local_steps` holds them).
 
+## scrub-github-fixture
+
+Scrubs one recorded GitHub webhook body (JSON) for the load corpus
+(`fixtures/github/recorded/`), so the body holds no real host, login, email or id. It reads the body
+from a path, or from standard input with none or `-`, and writes the scrubbed body to standard
+output in jq's own form (two spaces of indentation, the keys in their input order).
+
+```bash
+packages/envoy/scripts/scrub-github-fixture <body.json> >scrubbed.json
+```
+
+Each `login` and `username` value becomes `scrubbed-login-<n>` (a `[bot]` suffix kept).
+Every word of another string that is such a login, in any letter case, becomes the same value, except in a URL's scheme or authority, in the `git@` user of a `git@<host>:<path>` address and in GitHub's fragment prefixes `#issuecomment-`, `#discussion_r` and `#pullrequestreview-`, which name no user; a login before `.git` (`<login>.git` in a clone URL) is such a word.
+A URL's authority, after its userinfo, ends where the generator's scan ends one: at its path, query or fragment, at whitespace, a quote, an angle bracket, `[`, `]`, a backtick, `{`, `}`, `|`, `\` or `^`, or after an IPv6 address in brackets and an optional `:<port>`, so the `<login>` of `[https://github.com](<login>/repo)` is such a word.
+Each URL's host, and the host of each
+git address (`git@<host>:`, `ssh://git@<host>` and an organization's `org-<digits>@<host>:`), becomes
+`example.invalid`, with `git@` kept and the organization's id mapped as below.
+Each email becomes `<scrubbed login>@example.invalid`.
+A GitHub noreply email, including `<digits>+<login>[bot]@users.noreply.github.com`, reuses the
+login's number without its numeric prefix or `[bot]` suffix.
+Each number under an `id` or `*_id` key becomes `1000000 + <n>`, and each string under a `node_id` or
+`*_node_id` key becomes `SCRUBBED_NODE_ID_<n>`. The same input value takes the same output value
+everywhere in one body. An id value also maps as a whole numeric token in a string, including URL
+paths and queries, `org-<digits>@` users and noreply address users; known id forms without a field get a
+new fixed value, and a whole string equal to a node id takes that node id's value. Issue, pull
+request, milestone and attempt URL numbers, avatar versions, ports, diff hunk headers and the SPDX
+slug's version in a repository's `license.url` (`/licenses/gpl-3.0`) stay; in other text, every number
+equal to no id stays too. SHA letter-and-digit runs and the hex references in a
+`compare/<hex>...<hex>` URL keep their bytes, even an all-digit SHA reference.
+A workflow job's whole `GitHub Actions <n>` runner name is also an id form when <n> equals that
+job's `runner_id`; its number takes the runner id's fixed value.
+The id rewrite reads the text as it came in, as the id checks do.
+It writes each login's word as the login's value and keeps each email whole, so an id never changes a login's or email's digits.
+The host and email rewrites that follow replace a whole host or email, and no login is rewritten after the id rewrite, so no later rewrite turns a number the id rewrite wrote into another.
+A run of sentence or markdown punctuation (`.` `,` `)` `]` `'` `` ` `` `*` `!` `?` `;` `:`) that ends a URL is no part of the URL, so the number before it is read as a path segment or query value like any other, and the punctuation stays.
+
+It refuses a body it cannot scrub whole, writes nothing, names each field (its jq path) on standard
+error and exits 1: a URL that carries userinfo other than `ssh://git@`, an IP address, a
+`<user>@<host>:` address whose user is neither `git` nor `org-<digits>`, a digits-only URL path
+segment or query value outside a known id or non-id context whose number equals no id in the
+body, and an id-equal numeric token outside a recognized id form in a field a consumer reads.
+When no such rule refuses the body, it writes the body it would write to its work directory, runs the corpus generator's scan on it (`webhook-corpus scan`, `loadtest/cmd/webhook-corpus/README.md`) and refuses each finding the same way, `<field>: <what>` as the scan prints it: a host other than `example.invalid`, a string shaped as a credential, or a login it did not write.
+The scan reads a dotted name left outside a URL's scheme and authority, an email or a git address as a host when its last label is a top-level domain in the public suffix list's ICANN section, or `.internal` or `.local`, so `github.com/octocat` or `mycompany.de` in a text, and `github.com` after an `@` that begins no email, as in `<name>@github.com`, are refused.
+Such a name is found wherever it starts, after a `.`, a backtick or a `]` too, and a `\.` (an escaped period) parts its labels as a `.` does, so the rest of a host that a URL's rewritten host leaves (``https://example.invalid`.corp.mycompany.com``) is refused.
+A label may hold letters of any script, and `。` (U+3002), `．` (U+FF0E) and `｡` (U+FF61) part labels as `.` does.
+The scan converts the name with `golang.org/x/net/idna` before the public-suffix lookup, so `evil.рф` is looked up as `evil.xn--p1ai` and refused as `evil.рф`, as are `evil.中国` and `evil。de`, and it refuses a name that cannot be converted, such as `ab--cd.zz`, whose label has `--` in its third and fourth places.
+The scan reads a URL's path, query and fragment as it reads any other text, so the `notes.md` of `https://github.com/o/r/blob/main/notes.md` is refused.
+The scrub rewrites a host only where it stands as a URL's authority, an email's host or a git address's host, so the scan is the only guard against a host written inside a path, as in `https://example.invalid/redirect/evil.de/x`.
+A name that equals a file-name token of the scan's exemption list, whole and as written (`README.md`), is no host, and a file name that a recorded body needs, in a URL's path as in any other text, passes only as such a token; the rule and the list live in `loadtest/cmd/webhook-corpus/scan.go`, so one rule refuses a host in the scrub and in the generator.
+A scan that cannot run (no Go, a build error, a scan that exits 2) refuses the body too, writing nothing: `could not run the generator's scan`, with the first line of its error.
+It also refuses a login made only of digits (a `login` or `username` value, less a `[bot]` suffix), and an email in a text whose user, less a `<digits>+` prefix and a `[bot]` suffix, is made only of digits, printing no email: the scrub cannot tell such a word from a number.
+Field paths match case-insensitively for
+ASCII letters, including strings nested in the number fields consumers stringify; the scrub refuses
+rather than change their nonidentity values. An input that is not one JSON object also exits 1, and
+a usage error exits 2. It needs jq 1.7 or later.
+It also needs the generator's scan: the built generator binary that `WEBHOOK_CORPUS` names when it is set, or else Go, to `go run ./loadtest/cmd/webhook-corpus scan` from `packages/envoy`.
+
+A URL's userinfo runs to the last `@` before its path, query or fragment, as URL parsers read it, so a URL whose user is an email or whose password holds an `@` is refused whole, and no refusal prints a part of either.
+A URL glued to the character before it (`-https://user@host`) is refused for its userinfo too, `git@` included.
+
+`scrub-github-fixture.test.sh` puts a recorded `check_suite` body from octokit/webhooks'
+payload-examples through it and compares the output with the expected body byte for byte, reads the
+same body on standard input, checks a comment's text, and checks each refusal and exit status.
+It needs jq 1.7 or later, and Go when `WEBHOOK_CORPUS` is unset: it builds nothing, so each scrub it runs takes the scrub's own `go run` of the generator.
+Its Bazel target, `scrub_github_fixture_test`, holds the generator binary in its data and sets `WEBHOOK_CORPUS` to it, so each scrub there runs that binary.
+CI runs it in the `envoy-go-checks` job (`.github/workflows/ci-job-envoy-go-checks.yaml`).
+
 ## e2e-refill.sh
 
 Proves on the real listener and a NATS server of its own (`internal/testnats/cmd/natsd`, its file
