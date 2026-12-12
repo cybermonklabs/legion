@@ -20,7 +20,10 @@
  *  editor's whole document through its test handle, since typing or an HTML paste cannot build
  *  them all: strong and emphasis marks each held with the marker `_` or `*`, touching, beside a
  *  letter, a literal asterisk or a mark held with `*`, over words a `!` or U+00A0 leads, or in a
- *  list item; a tab under strong, which a paste turns into a space; and the trees of
+ *  list item; a tab under strong, which a paste turns into a space; inline code holding the
+ *  sixteen characters `&#xD834;&#xDD1E;`, the references to both halves of a surrogate pair, with
+ *  no mark, beside strong or emphasis runs, or inside a strong, which both writers must write as
+ *  it is; and the trees of
  *  `packages/proof-editor/tests/fixtures/inline-touching-edges.json`: two marks of different
  *  kinds touching or one nested in the other with an edge character at the second's words, a
  *  mark whose only text is a delimiter character, and marks that differ only in their stored
@@ -229,7 +232,7 @@ function codePoints(text = ""): string[] {
 /** A mark of a run of the shared trees: its schema type, and the marker a strong or emphasis mark
  *  is held with. */
 interface TreeMark {
-  readonly type: "emphasis" | "strike_through" | "strong";
+  readonly type: "emphasis" | "inlineCode" | "strike_through" | "strong";
   readonly marker?: "_" | "*";
 }
 
@@ -252,12 +255,15 @@ const BLOCK_PATH: Readonly<Record<Block, readonly string[]>> = {
 
 /** A paragraph of the shared trees: its name, the block it stands in where that is not the
  *  document, its runs as the editor holds them, in order, and the reading both readers must give
- *  back from the browser writers' Markdown. */
+ *  back from the browser writers' Markdown. `readsBack`, where present, is the reading the
+ *  writers' Markdown gives back instead: that reading less marks whose delimiter run stands right
+ *  beside U+000B or U+0085. */
 interface WriterTree {
   readonly name: string;
   readonly block?: Block;
   readonly runs: readonly TreeRun[];
   readonly reading: Reading;
+  readonly readsBack?: Reading;
 }
 
 /** The paragraphs of the shared trees
@@ -269,7 +275,14 @@ interface WriterTree {
  *  and the character (trailing), then plain `Omega`, each named by its mark, character and edge.
  *  Six hold strong over punctuation and a word, right after or right before U+000B, U+0085 or the
  *  noncharacter U+1FFFE. One holds strong over U+00A0 and `text` right after the noncharacter
- *  U+10FFFF.
+ *  U+10FFFF. Two hold U+1D11E or U+1F600 alone between a strong over `a!` and one over `!b`.
+ *
+ *  `LITERAL_TREES` are the paragraphs of the same row that hold the sixteen characters
+ *  `&#xD834;&#xDD1E;`, the references to both halves of U+1D11E, as literal text, built as the
+ *  editor's document: inline code holding them between plain `x ` and ` y` with no mark, right
+ *  after a strong over `Zed`, between a strong over `Zed` and one over `More`, or inside a strong
+ *  over `Zed`, the code and `More`; and inline code `A&#xD834;&#xDD1E;b` between an emphasis over
+ *  `Zed` and one over `More`. Each is named by its code and the marks around it.
  *
  *  `TOUCHING_TREES` are the paragraphs of `touching underscore marks keep both marks`: the word
  *  `Zed` under a first mark, strong or emphasis held with `_` or `*`, directly followed by `More`
@@ -296,11 +309,13 @@ interface WriterTree {
  *  with emphasis over `Mid` alone. */
 const {
   astral: ASTRAL_PASTED,
+  literal: LITERAL_TREES,
   replaced: REPLACED_EDGES,
   touching: TOUCHING_TREES,
   unicode: UNICODE_TREES,
 }: {
   readonly astral: readonly WriterTree[];
+  readonly literal: readonly WriterTree[];
   readonly replaced: readonly (WriterTree & { readonly character: string })[];
   readonly touching: readonly WriterTree[];
   readonly unicode: readonly WriterTree[];
@@ -327,14 +342,20 @@ const TOUCHING_EDGES: readonly WriterTree[] = JSON.parse(
 );
 
 /** How many trees `TOUCHING_EDGES` holds: 640 touching and nested marks, 330 marks whose only
- *  text is a delimiter character, 28 of marks that differ only in their stored marker, and 799
+ *  text is a delimiter character, 28 of marks that differ only in their stored marker, and 800
  *  of chains of three or four touching marks, a backslash at a junction or before a run, a mark
- *  nested at a junction, U+FEFF at a junction, and a symbol outside the BMP alone between two
- *  runs. A row over fewer trees would hold fewer and still pass. */
-const TOUCHING_EDGE_TREES = 1797;
+ *  nested at a junction, U+FEFF at a junction, a symbol outside the BMP alone between two runs,
+ *  and five touching marks whose first strong closes before U+0085. A row over fewer trees would
+ *  hold fewer and still pass. */
+const TOUCHING_EDGE_TREES = 1798;
 
 /** The tag each mark stands as in HTML. */
-const MARK_TAGS = { emphasis: "em", strike_through: "del", strong: "strong" } as const;
+const MARK_TAGS = {
+  emphasis: "em",
+  inlineCode: "code",
+  strike_through: "del",
+  strong: "strong",
+} as const;
 
 /** `runs` as the HTML a row pastes: each run's text inside its marks' tags, the first mark
  *  outermost. */
@@ -683,6 +704,26 @@ async function expectBothWriters(
   return records;
 }
 
+/** Builds `trees` as the whole document `editor` holds (`buildTrees`), holds both writers'
+ *  Markdown of it to the readings the trees declare (`expectBothWriters`), and attaches the tree
+ *  the editor holds and each writer's Markdown and readings to the row's report, named for `set`
+ *  where a row builds more than one. */
+async function expectBuiltTreesWritten(
+  editor: Locator,
+  trees: readonly WriterTree[],
+  set?: string
+): Promise<void> {
+  const document = treesDocument(trees);
+  const { held, live } = await buildTrees(editor, trees, document);
+  const from = set === undefined ? "" : ` from ${set}`;
+  const of = set === undefined ? "" : ` of ${set}`;
+  await attach(`the tree the editor holds as built${from}`, held);
+  await attach(
+    `each writer's Markdown and readings${of}`,
+    await expectBothWriters(engineDocumentWriting(document), live, declaredReadings(trees))
+  );
+}
+
 /** For each writer of `records` and each reader, how many paragraphs of `expected` the reader
  *  reads otherwise, and each of them by name, with the writer's Markdown of it and Go's rendering
  *  of that (`markdownBlocks`), and the reading. */
@@ -823,7 +864,6 @@ test("inline Unicode boundary fixtures preserve live text and marks", async ({ b
   expect(BOUNDARIES, "the shared inventory's members").toHaveLength(MEMBERS);
   expect(UNICODE_TREES, "the shared trees' unicode set").toHaveLength(1);
   const paragraphs = [...DECLARED, LAST_PARAGRAPH];
-  const document = treesDocument(UNICODE_TREES);
   await withPriority(
     browser,
     "Inline boundaries written live",
@@ -854,16 +894,7 @@ test("inline Unicode boundary fixtures preserve live text and marks", async ({ b
       expectReadings(engine, paragraphs, "the engine's reading of the live writer's Markdown");
       expectReadings(go, paragraphs, "Go's reading of the live writer's Markdown");
 
-      const tab = await buildTrees(editor, UNICODE_TREES, document);
-      await attach("the tree the editor holds as built from the unicode set", tab.held);
-      await attach(
-        "each writer's Markdown and readings of the unicode set",
-        await expectBothWriters(
-          engineDocumentWriting(document),
-          tab.live,
-          declaredReadings(UNICODE_TREES)
-        )
-      );
+      await expectBuiltTreesWritten(editor, UNICODE_TREES, "the unicode set");
     }
   );
 });
@@ -1008,10 +1039,15 @@ test("astral symbol run edges keep their marks", async ({ browser }) => {
 // browser writers, the headless engine's and the live editor's: no writer spells a numeric
 // character reference that the engine decodes as U+FFFD, so the engine and Go each read the
 // character once and no U+FFFD. The mark may be lost; the row holds the character, not the mark.
+// Then the paragraphs that hold `&#xD834;&#xDD1E;` as literal text, inline code with no mark,
+// beside strong or emphasis runs or inside a strong, built as the editor's whole document, keep
+// those sixteen characters and every mark through both writers, as the engine and Go each read
+// them: a writer joins into one character only a pair it wrote one half of as a reference.
 // The report holds each writer's Markdown, Go's rendering of it, and each paragraph's code points
-// as each reader reads it.
-// SLOW(>=2s): a priority written, pasted into and drawn, a copy, two Go renderings and five bun
-// runs.
+// as each reader reads it, and for the literal text the tree the editor holds, each writer's
+// Markdown, Go's rendering of it and both readings.
+// SLOW(>=2s): a priority written, pasted into and drawn, a copy, five paragraphs built, four Go
+// renderings and ten bun runs.
 test("characters that decode as U+FFFD are written raw", async ({ browser }) => {
   const document = treesDocument(REPLACED_EDGES);
   expect(documentReadings(document), "the headless writer's input trees").toEqual(
@@ -1065,6 +1101,8 @@ test("characters that decode as U+FFFD are written raw", async ({ browser }) => 
         records.push({ rendered, rows, writer, written });
       }
       await attach("each writer's Markdown and each reader's code points", records);
+
+      await expectBuiltTreesWritten(editor, LITERAL_TREES, "the literal set");
     }
   );
 });
@@ -1086,21 +1124,13 @@ test("characters that decode as U+FFFD are written raw", async ({ browser }) => 
 // SLOW(>=2s): a priority written and drawn, 24 paragraphs built as its document, two Go renderings
 // and five bun runs.
 test("touching underscore marks keep both marks", async ({ browser }) => {
-  const document = treesDocument(TOUCHING_TREES);
   await withPriority(
     browser,
     "Touching underscore marks written",
     `${WORD}\n`,
     [LAST_PARAGRAPH],
     async (_page, editor) => {
-      const { held, live } = await buildTrees(editor, TOUCHING_TREES, document);
-      await attach("the tree the editor holds as built", held);
-      const records = await expectBothWriters(
-        engineDocumentWriting(document),
-        live,
-        declaredReadings(TOUCHING_TREES)
-      );
-      await attach("each writer's Markdown and readings", records);
+      await expectBuiltTreesWritten(editor, TOUCHING_TREES);
     }
   );
 });
@@ -1113,15 +1143,17 @@ test("touching underscore marks keep both marks", async ({ browser }) => {
 // second; a mark whose only text is a delimiter character; and marks that differ only in their
 // stored marker, in a paragraph, a quote and a list item. The tree the editor holds is held to the
 // reading each tree's runs build before either writer runs, and each writer's Markdown to the
-// reading each tree declares, in which a U+0020 at a mark's edge stands outside the mark. The
-// report holds each writer's Markdown, Go's rendering of it and both readings, and for each writer
-// and reader how many trees read back otherwise, and which.
-// SLOW(>=2s): a priority written and drawn, 1,797 paragraphs built as its document, two Go
+// reading each tree declares, in which a U+0020 at a mark's edge stands outside the mark, or to its
+// `readsBack` where it has one. The report holds each writer's Markdown, Go's rendering of it and
+// both readings, and for each writer and reader how many trees read back otherwise, and which.
+// SLOW(>=2s): a priority written and drawn, 1,798 paragraphs built as its document, two Go
 // renderings and five bun runs.
 test("touching and nested marks keep their marks at any junction", async ({ browser }) => {
   expect(TOUCHING_EDGES, "the touching and nested trees").toHaveLength(TOUCHING_EDGE_TREES);
   const document = treesDocument(TOUCHING_EDGES);
-  const declared = declaredReadings(TOUCHING_EDGES);
+  const declared = declaredReadings(
+    TOUCHING_EDGES.map((tree) => ({ ...tree, reading: tree.readsBack ?? tree.reading }))
+  );
   await withPriority(
     browser,
     "Touching and nested marks written",
