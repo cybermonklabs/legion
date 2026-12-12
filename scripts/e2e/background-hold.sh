@@ -253,22 +253,27 @@ orchestrate_cleanup() {
     "background hold e2e: FAIL at $check after $((SECONDS - started))s (evidence: $evidence)"
 }
 
-# run_child DIR ARG... runs this script again, in a child process, with ARG... and DIR as its
-# evidence directory, its output kept as DIR/run.log and shown under the check. A proof.log an
-# earlier run left in DIR is removed first, so only this run's driver is read. It sets
-# child_status, and why where the child failed.
+# run_child DIR CASE [CONTROL] runs this script again, in a child process, with `--case CASE` and,
+# where CONTROL is given, `--control-commit CONTROL`, and DIR as its evidence directory, its output
+# kept as DIR/run.log and shown under the check. A proof.log an earlier run left in DIR is removed
+# first, so only this run's driver is read. It sets child_status, and why where the child failed.
+# `line` is local: the start-settings reader (lib/start-settings.test.ts) gives a variable that a
+# `read` fills from a shell's output the taint of a word that may name a shell, and a global
+# `line` would carry that taint into every scanned script that reads a `line` of its own.
 run_child() {
-  local dir=$1
-  shift
+  local dir=$1 name=$2 control=${3:-} line
   mkdir -p "$dir"
   rm -f -- "$dir/proof.log" "$dir/run.log"
   set +e
-  BACKGROUND_HOLD_EVIDENCE_DIR=$dir bash "$root/scripts/e2e/background-hold.sh" "$@" 2>&1 |
+  BACKGROUND_HOLD_EVIDENCE_DIR=$dir bash "$root/scripts/e2e/background-hold.sh" --case "$name" \
+    ${control:+--control-commit} ${control:+"$control"} 2>&1 |
     tee "$dir/run.log" | while IFS= read -r line; do printf '   | %s\n' "$line"; done
   child_status=${PIPESTATUS[0]}
   set -e
   if [ "$child_status" -ne 0 ]; then
-    why="the run with $* exited $child_status; its last line: $(tail -n 1 "$dir/run.log")"
+    local run="the run of $name"
+    [ -z "$control" ] || run="the run of $name's control at $control"
+    why="$run exited $child_status; its last line: $(tail -n 1 "$dir/run.log")"
     return 1
   fi
 }
@@ -354,7 +359,7 @@ orchestrate() {
   pass
   for name in "${cases[@]}"; do
     begin "$name"
-    if run_child "$evidence/$name" --case "$name"; then
+    if run_child "$evidence/$name" "$name"; then
       pass
     else
       [ "$child_status" -ne 2 ] || refuse "$why"
@@ -364,7 +369,7 @@ orchestrate() {
   done
   for name in "${cases[@]}"; do
     begin "$name-control"
-    if run_child "$evidence/$name-control" --case "$name" --control-commit "$baseline" &&
+    if run_child "$evidence/$name-control" "$name" "$baseline" &&
       control_held "$name" "$evidence/$name-control"; then
       pass
     else

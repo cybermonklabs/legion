@@ -76,6 +76,7 @@ go_test(
         "adoption_retry_test.go",
         "agedsession_test.go",
         "answer_test.go",
+        "background_hold_test.go",
         "backgroundturn_test.go",
         "boundwrite_test.go",
         "budgets_test.go",

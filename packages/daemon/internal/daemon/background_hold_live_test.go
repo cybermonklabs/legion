@@ -728,12 +728,11 @@ func (h *holdLive) clearDecidesBoth(issue string) {
 	h.mustStored(implementer, "its posted running report", func(a activityRow) bool { return a.running })
 	suffix := randomSuffix(h.t)
 	from := h.daemon.count()
-	queued := time.Now()
 	own := h.queuePhaseTask(issue, claim.RoleImplementer, "Implement the decided change. BOTH-OWN-"+suffix)
 	other := h.queuePhaseTask(issue, claim.RoleTester, "Test the decided change. BOTH-OTHER-"+suffix)
 	h.awaitGate("gate", from, own, implementer, holdRunningReason)
 	h.awaitGate("gate", from, other, implementer, holdRunningReason)
-	h.noticeSettled(session, implementer, issue, told+2, queued)
+	h.noticeSettled(session, implementer, issue, told+2)
 	h.pastGrace(implementer, tester)
 	before := h.observed(implementer, tester)
 	mark := h.daemon.count()
@@ -878,28 +877,30 @@ func (h *holdLive) holdByPostedReport(issue string, holder claim.Token, role cla
 	h.post(holder, true, "async-job")
 	h.mustStored(holder, "its posted running report", func(a activityRow) bool { return a.running })
 	from := h.daemon.count()
-	queued := time.Now()
 	delivery := h.queuePhaseTask(issue, role, "Implement the cleared change. "+marker+randomSuffix(h.t))
 	h.awaitGate("gate", from, delivery, holder, holdRunningReason)
-	h.noticeSettled(session, holder, issue, told+1, queued)
+	h.noticeSettled(session, holder, issue, told+1)
 	h.pastGrace(tokens...)
 	return delivery
 }
 
 // noticeSettled waits within holdNoticeSettle for count hold messages about issue to reach holder's
-// session and, where they came, for the end of the turn the first starts on holder's session after
-// from: a hold's notice reaches its holder as a message, which starts a turn of the holder's own,
-// and that turn's end opens the wait for the turn's report (awaitsTurnReport), which the caller
-// waits out with pastGrace before a window it reads. A clear posted before that turn ends meets that
-// wait rather than the hold it clears. A daemon that sends no notice (the control's) waits
+// session and, where they came, for the end of the first turn on holder's session after the last
+// of them was stored: a hold's notice reaches its holder as a message, which starts a turn of the
+// holder's own, and that turn's end opens the wait for the turn's report (awaitsTurnReport), which
+// the caller waits out with pastGrace before a window it reads. A clear posted before the last
+// notice's turn ends meets that wait rather than the hold it clears; an earlier notice's turn can
+// end before a later notice is queued. A daemon that sends no notice (the control's) waits
 // holdNoticeSettle out.
-func (h *holdLive) noticeSettled(session string, holder claim.Token, issue string, count int, from time.Time) {
+func (h *holdLive) noticeSettled(session string, holder claim.Token, issue string, count int) {
 	h.t.Helper()
-	if !testwait.Holds(holdNoticeSettle, time.Second, func() bool { return len(h.holdMessages(session, holder, issue)) >= count }) {
+	messages, ok := h.awaitMessages(session, holder, issue, count, holdNoticeSettle)
+	if !ok {
 		return
 	}
-	if ended, ok := h.awaitTurnFrame(holder, shimwire.TypeAgentEnd, from, holdNoticeSettle); ok {
-		h.note("the hold's notice reached %s and the turn it started ended at %s", holder, clockAt(ended))
+	last := messages[count-1].at
+	if ended, ok := h.awaitTurnFrame(holder, shimwire.TypeAgentEnd, last, holdNoticeSettle); ok {
+		h.note("the hold's last notice reached %s at %s and the turn it started ended at %s", holder, clockAt(last), clockAt(ended))
 	}
 }
 

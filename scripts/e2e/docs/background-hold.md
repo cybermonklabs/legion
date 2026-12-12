@@ -80,7 +80,7 @@ Each step first reads the live holder of the role it reads (`role-holder`), and 
 `clear-resends` seeds an implementer, a tester and a planner of one issue, and an implementer and a tester of another, sets the runtime's observation period and the daemon's probe interval to 2 hours, and has each holder run a real job for the whole run, so a turn a hold's notice starts reports work as the posted report did.
 The other turn of its third row is the planner's, since a reviewer launches only at a recorded pull request's head and the rig's issues record none.
 Every report that holds or clears is posted by the driver as the claim's session, through the client's `activity`, with the registration answer the daemon's front keeps in memory alone, once every worker is idle and past its last turn's report grace.
-Each hold's notice starts a turn of its holder's own; a step waits for that turn's end and then for its report grace before it posts the clearing report.
+Each hold's notice starts a turn of its holder's own; a step waits for every notice its holds send, then for the end of the turn after the last of them, and then for that turn's report grace before it posts the clearing report.
 Each window, from the clearing report to what the step reads, holds no turn's start or end on the relay, no observation or probe of the issue's claims, and no claim route a pane posted (`quiet-window`).
 
 | step | read back as |
