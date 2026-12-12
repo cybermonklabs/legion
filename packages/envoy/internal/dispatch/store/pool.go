@@ -228,19 +228,25 @@ func logRefusal() {
 // statement as the caller wrote it.
 type Pool struct {
 	pool *pgxpool.Pool
-	// mu guards each separate pool's creation against this pool's close: one lock, so a
-	// caller that loses the race is told the pool is closed rather than opening one nothing
-	// will ever close.
+	// mu guards the separate pools (rooms, roomAppends, health, listen, leases, outbox,
+	// compaction, textTrees, horizon) and leaseCallers, so that each one's creation and this
+	// pool's close take one lock and a caller that loses the race is told the pool is closed
+	// rather than opening one nothing will ever close. It also guards leaseExit, closed,
+	// healthClosed and healthRetirements, and each healthRetirementsDone.Add, which
+	// releaseOrRetireHealthConn makes in the same hold of mu that counts the retirement.
 	mu          sync.Mutex
 	rooms       *pgxpool.Pool
 	roomAppends *pgxpool.Pool
 	health      *pgxpool.Pool
-	// healthRetiring is closed once the one hijacked health connection finishing cleanup outside
-	// the health pool completes BeforeClose, Close and PgConn.CleanupDone, or nil when no
-	// retirement is in flight.
-	healthRetiring chan struct{}
-	listen         *pgxpool.Pool
-	leases         *pgxpool.Pool
+	// healthRetirements is how many failed health connections are finishing cleanup outside the
+	// health pool (finishHealthRetirement), never more than healthRetirementAllowance.
+	// healthRetirementsDone counts the same retirements: releaseOrRetireHealthConn adds each one
+	// under mu before Hijack frees its pool permit, and the retirement marks it done once
+	// BeforeClose, Close and PgConn.CleanupDone have finished, so Close waits on it.
+	healthRetirements     int
+	healthRetirementsDone sync.WaitGroup
+	listen                *pgxpool.Pool
+	leases                *pgxpool.Pool
 	// leaseCallers is the registry Leases hands out, holding the reservations of the lease
 	// pool above: one registry per pool, so every caller's reservation is counted together.
 	leaseCallers *LeaseCallers
@@ -335,9 +341,10 @@ const healthPoolSize = 1
 // raw socket before Hijack keeps at most one active pooled health client socket (plus pgconn's
 // transient cancel sockets, which do not take a max_connections backend slot), while the retiring
 // server backend may still be exiting as the replacement connects; this allowance accounts for
-// that one overlapping server backend inside ConnectionsPerProcess. While a retirement is in
-// flight, a second failure falls back to ordinary pool release so the process never exceeds
-// healthPoolSize + healthRetirementAllowance health backends.
+// that one overlapping server backend inside ConnectionsPerProcess. releaseOrRetireHealthConn
+// counts the retirements in flight against this allowance: at the allowance, a further failure
+// falls back to ordinary pool release so the process never exceeds healthPoolSize +
+// healthRetirementAllowance health backends.
 const healthRetirementAllowance = 1
 
 // healthApplicationName is how a connection of the health pool names itself in pg_stat_activity.
@@ -497,11 +504,15 @@ func (p *Pool) readSchemaVersion(ctx context.Context, health *pgxpool.Pool) (int
 // runHealthProbe executes probe on an explicitly acquired connection of the health pool.
 //
 // Because the health pool disables pgxpool's acquire-time ping (healthPool), a reused idle
-// connection whose server side already closed surfaces a connection error on the probe's own
-// statement rather than inside Acquire. When the first attempt fails while ctx is still live, the
-// connection is now closed, and the error is not a PostgreSQL server error (*pgconn.PgError),
-// runHealthProbe retires that connection and retries once on a fresh connection within the same
-// ctx. A probe whose context has ended or that received a PgError never retries.
+// connection that the server side already ended fails the probe's own statement rather than
+// Acquire: a socket that closed answers with a connection error, and a backend the server ended
+// while the connection sat idle (pg_terminate_backend, idle_session_timeout) answers with a FATAL
+// ErrorResponse (57P01, 57P05), which pgconn returns as a *pgconn.PgError after closing the
+// connection. When the first attempt fails while ctx is still live and the connection is now
+// closed, whatever the error, runHealthProbe retires that connection and retries once on a fresh
+// connection within the same ctx. An error that leaves the connection open, such as a non-FATAL
+// PgError (42P01, an undefined table), never retries, and neither does a probe whose context has
+// ended.
 func (p *Pool) runHealthProbe(ctx context.Context, health *pgxpool.Pool, probe func(context.Context, *pgxpool.Conn) error) error {
 	for attempt := range 2 {
 		conn, err := health.Acquire(ctx)
@@ -511,29 +522,22 @@ func (p *Pool) runHealthProbe(ctx context.Context, health *pgxpool.Pool, probe f
 		err = probe(ctx, conn)
 		closed := conn.Conn().IsClosed()
 		p.releaseOrRetireHealthConn(health, conn)
-		if err == nil || attempt > 0 || !shouldRetryHealthProbe(ctx, err, closed) {
+		if err == nil || attempt > 0 || !closed || ctx.Err() != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func shouldRetryHealthProbe(ctx context.Context, err error, closed bool) bool {
-	if ctx.Err() != nil || !closed {
-		return false
-	}
-	var pgErr *pgconn.PgError
-	return !errors.As(err, &pgErr)
-}
-
 // releaseOrRetireHealthConn returns a healthy connection to the health pool and retires a closed,
 // busy or non-idle one. On every retirement path (both Hijack and fallback Release) it closes the
 // underlying transport socket synchronously before releasing any pool permit, so no replacement
-// dial overlaps the failed client socket and TLS close_notify cannot stall the probe. When the
-// single retirement slot (healthRetirementAllowance) is free, it reserves that slot under mu
-// before Hijack frees the permit so Pool.Close always observes and joins the retirement
-// (healthRetiring); otherwise it falls back to ordinary Release so pgxpool holds the single pool
-// permit until destruction completes and owns BeforeClose on that connection.
+// dial overlaps the failed client socket and TLS close_notify cannot stall the probe. While fewer
+// than healthRetirementAllowance retirements are in flight, it counts this one
+// (healthRetirements) and adds it to healthRetirementsDone under mu before Hijack frees the
+// permit, so Pool.Close always observes and joins the retirement; at the allowance it falls back
+// to ordinary Release so pgxpool holds the single pool permit until destruction completes and
+// owns BeforeClose on that connection.
 func (p *Pool) releaseOrRetireHealthConn(health *pgxpool.Pool, conn *pgxpool.Conn) {
 	pgxConn := conn.Conn()
 	pgConn := pgxConn.PgConn()
@@ -549,30 +553,31 @@ func (p *Pool) releaseOrRetireHealthConn(health *pgxpool.Pool, conn *pgxpool.Con
 	}
 
 	p.mu.Lock()
-	if p.healthRetiring != nil {
+	if p.healthRetirements >= healthRetirementAllowance {
 		p.mu.Unlock()
 		conn.Release()
 		return
 	}
-	done := make(chan struct{})
-	p.healthRetiring = done
+	p.healthRetirements++
+	p.healthRetirementsDone.Add(1)
 	beforeClose := health.Config().BeforeClose
 	p.mu.Unlock()
 
 	hijacked := conn.Hijack()
-	go p.finishHealthRetirement(hijacked, beforeClose, done)
+	go p.finishHealthRetirement(hijacked, beforeClose)
 }
 
 // finishHealthRetirement owns the inherited BeforeClose hook (exactly once, after raw socket
 // closure and before pgx Close/cleanup wait) and waits for pgconn's actual CleanupDone before
-// releasing the retirement slot. pgconn bounds its network cleanup at 15 s; a caller-supplied
-// BeforeClose hook takes no context and carries no wall-time bound of its own.
-func (p *Pool) finishHealthRetirement(conn *pgx.Conn, beforeClose func(*pgx.Conn), done chan struct{}) {
+// giving back its place in healthRetirements and marking healthRetirementsDone. pgconn bounds its
+// network cleanup at 15 s; a caller-supplied BeforeClose hook takes no context and carries no
+// wall-time bound of its own.
+func (p *Pool) finishHealthRetirement(conn *pgx.Conn, beforeClose func(*pgx.Conn)) {
 	defer func() {
 		p.mu.Lock()
-		p.healthRetiring = nil
+		p.healthRetirements--
 		p.mu.Unlock()
-		close(done)
+		p.healthRetirementsDone.Done()
 	}()
 	if beforeClose != nil {
 		beforeClose(conn)
@@ -1211,8 +1216,10 @@ func (p *Pool) separate(field **pgxpool.Pool, size int32, name, applicationName 
 //
 // Acquire-time ping is disabled on this pool alone: each health probe executes its own statement
 // immediately after Acquire, whereas a ping cancelled inside Acquire is destroyed by pgxpool where
-// no caller can close the socket or hijack the slot. runHealthProbe retries a stale idle
-// connection once within the same context instead.
+// no caller can close the socket or hijack the slot. runHealthProbe instead retries once, on a
+// fresh connection within the same context, a probe whose first attempt left its connection
+// closed: an idle connection whose socket closed, or whose backend the server ended while it sat
+// idle (FATAL 57P01, 57P05).
 func (p *Pool) healthPool() (*pgxpool.Pool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -1304,15 +1311,10 @@ func (p *Pool) Close() {
 	if health != nil {
 		health.Close()
 	}
-	// health.Close waited for every acquired health connection to be released or hijacked, and a
-	// hijacked connection reserves healthRetiring under mu before calling Hijack, so reading
-	// healthRetiring here observes any retirement still running and no new one can start.
-	p.mu.Lock()
-	retiring := p.healthRetiring
-	p.mu.Unlock()
-	if retiring != nil {
-		<-retiring
-	}
+	// health.Close waited for every acquired health connection to be released or hijacked, and
+	// releaseOrRetireHealthConn adds each retirement to healthRetirementsDone under mu before
+	// calling Hijack, so this Wait joins every retirement still running and no new one can start.
+	p.healthRetirementsDone.Wait()
 }
 
 // Config returns a copy of the pool's configuration.
