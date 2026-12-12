@@ -56,7 +56,7 @@
             "kind": "user",
             "proven": true
           },
-          "at": "2000-01-01T00:00:03Z",
+          "at": "2000-01-01T00:00:01Z",
           "dispatch_words": "The person chose not to answer this question. Decide the next step without an answer. Do not ask this question again unless the facts change. Write in your work what you assumed.",
           "kind": "declined",
           "reason": "Not in this part."
