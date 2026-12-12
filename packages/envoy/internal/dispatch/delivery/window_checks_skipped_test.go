@@ -84,8 +84,12 @@ func TestTheWindowsViewKeepsAConcludedRunOverASkippedOneOfItsName(t *testing.T) 
 // a higher id than the copy's concluded run of that name. The view's concluded run decides over it,
 // so the view applies and the row takes the concluded run, at the row's generation. Two reports of
 // one run id are not ordered by skippedness: the newer report applies, so a run the row holds
-// running that the copy now holds skipped is skipped. A row whose run of a name was not skipped and
-// has a higher id than every run of that name the copy holds is ahead of the copy, and stays.
+// running that the copy now holds skipped is skipped. The row's report of a run the copy holds is
+// replaced by the copy's before the row's runs are compared, so a run the row holds running, taken
+// from an earlier view over a concluded run of a lower id, no longer keeps the row ahead of the
+// copy once the copy holds it skipped: the row takes lint's success and test's failure. A row whose
+// run of a name is one the copy does not hold, not skipped and of a higher id than every run of
+// that name the copy holds, is ahead of the copy, and stays.
 func TestTheWindowTakesAConcludedRunOverAHeldSkippedRunOfAHigherID(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -114,6 +118,15 @@ func TestTheWindowTakesAConcludedRunOverAHeldSkippedRunOfAHigherID(t *testing.T)
 			wantResults: `failed=[] passed=["e2e"] running=[]`,
 		},
 		{
+			name: "runs held running over concluded runs of lower ids, now copied skipped",
+			held: windowChecks{Kind: "checks", Generation: 7,
+				CheckRuns: []windowCheckRun{{Name: "lint / lint", ID: 201}, {Name: "test", ID: 202}},
+				Running:   windowCheckGroup{Count: 2, Checks: []string{"lint / lint", "test"}}},
+			copied:      copiedWindowHead(slices.Concat(lintSkippedAfterSuccess(), testSkippedAfterFailure())...),
+			wantRuns:    "lint / lint#101=success, test#102=failure",
+			wantResults: `failed=["test"] passed=["lint / lint"] running=[]`,
+		},
+		{
 			name: "a held row ahead of the copy",
 			held: windowChecks{Kind: "checks", Generation: 7,
 				CheckRuns: []windowCheckRun{{Name: "lint / lint", ID: 301, Conclusion: "success"}},
@@ -126,7 +139,7 @@ func TestTheWindowTakesAConcludedRunOverAHeldSkippedRunOfAHigherID(t *testing.T)
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			held := test.held
-			view := reduceWindowCopy(&held, windowChecksOfCopy(test.copied))
+			view := reduceWindowCopy(&held, windowChecksOfCopy(test.copied), test.copied.Checks)
 			runs, results := windowRunsAndResults(view)
 			if runs != test.wantRuns {
 				t.Errorf("the reduced runs = %q, want %q", runs, test.wantRuns)

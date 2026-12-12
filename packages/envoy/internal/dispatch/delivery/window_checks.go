@@ -228,26 +228,40 @@ func windowRunOfCopy(check *CopiedCheck) (windowCheckRun, windowRunClass) {
 
 // reduceWindowCopy is the view of a head's checks once in, a view of the copy
 // (windowChecksOfCopy) read after the statement that locks the head's row, is applied to held, the
-// view the row holds, nil where there is no row.
+// view the row holds, nil where there is no row. copied is the copy's checks in was read from.
 //
 // The copy only gains: a head's revision only rises, and the copy deletes no check a revision
 // leaves out, so a view of it read under the row's lock is never older than an earlier view of it
-// the row holds. So in applies, at the same runs too, unless the row's run of some name decides
-// over in's (RunRank.DecidesOver) and in's run of no name decides over the row's, which only a row
-// the release before reduced from a listener settlement can hold ahead of the copy; then only a
-// status in it created after the row's status of its context applies, and nothing else. A row the
-// release before wrote kept each name's run of the highest id, so it can hold a skipped run of a
-// higher id than in's concluded run of that name: in's run decides over it, and in applies.
-// Applied, it decides every name it reports at the run of that name that decides over both
-// (applyWindowChecks), and a failure or cancellation held of a name it leaves out stays. The view
-// keeps held's generation, so a process of the release before, which orders the listener's
-// settlements by their generations, compares its own alone.
-func reduceWindowCopy(held *windowChecks, in windowChecks) windowChecks {
+// the row holds, and of two reports of one run the window takes the copy's, as the fence takes in's
+// report of an equal id (applyWindowChecks). The row holds each run's conclusion as GitHub gave it
+// when the row was written, so a run it holds running can since have completed skipped, and then
+// no longer decides its name over a concluded run of a lower id.
+// So before anything is compared, the row's report of each run the copy holds under the run's name
+// is replaced by the copy's report of it, its conclusion and its group (windowRunOfCopy). in's run
+// of a name decides over every other run of that name the copy holds, so only a row's run the copy
+// does not hold can decide over in's. So in applies, at the same runs too, unless the row's run of
+// some name decides over in's (RunRank.DecidesOver) and in's run of no name decides over the
+// row's, which only a row the release before reduced from a listener settlement can hold ahead of
+// the copy; then only a status in it created after the row's status of its context applies, and
+// nothing else. A row the release before wrote kept each name's run of the highest id, so it can
+// hold a skipped run of a higher id than in's concluded run of that name: in's run decides over
+// it, and in applies. Applied, it decides every name it reports at the run of that name that
+// decides over both (applyWindowChecks), and a failure or cancellation held of a name it leaves out
+// stays. The view keeps held's generation, so a process of the release before, which orders the
+// listener's settlements by their generations, compares its own alone.
+func reduceWindowCopy(held *windowChecks, in windowChecks, copied []CopiedCheck) windowChecks {
 	if held == nil {
 		return in
 	}
 	in.Generation = held.Generation
 	known := windowCheckRuns(*held)
+	for i := range copied {
+		check := &copied[i]
+		if run, found := known[check.Name]; found && run.ref.ID == uint64(check.ID) {
+			ref, class := windowRunOfCopy(check)
+			known[check.Name] = windowRun{ref: ref, class: class}
+		}
+	}
 	var ahead, behind bool
 	for _, ref := range in.CheckRuns {
 		run, found := known[ref.Name]
@@ -311,7 +325,9 @@ func windowCheckResults(s windowChecks) (failed, passed, running []string) {
 	return failed, passed, running
 }
 
-// applyWindowChecks is held once in, a newer or mixed observation, is applied whole.
+// applyWindowChecks is held once in, a newer or mixed observation, is applied whole. known is
+// held's runs by name, the row's report of each run the copy holds replaced by the copy's report of
+// it (reduceWindowCopy), so the fence ranks no run the copy holds on the row's older report.
 func applyWindowChecks(held windowChecks, known map[string]windowRun, in windowChecks) windowChecks {
 	// The fence: each name's run that decides over both (RunRank.DecidesOver), an equal id the
 	// newer report of it.
@@ -535,7 +551,7 @@ func recordWindowCopy(ctx context.Context, tx pgx.Tx, ci CIRecords, settledOnly 
 		if err := json.Unmarshal(raw, &held); err != nil {
 			return nil, fmt.Errorf("decode the window checks of %s#%d at %s: %w", repo, number, head, err)
 		}
-		view := reduceWindowCopy(&held, in)
+		view := reduceWindowCopy(&held, in, copied.Checks)
 		encoded, err := json.Marshal(view)
 		if err != nil {
 			return nil, err
