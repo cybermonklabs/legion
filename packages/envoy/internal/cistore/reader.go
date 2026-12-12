@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 )
@@ -236,7 +237,7 @@ func (r *Reader) bucketMaxAge() (time.Duration, error) {
 func headKeys(ctx context.Context, c clock.Clock, kv bus.KeyValue, number, sha string, candidates []string) ([]jetstream.KeyValueEntry, error) {
 	ctx, cancel := c.WithTimeout(ctx, RecordWait)
 	defer cancel()
-	watcher, err := kv.WatchKeys(ctx, "*.*.pr"+keyCleaner.Replace(number)+"."+keyCleaner.Replace(sha), jetstream.MetaOnly(), jetstream.IgnoreDeletes())
+	watcher, err := kv.WatchKeys(ctx, "*.*.pr"+cievidence.Segment(number)+"."+cievidence.Segment(sha), jetstream.MetaOnly(), jetstream.IgnoreDeletes())
 	if err != nil {
 		return nil, err
 	}
