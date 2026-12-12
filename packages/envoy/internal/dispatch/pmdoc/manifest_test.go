@@ -1467,8 +1467,21 @@ func TestAFragmentBesideARepeatedSizedIDKeepsASizeEitherHolderHolds(t *testing.T
 	out, _, err := valid.SpliceCut(quote, with)
 	if err != nil {
 		t.Errorf("the splice of a fragment keeping the copy's size 45 over the copy = %v, want it taken", err)
-	} else if len(out.Children) != 2 || out.Children[1].Attrs.Block["size"] != float64(45) {
-		t.Errorf("the splice of a fragment keeping the copy's size 45 over the copy left %d blocks, want 2, the second holding float64(45)", len(out.Children))
+	} else {
+		rendered, renderErr := Render(out)
+		found := fmt.Sprintf("%d blocks", len(out.Children))
+		for _, block := range out.Children {
+			found += fmt.Sprintf(", %s %q holding size %T(%v)", block.Type, TextContent(block), block.Attrs.Block["size"], block.Attrs.Block["size"])
+		}
+		found += fmt.Sprintf(", rendered %q (%v)", rendered, renderErr)
+		switch {
+		case len(out.Children) != 2:
+			t.Errorf("the splice of a fragment keeping the copy's size 45 over the copy left %s; want 2 blocks", found)
+		case TextContent(out.Children[0]) != "First." || TextContent(out.Children[1]) != "Copy, accepted.":
+			t.Errorf("the splice of a fragment keeping the copy's size 45 over the copy left %s; want the texts \"First.\" and \"Copy, accepted.\"", found)
+		case out.Children[0].Attrs.Block["size"] != float64(90) || out.Children[1].Attrs.Block["size"] != float64(45):
+			t.Errorf("the splice of a fragment keeping the copy's size 45 over the copy left %s; want the sizes float64(90) and float64(45)", found)
+		}
 	}
 
 	if _, err := ParseForWrite(task("90m", "First.")+"\n"+task("45m", "Copy."), live); err != nil {
