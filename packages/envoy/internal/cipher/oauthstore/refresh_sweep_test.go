@@ -365,3 +365,145 @@ func TestTheRefreshSweepDeletesExactlyTheRowsTheRuleDeletes(t *testing.T) {
 		t.Errorf("the replayed family's active rows after its revoke = %d (%v), want 0", active, err)
 	}
 }
+
+// refreshSweepBranchedCandidatesSeed writes 1,000 candidates of each family size, side by side as
+// refreshSweepCandidatesSeed does: the first 99 rows of each of eleven 100-row families (ten of
+// them for the eleventh), and the first 1,000 rows of one 10,000-row family. Each family has
+// rotated with a retry at every tenth rotation, as RotateRefreshToken leaves it: every tenth row
+// is the head of a branch the retry ended, inactive and never rotated, every row up to the last
+// retry (ten rows before the family's end) is inactive, and every other row is rotated with its
+// grace past.
+const refreshSweepBranchedCandidatesSeed = `insert into oauth_refresh_tokens (signature, request_id, request, active, grace_until, expires_at)
+select format('b-%s-%s', lpad(i::text, 4, '0'), s.size), r.request_id,
+       jsonb_build_object('pad', repeat('x', 700)), r.k > s.size - 10,
+       case when r.k % 10 = 0 then null else now() - (s.size - r.k) * interval '15 minutes' end,
+       now() + interval '30 days'
+from generate_series(1, 1000) i
+cross join (values (100), (10000)) s(size)
+cross join lateral (select case s.size when 100 then format('b100-%s', lpad(((i - 1) / 99 + 1)::text, 2, '0'))
+    else 'b10000' end request_id,
+  case s.size when 100 then (i - 1) % 99 + 1 else i end k) r
+order by i, s.size`
+
+// refreshSweepBranchedRestSeed writes the rest of each family of refreshSweepBranchedCandidatesSeed
+// the same way, ending in the family's successor, active and never rotated.
+const refreshSweepBranchedRestSeed = `insert into oauth_refresh_tokens (signature, request_id, request, active, grace_until, expires_at)
+select format('b-rest-%s-%s', f.request_id, lpad(k::text, 5, '0')), f.request_id,
+       jsonb_build_object('pad', repeat('x', 700)), k > f.size - 10,
+       case when k = f.size or k % 10 = 0 then null else now() - (f.size - k) * interval '15 minutes' end,
+       now() + interval '30 days'
+from (select format('b100-%s', lpad(n::text, 2, '0')) request_id, 100 size, case when n = 11 then 11 else 100 end first
+        from generate_series(1, 11) n
+      union all select 'b10000', 10000, 1001) f
+cross join generate_series(f.first, f.size) k
+order by k, f.request_id`
+
+// refreshSweepLiveFamiliesSeed writes twenty other families of 1,000 rows each that never
+// retried, as ordinary rotation leaves them: every rotated row active with its grace past, and one
+// successor never rotated, so the table holds the active rows a live broker's does.
+const refreshSweepLiveFamiliesSeed = `insert into oauth_refresh_tokens (signature, request_id, request, active, grace_until, expires_at)
+select format('l-%s-%s', lpad(n::text, 2, '0'), lpad(k::text, 4, '0')), format('live-%s', lpad(n::text, 2, '0')),
+       jsonb_build_object('pad', repeat('x', 700)), true,
+       case when k < 1000 then now() - (1000 - k) * interval '15 minutes' end,
+       now() + interval '30 days'
+from generate_series(1, 1000) k cross join generate_series(1, 20) n
+order by k, n`
+
+// refreshDeleteReadingEndedBranches is a refresh sweep delete whose family check tests active only
+// as text, which no index condition can carry, so whatever index it reads it reads every row of
+// the family that is never rotated or in its grace, the inactive heads of ended branches among
+// them, as the delete at 1e76250db1439fb76135776cdc5e019517225210 does. Its offset 0 keeps the
+// check a subplan run for each candidate, so the planner cannot read the families once into a hash.
+const refreshDeleteReadingEndedBranches = `delete from oauth_refresh_tokens t where signature = any($1)
+	and (not t.active or t.expires_at <= now() or t.grace_until < now())
+	and not exists (select 1 from oauth_refresh_tokens r where r.request_id = t.request_id
+		and coalesce(r.grace_until, 'infinity') >= now() and r.active::text = 'true' and r.expires_at > now() offset 0)`
+
+// TestTheRefreshSweepReadsNoMoreBlocksForAFamilyOf10000RowsWithEndedBranchesThanForOneOf100 holds
+// the refresh sweep's delete to reading no more for a candidate the larger its family is when the
+// family's client has retried refreshes. A token redeemed again inside its grace makes
+// RotateRefreshToken end every other row of the family, so the successor the first redemption
+// wrote stays in the family inactive and never rotated, one row for each retry, for as long as the
+// family keeps a redeemable row. The fixture gives a family of 100 rows and one of 10,000 the same
+// rate of retries, one in ten rotations, so the larger family holds 999 such rows and the smaller
+// 9, and takes 1,000 candidates of each size; twenty other families that never retried hold the
+// table's other active rows. It fails where the delete reads oauth_refresh_tokens with no index
+// condition, or where its call over the 10,000-row family reads more shared blocks than the same
+// call over the 100-row families. The control is refreshDeleteReadingEndedBranches, held to
+// failing that comparison under each mode, so the comparison is one that can fail.
+func TestTheRefreshSweepReadsNoMoreBlocksForAFamilyOf10000RowsWithEndedBranchesThanForOneOf100(t *testing.T) {
+	ctx := context.Background()
+	_, pool := newStore(t)
+	if _, err := pool.Exec(ctx, `alter table oauth_refresh_tokens set (autovacuum_enabled = false)`); err != nil {
+		t.Fatalf("turn off the table's autovacuum: %v", err)
+	}
+	for _, seed := range []string{refreshSweepBranchedCandidatesSeed, refreshSweepBranchedRestSeed, refreshSweepLiveFamiliesSeed} {
+		if _, err := pool.Exec(ctx, seed); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+	}
+	if _, err := pool.Exec(ctx, `analyze oauth_refresh_tokens`); err != nil {
+		t.Fatalf("analyze: %v", err)
+	}
+	var ended100, ended10000 int
+	if err := pool.QueryRow(ctx, `select count(*) filter (where request_id = 'b100-01'), count(*) filter (where request_id = 'b10000')
+		from oauth_refresh_tokens where not active and grace_until is null`).Scan(&ended100, &ended10000); err != nil {
+		t.Fatalf("count the ended branches: %v", err)
+	}
+	if ended100 != 9 || ended10000 != 999 {
+		t.Fatalf("the families hold %d and %d ended branches, want 9 and 999: the fixture does not hold the case it names", ended100, ended10000)
+	}
+
+	type call struct {
+		statement, mode string
+		size            int
+	}
+	blocks := map[call]float64{}
+	plans := map[call]json.RawMessage{}
+	for _, size := range []int{100, 10000} {
+		rows, err := pool.Query(ctx, `select signature from oauth_refresh_tokens where signature ~ $1 order by signature`, fmt.Sprintf(`^b-[0-9]{4}-%d$`, size))
+		if err != nil {
+			t.Fatalf("read the candidates of the families of %d rows: %v", size, err)
+		}
+		signatures, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil || len(signatures) != 1000 {
+			t.Fatalf("the families of %d rows have %d candidates (%v), want 1,000", size, len(signatures), err)
+		}
+		for _, mode := range explaintest.PlanCacheModes {
+			for statement, sql := range map[string]string{"sweepRefreshDelete": oauthstore.SweepRefreshDelete, "refreshDeleteReadingEndedBranches": refreshDeleteReadingEndedBranches} {
+				c := call{statement, mode, size}
+				plan := json.RawMessage(explaintest.ExplainBuffered(t, ctx, pool, explaintest.Statement{SQL: sql, Args: []any{signatures}}, mode, "json"))
+				label := fmt.Sprintf("%s over families of %d rows with ended branches under %s", statement, size, mode)
+				if statement == "sweepRefreshDelete" {
+					if unkeyed := explaintest.ScansWithoutIndexCondOf(t, plan, "oauth_refresh_tokens"); len(unkeyed) > 0 {
+						t.Errorf("%s reads oauth_refresh_tokens with no index condition %v:\n%s", label, unkeyed, explaintest.Outline(t, plan))
+					}
+					if !slices.ContainsFunc(explaintest.Nodes(t, plan), func(n explaintest.Node) bool {
+						return n.Relation == "oauth_refresh_tokens" && n.Loops == 1000
+					}) {
+						t.Fatalf("%s runs no read of oauth_refresh_tokens 1,000 times, so the fixture does not make it check each candidate's family:\n%s", label, explaintest.Outline(t, plan))
+					}
+				}
+				node := explaintest.Nodes(t, plan)[0]
+				blocks[c], plans[c] = node.SharedHitBlocks+node.SharedReadBlocks, plan
+				t.Logf("%s: %.0f shared blocks\n%s", label, blocks[c], explaintest.Outline(t, plan))
+			}
+		}
+	}
+
+	requireNoMoreBlocks := func(tb testing.TB, statement, mode string) {
+		tb.Helper()
+		small, large := call{statement, mode, 100}, call{statement, mode, 10000}
+		if blocks[large] > blocks[small] {
+			tb.Errorf("%s's %s plan read %.0f shared blocks for 1,000 candidates of the 10,000-row family with 999 ended branches and %.0f for 1,000 of the 100-row families with 9 each; want no more for the larger family\n10,000-row family:\n%s",
+				statement, mode, blocks[large], blocks[small], explaintest.Outline(tb, plans[large]))
+		}
+	}
+	for _, mode := range explaintest.PlanCacheModes {
+		requireNoMoreBlocks(t, "sweepRefreshDelete", mode)
+		explaintest.RequireControlFails(t, "refreshDeleteReadingEndedBranches's "+mode+" plan", "the control",
+			"a family check that skips the ended branches of a family from one that reads them",
+			plans[call{"refreshDeleteReadingEndedBranches", mode, 10000}],
+			func(tb testing.TB) { requireNoMoreBlocks(tb, "refreshDeleteReadingEndedBranches", mode) })
+	}
+}
