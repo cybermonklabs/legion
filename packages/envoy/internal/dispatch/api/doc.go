@@ -428,8 +428,10 @@
 // the gate. An absent, malformed or unknown change list is kept conservatively.
 //
 // The reader's own snooze and any event whose reference change names a listed ask or cut asks
-// past its limit also mark the view, since a row shows its ask's backlink count. Every other
-// event reads nothing.
+// past its limit also mark the view, since a row shows its ask's backlink count. A
+// references.published event marks every inbox view, since a mention it publishes can move any
+// listed ask's backlink count, and so does an event of a type this build's rules do not name, one
+// a newer build writes. Every other event reads nothing.
 //
 // A change of what readers may see (project.access_changed, access_group.changed,
 // project.created) marks no view. Dispatch resolves each subscription's reader again, moves
@@ -442,8 +444,9 @@
 // one of whose rows names a route whose state moved. Each of its reads while an agents view
 // stands counts as one listener read of the agents kind.
 //
-// A view reads no sooner than 2 s after its last read began, so a committed write that moves a row
-// reaches the tab within 5 s, also while another owner's event write stays open.
+// An inbox view reads no sooner than 2 s after its last read began (listInboxFloor), so a
+// committed write that moves a row reaches the tab within 5 s, also while another owner's event
+// write stays open.
 //
 // A list view reads as its first subscription comes, and again once something marks it: when no
 // mark has come for 250 ms, or 2 s after its first mark, whichever is sooner (viewQuiet,

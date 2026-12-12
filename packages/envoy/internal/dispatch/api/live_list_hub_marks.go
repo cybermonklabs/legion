@@ -5,7 +5,6 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
@@ -91,7 +90,7 @@ func (h *listHub) intakeMarks(ctx context.Context) {
 				return
 			}
 			slog.Warn("dispatch: the list hub could not take the event stream relay's marks; retrying", "error", err)
-			if clock.Real().Sleep(ctx, pglisten.RedialBackoff(attempt)) != nil {
+			if h.server.pollClock().Sleep(ctx, pglisten.RedialBackoff(attempt)) != nil {
 				return
 			}
 			attempt++

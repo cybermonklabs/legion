@@ -725,11 +725,11 @@ test("at 390 px a click on a row's mark that leaves the focus on Inbox options h
 });
 
 // The same bar over the open item, with another row marked and the focus on the bar's Next item,
-// and no press or key of the reader's live. A refetch the reader did not cause takes the marked row
+// and no press or key of the reader's live. A frame the reader did not cause takes the marked row
 // off the list, so the selection empties and the bar goes with the Next item that held the focus,
 // and the strip comes back with its own. That going is no act of the reader's, so the focus stays
 // on the page's body and nothing scrolls, as `components/focus-place.ts` answers every such loss.
-test("at 390 px a refetch that takes the marked row off the list takes the bar from the focus on its Next item with no press of the reader's: the focus stays on the body and nothing scrolls", async () => {
+test("at 390 px a frame that takes the marked row off the list takes the bar from the focus on its Next item with no press of the reader's: the focus stays on the body and nothing scrolls", async () => {
   const user = userEvent.setup();
   const restoreViewport = phoneViewport();
   let served: readonly InboxRow[] = SNOOZED_ROWS;

@@ -1254,7 +1254,7 @@ The producer must execute again in the consumer's attempt.
 So when `unit envoy-go-build/openapi` fails while `envoy-go-build-share` passed, as when its download of `ci-unit-openapi` failed, "Re-run failed jobs" and `gh run rerun --failed` re-run only the consumer, which then refuses the earlier attempt's receipt.
 To recover, re-run `envoy-go-build-share` together with the consumer, or the whole run.
 `ci-ok` reads `needs.envoy-go-build.result`, the called workflow's combined result, so it stays red until then.
-Every stable job but the read-ahead bound job skips cancelled workflows, and still evaluates evidence after a failed dependency.
+Every stable job skips cancelled workflows, and every one but the read-ahead bound job still evaluates evidence after a failed dependency.
 The read-ahead bound job carries no condition of its own, because its caller `envoy-go-race-api` is a gate: `.github/scripts/ci-ok.test.sh#gate_facts` permits a job of a gate's called file only its own units' presence and the fail-open term (#a-job-split-into-legs-is-judged-through-its-caller).
 So it runs only after every leg passed, and is skipped, with no pass, after a failed leg or a cancelled workflow.
 

@@ -5,8 +5,8 @@ name: CI job envoy-go-race-api
 # whole `if:` that decides whether these steps run, so no `if:` here selects the suite: the legs'
 # own `if:` reads only their unit's presence in `bazel_units`, which lists it whenever the call
 # runs (.github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller).
-# The proof job `unit-marked-bound` runs once every leg passed; the comment above it says why it
-# has no `if:` of its own.
+# The proof job `unit-marked-bound` runs once every leg passed, with no `if:` of its own
+# (.github/ci-notes/ci.md#the-stable-proof-names-and-what-each-one-covers).
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap.
 # On pull requests, a workflow edit requests its configured populations whole before measured
@@ -293,15 +293,10 @@ jobs:
   # The stable result of the read-ahead bound proof: one check, named for the proof, that passes
   # only when every planned leg ran and passed and api_test reported both read-ahead bound tests,
   # TestTheReadAheadMarksNoMorePastItsLimit and TestTheReadAheadCountsOpenGapsAgainstItsLimit, as
-  # passed. It has no `if:` of its own: this file's jobs are judged through the caller, so their
-  # conditions name only their own units (`.github/scripts/ci-ok.test.sh#gate_facts`). So it runs
-  # once every leg passed, and is skipped, proving nothing, when a leg failed or was skipped or the
-  # run was cancelled. Every event that runs the legs plans api_test (a merge group, the daily run
-  # and an ordinary dispatch request the full eligible population, and a pull request holds the
-  # caller back), and its own evaluation reads the plan, so a plan that omitted api_test would fail
-  # it rather than pass it.
+  # passed.
   # It posts no check, and its checkout and its downloads of this run's artifacts need only the
   # read of the repository.
+  # why: .github/ci-notes/ci.md#the-stable-proof-names-and-what-each-one-covers
   unit-marked-bound:
     name: unit envoy-go-race-api/marked-bound
     needs: envoy-go-race-api-legs
