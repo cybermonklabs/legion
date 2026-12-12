@@ -955,7 +955,7 @@ bucket's) changes the rendered users of every hub with a `listener`, a `machineI
 `listenerMachineId` or a `dispatchMachineId` user: upgrading such a hub to it replaces its VM
 once, with the outage below, and a hub with none of them keeps its VM. A clustered hub reloads
 its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
-Apply the topology to the hub (`envoy-infra topology apply`) after the users update and before any program of this release starts.
+Apply the topology to the hub (`envoy-infra topology apply`) before the upgrade.
 The release that reserves `notifications.envoy.fanout.owner.>`, `notifications.envoy.context.>`,
 `notifications.envoy.authority.>`, `notifications.envoy.deadletter.>`, `notifications.envoy.writer.>`
 and the literal `notifications.envoy.agentinput.cut` adds them to the publish deny of every set
@@ -965,17 +965,20 @@ That changes the rendered users of every hub with a `listener`, a `machineId`, a
 `listenerMachineId` or a `dispatchMachineId` user: upgrading such a hub replaces its VM once,
 with the outage below, and a hub with none of them keeps its VM.
 A clustered hub reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
-The release also moves the topology to version 3, so apply the topology to the hub (`envoy-infra topology apply`) after the users update and before any program of this release starts.
+The release also moves the topology to version 3, so apply the topology to the hub (`envoy-infra topology apply`) before the upgrade.
 Each program then opens the stores the apply made.
 A required store missing at the start prevents serving; the program sends no create or raise.
 
-This release adds `notifications.ci.>` to the publish deny of every set built on the listener grant.
-Those sets are `Listener`, `ListenerHost`, `Host`, `WebhookListener`, `WebhookListenerHost`, `Dispatch` and `Edge` in `natsgrant`.
-The auth service's answers and the static permission sets the hub renders keep this deny.
+The release that adds `notifications.ci.>` to the publish deny of every set built on the listener grant changes `ListenerPermissions`, `ListenerHostPermissions`, `WebhookListenerHostPermissions`, `HostPermissions`, `DispatchPermissions` and `EdgePermissions`.
+The auth service's `listener`, `webhook-listener` and `edge-listener` answers keep the same deny.
 That changes the rendered users of every hub with a `listener`, a `machineId`, a `listenerMachineId`, a `dispatchMachineId` or an edge-listener permissions user.
 Upgrading such a VM hub replaces its VM once, with the outage below, and a hub with none of them keeps its VM.
 A clustered hub reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
-Update the broker and the hub's users with this release before `envoy-infra topology apply` first creates `ENVOY_CI_EVENTS`, then start the programs of this release.
+Update the broker first, then the hub's users, with that release.
+On a clustered hub, wait until every server has loaded the new `auth.conf` and the callout clients have connected again through the updated broker.
+On a VM hub, the users update is the VM replacement, and the new VM starts its listener at boot.
+That listener does not serve until the apply makes each store it requires, and its unit `envoy-listener.service` (`Restart=always`) starts it again if it exits.
+Run the `envoy-infra topology apply` that first creates `ENVOY_CI_EVENTS` only after every server serves the new users.
 No repository program publishes directly under `notifications.ci.`, so the deny removes no working path.
 
 The cloud-config is the instance

@@ -6013,7 +6013,7 @@ The listener's publish route refuses them with 400, and interest registration le
 The deny does not close the JetStream reply-subject route described below.
 
 The base grant also denies `notifications.ci.>`, which `ENVOY_CI_EVENTS` captures.
-Every set built on the listener grant keeps this deny: Listener, ListenerHost, Host, WebhookListener, WebhookListenerHost, Dispatch and Edge, including the auth service's answers.
+`ListenerPermissions`, `ListenerHostPermissions`, `WebhookListenerHostPermissions`, `HostPermissions`, `DispatchPermissions` and `EdgePermissions` keep this deny, and so do the auth service's `listener`, `webhook-listener` and `edge-listener` answers.
 No repository program publishes directly under `notifications.ci.`, so the deny removes no working path.
 It does not close the JetStream reply-subject route described below.
 

@@ -3,8 +3,8 @@ body: |-
   Deny direct publishes to notifications.ci.> in every listener-based NATS grant,
   including the broker's answers, the hub's rendered users and the edge grant.
   Keep the broad notification allow on the shared grants and the edge's narrow allows.
-  Update the broker and hub users before topology apply first creates ENVOY_CI_EVENTS,
-  then start this release's programs.
+  Update the broker first, then the hub users; wait until every server serves them
+  before topology apply first creates ENVOY_CI_EVENTS.
 time: 2026-12-11T23:34:01Z
 custom:
   Issue: pr8478
