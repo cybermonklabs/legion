@@ -56,7 +56,11 @@
   its job and the attempt that ran it, its report, its file from the repository's root, its name with its describe blocks (`outer > inner > name`, as the console prints it), its status (pass, fail, skip, todo, unselected), bun's seconds and its line.
   Where a record is not whole it prints an `unknown` line and exits 1; its docstring lists every such line.
   A directory of a job's artifact that the reader cannot list gets an `unknown` line of its own under that job, since the runs it may hold are unknown.
-  A store the reader cannot make, list or, in a live read, write gets a run-level `unknown` line that names it, and the reader reads what it can of the rest.
+  A store the reader cannot make ends the read on one run-level `unknown` line that names it.
+  A store it cannot list or, in a live read, write gets a run-level `unknown` line that names it, and the read goes on.
+  A read that fails to see or record the store changes nothing it cannot account for.
+  Where the store cannot be listed, the reader looks up each artifact name it knows on its own, and never takes a name it could not see as absent.
+  Where a live read cannot save the inventory, it downloads, removes and replaces nothing in the store, and refuses each artifact it would have changed on that artifact's `unknown` line.
   `--store DIR` keeps what it downloads, and `--store DIR --offline` reads only what `DIR` holds.
   The store also keeps `artifacts.json`, a map of known artifact names to their ids and any download or unpack refusal.
   The reader publishes that inventory atomically on the store's filesystem.
@@ -67,7 +71,7 @@
   Both live and offline reads refuse malformed or unreadable `artifacts.json` with a run-level `unknown` line and exit 1, rather than ignoring it.
   Successful cached files remain usable when the live artifact listing marks them expired or omits them.
   This includes stores without `artifacts.json` and successful inventory records with an unknown id.
-  A live read replaces a cached artifact when its known id changes; a failed replacement never falls back to the old reports.
+  A live read replaces a cached artifact when its known id changes: it first moves the old copy aside, so the artifact's name holds the old copy whole or nothing, and a failed replacement never falls back to the old reports.
   A prior refusal, absent cached files, or an expired artifact that was never cached remains `unknown`.
   Stores without `artifacts.json` cannot recover the names of artifacts an older reader failed to save.
 
