@@ -25,7 +25,8 @@
  *     draw, with no page error, no error boundary and no failure line of its own, every block of
  *     its document inside its parent block's element, and the document must have the fixture's
  *     shape. The version's display and the description's editor must take no edit. Removing the
- *     deepest displayed text block must fail the same structural or placement comparison.
+ *     deepest displayed text block must fail the same structural or placement comparison, and in
+ *     a list document a list item drawn outside its parent list must fail the placement check.
  * (4) The issue's spec page opens `SAMPLES` times as a person opens it, each a cold load: a new
  *     context with the HTTP cache off. The first screen is the page's time from the start of its
  *     navigation to the moment its document carries the drawn mark, recorded in the page
@@ -238,6 +239,9 @@ type StoredPage = "version" | "description";
 type StoredDrawing = {
   readonly drawing: Drawing;
   readonly control?: { readonly drawing: Drawing; readonly removed: string };
+  /** The version page's reading with its deepest nested list item drawn in its grandparent item,
+   *  outside its own list; none for a document with no nested list item. */
+  readonly planted?: Drawing;
 };
 
 declare global {
@@ -281,6 +285,9 @@ interface Evidence {
       Record<StoredPage, { blocks: number; misplaced: string[]; differences: string[] | null }>
     >;
     negativeControl: { removed: string; differences: string[]; misplaced: string[] } | null;
+    /** The planted list item's reading: the placement check's lines for the item moved out of
+     *  its list. */
+    plantedItem: { misplaced: string[] } | null;
   };
   readonly coldLoads: { firstScreenMs: Ms[]; p90Ms: Ms };
   readonly typing: {
@@ -401,6 +408,14 @@ function withoutDeepestTextBlock(
     };
   };
   return { at: deepest.at, removed: deepest.removed, shape: without(shape, deepest.indices) };
+}
+
+/** Whether `tree` holds a list item inside another list item, where the planted step has an item
+ *  to move out of its own list. */
+function nestsAList(tree: DocumentJSON, insideItem = false): boolean {
+  if (insideItem && tree.type === "list_item") return true;
+  const inside = insideItem || tree.type === "list_item";
+  return (tree.content ?? []).some((child) => nestsAList(child, inside));
 }
 
 /** Installs, before the page's own scripts, the map in which `createEditor` records each
@@ -567,18 +582,24 @@ function displayedBlocks(body: Locator) {
   return evaluateAsJsonText<{
     drawn: DisplayedDocument;
     control: DisplayedDocument;
+    planted: DisplayedDocument | null;
     removed: number;
   }>(body, (dom) => {
-    const elements = [...dom.querySelectorAll<HTMLElement>("*")];
-    const indices = new Map(elements.map((element, index) => [element, index]));
-    const drawn = dom.cloneNode(true) as HTMLElement;
-    for (const [index, element] of [...drawn.querySelectorAll("*")].entries()) {
-      element.setAttribute("data-deep-element", String(index));
-    }
-    const topology = elements.map((element) => ({
-      parent: element.parentElement === null ? null : (indices.get(element.parentElement) ?? null),
-      drawn: element.isConnected && dom.contains(element) && element.getClientRects().length > 0,
-    }));
+    const snapshot = () => {
+      const elements = [...dom.querySelectorAll<HTMLElement>("*")];
+      const indices = new Map(elements.map((element, index) => [element, index]));
+      const copy = dom.cloneNode(true) as HTMLElement;
+      for (const [index, element] of [...copy.querySelectorAll("*")].entries()) {
+        element.setAttribute("data-deep-element", String(index));
+      }
+      const topology = elements.map((element) => ({
+        parent:
+          element.parentElement === null ? null : (indices.get(element.parentElement) ?? null),
+        drawn: element.isConnected && dom.contains(element) && element.getClientRects().length > 0,
+      }));
+      return { copy, elements, topology };
+    };
+    const { copy: drawn, elements, topology } = snapshot();
     // A tight item's only paragraph is drawn as the item's own words (`finishBlock` in
     // web/src/features/refs/MarkdownBody.tsx), so such an item is a text block's element too.
     const holdsWords = (element: HTMLElement) =>
@@ -615,9 +636,40 @@ function displayedBlocks(body: Locator) {
     // takes away the paragraph whose path the control must name.
     if (target.tagName === "P") target.remove();
     else target.replaceChildren();
+    // The placement check's own control in a list document: the deepest list item that sits in a
+    // list inside another item is drawn in that outer item, its own list taken away, for one
+    // snapshot, and then put back where it was.
+    let planted: DisplayedDocument | null = null;
+    const nested = elements.filter(
+      (element) =>
+        element.tagName === "LI" && element.parentElement?.parentElement?.tagName === "LI"
+    );
+    const item = nested.reduce<HTMLElement | undefined>((deepest, element) => {
+      const depth = (node: HTMLElement) => {
+        let count = 0;
+        for (let parent = node.parentElement; parent !== null; parent = parent.parentElement) {
+          count += 1;
+        }
+        return count;
+      };
+      return deepest === undefined || depth(element) > depth(deepest) ? element : deepest;
+    }, undefined);
+    const list = item?.parentElement;
+    if (item !== undefined && list !== null && list !== undefined) {
+      const next = item.nextSibling;
+      list.replaceWith(item);
+      try {
+        const moved = snapshot();
+        planted = { elements: moved.topology, html: moved.copy.innerHTML };
+      } finally {
+        item.replaceWith(list);
+        list.insertBefore(item, next);
+      }
+    }
     return JSON.stringify({
       control: { elements: topology, html: control.innerHTML },
       drawn: { elements: topology, html: drawn.innerHTML },
+      planted,
       removed,
     });
   });
@@ -741,7 +793,13 @@ class DeepRow {
       },
       percentilesAsserted: MEASURED,
       samples: SAMPLES,
-      stored: { pages: {}, negativeControl: null, priorityPath: null, versionPath: null },
+      stored: {
+        pages: {},
+        negativeControl: null,
+        plantedItem: null,
+        priorityPath: null,
+        versionPath: null,
+      },
       typing: {
         differences: null,
         getMarkdownMs: null,
@@ -1113,6 +1171,23 @@ class DeepRow {
           )
           .not.toEqual([]);
       }
+      const planted = drawn.find(({ kind }) => kind === "version")?.planted;
+      if (drawn.some(({ kind }) => kind === "version") && nestsAList(this.fixture.pm_json)) {
+        expect
+          .soft(planted, `${this.name}, step (3): the version page has a nested list item to plant`)
+          .toBeDefined();
+      }
+      if (planted !== undefined) {
+        this.evidence.stored.plantedItem = { misplaced: planted.misplaced };
+        expect
+          .soft(
+            planted.misplaced.filter((line) =>
+              /list_item: not drawn inside its parent block's element$/.test(line)
+            ),
+            `${this.name}, step (3): a list item drawn outside its parent list fails the placement check`
+          )
+          .not.toEqual([]);
+      }
     });
   }
 
@@ -1150,16 +1225,24 @@ class DeepRow {
       if (shown !== "drawn") throw new Error(`${path} drew "${shown}" in place of the document`);
       let drawing: Drawing;
       let control: StoredDrawing["control"];
+      let planted: Drawing | undefined;
       if (kind === "version") {
         const shown = await this.bounded(
           CALL_MS,
           "the displayed blocks and their negative control",
           displayedBlocks(surface.locator(":scope > .dispatch-markdown"))
         );
-        const [read, removed] = engineDrawings([shown.drawn, shown.control], CALL_MS);
+        const [read, removed, moved] = engineDrawings(
+          [shown.drawn, shown.control, ...(shown.planted === null ? [] : [shown.planted])],
+          CALL_MS
+        );
         if (read === undefined || removed === undefined) {
           throw new Error("the displayed blocks or their negative control have no reading");
         }
+        if (shown.planted !== null && moved === undefined) {
+          throw new Error("the planted list item has no reading");
+        }
+        planted = moved;
         const path = read.textBlocks[String(shown.removed)];
         if (path === undefined) {
           throw new Error(`displayed element ${shown.removed} draws no text block`);
@@ -1223,7 +1306,7 @@ class DeepRow {
       expect
         .soft(drawing.misplaced, `${at}: each block is drawn inside its parent block's element`)
         .toEqual([]);
-      return { drawing, control };
+      return { drawing, control, planted };
     } finally {
       await this.close(session, label);
     }
