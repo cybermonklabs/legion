@@ -33,4 +33,13 @@ func TestRuntimeStagingJobsMatchGraphCI(t *testing.T) {
 			t.Errorf("staging jobs expose required name %q", name)
 		}
 	}
+	dispatch := h.jobs(runtimeRun{ID: 102, Event: "workflow_dispatch"})
+	seen = map[string]bool{}
+	for _, raw := range dispatch {
+		job := raw.(map[string]any)
+		seen[job["name"].(string)] = true
+	}
+	if !seen["ci-ok (dispatch)"] || !seen["pr-title (dispatch)"] || seen["private-names (staging)"] {
+		t.Errorf("dispatch job names = %v, want dispatch verdict and title without private-names", seen)
+	}
 }
