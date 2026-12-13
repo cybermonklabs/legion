@@ -708,7 +708,9 @@ func backgroundLanes(machine string) []backgroundLane {
 		return strings.HasPrefix(s, "$JS.API.STREAM.INFO.KV_")
 	}}
 	return []backgroundLane{
-		sdkLane("STREAM.INFO", "STREAM.INFO", kvStreams),
+		// The copied-bucket monitor uses legacy StreamInfo on these subjects, unlike kvwatch's
+		// typed probes, so these answers can also owe stream_subjects outcomes.
+		sdkLane("STREAM.INFO", "STREAM.INFO", kvStreams, "O stream_subjects api success none"),
 		rawLane("KV-scan STREAM.INFO", "STREAM.INFO", "kv", kvStreams, "O kv api success none"),
 		sharedLane("notification-stream STREAM.INFO", "STREAM.INFO", exactSubject(streamInfoOf(bus.Stream)),
 			"O stream_subjects api success none", "O kept_lane api success none"),
@@ -1535,10 +1537,7 @@ func TestARawLanesAttemptOnAnotherSubjectFailsItsWindow(t *testing.T) {
 	t.Logf("the raw attempt on another subject: %v", err)
 }
 
-// TestLanesOnTheSameSubjectsBalanceTheirRequestsTogether reconciles a window of synthetic cuts in
-// which a KV watcher's stream probe and a KV scan's page each send a request on the same bucket's
-// stream: the recorder tells them apart by subject alone, so the two lanes' attempts balance the
-// two requests it holds together, and the window counts each lane's attempt and answer.
+// The recorder cannot distinguish the monitor's SDK bucket probe from a raw KV scan by subject.
 func TestLanesOnTheSameSubjectsBalanceTheirRequestsTogether(t *testing.T) {
 	t.Parallel()
 	ledger := syntheticLedger()
@@ -1546,13 +1545,23 @@ func TestLanesOnTheSameSubjectsBalanceTheirRequestsTogether(t *testing.T) {
 		sdkAttempt("STREAM.INFO", syntheticKV, 10), sdkAnswer("STREAM.INFO", syntheticKV, 10),
 		{key: "A STREAM.INFO raw kv", subject: syntheticKV, epoch: 10}, {key: "R STREAM.INFO raw kv none", epoch: 10},
 	}
-	cut := func(epoch, recorded uint64) bracketedLiveCut {
-		return syntheticLiveCut(ledger, epoch, counts, nil, map[string][2]uint64{"STREAM.INFO": {recorded, recorded}})
+	outcomes := []settledOperation{
+		{key: "O stream_subjects api success none", epoch: 10},
+		{key: "O kv api success none", epoch: 10},
 	}
-	syntheticWindow(t, "the window of the probe and the scan", cut(10, 0), cut(11, 2), nil, map[string]uint64{
+	cut := func(epoch, recorded uint64) bracketedLiveCut {
+		return syntheticLiveCut(ledger, epoch, counts, outcomes, map[string][2]uint64{"STREAM.INFO": {recorded, recorded}})
+	}
+	syntheticWindow(t, "the window of the monitor's bucket probe and the scan", cut(10, 0), cut(11, 2), nil, map[string]uint64{
 		"A STREAM.INFO sdk none": 1, "R STREAM.INFO sdk none none": 1,
 		"A STREAM.INFO raw kv": 1, "R STREAM.INFO raw kv none": 1,
+		"O stream_subjects api success none": 1, "O kv api success none": 1,
 	})
+
+	outcomes = append(outcomes, settledOperation{key: "O stream_subjects api success none", epoch: 12})
+	if _, err := ledger.reconcile("_INBOX_synthetic", cut(12, 2), cut(13, 2), map[string]uint64{}, map[string]uint64{}); err == nil {
+		t.Fatal("an extra bucket-probe outcome with no answer left to owe it passed")
+	}
 }
 
 // TestAFixtureReadOnASharedSubjectIsTakenOffItsLane reconciles a window of synthetic cuts on the

@@ -161,6 +161,9 @@ body: |-
   During the drain, a pending copy whose take fails is released in stored order with every copy
   behind it, for a replacement processor to take at once, and a durable pull joins its
   connection-status watcher before `Fetch` returns.
+  Command API checks finish test-store provisioning before recording the program's requests.
+  Their background ledger accounts for copied-bucket monitor outcomes and still rejects
+  extra outcomes that have no completed API answer.
   The memory account derives held read and decoded-record storage from the accepted value limit,
   not sampled fills. Its single admin listing charges the longest accepted JSON element,
   active encoding and both generations of two CPUs' idle encoder buffers.

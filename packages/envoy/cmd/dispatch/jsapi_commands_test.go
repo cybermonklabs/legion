@@ -36,20 +36,24 @@ import (
 // process, on a NATS of its own whose one recorder starts before the process, with an inbox prefix
 // of its own. serve starts it and returns the read of its /metrics and what ends it.
 type countedMode struct {
-	command     string
-	name        string
-	provisioned bool
-	serve       func(t *testing.T, natsURL, prefix string) (scrape func() string, finish func())
+	command   string
+	name      string
+	provision func(t *testing.T, natsURL string)
+	serve     func(t *testing.T, natsURL, prefix string) (scrape func() string, finish func())
 }
 
 // countedModes are every counted command mode, by the command whose build serves it.
 var countedModes = []countedMode{
-	{"github.com/sjawhar/envoy/cmd/listener", "the listener", false, serveListenerMode},
-	{"github.com/sjawhar/envoy/cmd/dispatch", "Dispatch's server", true, serveDispatchServer},
-	{"github.com/sjawhar/envoy/cmd/dispatch", "redeliver-webhooks", false, serveSweepMode(false)},
-	{"github.com/sjawhar/envoy/cmd/dispatch", "redeliver-webhooks --dry-run", false, serveSweepMode(true)},
-	{"github.com/sjawhar/envoy/cmd/mcp", "envoy-mcp", false, serveBridgeMode},
-	{"github.com/sjawhar/envoy/cmd/natstail", "natstail", false, serveTailMode},
+	{"github.com/sjawhar/envoy/cmd/listener", "the listener", func(t *testing.T, natsURL string) {
+		listenertest.Provision(t, natsURL, nil)
+	}, serveListenerMode},
+	{"github.com/sjawhar/envoy/cmd/dispatch", "Dispatch's server", func(t *testing.T, natsURL string) {
+		bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
+	}, serveDispatchServer},
+	{"github.com/sjawhar/envoy/cmd/dispatch", "redeliver-webhooks", nil, serveSweepMode(false)},
+	{"github.com/sjawhar/envoy/cmd/dispatch", "redeliver-webhooks --dry-run", nil, serveSweepMode(true)},
+	{"github.com/sjawhar/envoy/cmd/mcp", "envoy-mcp", nil, serveBridgeMode},
+	{"github.com/sjawhar/envoy/cmd/natstail", "natstail", nil, serveTailMode},
 }
 
 // exemptCommands are the other commands under packages/envoy/cmd and packages/envoy/infra/cmd
@@ -133,10 +137,9 @@ func TestEveryCommandThatLinksTheBusIsCountedOrExempt(t *testing.T) {
 	for i, mode := range countedModes {
 		t.Run(mode.name, func(t *testing.T) {
 			_, natsURL := testnats.Start(t)
-			// Dispatch's server owns no stream, so the stream is made before the recorder starts:
-			// the recorder then holds only the program's own requests.
-			if mode.provisioned {
-				bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
+			// Fixture setup must finish before observation so only program requests reach the recorder.
+			if mode.provision != nil {
+				mode.provision(t, natsURL)
 			}
 			prefix := "_INBOX_jsapi_command_" + strconv.Itoa(i)
 			recorder := testnats.RecordJSAPI(t, natsURL, prefix)
@@ -205,7 +208,7 @@ func commandsLinkingTheBus(t *testing.T) map[string]bool {
 const jsapiCommandsToken = "jsapi-commands-token"
 
 func serveListenerMode(t *testing.T, natsURL, prefix string) (func() string, func()) {
-	listener := listenertest.Start(t, listenertest.Options{NATSURL: natsURL, MachineID: "jsapi-commands", Token: jsapiCommandsToken,
+	listener := listenertest.StartAsIs(t, listenertest.Options{NATSURL: natsURL, MachineID: "jsapi-commands", Token: jsapiCommandsToken,
 		Env: []string{"ENVOY_INBOX_PREFIX=" + prefix}})
 	listener.AwaitHealthy(t)
 	t.Logf("the listener: inbox prefix %s; served port %d", prefix, listener.Port)
