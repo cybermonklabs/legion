@@ -52,11 +52,11 @@ func (w *workflowRuntime) applyLaunch(ctx context.Context, fact intake.ClaimLaun
 // launch row the stop left unapplied splits its run before the relaunch's own fact applies.
 // Replaying an old launch cannot split a later run: its start generation fences splitAtProfile.
 func (w *workflowRuntime) replayLaunches(ctx context.Context, budget time.Duration) error {
-	if err := treelock.ProjectRead(ctx); err != nil {
-		return err
-	}
 	read, cancel := pg.BoundAfterAcquire(ctx, replayAcquire, budget)
 	facts, err := store.ReadOnly(read, w.pool, "read unapplied actual launches", func(ctx context.Context, tx pgx.Tx) ([]intake.ClaimLaunched, error) {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return nil, err
+		}
 		rows, err := tx.Query(ctx, `select c.issue, l.claim, l.generation, coalesce(l.role_profile, '')
 			from claim_launches l join claims c on c.token = l.claim
 			where c.project = $1 and c.role <> 'controller' and not exists (

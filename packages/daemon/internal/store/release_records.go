@@ -208,13 +208,13 @@ type PodReleaseRecords struct {
 // record and of the clear of the mark, which settles the wakes taken under the mark without a row
 // here and clears the mark in the same transaction.
 func (s *Store) RecordPodRelease(ctx context.Context, rel PodRelease) (id int64, wrote bool, err error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
-		return 0, false, err
-	}
 	if rel.Project == "" || rel.Issue == "" {
 		return 0, false, errors.New("a pod release record needs its project and issue")
 	}
 	err = Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return err
+		}
 		id, wrote = 0, false
 		named, last, recorded, err := lockMarkForRecord(ctx, tx, rel.Project, rel.Issue, rel.Release)
 		if err != nil {

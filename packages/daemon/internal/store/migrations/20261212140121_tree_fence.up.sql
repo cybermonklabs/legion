@@ -6,37 +6,62 @@
 -- tree state gets an after-row trigger, <table>_tree_fence, that calls legion_tree_fence with its
 -- fence class (internal/record's FenceClasses): the kind, and the columns that name the row's
 -- tree, an issue whose record names it, a claim whose claim names it, or a pull request whose
--- recorded issue names it. Under a fence, the function finds the tree of each row a write makes
--- or removes, the old row's and the new one's on an update, and raises SQLSTATE LGT01 where the
--- row's tree is not one the transaction holds, or where it finds no tree. A table of the
--- exclusive class names no tree, so every write of it under a fence raises. An outbox row of a
--- state kind is a row of no tree that every transaction may write, so the function passes it.
--- treelock.Next answers LGT01 by running the write again under the exclusive barrier.
+-- recorded issue names it. tg_argv is zero-based: tg_argv[0] is the kind and tg_argv[1:tg_nargs - 1]
+-- the columns. Under a fence, the function finds the tree of each row a write makes or removes,
+-- the old row's and the new one's on an update, and raises SQLSTATE LGT01 where the row's tree is
+-- not one the transaction holds, or where it finds no tree. A table of the exclusive class names
+-- no tree, so every write of it under a fence raises. An outbox row of a state kind is a row of no
+-- tree that every transaction may write, so the function passes it. treelock.Next answers LGT01
+-- by running the write again under the exclusive barrier.
 --
--- A row a delete removes whose issue, claim or pull request is gone passes where the table's
--- column names that parent through a foreign key that is validated, not deferrable and ON DELETE
--- CASCADE. Such a key holds at the end of every statement, so the row can lose its parent only
--- in the statement that deletes the parent, and that delete cascades to it: the parent's own
--- trigger judges the parent's tree (issues and claims by their tree column, a pull request by
--- its issue), and refuses an unheld one. Without this, a delete of an issue or a claim of a held
--- tree would be refused for its own cascaded rows, whose trigger runs after the parent is gone.
--- pg_trigger_depth() cannot tell such a row from one a statement deletes directly: the cascaded
--- row's trigger runs at depth 1, as a direct delete's does. A key added NOT VALID can leave an
--- orphan behind, so it does not count, and an orphan's own delete is still refused.
+-- A row a delete removes whose tree the function cannot find passes where legion_fence_cascades
+-- answers true for its table and class columns: a foreign key that is validated, not deferrable
+-- and ON DELETE CASCADE, over columns that hold every class column, leads to a table a
+-- legion_tree_fence trigger fences. Such a key holds at the end of every statement, so the row can
+-- lose the row it names only in the statement that deletes that row, and that delete cascades to
+-- it: the parent row's own trigger judged its tree in the same statement (issues and claims by
+-- their tree column, any other fenced table by its own class, one level or more). Without this, a
+-- delete of an issue or a claim of a held tree would be refused for its own cascaded rows, whose
+-- triggers run after their parent is gone. pg_trigger_depth() cannot tell such a row from one a
+-- statement deletes directly: the cascaded row's trigger runs at depth 1, as a direct delete's
+-- does. A key added NOT VALID can leave an orphan behind, so it does not count, and an orphan's
+-- own delete is still refused. An update's rows are not passed this way: a rename of a pull
+-- request cascades to its settled heads, whose old rows name the old repository, and is refused,
+-- so it runs again exclusive (the rename pass runs exclusive).
 --
 -- Where the setting is unset or empty the function returns at once: every transaction that takes
 -- the exclusive barrier, and every one that takes nothing, which is every transaction of the
 -- daemon until facts take tree scopes. The cost there is one current_setting per row written.
--- Creating a trigger reads no row: it takes the table's ShareRowExclusive lock for the
--- migration's transaction, which waits for the writes in flight on that table.
 --
--- The way back drops the function and, with it, every trigger that calls it. A release before
--- this one sets no fence, so it writes the same with the triggers in place or gone.
+-- Creating a trigger reads no row, but it takes the table's ShareRowExclusive lock until the
+-- migration commits, which waits for every write in flight on that table and holds every new one
+-- back meanwhile. Daemons of several projects can share one database, and the project's hold does
+-- not exclude another project's writer: a lock wait behind it holds the 67 tables locked before,
+-- and that writer's next write to one of them deadlocks with the migration. lock_timeout ends any
+-- one wait at 500 ms, below the deadlock check's 1 s (deadlock_timeout), so the migration fails
+-- first, lets every table go, and returns its error from the boot (internal/daemon's run), which
+-- the daemon's restart retries.
+--
+-- The way back drops both functions and, with legion_tree_fence, every trigger that calls it. A
+-- release before this one sets no fence, so it writes the same with the triggers in place or gone.
 --
 -- begin;
 -- drop function if exists legion_tree_fence() cascade;
+-- drop function if exists legion_fence_cascades(oid, text[]);
 -- delete from schema_version where version = 20261212140121;
 -- commit;
+set local lock_timeout = '500ms';
+
+create function legion_fence_cascades(relid oid, columns text[]) returns boolean language sql stable as $$
+  select exists (
+    select 1 from pg_constraint k
+    where k.conrelid = relid and k.contype = 'f' and k.confdeltype = 'c' and not k.condeferrable and k.convalidated
+      and columns <@ array(select a.attname::text from unnest(k.conkey) c(attnum)
+        join pg_attribute a on a.attrelid = k.conrelid and a.attnum = c.attnum)
+      and exists (select 1 from pg_trigger t join pg_proc p on p.oid = t.tgfoid
+        where t.tgrelid = k.confrelid and p.proname = 'legion_tree_fence'))
+$$;
+
 create function legion_tree_fence() returns trigger language plpgsql as $$
 declare
   fence text := current_setting('legion.fence', true);
@@ -47,7 +72,7 @@ begin
   if fence is null or fence = '' then
     return null;
   end if;
-  held := string_to_array(substr(fence, 7), ',');
+  held := string_to_array(substr(fence, length('trees:') + 1), ',');
   foreach rec in array case tg_op when 'INSERT' then array[to_jsonb(new)] when 'DELETE' then array[to_jsonb(old)]
                               else array[to_jsonb(old), to_jsonb(new)] end loop
     if tg_table_name = 'outbox' and rec->>'kind' in ('state_change', 'state_admission', 'state_boot') then
@@ -60,16 +85,8 @@ begin
       when 'pull_request' then (select i.tree from pull_requests p join issues i on i.key = p.issue
         where lower(p.repo) = lower(rec->>tg_argv[1]) and p.number = (rec->>tg_argv[2])::int)
     end;
-    if tree is null and tg_op = 'DELETE' and tg_argv[0] in ('issue', 'claim', 'pull_request') and exists (
-        select 1 from pg_constraint k
-        where k.conrelid = tg_relid and k.contype = 'f' and k.confdeltype = 'c' and not k.condeferrable and k.convalidated
-          and k.confrelid = case tg_argv[0] when 'issue' then 'issues'::regclass when 'claim' then 'claims'::regclass
-            else 'pull_requests'::regclass end
-          and array(select a.attname::text from unnest(k.conkey) with ordinality c(attnum, n)
-            join pg_attribute a on a.attrelid = k.conrelid and a.attnum = c.attnum order by c.n) = tg_argv[1:tg_nargs - 1]
-          and array(select a.attname::text from unnest(k.confkey) with ordinality c(attnum, n)
-            join pg_attribute a on a.attrelid = k.confrelid and a.attnum = c.attnum order by c.n)
-            = case tg_argv[0] when 'issue' then array['key'] when 'claim' then array['token'] else array['repo', 'number'] end) then
+    if tree is null and tg_op = 'DELETE' and tg_argv[0] in ('issue', 'claim', 'pull_request')
+        and legion_fence_cascades(tg_relid, tg_argv[1:tg_nargs - 1]) then
       continue;
     end if;
     if tree is null or not (tree = any(held)) then

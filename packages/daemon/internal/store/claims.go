@@ -1053,13 +1053,13 @@ func (s *Store) GrantClaim(ctx context.Context, project, issue, tree, session st
 // ClaimsPageLimit; any other is refused. It reads limit+1 rows through claims_project, so the
 // answer says whether another page follows without a second statement.
 func (s *Store) ClaimsPage(ctx context.Context, project string, after claim.Token, limit int) ([]supervise.Claim, bool, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
-		return nil, false, err
-	}
 	if limit < 1 || limit > ClaimsPageLimit {
 		return nil, false, fmt.Errorf("a page of claims holds 1 to %d claims, not %d", ClaimsPageLimit, limit)
 	}
 	claims, err := ReadOnly(ctx, s.pool, "read a page of the claims of project "+project, func(ctx context.Context, tx pgx.Tx) ([]supervise.Claim, error) {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return nil, err
+		}
 		return queryClaims(ctx, tx, claimSelect+` where c.project = $1 and c.token > $2 collate "C" order by c.project, c.token collate "C" limit $3`,
 			project, string(after), limit+1)
 	})
@@ -1344,11 +1344,11 @@ func (s *Store) IssueRunsElsewhere(ctx context.Context, project, issue, tree str
 // podUid/container/generation, so the normal strict locator decoder would refuse first without
 // naming the layout migration that is needed.
 func (s *Store) HasLegacySandboxClaims(ctx context.Context, project string) (bool, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
-		return false, err
-	}
 	var legacy bool
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return err
+		}
 		return tx.QueryRow(ctx, `select exists (
 			select 1 from claims where project = $1 and locator->>'runtime' = 'sandbox'
 			and (locator->'sandbox'->>'podUid' is null or locator->'sandbox'->>'container' is null

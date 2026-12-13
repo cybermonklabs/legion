@@ -275,11 +275,11 @@ func (s *Store) PausePodHoldOf(ctx context.Context, project, issue string) (Paus
 // ends the holds of where a role is live (decision 22, EndLivePausePodHold), and the pods a
 // project release names when it refuses (departure 1). project is the Dispatch key.
 func (s *Store) OpenPausePodHolds(ctx context.Context, project string) ([]PausePodHold, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
-		return nil, err
-	}
 	var holds []PausePodHold
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return err
+		}
 		rows, err := tx.Query(ctx, `select `+pausePodHoldColumns+` from project_pause_pod_holds h
 			where project = $1 and ended_at is null order by issue`, project)
 		if err != nil {
@@ -419,9 +419,6 @@ func pauseOwesLaunchWhere(project, issue string) string {
 // controller's pod update request) reads that issue's holds and no other's. Named none, it reads
 // every hold of the project, as the minute sweep does.
 func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, now time.Time, issues []string) ([]PausePodHold, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
-		return nil, err
-	}
 	var holds []PausePodHold
 	args := []any{project, since, now}
 	ofIssues := ""
@@ -430,6 +427,9 @@ func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, n
 		args = append(args, issues)
 	}
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return err
+		}
 		// The parenthesized part, from `and owed.claim` to `where h.project = $1`, is one constant
 		// that holds the decline's join and its confirmation's (declineConfirmation), so the text is
 		// a chain of no more parts than the claims walk reads (internal/textcheck/claimwalk's
