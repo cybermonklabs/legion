@@ -14,13 +14,15 @@ export function classifySession(env: NodeJS.ProcessEnv): LegionSessionKind {
   }
 
   // The controller marker is LEGION_CONTROLLER alone. `legion controller start` also sets
-  // LEGION_ROLE=controller on that process, but "controller" is not a LegionRole and this
-  // extension never reads LEGION_ROLE for it — one signal, checked once, so the two markers can
-  // never disagree in practice.
+  // LEGION_ROLE=controller on that process, but "controller" is no claim's role of an issue and
+  // this extension never reads LEGION_ROLE for it — one signal, checked once, so the two markers
+  // can never disagree in practice.
   if (env.LEGION_CONTROLLER === "1") return { kind: "controller" };
 
   if (env.LEGION_ROLE === undefined) return { kind: "not-legion" };
 
+  // A phase worker's role is one of Legion's six, a role of the deployment (the deployment roles'
+  // contract entry) or a role of its issue's plan.
   if (!isStepRole(env.LEGION_ROLE)) {
     throw new Error(`LEGION_ROLE "${env.LEGION_ROLE}" is not an issue role`);
   }

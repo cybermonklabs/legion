@@ -25,6 +25,7 @@ harness_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )
 
@@ -56,6 +57,20 @@ harness_test(
     data = [
         "e2e/leak-guard-image-job.sh",
         "e2e/leak-guard-image-probe.sh",
+    ],
+)
+
+# Job test (unit test/test): the load cell's GitHub mix counter's unittest module in scripts/e2e.
+harness_test(
+    name = "test_github_mix",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/e2e",
+        "test_github_mix",
+    ],
+    data = [
+        "e2e/github_mix.py",
+        "e2e/test_github_mix.py",
     ],
 )
 
@@ -205,6 +220,16 @@ exports_files(
     ],
 )
 
+# Files the tests of other packages read, each named in the data of that test.
+exports_files(
+    [
+        "e2e/consumer-lag-judge.sh",
+    ],
+    visibility = [
+        "//packages/daemon/internal/intake:__pkg__",
+    ],
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",
@@ -222,6 +247,7 @@ exports_files(
         "assemble-third-party-notices.sh",
         "daemon-contract-order.sh",
         "e2e/automatic-upgrade-kind.sh",
+        "e2e/broker-boot-recovery.sh",
         "e2e/burstable-kind.sh",
         "e2e/claude-backend-tmux.sh",
         "e2e/controller-sweep-kind.sh",

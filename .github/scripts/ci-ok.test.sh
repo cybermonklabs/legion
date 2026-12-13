@@ -614,11 +614,14 @@ check "keeps it a failure" \
 
 # A split caller carries native failures without another aggregate runner. The actual measured
 # placement reader validates every permanent guard, fast sibling and receipt relation first.
+# The memory-guard case-proof consumer waits for its producer, but reads its artifacts through the
+# shared evaluator rather than running tests again or only forwarding a result; its gate on its
+# producer's plan, with its evaluator, proof and dependency identity, is checked below.
 gate_facts() {
   PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" "$script_dir/../workflows" "$1" "$2" "$3" <<'PY'
 import json, pathlib, re, sys, yaml
 sys.path.insert(0, sys.argv.pop(1))
-from ci_ok_classes import pull_request_held_back
+from ci_ok_classes import _needs, pull_request_held_back
 from workflow_expressions import Evaluator, resolved_matrix
 from workflow_conditions import condition_text, enclosed, top_level_conjuncts
 root, caller, legs, removed = pathlib.Path(sys.argv[1]).resolve(), *sys.argv[2:]
@@ -637,9 +640,38 @@ FAIL_OPEN = "fromJSON(inputs.ci-ok-changes || '{}').result != 'success'"
 def units(job):
     return {str(value).split("/", 1)[1] for key, value in (job.get("env") or {}).items()
             if re.fullmatch(r"CONFIGURED_GROUP(_[2-9])?", str(key)) and str(value).startswith(f"{caller}/")}
+# A stable proof's job (.github/ci-notes/ci-job-daemon-go.md#the-held-merge-close-proof)
+# runs no unit: it waits for the one job of this file that produces the proof's unit and runs while
+# that job's plan step planned the proof, so its if: reads that step's state and no unit, and
+# ci_ok_classes validates it as a receipt of that producer. It counts as no gate of its own only
+# in exactly that shape: `!cancelled() && needs.<producer>.outputs.<output> == 'planned'`, where
+# <output> is the state of the producer's ci-unit-result step in plan mode for the proof the job
+# evaluates, and the job holds no unit of its own. It contains only checkout and the evaluator,
+# whose inputs bind the same proof, changes and producer result.
+PLANNED = re.compile(r"!cancelled\(\) && needs\.([\w-]+)\.outputs\.([\w-]+) == 'planned'")
+CI_UNIT_RESULT = "./.github/actions/ci-unit-result"
+def proof_job(job, condition):
+    match = PLANNED.fullmatch(condition)
+    if not match or _needs(job) != [match[1]] or not isinstance(called.get(match[1]), dict) or units(job):
+        return False
+    steps = job.get("steps") or []
+    readers = [step.get("with") or {} for step in steps
+               if isinstance(step, dict) and step.get("uses") == CI_UNIT_RESULT]
+    producer = called[match[1]]
+    state = re.fullmatch(r"\$\{\{ steps\.([\w-]+)\.outputs\.state \}\}", str((producer.get("outputs") or {}).get(match[2], "")))
+    plans = [step.get("with") or {} for step in producer.get("steps") or []
+             if isinstance(step, dict) and state and step.get("id") == state[1] and step.get("uses") == CI_UNIT_RESULT]
+    return (len(readers) == 1 and bool(readers[0].get("proof")) and len(plans) == 1
+            and plans[0].get("mode") == "plan" and readers[0] == {
+                "proof": plans[0].get("proof"),
+                "changes": "${{ inputs.ci-ok-changes }}",
+                "result": f"${{{{ needs.{match[1]}.result }}}}",
+            } and all(isinstance(step, dict) and (
+                step.get("uses") == CI_UNIT_RESULT
+                or str(step.get("uses", "")).startswith("actions/checkout@")) for step in steps))
 def own_if(job_id, job):
     condition = condition_text(job.get("if", ""))
-    if not condition:
+    if not condition or proof_job(job, condition):
         return False
     if job_id in holds:
         if holds[job_id] is None:
@@ -729,7 +761,7 @@ for gate in envoy-go:envoy-go-legs:envoy-go daemon-go:daemon-go-legs:daemon-go \
   echo "case: a failing leg of $removed fails ci-ok through $caller, with no job between them"
   check "ci-ok needs $caller" "$(contains "$facts" '^needed=True|')"
   check "the file $caller calls holds no job $removed" "$(contains "$facts" '|removed_present=False|')"
-  check "every gate preserves its source units or the exact validated placement guard/projection" \
+  check "every gate preserves its source units or the exact validated placement guard/projection; only the identified evidence consumers may gate on their producer's plan" \
     "$(contains "$facts" '|if=none|')"
   check_runs changes lint "$leg" "$leg2"
   annotations "$leg" 'Process completed with exit code 1.'

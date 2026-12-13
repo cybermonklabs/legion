@@ -28,7 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
@@ -61,8 +60,9 @@ type PullStack struct {
 }
 
 // Pull is one pull request as the fake GitHub answers the reconcile's reads of it. Cross is whether
-// its head branch is a fork's, Stack its GitHub stack (nil for none), and Approvals its reviewers'
-// latest opinions, one per reviewer.
+// its head branch is a fork's, Stack its GitHub stack (nil for none), Approvals its reviewers'
+// latest opinions, one per reviewer, and Mergeable GitHub's mergeable answer (MERGEABLE,
+// CONFLICTING or UNKNOWN; "" answers none, as before GitHub computes one).
 type Pull struct {
 	Number                        int
 	Head, HeadRef, BaseRef, Title string
@@ -70,6 +70,7 @@ type Pull struct {
 	Cross, Queued                 bool
 	Stack                         *PullStack
 	Approvals                     []Review
+	Mergeable                     string
 }
 
 // PostedCheckRun is one create (POST) or patch (PATCH) of a check run the fake GitHub took, and
@@ -491,7 +492,7 @@ func NewHarness(t *testing.T, database *store.Store) *Harness {
 	h := &Harness{t: t, Store: database, Origin: origin, GitHub: gh, CI: &CIRecords{states: map[string]cistore.State{}, absent: map[string]bool{}, refused: map[string]bool{}},
 		Clock: clocktest.Held(), heads: map[int]*headRow{}}
 	h.client = appClient(t, gh)
-	attributor := delivery.NewAttributor(refs.Renames{})
+	attributor := delivery.NewAttributor()
 	h.Evaluator = &mergewindow.Evaluator{
 		Pool: database.Pool, GitHub: h.client, Worker: conflicts.NewClient(worker.URL, worker.Client()), Repos: []string{Repo}, Clock: h.Clock,
 		Load: func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
@@ -1112,7 +1113,7 @@ func (g *GitHub) encode(w http.ResponseWriter, status int, v any) {
 
 // node is p as the reconcile's selection reads a pull request: with the writers' reviews alone
 // where the read asks GitHub for them (writersOnly), and with every reviewer's otherwise.
-func (p Pull) node(query string) map[string]any {
+func (g *GitHub) node(p Pull, query string) map[string]any {
 	project := func(list []Review, writersOnly bool) []any {
 		reviews := []any{}
 		for i, a := range list {
@@ -1145,6 +1146,9 @@ func (p Pull) node(query string) map[string]any {
 	node := map[string]any{"number": p.Number, "state": "OPEN", "headRefOid": p.Head, "headRefName": p.HeadRef, "baseRefName": p.BaseRef,
 		"isCrossRepository": p.Cross, "isDraft": false, "isInMergeQueue": p.Queued, "stack": stack,
 		"title": p.Title, "labels": map[string]any{"nodes": labelNodes(p.Labels)}}
+	if p.Mergeable != "" {
+		node["mergeable"] = p.Mergeable
+	}
 	if strings.Contains(query, "latestOpinionatedReviews(") {
 		node["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false},
 			"nodes": project(p.Approvals, strings.Contains(query, "writersOnly:true"))}
@@ -1214,7 +1218,7 @@ func (g *GitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 		end := min(start+100, len(pulls))
 		nodes := make([]any, end-start)
 		for i, p := range pulls[start:end] {
-			nodes[i] = p.node(body.Query)
+			nodes[i] = g.node(p, body.Query)
 		}
 		data["repository"] = map[string]any{"nameWithOwner": Repo,
 			"pullRequests": map[string]any{"pageInfo": map[string]any{"hasNextPage": end < len(pulls), "endCursor": strconv.Itoa(end)}, "nodes": nodes}}
@@ -1222,7 +1226,7 @@ func (g *GitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 		var nodes []any
 		for _, p := range g.sorted() {
 			if p.approved() && !g.staleSearch {
-				nodes = append(nodes, p.node(body.Query))
+				nodes = append(nodes, g.node(p, body.Query))
 			}
 		}
 		data["search"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": nodes}
@@ -1236,7 +1240,7 @@ func (g *GitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 			}
 			alias := fmt.Sprintf("p%d", i)
 			if p, found := g.pulls[int(n)]; found {
-				repository[alias] = p.node(body.Query)
+				repository[alias] = g.node(p, body.Query)
 				continue
 			}
 			repository[alias] = nil
