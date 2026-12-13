@@ -457,10 +457,10 @@ type actRowSeededIssue struct {
 
 func actRowSeedIssue(t *testing.T, env *identifierCaseEnv, title string) actRowSeededIssue {
 	t.Helper()
+	env.Stack.ensureSeedProject(t, env.Project)
 	body := actRowMustJSON(t, map[string]any{
 		"project": env.Project,
 		"title":   fmt.Sprintf("%s %d", title, env.Seq),
-		"force":   true,
 		"actor":   map[string]string{"kind": "session", "id": idRefSharedAgentSess},
 	})
 	ans := actRowSendAs(t, env.Stack, credSharedAgent, http.MethodPost, "/api/v1/issues", body)
@@ -505,6 +505,7 @@ func actRowSeedIssueDoc(t *testing.T, env *identifierCaseEnv, issueKey, name, co
 
 func actRowSeedProjectDoc(t *testing.T, env *identifierCaseEnv, name, content string) (id, slug string) {
 	t.Helper()
+	env.Stack.ensureSeedProject(t, env.Project)
 	body := actRowMustJSON(t, map[string]any{
 		"name":    name,
 		"content": content,
@@ -703,25 +704,26 @@ func actRowSeedProposedNode(t *testing.T, env *identifierCaseEnv, issueKey strin
 }
 
 var actRowBindableTables = []struct {
-	table string
-	query string
+	source string
+	query  string
 }{
-	{"events", `SELECT EXISTS (SELECT 1 FROM events WHERE id::text = $1)`},
-	{"issues", `SELECT EXISTS (SELECT 1 FROM issues WHERE key = $1)`},
-	{"artifacts", `SELECT EXISTS (SELECT 1 FROM artifacts WHERE id::text = $1)`},
-	{"artifact_versions", `SELECT EXISTS (SELECT 1 FROM artifact_versions WHERE id::text = $1)`},
-	{"artifact_reviews", `SELECT EXISTS (SELECT 1 FROM artifact_reviews WHERE id::text = $1)`},
-	{"asks", `SELECT EXISTS (SELECT 1 FROM asks WHERE id::text = $1)`},
-	{"ask_rewrites", `SELECT EXISTS (SELECT 1 FROM ask_rewrites WHERE id::text = $1)`},
-	{"comments", `SELECT EXISTS (SELECT 1 FROM comments WHERE id::text = $1)`},
-	{"messages", `SELECT EXISTS (SELECT 1 FROM messages WHERE id::text = $1)`},
-	{"broadcasts", `SELECT EXISTS (SELECT 1 FROM broadcasts WHERE id::text = $1)`},
-	{"agent_tokens", `SELECT EXISTS (SELECT 1 FROM agent_tokens WHERE id::text = $1)`},
-	{"definitions", `SELECT EXISTS (SELECT 1 FROM definitions WHERE id::text = $1)`},
-	{"graph_nodes", `SELECT EXISTS (SELECT 1 FROM graph_nodes WHERE id::text = $1)`},
-	{"graph_tuples", `SELECT EXISTS (SELECT 1 FROM graph_tuples WHERE id::text = $1)`},
-	{"decision_keeps", `SELECT EXISTS (SELECT 1 FROM decision_keeps WHERE id::text = $1)`},
-	{"writing_check_events", `SELECT EXISTS (SELECT 1 FROM writing_check_events WHERE id::text = $1)`},
+	{"events.id", `SELECT EXISTS (SELECT 1 FROM events WHERE id::text = $1)`},
+	{"issues.id", `SELECT EXISTS (SELECT 1 FROM issues WHERE key = $1)`},
+	{"artifacts.id", `SELECT EXISTS (SELECT 1 FROM artifacts WHERE id::text = $1)`},
+	{"artifact_versions.id", `SELECT EXISTS (SELECT 1 FROM artifact_versions WHERE id::text = $1)`},
+	{"artifact_reviews.id", `SELECT EXISTS (SELECT 1 FROM artifact_reviews WHERE id::text = $1)`},
+	{"asks.id", `SELECT EXISTS (SELECT 1 FROM asks WHERE id::text = $1)`},
+	{"ask_rewrites.id", `SELECT EXISTS (SELECT 1 FROM ask_rewrites WHERE id::text = $1)`},
+	{"comments.id", `SELECT EXISTS (SELECT 1 FROM comments WHERE id::text = $1)`},
+	{"comments.anchor_block_id", `SELECT EXISTS (SELECT 1 FROM comments WHERE anchor->>'block_id' = $1)`},
+	{"messages.id", `SELECT EXISTS (SELECT 1 FROM messages WHERE id::text = $1)`},
+	{"broadcasts.id", `SELECT EXISTS (SELECT 1 FROM broadcasts WHERE id::text = $1)`},
+	{"agent_tokens.id", `SELECT EXISTS (SELECT 1 FROM agent_tokens WHERE id::text = $1)`},
+	{"definitions.id", `SELECT EXISTS (SELECT 1 FROM definitions WHERE id::text = $1)`},
+	{"graph_nodes.id", `SELECT EXISTS (SELECT 1 FROM graph_nodes WHERE id::text = $1)`},
+	{"graph_tuples.id", `SELECT EXISTS (SELECT 1 FROM graph_tuples WHERE id::text = $1)`},
+	{"decision_keeps.id", `SELECT EXISTS (SELECT 1 FROM decision_keeps WHERE id::text = $1)`},
+	{"writing_check_events.id", `SELECT EXISTS (SELECT 1 FROM writing_check_events WHERE id::text = $1)`},
 }
 
 func actRowBindComparison(seq int64) func(t *testing.T, built *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder) {
@@ -851,8 +853,8 @@ func actRowBindWalk(
 			if err := rightStack.Pool.QueryRow(context.Background(), tbl.query, rs).Scan(&rOK); err != nil || !rOK {
 				continue
 			}
-			if err := binder.BindPair(ls, rs, tbl.table+".id"); err == nil {
-				built.IDPaths[path] = tbl.table + ".id"
+			if err := binder.BindPair(ls, rs, tbl.source); err == nil {
+				built.IDPaths[path] = tbl.source
 			}
 			return
 		}
@@ -977,10 +979,14 @@ func actRowRegisterDefs(defs []actRowEntryDef, routeFn actRowRouteBuilder) {
 			def.Forms,
 			func(t *testing.T, env *identifierCaseEnv, entry identifierInventoryEntry, form string) identifierBuiltRequest {
 				t.Helper()
+				caseEnv := *env
+				if entry.Method != http.MethodGet && entry.Method != http.MethodHead {
+					caseEnv.Project = fmt.Sprintf("A%d", env.Seq)
+				}
 				credKind := actRowCredKindFromBranch(entry.Branch)
 				ownSess := actRowBrokerSessionFor(def.NeedsApprove)
 				val, sideToks := actRowSessionValue(form, credKind, ownSess)
-				req := routeFn(t, env, entry, form, credKind, val, sideToks)
+				req := routeFn(t, &caseEnv, entry, form, credKind, val, sideToks)
 				if req.Method == "" {
 					req.Method = entry.Method
 				}

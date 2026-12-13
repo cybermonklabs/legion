@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"net/url"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -27,7 +27,7 @@ const (
 	actRowLegacyDocName         = "legacy-doc\r-note.md"
 	actRowLegacyProjDocName     = "legacy-proj\r-note.md"
 	actRowLegacyAgentFileName   = "legacy-agent\r-file.txt"
-	actRowLegacyURL             = "https://example.test/arlg/legacy\r"
+	actRowLegacyURL             = "https://github.com/acme/widgets/pull/42\r"
 	actRowLegacyGroupName       = "Legacy\rCrew"
 	actRowLegacyGroupMember     = "ses-arlg-grp\r-01"
 	actRowLegacyGateArtifact    = "gate-arlg\r-art"
@@ -71,7 +71,6 @@ func actRowSeedLegacyReaders(t *testing.T, w *identifierRoleStack) {
 		"project": actRowLegacyProject,
 		"title":   "Legacy reader fixture issue",
 		"labels":  []string{actRowLegacyLabel},
-		"force":   true,
 		"actor":   map[string]string{"kind": "session", "id": idRefSharedAgentSess},
 	}))
 	if createIssue.status != http.StatusCreated {
@@ -282,26 +281,84 @@ func actRowSeedLegacyReaders(t *testing.T, w *identifierRoleStack) {
 		t.Fatalf("W seed legacy design gate: status=%d body=%s", gateAns.status, string(gateAns.body))
 	}
 
+	actRowSeedIssueDoc(t, env, created.Key, "verification.md",
+		":::check{#arlg-legacy-check surface=\"api\" run=\"legacy check run\"}\nThe stored result remains readable.\n:::\n")
+	imageSlug := actRowSeedResultImage(t, w, created.Key)
 	resAns := actRowSendAs(t, w, credSharedAgent, http.MethodPost, "/api/v1/issues/"+created.Key+"/results", actRowMustJSON(t, map[string]any{
-		"check":       "arlg-legacy-check",
-		"verdict":     "pass",
-		"commit":      idRefGitHubCommit,
-		"surface":     "api",
-		"run":         "legacy check run",
-		"observed":    "observed legacy result",
-		"screenshots": []string{fmt.Sprintf("dispatch://%s/artifact/%s\r", created.Key, docOut.Artifact.Slug)},
-		"actor":       map[string]string{"kind": "session", "id": actRowLegacyAuthorSession},
+		"check":            "arlg-legacy-check",
+		"verdict":          "pass",
+		"commit":           idRefGitHubCommit,
+		"surface":          "api",
+		"run":              "legacy check run",
+		"observed":         "observed legacy result",
+		"negative_control": "Removed the comparison and observed the check fail.",
+		"screenshots":      []string{fmt.Sprintf("dispatch://%s/artifact/%s\r", created.Key, imageSlug)},
+		"actor":            map[string]string{"kind": "session", "id": actRowLegacyAuthorSession},
 	}))
-	if resAns.status == http.StatusCreated {
-		var resOut struct {
-			ID string `json:"id"`
-		}
-		if err := json.Unmarshal(resAns.body, &resOut); err == nil {
-			actRowLegacy.AuthoredResultID = resOut.ID
-		}
+	if resAns.status != http.StatusCreated {
+		t.Fatalf("W seed legacy result: status=%d body=%s", resAns.status, string(resAns.body))
 	}
+	var resOut struct {
+		Result struct {
+			ID string `json:"id"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(resAns.body, &resOut); err != nil || resOut.Result.ID == "" {
+		t.Fatalf("W decode legacy result: err=%v body=%s", err, string(resAns.body))
+	}
+	actRowLegacy.AuthoredResultID = resOut.Result.ID
 
 	actRowLegacy.seeded = true
+}
+
+func actRowSeedResultImage(t *testing.T, stack *identifierRoleStack, issueKey string) string {
+	t.Helper()
+	pngBytes := []byte{
+		0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+		0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+		0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+		0xde, 0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41,
+		0x54, 0x08, 0xd7, 0x63, 0xf8, 0xcf, 0xc0, 0x00,
+		0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xdd, 0x8d,
+		0xb0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e,
+		0x44, 0xae, 0x42, 0x60, 0x82,
+	}
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	if err := writer.WriteField("name", "legacy-result.png"); err != nil {
+		t.Fatal(err)
+	}
+	part, err := writer.CreatePart(textproto.MIMEHeader{
+		"Content-Disposition": {`form-data; name="file"; filename="legacy-result.png"`},
+		"Content-Type":        {"image/png"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := part.Write(pngBytes); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/v1/issues/" + issueKey + "/artifacts"
+	headers := stack.credentialHeaders(t, credPersonCookie, http.MethodPost, path)
+	headers.Set("Content-Type", writer.FormDataContentType())
+	headers.Set("User-Agent", "actrow-seed-result-image")
+	ans := doHTTPRequest(t, stack.DirectHTTP, http.MethodPost, stack.Process.url(path), idRefCanonicalHost, headers, body.String())
+	if ans.status != http.StatusCreated {
+		t.Fatalf("W seed result image: status=%d body=%s", ans.status, string(ans.body))
+	}
+	var out struct {
+		Artifact struct {
+			Slug string `json:"slug"`
+		} `json:"artifact"`
+	}
+	if err := json.Unmarshal(ans.body, &out); err != nil || out.Artifact.Slug == "" {
+		t.Fatalf("W decode result image: err=%v body=%s", err, string(ans.body))
+	}
+	return out.Artifact.Slug
 }
 
 func actRowRunLegacyReaders(t *testing.T, h *identifierRefusalsHarness) {
@@ -410,24 +467,45 @@ func actRowRunLegacyReaders(t *testing.T, h *identifierRefusalsHarness) {
 		t.Run("unchanged-readers", func(t *testing.T) {
 			checkReader := func(name, method, path string, cred identifierCredentialKind, wantNeedle string) {
 				t.Run(name, func(t *testing.T) {
-					ansB, winB, _ := upgradedB.sendBuilt(t, identifierBuiltRequest{
+					reqB := identifierBuiltRequest{
 						Method: method, Path: path, Credential: cred, UserAgent: "actrow-ur-b-" + name,
-					})
-					ansH, winH, logsH := upgradedH.sendBuilt(t, identifierBuiltRequest{
+					}
+					reqH := identifierBuiltRequest{
 						Method: method, Path: path, Credential: cred, UserAgent: "actrow-ur-h-" + name,
-					})
+					}
+					ansB, winB, _ := upgradedB.sendBuilt(t, reqB)
+					ansH, winH, logsH := upgradedH.sendBuilt(t, reqH)
 					if ansB.status != http.StatusOK || ansH.status != http.StatusOK {
 						t.Errorf("%s %s: status B=%d H=%d want 200", method, path, ansB.status, ansH.status)
 						return
 					}
-					if method == http.MethodGet && wantNeedle != "" && !strings.Contains(string(ansH.body), wantNeedle) {
-						t.Errorf("%s %s: H response missing expected legacy identifier marker", method, path)
+					if method == http.MethodGet && wantNeedle != "" {
+						needle := wantNeedle
+						if strings.ContainsRune(needle, '\r') {
+							needle = strings.Trim(actRowMustJSON(t, needle), `"`)
+						}
+						if !strings.Contains(string(ansH.body), needle) {
+							t.Errorf("%s %s: H response missing expected legacy identifier marker", method, path)
+						}
 					}
-					cmp := compareIdentifierAnswers(
-						identifierObservedAnswer{Method: method, Status: ansB.status, Header: ansB.header, Body: ansB.body, Window: winB},
-						identifierObservedAnswer{Method: method, Status: ansH.status, Header: ansH.header, Body: ansH.body, Window: winH},
-						identifierComparisonConfig{Mode: compareBToH},
-					)
+					obsB := identifierObservedAnswer{
+						Method: method, Status: ansB.status, Header: ansB.header,
+						Body: ansB.body, Window: winB, BuildCommit: upgradedB.Health.Commit,
+					}
+					obsH := identifierObservedAnswer{
+						Method: method, Status: ansH.status, Header: ansH.header,
+						Body: ansH.body, Window: winH, BuildCommit: upgradedH.Health.Commit,
+					}
+					if method == http.MethodHead {
+						obsB.PairedGET = upgradedB.sendPairedGET(t, "B "+name, reqB, ansB)
+						obsH.PairedGET = upgradedH.sendPairedGET(t, "H "+name, reqH, ansH)
+					}
+					cmp := compareIdentifierAnswers(obsB, obsH, identifierComparisonConfig{
+						Mode: compareBToH,
+						TimestampPaths: map[string]identifierTimestampBinding{
+							"$.measures.computed_at": {SourceColumn: "delivery.computed_at"},
+						},
+					})
 					if !cmp.Equal {
 						t.Errorf("%s %s: B-to-H mismatch: %s", method, path, strings.Join(cmp.Differences, "; "))
 					}
@@ -465,12 +543,44 @@ func actRowRunLegacyReaders(t *testing.T, h *identifierRefusalsHarness) {
 			checkReader("readableThreadAs-v2", http.MethodGet,
 				actRowAppendQueryParam("/api/v2/messages/"+actRowLegacy.MessageID, "session", actRowMessageTarget), credPersonalPerson, actRowLegacy.MessageID)
 
-			checkReader("issueRefKeys-v2", http.MethodGet,
-				actRowAppendQueryParam("/api/v2/issues", "ref", actRowLegacyURL), credPersonalPerson, actRowLegacy.IssueKey)
+			t.Run("issueRefKeys-v2", func(t *testing.T) {
+				p := actRowAppendQueryParam("/api/v2/issues", "ref", "acme/widgets#42")
+				ansB, winB, _ := upgradedB.sendBuilt(t, identifierBuiltRequest{
+					Method: http.MethodGet, Path: p, Credential: credPersonalPerson, UserAgent: "actrow-ur-b-issueRefKeys",
+				})
+				ansH, winH, logsH := upgradedH.sendBuilt(t, identifierBuiltRequest{
+					Method: http.MethodGet, Path: p, Credential: credPersonalPerson, UserAgent: "actrow-ur-h-issueRefKeys",
+				})
+				if ansB.status != http.StatusOK || ansH.status != http.StatusOK {
+					t.Errorf("GET %s: status B=%d H=%d want 200", p, ansB.status, ansH.status)
+					return
+				}
+				if strings.Contains(string(ansH.body), actRowLegacy.IssueKey) {
+					t.Errorf("GET %s: exact url=any($1) unexpectedly normalized legacy CR URL to match %s", p, actRowLegacy.IssueKey)
+				}
+				cmp := compareIdentifierAnswers(
+					identifierObservedAnswer{Method: http.MethodGet, Status: ansB.status, Header: ansB.header, Body: ansB.body, Window: winB, BuildCommit: upgradedB.Health.Commit},
+					identifierObservedAnswer{Method: http.MethodGet, Status: ansH.status, Header: ansH.header, Body: ansH.body, Window: winH, BuildCommit: upgradedH.Health.Commit},
+					identifierComparisonConfig{Mode: compareBToH},
+				)
+				if !cmp.Equal {
+					t.Errorf("GET %s: B-to-H mismatch: %s", p, strings.Join(cmp.Differences, "; "))
+				}
+				parsed, err := parseDispatchLogOutput([]byte(strings.Join(logsH, "\n")))
+				if err != nil || len(parsed.Warnings) != 0 {
+					t.Errorf("H GET %s emitted %d warnings, want 0", p, len(parsed.Warnings))
+				}
+			})
 
-			checkReader("delivery-settings-v1", http.MethodGet, "/api/v1/settings/delivery", credPersonalPerson, actRowLegacy.GroupID[:0])
+			checkReader("delivery-settings-v1", http.MethodGet, "/api/v1/settings/delivery", credPersonalPerson, "")
 			checkReader("delivery-settings-v2", http.MethodGet, "/api/v2/settings/delivery", credPersonalPerson, "")
-			checkReader("session-groups-timeline-v2", http.MethodGet, "/api/v2/delivery/timeline", credPersonalPerson, actRowLegacy.GroupID)
+			windowTo := time.Now().UTC().Truncate(time.Second)
+			windowFrom := windowTo.Add(-24 * time.Hour)
+			timelinePath := actRowAppendQueryParam(
+				actRowAppendQueryParam("/api/v2/delivery/timeline", "from", windowFrom.Format(time.RFC3339)),
+				"to", windowTo.Format(time.RFC3339),
+			)
+			checkReader("session-groups-timeline-v2", http.MethodGet, timelinePath, credPersonalPerson, actRowLegacy.GroupID)
 			checkReader("controller-v1", http.MethodGet, "/api/v1/projects/"+actRowLegacyProject+"/controller", credPersonalPerson, "")
 			checkReader("controller-v2", http.MethodGet, "/api/v2/projects/"+actRowLegacyProject+"/controller", credPersonalPerson, "")
 			checkReader("design-gates-issue-v1", http.MethodGet, "/api/v1/issues/"+actRowLegacy.IssueKey, credPersonalPerson, actRowLegacy.IssueKey)
@@ -492,22 +602,20 @@ func actRowRunLegacyReaders(t *testing.T, h *identifierRefusalsHarness) {
 				}
 			})
 
-			if actRowLegacy.AuthoredResultID != "" {
-				t.Run("retraction-forbidden-stored-compare", func(t *testing.T) {
-					body := actRowMustJSON(t, map[string]any{
-						"reason": "Unauthorized retraction attempt.",
-						"actor":  map[string]string{"kind": "session", "id": idRefSharedAgentSess},
-					})
-					ansH, _, _ := upgradedH.sendBuilt(t, identifierBuiltRequest{
-						Method: http.MethodPost, Path: "/api/v1/results/" + actRowLegacy.AuthoredResultID + "/retract",
-						Body: body, Credential: credSharedAgent, UserAgent: "actrow-retract-forbid-h",
-					})
-					rb, err := parseRefusalBody(ansH.body)
-					if ansH.status != http.StatusForbidden || err != nil || rb.Code != "RETRACTION_FORBIDDEN" {
-						t.Errorf("RETRACTION_FORBIDDEN stored compare: status=%d code=%q err=%v, want 403 RETRACTION_FORBIDDEN", ansH.status, rb.Code, err)
-					}
+			t.Run("retraction-forbidden-stored-compare", func(t *testing.T) {
+				body := actRowMustJSON(t, map[string]any{
+					"reason": "Unauthorized retraction attempt.",
+					"actor":  map[string]string{"kind": "session", "id": idRefSharedAgentSess},
 				})
-			}
+				ansH, _, _ := upgradedH.sendBuilt(t, identifierBuiltRequest{
+					Method: http.MethodPost, Path: "/api/v1/results/" + actRowLegacy.AuthoredResultID + "/retract",
+					Body: body, Credential: credSharedAgent, UserAgent: "actrow-retract-forbid-h",
+				})
+				rb, err := parseRefusalBody(ansH.body)
+				if ansH.status != http.StatusForbidden || err != nil || rb.Code != "RETRACTION_FORBIDDEN" {
+					t.Errorf("RETRACTION_FORBIDDEN stored compare: status=%d code=%q err=%v, want 403 RETRACTION_FORBIDDEN", ansH.status, rb.Code, err)
+				}
+			})
 		})
 	}
 
@@ -537,7 +645,8 @@ func actRowRunLegacyReaders(t *testing.T, h *identifierRefusalsHarness) {
 		})
 
 		t.Run("same-session-subscriber-early-return", func(t *testing.T) {
-			issue := actRowSeedIssue(t, env, "Same-session subscriber")
+			subEnv := &identifierCaseEnv{Stack: h.Head, Project: "ARBCS", Seq: 920002}
+			issue := actRowSeedIssue(t, subEnv, "Same-session subscriber")
 			topic := "notifications.dispatch.issue." + issue.Key + ".>"
 			actRowRegisterListenerSession(t, h.Head, idRefBrokerSession, "Broker own sub", []string{topic})
 			p := actRowAppendQueryParam("/api/v1/issues/"+issue.Key+"/subscribers/"+idRefBrokerSession, "session", actRowSideLeft+"\r"+actRowSideRight)
@@ -557,8 +666,9 @@ func actRowRunLegacyReaders(t *testing.T, h *identifierRefusalsHarness) {
 		})
 
 		t.Run("same-session-follower-early-return", func(t *testing.T) {
-			issue := actRowSeedIssue(t, env, "Same-session follower")
-			askID := actRowSeedAsk(t, env, issue.Key, "Same-session follower ask?")
+			folEnv := &identifierCaseEnv{Stack: h.Head, Project: "ARBCF", Seq: 920003}
+			issue := actRowSeedIssue(t, folEnv, "Same-session follower")
+			askID := actRowSeedAsk(t, folEnv, issue.Key, "Same-session follower ask?")
 			p := actRowAppendQueryParam("/api/v1/asks/"+askID+"/followers/"+idRefBrokerSession, "session", actRowSideLeft+"\r"+actRowSideRight)
 			ans, _, logs := h.Head.sendBuilt(t, identifierBuiltRequest{
 				Method:     http.MethodPut,
@@ -576,25 +686,4 @@ func actRowRunLegacyReaders(t *testing.T, h *identifierRefusalsHarness) {
 			}
 		})
 	})
-
-	if h.Inputs.Mode == idRefModeComplete && actRowLegacy.seeded {
-		upgradedH := h.ensureUpgradedFromWarning(t)
-		t.Run("comment-followers-head-length", func(t *testing.T) {
-			for _, ver := range []string{"v1", "v2"} {
-				p := "/api/" + ver + "/comments/" + actRowLegacy.CommentID + "/followers"
-				getAns, _, _ := upgradedH.sendBuilt(t, identifierBuiltRequest{
-					Method: http.MethodGet, Path: p, Credential: credPersonalPerson, UserAgent: "actrow-cf-get-" + ver,
-				})
-				headAns, _, _ := upgradedH.sendBuilt(t, identifierBuiltRequest{
-					Method: http.MethodHead, Path: p, Credential: credPersonalPerson, UserAgent: "actrow-cf-head-" + ver,
-				})
-				if rawCL := headAns.header.Get("Content-Length"); rawCL != "" {
-					n, err := strconv.Atoi(rawCL)
-					if err != nil || n != len(getAns.body) {
-						t.Errorf("HEAD %s Content-Length=%q disagrees with GET body len=%d", p, rawCL, len(getAns.body))
-					}
-				}
-			}
-		})
-	}
 }

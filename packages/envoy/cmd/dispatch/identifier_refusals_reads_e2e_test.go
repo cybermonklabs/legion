@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -153,6 +152,7 @@ func actRowBuildRead(t *testing.T, env *identifierCaseEnv, entry identifierInven
 					t.Fatalf("decode reader broadcast: err=%v", err)
 				}
 				f.BroadcastID = out.ID
+				env.Stack.quiesce(t, "after seed reader broadcast")
 			}
 			path = strings.ReplaceAll(path, "{id}", f.BroadcastID)
 		case strings.Contains(entry.Pattern, "/definitions/{id}"):
@@ -195,6 +195,9 @@ func actRowBuildRead(t *testing.T, env *identifierCaseEnv, entry identifierInven
 	}
 	if strings.HasPrefix(entry.Branch, "waiting_on=me/") {
 		path = actRowAppendQueryParam(path, "waiting_on", "me")
+	}
+	if entry.Pattern == "/api/v2/nodes" {
+		path = actRowAppendQueryParam(path, "person", idRefPersonEmail)
 	}
 	if strings.HasPrefix(path, "/api/v1/") && (entry.Pattern == "/api/v1/credential-grants" || entry.Pattern == "/api/v1/credential-requests") {
 		path = actRowAppendQueryParam(path, "approver", "me")
@@ -264,6 +267,7 @@ func actRowObserveRead(t *testing.T, stack *identifierRoleStack, entry identifie
 	}
 	clean.UserAgent = "actrow-read-clean-" + entry.ID + "-" + form
 	dirty.UserAgent = "actrow-read-cr-" + entry.ID + "-" + form
+	stack.quiesce(t, stack.Role+" before read "+entry.ID)
 	before := captureEffectSnapshot(t, context.Background(), stack.Pool, nil, nil)
 	cleanAnswer, cleanWindow, _ := stack.sendBuilt(t, clean)
 	dirtyAnswer, dirtyWindow, logs := stack.sendBuilt(t, dirty)
@@ -284,28 +288,33 @@ func actRowObserveRead(t *testing.T, stack *identifierRoleStack, entry identifie
 	} else if stack.Role != "W" && stack.Role != "B" && len(parsed.Warnings) != 0 {
 		t.Errorf("%s %s (%s): read emitted %d identifier warnings, want 0 (Decision 1 removes read warnings)", stack.Role, entry.ID, form, len(parsed.Warnings))
 	}
+	cleanObs := identifierObservedAnswer{
+		Method: entry.Method, Status: cleanAnswer.status, Header: cleanAnswer.header,
+		Body: cleanAnswer.body, Window: cleanWindow, BuildCommit: stack.Health.Commit,
+	}
+	dirtyObs := identifierObservedAnswer{
+		Method: entry.Method, Status: dirtyAnswer.status, Header: dirtyAnswer.header,
+		Body: dirtyAnswer.body, Window: dirtyWindow, BuildCommit: stack.Health.Commit,
+	}
+	if entry.Method == http.MethodHead {
+		cleanObs.PairedGET = stack.sendPairedGET(t, stack.Role+" "+entry.ID+" ("+form+" clean)", clean, cleanAnswer)
+		dirtyObs.PairedGET = stack.sendPairedGET(t, stack.Role+" "+entry.ID+" ("+form+" cr)", dirty, dirtyAnswer)
+	}
 	capture := actRowReadCapture{
 		entry:    entry,
 		form:     form,
-		clean:    identifierObservedAnswer{Method: entry.Method, Status: cleanAnswer.status, Header: cleanAnswer.header, Body: cleanAnswer.body, Window: cleanWindow},
-		dirty:    identifierObservedAnswer{Method: entry.Method, Status: dirtyAnswer.status, Header: dirtyAnswer.header, Body: dirtyAnswer.body, Window: dirtyWindow},
+		clean:    cleanObs,
+		dirty:    dirtyObs,
 		warnings: len(parsed.Warnings),
 	}
-	cmp := compareIdentifierAnswers(capture.clean, capture.dirty, identifierComparisonConfig{Mode: compareBToH})
+	cmp := compareIdentifierAnswers(capture.clean, capture.dirty, identifierComparisonConfig{
+		Mode: compareBToH,
+		TimestampPaths: map[string]identifierTimestampBinding{
+			"$.as_of": {SourceColumn: "response.as_of"},
+		},
+	})
 	if !cmp.Equal {
 		t.Errorf("%s %s (%s): CR read differs from clean baseline: %s", stack.Role, entry.ID, form, strings.Join(cmp.Differences, "; "))
-	}
-	if entry.Method == http.MethodHead {
-		get := dirty
-		get.Method = http.MethodGet
-		get.UserAgent += "-get"
-		answer, _, _ := stack.sendBuilt(t, get)
-		if length := dirtyAnswer.header.Get("Content-Length"); length != "" {
-			advertised, err := strconv.Atoi(length)
-			if err != nil || advertised != len(answer.body) {
-				t.Errorf("%s %s (%s): HEAD Content-Length=%q disagrees with GET body bytes=%d", stack.Role, entry.ID, form, length, len(answer.body))
-			}
-		}
 	}
 	return capture
 }
