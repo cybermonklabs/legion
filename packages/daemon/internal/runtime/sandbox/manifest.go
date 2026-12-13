@@ -771,12 +771,7 @@ func (l launch) claudeArgv() []string {
 		PromptFile: systemPromptPath(l.spec.Generation),
 		Model:      l.spec.Model,
 	}
-	current, legacy := claudelaunch.Layouts(paths, args)
-	argv := make([]string, 0, 8+len(current.Argv)+len(legacy.Argv))
-	argv = append(argv, "/bin/sh", "-c", claudePluginSelector, "legion-claude-plugins",
-		claudePluginDir, current.Manifest, legacy.Manifest, strconv.Itoa(len(current.Argv)))
-	argv = append(argv, current.Argv...)
-	return append(argv, legacy.Argv...)
+	return claudelaunch.Argv(paths, args)
 }
 
 func (r *Runtime) labels(l launch) map[string]string { return l.kind.labels(r.project, l) }
