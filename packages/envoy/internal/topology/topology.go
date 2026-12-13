@@ -26,6 +26,10 @@ type Requester interface {
 // jsAPI is the prefix of every JetStream API subject.
 const jsAPI = "$JS.API."
 
+// RecoveryMetadataPrefix begins each restored stream's recovery record key. The suffix is the
+// new stream identity. Reconciliation keeps every record so later restores retain the full chain.
+const RecoveryMetadataPrefix = "envoy_recovery."
+
 // APIError is the error object of a JetStream API answer: its status code, nats-server's error
 // code (server/errors.json) and its description.
 type APIError struct {

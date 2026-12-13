@@ -321,16 +321,24 @@ func showSource(source WireSource) string {
 // stores; with no transform, or a transform whose source is empty or whose destination lies outside
 // the row's subjects; with a consumer prefix that is empty or holds a character no consumer name
 // may hold (a dot, *, >, \, / or white space); with a deliver prefix that is empty or no literal
-// subject; or with a MaxAckPending of 0 or less, which AckFlowControl refuses. internal/topology's
-// Apply and Check refuse a table this refuses before they send any request, and
-// TestEveryConsumerSourceTheTableDeclaresIsValid holds the table to it.
+// subject; or with a MaxAckPending of 0 or less, which AckFlowControl refuses. A HeldSourceRestore
+// marker must be on an origin bucket with exactly one destination and the reviewed head/sync
+// transforms (validateHeldSourceRestore). internal/topology's Apply and Check refuse a table this
+// refuses before they send any request, and TestEveryConsumerSourceTheTableDeclaresIsValid holds
+// the table to it.
 func ValidateSources(stores []Store) error {
 	names := make(map[string]bool, len(stores))
 	for _, store := range stores {
 		names[store.Name()] = true
 	}
 	var refused []error
-	for _, store := range stores {
+	for i := range stores {
+		store := &stores[i]
+		if store.HeldSourceRestore {
+			if err := validateHeldSourceRestore(stores, store); err != nil {
+				refused = append(refused, fmt.Errorf("row %s's held source restore: %w", store.Name(), err))
+			}
+		}
 		source := store.ConsumerSource
 		if source == nil {
 			continue
@@ -365,6 +373,50 @@ func ValidateSources(stores []Store) error {
 		}
 	}
 	return errors.Join(refused...)
+}
+
+// validateHeldSourceRestore bounds a marked origin's payload rights to one declared bucket/stream
+// pair: two transforms, from its head and sync keys to the same literal destination prefix. A
+// literal prefix is a literal subject that TransformPattern leaves as written, so no token of it is
+// a wildcard function, another mapping function or a $<n> reference.
+func validateHeldSourceRestore(stores []Store, origin *Store) error {
+	if origin.Bucket == nil || origin.Stream != nil || origin.ObjectStore != nil || origin.ConsumerSource != nil {
+		return errors.New("the marker must be on an origin bucket with no source of its own")
+	}
+	if !literalSubject(origin.Bucket.Bucket) || strings.ContainsAny(origin.Bucket.Bucket, ".*>\\/") {
+		return errors.New("the origin bucket's name must be one literal token")
+	}
+	destination := -1
+	name := origin.Name()
+	for i := range stores {
+		if source := stores[i].ConsumerSource; source != nil && source.Origin == name {
+			if destination >= 0 {
+				return errors.New("the origin must have exactly one declared destination")
+			}
+			destination = i
+		}
+	}
+	if destination < 0 {
+		return errors.New("the origin must have exactly one declared destination")
+	}
+	row := &stores[destination]
+	if row.Stream == nil || row.Bucket != nil || row.ObjectStore != nil || row.Name() == name ||
+		!literalSubject(row.Name()) || strings.ContainsAny(row.Name(), ".*>\\/") {
+		return errors.New("the destination must be another stream row with a one-token literal name")
+	}
+	transforms := row.ConsumerSource.Transforms
+	if len(transforms) != 2 {
+		return fmt.Errorf("destination %s must declare exactly the head and sync transforms", row.Name())
+	}
+	prefix, sync := strings.CutSuffix(transforms[1].Destination, ".sync")
+	pattern, _ := TransformPattern(prefix)
+	if !sync || !literalSubject(prefix) || pattern != prefix || strings.ContainsAny(prefix, "*>") ||
+		transforms[0].Source != "$KV."+origin.Bucket.Bucket+".h.*.*" ||
+		transforms[1].Source != "$KV."+origin.Bucket.Bucket+".h.sync" ||
+		transforms[0].Destination != prefix+".{{wildcard(1)}}.{{wildcard(2)}}" {
+		return fmt.Errorf("destination %s must declare exactly the head and sync transforms", row.Name())
+	}
+	return nil
 }
 
 // literalSubject reports whether subject is a literal subject: one or more tokens, none empty,

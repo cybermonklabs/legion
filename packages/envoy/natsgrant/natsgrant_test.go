@@ -1760,11 +1760,12 @@ func gained(with, without []string) []string {
 	return slices.DeleteFunc(slices.Clone(with), func(entry string) bool { return slices.Contains(without, entry) })
 }
 
-// withoutSources are stores, each row's consumer source taken off.
+// withoutSources are stores, each row's consumer source and held restore marker taken off.
 func withoutSources(stores []topology.Store) []topology.Store {
 	stores = slices.Clone(stores)
 	for i := range stores {
 		stores[i].ConsumerSource = nil
+		stores[i].HeldSourceRestore = false
 	}
 	return stores
 }
@@ -1788,20 +1789,22 @@ func TestADeclaredConsumerSourceGivesItsRoutesTheOriginsConsumerCalls(t *testing
 			"a grant over the table holds a durable create, though no row declares a source")
 	}
 
-	rows := append(topology.Declared(), testnats.SourceRows(topology.Replicas)...)
+	sourceRows := testnats.SourceRows(topology.Replicas)
+	sourceRows[0].HeldSourceRestore = false
+	rows := append(topology.Declared(), sourceRows...)
 	without := withoutSources(rows)
-	origin, first := testnats.SourceOrigin, testnats.SourceConsumerPrefix+"1"
+	origin := testnats.SourceOrigin
 	require.Equal(t, []string{
-		"$JS.API.CONSUMER.INFO." + origin + "." + first,
-		"$JS.API.CONSUMER.CREATE." + origin + "." + first,
-		"$JS.API.CONSUMER.CREATE." + origin + "." + first + ".>",
+		"$JS.API.CONSUMER.INFO.KV_envoy_test_context_records.test_context_heads_1",
+		"$JS.API.CONSUMER.CREATE.KV_envoy_test_context_records.test_context_heads_1",
+		"$JS.API.CONSUMER.CREATE.KV_envoy_test_context_records.test_context_heads_1.>",
 	}, gained(natsgrant.TopologyPublish(rows), natsgrant.TopologyPublish(without)), "what the topology service gains")
 	require.Empty(t, gained(natsgrant.TopologyPublish(without), natsgrant.TopologyPublish(rows)), "what the topology service loses")
 
 	held := natsgrant.OperatorPublish(natsgrant.OperatorPhaseHeld, rows)
 	require.Equal(t, []string{
-		"$JS.API.CONSUMER.DURABLE.CREATE." + origin + ".*",
-		"$JS.API.CONSUMER.INFO." + origin + ".*",
+		"$JS.API.CONSUMER.DURABLE.CREATE.KV_envoy_test_context_records.*",
+		"$JS.API.CONSUMER.INFO.KV_envoy_test_context_records.*",
 	}, gained(held, natsgrant.OperatorPublish(natsgrant.OperatorPhaseHeld, without)), "what the held operator gains")
 	require.False(t, slices.ContainsFunc(held, func(entry string) bool {
 		return natsserver.SubjectsCollide(entry, "$JS.API.CONSUMER.CREATE."+origin+".any")
@@ -1822,11 +1825,217 @@ func TestADeclaredConsumerSourceGivesItsRoutesTheOriginsConsumerCalls(t *testing
 		}
 	}
 	require.NoError(t, topology.ValidateSources(changed))
-	require.Equal(t, []string{"$JS.API.CONSUMER.DURABLE.CREATE." + tasks + ".*", "$JS.API.CONSUMER.INFO." + tasks + ".*"},
+	require.Equal(t, []string{
+		"$JS.API.CONSUMER.DURABLE.CREATE.KV_legion_tasks.*",
+		"$JS.API.CONSUMER.INFO.KV_legion_tasks.*",
+	},
 		gained(natsgrant.OperatorPublish(natsgrant.OperatorPhaseHeld, changed), operatorHeld()),
 		"control: a row of the table with a source leaves the held grant TestOperatorIsExactly's list")
+	for _, subject := range []string{
+		"$JS.API.STREAM.MSG.GET.KV_legion_tasks", "$JS.API.STREAM.MSG.GET.ENVOY_MEASURE", "$KV.legion_tasks.>",
+	} {
+		require.False(t, admits(natsgrant.OperatorPublish(natsgrant.OperatorPhaseHeld, changed), subject),
+			"an unmarked consumer source grants payload authority on %s", subject)
+	}
 	require.Len(t, gained(natsgrant.TopologyPublish(changed), natsgrant.Topology().Publish), 3,
 		"control: a row of the table with a source leaves the topology service's grant as it is")
+}
+
+// Only the explicit origin marker adds payload reads and publishes. Its absence leaves the
+// generic consumer calls intact; no phase or DELETE boundary changes when the marker is present.
+func TestMarkedSourceRestoreGetsOnlyTheReviewedHeldPayloadCalls(t *testing.T) {
+	t.Parallel()
+	rows := append(topology.Declared(), testnats.SourceRows(topology.Replicas)...)
+	require.NoError(t, topology.ValidateSources(rows))
+	unmarked := slices.Clone(rows)
+	for i := range unmarked {
+		unmarked[i].HeldSourceRestore = false
+	}
+	without := natsgrant.OperatorPublish(natsgrant.OperatorPhaseHeld, unmarked)
+	held := natsgrant.OperatorPublish(natsgrant.OperatorPhaseHeld, rows)
+	require.Equal(t, []string{
+		"$JS.API.STREAM.MSG.GET.KV_envoy_test_context_records",
+		"$JS.API.STREAM.MSG.GET.ENVOY_TEST_CONTEXT",
+		"$KV.envoy_test_context_records.h.*.*",
+		"$KV.envoy_test_context_records.h.sync",
+	}, gained(held, without), "the marker's entire held payload grant")
+	require.Empty(t, gained(without, held), "the marker removes no held call")
+	require.Equal(t, natsgrant.TopologyPublish(unmarked), natsgrant.TopologyPublish(rows),
+		"the marker changes the topology service's generic consumer calls")
+	require.Equal(t, streamConfigurationEntries(without), streamConfigurationEntries(held),
+		"the marker changes the stream-mutation inventory")
+	for _, subject := range []string{
+		"$JS.API.STREAM.MSG.GET.KV_envoy_test_context_records",
+		"$JS.API.STREAM.MSG.GET.ENVOY_TEST_CONTEXT",
+		"$KV.envoy_test_context_records.h.alpha.beta",
+		"$KV.envoy_test_context_records.h.sync",
+	} {
+		require.False(t, admits(without, subject), "the unmarked source grants %s", subject)
+		require.True(t, admits(held, subject), "the marked source lacks %s", subject)
+	}
+	for _, subject := range []string{
+		"$JS.API.DIRECT.GET.KV_envoy_test_context_records.h.alpha.beta",
+		"$JS.API.DIRECT.GET.ENVOY_TEST_CONTEXT.test.context.alpha.beta",
+		"$JS.API.STREAM.MSG.GET.KV_legion_tasks",
+		"$JS.API.STREAM.MSG.GET.ENVOY_MEASURE",
+		"$KV.envoy_test_context_records.>",
+		"$KV.envoy_test_context_records.private.alpha",
+		"$KV.envoy_test_context_records.h.alpha",
+		"$KV.envoy_test_context_records.h.alpha.beta.extra",
+		"$KV.other_records.h.alpha.beta",
+		"test.context.alpha.beta",
+		"_test_source.context_heads.1",
+	} {
+		require.False(t, admits(held, subject), "the marker grants unreviewed authority on %s", subject)
+	}
+	for phase, want := range map[natsgrant.OperatorPhase][]string{
+		natsgrant.OperatorPhaseReleased: operatorReleased(),
+		natsgrant.OperatorPhasePrepare:  operatorPrepare(),
+		"paused":                        operatorReleased(),
+	} {
+		require.Equal(t, want, natsgrant.OperatorPublish(phase, rows), "%s gains a marked-row right", phase)
+	}
+	for _, phase := range []natsgrant.OperatorPhase{
+		natsgrant.OperatorPhaseReleased, natsgrant.OperatorPhasePrepare, natsgrant.OperatorPhaseHeld, "paused",
+	} {
+		grant := natsgrant.Operator(phase)
+		grant.Publish = natsgrant.OperatorPublish(phase, rows)
+		require.Equal(t, []string{"_INBOX_envoy._operator.>"}, grant.Subscribe, "%s subscribe", phase)
+		require.Empty(t, grant.SubscribeDeny, "%s subscribe deny", phase)
+		require.Equal(t, []string{"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.catchup-retirements"}, grant.PublishDeny,
+			"%s must keep every literal DELETE deny", phase)
+		require.False(t, publishes(grant, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.catchup-retirements"),
+			"%s permits the protected durable's delete", phase)
+		for _, subject := range []string{
+			"$JS.API.STREAM.DELETE.KV_envoy_test_context_records",
+			"$JS.API.STREAM.DELETE.ENVOY_TEST_CONTEXT",
+			"$JS.API.CONSUMER.DELETE.KV_envoy_test_context_records.test_context_heads_1",
+		} {
+			require.Equal(t, phase == natsgrant.OperatorPhaseHeld, publishes(grant, subject),
+				"%s changes the existing delete boundary for %s", phase, subject)
+		}
+	}
+}
+
+// Even a caller that bypasses declaration admission cannot turn an invalid marked shape into
+// payload authority. Generic consumer calls retain their existing contract.
+func TestInvalidMarkedSourcesGainNoHeldPayloadAuthority(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		change func([]topology.Store)
+	}{
+		{"a broad source filter", func(rows []topology.Store) {
+			rows[1].ConsumerSource.Transforms[0].Source = "$KV.envoy_test_context_records.>"
+		}},
+		{"another bucket's filter", func(rows []topology.Store) { rows[1].ConsumerSource.Transforms[0].Source = "$KV.other_records.h.*.*" }},
+		{"a different head mapping", func(rows []topology.Store) {
+			rows[1].ConsumerSource.Transforms[0].Destination = "test.context.{{wildcard(2)}}.{{wildcard(1)}}"
+		}},
+		{"a different sync destination", func(rows []topology.Store) { rows[1].ConsumerSource.Transforms[1].Destination = "test.other.sync" }},
+		{"a destination outside its subjects", func(rows []topology.Store) { rows[1].Stream.Subjects = []string{"elsewhere.>"} }},
+		{"no transforms", func(rows []topology.Store) { rows[1].ConsumerSource.Transforms = nil }},
+		{"a missing destination source", func(rows []topology.Store) { rows[1].ConsumerSource = nil }},
+		{"a marker on the destination", func(rows []topology.Store) {
+			rows[0].HeldSourceRestore, rows[1].HeldSourceRestore = false, true
+		}},
+		{"an invalid generic consumer setting", func(rows []topology.Store) { rows[1].ConsumerSource.MaxAckPending = 0 }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rows := testnats.SourceRows(1)
+			row.change(rows)
+			require.Error(t, topology.ValidateSources(rows), "the invalid marked declaration was admitted")
+			unmarked := slices.Clone(rows)
+			for i := range unmarked {
+				unmarked[i].HeldSourceRestore = false
+			}
+			held := natsgrant.OperatorPublish(natsgrant.OperatorPhaseHeld, rows)
+			require.Equal(t, natsgrant.OperatorPublish(natsgrant.OperatorPhaseHeld, unmarked), held,
+				"an invalid marker grants payload rights")
+			for _, subject := range []string{
+				"$JS.API.STREAM.MSG.GET.KV_envoy_test_context_records",
+				"$JS.API.STREAM.MSG.GET.ENVOY_TEST_CONTEXT",
+				"$KV.envoy_test_context_records.h.alpha.beta",
+				"$KV.envoy_test_context_records.h.sync",
+				"$KV.envoy_test_context_records.private.alpha",
+				"$KV.other_records.h.alpha.beta",
+			} {
+				require.False(t, admits(held, subject),
+					"the invalid marker grants %s", subject)
+			}
+		})
+	}
+}
+
+// The expected inventory is literal, not derived from the marker or the source declaration.
+// Marking a second pair must produce independently named additions that this inventory rejects.
+func TestASecondMarkedSourcePairChangesTheLiteralHeldInventory(t *testing.T) {
+	t.Parallel()
+	want := append(operatorHeld(),
+		"$JS.API.STREAM.INFO.KV_envoy_test_context_records",
+		"$JS.API.STREAM.CREATE.KV_envoy_test_context_records",
+		"$JS.API.STREAM.UPDATE.KV_envoy_test_context_records",
+		"$JS.API.STREAM.INFO.ENVOY_TEST_CONTEXT",
+		"$JS.API.STREAM.CREATE.ENVOY_TEST_CONTEXT",
+		"$JS.API.STREAM.UPDATE.ENVOY_TEST_CONTEXT",
+		"$JS.API.CONSUMER.DURABLE.CREATE.KV_envoy_test_context_records.*",
+		"$JS.API.CONSUMER.INFO.KV_envoy_test_context_records.*",
+		"$JS.API.STREAM.MSG.GET.KV_envoy_test_context_records",
+		"$JS.API.STREAM.MSG.GET.ENVOY_TEST_CONTEXT",
+		"$KV.envoy_test_context_records.h.*.*",
+		"$KV.envoy_test_context_records.h.sync",
+	)
+	rows := append(topology.Declared(), testnats.SourceRows(topology.Replicas)...)
+	require.NoError(t, topology.ValidateSources(rows))
+	require.ElementsMatch(t, want, natsgrant.OperatorPublish(natsgrant.OperatorPhaseHeld, rows))
+
+	var origin, destination *topology.Store
+	for i := range rows {
+		switch rows[i].Name() {
+		case "KV_legion_tasks":
+			origin = &rows[i]
+		case "ENVOY_MEASURE":
+			rows[i].ConsumerSource = &topology.ConsumerSource{
+				Origin: "KV_legion_tasks", ConsumerPrefix: "measure_", DeliverPrefix: "_measure.deliver",
+				Transforms:    []natsgo.SubjectTransformConfig{{Source: "$KV.legion_tasks.>", Destination: "envoy-measure.tasks.>"}},
+				MaxAckPending: 1,
+			}
+			destination = &rows[i]
+		}
+	}
+	require.NotNil(t, origin, "the second-pair control found no origin")
+	require.NotNil(t, destination, "the second-pair control found no destination")
+	require.NoError(t, topology.ValidateSources(rows))
+	unmarkedNeighbor := natsgrant.OperatorPublish(natsgrant.OperatorPhaseHeld, rows)
+	require.Equal(t, []string{
+		"$JS.API.CONSUMER.DURABLE.CREATE.KV_legion_tasks.*",
+		"$JS.API.CONSUMER.INFO.KV_legion_tasks.*",
+	}, gained(unmarkedNeighbor, want), "one marked pair must not authorize a broad unmarked neighbor")
+	for _, subject := range []string{
+		"$JS.API.STREAM.MSG.GET.KV_legion_tasks", "$JS.API.STREAM.MSG.GET.ENVOY_MEASURE",
+		"$KV.legion_tasks.h.alpha.beta", "$KV.legion_tasks.private.alpha",
+	} {
+		require.False(t, admits(unmarkedNeighbor, subject), "the unmarked neighbor grants %s", subject)
+	}
+	origin.HeldSourceRestore = true
+	destination.ConsumerSource.Transforms = []natsgo.SubjectTransformConfig{
+		{Source: "$KV.legion_tasks.h.*.*", Destination: "envoy-measure.tasks.{{wildcard(1)}}.{{wildcard(2)}}"},
+		{Source: "$KV.legion_tasks.h.sync", Destination: "envoy-measure.tasks.sync"},
+	}
+	require.NoError(t, topology.ValidateSources(rows))
+	second := natsgrant.OperatorPublish(natsgrant.OperatorPhaseHeld, rows)
+	require.Equal(t, []string{
+		"$JS.API.CONSUMER.DURABLE.CREATE.KV_legion_tasks.*",
+		"$JS.API.CONSUMER.INFO.KV_legion_tasks.*",
+		"$JS.API.STREAM.MSG.GET.KV_legion_tasks",
+		"$JS.API.STREAM.MSG.GET.ENVOY_MEASURE",
+		"$KV.legion_tasks.h.*.*",
+		"$KV.legion_tasks.h.sync",
+	}, gained(second, want), "control: a second marked pair escapes the first pair's literal inventory")
+	require.Empty(t, gained(want, second), "a second marked pair removes an existing right")
+	require.ElementsMatch(t, operatorHeld(), natsgrant.OperatorPublish(natsgrant.OperatorPhaseHeld, topology.Declared()),
+		"the canonical inventory itself changed")
 }
 
 // The operator's inbox prefix sits under the one reply root, "_INBOX_envoy", as a token of its

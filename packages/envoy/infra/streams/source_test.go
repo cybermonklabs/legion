@@ -40,8 +40,9 @@ func sourceRows(replicas int) []streamset.Stream {
 func testSource() topology.ConsumerSource { return *sourceStores()[1].ConsumerSource }
 
 // heldGrant is the held operator's grant over the table with stores beside it
-// (natsgrant.OperatorPublish): with the source's rows, the durable create and the info of every
-// consumer of the origin among it.
+// (natsgrant.OperatorPublish): the source's rows add the durable create and info of every origin
+// consumer. Their marked origin also adds message gets on both streams and publishes to the
+// origin's head and sync keys.
 func heldGrant(stores []topology.Store) natsgrant.Permissions {
 	return natsgrant.Permissions{
 		Publish:   natsgrant.OperatorPublish(natsgrant.OperatorPhaseHeld, append(topology.Declared(), stores...)),

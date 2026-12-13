@@ -4,6 +4,7 @@ go_library(
     name = "archivecheck",
     srcs = [
         "compare.go",
+        "inspect.go",
         "snapshot.go",
         "ttl.go",
     ],
@@ -20,6 +21,7 @@ go_test(
     srcs = [
         "compare_test.go",
         "format_test.go",
+        "inspect_test.go",
         "streaming_test.go",
         "ttl_test.go",
     ],

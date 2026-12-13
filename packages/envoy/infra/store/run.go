@@ -262,7 +262,8 @@ func (a ManifestArchive) ref() ObjectRef {
 // by an object and a decimal generation. A run that fails a check is refused and never replaced by
 // an older one: a mixed, partial or corrupt run restores nothing.
 func stageRun(ctx context.Context, storage *Storage, run chosenRun, scratch string) (stagedRun, error) {
-	stores := BackedUpStores()
+	rows := declaredStores(ctx)
+	stores := backedUpStores(rows)
 	entries := make(map[string]ManifestArchive, len(stores))
 	for _, entry := range run.run.Archives {
 		_, twice := entries[entry.Store]
@@ -293,6 +294,11 @@ func stageRun(ctx context.Context, storage *Storage, run chosenRun, scratch stri
 		archive, err := stageArchive(ctx, storage, run.run.RunID, entry, filepath.Join(scratch, store))
 		if err != nil {
 			return stagedRun{}, run.refusal("its archive of %s, gs://%s/%s#%s: %w", store, entry.Bucket, entry.Object, entry.Generation, err)
+		}
+		if sourcePairContains(rows, store) {
+			if err := checkSourceArchive(ctx, archive); err != nil {
+				return stagedRun{}, run.refusal("its archive of %s: %w", store, err)
+			}
 		}
 		staged.stores = append(staged.stores, stagedStore{entry: entry, archive: archive,
 			plannedID: newStreamID(archive.request.Config.Metadata[bus.StreamIDMetadataKey])})

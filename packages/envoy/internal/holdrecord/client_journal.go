@@ -175,8 +175,9 @@ func (c *Client) appendStop(ctx context.Context, holdID, command string, outputs
 }
 
 // withStopRecords is inputs with each stop entry's record of what its command left (Entry.Left),
-// keyed by the stop's index in the journal, in the format Entry.Left reads (leftInputPrefix); any
-// key of inputs' under that prefix is dropped.
+// keyed by its journal index, and every restore-family intent's original inputs under
+// restore_intent.<index>.<key>. Backup references, original fault times, replacement identities
+// and sync evidence stay together. Caller-supplied keys under either reserved prefix are dropped.
 func withStopRecords(inputs map[string]string, d Done) map[string]string {
 	out := make(map[string]string, len(inputs))
 	for k, v := range inputs {
@@ -201,10 +202,8 @@ func withStopRecords(inputs map[string]string, d Done) map[string]string {
 		if o.State != StateIntent || !restoreFamily(o.Command) {
 			continue
 		}
-		for key, id := range o.Inputs {
-			if strings.HasPrefix(key, "planned_stream_id.") || strings.HasPrefix(key, "preflight_empty_stream_id.") {
-				out["restore_intent."+strconv.Itoa(i)+"."+key] = id
-			}
+		for key, value := range o.Inputs {
+			out["restore_intent."+strconv.Itoa(i)+"."+key] = value
 		}
 	}
 	return out

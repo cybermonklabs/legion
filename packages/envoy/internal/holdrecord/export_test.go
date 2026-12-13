@@ -65,3 +65,9 @@ func DecideBeforeSelectionTTL(d Done, req Request) error {
 func RestoreTargetOwnedInModel(d Done, name, id string, messages, consumers uint64, readable bool, control string) bool {
 	return modelRestoreOwned(d, name, modelRestoreTarget{ID: id, Messages: messages, Consumers: consumers, Readable: readable}, control)
 }
+
+// SourceRestoreEvidenceForTest is the source-restore oracle's journal input, shared with its
+// Postgres-backed serialization proof.
+func SourceRestoreEvidenceForTest(completed bool) map[string]string {
+	return sourceRestoreEvidence(completed)
+}

@@ -235,6 +235,10 @@ type Store struct {
 	// durable consumer of it, nil for a row whose stream takes no source. A row declares its source
 	// here alone and leaves its Stream's own Sources empty: a create sends no source (WireConfig).
 	ConsumerSource *ConsumerSource
+	// HeldSourceRestore marks an origin bucket for held restore payload reads of its one declared
+	// consumer-source pair and publishes to its head and sync keys. ValidateSources requires the
+	// exact head/sync transforms; ConsumerSource alone grants no such payload rights.
+	HeldSourceRestore bool
 	// Owner is the key of the issue whose decision the row's values are, such as INFRA-7052, and
 	// the row sits in that issue's file, rows_<key in lower case>.go.
 	Owner string

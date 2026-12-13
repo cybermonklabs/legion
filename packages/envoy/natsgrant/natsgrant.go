@@ -1526,25 +1526,51 @@ func backedUpRecoveryCalls(stores []topology.Store) []string {
 	return calls
 }
 
-// sourceHeldCalls are, for each row of stores, the table's rows, that declares a consumer source
-// (topology.Store.ConsumerSource), the held operator's two calls of the origin's consumers: the
-// legacy durable create, $JS.API.CONSUMER.DURABLE.CREATE.<origin>.*, which envoy-infra streams
-// update sends for the first epoch's consumer of a stream that holds no source, and the info,
-// $JS.API.CONSUMER.INFO.<origin>.*. No other create form of the origin's consumers, no delete and
-// no other stream's. NATS matches * only as a whole token, and a consumer's name holds no dot, so
-// no entry can narrow the name to the source's consumer prefix: each admits any durable name on
-// the origin stream, delivering where its configuration says. The writer hold's census refuses a
-// push consumer that delivers onto a protected subject, and the streams census removes every
-// consumer of the origin that is no epoch's consumer of a declared source and matches no declared
-// shape.
+// sourceHeldCalls are, for each row of stores that declares a consumer source, the legacy durable
+// create and the info of the origin's consumers. Each origin bucket marked HeldSourceRestore adds
+// exactly four payload entries, only when ValidateSources accepts stores:
+//
+//	$JS.API.STREAM.MSG.GET.<origin stream>
+//	$JS.API.STREAM.MSG.GET.<destination stream>
+//	$KV.<origin bucket>.h.*.*
+//	$KV.<origin bucket>.h.sync
+//
+// Invalid declarations grant none of those payload reads or publishes. No other consumer create
+// form or stream gains a consumer call. NATS matches * only as a whole token, and a consumer's name
+// holds no dot, so no entry can narrow the name to the source's consumer prefix: each admits any
+// durable name on the origin stream, delivering where its configuration says. The writer hold's
+// census refuses a push consumer that delivers onto a protected subject, and the streams census
+// removes every consumer of the origin that is no epoch's consumer of a declared source and
+// matches no declared shape.
 func sourceHeldCalls(stores []topology.Store) []string {
 	var calls []string
-	for _, store := range stores {
+	marked := false
+	for i := range stores {
+		store := &stores[i]
+		marked = marked || store.HeldSourceRestore
 		if store.ConsumerSource == nil {
 			continue
 		}
 		origin := store.ConsumerSource.Origin
 		calls = append(calls, jsAPI+"CONSUMER.DURABLE.CREATE."+origin+".*", jsAPI+"CONSUMER.INFO."+origin+".*")
+	}
+	if !marked || topology.ValidateSources(stores) != nil {
+		return calls
+	}
+	for i := range stores {
+		origin := &stores[i]
+		if !origin.HeldSourceRestore {
+			continue
+		}
+		for j := range stores {
+			destination := &stores[j]
+			if source := destination.ConsumerSource; source != nil && source.Origin == origin.Name() {
+				calls = append(calls,
+					jsAPI+"STREAM.MSG.GET."+origin.Name(), jsAPI+"STREAM.MSG.GET."+destination.Name(),
+					kvSubjects+origin.Bucket.Bucket+".h.*.*", kvSubjects+origin.Bucket.Bucket+".h.sync",
+				)
+			}
+		}
 	}
 	return calls
 }
@@ -1564,11 +1590,12 @@ func sourceHeldCalls(stores []topology.Store) []string {
 // of every other protected stream; the snapshot with its chunks' acknowledgements and the restore
 // with its chunks of every row the table marks for backup, each call an earlier entry does not
 // hold already (backedUpRecoveryCalls), the CI events stream's (topology.CIEventsStream) among
-// them, whose snapshot a store restore takes to check the stream it restored; and the durable
-// create and the info of the origin's consumers of each row that declares a consumer source
-// (sourceHeldCalls). Every snapshot is here, since its requester chooses where its chunks go. The
-// stores of internal/bus's lists are named here by their internal/bus names for their snapshot,
-// restore and delete calls, which the table does not give.
+// them, whose snapshot a store restore takes to check the stream it restored; the durable create
+// and the info of the origin's consumers of each declared consumer source; and the exact payload
+// reads and head/sync publishes of marked origin pairs (sourceHeldCalls). Every snapshot is here,
+// since its requester chooses where its chunks go. The stores of internal/bus's lists are named
+// here by their internal/bus names for their snapshot, restore and delete calls, which the table
+// does not give.
 func operatorHeld(stores []topology.Store) []string {
 	publish := append(operatorPrepare(),
 		jsAPI+"STREAM.CREATE."+HoldBarrierStream,

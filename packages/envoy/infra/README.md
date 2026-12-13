@@ -5148,6 +5148,8 @@ digest, and a serving process reports it `stale`.
 `check` reads the raw configuration of each declared store and consumer and compares every key.
 A declared key is compared with its row; every other non-metadata key is compared with the server's default.
 Both commands ignore server-owned `_nats.*` metadata and preserve every existing stream's `envoy_stream_id`, including bucket and object store streams.
+Both commands also preserve stream metadata keys `envoy_recovery.<stream identity>` and their values, so reconciliation keeps the complete chain of recovery records.
+An empty identity suffix is not a recovery record, and consumer metadata has no recovery-key exemption.
 Every other undeclared custom metadata key is reported as a difference from absence.
 Each difference is printed by its JSON key, with metadata names and values escaped; the check sends no mutation.
 
@@ -6660,6 +6662,12 @@ operator connects with that inbox prefix, which sits under the one reply root `_
   so each admits any durable name on the origin: the writer census refuses one that delivers onto
   a protected subject, and the streams census removes every other consumer of the origin that
   matches no declared shape. No row of the table declares one today.
+  Payload rights require a separate origin-bucket marker, `topology.Store.HeldSourceRestore`.
+  Declaration validation requires exactly one declared destination stream with the exact transforms from `$KV.<bucket>.h.*.*` to `<prefix>.{{wildcard(1)}}.{{wildcard(2)}}` and `$KV.<bucket>.h.sync` to `<prefix>.sync`, with a literal destination prefix inside that stream's subjects.
+  Only a valid marked pair gives `held` the two exact `$JS.API.STREAM.MSG.GET.<stream>` calls and publishes to exactly `$KV.<bucket>.h.*.*` and `$KV.<bucket>.h.sync`, never arbitrary source filters.
+  An unmarked consumer source keeps its consumer calls but adds no payload reads or publishes.
+  No production row is marked; prepare and released gain none of these restore rights, and subscriptions and DELETE denies stay unchanged.
+  The generated-phase prepare → Set → held reconnect, census and restart → RunHeld restore and postcheck proof remains outstanding; an already-held fixture does not prove that route.
 
 No phase names a `$SYS` subject or the retired hold bucket `KV_envoy_maintenance`.
 `natsgrant.HoldProbe()` is the hold probe's grant: publish and subscribe `_ENVOY_HOLD_PROBE.none`,
@@ -6839,10 +6847,16 @@ Restart owns the journal's planned restoration IDs and these exact preflight IDs
 Immediately before deleting a preflight-owned target, restart checks its identity and continued emptiness again.
 An unrecorded, changed, or unreadable identity, unreadable state, or a gained message or consumer refuses recovery.
 Older journals grant no preflight ownership, and later readings never acquire it.
-`hold abort` retains each stop's remaining-state record, planned IDs, and preflight IDs in its intent.
+`hold abort` retains each stop's remaining-state record and every restore-family intent's inputs under `restore_intent.<index>.<key>`.
+That includes original fault times, backup references, replacement and planned identities, and incomplete or completed sync evidence without rewriting an earlier entry.
 Abort ends the hold with `complete` false and does not certify recovery.
 Release the prerequisite writer-hold support before this coupled broker/operator change.
 Deploy the broker and operator together before using a `store-recovery` journal.
+
+`store backup` snapshots a declared-source destination and its origin without consumers (`no_consumers: true`).
+Before either operator restore command opens a hold connection, its staging checks the complete DATA framing of both streams' archives and refuses any archive that holds a consumer.
+The consumer entries in the archive decide this, not the live stream's consumer count at the snapshot's start.
+These archive-admission checks do not prove the generated-phase Set-to-restore route; that proof remains outstanding.
 
 **The barrier key at a hold's end.** Last before the row leaves `held`, `hold release` and `hold abort` remove `$KV.<bucket>.hold.barrier` from `KV_envoy_session_consumers` and each copied bucket with subject-filtered stream purges.
 The purge, read-back and absence rules are described in [The barrier key at a hold's end](writerhold/README.md#the-barrier-key-at-a-holds-end).

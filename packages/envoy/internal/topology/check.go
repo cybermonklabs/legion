@@ -88,10 +88,11 @@ func (o Owed) String() string {
 // that differs, named by its JSON key, and one for each stream and consumer the hub lacks; a
 // missing stream's consumers are missing too. A key the row declares is compared with the row
 // (streamFields, consumerFields); every other key with the value nats-server gives a create that
-// omits it (StreamRules, ConsumerRules), absent counting as a value. Server-owned metadata and
-// every stream's identity are ignored. Every other undeclared metadata key is compared with
-// absence (metadata.<key>) and refused by Apply. A key the rule tables hold no rule for is a
-// difference too, whose Declared reads that it has no rule, and which Apply refuses to change.
+// omits it (StreamRules, ConsumerRules), absent counting as a value. Server-owned metadata,
+// every stream's identity and its recovery records are preserved. Every other undeclared
+// metadata key is compared with absence (metadata.<key>) and refused by Apply. A key the rule
+// tables hold no rule for is a difference too, whose Declared reads that it has no rule, and which
+// Apply refuses to change.
 // It sends each stream's and consumer's info request alone and no create, update or delete.
 // ctx bounds each read.
 //
@@ -555,13 +556,22 @@ func sourceNames(sources []*nats.StreamSource) []string {
 	return names
 }
 
+// preservedMetadata reports whether reconciliation leaves key to its runtime owner. Only streams
+// (preservedKey nonempty) have an identity and a recovery chain; consumer metadata has neither
+// exemption. An empty recovery suffix is no stream identity.
+func preservedMetadata(key, preservedKey string) bool {
+	return strings.HasPrefix(key, topology.ServerMetadataPrefix) ||
+		(preservedKey != "" && (key == preservedKey ||
+			(strings.HasPrefix(key, RecoveryMetadataPrefix) && len(key) > len(RecoveryMetadataPrefix))))
+}
+
 // metadataFields adds to f, in key order, each metadata key that declared holds and deployed holds
 // at another value or lacks, absent metadata included, as the field metadata.<key>. Apply sets the
 // key in the metadata that metadataOf points to in the configuration it updates, and keeps the
-// metadata's other keys. Server-owned keys and a nonempty preservedKey are ignored.
+// metadata's other keys. Runtime-owned keys (preservedMetadata) are ignored.
 func metadataFields[C any](f *fields[C], declared, deployed map[string]string, preservedKey string, metadataOf func(*C) *map[string]string) {
 	for _, key := range slices.Sorted(maps.Keys(declared)) {
-		if strings.HasPrefix(key, topology.ServerMetadataPrefix) || (preservedKey != "" && key == preservedKey) {
+		if preservedMetadata(key, preservedKey) {
 			continue
 		}
 		value, held := declared[key], deployed[key]
@@ -896,9 +906,9 @@ const metadataPrefix = "metadata."
 // from rules, ordered by key: each key whose rule is RuleServerDefault and that held holds at
 // another value than the default (sameJSON), absence counting as a value; each key held holds that
 // rules has no rule for; and each key of held's metadata that declaredMetadata does not hold and
-// that is not the server's own, whose default is absence and which Apply refuses to change.
-// A nonempty preservedKey is ignored too. A RuleDeclared key other than metadata is
-// streamFields' or consumerFields' to compare.
+// that is not runtime-owned (preservedMetadata), whose default is absence and which Apply refuses
+// to change. A RuleDeclared key other than metadata is streamFields' or consumerFields' to
+// compare.
 func keyDifferences(rules map[string]Rule, held rawConfig, declaredMetadata map[string]string, preservedKey string) ([]keyDifference, error) {
 	keys := slices.Collect(maps.Keys(held))
 	for key, rule := range rules {
@@ -919,7 +929,7 @@ func keyDifferences(rules map[string]Rule, held rawConfig, declaredMetadata map[
 				return nil, fmt.Errorf("decode its metadata: %w", err)
 			}
 			for _, name := range slices.Sorted(maps.Keys(metadata)) {
-				if strings.HasPrefix(name, topology.ServerMetadataPrefix) || (preservedKey != "" && name == preservedKey) {
+				if preservedMetadata(name, preservedKey) {
 					continue
 				}
 				if _, declared := declaredMetadata[name]; !declared {

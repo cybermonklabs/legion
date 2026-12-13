@@ -984,4 +984,5 @@ func TestTheHoldJournal(t *testing.T) {
 	everyEndingRows(t)
 	storeRecoveryFenceRows(t)
 	storeRecoveryPreflightRows(t)
+	storeRecoverySourceEvidenceRows(t)
 }

@@ -96,13 +96,7 @@ type Receipt struct {
 // BackedUpStores are the streams of every row topology.Declared() marks for backup
 // (topology.Store.Name), in the table's order, and of no other row.
 func BackedUpStores() []string {
-	var streams []string
-	for _, row := range topology.Declared() {
-		if row.BackedUp {
-			streams = append(streams, row.Name())
-		}
-	}
-	return streams
+	return backedUpStores(topology.Declared())
 }
 
 // newStreamID is a fresh StreamIDMetadataKey value, a nuid, never previous.

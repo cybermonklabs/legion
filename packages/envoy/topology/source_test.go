@@ -71,6 +71,121 @@ func TestValidateSourcesRefusesEachUnmakeableDeclaration(t *testing.T) {
 	}
 }
 
+// A held restore marker belongs to the origin bucket of exactly one declared stream source.
+// Only its exact head/sync transforms into one literal destination prefix are admitted.
+func TestValidateSourcesRefusesInvalidHeldSourceRestoreMarkers(t *testing.T) {
+	t.Parallel()
+	stores := sourcePair()
+	stores[0].HeldSourceRestore = true
+	if err := topology.ValidateSources(stores); err != nil {
+		t.Fatalf("ValidateSources refused the marked pair: %v", err)
+	}
+	for _, row := range []struct {
+		name, refusal string
+		change        func(*topology.Store, *topology.Store)
+	}{
+		{"a stream origin", "origin bucket", func(origin, _ *topology.Store) {
+			origin.Bucket, origin.Stream = nil, &nats.StreamConfig{Name: "KV_records", Subjects: []string{"$KV.records.>"}}
+		}},
+		{"an object-store origin", "origin bucket", func(origin, _ *topology.Store) {
+			origin.Bucket, origin.ObjectStore = nil, &nats.ObjectStoreConfig{Bucket: "records"}
+		}},
+		{"a sourced origin", "no source of its own", func(origin, destination *topology.Store) {
+			origin.ConsumerSource = destination.ConsumerSource
+		}},
+		{"a wildcard bucket name", "literal token", func(origin, _ *topology.Store) { origin.Bucket.Bucket = "*" }},
+		{"a dotted bucket name", "literal token", func(origin, _ *topology.Store) { origin.Bucket.Bucket = "other.records" }},
+		{"no destination source", "exactly one declared destination", func(_, destination *topology.Store) { destination.ConsumerSource = nil }},
+		{"another declared origin", "exactly one declared destination", func(_, destination *topology.Store) { destination.ConsumerSource.Origin = "NOTES" }},
+		{"a bucket destination", "another stream row", func(_, destination *topology.Store) {
+			destination.Stream, destination.Bucket = nil, &nats.KeyValueConfig{Bucket: "notes"}
+		}},
+		{"a wildcard destination name", "literal name", func(_, destination *topology.Store) { destination.Stream.Name = "*" }},
+		{"no transforms", "head and sync transforms", func(_, destination *topology.Store) { destination.ConsumerSource.Transforms = nil }},
+		{"one transform", "head and sync transforms", func(_, destination *topology.Store) {
+			destination.ConsumerSource.Transforms = destination.ConsumerSource.Transforms[:1]
+		}},
+		{"an extra transform", "head and sync transforms", func(_, destination *topology.Store) {
+			source := destination.ConsumerSource
+			source.Transforms = append(source.Transforms, nats.SubjectTransformConfig{Source: "$KV.records.private.>", Destination: "notes.private.>"})
+		}},
+		{"a broad head filter", "head and sync transforms", func(_, destination *topology.Store) {
+			destination.ConsumerSource.Transforms[0].Source = "$KV.records.>"
+		}},
+		{"another bucket's head filter", "head and sync transforms", func(_, destination *topology.Store) {
+			destination.ConsumerSource.Transforms[0].Source = "$KV.other.h.*.*"
+		}},
+		{"a different sync filter", "head and sync transforms", func(_, destination *topology.Store) {
+			destination.ConsumerSource.Transforms[1].Source = "$KV.records.sync"
+		}},
+		{"a different head mapping", "head and sync transforms", func(_, destination *topology.Store) {
+			destination.ConsumerSource.Transforms[0].Destination = "notes.context.{{wildcard(2)}}.{{wildcard(1)}}"
+		}},
+		{"a different sync prefix", "head and sync transforms", func(_, destination *topology.Store) {
+			destination.ConsumerSource.Transforms[1].Destination = "notes.other.sync"
+		}},
+		{"a non-sync destination", "head and sync transforms", func(_, destination *topology.Store) {
+			destination.ConsumerSource.Transforms[1].Destination = "notes.context.other"
+		}},
+		{"a wildcard function in the destination prefix", "head and sync transforms", func(_, destination *topology.Store) {
+			destination.ConsumerSource.Transforms[0].Destination = "notes.{{wildcard(1)}}.{{wildcard(1)}}.{{wildcard(2)}}"
+			destination.ConsumerSource.Transforms[1].Destination = "notes.{{wildcard(1)}}.sync"
+		}},
+		{"a capture reference in the destination prefix", "head and sync transforms", func(_, destination *topology.Store) {
+			destination.ConsumerSource.Transforms[0].Destination = "notes.$1.{{wildcard(1)}}.{{wildcard(2)}}"
+			destination.ConsumerSource.Transforms[1].Destination = "notes.$1.sync"
+		}},
+		{"a partition function in the destination prefix", "head and sync transforms", func(_, destination *topology.Store) {
+			destination.ConsumerSource.Transforms[0].Destination = "notes.{{partition(5)}}.{{wildcard(1)}}.{{wildcard(2)}}"
+			destination.ConsumerSource.Transforms[1].Destination = "notes.{{partition(5)}}.sync"
+		}},
+		{"a wildcard destination prefix", "head and sync transforms", func(_, destination *topology.Store) {
+			destination.ConsumerSource.Transforms[0].Destination = "notes.*.{{wildcard(1)}}.{{wildcard(2)}}"
+			destination.ConsumerSource.Transforms[1].Destination = "notes.*.sync"
+		}},
+		{"a destination outside its subjects", "outside the row's subjects", func(_, destination *topology.Store) {
+			destination.Stream.Subjects = []string{"elsewhere.>"}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			stores := sourcePair()
+			stores[0].HeldSourceRestore = true
+			row.change(&stores[0], &stores[1])
+			err := topology.ValidateSources(stores)
+			if err == nil || !strings.Contains(err.Error(), row.refusal) {
+				t.Fatalf("ValidateSources returned %v, want a refusal naming %q", err, row.refusal)
+			}
+			if !strings.Contains(err.Error(), "row "+stores[0].Name()+"'s held source restore") &&
+				!strings.Contains(err.Error(), "row "+stores[1].Name()+"'s consumer source") {
+				t.Fatalf("ValidateSources returned %v without naming the owning declaration", err)
+			}
+		})
+	}
+	t.Run("a marker on the destination", func(t *testing.T) {
+		t.Parallel()
+		stores := sourcePair()
+		stores[1].HeldSourceRestore = true
+		err := topology.ValidateSources(stores)
+		if err == nil || !strings.Contains(err.Error(), "row NOTES's held source restore") {
+			t.Fatalf("ValidateSources returned %v, want a refusal of the destination's marker", err)
+		}
+	})
+	t.Run("two destinations of one marked origin", func(t *testing.T) {
+		t.Parallel()
+		stores := sourcePair()
+		stores[0].HeldSourceRestore = true
+		other := sourcePair()[1]
+		other.Stream.Name = "OTHER_NOTES"
+		stores = append(stores, other)
+		err := topology.ValidateSources(stores)
+		if err == nil || !strings.Contains(err.Error(), "row KV_records's held source restore") ||
+			!strings.Contains(err.Error(), "exactly one declared destination") {
+			t.Fatalf("ValidateSources returned %v, want a refusal of the ambiguous marked pair", err)
+		}
+	})
+}
+
 // Every consumer source the table declares is one ValidateSources takes.
 func TestEveryConsumerSourceTheTableDeclaresIsValid(t *testing.T) {
 	t.Parallel()

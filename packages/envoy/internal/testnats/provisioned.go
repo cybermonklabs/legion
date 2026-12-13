@@ -253,12 +253,14 @@ const (
 // SourceDestination on SourceSubjects, which takes the bucket's head and sync keys through each
 // epoch's consumer with two transforms shaped like the notification stream's, $KV.<bucket>.h.*.*
 // to test.context.{{wildcard(1)}}.{{wildcard(2)}} and $KV.<bucket>.h.sync to test.context.sync,
-// at a MaxAckPending of 1000. The origin comes first, so Apply makes it before the destination.
+// at a MaxAckPending of 1000. The origin opts into HeldSourceRestore and comes first, so Apply
+// makes it before the destination.
 // No row of topology.Declared is either, and the deliver subjects overlap no stream's subjects.
 func SourceRows(replicas int) []topology.Store {
 	origin := topology.Store{
-		Bucket: &natsgo.KeyValueConfig{Bucket: SourceOriginBucket, History: 1, MaxBytes: 1 << 20, Storage: natsgo.FileStorage, Replicas: replicas},
-		Owner:  "test", Source: "a test's origin of a consumer source",
+		Bucket:            &natsgo.KeyValueConfig{Bucket: SourceOriginBucket, History: 1, MaxBytes: 1 << 20, Storage: natsgo.FileStorage, Replicas: replicas},
+		HeldSourceRestore: true,
+		Owner:             "test", Source: "a test's origin of a consumer source",
 	}
 	destination := topology.Store{
 		Stream: &natsgo.StreamConfig{

@@ -808,6 +808,7 @@ func TestTheHoldJournalModel(t *testing.T) {
 		t.Fatalf("the current rules are %q, the model's runs another table than the package's, or v62 carries a rule added since; the counts below are v62's and v63's", currentModel.Name)
 	}
 	t.Run("restore preflight ownership", modelPreflightOwnershipRows)
+	t.Run("source restore evidence", modelSourceRestoreEvidenceRows)
 	for _, p := range modelProfiles() {
 		p := p
 		t.Run(p.Name, func(t *testing.T) {

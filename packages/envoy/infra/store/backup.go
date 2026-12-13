@@ -73,7 +73,7 @@ func Backup(ctx context.Context, nc *nats.Conn, storage *Storage, opts BackupOpt
 		return nil, err
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(scratch)) }()
-	stores := BackedUpStores()
+	stores := backedUpStores(declaredStores(ctx))
 	manifests := make([]Manifest, len(opts.Destinations))
 	for i := range manifests {
 		manifests[i] = Manifest{Schema: ManifestSchema, RunID: opts.RunID, Archives: make([]ManifestArchive, 0, len(stores))}
