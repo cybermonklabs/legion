@@ -733,7 +733,9 @@ func TestAFirstStartFailingAfterARewatchLeavesTheLiveWatcherHealthy(t *testing.T
 // operator reads. A first start that fails after a reconnect hook's Rewatch armed a replacement
 // ends a watch nothing reads: the replacement feeds the cache, so the end is logged at INFO and no
 // ERROR is written. The listener declares a hub that stopped answering lost within seconds, so
-// every such cut runs its caches through that replacement path.
+// every such cut runs its caches through that replacement path. A first start still starting when
+// a shutdown's Stop retired the watcher fails once the shutdown's drain closes its connection: the
+// shutdown asked for that end, so it writes no ERROR and records nothing.
 func TestAFailedFirstStartLogsItsErrorOnlyWhileItIsTheLiveWatch(t *testing.T) {
 	t.Parallel()
 	const failed = "test cache watch failed"
@@ -792,6 +794,31 @@ func TestAFailedFirstStartLogsItsErrorOnlyWhileItIsTheLiveWatch(t *testing.T) {
 		eventually(t, "the live watcher's delivery", func() bool { return into.has("after-start") })
 		if logged := atError(records()); len(logged) != 0 {
 			t.Fatalf("the live watcher logged %v, want no ERROR", logged)
+		}
+	})
+
+	t.Run("a stop retired it", func(t *testing.T) {
+		t.Parallel()
+		uri := testnats.URL(t)
+		_, kv := bucket(t, uri)
+		streams := &heldStreams{JetStream: kv.Streams()}
+		release := streams.hold(t)
+		streams.refuse(natsgo.ErrConnectionClosed)
+		logger, records := jsonLogger(t)
+		w := kvwatch.New("test cache", streams.handle(kv), newSeen(), kvwatch.WithLogger(logger))
+
+		w.Start()
+		eventually(t, "the first watch to read its stream", func() bool { return streams.reads() == 1 })
+		w.Stop()
+		release()
+		if err := w.WaitReady(testwait.Context(t)); err != nil {
+			t.Fatalf("WaitReady after a first watch a stop retired failed: %v", err)
+		}
+		if logged := atError(records()); len(logged) != 0 {
+			t.Fatalf("a first watch a stop retired logged %v, want no ERROR", logged)
+		}
+		if err := w.Err(); err != nil {
+			t.Fatalf("a first watch a stop retired recorded %v, want nothing", err)
 		}
 	})
 }

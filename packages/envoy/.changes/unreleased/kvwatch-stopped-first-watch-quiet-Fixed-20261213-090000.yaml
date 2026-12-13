@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The listener no longer logs `<cache> watch failed` at ERROR when a key-value
+  cache's first watch fails after shutdown has already stopped that cache, as
+  the shutdown's connection drain does to a watch still starting. A first watch
+  that fails while its cache is still live keeps its ERROR.
+time: 2026-12-13T09:00:00Z
+custom:
+  Issue: kvwatch-stopped-first-watch-quiet
