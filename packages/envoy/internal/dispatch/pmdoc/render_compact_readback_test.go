@@ -3,12 +3,16 @@ package pmdoc
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/parser"
@@ -43,198 +47,199 @@ func compactInlineReader(rules delimiterRules) inlineReader {
 	}
 }
 
-// signatureBackticks is how many backticks signature's strings hold in all, and the longest run of
-// them any one holds.
-func signatureBackticks(signature []string) (total, longest int) {
-	for _, entry := range signature {
-		run := 0
-		for index := range len(entry) {
-			if entry[index] != '`' {
-				run = 0
-				continue
-			}
-			total++
-			run++
-			longest = max(longest, run)
-		}
-	}
-	return total, longest
-}
-
-// expansionPlan is the width each compact run takes in the logical source a compact read is
-// converted from: its true length where a value the signature compares holds it, at most the cap
-// where a value the signature may compare holds it, and its compact three bytes elsewhere: a code
-// span's fence, link syntax, or a value the signature never compares (an image's alt and title).
-type expansionPlan struct {
-	table   *compactRuns
-	widths  []int
-	counted []bool
-	budget  int
-	cap     int
-	over    bool
-	capped  int
-}
-
-func newExpansionPlan(table *compactRuns, budget, longest int) *expansionPlan {
-	widths := make([]int, len(table.runs))
-	for index := range widths {
-		widths[index] = 3
-	}
-	return &expansionPlan{table: table, widths: widths, counted: make([]bool, len(table.runs)), budget: budget, cap: longest + 1}
-}
-
-// covered calls each with every run whose third byte segment holds, and how many of its logical
-// backticks the segment holds: all of them, or all but the first a backslash escaped.
-func (p *expansionPlan) covered(segment gmtext.Segment, each func(index, backticks int)) {
-	for index, run := range p.table.runs {
-		if run.at+2 < segment.Start || run.at+2 >= segment.Stop {
-			continue
-		}
-		backticks := run.length
-		if segment.Start > run.at {
-			backticks--
-		}
-		each(index, backticks)
-	}
-}
-
-// compared is a segment whose value the signature certainly holds: each run in it is written at its
-// true length and spends that many backticks of the signature's, which a read whose signature
-// equals it cannot exceed.
-func (p *expansionPlan) compared(segment gmtext.Segment) {
-	p.covered(segment, func(index, backticks int) {
-		p.widths[index] = p.table.runs[index].length
-		if !p.counted[index] {
-			p.counted[index] = true
-			p.budget -= backticks
-			p.over = p.over || p.budget < 0
-		}
-	})
-}
-
-// mayCompare is a segment whose value the signature holds only where the value reaches it: each run
-// in it is written at its true length up to one past the signature's longest run, which the value
-// then holds in one piece, so the read is unequal at the cap as it is at the true length.
-func (p *expansionPlan) mayCompare(segment gmtext.Segment) {
-	p.covered(segment, func(index, _ int) {
-		width := min(p.table.runs[index].length, p.cap)
-		if width > p.widths[index] {
-			if width < p.table.runs[index].length {
-				p.capped++
-			}
-			p.widths[index] = width
-		}
-	})
-}
-
-func (p *expansionPlan) sources(sources linkValueSources, mark func(gmtext.Segment), title bool) {
-	if sources.Reference {
-		return
-	}
-	if sources.HasDestination {
-		mark(sources.Destination)
-	}
-	if title && sources.Title != nil {
-		for index := range sources.Title.Len() {
-			mark(sources.Title.At(index))
-		}
-	}
-}
-
-// logicalSource is compact with each run at its planned width, and the offset map from compact.
-type logicalSource struct {
-	bytes  []byte
-	starts []int
-	shifts []int
-}
-
-func (p *expansionPlan) build(compact []byte) logicalSource {
-	var logical logicalSource
-	size := len(compact)
-	for index, width := range p.widths {
-		size += width - 3
-		if width != 3 {
-			logical.starts = append(logical.starts, p.table.runs[index].at)
-			logical.shifts = append(logical.shifts, size-len(compact))
-		}
-	}
-	logical.bytes = make([]byte, 0, size)
-	at := 0
-	for index, run := range p.table.runs {
-		logical.bytes = append(logical.bytes, compact[at:run.at]...)
-		logical.bytes = append(logical.bytes, bytes.Repeat([]byte("`"), p.widths[index])...)
-		at = run.at + 3
-	}
-	logical.bytes = append(logical.bytes, compact[at:]...)
-	return logical
-}
-
-// offset maps a compact offset to the logical source's; an offset at a widened run's third byte
-// stands for no one offset and is refused.
-func (l logicalSource) offset(at int) (int, bool) {
-	index := sort.SearchInts(l.starts, at-2)
-	if index < len(l.starts) && l.starts[index] == at-2 {
-		return 0, false
-	}
-	before := sort.SearchInts(l.starts, at-2) - 1
-	if before < 0 {
-		return at, true
-	}
-	return at + l.shifts[before], true
-}
-
-func (l logicalSource) segment(segment gmtext.Segment) (gmtext.Segment, bool) {
-	start, startOK := l.offset(segment.Start)
-	stop, stopOK := l.offset(segment.Stop)
-	segment.Start, segment.Stop = start, stop
-	return segment, startOK && stopOK
-}
-
-// certainlyCompared reports whether link's href and title reach the signature: a text the link
-// marks holds a character neither the line's end nor its breaks can take away, or a code span.
-func certainlyCompared(link ast.Node, source []byte) bool {
-	found := false
-	_ = ast.Walk(link, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
-		if !entering || node == link {
-			return ast.WalkContinue, nil
-		}
-		switch current := node.(type) {
-		case *ast.Image, *ast.AutoLink:
-			return ast.WalkSkipChildren, nil
-		case *ast.CodeSpan:
-			found = true
-			return ast.WalkStop, nil
-		case *ast.Text:
-			if strings.Trim(string(current.Segment.Value(source)), " \t\n\\") != "" {
-				found = true
-				return ast.WalkStop, nil
-			}
-		}
-		return ast.WalkContinue, nil
-	})
-	return found
-}
-
 func autoLinkSegment(link *ast.AutoLink, source []byte) gmtext.Segment {
 	label := link.Label(source)
 	at := cap(source) - cap(label)
 	return gmtext.NewSegment(at, at+len(label))
 }
 
-type compactRead struct {
-	nodes        []*Node
-	err          error
-	diverged     bool
-	over         bool
-	capped       int
-	materialized int
-	sourceBytes  int
+// sentinelCandidates are the code points a sentinel is written with, in the order they are tried.
+// None is ASCII, whitespace or a surrogate, so the conversion reads one only as a character of the
+// value it is copied into: it never escapes, trims, splits or decodes it.
+var sentinelCandidates = [][2]rune{{0xE000, 0xF8FF}, {0xF0000, 0xFFFFD}, {0x100000, 0x10FFFD}, {0x100, 0xD7FF}, {0xF900, 0xEFFFF}}
+
+// sentinelRune is the first candidate that source, the characters its references decode to and
+// signature all lack, so that every one the conversion leaves in a value opens or closes a
+// sentinel. ok is false only where they hold every candidate.
+func sentinelRune(source []byte, signature []string) (lead rune, ok bool) {
+	visit := func(each func(rune) bool) bool {
+		for at := 0; at < len(source); {
+			char, size := utf8.DecodeRune(source[at:])
+			if !each(char) {
+				return false
+			}
+			if source[at] == '&' {
+				if _, characters, found := characterReferenceAt(source, at); found {
+					for _, decoded := range characters {
+						if !each(decoded) {
+							return false
+						}
+					}
+				}
+			}
+			at += size
+		}
+		for _, entry := range signature {
+			for _, char := range entry {
+				if !each(char) {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	first := sentinelCandidates[0][0]
+	if visit(func(char rune) bool { return char != first }) {
+		return first, true
+	}
+	present := map[rune]bool{}
+	visit(func(char rune) bool {
+		present[char] = true
+		return true
+	})
+	for _, candidates := range sentinelCandidates {
+		for char := candidates[0]; char <= candidates[1]; char++ {
+			if !present[char] && !unicode.IsSpace(char) {
+				return char, true
+			}
+		}
+	}
+	return 0, false
 }
 
-// readCompact is parseInlineWithDefinitions' read of the writing compact and table stand for,
-// compared lazily with signature: the compact bytes are parsed with the run table, the values the
-// signature compares get each run they hold at its true length within the signature's own count of
-// backticks, the tree is moved onto that logical source and converted as the full read converts it.
+// markedSource is a compact source with each run a value holds written as one real backtick, then a
+// sentinel for the rest of the run's backticks: the lead rune, their count in decimal, the lead
+// rune. The first backtick stays real so that a backslash before the run escapes it as it escapes
+// the full run's first. A run nothing copies into a value, a code span's fence, keeps its three
+// compact bytes.
+type markedSource struct {
+	bytes []byte
+	lead  []byte
+	// ats is the compact offset of each run written with a sentinel, in order; firsts and ends are
+	// where its second byte and its end land in bytes.
+	ats, firsts, ends []int
+}
+
+func appendSentinel(marked, lead []byte, count int) []byte {
+	marked = append(marked, lead...)
+	marked = strconv.AppendInt(marked, int64(count), 10)
+	return append(marked, lead...)
+}
+
+func markSource(source []byte, table *compactRuns, valued []bool, lead rune) markedSource {
+	marked := markedSource{lead: utf8.AppendRune(nil, lead)}
+	size := len(source)
+	for index := range table.runs {
+		if valued[index] {
+			size += 2*len(marked.lead) + 20
+		}
+	}
+	marked.bytes = make([]byte, 0, size)
+	at := 0
+	for index, run := range table.runs {
+		if !valued[index] {
+			continue
+		}
+		marked.bytes = append(marked.bytes, source[at:run.at]...)
+		marked.ats = append(marked.ats, run.at)
+		marked.bytes = append(marked.bytes, '`')
+		marked.firsts = append(marked.firsts, len(marked.bytes))
+		marked.bytes = appendSentinel(marked.bytes, marked.lead, run.length-1)
+		marked.ends = append(marked.ends, len(marked.bytes))
+		at = run.at + 3
+	}
+	marked.bytes = append(marked.bytes, source[at:]...)
+	return marked
+}
+
+// offset is where compact offset at lands in the marked source; a run's third byte stands for every
+// backtick past its second and lands nowhere.
+func (m markedSource) offset(at int) (int, bool) {
+	index := sort.SearchInts(m.ats, at) - 1
+	if index < 0 {
+		return at, true
+	}
+	switch at - m.ats[index] {
+	case 1:
+		return m.firsts[index], true
+	case 2:
+		return 0, false
+	}
+	return m.ends[index] + at - (m.ats[index] + 3), true
+}
+
+// valueSegments is every segment of root whose bytes the conversion copies into a value: texts, raw
+// HTML, autolink labels, and the link and image destinations and titles the parse materialized.
+func valueSegments(root ast.Node, source []byte, sources map[ast.Node]linkValueSources) []gmtext.Segment {
+	var segments []gmtext.Segment
+	_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
+		if !entering {
+			return ast.WalkContinue, nil
+		}
+		switch current := node.(type) {
+		case *ast.Text:
+			segments = append(segments, current.Segment)
+		case *ast.RawHTML:
+			for index := range current.Segments.Len() {
+				segments = append(segments, current.Segments.At(index))
+			}
+		case *ast.AutoLink:
+			segments = append(segments, autoLinkSegment(current, source))
+		case *ast.Link, *ast.Image:
+			observed, ok := sources[node]
+			if !ok || observed.Reference {
+				break
+			}
+			if observed.HasDestination {
+				segments = append(segments, observed.Destination)
+			}
+			if observed.Title != nil {
+				for index := range observed.Title.Len() {
+					segments = append(segments, observed.Title.At(index))
+				}
+			}
+		}
+		return ast.WalkContinue, nil
+	})
+	return segments
+}
+
+// valuedRuns marks each run a value segment holds a byte of. ok is false where a segment is bounded
+// at a run's third byte.
+func valuedRuns(table *compactRuns, segments []gmtext.Segment) (valued []bool, ok bool) {
+	valued = make([]bool, len(table.runs))
+	for _, segment := range segments {
+		index := sort.Search(len(table.runs), func(index int) bool { return table.runs[index].at+3 > segment.Start })
+		for ; index < len(table.runs) && table.runs[index].at < segment.Stop; index++ {
+			run := table.runs[index]
+			if segment.Start == run.at+2 || segment.Stop == run.at+2 {
+				return nil, false
+			}
+			valued[index] = true
+		}
+	}
+	return valued, true
+}
+
+type compactRead struct {
+	nodes    []*Node
+	err      error
+	diverged bool
+	lead     []byte
+	// marked is the size of the marked source the conversion read, and source the compact source's.
+	marked, source int
+	// valued is how many runs were written with a sentinel, and labels how many transformed autolink
+	// labels holding one were decoded again.
+	valued, labels int
+}
+
+var errThirdByte = errors.New("a value is bounded at a compact run's third byte")
+
+// readCompact is parseInlineWithDefinitions' read of the writing compact and table stand for: the
+// compact bytes are parsed with the run table, every value is moved onto the marked source, where
+// each run it holds is written with a sentinel standing for its true length, and the tree is
+// converted there as the full read converts it. Its values hold sentinels in place of runs, which
+// matchesSignature compares without writing them out.
 func readCompact(compact []byte, table *compactRuns, labels, signature []string, reader inlineReader) (read compactRead) {
 	source := compact
 	parse := reader.run
@@ -242,7 +247,7 @@ func readCompact(compact []byte, table *compactRuns, labels, signature []string,
 		source = []byte(WithStandInDefinitions(string(compact), labels))
 		parse = reader.withDefinitions
 	}
-	read.sourceBytes = len(source)
+	read.source = len(source)
 	context := parser.NewContext()
 	context.Set(compactRunsKey, table)
 	sources := map[ast.Node]linkValueSources{}
@@ -255,77 +260,48 @@ func readCompact(compact []byte, table *compactRuns, labels, signature []string,
 		read.err = err
 		return read
 	}
-	budget, longest := signatureBackticks(signature)
-	plan := newExpansionPlan(table, budget, longest)
-	if first := root.FirstChild(); first != nil {
-		var walk func(node ast.Node, inImage bool)
-		walk = func(node ast.Node, inImage bool) {
-			switch current := node.(type) {
-			case *ast.Text:
-				if !inImage {
-					plan.compared(current.Segment)
-				}
-			case *ast.RawHTML:
-				if !inImage {
-					for index := range current.Segments.Len() {
-						plan.compared(current.Segments.At(index))
-					}
-				}
-			case *ast.AutoLink:
-				if !inImage {
-					plan.compared(autoLinkSegment(current, source))
-				}
-			case *ast.Link:
-				if !inImage {
-					if certainlyCompared(current, source) {
-						plan.sources(sources[current], plan.compared, true)
-					} else {
-						plan.sources(sources[current], plan.mayCompare, true)
-					}
-				}
-			case *ast.Image:
-				if !inImage {
-					plan.sources(sources[current], plan.compared, false)
-				}
-				inImage = true
-			}
-			for child := node.FirstChild(); child != nil; child = child.NextSibling() {
-				walk(child, inImage)
-			}
-		}
-		walk(first, false)
-	}
-	read.capped = plan.capped
-	if plan.over {
-		read.over = true
+	valued, ok := valuedRuns(table, valueSegments(root, source, sources))
+	if !ok {
+		read.err = errThirdByte
 		return read
 	}
-	logical := plan.build(source)
-	read.materialized = len(logical.bytes)
-	if err := moveOnto(root, sources, source, logical); err != nil {
+	lead, ok := sentinelRune(source, signature)
+	if !ok {
+		read.err = errors.New("the source and the signature hold every sentinel candidate")
+		return read
+	}
+	marked := markSource(source, table, valued, lead)
+	read.lead, read.marked, read.valued = marked.lead, len(marked.bytes), len(marked.ats)
+	if read.labels, err = moveOnto(root, sources, source, marked); err != nil {
 		read.err = err
 		return read
 	}
-	read.nodes, read.err = convertCompactRead(root, logical.bytes, len(labels) > 0)
+	read.nodes, read.err = convertCompactRead(root, marked.bytes, len(labels) > 0)
 	return read
 }
 
-// moveOnto moves every source offset root holds from the compact source onto logical: text and raw
-// HTML segments, an autolink's label, every block's lines, the lines the parse recorded on the root,
-// and each link's and image's values, read again from their segments.
-func moveOnto(root ast.Node, sources map[ast.Node]linkValueSources, compact []byte, logical logicalSource) error {
-	var failed error
+// moveOnto moves every source offset root holds from the compact source onto the marked one: node
+// positions, text and raw HTML segments, autolinks' labels, every block's lines, the lines the
+// parse recorded on the root, and each link's and image's values, read again from their segments.
+// A transformed autolink's decoded label is decoded again from its moved bytes, as the transform
+// decoded it from the source's; it reports how many of those held a sentinel.
+func moveOnto(root ast.Node, sources map[ast.Node]linkValueSources, compact []byte, marked markedSource) (labels int, err error) {
 	moved := func(segment gmtext.Segment) gmtext.Segment {
-		result, ok := logical.segment(segment)
-		if !ok && failed == nil {
-			failed = fmt.Errorf("segment %v is bounded at a widened run's third byte", segment)
+		start, startOK := marked.offset(segment.Start)
+		stop, stopOK := marked.offset(segment.Stop)
+		if (!startOK || !stopOK) && err == nil {
+			err = errThirdByte
 		}
-		return result
+		segment.Start, segment.Stop = start, stop
+		return segment
 	}
 	var autolinks []*ast.AutoLink
 	_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
 		if !entering {
 			return ast.WalkContinue, nil
+		}
+		if position := node.Pos(); position >= 0 {
+			node.SetPos(moved(gmtext.NewSegment(position, position)).Start)
 		}
 		if node.Type() != ast.TypeInline {
 			lines := node.Lines()
@@ -344,20 +320,29 @@ func moveOnto(root ast.Node, sources map[ast.Node]linkValueSources, compact []by
 			autolinks = append(autolinks, current)
 		case *ast.Link:
 			if observed, ok := sources[current]; ok {
-				current.Destination, current.Title = movedValues(observed, logical.bytes, moved, current.Destination, current.Title)
+				current.Destination, current.Title = movedValues(observed, marked.bytes, moved, current.Destination, current.Title)
 			}
 		case *ast.Image:
 			if observed, ok := sources[current]; ok {
-				current.Destination, current.Title = movedValues(observed, logical.bytes, moved, current.Destination, current.Title)
+				current.Destination, current.Title = movedValues(observed, marked.bytes, moved, current.Destination, current.Title)
 			}
 		}
 		return ast.WalkContinue, nil
 	})
 	for _, link := range autolinks {
-		replaced := ast.NewAutoLink(link.AutoLinkType, ast.NewTextSegment(moved(autoLinkSegment(link, compact))))
+		segment := moved(autoLinkSegment(link, compact))
+		replaced := ast.NewAutoLink(link.AutoLinkType, ast.NewTextSegment(segment))
 		replaced.Protocol = link.Protocol
+		replaced.SetPos(link.Pos())
 		for _, attribute := range link.Attributes() {
 			replaced.SetAttribute(attribute.Name, attribute.Value)
+		}
+		if _, decoded := link.AttributeString(decodedLabelAttr); decoded {
+			label := segment.Value(marked.bytes)
+			replaced.SetAttributeString(decodedLabelAttr, decodeMarkdownText(label))
+			if bytes.Contains(label, marked.lead) {
+				labels++
+			}
 		}
 		link.Parent().ReplaceChild(link.Parent(), link, replaced)
 	}
@@ -377,29 +362,27 @@ func moveOnto(root ast.Node, sources map[ast.Node]linkValueSources, compact []by
 			root.SetAttribute(htmlFlowLinesAttr, lines)
 		}
 	}
-	return failed
+	return labels, err
 }
 
-func movedValues(sources linkValueSources, logical []byte, moved func(gmtext.Segment) gmtext.Segment, destination, title []byte) ([]byte, []byte) {
+func movedValues(sources linkValueSources, marked []byte, moved func(gmtext.Segment) gmtext.Segment, destination, title []byte) ([]byte, []byte) {
 	if sources.Reference {
 		return destination, title
 	}
 	destination, title = nil, nil
 	if sources.HasDestination {
-		segment := moved(sources.Destination)
-		destination = segment.Value(logical)
+		destination = moved(sources.Destination).Value(marked)
 	}
 	if sources.Title != nil {
 		for index := range sources.Title.Len() {
-			segment := moved(sources.Title.At(index))
-			title = append(title, segment.Value(logical)...)
+			title = append(title, moved(sources.Title.At(index)).Value(marked)...)
 		}
 	}
 	return destination, title
 }
 
 // convertCompactRead is the end of readInline, or of parseInlineWithDefinitions where definitions
-// were read, on the moved tree and its logical source.
+// were read, on the moved tree and its marked source.
 func convertCompactRead(root ast.Node, source []byte, definitions bool) (nodes []*Node, err error) {
 	defer recoverPanic(&nodes, &err, "reading inline markdown")
 	if definitions {
@@ -432,6 +415,71 @@ func convertCompactRead(root ast.Node, source []byte, definitions bool) (nodes [
 	return paragraph.Children, nil
 }
 
+// matchesValue reports whether got, a value holding sentinels, is want: each sentinel matches as
+// many backticks as it counts, and every other byte itself. It reads each byte of both once and
+// writes nothing out.
+func matchesValue(got, want string, lead string) bool {
+	at := 0
+	for index := 0; index < len(got); {
+		if strings.HasPrefix(got[index:], lead) {
+			digits := got[index+len(lead):]
+			end := strings.Index(digits, lead)
+			count, err := strconv.Atoi(digits[:max(end, 0)])
+			if end < 0 || err != nil || at+count > len(want) {
+				return false
+			}
+			for offset := range count {
+				if want[at+offset] != '`' {
+					return false
+				}
+			}
+			index += 2*len(lead) + end
+			at += count
+			continue
+		}
+		if at == len(want) || got[index] != want[at] {
+			return false
+		}
+		index++
+		at++
+	}
+	return at == len(want)
+}
+
+// matchesSignature is slices.Equal(inlineSignature(nodes), signature) for nodes holding sentinels.
+func matchesSignature(nodes []*Node, signature []string, lead []byte) bool {
+	got := inlineSignature(nodes)
+	if len(got) != len(signature) {
+		return false
+	}
+	for index := range got {
+		if !matchesValue(got[index], signature[index], string(lead)) {
+			return false
+		}
+	}
+	return true
+}
+
+// expandSentinels writes out every sentinel in data as its backticks. Only the test does this, to
+// compare a compact read's whole nodes with the full read's.
+func expandSentinels(data, lead []byte) []byte {
+	if len(lead) == 0 {
+		return data
+	}
+	var expanded []byte
+	for {
+		start := bytes.Index(data, lead)
+		if start < 0 {
+			return append(expanded, data...)
+		}
+		end := bytes.Index(data[start+len(lead):], lead)
+		count, _ := strconv.Atoi(string(data[start+len(lead) : start+len(lead)+end]))
+		expanded = append(expanded, data[:start]...)
+		expanded = append(expanded, bytes.Repeat([]byte("`"), count)...)
+		data = data[start+2*len(lead)+end:]
+	}
+}
+
 // readBackDepth is readsBackUnder's depth for a writing with no container prefix, from read, which
 // answers whether the writing reads back under a reader variant and whether it diverged.
 func readBackDepth(source string, read func(delimiterRules) (bool, bool)) int {
@@ -452,72 +500,34 @@ func readBackDepth(source string, read func(delimiterRules) (bool, bool)) int {
 	return readBackReaderCount
 }
 
-// The compact read of every recorded writing, its generated runs compressed, reads back under each
-// reader variant exactly where the full writing's read does, to the same nodes, error and
-// divergence, and gives the same depth, while it builds no logical source past the compact bytes and
-// the signature's own backticks; a read it refuses on that count is one the full read refuses too.
-func TestCompactReadBackMatchesTheFullRead(t *testing.T) {
-	counts := map[string]int{}
-	full := map[delimiterRules]inlineReader{editorRules: inlineMarkdown, storedRules: storedMarkdown, flankingRules: flankingMarkdown}
-	compacts := map[delimiterRules]inlineReader{}
-	for _, rules := range []delimiterRules{editorRules, storedRules, flankingRules} {
-		compacts[rules] = compactInlineReader(rules)
-	}
-	check := func(name string, nodes []*Node, written []byte, fences []oracleFence) {
-		compact, table := compactWriting(written, fences)
-		labels, signature := referencedLabels(nodes), inlineSignature(nodes)
-		budget, _ := signatureBackticks(signature)
-		if len(table.runs) > 0 {
-			counts["compressed_writings"]++
-		}
-		for _, rules := range []delimiterRules{editorRules, storedRules, flankingRules} {
-			fullNodes, fullDiverged, fullErr := parseInlineWithDefinitions(string(written), labels, full[rules])
-			fullReads := fullErr == nil && slices.Equal(inlineSignature(fullNodes), signature)
-			read := readCompact(compact, table, labels, signature, compacts[rules])
-			reads := !read.over && read.err == nil && slices.Equal(inlineSignature(read.nodes), signature)
-			counts["reads"]++
-			if read.over {
-				counts["over_budget"]++
-			}
-			counts["capped_runs"] += read.capped
-			if reads != fullReads || read.diverged != fullDiverged {
-				counts["verdict_differences"]++
-				t.Errorf("%s rules %d: compact reads %t diverged %t (over %t, error %v), full reads %t diverged %t (error %v); writing %.500q; compact %.500q; runs %v",
-					name, rules, reads, read.diverged, read.over, read.err, fullReads, fullDiverged, fullErr, written, compact, table.runs)
+// compactReadRows are writings, each with the runs its fences touch compressed, that hold a run in
+// every kind of value: stray in text after a backslash and without one, in a link's destination,
+// title and angle destination, in raw HTML, in an angle autolink, in a bare www address, in one a
+// character reference spells, which the transform links with its label decoded, and beside the
+// sentinel's first candidate written as itself and as a reference.
+func compactReadRows() []struct {
+	name, written string
+	fences        []oracleFence
+} {
+	five, six := strings.Repeat("`", 5), strings.Repeat("`", 6)
+	at := func(written string) []oracleFence {
+		var fences []oracleFence
+		for index := 0; index < len(written); {
+			if written[index] != '`' {
+				index++
 				continue
 			}
-			if !read.over {
-				compactJSON, _ := json.Marshal(read.nodes)
-				fullJSON, _ := json.Marshal(fullNodes)
-				if !bytes.Equal(compactJSON, fullJSON) || fmt.Sprint(read.err) != fmt.Sprint(fullErr) {
-					counts["read_differences"]++
-					t.Errorf("%s rules %d: compact read %s (%v), full read %s (%v); writing %.500q", name, rules, compactJSON, read.err, fullJSON, fullErr, written)
-				}
-				if read.capped == 0 && read.materialized > read.sourceBytes+budget {
-					counts["over_materialized"]++
-					t.Errorf("%s rules %d: built %d logical bytes from %d source bytes and %d signature backticks", name, rules, read.materialized, read.sourceBytes, budget)
-				}
-				counts["materialized_bytes"] += read.materialized
+			start := index
+			for index < len(written) && written[index] == '`' {
+				index++
 			}
-			counts["full_bytes"] += len(written)
-			counts["compact_bytes"] += len(compact)
+			if index-start >= 4 {
+				fences = append(fences, oracleFence{start, start, index - start})
+			}
 		}
-		fullDepth := readBackDepth(string(written), func(rules delimiterRules) (bool, bool) {
-			parsed, diverged, err := parseInlineWithDefinitions(string(written), labels, full[rules])
-			return err == nil && slices.Equal(inlineSignature(parsed), signature), diverged
-		})
-		compactDepth := readBackDepth(string(written), func(rules delimiterRules) (bool, bool) {
-			read := readCompact(compact, table, labels, signature, compacts[rules])
-			return !read.over && read.err == nil && slices.Equal(inlineSignature(read.nodes), signature), read.diverged
-		})
-		if fullDepth != compactDepth {
-			counts["depth_differences"]++
-			t.Errorf("%s: compact depth %d, full depth %d; writing %.500q", name, compactDepth, fullDepth, written)
-		}
-		counts["writings"]++
+		return fences
 	}
-	five := strings.Repeat("`", 5)
-	for _, row := range []struct {
+	rows := []struct {
 		name, written string
 		fences        []oracleFence
 	}{
@@ -527,13 +537,130 @@ func TestCompactReadBackMatchesTheFullRead(t *testing.T) {
 			[]oracleFence{{15, 24, 5}, {31, 38, 3}}},
 		{"escaped-backtick-beside-five", "![a```b](x)**\\`" + five + "p`q" + five + "**" + five + " ````x " + five,
 			[]oracleFence{{15, 23, 5}, {30, 42, 5}}},
+	}
+	for _, row := range []struct{ name, written string }{
+		{"escaped-stray-run", "x \\" + six + " y"},
+		{"stray-run", "x " + six + " y"},
+		{"run-in-destination", "[a](/" + five + ")"},
+		{"run-in-title", "[a](/u \"t " + five + " u\")"},
+		{"run-in-angle-destination", "[a](<" + five + " x>)"},
+		{"run-in-raw-html", "<i title=\"" + five + "\">x</i>"},
+		{"run-in-angle-autolink", "<https://e.x/" + five + ">"},
+		{"run-in-www-address", "www.example.com/" + five + "x y"},
+		{"run-in-transformed-address", "www&#46;example.com/" + five + "x y"},
+		{"lead-written", "\ue0003\ue000 x " + six + " y"},
+		{"lead-referenced", "&#xE000;3&#xE000; x " + six + " y"},
 	} {
-		written := []byte(row.written)
+		rows = append(rows, struct {
+			name, written string
+			fences        []oracleFence
+		}{row.name, row.written, at(row.written)})
+	}
+	return rows
+}
+
+// The compact read of every recorded writing and every row, its runs compressed, reads back under
+// each reader variant exactly where the full writing's read does, with the same divergence and the
+// same depth, and its nodes, their sentinels written out, are the full read's nodes. Nothing in it
+// is capped or refused: each value is compared whole, its runs at their true length, without writing
+// them out.
+func TestCompactReadBackMatchesTheFullRead(t *testing.T) {
+	counts := map[string]int{}
+	full := map[delimiterRules]inlineReader{editorRules: inlineMarkdown, storedRules: storedMarkdown, flankingRules: flankingMarkdown}
+	compacts := map[delimiterRules]inlineReader{}
+	for _, rules := range []delimiterRules{editorRules, storedRules, flankingRules} {
+		compacts[rules] = compactInlineReader(rules)
+	}
+	maxRatio := 0.0
+	check := func(name string, nodes []*Node, written []byte, fences []oracleFence) {
+		compact, table := compactWriting(written, fences)
+		labels, signature := referencedLabels(nodes), inlineSignature(nodes)
+		if len(table.runs) > 0 {
+			counts["compressed_writings"]++
+		}
+		root, err := parseSource(inlineMarkdown.run, written, parser.NewContext())
+		if err == nil {
+			_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
+				link, ok := node.(*ast.AutoLink)
+				if !entering || !ok {
+					return ast.WalkContinue, nil
+				}
+				if decoded, ok := link.AttributeString(decodedLabelAttr); ok {
+					counts["transformed_autolinks"]++
+					if decodeMarkdownText(link.Label(written)) != decoded.(string) {
+						counts["label_formula_differences"]++
+						t.Errorf("%s: the transform's label %q is not its bytes decoded, %q", name, decoded, decodeMarkdownText(link.Label(written)))
+					}
+				}
+				return ast.WalkContinue, nil
+			})
+		}
+		reads := map[delimiterRules]compactRead{}
+		for _, rules := range []delimiterRules{editorRules, storedRules, flankingRules} {
+			fullNodes, fullDiverged, fullErr := parseInlineWithDefinitions(string(written), labels, full[rules])
+			fullReads := fullErr == nil && slices.Equal(inlineSignature(fullNodes), signature)
+			read := readCompact(compact, table, labels, signature, compacts[rules])
+			reads[rules] = read
+			compactReads := read.err == nil && matchesSignature(read.nodes, signature, read.lead)
+			counts["reads"]++
+			counts["valued_runs"] += read.valued
+			counts["decoded_labels_with_sentinels"] += read.labels
+			if errors.Is(read.err, errThirdByte) {
+				counts["third_byte_values"]++
+			}
+			if compactReads != fullReads || read.diverged != fullDiverged {
+				counts["verdict_differences"]++
+				t.Errorf("%s rules %d: compact reads %t diverged %t (error %v), full reads %t diverged %t (error %v); writing %.500q; compact %.500q; runs %v",
+					name, rules, compactReads, read.diverged, read.err, fullReads, fullDiverged, fullErr, written, compact, table.runs)
+				continue
+			}
+			if (read.err == nil) != (fullErr == nil) {
+				counts["error_differences"]++
+				t.Errorf("%s rules %d: compact error %v, full error %v; writing %.500q", name, rules, read.err, fullErr, written)
+				continue
+			}
+			if read.err == nil {
+				compactJSON, _ := json.Marshal(read.nodes)
+				fullJSON, _ := json.Marshal(fullNodes)
+				if expanded := expandSentinels(compactJSON, read.lead); !bytes.Equal(expanded, fullJSON) {
+					counts["read_differences"]++
+					t.Errorf("%s rules %d: compact read %s, full read %s; writing %.500q", name, rules, expanded, fullJSON, written)
+				}
+				counts["marked_bytes"] += read.marked
+				if read.source > 0 {
+					maxRatio = max(maxRatio, float64(read.marked)/float64(read.source))
+				}
+			}
+			counts["full_bytes"] += len(written)
+			counts["compact_bytes"] += len(compact)
+		}
+		fullDepth := readBackDepth(string(written), func(rules delimiterRules) (bool, bool) {
+			parsed, diverged, err := parseInlineWithDefinitions(string(written), labels, full[rules])
+			return err == nil && slices.Equal(inlineSignature(parsed), signature), diverged
+		})
+		compactDepth := readBackDepth(string(written), func(rules delimiterRules) (bool, bool) {
+			read := reads[rules]
+			return read.err == nil && matchesSignature(read.nodes, signature, read.lead), read.diverged
+		})
+		if fullDepth != compactDepth {
+			counts["depth_differences"]++
+			t.Errorf("%s: compact depth %d, full depth %d; writing %.500q", name, compactDepth, fullDepth, written)
+		}
+		counts["writings"]++
+	}
+	for _, row := range compactReadRows() {
 		nodes, err := ParseInline(row.written, nil)
 		if err != nil {
 			t.Fatalf("%s: %v", row.name, err)
 		}
-		check(row.name, nodes, written, row.fences)
+		before := counts["valued_runs"]
+		check(row.name, nodes, []byte(row.written), row.fences)
+		if counts["valued_runs"] == before && !strings.HasPrefix(row.name, "alt-") && !strings.HasPrefix(row.name, "escaped-backtick") {
+			t.Errorf("%s: no run was written with a sentinel", row.name)
+		}
+	}
+	if counts["decoded_labels_with_sentinels"] == 0 {
+		t.Errorf("no transformed autolink's label held a sentinel")
 	}
 	for _, sample := range renderSamples(t) {
 		encoded, err := sample.doc.JSON()
@@ -562,4 +689,31 @@ func TestCompactReadBackMatchesTheFullRead(t *testing.T) {
 	}
 	recorded, _ := json.Marshal(counts)
 	fmt.Println("COMPACT_READ_COUNTS=" + string(recorded))
+	fmt.Printf("COMPACT_READ_MAX_MARKED_RATIO=%.3f\n", maxRatio)
+}
+
+// A value is matched against the signature's backticks by each sentinel's count, never written out:
+// one fewer or one more backtick, a sentinel without its closing lead, or a sentinel's digits that
+// are not a number all fail to match.
+func TestMatchesValueReadsSentinelsByTheirCount(t *testing.T) {
+	lead := string(rune(0xE000))
+	sentinel := func(count string) string { return lead + count + lead }
+	for _, test := range []struct {
+		got, want string
+		matches   bool
+	}{
+		{"a`" + sentinel("4") + "b", "a`````b", true},
+		{"a`" + sentinel("4") + "b", "a````b", false},
+		{"a`" + sentinel("4") + "b", "a``````b", false},
+		{"a`" + sentinel("4"), "a`````", true},
+		{"a`" + lead + "4b", "a`````b", false},
+		{"a`" + sentinel("x") + "b", "a`b", false},
+		{sentinel("0"), "", true},
+		{"ab", "a", false},
+		{"a", "ab", false},
+	} {
+		if matches := matchesValue(test.got, test.want, lead); matches != test.matches {
+			t.Errorf("matchesValue(%q, %q) = %t, want %t", test.got, test.want, matches, test.matches)
+		}
+	}
 }
