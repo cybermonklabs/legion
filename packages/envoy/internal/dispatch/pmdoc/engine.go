@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 	"sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mdengine"
@@ -103,7 +104,35 @@ var (
 	// typedNestingRefusal is the strict reader's refusal of a typed block opened past
 	// maxTypedNesting (block-schema.ts), which this package answers as its nestingError.
 	typedNestingRefusal = regexp.MustCompile(`^line \d+: a typed block opens inside \d+ typed blocks`)
+	// paragraphLineRefusal is the strict reader's refusal of a paragraph line (paragraph-lines.ts):
+	// `line <n>: ` and the reason.
+	paragraphLineRefusal = regexp.MustCompile(`^line (\d+): `)
+	// continuedTypedOpening is that refusal's reason for a typed block's opening that continues a
+	// paragraph, which quotes the opening as JSON quotes a string.
+	continuedTypedOpening = regexp.MustCompile(`^("(?:[^"\\]|\\.)*") continues a paragraph, so it is the paragraph's text rather than a typed block: `)
 )
+
+// continuedOpeningReason is why a typed block's opening that continues a paragraph is refused,
+// after its line and the opening.
+const continuedOpeningReason = "continues a paragraph, so it is the paragraph's text rather than a typed block: a typed block opens on a line of its own, indented less than four columns past the lines around it, and inline text holds no block; put it in code to write it as text"
+
+// paragraphLineWords is message, the strict reader's refusal of a paragraph line
+// (paragraphLineRefusal), in the words this package refuses the line in: a typed block's opening
+// that continues a paragraph by its line and the opening, quoted as Go quotes it; a malformed
+// directive, a leaf or a text directive by its reason alone, which names no line.
+func paragraphLineWords(message string) string {
+	line := paragraphLineRefusal.FindStringSubmatch(message)
+	reason := message[len(line[0]):]
+	opening := continuedTypedOpening.FindStringSubmatch(reason)
+	if opening == nil {
+		return reason
+	}
+	var written string
+	if err := json.Unmarshal([]byte(opening[1]), &written); err != nil {
+		return message
+	}
+	return fmt.Sprintf("line %s, %q, %s", line[1], written, continuedOpeningReason)
+}
 
 // engineRefusal answers a strict read's refusal as the error this package refuses such markdown
 // with: ErrBlockHTML for an HTML block, ErrUnknownElement as well as ErrSchema for an element this
@@ -134,7 +163,11 @@ func engineRefusal(err error) error {
 		refused = unknownElement(refused, names...)
 	case unlistedEnumValue.MatchString(refusal.Message):
 		match := unlistedEnumValue.FindStringSubmatch(refusal.Message)
-		refused = unknownElement(refused, Element{Kind: ChoiceElement, Block: match[1], Attribute: match[2]}.unknownName())
+		// The service has always named the attribute with a colon before the value's refusal.
+		words := fmt.Errorf("%w: %s: %s", ErrSchema, strings.TrimSuffix(match[0], " must be one of "), refusal.Message[len(match[0])-len("must be one of "):])
+		refused = unknownElement(words, Element{Kind: ChoiceElement, Block: match[1], Attribute: match[2]}.unknownName())
+	case paragraphLineRefusal.MatchString(refusal.Message):
+		refused = fmt.Errorf("%w: %s", ErrSchema, paragraphLineWords(refusal.Message))
 	}
 	return &engineReadRefusal{refusal: refusal, err: refused}
 }

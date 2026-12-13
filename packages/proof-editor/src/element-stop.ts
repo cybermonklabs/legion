@@ -50,7 +50,14 @@ interface WeighedRead {
 
 let weighed: WeighedRead | undefined;
 
-export function weighing<T>(budget: ElementBudget, from: number, early: boolean, read: () => T): T {
+/** Runs `read` under `budget`, answering its result and the nodes its parse counted, which the
+ *  write adds to the nodes its later reads start from. */
+export function weighing<T>(
+  budget: ElementBudget,
+  from: number,
+  early: boolean,
+  read: () => T
+): { readonly result: T; readonly nodes: number } {
   const outer = weighed;
   let blocks = 0;
   let inlines = 0;
@@ -60,6 +67,10 @@ export function weighing<T>(budget: ElementBudget, from: number, early: boolean,
   const reached = new Map<string, number>();
   const inlineCounts = new WeakMap<GuardContext, InlineCount>();
   let table: OpenTable | undefined;
+  // Goldmark's guard held every node a write's parses made against twice its limit, so a read
+  // late in a write starts from the nodes the write's earlier reads made, not from what its
+  // weight has left.
+  const guard = 2 * budget.limit - budget.nodes;
   const stop = (at: number, phase: "block" | "inline", linesPast = 0): never => {
     throw new EarlyElementStop(
       at,
@@ -73,7 +84,7 @@ export function weighing<T>(budget: ElementBudget, from: number, early: boolean,
     if (at < from || units === 0) return;
     if (phase === "block") blocks += units;
     else inlines += units;
-    if (blocks + inlines > 2 * budget.remaining) stop(at, phase);
+    if (blocks + inlines > guard) stop(at, phase);
   };
   // Goldmark's table transformer charges every row, the head's included, at the delimiter row's
   // width when the table's paragraph closes, after each of its lines was charged.
@@ -82,7 +93,7 @@ export function weighing<T>(budget: ElementBudget, from: number, early: boolean,
     const { at, width, header, rows } = table;
     table = undefined;
     const charged = rows + (header ? 1 : 0);
-    const passing = Math.floor((2 * budget.remaining - blocks - inlines) / width);
+    const passing = Math.floor((guard - blocks - inlines) / width);
     if (passing < charged) {
       const row = header ? passing : passing + 1;
       stop(at, "block", row === 0 ? 0 : row + 1);
@@ -209,7 +220,7 @@ export function weighing<T>(budget: ElementBudget, from: number, early: boolean,
     refusal: undefined,
   };
   try {
-    return read();
+    return { result: read(), nodes: blocks + inlines };
   } finally {
     weighed = outer;
   }
