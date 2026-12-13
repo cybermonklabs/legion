@@ -893,19 +893,15 @@ jobs:
     # which only that branch's runs read. No bazel dispatch: it fills the Bazel caches alone.
     if: github.ref == 'refs/heads/main' && inputs.only != 'bazel'
     runs-on: ubuntu-24.04
-    # One build of a release on a miss: 107 s at the median, 118 s at the 90th percentile, in
-    # dispatch-two-builds (2026-11-22), and 84 s for the base release (job 149133679547 of run
-    # 48539021097). At most four builds miss in one run; the fixed rollback input shares the
-    # previous-build cache across releases.
     timeout-minutes: 30
     outputs:
-      # The key of each build's entry, which dispatch-builds-superseded keeps.
+      # The keys dispatch-builds-superseded keeps.
       previous: ${{ steps.dispatch-previous.outputs.cache-primary-key }}
       first-rollout: ${{ steps.dispatch-first-rollout.outputs.cache-primary-key }}
       base: ${{ steps.dispatch-base.outputs.cache-primary-key }}
       retry-rollback: ${{ steps.dispatch-retry-rollback.outputs.cache-primary-key }}
     steps:
-      # The whole history and the tags: build-dispatch-build.sh resolves the release from them.
+      # build-dispatch-build.sh resolves the release from the history and tags.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -920,17 +916,16 @@ jobs:
 
       - uses: ./.github/actions/setup-bun
 
-      # dispatch-two-builds' step of this name, so the commit in the key is the one it restores.
+      # dispatch-two-builds' step of this name.
       - name: Resolve the previous build's commit
         id: previous
         run: |
           commit=$(packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve)
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
 
-      - name: Read the keyed-write rollback build's commit from dispatch-two-builds' pin
+      - name: Read the rollback build's pin
         run: .github/scripts/dispatch-build-pin.sh RETRY_ROLLBACK_COMMIT >> "$GITHUB_ENV"
 
-      # The cache version includes its path, so both commits use the previous-build path.
       - id: dispatch-retry-rollback
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -950,7 +945,7 @@ jobs:
             ${{ runner.temp }}/dispatch-previous
           key: ${{ steps.dispatch-retry-rollback.outputs.cache-primary-key }}
 
-      - name: Keep the rollback build apart from the previous release
+      - name: Move the rollback build aside
         if: steps.dispatch-retry-rollback.outputs.cache-hit != 'true'
         run: mv "$RUNNER_TEMP/dispatch-previous" "$RUNNER_TEMP/dispatch-retry-rollback"
 
@@ -976,9 +971,7 @@ jobs:
             ${{ runner.temp }}/dispatch-previous
           key: ${{ steps.dispatch-previous.outputs.cache-primary-key }}
 
-      # The pin, read out of dispatch-two-builds' env, where that job's resolve step also checks
-      # that the release's tag names it.
-      - name: Read the first-rollout build's commit from dispatch-two-builds' pin
+      - name: Read the first-rollout build's pin
         id: first-rollout
         run: .github/scripts/dispatch-build-pin.sh FIRST_ROLLOUT_COMMIT commit >> "$GITHUB_OUTPUT"
 
@@ -1004,7 +997,7 @@ jobs:
             ${{ runner.temp }}/dispatch-first-rollout
           key: ${{ steps.dispatch-first-rollout.outputs.cache-primary-key }}
 
-      - name: Read the base release's commit from dispatch-two-builds' pin
+      - name: Read the base release's pin
         run: .github/scripts/dispatch-build-pin.sh BASE_COMMIT >> "$GITHUB_ENV"
 
       - id: dispatch-base
