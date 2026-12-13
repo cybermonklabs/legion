@@ -120,7 +120,10 @@ bun_test(
 bun_test(
     name = "bun_test_harness",
     timeout = "long",
-    srcs = glob(["e2e/**/*.test.ts"]),
+    srcs = glob(
+        ["e2e/**/*.test.ts"],
+        exclude = ["e2e/probes/**"],
+    ),
     before = _SAME_TEST_SCRIPT + GEN_API + "\ncd packages/dispatch && bun run build:contracts\n",
     bun_args = ["e2e/__tests__"],
     data = _LANE_DATA + glob([
@@ -354,6 +357,35 @@ _SHARDS = 6
         "webkit-alone",
     ]
 ]
+
+# Prebuilt head and baseline inputs require the checkout's real Git history, not a unit-test copy.
+step_test(
+    name = "e2e_read_production_probe",
+    timeout = "long",
+    command = [
+        "bun",
+        "run",
+        "e2e:read-production-probe",
+    ],
+    data = [
+        ":e2e_data",
+        "//scripts/dispatch:read-production-probe.sh",
+    ],
+    directory = "packages/dispatch",
+    env_inherit = [
+        "DISPATCH_E2E_PG_BIN",
+        "EVIDENCE_DIR",
+        "PLAYWRIGHT_BROWSERS_PATH",
+        "READ_PRODUCTION_BASE_BUILD",
+        "READ_PRODUCTION_HEAD_BUILD",
+        "TMPDIR",
+    ],
+    tags = [
+        "manual",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
 
 # The multiprocess job (the full lane), against the harness's Postgres in Docker: the two-builds
 # rows with B serving the previous release's dashboard, which the job's steps before it build

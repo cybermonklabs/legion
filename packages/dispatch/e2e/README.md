@@ -1682,3 +1682,20 @@ and builds no `web/dist` to serve. `stub.declared` is that answer, and `holdsStu
 in `webServer` (`e2e/playwright.config.ts`) is built on the same one, so a server can never start for a project this list leaves
 out, nor a project be declared with no server to answer it.
 Both visual projects (`visualProjects`) are declared in every run, as the paragraph of `visualProjects` says.
+
+## Read-only production probe test
+
+`bun run e2e:read-production-probe` runs `e2e/probes/read-production-probe.test.ts` against real head and baseline processes and the harness's own Postgres.
+It tests the exact Bash payload in `scripts/dispatch/read-production-probe.sh`, not a replacement driver.
+The test is outside `e2e/__tests__`, and the ordinary harness unit target excludes it.
+Its manual checkout target is `//packages/dispatch:e2e_read_production_probe`; the e2e TypeScript program and package typecheck still include its source.
+
+Set `READ_PRODUCTION_HEAD_BUILD` and `READ_PRODUCTION_BASE_BUILD` to absolute directories made by `packages/envoy/scripts/build-dispatch-build.sh`, each holding `COMMIT`, `envoy-dispatch` and `web/`.
+The baseline commit must precede the head commit.
+Set `DISPATCH_E2E_PG_BIN` to a Postgres installation, `PLAYWRIGHT_BROWSERS_PATH` to the installed Chromium cache, and `EVIDENCE_DIR` to a directory for retained probe evidence.
+A missing prerequisite fails the named test; no opt-in variable removes it from discovery.
+
+The test seeds only its own database, runs the baseline's deployed-commit negative control and the head's full browser/API positive case, and checks missing browser sign-in and a different reader.
+It requires unchanged fixture content, read marks and browser storageState, and records blocked browser mutations and WebSockets.
+The production payload itself creates no credential or fixture and uses an existing normal browser sign-in supplied by the tester.
+Run this test off-pod; neither it nor its manual target runs as part of a cheap unit check.
