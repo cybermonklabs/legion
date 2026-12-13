@@ -5,7 +5,9 @@ body: >-
   Envoy listener names a daemon's message by its key and its bytes, so a retry after a lost
   answer, a 503 or a crash is the message it may already have stored, and the recipient is not
   woken twice. A catch-up, an owner-step, a merge-queue removal, a merge-forward message and a
-  conflict notice no longer compose their text again on a retry.
+  conflict notice no longer compose their text again on a retry, and a notice copied after a
+  retry its architect's session did not confirm carries the text that retry sent. The write that
+  keeps the first publish is bounded as a claim write is.
 time: 2026-12-13T08:00:10Z
 custom:
     Issue: worker-events

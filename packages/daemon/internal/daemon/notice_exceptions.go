@@ -201,8 +201,16 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 ) error {
 	// The same pair the publish went out as (Notice.Published): the notice as it was sent and the
 	// dedupe key it was sent under, derived here rather than passed in, so no caller can hand this
-	// answer one notice's text under another's key.
+	// answer one notice's text under another's key. A later attempt of the row sent the notice its
+	// first attempt composed (firstPublish), not the one its payload states, so that is the one a
+	// copy queued from this answer carries.
 	notice, key := payload.Published(row.ID)
+	if first := row.FirstPublish; first != nil {
+		if err := json.Unmarshal([]byte(first.Payload), &notice); err != nil {
+			return fmt.Errorf("read the notice outbox row %d sent first: %w", row.ID, err)
+		}
+		key = first.DedupeKey
+	}
 	var notDelivered notify.ErrNotDelivered
 	var refused notify.ErrRefusedByHolder
 	var denied notify.ErrPublishDenied

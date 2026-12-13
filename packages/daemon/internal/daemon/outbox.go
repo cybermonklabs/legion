@@ -86,6 +86,13 @@ const (
 	// call GitHub never answers would hold the lane and every later lifecycle row of the issue
 	// behind it — the starts that wait for the branch first of all.
 	branchRowTimeout = 30 * time.Second
+	// firstPublishAcquire and firstPublishWrite bound the write that keeps a row's first publish
+	// (firstPublish) as a claim write is bounded (supervise.Deps.BoundWrite: its wait in the pool's
+	// queue, then the write): an update ask publishes under its claim's machine lock
+	// (supervise.Machine.PublishUpdateAsk), which a database that stopped answering must not hold
+	// for the length of the outage, and no other publish waits on it longer either.
+	firstPublishAcquire = 30 * time.Second
+	firstPublishWrite   = 5 * time.Second
 )
 
 // outbox runs each effect that the workflow transaction committed, one lane per issue and kind of
@@ -486,7 +493,9 @@ func (r *outbox) firstPublish(ctx context.Context, row record.OutboxRow, message
 	}
 	composed := record.FirstPublish{Message: message, Payload: string(encoded), DedupeKey: dedupeKey}
 	var kept record.FirstPublish
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	keeping, cancel := store.BoundAfterAcquire(ctx, firstPublishAcquire, firstPublishWrite)
+	defer cancel()
+	if err := store.Transact(keeping, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		kept, err = r.records.KeepFirstPublish(ctx, tx, row.ID, row.LeaseToken, composed)
 		return err

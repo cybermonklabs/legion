@@ -31,7 +31,10 @@ import (
 type wireListener struct {
 	mu          sync.Mutex
 	maybeStored int
-	sent        []wireEnvelope
+	// receiptTimeoutAt is the publish, counted from 1, answered 504 receipt_timeout: the answer of a
+	// listener before the confirmed route's change for a forward its holder did not confirm.
+	receiptTimeoutAt int
+	sent             []wireEnvelope
 }
 
 // wireEnvelope is one publish as the listener read it off the wire.
@@ -57,6 +60,12 @@ func (l *wireListener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_ = json.NewEncoder(w).Encode(listenerwire.APIError{Code: listenerwire.CodeMaybeStored,
 			Error: "envoy: the message bus did not acknowledge the publish; it may have been stored"})
+		return
+	}
+	if len(l.sent) == l.receiptTimeoutAt {
+		w.WriteHeader(http.StatusGatewayTimeout)
+		_ = json.NewEncoder(w).Encode(listenerwire.RoleSendFailure{Error: "event was not confirmed by its holder (receipt_timeout)",
+			Reason: notify.ReasonReceiptTimeout, DedupeKey: request.DedupeKey, Holder: "ses_architect"})
 		return
 	}
 	w.WriteHeader(http.StatusOK)
@@ -192,4 +201,103 @@ func TestAnOwnerStepRunAgainAfterItsFinishWasLostSendsItsFirstBytesAgain(t *test
 		t.Fatalf("UNKNOWN: the first publish %+v holds no text of version 1, so a Reason read again could hold the same", sent)
 	}
 	sameEnvelopeAgain(t, "the owner-step", sent)
+}
+
+// A catch-up whose retry the listener answers receipt_timeout is queued again as a copy, and the
+// copy carries the catch-up the row's publishes sent, the first attempt's, version 7: not the one
+// the row was queued with, version 6, nor one a read of the tree at the retry would make, version 8.
+// The copy is the same message again, under its own key.
+func TestACatchUpRetriedAndNotConfirmedIsCopiedWithItsFirstBytes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	d := newCatchUpDelivery(t)
+	d.putSpecGate(t, "artifact-spec", 6)
+	keptCatchUp(t, d.pool, d.records, "LEGION-1", 1, d.now)
+	d.putSpecGate(t, "artifact-spec", 7)
+	listener := &wireListener{maybeStored: 1, receiptTimeoutAt: 2}
+	server := httptest.NewServer(listener)
+	t.Cleanup(server.Close)
+	d.runner.notices = notify.New(server.URL, "")
+
+	leased, queued := leaseCatchUp(t, d.pool, d.records, "LEGION-1", d.now)
+	failed := d.runner.notice(ctx, leased, queued)
+	if failed == nil {
+		t.Fatal("the catch-up answered 503 maybe_stored finished, want it to fail so that the row retries")
+	}
+	d.write(t, "retry the catch-up", func(ctx context.Context, tx pgx.Tx) error {
+		return d.records.RetryOutbox(ctx, tx, leased.ID, leased.LeaseToken, d.now, failed.Error(), nil)
+	})
+	d.putSpecGate(t, "artifact-spec", 8)
+	leased, queued = leaseCatchUp(t, d.pool, d.records, "LEGION-1", d.now)
+	if err := d.runner.notice(ctx, leased, queued); err != nil {
+		t.Fatalf("retry the catch-up: %v", err)
+	}
+
+	sent := listener.envelopes()
+	if len(sent) != 2 || !strings.Contains(sent[0].payload, `"artifact":"artifact-spec","version":7`) {
+		t.Fatalf("UNKNOWN: the publishes %+v are not the two of version 7 this test needs", sent)
+	}
+	var copied *record.Notice
+	for _, row := range catchUpRows(t, d.pool, "LEGION-1") {
+		payload, err := record.DecodeOutboxPayload(row)
+		if err != nil {
+			t.Fatalf("decode catch-up row %d: %v", row.ID, err)
+		}
+		notice, ok := payload.(record.Notice)
+		if ok && notice.ResendOf == leased.ID {
+			copied = &notice
+		}
+	}
+	if copied == nil {
+		t.Fatalf("no copy of row %d was queued after the receipt_timeout: this test proves nothing", leased.ID)
+	}
+	encoded, err := json.Marshal(copied.CatchUp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(encoded), `"artifact":"artifact-spec","version":7`) ||
+		strings.Contains(string(encoded), `"version":8`) || strings.Contains(string(encoded), `"version":6`) {
+		t.Fatalf("the copy carries the catch-up %s, want the one the row sent, version 7", encoded)
+	}
+}
+
+// The write that keeps a row's first publish lets go within its bound when the store does not
+// answer, as a claim write does: an update ask publishes under its claim's machine lock
+// (supervise.Machine.PublishUpdateAsk). The row's lock is held by another transaction, so the
+// write waits; the publish answers an error within the bound and sends nothing.
+func TestTheFirstPublishKeepLetsGoWithinItsBound(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-1", record.RoleMessage{Role: "legion-legion-legion-1-implementer", Body: "CI settled at head"}, time.Now()))
+	locked, err := pool.BeginTx(store.WithoutWriteBound(ctx), pgx.TxOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = locked.Rollback(context.Background()) })
+	if _, err := locked.Exec(ctx, "select 1 from outbox where id = $1 for update", row.ID); err != nil {
+		t.Fatal(err)
+	}
+	publisher := &outboxPublisher{}
+	runner := &outbox{project: "legion", pool: pool, records: records, notices: publisher, log: quietLogger(), now: time.Now}
+	done := make(chan error, 1)
+	began := time.Now()
+	go func() {
+		done <- runner.publish(ctx, row, notify.RoleTopicPrefix+"legion-legion-legion-1-implementer", "CI settled", "CI settled at head", record.OutboxKey(row.ID))
+	}()
+	bound := firstPublishWrite + store.CommitSettleBound + 5*time.Second
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("the publish answered nil while its first publish could not be kept")
+		}
+		if waited := time.Since(began); waited > bound {
+			t.Fatalf("the publish let go after %s, want within %s", waited, bound)
+		}
+	case <-time.After(bound):
+		t.Fatalf("the publish still waits on the store after %s, past its bound", bound)
+	}
+	if sent := publisher.publishes(); len(sent) != 0 {
+		t.Fatalf("the publish sent %+v, want nothing: its first publish was never kept", sent)
+	}
 }
