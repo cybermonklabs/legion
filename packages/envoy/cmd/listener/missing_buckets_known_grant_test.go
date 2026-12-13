@@ -296,8 +296,8 @@ func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testi
 	}
 	// The sweep's start pass collects chunks once the bucket opens, and that reads the bucket's
 	// stream state outside the watcher (kvchunk.CollectionReady), so EndWatch below does not wait
-	// for it. A Ready that answers only when the store stops holds that pass back, and the counts
-	// below are the watcher's and this test's own reads.
+	// for it. A Ready that answers only when the store stops keeps that read from crossing the
+	// revoke.
 	known, err := session.OpenKnownSessions(t.Context(), client.Conn, session.WithKnownSessionReplicas(3),
 		session.WithKnownSessionLogger(logger.Slog()), session.WithKnownSessionTimers(fake),
 		session.WithKnownSessionTouches(session.KnownSessionTouches{Ready: func(ctx context.Context) error {
