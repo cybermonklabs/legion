@@ -44,7 +44,7 @@ func wantError(t *testing.T, root string, parts ...string) {
 	t.Helper()
 	_, _, err := Check(root)
 	if err == nil {
-		t.Fatal("Check accepted the planted fault")
+		t.Fatalf("Check accepted the planted fault; want error naming %q", parts)
 	}
 	for _, part := range parts {
 		if !strings.Contains(err.Error(), part) {
@@ -266,6 +266,223 @@ other = use_extension("@other//:extension.bzl", "other")
 other.tag(file = "//:x.json")
 `)
 	wantError(t, root, "other.tag")
+}
+
+func TestUnknownCallRejectsWorkspaceLabelsHeldInContainers(t *testing.T) {
+	for _, tc := range []struct {
+		name, value, label string
+	}{
+		{"list", `["//patches:list.patch"]`, "//patches:list.patch"},
+		{"tuple", `("//patches:tuple.patch",)`, "//patches:tuple.patch"},
+		{"dictionary key", `{"//patches:key.patch": "value"}`, "//patches:key.patch"},
+		{"dictionary value", `{"key": "//patches:value.patch"}`, "//patches:value.patch"},
+		{"nested containers", `{"key": [("//patches:nested.patch",)]}`, "//patches:nested.patch"},
+		{"dictionary relative value", `{"z": ":nested.patch"}`, "//:nested.patch"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := fixture(t, "", "", `[]`)
+			put(t, root, "MODULE.bazel", `module(name = "legion")
+r = use_repo_rule("//bazel:rule.bzl", "r")
+r(name = "r")
+other = use_extension("@other//:extension.bzl", "other")
+FILES = `+tc.value+`
+other.tag(files = FILES)
+`)
+			_, err := ReadModule(root)
+			if err == nil || !strings.Contains(err.Error(), "other.tag") || !strings.Contains(err.Error(), tc.label) {
+				t.Errorf("ReadModule error = %v, want refusal naming other.tag and %s", err, tc.label)
+			}
+			wantError(t, root, "other.tag", tc.label)
+		})
+	}
+}
+
+func TestNamedMainRepositoryOverridePatchMustBeMapped(t *testing.T) {
+	module := `module(name = "legion")
+r = use_repo_rule("//bazel:rule.bzl", "r")
+r(name = "r")
+go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
+go_deps.module_override(path = "github.com/a/b", patches = ["@legion//patches:p.patch"])
+`
+	t.Run("ReadModule returns the local input", func(t *testing.T) {
+		root := fixture(t, "", "", `[]`)
+		put(t, root, "MODULE.bazel", module)
+		got, err := ReadModule(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		patches := got.Overrides["com_github_a_b"]
+		if len(patches) != 1 || patches[0] != "//patches:p.patch" {
+			t.Fatalf("ReadModule override com_github_a_b = %v, want [//patches:p.patch]", patches)
+		}
+	})
+	t.Run("Check requires the local input", func(t *testing.T) {
+		root := fixture(t, "", "", `[]`)
+		put(t, root, "MODULE.bazel", module)
+		wantError(t, root, "com_github_a_b", "//patches:p.patch")
+		put(t, root, "bazel/repository_inputs.bzl", `REPOSITORY_INPUTS={"r":[],"com_github_a_b":["//patches:p.patch"]}`)
+		wantCounts(t, root, 2, 1)
+	})
+}
+
+func TestNamedMainRepositoryLabelInUnknownCallIsRefused(t *testing.T) {
+	root := fixture(t, "", "", `[]`)
+	put(t, root, "MODULE.bazel", `module(name = "legion")
+r = use_repo_rule("//bazel:rule.bzl", "r")
+r(name = "r")
+other = use_extension("@other//:extension.bzl", "other")
+other.tag(file = "@legion//patches:p.patch")
+`)
+	_, err := ReadModule(root)
+	if err == nil || !strings.Contains(err.Error(), "other.tag") || !strings.Contains(err.Error(), "patches:p.patch") {
+		t.Errorf("ReadModule error = %v, want refusal naming other.tag and patches:p.patch", err)
+	}
+	wantError(t, root, "other.tag", "patches:p.patch")
+}
+
+func TestRelativeWorkspaceLabelsInUnknownCallsAreRefused(t *testing.T) {
+	for _, value := range []string{":fix.patch", "fix.patch", "patches/fix.patch", "fix", "patches/fix", "../fix.patch", ":../fix.patch"} {
+		t.Run(value, func(t *testing.T) {
+			root := fixture(t, "", "", `[]`)
+			put(t, root, "MODULE.bazel", `module(name = "legion")
+r = use_repo_rule("//bazel:rule.bzl", "r")
+r(name = "r")
+other = use_extension("@other//:extension.bzl", "other")
+other.tag(file = "`+value+`")
+`)
+			_, err := ReadModule(root)
+			if err == nil || !strings.Contains(err.Error(), "other.tag") || !strings.Contains(err.Error(), value) {
+				t.Errorf("ReadModule error = %v, want refusal naming other.tag and %s", err, value)
+			}
+			wantError(t, root, "other.tag", value)
+		})
+	}
+}
+
+func TestRelativeOverridePatchesMustBeMapped(t *testing.T) {
+	for _, value := range []string{":p.patch", "p.patch"} {
+		t.Run(value, func(t *testing.T) {
+			root := fixture(t, "", "", `[]`)
+			put(t, root, "MODULE.bazel", `module(name = "legion")
+r = use_repo_rule("//bazel:rule.bzl", "r")
+r(name = "r")
+go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
+go_deps.module_override(path = "github.com/a/b", patches = ["`+value+`"])
+`)
+			wantError(t, root, "com_github_a_b", "//:p.patch")
+			put(t, root, "bazel/repository_inputs.bzl", `REPOSITORY_INPUTS={"r":[],"com_github_a_b":["//:p.patch"]}`)
+			wantCounts(t, root, 2, 1)
+		})
+	}
+}
+
+func TestUnsupportedRelativeOverridePatchIsRefused(t *testing.T) {
+	for _, value := range []string{"../p.patch", ":../p.patch"} {
+		t.Run(value, func(t *testing.T) {
+			root := fixture(t, "", "", `[]`)
+			put(t, root, "MODULE.bazel", `module(name = "legion")
+r = use_repo_rule("//bazel:rule.bzl", "r")
+r(name = "r")
+go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
+go_deps.module_override(path = "github.com/a/b", patches = ["`+value+`"])
+`)
+			wantError(t, root, "go_deps.module_override", value)
+		})
+	}
+}
+
+func TestLocalPathOverrideIsRefused(t *testing.T) {
+	for _, value := range []string{"../dependency", "vendor/dependency"} {
+		t.Run(value, func(t *testing.T) {
+			root := fixture(t, "", "", `[]`)
+			put(t, root, "MODULE.bazel", `module(name = "legion")
+r = use_repo_rule("//bazel:rule.bzl", "r")
+r(name = "r")
+local_path_override(module_name = "dependency", path = "`+value+`")
+`)
+			_, err := ReadModule(root)
+			if err == nil || !strings.Contains(err.Error(), "local_path_override") || !strings.Contains(err.Error(), value) {
+				t.Errorf("ReadModule error = %v, want refusal naming local_path_override and %s", err, value)
+			}
+			wantError(t, root, "local_path_override", value)
+		})
+	}
+}
+
+func TestUnknownCallRefusesAmbiguousBareRelativeLabels(t *testing.T) {
+	for _, tc := range []struct{ name, argument, label string }{
+		{"arbitrary field", `value = "fix"`, "//:fix"},
+		{"dictionary", `settings = {"mode": "fast"}`, "//:fast"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := fixture(t, "", "", `[]`)
+			put(t, root, "MODULE.bazel", `module(name = "legion")
+r = use_repo_rule("//bazel:rule.bzl", "r")
+r(name = "r")
+other = use_extension("@other//:extension.bzl", "other")
+other.tag(`+tc.argument+`)
+`)
+			_, err := ReadModule(root)
+			if err == nil || !strings.Contains(err.Error(), "other.tag") || !strings.Contains(err.Error(), tc.label) {
+				t.Errorf("ReadModule error = %v, want refusal naming other.tag and %s", err, tc.label)
+			}
+			wantError(t, root, "other.tag", tc.label)
+		})
+	}
+}
+
+func TestUnknownCallRefusesUnresolvedValues(t *testing.T) {
+	root := fixture(t, "", "", `[]`)
+	put(t, root, "MODULE.bazel", `module(name = "legion")
+r = use_repo_rule("//bazel:rule.bzl", "r")
+r(name = "r")
+other = use_extension("@other//:extension.bzl", "other")
+FILES = compute_inputs()
+other.tag(files = FILES)
+`)
+	wantError(t, root, "other.tag", "cannot resolve")
+}
+
+func TestRecognizedModuleAndGoExtensionMetadataIsNotALabel(t *testing.T) {
+	root := fixture(t, "", "", `[]`)
+	put(t, root, "MODULE.bazel", `module(name = "legion")
+bazel_dep(name = "rules_go", version = "0.65.0")
+r = use_repo_rule("//bazel:rule.bzl", "r")
+r(name = "r")
+go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")
+go_sdk.from_file(go_work = "go.work")
+go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
+go_deps.from_file(go_work = "//:go.work")
+go_deps.gazelle_override(path = "github.com/example/module", directives = ["gazelle:proto disable"])
+use_repo(go_deps, "com_github_example_module")
+`)
+	wantCounts(t, root, 1, 0)
+}
+
+func TestRecognizedGoExtensionRefusesUnmappedRelativeFile(t *testing.T) {
+	root := fixture(t, "", "", `[]`)
+	put(t, root, "MODULE.bazel", `module(name = "legion")
+r = use_repo_rule("//bazel:rule.bzl", "r")
+r(name = "r")
+go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
+go_deps.from_file(go_work = "other.work")
+`)
+	wantError(t, root, "go_deps.from_file", "//:other.work")
+}
+
+func TestUnknownCallAcceptsNonLabelsAndExternalLabels(t *testing.T) {
+	root := fixture(t, "", "", `[]`)
+	put(t, root, "MODULE.bazel", `module(name = "legion")
+r = use_repo_rule("//bazel:rule.bzl", "r")
+r(name = "r")
+other = use_extension("@other//:extension.bzl", "other")
+VALUES = ["ordinary text", "https://example.com/file", "@external//patches:p.patch"]
+other.tag(values = VALUES, enabled = True)
+`)
+	if _, err := ReadModule(root); err != nil {
+		t.Fatalf("ReadModule rejected non-label values or an external label: %v", err)
+	}
+	wantCounts(t, root, 1, 0)
 }
 
 func TestGoRepositoryNameIsGazelles(t *testing.T) {

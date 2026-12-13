@@ -311,26 +311,84 @@ func callName(expr build.Expr) string {
 	return ident(expr)
 }
 
-func workspaceLabels(expr build.Expr, values map[string]build.Expr) labels {
-	found := labels{}
-	build.Walk(expr, func(node build.Expr, _ []build.Expr) {
-		var text string
-		switch n := node.(type) {
-		case *build.StringExpr:
-			text = n.Value
-		case *build.Ident:
-			if value, err := literal(n, values, nil); err == nil {
-				text, _ = value.(string)
+func mainRepositoryLabel(value any, moduleName string) any {
+	text, ok := value.(string)
+	if ok && moduleName != "" && strings.HasPrefix(text, "@"+moduleName+"//") {
+		return strings.TrimPrefix(text, "@"+moduleName)
+	}
+	return value
+}
+
+func unsupportedRelativeLabel(text string) bool {
+	if strings.HasPrefix(text, "@") || strings.HasPrefix(text, "//") {
+		return false
+	}
+	for _, part := range strings.Split(strings.TrimPrefix(text, ":"), "/") {
+		if part == "." || part == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func workspaceLabels(expr build.Expr, values map[string]build.Expr, moduleName string, scanRelative bool) (labels, labels, error) {
+	absoluteLabels, relativeLabels := labels{}, labels{}
+	var scanErr error
+	var scan func(any)
+	scan = func(value any) {
+		switch v := value.(type) {
+		case string:
+			text := mainRepositoryLabel(v, moduleName).(string)
+			absolute := strings.HasPrefix(text, "//") || strings.HasPrefix(text, "@//") || strings.HasPrefix(text, "@@//")
+			if !absolute && (!scanRelative || text == "" || strings.ContainsAny(text, " \t\r\n") || strings.HasPrefix(text, "@") || strings.Contains(text, "://")) {
+				return
+			}
+			if !absolute && unsupportedRelativeLabel(text) {
+				scanErr = fmt.Errorf("unsupported relative workspace label %s", v)
+				return
+			}
+			local, err := label(text, "")
+			if err != nil {
+				scanErr = err
+			} else if local != "" && absolute {
+				absoluteLabels[local] = true
+			} else if local != "" {
+				relativeLabels[local] = true
+			}
+		case []any:
+			for _, item := range v {
+				scan(item)
+			}
+		case tuple:
+			for _, item := range v {
+				scan(item)
+			}
+		case map[string]any:
+			for _, key := range slices.Sorted(maps.Keys(v)) {
+				scan(key)
+				scan(v[key])
 			}
 		}
-		if strings.HasPrefix(text, "//") || strings.HasPrefix(text, "@//") || strings.HasPrefix(text, "@@//") {
-			local, err := label(text, "")
-			if err == nil && local != "" {
-				found[local] = true
+	}
+	value, err := literal(expr, values, nil)
+	if err == nil {
+		scan(value)
+		return absoluteLabels, relativeLabels, scanErr
+	}
+	if scanRelative {
+		return nil, nil, err
+	}
+	build.Walk(expr, func(node build.Expr, _ []build.Expr) {
+		switch n := node.(type) {
+		case *build.StringExpr:
+			scan(n.Value)
+		case *build.Ident:
+			if value, err := literal(n, values, nil); err == nil {
+				scan(value)
 			}
 		}
 	})
-	return found
+	return absoluteLabels, relativeLabels, scanErr
 }
 
 func globalLabel(local string) bool {
@@ -345,19 +403,41 @@ func ReadModule(root string) (Module, error) {
 		return result, err
 	}
 	values := assignments(file)
+	moduleName := ""
+	for _, stmt := range file.Stmt {
+		call, ok := unparen(stmt).(*build.CallExpr)
+		if !ok || ident(call.X) != "module" {
+			continue
+		}
+		args, err := keywords(call.List)
+		if err != nil {
+			return result, fmt.Errorf("module: %w", err)
+		}
+		value, err := literal(args["name"], values, nil)
+		if err != nil {
+			return result, fmt.Errorf("module: %w", err)
+		}
+		moduleName, _ = value.(string)
+	}
 	bindings, err := bindingsOf(values)
 	if err != nil {
 		return result, err
 	}
-	goExtensions := map[string]bool{}
+	goExtensions, sdkExtensions := map[string]bool{}, map[string]bool{}
 	for name, expr := range values {
 		call, ok := unparen(expr).(*build.CallExpr)
 		if !ok || ident(call.X) != "use_extension" || len(call.List) != 2 {
 			continue
 		}
 		args, err := sequence(call.List, values, nil)
-		if err == nil && args[0] == "@gazelle//:extensions.bzl" && args[1] == "go_deps" {
+		if err != nil {
+			continue
+		}
+		if args[0] == "@gazelle//:extensions.bzl" && args[1] == "go_deps" {
 			goExtensions[name] = true
+		}
+		if args[0] == "@rules_go//go:extensions.bzl" && args[1] == "go_sdk" {
+			sdkExtensions[name] = true
 		}
 	}
 	repos := labels{}
@@ -393,11 +473,28 @@ func ReadModule(root string) (Module, error) {
 		}
 		dot, isDot := unparen(call.X).(*build.DotExpr)
 		isOverride := isDot && dot.Name == "module_override" && goExtensions[ident(dot.X)]
+		recognized := name == "module" || name == "bazel_dep" || name == "use_extension" || name == "use_repo" || name == "local_path_override"
+		if isDot {
+			extension := ident(dot.X)
+			if goExtensions[extension] && (dot.Name == "from_file" || dot.Name == "gazelle_override" || dot.Name == "module_override") {
+				recognized = true
+			}
+			if sdkExtensions[extension] && dot.Name == "from_file" {
+				recognized = true
+			}
+		}
 		for _, arg := range call.List {
 			value := arg
 			key := ""
 			if assignment, ok := unparen(arg).(*build.AssignExpr); ok && assignment.Op == "=" {
 				key, value = ident(assignment.LHS), assignment.RHS
+			}
+			if name == "local_path_override" && key == "path" {
+				resolved, err := literal(value, values, nil)
+				if err != nil {
+					return result, fmt.Errorf("%s: %w", name, err)
+				}
+				return result, fmt.Errorf("%s: unsupported local path %v", name, resolved)
 			}
 			if isOverride && key == "patches" {
 				args, err := keywords(call.List)
@@ -422,7 +519,10 @@ func ReadModule(root string) (Module, error) {
 				}
 				repo := goRepositoryName(p)
 				for _, item := range items {
-					local, err := label(item, "")
+					if text, ok := item.(string); ok && unsupportedRelativeLabel(text) {
+						return result, fmt.Errorf("%s: unsupported relative workspace label %s", name, text)
+					}
+					local, err := label(mainRepositoryLabel(item, moduleName), "")
 					if err != nil {
 						return result, fmt.Errorf("%s: %w", name, err)
 					}
@@ -436,9 +536,16 @@ func ReadModule(root string) (Module, error) {
 				}
 				continue
 			}
-			for _, local := range slices.Sorted(maps.Keys(workspaceLabels(value, values))) {
-				if !globalLabel(local) {
-					return result, fmt.Errorf("%s: unmapped workspace label %s", name, local)
+			scanRelative := !recognized || isDot && (goExtensions[ident(dot.X)] || sdkExtensions[ident(dot.X)]) && dot.Name == "from_file" && (key == "go_work" || key == "go_mod")
+			absoluteLabels, relativeLabels, err := workspaceLabels(value, values, moduleName, scanRelative)
+			if err != nil {
+				return result, fmt.Errorf("%s: %w", name, err)
+			}
+			for _, found := range []labels{absoluteLabels, relativeLabels} {
+				for _, local := range slices.Sorted(maps.Keys(found)) {
+					if !globalLabel(local) {
+						return result, fmt.Errorf("%s: unmapped workspace label %s", name, local)
+					}
 				}
 			}
 		}
