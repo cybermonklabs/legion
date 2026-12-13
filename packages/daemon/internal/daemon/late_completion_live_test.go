@@ -214,6 +214,9 @@ func proveLateCompletionPairing(t *testing.T, backend runtime.Backend) {
 		return
 	}
 	subcases := []oldSubcase{oldEarlyRetro, oldHeldMerger}
+	if inputs.ViaSupport && inputs.Old.Contract < 312 {
+		subcases[0] = oldRetroBeforeMerge
+	}
 	var runs []twoTreeRun
 	for i, subcase := range subcases {
 		t.Run(string(subcase), func(t *testing.T) {

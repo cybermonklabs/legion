@@ -151,12 +151,16 @@ def merger_served(events, served, client, backend):
     pane = retained_pane(events, served, "merger", client, backend)
     if pane is None or not record_for(served, pane, "merging"):
         return False
-    for owed in data_of(served, "rollback-merger-owed"):
+    return merger_answers(served, pane, "rollback-merger-owed", "rollback-merger-completion")
+
+
+def merger_answers(served, pane, owed_kind, completion_kind):
+    for owed in data_of(served, owed_kind):
         if not (same_claim(owed.get("claim") or {}, pane["claim"]) and owed.get("phase") == "verifying"
                 and owed.get("owed") is True and owed.get("receiptGeneration") == 0 and owed.get("receiptEntry") == 0
                 and owed.get("generation", 0) > 0 and owed.get("entry", 0) > 0 and owed.get("commit")):
             continue
-        for completion in data_of(served, "rollback-merger-completion"):
+        for completion in data_of(served, completion_kind):
             first, repeat, ended = (completion.get(key) or {} for key in ("first", "repeat", "ended"))
             if (
                 same_claim(completion.get("claim") or {}, pane["claim"])
@@ -270,6 +274,214 @@ def canonical_lifecycle(receipt, observations):
     return True
 
 
+def support_store(events, boots, legacy, generation):
+    previous = None
+    for boot in boots:
+        transitions = data_of([event for event in events if on_boot(event, boot)], "store-transition")
+        if len(transitions) != 1:
+            return False
+        before, after = (transitions[0].get(key) or {} for key in ("before", "after"))
+        versions = before.get("migrations")
+        migrated = after.get("migrations")
+        if not (
+            before.get("database") and before["database"] == after.get("database")
+            and isinstance(versions, list) and versions and isinstance(migrated, list) and migrated
+            and set(versions).issubset(migrated)
+            and (previous is None or before["database"] == previous["database"] and versions == previous["migrations"])
+        ):
+            return False
+        if boot["boot"] > 1 and not any(
+            run.get("generation") == generation and run.get("retro_beside_merge") is (not legacy)
+            for run in after.get("runs", [])
+        ):
+            return False
+        previous = after
+    return True
+
+
+def support_replacement(events, served, previous, build, backend):
+    for replacement in data_of(served, "old-idle-replacement"):
+        pane = replacement.get("replacement") or {}
+        identity = pane.get("claim") or {}
+        if not (
+            same_pane(replacement.get("previous") or {}, previous) and pane_from(pane, build, backend)
+            and identity.get("token") == previous["claim"]["token"]
+            and identity.get("generation", 0) > previous["claim"]["generation"]
+            and (identity.get("locator") or {}).get("incarnation") != previous["claim"]["locator"]["incarnation"]
+            and all(pane.get(key) != previous.get(key) for key in ("panePID", "shimPID", "hostPID"))
+            and identity.get("state") in ("idle", "ready")
+            and any(same_pane(previous, original) for original in data_of(events, "pane"))
+            and any(line.get("claim") == identity["token"] and line.get("session") == identity.get("session")
+                    and line.get("generation") == identity.get("generation")
+                    and line.get("pluginContract") == identity.get("pluginContract")
+                    for line in data_of(served, "registration-accepted"))
+            and any(line.get("claim") == identity["token"]
+                    and line.get("pluginContract") == previous["claim"]["pluginContract"]
+                    and line.get("daemonApiVersion") == build["contract"]
+                    for line in data_of(served, "stale-plugin-relaunch"))
+        ):
+            continue
+        for result in data_of(served, "old-runtime-build"):
+            if not (same_pane(result.get("pane") or {}, pane) and result.get("toolError") is False
+                    and result.get("pluginContract") == build["contract"] and result.get("daemonContract") == build["contract"]):
+                continue
+            try:
+                read = json.loads(result.get("raw", ""))
+            except (ValueError, TypeError):
+                continue
+            package = pane["packages"]["claude-envoy" if backend == "claude" else "pi-legion"]
+            if (read.get("plugin") == package.get("name") and read.get("version") == package.get("version")
+                    and read.get("pluginContract") == build["contract"] and read.get("daemonContract") == build["contract"]):
+                return pane
+    return None
+
+
+def native_completion_answer(events, answer):
+    keys = ("claim", "role", "handoffId", "handoffVersion", "commit", "status", "code")
+    return all(key in answer for key in keys) and any(
+        all(line.get(key) == answer[key] for key in keys)
+        and all((key in line) == (key in answer) and line.get(key) == answer.get(key) for key in ("took", "started"))
+        for line in data_of(events, "completion-answer")
+    )
+
+
+def support_run(events, boots, name, old, intermediate, final, backend):
+    origins = data_of([event for event in events if on_boot(event, boots[0])], "old-held-origin")
+    if len(origins) != 1:
+        return False
+    origin = origins[0]
+    pane, turn = origin.get("pane") or {}, origin.get("turn") or {}
+    role = "merger" if name == "old-held-merger" else "implementer"
+    if not (
+        pane_from(pane, old, backend) and pane["claim"].get("role") == role and pane["claim"].get("state") == "working"
+        and origin.get("callID") and (origin.get("input") or {}).get("op") == "handoff_complete" and origin.get("task")
+        and turn.get("generation", 0) > 0 and turn.get("deliveryID") and turn.get("lastTurnStart")
+        and turn.get("entry", -1) >= 0
+        and any(same_pane(pane, original) for original in data_of(events, "pane"))
+        and support_store(events, boots, int(old["contract"]) < 312, turn["generation"])
+    ):
+        return False
+    idle = None
+    for boot, build in zip(boots[1:], (intermediate, final)):
+        served = [event for event in events if on_boot(event, boot)]
+        retained = data_of(served, "old-held-retained")
+        if len(retained) != 1:
+            return False
+        kept = retained[0]
+        after = kept.get("after") or {}
+        if not (
+            same_pane(pane, kept.get("before") or {}) and same_pane(pane, after)
+            and pane_from(after, old, backend) and after["claim"].get("state") == "working"
+            and kept.get("turn") == turn and kept.get("callID") == origin["callID"] and kept.get("callHeld") is True
+        ):
+            return False
+        if idle is None:
+            candidates = [replacement.get("previous") or {} for replacement in data_of(served, "old-idle-replacement")]
+            idle = next((candidate for candidate in candidates
+                         if pane_from(candidate, old, backend) and candidate["claim"].get("role") == "tester"
+                         and candidate["claim"].get("token") != pane["claim"]["token"]), None)
+        if idle is None:
+            return False
+        idle = support_replacement(events, served, idle, build, backend)
+        if idle is None:
+            return False
+    served = [event for event in events if on_boot(event, boots[-1])]
+    releases = data_of(served, "old-held-release")
+    if len(releases) != 1 or not (
+        same_pane(pane, releases[0].get("pane") or {}) and releases[0].get("turn") == turn
+        and releases[0].get("callID") == origin["callID"] and releases[0].get("heldBeforeRelease") is True
+        and support_replacement(events, served, pane, final, backend) is not None
+    ):
+        return False
+    retro_served = [event for event in events if on_boot(event, boots[0] if name == "old-held-merger" else boots[-1])]
+    if not any(
+        completion.get("toolError") is False and completion.get("phase") == "merging"
+        and completion.get("legacyBeforeMerge") is (int(old["contract"]) < 312)
+        and pane_from(completion.get("pane") or {}, old, backend)
+        and (completion.get("input") or {}).get("op") == "handoff_complete"
+        and (answer := completion.get("answer") or {}).get("status") == 200
+        and answer.get("claim") == (completion.get("claim") or {}).get("token")
+        and answer.get("commit")
+        and (native_completion_answer(retro_served, answer) if name == "old-held-merger" else logged_answer(retro_served, answer))
+        and (name == "old-held-merger" or same_pane(pane, completion["pane"])
+             and completion.get("turn") == turn and completion.get("callID") == origin["callID"])
+        for completion in data_of(retro_served, "old-retro-completion")
+    ):
+        return False
+    if len(data_of(served, "old-merger-owed")) != 1 or len(data_of(served, "old-merger-completion")) != 1:
+        return False
+    completion = data_of(served, "old-merger-completion")[0]
+    if name == "old-held-merger" and completion.get("callID") != origin["callID"]:
+        return False
+    for run in data_of(served, "old-merger-run"):
+        merger = run.get("pane") or {}
+        actual, record = run.get("run") or {}, run.get("record") or {}
+        if not (
+            run.get("status") == 200 and record.get("completionPhase") == "merging"
+            and record.get("key") == (merger.get("claim") or {}).get("issue")
+            and record.get("generation") == run.get("generation")
+            and run.get("generation", 0) > 0 and run.get("entry", 0) > 0 and run.get("commit")
+            and actual.get("generation") == run["generation"] and actual.get("entry") == run["entry"]
+            and actual.get("claim") == (merger.get("claim") or {}).get("token") and actual.get("kind") == "merge"
+            and actual.get("run") == "open"
+            and pane_from(merger, old if name == "old-held-merger" else final, backend)
+            and (name != "old-held-merger" or same_pane(pane, merger)
+                 and run["generation"] == turn["generation"] and run["entry"] == turn["entry"])
+        ):
+            continue
+        if not any(owed.get("generation") == run["generation"] and owed.get("entry") == run["entry"]
+                   and owed.get("commit") == run["commit"] for owed in data_of(served, "old-merger-owed")):
+            continue
+        if merger_answers(served, merger, "old-merger-owed", "old-merger-completion"):
+            return True
+    return False
+
+
+def support_lifecycle(receipt, observations):
+    old, final = receipt["client"], receipt["server"]
+    intermediate, backend = receipt.get("intermediateSupport") or {}, receipt["backend"]
+    if not (
+        receipt.get("viaSupport") is True and receipt.get("row", "").startswith("plugins-ref:")
+        and intermediate.get("ref") == "legion-v27.6.0"
+        and intermediate.get("commit") == "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+        and ran(intermediate, observations) and same_build(final, receipt.get("nextClient") or {})
+    ):
+        return False
+    declarations = receipt.get("expectedBuilds") or {}
+    for name, build in (("old", old), ("server", intermediate), ("client", final)):
+        expected = declarations.get(name) or {}
+        if not (expected.get("commit") == build.get("commit") and expected.get("tree")
+                and expected["tree"] == build.get("tree")
+                and any(same_build(build, executable) and executable.get("sourceTree") == expected["tree"]
+                        and executable.get("sourceContract") == build.get("contract")
+                        for executable in observations.get("executables", []))):
+            return False
+    retro = "old-retro-before-merge" if int(old["contract"]) < 312 else "old-early-retro"
+    names = (retro, "old-held-merger")
+    runs = receipt.get("runs") or []
+    if sorted(run.get("subcase", "") for run in runs) != sorted(names):
+        return False
+    for name in names:
+        events = [event for event in observations.get("events", []) if event.get("subcase") == name]
+        boots = [event for event in events if event.get("kind") == "daemon-boot"]
+        if len(boots) != 3 or not all(
+            boot.get("boot") == index and own_boot(boot, build, backend)
+            and (boot.get("data") or {}).get("binaryContract") == build.get("contract")
+            and (boot.get("data") or {}).get("sourceContract") == build.get("contract")
+            for index, (boot, build) in enumerate(zip(boots, (old, intermediate, final)), 1)
+        ):
+            return False
+        run = next(run for run in runs if run["subcase"] == name)
+        if not (
+            run.get("daemonLog") and packages_from(run.get("clientPackages") or {}, old, backend)
+            and same_build(final, run.get("nextClient") or {})
+            and packages_from(run.get("nextClientPackages") or {}, final, backend)
+            and support_run(events, boots, name, old, intermediate, final, backend)
+        ):
+            return False
+    return True
+
+
 def canonical_scope(promise, support):
     return (
         promise.get("id", "").startswith(("support-new-pane:", "immediate-support-rollback:"))
@@ -303,6 +515,7 @@ def lifecycle(promise, observations):
 
 def covers(promise, receipt, support):
     composite = promise.get("expected_registration") == "retained-h-and-r-continuation"
+    continuous = promise.get("expected_registration") == "retained-old-via-support"
     if canonical_scope(promise, support) and not composite:
         return False
     if receipt.get("status") != "pass" or receipt.get("controls"):
@@ -324,7 +537,12 @@ def covers(promise, receipt, support):
     for side in ("server", "client"):
         if not same_build(promise.get(side, {}), receipt.get(side, {})) or not ran(promise.get(side, {}), observations):
             return False
-    if not (canonical_lifecycle(receipt, observations) if composite else lifecycle(promise, observations)):
+    if continuous:
+        if not support_lifecycle(receipt, observations):
+            return False
+    elif receipt.get("viaSupport") is True or promise.get("viaSupport") is True:
+        return False
+    elif not (canonical_lifecycle(receipt, observations) if composite else lifecycle(promise, observations)):
         return False
     return any(
         resolution.get("id") == promise.get("id")
@@ -348,7 +566,7 @@ def main():
             receipts = [json.loads(line) for line in source if line.strip()]
         missing = []
         for promise in promises:
-            if promise.get("expected_registration") not in ("accept", "stale-refusal-relaunch", "retained-h-and-r-continuation"):
+            if promise.get("expected_registration") not in ("accept", "stale-refusal-relaunch", "retained-h-and-r-continuation", "retained-old-via-support"):
                 print(f"UNKNOWN required-pairings: {promise['row']} promise {promise.get('id', '<unnamed>')} expects registration {promise.get('expected_registration')!r}, which no observation decides", file=sys.stderr)
                 missing.append(promise)
             elif not any(covers(promise, receipt, inventory.get("support") or {}) for receipt in receipts):

@@ -67,17 +67,13 @@ func seed() error {
 		if err := records.PutIssue(ctx, tx, issue); err != nil {
 			return err
 		}
-		// The move out of admitted writes the default plan and the run's row of run_retros, and this
-		// seed makes no move: a run with neither walks retro then merge on today's line, not the retro
-		// beside the merge. These rows are the release's own default plan (workflow's defaultRows),
-		// with its one task running at the implementer's step. PutPlan writes the task's state and
-		// place as given; MoveTask, which the first start uses, takes other arguments in other builds.
 		defaults := config.Project{}.RunsByDefault()
+		roles := plan.BuiltinRoles()
 		steps := make([]record.PlanStep, len(defaults))
 		implementer := 0
 		for i, step := range defaults {
 			steps[i] = record.PlanStep{Issue: input.Issue, Generation: issue.Generation, Task: plan.DefaultTask, Position: i + 1, Role: step.Role,
-				Type: record.BuiltinDeployment.Roles[step.Role].Type, AgentKey: step.Key}
+				Type: roles[step.Role].Type, AgentKey: step.Key}
 			if step.Role == string(claim.RoleImplementer) {
 				implementer = i + 1
 			}
@@ -85,13 +81,7 @@ func seed() error {
 		if implementer == 0 {
 			return fmt.Errorf("the release's default steps name no implementer")
 		}
-		version := record.PlanVersion{Issue: input.Issue, Generation: issue.Generation, Source: record.PlanSourceDefault, GivenAt: time.Now()}
-		task := record.PlanTask{Issue: input.Issue, Generation: issue.Generation, Task: plan.DefaultTask, BlockText: "The project's default steps.",
-			StepsByDefault: true, State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: implementer}}
-		if err := records.PutPlan(ctx, tx, version, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps)); err != nil {
-			return err
-		}
-		if err := records.MarkRunStarted(ctx, tx, input.Issue, issue.Generation, input.Issue, time.Now(), true); err != nil {
+		if err := seedNativePlan(ctx, tx, records, issue, steps, implementer); err != nil {
 			return err
 		}
 		if err := records.PutIssue(ctx, tx, record.Issue{Key: input.Unrelated, Repo: input.Repository, DefaultBranch: "main", GitHubRepo: input.Repository,
@@ -107,11 +97,7 @@ func seed() error {
 		if err := records.PutSlot(ctx, tx, record.Slot{Issue: input.Issue, Index: 0, AdmittedAt: time.Now()}); err != nil {
 			return err
 		}
-		scope, err := engine.PromotedScope(ctx, tx, issue, claim.RoleImplementer)
-		if err != nil {
-			return err
-		}
-		held, err := engine.StartPromotedWorker(ctx, tx, scope, claim.RoleImplementer, false, nil)
+		held, err := startNativeWorker(ctx, tx, engine, issue)
 		if err != nil {
 			return err
 		}
@@ -128,4 +114,11 @@ func seed() error {
 	}
 	_, err = st.OpenTreeLifecycle(ctx, project, input.Issue, treelifecycle.AuthorityWorkflow)
 	return err
+}
+
+func putDefaultPlan(ctx context.Context, tx pgx.Tx, records *record.Postgres, issue record.Issue, steps []record.PlanStep, implementer int) error {
+	version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Source: record.PlanSourceDefault, GivenAt: time.Now()}
+	task := record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: plan.DefaultTask, BlockText: "The project's default steps.",
+		StepsByDefault: true, State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: implementer}}
+	return records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps)
 }

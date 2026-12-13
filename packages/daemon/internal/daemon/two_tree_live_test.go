@@ -27,28 +27,40 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 type twoTreeBuild struct {
-	Ref            string            `json:"ref"`
-	Commit         string            `json:"commit"`
-	Tree           string            `json:"tree"`
-	Stamp          string            `json:"stamp"`
-	Contract       int               `json:"contract"`
-	SourceContract int               `json:"sourceContract"`
-	Root           string            `json:"root"`
-	Legion         string            `json:"legion"`
-	Seed           string            `json:"seed"`
-	Version        string            `json:"version"`
-	Entries        string            `json:"entries"`
-	SourceEvidence string            `json:"sourceEvidence"`
-	Digests        map[string]string `json:"digests"`
+	Ref            string              `json:"ref"`
+	Commit         string              `json:"commit"`
+	Tree           string              `json:"tree"`
+	Stamp          string              `json:"stamp"`
+	Contract       int                 `json:"contract"`
+	SourceContract int                 `json:"sourceContract"`
+	Root           string              `json:"root"`
+	Legion         string              `json:"legion"`
+	Seed           string              `json:"seed"`
+	Version        string              `json:"version"`
+	Entries        string              `json:"entries"`
+	SourceEvidence string              `json:"sourceEvidence"`
+	SeedSources    *twoTreeSeedSources `json:"seedSources,omitempty"`
+	Digests        map[string]string   `json:"digests"`
+}
+
+type twoTreeSeedSources struct {
+	SourceSha256 string `json:"sourceSha256"`
+	Templates    []struct {
+		Path   string `json:"path"`
+		File   string `json:"file"`
+		Sha256 string `json:"sha256"`
+	} `json:"templates"`
 }
 
 type twoTreeInputs struct {
 	Server, Client                           twoTreeBuild
 	Old                                      *twoTreeBuild
+	ViaSupport                               bool `json:"viaSupport"`
 	Row, Backend, Receipts                   string
 	ExpectedServerCommit, ExpectedServerTree string
 	ExpectedClientCommit, ExpectedClientTree string
@@ -70,6 +82,11 @@ func loadTwoTreeInputs(t *testing.T) *twoTreeInputs {
 	var input twoTreeInputs
 	if err := json.Unmarshal(body, &input); err != nil {
 		t.Fatalf("read two-tree input %s: %v", path, err)
+	}
+	if input.ViaSupport && (input.Old == nil || input.Server.Ref != "legion-v27.6.0" ||
+		input.Server.Commit != "6cece6d2631cdcae657df24b08c873a9acc6e08d" ||
+		os.Getenv("LEGION_E2E_TWO_TREE_MODE") == "rollback") {
+		t.Fatal("via-support: requires actual OLD plugins and canonical legion-v27.6.0 as the intermediate server, outside rollback mode")
 	}
 	expected := []struct {
 		build        *twoTreeBuild
@@ -103,6 +120,35 @@ func loadTwoTreeInputs(t *testing.T) *twoTreeInputs {
 	for _, build := range builds {
 		if build.Stamp == "" || build.Commit == "" || build.Tree == "" || build.Contract == 0 || build.SourceContract == 0 || build.SourceEvidence == "" {
 			t.Fatalf("tree-identities: incomplete build identity: %+v", build)
+		}
+		if build.SeedSources != nil {
+			sum := sha256.New()
+			for _, template := range build.SeedSources.Templates {
+				if template.Path == "" || template.File == "" || template.Sha256 == "" {
+					t.Fatalf("release-owned-seed-prerequisite: %s selected seed source differs: %+v", build.Ref, template)
+				}
+				file, err := os.Open(template.File)
+				if err != nil {
+					t.Fatal(err)
+				}
+				part := sha256.New()
+				_, copyErr := io.Copy(io.MultiWriter(sum, part), file)
+				closeErr := file.Close()
+				if copyErr != nil || closeErr != nil {
+					t.Fatalf("release-owned-seed-prerequisite: hash %s: %v, close: %v", template.File, copyErr, closeErr)
+				}
+				if actual := hex.EncodeToString(part.Sum(nil)); actual != template.Sha256 {
+					t.Fatalf("release-owned-seed-prerequisite: %s selected seed source %s has digest %s, want %s",
+						build.Ref, template.File, actual, template.Sha256)
+				}
+			}
+			actual := hex.EncodeToString(sum.Sum(nil))
+			if len(build.SeedSources.Templates) != 2 || actual != build.Digests["seed-source"] ||
+				actual != build.SeedSources.SourceSha256 {
+				t.Fatalf("release-owned-seed-prerequisite: %s combined selected seed source %s differs from %+v", build.Ref, actual, build.SeedSources)
+			}
+		} else if input.ViaSupport && build.Seed != "" {
+			t.Fatalf("release-owned-seed-prerequisite: %s has no selected native adapter provenance", build.Ref)
 		}
 		digest := twoTreeDigest(t, build.Legion)
 		if digest != build.Digests["legion"] {
@@ -217,6 +263,9 @@ type twoTreeHarness struct {
 	wakeRate                       int
 	observations                   []twoTreeObservation
 	seenPanes                      map[claim.Token]twoTreeSeenPane
+	store                          *store.Store
+	viaSupport                     bool
+	issue                          string
 }
 
 func newTwoTreeHarness(t *testing.T, cfg config.Config, home, profile, proxy, ca string) *twoTreeHarness {
@@ -250,6 +299,10 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 	h.currentServer = server
 	h.bootCount++
 	h.logCursor = 0
+	var storeBefore map[string]any
+	if h.viaSupport {
+		storeBefore = h.storeEvidence()
+	}
 	h.predictFreshRegistrations(server, helpers, runtime.Of(h.cfg.BackendFor(claim.RoleImplementer)))
 	gate := h.prepareProfile(server)
 	client := h.prepareProfile(helpers)
@@ -405,6 +458,9 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 			"launchHelpersSha256": helpers.Digests["legion"], "launchPackages": client.packages})
 		return true
 	})
+	if h.viaSupport {
+		h.observe("store-transition", map[string]any{"before": storeBefore, "after": h.storeEvidence()})
+	}
 	h.activateProfile(client)
 	if h.initialPause {
 		status, body := h.daemon.request(http.MethodPost, "/legion/v1/operator/project/resume", nil, true)
@@ -759,8 +815,12 @@ func writeTwoTreePairing(t *testing.T, input *twoTreeInputs, runs ...twoTreeRun)
 	if strings.HasPrefix(input.Row, "rollback:") {
 		nextClient = input.Server
 	}
-	body, err := json.Marshal(map[string]any{"row": input.Row, "status": "pass", "backend": input.Backend,
-		"server": input.Server, "client": client, "nextClient": nextClient, "resolutions": resolutions,
+	server := input.Server
+	if input.ViaSupport {
+		server = input.Client
+	}
+	receipt := map[string]any{"row": input.Row, "status": "pass", "backend": input.Backend,
+		"server": server, "client": client, "nextClient": nextClient, "resolutions": resolutions,
 		"evidenceKind": "source-rebuild", "runs": runs,
 		"pluginDigestEvidence": "launch-selected package files; no runtime bundle digest surface", "controls": twoTreeControls(input),
 		"expectedBuilds": map[string]any{
@@ -768,7 +828,11 @@ func writeTwoTreePairing(t *testing.T, input *twoTreeInputs, runs ...twoTreeRun)
 			"client": map[string]string{"commit": input.ExpectedClientCommit, "tree": input.ExpectedClientTree},
 			"old":    map[string]string{"commit": input.ExpectedOldCommit, "tree": input.ExpectedOldTree},
 		},
-		"observations": map[string]any{"schemaVersion": 1, "executables": input.ObservedBuilds, "events": events}})
+		"observations": map[string]any{"schemaVersion": 1, "executables": input.ObservedBuilds, "events": events}}
+	if input.ViaSupport {
+		receipt["viaSupport"], receipt["intermediateSupport"] = true, input.Server
+	}
+	body, err := json.Marshal(receipt)
 	if err != nil {
 		t.Fatal(err)
 	}
