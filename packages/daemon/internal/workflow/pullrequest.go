@@ -348,6 +348,13 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 	if err := e.putPullRequest(ctx, tx, pr); err != nil {
 		return intake.Result{}, err
 	}
+	if fact.Draft != nil {
+		observed, err := e.recordDraft(ctx, tx, pr.Repo, pr.Number, *fact.Draft, fact.UpdatedAt)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		pr.Draft, pr.DraftAt = observed.Draft, observed.DraftAt
+	}
 	if recorded == nil {
 		if err := e.refuseLinkOfAnotherIssue(ctx, tx, pr); err != nil {
 			return intake.Result{}, err
@@ -495,6 +502,13 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
 		return intake.Result{}, err
 	}
+	if fact.Draft != nil {
+		observed, err := e.recordDraft(ctx, tx, pr.Repo, pr.Number, *fact.Draft, fact.UpdatedAt)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		pr.Draft, pr.DraftAt = observed.Draft, observed.DraftAt
+	}
 	s, ok, err := e.issueOfPullRequest(ctx, tx, *pr)
 	if err != nil || !ok {
 		return intake.Result{}, err
@@ -588,6 +602,35 @@ func (e *Engine) pushedTo(ctx context.Context, tx pgx.Tx, fact intake.Push, pr *
 		return err
 	}
 	return e.reaskRound(ctx, tx, s, pr, prior, byPush)
+}
+
+func (e *Engine) pullRequestDraft(ctx context.Context, tx pgx.Tx, fact intake.PullRequestDraft) (intake.Result, error) {
+	_, err := e.recordDraft(ctx, tx, fact.Repo, fact.Number, fact.Draft, fact.UpdatedAt)
+	return intake.Result{}, err
+}
+
+func (e *Engine) recordDraft(ctx context.Context, tx pgx.Tx, repo string, number int, draft bool, at time.Time) (*record.PullRequest, error) {
+	prior, err := e.pullRequestRow(ctx, tx, repo, number)
+	if err != nil || prior == nil {
+		return prior, err
+	}
+	changed, err := e.store.SetPullRequestDraft(ctx, tx, prior.Repo, prior.Number, draft, at)
+	if err != nil {
+		return nil, err
+	}
+	pr, err := e.pullRequestRow(ctx, tx, prior.Repo, prior.Number)
+	if err != nil || !changed || !pr.Linked {
+		return pr, err
+	}
+	s, ok, err := e.issueOfPullRequest(ctx, tx, *pr)
+	if err != nil || !ok {
+		return pr, err
+	}
+	own, err := e.scopePullRequestRow(ctx, tx, s)
+	if err != nil || e.roundsOwn(own, *pr) {
+		return pr, err
+	}
+	return pr, e.reaskRound(ctx, tx, s, pr, *prior, byDraft)
 }
 
 // reaskRound re-asks the review round of s's task (settleRound) after a fact that changed one of

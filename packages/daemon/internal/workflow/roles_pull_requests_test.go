@@ -474,3 +474,42 @@ func TestEachMergeOpensItsOwnProductionCheck(t *testing.T) {
 		}
 	})
 }
+
+func TestEveryGitHubDraftObservationUpdatesTheLinkedRow(t *testing.T) {
+	t.Parallel()
+	at := linkedAt.Add(time.Minute)
+	for _, source := range []string{"opened", "synchronize", "unchanged link read"} {
+		t.Run(source, func(t *testing.T) {
+			t.Parallel()
+			pool, _, apply, root := reviewingWithLink(t)
+			number, head := deployLink.Number, reviewLinkedHead
+			var fact intake.Fact
+			switch source {
+			case "opened":
+				number, head = 7001, reviewLinkedHeadNext
+				mustSpend(t, "a new link", apply("new-link", linkEvent(t, pool, root.Key, "", 3, deployLink,
+					intake.PullRequestLink{Repo: deployLink.Repo, Number: number})))
+				fact = intake.PullRequestOpened{Repo: deployLink.Repo, Number: number, Branch: "fix/later", HeadSHA: head,
+					Base: "main", Draft: new(true), UpdatedAt: at}
+			case "synchronize":
+				fact = intake.PullRequestSynchronized{Repo: deployLink.Repo, Number: number, Branch: "fix/deploy",
+					HeadSHA: head, Draft: new(true), UpdatedAt: at}
+			case "unchanged link read":
+				read := linkRead(root.Key, deployLink.Repo, number, record.PullRequestOpen, "fix/deploy")
+				read.HeadSHA, read.Draft, read.UpdatedAt = head, true, at
+				fact = read
+			}
+			mustSpend(t, source, apply("draft-observed", fact))
+			mustSpend(t, "an older ready observation", apply("older-ready", intake.PullRequestDraft{Repo: deployLink.Repo, Number: number,
+				HeadSHA: head, UpdatedAt: linkedAt}))
+			if source == "synchronize" {
+				mustSpend(t, "a listener with no draft field", apply("unknown-draft", intake.PullRequestSynchronized{Repo: deployLink.Repo,
+					Number: number, Branch: "fix/deploy", HeadSHA: head, UpdatedAt: at.Add(time.Minute)}))
+			}
+			pr := storedPullRequest(t, pool, deployLink.Repo, number)
+			if pr == nil || !pr.Draft || !pr.DraftAt.Equal(at) {
+				t.Fatalf("after %s the linked row is %+v, want draft at %s despite the older ready and absent flag", source, pr, at)
+			}
+		})
+	}
+}
