@@ -26,8 +26,10 @@ import (
 // schema generation, which every install moves, so a read under another block schema never finds
 // it. A read without syntax may also take an entry kept with syntax, with the syntax tree and
 // question blocks left off. A read with an element budget takes only an entry read with one at the
-// same Server offset and at most as many Remaining elements: that read got this answer, so a read
-// allowed more would get it too. A read without one takes any entry, without the weight.
+// same Server offset, with at most as many Remaining elements and at most as much parse-guard
+// headroom (guardHeadroom): each of the engine's refusals passes a count over one of those two,
+// so a read allowed as much or more on both would get this answer too. A read without a budget
+// takes any entry, without the weight or the guard's count.
 //
 // The bound is sharedReadBytes of entries, each charged its Markdown, its document's JSON, its
 // spans' backing arrays and strings, its question blocks, and its syntax tree's nodes, slices,
@@ -123,7 +125,8 @@ func (c *sharedReadCache) takeLocked(key sharedReadKey, budget *mdengine.Element
 		return mdengine.ReadResult{}, false
 	}
 	entry := element.Value.(*sharedRead)
-	if budget != nil && (entry.budget == nil || entry.budget.Server != budget.Server || entry.budget.Remaining > budget.Remaining) {
+	if budget != nil && (entry.budget == nil || entry.budget.Server != budget.Server ||
+		entry.budget.Remaining > budget.Remaining || guardHeadroom(entry.budget) > guardHeadroom(budget)) {
 		return mdengine.ReadResult{}, false
 	}
 	c.order.MoveToFront(element)
@@ -137,8 +140,15 @@ func (c *sharedReadCache) takeLocked(key sharedReadKey, budget *mdengine.Element
 	}
 	if budget == nil {
 		result.Elements = 0
+		result.GuardNodes = 0
 	}
 	return result, true
+}
+
+// guardHeadroom is how many nodes a budgeted read may make before the engine's parse guard stops
+// it (element-stop.ts): twice the write's limit, less what its earlier parses counted.
+func guardHeadroom(budget *mdengine.ElementBudget) int {
+	return 2*budget.Limit - budget.Nodes
 }
 
 func (c *sharedReadCache) put(key sharedReadKey, budget *mdengine.ElementBudget, result mdengine.ReadResult) {

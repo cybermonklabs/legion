@@ -44,7 +44,7 @@ const (
 // and its first line opens the block it would open at the text's start; a second U+FEFF after it
 // is text.
 func ReadForDisplay(markdown string, mode DisplayMode) *Node {
-	return readForDisplay(markdown, mode, false).doc
+	return readForDisplay(markdown, mode, false, false).doc
 }
 
 // displayModeSteps is doc, a tree the display read drew in mode, rewritten in place by the steps

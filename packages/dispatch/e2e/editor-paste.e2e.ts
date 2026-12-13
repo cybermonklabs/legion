@@ -65,7 +65,7 @@ test("cells pasted onto a selection of cells are stored and read back after a re
 
     await expect
       .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown)
-      .toBe("| one | two |\n| --- | --- |\n| 1 | 2 |\n");
+      .toBe("| one | two |\n| --- | --- |\n| 1   | 2   |\n");
 
     await page.reload();
     await expect(documentEditor(page)).toContainText("one");

@@ -22,18 +22,20 @@ const e2eDirectory = fileURLToPath(new URL("..", import.meta.url));
 // awaits them: the second, third and fourth collect while the first does, and the two scans
 // below run while all four do, which is most of this file's cost. All four are needed. The
 // default run ignores every `*.multiprocess.e2e.ts`; the two-process run takes those, ignores
-// `signin.multiprocess.e2e.ts`, and takes `two-builds.multiprocess.e2e.ts` only where it names a
-// build B of its own, which this one does; and only DISPATCH_E2E_SIGNIN=oidc with
-// DISPATCH_E2E_PROCESSES=2 lists that sign-in spec, whose servers sign people in through the dev
-// OIDC issuer alone (e2e/playwright.config.ts's project lists, e2e/harness-signin.ts:20-40).
+// `signin.multiprocess.e2e.ts`, takes `two-builds.multiprocess.e2e.ts` only where it names a
+// build B of its own, and takes `cross-build-r9.multiprocess.e2e.ts` only under
+// DISPATCH_E2E_R9_MEMBERS=1, both of which this listing sets; and only DISPATCH_E2E_SIGNIN=oidc
+// with DISPATCH_E2E_PROCESSES=2 lists that sign-in spec, whose servers sign people in through the
+// dev OIDC issuer alone (e2e/playwright.config.ts's project lists, e2e/harness-signin.ts:20-40).
 // The fourth names the
 // three wall-clock projects (`clockProjectNames`, e2e/configurations.ts) and the bus project
 // (`busProjectNames`, the same module): they carry `default: false`. A listing that names no
 // project holds none of their rows, so only this listing adds the wall-clock and bus rows to
 // the union below.
 //
-// Each listing names its own DISPATCH_E2E_PROCESSES, DISPATCH_E2E_SIGNIN and
-// DISPATCH_E2E_WEB_DIST_B and never the ambient ones, so this file reads the same suite wherever it
+// Each listing names its own DISPATCH_E2E_PROCESSES, DISPATCH_E2E_SIGNIN,
+// DISPATCH_E2E_WEB_DIST_B and DISPATCH_E2E_R9_MEMBERS and never the ambient ones, so this file
+// reads the same suite wherever it
 // runs. That is also what lets the fourth be taken unconditionally: it names no process count, so
 // it is a one-process run, and two-process mode - whose project list declares the multiprocess
 // project alone - would refuse it. Measured at this head, that listing under
@@ -47,8 +49,18 @@ const e2eDirectory = fileURLToPath(new URL("..", import.meta.url));
 const defaultListing = retained(listing(import.meta.url, "e2e/playwright.config.ts", {}));
 const multiprocessListing = retained(
   listing(import.meta.url, "e2e/playwright.config.ts", {
+    DISPATCH_E2E_CASE: "r9-members",
     DISPATCH_E2E_PROCESSES: "2",
+    DISPATCH_E2E_R9_MEMBERS: "1",
     DISPATCH_E2E_WEB_DIST_B: "../dispatch/web/dist",
+  })
+);
+// Two-process listing as the full lane's multiprocess job runs `bun run e2e:multiprocess:run`:
+// no build B and no R9 opt-in, so `two-builds` and `cross-build-r9` stay out.
+const defaultMultiprocessListing = retained(
+  listing(import.meta.url, "e2e/playwright.config.ts", {
+    DISPATCH_E2E_CASE: "r9-gate",
+    DISPATCH_E2E_PROCESSES: "2",
   })
 );
 const signInListing = retained(
@@ -133,6 +145,11 @@ test("no exemption names a row the suite lost or a row that drives a browser", (
   expect(realStale).toEqual([]);
 });
 
+/** The distinct spec files in a Playwright listing, sorted. */
+function filesOf(report: Listing): string[] {
+  return [...new Set(rowsOfListing(report).map((row) => row.file))].sort();
+}
+
 test(
   "the scanned files are exactly the files the four Playwright listings run",
   async () => {
@@ -142,8 +159,6 @@ test(
       signInListing,
       clockListing,
     ]);
-    const filesOf = (report: Listing): string[] =>
-      [...new Set(rowsOfListing(report).map((row) => row.file))].sort();
     const plainFiles = filesOf(plain);
     const multiprocessFiles = filesOf(multiprocess);
     const signInFiles = filesOf(signIn);
@@ -165,8 +180,9 @@ test(
     // above assert, so the line is there only when all three rules held in this run.
     if (realUnexplained.length === 0 && realStale.length === 0) {
       console.log(
-        "no-browser rows: read the default, DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WEB_DIST_B, " +
-          "DISPATCH_E2E_SIGNIN=oidc DISPATCH_E2E_PROCESSES=2 and wall-clock- and bus-project " +
+        "no-browser rows: read the default, DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WEB_DIST_B " +
+          "DISPATCH_E2E_R9_MEMBERS=1, DISPATCH_E2E_SIGNIN=oidc DISPATCH_E2E_PROCESSES=2 and " +
+          "wall-clock- and bus-project " +
           `listings (${plainFiles.length}, ${multiprocessFiles.length}, ${signInFiles.length} and ` +
           `${clockFiles.length} files, ${listed.length} together); scanned ` +
           `${scannedFiles.length} files and ${realRows.length} rows; found no unexplained ` +
@@ -175,6 +191,34 @@ test(
     }
   },
   rowLimit({ atOnce: ["listing", "listing", "listing", "listing"] })
+);
+
+test(
+  "the two-process listing leaves the R9 member matrix out until DISPATCH_E2E_R9_MEMBERS=1 opts in, and refuses another value",
+  async () => {
+    const [gated, optedIn] = await Promise.all([defaultMultiprocessListing, multiprocessListing]);
+    const gatedFiles = filesOf(gated);
+    const optedInFiles = filesOf(optedIn);
+
+    expect(gatedFiles).toContain("coedit.multiprocess.e2e.ts");
+    expect(gatedFiles).toContain("cross-build.multiprocess.e2e.ts");
+    expect(gatedFiles).not.toContain("cross-build-r9.multiprocess.e2e.ts");
+    expect(gatedFiles).not.toContain("two-builds.multiprocess.e2e.ts");
+    // Control: with the opt-in set, the same two-process config lists all four R9 cells.
+    expect(optedInFiles).toContain("cross-build-r9.multiprocess.e2e.ts");
+    expect(
+      rowsOfListing(optedIn).filter((row) => row.file === "cross-build-r9.multiprocess.e2e.ts")
+    ).toHaveLength(4);
+
+    await expect(
+      listing(import.meta.url, "e2e/playwright.config.ts", {
+        DISPATCH_E2E_CASE: "r9-bad",
+        DISPATCH_E2E_PROCESSES: "2",
+        DISPATCH_E2E_R9_MEMBERS: "true",
+      })
+    ).rejects.toThrow('DISPATCH_E2E_R9_MEMBERS must be "1" or unset, not "true"');
+  },
+  rowLimit({ atOnce: ["listing", "listing"] }, "listing")
 );
 
 test("a planted row that drives no browser is named, and one that drives a browser is not", () => {

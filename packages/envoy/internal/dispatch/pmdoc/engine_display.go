@@ -47,7 +47,9 @@ type displayRead struct {
 }
 
 // readForDisplay is the display read of markdown in mode, and the one driver of it: ReadForDisplay
-// takes its tree, and readDisplayPlaces its tree and its syntax tree, which syntax asks for.
+// takes its tree, readDisplayPlaces its tree and its syntax tree, which syntax asks for, and
+// DisplayJSONWithSoftBreaks its tree, with each soft break read as a line break where lines is set
+// rather than as the space every mode reads it as.
 //
 // The text is read with line feeds alone (LineFeeds), as every write of caller text is: a text
 // stored before that held for a message or a comment keeps the carriage returns it was sent with,
@@ -63,7 +65,7 @@ type displayRead struct {
 // read past its limits, a tree outside the schema and a panic are answered with the text's literal
 // characters, since a reader shown no tree is shown nothing; a failure that is no verdict on the
 // text is logged.
-func readForDisplay(markdown string, mode DisplayMode, syntax bool) (read displayRead) {
+func readForDisplay(markdown string, mode DisplayMode, syntax, lines bool) (read displayRead) {
 	source := nulAsReplacement(LineFeeds(markdown))
 	literal := func() displayRead {
 		unmarked, _ := plain.WithoutLeadingMark(source)
@@ -75,7 +77,11 @@ func readForDisplay(markdown string, mode DisplayMode, syntax bool) (read displa
 			read = literal()
 		}
 	}()
-	doc, tree, err := displayEngineRead(source, displayPolicy(mode), syntax)
+	policy := displayPolicy(mode)
+	if lines {
+		policy.SoftBreaks = mdengine.SoftBreaksLine
+	}
+	doc, tree, err := displayEngineRead(source, policy, syntax)
 	if err != nil {
 		var refusal *mdengine.Refusal
 		if !errors.As(err, &refusal) && !errors.Is(err, ErrSchema) && !errors.Is(err, ErrTooManyElements) {

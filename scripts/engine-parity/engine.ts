@@ -101,6 +101,27 @@ function hostAnswer<Answer>(answer: Record<string, unknown>): Answer | { refusal
   return answer as Answer;
 }
 
+/** `doc` with each block id that `markdown` does not hold renamed, in document order, to the
+ *  run's counter: the host mints random ids, which no two runs or readers mint alike, while the
+ *  comparison holds every id of that counter as one (compare.ts, MINTED). An id the Markdown
+ *  names is kept. */
+function renumberMinted(doc: JSONNode, markdown: string): JSONNode {
+  let minted = 0;
+  const walk = (node: JSONNode): JSONNode => {
+    const id = node.attrs?.blockId;
+    const attrs =
+      typeof id === "string" && !markdown.includes(id)
+        ? { ...node.attrs, blockId: `engine-minted-${String(++minted).padStart(6, "0")}` }
+        : node.attrs;
+    return {
+      ...node,
+      ...(attrs === undefined ? {} : { attrs }),
+      ...(node.content === undefined ? {} : { content: node.content.map(walk) }),
+    };
+  };
+  return walk(doc);
+}
+
 export async function createParityEngine(
   tree: string,
   kind: "auto" | "host" | "headless" = "auto"
@@ -125,7 +146,8 @@ export async function createParityEngine(
       schema: strict.schema,
       read(markdown, { frontMatter, ...policy }, syntax) {
         if (frontMatter === false) return { unsupported: "front matter off" };
-        return hostAnswer<ReadAnswer>(host.call({ op: "read", markdown, policy, syntax }));
+        const answer = hostAnswer<ReadAnswer>(host.call({ op: "read", markdown, policy, syntax }));
+        return "doc" in answer ? { ...answer, doc: renumberMinted(answer.doc, markdown) } : answer;
       },
       write: (doc) => hostAnswer<WriteAnswer>(host.call({ op: "write", doc })),
     };

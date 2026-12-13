@@ -47,6 +47,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -929,8 +930,9 @@ func assertUnchanged(t *testing.T, request string, before, after map[string]stri
 // awaitBackgroundWrites waits for every write srv's earlier requests left running past their
 // answers: the term-statistics refresh a related-item check starts for a project with no statistics
 // yet (ensureSearchTermStats), which commits search_term_stats and search_term_totals rows when it
-// finishes, and every detached run (srv.detached), such as a related_checks record's retry. Its one
-// bound is the test binary's deadline less testwait's margin.
+// finishes, every detached run (srv.detached), such as a related_checks record's retry, and the
+// document service's deferred version display tree stores (docs.Service.VersionTreesStoredForTest).
+// Its one bound is the test binary's deadline less testwait's margin.
 func awaitBackgroundWrites(t *testing.T, srv *server) {
 	t.Helper()
 	rows, err := srv.deps.Store.Pool.Query(context.Background(), `select key from projects`)
@@ -950,6 +952,48 @@ func awaitBackgroundWrites(t *testing.T, srv *server) {
 		close(idle)
 	}()
 	testwait.Receive(t, "the server's detached work to end", idle)
+	if documents, ok := srv.deps.Docs.(*docs.Service); ok && documents != nil {
+		if err := documents.VersionTreesStoredForTest(testwait.Context(t)); err != nil {
+			t.Fatalf("wait for the document service's version display trees: %v", err)
+		}
+	}
+}
+
+// TestAwaitBackgroundWritesWaitsForTheDocumentServicesVersionTrees: with the document service's
+// version tree stores held, the server's detached work alone has ended while the table still holds
+// no tree of a new issue's spec, which is the late store a wait on detached.Wait() alone misses;
+// awaitBackgroundWrites returns only once that store has landed.
+func TestAwaitBackgroundWritesWaitsForTheDocumentServicesVersionTrees(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	documents, ok := served.deps.Docs.(*docs.Service)
+	if !ok {
+		t.Fatalf("the test server's document API is %T, not a *docs.Service", served.deps.Docs)
+	}
+	hold := documents.HoldVersionTreesForTest()
+	defer hold.Release()
+	issue := createInteractionIssue(t, handler, "VTWAIT", "A late version tree", unshownText("# Late\n\nA spec whose **tree** lands late."))
+	if own := testwait.Receive(t, "the spec's version tree store to reach the hold", hold.Reached); own {
+		t.Fatal("the issue's spec stored its version tree on its request")
+	}
+	markdown := documentMarkdown(t, handler, issue.PrimaryArtifactID)
+
+	served.detached.Wait()
+	if _, held := tableTreeIn(t, database, pmdoc.DisplayLatest, markdown); held {
+		t.Fatal("the table held the spec's tree while its store was held")
+	}
+
+	go func() {
+		select {
+		case <-hold.Awaited:
+		case <-t.Context().Done():
+		}
+		hold.Release()
+	}()
+	awaitBackgroundWrites(t, served)
+	if _, held := tableTreeIn(t, database, pmdoc.DisplayLatest, markdown); !held {
+		t.Error("awaitBackgroundWrites returned before the spec's version tree was stored")
+	}
 }
 
 // assertRefusal checks an answer is 400 with code and an error naming field first.

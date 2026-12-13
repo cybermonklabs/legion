@@ -50,7 +50,7 @@ func (places displayPlaces) drawsCode() bool {
 // which belongs to no block, so each place is taken as a place of the text past the mark before it
 // is mapped back, and the first block starts past the mark.
 func readDisplayPlaces(markdown string, mode DisplayMode, start, stop string) displayPlaces {
-	read := readForDisplay(markdown, mode, true)
+	read := readForDisplay(markdown, mode, true, false)
 	_, marks := highlightSnippet(read.doc, start, stop, false)
 	if read.syntax == nil {
 		_, begin := plain.WithoutLeadingMark(markdown)

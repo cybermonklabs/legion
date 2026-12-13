@@ -109,7 +109,7 @@ func compatResultRead(t *testing.T, p *dispatchProcess, issue string) displaymod
 func compatResultCallers(t *testing.T, builds *twoBuilds, previous, current *dispatchProcess, row compatSpelling) {
 	t.Helper()
 	issue, _ := createDocument(t, previous, "SCP", "Result "+row.name, "A result comparison.\n")
-	check := "::::check{#compat-check surface=\"api\" run=\"compatibility\"}\n" + row.old + "::::\n\n:::check{#sibling surface=\"api\" run=\"compatibility\"}\nSibling before change.\n:::\n"
+	check := "::::::check{#compat-check surface=\"api\" run=\"compatibility\"}\n" + row.old + "::::::\n\n:::check{#sibling surface=\"api\" run=\"compatibility\"}\nSibling before change.\n:::\n"
 	owner := "/api/v1/issues/" + issue + "/artifacts"
 	attempt := previous.send(t, http.MethodPost, owner, jsonBody(t, map[string]string{"name": "verification.md", "content": check}), asUser(dispatchTestLogin))
 	if attempt.status != http.StatusCreated {

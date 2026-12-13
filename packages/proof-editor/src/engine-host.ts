@@ -73,7 +73,7 @@ export type EngineRequest =
       readonly policy: ReadPolicy;
       readonly syntax?: boolean;
     }
-  | { readonly op: "write"; readonly doc: DocumentJSON }
+  | { readonly op: "write"; readonly doc: DocumentJSON; readonly ceiling?: number }
   | {
       readonly op: "writeAttributes";
       readonly name: string;
@@ -361,16 +361,23 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
     };
   };
 
-  const write = (json: DocumentJSON): EngineAnswer => {
+  /** A write given a ceiling holds each writing the serializer makes to it (`WritingBound`), and
+   *  answers a refusal of the kind `ceiling` in place of a writing that passes it. */
+  const write = (json: DocumentJSON, ceiling: number | undefined): EngineAnswer => {
     const engine = assembly("strict", true);
     // The tolerant rebuild every reader of another reader's document uses (./document-json.ts):
     // `Node.fromJSON` refuses attributes both readers write, such as an image's null title.
     const doc = documentFromJSON(engine.schema, json);
-    const trace = new WriteTrace(doc);
+    const trace = new WriteTrace(doc, undefined, ceiling);
     tracer.write = trace;
     let markdown: string;
     try {
       markdown = engine.serializeMarkdown(doc);
+    } catch (error) {
+      if (error instanceof PastTheCeiling) {
+        return { refusal: { message: error.message, kind: "ceiling" } };
+      }
+      throw error;
     } finally {
       tracer.write = undefined;
     }
@@ -429,7 +436,7 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
           case "read":
             return read(request.markdown, request.policy, request.syntax === true);
           case "write":
-            return write(request.doc);
+            return write(request.doc, request.ceiling);
           case "writeAttributes":
             return writeAttributes(request.name, request.attributes);
           case "install":
@@ -940,6 +947,132 @@ function lineBounds(text: string): { readonly starts: number[]; readonly ends: n
   return { starts, ends };
 }
 
+/** What a write given a ceiling throws where the output one of its writings has assembled passes
+ *  the ceiling (`WritingBound`). The host answers it as the write's refusal of the kind `ceiling`,
+ *  as a read answers the element stop it throws (./element-stop.ts). */
+class PastTheCeiling extends Error {
+  constructor(readonly ceiling: number) {
+    super(`the writing passed ${ceiling} UTF-16 units of Markdown`);
+  }
+}
+
+/** A part of a writing that the writer is assembling, in UTF-16 units. */
+interface Assembling {
+  units: number;
+}
+
+/** A table the writer is writing: the part it counts, the column of each of its cells, its rows
+ *  with the delimiter row the writer adds, the widest cell written so far in each column, and the
+ *  sum of those, which every row is padded to at least. */
+interface TableWidths {
+  readonly part: Assembling;
+  readonly columns: Map<object, number>;
+  readonly rows: number;
+  readonly widths: number[];
+  rowWidth: number;
+}
+
+/**
+ * The output one writing of a write given a ceiling has assembled, held to the ceiling as it
+ * grows. mdast-util-to-markdown builds a writing out of the strings its handlers return, which
+ * their containers join, so this counts each piece a container joins as the container takes it:
+ * each child of a flow and each blank line between two, which the flow's own tracker moves, and
+ * each line an indented block writes behind its container's prefix (`indentLines`). A table pads
+ * every row to the widest cell of each column, so it counts its rows times the widest cells
+ * written so far, before the padded rows are built. The parts under way are disjoint parts of the
+ * writing, so their sum is at most the writing's length, and the writing stops (PastTheCeiling) at
+ * the piece that takes the sum past the ceiling, before any container joins past it. A leaf's own
+ * text, and the syntax a handler writes around what its container joined, count once a container
+ * takes them.
+ */
+class WritingBound {
+  readonly #tables: TableWidths[] = [];
+  #units = 0;
+  /** The flow whose tracker the writer makes next: a flow makes its own before its first child. */
+  #flowWithoutTracker: Assembling | undefined;
+
+  constructor(readonly ceiling: number) {}
+
+  /** Counts what the writer of `state`, one writing, assembles. */
+  install(state: State): void {
+    const flow = state.containerFlow;
+    state.containerFlow = (parent, info) =>
+      this.#assembling((part) => {
+        this.#flowWithoutTracker = part;
+        return flow.call(state, parent, info);
+      });
+    const createTracker = state.createTracker;
+    state.createTracker = (info) => {
+      const tracker = createTracker(info);
+      const part = this.#flowWithoutTracker;
+      if (part !== undefined) {
+        this.#flowWithoutTracker = undefined;
+        const move = tracker.move;
+        tracker.move = (value) => {
+          const moved = move(value);
+          this.#grow(part, moved.length);
+          return moved;
+        };
+      }
+      return tracker;
+    };
+    const indentLines = state.indentLines;
+    state.indentLines = (value, map) =>
+      this.#assembling((part) =>
+        indentLines(value, (line, index, blank) => {
+          const written = map(line, index, blank);
+          // Each line after the first follows a line ending, a unit at least.
+          this.#grow(part, written.length + (index > 0 ? 1 : 0));
+          return written;
+        })
+      );
+    const handlers: Record<string, Handle> = state.handlers;
+    const table = handlers.table;
+    if (table === undefined) return;
+    handlers.table = (node: MdastNode, parent, tableState, info) =>
+      this.#assembling((part) => {
+        const columns = new Map<object, number>();
+        for (const row of node.children ?? []) {
+          for (const [column, cell] of (row.children ?? []).entries()) columns.set(cell, column);
+        }
+        const rows = (node.children?.length ?? 0) + 1;
+        this.#tables.push({ part, columns, rows, widths: [], rowWidth: 0 });
+        try {
+          return table(node, parent, tableState, info);
+        } finally {
+          this.#tables.pop();
+        }
+      });
+  }
+
+  /** Takes `written`, what the writer wrote of `cell`, a cell of the table it is writing. */
+  cell(cell: object, written: string): void {
+    const table = this.#tables.at(-1);
+    const column = table?.columns.get(cell);
+    if (table === undefined || column === undefined) return;
+    const width = table.widths[column] ?? 0;
+    if (written.length <= width) return;
+    table.widths[column] = written.length;
+    table.rowWidth += written.length - width;
+    this.#grow(table.part, table.rows * table.rowWidth - table.part.units);
+  }
+
+  #assembling(write: (part: Assembling) => string): string {
+    const part: Assembling = { units: 0 };
+    try {
+      return write(part);
+    } finally {
+      this.#units -= part.units;
+    }
+  }
+
+  #grow(part: Assembling, units: number): void {
+    part.units += units;
+    this.#units += units;
+    if (this.#units > this.ceiling) throw new PastTheCeiling(this.ceiling);
+  }
+}
+
 /** What one write records while it writes `doc`. */
 class WriteTrace {
   /** The path of each tagged block, by its number. */
@@ -959,10 +1092,12 @@ class WriteTrace {
   opener: string | undefined;
 
   /** `opening` replaces the name and attributes of the document's first typed block, as its
-   *  directive handler is handed them: an attributes write writes raw attributes so. */
+   *  directive handler is handed them: an attributes write writes raw attributes so. `ceiling`
+   *  holds each writing to that many UTF-16 units (`WritingBound`). */
   constructor(
     readonly doc: ProseMirrorNode,
-    readonly opening?: { readonly name: string; readonly attributes: Record<string, string> }
+    readonly opening?: { readonly name: string; readonly attributes: Record<string, string> },
+    readonly ceiling?: number
   ) {}
 
   /**
@@ -1009,14 +1144,20 @@ class WriteTrace {
   }
 
   /** Wraps each handler of the writer's `state`, which mdast-util-to-markdown makes for one write,
-   *  so the handler of a tagged node places it, and records what each table cell writes. */
+   *  so the handler of a tagged node places it, and records what each table cell writes. A write
+   *  given a ceiling holds the writing to it (`WritingBound`). */
   watch(state: State): void {
     const handlers: Record<string, Handle> = state.handlers;
     for (const [type, handle] of Object.entries(handlers)) handlers[type] = this.#placing(handle);
+    const bound = this.ceiling === undefined ? undefined : new WritingBound(this.ceiling);
+    bound?.install(state);
     const phrasing = state.containerPhrasing;
     state.containerPhrasing = (parent, info) => {
       const value = phrasing.call(state, parent, info);
-      if (this.#tables > 0 && parent.type === "tableCell") this.#cellText.set(parent, value);
+      if (parent.type === "tableCell") {
+        if (this.#tables > 0) this.#cellText.set(parent, value);
+        bound?.cell(parent, value);
+      }
       return value;
     };
   }

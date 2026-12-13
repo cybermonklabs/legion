@@ -8,10 +8,13 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { autolinkEnds } from "./autolink-ends.ts";
 import { closedLabel, closedRefusal, OTHER, vocabularyOf } from "./closed.ts";
+import { dataProof } from "./data-proof.ts";
 import { createParityEngine, type JSONNode } from "./engine.ts";
 import { htmlAfterBreak } from "./html-after-break.ts";
 import { tagAlone } from "./html-paragraph.ts";
+import { listSpacing } from "./list-spacing.ts";
 import { nelBoundaryRanges } from "./nel-boundary.ts";
+import { framingOnly, snippetFence } from "./snippet-fence.ts";
 import { tableRowLine } from "./table-row-line.ts";
 import { URL_END_CANDIDATES, URL_END_WRITTEN } from "./url-end-inputs.ts";
 
@@ -317,6 +320,125 @@ describe("the table-row line class", () => {
   });
 });
 
+describe("the list-spacing class", () => {
+  const guard = {
+    refusal: {
+      message:
+        "schema: an empty list item followed by a blank line inside another list item, where " +
+        "goldmark ends the outer item and the browser editor does not",
+    },
+  };
+  const tree = { tree: paragraph(text("para")) };
+
+  test("a text main's guard refuses is counted with each field's answer at main and the head", () => {
+    expect(
+      listSpacing(
+        {
+          "read:parse": guard,
+          "read:written": { refusal: { message: "another refusal" } },
+          "read:display_latest": tree,
+          "fact:outline": { value: 1 },
+          "read:inline": { unsupported: "not a text" },
+        },
+        {
+          "read:parse": tree,
+          "read:written": tree,
+          "read:display_latest": tree,
+          "fact:outline": { refusal: { message: "refused" } },
+          "read:inline": { unsupported: "not a text" },
+        }
+      )
+    ).toEqual([
+      ["fact:outline", "answers", "refuses"],
+      ["read:display_latest", "falls back block by block", "answers"],
+      ["read:inline", "no answer", "no answer"],
+      ["read:parse", "refuses the shape", "answers"],
+      ["read:written", "refuses otherwise", "answers"],
+    ]);
+  });
+
+  test("a text main refuses for another reason, or reads, is not counted", () => {
+    expect(
+      listSpacing({ "read:parse": { refusal: { message: "another refusal" } } }, {})
+    ).toBeUndefined();
+    expect(listSpacing({ "read:parse": tree }, { "read:parse": tree })).toBeUndefined();
+  });
+});
+
+describe("the data-proof class", () => {
+  const tagged = (opening: string): JSONNode =>
+    paragraph(html(opening), text("Zed"), html("</span>"));
+  const marked = (mark: string): JSONNode => paragraph(text("Zed", mark));
+  const authoredHtml = tagged('<span data-proof="authored" data-by="human:a">');
+
+  test("a written tag is counted by how each reader reads it", () => {
+    expect(dataProof(authoredHtml, marked("proofAuthored"))).toEqual({
+      reading: "pmdocHtmlEngineMark",
+      kinds: ["authored"],
+    });
+    expect(dataProof(marked("proofFlagged"), marked("proofFlagged"))).toEqual({
+      reading: "bothMark",
+      kinds: ["flagged"],
+    });
+    expect(dataProof(tagged("<span data-proof='approved'>"), authoredHtml)).toEqual({
+      reading: "bothHtml",
+      kinds: ["authored", "approved"],
+    });
+    expect(dataProof(authoredHtml, paragraph(text("Zed")))?.reading).toBe("other");
+  });
+
+  test("another tag, another data-proof value or no tag is not counted", () => {
+    for (const opening of ['<span class="note">', '<span data-proof="comment">', "<b>"]) {
+      expect(dataProof(tagged(opening), paragraph(text("Zed")))).toBeUndefined();
+    }
+    expect(dataProof(paragraph(text("Zed", "strong")), undefined)).toBeUndefined();
+  });
+});
+
+describe("the snippet-fence class", () => {
+  // fragment_test.go's two rows: a fenced block after a closed HTML comment block, which main's
+  // code reader misses, and each build's answer for the search hit inside it.
+  const rowOne = {
+    main: "`\uE000y\uE001-z` one two three",
+    head: "```\n`\uE000y\uE001-z` one two three and the rest of the line",
+  };
+  const rowTwo = {
+    main: "```\n\n| col |\n| --- |\n| `a\\|b` \uE000zqai\uE001 w1 |\n\n```",
+    head: "```\n| col |\n| --- |\n| `a\\|b` \uE000zqai\uE001 w1 |",
+  };
+  const markdown = "<!-- a note\n\n```--> closes it\n\n```\n`y-z` one two three\n```\n";
+  const block = { Start: markdown.indexOf("```\n`y"), End: markdown.length, Block: true };
+
+  test("answers that differ by code-block framing alone are told from other differences", () => {
+    expect(framingOnly(rowOne.main, rowOne.head)).toBe(true);
+    expect(framingOnly(rowTwo.main, rowTwo.head)).toBe(true);
+    expect(framingOnly("a \uE000b\uE001 c", "d \uE000e\uE001 f")).toBe(false);
+  });
+
+  test("a block the head reads and main misses is counted with its hits", () => {
+    expect(
+      snippetFence(
+        markdown,
+        [],
+        [block],
+        [{ Line: 6, Answer: rowOne.main }],
+        [{ Line: 6, Answer: rowOne.head }]
+      )
+    ).toEqual({ inClass: true, afterHtml: true, hits: 1, framing: 1, other: 0 });
+  });
+
+  test("a block both read, or a text whose facts one side lacks, is not in the class", () => {
+    expect(snippetFence(markdown, [block], [block], [], [])).toEqual({
+      inClass: false,
+      afterHtml: false,
+      hits: 0,
+      framing: 0,
+      other: 0,
+    });
+    expect(snippetFence(markdown, undefined, [block], [], [])).toBeUndefined();
+  });
+});
+
 describe("a counts-only report", () => {
   const scratch = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "engine-parity-test."));
   const id = `comment:${WORDS[0]}-0001`;
@@ -328,6 +450,25 @@ describe("a counts-only report", () => {
   const quoteID = "comment:quote-0007";
   const quoteControlID = "comment:quote-0008";
   const replacementID = "comment:replacement-0009";
+  const listID = "comment:list-0010";
+  const proofID = "comment:proof-0011";
+  const fenceID = "comment:fence-0012";
+  const fenceMarkdown = "<!-- a note\n\n```--> closes it\n\n```\n`y-z` one two three\n```\n";
+  const fenceBlock = {
+    Start: fenceMarkdown.indexOf("```\n`y"),
+    End: fenceMarkdown.length,
+    Block: true,
+  };
+  const fenceTree = paragraph(text("note"));
+  const fenceRecord = (ranges: unknown[], answer: string) => ({
+    id: fenceID,
+    source,
+    reads: { parse: { tree: fenceTree } },
+    facts: {
+      code_ranges: { value: ranges },
+      snippet_fence_hits: { value: [{ Line: 6, Answer: answer }] },
+    },
+  });
   const source = "production:comment";
   const jsonl = (name: string, values: unknown[]) => {
     const path = join(scratch, name);
@@ -379,6 +520,49 @@ describe("a counts-only report", () => {
     source,
     reads: { display_latest: { tree: replacementTree } },
   };
+  // The eleventh text: main's guard refuses its whole-document read and its display answers;
+  // the head reads both.
+  const listTree = paragraph(text("t"));
+  const listReference = {
+    id: listID,
+    source,
+    reads: {
+      parse: {
+        refusal: {
+          classes: ["ErrSchema"],
+          message:
+            "schema: an empty list item followed by a blank line inside another list item, " +
+            "where goldmark ends the outer item and the browser editor does not",
+        },
+      },
+      display_latest: { tree: listTree },
+    },
+  };
+  const listCandidate = {
+    id: listID,
+    source,
+    reads: { parse: { tree: listTree }, display_latest: { tree: listTree } },
+  };
+  // The twelfth text: a written authored tag, inline HTML to pmdoc at both revisions and the mark
+  // to the base's engine.
+  const proofHtml = {
+    id: proofID,
+    source,
+    reads: {
+      parse: {
+        tree: paragraph(
+          html('<span data-proof="authored" data-by="human:a">'),
+          text("Zed"),
+          html("</span>")
+        ),
+      },
+    },
+  };
+  const proofMark = {
+    id: proofID,
+    source,
+    reads: { parse: { tree: paragraph(text("Zed", "proofAuthored")) } },
+  };
   const inputs = jsonl("inputs.jsonl", [
     { id, source, md: TEXT },
     { id: boundaryID, source, md: "x\u0085**!Zed** y" },
@@ -389,6 +573,9 @@ describe("a counts-only report", () => {
     { id: quoteID, source, md: "> <https://x.y/a>\n>\n" },
     { id: quoteControlID, source, md: "> <https://x.y/a>\n" },
     { id: replacementID, source, md: "Intro.\n\n<br>\n" },
+    { id: listID, source, md: "- t\n\n  -\n\n  para\n" },
+    { id: proofID, source, md: '<span data-proof="authored" data-by="human:a">Zed</span>\n' },
+    { id: fenceID, source, md: fenceMarkdown },
   ]);
   const reference = jsonl("base.jsonl", [
     {
@@ -410,6 +597,9 @@ describe("a counts-only report", () => {
     htmlRecord(plainID, PLAIN_HTML),
     ...autolinkRecords,
     replacementRecord,
+    listReference,
+    proofHtml,
+    fenceRecord([], "`\uE000y\uE001-z` one two three"),
   ]);
   const candidate = jsonl("head.jsonl", [
     {
@@ -438,6 +628,9 @@ describe("a counts-only report", () => {
     htmlRecord(plainID, PLAIN_HTML),
     ...autolinkRecords,
     replacementRecord,
+    listCandidate,
+    proofHtml,
+    fenceRecord([fenceBlock], "```\n`\uE000y\uE001-z` one two three"),
   ]);
   const browser = jsonl("browser.jsonl", [
     { id, source, reads: { parse: { tree: paragraph(text(TEXT)) } } },
@@ -446,6 +639,9 @@ describe("a counts-only report", () => {
     htmlRecord(plainID, PLAIN_HTML_KEPT),
     ...autolinkRecords,
     replacementRecord,
+    { id: listID, source, reads: { parse: { tree: listTree } } },
+    proofMark,
+    { id: fenceID, source, reads: { parse: { tree: fenceTree } } },
   ]);
   const replacementReference = jsonl("replacement-reference.jsonl", [
     { id: "html-replacement", edit: { refusal: { types: ["*docs.ErrInvalidOp"], field: "with" } } },
@@ -490,7 +686,17 @@ describe("a counts-only report", () => {
 
   test("it prints no word of the texts, no id and no message", () => {
     for (const word of WORDS) expect(output.toLowerCase()).not.toContain(word.toLowerCase());
-    for (const inputID of [id, boundaryID, markerID, plainID, breakID, quoteID]) {
+    for (const inputID of [
+      id,
+      boundaryID,
+      markerID,
+      plainID,
+      breakID,
+      quoteID,
+      listID,
+      proofID,
+      fenceID,
+    ]) {
       expect(output).not.toContain(inputID);
     }
     expect(output).not.toContain("span");
@@ -544,5 +750,36 @@ describe("a counts-only report", () => {
     expect(lines).toContain("html-tag-alone-paragraph: document-edit replacement consequence");
     expect(lines).toContain("production:comment\trefusal-to-stored-paragraph\t1");
     expect(lines.filter((line) => line.endsWith("\trefusal-to-stored-paragraph\t2"))).toEqual([]);
+  });
+
+  test("it counts the list-spacing texts with each field's answer at main and the head", () => {
+    expect(
+      rowUnder(
+        "empty-item-blank-line-in-item: an empty list item followed by a blank line inside " +
+          "another list item"
+      )
+    ).toBe("production:comment\t1");
+    expect(lines).toContain("production:comment\tread:parse\trefuses the shape\tanswers\t1");
+    expect(lines).toContain(
+      "production:comment\tread:display_latest\tfalls back block by block\tanswers\t1"
+    );
+  });
+
+  test("it counts the written data-proof tag and its caller outcomes", () => {
+    expect(
+      rowUnder(
+        "data-proof-literal: literal data-proof authored, flagged or approved tags in stored text"
+      )
+    ).toBe("production:comment\t1\t1\t0\t0\t0\t1\t0\t0");
+    expect(lines).toContain("production:comment\tread:parse\tequal\t1");
+  });
+
+  test("it counts the code block main's code reader misses and its differing snippets", () => {
+    expect(
+      rowUnder(
+        "code-block-after-html-block: a code block the head's code reader reads and main's " +
+          "misses, and its search snippets"
+      )
+    ).toBe("production:comment\t1\t1\t1\t1\t1\t0\t0\t0");
   });
 });
