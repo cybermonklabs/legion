@@ -16,7 +16,15 @@
  * markdown. Short table rows' padding cells are weighed on the service's own table-padding budget.
  */
 
-import type { SyntaxNode } from "./engine-host.js";
+interface ElementNode<Node> {
+  readonly type: string;
+  readonly children?: readonly Node[];
+}
+
+interface ElementPlace {
+  readonly from: number;
+  readonly to: number;
+}
 
 /** One read's share of its write's budget: how many elements it may make, how many bytes the
  *  markdown opens with that the server wrote (which make none), the write's whole element limit,
@@ -56,7 +64,7 @@ const BLOCKS: Record<string, true> = {
 };
 
 /** How many blocks the tree makes of `node` that the syntax tree holds no node for. */
-function impliedBlocks(node: SyntaxNode): number {
+function impliedBlocks(node: ElementNode<{ readonly type: string }>): number {
   const children = node.children ?? [];
   switch (node.type) {
     case "listItem":
@@ -130,7 +138,7 @@ function textWeight(bytes: Uint8Array, from: number, to: number, left: number): 
     weight += amount;
     if (at < 0 && weight > left) at = place;
   };
-  for (let index = from; index < to; index++) {
+  for (let index = from; index < to && at < 0; index++) {
     const byte = bytes[index] ?? 0;
     switch (byte) {
       case 0x5c: // backslash
@@ -152,7 +160,7 @@ function textWeight(bytes: Uint8Array, from: number, to: number, left: number): 
       case 0x5f: // _
       case 0x7e: // ~
         add(INLINE, index);
-        while (index + 1 < to && bytes[index + 1] === byte) index++;
+        while (at < 0 && index + 1 < to && bytes[index + 1] === byte) index++;
         break;
       case 0x5b: // [
       case 0x5d: // ]
@@ -172,15 +180,21 @@ function textWeight(bytes: Uint8Array, from: number, to: number, left: number): 
 }
 
 /** What `node` weighs on its own, not counting its children, with `left` of the budget left. */
-function nodeWeight(node: SyntaxNode, bytes: Uint8Array, left: number): Weight {
+function nodeWeight(
+  node: ElementNode<{ readonly type: string }>,
+  bytes: Uint8Array,
+  left: number,
+  from: number,
+  to: number
+): Weight {
   const alone = (weight: number): Weight => ({ weight, at: -1 });
   if (node.type === "root" || node.type === "yaml") return alone(0);
   if (node.type === "tableCell") return alone(TABLE_CELL);
   if (BLOCKS[node.type] === true) return alone(BLOCK + IMPLIED_BLOCK * impliedBlocks(node));
   switch (node.type) {
     case "text": {
-      if (node.from < 0) return alone(INLINE);
-      const text = textWeight(bytes, node.from, node.to, left - INLINE);
+      if (from < 0) return alone(INLINE);
+      const text = textWeight(bytes, from, to, left - INLINE);
       return { weight: INLINE + text.weight, at: text.at };
     }
     case "break":
@@ -209,24 +223,25 @@ export interface ElementCount {
 }
 
 /**
- * Weighs `root`, a read's syntax tree over the markdown whose UTF-8 bytes are `bytes`, node by node
- * in document order, a node ahead of its children, against `budget`. It stops where the weight
- * passes the budget.
+ * Weighs the parsed tree before a syntax copy is needed. `place` converts only the visited nodes'
+ * positions to UTF-8, so a refusal copies neither the tree nor its unvisited source facts.
  */
-export function countElements(
-  root: SyntaxNode,
+export function countElements<Node extends ElementNode<Node>>(
+  root: Node,
   bytes: Uint8Array,
-  budget: ElementBudget
+  budget: ElementBudget,
+  place: (node: Node) => ElementPlace
 ): ElementCount {
   let weight = 0;
   let passedAt = -1;
-  const visit = (node: SyntaxNode): void => {
+  const visit = (node: Node): void => {
     if (passedAt >= 0 || node.type === "yaml") return;
-    if (node.from < 0 || node.from >= budget.server) {
-      const own = nodeWeight(node, bytes, budget.remaining - weight);
+    const { from, to } = place(node);
+    if (from < 0 || from >= budget.server) {
+      const own = nodeWeight(node, bytes, budget.remaining - weight, from, to);
       weight += own.weight;
       if (weight > budget.remaining) {
-        passedAt = own.at >= 0 ? own.at : Math.max(node.from, 0);
+        passedAt = own.at >= 0 ? own.at : Math.max(from, 0);
         return;
       }
     }
