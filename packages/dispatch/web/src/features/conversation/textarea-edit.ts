@@ -151,23 +151,15 @@ export function takeHostEdits(
  * row's document editor, which puts its caret back in the row's block (`issue-page/node-caret.ts`,
  * `StagedDocument.tsx`). WebKit reports a box's own native edit as such a move, and the answer
  * took the focus from a box drawn there, so a box inside the mark takes its host's write instead
- * (`replaceInTextarea`), as at `main`.
+ * (`replaceInTextarea`), as at `main`. A list key's edit was the browser's own at `main`, and
+ * stays so there (`replaceNatively`).
  */
 export const HOST_WRITES_ATTRIBUTE = "data-host-writes";
 
 /**
  * Replaces `[start, end)` of `field`'s text with `text` as a native edit of the browser's
- * (`insertText`), as the browser makes a paste: it fires `input`, and the box's own undo history
- * records it as one step, apart from the typing before it and after it (`textarea-history.ts`).
- * The caret lands after `text`, or the edit settles at `settled`, in its direction, where the
- * caller names that selection: the history records it as the one the edit's redo puts back
- * (`nativeEditOf`). WebKit also fires `beforeinput`; Chromium and Firefox do not fire it for
- * this command. A box inside `HOST_WRITES_ATTRIBUTE` takes no native edit.
- *
- * `insertText` holds what it writes to the box's `maxLength` and cuts the rest, where the host's
- * own write is held to no bound: a pick can take a decline note past it, and the dialog refuses
- * the note then (`DeclineControl.test.tsx`). So the bound is lifted for the one command and put
- * back, and the edit writes what the host's write did.
+ * (`replaceNatively`), except in a box inside `HOST_WRITES_ATTRIBUTE`, which takes no native edit
+ * from here: its caller makes its host's write.
  */
 export function replaceInTextarea(
   field: HTMLTextAreaElement,
@@ -177,14 +169,34 @@ export function replaceInTextarea(
   settled?: TextRange
 ): TextareaEdit {
   if (refusesTyping(field)) return "refused";
+  if (field.closest(`[${HOST_WRITES_ATTRIBUTE}]`) !== null) return "unavailable";
+  return replaceNatively(field, start, end, text, settled);
+}
+
+/**
+ * Replaces `[start, end)` of `field`'s text with `text` as a native edit of the browser's
+ * (`insertText`), as the browser makes a paste: it fires `input`, and the box's own undo history
+ * records it as one step, apart from the typing before it and after it (`textarea-history.ts`).
+ * The caret lands after `text`, or the edit settles at `settled`, in its direction, where the
+ * caller names that selection: the history records it as the one the edit's redo puts back
+ * (`nativeEditOf`). WebKit also fires `beforeinput`; Chromium and Firefox do not fire it for
+ * this command.
+ *
+ * `insertText` holds what it writes to the box's `maxLength` and cuts the rest, where the host's
+ * own write is held to no bound: a pick can take a decline note past it, and the dialog refuses
+ * the note then (`DeclineControl.test.tsx`). So the bound is lifted for the one command and put
+ * back, and the edit writes what the host's write did.
+ */
+export function replaceNatively(
+  field: HTMLTextAreaElement,
+  start: number,
+  end: number,
+  text: string,
+  settled?: TextRange
+): TextareaEdit {
+  if (refusesTyping(field)) return "refused";
   const owner = field.ownerDocument;
-  if (
-    !field.isConnected ||
-    typeof owner.execCommand !== "function" ||
-    field.closest(`[${HOST_WRITES_ATTRIBUTE}]`) !== null
-  ) {
-    return "unavailable";
-  }
+  if (!field.isConnected || typeof owner.execCommand !== "function") return "unavailable";
   // The selection the edit finds, read before the focus or the stretch it writes moves it: what
   // the edit's undo puts back.
   const found = selectionOf(field);

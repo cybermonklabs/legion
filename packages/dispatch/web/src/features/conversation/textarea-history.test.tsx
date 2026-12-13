@@ -4,7 +4,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { writeTriggerPick } from "../agent-view/ReferenceTriggers";
-import { appendToDraft, replaceInTextarea } from "./textarea-edit";
+import { appendToDraft, HOST_WRITES_ATTRIBUTE, replaceInTextarea } from "./textarea-edit";
 import {
   announce,
   box,
@@ -816,6 +816,30 @@ for (const direction of ["forward", "none", "backward"] as const) {
     });
   });
 }
+
+// A box inside a row's document editor takes its host's write for the edits it makes itself, but
+// a list key's edit stays the browser's own there, as at `main`: without it the key goes on to
+// the browser's Tab and the focus leaves the box. The row gives the page the browser's
+// `insertText` command.
+test("a list Tab in a box whose page takes the host's write is still the browser's own edit and one undo step", async () => {
+  await withInsertText(async () => {
+    const user = userEvent.setup();
+    render(
+      <div {...{ [HOST_WRITES_ATTRIBUTE]: "" }}>
+        <ListDraft initial={"- one\n- two"} />
+      </div>
+    );
+    const field = box();
+    await user.click(field);
+    field.setSelectionRange(11, 11);
+    await user.keyboard("{Tab}");
+    expect([field.value, ...selection(field)]).toEqual(["- one\n  - two", 13, 13]);
+    expect(field).toHaveFocus();
+
+    await user.keyboard(UNDO);
+    expect([field.value, ...selection(field)]).toEqual(["- one\n- two", 11, 11]);
+  });
+});
 
 // assistant-ui writes a live composer's pick by its own write of the composer's text, which
 // leaves the caret at the end of the box; the pick's native edit leaves it there too, though text

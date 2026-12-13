@@ -5,7 +5,7 @@ import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { moveTheBox } from "../doc/readers-place";
-import { refusesTyping, replaceInTextarea, selectionOf } from "./textarea-edit";
+import { refusesTyping, replaceNatively, selectionOf } from "./textarea-edit";
 
 boundBlockNesting();
 
@@ -266,7 +266,8 @@ export function listTabEdit(text: string, caret: number, outdent: boolean) {
 
 /** Runs after reference-picker keys. The native edit reaches the box's history as one step and
  *  leaves the reader's selection carried through the edit, in its direction: the step's undo puts
- *  back the selection the key found, and its redo the carried one. */
+ *  back the selection the key found, and its redo the carried one. It is the browser's own edit
+ *  in every box, one in a row's document editor too, as at `main` (`replaceNatively`). */
 export function textareaListKey(
   event: KeyboardEvent | ReactKeyboardEvent<HTMLTextAreaElement>,
   field: HTMLTextAreaElement
@@ -285,7 +286,7 @@ export function textareaListKey(
   const edit = listTabEdit(field.value, field.selectionStart, event.shiftKey);
   if (edit === undefined) return false;
   const { scrollTop } = field;
-  // replaceInTextarea lifts maxLength, so refuse a Tab that would exceed the box's limit.
+  // replaceNatively lifts maxLength, so refuse a Tab that would exceed the box's limit.
   const maxLength = field.maxLength;
   if (
     (edit.start === edit.end && edit.replacement === "") ||
@@ -300,7 +301,7 @@ export function textareaListKey(
   // Where no edit is made, the box keeps the selection it had.
   const at = selectionOf(field);
   const settled = { ...at, end: edit.map(at.end), start: edit.map(at.start) };
-  if (replaceInTextarea(field, edit.start, edit.end, edit.replacement, settled) !== "made") {
+  if (replaceNatively(field, edit.start, edit.end, edit.replacement, settled) !== "made") {
     return false;
   }
   moveTheBox(field, scrollTop - field.scrollTop);
