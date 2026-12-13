@@ -18,7 +18,7 @@ SERVICES = {
         env = {
             "BROKER_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server",
             "DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server",
-            "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server",
+            "LEGION_TEST_PG_DSN": "postgres://postgres:ci@127.0.0.1:5432/postgres?sslmode=disable",
         },
         data = [],
     ),
