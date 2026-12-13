@@ -114,6 +114,11 @@ func typeScope(fact Fact) treelock.Scope {
 			// An agent's message and a followed topic are read and written by their session
 			// (workflow's wake): the tree of the claim that holds it, or no tree where none does.
 			return treelock.ForSessions(f.Session)
+		case ListenerWakeReady:
+			// The listener's ready report writes only the project's listener_reports row, which
+			// takes no barrier to read and keeps itself by its greatest() upsert (record's open
+			// class): no tree.
+			return treelock.None()
 		}
 		return treelock.Exclusive()
 	case CatchUpApplied:

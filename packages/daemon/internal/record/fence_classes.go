@@ -96,7 +96,6 @@ var FenceClasses = map[string]FenceClass{
 	"design_changes":            {Kind: "exclusive"},
 	"design_history_unread":     {Kind: "exclusive"},
 	"design_gate_verdict_boots": {Kind: "exclusive"},
-	"listener_reports":          {Kind: "exclusive"},
 
 	"processed_events":   {Kind: "open"},
 	"dispatch_issues":    {Kind: "open"},
@@ -106,4 +105,8 @@ var FenceClasses = map[string]FenceClass{
 	"admission_rank":     {Kind: "open"},
 	"schema_version":     {Kind: "open"},
 	"consumer_positions": {Kind: "open"},
+	// The project's last ready report of the Envoy listener: its one reader takes no barrier, and
+	// each write keeps the row by its greatest() upsert whatever the order of two reports, so a
+	// ready report writes it under no tree (store's 20261213092936_tree_locks).
+	"listener_reports": {Kind: "open"},
 }

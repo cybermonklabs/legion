@@ -41,6 +41,12 @@
 -- A row of an unrecorded issue, whose tree the fence finds none of, passes where the transaction
 -- holds that issue's key.
 --
+-- listener_reports leaves the fence (record's open class): its row is the project's last ready
+-- report of the Envoy listener, which its one reader (store's ListenerReadyAt) reads in a
+-- transaction of its own that takes no barrier, and which each write keeps by its greatest()
+-- upsert whatever the order of two reports. So a listener's ready report, which writes that row
+-- alone, runs with no tree (intake.ScopeOf) instead of exclusive.
+--
 -- Dropping and creating a function reads no row of any table. The way back recreates C3's
 -- legion_take_trees and C1's legion_take_exclusive, and 20261212140121_tree_fence's
 -- legion_tree_fence, whose triggers keep calling it. Stop the daemons before it.
@@ -110,6 +116,7 @@
 -- end $$;
 -- drop trigger production_checks_tree_fence on production_checks;
 -- create trigger production_checks_tree_fence after insert or update or delete on production_checks for each row execute function legion_tree_fence('tree', 'tree');
+-- create trigger listener_reports_tree_fence after insert or update or delete on listener_reports for each row execute function legion_tree_fence('exclusive');
 -- delete from schema_version where version = 20261213092936;
 -- commit;
 drop function legion_take_trees(text, text[], text[], text[], text[], int[], text[], text[], text[]);
@@ -260,3 +267,6 @@ end $$;
 -- move leaves it stale, so the fence reads the row's issue instead (record's FenceClasses).
 drop trigger production_checks_tree_fence on production_checks;
 create trigger production_checks_tree_fence after insert or update or delete on production_checks for each row execute function legion_tree_fence('issue', 'issue');
+
+-- listener_reports keeps itself by its greatest() upsert and is read with no barrier (the header).
+drop trigger listener_reports_tree_fence on listener_reports;
