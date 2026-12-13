@@ -855,7 +855,7 @@ scenario_mode() {
 	# `<name>=<properties>`; properties is then their union (group_properties).
 	local -a groups=()
 	case "$mode" in
-	maintenance) check=c-maintenance-prerequisite; test=TestAuditRuntimeMaintenancePrerequisite; properties=migration-history,serving-boot-skips-concurrent,failed-concurrent-unrecorded,old-boot-during-index,old-boot-lock-observations,invalid-index-retry,work-pool-capacity-auth,work-pool-token-redial,migration-runner-exclusion,migration-runner-idle,migration-runner-backend-disposal,test-page-bound-ordinary-refused,test-page-bound-cluster-refused,test-page-bound-store-refused ;;
+	maintenance) check=c-maintenance-prerequisite; test=TestAuditRuntimeMaintenancePrerequisite; properties=migration-history,serving-boot-skips-concurrent,failed-concurrent-unrecorded,old-boot-during-index,old-boot-lock-observations,invalid-index-retry,work-pool-capacity-auth,work-pool-token-redial,migration-runner-exclusion,migration-runner-idle,migration-runner-backend-disposal,closed-set-boot-lock,closed-set-recheck,closed-set-builder-exclusion,old-boot-progress-unrelated-build,test-page-bound-ordinary-refused,test-page-bound-cluster-refused,test-page-bound-store-refused ;;
 	locks) check=c-ci-multiprocess; test=TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass; properties=cross-release-lock-exclusion,advisory-try-hold-bounded ;;
 	schema) check=c-ci-multiprocess-schema; test=TestTheMergeBaseBrokerServesOnTheHeadSchema; properties=merge-base-serves-head-schema ;;
 	judged) check=c-judged-type; test=TestAuditRuntimeJudged; properties=judged-consumers,judged-applied-types ;;

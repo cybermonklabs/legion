@@ -614,16 +614,25 @@ func judgeObservation(e *auditEvidence, property auditProperty, caseName, expect
 // route, its login and enrollment included, within one 300-second bound of that start. At the end
 // the index is valid, its version applied, migrate exited 0 and the old broker still serves. Every
 // outcome a mutant can cause is an observation, so the scenario completes.
-func runLongConcurrentBuild(t *testing.T, binary, oldBroker string, oldIdentity map[string]any, e *auditEvidence, selected map[string]bool) {
+func runLongConcurrentBuild(t *testing.T, binary, oldBroker string, oldIdentity map[string]any, prior *mixedPredecessor, e *auditEvidence, selected map[string]bool) {
 	t.Helper()
 	const app = "maintenance-long-runner"
 	dsn, f, db := prepareMaintenance(t, binary)
 	ctx := testwait.Context(t)
 	monitor := connectToBroker(t, dsn)
 	own := []int32{int32(db.PgConn().PID()), int32(monitor.PgConn().PID())}
+	var compatibilityConn *pgx.Conn
+	if selected["old-boot-progress-unrelated-build"] {
+		compatibilityConn = connectToBroker(t, dsn)
+		own = append(own, int32(compatibilityConn.PgConn().PID()))
+	}
 	awaitOnlyOwnBackends(t, db, own)
 	r := raceResult{oldIdentity: oldIdentity, deadlocksBefore: databaseDeadlocks(t, db)}
 	m := startRaceMonitor(t, monitor, app, own)
+	var compatibility *unrelatedMonitor
+	if compatibilityConn != nil {
+		compatibility = startUnrelatedMonitor(t, compatibilityConn, app, m.exited)
+	}
 	a := startExplicitRunner(t, binary, dsn, app)
 	m.follow(a.Exited)
 	r.scanned = testwait.Until(t, "the builder's scan phase or its exit", func() (bool, bool) {
@@ -641,7 +650,7 @@ func runLongConcurrentBuild(t *testing.T, binary, oldBroker string, oldIdentity 
 	})
 	var old *brokerProcess
 	var login *launcher
-	if r.scanned {
+	if r.scanned && oldBroker != "" {
 		f.binary = oldBroker
 		started := time.Now()
 		old = startBroker(t, brokerOptions{Binary: oldBroker, NoWaitForListening: true, Env: append(f.baseEnv(dsn, "http://127.0.0.1:0"), f.signInEnv()...)})
@@ -663,9 +672,26 @@ func runLongConcurrentBuild(t *testing.T, binary, oldBroker string, oldIdentity 
 		cancel()
 		r.servedWithinBound = !r.authenticatedAt.IsZero() && r.authenticatedAt.Before(started.Add(oldBootBound))
 	}
+	var priorBoot unrelatedBoot
+	if r.scanned && prior != nil && selected["old-boot-progress-unrelated-build"] {
+		priorBoot = bootPredecessorDuringUnrelatedBuild(t, *prior, dsn, f, db, m.scanPID, login)
+	}
 	r.locks = testwait.Receive(t, "the lock monitor to reach the version record or the builder's exit", m.done)
 	r.migrateExit = runnerExit(t, a, "its concurrent build")
 	_, r.finalValid, r.finalRecords = readProbeIndex(t, db)
+	var compatibilityLocks unrelatedLocks
+	if compatibility != nil {
+		compatibilityLocks = testwait.Receive(t, "the mixed-key monitor to cover the unrelated statement's end", compatibility.done)
+	}
+	if priorBoot.process != nil {
+		priorBoot.after = oldRoutesAfterBuild(t, f, priorBoot.process, priorBoot.login)
+		select {
+		case <-priorBoot.process.Exited:
+		default:
+			priorBoot.process.Terminate(t)
+		}
+		priorBoot.process.WaitExit(t, "SIGTERM after the unrelated-build witness")
+	}
 	if old != nil {
 		r.after = oldRoutesAfterBuild(t, f, old, login)
 		select {
@@ -686,6 +712,15 @@ func runLongConcurrentBuild(t *testing.T, binary, oldBroker string, oldIdentity 
 	if selected["old-boot-lock-observations"] {
 		failed, unknown := r.lockCauses()
 		judgeObservation(e, "old-boot-lock-observations", "long-concurrent-build", "samples at most 100 ms apart from the builder's start to the concurrent statement's end, at its version record or by an error, a deadlock or its backend's end; during the concurrent statement the builder holds the migration-runner class and no 8330001, and no old-boot backend waits on 8330001; pg_stat_database.deadlocks unchanged; no 40P01; a 55P03 only as a logged, retried version-table step with a later successful attempt", failed, unknown, r.fields())
+	}
+	if selected["old-boot-progress-unrelated-build"] {
+		failed, unknown := compatibilityLocks.causes(r, priorBoot)
+		observed := r.fields()
+		observed["predecessor"], observed["mixed_key_locks"] = prior.identity, compatibilityLocks
+		observed["predecessor_health_seconds"], observed["predecessor_authenticated_seconds"] = priorBoot.healthSeconds, priorBoot.authenticatedSeconds
+		observed["predecessor_served_within_300s"], observed["predecessor_at_health"] = priorBoot.servedWithinBound, priorBoot.progress
+		observed["predecessor_during_build"], observed["predecessor_after_build"] = priorBoot.during, priorBoot.after
+		judgeObservation(e, "old-boot-progress-unrelated-build", "long-concurrent-build", "the actual #9293 predecessor serves health 200 and an authenticated route within its unchanged 300-second bound while the timestamped fixture build stays active beyond 300 s; the explicit runner holds MigrationRunner but no 8330002 or 8330001 during that unrelated build; any predecessor retries are completed idle statements with no retained transaction, snapshot or advisory waiter", failed, unknown, observed)
 	}
 }
 

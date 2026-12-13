@@ -1223,10 +1223,9 @@ ignores Dispatch's `sign_in_required` and tells such a session that its writes a
 they succeed.
 An entry whose fixed session is `legion-daemon:<its own project>` is a Legion daemon's own, for
 example `system:serviceaccount:example-ns:example-daemon=EXAMPLE=ada@example.com=legion-daemon:EXAMPLE`.
-The token of such an entry holds the OAuth scope `legion-status` alone, which Dispatch reads
-(`DISPATCH_LEGION_STATUS_SCOPE`): where that setting is on, a write of a Legion issue's status
-needs it or the `person` scope, but for a status write of the architect of an issue above,
-which writes with its own broker token. The broker reads the session the entry fixes, letter case
+The token of such an entry holds the OAuth scope `legion-status` alone, which Dispatch reads as
+the proof of the daemon's own token for its step records, its plans and its role-holder
+publications. The broker reads the session the entry fixes, letter case
 included, and never a session a request names. No other token the exchange mints holds
 `legion-status`, whatever session it carries, and a request that names that scope is refused
 `invalid_scope` under every entry.
@@ -1848,6 +1847,26 @@ migrations; `versions` and `audit-export verify` write nothing. Run `end-session
 `revoke-dispatch-signins` with the image that serves now, and `versions` with the image you mean
 to roll out.
 
+Run `envoy-broker migrate` with the image you mean to roll out before serving a release with a
+timestamped concurrent-index migration.
+Serving boot leaves that file and every later pending file for this command; it never builds a
+timestamped concurrent index.
+The closed numbered concurrent files `0061_person_signin_tokens.up.sql` and
+`0062_person_signin_credentials.up.sql` are the exception: an unmigrated serving boot builds
+them before continuing to later transactional files.
+The migrate step records them first when they are pending, so serving pods need not build them.
+These two indexes provide the sign-in revoke lookups; do not omit the migration-before-rollout
+step for timestamped concurrent migrations or assume serving boot completes those migrations.
+The canonical advisory registry preserves ten deployed classes.
+Explicit migrate takes `MigrationRunner()` for the whole command, then takes `MixedMigration()`
+(`8330002`) only through each `0061`/`0062` check, build and version record.
+It releases that compatibility key before unrelated work; serving boot uses only that key for
+those two files and rechecks their recorded state after acquiring it.
+Both paths retry the key while idle, with no transaction, snapshot or advisory waiter, and no
+`8330001` transaction lock survives a poll or a build.
+PostgreSQL must acknowledge each unlock before the connection is reset; an uncertain acquisition
+or unlock discards the backend.
+
 ### A broker that signs nobody in
 
 A deployment whose way of signing people in is not settled yet runs the broker with
@@ -1964,7 +1983,7 @@ to start while the removed `BROKER_DATABASE_PASSWORD` is set or the URL names it
 
 | Dependency | What the broker needs from it |
 | --- | --- |
-| Postgres | A database the broker owns (`BROKER_DATABASE_URL`). At startup the broker applies its pending migrations in version order, but stops at the first pending file marked `-- pgmigrate:non-transactional`, a concurrent index build: it logs `broker: pending migrations require envoy-broker migrate` naming that file, and leaves it and every later file pending. `envoy-broker migrate` ([Running a subcommand](#running-a-subcommand)) applies every pending migration, the concurrent builds included, so run it before you roll out a release that brings such a file. The audit indexes `20261206180445` to `20261206180447` are such builds, so a start leaves them, and `20261206230535` after them, to `migrate`. Migrations only move forward, so never run an older broker against a database a newer one has migrated. Each serving process has its listener connection, held for as long as it runs to hear what the other processes reread, plus a work pool of up to four connections and, when the NATS auth service runs with `BROKER_NATS_HOLD_READ=true`, the hold read's pool. All are outside `pool_max_conns` ([Running more than one pod](#running-more-than-one-pod) gives the count). On Amazon RDS it can sign in by IAM token instead of a password ([Signing in to RDS by IAM token](#signing-in-to-rds-by-iam-token)). |
+| Postgres | A database the broker owns (`BROKER_DATABASE_URL`). At startup the broker applies pending transactional migrations and builds only the closed numbered concurrent files `0061` and `0062`, under the registry's `MixedMigration()` key. At the first pending timestamped file marked `-- pgmigrate:non-transactional`, it logs `broker: pending migrations require envoy-broker migrate` naming that file and leaves it and every later file pending. `envoy-broker migrate` ([Running a subcommand](#running-a-subcommand)) applies every pending migration, the concurrent builds included, so run it before rolling out a release with timestamped concurrent files. The audit indexes `20261206180445` to `20261206180447` are such builds, so a start leaves them, and `20261206230535` after them, to `migrate`. Migrations only move forward, so never run an older broker against a database a newer one has migrated. Each serving process has its listener connection, held for as long as it runs to hear what the other processes reread, plus a work pool of up to four connections and, when the NATS auth service runs with `BROKER_NATS_HOLD_READ=true`, the hold read's pool. All are outside `pool_max_conns` ([Running more than one pod](#running-more-than-one-pod) gives the count). On Amazon RDS it can sign in by IAM token instead of a password ([Signing in to RDS by IAM token](#signing-in-to-rds-by-iam-token)). |
 | Rolling back | Once any secret carries `type`, never roll the broker back past the first release that reads it, the first whose `GET /v1/settings` answers `secret_type_tag: true`: that release is the rollback floor. Every broker from legion-envoy-v16.0.0 to the release before the floor reads only the old `kind` tag, and serves a secret that carries `type` alone as a stored secret, releasing its stored GitHub App key or refresh token to every grant as its value. The `mint-service-account: type-secret` tag `agent-secrets secret` writes beside every type does not stop such a broker: only the brokers from legion-envoy-v13.19.0 to the release before v16.0.0 read it, and refuse the secret as `mint-target-malformed`, while every broker from v16.0.0 to the release before the floor ignores it and one older than legion-envoy-v13.19.0 reads no such tag. A rolling deploy to the floor leaves the same hole while a pod of an earlier release still serves, so write no type until every pod runs the floor or later. To go back past the floor anyway, first disable every type secret's versions. |
 | Rolling back past the project tags | Never roll back past the release that reads `dispatch-project` and `project-channels` while any secret carries either tag without its rollback guard ([Rolling back past the project tags](#rolling-back-past-the-project-tags)). |
 | The secret store | The agent secrets: every secret whose name starts with `BROKER_SECRETS_PREFIX`, carrying `owner` and `tier` (AWS tags, Secret Manager annotations, or the fields of a 1Password item's `cipher` section), encrypted with the agent-secrets key (on 1Password, the vault's own), and holding a current value. A `type` tag makes the broker mint a release from that value. [Concepts](/legion/broker/concepts/#owner-and-tier-who-may-have-which-secret) describes the tags, the name each secret is asked for by, and how often the broker rereads them. `BROKER_SECRETS_STORE` names which store, and the rows below say what each needs. |
