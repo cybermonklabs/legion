@@ -14,7 +14,12 @@ for (const { name, value, width, fence } of [
     const browser = await createHeadlessProof({ blockId: null });
     const doc: DocumentJSON = {
       type: "doc",
-      content: [{ type: "paragraph", content: [{ type: "text", text: value, marks: [{ type: "inlineCode" }] }] }],
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: value, marks: [{ type: "inlineCode" }] }],
+        },
+      ],
     };
     const answer = host.call({ op: "write", doc, inlineCodeFenceWidth: width });
     if (!("markdown" in answer)) throw new Error(JSON.stringify(answer));
@@ -22,9 +27,17 @@ for (const { name, value, width, fence } of [
     expect(written).toBe(`${fence}${value}${fence}\n`);
     const expected = browser.schema.nodeFromJSON(doc);
     expect(browser.parseMarkdown(written).toJSON()).toEqual(expected.toJSON());
-    const parsed = host.call({ op: "read", markdown: written, policy: {
-      softBreaks: "space", rawHtml: "refuse", typedBlocks: "none", mintIds: false,
-    }, syntax: true });
+    const parsed = host.call({
+      op: "read",
+      markdown: written,
+      policy: {
+        softBreaks: "space",
+        rawHtml: "refuse",
+        typedBlocks: "none",
+        mintIds: false,
+      },
+      syntax: true,
+    });
     if (!("doc" in parsed)) throw new Error(JSON.stringify(parsed));
     expect(parsed.doc).toEqual(expected.toJSON());
     const span = parsed.syntax?.children?.[0]?.children?.[0];

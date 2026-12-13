@@ -270,8 +270,8 @@ type SyntaxFacts struct {
 	Directive  *DirectiveFacts  `json:"directive,omitempty"`
 	Label      *SyntaxSpan      `json:"label,omitempty"`
 	// Escapes is each character escape's backslash, recorded on the root by the tokenizer.
-	Escapes      []int              `json:"escapes,omitempty"`
-	InlineSource []InlineSourceFact `json:"inlineSource,omitempty"`
+	Escapes               []int                       `json:"escapes,omitempty"`
+	InlineSource          []InlineSourceFact          `json:"inlineSource,omitempty"`
 	ParagraphContinuation *ParagraphContinuationFacts `json:"paragraphContinuation,omitempty"`
 	// CellDelimiters is where each `|` of a table row's line stands that the parser reads as a
 	// delimiter of the row's cells, in order: the header row's and each body row's, none for a row

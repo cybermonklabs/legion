@@ -312,11 +312,11 @@ type readRequest struct {
 }
 
 type writeRequest struct {
-	Op      string          `json:"op"`
-	Doc     json.RawMessage `json:"doc"`
-	Ceiling int             `json:"ceiling,omitempty"`
-	Cap     int             `json:"cap,omitempty"`
-	InlineCodeFenceWidth int `json:"inlineCodeFenceWidth,omitempty"`
+	Op                   string          `json:"op"`
+	Doc                  json.RawMessage `json:"doc"`
+	Ceiling              int             `json:"ceiling,omitempty"`
+	Cap                  int             `json:"cap,omitempty"`
+	InlineCodeFenceWidth int             `json:"inlineCodeFenceWidth,omitempty"`
 }
 
 // Reformatting an already encoded document through json.Marshal allocates several times its

@@ -671,7 +671,10 @@ export function remarkSyntaxFacts(this: Processor): void {
         if (inlineSource !== undefined && inlineSource.length > 0) {
           record(tree, { inlineSource });
         }
-        if (paragraphContinuation !== undefined && paragraphContinuation.end === tree.position?.end.offset) {
+        if (
+          paragraphContinuation !== undefined &&
+          paragraphContinuation.end === tree.position?.end.offset
+        ) {
           record(tree, { paragraphContinuation });
         }
       },
