@@ -18,6 +18,7 @@ package mdengine
 import (
 	"encoding/json"
 	"errors"
+	"sort"
 	"time"
 )
 
@@ -258,9 +259,8 @@ type SyntaxNode struct {
 // of columns: Resource on a link or a picture written with an address, Fence and FenceLines on a
 // fenced code block, CodeSpan on a code span, Marker on a list item, Directive on a container
 // directive, Label on a footnote definition and a footnote reference (its `[^label]`),
-// CellDelimiters on a table row, ContentStarts on a block quote, a list and a footnote definition,
-// ContentColumns beside them and beside a container directive's own starts, ValueStarts and
-// ValueLeads on a code block and a code span, and QuotePrefixes on the root.
+// CellDelimiters on a table row, ContentRuns on containers, ValueStarts and ValueLeads on a code
+// block and a code span, and QuotePrefixes on the root.
 type SyntaxFacts struct {
 	Resource   *ResourceFacts   `json:"resource,omitempty"`
 	Fence      *FenceFacts      `json:"fence,omitempty"`
@@ -276,25 +276,65 @@ type SyntaxFacts struct {
 	// delimiter of the row's cells, in order: the header row's and each body row's, none for a row
 	// whose line holds no such `|`. The row's own place is the node's From and To.
 	CellDelimiters []int `json:"cellDelimiters,omitempty"`
-	// ContentStarts is where each line a block quote, a list or a footnote definition goes on to
-	// starts its content past the container's own prefix, in line order: on the line it opens on,
-	// past a quote's `>` and its space, an item's marker and the spaces its content column counts,
-	// or a definition's label; on each later line, past the `>` or the indentation the container's
-	// continuation takes off, and at the line's start for a blank line that takes none. A lazy line
-	// records none (packages/proof-editor/src/container-content-starts.ts).
-	ContentStarts []int `json:"contentStarts,omitempty"`
-	// ContentColumns is the column the run of spaces and tabs at each content start reaches,
-	// counted from 0 on its line by the parser's preprocessed codes, a tab split into its tab
-	// code and virtual spaces. Its order is ContentStarts', or Directive.ContentStarts' on a
-	// directive. It is a column count, not an offset.
-	ContentColumns []int              `json:"contentColumns,omitempty"`
-	QuotePrefixes  []QuotePrefixFacts `json:"quotePrefixes,omitempty"`
+	// The bundle and its Go reader ship together; no stored or deployed client reads these runs.
+	// Keeping them compressed avoids repeating one start and column per blank line per ancestor.
+	ContentRuns   ContentRuns        `json:"contentRuns,omitempty"`
+	QuotePrefixes []QuotePrefixFacts `json:"quotePrefixes,omitempty"`
 	// ValueStarts is where each run of a code block's or a code span's characters that the parser
 	// reads as one token (a line of a code block's code past its indentation, a code span's
 	// characters up to a line ending or backticks) and that starts with spaces or tabs starts, in
 	// order, and ValueLeads how each starts, one for one.
 	ValueStarts []int            `json:"valueStarts,omitempty"`
 	ValueLeads  []ValueLeadFacts `json:"valueLeads,omitempty"`
+}
+
+// ContentRun is [start, count, step, column]: count line starts at start+i*step, each with column
+// as counted by micromark's preprocessed codes, not as an offset.
+type ContentRun [4]int
+
+type ContentRuns []ContentRun
+
+func (runs ContentRuns) AtOrAfter(offset int) (start, column int, found bool) {
+	index := sort.Search(len(runs), func(index int) bool {
+		run := runs[index]
+		return run[0]+(run[1]-1)*run[2] >= offset
+	})
+	if index == len(runs) {
+		return 0, 0, false
+	}
+	run := runs[index]
+	start = run[0]
+	if start < offset && run[2] > 0 {
+		start += ((offset-start-1)/run[2] + 1) * run[2]
+	}
+	return start, run[3], true
+}
+
+func (runs *ContentRuns) appendStart(start, column int) {
+	if len(*runs) > 0 {
+		last := &(*runs)[len(*runs)-1]
+		step := start - (last[0] + (last[1]-1)*last[2])
+		if last[3] == column && (last[1] == 1 || step == last[2]) {
+			last[1]++
+			last[2] = step
+			return
+		}
+	}
+	*runs = append(*runs, ContentRun{start, 1, 0, column})
+}
+
+func (runs *ContentRuns) movePlaces(move func(int) int) {
+	if len(*runs) == 0 {
+		return
+	}
+	mapped := make(ContentRuns, 0, len(*runs))
+	// MovePlaces accepts arbitrary callbacks; equal endpoint deltas do not imply an affine map.
+	for _, run := range *runs {
+		for index := range run[1] {
+			mapped.appendStart(move(run[0]+index*run[2]), run[3])
+		}
+	}
+	*runs = mapped
 }
 
 // ValueLeadFacts say how a run of a code block's or a code span's characters starts: Lead, the
@@ -375,15 +415,9 @@ type ListMarkerFacts struct {
 
 // DirectiveFacts place a container directive's fence lines, each from its first colon to the end
 // of its line's content: Opening, and Closing where a fence of its own closes the directive.
-// ContentStarts is where each line after the opening line that the directive goes on to (its
-// closing fence's not) starts past the directive's own indentation, in line order: the parser
-// takes as many columns off each such line as the opening line's indentation, and the line's
-// content starts there. The directive tokenizer records each such start as it continues the
-// directive (proof-editor's src/directive-container.ts).
 type DirectiveFacts struct {
-	Opening       SyntaxSpan  `json:"opening"`
-	Closing       *SyntaxSpan `json:"closing,omitempty"`
-	ContentStarts []int       `json:"contentStarts,omitempty"`
+	Opening SyntaxSpan  `json:"opening"`
+	Closing *SyntaxSpan `json:"closing,omitempty"`
 }
 
 // QuotePrefixFacts place one line's prefix of one block quote: Start at its `>`, MarkerEnd past
@@ -473,7 +507,6 @@ func (facts *SyntaxFacts) movePlaces(move func(int) int) {
 		if directive.Closing != nil {
 			span(directive.Closing)
 		}
-		each(directive.ContentStarts)
 	}
 	if facts.Label != nil {
 		span(facts.Label)
@@ -488,7 +521,7 @@ func (facts *SyntaxFacts) movePlaces(move func(int) int) {
 		}
 	}
 	each(facts.CellDelimiters)
-	each(facts.ContentStarts)
+	facts.ContentRuns.movePlaces(move)
 	for index := range facts.QuotePrefixes {
 		prefix := &facts.QuotePrefixes[index]
 		prefix.Start, prefix.MarkerEnd, prefix.End = move(prefix.Start), move(prefix.MarkerEnd), move(prefix.End)

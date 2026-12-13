@@ -17,6 +17,7 @@ import type { Node as ProseMirrorNode } from "@milkdown/prose/model";
 import { defaultHandlers, type Handle, type Info, type State } from "mdast-util-to-markdown";
 import { type AskBlock, readAskBlocks } from "./ask-block-reader.js";
 import type { BlockSchema } from "./block-schema.js";
+import { appendContentRun, type ContentRun } from "./container-content-starts.js";
 import { type DocumentJSON, documentFromJSON } from "./document-json.js";
 import { blockIdOf } from "./editor/schema/block-ids.js";
 import { countElements, type ElementBudget } from "./element-budget.js";
@@ -34,6 +35,7 @@ import type { MarkdownParsedSpec } from "./proof-schema.js";
 import { withoutCommentsMeasured } from "./raw-html.js";
 import { closeUnchecked, type ParserStackLike, readRefusal, setWithin } from "./server-checks.js";
 import { refusesTypedNesting } from "./strict-typed-refusals.js";
+import { contentRunsOf, type DirectiveFacts } from "./syntax-facts.js";
 import { type TableCodePipe, tableCodePipes } from "./table-code-pipes.js";
 import { closingFenceOf, markdownSource, openingLineOf } from "./typed-block-drawing.js";
 import { PastTheCeiling, underTheLimits, writingCeiling } from "./writing-ceiling.js";
@@ -769,10 +771,8 @@ const SYNTAX_FACTS = [
   "inlineSource",
   "escapes",
   "marker",
-  "directive",
   "label",
   "cellDelimiters",
-  "contentStarts",
   "quotePrefixes",
   "valueStarts",
 ] as const;
@@ -831,9 +831,7 @@ class ReadTrace {
     this.elements = count.weight;
   }
 
-  /** The syntax tree of `node`, with each node's facts where `facts` asks for them: weighing the
-   *  tree reads none, and expanding a deep container's content starts costs its depth times its
-   *  lines (./syntax-facts.ts). */
+  /** Weighing reads no source facts; the internal wire keeps container line maps compressed. */
   #syntaxOf(node: MdastNode, facts: boolean): SyntaxNode {
     const start = node.position?.start.offset;
     const end = node.position?.end.offset;
@@ -859,8 +857,25 @@ class ReadTrace {
       for (const fact of SYNTAX_FACTS) {
         if (data[fact] !== undefined) held[fact] = this.#inBytes(data[fact]);
       }
-      // Columns are counts of micromark's codes, not offsets into the source.
-      if (data.contentColumns !== undefined) held.contentColumns = data.contentColumns;
+      const runs = contentRunsOf(node, this.#bytes);
+      if (runs !== undefined) held.contentRuns = runs;
+      const directive = data.directive as DirectiveFacts | undefined;
+      if (directive !== undefined) {
+        held.directive = {
+          opening: this.#inBytes(directive.opening),
+          ...(directive.closing === undefined ? {} : { closing: this.#inBytes(directive.closing) }),
+        };
+        const columns = data.contentColumns as readonly number[];
+        const runs: ContentRun[] = [];
+        for (let index = 0; index < directive.contentStarts.length; index++) {
+          appendContentRun(
+            runs,
+            this.#bytes(directive.contentStarts[index] as number),
+            columns[index] as number
+          );
+        }
+        held.contentRuns = runs;
+      }
       if (data.valueLeads !== undefined) held.valueLeads = data.valueLeads;
       if (Object.keys(held).length > 0) syntax.data = held;
     }

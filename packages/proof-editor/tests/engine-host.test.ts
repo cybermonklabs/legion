@@ -686,3 +686,88 @@ test("a read behind one or two byte order marks places its blocks and syntax in 
     ).toBe("b");
   }
 });
+
+test("syntax content runs preserve every dense start and column across UTF-8 and containers", async () => {
+  const host = createEngineHost(serverBlockSchema);
+  await host.ready;
+  const editor = await createHeadlessProof({ readOnly: true });
+  type SourceNode = {
+    type: string;
+    position?: { start: { offset?: number } };
+    data?: {
+      contentStarts?: number[];
+      contentColumns?: number[];
+      directive?: { contentStarts: number[] };
+    };
+    children?: SourceNode[];
+  };
+  type Mapping = { type: string; from: number; starts: number[]; columns: number[] };
+  const documents = [
+    "- a\n\n  é\n\n  😀\n  z\n",
+    "> - a\n>\n>   é\n>\n>   😀\n",
+    "[^x]: a\n\n    é\n\n    😀\n\nword[^x]\n",
+    '  :::callout{kind="note"}\n  é\n\n  > 😀\n  :::\n',
+    "- a\n" + "\n".repeat(4096) + "  z\n",
+  ];
+  let mappings = 0;
+  for (const source of documents) {
+    for (const mark of ["", "\ufeff", "\ufeff\ufeff"]) {
+      const markdown = mark + source;
+      const bytes = (offset: number): number =>
+        Buffer.byteLength(markdown.slice(0, offset + (mark.length > 0 ? 1 : 0)));
+      const expected: Mapping[] = [];
+      const collect = (node: SourceNode): void => {
+        const starts = node.data?.contentStarts ?? node.data?.directive?.contentStarts;
+        if (starts !== undefined) {
+          expected.push({
+            type: node.type,
+            from: bytes(node.position?.start.offset ?? 0),
+            starts: starts.map(bytes),
+            columns: node.data?.contentColumns ?? [],
+          });
+        }
+        for (const child of node.children ?? []) collect(child);
+      };
+      collect(editor.parseSyntax(markdown, "space", "refuse", "none") as unknown as SourceNode);
+      const result = answered(
+        host.call({
+          op: "read",
+          markdown,
+          policy: { ...strict, typedBlocks: "none", syntaxOnly: true },
+          syntax: true,
+        }),
+        "doc"
+      );
+      const actual: Mapping[] = [];
+      const visit = (node: NonNullable<typeof result.syntax>): void => {
+        const data = node.data as Record<string, unknown> | undefined;
+        const runs = data?.contentRuns as number[][] | undefined;
+        expect(data ?? {}).not.toHaveProperty("contentStarts");
+        expect(data ?? {}).not.toHaveProperty("contentColumns");
+        if (data?.directive !== undefined)
+          expect(data.directive).not.toHaveProperty("contentStarts");
+        if (runs !== undefined) {
+          const starts: number[] = [];
+          const columns: number[] = [];
+          for (const run of runs) {
+            expect(run).toHaveLength(4);
+            const [start, count, step, column] = run as [number, number, number, number];
+            expect(count).toBeGreaterThan(0);
+            for (let index = 0; index < count; index++) {
+              starts.push(start + index * step);
+              columns.push(column);
+            }
+          }
+          actual.push({ type: node.type, from: node.from, starts, columns });
+          if (source.includes("\n".repeat(4096))) expect(runs.length).toBeLessThan(8);
+        }
+        for (const child of node.children ?? []) visit(child);
+      };
+      expect(result.syntax).toBeDefined();
+      visit(result.syntax as NonNullable<typeof result.syntax>);
+      mappings += actual.length;
+      expect(actual).toEqual(expected);
+    }
+  }
+  expect(mappings).toBeGreaterThan(0);
+});

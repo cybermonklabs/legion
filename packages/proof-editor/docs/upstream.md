@@ -89,8 +89,16 @@ A row of `tests/heavy-bodies.test.ts` is named for its engine and its shape, `th
 `tests/syntax-facts.test.ts`'s `the root records character escapes but none inside code` holds the compiler's character-escape fact; it needs no dependency patch.
 
 `src/container-content-starts.ts` holds consecutive recorded lines of the same offset step and column as runs, preserving every line, including blank lines.
-`src/syntax-facts.ts` materializes the existing ordered arrays only when a syntax reader requests them; element weighing reads no such facts.
+`src/syntax-facts.ts` keeps the browser's ordered-array getters; element weighing reads no such facts.
+The bundle/server wire instead carries `contentRuns` as `[start,count,step,column]`, including a directive's line map, and never expands a deep container's blank lines into JSON arrays.
+That wire is internal to one build: the bundle and Go adapter ship together, and no stored value or deployed client reads it.
+Every logical start is converted to UTF-8 separately before runs are recompressed; variable-width characters can split a run.
+Go extraction builds one whitespace-end map per call directly from compressed runs, with coincident ends sharing a key and the last record winning; it creates no dense per-container slices.
+`MovePlaces` maps each logical start before recompressing, since its callback need not be affine.
 `tests/syntax-facts.test.ts`'s `container facts visit recorded lines rather than sparse line-number holes`, `container content runs answer what a record by line number answers` and `each container under a deep list keeps a start and a column for every blank line` compare their logical mappings.
+`tests/engine-host.test.ts`'s `syntax content runs preserve every dense start and column across UTF-8 and containers` compares the wire's logical starts and columns with those browser getters, including BOMs and long blank runs.
+The Go rows `TestContentRunsFindEveryLogicalStart`, `TestContentRunsMoveEveryLogicalPlace` and `TestContainerRunColumnsMatchDenseRecords` check lookup boundaries, non-affine remapping and coincident whitespace ends.
+`TestTypedBlockColumnCutsDoNotMultiplyDisjointContainersAndLines` grows both disjoint containers and the final typed block's lines, so a per-line scan of every container fails its cost check.
 
 Run a patch's rows without it in a copy of the repository: remove its key from the copy's root `package.json`, run `bun install` there, and run the rows by name (`bun test <file> -t '<row name>'`).
 A row of `packages/dispatch/e2e/` runs with Playwright, in `packages/dispatch`: `bun run e2e -- e2e/unread-caret-keys.e2e.ts --project=chromium -g '\(case A\)'`.

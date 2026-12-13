@@ -13,6 +13,8 @@ import (
 // display rules can replace a block with text and so erase what syntax it carried.
 type SyntaxNode = mdengine.SyntaxNode
 
+type ContentRuns = mdengine.ContentRuns
+
 // ReadSyntax reads markdown as the editor parser reads it, with each node's place in byte
 // offsets. It applies no typed-block schema, mints no id, builds no document and makes no schema
 // refusal (SyntaxOnly): directive names and attributes remain the ones the author wrote, even
