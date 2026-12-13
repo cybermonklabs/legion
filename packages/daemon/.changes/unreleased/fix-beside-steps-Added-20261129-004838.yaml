@@ -16,7 +16,11 @@ body: |-
   (`legion-beside/<issue>/…/<role>`), and the fix takes their commits before its one push to the
   task's branch, at its end. Legion deletes those branches once no step of the task can run again;
   a stop and a failed claim of the fix delete none. A step that fails beside a running fix holds
-  its issue for `fix`, and the fix's end decides what runs next. A task that takes a fix, once its
+  its issue for `fix`, and the fix's end decides what runs next. A merge forward asked of the
+  implementer that still stands when a fix opens is the fix's first work: it makes the merge in its
+  own working copy and pushes it with its end push. An ask that the move into testing or reviewing
+  withdrew is no fix's: the merger merges the base forward in `merging`, and the fix makes no merge.
+  A task that takes a fix, once its
   last step passed, is held before its merge and its retro while a fix of it runs (`fix`), and
   until each check a CI job runs passes at its head (`ci`); an unmarked run takes no fix
   and is held for neither.

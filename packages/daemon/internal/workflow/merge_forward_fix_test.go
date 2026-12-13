@@ -15,9 +15,10 @@ import (
 
 // A fix holds the branch of its task from its opening until its way is taken, and nothing else
 // pushes there meanwhile: a confirmed conflict waits for the fix, a merge forward the implementer
-// owes when the fix opens is the fix's own first work, and the way after the fix reads the conflict
-// again. These tests read the merge-forward rows' kinds, steps, roles and heads, the record's ask,
-// the fix's typed start facts and the steps' records, never a sentence.
+// owes when the fix opens, an ask that still stands, is the fix's own first work, and the way after
+// the fix reads the conflict again. These tests read the merge-forward rows' kinds, steps, roles
+// and heads, the record's ask, the fix's typed start facts and the steps' records, never a
+// sentence.
 
 // unreadRules are base rules the daemon could not read, under which R0 acts on every confirmed
 // conflict (classify.ConflictNeedsMerge).
@@ -55,18 +56,12 @@ func (r *fixRig) asked() *record.MergeForward {
 	return recordedPR(r.t, r.pool, "LEGION-208").MergeForward
 }
 
-// undelivered is, for each merge-forward message of an ask or a hold the outbox holds, why the
-// executor would finish it undelivered at its next attempt (MergeForwardAt), "" for one it would
-// deliver. The withdrawal of an ask (record.MergeForwardWithdrawn) is no message of the ask: it
-// is the news that the merge is no longer the implementer's, which a move out of implementing
-// writes (withdrawUnowed) and which is delivered.
-func (r *fixRig) undelivered() []string {
+// deliveries is, for each merge-forward message the outbox holds, why the executor would finish it
+// undelivered at its next attempt (MergeForwardAt), "" for one it would deliver.
+func (r *fixRig) deliveries() []string {
 	r.t.Helper()
 	var whys []string
 	for _, message := range mergeForwardMessages(r.t, r.pool) {
-		if message.Step == record.MergeForwardWithdrawn {
-			continue
-		}
 		applyInTx(r.t, r.pool, r.engine, func(ctx context.Context, tx pgx.Tx) error {
 			_, _, why, err := MergeForwardAt(ctx, r.engine.store, tx, r.engine.cfg.Deployment, "LEGION-208", message)
 			whys = append(whys, why)
@@ -138,10 +133,7 @@ func TestAConflictBesideAFixAsksNoMergeForward(t *testing.T) {
 
 // askedOfImplementer is LEGION-208 on `implementer tester reviewer`, standing at its implementer
 // step, with the record's confirmed conflict at X asked of the implementer there: the ask, and no
-// hold, since the role asked is the role that works. The ask is made in implementing because that
-// is where one stands: a conflict confirmed in testing or in reviewing defers for the round and
-// asks nobody (classify.ConflictDefersForRound), so a fix of a task
-// takes the merge its agent owes only where such an ask stands.
+// hold, since the role asked is the role that works.
 func askedOfImplementer(t *testing.T, engine *Engine) *fixRig {
 	t.Helper()
 	r := newFixRig(t, engine, []string{"implementer", "tester", "reviewer"})
@@ -154,28 +146,43 @@ func askedOfImplementer(t *testing.T, engine *Engine) *fixRig {
 	return r
 }
 
-// A fix that opens while the implementer owes the merge forward of the head takes that merge as its
-// own first work: the fix opens at once, its job read stands, and its failure row names it; the
-// record's ask names the fix (record.MergeForward.Fix), so each message of that ask still queued
-// ends undelivered, the relaunch of a shared-copy role included, which at this branch is the
-// delivery of those queued rows; the fix's start facts hold the ask's head and base; and the
-// synchronize of the fix's one end push records the ask landed there, asking no review and
-// starting no second writer of the branch.
+// askedInPlanning is LEGION-208 on `implementer planner tester`, standing at its planner's step
+// after the implementer, with the record's confirmed conflict at X asked there, the base's rules
+// unread: the base's rules decide a confirmed conflict in that step (classify.ConflictNeedsMerge),
+// so the implementer is asked and the planner held, as in
+// TestAPlannerAfterTheImplementerIsHeldAndFenced, and the ask still stands when a fix opens there.
+func askedInPlanning(t *testing.T, engine *Engine) *fixRig {
+	t.Helper()
+	r := newFixRig(t, engine, []string{"implementer", "planner", "tester"}, TriggerImplementationReady)
+	assertPhase(t, r.pool, phase.Planning)
+	r.conflictRecorded(fixHead, false)
+	r.conflictRead("conflict", fixHead, unreadRules)
+	if asked := r.asked(); asked == nil || asked.Head != fixHead || asked.Asked() != claim.RoleImplementer || asked.Phase != phase.Planning ||
+		asked.Withdrawn || asked.Landed != "" || asked.Fix != nil {
+		t.Fatalf("the record's merge forward = %+v, want an ask of %s to the implementer made in planning, standing, not landed and taken by no fix", asked, fixHead)
+	}
+	return r
+}
+
+// A fix that opens while the implementer owes the merge forward of the head, an ask that still
+// stands, takes that merge as its own first work: the fix opens at once, its job read stands, and
+// its failure row names it; the record's ask names the fix (record.MergeForward.Fix), so each
+// message of that ask still queued ends undelivered; the fix's start facts hold the ask's head and
+// base; and the synchronize of the fix's one end push records the ask landed there, asking no
+// review and starting no second writer of the branch. An ask the move out of implementing withdrew
+// (withdrawUnowed) no longer stands: the fix takes nothing, its task asks no merge, the withdrawal
+// is still delivered, and the fix ending with no commit counts no return.
 //
 // The control, kept: a fix that opens with no owed merge holds none. Its reds are the rule that
 // withheld the fix while a merge is owed (openFix), under which no fix opens; the owed merge left
-// out of the fix's start facts (fixFacts), under which those facts hold no merge; and the ask left
-// untaken by the fix (takeOwedMerge), under which the record's ask names no fix.
+// out of the fix's start facts (fixFacts), under which those facts hold no merge; the ask left
+// untaken by the fix (takeOwedMerge), under which the record's ask names no fix; and a withdrawn
+// ask taken (owedMerge), under which the withdrawn case's fix takes it.
 func TestAFixTakesTheMergeItsAgentOwes(t *testing.T) {
 	t.Parallel()
-	t.Run("the takeover, of an ask made in implementing", func(t *testing.T) {
-		r := askedOfImplementer(t, returnEngine())
-		move(t, r.pool, r.engine, "LEGION-208", TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-		move(t, r.pool, r.engine, "LEGION-208", TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
+	t.Run("the takeover, of an ask standing in a planner's step after the implementer", func(t *testing.T) {
+		r := askedInPlanning(t, returnEngine())
 		queued := len(mergeForwardMessages(t, r.pool))
-		if queued != 2 {
-			t.Fatalf("merge-forward messages %+v, want the ask made in implementing and its withdrawal on the move out of it", mergeForwardMessages(t, r.pool))
-		}
 		implementerStarts := len(r.startsOf(claim.RoleImplementer))
 		r.fails(fixHead, "k-ci")
 		assertStrings(t, "the fixes", r.fixes(), []string{fixOf(1, "reading", "k-ci")})
@@ -186,7 +193,7 @@ func TestAFixTakesTheMergeItsAgentOwes(t *testing.T) {
 		if asked := r.asked(); asked == nil || asked.Fix == nil || *asked.Fix != *ownedByFix1 || asked.Landed != "" {
 			t.Fatalf("the record's merge forward = %+v, want the ask taken by fix 1, not landed", asked)
 		}
-		for i, why := range r.undelivered() {
+		for i, why := range r.deliveries() {
 			if why == "" {
 				t.Fatalf("merge-forward message %d of %+v would be delivered, want every message of the taken ask finished undelivered", i, mergeForwardMessages(t, r.pool))
 			}
@@ -215,6 +222,45 @@ func TestAFixTakesTheMergeItsAgentOwes(t *testing.T) {
 		}
 	})
 
+	t.Run("no fix takes an ask the move out of implementing withdrew", func(t *testing.T) {
+		r := askedOfImplementer(t, returnEngine())
+		move(t, r.pool, r.engine, "LEGION-208", TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+		move(t, r.pool, r.engine, "LEGION-208", TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
+		queued := len(mergeForwardMessages(t, r.pool))
+		if queued != 2 {
+			t.Fatalf("merge-forward messages %+v, want the ask made in implementing and its withdrawal on the move out of it", mergeForwardMessages(t, r.pool))
+		}
+		implementerStarts := len(r.startsOf(claim.RoleImplementer))
+		r.fails(fixHead, "k-ci")
+		assertStrings(t, "the fixes", r.fixes(), []string{fixOf(1, "reading", "k-ci")})
+		if asked := r.asked(); asked == nil || !asked.Withdrawn || asked.Fix != nil || asked.Landed != "" {
+			t.Fatalf("the record's merge forward = %+v, want the withdrawn ask taken by no fix, not landed", asked)
+		}
+		messages := mergeForwardMessages(t, r.pool)
+		for i, why := range r.deliveries() {
+			if withdrawal := messages[i].Step == record.MergeForwardWithdrawn; withdrawal != (why == "") {
+				t.Fatalf("merge-forward message %d of %+v answers %q at its next attempt; want the withdrawal delivered and the ask, owed to no role, not", i, messages, why)
+			}
+		}
+
+		r.readJob(intake.FixJobRead{Name: "unit", URL: fixPage})
+		if facts := r.startFactsIn(phase.Implementing); !facts.Own || facts.Fix != 1 || facts.MergeHead != "" || facts.MergeBase != "" {
+			t.Fatalf("the fix's start facts = %+v, want fix 1's own, owing no merge", facts)
+		}
+		if result := r.apply("fix-done", fixCompletion(fixHead)); result.Refusal != nil {
+			t.Fatalf("the fix's completion with no commit was refused: %+v", result.Refusal)
+		}
+		if counts := r.counts(); counts.Pass != 0 {
+			t.Fatalf("the task counts %+v, want no return: the fix made no commit", counts)
+		}
+		if got := len(mergeForwardMessages(t, r.pool)); got != queued {
+			t.Fatalf("merge-forward messages %+v, want only the %d queued before the fix", mergeForwardMessages(t, r.pool), queued)
+		}
+		if starts, fixStarts := r.startsOf(claim.RoleImplementer), r.fixStarts(); len(starts) != implementerStarts || len(fixStarts) != 1 {
+			t.Fatalf("implementer starts %+v and fix starts %+v, want no start of the implementer beside fix 1's", starts, fixStarts)
+		}
+	})
+
 	t.Run("control: a fix with no owed merge holds none", func(t *testing.T) {
 		r := reviewing(t)
 		r.fails(fixHead, "k-ci")
@@ -224,35 +270,31 @@ func TestAFixTakesTheMergeItsAgentOwes(t *testing.T) {
 		}
 	})
 
-	// The fix takes the merge in implementing, where the ask stands, and the task then moves to
-	// testing with the merge the fix's: after the takeover no message of the ask reaches either
-	// role of the shared working copy; the fix's end push lands the merge at Y; the check no CI
-	// job runs passes at X; and the tester's completion at X, through the engine's handoff, is
-	// recorded with its report and its end, and the way after the fix starts the tester once more,
-	// at Y, with one return. So again after a restart of the daemon, and after the fix's landing
-	// moved into the record's earlier landings. Its red is the ask left a merge no fix took
-	// (takeOwedMerge): the tester's completion at X is then refused as one at a head a merge
-	// forward replaced.
+	// The fix takes the merge in the planner's step, where the ask stands: after the takeover no
+	// message of the ask reaches the implementer or the held planner; the fix's end push lands the
+	// merge at Y; and the planner's completion at X, through the engine's handoff, is recorded with
+	// its report and its end, and the way after the fix starts the planner once more, at Y, with one
+	// return. So again after a restart of the daemon, and after the fix's landing moved into the
+	// record's earlier landings. Its red is the ask left a merge no fix took (takeOwedMerge): the
+	// planner's completion at X is then refused as one at a head a merge forward replaced.
 	for _, tc := range []struct {
 		name   string
 		before func(r *fixRig)
 	}{
-		{name: "the tester's report at X stands"},
-		{name: "the tester's report at X stands after a restart", before: func(r *fixRig) { r.engine = returnEngine() }},
-		{name: "the tester's report at X stands once the landing is an earlier one", before: func(r *fixRig) {
+		{name: "the planner's report at X stands"},
+		{name: "the planner's report at X stands after a restart", before: func(r *fixRig) { r.engine = returnEngine() }},
+		{name: "the planner's report at X stands once the landing is an earlier one", before: func(r *fixRig) {
 			pr := recordedPR(r.t, r.pool, "LEGION-208")
-			pr.MergeForward = &record.MergeForward{Head: headTwo, Base: "main", Role: claim.RoleImplementer, Phase: phase.Testing,
+			pr.MergeForward = &record.MergeForward{Head: headTwo, Base: "main", Role: claim.RoleImplementer, Phase: phase.Planning,
 				Why: record.ConflictRulesUnread, AskedAt: stepClock, Earlier: []record.LandedMergeForward{{Head: fixHead, Landed: headTwo, Fix: ownedByFix1}}}
 			seedPR(r.t, r.pool, pr)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			engine := returnEngine()
-			r := askedOfImplementer(t, engine)
-			move(t, r.pool, engine, "LEGION-208", TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+			r := askedInPlanning(t, returnEngine())
 			r.fails(fixHead, "k-ci")
-			assertPhase(t, r.pool, phase.Testing)
-			for i, why := range r.undelivered() {
+			assertPhase(t, r.pool, phase.Planning)
+			for i, why := range r.deliveries() {
 				if why == "" {
 					t.Fatalf("merge-forward message %d of %+v answers %q at its next attempt; want every message of the taken ask finished undelivered", i, mergeForwardMessages(t, r.pool), why)
 				}
@@ -262,31 +304,31 @@ func TestAFixTakesTheMergeItsAgentOwes(t *testing.T) {
 			if result := r.apply("fix-done", fixCompletion(headTwo)); result.Refusal != nil {
 				t.Fatalf("the fix's completion was refused: %+v", result.Refusal)
 			}
-			r.at(fixHead, stateOf("k-unit", stateYes, "", "tester"), ciPassing("k-ci2"))
 			if tc.before != nil {
 				tc.before(r)
 			}
 			// A pending start of a phase takes the place of the one before it, so the start the way
-			// makes is read by the tester's entry it raises.
-			entry := roleRowOf(t, r.pool, r.engine, "LEGION-208", claim.RoleTester).Entry
+			// makes is read by the planner's entry it raises.
+			entry := roleRowOf(t, r.pool, r.engine, "LEGION-208", claim.RolePlanner).Entry
 
-			result := r.testerCompletesAt(fixHead, "test-at-x")
+			result := r.apply("plan-at-x", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RolePlanner,
+				Claim: claim.Token(treeRoleToken(t, "LEGION-208", claim.RolePlanner)), Summary: "planned", Commit: fixHead, HandoffRecord: "plan-at-x", HandoffVersion: 1})
 			if result.Refusal != nil {
-				t.Fatalf("the tester's completion at %s was refused: %+v", fixHead, result.Refusal)
+				t.Fatalf("the planner's completion at %s was refused: %+v", fixHead, result.Refusal)
 			}
 			end := r.runEnd(2, 1)
-			if end == nil || end.Result == nil || *end.Result != string(ResultPassed) || end.Report == nil || *end.Report != "test-at-x" ||
+			if end == nil || end.Result == nil || *end.Result != string(ResultPassed) || end.Report == nil || *end.Report != "plan-at-x" ||
 				end.EndCommit == nil || *end.EndCommit != fixHead {
-				t.Fatalf("the tester's run end = %+v, want it passed at %s with its report test-at-x", end, fixHead)
+				t.Fatalf("the planner's run end = %+v, want it passed at %s with its report plan-at-x", end, fixHead)
 			}
 			var rerun []record.SuperviseRequest
-			for _, start := range r.startsOf(claim.RoleTester) {
+			for _, start := range r.startsOf(claim.RolePlanner) {
 				if start.Entry > entry {
 					rerun = append(rerun, start)
 				}
 			}
 			if len(rerun) != 1 || rerun[0].Entry != entry+1 || rerun[0].MoveTo != headTwo {
-				t.Fatalf("tester starts after entry %d: %+v, want one, at entry %d, moving its working copy to %s", entry, rerun, entry+1, headTwo)
+				t.Fatalf("planner starts after entry %d: %+v, want one, at entry %d, moving its working copy to %s", entry, rerun, entry+1, headTwo)
 			}
 			if counts := r.counts(); counts.Pass != 1 {
 				t.Fatalf("the task counts %+v, want one return", counts)

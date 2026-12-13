@@ -190,14 +190,17 @@ func (e *Engine) mergeForwardAfterFix(ctx context.Context, tx pgx.Tx, key, task 
 }
 
 // owedMerge is the merge forward the implementer owes at head on pr: the record's ask of head to
-// the implementer that has not landed, which a fix of the task may take as its own (takeOwedMerge)
-// or holds already; nil for none.
+// the implementer that still stands, neither landed nor withdrawn, which a fix of the task may take
+// as its own (takeOwedMerge) or holds already; nil for none. An ask the move into testing or
+// reviewing withdrew (withdrawUnowed) is no fix's work: the conflict waits for the round
+// (classify.ConflictDefersForRound), the completion fence reads the ask (mergedForwardRefusal) and
+// the merger merges the base forward in merging, so a fix that opens then makes no merge.
 func owedMerge(pr *record.PullRequest, head string) *record.MergeForward {
 	if pr == nil || pr.State != record.PullRequestOpen {
 		return nil
 	}
 	asked := pr.MergeForward
-	if asked == nil || asked.Landed != "" || asked.Head != head || asked.Asked() != claim.RoleImplementer {
+	if asked == nil || asked.Landed != "" || asked.Withdrawn || asked.Head != head || asked.Asked() != claim.RoleImplementer {
 		return nil
 	}
 	return asked
