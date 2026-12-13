@@ -57,8 +57,10 @@ The inventory lists every edge of each changed file, and each end resolves to a 
 - A Go import edge of a changed Go file the head holds: `go list -e -find` in the file's module of the head tree resolves each import path to its source directory, through the head's `go.work` where it uses that module.
   A Go file in no module, one `go run` builds alone, resolves its imports from the tree's root through that `go.work`.
 
-- A TypeScript edge of a changed `.ts`, `.tsx`, `.mts` or `.cts` file: a relative specifier names the file it resolves to, a `.js` specifier its `.ts` source among them, and a workspace package (`@legion/...`, `@sjawhar/...`) the directory of the one `package.json` that carries its name, or the file its `exports` name for a subpath.
-  A `?query` and a `#fragment` come off a specifier before it resolves, as Bun's cache-busting imports (`./envoy.ts?case`) carry one; a specifier that starts with `#` keeps it.
+- A TypeScript edge of a changed `.ts`, `.tsx`, `.mts` or `.cts` file: a relative specifier names the file it resolves to, a `.js` specifier its `.ts` source among them, and a workspace package (`@legion/...`, `@sjawhar/...`) the directory of the one `package.json` that carries its name, or the file its `exports` name, or the package's own file, for a subpath.
+  A dynamic `import(...)` and a `require(...)` give their specifier quoted or as a template literal.
+  A `?query` and a `#fragment` come off a specifier before it resolves, as Bun's cache-busting imports (`./envoy.ts?case`, `` `./envoy.ts?${query}` ``) carry one; a specifier that starts with `#` keeps it.
+  A template literal whose module part holds a `${...}` names no file the runner can read.
 
 - A wire edge of a fixture under `packages/contracts/fixtures/`: its producer test is a `_test.go` file that declares the `-update` flag (`flag.Bool("update", ...)`) or contains an `if *update` guard using the package's shared `update` flag.
   The guard is read as Go syntax, excluding comments, strings and locally shadowed names; sharing a package with the flag's declaration alone makes no reader a producer.
@@ -77,13 +79,13 @@ A wire edge is changed when the base's reader did not read the fixture, the base
 A standard library package, a third-party module and a runtime built-in (`node:`, `bun:`) are outside the model.
 An edge between two components is declared when the source component's own `depends_on` names the target.
 `architecture-check`'s rules (`internal/dispatch/architecture/notes`) make no child take its parent's `depends_on` and make containment no dependency, so an edge from a component to its parent needs the parent in its `depends_on` too.
-A changed edge that is undeclared, that has an end no note owns, or whose end does not resolve (an import `go list` cannot find, a specifier that names no file, a fixture name that names nothing the head holds, a name of a fixture the range deleted) is a finding: missing source data fails the row, never skips it.
+A changed edge that is undeclared, that has an end no note owns, or whose end does not resolve (an import `go list` cannot find, a specifier or a package subpath that names no file, a template literal whose module part is not static text, a fixture name that names nothing the head holds, a name of a fixture the range deleted) is a finding: missing source data fails the row, never skips it.
 
 ### schema
 
 The run runs the head's own checker, `go run ./cmd/architecture-check ../../.dispatch/architecture` in the head tree's `packages/envoy`, and keeps its output and exit status.
 A nonzero exit, such as for a front-matter key the notes do not have, is a finding, with each line the checker printed.
-The runner applies none of the checker's rules itself: it reads only `parent`, `depends_on` and `paths`, and leaves every other key, and the prose under the front matter, to the checker.
+The runner applies none of the checker's rules itself: it reads only `depends_on` and `paths`, and leaves `parent`, every other key, and the prose under the front matter, to the checker.
 
 ### boundary
 

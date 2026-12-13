@@ -48,6 +48,17 @@ role_proof_logged() {
   return "$rc"
 }
 
+# role_proof_open_out DIRECTORY makes DIRECTORY, which must be new or empty, the command's
+# role_proof_out, with logs/ and run-times.txt.
+role_proof_open_out() {
+  if [ -e "$1" ] && [ -n "$(ls -A "$1" 2>/dev/null || echo unreadable)" ]; then
+    role_proof_refuse "--out '$1' is no empty directory: name a new or empty one, so no file of an earlier run is read as this run's"
+  fi
+  mkdir -p "$1/logs" 2>/dev/null || role_proof_refuse "--out '$1' cannot be made"
+  role_proof_out=$(cd "$1" && pwd)
+  : >"$role_proof_out/run-times.txt"
+}
+
 role_proof_architecture() {
   local base_ref='' head_ref='' out_arg=''
   while [ $# -gt 0 ]; do
@@ -91,12 +102,7 @@ role_proof_architecture() {
     role_proof_refuse "--head '$head_ref' names no commit the clone at $role_proof_root can read (a shallow clone holds none but its head)"
   [ "$base" != "$head" ] || role_proof_refuse "--base and --head both name $head: the range changes nothing"
 
-  if [ -e "$out_arg" ] && [ -n "$(ls -A "$out_arg" 2>/dev/null || echo unreadable)" ]; then
-    role_proof_refuse "--out '$out_arg' is no empty directory: name a new or empty one, so no file of an earlier run is read as this run's"
-  fi
-  mkdir -p "$out_arg/logs" 2>/dev/null || role_proof_refuse "--out '$out_arg' cannot be made"
-  role_proof_out=$(cd "$out_arg" && pwd)
-  : >"$role_proof_out/run-times.txt"
+  role_proof_open_out "$out_arg"
 
   role_proof_work=$(mktemp -d "${TMPDIR:-/tmp}/envoy-role-proof.XXXXXXXX")
   trap role_proof_cleanup EXIT

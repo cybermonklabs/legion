@@ -130,7 +130,7 @@ func (r *runner) pathInventory(changes []change) []pathEntry {
 // judges the whole note; this reads only the fields that decide ownership and declared
 // dependencies, and leaves every other key, and the prose, to the checker.
 type note struct {
-	id, parent       string
+	id               string
 	dependsOn, paths []string
 }
 
@@ -205,10 +205,10 @@ func (s *noteSet) declares(from, to string) bool {
 	return ok && slices.Contains(n.dependsOn, to)
 }
 
-// readFrontMatter reads the leading --- block of a note: parent, depends_on and paths, in the
-// flow ([a, b]) and block (- a) forms the notes use. A note without the block has none of them.
-// A line of the block this reader cannot read is a problem, since an owner or a dependency it
-// skipped would be missing evidence.
+// readFrontMatter reads the leading --- block of a note: depends_on and paths, in the flow ([a, b])
+// and block (- a) forms the notes use, passing over parent, which decides no owner or dependency.
+// A note without the block has neither. A line of the block this reader cannot read is a problem,
+// since an owner or a dependency it skipped would be missing evidence.
 func readFrontMatter(n *note, text string) []string {
 	lines := strings.Split(text, "\n")
 	for i := range lines {
@@ -271,7 +271,6 @@ func readFrontMatter(n *note, text string) []string {
 		var target *[]string
 		switch key {
 		case "parent":
-			n.parent = scalar(value)
 			continue
 		case "depends_on":
 			target = &n.dependsOn

@@ -15,12 +15,15 @@ import (
 )
 
 // The import forms of a TypeScript module, read over its text once its comments are blanked:
-// import and export ... from, a bare import, a dynamic import and a require.
+// import and export ... from, a bare import, and a dynamic import and a require, each of the two
+// with a quoted specifier or a template literal, such as Bun's cache-busting `./envoy.ts?${query}`.
 var tsImportForms = []*regexp.Regexp{
 	regexp.MustCompile("(?s)\\b(?:import|export)\\b[^'\"`;]*?\\bfrom\\s*(['\"])([^'\"\\n]+)['\"]"),
 	regexp.MustCompile("\\bimport\\s*(['\"])([^'\"\\n]+)['\"]"),
 	regexp.MustCompile("\\bimport\\s*\\(\\s*(['\"])([^'\"\\n]+)['\"]\\s*\\)"),
+	regexp.MustCompile("\\bimport\\s*\\(\\s*(`)([^`\\n]+)`"),
 	regexp.MustCompile("\\brequire\\s*\\(\\s*(['\"])([^'\"\\n]+)['\"]\\s*\\)"),
+	regexp.MustCompile("\\brequire\\s*\\(\\s*(`)([^`\\n]+)`"),
 }
 
 // tsText is a TypeScript file with its comments blanked (each byte of a comment but a line break
@@ -323,6 +326,10 @@ func (r *runner) firstFile(candidates []string) (string, bool) {
 
 func (r *runner) resolveTS(e *edge, packages map[string]workspacePackage, problems map[string]string) {
 	spec := tsSpecifier(e.Spec)
+	if strings.Contains(spec, "${") {
+		e.To, e.Scope, e.Problem = end{Path: spec}, scopeUnknown, "a template literal whose module part is not static text"
+		return
+	}
 	switch {
 	case isRelative(spec):
 		target := path.Join(path.Dir(e.From.Path), spec)
@@ -364,16 +371,17 @@ func (r *runner) resolveTS(e *edge, packages map[string]workspacePackage, proble
 	case subpath == "":
 		e.To, e.Scope = end{Path: pkg.dir}, scopeRepo
 	default:
-		e.To, e.Scope = end{Path: pkg.dir}, scopeRepo
 		if target, ok := exportTarget(pkg.exports, "./"+subpath); ok {
 			if file, ok := r.firstFile(tsCandidates(path.Join(pkg.dir, target))); ok {
-				e.To.Path = file
+				e.To, e.Scope = end{Path: file}, scopeRepo
 				return
 			}
 		}
 		if file, ok := r.firstFile(tsCandidates(path.Join(pkg.dir, subpath))); ok {
-			e.To.Path = file
+			e.To, e.Scope = end{Path: file}, scopeRepo
+			return
 		}
+		e.To, e.Scope, e.Problem = end{Path: path.Join(pkg.dir, subpath)}, scopeUnknown, "no file of the head tree is the subpath of "+name+" it names"
 	}
 }
 

@@ -61,7 +61,7 @@ func (r *runner) engineInventory(present []string) ([]consumer, []delivery) {
 			continue
 		}
 		fset := token.NewFileSet()
-		parsed, err := parser.ParseFile(fset, file, src, parser.SkipObjectResolution)
+		parsed, err := parser.ParseFile(fset, file, src, parser.ParseComments|parser.SkipObjectResolution)
 		if err != nil {
 			r.finding("engine", "%s: cannot parse it: %v", file, err)
 			continue

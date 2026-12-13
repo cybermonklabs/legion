@@ -65,17 +65,6 @@ role_proof_notice_seed='envoy-role-proof notice-meaning 1'
 # The semantic report's format, for the refusals that name it.
 role_proof_report_format='one JSON object {head, reader_input_sha256, manifest_sha256, builds: {binaries: [...], patches: [...]}, reader: {agent, model, transcript, transcript_sha256}, cases: [{id, verdicts: {<loss|uncertainty|native>: {verdict: "pass"|"fail", quotes: ["<verbatim>", ...], note}}}]}, with head, the hashes and builds copied from the capture'"'"'s hashes.json (scripts/e2e/docs/envoy-role-proof.md, "The semantic report")'
 
-# role_proof_notice_out DIRECTORY makes DIRECTORY, which must be new or empty, the command's
-# role_proof_out, with logs/ and run-times.txt.
-role_proof_notice_out() {
-  if [ -e "$1" ] && [ -n "$(ls -A "$1" 2>/dev/null || echo unreadable)" ]; then
-    role_proof_refuse "--out '$1' is no empty directory: name a new or empty one, so no file of an earlier run is read as this run's"
-  fi
-  mkdir -p "$1/logs" 2>/dev/null || role_proof_refuse "--out '$1' cannot be made"
-  role_proof_out=$(cd "$1" && pwd)
-  : >"$role_proof_out/run-times.txt"
-}
-
 # role_proof_sha256 FILE prints FILE's SHA-256 in hexadecimal.
 role_proof_sha256() {
   local sum
@@ -161,7 +150,7 @@ role_proof_notice_capture() {
   fi
   head=$(git -C "$role_proof_root" rev-parse --verify --quiet "$head_ref^{commit}") ||
     role_proof_refuse "--head '$head_ref' names no commit the clone at $role_proof_root can read (a shallow clone holds none but its head)"
-  role_proof_notice_out "$out_arg"
+  role_proof_open_out "$out_arg"
   role_proof_work=$(mktemp -d "${TMPDIR:-/tmp}/envoy-role-proof.XXXXXXXX")
   work=$role_proof_work
   evidence=$role_proof_out
@@ -570,7 +559,7 @@ role_proof_notice_meaning() {
   report=$(cd "$(dirname "$report_arg")" && pwd)/${report_arg##*/}
   jq -e -s 'length == 1 and (.[0] | type) == "object" and (.[0].cases | type) == "array"' "$report" >/dev/null 2>&1 ||
     role_proof_refuse "--semantic-report $report is not $role_proof_report_format"
-  role_proof_notice_out "$out_arg"
+  role_proof_open_out "$out_arg"
   printf 'roles-v-notice-meaning: head %s, capture %s, report %s, out %s\n' "$head" "$capture" "$report" "$role_proof_out"
 
   # What the rows read of the files: each file the manifest names, with its SHA-256 (null where it

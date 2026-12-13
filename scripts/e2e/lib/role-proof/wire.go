@@ -124,15 +124,20 @@ func (r *runner) wireEdges(changes []change, present []string) []edge {
 		}
 	}
 	// before is what a file said of the fixtures at the base: an unchanged file what it says now,
-	// a changed one its base version's text, an added one nothing.
+	// a changed one its base version's text, read once, an added one nothing.
+	baseRefs := map[string]fileRefs{}
 	before := func(file string) fileRefs {
 		if !changed[file] {
 			return refs[file]
 		}
-		if src, old, ok := r.baseSource(file); ok {
-			return fixtureRefsOf(old, src)
+		found, ok := baseRefs[file]
+		if !ok {
+			if src, old, ok := r.baseSource(file); ok {
+				found = fixtureRefsOf(old, src)
+			}
+			baseRefs[file] = found
 		}
-		return fileRefs{}
+		return found
 	}
 	fixtures := slices.Sorted(maps.Keys(r.tree.fixtures))
 	inScope := map[string]bool{}
