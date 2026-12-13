@@ -23,7 +23,7 @@ func TestThePrioritiesReadAnswersWithinItsBoundWithAProjectPrivate(t *testing.T)
 	privateReadStamp(t)
 	database := privateReadFilledCorpus(t)
 	privateReadMakePrivate(t, database)
-	measurePrivatePriorities(t, database, "stored")
+	measurePrivatePriorities(t, database, "stored", priorityReadProjectsQuery, prioritySummaryProjectsQuery)
 }
 
 func TestAPriorityListAnswersWithinItsBoundWithAProjectPrivate(t *testing.T) {

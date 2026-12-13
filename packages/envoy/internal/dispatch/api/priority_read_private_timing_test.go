@@ -43,7 +43,7 @@ func TestThePrioritiesReadWithAProjectPrivateAtTheBase(t *testing.T) {
 	corpus.census.hold(t)
 	privateReadMembershipFill(t, corpus.database)
 	privateReadMakePrivate(t, corpus.database)
-	measurePrivatePriorities(t, corpus.database, "walk")
+	measurePrivatePriorities(t, corpus.database, "walk", priorityReadQuery, prioritySummaryQuery)
 }
 
 func privateReadStamp(t *testing.T) {
@@ -193,11 +193,11 @@ func privateReadMembershipDone(t *testing.T, database *store.Store, done bool) {
 	}
 }
 
-func privatePriorityStatement(t *testing.T, sent []speedStatement, summary bool) (string, speedStatement) {
+func privatePriorityStatement(t *testing.T, sent []speedStatement, summary bool, storedFull, storedSummary string) (string, speedStatement) {
 	t.Helper()
-	stored, walking := priorityReadQuery, priorityReadWalkQuery
+	stored, walking := storedFull, priorityReadWalkQuery
 	if summary {
-		stored, walking = prioritySummaryQuery, prioritySummaryWalkQuery
+		stored, walking = storedSummary, prioritySummaryWalkQuery
 	}
 	var shape string
 	var body speedStatement
@@ -219,7 +219,7 @@ func privatePriorityStatement(t *testing.T, sent []speedStatement, summary bool)
 	return shape, body
 }
 
-func measurePrivatePriorities(t *testing.T, database *store.Store, wantShape string) {
+func measurePrivatePriorities(t *testing.T, database *store.Store, wantShape, storedFull, storedSummary string) {
 	t.Helper()
 	series := 0
 	for _, plan := range prioritiesReadPlans {
@@ -229,7 +229,7 @@ func measurePrivatePriorities(t *testing.T, database *store.Store, wantShape str
 			want := map[string][]byte{}
 			for _, form := range prioritiesReadForms {
 				answer, sent := walker.countedAs(t, form.target(nil))
-				if shape, _ := privatePriorityStatement(t, sent, form.summary); shape != "walk" {
+				if shape, _ := privatePriorityStatement(t, sent, form.summary, storedFull, storedSummary); shape != "walk" {
 					t.Fatal("the reference priorities request did not send the walk")
 				}
 				want[form.name] = bytes.Clone(answer.Body.Bytes())
@@ -243,7 +243,7 @@ func measurePrivatePriorities(t *testing.T, database *store.Store, wantShape str
 					t.Fatalf("%s %s %s differs from the walk: %s", form.name, plan.name, reader.name,
 						firstJSONDifference(answer.Body.Bytes(), want[form.name]))
 				}
-				shape, statement := privatePriorityStatement(t, sent, form.summary)
+				shape, statement := privatePriorityStatement(t, sent, form.summary, storedFull, storedSummary)
 				for range prioritiesReadWarmReads {
 					served.readAs(t, target)
 				}
