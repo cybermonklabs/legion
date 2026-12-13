@@ -1,0 +1,1058 @@
+//go:build e2e
+
+package daemon
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+const wakePluginOldRootEnv = "LEGION_E2E_OLD_PLUGIN_ROOT"
+const wakePluginOldRevision = "f7705423a455c87742034d80b5b62f0f02a56b96"
+const wakePluginRestored = "wake: restored a held catch-up into the pacing"
+const wakePluginRan = "supervise: wake ran"
+const wakePluginCause = "it ran an older plugin and was started again on the current one"
+
+// The omitted rate, eager stale-worker refresh, stale-caller refusal, split relaunch
+// prompt and missing restored-row log each fail at a different runtime boundary.
+func TestWakePacingAndLoadedPluginCutoverLive(t *testing.T) {
+	t.Run("no-rate-wave-and-pause", wakePluginNoRate)
+	for _, controller := range []bool{true, false} {
+		t.Run(fmt.Sprintf("loaded-old-plugin-controller-%t", controller), func(t *testing.T) {
+			wakePluginCutover(t, controller, false)
+		})
+	}
+	t.Run("loaded-old-plugin-background", func(t *testing.T) {
+		wakePluginCutover(t, false, true)
+	})
+	t.Run("held-catch-up-restarts", wakePluginCatchUps)
+}
+
+func wakePluginRig(t *testing.T, name string) *rig {
+	t.Helper()
+	if log := os.Getenv(liveDaemonLogEnv); log != "" {
+		dir := filepath.Join(filepath.Dir(log), name)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv(liveDaemonLogEnv, filepath.Join(dir, "daemon.log"))
+	}
+	r := startRig(t, rigOptions{script: "scripts/e2e/wake-pacing-plugin.sh", model: rigModelStandin})
+	r.board.lists = true
+	r.cfg.AdmissionCap = 40
+	r.cfg.ControllerWakeInterval = time.Hour
+	r.cfg.Runtime = config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{
+		Namespace: "legion", Image: idleRigImage, StorageClass: "standard", IssueVolume: "1Gi",
+		Kubeconfig: writeKubeconfig(t, "https://127.0.0.1:1", "test"), Resources: config.DefaultResources(),
+		RepositoryCache: config.DefaultRepositoryCache(),
+		IdleRelease:     config.IdleReleaseConfig{IdleMinutes: 1440, BackstopMinutes: 1440},
+	}}
+	r.rt.environment = append(r.rt.environment, "LEGION_STALL_WAITING_MS=3600000")
+	r.note("boundary: Kubernetes configuration enables daemon pause; the external localRuntime runs real process groups, shims and OMP, but performs no Kubernetes operation and never executes SpawnSpec.Plugins")
+	return r
+}
+
+func wakePluginNoKey(r *rig) config.Config {
+	r.t.Helper()
+	path := filepath.Join(r.t.TempDir(), "legion.yaml")
+	writeProofFile(r.t, path, "project: DEMO\nstate_dir: ./state\npostgres_dsn: postgres://legion@127.0.0.1:5432/legion\n")
+	cfg, err := config.LoadForValidation(path, func(string) string { return "" })
+	if err != nil {
+		r.fails("no-key-config", "%v", err)
+	}
+	wakePluginEvidence(r, "no-key-config.json", map[string]any{
+		"input": "project: DEMO\nstate_dir: ./state\npostgres_dsn: postgres://legion@127.0.0.1:5432/legion\n",
+		"rate":  cfg.WorkerWakesPerMinute, "burst": cfg.WorkerWakeBurst,
+	})
+	return cfg
+}
+
+func wakePluginNoRate(t *testing.T) {
+	r := wakePluginRig(t, "no-rate")
+	noKey := wakePluginNoKey(r)
+	r.cfg.WorkerWakesPerMinute, r.cfg.WorkerWakeBurst = noKey.WorkerWakesPerMinute, noKey.WorkerWakeBurst
+	model := newWakePluginModel(t, "wake-wave")
+	wakePluginProfiles(r, r.home, r.profile, model)
+	overlay := wakePluginOverlay(r, model)
+	r.rt.overlays = func(claim.Token) []string { return []string{overlay} }
+	var tokens []claim.Token
+	for i := 1; i <= 10; i++ {
+		key := fmt.Sprintf("%s-%d", r.cfg.Project, i)
+		tokens = append(tokens, r.token(key, claim.RoleImplementer))
+		r.seed(rigSeed{issue: key, phase: phase.Implementing, role: claim.RoleImplementer, task: "WAKE-WAVE-" + key})
+	}
+	r.boot()
+	r.step("ten-real-due-wakes-run-unpaced-in-one-minute", func() {
+		for _, token := range tokens {
+			wakePluginQuiet(r, token)
+			pane := r.rt.current(token)
+			if pane == nil || !pane.running() || !slices.Contains(pane.cmd.Args, "worker-shim") {
+				r.fails("real-worker", "%s has no running real worker-shim: %+v", token, pane)
+			}
+			if _, ok := model.requestCarryingAfter(time.Time{}, "WAKE-WAVE-"+r.claim(token).Issue); !ok {
+				r.fails("actual-wave-model-request", "%s's seed task never reached the real OMP model endpoint", token)
+			}
+		}
+		wakePluginUnpaced(r, tokens, 0)
+	})
+	r.step("http-pause-stops-real-workers-and-resume-reconciles-held-rows", func() {
+		before := map[claim.Token]*localPane{}
+		for _, token := range tokens {
+			before[token] = r.rt.current(token)
+		}
+		status, body := r.d.request(http.MethodPost, "/legion/v1/operator/project/pause", api.OperatorPauseRequest{Reason: "live wake proof"}, true)
+		if status != http.StatusOK {
+			r.fails("http-pause", "%d %s", status, body)
+		}
+		wakePluginEvidence(r, "pause.json", json.RawMessage(body))
+		wakePluginAwait(r, "real-processes-stopped", paneReady, func() bool {
+			for _, token := range tokens {
+				if before[token].running() || r.claim(token).State != "suspended" {
+					return false
+				}
+			}
+			state := r.d.state()
+			return state.Paused != nil && len(state.Paused.WaitsOn) == 0
+		})
+		for _, token := range tokens {
+			// The listener's real no-holder/lapsed-holder report is the wake input.
+			wakePluginPublish(r, token, "PAUSED-WAKE-"+string(token), false)
+		}
+		var held []api.PauseHeldView
+		wakePluginAwait(r, "every-wake-has-a-held-row", time.Minute, func() bool {
+			state := r.d.state()
+			if state.Paused == nil {
+				return false
+			}
+			held = state.Paused.Held
+			for _, token := range tokens {
+				if !slices.ContainsFunc(held, func(row api.PauseHeldView) bool { return row.Claim == token }) {
+					return false
+				}
+			}
+			return true
+		})
+		wakePluginEvidence(r, "held-rows.json", held)
+		mark := r.daemon.count()
+		status, body = r.d.request(http.MethodPost, "/legion/v1/operator/project/resume", nil, true)
+		var resumed api.ProjectResumeResponse
+		if status != http.StatusOK || json.Unmarshal(body, &resumed) != nil || resumed.Released != len(held) {
+			r.fails("released-count", "resume = %d %s; held %d rows", status, body, len(held))
+		}
+		wakePluginEvidence(r, "resume.json", json.RawMessage(body))
+		for _, token := range tokens {
+			wakePluginAwait(r, "real-worker-resumed", paneReady, func() bool {
+				pane := r.rt.current(token)
+				return pane != nil && pane != before[token] && pane.running() && r.claim(token).Generation > before[token].spec.Generation
+			})
+			wakePluginQuiet(r, token)
+		}
+		released := wakePluginLines(r, mark, "pause: a held row released")
+		if len(released) != len(held) {
+			r.fails("released-row-ledger", "%d release lines, want %d held rows: %+v", len(released), len(held), released)
+		}
+		for _, row := range held {
+			if !slices.ContainsFunc(released, func(line loggedRecord) bool { return line.Attrs["row"] == float64(row.ID) }) {
+				r.fails("released-row-id", "held row %d missing from %+v", row.ID, released)
+			}
+		}
+		wakePluginUnpaced(r, tokens, mark)
+		if r.d.state().Paused != nil {
+			r.fails("pause-ended", "the state still lists an open pause")
+		}
+	})
+}
+
+func wakePluginUnpaced(r *rig, tokens []claim.Token, mark int) {
+	r.t.Helper()
+	var first, last time.Time
+	var evidence []map[string]any
+	for _, token := range tokens {
+		var lines []loggedRecord
+		for _, line := range wakePluginLines(r, mark, wakePluginRan) {
+			if line.Attrs["claim"] == string(token) {
+				lines = append(lines, line)
+			}
+		}
+		if len(lines) != 1 {
+			r.fails("one-due-wake", "%s has %d wake lines: %+v", token, len(lines), lines)
+		}
+		line := lines[0]
+		evidence = append(evidence, map[string]any{"at": line.at, "fields": line.Attrs})
+		if first.IsZero() || line.at.Before(first) {
+			first = line.at
+		}
+		if last.IsZero() || line.at.After(last) {
+			last = line.at
+		}
+		if line.Attrs["paced"] != false || line.Attrs["waited"] != false || line.Attrs["rate"] != float64(0) {
+			r.fails("unpaced-no-rate-wait", "%s: %+v", token, line.Attrs)
+		}
+	}
+	wakePluginEvidence(r, fmt.Sprintf("wave-%d.json", mark), evidence)
+	if len(tokens) <= 8 || last.Sub(first) >= time.Minute {
+		r.fails("more-than-eight-in-one-minute", "%d wakes span %s", len(tokens), last.Sub(first))
+	}
+	for _, line := range wakePluginLines(r, mark, "") {
+		if strings.HasPrefix(line.Message, "supervise: this launch waits for its turn in the wake pacing") {
+			r.fails("no-rate-wait", "%+v", line.Attrs)
+		}
+	}
+	r.note("%d real wake launches span %s; every wake says paced=false, waited=false, rate=0", len(tokens), last.Sub(first))
+}
+
+func wakePluginCutover(t *testing.T, controller, background bool) {
+	r := wakePluginRig(t, fmt.Sprintf("cutover-%t-background-%t", controller, background))
+	oldRoot := os.Getenv(wakePluginOldRootEnv)
+	if oldRoot == "" {
+		r.fails("old-tree-input", "%s must name the clean old plugin checkout", wakePluginOldRootEnv)
+	}
+	oldRevision := wakePluginCommand(r, oldRoot, "git", "rev-parse", "HEAD")
+	if oldRevision != wakePluginOldRevision {
+		r.fails("old-source-revision", "%s is %s, want %s", oldRoot, oldRevision, wakePluginOldRevision)
+	}
+	wakePluginCommand(r, oldRoot, "git", "diff", "--exit-code", "HEAD", "--", "packages", "scripts", "skills", "bun.lock", "package.json")
+	oldContract, err := strconv.Atoi(wakePluginCommand(r, oldRoot, "bash", "scripts/daemon-contract.sh"))
+	if err != nil || oldContract >= api.DaemonAPIVersion() {
+		r.fails("genuine-older-contract", "old tree contract %d (%v), daemon %d", oldContract, err, api.DaemonAPIVersion())
+	}
+	work := t.TempDir()
+	oldHome, oldProfile := filepath.Join(work, "old-home"), "older-plugin"
+	installProofPlugins(t, oldRoot, work, oldHome, oldProfile, r.omp)
+	idleModel, workModel, controllerModel := newWakePluginModel(t, "wake-idle"), newWakePluginModel(t, "wake-working"), newWakePluginModel(t, "wake-controller")
+	models := []*wakePluginModel{idleModel, workModel, controllerModel}
+	wakePluginProfiles(r, r.home, r.profile, models...)
+	wakePluginProfiles(r, oldHome, oldProfile, models...)
+	idleKey, workingKey := r.cfg.Project+"-1", r.cfg.Project+"-2"
+	idle, working, controllerToken := r.token(idleKey, claim.RoleImplementer), r.token(workingKey, claim.RoleImplementer), claim.ControllerToken(r.project)
+	overlays := map[claim.Token]string{idle: wakePluginOverlay(r, idleModel), working: wakePluginOverlay(r, workModel), controllerToken: wakePluginOverlay(r, controllerModel)}
+	r.rt.overlays = func(token claim.Token) []string { return []string{overlays[token]} }
+	var profileMu sync.Mutex
+	oldLaunches := true
+	r.rt.claimEnvironment = func(claim.Token) []string {
+		profileMu.Lock()
+		defer profileMu.Unlock()
+		if oldLaunches {
+			return []string{"HOME=" + oldHome, "OMP_PROFILE=" + oldProfile}
+		}
+		return nil
+	}
+	observer := newWakePluginHTTP(t, r.cfg.DaemonURL)
+	r.rt.daemonURL = observer.url
+	r.seed(rigSeed{issue: idleKey, phase: phase.Implementing, role: claim.RoleImplementer, task: "OLD-IDLE-SEED"},
+		rigSeed{issue: workingKey, phase: phase.Implementing, role: claim.RoleImplementer, task: "OLD-WORKING-SEED"})
+	if controller {
+		r.cfg.ControllerLaunch = config.ControllerLaunchDaemon
+	} else {
+		r.cfg.ControllerLaunch = config.ControllerLaunchOperator
+	}
+	r.cfg.WorkerWakesPerMinute, r.cfg.WorkerWakeBurst = 8, 1
+	// With no relaunch source the production degraded mode accepts the old
+	// registration unchanged. This is fixture bootstrap, not an older daemon.
+	r.cfg.Runtime.Kubernetes.Plugins = nil
+	r.boot()
+	wakePluginQuiet(r, idle)
+	wakePluginQuiet(r, working)
+	wakePluginReadBuild(r, idle, idleModel, oldContract, "BOOTSTRAP-IDLE")
+	wakePluginReadBuild(r, working, workModel, oldContract, "BOOTSTRAP-WORKING")
+	if controller {
+		r.awaitReady(controllerToken)
+		wakePluginReadBuild(r, controllerToken, controllerModel, oldContract, "BOOTSTRAP-CONTROLLER")
+	}
+	for _, token := range []claim.Token{idle, working} {
+		c := r.claim(token)
+		if c.PluginContract != oldContract || !observer.servedSince(time.Time{}, c.Session, "/legion/v1/claims/register", oldContract) {
+			r.fails("unchanged-old-registration", "%s did not register with its genuine old contract %d: %+v", token, oldContract, c)
+		}
+	}
+	r.note("bootstrap only: actual bundles from %s, contract %d, registered unchanged under Plugins=nil; read_build was executed inside each old process; no claim contract was rewritten", oldRevision, oldContract)
+	wakePluginEvidence(r, "bootstrap.json", map[string]any{"source": oldRoot, "revision": oldRevision, "oldContract": oldContract,
+		"daemonContract": api.DaemonAPIVersion(), "oldHome": oldHome, "oldProfile": oldProfile, "replacementHome": r.home, "replacementProfile": r.profile,
+		"mode": "production degraded mode, Plugins=nil; no registration or durable-contract rewrite", "http": observer.snapshot()})
+	busyMarker := "OLD-WORKING-HELD-" + randomSuffix(t)
+	held := workModel.holdPrompt(busyMarker)
+	defer held.let()
+	wakePluginDeliver(r, working, busyMarker)
+	wakePluginHeld(r, held)
+	if request, ok := workModel.requestCarryingAfter(time.Time{}, busyMarker); ok {
+		wakePluginEvidence(r, "working-held-model-request.json", json.RawMessage(request.body))
+	} else {
+		r.fails("held-request-evidence", "the held working turn has no captured model request")
+	}
+	wakePluginAwait(r, "real-old-turn-is-working", time.Minute, func() bool { return r.claim(working).State == "working" })
+	oldIdle, oldWorking := r.rt.current(idle), r.rt.current(working)
+	idleBefore, workingBefore := r.claim(idle), r.claim(working)
+	var oldController *localPane
+	if controller {
+		oldController = r.rt.current(controllerToken)
+	}
+	r.d.stop()
+	profileMu.Lock()
+	oldLaunches = false
+	profileMu.Unlock()
+	r.cfg.Runtime.Kubernetes.Plugins = wakePluginCurrentSources(r)
+	mark := r.daemon.count()
+	measured := time.Now()
+	r.boot()
+	r.step("new-contract-boot-keeps-idle-and-working-processes", func() {
+		if controller {
+			wakePluginAwait(r, "controller-relaunch-is-immediate", 15*time.Second, func() bool { return r.rt.current(controllerToken) != oldController })
+			if oldController.running() {
+				r.fails("old-controller-ended", "the new controller launched while the old process still runs")
+			}
+			wakePluginReadBuild(r, controllerToken, controllerModel, api.DaemonAPIVersion(), "CURRENT-CONTROLLER")
+		} else if len(r.rt.LaunchesOf(controllerToken)) != 0 {
+			r.fails("no-controller-boot", "the operator-configured boot launched a controller")
+		}
+		wakePluginStable(r, "idle-process-session-generation-preserved", 2*localObserveInterval, func() bool {
+			c := r.claim(idle)
+			_, prompted := idleModel.firstAfter(measured)
+			return !prompted && oldIdle.running() && r.rt.current(idle) == oldIdle && c.Session == idleBefore.Session && c.Generation == idleBefore.Generation && c.PluginContract == oldContract && (controller || len(r.rt.LaunchesOf(controllerToken)) == 0)
+		})
+		if !oldWorking.running() || r.rt.current(working) != oldWorking || r.claim(working).Generation != workingBefore.Generation || r.claim(working).State != "working" {
+			r.fails("working-turn-not-cut", "the held real old-model request did not retain its old process/generation")
+		}
+		wakePluginEvidence(r, "measured-boot.json", map[string]any{"began": measured, "idlePid": oldIdle.pid, "workingPid": oldWorking.pid,
+			"idle": r.claim(idle), "working": r.claim(working), "enabledPluginSource": r.cfg.Runtime.Kubernetes.Plugins, "logs": wakePluginLogEvidence(r, mark)})
+	})
+	r.step("working-old-plugin-relaunches-after-real-turn-end", func() {
+		held.let()
+		wakePluginAwait(r, "working-current-registration", paneReady, func() bool {
+			c := r.claim(working)
+			return !oldWorking.running() && r.rt.current(working) != oldWorking && c.Generation > workingBefore.Generation && c.PluginContract == api.DaemonAPIVersion()
+		})
+		wakePluginReadBuild(r, working, workModel, api.DaemonAPIVersion(), "CURRENT-WORKING")
+	})
+	r.step("idle-old-plugin-calls-are-served-before-its-next-task", func() {
+		marker := "OLD-SURFACE-" + randomSuffix(t)
+		call := idleModel.arm(marker, map[string]any{"op": "read_build", "i": "Reading loaded old plugin"}, false)
+		idleModel.finishWithoutWaiting(marker)
+		wakePluginPublish(r, idle, marker, true)
+		result := call.awaitResult(r.t, time.Minute)
+		wakePluginBuildResult(r, result, oldContract, "old-surface-build.json")
+		wakePluginQuiet(r, idle)
+		wakePluginAwait(r, "old-activity-owed-and-turn-outcome-served", time.Minute, func() bool {
+			for _, route := range []string{"activity", "owed", "turn-outcome"} {
+				if !observer.servedSince(measured, idleBefore.Session, "/legion/v1/claims/"+route, oldContract) {
+					return false
+				}
+			}
+			return true
+		})
+		if !oldIdle.running() || r.rt.current(idle) != oldIdle || r.claim(idle).PluginContract != oldContract {
+			r.fails("still-real-old-plugin", "the message/call path replaced the old worker before its task")
+		}
+		wakePluginEvidence(r, "old-caller-http.json", observer.snapshot())
+	})
+	r.step("next-task-first-real-model-message-holds-record-then-task", func() {
+		var job *wakePluginOwnedProcess
+		if background {
+			job = wakePluginStartBackground(r, idle, idleModel)
+		}
+		beforeActivity := wakePluginRestingActivity(r, idle, background)
+		wakePluginEvidence(r, "before-task-activity.json", beforeActivity)
+		if job != nil {
+			ticks, running, err := startTicks(job.PID)
+			if err != nil || !running || ticks != job.Ticks {
+				r.fails("background-hold-still-live-before-task", "owned pid %d: ticks=%d running=%t error=%v", job.PID, ticks, running, err)
+			}
+		}
+		task := "UNIQUE-CURRENT-TASK-" + randomSuffix(t)
+		call := idleModel.arm(task, map[string]any{"op": "read_build", "i": "Reading replacement plugin"}, false)
+		boundary := time.Now()
+		wakePluginDeliver(r, idle, task)
+		var first wakePluginRequest
+		wakePluginAwait(r, "first-replacement-model-request", paneReady, func() bool {
+			var ok bool
+			first, ok = idleModel.firstAfter(boundary)
+			return ok
+		})
+		wakePluginEvidence(r, "first-replacement-model-request.json", json.RawMessage(first.body))
+		// Inspect only the newly appended user messages, never the old history.
+		var request messagesRequest
+		if err := json.Unmarshal([]byte(first.body), &request); err != nil {
+			r.fails("first-request-json", "%v", err)
+		}
+		start := 0
+		for i, message := range request.Messages {
+			if message.Role == "assistant" {
+				start = i + 1
+			}
+		}
+		var newUsers []string
+		for _, message := range request.Messages[start:] {
+			if message.Role == "user" && !isDateCwdReminder(message.Content) {
+				newUsers = append(newUsers, blocksText(contentBlocks(message.Content)))
+			}
+		}
+		var recordText string
+		for _, text := range newUsers {
+			taskAt := strings.Index(text, task)
+			if taskAt >= 0 {
+				recordText = text[:taskAt]
+				break
+			}
+		}
+		wakePluginBuildResult(r, call.awaitResult(r.t, time.Minute), api.DaemonAPIVersion(), "replacement-read-build.json")
+		wakePluginAwait(r, "old-process-ended-new-generation-registered", paneReady, func() bool {
+			c := r.claim(idle)
+			return !oldIdle.running() && r.rt.current(idle) != oldIdle && c.Generation > idleBefore.Generation && c.Session == idleBefore.Session && c.PluginContract == api.DaemonAPIVersion() && observer.servedSince(boundary, c.Session, "/legion/v1/claims/register", api.DaemonAPIVersion())
+		})
+		ended, err := readEndedWork(r.st, idle)
+		wakePluginEvidence(r, "replacement.json", map[string]any{"claim": r.claim(idle), "ended": ended, "endedReadError": fmt.Sprint(err),
+			"beforeActivity": beforeActivity, "firstNewUsers": newUsers, "http": observer.snapshot(), "logs": wakePluginLogEvidence(r, mark)})
+		wantKinds := []string(nil)
+		if background {
+			wantKinds = []string{"async-job"}
+		}
+		recordOK := err == nil && ended.Cause == wakePluginCause && ended.Generation == idleBefore.Generation &&
+			!ended.Turn && !ended.TaskTurn && ended.Reported && ended.Background == background && slices.Equal(ended.Kinds, wantKinds) &&
+			!ended.At.Before(boundary) && !ended.At.After(first.at) && ended.Told
+		if !recordOK {
+			r.t.Errorf("durable-relaunch-record: ended=%+v error=%v; before task %+v, want cause=%q generation=%d turn=false taskTurn=false reported=true background=%t kinds=%v and a told record dated between task and first model request",
+				ended, err, beforeActivity, wakePluginCause, idleBefore.Generation, background, wantKinds)
+		}
+		messageOK := strings.Contains(recordText, "Your previous process ended because "+wakePluginCause+".") &&
+			strings.Contains(recordText, "You were not in a turn then.") && strings.Contains(recordText, "Then continue the task.") &&
+			!strings.Contains(recordText, "The turn you were in was interrupted.") && !strings.Contains(recordText, "The daemon has no report")
+		if background {
+			messageOK = messageOK && strings.Contains(recordText, "Each background job that you started stopped with that process.")
+		} else {
+			messageOK = messageOK && !strings.Contains(recordText, "Each background job")
+		}
+		if !messageOK {
+			r.fails("record-and-task-in-first-same-new-user-message", "first actual model request's new user messages: %q; ended=%+v", newUsers, ended)
+		}
+		if !recordOK {
+			r.fails("durable-relaunch-record", "the first prompt did not carry the independently observed ended-work facts")
+		}
+		if job != nil {
+			wakePluginAwait(r, "exact-owned-background-job-ended-with-old-process", 10*time.Second, func() bool {
+				ticks, running, err := startTicks(job.PID)
+				if err != nil {
+					r.fails("read-background-process", "%v", err)
+				}
+				return !running || ticks != job.Ticks
+			})
+		}
+	})
+}
+
+type wakePluginActivity struct {
+	Generation        uint64
+	At, LastTurnStart time.Time
+	Background        bool
+	Kinds             []string
+}
+
+func wakePluginRestingActivity(r *rig, token claim.Token, background bool) wakePluginActivity {
+	r.t.Helper()
+	var activity wakePluginActivity
+	wakePluginAwait(r, "real-idle-activity-covers-last-turn", time.Minute, func() bool {
+		c := r.claim(token)
+		if c.Pending != nil || (c.State != "idle" && c.State != "ready") || c.LastTurnStart == nil {
+			return false
+		}
+		report, known, err := r.st.ClaimActivity(context.Background(), token, c.Generation)
+		if err != nil {
+			r.fails("read-real-idle-activity", "%v", err)
+		}
+		wantKinds := []string(nil)
+		if background {
+			wantKinds = []string{"async-job"}
+		}
+		if !known || report.At.Before(*c.LastTurnStart) || report.Background != background || !slices.Equal(report.Kinds, wantKinds) {
+			return false
+		}
+		activity = wakePluginActivity{Generation: c.Generation, At: report.At, LastTurnStart: *c.LastTurnStart, Background: report.Background, Kinds: report.Kinds}
+		return true
+	})
+	return activity
+}
+
+type wakePluginOwnedProcess struct {
+	PID   int
+	Ticks uint64
+}
+
+func wakePluginStartBackground(r *rig, token claim.Token, model *wakePluginModel) *wakePluginOwnedProcess {
+	r.t.Helper()
+	dir := r.t.TempDir()
+	fifo, pidFile := filepath.Join(dir, "job.fifo"), filepath.Join(dir, "job.pid")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		r.fails("background-fifo", "%v", err)
+	}
+	// The FIFO has no writer. This real async job cannot finish merely because
+	// the proof is slow, and its recorded pid/start ticks bound the cleanup.
+	command := "printf '%s\\n' \"$$\" > " + shellprefix.Word(pidFile) + "; IFS= read -r held < " + shellprefix.Word(fifo)
+	marker := "REAL-OLD-BACKGROUND-" + randomSuffix(r.t)
+	model.callBash(marker, "sh -c "+shellprefix.Word(command))
+	wakePluginPublish(r, token, marker, true)
+	var job wakePluginOwnedProcess
+	wakePluginAwait(r, "actual-old-plugin-starts-owned-background-job", time.Minute, func() bool {
+		body, err := os.ReadFile(pidFile)
+		if errors.Is(err, os.ErrNotExist) {
+			return false
+		}
+		if err != nil {
+			r.fails("background-pid-file", "%v", err)
+		}
+		job.PID, err = strconv.Atoi(strings.TrimSpace(string(body)))
+		if err != nil || job.PID <= 0 {
+			return false
+		}
+		var running bool
+		job.Ticks, running, err = startTicks(job.PID)
+		if err != nil {
+			r.fails("background-start-ticks", "%v", err)
+		}
+		return running
+	})
+	root, pid, ticks := r.root, job.PID, job.Ticks
+	root.Cleanup(func() {
+		current, running, err := startTicks(pid)
+		if err != nil {
+			root.Errorf("read owned background process %d: %v", pid, err)
+			return
+		}
+		if running && current == ticks {
+			if err := syscall.Kill(pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+				root.Errorf("end owned background process %d: %v", pid, err)
+			}
+		}
+	})
+	wakePluginQuiet(r, token)
+	wakePluginRestingActivity(r, token, true)
+	wakePluginEvidence(r, "real-background-job.json", map[string]any{"pid": job.PID, "startTicks": job.Ticks, "fifo": fifo, "marker": marker})
+	return &job
+}
+
+func wakePluginCatchUps(t *testing.T) {
+	for _, rate := range []int{8, 0} {
+		t.Run(fmt.Sprintf("restart-rate-%d", rate), func(t *testing.T) {
+			r := wakePluginRig(t, fmt.Sprintf("catch-ups-%d", rate))
+			model := newWakePluginModel(t, "wake-architect")
+			wakePluginProfiles(r, r.home, r.profile, model)
+			overlay := wakePluginOverlay(r, model)
+			r.rt.overlays = func(claim.Token) []string { return []string{overlay} }
+			key := r.cfg.Project + "-1"
+			token := r.token(key, claim.RoleArchitect)
+			r.seed(rigSeed{issue: key, phase: phase.Accepting, role: claim.RoleArchitect, task: "ARCHITECT-SEED"})
+			r.cfg.WorkerWakesPerMinute, r.cfg.WorkerWakeBurst = 8, 1
+			boot := func() {
+				r.bootWith(func(o *overrides) { o.outboxSweep = 50 * time.Millisecond })
+			}
+			boot()
+			wakePluginQuiet(r, token)
+			var held wakePluginHeldCatchUp
+			r.step("running-daemon-paces-and-holds-real-workflow-catch-up", func() {
+				mark := r.daemon.count()
+				warmStart := wakePluginArchitectStart(r, key)
+				wakePluginAwait(r, "first-real-catch-up-consumes-pacing-turn", time.Minute, func() bool {
+					for _, line := range wakePluginLines(r, mark, wakePluginRan) {
+						if line.Attrs["claim"] == string(token) && line.Attrs["kind"] == "catch-up" && line.Attrs["rate"] == float64(8) && line.Attrs["paced"] == true {
+							return true
+						}
+					}
+					return false
+				})
+				queued := time.Now()
+				start := wakePluginArchitectStart(r, key)
+				wakePluginAwait(r, "actual-held-row-and-live-pacing-place", time.Minute, func() bool {
+					var payload []byte
+					err := r.st.Pool().QueryRow(context.Background(), `select id, created_at, next_at, payload from outbox
+						where issue = $1 and id > $2 and kind = 'notice' and payload->>'kind' = 'catch-up'
+						and next_at = $3 order by id limit 1`, key, start, record.CatchUpHeldAt).Scan(&held.ID, &held.CreatedAt, &held.NextAt, &payload)
+					if errors.Is(err, pgx.ErrNoRows) {
+						return false
+					}
+					if err != nil {
+						r.fails("read-live-held-row", "%v", err)
+					}
+					if err := json.Unmarshal(payload, &held.Notice); err != nil {
+						r.fails("decode-live-held-row", "%v", err)
+					}
+					if !held.Notice.PacedAt.Equal(record.CatchUpHeldAt) || held.Notice.PacedFrom.IsZero() || held.Notice.PacedFrom.Before(queued) || held.Notice.PacedFrom.After(time.Now()) {
+						r.fails("genuine-workflow-hold-metadata", "untouched row %+v, queued at %s", held, queued)
+					}
+					held.Waiting = r.d.state().WakesWaiting
+					for _, wake := range held.Waiting {
+						if wake.Claim == token && wake.Issue == key && wake.Kind == "catch-up" {
+							held.StartRow, held.ObservedAt = start, time.Now()
+							return true
+						}
+					}
+					return false
+				})
+				held.Process, held.Generation, held.Session = r.rt.current(token), r.claim(token).Generation, r.claim(token).Session
+				wakePluginEvidence(r, "live-held-catch-up.json", map[string]any{"warmStart": warmStart, "start": held.StartRow, "row": held.ID,
+					"queued": queued, "observed": held.ObservedAt, "createdAt": held.CreatedAt, "nextAt": held.NextAt,
+					"payload": held.Notice, "liveWaiting": held.Waiting, "pid": held.Process.pid, "generation": held.Generation, "session": held.Session})
+				r.d.stop()
+				var stillHeld bool
+				if err := r.st.Pool().QueryRow(context.Background(), `select exists(select 1 from outbox where id = $1 and next_at = $2)`,
+					held.ID, record.CatchUpHeldAt).Scan(&stillHeld); err != nil || !stillHeld {
+					r.fails("same-actual-held-row-survives-stop", "row %d held=%t error=%v", held.ID, stillHeld, err)
+				}
+			})
+			if held.ID == 0 || held.Process == nil {
+				t.Fatal("restore prerequisite: no actual live held catch-up row and real architect process were captured")
+			}
+			r.step(fmt.Sprintf("restore-held-catch-up-rate-%d", rate), func() {
+				r.cfg.WorkerWakesPerMinute = rate
+				mark, boundary := r.daemon.count(), time.Now()
+				boot()
+				wakePluginAwait(r, "daemon-started-after-restore", time.Minute, func() bool { return len(wakePluginLines(r, mark, "legion daemon started")) > 0 })
+				restored, started := wakePluginLines(r, mark, wakePluginRestored), wakePluginLines(r, mark, "legion daemon started")
+				if len(restored) != 1 || restored[0].Attrs["row"] != float64(held.ID) || restored[0].Attrs["issue"] != key || restored[0].Attrs["heldFrom"] != held.Notice.PacedFrom.UTC().Format(time.RFC3339Nano) || restored[0].at.After(started[0].at) {
+					r.fails("startup-row-issue-heldFrom-before-started", "actual held row %d held from %s: restore %+v; started %+v", held.ID, held.Notice.PacedFrom, restored, started)
+				}
+				var ran loggedRecord
+				wakePluginAwait(r, "same-restored-row-wake-ran", time.Minute, func() bool {
+					for _, line := range wakePluginLines(r, mark, wakePluginRan) {
+						if line.Attrs["row"] == float64(held.ID) && line.Attrs["claim"] == string(token) && line.Attrs["kind"] == "catch-up" {
+							ran = line
+							return true
+						}
+					}
+					return false
+				})
+				if ran.Attrs["rate"] != float64(rate) || (rate == 0 && ran.Attrs["waited"] != false) {
+					r.fails("restored-rate", "%+v, want rate %d", ran.Attrs, rate)
+				}
+				var notice rigNotice
+				var request wakePluginRequest
+				wakePluginAwait(r, "actual-catch-up-reaches-architect-model", time.Minute, func() bool {
+					for _, n := range r.noticesFor(held.Session, "catch-up") {
+						if !n.at.Before(boundary) && n.reason != "" {
+							if seen, ok := model.requestCarryingAfter(boundary, n.reason); ok {
+								notice, request = n, seen
+								return true
+							}
+						}
+					}
+					return false
+				})
+				c := r.claim(token)
+				if !held.Process.running() || r.rt.current(token) != held.Process || c.Generation != held.Generation || c.Session != held.Session {
+					r.fails("restored-notice-reaches-existing-real-architect", "architect changed process/session/generation: %+v", c)
+				}
+				wakePluginEvidence(r, "restored-catch-up.json", map[string]any{"row": held.ID, "heldFrom": held.Notice.PacedFrom,
+					"restore": restored[0].Attrs, "ran": ran.Attrs, "notice": json.RawMessage(notice.data), "modelRequest": json.RawMessage(request.body)})
+				wakePluginQuiet(r, token)
+			})
+		})
+	}
+}
+
+type wakePluginHeldCatchUp struct {
+	ID, StartRow                  int64
+	CreatedAt, NextAt, ObservedAt time.Time
+	Notice                        record.Notice
+	Waiting                       []api.WakeWaiting
+	Process                       *localPane
+	Generation                    uint64
+	Session                       string
+}
+
+func wakePluginArchitectStart(r *rig, key string) int64 {
+	r.t.Helper()
+	// Only the ordinary start input is queued here. The running daemon's outbox
+	// applies its paced ready; the workflow and pacer alone write the catch-up.
+	row, err := record.NewOutboxRow(key, record.SuperviseRequest{Op: "start", Tree: key, Role: claim.RoleArchitect, Generation: 1}, time.Now())
+	if err != nil {
+		r.fails("architect-start-row", "%v", err)
+	}
+	var id int64
+	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		id, err = r.records.EnqueueID(ctx, tx, row)
+		return err
+	}); err != nil {
+		r.fails("enqueue-architect-start", "%v", err)
+	}
+	return id
+}
+
+func wakePluginCurrentSources(r *rig) *config.PluginsConfig {
+	r.t.Helper()
+	packed := func(pkg string) string {
+		paths, err := filepath.Glob(filepath.Join(filepath.Dir(r.home), "pack-"+pkg, "*.tgz"))
+		if err != nil || len(paths) != 1 {
+			r.fails("current-packed-source", "%s: %v, %v", pkg, paths, err)
+		}
+		return paths[0]
+	}
+	return &config.PluginsConfig{PiLegion: packed("pi-legion"), PiEnvoy: packed("pi-envoy")}
+}
+
+func wakePluginReadBuild(r *rig, token claim.Token, model *wakePluginModel, contract int, marker string) {
+	r.t.Helper()
+	wakePluginQuiet(r, token)
+	marker += "-" + randomSuffix(r.t)
+	call := model.arm(marker, map[string]any{"op": "read_build", "i": "Reading loaded plugin build"}, false)
+	wakePluginDeliver(r, token, marker)
+	wakePluginBuildResult(r, call.awaitResult(r.t, time.Minute), contract, marker+".json")
+	wakePluginQuiet(r, token)
+}
+
+func wakePluginBuildResult(r *rig, result toolResult, contract int, file string) {
+	r.t.Helper()
+	var build struct {
+		Plugin         string `json:"plugin"`
+		Version        string `json:"version"`
+		PluginContract int    `json:"pluginContract"`
+		DaemonContract int    `json:"daemonContract"`
+	}
+	if result.isError || json.Unmarshal([]byte(result.text), &build) != nil || build.Plugin != "@sjawhar/pi-legion" || build.Version == "" || build.PluginContract != contract || build.DaemonContract != api.DaemonAPIVersion() {
+		r.fails("actual-loaded-read-build", "error=%t result=%s, want loaded contract %d and daemon %d", result.isError, result.text, contract, api.DaemonAPIVersion())
+	}
+	wakePluginEvidence(r, file, json.RawMessage(result.text))
+	r.note("actual legion read_build: %s", result.text)
+}
+
+func wakePluginQuiet(r *rig, token claim.Token) {
+	r.t.Helper()
+	proof := &busyRelaunchLive{liveAgentProof: r.liveAgentProof}
+	if !proof.quietWithin(token, paneReady) {
+		r.fails("claim-settled", "%s did not hold no task and no turn", token)
+	}
+}
+
+func wakePluginDeliver(r *rig, token claim.Token, task string) {
+	r.t.Helper()
+	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/deliver", api.DeliverRequest{Task: task}, true)
+	if status != http.StatusOK {
+		r.fails("operator-http-delivery", "%s = %d %s", token, status, body)
+	}
+}
+
+func wakePluginPublish(r *rig, token claim.Token, marker string, requireDelivery bool) {
+	r.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	holder, err := notify.New(r.front.url, r.listenerToken).Publish(ctx, notify.RoleTopicPrefix+string(token), marker,
+		map[string]string{"kind": "wake-plugin-proof", "claim": string(token), "reason": marker}, marker)
+	if requireDelivery && err != nil {
+		r.fails("real-listener-delivery", "%s: %v", token, err)
+	}
+	r.note("actual listener publish to %s: holder=%q error=%v", token, holder, err)
+}
+
+func wakePluginHeld(r *rig, held *heldRequest) {
+	r.t.Helper()
+	select {
+	case <-held.arrived:
+	case <-time.After(paneReady):
+		r.fails("real-model-request-held", "no model request reached the hold")
+	}
+}
+
+func wakePluginAwait(r *rig, assertion string, within time.Duration, want func() bool) {
+	r.t.Helper()
+	if !testwait.Holds(within, 50*time.Millisecond, want) {
+		r.fails(assertion, "condition did not hold within %s", within)
+	}
+}
+
+func wakePluginStable(r *rig, assertion string, within time.Duration, want func() bool) {
+	r.t.Helper()
+	if testwait.Holds(within, 50*time.Millisecond, func() bool { return !want() }) {
+		r.fails(assertion, "condition stopped holding during the %s settling window", within)
+	}
+}
+
+func wakePluginLines(r *rig, mark int, msg string) []loggedRecord {
+	var lines []loggedRecord
+	r.daemon.mu.Lock()
+	defer r.daemon.mu.Unlock()
+	for _, line := range r.daemon.records[mark:] {
+		if msg == "" || line.Message == msg {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+func wakePluginLogEvidence(r *rig, mark int) []map[string]any {
+	var result []map[string]any
+	for _, line := range wakePluginLines(r, mark, "") {
+		result = append(result, map[string]any{"at": line.at, "message": line.Message, "fields": line.Attrs})
+	}
+	return result
+}
+
+func wakePluginEvidence(r *rig, name string, value any) {
+	r.t.Helper()
+	body, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		r.fails("encode-evidence", "%s: %v", name, err)
+	}
+	writeProofFile(r.t, filepath.Join(r.evidence, name), string(body)+"\n")
+}
+
+func wakePluginCommand(r *rig, dir, name string, args ...string) string {
+	r.t.Helper()
+	cmd := exec.Command(name, args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		r.fails("old-source-command", "%s %v in %s: %v\n%s", name, args, dir, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func wakePluginProfiles(r *rig, home, profile string, models ...*wakePluginModel) {
+	r.t.Helper()
+	agent := filepath.Join(home, ".omp", "profiles", profile, "agent")
+	if err := os.MkdirAll(agent, 0o700); err != nil {
+		r.fails("profile-directory", "%s: %v", agent, err)
+	}
+	var providers, enabled strings.Builder
+	for _, model := range models {
+		providers.WriteString(standinProviderEntry(model.name, model.url, true))
+		enabled.WriteString("  - " + standinModel(model.name) + "\n")
+	}
+	writeProofFile(r.t, filepath.Join(agent, "models.yml"), "providers:\n"+providers.String())
+	writeProofFile(r.t, filepath.Join(agent, "config.yml"), "startup:\n  setupWizard: false\nretry:\n  enabled: false\nenabledModels:\n"+enabled.String())
+	cmd := exec.Command(r.omp, "config", "list")
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "OMP_PROFILE=" + profile, "LANG=C.UTF-8"}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		r.fails("initialise-profile", "%s: %v\n%s", profile, err, out)
+	}
+}
+
+func wakePluginOverlay(r *rig, model *wakePluginModel) string {
+	path := filepath.Join(r.t.TempDir(), model.name+".yml")
+	writeRoleOverlay(r.t, path, standinModel(model.name))
+	return path
+}
+
+type wakePluginRequest struct {
+	at   time.Time
+	body string
+}
+
+type wakePluginModel struct {
+	*completionStandin
+	mu                      sync.Mutex
+	seen                    []wakePluginRequest
+	marker                  string
+	activeResult            string
+	bashMarker, bashCommand string
+	held                    *heldRequest
+	stopped                 chan struct{}
+}
+
+func newWakePluginModel(t *testing.T, name string) *wakePluginModel {
+	model := &wakePluginModel{completionStandin: &completionStandin{modelStandin: &modelStandin{name: name}}, stopped: make(chan struct{})}
+	model.serve(t, model)
+	t.Cleanup(func() { close(model.stopped) })
+	return model
+}
+
+func (m *wakePluginModel) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	if req.Method != http.MethodPost || !strings.HasSuffix(req.URL.Path, "/v1/messages") {
+		m.completionStandin.ServeHTTP(w, req)
+		return
+	}
+	body, err := io.ReadAll(req.Body)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	seen := readStandinRequest(body, time.Now(), "\x00no-subagents-in-this-proof")
+	m.mu.Lock()
+	m.seen = append(m.seen, wakePluginRequest{at: seen.at, body: string(body)})
+	var held *heldRequest
+	if m.held != nil && promptCarrying(m.marker)(seen) {
+		held, m.held = m.held, nil
+	}
+	activeResult := m.activeResult != "" && !seen.side && !seen.prompt && strings.Contains(seen.conversation, m.activeResult)
+	if activeResult {
+		m.activeResult = ""
+	}
+	bashCommand := ""
+	if m.bashMarker != "" && promptCarrying(m.bashMarker)(seen) {
+		bashCommand, m.bashMarker, m.bashCommand = m.bashCommand, "", ""
+	}
+	bashID := fmt.Sprintf("toolu_%s_background_%d", m.name, len(m.seen))
+	m.mu.Unlock()
+	if held != nil && !held.take(req.Context(), m.stopped) {
+		return
+	}
+	if bashCommand != "" {
+		streamAnthropicToolUse(w, m.name, bashID, "bash", map[string]any{"i": "Starting owned background hold", "command": bashCommand, "async": true})
+		return
+	}
+	if activeResult {
+		var request messagesRequest
+		if json.Unmarshal(body, &request) == nil {
+			if call, result, answered := m.resultIn(turnOf(request)); answered {
+				select {
+				case call.result <- result:
+				default:
+				}
+				// A non-WAITING settle makes the real phase reminder ask claims/owed.
+				streamAnthropicText(w, m.name, "The loaded build has been read.")
+				return
+			}
+		}
+	}
+	req.Body = io.NopCloser(bytes.NewReader(body))
+	m.completionStandin.ServeHTTP(w, req)
+}
+
+func (m *wakePluginModel) callBash(marker, command string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.bashMarker, m.bashCommand = marker, command
+}
+
+func (m *wakePluginModel) finishWithoutWaiting(marker string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.activeResult = marker
+}
+
+func (m *wakePluginModel) holdPrompt(marker string) *heldRequest {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.marker, m.held = marker, &heldRequest{arrived: make(chan struct{}), release: make(chan struct{})}
+	return m.held
+}
+
+func (m *wakePluginModel) firstAfter(at time.Time) (wakePluginRequest, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, request := range m.seen {
+		seen := readStandinRequest([]byte(request.body), request.at, "\x00no-subagents-in-this-proof")
+		if request.at.After(at) && !seen.side {
+			return request, true
+		}
+	}
+	return wakePluginRequest{}, false
+}
+
+func (m *wakePluginModel) requestCarryingAfter(at time.Time, text string) (wakePluginRequest, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, request := range m.seen {
+		seen := readStandinRequest([]byte(request.body), request.at, "\x00no-subagents-in-this-proof")
+		if request.at.After(at) && !seen.side && strings.Contains(seen.last, text) {
+			return request, true
+		}
+	}
+	return wakePluginRequest{}, false
+}
+
+type wakePluginHTTPCall struct {
+	At       time.Time `json:"at"`
+	Route    string    `json:"route"`
+	Session  string    `json:"session"`
+	Claim    string    `json:"claim"`
+	Contract int       `json:"contract"`
+	Status   int       `json:"status"`
+}
+
+// This proxy observes the actual plugin calls without changing requests, responses
+// or registration contracts, including during the degraded bootstrap.
+type wakePluginHTTP struct {
+	url   string
+	proxy *httputil.ReverseProxy
+	mu    sync.Mutex
+	calls []wakePluginHTTPCall
+}
+
+func newWakePluginHTTP(t *testing.T, target string) *wakePluginHTTP {
+	t.Helper()
+	parsed, err := url.Parse(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := &wakePluginHTTP{proxy: httputil.NewSingleHostReverseProxy(parsed)}
+	server := httptest.NewServer(o)
+	o.url = server.URL
+	t.Cleanup(server.Close)
+	return o
+}
+
+func (o *wakePluginHTTP) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	body, err := io.ReadAll(req.Body)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	var identity struct {
+		Session  string `json:"sessionId"`
+		Claim    string `json:"claimToken"`
+		Contract int    `json:"pluginContract"`
+	}
+	_ = json.Unmarshal(body, &identity)
+	contract, _ := strconv.Atoi(req.Header.Get("Legion-Plugin-Contract"))
+	if identity.Contract != 0 {
+		contract = identity.Contract
+	}
+	req.Body = io.NopCloser(bytes.NewReader(body))
+	capture := &wakePluginStatus{ResponseWriter: w, status: http.StatusOK}
+	o.proxy.ServeHTTP(capture, req)
+	o.mu.Lock()
+	o.calls = append(o.calls, wakePluginHTTPCall{At: time.Now(), Route: req.URL.Path, Session: identity.Session, Claim: identity.Claim, Contract: contract, Status: capture.status})
+	o.mu.Unlock()
+}
+
+type wakePluginStatus struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *wakePluginStatus) WriteHeader(status int) {
+	w.status = status
+	w.ResponseWriter.WriteHeader(status)
+}
+func (w *wakePluginStatus) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (o *wakePluginHTTP) servedSince(at time.Time, session, route string, contract int) bool {
+	for _, call := range o.snapshot() {
+		if call.At.After(at) && call.Session == session && call.Route == route && call.Contract == contract && call.Status >= 200 && call.Status < 300 {
+			return true
+		}
+	}
+	return false
+}
+
+func (o *wakePluginHTTP) snapshot() []wakePluginHTTPCall {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return slices.Clone(o.calls)
+}
