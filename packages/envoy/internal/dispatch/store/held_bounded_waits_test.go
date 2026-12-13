@@ -13,33 +13,19 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The session-level statements the search items batches and a rename line wait on before their
-// transactions begin, and the locks another session's transaction holds them with, the statements
-// an earlier build takes them with inside its transaction. The tests write them out rather than
-// reading the keys, so each runs as it stands against a build that waits inside BEGIN, which their
-// samples then refuse.
-const (
-	heldSearchItemsStatement = `select pg_advisory_lock(hashtext('dispatch-search-items'), 0)`
-	heldRenameStatement      = `select pg_advisory_lock($1, 0)`
-	heldRenameNamespace      = int32(0x524E414D)
-)
+// The session-level statement the search items batches wait on before their transactions begin,
+// and the lock another session's transaction holds it with, the statement an earlier build takes
+// it with inside its transaction. The tests write them out rather than reading the key, so each
+// runs as it stands against a build that waits inside BEGIN, which their samples then refuse.
+const heldSearchItemsStatement = `select pg_advisory_lock(hashtext('dispatch-search-items'), 0)`
 
-var (
-	heldSearchItems = storetest.HeldWaitLock{
-		Take: func(ctx context.Context, tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`)
-			return err
-		},
-		Statement: heldSearchItemsStatement,
-	}
-	heldRename = storetest.HeldWaitLock{
-		Take: func(ctx context.Context, tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1, 0)`, heldRenameNamespace)
-			return err
-		},
-		Statement: heldRenameStatement,
-	}
-)
+var heldSearchItems = storetest.HeldWaitLock{
+	Take: func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`)
+		return err
+	},
+	Statement: heldSearchItemsStatement,
+}
 
 // heldWaitStore is a migrated store with project SRCH and its issue SRCH-1, whose insert queues the
 // issue for the search items worker.
@@ -50,8 +36,6 @@ func heldWaitStore(t *testing.T) *store.Store {
 		`insert into projects (key, name, default_assignee, default_repo) values ('SRCH', 'Search', 'alice', 'sjawhar/legion')`,
 		`insert into issues (key, project_key, number, title, created_by, rank)
 			values ('SRCH-1', 'SRCH', 1, 'A searched issue', '{"kind":"user","id":"alice"}', '00000001')`,
-		`insert into repo_projects (repo, project, created_by, renamed_to)
-			values ('SJawhar/Legion', 'SRCH', '{"kind":"user","id":"alice"}', 'CybermonkLabs/Legion')`,
 	} {
 		if _, err := db.Pool.Exec(context.Background(), statement); err != nil {
 			t.Fatalf("seed %q: %v", statement, err)
@@ -110,15 +94,6 @@ func requireFilled(t *testing.T, db *store.Store, written int64, err error) {
 	}
 	if items := heldCount(t, db, `select count(*) from search_items where kind = 'issue' and id = 'SRCH-1'`); items != 1 {
 		t.Errorf("search_items holds %d rows of SRCH-1 after the fill, want 1", items)
-	}
-}
-
-// requireRenamed fails the test unless the project's default repository reads the new name.
-func requireRenamed(t *testing.T, db *store.Store) {
-	t.Helper()
-	var repo string
-	if err := db.Pool.QueryRow(context.Background(), `select default_repo from projects where key = 'SRCH'`).Scan(&repo); err != nil || repo != "cybermonklabs/legion" {
-		t.Fatalf("the project's default repository after the pass = %q (%v), want cybermonklabs/legion", repo, err)
 	}
 }
 
@@ -202,75 +177,11 @@ func TestAFillBatchThatWaitedForItsLockWritesInAnotherTransaction(t *testing.T) 
 	requireFilled(t, db, got.written, got.err)
 }
 
-// renamed runs the rename pass over db's pairs as each boot does, until one leaves nothing on an
-// old name, and answers how many passes it took and the last failure to read the pairs.
-func renamed(db *store.Store) (int, error) {
-	pairs, err := store.ReadRepoRenames(context.Background(), db.Pool)
-	if err != nil {
-		return 0, err
-	}
-	for passes := 1; ; passes++ {
-		if store.RewriteRenamedRepositories(context.Background(), db.Pool, pairs).Err() == nil {
-			return passes, nil
-		}
-	}
-}
-
-// renamedPasses is what renamed answered.
-type renamedPasses struct {
-	passes int
-	err    error
-}
-
-// TestTheRenamePassWaitsForItsLockOutsideItsTransactions runs the boot's rename pass, again after
-// each pass that left a line unwritten as the next boot does, while another session holds the
-// pass's lock for storetest.HeldWaitSpan, as another booting process's line holds it. The first
-// line waits its five seconds in session-level tries and fails with a lock timeout, as its
-// lock_timeout failed it, and the lines after it wait in turn: every sample of the first line's
-// backend shows no transaction older than storetest.HeldWaitTransactionBound and a wait on the
-// session-level lock alone. Once the holder ends the passes write the new name.
-func TestTheRenamePassWaitsForItsLockOutsideItsTransactions(t *testing.T) {
-	// Not parallel: it checks the 2.25 s HeldWaitTransactionBound over a 5.5 s hold, a wall-clock
-	// bound the parallel tests' load could make a correct line miss.
-	db := heldWaitStore(t)
-	got, samples := storetest.HoldPastTries(t, db, 0, heldRename, func() renamedPasses {
-		passes, err := renamed(db)
-		return renamedPasses{passes, err}
-	})
-	samples.RequireOutside(t, heldRenameStatement)
-	if got.err != nil || got.passes < 2 {
-		t.Fatalf("the passes after the hold = %+v, want one whose first line failed behind the holder and one that wrote it", got)
-	}
-	requireRenamed(t, db)
-}
-
-// TestARenameLineThatWaitedForItsLockWritesInAnotherTransaction runs the rename pass once while
-// another session holds the pass's lock, and releases it the moment a sample of pg_locks sees the
-// first line wait (storetest.ContendedWrite): the pass writes every line, and the first line's
-// wait and its update of issues ran in different virtualtransactions.
-func TestARenameLineThatWaitedForItsLockWritesInAnotherTransaction(t *testing.T) {
-	// Not parallel: the line's five-second lock budget bounds its wait and its held-back write, and
-	// it reads pg_locks every 20 ms, timing the parallel tests' load could stretch past a sample.
-	db := heldWaitStore(t)
-	pairs, err := store.ReadRepoRenames(context.Background(), db.Pool)
-	if err != nil {
-		t.Fatalf("read the pairs: %v", err)
-	}
-	pass, witnessed := storetest.ContendedWrite(t, db, heldRename.Writing("issues"), func() store.RepoRenamePass {
-		return store.RewriteRenamedRepositories(context.Background(), db.Pool, pairs)
-	})
-	witnessed.RequireSeparate(t)
-	if err := pass.Err(); err != nil {
-		t.Fatalf("the contended pass = %+v: %v", pass, err)
-	}
-	requireRenamed(t, db)
-}
-
 // TestAWaitCancelledBeforeItsTransactionLeavesNoLockOrConnection cancels each of the search items
-// worker's batch, the fill and the rename pass while it waits behind another session's lock before
-// its transaction begins: each answers the cancellation, the store's pool holds no acquired
-// connection, no session but the holder's holds or waits for an advisory lock, and once the holder
-// ends the same call on the same store writes.
+// worker's batch and the fill while it waits behind another session's lock before its transaction
+// begins: each answers the cancellation, the store's pool holds no acquired connection, no session
+// but the holder's holds or waits for an advisory lock, and once the holder ends the same call on
+// the same store writes.
 func TestAWaitCancelledBeforeItsTransactionLeavesNoLockOrConnection(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -303,27 +214,6 @@ func TestAWaitCancelledBeforeItsTransactionLeavesNoLockOrConnection(t *testing.T
 			wrote: func(t *testing.T, db *store.Store) {
 				written, err := db.FillSearchItems(context.Background())
 				requireFilled(t, db, written, err)
-			},
-		},
-		{
-			name: "rename",
-			lock: heldRename,
-			run: func(ctx context.Context, db *store.Store) error {
-				pairs, err := store.ReadRepoRenames(context.Background(), db.Pool)
-				if err != nil {
-					return err
-				}
-				pass := store.RewriteRenamedRepositories(ctx, db.Pool, pairs)
-				if pass.Failures == 0 {
-					return nil
-				}
-				return errors.Join(ctx.Err(), pass.Err())
-			},
-			wrote: func(t *testing.T, db *store.Store) {
-				if _, err := renamed(db); err != nil {
-					t.Fatalf("the pass after the holder ended: %v", err)
-				}
-				requireRenamed(t, db)
 			},
 		},
 	} {

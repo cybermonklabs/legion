@@ -185,8 +185,10 @@
         "api.applyEditsIn",
         "api.beginAskClosing",
         "api.beginCommentWrite",
+        "api.deleteArtifactAs",
         "api.removeArtifact",
         "api.repairIssueAsksOf",
+        "api.restoreArtifact",
         "api.sweepClosedIssueAsksPrepared",
         "api.sweepClosedIssueAsksTx",
         "api.writeIssue",
@@ -300,16 +302,6 @@
       "kinds": [],
       "statements": ["hashtext\\s*\\(\\s*'dispatch-search-items'\\s*\\)\\s*,\\s*0\\s*\\)"],
       "frames": ["store.DrainSearchItemsQueue", "store.FillSearchItems"]
-    },
-    {
-      "id": "repo-rename-lock",
-      "title": "the repository rename pass's lock (store.repoRenameLockNamespace, the head's repoRenameKey)",
-      "role": "moved-wait",
-      "wait": "repo-rename",
-      "kinds": [],
-      "statements": ["\\bpg_advisory_(?:xact_)?lock\\s*\\(\\s*\\$1\\s*,\\s*0\\s*\\)"],
-      "frames": ["store.rewriteRepoRenameLine"],
-      "note": "The Legion observations' lock is spelled the same, ($1, 0); its first key tells them apart in pg_locks, not in the statement's text."
     },
     {
       "id": "deploy-program-lock",
@@ -432,7 +424,7 @@
       "kinds": [],
       "statements": ["\\bpg_advisory_(?:xact_)?lock\\s*\\(\\s*\\$1\\s*,\\s*0\\s*\\)"],
       "frames": ["legion.applyBatch"],
-      "note": "Spelled as the repository rename pass's lock is, ($1, 0), whose path takes the statement first by its text; the first key, 6901, tells them apart in pg_locks, and the lock-wait phase's waiters take this path by the lock their holder held."
+      "note": "The statement, ($1, 0), names no lock by its text; the first key, 6901, tells it apart in pg_locks, and the lock-wait phase's waiters take this path by the lock their holder held."
     },
     {
       "id": "legion-position",
@@ -712,8 +704,7 @@
       "store.Store.DrainSearchItemsQueue",
       "store.Store.fillSearchItemsBatch",
       "store.WaitForSessionOwners",
-      "store.giveOnce",
-      "store.rewriteRepoRenameLineOnce"
+      "store.giveOnce"
     ]
   }
 }

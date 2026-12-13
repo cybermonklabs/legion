@@ -4023,8 +4023,6 @@ function quantiles(values: number[]): Record<string, number | null> {
  *   heartbeat takes under the beat's 2 s deadline;
  * - search-items: the search items' lock (store's lockSearchItemsQuery), which each batch of the
  *   search items worker takes;
- * - repo-rename: the repository rename pass's lock ("RNAM", store.repoRenameLockNamespace, and 0),
- *   which each line of a boot's pass takes under a 5 s lock_timeout;
  * - deploy-program: the lock of one program's deploys of a repository, hashtextextended of
  *   `deploy:<repo>:<program>` (delivery.lockDeployProgram), its key that whole text;
  * - session-groups: the delivery session groups' lock (delivery.lockSessionGroups), the first
@@ -4074,7 +4072,6 @@ type LockKind =
   | "counts-part"
   | "registry"
   | "search-items"
-  | "repo-rename"
   | "deploy-program"
   | "session-groups"
   | "lens-kind"
@@ -4117,12 +4114,10 @@ const DUTY_LEASE_NAMESPACE = 0x4c4f4f50;
 const BLOCK_INDEX_LEASE = "block-index";
 
 /**
- * The process registry's lock ("DPROCREG", processes.registryLock) and the repository rename
- * pass's first key ("RNAM", store.repoRenameLockNamespace), the same in the baseline build,
- * 605c67fb.
+ * The process registry's lock ("DPROCREG", processes.registryLock), the same in the baseline
+ * build, 605c67fb.
  */
 const REGISTRY_LOCK = "4922524893101311303";
-const REPO_RENAME_NAMESPACE = 0x524e414d;
 
 /**
  * A conditional edit's admission's lock namespace ("QUEU", docs.conditionalEditQueueLockNamespace,
@@ -4176,7 +4171,6 @@ const HOLDS: Record<Exclude<LockKind, "cursor" | "claim" | RowLockKind>, HoldSta
   "counts-part": advisoryHold("hashtext($1::text), 0", true),
   registry: advisoryHold(`${REGISTRY_LOCK}::bigint`, false),
   "search-items": advisoryHold("hashtext('dispatch-search-items'), 0", false),
-  "repo-rename": advisoryHold(`${REPO_RENAME_NAMESPACE}, 0`, false),
   "deploy-program": advisoryHold("hashtextextended($1::text, 0)", true),
   "session-groups": advisoryHold("hashtext('delivery-session-groups')", false),
   "lens-kind": advisoryHold("hashtext('lens-kind:' || $1::text)", true),
@@ -4356,6 +4350,7 @@ type SetupName =
   | "comment-event-pending"
   | "unloadable-history"
   | "empty-document"
+  | "deleted-document"
   | "cursor-suggestion"
   | "closed-issue"
   | "open-ask-on-closed-issue"
@@ -4375,7 +4370,6 @@ type SetupName =
   | "stale-coverage-fill"
   | "staged-window-part"
   | "restart-search-fill"
-  | "rename-pair"
   | "project-owner-target"
   | "session-group"
   | "lens-kind-id"
@@ -4615,6 +4609,19 @@ function mentioning(c: SiteContext, body: Record<string, unknown>): Record<strin
 /** rowProof is a proof by one statement of a table the site writes. */
 function rowProof(what: string, sql: string, params: string[]): SiteProof {
   return { what, sql: `select exists (${sql}) as ok`, params };
+}
+
+/**
+ * deletedDocumentSQL is a proof statement, `select <before> <marked> <after>`, where <marked> is
+ * whether the document $1 is marked deleted in artifact_deletions. The base build has no such
+ * table, where <marked> is false: its text is read only where to_regclass finds the table, since a
+ * statement naming a table that does not exist fails as it is parsed.
+ */
+function deletedDocumentSQL(before: string, after: string): string {
+  return `select ${before} (case when to_regclass('public.artifact_deletions') is null then false
+    else (xpath('/row/marked/text()', query_to_xml(format(
+      'select exists (select 1 from artifact_deletions where artifact_id = %L::uuid and deleted_at is not null) as marked',
+      $1::text), false, true, '')))[1]::text::boolean end) ${after}`;
 }
 
 const issueKey = (c: SiteContext) => `issue:${c.o.key}`;
@@ -5925,7 +5932,7 @@ export const SITES: Site[] = [
   },
   {
     id: "document-removal",
-    site: "api.removeArtifact's room hold (DELETE /api/v1/artifacts/{id})",
+    site: "api.removeArtifact's room hold (DELETE /api/v1/artifacts/{id}): inside the transaction at the base, deleteHold's before BEGIN at the head",
     lock: "room",
     key: (c) => c.o.document ?? "",
     setup: ["issue", "document"],
@@ -5933,28 +5940,54 @@ export const SITES: Site[] = [
       status: 500,
       wait_ms: 5000,
       reason:
-        "The server's own 5 s room-wait bound refuses it: api/artifact_removal.go:304-337, lock_timeout at base and HoldStep.Within before BEGIN at head.",
+        "The server's own 5 s room-wait bound refuses it: lock_timeout inside the transaction at the base, deleteHold's HoldStep.Within before BEGIN at the head.",
     },
     request: (c) => ({ method: "DELETE", path: `/api/v1/artifacts/${c.o.document}`, as: "person" }),
     proof: (c) => ({
-      what: "the document remains after the server's own room-wait bound refused its removal",
-      sql: "select exists (select 1 from artifacts where id = $1::uuid) as ok",
+      what: "the document remains, and is not marked deleted, after the server's own room-wait bound refused its delete",
+      sql: deletedDocumentSQL(
+        "exists (select 1 from artifacts where id = $1::text::uuid) and not",
+        "as ok"
+      ),
       params: [c.o.document ?? ""],
     }),
     contention: {
       release_after_ms: 1000,
       deadline_ms: 5000,
       reason:
-        "The holder lets go 1 s after the removal is seen waiting, inside its 5 s room-wait bound, so the removal goes on and deletes the document.",
+        "The holder lets go 1 s after the delete is seen waiting, inside its 5 s room-wait bound, so the delete goes on: the base removes the document and the head marks it deleted.",
     },
-    // Only a document holding one empty version may be removed (api.artifactIsUntouched), so the
-    // drive whose removal goes on removes one made by its title alone.
+    // The base removes only a document holding one empty version (api.artifactIsUntouched), so the
+    // drive whose delete goes on deletes one made by its title alone, which the head deletes too.
     contentionSetup: ["issue", "empty-document"],
     contentionProof: (c) => ({
-      what: "the document is gone after the holder let go inside the room-wait bound",
-      sql: "select not exists (select 1 from artifacts where id = $1::uuid) as ok",
+      what: "the document is gone at the base, or marked deleted at the head, after the holder let go inside the room-wait bound",
+      sql: deletedDocumentSQL(
+        "not exists (select 1 from artifacts where id = $1::text::uuid) or",
+        "as ok"
+      ),
       params: [c.o.document ?? ""],
     }),
+  },
+  {
+    id: "document-restore",
+    site: "api.restoreArtifact's room hold through the document's live-write reservation (POST /api/v1/artifacts/{id}/restores)",
+    lock: "room",
+    key: (c) => c.o.document ?? "",
+    baseAbsent:
+      "605c67fb removes a document rather than marking it deleted, and has no restore route: the delete's mark and its restore came with main's commit b91375c6c8.",
+    setup: ["issue", "empty-document", "deleted-document"],
+    request: (c) => ({
+      method: "POST",
+      path: `/api/v1/artifacts/${c.o.document}/restores`,
+      as: "person",
+    }),
+    proof: (c) =>
+      rowProof(
+        "the restored document's row of artifact_deletions with its mark cleared",
+        "select 1 from artifact_deletions where artifact_id = $1::uuid and deleted_at is null",
+        [c.o.document ?? ""]
+      ),
   },
   {
     id: "project-document-upload",
@@ -7070,7 +7103,7 @@ export const SITES: Site[] = [
     eventual: true,
   },
   // The waits the lock audit added (Verification v8): the running server's counts fold, its
-  // heartbeat and its search items worker, and a boot's repository rename pass.
+  // heartbeat and its search items worker.
   {
     id: "counts-fold",
     site: "embedqueue.CountsDeps.fold, the running counts loop's fold every 10 s (embedqueue/counts.go:535, countsTransaction :286 at 7c7ba5c6; countsLock under lock_timeout '1s' inside the transaction at 605c67fb)",
@@ -7145,43 +7178,6 @@ export const SITES: Site[] = [
         "the created issue's search item, which the worker writes once it holds the lock",
         "select 1 from search_items where kind = 'issue' and id = $1",
         [stringMember(answer, "key") ?? ""]
-      ),
-  },
-  {
-    id: "repo-rename-pass",
-    site: "store.rewriteRepoRenameLine, a boot's repository rename pass, each line under the pass's lock (store/repo_rename_pass.go:214-241, lines :794 at 26e34e65; :197 under lock_timeout '5s' at 605c67fb)",
-    lock: "repo-rename",
-    key: () => "",
-    setup: ["rename-pair"],
-    reach: "boot",
-    eventual: true,
-    waitingApplication: "short-transactions-rename",
-    request: () => ({
-      method: "BOOT",
-      path: "boot repo-rename-pass",
-      as: "agent",
-      env: { PGAPPNAME: "short-transactions-rename" },
-    }),
-    // Held past 5 s, the line in flight (the first, issues.repo) gives up at its own 5 s bound at
-    // either build, logs it with SQLSTATE 55P03 and the pass goes on to its next line, which the
-    // release lets through; the next boot writes what the first left.
-    proof: renameLineRefused,
-    baseBound: {
-      bound_ms: 5000,
-      bound:
-        "repoRenameLockTimeout, lock_timeout '5s' inside the base's line transaction (store/repo_rename_pass.go:74), the head's repoRenameLockWait budget",
-    },
-    contention: {
-      release_after_ms: 1500,
-      deadline_ms: 5000,
-      reason:
-        "The holder lets go 1.5 s after the line is seen waiting, inside its 5 s lock bound, so the line goes on and writes the project's new repository name.",
-    },
-    contentionProof: (c) =>
-      rowProof(
-        "the other project's default repository renamed by the boot's pass",
-        "select 1 from projects where key = $1 and default_repo = $2",
-        [c.otherProject, c.o.renamedTo ?? ""]
       ),
   },
   {
@@ -8113,33 +8109,6 @@ function sessionGroupWriteSite(action: "create" | "rename" | "delete", version: 
             "select 1 from delivery_session_groups where name = $1",
             [c.o.groupName ?? ""]
           ),
-  };
-}
-
-/**
- * renameLineRefused proves the rename pass's drive past 5 s: the boot's pass logged that the line
- * in flight at the hold failed at its own 5 s lock bound, SQLSTATE 55P03 (store/repo_rename_pass.go's
- * "rewrite a renamed repository's old name", the same line and code at 605c67fb), and the boot went
- * on to listen. The first line, issues.repo, is the one in flight: it spends its whole bound behind
- * the holder, and the projects.default_repo line after it waits only for the rest of the hold, so
- * the release lets it through. The hold drive's boot logs as boot-repo-rename-pass.log, its
- * contention drive's as boot-repo-rename-pass-contention.log (driveSite); the contention drive's
- * proof is the write.
- */
-function renameLineRefused(c: SiteContext): SiteProof {
-  const log =
-    readIfPresent(`${process.env.ST_BOOT_WORK ?? ""}/logs/boot-repo-rename-pass.log`) ?? "";
-  return {
-    what: "the boot's log line that a rename line failed at its 5 s lock bound (SQLSTATE 55P03)",
-    answered:
-      c.o.renamedTo !== undefined &&
-      log
-        .split("\n")
-        .some(
-          (line) =>
-            line.includes(`msg="dispatch: rewrite a renamed repository's old name"`) &&
-            line.includes("SQLSTATE 55P03")
-        ),
   };
 }
 
@@ -12682,8 +12651,8 @@ export async function setupSite(
       );
       c.o[name === "lens" ? "lens" : "premortem"] = id(stringMember(written, "address"), name);
     } else if (name === "empty-document") {
-      // A document made by its title alone: one version and nothing in it, the one document a
-      // removal removes (api.artifactIsUntouched).
+      // A document made by its title alone: one version and nothing in it, the one document the
+      // base's delete removes (api.artifactIsUntouched).
       const uploaded = await send(
         name,
         "POST",
@@ -12692,6 +12661,10 @@ export async function setupSite(
         withActor(c, { name: "lock-wait-empty.md", content: "" })
       );
       c.o.document = id(stringMember(member(uploaded, "artifact"), "id"), name);
+    } else if (name === "deleted-document") {
+      // The document the setup before made, deleted through the API, so its restore has a mark to
+      // clear.
+      await send(name, "DELETE", `/api/v1/artifacts/${c.o.document}`, "person");
     } else if (name === "document") {
       const uploaded = await send(
         name,
@@ -13435,31 +13408,6 @@ export async function setupSite(
         status: 200,
         detail:
           "staged the fill at the end of its final kind, as a stopped fill leaves its cursor; only its final batch remains",
-      });
-    } else if (name === "rename-pair") {
-      // The other project's default repository written through the API under a name of the
-      // drive's own, and that name mapped as renamed to another (repo_projects.renamed_to), as an
-      // operator records a renamed repository; the next boot's pass rewrites the project's name.
-      const suffix = crypto.randomUUID().slice(0, 8);
-      const from = `short-transactions/rename-from-${suffix}`;
-      c.o.renamedTo = `short-transactions/rename-to-${suffix}`;
-      await send(
-        name,
-        "PUT",
-        `/api/v1/projects/${c.otherProject}/default-repository`,
-        "agent",
-        withActor(c, { repo: from })
-      );
-      await phase.stage`
-        insert into repo_projects (repo, project, created_by, renamed_to)
-        values (${from}, ${c.otherProject}, '{"kind":"system","id":"short-transactions"}'::jsonb, ${c.o.renamedTo})`;
-      resources.cleanups.push(async () => {
-        await phase.stage`delete from repo_projects where repo = ${from}`;
-      });
-      record.setup.push({
-        name,
-        status: 200,
-        detail: `staged repo_projects ${from} renamed to ${c.o.renamedTo}, the name ${c.otherProject}'s default repository holds`,
       });
     } else if (name === "lens-kind-id") {
       // An id no catalogue holds yet: a lowercase slug of letters and digits joined by a hyphen.

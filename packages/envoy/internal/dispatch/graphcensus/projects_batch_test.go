@@ -79,12 +79,13 @@ func TestEachIncompleteLineNamesItsCureAndTheBackfillCuresAnUnscopedNode(t *test
 	}
 }
 
-// A removal of this build takes the document's issue owner lock, states its node gone and deletes
-// the row, and commits. A batch of the backfill that read the row before then takes the same owner
-// lock before it writes (lockObjectOwners), so it waits for the removal, reads under that lock that
-// the document is gone, and writes no node for it: the removal's gone statement stands, and the
-// census names nothing. Here the removal holds the issue's owner lock, with its node stated gone
-// and its row deleted, while the batch is shown queued behind it; then the removal commits.
+// The removal of a release whose removal states the node gone takes the document's issue owner
+// lock, states its node gone and deletes the row, and commits. A batch of the backfill that read
+// the row before then takes the same owner lock before it writes (lockObjectOwners), so it waits
+// for the removal, reads under that lock that the document is gone, and writes no node for it:
+// the removal's gone statement stands, and the census names nothing. Here the removal holds the
+// issue's owner lock, with its node stated gone and its row deleted, while the batch is shown
+// queued behind it; then the removal commits.
 //
 // Its control is the batch's owner lock taken out: the batch then reads the row the removal has not
 // committed yet, waits only on the node, and moves it live after the removal commits, which the

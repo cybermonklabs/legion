@@ -967,8 +967,8 @@ packages/envoy/loadtest/run-step.sh editors-10x-over-0.25x --events 1 --sessions
 
 | Command | What it does |
 | --- | --- |
-| `stack.sh setup` | Builds `envoy-dispatch` (from `LOADTEST_DISPATCH_SRC`, or `LOADTEST_DISPATCH_COMMIT`'s commit), `envoy-listener` and `loadgen` into `$LOADTEST_ROOT/bin`, with `bin/envoy-dispatch.json`, the build's record. Installs `nats-server` at the version that `packages/envoy/go.mod` pins, with `go install`. Checks the selected native PostgreSQL 18 installation and its extensions without changing them. Runs `initdb` under the root for a new data directory. Writes `stack.json`, including `pg_bindir` and `postgres_version`. Later builds are incremental and compatible existing data is kept. |
-| `stack.sh start` | Starts Postgres, the proxy, NATS and the listener. It keeps a process that already runs. It refuses a port that another process holds, and names that process when this PID namespace can see it. Dispatch (and the listener's latency proxy) start only in `seed` and `reset`. |
+| `stack.sh setup` | Builds `envoy-dispatch` (from `LOADTEST_DISPATCH_SRC`, or `LOADTEST_DISPATCH_COMMIT`'s commit), `envoy-listener`, `dev-oidc-issuer`, `fixturebuckets` and `loadgen` into `$LOADTEST_ROOT/bin`, with `bin/envoy-dispatch.json`, the build's record. Installs `nats-server` at the version that `packages/envoy/go.mod` pins, with `go install`. Checks the selected native PostgreSQL 18 installation and its extensions without changing them. Runs `initdb` under the root for a new data directory. Writes `stack.json`, including `pg_bindir` and `postgres_version`. Later builds are incremental and compatible existing data is kept. |
+| `stack.sh start` | Starts Postgres, the proxy, NATS and the listener. NATS starts on a fresh store, and `fixturebuckets` gives it the buckets a listener copies before the listener starts; where `$LOADTEST_ROOT/bin` holds no `fixturebuckets`, `start` stops and says to run `stack.sh setup` first. It keeps a process that already runs. It refuses a port that another process holds, and names that process when this PID namespace can see it. Dispatch (and the listener's latency proxy) start only in `seed` and `reset`. |
 | `stack.sh seed [--force] [--min-events N] [--polls]` | Makes the seed template `dispatch_seed` (The seed, below). It does nothing when `dispatch_seed` and `seed.meta.json` exist. `--force` drops the old seed and seeds again. `--min-events N` extends the event log to N rows (The seed, below); on an existing seed with fewer rows, it extends that seed in place, in seconds, without seeding again. `--polls` runs `loadgen seed-polls` after `seed-refs`, links the recorded reply chains' `reply_to` in one statement before `seed-finish`, writes `polls-seed.json` and marks `seed.meta.json` with `polls`; over a kept seed without that mark it is refused, naming `--force --polls` (The polls run, above). |
 | `stack.sh reset [LOG]` | Resets the stack to the seed and starts Dispatch, with its log in `LOG` (default `$LOADTEST_ROOT/logs/dispatch.log`). `run-step.sh` does this before each step. |
 | `stack.sh reset --replay [LOG]` | The same from this build's prepared replay template (The replay, below), refused without one; before Dispatch starts, `loadgen replay-checksum -db dispatch` into `$LOADTEST_ROOT/replay/last-reset.json`. |
@@ -4065,13 +4065,16 @@ read, so those metric columns stay empty.
   `--stored-order-source` there too (The stored-order check, below).
 - **For browser typing:** the `--browsertype-commit` in this checkout's git store, with
   `packages/envoy/loadtest/browsertype` in its tree (Browser typing, below).
-- **Prebuilt binaries, to keep builds off the worker pod:** `up` builds loadgen (`./loadtest`) and
-  the stored-order checker (a static `envoy-dispatch`) with `go` on the worker unless
-  `LOADTEST_CLUSTER_LOADGEN` and `LOADTEST_CLUSTER_CHECKER` name static binaries built elsewhere,
-  such as a cluster Job. Each names one file, which `up` copies in place of that build, and `up`
-  refuses, before it creates anything, a variable that names no executable file, and a
-  `LOADTEST_CLUSTER_LOADGEN` whose `oidc-mint -h` lists no `-sub <subject>=<file>`, as it refuses
-  a built one (Dispatch's identity at the copy's listener, below).
+- **Prebuilt binaries, to keep builds off the worker pod:** `up` builds loadgen (`./loadtest`),
+  the stored-order checker (a static `envoy-dispatch`), and `fixturebuckets` (which provisions
+  the copy's NATS). Set `LOADTEST_CLUSTER_LOADGEN`, `LOADTEST_CLUSTER_CHECKER`, or
+  `LOADTEST_CLUSTER_FIXTUREBUCKETS`, respectively, to a static binary built elsewhere, such as
+  in a cluster Job. `up` copies each named binary instead of building it. Before it creates
+  anything, `up` refuses a nonempty value that does not name an executable regular file and
+  tells you to build the binary first or unset the variable to build it on the worker.
+  `up` also refuses a `LOADTEST_CLUSTER_LOADGEN` whose `oidc-mint -h` lists no
+  `-sub <subject>=<file>`, as it refuses a built one (Dispatch's identity at the copy's listener,
+  below).
   `LOADTEST_CLUSTER_CHECKER` must be built from the tree the checker would be built from (The
   stored-order check, below); `state.json`'s `stored_order` records `prebuilt: true`, since the
   caller vouches for that tree. `redeploy` with `LOADTEST_CLUSTER_CHECKER` set installs that file
@@ -5950,7 +5953,7 @@ base's statement waits on:
 | Lock | What the holder takes | Sites |
 | --- | --- | --- |
 | `owner` | `pg_advisory_lock(1331121746, hashtext('<kind>:<key>'))`, the owner lock (`store.LockOwner`) of an issue or a project | an edit, a comment, an ask, a message, a claim, a handoff, the design gates, a status change, an issue's patch and create, a constraint, a lens and its finding, state and pointer, a risk, a rebuild, an upload, a named version, a comment's resolve, edit, reopen, delete and follow, an ask's hand-on, follow, resolve and reword, a message's edit and delete, a document's and a version's review, an ask's snooze and its removal, an issue's state, a thread's read mark, five project settings (the default repository among them), an issue's role holders, a check result and its retraction, a plan, a step record, a plan review, a decision's Keep, a pre-mortem's conversion, and R25's parent status fix at a second boot |
-| `room` | `pg_advisory_lock(hashtext('<document id>'))`, a document's room lock (`docs.lockDocumentRoom`) | an edit, an anchored comment, a document's removal (which both builds, 605c67fb too, answer `500` once the request has waited 5 s behind the holder: the server's own room-wait bound, `api/artifact_removal.go:304-337`), the settlement an edit arms, a block ask's resolve, and a paused process's live room catching up after another process folded its history |
+| `room` | `pg_advisory_lock(hashtext('<document id>'))`, a document's room lock (`docs.lockDocumentRoom`) | an edit, an anchored comment, a document's delete (which both builds, 605c67fb too, answer `500` once the request has waited 5 s behind the holder: the server's own room-wait bound, `lock_timeout` at the base and `deleteHold` at the head), a document's restore at the head alone (`document-restore`: 605c67fb has no restore, and the head holds the room through the document's live-write reservation before `BEGIN`), the settlement an edit arms, a block ask's resolve, and a paused process's live room catching up after another process folded its history |
 | `project-dependencies`, `deployment-dependencies` | the issue dependency locks (`api.lockProjectIssueDependencies`, `api.lockDeploymentIssueDependencies`) | an issue's patch and create with `blocked_by` |
 | `rank` | `pg_advisory_lock(hashtext('issue-rank:<project>'))` | an issue's patch with `rank` |
 | `marks` | `pg_advisory_lock(1296126539, hashtext('<login>'))`, the person's marks lock | the Inbox's read and dismiss, as a person of the drive's own (below), a session's state, a document's read mark |
@@ -6025,9 +6028,10 @@ Each site:
    with the fix's record, are read each second for at most 240 s; and the cursor completes once it
    passes the event that woke the sweep, at most 240 s after the release: the sweep's passes start
    at least a minute apart and judge an event no sooner than a minute after it was written. The
-   document's removal is the one site whose driven outcome is a refusal (`expected_answer` in the
+   document's delete is the one site whose driven outcome is a refusal (`expected_answer` in the
    plan): the server bounds its own wait for the room at 5 s, with `lock_timeout` inside the
-   transaction at the base and with the held step before `BEGIN` at the head, and answers `500`.
+   transaction at the base and with the held step before `BEGIN` at the head (`deleteHold`), and
+   answers `500`; the document stays, removed by neither build and marked deleted by neither.
    It passes when that `500` comes at least 5 s after its first waiting statement started, and
    fails on any other answer, on a `500` sooner, and, at the head, on a transaction of the waiter
    open more than 5 s, which the analysis judges as for every site.
@@ -6239,10 +6243,11 @@ held row and waiting (verdict `waited`) beside its transaction over 5 s.
 
 A site whose drive with a holder past 5 s ends in its own refusal is driven a second time
 (`Site.contention`). The holder lets go `release_after_ms` after the waiting request is seen, before
-the site's own `deadline_ms`, and the waiting call must answer 2xx and complete. Document removal
-is one: the holder lets go 1 s after the removal is seen, inside its 5 s room-wait bound. Its proof
-there is the document gone. Its drive past 5 s, with the 500 refusal and the base's 6,050 ms
-transaction, stays as it was.
+the site's own `deadline_ms`, and the waiting call must answer 2xx and complete. Document delete
+is one: the holder lets go 1 s after the delete is seen, inside its 5 s room-wait bound. Its proof
+there is the document gone at the base, which removes it, or marked deleted at the head, which
+keeps its rows (artifact_deletions). Its drive past 5 s, with the 500 refusal and the base's
+6,050 ms transaction, stays as it was.
 
 A wait the pull request's lock audit adds that the base bounds itself carries `Site.baseBound`: its
 bound in ms and what sets it. Such a wait can show no base transaction over 5 s. At the base it

@@ -956,7 +956,6 @@ const HEAD_STATEMENTS: Record<string, string> = {
   "counts-part": "select pg_advisory_lock(hashtext($1::text), $2::int)",
   registry: "select pg_advisory_lock($1) as registry_hold",
   "search-items": "select pg_advisory_lock(hashtext('dispatch-search-items'), 0)",
-  "repo-rename": "select pg_advisory_lock($1, 0)",
   "deploy-program": "select pg_advisory_lock(hashtextextended('deploy:' || $1 || ':' || $2, 0))",
   "session-groups": "select pg_advisory_lock(hashtext('delivery-session-groups'))",
   "lens-kind": "select pg_advisory_lock(hashtext('lens-kind:' || $1))",
@@ -2693,7 +2692,6 @@ const BASE_STATEMENTS: Record<string, string> = {
   "counts-part": "select pg_advisory_xact_lock(hashtext($1::text), $2::int)",
   registry: "select pg_advisory_xact_lock($1)",
   "search-items": "select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)",
-  "repo-rename": "select pg_advisory_xact_lock($1, 0)",
   "deploy-program":
     "select pg_advisory_xact_lock(hashtextextended('deploy:' || $1 || ':' || $2, 0))",
   "session-groups": "select pg_advisory_xact_lock(hashtext('delivery-session-groups'))",
@@ -3255,7 +3253,7 @@ test("document removal is driven by its own 5 s refusal, not an early success", 
   expect(removal.expected_answer).toEqual({
     status: 500,
     wait_ms: 5000,
-    reason: expect.stringContaining("artifact_removal.go:304-337"),
+    reason: expect.any(String),
   });
   const positive = analyze(writeRun({}), "head");
   expectProtectedPathsPass(positive);

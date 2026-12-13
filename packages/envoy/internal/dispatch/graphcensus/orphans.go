@@ -38,14 +38,15 @@ const orphanSliceNodes = 1000
 // for a hundred thousand documents. Each statement reads its slice's rows through the artifacts
 // table's unique index on ref_key and the issues table's key.
 //
-// A document is the one kind of the four whose row any build deletes: no build deletes an issue,
-// an ask or a message, and none of the four tables cascades a delete from another. Only an issue's
-// document is removable, by this build's removal and by the ones before it. This build's removal
-// states the node gone in the transaction that deletes the row (api's removeArtifact); the release
-// before this one writes no node and states none gone, so a document it removes after this build
-// wrote the node leaves the node standing behind no row, which is all this read can find. No
-// writer of this build commits a node before its row: each writes it in the transaction that
-// writes its row.
+// A document is the one kind of the four whose row a build deletes: no build deletes an issue, an
+// ask or a message, and none of the four tables cascades a delete from another. This build
+// deletes no document's row either: its delete keeps the row and marks it, and states nothing of
+// the node (api's deleteArtifactAs). Only an issue's document is removable, by the removal of an
+// untouched document the releases before this one served. A release whose removal states the
+// node gone does so in the transaction that deletes the row; a build that writes no node states
+// none gone, so a document it removes after a later build wrote the node leaves the node standing
+// behind no row, which is all this read can find. No writer of this build commits a node before
+// its row: each writes it in the transaction that writes its row.
 func OrphanedDocumentNodes(ctx context.Context, q store.Queryer, limit int) ([]string, error) {
 	return orphanedDocumentNodes(ctx, q, limit, orphanSliceNodes)
 }
@@ -93,20 +94,20 @@ func orphanedDocumentNode(n string) string {
 // by the time the call reads under its lock of the node, or its address is no issue's document.
 var ErrNotOrphaned = errors.New("the node is not an orphaned document's")
 
-// StateOrphanedGone states the orphaned document node at ref gone, as this build's removal of the
-// document would have stated it (api's removeArtifact): the node as it stands, its state gone, at
-// the time the store dates the address's next statement (graphstore.StatementTime), caused by the
-// artifact.removed event the release before this one appended for the removal, the newest one of
-// its issue naming the address, and at the sentinel where there is none. Only who states it
+// StateOrphanedGone states the orphaned document node at ref gone, as a release whose removal
+// states the node gone would have stated it: the node as it stands, its state gone, at the time
+// the store dates the address's next statement (graphstore.StatementTime), caused by the
+// artifact.removed event the build that removed the row appended for the removal, the newest one
+// of its issue naming the address, and at the sentinel where there is none. Only who states it
 // differs, the block-index tick (SweepActor), since the person who removed it is the event's.
 //
-// It states nothing beneath the node gone. A document any release removes holds one empty version
-// (api's artifactIsUntouched), whose index holds no block, so what stands under its node is the
-// lenses invoked on it and what stands under each. Each such lens is stale already, since the row
-// it recorded no longer stands at the address (refs.StaleSQL), so no read answers one, and
-// StateStaleLensesGone, which the tick runs after this, takes each one gone with its whole subtree.
-// A node a write moved under the document's node, which is no stale lens and stands under none,
-// belongs to the document its own address names and stays as it is.
+// It states nothing beneath the node gone. A document any release removes holds one empty
+// version, whose index holds no block, so what stands under its node is the lenses invoked on it
+// and what stands under each. Each such lens is stale already, since the row it recorded no longer
+// stands at the address (refs.StaleSQL), so no read answers one, and StateStaleLensesGone, which
+// the tick runs after this, takes each one gone with its whole subtree. A node a write moved under
+// the document's node, which is no stale lens and stands under none, belongs to the document its
+// own address names and stays as it is.
 //
 // It takes the store's lock order: the issue's owner lock first (events.LockOwnerRows), as the
 // removal and every create of a document of that issue take it, held before the transaction

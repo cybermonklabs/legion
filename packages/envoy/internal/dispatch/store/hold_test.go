@@ -1256,7 +1256,6 @@ func TestEveryUnlockSpellingReadsItsOwnGrant(t *testing.T) {
 		DeploymentDependenciesKey(),
 		PersonMarksKey("alice", false),
 		PersonMarksKey("alice", true),
-		repoRenameKey,
 		searchItemsKey,
 		sessionOwnerKey("alice"),
 		{What: "api/spec_terms.go", Session: `select pg_advisory_lock(hashtext('spec-terms:' || $1))`,

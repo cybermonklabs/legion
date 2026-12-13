@@ -160,8 +160,7 @@ type intakeWrite struct {
 // intakeWrites are the writers of the delivery intake whose change rows a build before this one
 // inserted into delivery_changes under the change log's lock, inside their transactions: a pull
 // request's, a run's and the settings' one-statement writes, a run's jobs write, a session group's
-// write, the issue.deployed marker, the two unfetchable markers, the attribution update and the
-// repository rename pass.
+// write, the issue.deployed marker, the two unfetchable markers and the attribution update.
 func intakeWrites() []intakeWrite {
 	merged := time.Date(2026, 9, 5, 12, 0, 0, 0, time.UTC)
 	started := merged.Add(-time.Hour)
@@ -274,39 +273,13 @@ func intakeWrites() []intakeWrite {
 				}
 			},
 			write: func(ctx context.Context, pool *store.Pool) error {
-				changed, err := unrenamed().AttributePullRequests(ctx, pool, AttributionResolveBatch)
+				changed, err := NewAttributor().AttributePullRequests(ctx, pool, AttributionResolveBatch)
 				if err == nil && changed == 0 {
 					err = fmt.Errorf("the attribution pass changed no row")
 				}
 				return err
 			},
 			kind: ChangeKindPullRequest, repo: "acme/widgets", ref: "9109",
-		},
-		{
-			name: "rename pass",
-			seed: func(t *testing.T, ctx context.Context, pool *store.Pool) {
-				created := merged.Add(-time.Hour)
-				if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
-					Repo: "acme/old-gadgets", Number: 9110, Title: "feat: renamed under the lock",
-					URL: "https://github.com/acme/old-gadgets/pull/9110", Author: "octocat", CreatedAt: &created, MergedAt: &merged,
-				}); err != nil {
-					t.Fatalf("seed the pull request: %v", err)
-				}
-				// The pass rewrites the log's rows under the old name too (its delivery_changes
-				// line), which would count as a row under the new name without any drain; the
-				// seed's own change is taken out of the log so only the pass's changes are counted.
-				if _, err := DrainPending(ctx, pool); err != nil {
-					t.Fatalf("drain the seed's change: %v", err)
-				}
-				if _, err := pool.Exec(ctx, `delete from delivery_changes where repo = 'acme/old-gadgets'`); err != nil {
-					t.Fatalf("take the seed's change out of the log: %v", err)
-				}
-			},
-			write: func(ctx context.Context, pool *store.Pool) error {
-				pass := store.RewriteRenamedRepositories(ctx, pool, []store.RepoRename{{From: "acme/old-gadgets", To: "acme/new-gadgets"}})
-				return pass.Err()
-			},
-			kind: ChangeKindPullRequest, repo: "acme/new-gadgets", ref: "9110",
 		},
 	}
 }
@@ -316,8 +289,8 @@ func intakeWrites() []intakeWrite {
 // lock is still held, on connections of this build, and its change row is in the outbox and not
 // in the log; once the lock is let go, a drain moves the row into the log. At a build before this
 // one (the control) each write waits for the lock: the one-statement writes, the jobs write, the
-// markers, the attribution update and the rename pass inside their transactions, which the
-// samples see open past the hold, and the session group's write before its transaction begins;
+// markers and the attribution update inside their transactions, which the samples see open past
+// the hold, and the session group's write before its transaction begins;
 // none commits within the hold, and the test fails there.
 func TestNoIntakeWriteTakesTheChangeLogLock(t *testing.T) {
 	t.Parallel()

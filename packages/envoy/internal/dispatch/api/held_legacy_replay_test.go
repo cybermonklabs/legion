@@ -669,7 +669,7 @@ func testEarlierBuildIssueAskRepair(t *testing.T) {
 	}
 	lock := heldEarlierBuildRow(t, fixture.database, store.IssueOwner(issue.Key))
 	got, samples := storetest.HoldPastTries(t, fixture.database, pid, lock, func() answer {
-		repaired, err := call.repairIssueAsksOf(store.WithTransactionTracking(context.Background()), issue.Key)
+		repaired, err := call.repairIssueAsksOf(store.WithTransactionTracking(context.Background()), issue.Key, nil)
 		return answer{repaired, err}
 	})
 	samples.RequireOutside(t, lock.Statement)

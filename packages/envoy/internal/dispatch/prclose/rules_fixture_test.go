@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -189,7 +188,7 @@ func (r *rulesRig) pass() {
 }
 
 func (r *rulesRig) closePass() error {
-	closer := New(r.pool, r.client, r.broker, delivery.NewAttributor(refs.Renames{}), r.envoy)
+	closer := New(r.pool, r.client, r.broker, delivery.NewAttributor(), r.envoy)
 	return closer.ClosePass(r.ctx, r.now)
 }
 
