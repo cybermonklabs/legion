@@ -150,7 +150,9 @@ func admissionContinuation(t *testing.T, board *scratchDispatch, broker string, 
 	r.finishStep(claim.RoleTester, "test", testCompletion, phase.Reviewing)
 	r.reviewStep(phase.Accepting)
 	r.accept()
-	r.snapshot("retro counts once", a.Key, b.Key)
+	if retro := r.snapshot("retro counts once", a.Key, b.Key); retro.Issues[a.Key].Phase != phase.Retro {
+		t.Fatalf("%s counted in %s, want its retro", a.Key, retro.Issues[a.Key].Phase)
+	}
 	r.finishStep(claim.RoleImplementer, "", r.retroCompletion(&stepRecordsRating), phase.Merging)
 	r.snapshot("merging counts once", a.Key, b.Key)
 	merger := r.take(claim.RoleMerger)

@@ -279,10 +279,21 @@ func (r *admissionProject) gate(issue scratchIssue, c *stepClaimant, wait bool) 
 	r.waitPhaseOf(issue.Key, phase.Planning)
 }
 
+// snapshot waits until the daemon's state shows exactly active as the holders, then judges them
+// again once every admission pass owed for the facts applied before it is paid (passesSettled): a
+// holder whose row the next pass gives back would otherwise pass the count it is checked for.
 func (r *admissionProject) snapshot(label string, active ...string) api.State {
 	r.t.Helper()
 	want := slices.Sorted(slices.Values(active))
-	state, body := settled(r.t, r.d, label, func(s api.State) bool { return slices.Equal(holders(s), want) })
+	settled(r.t, r.d, label, func(s api.State) bool { return slices.Equal(holders(s), want) })
+	state := r.passesSettled()
+	if got := holders(state); !slices.Equal(got, want) {
+		r.t.Fatalf("%s: once the admission passes settled the holders are %v, want %v", label, got, want)
+	}
+	body, err := json.Marshal(state)
+	if err != nil {
+		r.t.Fatal(err)
+	}
 	r.trace.put("transition", map[string]any{"label": label, "state": json.RawMessage(body)})
 	for _, call := range r.rt.Calls() {
 		if call.Method == "Spawn" || call.Method == "Resume" {
