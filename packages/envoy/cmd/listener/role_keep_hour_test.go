@@ -583,6 +583,46 @@ func (r *hourRig) waitDeadLetter(held laneCopy) {
 	})
 }
 
+// senderStandIn is a sender's session that takes what reaches it as a running session does:
+// through its own durable agent consumer. It registers in consumer mode (consumerRegistration)
+// with a listener of its own on the rig's server, as the sender's plugin registers with its
+// machine's listener, which creates the session's durable consumer on its agent subject; that
+// listener's session relay copies each message the consumer delivers onto the session's relay
+// subject, where the stand-in takes it and answers it received and done (sessionStandIn,
+// answerDone), as the plugin does. A message stored on the sender's agent subject that its consumer
+// never delivers never reaches it.
+type senderStandIn struct {
+	sessionID string
+	standIn   *sessionStandIn
+}
+
+// senderReceives starts sessionID's stand-in (senderStandIn) and registers it, so that its
+// durable consumer exists before anything is stored for it.
+func (r *hourRig) senderReceives(sessionID string) *senderStandIn {
+	r.t.Helper()
+	relay := newRelayRigUnownedOnAs(r.t, relayRigClient(r.t, r.uri), r.uri, relayPauseFirst, relayPauseMax, nil)
+	relay.relays.setOwned(true)
+	sender := &senderStandIn{sessionID: sessionID, standIn: startSessionStandIn(r.t, r.uri, sessionID, answerDone)}
+	relay.subscribe(r.t, consumerRegistration(sessionID, "epoch-1"))
+	return sender
+}
+
+// receivedDeadLetter fails unless the first frame the sender's consumer delivers to it is letter,
+// the dead letter the stream holds on its agent subject, whole: the stored letter's event id, the
+// copy's event id as its source event, and the same text. The frame is waited for through the
+// shared wait (testwait.Receive), and the received frame is returned for the row's own reads.
+func (s *senderStandIn) receivedDeadLetter(t *testing.T, letter contracts.Envelope, held laneCopy) contracts.Envelope {
+	t.Helper()
+	frame := testwait.Receive(t, fmt.Sprintf("the dead letter %s of event %s to reach %s through its own consumer", letter.EventID, held.item.EventID, s.sessionID), s.standIn.frames)
+	if frame.item.EventID != letter.EventID || frame.item.SourceEventID != held.item.EventID {
+		t.Fatalf("%s received event %s naming source event %s, want the stored dead letter %s naming event %s", s.sessionID, frame.item.EventID, frame.item.SourceEventID, letter.EventID, held.item.EventID)
+	}
+	if frame.item.Payload != letter.Payload || frame.item.PayloadSummary != letter.PayloadSummary || frame.item.Topic != letter.Topic || frame.item.Source != letter.Source {
+		t.Fatalf("%s received %+v, want the stored dead letter %+v", s.sessionID, frame.item, letter)
+	}
+	return frame.item
+}
+
 // count is the sum of series over both listeners' metrics, 0 where neither has counted it.
 func (r *hourRig) count(series string) int64 {
 	r.t.Helper()
@@ -888,6 +928,8 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 			role   = "hour-dropped"
 			sender = "ses_hour_dropped_sender"
 		)
+		// The sender's session takes what reaches it through its own durable agent consumer.
+		receiver := rig.senderReceives(sender)
 		answer := rig.kept(rig.listeners[0], roleMessage(role, sender, "this waits for a holder that never comes"))
 		held := rig.copyOf(role, answer.EventID)
 		// The keep's own handover has ended, so each pass below walks the lane.
@@ -922,6 +964,9 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		if len(stored) != 1 || stored[0]["event_id"] != held.item.EventID || stored[0]["reason"] != "expired" || stored[0]["dead_letter_event_id"] != letters[0].EventID {
 			t.Fatalf("the dead letter lines are %v, want one naming event %s, reason expired and dead letter %s", stored, held.item.EventID, letters[0].EventID)
 		}
+		// The sender receives the stored letter through its own consumer.
+		got := receiver.receivedDeadLetter(t, letters[0], held)
+		assertDeadLetterOf(t, got, role, held, held.stored.Add(time.Hour), rig.now(), hourExpiryExplained)
 	})
 
 	t.Run("d copies from two senders that end before one sweep each get a dead letter on their own sender's subject", func(t *testing.T) {
@@ -1225,6 +1270,8 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 			role   = "legion-legion-legion-208-reviewer"
 			sender = "ses_hour_stale_sender"
 		)
+		// The sender's session takes what reaches it through its own durable agent consumer.
+		receiver := rig.senderReceives(sender)
 		held := rig.keep(role, listenerCopy(role, sender, "a copy no listener walked for two hours"))
 		rig.moveClock(2*time.Hour + time.Minute)
 		rig.sweep()
@@ -1248,6 +1295,9 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		if lines := rig.lines(hourDeadLetterLine, map[string]any{"role": role}); len(lines) != 1 || rig.count(hourLettersStored) != 1 {
 			t.Fatalf("the listeners logged dead letters %v, want one", lines)
 		}
+		// The sender receives the stored letter through its own consumer.
+		got := receiver.receivedDeadLetter(t, letters[0], held)
+		assertDeadLetterOf(t, got, role, held, held.stored.Add(time.Hour), rig.now(), hourExpiryExplained)
 	})
 
 	t.Run("n a dead letter whose first publish fails while the clock moves two hours on is stored once and the copy is not stale", func(t *testing.T) {
