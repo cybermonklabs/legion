@@ -128,17 +128,8 @@ const LARGEST_ORDERED = 999_999_999;
  *  while reading back as the exact same nested list in both readers. Stopped at one empty sublist
  *  so three bullet markers never join into a `* * *` thematic break. */
 function sublistOnMarkerLineAfterTable(
-  node: Parameters<typeof defaultHandlers.list>[0],
-  parent: Parameters<typeof defaultHandlers.list>[1],
-  state: Parameters<typeof defaultHandlers.list>[2]
+  node: Parameters<typeof defaultHandlers.list>[0]
 ): Parameters<typeof defaultHandlers.list>[0] {
-  if (parent === undefined || parent.type !== "listItem" || (parent as Block).spread === true) {
-    return node;
-  }
-  // containerFlow records the child it is writing, so this needs no scan of the item's blocks.
-  const index = state.indexStack.at(-1) ?? -1;
-  const siblings = (parent as Block).children ?? [];
-  if (index <= 0 || siblings[index] !== node || siblings[index - 1]?.type !== "table") return node;
   const firstItem = node.children[0];
   if (firstItem === undefined || firstItem.children.length < 2) return node;
   const opening = firstItem.children[0];
@@ -164,18 +155,39 @@ function sublistOnMarkerLineAfterTable(
  *  first marker's number, so where the numbers would pass the largest, every item repeats the
  *  start rather than write a tenth digit, which would end the list. */
 const list: Handle = (node, parent, state, info) => {
-  const shaped = sublistOnMarkerLineAfterTable(node, parent, state);
-  if (shaped.ordered !== true) return defaultHandlers.list(shaped, parent, state, info);
-  const order = shaped.start;
-  const start =
-    typeof order === "number" && Number.isFinite(order) && order >= 0 && order <= LARGEST_ORDERED
-      ? Math.trunc(order)
-      : 1;
+  const index = state.indexStack.at(-1) ?? -1;
+  const siblings = (parent as Block | undefined)?.children ?? [];
+  const afterTable =
+    parent?.type === "listItem" &&
+    (parent as Block).spread !== true &&
+    index > 0 &&
+    siblings[index] === node &&
+    siblings[index - 1]?.type === "table";
+  const shaped = afterTable ? sublistOnMarkerLineAfterTable(node) : node;
+  const beforeTable = afterTable ? siblings[index - 2] : undefined;
+  const first = shaped.children[0];
+  // A lone `-` ends a standalone table in older readers; `*` and `+` become refused body rows.
+  // A preceding paragraph would instead be underlined by `-`.
+  const hyphen =
+    afterTable &&
+    shaped.ordered !== true &&
+    first !== undefined &&
+    typeof first.checked !== "boolean" &&
+    holdsOnlyAnEmptyParagraph(first as Block) &&
+    (beforeTable?.type !== "paragraph" || !beforeTable.children?.length);
+  const bullet = state.options.bullet;
   const increment = state.options.incrementListMarker;
-  if (start + shaped.children.length - 1 > LARGEST_ORDERED) {
-    state.options.incrementListMarker = false;
-  }
+  if (hyphen) state.options.bullet = "-";
   try {
+    if (shaped.ordered !== true) return defaultHandlers.list(shaped, parent, state, info);
+    const order = shaped.start;
+    const start =
+      typeof order === "number" && Number.isFinite(order) && order >= 0 && order <= LARGEST_ORDERED
+        ? Math.trunc(order)
+        : 1;
+    if (start + shaped.children.length - 1 > LARGEST_ORDERED) {
+      state.options.incrementListMarker = false;
+    }
     return defaultHandlers.list(
       start === order ? shaped : { ...shaped, start },
       parent,
@@ -183,6 +195,7 @@ const list: Handle = (node, parent, state, info) => {
       info
     );
   } finally {
+    state.options.bullet = bullet;
     state.options.incrementListMarker = increment;
   }
 };

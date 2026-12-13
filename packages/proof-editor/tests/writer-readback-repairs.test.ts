@@ -564,3 +564,14 @@ test("an empty sublist after a table in a tight item opens on its marker line", 
   // Three nested empty bullet lists after a table stay safe from becoming a `* * *` rule.
   roundTrip("- ```\n  x\n  ```\n  | a | b |\n  | - | - |\n  -\n    -\n      -\n\nNext.\n");
 });
+
+test("a single empty item after a standalone table uses a compatible bullet", () => {
+  for (const [markdown, markerLine] of [
+    ["- ```\n  indented code\n  ```\n  | a | b |\n  | - | - |\n  -\n\nNext.\n", "  -\n"],
+    ["1. ```\n   indented code\n   ```\n   | a | b |\n   | - | - |\n   -\n\nNext.\n", "   -\n"],
+  ]) {
+    const tree = roundTrip(markdown);
+    expect(write(tree)).toContain(markerLine);
+  }
+  roundTrip("* intro\n  | a | b |\n  | - | - |\n  *\n\nNext.\n");
+});
