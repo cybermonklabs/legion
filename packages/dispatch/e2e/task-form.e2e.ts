@@ -44,6 +44,7 @@ import {
   awaitAskReconciliation,
   durableReading,
   isRefusal,
+  makePointerTargets,
   publishedWrites,
   storedRows,
   taskBoxReading,
@@ -65,7 +66,14 @@ for (const entry of entries) {
     const record = recordFor(entry);
     try {
       await createProject({ key: "FORM", name: "Task forms" });
-      const issue = await createIssue({ force: true, project: "FORM", title: entry.name });
+      const targets = await makePointerTargets(entry.markdown);
+      if (targets.issue !== undefined) record.reads.pointer_targets = targets.pointers;
+      const issue = await createIssue({
+        force: true,
+        parent: targets.issue,
+        project: "FORM",
+        title: entry.name,
+      });
       const id = issue.primary_artifact_id;
       const schema = await installedSchema();
       const types = new Set<string>();
@@ -282,7 +290,7 @@ for (const entry of entries) {
       }
       if (form !== undefined || stagedTypes.length > 0) {
         await checked(record, "published-writes", () =>
-          publishedWrites(entry, issue.key, record, stagedTypes)
+          publishedWrites(entry, issue.key, record, stagedTypes, targets.issue)
         );
         await checked(record, "DisplayVersion drawing", async () => {
           await page.goto(`/issues/${issue.key}/spec`);

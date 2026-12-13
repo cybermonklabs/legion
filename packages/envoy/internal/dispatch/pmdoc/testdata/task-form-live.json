@@ -6511,6 +6511,619 @@
       }
     },
     {
+      "name": "task-literal-box-checked-bullet-list",
+      "set": "corpus",
+      "parser": "main",
+      "live_pm_json": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bullet_list",
+            "attrs": {
+              "spread": false,
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false,
+                  "checked": null,
+                  "blockId": "b-000002"
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "attrs": {
+                      "blockId": "b-000003"
+                    },
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "[x]"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "bullet_list",
+                    "attrs": {
+                      "spread": false,
+                      "blockId": "b-000004"
+                    },
+                    "content": [
+                      {
+                        "type": "list_item",
+                        "attrs": {
+                          "label": "•",
+                          "listType": "bullet",
+                          "spread": false,
+                          "checked": null,
+                          "blockId": "b-000005"
+                        },
+                        "content": [
+                          {
+                            "type": "paragraph",
+                            "attrs": {
+                              "blockId": "b-000006"
+                            },
+                            "content": [
+                              {
+                                "type": "text",
+                                "text": "nested CHARLIE"
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "task-literal-box-checked-callout",
+      "set": "corpus",
+      "parser": "main",
+      "live_pm_json": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bullet_list",
+            "attrs": {
+              "spread": false,
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false,
+                  "checked": null,
+                  "blockId": "b-000002"
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "attrs": {
+                      "blockId": "b-000003"
+                    },
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "[x]"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "callout",
+                    "attrs": {
+                      "kind": "note",
+                      "title": "T",
+                      "blockId": "c1"
+                    },
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "attrs": {
+                          "blockId": "b-000004"
+                        },
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "CHARLIE"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "task-literal-box-checked-code",
+      "set": "corpus",
+      "parser": "main",
+      "live_pm_json": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bullet_list",
+            "attrs": {
+              "spread": false,
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false,
+                  "checked": null,
+                  "blockId": "b-000002"
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "attrs": {
+                      "blockId": "b-000003"
+                    },
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "[x]"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "code_block",
+                    "attrs": {
+                      "language": null,
+                      "blockId": "b-000004"
+                    },
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "code CHARLIE"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "task-literal-box-checked-footnote-definition",
+      "set": "corpus",
+      "parser": "main",
+      "live_pm_json": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bullet_list",
+            "attrs": {
+              "spread": false,
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false,
+                  "checked": null,
+                  "blockId": "b-000002"
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "attrs": {
+                      "blockId": "b-000003"
+                    },
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "[x]"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "footnote_definition",
+                    "attrs": {
+                      "label": "1",
+                      "blockId": "b-000004"
+                    },
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "attrs": {
+                          "blockId": "b-000005"
+                        },
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "note CHARLIE"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "task-literal-box-checked-ordered-list",
+      "set": "corpus",
+      "parser": "main",
+      "live_pm_json": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bullet_list",
+            "attrs": {
+              "spread": false,
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false,
+                  "checked": null,
+                  "blockId": "b-000002"
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "attrs": {
+                      "blockId": "b-000003"
+                    },
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "[x]"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "ordered_list",
+                    "attrs": {
+                      "order": 1,
+                      "spread": false,
+                      "blockId": "b-000004"
+                    },
+                    "content": [
+                      {
+                        "type": "list_item",
+                        "attrs": {
+                          "label": "•",
+                          "listType": "bullet",
+                          "spread": false,
+                          "checked": null,
+                          "blockId": "b-000005"
+                        },
+                        "content": [
+                          {
+                            "type": "paragraph",
+                            "attrs": {
+                              "blockId": "b-000006"
+                            },
+                            "content": [
+                              {
+                                "type": "text",
+                                "text": "nested CHARLIE"
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "task-literal-box-checked-quote",
+      "set": "corpus",
+      "parser": "main",
+      "live_pm_json": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bullet_list",
+            "attrs": {
+              "spread": false,
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false,
+                  "checked": null,
+                  "blockId": "b-000002"
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "attrs": {
+                      "blockId": "b-000003"
+                    },
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "[x]"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "blockquote",
+                    "attrs": {
+                      "blockId": "b-000004"
+                    },
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "attrs": {
+                          "blockId": "b-000005"
+                        },
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "quoted CHARLIE"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "task-literal-box-checked-rule",
+      "set": "corpus",
+      "parser": "main",
+      "live_pm_json": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bullet_list",
+            "attrs": {
+              "spread": false,
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false,
+                  "checked": null,
+                  "blockId": "b-000002"
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "attrs": {
+                      "blockId": "b-000003"
+                    },
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "[x]"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "hr",
+                    "attrs": {
+                      "blockId": "b-000004"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "task-literal-box-checked-table",
+      "set": "corpus",
+      "parser": "main",
+      "live_pm_json": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bullet_list",
+            "attrs": {
+              "spread": false,
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false,
+                  "checked": null,
+                  "blockId": "b-000002"
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "attrs": {
+                      "blockId": "b-000003"
+                    },
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "[x]"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "table",
+                    "attrs": {
+                      "blockId": "b-000004"
+                    },
+                    "content": [
+                      {
+                        "type": "table_header_row",
+                        "attrs": {
+                          "blockId": "b-000005"
+                        },
+                        "content": [
+                          {
+                            "type": "table_header",
+                            "attrs": {
+                              "colspan": 1,
+                              "rowspan": 1,
+                              "colwidth": null,
+                              "alignment": "none",
+                              "blockId": "b-000006"
+                            },
+                            "content": [
+                              {
+                                "type": "paragraph",
+                                "attrs": {
+                                  "blockId": "b-000007"
+                                },
+                                "content": [
+                                  {
+                                    "type": "text",
+                                    "text": "a"
+                                  }
+                                ]
+                              }
+                            ]
+                          },
+                          {
+                            "type": "table_header",
+                            "attrs": {
+                              "colspan": 1,
+                              "rowspan": 1,
+                              "colwidth": null,
+                              "alignment": "none",
+                              "blockId": "b-000008"
+                            },
+                            "content": [
+                              {
+                                "type": "paragraph",
+                                "attrs": {
+                                  "blockId": "b-000009"
+                                },
+                                "content": [
+                                  {
+                                    "type": "text",
+                                    "text": "b"
+                                  }
+                                ]
+                              }
+                            ]
+                          }
+                        ]
+                      },
+                      {
+                        "type": "table_row",
+                        "attrs": {
+                          "blockId": "b-000010"
+                        },
+                        "content": [
+                          {
+                            "type": "table_cell",
+                            "attrs": {
+                              "colspan": 1,
+                              "rowspan": 1,
+                              "colwidth": null,
+                              "alignment": "none",
+                              "blockId": "b-000011"
+                            },
+                            "content": [
+                              {
+                                "type": "paragraph",
+                                "attrs": {
+                                  "blockId": "b-000012"
+                                },
+                                "content": [
+                                  {
+                                    "type": "text",
+                                    "text": "CHARLIE"
+                                  }
+                                ]
+                              }
+                            ]
+                          },
+                          {
+                            "type": "table_cell",
+                            "attrs": {
+                              "colspan": 1,
+                              "rowspan": 1,
+                              "colwidth": null,
+                              "alignment": "none",
+                              "blockId": "b-000013"
+                            },
+                            "content": [
+                              {
+                                "type": "paragraph",
+                                "attrs": {
+                                  "blockId": "b-000014"
+                                },
+                                "content": [
+                                  {
+                                    "type": "text",
+                                    "text": "d"
+                                  }
+                                ]
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "name": "task-literal-box-go",
       "set": "corpus",
       "parser": "main",
@@ -6557,6 +7170,676 @@
                       {
                         "type": "text",
                         "text": "Heading CHARLIE"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "task-literal-box-unchecked-bullet-list",
+      "set": "corpus",
+      "parser": "main",
+      "live_pm_json": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bullet_list",
+            "attrs": {
+              "spread": false,
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false,
+                  "checked": null,
+                  "blockId": "b-000002"
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "attrs": {
+                      "blockId": "b-000003"
+                    },
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "[ ]"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "bullet_list",
+                    "attrs": {
+                      "spread": false,
+                      "blockId": "b-000004"
+                    },
+                    "content": [
+                      {
+                        "type": "list_item",
+                        "attrs": {
+                          "label": "•",
+                          "listType": "bullet",
+                          "spread": false,
+                          "checked": null,
+                          "blockId": "b-000005"
+                        },
+                        "content": [
+                          {
+                            "type": "paragraph",
+                            "attrs": {
+                              "blockId": "b-000006"
+                            },
+                            "content": [
+                              {
+                                "type": "text",
+                                "text": "nested CHARLIE"
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "task-literal-box-unchecked-callout",
+      "set": "corpus",
+      "parser": "main",
+      "live_pm_json": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bullet_list",
+            "attrs": {
+              "spread": false,
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false,
+                  "checked": null,
+                  "blockId": "b-000002"
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "attrs": {
+                      "blockId": "b-000003"
+                    },
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "[ ]"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "callout",
+                    "attrs": {
+                      "kind": "note",
+                      "title": "T",
+                      "blockId": "c1"
+                    },
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "attrs": {
+                          "blockId": "b-000004"
+                        },
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "CHARLIE"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "task-literal-box-unchecked-code",
+      "set": "corpus",
+      "parser": "main",
+      "live_pm_json": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bullet_list",
+            "attrs": {
+              "spread": false,
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false,
+                  "checked": null,
+                  "blockId": "b-000002"
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "attrs": {
+                      "blockId": "b-000003"
+                    },
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "[ ]"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "code_block",
+                    "attrs": {
+                      "language": null,
+                      "blockId": "b-000004"
+                    },
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "code CHARLIE"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "task-literal-box-unchecked-footnote-definition",
+      "set": "corpus",
+      "parser": "main",
+      "live_pm_json": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bullet_list",
+            "attrs": {
+              "spread": false,
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false,
+                  "checked": null,
+                  "blockId": "b-000002"
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "attrs": {
+                      "blockId": "b-000003"
+                    },
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "[ ]"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "footnote_definition",
+                    "attrs": {
+                      "label": "1",
+                      "blockId": "b-000004"
+                    },
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "attrs": {
+                          "blockId": "b-000005"
+                        },
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "note CHARLIE"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "task-literal-box-unchecked-heading",
+      "set": "corpus",
+      "parser": "main",
+      "live_pm_json": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bullet_list",
+            "attrs": {
+              "spread": false,
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false,
+                  "checked": null,
+                  "blockId": "b-000002"
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "attrs": {
+                      "blockId": "b-000003"
+                    },
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "[ ]"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "heading",
+                    "attrs": {
+                      "id": "",
+                      "level": 1,
+                      "blockId": "b-000004"
+                    },
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Heading CHARLIE"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "task-literal-box-unchecked-ordered-list",
+      "set": "corpus",
+      "parser": "main",
+      "live_pm_json": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bullet_list",
+            "attrs": {
+              "spread": false,
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false,
+                  "checked": null,
+                  "blockId": "b-000002"
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "attrs": {
+                      "blockId": "b-000003"
+                    },
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "[ ]"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "ordered_list",
+                    "attrs": {
+                      "order": 1,
+                      "spread": false,
+                      "blockId": "b-000004"
+                    },
+                    "content": [
+                      {
+                        "type": "list_item",
+                        "attrs": {
+                          "label": "•",
+                          "listType": "bullet",
+                          "spread": false,
+                          "checked": null,
+                          "blockId": "b-000005"
+                        },
+                        "content": [
+                          {
+                            "type": "paragraph",
+                            "attrs": {
+                              "blockId": "b-000006"
+                            },
+                            "content": [
+                              {
+                                "type": "text",
+                                "text": "nested CHARLIE"
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "task-literal-box-unchecked-quote",
+      "set": "corpus",
+      "parser": "main",
+      "live_pm_json": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bullet_list",
+            "attrs": {
+              "spread": false,
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false,
+                  "checked": null,
+                  "blockId": "b-000002"
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "attrs": {
+                      "blockId": "b-000003"
+                    },
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "[ ]"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "blockquote",
+                    "attrs": {
+                      "blockId": "b-000004"
+                    },
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "attrs": {
+                          "blockId": "b-000005"
+                        },
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "quoted CHARLIE"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "task-literal-box-unchecked-rule",
+      "set": "corpus",
+      "parser": "main",
+      "live_pm_json": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bullet_list",
+            "attrs": {
+              "spread": false,
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false,
+                  "checked": null,
+                  "blockId": "b-000002"
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "attrs": {
+                      "blockId": "b-000003"
+                    },
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "[ ]"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "hr",
+                    "attrs": {
+                      "blockId": "b-000004"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "task-literal-box-unchecked-table",
+      "set": "corpus",
+      "parser": "main",
+      "live_pm_json": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bullet_list",
+            "attrs": {
+              "spread": false,
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false,
+                  "checked": null,
+                  "blockId": "b-000002"
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "attrs": {
+                      "blockId": "b-000003"
+                    },
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "[ ]"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "table",
+                    "attrs": {
+                      "blockId": "b-000004"
+                    },
+                    "content": [
+                      {
+                        "type": "table_header_row",
+                        "attrs": {
+                          "blockId": "b-000005"
+                        },
+                        "content": [
+                          {
+                            "type": "table_header",
+                            "attrs": {
+                              "colspan": 1,
+                              "rowspan": 1,
+                              "colwidth": null,
+                              "alignment": "none",
+                              "blockId": "b-000006"
+                            },
+                            "content": [
+                              {
+                                "type": "paragraph",
+                                "attrs": {
+                                  "blockId": "b-000007"
+                                },
+                                "content": [
+                                  {
+                                    "type": "text",
+                                    "text": "a"
+                                  }
+                                ]
+                              }
+                            ]
+                          },
+                          {
+                            "type": "table_header",
+                            "attrs": {
+                              "colspan": 1,
+                              "rowspan": 1,
+                              "colwidth": null,
+                              "alignment": "none",
+                              "blockId": "b-000008"
+                            },
+                            "content": [
+                              {
+                                "type": "paragraph",
+                                "attrs": {
+                                  "blockId": "b-000009"
+                                },
+                                "content": [
+                                  {
+                                    "type": "text",
+                                    "text": "b"
+                                  }
+                                ]
+                              }
+                            ]
+                          }
+                        ]
+                      },
+                      {
+                        "type": "table_row",
+                        "attrs": {
+                          "blockId": "b-000010"
+                        },
+                        "content": [
+                          {
+                            "type": "table_cell",
+                            "attrs": {
+                              "colspan": 1,
+                              "rowspan": 1,
+                              "colwidth": null,
+                              "alignment": "none",
+                              "blockId": "b-000011"
+                            },
+                            "content": [
+                              {
+                                "type": "paragraph",
+                                "attrs": {
+                                  "blockId": "b-000012"
+                                },
+                                "content": [
+                                  {
+                                    "type": "text",
+                                    "text": "CHARLIE"
+                                  }
+                                ]
+                              }
+                            ]
+                          },
+                          {
+                            "type": "table_cell",
+                            "attrs": {
+                              "colspan": 1,
+                              "rowspan": 1,
+                              "colwidth": null,
+                              "alignment": "none",
+                              "blockId": "b-000013"
+                            },
+                            "content": [
+                              {
+                                "type": "paragraph",
+                                "attrs": {
+                                  "blockId": "b-000014"
+                                },
+                                "content": [
+                                  {
+                                    "type": "text",
+                                    "text": "d"
+                                  }
+                                ]
+                              }
+                            ]
+                          }
+                        ]
                       }
                     ]
                   }
