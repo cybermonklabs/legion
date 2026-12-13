@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """One scratch-only prototype using the existing engine, store and native command.
 
-SOURCE_STAGE selects untouched-preflight or native in reviewed, commit-bound source,
-never from operator input. Untouched preflight validates the saved native context
-but executes only same-image baseline canaries; its checked report, not a native
-verdict or workflow color, determines diagnostic completeness. Neither stage proves
-ownership. Original application output stays private, without rewriting.
+SOURCE_STAGE selects untouched-preflight, namespace-mechanics or native in reviewed,
+commit-bound source, never from operator input. Mechanics uses the action's private
+host-server preparation receipt and a fixed, bounded identity/loopback payload;
+it never builds or invokes the native target or starts private Bazel. Checked
+diagnostic and restoration reports, not workflow color, determine completeness.
+No stage proves ownership. Original application output stays private.
 
 Only --supervise runs privileged operations. launch carries the original identity
 and environment privately before sudo; every Bazel call drops to that identity.
@@ -32,16 +33,18 @@ from urllib.parse import unquote, urlparse
 sys.dont_write_bytecode = True
 from pi_netns_protocol import (CANARY_COMMAND, CANARY_ENTRYPOINT, CANARY_IDENTITY_FIELDS, CANARY_OWNER_LABEL,
                                CONTROLS, ENDPOINTS, LABEL, REF, HeldProcess, Unsupported,
-                               baseline_state, canary_component_hashes, canary_configuration, canary_identity,
+                               baseline_state, bazel_client_identity, bazel_server_state,
+                               canary_component_hashes, canary_configuration, canary_identity,
                                canary_runtime_changes, canary_start_error, canary_state,
                                check_links, check_routes, control_coverage,
                                docker_bridge_interfaces, firewall_configuration_bytes, firewall_rules,
                                firewall_state, hashed, interface_changes, interface_projection,
-                               lifecycle_rows, live, loopback, native_command, process, require,
-                               route_changes, tcp)
+                               lifecycle_rows, live, loopback, native_command, preparation_binding,
+                               process, read_bazel_preparation, require, route_changes, tcp, tiny_contract,
+                               validate_bazel_preparation)
 
 HERE = Path(__file__).resolve().parent
-SOURCE_STAGE = "untouched-preflight"
+SOURCE_STAGE = "namespace-mechanics"
 FAILURE_SOURCES = {__file__: "pi-netns-prototype.py",
                    require.__code__.co_filename: "pi_netns_protocol.py"}
 CLONE_NEWNET = 0x40000000
@@ -411,10 +414,15 @@ def launch(words):
             "credential-carrier-present")
     root = Path(os.environ["GITHUB_WORKSPACE"]).resolve()
     require(Path.cwd().resolve() == root and os.getuid() != 0, "changed-native-identity")
-    scratch = Path(tempfile.mkdtemp(prefix="pi-netns-private-", dir=os.environ["RUNNER_TEMP"]))
     context = {"uid": os.getuid(), "gid": os.getgid(), "groups": os.getgroups(), "env": original_environment(),
                "cwd": str(Path.cwd()), "bazel": shutil.which("bazel"), "argv": words,
                "launcher": process(os.getpid())}
+    bep = [word.partition("=")[2] for word in words if word.startswith("--build_event_json_file=")]
+    require(len(bep) == 1 and Path(bep[0]).parent ==
+            Path(os.environ["RUNNER_TEMP"]) / "bazel-test/pi-envoy-pi-envoy-1", "unsafe-native-evidence")
+    receipt = Path(bep[0]).parent / ".host-bazel-preparation.json"
+    context["host_bazel_preparation"] = read_bazel_preparation(receipt, os.getuid())
+    scratch = Path(tempfile.mkdtemp(prefix="pi-netns-private-", dir=os.environ["RUNNER_TEMP"]))
     # Carry the environment over a private pipe, not sudo's filtered environment
     # and not a credential-bearing file. The source command never reads stdin.
     reader, writer = os.pipe()
@@ -534,7 +542,7 @@ class Prototype:
     def retain_firewall(self, raw, family, snapshot):
         phase = "cleanup" if self.restoring else {
             "preflight": "baseline", "untouched-comparison": "untouched",
-            "service-transition": "pre-transition"}[self.report["phase"]]
+            "service-transition": "pre-transition", "confined-verification": "confined"}[self.report["phase"]]
         parsed = firewall_state(raw)
         metadata = {"snapshot": snapshot, "phase": phase, "family": family,
                     "bytes": len(raw), "sha256": hashed(raw)}
@@ -643,13 +651,15 @@ class Prototype:
         return self.executable_hashes[key]
 
 
-    def run(self, argv, *, user=False, seconds=INSPECTION_SECONDS, native=False, check=True):
+    def run(self, argv, *, user=False, seconds=INSPECTION_SECONDS, native=False, payload=False, check=True):
         if self.cancelled and not self.restoring:
             raise Unsupported("cancelled")
-        gate_r, gate_w = os.pipe() if native else (None, None)
-        launched = [sys.executable, str(Path(__file__).resolve()), "--exec-gated", str(gate_r), *argv] if native else argv
-        stdout_file = (self.directory / "native.stdout").open("wb") if native else None
-        stderr_file = (self.directory / "native.stderr").open("wb") if native else None
+        tracked = native or payload
+        gate_r, gate_w = os.pipe() if tracked else (None, None)
+        launched = [sys.executable, str(Path(__file__).resolve()), "--exec-gated", str(gate_r), *argv] if tracked else argv
+        stream = "native" if native else "tiny"
+        stdout_file = (self.directory / (stream + ".stdout")).open("wb") if tracked else None
+        stderr_file = (self.directory / (stream + ".stderr")).open("wb") if tracked else None
         command = None
         held = None
         receipt = {"phase": self.report.get("phase", "unobserved"), "argv_sha256": hashed(argv),
@@ -659,27 +669,33 @@ class Prototype:
         try:
             command = subprocess.Popen(launched, cwd=self.root, env=self.env, preexec_fn=lambda: self.enter(user),
                                        pass_fds=tuple(fd for fd in (self.nsfd, gate_r) if fd is not None), stdin=subprocess.DEVNULL,
-                                       stdout=stdout_file if native else subprocess.PIPE,
-                                       stderr=stderr_file if native else subprocess.PIPE)
-            if native:
+                                       stdout=stdout_file if tracked else subprocess.PIPE,
+                                       stderr=stderr_file if tracked else subprocess.PIPE)
+            if tracked:
                 os.close(gate_r)
                 gate_r = None
                 # The already-execed gate waits until its pidfd and incarnation
                 # are bound. It then execs exactly argv, with no env/cwd rebuild.
                 held = HeldProcess(command.pid)
-                require(held.identity["netns"] == self.namespace, "native-client-not-confined")
                 self.client = command
                 self.owned[command.pid] = held
-                self.fact("native-client", **held.identity, **self.client_identity(command.pid))
-                self.report["native_invoked"] = True
+                require(held.identity["netns"] == self.namespace,
+                        "tiny-payload-not-confined" if payload else "native-client-not-confined")
+                self.fact("native-client" if native else "tiny-payload-client",
+                          **held.identity, **self.client_identity(command.pid))
+                self.report["native_invoked" if native else "tiny_payload_invoked"] = True
                 os.write(gate_w, b"go")
                 os.close(gate_w)
                 gate_w = None
+                deadline = None if seconds is None else time.monotonic() + seconds
                 while command.poll() is None:
-                    self.observe()
+                    if native:
+                        self.observe()
                     if self.cancelled:
                         held.signal(self.cancelled)
                         raise Unsupported("cancelled")
+                    if deadline is not None and time.monotonic() >= deadline:
+                        raise Unsupported("tiny-payload-timeout" if payload else "native-command-timeout")
                     time.sleep(0.1)
                 return command.returncode
             deadline = time.monotonic() + seconds
@@ -711,8 +727,8 @@ class Prototype:
                 else:
                     command.kill()
                 command.wait()
-            if native and command is not None and command.returncode is not None:
-                self.report["native_status"] = command.returncode
+            if tracked and command is not None and command.returncode is not None:
+                self.report["native_status" if native else "tiny_payload_status"] = command.returncode
                 self.save()
             for target in (stdout_file, stderr_file):
                 if target is not None:
@@ -762,8 +778,7 @@ class Prototype:
             state = {"interfaces": hashed(stable)}
             self.interface_snapshots[state["interfaces"]] = stable
             for family in (4, 6):
-                routes = self.document(["ip", *(["-6"] if family == 6 else []),
-                                        "-j", "route", "show", "table", "all"])
+                routes = self.document(["ip", "-" + str(family), "-j", "route", "show", "table", "all"])
                 digest = hashed(routes)
                 self.route_snapshots[digest] = routes
                 state["routes" + str(family)] = digest
@@ -804,7 +819,7 @@ class Prototype:
             result[identity] = hashed({k: row.get(k) for k in ("Id", "RepoTags", "RepoDigests", "Config", "RootFS", "Architecture", "Os")})
         return result
 
-    def snapshot(self):
+    def snapshot(self, *, confined=False):
         units = {name: self.unit(name) for name in ("docker.service", "containerd.service", "docker.socket")}
         services = {}
         for name in ("docker.service", "containerd.service"):
@@ -813,8 +828,10 @@ class Prototype:
             pid = int(unit["MainPID"])
             held = HeldProcess(pid)
             try:
-                require(held.identity["netns"] == self.host_ns and unit["NetworkNamespacePath"] == "",
-                        "existing-engine-not-restored")
+                expected_namespace = self.namespace if confined else self.host_ns
+                expected_path = self.netpath if confined else ""
+                require(held.identity["netns"] == expected_namespace and unit["NetworkNamespacePath"] == expected_path,
+                        "existing-engine-not-confined" if confined else "existing-engine-not-restored")
                 require(Path(os.readlink(f"/proc/{pid}/exe")).name ==
                         {"docker.service": "dockerd", "containerd.service": "containerd"}[name],
                         "unsupported-existing-service-executable")
@@ -892,6 +909,7 @@ class Prototype:
                 plan["run_attempt"] == invocation["run_attempt"] == self.env["GITHUB_RUN_ATTEMPT"], "wrong-run-identity")
         labels = Path(self.words[-1].partition("=")[2])
         require(labels.read_text() == LABEL + "\n" and file_hash(labels)[0] == group["labels_sha256"], "changed-native-labels")
+        self.selection_sha256 = selection["selection"]
         self.host_ns = Path("/proc/self/ns/net").stat().st_ino
         self.runner_before = self.runner()
         self.fact("source", head=self.env["GITHUB_SHA"], ref=REF, run_id=int(self.env["GITHUB_RUN_ID"]),
@@ -983,6 +1001,7 @@ class Prototype:
         return image, settings
 
     def preload(self):
+        self.report["native_preload_invoked"] = True
         self.fact("preload-operation", operation="image-helper", state="started")
         image, settings = self.prepare_image()
         self.fact("preload-operation", operation="image-helper", state="completed")
@@ -1013,6 +1032,29 @@ class Prototype:
         self.fact("preload-operation", operation="bazel-shutdown", state="completed")
         self.outside_controls("before")
         self.dns("before")
+
+    def quiesce_prepared_bazel(self):
+        receipt = self.context["host_bazel_preparation"]
+        held = HeldProcess(receipt["server"]["identity"]["pid"], receipt["server"]["identity"])
+        try:
+            observed = bazel_server_state(held, receipt["server"]["output_base"]["path"])
+            validate_bazel_preparation(
+                receipt, preparation_binding(self.env, self.root, self.selection_sha256),
+                bazel_client_identity(self.bazel), self.uid, self.gid, self.groups, self.host_ns, observed)
+            self.fact("host-bazel-preparation", receipt_sha256=hashed(receipt),
+                      **held.identity, uid=self.uid, gid=self.gid, groups=sorted(self.groups),
+                      executable_sha256=observed["exe"]["sha256"], argv_sha256=observed["argv_sha256"],
+                      output_base_sha256=hashed(observed["output_base"]))
+            # The query identified this output base before the supervisor existed.
+            # Keep its incarnation pinned across shutdown; no discovery call or
+            # matching-UID scan may select a different server.
+            self.run([self.bazel, "--output_base=" + observed["output_base"]["path"], "shutdown"],
+                     user=True, seconds=30)
+            held.wait(2)
+            self.fact("host-bazel-shutdown", receipt_sha256=hashed(receipt), descriptor_exited=True,
+                      **held.identity)
+        finally:
+            held.close()
 
     def keep_namespace(self):
         ready_r, ready_w = os.pipe()
@@ -1114,10 +1156,16 @@ class Prototype:
                     self.run([binary, "-w", "-A", chain, *rule])
                 self.run([binary, "-w", "-I", hook, "1", "-j", chain])
         self.network_state()
-        self.fact("loopback", controls=self.document([sys.executable, str(Path(__file__).resolve()), "--loopback"], user=True))
+        controls = self.document([sys.executable, str(Path(__file__).resolve()), "--loopback"], user=True)
+        require(controls == [{"address": address, "healthy": True}
+                             for address in ("127.0.0.1", "127.73.29.11", "::1")], "local-loopback-unhealthy")
+        self.fact("loopback", phase="during", controls=controls)
         self.outside_controls("during")
         self.dns("during")
+
+    def start_private_bazel(self):
         self.bazel_private_started = True
+        self.report["private_bazel_start_attempted"] = True
         server_pid = int(self.text([self.bazel, "info", "server_pid"], user=True))
         self.server = HeldProcess(server_pid)
         require(self.server.identity["netns"] == self.namespace and
@@ -1138,7 +1186,7 @@ class Prototype:
         require(live(self.keeper.fd) and process(self.keeper.identity["pid"])["netns"] == self.namespace, "lost-namespace-keeper")
         interfaces = check_links(self.document(["ip", "-d", "-j", "link", "show"]), self.bridge)
         for family in (4, 6):
-            args = ["ip", *(["-6"] if family == 6 else []), "-j", "route", "show", "table", "all"]
+            args = ["ip", "-" + str(family), "-j", "route", "show", "table", "all"]
             check_routes(self.document(args), self.subnets, interfaces)
         for binary in ("iptables", "ip6tables"):
             for hook in ("OUTPUT", "FORWARD"):
@@ -1336,6 +1384,50 @@ class Prototype:
                 self.fact("resolver-control", phase=phase, database=database, name=name, status=None,
                           outcome="unknown", required_by_inspected_source=False)
 
+    def tiny_payload(self):
+        contract = tiny_contract(self.uid, self.gid, self.groups, self.root, self.env, self.namespace)
+        digest = hashed(contract)
+        self.report["tiny_payload"] = {"contract_sha256": digest, "source_sha256": file_hash(__file__)[0],
+                                       "status": None, "witness": None}
+        status = None
+        try:
+            status = self.run([sys.executable, str(Path(__file__).resolve()), "--tiny-payload", digest],
+                              user=True, payload=True, seconds=10)
+        finally:
+            self.report["tiny_payload"]["status"] = self.report.get("tiny_payload_status", status)
+        require(status == 0, "tiny-payload-failed")
+        witness = json.loads((self.directory / "tiny.stdout").read_text())
+        require(set(witness) == set(contract) | {"schema", "prototype_only", "contract_sha256",
+                                                "pid", "parent", "start_ticks", "loopback"} and
+                witness["schema"] == 1 and witness["prototype_only"] is True and
+                witness["contract_sha256"] == digest and
+                all(witness[key] == value for key, value in contract.items()) and
+                all(witness[key] == self.owned[self.client.pid].identity[key]
+                    for key in ("pid", "parent", "start_ticks", "netns")) and
+                witness["loopback"] == [{"address": address, "healthy": True}
+                                        for address in ("127.0.0.1", "127.73.29.11", "::1")],
+                "changed-tiny-payload-witness")
+        require(not live(self.owned[self.client.pid].fd), "tiny-payload-survived")
+        self.report["tiny_payload"]["witness"] = witness
+        self.fact("tiny-payload-completed", contract_sha256=digest, native_invoked=False, ownership_proven=False)
+
+    def confined_state(self):
+        current = self.snapshot(confined=True)
+        for key in ("settings", "store", "objects"):
+            require(current[key] == self.before[key], "existing-state-changed-during-mechanics")
+        require(current["images"] == self.preloaded_images, "existing-images-changed-during-mechanics")
+        for name, old in self.before["services"].items():
+            actual = current["services"][name]
+            require(actual["exe"] == old["exe"] and actual["argv"] == old["argv"],
+                    "daemon-executable-changed")
+            for key in UNIT_CONFIG:
+                if key not in ("NetworkNamespacePath", "DropInPaths"):
+                    require(actual["config"][key] == old["config"][key], "daemon-setting-changed")
+        require(self.runner() == self.runner_before, "runner-control-identity-changed")
+        self.fact("confined-engine-state", services=current["services"],
+                  store_sha256=hashed(current["store"]), images_sha256=hashed(current["images"]),
+                  objects_sha256=hashed(current["objects"]), settings_sha256=hashed(current["settings"]))
+
     def observe(self):
         # Sampling corroborates entry/inheritance. Missed short-lived children
         # remain gaps; only descriptor-bound ancestry grants cleanup ownership.
@@ -1389,6 +1481,7 @@ class Prototype:
                 self.sample_gaps += 1
 
     def native_evidence(self):
+        self.report["native_evidence_read"] = True
         events = [json.loads(line) for line in (self.out / "bep.json").read_text().splitlines()]
         require(events and events[-1].get("lastMessage") is True and not any("aborted" in e for e in events), "incomplete-native-bep")
         results = [e["testResult"] for e in events if e.get("id", {}).get("testResult", {}).get("label") == LABEL]
@@ -1633,12 +1726,15 @@ class Prototype:
     def execute(self):
         status = 2
         diagnostic_ready = False
-        self.report.update(source_stage=SOURCE_STAGE, native_invoked=False, ownership_proven=False)
-        diagnostic = SOURCE_STAGE == "untouched-preflight"
+        self.report.update(source_stage=SOURCE_STAGE, native_invoked=False, ownership_proven=False,
+                           native_preload_invoked=False, private_bazel_start_attempted=False,
+                           native_evidence_read=False, tiny_payload_invoked=False)
+        diagnostic = SOURCE_STAGE != "native"
+        mechanics = SOURCE_STAGE == "namespace-mechanics"
         if diagnostic:
             self.report["diagnostic"] = {"stage": SOURCE_STAGE, "result": "incomplete", "complete": False}
         try:
-            require(SOURCE_STAGE in ("untouched-preflight", "native"), "unsupported-source-stage")
+            require(SOURCE_STAGE in ("untouched-preflight", "namespace-mechanics", "native"), "unsupported-source-stage")
             self.report["phase"] = "preflight"
             with self.operation("preflight"):
                 self.preflight()
@@ -1663,27 +1759,47 @@ class Prototype:
                 self.outside_controls("before")
                 with self.operation("resolver-controls"):
                     self.dns("before")
-                diagnostic_ready = True
-                status = 0
+                if mechanics:
+                    self.report["phase"] = "host-bazel-shutdown"
+                    with self.operation("host-bazel-shutdown"):
+                        self.quiesce_prepared_bazel()
+                else:
+                    diagnostic_ready = True
+                    status = 0
             else:
                 self.report["phase"] = "preload"
                 with self.operation("preload"):
                     self.preload()
+            if not diagnostic or mechanics:
                 self.report["phase"] = "namespace-creation"
                 with self.operation("namespace-creation"):
                     self.keep_namespace()
                 self.report["phase"] = "service-transition"
                 with self.operation("service-transition"):
                     self.transition()
-                self.report["phase"] = "native-command"
-                with self.operation("native-command"):
-                    status = self.run([self.bazel, *self.words], user=True, native=True, seconds=None)
-                    self.observe()
-                    self.network_state()
-                    require(self.objects() == self.before["objects"], "unexpected-native-docker-objects")
-                    require(self.runner() == self.runner_before, "runner-control-identity-changed")
-                    self.native_evidence()
-                self.report["disposition"] = "native-completed-prototype-only" if status == 0 else "native-failed"
+                if mechanics:
+                    self.report["phase"] = "tiny-payload"
+                    with self.operation("tiny-payload"):
+                        self.tiny_payload()
+                        self.network_state()
+                    self.report["phase"] = "confined-verification"
+                    with self.operation("confined-verification"):
+                        self.confined_state()
+                    diagnostic_ready = True
+                    status = 0
+                else:
+                    self.report["phase"] = "private-bazel-start"
+                    with self.operation("private-bazel-start"):
+                        self.start_private_bazel()
+                    self.report["phase"] = "native-command"
+                    with self.operation("native-command"):
+                        status = self.run([self.bazel, *self.words], user=True, native=True, seconds=None)
+                        self.observe()
+                        self.network_state()
+                        require(self.objects() == self.before["objects"], "unexpected-native-docker-objects")
+                        require(self.runner() == self.runner_before, "runner-control-identity-changed")
+                        self.native_evidence()
+                    self.report["disposition"] = "native-completed-prototype-only" if status == 0 else "native-failed"
         except BaseException as error:
             self.report["failure_state"] = {
                 "phase": self.report.get("phase", "unobserved"),
@@ -1706,7 +1822,7 @@ class Prototype:
             try:
                 with self.operation("cleanup"):
                     self.cleanup()
-                if diagnostic and diagnostic_ready:
+                if SOURCE_STAGE == "untouched-preflight" and diagnostic_ready:
                     with self.operation("final-service-incarnations"):
                         self.untouched_service_incarnations(self.after)
             except BaseException as error:
@@ -1756,6 +1872,14 @@ def main():
         return 0
     if sys.argv[1:] == ["--loopback"]:
         print(json.dumps(loopback()))
+        return 0
+    if sys.argv[1:2] == ["--tiny-payload"]:
+        require(len(sys.argv) == 3, "invalid-tiny-payload-contract")
+        contract = tiny_contract(os.getuid(), os.getgid(), os.getgroups(), Path.cwd(),
+                                 original_environment(), Path("/proc/self/ns/net").stat().st_ino)
+        require(sys.argv[2] == hashed(contract), "changed-tiny-payload-contract")
+        print(json.dumps(contract | process(os.getpid()) | {
+            "schema": 1, "prototype_only": True, "contract_sha256": hashed(contract), "loopback": loopback()}))
         return 0
     if sys.argv[1:2] == ["--supervise"]:
         return Prototype(sys.argv[2]).execute()

@@ -16,6 +16,10 @@ Only baseline engine bridge metadata with an explicit interface name proves
 Docker ownership. Untouched networking remains exact; canary restoration keeps
 interface and route identities, all baseline routes and exact default routes.
 Unknown route structures cannot receive a Docker-owned-state exception.
+The host Bazel receipt comes only from the action's existing preparation query.
+It binds source/run/attempt/selection and the queried server incarnation, client,
+executable, argv and output-base inode; it is private launch context, not evidence
+of native execution. Mechanics uses only a fixed identity/loopback payload.
 """
 import errno
 import hashlib
@@ -25,8 +29,10 @@ import os
 from pathlib import Path
 import select
 import re
+import shutil
 import signal
 import socket
+import stat
 import time
 
 REF = "refs/heads/scratch/infra-8856-netns-prototype-85b8b356"
@@ -304,6 +310,125 @@ def live(fd):
     return not any(mask & (select.POLLIN | select.POLLHUP) for _, mask in events)
 
 
+def preparation_binding(env, root, selection):
+    require(env.get("GITHUB_EVENT_NAME") == "workflow_dispatch" and env.get("GITHUB_REF") == REF,
+            "unauthorized-prototype-ref")
+    return {"head": env["GITHUB_SHA"], "run_id": env["GITHUB_RUN_ID"],
+            "run_attempt": env["GITHUB_RUN_ATTEMPT"], "ref": REF,
+            "cwd_sha256": hashed(str(root)), "selection_sha256": selection}
+
+
+def bazel_client_identity(bazel):
+    with open(bazel, "rb") as source:
+        digest = hashlib.file_digest(source, "sha256").hexdigest()
+    return {"path_sha256": hashed(str(Path(bazel).resolve())), "sha256": digest}
+
+
+def bazel_server_state(held, output_base):
+    base = Path(output_base)
+    require(base.is_absolute() and str(base.resolve()) == output_base and base.is_dir(),
+            "unsafe-prepared-output-base")
+    directory = base.stat()
+    path = Path(f"/proc/{held.identity['pid']}")
+    credentials = dict(line.split(":", 1) for line in (path / "status").read_text().splitlines() if ":" in line)
+    argv = (path / "cmdline").read_bytes()
+    require(argv.endswith(b"\0") and argv.split(b"\0").count(os.fsencode("--output_base=" + output_base)) == 1,
+            "prepared-server-output-base-mismatch")
+    executable = path / "exe"
+    before = executable.stat()
+    with executable.open("rb") as source:
+        digest = hashlib.file_digest(source, "sha256").hexdigest()
+    after = executable.stat()
+    require((before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns) ==
+            (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns),
+            "prepared-server-executable-changed")
+    result = {
+        "identity": held.identity,
+        "uids": [int(value) for value in credentials["Uid"].split()],
+        "gids": [int(value) for value in credentials["Gid"].split()],
+        "groups": sorted(int(value) for value in credentials["Groups"].split()),
+        "exe": {"dev": before.st_dev, "ino": before.st_ino,
+                "path_sha256": hashed(os.readlink(executable)), "sha256": digest},
+        "argv_sha256": hashed(argv),
+        "output_base": {"path": output_base, "dev": directory.st_dev, "ino": directory.st_ino,
+                        "uid": directory.st_uid}}
+    require(process(held.identity["pid"]) == held.identity and live(held.fd),
+            "prepared-server-incarnation-changed")
+    return result
+
+
+def validate_bazel_preparation(receipt, binding, client, uid, gid, groups, namespace, observed):
+    require(isinstance(receipt, dict) and set(receipt) == {"schema", "binding", "client", "server"} and
+            receipt["schema"] == 1 and receipt["binding"] == binding and receipt["client"] == client,
+            "wrong-bazel-preparation-binding")
+    server = receipt["server"]
+    require(server == observed and server["identity"]["netns"] == namespace and
+            server["uids"] == [uid] * 4 and server["gids"] == [gid] * 4 and
+            sorted(server["groups"]) == sorted(groups) and server["output_base"]["uid"] == uid,
+            "prepared-bazel-server-changed")
+
+
+def write_bazel_preparation(info, out, plan_path):
+    """Consume the action's one query; never discover or start a server here."""
+    values = {}
+    for line in info.splitlines():
+        key, separator, value = line.partition(": ")
+        require(separator and key not in values, "invalid-bazel-preparation-query")
+        values[key] = value
+    require(set(values) == {"bazel-bin", "server_pid", "output_base"} and
+            values["server_pid"].isdecimal(), "invalid-bazel-preparation-query")
+    require(Path(values["bazel-bin"]).is_absolute(), "unsafe-prepared-bazel-bin")
+    root = Path.cwd().resolve()
+    require(str(root) == os.environ["GITHUB_WORKSPACE"] and
+            out == Path(os.environ["RUNNER_TEMP"]) / "bazel-test/pi-envoy-pi-envoy-1",
+            "wrong-bazel-preparation-location")
+    selection = json.loads((out / "selection.json").read_text())
+    raw_plan = plan_path.read_bytes()
+    plan = json.loads(raw_plan)
+    binding = preparation_binding(os.environ, root, hashed(raw_plan))
+    authority = plan.get("namespace_prototype", {})
+    require(plan.get("scope") == "namespace-prototype" and authority.get("prototype_only") is True and
+            authority.get("ownership_proven") is False and authority.get("ref") == REF and
+            plan.get("outputs", {}).get("namespace_prototype") == "true" and
+            plan.get("head") == binding["head"] and plan.get("run_id") == binding["run_id"] and
+            plan.get("run_attempt") == binding["run_attempt"] and
+            selection.get("selection") == binding["selection_sha256"] and
+            selection.get("selected") is True and selection.get("labels") == [LABEL],
+            "wrong-bazel-preparation-authority")
+    bazel = shutil.which("bazel")
+    require(bazel is not None, "missing-native-bazel")
+    held = HeldProcess(int(values["server_pid"]))
+    try:
+        server = bazel_server_state(held, values["output_base"])
+        receipt = {"schema": 1, "binding": binding, "client": bazel_client_identity(bazel), "server": server}
+        validate_bazel_preparation(receipt, binding, receipt["client"], os.getuid(), os.getgid(), os.getgroups(),
+                                   Path("/proc/self/ns/net").stat().st_ino, server)
+        destination = out / ".host-bazel-preparation.json"
+        with open(destination, "x", opener=lambda path, flags: os.open(path, flags, 0o600)) as target:
+            json.dump(receipt, target)
+    finally:
+        held.close()
+    return values["bazel-bin"]
+
+
+def read_bazel_preparation(path, uid):
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(descriptor) as source:
+        identity = os.fstat(source.fileno())
+        require(stat.S_ISREG(identity.st_mode) and identity.st_uid == uid and
+                stat.S_IMODE(identity.st_mode) == 0o600, "unsafe-bazel-preparation-receipt")
+        receipt = json.load(source)
+        require(path.lstat() == os.fstat(source.fileno()), "bazel-preparation-receipt-changed")
+        path.unlink()
+    return receipt
+
+
+def tiny_contract(uid, gid, groups, cwd, environment, namespace):
+    return {"payload": "identity-loopback", "uid": uid, "gid": gid, "groups": sorted(groups),
+            "cwd_sha256": hashed(str(cwd)), "env_sha256": hashed(environment), "netns": namespace,
+            "native_invoked": False, "ownership_proven": False}
+
+
 class HeldProcess:
     def __init__(self, pid, expected=None):
         require(type(pid) is int and pid > 1 and pid != os.getpid(), "unsafe-process-id")
@@ -331,6 +456,15 @@ class HeldProcess:
                 signal.pidfd_send_signal(self.fd, number, None, 0)
             except ProcessLookupError:
                 pass
+
+    def wait(self, seconds):
+        deadline = time.monotonic() + seconds
+        poller = select.poll()
+        poller.register(self.fd, select.POLLIN)
+        while live(self.fd):
+            remaining = deadline - time.monotonic()
+            require(remaining > 0, "old-bazel-server-survived")
+            poller.poll(max(1, int(remaining * 1000)))
 
     def stop(self):
         if self.fd is None:

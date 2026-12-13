@@ -1,4 +1,4 @@
-"""Unprivileged controls: no Docker, systemd, namespace, ptrace or network operation.
+"""Unprivileged controls: no Docker, systemd, namespace changes or outside network.
 
 The lifecycle stand-ins exercise the real supervisor methods, not a second state
 machine. The routing controls evaluate the actual workflow expressions and run
@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -834,6 +835,241 @@ class FirewallArtifactControls(unittest.TestCase):
 
 
 
+class PreparationReceiptControls(unittest.TestCase):
+    def setUp(self):
+        self.binding = {"head": "a" * 40, "run_id": "123", "run_attempt": "2", "ref": protocol.REF,
+                        "cwd_sha256": "b" * 64, "selection_sha256": "c" * 64}
+        self.client = {"path_sha256": "d" * 64, "sha256": "e" * 64}
+        self.server = {"identity": {"pid": 1234, "parent": 1, "start_ticks": 567, "netns": 89},
+                       "uids": [1001] * 4, "gids": [1002] * 4, "groups": [1002, 1003],
+                       "exe": {"dev": 1, "ino": 2, "path_sha256": "f" * 64, "sha256": "1" * 64},
+                       "argv_sha256": "2" * 64,
+                       "output_base": {"path": "/private/output", "dev": 3, "ino": 4, "uid": 1001}}
+        self.receipt = {"schema": 1, "binding": self.binding, "client": self.client, "server": self.server}
+
+    def validate(self, receipt=None, observed=None):
+        protocol.validate_bazel_preparation(
+            self.receipt if receipt is None else receipt, self.binding, self.client,
+            1001, 1002, [1003, 1002], 89, self.server if observed is None else observed)
+
+    def test_wrong_source_run_attempt_selection_or_client_refuses(self):
+        for key in self.binding:
+            with self.subTest(key=key):
+                changed = copy.deepcopy(self.receipt)
+                changed["binding"][key] = "wrong"
+                with self.assertRaises(protocol.Unsupported):
+                    self.validate(changed)
+        changed = copy.deepcopy(self.receipt)
+        changed["client"]["sha256"] = "3" * 64
+        with self.assertRaises(protocol.Unsupported):
+            self.validate(changed)
+
+    def test_changed_incarnation_namespace_executable_argv_or_store_refuses(self):
+        for component, field in (("identity", "pid"), ("identity", "start_ticks"), ("identity", "netns"),
+                                 ("exe", "ino"), ("exe", "sha256"), ("output_base", "path"),
+                                 ("output_base", "ino")):
+            with self.subTest(component=component, field=field):
+                observed = copy.deepcopy(self.server)
+                observed[component][field] = "changed"
+                with self.assertRaises(protocol.Unsupported):
+                    self.validate(observed=observed)
+        observed = copy.deepcopy(self.server)
+        observed["argv_sha256"] = "changed"
+        with self.assertRaises(protocol.Unsupported):
+            self.validate(observed=observed)
+
+    def test_same_uid_alone_never_grants_server_ownership(self):
+        for key, value in (("uids", [1001, 0, 1001, 1001]), ("gids", [1002, 0, 1002, 1002]),
+                           ("groups", [1002]), ("identity", self.server["identity"] | {"netns": 90})):
+            with self.subTest(key=key):
+                changed = copy.deepcopy(self.receipt)
+                changed["server"][key] = value
+                with self.assertRaises(protocol.Unsupported):
+                    self.validate(changed, changed["server"])
+
+    def test_nonregular_receipt_refuses_without_waiting_for_a_fifo_writer(self):
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR") or os.environ.get("TMPDIR")) as directory:
+            receipt = Path(directory) / "receipt"
+            os.mkfifo(receipt, 0o600)
+            child = (
+                "import os,sys; from pathlib import Path; "
+                "from pi_netns_protocol import read_bazel_preparation,Unsupported\n"
+                "try: read_bazel_preparation(Path(sys.argv[1]),os.getuid())\n"
+                "except Unsupported: sys.exit(0)\n"
+                "sys.exit(1)\n")
+            done = subprocess.run([sys.executable, "-c", child, str(receipt)], cwd=HERE,
+                                  capture_output=True, timeout=2)
+            self.assertEqual(done.returncode, 0, done.stderr.decode())
+            self.assertTrue(stat.S_ISFIFO(receipt.stat().st_mode))
+
+
+class PreparedShutdownControls(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR") or os.environ.get("TMPDIR"))
+        self.addCleanup(self.temporary.cleanup)
+        self.directory = Path(self.temporary.name)
+        self.base = self.directory / "output-base"
+        self.base.mkdir()
+        self.out = self.directory / "bazel-test/pi-envoy-pi-envoy-1"
+        self.out.mkdir(parents=True)
+        self.root = Path.cwd().resolve()
+        self.server = self.start_server()
+        self.unrelated = self.start_server()
+        self.marker = self.directory / "shutdown"
+        binary = self.directory / "bin"
+        binary.mkdir()
+        self.bazel = binary / "bazel"
+        self.bazel.write_text(
+            f"#!{sys.executable}\nimport os,signal,sys\nfrom pathlib import Path\n"
+            f"if sys.argv[1:] != {['--output_base=' + str(self.base), 'shutdown']!r}: sys.exit(19)\n"
+            f"Path({str(self.marker)!r}).write_text('shutdown')\n"
+            f"os.kill({self.server.pid}, signal.SIGTERM)\n")
+        self.bazel.chmod(0o755)
+        self.env = {"PATH": str(binary), "GITHUB_WORKSPACE": str(self.root), "RUNNER_TEMP": str(self.directory),
+                    "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": protocol.REF,
+                    "GITHUB_SHA": "a" * 40, "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "2"}
+        plan = authority()[0] | {"head": "a" * 40, "run_id": "123", "run_attempt": "2"}
+        self.plan = self.directory / "plan.json"
+        self.plan.write_text(json.dumps(plan))
+        self.selection = hashlib.sha256(self.plan.read_bytes()).hexdigest()
+        (self.out / "selection.json").write_text(json.dumps({
+            "selected": True, "labels": [protocol.LABEL], "selection": self.selection}))
+        self.info = f"bazel-bin: {self.directory}/bazel-bin\nserver_pid: {self.server.pid}\noutput_base: {self.base}\n"
+
+    def start_server(self):
+        child = subprocess.Popen(
+            [sys.executable, "-c", "import time; print('ready',flush=True); time.sleep(30)",
+             "--output_base=" + str(self.base)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        def stop():
+            if child.poll() is None:
+                child.kill()
+            child.communicate()
+        self.addCleanup(stop)
+        self.assertEqual(child.stdout.readline(), b"ready\n")
+        return child
+
+    def prepare(self):
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            protocol.write_bazel_preparation(self.info, self.out, self.plan)
+        return protocol.read_bazel_preparation(self.out / ".host-bazel-preparation.json", os.getuid())
+
+    def consumer(self, receipt):
+        p = supervisor.Prototype.__new__(supervisor.Prototype)
+        p.directory, p.root, p.env = self.directory, self.root, self.env
+        p.uid, p.gid, p.groups = os.getuid(), os.getgid(), os.getgroups()
+        p.host_ns = Path("/proc/self/ns/net").stat().st_ino
+        p.selection_sha256, p.bazel = self.selection, str(self.bazel)
+        p.context, p.cancelled, p.restoring, p.nsfd = {"host_bazel_preparation": receipt}, None, False, None
+        p.report, p.events, p.save, p.enter = {}, [], lambda: None, lambda user: None
+        return p
+
+    def test_real_receipt_round_trip_shuts_down_only_queried_incarnation(self):
+        receipt = self.prepare()
+        self.assertFalse((self.out / ".host-bazel-preparation.json").exists())
+        p = self.consumer(receipt)
+        p.quiesce_prepared_bazel()
+        self.assertEqual(self.server.wait(timeout=2), -signal.SIGTERM)
+        self.assertIsNone(self.unrelated.poll())
+        self.assertEqual(self.marker.read_text(), "shutdown")
+        self.assertTrue(p.events[-1]["descriptor_exited"])
+        self.assertNotIn(str(self.directory), json.dumps(p.report | {"facts": p.events}))
+
+    def test_stale_run_or_incarnation_cannot_reach_shutdown(self):
+        for component, field in (("binding", "run_attempt"), ("server", "start_ticks")):
+            with self.subTest(component=component):
+                receipt = self.prepare()
+                if component == "binding":
+                    receipt[component][field] = "1"
+                else:
+                    receipt[component]["identity"][field] += 1
+                with self.assertRaises(protocol.Unsupported):
+                    self.consumer(receipt).quiesce_prepared_bazel()
+                self.assertFalse(self.marker.exists())
+                self.assertIsNone(self.server.poll())
+                self.assertIsNone(self.unrelated.poll())
+
+    def test_replaced_output_base_inode_cannot_reach_shutdown(self):
+        receipt = self.prepare()
+        original = self.base.with_name("original-base")
+        self.base.rename(original)
+        self.base.mkdir()
+        with self.assertRaises(protocol.Unsupported):
+            self.consumer(receipt).quiesce_prepared_bazel()
+        self.assertFalse(self.marker.exists())
+        self.assertIsNone(self.server.poll())
+
+    def test_missing_duplicate_or_unrequested_query_fields_publish_no_receipt(self):
+        for info in (self.info.replace(f"server_pid: {self.server.pid}\n", ""),
+                     self.info + f"server_pid: {self.server.pid}\n", self.info + "unexpected: value\n"):
+            with self.subTest(info=info), mock.patch.dict(os.environ, self.env, clear=True):
+                with self.assertRaises(protocol.Unsupported):
+                    protocol.write_bazel_preparation(info, self.out, self.plan)
+                self.assertFalse((self.out / ".host-bazel-preparation.json").exists())
+
+
+class TinyPayloadControls(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR") or os.environ.get("TMPDIR"))
+        self.addCleanup(self.temporary.cleanup)
+        p = self.p = supervisor.Prototype.__new__(supervisor.Prototype)
+        p.directory, p.root = Path(self.temporary.name), ROOT.resolve()
+        p.uid, p.gid, p.groups = os.getuid(), os.getgid(), os.getgroups()
+        p.env = {"PATH": os.defpath, "LC_ALL": "C", "PRIVATE_VALUE": "never-publish-this"}
+        p.namespace = Path("/proc/self/ns/net").stat().st_ino
+        p.cancelled, p.restoring, p.nsfd = None, False, None
+        p.report, p.events, p.owned = {"native_invoked": False}, [], {}
+        p.enter, p.save = lambda user: None, lambda: None
+
+    def tearDown(self):
+        for held in self.p.owned.values():
+            held.stop()
+            held.close()
+
+    def test_finite_payload_uses_original_contract_and_never_native_evidence(self):
+        self.p.tiny_payload()
+        report = self.p.report
+        self.assertFalse(report["native_invoked"])
+        self.assertEqual(report["tiny_payload"]["status"], 0)
+        witness = report["tiny_payload"]["witness"]
+        self.assertFalse(witness["native_invoked"] or witness["ownership_proven"])
+        self.assertEqual(witness["loopback"], [
+            {"address": "127.0.0.1", "healthy": True}, {"address": "127.73.29.11", "healthy": True},
+            {"address": "::1", "healthy": True}])
+        self.assertEqual(witness["uid"], os.getuid())
+        self.assertEqual(witness["netns"], self.p.namespace)
+        self.assertEqual(witness["env_sha256"], protocol.hashed(self.p.env))
+        self.assertNotIn("never-publish-this", json.dumps(report))
+        self.assertNotIn("native_status", report)
+        self.assertFalse((self.p.directory / "bep.json").exists())
+        self.assertTrue(all(not protocol.live(held.fd) for held in self.p.owned.values()))
+
+    def test_wrong_contract_refuses_before_publishing_a_payload_witness(self):
+        done = subprocess.run([sys.executable, str(HERE / "pi-netns-prototype.py"), "--tiny-payload", "0" * 64],
+                              env=self.p.env, cwd=ROOT, capture_output=True)
+        self.assertEqual(done.returncode, 2)
+        self.assertEqual(done.stdout, b"")
+        self.assertNotIn(b"never-publish-this", done.stderr)
+
+
+    def test_timeout_stops_the_descriptor_bound_child_before_returning(self):
+        with self.assertRaisesRegex(protocol.Unsupported, "^tiny-payload-timeout$"):
+            self.p.run([sys.executable, "-c", "import time; time.sleep(30)"],
+                       user=True, payload=True, seconds=0.01)
+        self.assertTrue(self.p.owned)
+        self.assertTrue(all(not protocol.live(held.fd) for held in self.p.owned.values()))
+        self.assertNotEqual(self.p.report["tiny_payload_status"], 0)
+        self.assertFalse(self.p.report["native_invoked"])
+
+    def test_wrong_namespace_never_releases_the_payload_gate_and_reaps_owned_child(self):
+        self.p.namespace += 1
+        with self.assertRaisesRegex(protocol.Unsupported, "^tiny-payload-not-confined$"):
+            self.p.tiny_payload()
+        self.assertTrue(self.p.owned)
+        self.assertTrue(all(not protocol.live(held.fd) for held in self.p.owned.values()))
+        self.assertIsNone(self.p.report["tiny_payload"]["witness"])
+        self.assertEqual((self.p.directory / "tiny.stdout").read_bytes(), b"")
+
+
 class PIDControls(unittest.TestCase):
     def test_pidfd_is_opened_before_incarnation_check(self):
         order = []
@@ -1490,6 +1726,7 @@ class LifecycleControls(unittest.TestCase):
         self.without_keeper()
         self.p.cancelled = None
         self.p.preflight = self.p.preload = self.p.keep_namespace = self.p.transition = lambda: None
+        self.p.start_private_bazel = lambda: None
         self.p.run = lambda *args, **kwargs: 0
         self.p.observe = self.p.network_state = self.p.native_evidence = lambda: None
         self.p.objects = lambda: self.p.before["objects"]
@@ -2001,7 +2238,7 @@ class InterfaceRestorationControls(unittest.TestCase):
         def document(argv):
             if argv == ["ip", "-j", "address", "show"]:
                 return copy.deepcopy(self.links)
-            if argv == ["ip", "-j", "route", "show", "table", "all"]:
+            if argv == ["ip", "-4", "-j", "route", "show", "table", "all"]:
                 return copy.deepcopy(self.routes4)
             if argv == ["ip", "-6", "-j", "route", "show", "table", "all"]:
                 return copy.deepcopy(self.routes6)
@@ -3030,6 +3267,110 @@ class UntouchedPreflightControls(unittest.TestCase):
         self.assertNotIn("canary_identity_mismatches", self.p.report)
 
 
+class MechanicsStageControls(unittest.TestCase):
+    def setUp(self):
+        UntouchedPreflightControls.setUp(self)
+        stage = mock.patch.object(supervisor, "SOURCE_STAGE", "namespace-mechanics")
+        stage.start()
+        self.addCleanup(stage.stop)
+        p = self.p
+        p.groups = os.getgroups()
+        p.enter = lambda user: None
+        p.namespace = Path("/proc/self/ns/net").stat().st_ino
+        p.quiesce_prepared_bazel = lambda: None
+        p.keep_namespace = lambda: setattr(p, "root", ROOT.resolve())
+        p.network_state = lambda: None
+        p.start_private_bazel = mock.Mock(side_effect=AssertionError("forbidden-private-bazel"))
+        p.tiny_payload = supervisor.Prototype.tiny_payload.__get__(p)
+        for state in (p.before, self.original):
+            for service in state["services"].values():
+                service["config"] = {key: protocol.hashed("original") for key in supervisor.UNIT_CONFIG}
+        original_snapshot, original_run = p.snapshot, p.run
+
+        def snapshot(*, confined=False):
+            state = original_snapshot()
+            if confined:
+                state["images"] = p.preloaded_images.copy()
+                for service in state["services"].values():
+                    service["identity"]["netns"] = p.namespace
+            return state
+
+        def run(argv, **options):
+            if options.get("payload"):
+                return supervisor.Prototype.run(p, argv, **options)
+            return original_run(argv, **options)
+
+        self.during = {(mode, family): {"family": family, "netns": p.namespace,
+                                       "outcome": "rejected", "errno": errno.ENETUNREACH}
+                       for mode in ("local", "bridge", "host") for family in (4, 6)}
+        original_probe = p.probe
+        p.probe = lambda mode, family, phase: (original_probe(mode, family, phase) if phase == "before"
+                                               else self.during[(mode, family)].copy())
+        p.snapshot, p.run = snapshot, run
+        p.transition = lambda: p.outside_controls("during")
+
+    def execute(self):
+        return UntouchedPreflightControls.execute(self)
+
+    def test_complete_mechanics_reports_six_independent_comparisons_and_no_native_work(self):
+        self.rows[("bridge", 6)].update(outcome="connected", errno=0)
+        self.assertEqual(self.execute(), 0)
+        report = self.p.report
+        self.assertEqual(report["diagnostic"], {"stage": "namespace-mechanics", "result": "passed", "complete": True})
+        self.assertEqual(report["restoration"], "verified")
+        self.assertEqual(report["tiny_payload"]["status"], 0)
+        for field in ("native_invoked", "native_preload_invoked", "private_bazel_start_attempted", "native_evidence_read"):
+            self.assertFalse(report[field])
+        coverage = {(row["mode"], row["family"]): row for row in self.p.events
+                    if row["kind"] == "outside-control-coverage"}
+        self.assertEqual(len(coverage), 6)
+        self.assertTrue(coverage[("bridge", 6)]["positive_before_refused_during"])
+        self.assertFalse(coverage[("host", 6)]["positive_before_refused_during"])
+        self.assertFalse(coverage[("local", 6)]["positive_before_refused_during"])
+        self.assertFalse((self.p.out / "bep.json").exists())
+        self.assertNotIn("native_status", report)
+
+    def test_each_successful_outside_connection_during_mechanics_refuses_and_restores(self):
+        for mode in ("local", "bridge", "host"):
+            for family in (4, 6):
+                with self.subTest(mode=mode, family=family):
+                    self.setUp()
+                    self.during[(mode, family)].update(outcome="connected", errno=0)
+                    self.assertEqual(self.execute(), 2)
+                    self.assertFalse(self.p.report["diagnostic"]["complete"])
+                    self.assertEqual(self.p.report["failure_code"], "outside-control-unknown")
+                    self.assertEqual(self.p.report["restoration"], "verified")
+                    self.assertFalse(self.p.report["tiny_payload_invoked"])
+
+    def test_failed_preparation_never_enters_payload_and_still_restores_image(self):
+        self.p.quiesce_prepared_bazel = mock.Mock(side_effect=protocol.Unsupported("wrong-bazel-preparation-binding"))
+        self.assertEqual(self.execute(), 2)
+        self.assertFalse(self.p.report["diagnostic"]["complete"])
+        self.assertEqual(self.p.report["failure_state"]["phase"], "host-bazel-shutdown")
+        self.assertFalse(self.p.report["tiny_payload_invoked"])
+        self.assertEqual(self.p.report["restoration"], "verified")
+        self.assertFalse(self.prepared)
+
+    def test_wrong_payload_contract_keeps_child_status_and_cannot_complete(self):
+        contract = supervisor.tiny_contract
+        with mock.patch.object(supervisor, "tiny_contract", side_effect=lambda *args: contract(*args) | {"uid": -1}):
+            self.assertEqual(self.execute(), 2)
+        self.assertEqual(self.p.report["tiny_payload"]["status"], 2)
+        self.assertIsNone(self.p.report["tiny_payload"]["witness"])
+        self.assertFalse(self.p.report["diagnostic"]["complete"])
+        self.assertEqual(self.p.report["restoration"], "verified")
+
+    def test_cancelled_mechanics_still_restores_and_never_completes(self):
+        transition = self.p.transition
+        def cancel():
+            transition()
+            self.p.cancelled = signal.SIGTERM
+        self.p.transition = cancel
+        self.assertEqual(self.execute(), 128 + signal.SIGTERM)
+        self.assertFalse(self.p.report["diagnostic"]["complete"])
+        self.assertEqual(self.p.report["restoration"], "verified")
+
+
 class CanaryDiagnosticControls(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR") or os.environ.get("TMPDIR"))
@@ -3433,6 +3774,7 @@ class NativeEvidenceControls(unittest.TestCase):
             p = supervisor.Prototype.__new__(supervisor.Prototype)
             p.out, p.namespace, p.uid, p.gid, p.groups = directory, 44, 1000, 1000, [1000]
             p.observed, p.sample_gaps = {}, 0
+            p.report = {}
             facts = {}
             p.fact = lambda kind, **fields: facts.update({kind: fields})
             (directory / "bep.json").write_text(json.dumps({

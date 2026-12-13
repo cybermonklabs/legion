@@ -118,7 +118,28 @@ runs:
           jq -nc --arg name "$JOB-$UNIT-$LEG" '{name: $name}' >> "$RUNNER_TEMP/go-test-events/bazel/invocations.jsonl"
         fi
         bazel build --config=ci //tools/bazelci/cmd/bazel-cache
-        reader="$(bazel info bazel-bin)/tools/bazelci/cmd/bazel-cache/bazel-cache_/bazel-cache"
+        if [ "$bazel_executable" = "$GITHUB_WORKSPACE/.github/scripts/pi-netns-prototype.py" ] &&
+            [ "$JOB/$UNIT/$LEG" = pi-envoy/pi-envoy/1 ] &&
+            [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] &&
+            [ "$GITHUB_REF" = refs/heads/scratch/infra-8856-netns-prototype-85b8b356 ] &&
+            [ "$(jq -r '.outputs.namespace_prototype // "false"' "$plan")" = true ]; then
+          # The positive payload controls need the hosted runner's IPv6 loopback, absent in issue pods.
+          bazel test --config=ci --nocache_test_results --test_output=errors //.github/scripts:pi_netns_prototype_test
+          preparation=$(mktemp -d "$RUNNER_TEMP/pi-netns-preparation.XXXXXX")
+          trap 'rm -f -- "$out/.host-bazel-preparation.json"; rm -rf -- "$preparation"' EXIT
+          bazel info bazel-bin server_pid output_base > "$preparation/info" 2> "$preparation/query.stderr"
+          bin=$(python3 -B - "$out" "$preparation/info" "$plan" 2> "$preparation/receipt.stderr" <<'PY'
+        import sys
+        from pathlib import Path
+        sys.path.insert(0, ".github/scripts")
+        from pi_netns_protocol import write_bazel_preparation
+        print(write_bazel_preparation(Path(sys.argv[2]).read_text(), Path(sys.argv[1]), Path(sys.argv[3])))
+        PY
+          )
+          reader="$bin/tools/bazelci/cmd/bazel-cache/bazel-cache_/bazel-cache"
+        else
+          reader="$(bazel info bazel-bin)/tools/bazelci/cmd/bazel-cache/bazel-cache_/bazel-cache"
+        fi
         native=("${command[@]}" run --plan "$plan" --workflow "$WORKFLOW_FILE" --source "$JOB/$UNIT" --leg "$LEG"
           --selection "$(jq -er .selection "$out/selection.json")" --keep "$out" --verdict-reader "$reader"
           --bazel "$bazel_executable")
