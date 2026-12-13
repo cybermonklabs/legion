@@ -218,8 +218,10 @@ func Start(t testing.TB, o Options) *Stack {
 	}
 	// Intake's closed settings readers accept platform runtime settings, not
 	// the Go tool's cache, module and build settings used by the broker script.
+	// Build-time GOGC=20 stays in s.env for child Go builds and is not inherited
+	// by the runtime NATS/service binaries.
 	s.runtimeEnv = map[string]string{}
-	for _, name := range []string{"PATH", "HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "TMPDIR", "LANG", "GOMAXPROCS", "GOGC"} {
+	for _, name := range []string{"PATH", "HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "TMPDIR", "LANG", "GOMAXPROCS"} {
 		s.runtimeEnv[name] = s.env[name]
 	}
 	// DatabaseOn registers its drop first. The later stack cleanup therefore
