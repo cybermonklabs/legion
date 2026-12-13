@@ -33,7 +33,14 @@ type elRouteCost struct {
 	ElapsedP95 float64        `json:"elapsed_ms_p95"`
 	// CPUPerRequestMs is null where Dispatch was not quiet within elQuietMax after the batch.
 	CPUPerRequestMs *float64 `json:"cpu_ms_per_request"`
-	First           elRecord `json:"first"`
+	// FirstEngineCalls and EngineCallsPerRequest are the rise of Dispatch's engine call count
+	// (envoy_dispatch_markdown_engine_calls) across the first request and across the batch divided
+	// by n, each read once Dispatch was quiet; null where /metrics holds no sample of it, as a build
+	// with no engine (B) writes none.
+	FirstEngineCalls      *float64   `json:"first_engine_calls"`
+	EngineCallsPerRequest *float64   `json:"engine_calls_per_request"`
+	EngineCalls           []*float64 `json:"engine_calls"`
+	First                 elRecord   `json:"first"`
 }
 
 // elRoute is one request the route drive sends: send makes the i-th request of its batch, 0 for the
@@ -170,27 +177,79 @@ func (r *elRun) routeCost(ctx context.Context, doc elDocument, route elRoute, n 
 	if route.variant != "" {
 		label += " (" + route.variant + ")"
 	}
-	first := r.measure(ctx, label+", first", doc, 0, func(ctx context.Context) elAnswer { return route.send(ctx, 0) })
 	r.quiet()
+	firstCalls, okFirst := r.engineCalls(ctx)
+	first := r.measure(ctx, label+", first", doc, 0, func(ctx context.Context) elAnswer { return route.send(ctx, 0) })
 	before, okBefore := r.ticks()
+	beforeCalls, okBeforeCalls := r.engineCalls(ctx)
 	cost := elRouteCost{Route: route.route, Variant: route.variant, Doc: doc.Name, Bytes: doc.Bytes, N: n,
 		Statuses: map[string]int{}, First: first}
+	if okFirst && okBeforeCalls {
+		calls := beforeCalls - firstCalls
+		cost.FirstEngineCalls = &calls
+	}
 	elapsed := make([]float64, 0, n)
+	previousCalls, previousOK := beforeCalls, okBeforeCalls
 	for i := 1; i <= n; i++ {
 		answer := route.send(ctx, i)
 		elapsed = append(elapsed, float64(answer.elapsed)/1e6)
 		cost.Statuses[elAnswerLabel(answer.status, answer.code, answer.err)]++
+		currentCalls, currentOK := r.engineCalls(ctx)
+		var calls *float64
+		if previousOK && currentOK {
+			count := currentCalls - previousCalls
+			calls = &count
+		}
+		cost.EngineCalls = append(cost.EngineCalls, calls)
+		previousCalls, previousOK = currentCalls, currentOK
 	}
 	quietAt, okQuiet := r.quiet()
+	afterCalls, okAfterCalls := r.engineCalls(ctx)
 	slices.Sort(elapsed)
 	cost.ElapsedP50, cost.ElapsedP95 = elRank(elapsed, 50), elRank(elapsed, 95)
 	if okBefore && okQuiet {
 		perRequest := (quietAt - before) * 1000 / clkTck / float64(n)
 		cost.CPUPerRequestMs = &perRequest
 	}
+	if okBeforeCalls && okAfterCalls {
+		perRequest := (afterCalls - beforeCalls) / float64(n)
+		cost.EngineCallsPerRequest = &perRequest
+	}
 	r.file.Routes = append(r.file.Routes, cost)
-	r.lg.Printf("%s on %s: %d requests, p50 %.0f ms, p95 %.0f ms, CPU %s ms per request", label, doc.Name, n,
-		cost.ElapsedP50, cost.ElapsedP95, elFloat(cost.CPUPerRequestMs))
+	r.lg.Printf("%s on %s: %d requests, p50 %.0f ms, p95 %.0f ms, CPU %s ms and %s engine calls per request", label, doc.Name, n,
+		cost.ElapsedP50, cost.ElapsedP95, elFloat(cost.CPUPerRequestMs), elCalls(cost.EngineCallsPerRequest))
+}
+
+// engineCalls is Dispatch's engine call count as its /metrics holds it, false where the stack
+// records no metrics port or the scrape holds no sample of it.
+func (r *elRun) engineCalls(ctx context.Context) (float64, bool) {
+	if r.metrics == "" {
+		return 0, false
+	}
+	body, err := getOK(ctx, shortClient, r.metrics+"/metrics")
+	if err != nil {
+		r.lg.Printf("read the engine call count: %v", err)
+		return 0, false
+	}
+	defer body.Close()
+	series, err := parseMetrics(body, elEngineCallsMetric)
+	if err != nil {
+		r.lg.Printf("read the engine call count: %v", err)
+		return 0, false
+	}
+	calls, ok := series[elEngineCallsMetric]
+	return calls, ok
+}
+
+// elEngineCallsMetric is the engine call count Dispatch serves on /metrics
+// (internal/dispatch/api/markdown_engine_calls.go).
+const elEngineCallsMetric = "envoy_dispatch_markdown_engine_calls"
+
+func elCalls(v *float64) string {
+	if v == nil {
+		return "-"
+	}
+	return strconv.FormatFloat(*v, 'f', 2, 64)
 }
 
 func elAnswerLabel(status int, code string, err error) string {
@@ -206,8 +265,8 @@ func elAnswerLabel(status int, code string, err error) string {
 
 func elRoutesMarkdown(b *strings.Builder, routes []elRouteCost) {
 	b.WriteString("\n## CPU per request by route\n\n")
-	b.WriteString("| route | variant | document | bytes | n | answers | p50 ms | p95 ms | CPU ms per request, to quiet | first ms | first CPU to quiet ms |\n")
-	b.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
+	b.WriteString("| route | variant | document | bytes | n | answers | p50 ms | p95 ms | CPU ms per request, to quiet | engine calls per request | first ms | first CPU to quiet ms | first engine calls |\n")
+	b.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
 	for _, c := range routes {
 		var answers []string
 		for label, count := range c.Statuses {
@@ -218,7 +277,8 @@ func elRoutesMarkdown(b *strings.Builder, routes []elRouteCost) {
 		if c.CPUPerRequestMs != nil {
 			perRequest = strconv.FormatFloat(*c.CPUPerRequestMs, 'f', 2, 64)
 		}
-		fmt.Fprintf(b, "| %s | %s | %s | %d | %d | %s | %.1f | %.1f | %s | %.0f | %s |\n", c.Route, c.Variant, c.Doc, c.Bytes, c.N,
-			strings.Join(answers, ", "), c.ElapsedP50, c.ElapsedP95, perRequest, c.First.ElapsedMs, elFloat(c.First.CPUToQuietMs))
+		fmt.Fprintf(b, "| %s | %s | %s | %d | %d | %s | %.1f | %.1f | %s | %s | %.0f | %s | %s |\n", c.Route, c.Variant, c.Doc, c.Bytes, c.N,
+			strings.Join(answers, ", "), c.ElapsedP50, c.ElapsedP95, perRequest, elCalls(c.EngineCallsPerRequest), c.First.ElapsedMs,
+			elFloat(c.First.CPUToQuietMs), elCalls(c.FirstEngineCalls))
 	}
 }

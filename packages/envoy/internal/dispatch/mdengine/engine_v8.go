@@ -49,6 +49,9 @@ type Engine struct {
 	closed bool
 	// reads counts the reads this engine was asked to run, refused and failed ones among them.
 	reads atomic.Uint64
+	// calls counts every call this engine was asked to run, of every op, refused and failed ones
+	// among them.
+	calls atomic.Uint64
 }
 
 // New makes an Engine. It makes no isolate until a call needs one.
@@ -160,6 +163,9 @@ func (e *Engine) Read(ctx context.Context, markdown string, policy ReadPolicy, s
 
 // Reads is how many reads this engine was asked to run since it was made.
 func (e *Engine) Reads() uint64 { return e.reads.Load() }
+
+// Calls is how many calls, of every op, this engine was asked to run since it was made.
+func (e *Engine) Calls() uint64 { return e.calls.Load() }
 
 // ReadGeneration changes on every schema install. A kept read must belong to this generation
 // before and after it runs, since an install during it can change the schema it read under.
@@ -335,6 +341,7 @@ func decodeAnswer(text string) (answer, error) {
 // failed is disposed of rather than kept: a call stopped at a limit leaves the engine's state
 // where it stopped, and a throw out of the engine is a defect.
 func (e *Engine) call(ctx context.Context, request []byte) (string, error) {
+	e.calls.Add(1)
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
