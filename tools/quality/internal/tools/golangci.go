@@ -593,7 +593,7 @@ func golangciRunCall(ctx context.Context, env run.Env, bin, config, root string,
 	if err != nil {
 		return nil, err
 	}
-	args := append([]string{"run", "--config", config, "--output.json.path", reportPath, "--output.text.path", "stderr"}, call.Patterns...)
+	args := append([]string{"run", "--verbose", "--config", config, "--output.json.path", reportPath, "--output.text.path", "stderr"}, call.Patterns...)
 	out, err := call.run(ctx, root, bin, args...)
 	if err != nil {
 		return nil, err

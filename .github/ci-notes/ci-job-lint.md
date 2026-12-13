@@ -76,6 +76,18 @@ The step took 63 to 86 seconds in main's merge-group runs 47610493585, 476104959
 Those timings measure the boundary step only, not the quality report.
 A merge group runs no report, so there the boundary step only overlaps the pool.
 
+## Why file-only report tools run before whole-tree tools
+
+The report runs ShellCheck, sqruff, ryl and markdownlint before golangci-lint, tsc, dependency-cruiser and Knip (`tools/quality/cmd/quality/report.go#rows`).
+A whole-tree tool can consume the report's remaining time, so file-only tools must not wait behind it.
+Tools still run one at a time, and the report stores each row in census order rather than execution order.
+Both sides, tool selection, busy-job skips, the six-minute phase deadline and the report's 14-minute deadline stay unchanged.
+This order prevents whole-tree tools from starving file-only tools; it does not make a slow golangci-lint invocation finish sooner.
+
+The golangci-lint adapter requests verbose output (`tools/quality/internal/tools/golangci.go#golangciRunCall`).
+On a command timeout, the existing error capture retains the last 20 available lines of standard error, which can identify the last linter stage that logged progress.
+An invocation that ends before a stage logs its timing supplies no measurement of that stage.
+
 ## Why every buildx step skips the builder's teardown
 
 `.github/scripts/check-action-pins.sh` holds every `docker/setup-buildx-action` step of the repository to `cleanup: false` under `with:`.
