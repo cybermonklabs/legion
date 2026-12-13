@@ -3,7 +3,7 @@
   "commit": "781f505eb33a2c1944b8bcfc0d840880b0e5bd73",
   "command": "bash packages/envoy/scripts/capture-release-records.sh --tag legion-envoy-v36.9.0 --out <dir>",
   "record": "verify-request",
-  "head_sha256": "af8b81952834721baa60960124d4255648a75d91e1d077c91051a57cb5cb701a",
+  "head_sha256": "68d85ffadd18c6d09ba485fa68003c6a6d57cc0136db574b2c49d36a23dc83d5",
   "cases": [
     {
       "name": "request",

@@ -3,7 +3,7 @@
   "commit": "2a5eadb3a7f3ad2ebe366222dd3cd577d55c2e9b",
   "command": "bash packages/envoy/scripts/capture-release-records.sh --tag legion-envoy-v36.13.0 --out <dir>",
   "record": "state",
-  "head_sha256": "2bd7d69281a3d828cc05c182a4a108a0ea6da122f361b27e3bf0e20beff0e404",
+  "head_sha256": "652e426a1128cf91e71d21b7f128cd7e82b3977eb04939564a3a1df3e830e4a5",
   "cases": [
     {
       "name": "full",
@@ -68,8 +68,8 @@
           "WebhookAt": 1796845450000
         },
         "derived": {
-          "hash": "d80311ef2b5ab2c980a551c49184d3b1f33755d3eeb9fb44c56f9ea7ec5c2e06",
-          "kept": true
+          "kept": true,
+          "ordinary_runs_hash": "4759b34d2ff0d761b85539712ae44d27810bc78fcfa5100d19f25eb83f643845"
         }
       }
     },
@@ -109,8 +109,8 @@
           "WebhookAt": null
         },
         "derived": {
-          "hash": "8281b762d012a90b3f0a7cdde1d4f2d0d4e45cc3159a50ef733068be51bfa468",
-          "kept": true
+          "kept": true,
+          "ordinary_runs_hash": "8281b762d012a90b3f0a7cdde1d4f2d0d4e45cc3159a50ef733068be51bfa468"
         }
       }
     },
@@ -177,8 +177,8 @@
           "WebhookAt": 1796845450000
         },
         "derived": {
-          "hash": "d80311ef2b5ab2c980a551c49184d3b1f33755d3eeb9fb44c56f9ea7ec5c2e06",
-          "kept": true
+          "kept": true,
+          "ordinary_runs_hash": "4759b34d2ff0d761b85539712ae44d27810bc78fcfa5100d19f25eb83f643845"
         }
       }
     }
