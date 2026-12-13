@@ -718,11 +718,10 @@ type GridHTML = string | readonly string[];
 /** A row: its name, input tree, the golden's earlier writings with the trees the engine reads them
  *  back as (`markdown` and `read`, `editor` and `editorBytesRead`), the tree each writer's writing
  *  must read back as (`editorRead`: the HTML the row's tree holds, and what follows it as the
- *  browser editor writes it), or where the golden records that main's server writing lost some of
- *  the HTML, that loss (`mainLost`: the HTML as main read it back, which no writer is held to
- *  improve on), whether each writer's second writing must be its first (`fixedPoint`, which the
- *  golden's `fixedPoint` gives where the row's value is not held), and whether the row is not read
- *  back: a later line no text holds (`asHeld`), or a space its HTML does not hold (`unresolved`). */
+ *  browser editor writes it), whether each writer's second writing must be its first
+ *  (`fixedPoint`, which the golden's `fixedPoint` gives where the row's value is not held), and
+ *  whether the row is not read back: a later line no text holds (`asHeld`), or a space its HTML
+ *  does not hold (`unresolved`). */
 type GridRow = {
   readonly name: string;
   readonly tree: DocumentJSON;
@@ -731,7 +730,6 @@ type GridRow = {
   readonly editor: string;
   readonly editorBytesRead: DocumentJSON;
   readonly editorRead: DocumentJSON;
-  readonly mainLost: DocumentJSON | undefined;
   readonly fixedPoint: boolean;
   readonly unread: boolean;
 };
@@ -788,14 +786,6 @@ const grid: readonly GridRow[] = gridValues.flatMap((value) => {
         html,
         ...withValue(editorAfter, html),
       ]),
-      mainLost:
-        engine === value.html
-          ? undefined
-          : withParagraph(container.tree, (content) => [
-              ...content,
-              engineHtml,
-              ...withValue(editorAfter, engineHtml),
-            ]),
       fixedPoint: value.fixedPoint === true && !held,
       unread: held || flag(value.unresolved),
     };
@@ -880,18 +870,15 @@ describe("the hard break grid", () => {
             `${row.name}: the headless engine writes ${JSON.stringify(headless)}, the live editor writes ${JSON.stringify(liveMarkdown)}`
           );
         }
-        const readings: (readonly [source: string, markdown: string, ...want: DocumentJSON[]])[] =
-          [];
+        const readings: (readonly [source: string, markdown: string, want: DocumentJSON])[] = [];
         if (!row.unread) {
           readings.push(["the golden's server bytes", row.markdown, row.read]);
           if (row.editor !== row.markdown) {
             readings.push(["the golden's editor bytes", row.editor, row.editorBytesRead]);
           }
-          const wanted =
-            row.mainLost === undefined ? [row.editorRead] : [row.editorRead, row.mainLost];
-          readings.push(["the headless engine's writing", headless, ...wanted]);
+          readings.push(["the headless engine's writing", headless, row.editorRead]);
           if (liveMarkdown !== headless) {
-            readings.push(["the live editor's writing", liveMarkdown, ...wanted]);
+            readings.push(["the live editor's writing", liveMarkdown, row.editorRead]);
           }
         }
         for (const [writer, markdown] of [
@@ -915,15 +902,12 @@ describe("the hard break grid", () => {
             }
           }
         }
-        for (const [source, markdown, ...wants] of readings) {
+        for (const [source, markdown, want] of readings) {
           const read = withoutBlockIds(engine.parseMarkdown(markdown).toJSON() as DocumentJSON);
-          const matches = wants.some((want) =>
-            Bun.deepEquals(
-              read,
-              withoutBlockIds(documentFromJSON(engine.schema, want).toJSON() as DocumentJSON)
-            )
+          const wanted = withoutBlockIds(
+            documentFromJSON(engine.schema, want).toJSON() as DocumentJSON
           );
-          if (!matches) {
+          if (!Bun.deepEquals(read, wanted)) {
             mismatches.push(
               `${row.name}: the engine reads ${source} ${JSON.stringify(markdown)} as ${JSON.stringify(read)}`
             );
