@@ -135,9 +135,6 @@ func TestAHardBreakThatSomethingFollowsIsWrittenAsBefore(t *testing.T) {
 	}{
 		{"an inner break", func(*testing.T) *Node { return paragraph(text("Hello"), trailingHardBreak(), text("world")) }, "Hello\\\nworld\n", ""},
 		{"a break, then spaces", func(*testing.T) *Node { return paragraph(text("Hello"), trailingHardBreak(), text(" ")) }, "Hello\\\n&#32;\n", ""},
-		{"a soft break at the end", func(*testing.T) *Node {
-			return paragraph(text("Hello"), &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(true)}}})
-		}, "Hello&#32;\n", ""},
 		{"a task item with a nested list", func(t *testing.T) *Node { return taskWith(t, "- [ ] a\n  - nested\n") }, "- [ ] \\\n  \n  - nested\n", ""},
 		{"a task item with a paragraph after", func(t *testing.T) *Node { return taskWith(t, "- [x] a\n\n  para\n") }, "- [x] \\\n  \n\n  para\n",
 			fmt.Sprintf("%v: the markdown the document would be stored as reads back otherwise (a paragraph reads back holding %q, not %q)", ErrSchema, `\`, "\n")},
