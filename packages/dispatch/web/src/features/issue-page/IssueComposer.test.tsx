@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts";
 import { turn as realTurn } from "@legion/test-fixtures/fake-clock";
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a paste of a file into the box, which user-event's paste cannot carry
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -21,6 +21,7 @@ import { issueCollaborators, plannerAgent, searchResponse } from "../../__tests_
 import { stopTheLateWrite, untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, commentBodyRequest } from "../../api/client";
+import { issueQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Actor,
@@ -28,7 +29,6 @@ import type {
   CommentWithTrees,
   IssueAskRow,
   IssueCollaboratorAgent,
-  IssueDetails,
   MessageRead,
   SearchResult,
 } from "../../api/types";
@@ -271,11 +271,13 @@ afterEach(() => {
 });
 
 /** The real outline end, whose read mark stands under the outline's last row, and the real
- *  footer, under the same route and page providers as the issue page. */
-function AddressedFoot({ issue }: { readonly issue: IssueDetails }): ReactNode {
+ *  footer, under the same route and page providers as the issue page, given the issue from its
+ *  own read as the page gives it, so a change of the issue reaches them as it does there. */
+function AddressedFoot(): ReactNode {
   const { pathname, search } = useLocation();
   const route = parseIssuePath(pathname, search);
-  if (route === undefined) return null;
+  const issue = useQuery({ ...issueQuery(KEY), staleTime: Number.POSITIVE_INFINITY }).data;
+  if (route === undefined || issue === undefined) return null;
   return (
     <ProvidersSlot issue={issue} route={route}>
       <OutlineEndSlot issue={issue} route={route} />
@@ -286,6 +288,7 @@ function AddressedFoot({ issue }: { readonly issue: IssueDetails }): ReactNode {
 
 function renderFoot() {
   for (const read of stubReads()) stub(read);
+  stub(spyOn(api, "getIssue").mockResolvedValue(issueDetails()));
   stub(spyOn(api, "getMyState").mockResolvedValue({}));
   stub(spyOn(api, "getIssueEvents").mockResolvedValue([]));
   const client = new QueryClient({
@@ -294,12 +297,13 @@ function renderFoot() {
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
     },
   });
+  client.setQueryData(issueQuery(KEY).queryKey, issueDetails());
   return {
     client,
     ...renderAtBrowserEntry(
       presetPath(KEY, "conversation"),
       <AppProviders client={client}>
-        <AddressedFoot issue={issueDetails()} />
+        <AddressedFoot />
       </AppProviders>
     ),
   };
@@ -336,6 +340,17 @@ test("the footer follows Conversation, document and Threads addresses without lo
     page.follow(presetPath(KEY, "conversation"));
     expect(composerBox()).not.toHaveAttribute("hidden");
     expect(page.container.querySelector("[data-outline-end]")).not.toBeNull();
+
+    // The foot's contents skip an address change, and a change of the issue still reaches the
+    // box: a closed issue takes a comment and no question, so the box draws no kind to pick.
+    expect(kinds()).not.toEqual([]);
+    act(() => {
+      page.client.setQueryData(issueQuery(KEY).queryKey, {
+        ...issueDetails(),
+        closed_at: "2026-10-12T00:00:00Z",
+      });
+    });
+    expect(kinds()).toEqual([]);
   } finally {
     cleanup();
   }
