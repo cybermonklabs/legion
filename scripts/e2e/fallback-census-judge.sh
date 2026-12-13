@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+# Judges the fallback census of INFRA-9065's c-exclusive-by-type check:
+#   fallback-census-judge.sh --results FILE < CENSUS
+# CENSUS holds one line for each fact that intake.ApplyFact committed in a test binary of
+# ./internal/daemon, ./internal/workflow, ./internal/admit or ./internal/api of packages/daemon:
+# the package, then the line store.TransactScoped writes (store/census.go): the fact's type,
+# `shared` or `exclusive` for the scope its first attempt asked for, and the reasons of the
+# fallbacks it took (treelock.Fallback), comma-separated, or `-`; tab-separated. FILE holds one line
+# for each go test run of a package (fallback-census.sh splits a large package over several Jobs):
+# the package, a tab, and `ok` when that run ended ok, else what ended it.
+#
+# A fact began shared when its first attempt asked for a scope other than the exclusive one. It
+# fell back when it ran again under another scope: treelock.Next tries the same scope once more
+# after a first `placement` or `deadlock`, and moves to the exclusive scope after any other reason
+# or after a second refusal. `aborted` names both 25P02, which moves at once, and 40001, which tries
+# its scope once more, so one `aborted` counts as a fallback. R2's own fallbacks are left out: a
+# PullRequestOpened that moved as `unrecorded`, and a BasePush, PullRequestSynchronized,
+# PullRequestClosed or PullRequestDequeued that moved as `condition` (its in-transaction read found
+# an open recorded pull request based on its branch, or found its pull request recorded).
+#
+# Three rules. Each of the four packages has a result, every result of it is `ok`, and the census
+# holds lines of it; else UNKNOWN, naming the package. No type outside the spec's exclusive list
+# began exclusive. For each type, the facts that fell back are at most 5% of the facts that began
+# shared, or at most one where fewer than 20 began shared. A census line that does not parse is a
+# fault of the instrument: UNKNOWN, naming its number. A FAIL outranks UNKNOWN, and its verdict
+# names what could not be read too.
+#
+# It prints a row for each type (the facts that began shared and exclusive, the fallbacks counted,
+# their share, the fallbacks by reason, and the type's stream), then, as context and not as a rule,
+# each stream's share weighted by its daily count in C3's measurement
+# (dispatch://INFRA-9065/comment/8f2901e4-a4fa-4fc1-95e4-b48a54f6f475, whose table is
+# history://DesignC3Scope §2, 2026-12-12T04:00Z to 2026-12-13T04:00Z), and last one verdict line.
+# It exits 0 for PASS, 1 otherwise, and 2 for a usage error. Needs bash and jq.
+set -euo pipefail
+results=
+while [ "$#" -gt 0 ]; do
+  [ "$#" -ge 2 ] || { echo 'FAIL: option requires a value' >&2; exit 2; }
+  case "$1" in
+    --results) results=$2 ;;
+    *) echo "FAIL: unknown option $1" >&2; exit 2 ;;
+  esac
+  shift 2
+done
+[ -n "$results" ] || { echo 'FAIL: --results is required' >&2; exit 2; }
+[ -f "$results" ] || { echo "FAIL: no results file at $results" >&2; exit 2; }
+output=$(jq -R -n -r --rawfile results "$results" '
+  def packages: ["./internal/daemon", "./internal/workflow", "./internal/admit", "./internal/api"];
+  # The admission pass and the facts that run one.
+  def admission: ["OwedPass", "ControllerTick", "DispatchConsumerPosition", "SignalDeadline", "P0BoundChanged",
+    "RankDecisionRead", "RankExpired", "EntrySweep", "LingerDeadline", "ProjectResumed", "DaemonBooted"];
+  # The types the spec makes exclusive: the admission pass and the facts that run one, and the
+  # moves and adoption of issues between trees.
+  def exclusive_by_spec: admission + ["ChildAdoption", "Handover", "ReparentRead"];
+  # R2'"'"'s own fallbacks: the reason each such type moves for.
+  def exempt: {PullRequestOpened: "unrecorded", BasePush: "condition", PullRequestSynchronized: "condition",
+    PullRequestClosed: "condition", PullRequestDequeued: "condition"};
+  # The reasons after which treelock.Next tries the same scope once more.
+  def same_scope: ["placement", "deadlock"];
+  # The daily count of each stream in C3'"'"'s measurement: wake reports, admission passes, Dispatch
+  # (its floor), and GitHub (base pushes 3,408 plus up to 6,486 other branches, pull-request
+  # lifecycle about 9,160, merge-state reads, settlements and issue-branch pushes about 40,000).
+  def per_day: {wake: 96855, admission: 14383, Dispatch: 28900, GitHub: 59054};
+  def stream:
+    if . == "ListenerWake" then "wake"
+    elif IN(admission[]) then "admission"
+    elif startswith("Dispatch") then "Dispatch"
+    elif startswith("PullRequest") or . == "Push" or . == "BasePush" then "GitHub"
+    else "-" end;
+  def valid:
+    length == 4 and (.[0] | IN(packages[])) and (.[1] | test("^[A-Za-z][A-Za-z0-9_]*$")) and
+    (.[2] | IN("shared", "exclusive")) and .[3] != "" and (.[3] == "-" or (.[3] | split(",") | all(length > 0)));
+  # The index of the reason that moved a fact off its first scope.
+  def move_index: if (.reasons[0] | IN(same_scope[])) then 1 else 0 end;
+  def moved: .began == "shared" and (.reasons | length) > move_index;
+  def exempted: moved and exempt[.type] == .reasons[move_index];
+  def fell_back: moved and (exempted | not);
+  def share($fell; $shared):
+    if $shared == 0 then "-" else ($fell * 1000 / $shared | round) as $t | "\($t / 10 | floor).\($t % 10)%" end;
+
+  [inputs] | to_entries | map({n: (.key + 1), f: (.value | split("\t"))}) as $rows |
+  [$rows[] | select(.f | valid | not) | .n] as $bad |
+  [$rows[] | select(.f | valid) | .f |
+    {package: .[0], type: .[1], began: .[2], reasons: (if .[3] == "-" then [] else .[3] | split(",") end)}] as $facts |
+  ($results | split("\n") | map(select(length > 0)) | to_entries | map({n: (.key + 1), f: (.value | split("\t"))})) as $res |
+  [$res[] | select((.f | length) != 2 or (.f[0] | IN(packages[]) | not) or .f[1] == "") | .n] as $badres |
+  ([if ($bad | length) > 0 then "census line \($bad[0]) is malformed" +
+      (if ($bad | length) > 1 then " (and \($bad | length - 1) more)" else "" end) else empty end] +
+   [if ($badres | length) > 0 then "results line \($badres[0]) is malformed" else empty end] +
+   [packages[] as $p |
+     ([$res[] | select((.f | length) == 2 and .f[0] == $p) | .f[1]]) as $st |
+     (if ($st | length) == 0 then "\($p) has no result"
+      else ($st | map(select(. != "ok")) | .[0] // empty | "\($p) did not end ok: \(.)") end),
+     (if any($facts[]; .package == $p) then empty else "\($p) has no census lines" end)]) as $unknown |
+  ($facts | group_by(.type) | map(
+    {type: .[0].type,
+     shared: map(select(.began == "shared")) | length,
+     exclusive: map(select(.began == "exclusive")) | length,
+     fell: map(select(fell_back)) | length,
+     reasons: ([.[] | . as $f | ($f | move_index) as $m | $f.reasons | to_entries[] |
+       {reason: .value, tag: (if $f.began == "shared" and .key == 0 and (.value | IN(same_scope[])) then " (same scope)"
+                              elif .key == $m and ($f | exempted) then " (R2)" else "" end)}] |
+       group_by([.reason, .tag]) | map("\(.[0].reason)=\(length)\(.[0].tag)"))}
+  )) as $types |
+  ["TYPE\tSHARED\tEXCLUSIVE\tFELL_BACK\tSHARE\tREASONS\tSTREAM"][],
+  ($types[] | [.type, .shared, .exclusive, .fell, share(.fell; .shared),
+    (if (.reasons | length) == 0 then "-" else .reasons | join(", ") end), (.type | stream)] | map(tostring) | join("\t")),
+  "",
+  "Context, not a rule: each stream'"'"'s share of fallbacks, weighted by its daily count in C3'"'"'s measurement",
+  "STREAM\tPER_DAY\tSHARED\tFELL_BACK\tSHARE\tFALLBACKS_PER_DAY",
+  (per_day | to_entries[] | .key as $s | .value as $day |
+    [$types[] | select(.type | stream == $s)] as $in |
+    ([$in[].shared] | add // 0) as $shared | ([$in[].fell] | add // 0) as $fell |
+    [$s, $day, $shared, $fell, share($fell; $shared),
+     (if $shared == 0 then "-" else $fell * $day / $shared | round end)] | map(tostring) | join("\t")),
+  "",
+  ([$types[] |
+     (if .exclusive > 0 and (.type | IN(exclusive_by_spec[]) | not) then
+        "\(.type) began exclusive \(.exclusive) time\(if .exclusive == 1 then "" else "s" end) and is not exclusive by the spec"
+      else empty end),
+     (if .shared >= 20 then
+        (if .fell * 20 > .shared then
+           "\(.type) fell back on \(.fell) of \(.shared) facts that began shared (\(share(.fell; .shared))), above 5%"
+         else empty end)
+      elif .fell > 1 then
+        "\(.type) fell back on \(.fell) of \(.shared) facts that began shared, more than the one allowed where fewer than 20 began shared"
+      else empty end)] as $fail |
+   if ($fail | length) > 0 then
+     "FAIL: " + ($fail | join("; ")) + (if ($unknown | length) > 0 then "; and UNKNOWN: " + ($unknown | join("; ")) else "" end)
+   elif ($unknown | length) > 0 then "UNKNOWN: " + ($unknown | join("; "))
+   else "PASS: \($facts | length) facts of \($types | length) types from \(packages | length) packages" end)
+') || { echo 'UNKNOWN: the judge could not read its input'; exit 1; }
+printf '%s\n' "$output"
+case "$(printf '%s\n' "$output" | tail -n 1)" in PASS:*) exit 0 ;; *) exit 1 ;; esac
