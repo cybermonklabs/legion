@@ -295,7 +295,7 @@ func TestObjectBackedVersionIsNotEmptyMarkdown(t *testing.T) {
 		{name: "the object is in the store", store: true},
 		{
 			name: "the object is missing from the store", store: true,
-			after: func(memory *filestest.Memory) { memory.Delete(files.SHA256(planText)) },
+			after: func(memory *filestest.Memory) { memory.Drop(files.SHA256(planText)) },
 			read:  apicode.FileMissing,
 		},
 		{name: "no file store is configured", read: apicode.FileStoreUnconfigured},

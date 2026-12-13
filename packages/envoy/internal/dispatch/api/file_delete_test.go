@@ -556,52 +556,29 @@ func seedRoleFile(t *testing.T, database *store.Store, issueKey string, versions
 	return id
 }
 
-// TestFileDeleteOfARoleFileRunsTheWriterCheck: a file an issue holds at the slug of its
-// Verification document, stored before an upload of a file under a role's name was refused, is
-// that issue's Verification document to the check of who writes it (refuseSpecWriterOfDocument),
-// to the delete as to the upload. On an issue Legion runs, C's tester, a session that is no person
-// and no architect of the issue or of an issue above it, is refused the upload of a file under
-// verification.md and each delete of the file - of the whole file and of one version, at /api/v1
-// and at /api/v2 - with the one answer, 403 DOCUMENT_WRITER_NOT_ARCHITECT naming the issue, the
-// document, the session and the architects of the issue's chain, and none of them changes a
-// version or appends an event. C's architect deletes one version of the file and then the whole
-// file, each tombstone recording that session.
-func TestFileDeleteOfARoleFileRunsTheWriterCheck(t *testing.T) {
+// TestFileDeleteOfARoleFileTakesASession: a file an issue holds at the slug of its Verification
+// document, stored before an upload of a file under a role's name was refused, is deleted as any
+// other file of the issue is, by any writer the delete takes: an agent's session, which is no
+// person, deletes one version of it at /api/v1 and then the whole file at /api/v2, each tombstone
+// recording that session.
+func TestFileDeleteOfARoleFileTakesASession(t *testing.T) {
 	t.Parallel()
-	rig := newSpecWriterServer(t, testServerOptions{}).rig(t, specWriterRigShape{noVerification: true, noWorkerAsks: true})
-	id := seedRoleFile(t, rig.database, rig.c.key, 2)
-	before := fileVersionRows(t, rig.database, id)
-	attempt := func(what string, send func(t *testing.T) *httptest.ResponseRecorder) specWriteAttempt {
-		return specWriteAttempt{
-			what:    fmt.Sprintf("%s's %s of %s's verification.md stored as a file", rig.cTester, what, rig.c.key),
-			send:    send,
-			refusal: rig.refusalOn(rig.c, "verification.md", rig.cTester),
-		}
-	}
-	attempts := []specWriteAttempt{attempt("upload of a file", func(t *testing.T) *httptest.ResponseRecorder {
-		return rig.uploadFile(t, rig.cTester, rig.c, "verification.md", "text/plain", "A worker's verification.\n")
-	})}
-	for _, path := range []string{
-		"/api/v1/artifacts/" + id, "/api/v2/artifacts/" + id, "/api/v1/artifacts/" + id + "/versions/1", "/api/v2/artifacts/" + id + "/versions/1",
-	} {
-		attempts = append(attempts, attempt("DELETE "+path, func(t *testing.T) *httptest.ResponseRecorder {
-			return rig.send(t, rig.cTester, http.MethodDelete, path, nil)
-		}))
-	}
-	rig.requireRefused(t, attempts...)
-	if after := fileVersionRows(t, rig.database, id); !equalVersionRows(after, before) {
-		t.Fatalf("the file's versions are %+v after the refused deletes, want them as they were: %+v", after, before)
-	}
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	issue := createInteractionIssue(t, handler, "ROLEF", "A Verification document stored as a file", "The spec.\n").Key
+	id := seedRoleFile(t, database, issue, 2)
+	before := fileVersionRows(t, database, id)
+	acting := map[string]any{"actor": sessionActor()}
 
-	requireDeleteAnswered(t, "C's architect's delete of version 1 of the file",
-		rig.send(t, rig.cArchitect, http.MethodDelete, "/api/v1/artifacts/"+id+"/versions/1", nil))
-	requireDeleteAnswered(t, "C's architect's delete of the whole file", rig.send(t, rig.cArchitect, http.MethodDelete, "/api/v2/artifacts/"+id, nil))
-	after := fileVersionRows(t, rig.database, id)
+	requireDeleteAnswered(t, "a session's delete of version 1 of the file",
+		sessionRequest(t, handler, http.MethodDelete, "/api/v1/artifacts/"+id+"/versions/1", acting))
+	requireDeleteAnswered(t, "a session's delete of the whole file",
+		sessionRequest(t, handler, http.MethodDelete, "/api/v2/artifacts/"+id, acting))
+	after := fileVersionRows(t, database, id)
 	if len(after) != len(before) {
-		t.Fatalf("the file holds the versions %+v after C's architect's deletes, want the %d it held", after, len(before))
+		t.Fatalf("the file holds the versions %+v after the session's deletes, want the %d it held", after, len(before))
 	}
 	for number := range after {
-		requireTombstone(t, fmt.Sprintf("version %d of the file", number+1), before[number], after[number], "session", rig.cArchitect)
+		requireTombstone(t, fmt.Sprintf("version %d of the file", number+1), before[number], after[number], "session", "session-0123456789abcdef")
 	}
 }
 

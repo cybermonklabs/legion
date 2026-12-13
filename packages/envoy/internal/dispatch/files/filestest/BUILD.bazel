@@ -7,6 +7,10 @@ go_library(
         "memory.go",
         "s3.go",
     ],
+    embedsrcs = [
+        "testdata/gcs-delete-204.http",
+        "testdata/gcs-delete-404.http",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/files/filestest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [

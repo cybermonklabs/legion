@@ -2580,11 +2580,13 @@ function referenceNameTargets(event: RefreshedEvent): RefreshTarget[] {
 
 /**
  * The reads one event of the feed can change, each a query key (a prefix unless `exact`) and, where
- * only some of a family's reads can have moved, a test of the read's data. `signedInLogin` is the
- * viewer's: the per-viewer events and the Replies rule read it.
+ * only some of a family's reads can have moved, a test of the read's data. `event` is an event as
+ * the feed carries it, or one built of the members the rules read (`RefreshedEvent`), as the tab
+ * that deleted a file builds it. `signedInLogin` is the viewer's: the per-viewer events and the
+ * Replies rule read it.
  */
 export function eventRefreshTargets(
-  event: RefreshedEvent,
+  event: DispatchEvent | RefreshedEvent,
   signedInLogin?: string
 ): RefreshTarget[] {
   const targets = [...ownerTargets(event, signedInLogin), ...changedReferenceTargets(event)];

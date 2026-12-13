@@ -387,9 +387,8 @@ tree() {
   hold_roles "$row" "$root" "architect=$architect"
 }
 
-# set_status STATUS WHAT: alice moves the row's issue to STATUS. A close or a reopen of an issue
-# Legion runs is a person's, its architect's or its Legion daemon's (the writer, who holds no role,
-# is refused DOCUMENT_WRITER_NOT_ARCHITECT), and a person's is the one that needs no role.
+# set_status STATUS WHAT: alice moves the row's issue to STATUS. Any credential that may write the
+# project closes or reopens an issue Legion runs; the row writes as a person.
 set_status() {
   request person PATCH "/api/v1/issues/$key" "$(jq -cn --arg s "$1" '{status: $s}')"
   want_status 200 "$row" "$2"

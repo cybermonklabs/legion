@@ -124,10 +124,6 @@ func (s *server) deleteArtifactAs(w http.ResponseWriter, r *http.Request, suppli
 	if !ok {
 		return
 	}
-	// Whether the credential is a person's, for the check of who writes an issue's Verification
-	// document that judges a file stored at its slug (deleteFileAs), read before the transaction
-	// opens, as the upload reads it (specWriterOf).
-	writer := s.specWriterOf(r, actor)
 	ctx := r.Context()
 	tx, artifact, _, ok := s.beginDocumentMarkWrite(w, r)
 	if !ok {
@@ -139,7 +135,7 @@ func (s *server) deleteArtifactAs(w http.ResponseWriter, r *http.Request, suppli
 		return
 	}
 	if artifact.Kind != "doc" {
-		s.deleteFileAs(w, r, tx, writer, artifact, actor)
+		s.deleteFileAs(w, r, tx, artifact, actor)
 		return
 	}
 	if refusal := documentNotDeletableRefusal(artifact); refusal != nil {
@@ -223,15 +219,6 @@ func (s *server) deleteArtifactAs(w http.ResponseWriter, r *http.Request, suppli
 // so a file already deleted is answered 204 with nothing written and no event appended, as a
 // second delete of a document is: the first delete's tombstones and event stand.
 //
-// The check of who writes an issue's spec or Verification document judges the delete first, as
-// the upload under the file's name judges that upload (refuseSpecWriterOfDocument), for writer,
-// the request's writer: a file stored at the slug of an issue's Verification document, before an
-// upload of a file under a role's name was refused, is that document to the check
-// (specWriterDocumentName), so on an issue Legion runs a session that is no person and no
-// architect of the issue or of an issue above it is refused 403 DOCUMENT_WRITER_NOT_ARCHITECT, the
-// answer the upload gives it, whether the file is live or deleted. The check reads nothing for any
-// other file.
-//
 // Each live version becomes a tombstone in one statement (queueFileTombstones): its bytes and its
 // hash are cleared, and it keeps its number, its size and its type, with the time and the actor
 // of the delete. The file's own row is left as it was, with no mark in artifact_deletions, which
@@ -249,12 +236,8 @@ func (s *server) deleteArtifactAs(w http.ResponseWriter, r *http.Request, suppli
 // ownerForArtifact names - the issue's history for an issue file, the file's own events for a
 // project file, whose row stays - and its payload is {artifact}, the file as it stood before the
 // delete, as a document's delete writes it; its actor and its time are who deleted it and when.
-func (s *server) deleteFileAs(w http.ResponseWriter, r *http.Request, tx pgx.Tx, writer specWriter, artifact model.Artifact, actor model.Actor) {
+func (s *server) deleteFileAs(w http.ResponseWriter, r *http.Request, tx pgx.Tx, artifact model.Artifact, actor model.Actor) {
 	ctx := r.Context()
-	if err := refuseSpecWriterOfDocument(ctx, tx, writer, artifact); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	if artifact.DeletedAt != nil {
 		w.WriteHeader(http.StatusNoContent)
 		return
@@ -285,10 +268,7 @@ func (s *server) deleteFileAs(w http.ResponseWriter, r *http.Request, tx pgx.Tx,
 // The refusals, in this order, read the row under that lock: a file of an agent's conversation 400
 // ARTIFACT_AGENT_OWNED (conversationFileRefusal); a document's version, live or deleted, 409
 // ARTIFACT_VERSION_DOCUMENT, decided by the artifact's kind, so a document whose earlier versions
-// hold a file's bytes is refused too; a version of a file stored at the slug of an issue's
-// Verification document, by a writer the upload under its name refuses, 403
-// DOCUMENT_WRITER_NOT_ARCHITECT (refuseSpecWriterOfDocument, as deleteFileAs judges the whole
-// file); a {number} that is no whole number from 1 to 2147483647 400
+// hold a file's bytes is refused too; a {number} that is no whole number from 1 to 2147483647 400
 // INVALID_VERSION (parseVersionNumber); a number the file has no version of 404
 // VERSION_NOT_FOUND. A version already deleted is answered 204 with nothing written and no event
 // appended, the latest version of a deleted file among them. The latest live version of the file
@@ -302,7 +282,6 @@ func (s *server) removeArtifactVersion(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	writer := s.specWriterOf(r, actor)
 	ctx := r.Context()
 	tx, artifact, _, ok := s.beginDocumentMarkWrite(w, r)
 	if !ok {
@@ -317,10 +296,6 @@ func (s *server) removeArtifactVersion(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.ArtifactVersionDocument, fmt.Sprintf(
 			"artifact %s (%s) is a document, whose versions are its history: only a version of a file or an image is deleted alone",
 			artifact.Slug, artifact.Name))
-		return
-	}
-	if err := refuseSpecWriterOfDocument(ctx, tx, writer, artifact); err != nil {
-		s.writeHandlerError(w, r, err)
 		return
 	}
 	number, valid := parseVersionNumber(r.PathValue("number"))

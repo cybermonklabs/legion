@@ -84,6 +84,7 @@ go_test(
         "approval_hand_back_migrations_test.go",
         "architecture_sources_per_repo_migration_test.go",
         "artifact_reviews_carries_version_test.go",
+        "artifact_versions_deleted_migration_test.go",
         "ask_blocks_migrations_test.go",
         "asks_anchor_artifact_id_migration_test.go",
         "asks_approved_carries_version_migration_test.go",

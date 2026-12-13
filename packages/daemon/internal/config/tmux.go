@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -17,16 +18,26 @@ import (
 // `runtime: tmux`, names no runtime, or names kubernetes.
 type Tmux struct {
 	// PaneEnv is `runtime.tmux.pane_env`: plain variables added to every pane's environment, by
-	// name, for what a host's tools read and the daemon's allow-listed environment does not carry
+	// name, for what a pane needs and the daemon's own environment, which a pane otherwise
+	// inherits whole (tmux.PaneEnvironment), does not carry
 	// (a toolchain's home, a cache directory, a public dashboard URL). A name the runtime sets
 	// itself is refused when the runtime is built (tmux.New), and here a credential-shaped one and
 	// every one runtime.PaneVariableRefusal refuses — a variable that places the session a resume
 	// reads, one the runtime sets on a Claude Code pane or on a resumed Oh My Pi pane
 	// (OMP_SESSION_EXCLUSIVE), a launch secret's pointer, the identities of the issue's roles that
-	// every workflow launch sets for the push step (LEGION_ROLE_IDENTITIES), and a value that is a
-	// URL carrying a password: a secret reaches a pane as a file, never as a value on tmux's
-	// command line.
+	// every workflow launch sets for the push step (LEGION_ROLE_IDENTITIES), the role catalog each
+	// launch sets (LEGION_ROLE_PROFILE), the daemon's git base URL (LEGION_GIT_BASE_URL), and a
+	// value that is a URL carrying a password: a secret reaches a pane as a file, never as a value
+	// on tmux's command line.
 	PaneEnv map[string]string
+	// PaneUser is `runtime.tmux.pane_user`: the Unix user every pane of this deployment runs as,
+	// "" for none, which is every pane as the daemon's own user. With it, the daemon starts each
+	// pane's shim through the operator's sudo rule as that user, and makes as that user every act
+	// on a workspace, every boot-gate run and every search of a recorded session
+	// (internal/paneuser). It is read as a name alone; whether the host has such an account, and
+	// whether the daemon may act as it, is boot's to say (daemon's readTmux, paneuser.Lookup),
+	// since neither is in the file.
+	PaneUser string
 	// PiConfigFiles is `runtime.tmux.pi_config_files`: Oh My Pi settings overlays every pane names
 	// in PI_CONFIG_FILES, in file order and before the pane's own role overlays
 	// (`role_config_files`), so the later of them outranks the earlier; Legion names no overlay of
@@ -50,12 +61,27 @@ type Tmux struct {
 // takes a project's claims over from.
 const TakeOverKubernetes = "kubernetes"
 
+// posixUserName is a Unix user name as the tools that make one write it: 1 to 32 characters of
+// a-z, 0-9, `_` and `-`, beginning with a letter or an underscore. It is useradd's own default
+// rule (shadow's NAME_REGEX, less the trailing `$` of a Samba machine account, which is no user
+// to run panes as). A name this refuses is a name no host has an account for, and the loader
+// says so where an operator reads it rather than leaving boot to answer that there is no such
+// user.
+var posixUserName = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
+
+// posixUserNameWords is posixUserName as a refusal says it.
+const posixUserNameWords = "1 to 32 characters of a-z, 0-9, `_` and `-`, beginning with a letter or `_`"
+
 // readTmux reads the `runtime.tmux` block: `pane_env`, a mapping of variable to plain value,
-// `pi_config_files`, a list of overlay paths, and `take_over`, the runtime whose claims the daemon
-// takes over, each optional. A path holding the list separator `:` is refused by its number, never
+// `pane_user`, the Unix user every pane runs as, `pi_config_files`, a list of overlay paths, and
+// `take_over`, the runtime whose claims the daemon takes over, each optional. A path holding the
+// list separator `:` is refused by its number, never
 // as written, since PI_CONFIG_FILES could not name it and it need not be a path at all, and a
 // take_over other than kubernetes, the one runtime whose claims the tmux runtime can take over,
-// is named as written only where it has a key's shape (shapelessWord).
+// is named as written only where it has a key's shape (shapelessWord). A pane_user that is no
+// Unix user name is named as written unless it holds a token's run (tokenShaped), which can be a
+// credential pasted where the name goes and is named by its line alone: a user name's own grammar
+// takes a "-", which a key's does not, so an ordinary name such as legion-pane still reads back.
 func readTmux(value *yaml.Node) (*Tmux, error) {
 	block := &Tmux{}
 	if value.Tag == "!!null" {
@@ -71,6 +97,22 @@ func readTmux(value *yaml.Node) (*Tmux, error) {
 	if node, ok := fields["pane_env"]; ok {
 		if block.PaneEnv, err = readPaneEnv(node, "runtime.tmux.pane_env"); err != nil {
 			return nil, err
+		}
+	}
+	if node, ok := fields["pane_user"]; ok {
+		name, err := readString(node, "runtime.tmux.pane_user")
+		if err != nil {
+			return nil, err
+		}
+		if name != nil {
+			switch {
+			case posixUserName.MatchString(*name):
+			case tokenShaped(*name):
+				return nil, fmt.Errorf("%s is no Unix user name: %s", lineOf("runtime.tmux.pane_user", node), posixUserNameWords)
+			default:
+				return nil, fmt.Errorf("runtime.tmux.pane_user is %q, which is no Unix user name: %s", *name, posixUserNameWords)
+			}
+			block.PaneUser = *name
 		}
 	}
 	if node, ok := fields["pi_config_files"]; ok {
@@ -101,13 +143,14 @@ func readTmux(value *yaml.Node) (*Tmux, error) {
 	return block, nil
 }
 
-// readPaneEnv is `runtime.tmux.pane_env`: each name an environment variable's, PATH refused (the
-// runtime composes a pane's PATH itself), a credential-shaped name refused, each value a plain
-// scalar, and every variable runtime.PaneVariableRefusal refuses, named with its reason and never
-// its value. What only the runtime knows — the names it sets on every pane, the git identity, the
-// provider keys — tmux.New refuses at boot.
-// The session REST budget is refused here too, so `legion config check` catches overrides of
-// github_session_rest_budget before boot.
+// readPaneEnv is `runtime.tmux.pane_env`: each name an environment variable's, a credential-shaped
+// name refused, each value a plain scalar, and every variable runtime.PaneVariableRefusal refuses,
+// named with its reason and never its value. What only the runtime knows — the names it sets on
+// every pane, the git identity, the provider keys — tmux.New refuses at boot, and PATH, which a
+// pane may be given here, is held to the launcher directory first by boot and by
+// `legion config check` (daemon's readTmux, tmux.CheckLauncherFirst). The session REST budget is
+// refused here too, so `legion config check` catches overrides of github_session_rest_budget
+// before boot.
 //
 // One variable is read for its content and not its name alone: runtime.SpendAttributesVariable,
 // the operator's own resource attributes, which the runtime appends the launch's issue and role
@@ -128,8 +171,6 @@ func readPaneEnv(value *yaml.Node, key string) (map[string]string, error) {
 		switch {
 		case nameNode.Kind != yaml.ScalarNode || !envVarName.MatchString(name):
 			return nil, envNameRefusal(key, i/2+1)
-		case name == "PATH":
-			return nil, fmt.Errorf("%s names PATH, which the runtime composes for every pane (the daemon's own PATH behind its launcher directory)", key)
 		case name == ghconfig.SessionRESTBudgetVariable:
 			return nil, fmt.Errorf("%s entry %d: the daemon sets it from github_session_rest_budget on every pane itself", key, i/2+1)
 		case runtime.HoldsSecretValue(name):
@@ -161,7 +202,7 @@ func resolveTmux(block *Tmux, configDir string) *Tmux {
 	if block == nil {
 		return nil
 	}
-	settled := &Tmux{PaneEnv: block.PaneEnv, TakeOver: block.TakeOver}
+	settled := &Tmux{PaneEnv: block.PaneEnv, PaneUser: block.PaneUser, TakeOver: block.TakeOver}
 	for _, path := range block.PiConfigFiles {
 		if resolved := underConfig(path, configDir); !slices.Contains(settled.PiConfigFiles, resolved) {
 			settled.PiConfigFiles = append(settled.PiConfigFiles, resolved)
