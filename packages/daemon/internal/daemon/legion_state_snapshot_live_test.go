@@ -273,6 +273,7 @@ func newSnapshotRun(t *testing.T, natsURL string) *snapshotRun {
 		}
 		r.programs[env] = path
 	}
+	testbuild.ProvisionFixtureBuckets(t, natsURL)
 	r.proxy = startSnapshotProxy(t, natsURL)
 	r.listeners = map[string]string{
 		snapshotBuildHead: startSnapshotListener(t, r.programs[snapshotListenerHeadEnv], natsURL, "legion-state-snapshot-head", filepath.Join(r.evidence, "listener-head.log")),

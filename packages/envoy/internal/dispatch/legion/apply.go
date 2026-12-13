@@ -109,6 +109,7 @@ type messageAttempt struct {
 	// completed fill is not repeated for the same remaining reason, but a newly owed gap fills
 	// again, since messages can arrive after the fill's end.
 	readFilled bool
+	probeFills int
 	// cursor is the project's cursor as the last batch read it (applyBatch, judgeCrowded), and
 	// reason the whole read that batch found the message calls for (judge, judgeCrowded), or the
 	// read a message the database refused calls for (readRefused), which the log line of a message
@@ -207,6 +208,14 @@ func (in *Intake) fillFirst(ctx context.Context, attempt *messageAttempt) (outco
 		return outcomeDone, err
 	}
 	attempt.filled = result != fillFilled
+	attempt.probeFills++
+	if attempt.probeFills == 25 {
+		_, c, _, _ := in.position(ctx, attempt.message.Project)
+		println(fmt.Sprintf("PROBE LOOP seq=%d msg{store=%s run=%s first=%d seq=%d more=%v boots=%v} result=%s reasons=%v drops=%v follows=%v sameStore=%v passedRun=%v held=%v",
+			attempt.seq, attempt.message.StateID, attempt.message.Run, attempt.message.FirstSeq, attempt.message.Seq,
+			attempt.message.More, attempt.message.boots(), result, c.readReasons, c.drops(attempt.message, c.stateURL),
+			c.follows(c.stateURL), c.holdsStore(attempt.message.StateID), c.passedRun(attempt.message, attempt.seq), c.heldBy(attempt.seq)))
+	}
 	attempt.blocked = result == fillBlocked
 	attempt.readFilled = true
 	return outcomeAgain, nil
