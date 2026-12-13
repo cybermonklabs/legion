@@ -25,7 +25,7 @@ func landClient(t *testing.T, handle http.HandlerFunc) *githubapp.Client {
 		case "/app":
 			_, _ = fmt.Fprint(w, `{"id":42,"slug":"merge-bot-tests"}`)
 		case "/repos/acme/widgets/installation":
-			_, _ = fmt.Fprint(w, `{"id":7,"permissions":{"actions":"write","checks":"write","contents":"read","metadata":"read"}}`)
+			_, _ = fmt.Fprint(w, `{"id":7,"permissions":{"actions":"write","checks":"write","contents":"write","pull_requests":"write","metadata":"read"}}`)
 		case "/repos/acme/widgets":
 			_, _ = fmt.Fprint(w, `{"id":11,"full_name":"acme/widgets"}`)
 		case "/app/installations/7/access_tokens":
@@ -38,15 +38,17 @@ func landClient(t *testing.T, handle http.HandlerFunc) *githubapp.Client {
 			}
 			token := "read-token"
 			if len(body.RepositoryIDs) > 0 {
-				if !reflect.DeepEqual(body.RepositoryIDs, []int64{11}) || len(body.Permissions) != 1 {
+				if !reflect.DeepEqual(body.RepositoryIDs, []int64{11}) {
 					t.Errorf("repository-scoped grant = %+v", body)
 					w.WriteHeader(http.StatusBadRequest)
 					return
 				}
 				switch {
-				case body.Permissions["actions"] == "write":
+				case len(body.Permissions) == 2 && body.Permissions["contents"] == "write" && body.Permissions["pull_requests"] == "write":
+					token = "queue-write-token"
+				case len(body.Permissions) == 1 && body.Permissions["actions"] == "write":
 					token = "actions-write-token"
-				case body.Permissions["checks"] == "write":
+				case len(body.Permissions) == 1 && body.Permissions["checks"] == "write":
 					token = "checks-write-token"
 				default:
 					t.Errorf("unexpected scoped permission grant: %+v", body.Permissions)
