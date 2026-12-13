@@ -539,8 +539,9 @@ function yieldsUnderscore(parent: Parent, index: number, state: State, info: Inf
  * a mark of its own kind written with `*` it must: their runs of `*` would join into one that turns
  * between no two characters, by CommonMark's rule of three. Otherwise it keeps `_` where a strong
  * or emphasis written with `*` touches it, right before it (`markedBefore`) or right after it,
- * held with `*`, or where its run of `*` would join a neighbour's at a cost beside U+0085
- * (`underscoreForJoin`), save where a character beside one of its runs keeps a run of `_` from
+ * held with `*`, where its run of `*` would join a neighbour's at a cost beside U+0085
+ * (`underscoreForJoin`), or where a run of `*` would need every reference that `_` needs
+ * (`starSparesNoReference`), save where a character beside one of its runs keeps a run of `_` from
  * forming there (`underscoreBlockedBeside`), and where its run of `_` would join a neighbour's
  * into one that does not turn (`underscoreJoinTurns`): after a mark written with `_`, as its
  * writing, which `info.before` ends, tells, and before one that must be written with `_`
@@ -576,7 +577,24 @@ function keepsUnderscore(
   return (
     prior !== undefined ||
     (isStrongOrEmphasis(next) && writtenWithStar(next, parent, state, info)) ||
-    underscoreForJoin(node, parent, state, info)
+    underscoreForJoin(node, parent, state, info) ||
+    (starSparesNoReference(lastCodePoint(info.before), firstCodePoint(words)) &&
+      starSparesNoReference(firstCodePoint(info.after), lastCodePoint(words)))
+  );
+}
+
+/** Whether a run of `_` between `outside` and `inside`, the characters on either side of it,
+ *  forms with the references the rule writes (`encodeSides`), each of which a run of `*` there
+ *  would have written too: `*` would spare no reference, so the mark keeps the `_` it holds. A
+ *  reference is punctuation, after which and before which a run of `_` forms. */
+function starSparesNoReference(outside: number, inside: number): boolean {
+  if (underscoreForms(outside, inside)) return true;
+  const underscore = encodeSides(outside, inside, "_");
+  const star = encodeSides(outside, inside, "*");
+  return (
+    underscoreForms(underscore.outside ? 0x26 : outside, underscore.inside ? 0x26 : inside) &&
+    (!underscore.outside || star.outside) &&
+    (!underscore.inside || star.inside)
   );
 }
 

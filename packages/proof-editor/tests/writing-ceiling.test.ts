@@ -345,8 +345,8 @@ const STOPPED_TRIALS: readonly {
         },
       ],
     },
-    first: 57,
-    kept: 56,
+    first: 61,
+    kept: 60,
     answer: "refusal",
   },
 ];
