@@ -253,6 +253,7 @@ async function versions(id: string): Promise<unknown> {
 
 interface SurfaceResult {
   readonly outcome?: Outcome;
+  readonly original?: DocumentJSON;
   readonly stages?: Partial<Record<Stage, DocumentJSON | undefined>>;
   readonly pageWrite?: unknown;
   readonly stored?: unknown;
@@ -300,12 +301,12 @@ export async function runR9MemberMatrix(
   >();
   const record = (surface: Surface, batchIndex: number, batch: Batch, result: SurfaceResult) => {
     const lines: string[] = [];
-    const original = batch.tree;
+    const original = result.original ?? batch.tree;
     const stages = ["installed", "persisted", "retained", "reloaded"] as const;
     const slices = new Map(
       stages.map((stage) => [
         stage,
-        result.outcome === undefined ? memberSlices(batch, original, result.stages?.[stage]) : null,
+        result.stages !== undefined ? memberSlices(batch, original, result.stages[stage]) : null,
       ])
     );
     batch.members.forEach((member, index) => {
@@ -429,6 +430,7 @@ export async function runR9MemberMatrix(
             : undefined;
         priorityResult = {
           outcome: "status" in answer && answer.status === 200 ? undefined : "not saved",
+          original: before.original,
           stages: {
             installed: before.shape,
             persisted: persistedShape,
@@ -499,6 +501,7 @@ export async function runR9MemberMatrix(
               : versionCount > 1
                 ? undefined
                 : "no version",
+          original: before.original,
           stages: {
             installed: before.shape,
             persisted: persistedShape,

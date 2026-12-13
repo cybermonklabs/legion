@@ -562,6 +562,7 @@ var compatSpellings = []compatSpelling{
 	{"blank line before sublist", "* [x] P\n\n  more\n  * [x] C\n  * [ ] D\n* [ ] S\n", "* [x] P\n\n  more\n\n  * [x] C\n  * [ ] D\n* [ ] S\n", "more", "more"},
 	{"destination escape", "see [https://x.y/a\\<b](https://x.y/a<b)\n", "see [https://x.y/a\\<b](https://x.y/a\\<b)\n", "see [https://x.y/a<b](https://x.y/a<b)", "see [https://x.y/a\\<b](https://x.y/a\\<b)"},
 	{"www explicit link", "see www.x.test b\n", "see [www.x.test](http://www.x.test) b\n", "see www.x.test b", "see [www.x.test](http://www.x.test) b"},
+	{"typed block fence length", "Intro.\n\n:::callout{#c1 kind=\"note\" title=\"\"}\n> ::::callout{#c2 kind=\"note\" title=\"\"}\n> ```\n> a\n> :::\n> b\n> ```\n> ::::\n:::\n\nAfter.\n", "Intro.\n\n::::callout{#c1 kind=\"note\" title}\n> ::::callout{#c2 kind=\"note\" title}\n> ```\n> a\n> :::\n> b\n> ```\n> ::::\n::::\n\nAfter.\n", "Intro.", "Intro."},
 }
 
 func TestStoredCompatSpellingClassCallers(t *testing.T) {
@@ -662,24 +663,30 @@ func TestStoredCompatSpellingAloneKeepsVersion(t *testing.T) {
 	builds := storedCompatBuilds(t)
 	previous := builds.startPrevious(t, referenceEnv())
 	previous.createProject(t, "SCS", "Spelling-only version")
-	issue, id := createDocument(t, previous, "SCS", "One spelling change", compatSpellings[0].old)
-	waitForSettled(t, builds, id)
-	before := compatVersionCount(t, builds, id)
 	current := builds.startCurrent(t, referenceEnv())
-	read := compatRead(t, current, id)
-	if read.Markdown == previous.documentText(t, id) {
-		t.Fatal("the spelling-only control needs different B and H bytes")
+	anchors := map[string]string{"backslash escape": "for details.", "typed block fence length": "After."}
+	for _, index := range []int{0, len(compatSpellings) - 1} {
+		row := compatSpellings[index]
+		t.Run(row.name, func(t *testing.T) {
+			issue, id := createDocument(t, previous, "SCS", "One spelling change "+row.name, row.old)
+			waitForSettled(t, builds, id)
+			before := compatVersionCount(t, builds, id)
+			read := compatRead(t, current, id)
+			if read.Markdown == previous.documentText(t, id) {
+				t.Fatalf("%s: the spelling-only control needs different B and H bytes", row.name)
+			}
+			compatEdit(t, current, id, read.Token, row.oldQuote, row.oldQuote)
+			current.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", jsonBody(t, map[string]any{
+				"body":   "Pin an anchor without changing document content.",
+				"anchor": map[string]string{"artifact": id, "quote": anchors[row.name]},
+			}), http.StatusCreated)
+			waitForSettled(t, builds, id)
+			if got := compatVersionCount(t, builds, id); got != before {
+				t.Errorf("step (5): spelling alone wrote a version: before=%d after=%d", before, got)
+			}
+			compatRecord(t, builds, "5-spelling-alone-"+row.name, id, previous, current)
+		})
 	}
-	compatEdit(t, current, id, read.Token, compatSpellings[0].oldQuote, compatSpellings[0].oldQuote)
-	current.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", jsonBody(t, map[string]any{
-		"body":   "Pin an anchor without changing document content.",
-		"anchor": map[string]string{"artifact": id, "quote": "for details."},
-	}), http.StatusCreated)
-	waitForSettled(t, builds, id)
-	if got := compatVersionCount(t, builds, id); got != before {
-		t.Errorf("step (5): spelling alone wrote a version: before=%d after=%d", before, got)
-	}
-	compatRecord(t, builds, "5-spelling-alone", id, previous, current)
 }
 
 func TestStoredCompatSublistLedgerThroughBaselineRoutes(t *testing.T) {
