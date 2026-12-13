@@ -424,6 +424,38 @@ func TestAMemberWhoseSingleReadPanicsEndsOnlyItsRequest(t *testing.T) {
 	}
 }
 
+// When several members panic, the request raises the first panic held, except that a panic net/http
+// logs replaces a held http.ErrAbortHandler, which net/http aborts without a log line and so would
+// hide the other member's fault. The members run at once, so which panics first is not this test's
+// to set through a request: it holds the panics in each order itself.
+func TestAMemberPanicNetHTTPLogsIsRaisedOverAHeldAbort(t *testing.T) {
+	t.Parallel()
+	abort := &memberPanic{path: "/api/v1/comments/aborts", value: http.ErrAbortHandler}
+	secondAbort := &memberPanic{path: "/api/v1/comments/aborts-too", value: http.ErrAbortHandler}
+	broke := &memberPanic{path: "/api/v1/comments/broke", value: "the member's read broke"}
+	alsoBroke := &memberPanic{path: "/api/v1/comments/also-broke", value: "another member's read broke"}
+	wrapped := &memberPanic{path: "/api/v1/comments/gave-up", value: fmt.Errorf("the member's read gave up: %w", http.ErrAbortHandler)}
+	for _, c := range []struct {
+		name  string
+		order []*memberPanic
+		want  *memberPanic
+	}{
+		{"an abort, then a panic", []*memberPanic{abort, broke}, broke},
+		{"an abort, then an error that wraps the abort", []*memberPanic{abort, wrapped}, wrapped},
+		{"a panic, then an abort", []*memberPanic{broke, abort}, broke},
+		{"two panics", []*memberPanic{broke, alsoBroke}, broke},
+		{"two aborts", []*memberPanic{abort, secondAbort}, abort},
+	} {
+		var held atomic.Pointer[memberPanic]
+		for _, p := range c.order {
+			p.holdIn(&held)
+		}
+		if got := held.Load(); got != c.want {
+			t.Errorf("%s: held the panic of %s, want that of %s", c.name, got.path, c.want.path)
+		}
+	}
+}
+
 // A member whose single read answers a server fault shows in the access log as that single read
 // does when sent alone: a line of its own, with the read's route and its status, beside the
 // request's own line, which reads 200, so monitoring that reads the log's statuses still sees it.

@@ -150,7 +150,7 @@ func (s *server) listReferenceReads(w http.ResponseWriter, r *http.Request) {
 			defer func() {
 				if recovered := recover(); recovered != nil {
 					escaped, _, _ := strings.Cut(read, "?")
-					panicked.CompareAndSwap(nil, &memberPanic{path: escaped, value: recovered, stack: debug.Stack()})
+					(&memberPanic{path: escaped, value: recovered, stack: debug.Stack()}).holdIn(&panicked)
 				}
 			}()
 			answers[index] = s.referenceRead(ctx, w, r, read)
@@ -294,8 +294,27 @@ func (p *memberPanic) Error() string {
 // wraps that sentinel included (net/http compares with the sentinel, not errors.Is), as this panic,
 // whose message names the read and its own stack in the line net/http logs.
 func (p *memberPanic) raise() {
-	if p.value == http.ErrAbortHandler {
+	if p.aborts() {
 		panic(http.ErrAbortHandler)
 	}
 	panic(p)
+}
+
+func (p *memberPanic) aborts() bool {
+	return p.value == http.ErrAbortHandler
+}
+
+// holdIn keeps p as the panic the request raises, unless one is held already: the first panic held
+// stays, except that a panic net/http logs replaces a held http.ErrAbortHandler, which net/http
+// would abort without a log line and so hide the other member's fault.
+func (p *memberPanic) holdIn(held *atomic.Pointer[memberPanic]) {
+	for {
+		current := held.Load()
+		if current != nil && (p.aborts() || !current.aborts()) {
+			return
+		}
+		if held.CompareAndSwap(current, p) {
+			return
+		}
+	}
 }
