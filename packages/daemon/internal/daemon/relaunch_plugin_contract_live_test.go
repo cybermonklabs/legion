@@ -79,10 +79,10 @@
 //
 // The stimulus of the rows a prompt failure relaunches is a real Oh My Pi that acknowledges a task
 // and starts no turn: every pane's memory overlay names a Hindsight stand-in (newHindsightStandin,
-// busy_relaunch_live_test.go), and the row has it hold the next recall (holdNext) past the daemon's
-// own wait for the turn, with prompt_failure_limit 1, so one silent failure retires the process,
-// and the retirement keeps its session. Every turn that does start is answered by one model
-// stand-in (newPaneStandin, claim_compaction_live_test.go).
+// busy_relaunch_live_test.go), and the row has it hold the recall of the next prompt carrying the
+// row's marker (holdNext) past the daemon's own wait for the turn, with prompt_failure_limit 1, so
+// one silent failure retires the process, and the retirement keeps its session. Every turn that
+// does start is answered by one model stand-in (newPaneStandin, claim_compaction_live_test.go).
 //
 // The rows, each on a claim of its own issue, each a subtest of its own, so one that fails ends
 // there and the next still runs:
@@ -1180,15 +1180,16 @@ func (r *contractProofRow) settle(token claim.Token) api.OperatorClaim {
 
 // contractProofBefore is what a row reads before it relaunches its claim: the claim, its pod's uid
 // and launcher starts, how many asks the runtime had been asked, and how many retirements of the
-// claim and Resumes of it refused for an unknown resume directory the daemon had logged
-// (contractProofResumeRefused).
+// claim, refusals of its registrations on D-1 (registerRefusals) and Resumes of it refused for an
+// unknown resume directory the daemon had logged (contractProofResumeRefused).
 type contractProofBefore struct {
-	claim   api.OperatorClaim
-	uid     string
-	starts  int
-	asks    int
-	retired int
-	refused int
+	claim           api.OperatorClaim
+	uid             string
+	starts          int
+	asks            int
+	retired         int
+	registerRefused int
+	refused         int
 }
 
 // ready settles the row's claim and reads what the relaunch is measured from, holding the
@@ -1215,8 +1216,19 @@ func (r *contractProofRow) snapshot(held api.OperatorClaim) contractProofBefore 
 		r.fails("pod", "the stand-in holds no pod of %s", r.issue.key)
 	}
 	return contractProofBefore{claim: held, uid: seen.uid, starts: r.rig.pods.starts(r.issue.pod), asks: len(r.runtime().recorded()),
-		retired: r.rig.logged("supervise: retired after prompt failures", map[string]string{"claim": string(r.token)}),
-		refused: r.rig.logged(contractProofResumeRefused, map[string]string{"claim": string(r.token)})}
+		retired:         r.rig.logged("supervise: retired after prompt failures", map[string]string{"claim": string(r.token)}),
+		registerRefused: r.registerRefusals(r.token, r.older),
+		refused:         r.rig.logged(contractProofResumeRefused, map[string]string{"claim": string(r.token)})}
+}
+
+// registerRefusals is how many registrations of token the daemon refused on contract, read from
+// its own log line of the refusal (api's claimFailure) whatever became of the answer: the relaunch
+// a stale registration raises can stop the registering process before the answer reaches it.
+func (r *contractProofRow) registerRefusals(token claim.Token, contract int) int {
+	speaks := "daemon API contract " + strconv.Itoa(contract) + ";"
+	return r.rig.loggedWhere("api: refused a claim request", func(entry map[string]any) bool {
+		return entry["request"] == "register" && fmt.Sprint(entry["claim"]) == string(token) && strings.Contains(fmt.Sprint(entry["reason"]), speaks)
+	})
 }
 
 // buildOn makes the row's pod one built on image whose template records contract, or records none
@@ -1671,19 +1683,26 @@ func describeInPlace(inPlace bool) string {
 }
 
 // retired holds that the daemon logged the retirement of the row's claim for prompt failures after
-// before, which makes the relaunch a retirement's, and that the recall the Hindsight stand-in held
-// was the one of the task carrying marker, the silent failure the retirement answers.
+// before, which makes the relaunch a retirement's, and measures the recall of the task carrying
+// marker: from when it came to the end of its hold, by its answer or by the client giving up on it.
+// The stand-in answers a held recall only once its whole hold has run, so a time below that hold is
+// a recall the process's end cut off, the silent failure the retirement answers.
 func (r *contractProofRow) retired(before contractProofBefore, marker string) {
 	r.t.Helper()
 	if logged := r.rig.logged("supervise: retired after prompt failures", map[string]string{"claim": string(r.token)}); logged <= before.retired {
 		r.fails("retired", "the daemon logged no retirement of %s for prompt failures, so the relaunch is no retirement's", r.token)
 	}
-	recall, asked := r.hindsight.recallCarrying(marker)
-	if !asked || recall.held < busyRecallHold {
-		r.fails("recall-held", "the task carrying %s was to wait %s on its memory recall, and the stand-in read %s", marker, busyRecallHold, recall.describe(asked))
+	var recall hindsightRecall
+	var asked bool
+	r.within("recall-held", "the end of the hold of the recall of the task carrying "+marker, func() bool {
+		recall, asked = r.hindsight.recallCarrying(marker)
+		return asked && !recall.ended.IsZero()
+	})
+	if recall.held < busyRecallHold || recall.ended.Sub(recall.at) >= busyRecallHold {
+		r.fails("recall-held", "the task carrying %s was to wait on its memory recall until the retirement cut the %s hold off, and the stand-in read %s",
+			marker, busyRecallHold, recall.describe(asked))
 	}
-	contractProofNote("the recall of the task carrying %s: %s", marker, recall.describe(asked))
-	contractProofNote("the daemon retired %s for one silent prompt failure", r.token)
+	contractProofNote("the retirement of %s cut off the recall of the task carrying %s: %s", r.token, marker, recall.describe(asked))
 }
 
 // staleBy holds that the relaunch first after before, a Resume carrying no pair into a pod whose
@@ -1693,7 +1712,7 @@ func (r *contractProofRow) retired(before contractProofBefore, marker string) {
 func (r *contractProofRow) staleBy(before contractProofBefore) contractProofAsk {
 	r.t.Helper()
 	first := r.staleAsk(before)
-	r.staleRefusal(first)
+	r.staleRefusal(before, first)
 	return first
 }
 
@@ -1709,24 +1728,19 @@ func (r *contractProofRow) staleAsk(before contractProofBefore) contractProofAsk
 	return first
 }
 
-// staleRefusal holds that the process first, a Resume carrying no pair, started installed nothing,
-// since its start command carries no start wrapper, the only part of a launch that installs, and
-// that its first registration was refused on D-1. The daemon answers that registration only once
-// the relaunch it raises has run (staleRegistration's relaunchStale replaces the process in the
-// same decision), so the recorder keeps it then: as the daemon's refusal, or as the recorder's 502
-// where the relaunch stopped the registering process before the answer reached it. A row that
+// staleRefusal holds that the daemon refused a registration of the row's claim on D-1 after before,
+// read from the daemon's own log line of the refusal (registerRefusals) rather than from the call
+// the recorder kept, since the relaunch the refusal raises can stop the registering process before
+// the answer reaches it, and that the process first, a Resume carrying no pair, started installed
+// nothing: its start command carries no start wrapper, the only part of a launch that installs.
+// That refusal is what makes the claim stale. The daemon logs it once the relaunch it raises has
+// run (staleRegistration's relaunchStale replaces the process in the same decision), so a row that
 // holds that relaunch's Resume reads the refusal only once it has let the Resume go.
-func (r *contractProofRow) staleRefusal(first contractProofAsk) {
+func (r *contractProofRow) staleRefusal(before contractProofBefore, first contractProofAsk) {
 	r.t.Helper()
-	var refused []contractProofRegistration
-	r.within("stale", "the registration of "+string(r.token)+"'s generation "+strconv.FormatUint(first.generation, 10), func() bool {
-		refused = r.registrationsOf(r.token, first.at)
-		return len(refused) > 0
+	r.within("stale", "the daemon's refusal of a registration of "+string(r.token)+" on D-1 ("+strconv.Itoa(r.older)+")", func() bool {
+		return r.registerRefusals(r.token, r.older) > before.registerRefused
 	})
-	if refused[0].status == http.StatusOK || refused[0].contract != r.older {
-		r.fails("stale", "the first registration after the Resume carrying no pair was %s, want a refusal on D-1 (%d), which makes the claim stale",
-			refused[0], r.older)
-	}
 	diff, err := r.diff(r.issue.role, first.generation)
 	if err != nil {
 		r.fails("stale", "%v", err)
@@ -1734,8 +1748,8 @@ func (r *contractProofRow) staleRefusal(first contractProofAsk) {
 	if script, wrapped := startWrapperOf(diff.Original.Argv); wrapped {
 		r.fails("stale", "the start command of generation %d, a Resume carrying no pair, carries a start wrapper, want none:\n%s", first.generation, script)
 	}
-	contractProofNote("the Resume of generation %d carried no pair and its start command no start wrapper, so it installed nothing; its process registered %s: the claim is stale",
-		first.generation, refused[0])
+	contractProofNote("the Resume of generation %d carried no pair and its start command no start wrapper, so it installed nothing; the daemon refused a registration of %s on contract %d after it: the claim is stale",
+		first.generation, r.token, r.older)
 }
 
 // refusedResume holds the relaunch first after before, ahead of the launch observe reads: a Resume
@@ -1895,7 +1909,7 @@ func (r *contractProofRow) replacedPod() {
 	})
 	contractProofNote("held the Resume of %s carrying a pair, and the stand-in reported its pod %s ended", r.token, before.uid)
 	hold.let()
-	r.staleRefusal(first)
+	r.staleRefusal(before, first)
 	r.retired(before, marker)
 	ask := r.awaitAsk("spec", "the held relaunch of "+string(r.token), before.asks, func(ask contractProofAsk) bool {
 		return ask.claim == r.token && ask.plugins != nil

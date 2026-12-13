@@ -19,11 +19,12 @@
 // the negative control's base commit must hold, as 7df0a64c does:
 //
 //   - a Hindsight stand-in (hindsightStandin). One pane's overlay turns Oh My Pi's memory backend
-//     on at it, and a step arms it to hold the recall of the next prompt. At the pin Oh My Pi
-//     acknowledges a prompt at its admission and then waits on that recall before the turn's
-//     agent_start (session/agent-session.ts, #promptWithMessage then #prepareAgentStart), and the
-//     session counts as streaming the whole time, so a held recall is the measured wait between
-//     the acknowledgement and the turn (dispatch://INFRA-3276/artifact/r4-repeat-source-md). The
+//     on at it, and a step arms it to hold the recall of the next prompt carrying that step's
+//     marker. At the pin Oh My Pi acknowledges a prompt at its admission and then waits on that
+//     recall before the turn's agent_start (session/agent-session.ts, #promptWithMessage then
+//     #prepareAgentStart), and the session counts as streaming the whole time, so a held recall is
+//     the measured wait between the acknowledgement and the turn
+//     (dispatch://INFRA-3276/artifact/r4-repeat-source-md). The
 //     stand-in answers every recall 503, held or not: a recall that succeeds is committed to the
 //     session and the next prompt recalls nothing, and one that fails is not, which a run made for
 //     this proof on 18.16.0-sami.20261105-032528, the pin then, read (a recall answered 200 made
@@ -1485,20 +1486,25 @@ type hindsightStandin struct {
 }
 
 // hindsightRecall is one recall the stand-in was asked: the prompt it was asked for, when it came,
-// how long it was held and when it was answered.
+// how long it was armed to be held, when it was answered, and when its hold ended, by its answer
+// or by the client giving up on it.
 type hindsightRecall struct {
 	query    string
 	at       time.Time
 	held     time.Duration
 	answered time.Time
+	ended    time.Time
 }
 
 func (h hindsightRecall) describe(asked bool) string {
-	if !asked {
+	switch {
+	case !asked:
 		return "no recall carrying the task"
-	}
-	if h.answered.IsZero() {
-		return fmt.Sprintf("a recall armed to be held %s, which the client gave up on before its answer", h.held)
+	case h.answered.IsZero() && h.ended.IsZero():
+		return fmt.Sprintf("a recall armed to be held %s, still held", h.held)
+	case h.answered.IsZero():
+		return fmt.Sprintf("a recall armed to be held %s, which the client gave up on %s after it came, at %s",
+			h.held, h.ended.Sub(h.at).Round(100*time.Millisecond), h.ended.Format(time.RFC3339Nano))
 	}
 	return fmt.Sprintf("a recall armed to be held %s, answered %s after it came, at %s",
 		h.held, h.answered.Sub(h.at).Round(100*time.Millisecond), h.answered.Format(time.RFC3339Nano))
@@ -1538,11 +1544,15 @@ func (h *hindsightStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		select {
 		case <-time.After(held):
 		case <-req.Context().Done():
+			h.mu.Lock()
+			h.recalls[index].ended = time.Now()
+			h.mu.Unlock()
 			return
 		}
 	}
 	h.mu.Lock()
 	h.recalls[index].answered = time.Now()
+	h.recalls[index].ended = h.recalls[index].answered
 	h.mu.Unlock()
 	w.WriteHeader(http.StatusServiceUnavailable)
 	_, _ = io.WriteString(w, `{"detail":"this stand-in keeps no memories"}`)
