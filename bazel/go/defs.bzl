@@ -26,12 +26,24 @@ directory of them, so a test that reads a file beside it (its own sources, a fix
 finds it there only through data. Bazel reads neither pin as a label, so this is how a change to
 either reaches every Go test.
 
-go_test with `services` starts its servers in the target (rules_itest). It writes three targets:
+go_test with `services` and no `tools` starts its servers in the target (rules_itest). It writes three targets:
 `<name>_inner`, rules_go's go_test, tagged manual; `<name>_run`, an sh_test tagged manual that runs
 the inner binary (service-test-run.sh); and `<name>`, the service_test that starts the services,
 waits for their health checks and runs `<name>_run` with each server's URL in its environment.
 The service_test holds the target's data too, so a `$(rlocationpath)` of the target's env, such as
 the path of a pinned program a test starts itself, names a file of its runfiles.
+
+go_test and go_test_part take `tools`, the names of the tools (bazel/tools/defs.bzl) the test runs.
+Without services, a target that names tools is a with_tools_test of that name, which runs the
+go_test `<name>_inner` with them: the wrapper holds the tools' data and env and the target's tags,
+and runs as the target (its args, env, env_inherit, flaky, shard_count, size, timeout).
+`<name>_inner` holds everything else and keeps those run attributes too, so it reads as the
+go_test the target is without tools; its one tag is manual, so no wildcard runs it on its own.
+With services, a with_tools_test `<name>_tools` runs `<name>_run`, and the service_test runs that
+wrapper. A go_test_part reads its base from `<of>_inner` when `of` names tools or services, and
+its tags from `of`. When data is omitted, a part takes the data of its base; an explicit data
+list replaces it, with all_files and bazel_pins added. Tool activation is per target: a part
+runs only the tools it names.
 
 go_vet_darwin is the darwin vet of one Go module, a step_test that its job's Bazel unit runs.
 """
@@ -46,6 +58,7 @@ load("@rules_itest//:itest.bzl", "service_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:services.bzl", "SANDBOX_EXITS", "SERVICES", "service_data", "service_env", "without")
 load("//bazel/sh:defs.bzl", "step_test", "test_tags")
+load("//bazel/tools:defs.bzl", "merge_data", "with_tools_test")
 
 # The services a go_test may name (bazel/go/services.bzl, which harness_test reads too), and the
 # tags that take a test out of the sandbox.
@@ -139,7 +152,7 @@ def job_services_error(name, services, job_services, tags):
 
 # How long and how a test runs, which the service_test takes from the inner test: Bazel times and
 # shards the service_test, and svcinit passes TEST_SHARD_* on to the test it runs.
-_RUN_ATTRS = ["size", "timeout", "shard_count", "flaky"]
+_SERVICE_RUN_ATTRS = ["size", "timeout", "shard_count", "flaky"]
 
 def _label(name):
     return "//%s:%s" % (native.package_name(), name)
@@ -196,22 +209,67 @@ def go_binary(**kwargs):
     all_files()
     _go_binary(**kwargs)
 
-def go_test(name, data = [], **kwargs):
+def _wrapped(name):
+    """The name of the go_test that the target name runs through a wrapper."""
+    return name + "_inner"
+
+# The attributes of how a test runs, which the with_tools_test of a target that names tools takes.
+# The wrapped go_test keeps them as well: `bazel test` of it alone runs as the target does without
+# tools, go_test_part reads a base from it, and readers of the args of go_test rules
+# (.github/scripts/go_name_lists.py) read them there. Bazel passes a target's args to that target's
+# executable only, so the wrapped binary runs with the wrapper's args, given once.
+_RUN_ATTRS = ["args", "env", "env_inherit", "flaky", "shard_count", "size", "timeout", "visibility"]
+
+def _go_test_with_tools(name, data, tags, tools, cacheable, kwargs):
+    """Declares the go_test _wrapped(name), tagged manual alone, and the test name: the
+    with_tools_test that runs it with tools, the tags and the run attributes of kwargs."""
+    _go_test(name = _wrapped(name), data = data, tags = ["manual"], **kwargs)
+    run = {attr: kwargs[attr] for attr in _RUN_ATTRS if attr in kwargs}
+
+    # rules_go's go_test sets GO_TEST_RUN_FROM_BAZEL in its own run environment, which Bazel reads
+    # only where it runs that go_test itself; without it the binary stays in the runfiles root
+    # instead of changing to its package's directory, where its tests read their files.
+    run["env"] = dict(run.get("env", {}), GO_TEST_RUN_FROM_BAZEL = "1")
+    with_tools_test(
+        name = name,
+        test = ":" + _wrapped(name),
+        tools = tools,
+        tags = tags,
+        cacheable = cacheable,
+        **run
+    )
+
+def go_test(name, data = [], tags = [], tools = [], cacheable = False, services = [], job_services = [], **kwargs):
     """rules_go's go_test, with the package's all_files and //:bazel_pins in its data.
 
     Args:
       name: the target's name.
       data: the files its tests read.
-      **kwargs: rules_go's go_test attributes, `services` for the servers this target starts,
-        and `job_services` for retained servers it reads beside those it starts.
-        Both lists use _SERVICES names and default to empty.
+      tags: the target's tags.
+      tools: the tools this target runs (bazel/tools/defs.bzl); none by default.
+      cacheable: opt out of automatic external tagging for this target only.
+      services: the servers this target starts, using _SERVICES names; none by default.
+      job_services: retained servers it reads beside those it starts, using _SERVICES names;
+        none by default.
+      **kwargs: rules_go's go_test attributes.
     """
     all_files()
-    _test(name = name, data = data + [":all_files", "//:bazel_pins"], **kwargs)
+    _test(
+        name = name,
+        data = merge_data(data, [":all_files", "//:bazel_pins"]),
+        tags = tags,
+        tools = tools,
+        cacheable = cacheable,
+        services = services,
+        job_services = job_services,
+        **kwargs
+    )
 
-def _test(name, data, env = {}, services = [], job_services = [], tags = [], args = [], env_inherit = [], visibility = None, inherited = [], **kwargs):
+def _test(name, data, tags, tools, cacheable, services = [], job_services = [], inherited = [], **kwargs):
     """go_test, its data already holding the package's all_files and //:bazel_pins. `inherited`
     names the attributes go_test_part copied from its `of`."""
+    env = kwargs.get("env", {})
+    env_inherit = kwargs.get("env_inherit", [])
     error = job_services_error(_label(name), services, job_services, tags)
     if error:
         fail(error)
@@ -222,44 +280,53 @@ def _test(name, data, env = {}, services = [], job_services = [], tags = [], arg
         if given.error:
             fail(given.error)
         env, env_inherit = given.env, given.env_inherit
+        kwargs["env"] = env
+        kwargs["env_inherit"] = env_inherit
     if not services:
-        _go_test(
-            name = name,
-            data = data,
-            env = env,
-            tags = test_tags(tags),
-            args = args,
-            env_inherit = env_inherit,
-            visibility = visibility,
-            **kwargs
-        )
+        if tools:
+            _go_test_with_tools(name, data, tags, tools, cacheable, kwargs)
+        else:
+            _go_test(name = name, data = data, tags = test_tags(tags, cacheable = cacheable), **kwargs)
         return
     given = service_env("go_test " + _label(name), services, env)
     data = service_data(services, data)
     _go_test(
-        name = name + "_inner",
+        name = _wrapped(name),
         data = data,
-        env = env,
-        args = args,
-        env_inherit = env_inherit,
         tags = ["manual"] + _without(tags, _SANDBOX_EXITS + ["manual"]),
-        visibility = visibility,
         **kwargs
     )
+    run_env = {
+        "SERVICE_TEST_GO_CPU_EXEC": "$(rlocationpath //.github/scripts:go-cpu-exec.py)",
+        "SERVICE_TEST_INNER": "$(rlocationpath :%s)" % _wrapped(name),
+    }
     sh_test(
         name = name + "_run",
         srcs = ["//bazel/go:service-test-run.sh"],
         data = [
-            ":" + name + "_inner",
+            ":" + _wrapped(name),
             "//.github/scripts:go-cpu-exec.py",
         ],
-        env = {
-            "SERVICE_TEST_GO_CPU_EXEC": "$(rlocationpath //.github/scripts:go-cpu-exec.py)",
-            "SERVICE_TEST_INNER": "$(rlocationpath :%s_inner)" % name,
-        },
+        env = run_env,
         tags = ["manual"],
         visibility = ["//visibility:private"],
     )
+    run = ":" + name + "_run"
+    if tools:
+        tool_name = name + "_tools"
+        with_tools_test(
+            name = tool_name,
+            test = run,
+            tools = tools,
+            tags = ["manual"],
+            visibility = ["//visibility:private"],
+        )
+        # with_tools_test ignores the runner's env, so svcinit supplies it against direct data.
+        data = merge_data(data, [":" + _wrapped(name), "//.github/scripts:go-cpu-exec.py"])
+        # with_tools_test overrides its tool variables; rules_itest rejects duplicate env keys.
+        tool_env = native.existing_rule(tool_name)["env"]
+        env = {key: value for key, value in env.items() if key not in tool_env} | run_env
+        run = ":" + tool_name
 
     # svcinit runs the test it is given with its own arguments and its own environment, the
     # service_test's env merged in: rules_itest drops the test's args (rules_itest #54), and Bazel
@@ -268,15 +335,15 @@ def _test(name, data, env = {}, services = [], job_services = [], tags = [], arg
     # expands each `$(rlocationpath)` of that env.
     service_test(
         name = name,
-        test = ":" + name + "_run",
+        test = run,
         services = [_SERVICES[service].label for service in services],
         data = data,
         env = env | given,
-        args = args,
+        args = kwargs.get("args", []),
         env_inherit = env_inherit,
         tags = service_test_tags(tags, job_services),
-        visibility = visibility,
-        **{attr: kwargs[attr] for attr in _RUN_ATTRS if attr in kwargs}
+        visibility = kwargs.get("visibility"),
+        **{attr: kwargs[attr] for attr in _SERVICE_RUN_ATTRS if attr in kwargs}
     )
 
 def anchored(names):
@@ -286,61 +353,77 @@ def anchored(names):
 
 # The attributes a part takes from `of` unless the part gives its own: what its tests read and
 # need from the runner (env, the variables it inherits, x_defs stamps) and how long and where they
-# may run (size, timeout, tags). A part's tests are some of `of`'s, so each holds for them as it
-# holds for `of`.
-_PART_INHERITS = ["env", "env_inherit", "x_defs", "gc_goopts", "size", "timeout", "tags"]
+# may run (size, timeout, and tags but _OWN_TAGS). A part's tests are some of `of`'s, so each holds
+# for them as it holds for `of`.
+_PART_INHERITS = ["env", "env_inherit", "x_defs", "gc_goopts", "size", "timeout"]
 
-def go_test_part(name, of, args, data = None, **kwargs):
+# The tags a part never takes from `of`: whether the scheduled run on main compares a target's
+# cached and fresh results (bazel-cache daily) is that target's own, as its tools are.
+_OWN_TAGS = ["daily-compare"]
+
+def _part_base(name, of):
+    """The go_test of `of`, its public tags and its services. A tools or services wrapper's
+    go_test _wrapped(of) holds the inherited attributes but not the public tags."""
+    base = native.existing_rule(of)
+    if base and base["kind"] == "go_test":
+        return base, base.get("tags", []), []
+    wrapped = native.existing_rule(_wrapped(of))
+    if not base or not wrapped or wrapped["kind"] != "go_test":
+        fail("go_test_part %s: no go_test %s is written before it in this package" % (name, of))
+    tags = base.get("tags", [])
+    services = []
+    if base["kind"] == "service_test":
+        tags = _without(tags, ["block-network"])
+        services = _services_of(base)
+    return wrapped, tags, services
+
+def go_test_part(name, of, args, data = None, tools = [], cacheable = False, services = None, **kwargs):
     """A second go_test of the go_test `of` written before it in this package: the same sources,
     dependencies and embedded library, with its own args (a `-test.run` of the tests it takes).
     A test group of a package: `of` passes the complementary `-test.skip`, so a test added later
     lands in `of`. Gazelle writes `of`, and the part follows each change of it with no edit.
 
-    The part reads what `of` reads: `of`'s data, unless `data` names the part's own (the package's
-    all_files and //:bazel_pins are added to it); and `of`'s env, env_inherit, x_defs, gc_goopts,
-    size, timeout and tags, unless the part gives its own. Where `of` is a go_test with services,
-    these are its `<of>_inner`'s but for its tags, which are the service_test's.
+    The part inherits `of`'s env, env_inherit, x_defs, gc_goopts, size, timeout and tags (but
+    daily-compare) unless it gives its own. When data is omitted, it takes the data of `of`'s
+    go_test; explicit data replaces it, with all_files and //:bazel_pins added. Where `of` names
+    tools or services, these are its `<of>_inner`'s but for its tags, which are `of`'s. Tools are
+    per target: a part runs only the tools it names.
 
     The part starts the services part_services gives it: its own (`services`, as go_test takes
     them) where it names them, none where it is tagged NO_TEST_SERVICES, else `of`'s. A part whose
     tests need a server names its own, so its services stay the same when `of`'s change."""
-    base = native.existing_rule(of)
-    if not base:
-        fail("go_test_part %s: no go_test %s is written before it in this package" % (name, of))
-    of_services = []
-    if base["kind"] == "service_test":
-        wrapped = base
-        base = native.existing_rule(of + "_inner")
-        if not base:
-            fail("go_test_part %s: %s is a service_test that go_test did not write (no %s_inner before it)" % (name, of, of))
-        if "importpath" not in kwargs and base.get("importpath"):
-            kwargs["importpath"] = base["importpath"]
-        if "tags" not in kwargs:
-            # The target's own tags with block-network, which go_test gives a part with services
-            # again; the inner's hold manual.
-            kwargs["tags"] = _without(wrapped["tags"], ["block-network"])
-        of_services = _services_of(wrapped)
+    base, base_tags, of_services = _part_base(name, of)
+    if of_services and "importpath" not in kwargs and base.get("importpath"):
+        kwargs["importpath"] = base["importpath"]
+    tags = kwargs.pop("tags", None)
+    if tags == None:
+        # Opting out is per target, not inherited from `of`: a cacheable part discards its
+        # inherited protection, but keeps an external tag supplied on this part itself.
+        tags = [tag for tag in base_tags if tag not in _OWN_TAGS and not (cacheable and tag == "external")]
     inherited = []
     for attr in _PART_INHERITS:
         if attr not in kwargs and base.get(attr):
             kwargs[attr] = base[attr]
             inherited.append(attr)
-    kwargs["services"] = part_services(kwargs.get("services"), kwargs.get("tags", []), of_services)
     common = dict(
-        name = name,
         srcs = base["srcs"],
         embed = base.get("embed", []),
         embedsrcs = base.get("embedsrcs", []),
         deps = base.get("deps", []),
         args = args,
-        inherited = inherited,
         **kwargs
     )
-    if data == None:
-        # `of`'s data already holds the package's all_files and //:bazel_pins.
-        _test(data = base["data"], **common)
-    else:
-        go_test(data = data, **common)
+    part_data = base["data"] if data == None else merge_data(data, [":all_files", "//:bazel_pins"])
+    _test(
+        name = name,
+        data = part_data,
+        tags = tags,
+        tools = tools,
+        cacheable = cacheable,
+        services = part_services(services, tags, of_services),
+        inherited = inherited,
+        **common
+    )
 
 def go_vet_darwin(name, data = [], tags = []):
     """The darwin vet of the Go module whose root is this package.

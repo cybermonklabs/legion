@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The `legion-pr-state` skill of the Legion plugins this package builds no longer has the merger
+  wait on a merge group whose required check fails on the base too; that case now goes to the architect.
+time: 2026-12-12T05:03:54Z
+custom:
+    Issue: pr8858

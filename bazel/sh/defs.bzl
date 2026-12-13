@@ -40,14 +40,19 @@ load("//bazel/go:services.bzl", "SANDBOX_EXITS", "SERVICES", "service_data", "se
 # How long and how a test runs, which the service_test takes from the inner test.
 _RUN_ATTRS = ["size", "timeout", "shard_count", "flaky"]
 
-def test_tags(tags):
-    """Tests with undeclared filesystem or remote inputs must run even after a cached pass."""
+def test_tags(tags, cacheable = False):
+    """Keep undeclared reads external unless this target explicitly proves cacheability.
+
+    cacheable is an eligibility opt-out, not an assertion that keyed job services
+    belong to the target. It never removes an explicitly supplied external tag.
+    No current target opts out.
+    """
     tags = list(tags or [])
-    if ("no-sandbox" in tags or "requires-network" in tags) and "external" not in tags:
+    if not cacheable and ("no-sandbox" in tags or "requires-network" in tags) and "external" not in tags:
         return tags + ["external"]
     return tags
 
-def harness_test(name, src, data = [], checkout = False, parts = None, deadline = None, args = [], tags = [], services = [], env = {}, **kwargs):
+def harness_test(name, src, data = [], checkout = False, parts = None, deadline = None, args = [], tags = [], cacheable = False, services = [], env = {}, **kwargs):
     """The harness src.
 
     Args:
@@ -61,6 +66,7 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline 
       deadline: with parts, the variable each part reads its deadline from (harness.sh --deadline).
       args: the harness's arguments.
       tags: the target's tags.
+      cacheable: opt out of automatic external tagging for this target only.
       services: the servers the target starts for the harness (bazel/go/services.bzl); none by
         default.
       env: the harness's environment.
@@ -81,7 +87,7 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline 
             data = data + ["//:bazel_pins"],
             args = args,
             env = env,
-            tags = test_tags(tags),
+            tags = test_tags(tags, cacheable = cacheable),
             **kwargs
         )
         return
@@ -102,7 +108,7 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline 
             data = [src] + data + ["//:bazel_pins"],
             args = runner_args + args,
             env = env,
-            tags = test_tags(tags),
+            tags = test_tags(tags, cacheable = cacheable),
             **kwargs
         )
         return
@@ -131,7 +137,7 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline 
         **{attr: kwargs[attr] for attr in _RUN_ATTRS if attr in kwargs}
     )
 
-def step_test(name, command, directory = ".", data = [], tags = [], **kwargs):
+def step_test(name, command, directory = ".", data = [], tags = [], cacheable = False, **kwargs):
     """A job's step, run from the checkout outside the sandbox.
 
     Args:
@@ -145,6 +151,7 @@ def step_test(name, command, directory = ".", data = [], tags = [], **kwargs):
       directory: the step's working-directory, from the root.
       data: every file the command reads or runs.
       tags: the target's tags; no-sandbox among them.
+      cacheable: opt out of automatic external tagging for this target only.
       **kwargs: passed to sh_test.
     """
     if "no-sandbox" not in tags:
@@ -154,7 +161,7 @@ def step_test(name, command, directory = ".", data = [], tags = [], **kwargs):
         srcs = ["//bazel/sh:checkout.sh"],
         data = data + ["//:bazel_pins"],
         args = ["--in", directory, "--"] + [shell.quote(word) for word in command],
-        tags = test_tags(tags),
+        tags = test_tags(tags, cacheable = cacheable),
         **kwargs
     )
 
