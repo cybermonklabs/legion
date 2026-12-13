@@ -489,11 +489,14 @@ func (s specs) reviewerEnvironment(ctx context.Context, c supervise.Claim, spec 
 // recordedReviewPR reads the pull request whose head a claim of role reviews: that of the task of
 // the running step of token's agent (record.Issue.StepOfClaimAgent), provided the step runs as
 // role. A running step of another role reviews no head (reviews false); a task branch never
-// borrows the issue PR's head. A deployment role before its task's implementer step may have no
-// pull request yet, since that step opens it; without one it reviews no head. An agent with no
-// running step reads the issue's pull request, so a reviewer past its step still follows that head
-// in accepting, merging and retro. With no plan rows, or no record of the issue, it reads the
-// no-plan-rows task's. pr is nil where the store records no pull request.
+// borrows the issue PR's head. An agent with no running step reads the issue's pull request, so a
+// reviewer past its step still follows that head in accepting, merging and retro. With no plan
+// rows, or no record of the issue, it reads the no-plan-rows task's. pr is nil where the store
+// records no pull request. While no pull request is recorded, a role the deployment defines
+// reviews no head at its own step before its task's implementer step, when its agent runs no step,
+// and for an issue with no plan rows or no record. Its own step after that implementer step
+// reviews the pull request that the implementer opened (followsItsImplementer), so it is refused
+// a launch with none, as the built-in reviewer is in every state.
 func (w *workflowRuntime) recordedReviewPR(ctx context.Context, issue string, role claim.Role, token claim.Token) (pr *record.PullRequest, reviews bool, err error) {
 	err = store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		pr, reviews = nil, false
@@ -512,8 +515,8 @@ func (w *workflowRuntime) recordedReviewPR(ctx context.Context, issue string, ro
 				_, agent, _ := token.Cut()
 				step, running := recorded.StepOfClaimAgent(agent)
 				if !running {
-					reviews = true
 					pr, err = w.records.PullRequest(ctx, tx, issue)
+					reviews = pr != nil || !claim.IsDeploymentRole(role)
 					return err
 				}
 				if step.Role != role {
@@ -531,19 +534,12 @@ func (w *workflowRuntime) recordedReviewPR(ctx context.Context, issue string, ro
 		if at := slices.IndexFunc(pulls, func(pr record.PullRequest) bool { return pr.Task == task }); at >= 0 {
 			pr = &pulls[at]
 		}
-		if pr == nil && claim.IsDeploymentRole(role) && reviewPlace.Kind == record.PlaceStep {
-			planned, err := w.records.Plan(ctx, tx, issue, recorded.Generation)
-			if err != nil {
-				return err
+		if pr == nil && claim.IsDeploymentRole(role) {
+			reviews = false
+			if reviewPlace.Kind == record.PlaceStep {
+				reviews, err = w.followsItsImplementer(ctx, tx, issue, recorded.Generation, task, reviewPlace.Position)
 			}
-			if planned != nil {
-				steps := planned.Steps[task]
-				if at := slices.IndexFunc(steps, func(step record.PlanStep) bool {
-					return step.Role == string(claim.RoleImplementer)
-				}); at >= 0 && reviewPlace.Position < steps[at].Position {
-					reviews = false
-				}
-			}
+			return err
 		}
 		return nil
 	})
@@ -551,6 +547,18 @@ func (w *workflowRuntime) recordedReviewPR(ctx context.Context, issue string, ro
 		return nil, false, fmt.Errorf("read the pull request head of %s: %w", issue, err)
 	}
 	return pr, reviews, nil
+}
+
+// followsItsImplementer says whether the step at position of task, in the plan of issue at
+// generation, stands after that task's implementer step.
+func (w *workflowRuntime) followsItsImplementer(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, position int) (bool, error) {
+	planned, err := w.records.Plan(ctx, tx, issue, generation)
+	if err != nil || planned == nil {
+		return false, err
+	}
+	steps := planned.Steps[task]
+	at := slices.IndexFunc(steps, func(step record.PlanStep) bool { return step.Role == string(claim.RoleImplementer) })
+	return at >= 0 && position > steps[at].Position, nil
 }
 
 // reviewHead reads the local record to fence delivery to a review claim (supervise's
@@ -567,9 +575,9 @@ func (w *workflowRuntime) reviewHead(ctx context.Context, issue string, role cla
 
 // reviewCommits is the head of the pull request recordedReviewPR selects and the base tip GitHub
 // answers for it (readReviewBase): the running step's task pull request, or the issue's when the
-// agent runs no step. It answers "" and "" for a running step of another role, or a deployment
-// role before its task's implementer step with no pull request yet. Every other missing pull
-// request is refused.
+// agent runs no step. It answers "" and "" for a running step of another role, and for a
+// deployment role with no recorded pull request except at its own step after its task's
+// implementer step. Every other missing pull request is refused.
 func (w *workflowRuntime) reviewCommits(ctx context.Context, issue string, role claim.Role, token claim.Token) (head, base string, err error) {
 	pr, reviews, err := w.recordedReviewPR(ctx, issue, role, token)
 	if err != nil || !reviews {

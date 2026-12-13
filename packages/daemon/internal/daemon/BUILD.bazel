@@ -816,6 +816,7 @@ go_test(
         "review_body_test.go",
         "review_head_relaunch_live_test.go",
         "review_launch_before_implementation_test.go",
+        "review_launch_idle_critic_test.go",
         "review_permission_test.go",
         "review_range_live_test.go",
         "review_reads_test.go",

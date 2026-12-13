@@ -23,9 +23,10 @@ import (
 
 // A role the deployment defines with the type review may run before the implementer, as the
 // project's default steps `critic implementer` run it. Its step reads no pull request, because
-// the implementer opens the first, so its launch names no review commits. The built-in reviewer
-// still refuses a launch with no pull request, and a review role after the implementer still
-// launches on its task pull request's head and that pull request's base.
+// the implementer opens the first, so its launch names no review commits. A review role's step
+// after the implementer launches on its task pull request's head and that pull request's base, and
+// with none recorded it is refused, as the built-in reviewer is: that step reviews what the
+// implementer opened.
 func TestADeploymentReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *testing.T) {
 	t.Parallel()
 	const key = "CAPTURE-1"
@@ -36,12 +37,14 @@ func TestADeploymentReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *t
 		words    string
 		role     claim.Role
 		agent    claim.Agent
+		after    bool
 		prepared bool
 		refused  bool
 	}{
 		{name: "a critic before the implementer", words: "critic implementer", role: "critic", agent: "critic"},
 		{name: "the built-in reviewer with no pull request", words: "critic implementer", role: claim.RoleReviewer, agent: "reviewer", refused: true},
-		{name: "a critic after the implementer", words: "implementer critic", role: "critic", agent: "critic", prepared: true},
+		{name: "a critic after the implementer", words: "implementer critic", role: "critic", agent: "critic", after: true, prepared: true},
+		{name: "a critic after the implementer with no pull request", words: "implementer critic", role: "critic", agent: "critic", after: true, refused: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -67,14 +70,17 @@ func TestADeploymentReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *t
 			}); err != nil {
 				t.Fatalf("start the default steps %q: %v", tc.words, err)
 			}
-			if tc.prepared {
-				// The implementer's step has passed and its pull request is recorded on the task's branch.
+			if tc.after {
+				// The implementer's step has passed, and where prepared its pull request is recorded on the task's branch.
 				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 					if _, err := records.AssignTaskBranch(ctx, tx, key, 1, "default"); err != nil {
 						return err
 					}
 					if err := records.MoveTask(ctx, tx, key, 1, "default", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning); err != nil {
 						return err
+					}
+					if !tc.prepared {
+						return nil
 					}
 					return records.PutPullRequest(ctx, tx, openOn(86, "legion/"+key, head))
 				}); err != nil {
@@ -124,7 +130,7 @@ func TestADeploymentReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *t
 			spec, err := builder.SpawnSpec(ctx, supervise.Claim{Token: token, Project: "capture", Tree: key, Issue: key, Role: tc.role})
 			if tc.refused {
 				if err == nil || errors.Is(err, supervise.ErrLaunchWaits) || !strings.Contains(err.Error(), "no pull request is recorded for "+key) {
-					t.Fatalf("the built-in reviewer's launch with no pull request = %q..%q, %v; want a refusal naming the missing pull request",
+					t.Fatalf("%s's launch = %q..%q, %v; want a refusal naming the missing pull request", tc.name,
 						spec.ReviewBase, spec.ReviewHead, err)
 				}
 				return

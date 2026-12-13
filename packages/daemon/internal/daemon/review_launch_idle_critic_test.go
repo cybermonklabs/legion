@@ -1,0 +1,137 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	planwords "github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+)
+
+// A deployment review role whose claim runs no step reviews no head while no pull request is
+// recorded, as main launched every deployment role: an idle critic relaunched after its step before
+// the implementer passed (a pod replacement or a wake for a message relaunches it), an idle critic
+// whose step comes after the implementer, and a critic of an issue the daemon holds no record of.
+// The built-in reviewer is still refused a launch with no pull request.
+func TestAnIdleDeploymentReviewRoleLaunchesWithoutAPullRequest(t *testing.T) {
+	t.Parallel()
+	const key = "CAPTURE-1"
+	for _, tc := range []struct {
+		name       string
+		words      string
+		moved      bool
+		unrecorded bool
+		role       claim.Role
+		agent      claim.Agent
+		refused    bool
+	}{
+		{name: "the idle critic", words: "critic implementer", moved: true, role: "critic", agent: "critic"},
+		{name: "the built-in reviewer", words: "critic implementer", moved: true, role: claim.RoleReviewer, agent: "reviewer", refused: true},
+		{name: "an idle critic after the implementer", words: "implementer critic", role: "critic", agent: "critic"},
+		{name: "a critic of an unrecorded issue", unrecorded: true, role: "critic", agent: "critic"},
+		{name: "the built-in reviewer of an unrecorded issue", unrecorded: true, role: claim.RoleReviewer, agent: "reviewer", refused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			cfg := config.Config{Roles: []config.Role{{Name: "critic", Type: planwords.TypeReview}}}
+			if !tc.unrecorded {
+				standAtTheImplementer(t, pool, records, cfg, key, tc.words, tc.moved)
+			}
+			w := readRuntime(pool, "", quietLogger())
+			composer, err := prompts.New(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			builder := specs{
+				project: "capture", prompts: composer, appOwners: noAppOwners,
+				reviewCommits: w.reviewCommits,
+				roleOf:        cfg.RoleOf, reviewsRecordedHead: cfg.Deployment().ReviewsRecordedHead,
+				repository: func(context.Context, string) (launchRepository, error) {
+					return launchRepository{Repo: ghrepo.MustParse("acme/widgets"), DefaultBranch: "main"}, nil
+				},
+			}
+			token, err := claim.AgentToken("capture", key, tc.agent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			spec, err := builder.SpawnSpec(ctx, supervise.Claim{Token: token, Project: "capture", Tree: key, Issue: key, Role: tc.role})
+			if tc.refused {
+				if err == nil || errors.Is(err, supervise.ErrLaunchWaits) || !strings.Contains(err.Error(), "no pull request is recorded for "+key) {
+					t.Fatalf("%s's launch = %q..%q, %v; want the missing-pull-request refusal", tc.name, spec.ReviewBase, spec.ReviewHead, err)
+				}
+				return
+			}
+			if err != nil || spec.ReviewHead != "" || spec.ReviewBase != "" {
+				t.Fatalf("the idle critic's relaunch reviews %q..%q, %v; want a launch with no review commits before any pull request", spec.ReviewBase, spec.ReviewHead, err)
+			}
+		})
+	}
+}
+
+// standAtTheImplementer starts issue key on the default steps words and stands its task at the
+// implementer's running step, moving it there where moved, with no pull request recorded.
+func standAtTheImplementer(t *testing.T, pool *store.Pool, records *record.Postgres, cfg config.Config, key, words string, moved bool) {
+	t.Helper()
+	ctx := context.Background()
+	steps, err := planwords.ParseSteps(words)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue := record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: key,
+		Project: "CAPTURE", Title: "root", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U"}
+	putOutboxIssue(t, pool, records, issue)
+	engine := workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories,
+		Steps: config.DesignGateOff.Steps(), DefaultSteps: steps, Deployment: cfg.Deployment()}, quietLogger())
+	factCtx := engine.OpenFact(ctx)
+	if err := store.Transact(factCtx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := engine.StartFirstPhase(ctx, tx, issue, nil); err != nil {
+			return err
+		}
+		return engine.SettleFact(ctx, tx)
+	}); err != nil {
+		t.Fatalf("start the default steps %q: %v", words, err)
+	}
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if moved {
+			if err := records.MoveTask(ctx, tx, key, 1, "default", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning); err != nil {
+				return err
+			}
+		}
+		recorded, err := records.Issue(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		if _, running := recorded.StepOfClaimAgent("critic"); running {
+			return fmt.Errorf("the critic runs a step while the implementer's runs")
+		}
+		if step, running := recorded.StepOfClaimAgent("implementer"); !running || step.Role != claim.RoleImplementer {
+			return fmt.Errorf("the implementer's running step = %+v, %t", step, running)
+		}
+		pr, err := records.PullRequest(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		if pr != nil {
+			return fmt.Errorf("a pull request is recorded before the implementer opened one: %+v", *pr)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("stand the task at the implementer's step: %v", err)
+	}
+}

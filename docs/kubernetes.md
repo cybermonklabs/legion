@@ -3890,7 +3890,8 @@ Fresh and resumed review roles use the ordinary workspace launch and backend ses
 A review role can use normal Git, jj, shell and file tools, edit tracked and untracked files, build, test and debug.
 The recorded head and base are those of the pull request of the review role's own step's task, a task branch's included.
 A claim whose agent runs a step of another role is given no head.
-A deployment review role whose step comes before its task's implementer step is given no head while that task has no pull request, since the implementer opens it; a built-in reviewer with no pull request is refused.
+While no pull request is recorded, a deployment review role is given no head at its own step before its task's implementer step, when its agent runs no step, and for an issue with no plan rows or no record.
+Its own step after that implementer step is refused a launch with no pull request, as a built-in reviewer is in every state.
 When the agent runs no step, including after its review step in accepting, merging or retro, it is given the issue pull request's head and base.
 
 Role initialization fills missing pull request commits in the existing object store and refuses an unverifiable launch head or base.
