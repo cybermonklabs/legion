@@ -23,9 +23,10 @@
  *
  * The oracle is installed under `$TMPDIR`, at the versions this workspace resolves, and the
  * workspace's own `node_modules` is never written to. The run asserts that the oracle's sources
- * carry none of the four patches and that the workspace's carry all four, so a comparison of a
- * patched tree against itself cannot pass unnoticed, and that the bound, once installed, does
- * change the reading of a chain past it, so a wrap that reached no construct cannot pass either.
+ * carry none of the optimization markers and that the workspace's carry every marker, so a
+ * comparison against even a partially patched oracle cannot pass unnoticed, and that the bound,
+ * once installed, does change the reading of a chain past it, so a wrap that reached no construct
+ * cannot pass either.
  *
  * The alphabet follows
  * docs/solutions/integration-patterns/replacing-a-micromark-construct-fuzzes-old-against-new-with-every-construct-its-lines-meet-pr2403.md:
@@ -51,6 +52,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { boundBlockNesting } from "../src/block-nesting.js";
 import { directiveContainerSyntax } from "../src/directive-container.js";
+import { locate, packages, patchState, type Tree } from "./parity-oracle.js";
 
 const packageDirectory = join(import.meta.dir, "..");
 const repository = join(packageDirectory, "..", "..");
@@ -81,63 +83,6 @@ function options(): Settings {
     phase: read("--phase", "all"),
     keep: argv.includes("--keep"),
   };
-}
-
-const packages = [
-  {
-    name: "micromark",
-    sources: [{ file: "lib/initialize/document.js", marker: "lazyScanFrom" }],
-  },
-  {
-    name: "micromark-core-commonmark",
-    sources: [
-      { file: "lib/label-end.js", marker: "_labelEndSeen" },
-      { file: "lib/list.js", marker: "markdownLineEnding" },
-    ],
-  },
-  {
-    name: "micromark-extension-gfm-footnote",
-    sources: [{ file: "lib/syntax.js", marker: "_gfmFootnoteCallStop" }],
-  },
-  {
-    name: "mdast-util-from-markdown",
-    sources: [
-      { file: "lib/index.js", marker: "function prepareList(events, start, length, insertions)" },
-    ],
-  },
-] as const;
-
-type Tree = Record<string, string>;
-
-/**
- * Where each package the fuzz needs stands, resolved from `from` through the package that depends
- * on it, so the walk holds in this workspace's isolated layout and in the oracle's hoisted one.
- */
-function locate(from: string): Tree {
-  const at: Tree = {};
-  const resolve = (name: string, source: string): string => {
-    at[name] = dirname(Bun.resolveSync(name, source));
-    return at[name];
-  };
-  const remarkParse = resolve("remark-parse", from);
-  const fromMarkdown = resolve("mdast-util-from-markdown", remarkParse);
-  resolve("micromark", fromMarkdown);
-  resolve("micromark-core-commonmark", from);
-  const remarkGfm = resolve("remark-gfm", from);
-  const gfm = resolve("micromark-extension-gfm", remarkGfm);
-  resolve("micromark-extension-gfm-footnote", gfm);
-  resolve("mdast-util-gfm", remarkGfm);
-  return at;
-}
-
-function patchState(at: Tree): Record<string, boolean> {
-  const state: Record<string, boolean> = {};
-  for (const { name, sources } of packages) {
-    state[name] = sources.every(({ file, marker }) =>
-      readFileSync(join(at[name], file), "utf8").includes(marker)
-    );
-  }
-  return state;
 }
 
 /**
@@ -602,12 +547,8 @@ interface Family {
 const settings = options();
 const patchedAt = locate(packageDirectory);
 const oracleAt = installOracle(settings.oracle, patchedAt);
-const patched = patchState(patchedAt);
-const unpatched = patchState(oracleAt);
-for (const { name } of packages) {
-  if (!patched[name]) throw new Error(`${name} in this workspace carries no patch`);
-  if (unpatched[name]) throw new Error(`${name} in the oracle carries its patch`);
-}
+patchState(patchedAt, true);
+patchState(oracleAt, false);
 console.log(`patched: ${dirname(dirname(patchedAt.micromark))}`);
 console.log(`oracle:  ${dirname(dirname(oracleAt.micromark))}`);
 for (const { name } of packages) {
