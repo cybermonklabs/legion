@@ -1,8 +1,8 @@
 # claude-plugin-layout-kind.sh
 
-This proof runs three real Claude Code launches on a private kind cluster.
+This proof runs five real Claude Code launches on a private kind cluster.
 One shared evidence reader requires the exact plugin directories, one Legion hooks load, a successful Legion phase-hook Stop call, a fresh completed marker turn, and that generation's API and stored activity.
-The driver captures all three launches before judging any of them, then prints and saves every verdict before reporting failure.
+The driver captures all five launches before judging any of them, then prints and saves every verdict before reporting failure.
 The same script and reader run on the head and on a control that reverts only the launch selector.
 
 ```sh
@@ -27,7 +27,7 @@ Neither image's plugins or other image files are replaced.
 
 `TestTheClaudePluginLayoutProofsFilesLoad` in `packages/daemon/internal/daemon/claude_plugin_layout_config_test.go` writes the older boot's configuration, then replaces it at the same path with the head boot's, through the same untagged writer the live driver uses.
 It loads each file through the real configuration loader with an isolated environment lookup.
-It checks the latest worker image, the complete setup argv and wrapper bytes, the Claude backend and model environment, and the release clocks.
+It checks both Claude backends, the configured testing role and readable prompt, the implementer/checker default steps, the worker image, the complete setup argv and wrapper bytes, the model environment, and the release clocks.
 The YAML encoder uses two-space indentation and writes the opaque setup script as an explicitly double-quoted string to preserve every byte, including its initial newline.
 Two-space indentation alone does not preserve that newline in yaml.v3's literal form.
 
@@ -57,13 +57,22 @@ The launches are:
 
 1. `A-new-older`: issue A's implementer starts on Claude Code in a new pod of the pinned older image.
 
-2. `A-resumed-older`: the daemon stops and boots on the same store and held API and stream sockets, now configured with the head image.
+2. `B-deployment-older`: issue B advances from implementer to its configured checker step on the older image.
+
+3. `A-resumed-older`: the daemon stops and boots on the same store and held API and stream sockets, now configured with the head image.
    After the restarted daemon adopts A's running process, the operator API suspends and resumes A.
    The resumed launch must have a newer generation, the same session, pod UID and actual imageID, and still run the older image.
 
-3. `C-new-head`: issue C's implementer starts in a different pod of the head-built image during the second daemon boot.
+4. `C-new-head`: issue C's implementer starts in a different pod of the head-built image during the second daemon boot.
 
-The driver seeds each suspended implementer claim while no daemon runs, because a daemon builds its claim machines at boot; no controller or other role takes a turn.
+5. `D-deployment-head`: issue D advances to its configured checker step on the head-built image during the second boot.
+
+The configuration defines `checker` with testing type, a real prompt file and the Claude backend, and gives its default task the steps `implementer checker`.
+A and C retain their suspended-implementer seed.
+B and D start at step 1 of a stored configured default task; their real implementers register, answer ready and complete through the same-session handoff API.
+The production workflow advances the task to step 2 and starts checker, rather than the driver inserting or operator-spawning a checker claim.
+Checker uses its configured prompt without a per-claim prompt override.
+The driver seeds while no daemon runs, because a daemon builds its claim machines at boot; no controller or architect takes a turn.
 A boot may start a seeded claim itself, so the driver sends the operator's resume only while that claim is suspended, and records every response status.
 The idle-release period is 120 minutes, above the driver's 90-minute deadline.
 Both boots and all launches use `LEGION_STALL_RESUME_MS=7200000`, `LEGION_STALL_REMINDER_MS=7200000` and `LEGION_STALL_WAITING_MS=7200000`.
@@ -95,7 +104,7 @@ It keeps the installed executable as `claude.real` and puts a wrapper at that ge
 The wrapper records its incoming argv as NUL-delimited words, records only an explicit allowlist of effective environment values, and ends with `exec <real claude> --debug --debug-file <generation file> "$@"`.
 No Claude Code, bridge or MCP stand-in replaces the real image's programs.
 
-The generation file is `/legion/scratch/claude-plugin-layout/implementer/g<generation>/debug.log`.
+The generation file is `/legion/scratch/claude-plugin-layout/<role>/g<generation>/debug.log`.
 The wrapper leaves `CLAUDE_CONFIG_DIR`, session files and plugin directories unchanged; it neither predicts nor rotates a session-named debug log.
 Its metadata records the actual `addedArgv` words, the exact `debugLog` path and `debugBoundary: "generation-local-explicit-file"`.
 Only the first exec of a generation writes its captured argv, metadata and debug log.
@@ -117,11 +126,13 @@ The existing workflow uploads it as `e2e-claude-plugin-layout-kind-<run id>-<att
 | --- | --- |
 | `run.json`, `head.txt` | Proof mode, checkout SHA, both image references, workflow run and attempt, and timeout settings |
 | `images/{older,head}/` | Labels, version, contract, Claude Code pin and lockfile, plugin listing, and CRI `id`/`repoDigests`; the older directory also holds its actual Legion manifest and `hooks.json` |
-| `boot-{older,head}.json` | Boot time, configured image, daemon contract and daemon stall-timer values |
+| `boot-{older,head}.json` | Boot time, configured image, daemon contract, daemon stall-timer values, sanitized checker configuration and default steps |
 | `daemon.log`, `listener.log`, `nats.log`, `proof.log`, `transcript.log` | Daemon, service, driver and script output |
 | `api-status.jsonl` | Sanitized API observations, persisted as requests complete |
 | `operator-status.json` | Operator action, claim, generation, response status and time, without request or response bodies |
-| `launches/<name>/capture.json` | Claim, generation, session, configured image, pod identity and imageID, marker and completed-turn facts, API observations, stored activity snapshot, log boundary, capture time and completeness |
+| `launches/<name>/capture.json` | Claim, role, generation, session, configured image, pod identity and imageID, marker and completed-turn facts, API observations, stored activity snapshot, log boundary, capture time and completeness |
+| `launches/<name>/configured-step.json` | For checker, its declared role/type/backend and prompt basename/hash, stored task/steps/place, and claim/session/generation association |
+| `progression-<issue>.json` | Accepted implementer handoff/completion association and resulting checker step, without a grant or secret |
 | `launches/<name>/metadata.json` | Wrapper generation/session, real executable path/size/mode, actual added `--debug --debug-file <generation file>` argv, exact debug path/boundary, start time and allowed effective environment |
 | `launches/<name>/argv.nul` | Raw incoming Claude argv words, checked without whitespace splitting |
 | `launches/<name>/debug.log`, `pod.log` | Raw generation-specific debug log and full bounded roles-container log |
@@ -163,19 +174,21 @@ The expected plugin lists are independent literals, not calls to the argv produc
 
 - Current implementer: exactly `/opt/legion/claude-envoy`, `/opt/legion/claude-envoy/legion/roles/implementer/legion`, `/opt/legion/claude-envoy/legion/roles/implementer/superpowers`, then `/opt/legion/claude-envoy/legion/roles/implementer/compound-engineering`.
 
+- Current configured checker: exactly `/opt/legion/claude-envoy`, then `/opt/legion/claude-envoy/legion/roles/implementer/legion`, with no community plugin.
+
 The reader preserves NUL-delimited argv words and refuses missing terminators, empty words, incomplete flag/value pairs, duplicates and reordered plugin lists.
 It checks the argv session and generation-local MCP and prompt paths against the typed capture.
 The wrapper metadata must identify the same generation and session, an executable real Claude, the explicit generation-local debug file, its actual added diagnostic argv and the effective two-hour stall settings.
 Image identities must match the captured CRI record.
 A's second launch retains A's pod UID, creation time, actual older image and session, but has a newer generation; its configured image is deliberately the head image.
-C must have a different current-image pod and session.
+C and D must have distinct current-image pods and sessions from A.
 
 The debug reader counts exactly one enabled Legion `Read hooks.json` line from the expected layout's path.
 Relevant debug timestamps must lie in that wrapper's generation epoch.
 A Stop requires `mcp_tool calling legion/legion_phase_hook with 4 arg(s)` followed by that call's successful Stop result inside the marker turn.
 The captured image's `hooks.json` defines Stop's four input fields; UserPromptSubmit has two.
 A UserPromptSubmit call and an unrelated Envoy shell Stop success cannot satisfy this rule.
-The pod reader requires the generation's actual bridge executable and session plus a fresh `implementer: agent_start` / `agent_end` pair after marker delivery.
+The pod reader requires the generation's actual bridge executable and session plus a fresh `<role>: agent_start` / `agent_end` pair after marker delivery.
 The raw and typed turn intervals must overlap, and the Stop call and result must fall in both intervals.
 There is no timing tolerance or sleep.
 For resumed cumulative pod logs, the reader verifies and excludes the exact pre-resume byte prefix and its SHA-256 before looking for that generation's bridge and turn.
@@ -194,9 +207,9 @@ Resumed pod fixtures keep the original prefix verbatim and project only the suff
 The fixtures contain only the driver's own tasks and answers, with no credentials.
 These earlier runs supply parser inputs, not final live-proof results.
 
-The test accepts all three head observations and the control's current-image observation.
-It refuses both actual older control launches and isolates the missing-hook guard with a deliberate argv-only correction to the control input.
-Other explicit mutations cover duplicate or wrong-path hook loads, extra or reordered plugins, malformed argv, a log cut before the hook, another generation's log, a UserPromptSubmit-only log with Envoy Stop success, invalid metadata/readiness/activity associations, stale turns, corrupt prefix boundaries, and immediate or late failed reads.
+The test accepts all five head observations and both current-image control observations.
+It refuses all three actual older control launches and isolates the missing-hook guard with a deliberate argv-only correction to the control input.
+Other explicit mutations cover a community plugin added to the configured checker, duplicate or wrong-path hook loads, extra or reordered plugins, malformed argv, a log cut before the hook, another generation's log, a UserPromptSubmit-only log with Envoy Stop success, invalid metadata/readiness/activity associations, stale turns, corrupt prefix boundaries, and immediate or late failed reads.
 Mutations are test inputs, never presented as captured runs.
 
 ```sh
@@ -220,9 +233,9 @@ gh workflow run e2e.yaml -R cybermonklabs/legion --ref <head-branch> -f script=c
 gh workflow run e2e.yaml -R cybermonklabs/legion --ref <control-branch> -f script=claude-plugin-layout-kind
 ```
 
-The head must pass all three launch verdicts.
-The control must complete both older-image marker turns with ready 204 and successful absent-activity reads, then fail their missing Legion load, Stop and activity evidence or legacy argv assertions.
-Its independent current-image launch must pass.
+The head must pass all five launch verdicts.
+The control must complete all three older-image marker turns with ready 204 and successful absent-activity reads, then fail their missing Legion load, Stop and activity evidence or legacy argv assertions.
+Both independent current-image launches must pass.
 A control that never launches or runs no marker turn is not evidence of the defect.
 No control mode or expected-failure-success flag changes the verdict.
 Both runs keep every reached observation and every launch verdict on failure.
