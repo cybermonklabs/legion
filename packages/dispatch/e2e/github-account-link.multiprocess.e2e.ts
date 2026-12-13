@@ -12,7 +12,7 @@
  *  flow cookie, the PKCE verifier, the same verified person and session generation before the
  *  code is exchanged (e2e/github-account.ts, `settleCallback`). */
 import { randomBytes } from "node:crypto";
-import type { BrowserContext, Cookie, Page, Request } from "@playwright/test";
+import type { BrowserContext, Cookie, Page } from "@playwright/test";
 
 import { createProject, mintAgentToken, putProjectDefaultRepository } from "./api";
 import {
@@ -63,6 +63,7 @@ import {
 import { pinnedTo } from "./harness-processes";
 import { type IapPair, startIapPair } from "./iap-pair";
 import { sql } from "./psql";
+import type { CapturedAnswer, CapturedAnswers } from "./round-robin-proxy";
 import { expect, test } from "./test";
 import {
   dispatchOrigin,
@@ -768,92 +769,79 @@ test("a callback carrying another flow's authorization code is refused", async (
   }
 });
 
-/** One Dispatch answer a page got: its address, its status, and its whole text or why the page's
- *  browser could not give it. */
-type PageAnswer = { readonly url: string; readonly status: number } & (
-  | { readonly text: string }
-  | { readonly unread: string }
-);
-
-/** Every Dispatch address `page` asks from now on, every Dispatch answer it gets, read whole, the
- *  Dispatch requests still waiting for their answer, and every frame the page's Dispatch sockets
- *  receive, for the token scans. */
+/** Every Dispatch address `page` asks from now on, and every frame its Dispatch sockets receive,
+ *  for the token scans. The round-robin proxy reads the answers (`captureAnswers`). */
 interface PageTraffic {
   readonly urls: string[];
-  readonly answers: Promise<PageAnswer>[];
-  readonly open: Set<Request>;
   readonly frames: string[];
 }
 
-/** The kinds of request the scan waits on until they end. A live socket stays open while the page
- *  lives, and a report or ping the browser sends on its own can be dropped at a navigation with
- *  neither a finished nor a failed event, so waiting on either would never end. Every answer that
- *  does arrive is still read and scanned, whatever its kind. */
-const answeredKinds: Record<string, true> = {
-  document: true,
-  fetch: true,
-  script: true,
-  stylesheet: true,
-  xhr: true,
-};
-
 function pageTraffic(page: Page): PageTraffic {
   const urls = requestedUrls(page);
-  const answers: Promise<PageAnswer>[] = [];
-  const open = new Set<Request>();
   const frames: string[] = [];
   const dispatchHost = new URL(dispatchOrigin()).host;
-  const ofDispatch = (url: string) => new URL(url).host === dispatchHost;
-  page.on("request", (request) => {
-    if (ofDispatch(request.url()) && answeredKinds[request.resourceType()]) open.add(request);
-  });
-  page.on("requestfinished", (request) => open.delete(request));
-  page.on("requestfailed", (request) => open.delete(request));
-  page.on("response", (response) => {
-    const url = response.url();
-    // A socket's 101 upgrade carries no body; its frames are collected below.
-    if (!ofDispatch(url) || response.request().resourceType() === "websocket") return;
-    const status = response.status();
-    answers.push(
-      response.text().then(
-        (text) => ({ status, text, url }),
-        (error: unknown) => ({ status, unread: String(error), url })
-      )
-    );
-  });
   page.on("websocket", (socket) => {
-    if (!ofDispatch(socket.url())) return;
+    if (new URL(socket.url()).host !== dispatchHost) return;
     socket.on("framereceived", ({ payload }) =>
       frames.push(typeof payload === "string" ? payload : payload.toString("utf8"))
     );
   });
-  return { answers, frames, open, urls };
+  return { frames, urls };
+}
+
+/** Whether the row armed the round-robin proxy's answer capture (`captureAnswers`). The file's
+ *  `afterEach` disarms it, so a row that failed leaves no later row's answers held until they end. */
+let capturingAnswers = false;
+
+test.afterEach(async () => {
+  if (!capturingAnswers) return;
+  capturingAnswers = false;
+  const stopped = await fetch(`${dispatchOrigin()}/_proxy/answers/stop`, { method: "POST" });
+  expect(stopped.status, "POST /_proxy/answers/stop").toBe(204);
+});
+
+/** Arms the round-robin proxy's answer capture (`POST /_proxy/answers/start`,
+ *  e2e/round-robin-proxy.ts): from now on the proxy reads every Dispatch answer whole, to the page
+ *  and to the browser context's own requests alike, whether or not its reader waits for it. The
+ *  GitHub link's relay page leaves once it has the completion's headers, so its browser keeps no
+ *  body of that answer. */
+async function captureAnswers(): Promise<void> {
+  capturingAnswers = true;
+  const started = await fetch(`${dispatchOrigin()}/_proxy/answers/start`, { method: "POST" });
+  expect(started.status, "POST /_proxy/answers/start").toBe(204);
+}
+
+/** Every Dispatch answer the proxy captured since `captureAnswers`, once no request is still
+ *  waiting for its whole answer. */
+async function capturedAnswers(): Promise<readonly CapturedAnswer[]> {
+  let captured: CapturedAnswers = { answers: [], waiting: [] };
+  await expect
+    .poll(async () => {
+      const response = await fetch(`${dispatchOrigin()}/_proxy/answers`);
+      if (response.status !== 200) {
+        return [`GET /_proxy/answers answered ${response.status}: ${await response.text()}`];
+      }
+      captured = (await response.json()) as CapturedAnswers;
+      return captured.waiting.map(
+        ({ method, path, upstream }) => `${method} ${path} (Dispatch ${upstream.toUpperCase()})`
+      );
+    }, "Dispatch requests still waiting for their answer")
+    .toEqual([]);
+  return captured.answers;
 }
 
 /** Holds every token the fake GitHub has issued to be absent, in every clear or encoded form,
- *  from every stored row, every server log, every Dispatch answer, socket frame and address
- *  `traffic` saw, `apiAnswers` (the text of answers a row read through the browser context's own
- *  requests), both account status reads and `page`'s content. A redirect's body is the one a
- *  browser never keeps; any other answer it could not read fails the scan, for its text was not
+ *  from every stored row, every server log, every Dispatch answer the proxy captured since
+ *  `captureAnswers` (the GitHub link's completion and the browser context's own reads among
+ *  them), every socket frame and address `traffic` saw, both account status reads and `page`'s
+ *  content. An answer whose body the proxy could not read fails the scan, for its text was not
  *  scanned. */
-async function expectTokensSealed(page: Page, traffic: PageTraffic, apiAnswers: readonly string[]) {
-  await expect
-    .poll(
-      () =>
-        Array.from(
-          traffic.open,
-          (request) => `${request.resourceType()} ${request.method()} ${request.url()}`
-        ),
-      "Dispatch requests of the page still open"
-    )
-    .toEqual([]);
-  const answers = await Promise.all(traffic.answers);
+async function expectTokensSealed(page: Page, traffic: PageTraffic) {
+  const answers = await capturedAnswers();
+  const named = (answer: CapturedAnswer) =>
+    `${answer.method} ${answer.path} (${answer.status ?? "no answer"}, Dispatch ${answer.upstream.toUpperCase()})`;
   expect(
-    answers.flatMap((answer) =>
-      "unread" in answer && (answer.status < 300 || answer.status >= 400)
-        ? [`${answer.status} ${answer.url}: ${answer.unread}`]
-        : []
-    ),
+    answers.flatMap((answer) => ("unread" in answer ? [`${named(answer)}: ${answer.unread}`] : [])),
     "Dispatch answers whose text could not be read"
   ).toEqual([]);
   const tokens = await issuedGithubTokens();
@@ -872,17 +860,13 @@ async function expectTokensSealed(page: Page, traffic: PageTraffic, apiAnswers: 
     ).toEqual([]);
     expect(
       answers.flatMap((answer) =>
-        "text" in answer && answer.text.includes(token) ? [answer.url] : []
+        "text" in answer && answer.text.includes(token) ? [named(answer)] : []
       ),
       "Dispatch answers carrying a token"
     ).toEqual([]);
     expect(
       traffic.frames.filter((frame) => frame.includes(token)),
       "Dispatch socket frames carrying a token"
-    ).toEqual([]);
-    expect(
-      apiAnswers.filter((text) => text.includes(token)),
-      "API answers carrying a token"
     ).toEqual([]);
     expect(
       status.text.includes(token) || statusV2.text.includes(token),
@@ -898,6 +882,7 @@ test("stored tokens are sealed and absent from browser and logs", async ({ page 
   const alice = githubUsers.alice;
   const { commit, repo } = await seedPrivateSource([alice], [alice]);
   await projectNaming(repo);
+  await captureAnswers();
   const traffic = pageTraffic(page);
   await linkThroughSettings(page, alice);
   const reads = [
@@ -905,11 +890,7 @@ test("stored tokens are sealed and absent from browser and logs", async ({ page 
     ...(await privateReads(page.context(), repo, commit, { version: 2 })),
   ];
   expect(reads.map((read) => read.lines)).toEqual([wanted, wanted, wanted, wanted]);
-  const tokens = await expectTokensSealed(
-    page,
-    traffic,
-    reads.map((read) => read.text)
-  );
+  const tokens = await expectTokensSealed(page, traffic);
   expect(tokens.length, "the tokens GitHub issued the link").toBeGreaterThanOrEqual(2);
   // The link is stored, under Alice's numeric GitHub id.
   expect(await tablesHolding([String(alice.id)]), "tables holding the link").not.toEqual([]);
@@ -920,6 +901,7 @@ test("two replicas rotate one refresh pair", async ({ page }) => {
   const alice = githubUsers.alice;
   const { commit, repo } = await seedPrivateSource([alice], [alice]);
   await projectNaming(repo);
+  await captureAnswers();
   const traffic = pageTraffic(page);
   await linkThroughSettings(page, alice);
   const original = Math.max(
@@ -960,11 +942,7 @@ test("two replicas rotate one refresh pair", async ({ page }) => {
   await expectLinked(page.context(), alice);
   // The pair the refresh issued is sealed and disclosed nowhere, as the first pair is.
   await page.goto("/settings");
-  const tokens = await expectTokensSealed(
-    page,
-    traffic,
-    [...heldReads, ...laterReads].map((read) => read.text)
-  );
+  const tokens = await expectTokensSealed(page, traffic);
   expect(tokens.length, "the tokens of both pairs").toBeGreaterThanOrEqual(4);
 });
 
