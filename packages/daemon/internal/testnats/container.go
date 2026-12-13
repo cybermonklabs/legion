@@ -105,6 +105,9 @@ type startOptions struct {
 // tried again on a fresh address and ports, up to startTries starts, and the error then names
 // every refusal. On another machine's daemon Docker picks the published ports.
 func start(image string, o startOptions) (*Container, error) {
+	if image != "" {
+		return nil, fmt.Errorf("cannot start NATS container %s: container starts are disabled", image)
+	}
 	label, err := armReaper()
 	if err != nil {
 		return nil, err
