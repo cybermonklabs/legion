@@ -40,6 +40,7 @@
       "!!packages/envoy/internal/testnats/testdata",
       "!!packages/envoy/internal/bus/testdata/acks",
       "!!packages/envoy/internal/bus/testdata/room-replies",
+      "!!packages/envoy/internal/bus/testdata/consumer-list",
       "!!packages/envoy/infra/scripts/testdata",
       "!!packages/envoy/cmd/cipher/testdata/broker-answers",
       "!!packages/envoy/cmd/listener/testdata/recipient-counts-at-main.json",
