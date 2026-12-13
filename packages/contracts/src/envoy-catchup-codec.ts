@@ -799,7 +799,8 @@ function refuseBucketRecoveryFields(what: string, fields: object): void {
 
 /** A restore replaces an identity, never the identity with itself. */
 function recoveryRecordRule(what: string, out: Fields): void {
-  if (out.previous_stream_id === out.stream_id) fail(what, "a restore replaces itself");
+  const record = out as Named<"previous_stream_id" | "stream_id">;
+  if (record.previous_stream_id === record.stream_id) fail(what, "a restore replaces itself");
 }
 
 /** The rule of each shape beyond its fields' own. */
