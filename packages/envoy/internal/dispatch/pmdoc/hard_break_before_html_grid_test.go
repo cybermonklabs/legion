@@ -163,11 +163,11 @@ func (v hardBreakGridValue) nodes(html, hardBreak *Node) []*Node {
 
 // readAs is the tree a writing of the value in base must read back as, its HTML read as reading.
 // It is the tree itself, but where the value ends before a soft break or a line feed in text, which
-// markdown has no form of its own for. main's server writer wrote those as asWritten does, a soft
-// break as a space and a line feed as a hard break, and its writing reads back as asWritten gives
-// the tree. The browser editor's writers, and the one writer (editor), write both as a line ending,
-// which the reader reads as a soft break, a space: their writing of a line feed reads back as
-// asWritten gives a soft break there.
+// markdown has no form of its own for. Render, as main's server writer did, writes those as
+// asWritten does, a soft break as a space and a line feed as a hard break, and its writing reads
+// back as asWritten gives the tree. The browser editor's writers (editor) write both as a line
+// ending, which the reader reads as a soft break, a space: their writing of a line feed reads back
+// as asWritten gives a soft break there.
 func (v hardBreakGridValue) readAs(base, html, hardBreak *Node, editor bool, reading string) *Node {
 	v.html = reading
 	if editor && v.ending == beforeLineFeed {
@@ -434,7 +434,7 @@ func TestTheServerReadsAndWritesEveryRowOfTheHardBreakGrid(t *testing.T) {
 					fail("%s: Render: %v", name, err)
 					continue
 				}
-				readsAs(name+": Render writes", written, value.readAs(base, html, hardBreak, true, value.html))
+				readsAs(name+": Render writes", written, value.readAs(base, html, hardBreak, false, value.html))
 				if value.fixedPoint() {
 					back, err := Parse(written)
 					if err != nil {

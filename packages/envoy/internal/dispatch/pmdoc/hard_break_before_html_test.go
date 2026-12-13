@@ -160,9 +160,9 @@ func hardBreakRowTree(t *testing.T, before string, children ...*Node) *Node {
 // tab kept. Then the text `x`, a soft line break or a line feed in text, and HTML whose later line
 // opens with two spaces stand in each container: the writer writes the soft break as a space, and
 // the line feed in text as the line break it is drawn as, after which the HTML stands on the line
-// a hard break opens and its later line loses the spaces no reader keeps. So does the text `x`, a
-// hard break, and inline code holding a line feed, which ends the break's line, before HTML whose
-// later line is `-- `.
+// a hard break opens and its later line goes three columns further in, which the reader takes off,
+// so its two spaces read back. The text `x`, a hard break, and inline code holding a line feed,
+// which ends the break's line, stand before HTML whose later line is `-- `.
 func TestInlineHTMLOnALineNoHardBreakOpensIsWrittenAsItIs(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ markdown, writes string }{
@@ -189,9 +189,9 @@ func TestInlineHTMLOnALineNoHardBreakOpensIsWrittenAsItIs(t *testing.T) {
 	code := &Node{Type: "text", Text: "a\nb", Marks: []Mark{{Type: "inlineCode"}}}
 	dashes := &Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some("<span a=\"\n-- \n\">")}}}
 	writings := map[string][3]string{
-		"at the top level":      {"x <span a=\"\n  foo\n\">\n", "x\\\n<span a=\"\nfoo\n\">\n", "x\\\n`a\nb`<span a=\"\n-- \n\">\n"},
-		"in a bullet list item": {"* x <span a=\"\n    foo\n  \">\n", "* x\\\n  <span a=\"\n  foo\n  \">\n", "* x\\\n  `a\n  b`<span a=\"\n  -- \n  \">\n"},
-		"in a quote":            {"> x <span a=\"\n>   foo\n> \">\n", "> x\\\n> <span a=\"\n> foo\n> \">\n", "> x\\\n> `a\n> b`<span a=\"\n> -- \n> \">\n"},
+		"at the top level":      {"x <span a=\"\n  foo\n\">\n", "x\\\n<span a=\"\n     foo\n\">\n", "x\\\n`a\nb`<span a=\"\n-- \n\">\n"},
+		"in a bullet list item": {"* x <span a=\"\n    foo\n  \">\n", "* x\\\n  <span a=\"\n       foo\n  \">\n", "* x\\\n  `a\n  b`<span a=\"\n  -- \n  \">\n"},
+		"in a quote":            {"> x <span a=\"\n>   foo\n> \">\n", "> x\\\n> <span a=\"\n>      foo\n> \">\n", "> x\\\n> `a\n> b`<span a=\"\n> -- \n> \">\n"},
 	}
 	for _, container := range hardBreakGridContainers {
 		for form, children := range [][]*Node{

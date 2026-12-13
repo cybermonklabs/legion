@@ -215,11 +215,11 @@ function escapeHeadRowPipes(
   if (second === undefined || texts.length === 0) return;
   const quoted = state.stack.includes("blockquote");
   // The HTML's handler writes a line as the value holds it, or three columns further in where
-  // spaces lead it, without asking whether it changes the paragraph.
+  // spaces or tabs lead it, without asking whether it changes the paragraph.
   const bare = second.replace(/^[\t ]+/, "");
-  const ownSpaces = bare !== second && /^ +$/.test(second.slice(0, second.length - bare.length));
+  const ownWhitespace = bare !== second;
   const held = bare === "" || TYPED_OPENING.test(bare) || (!quoted && refusedAsDirective(bare));
-  if (held || ownSpaces) return;
+  if (held || ownWhitespace) return;
   const siblings = { ...parent, children: parent.children.slice(index + 1, end) } as Parent;
   const lineAbove = (): string => {
     const written = state.containerPhrasing(siblings, {
@@ -436,13 +436,23 @@ function engineKeepsLine(readSyntax: ReadSyntax, above: string, line: string): b
   return rest.length === 0 && paragraph?.type === "paragraph" && paragraph.position?.end.line === 3;
 }
 
-/** Whether `readSyntax` reads `line`, written lazily after `above` (with no prefix of the
- *  containers `above` stands in), as one more line of the paragraph `above` continues: a list
- *  item stands for any container, since a lazy line continues a paragraph by the same rule in
- *  each, and a line that opens with a quote's marker, which a quote would read as its own line,
- *  opens a quote there and ends the item. A delimiter row makes no table on a lazy line. */
-function engineKeepsLazyLine(readSyntax: ReadSyntax, above: string, line: string): boolean {
-  const [list, ...rest] = readSyntax(`- |\n  ${above}\n${line}`).children;
+/** Whether `readSyntax` reads `line` right after `above` as one more line of the paragraph `above`
+ *  continues inside a container, each of the two written behind the container's prefix or lazily,
+ *  with no prefix (`aboveLazy`, `lineLazy`): a list item stands for any container, since a lazy
+ *  line continues a paragraph by the same rule in each, and a line that opens with a quote's
+ *  marker, which a quote would read as its own line, opens a quote there and ends the item. A
+ *  delimiter row makes no table on a lazy line, and a lazy line underlines no heading. */
+function engineKeepsInContainer(
+  readSyntax: ReadSyntax,
+  above: string,
+  aboveLazy: boolean,
+  line: string,
+  lineLazy: boolean
+): boolean {
+  const prefix = (lazy: boolean): string => (lazy ? "" : "  ");
+  const [list, ...rest] = readSyntax(
+    `- |\n${prefix(aboveLazy)}${above}\n${prefix(lineLazy)}${line}`
+  ).children;
   if (rest.length > 0 || list?.type !== "list" || list.children.length !== 1) return false;
   const [paragraph, ...others] = list.children[0]?.children ?? [];
   return (
@@ -489,15 +499,16 @@ type ReadSyntax = (markdown: string) => Root;
  *  HTML starts on (`lineBefore`), then each later line. A line of whitespace alone, a line the
  *  strict read refuses at every indentation (a typed block's opening, and where no quote's marker
  *  opens the line, a directive: `refusedAsDirective`) and every line after either are written as
- *  the value holds them: no text keeps such a value in the paragraph. A line led by spaces is
- *  written three columns further in, which the reader takes off, so its own spaces read back. Any
- *  other line loses its leading whitespace and stands behind its containers' prefix where it
- *  changes nothing (`changesParagraph`). Where it would change the paragraph there, a line in a
- *  list item or a quote is written lazily, with no prefix and no indentation, where the engine
- *  reads it so as one more line of the paragraph (`engineKeepsLazyLine`) and no reader opens a
- *  block on it, so it reads back as the value holds it; any other such line goes four columns
- *  past the paragraph's content, of which the engine keeps one space in the value. Every other
- *  value is written as the default writes it. */
+ *  the value holds them: no text keeps such a value in the paragraph. A line led by spaces or
+ *  tabs is written three spaces further in, which the reader takes off, so its own whitespace
+ *  reads back. Any other line loses its leading whitespace and stands behind its containers'
+ *  prefix where it changes nothing (`changesParagraph`; after a lazy line, judged behind the
+ *  prefix after that line, `engineKeepsInContainer`). Where it would change the paragraph there,
+ *  a line in a list item or a quote is written lazily, with no prefix and no indentation, where
+ *  the engine reads it so as one more line of the paragraph (`engineKeepsInContainer`) and no
+ *  reader opens a block on it, so it reads back as the value holds it; any other such line goes
+ *  four columns past the paragraph's content, of which the engine keeps one space in the value.
+ *  Every other value is written as the default writes it. */
 function htmlAfterBreakHandler(readSyntax: ReadSyntax) {
   const handler = (node: Html, parent: Parent | undefined, state: State, info: Info): string => {
     const cached = htmlWritten.get(state)?.get(node);
@@ -526,29 +537,41 @@ function htmlAfterBreakHandler(readSyntax: ReadSyntax) {
       const before = afterBreak ? indent : lineBefore(parent, index, state, info, value.charAt(0));
       let above = before === undefined ? undefined : before + first;
       let held = false;
+      let aboveLazy = false;
+      // After a lazy line the engine's own reading of that line is the paragraph's, so the next
+      // line is judged behind the container's prefix after it, not after a line of its own.
+      const changes = (bare: string): boolean =>
+        aboveLazy && above !== undefined
+          ? olderBuildOpensBlock(bare, true) ||
+            (quoted && refusedAsDirective(bare)) ||
+            !engineKeepsInContainer(readSyntax, above, true, bare, false)
+          : changesParagraph(readSyntax, bare, above, quoted);
       for (const line of later) {
         const bare = line.replace(/^[\t ]+/, "");
         held ||= bare === "" || TYPED_OPENING.test(bare) || (!quoted && refusedAsDirective(bare));
-        // A line led by spaces alone keeps them read back where three more stand before it: the
-        // reader takes three columns off a paragraph's later line, and four opens no block.
-        const ownSpaces = bare !== line && /^ +$/.test(line.slice(0, line.length - bare.length));
+        // A line led by spaces and tabs keeps them read back where three spaces more stand before
+        // it: the reader takes at most three characters of whitespace off a paragraph's later
+        // line, and four columns open no block.
+        const ownWhitespace = bare !== line;
         let written: string;
         if (held) written = line;
-        else if (ownSpaces) written = READ_OFF + line;
-        else if (!changesParagraph(readSyntax, bare, above, quoted)) written = bare;
+        else if (ownWhitespace) written = READ_OFF + line;
+        else if (!changes(bare)) written = bare;
         else if (
           lazy !== undefined &&
           above !== undefined &&
           !olderBuildOpensBlock(bare, true) &&
           !refusedAsDirective(bare) &&
-          engineKeepsLazyLine(readSyntax, above, bare)
+          engineKeepsInContainer(readSyntax, above, aboveLazy, bare, true)
         ) {
           lines.push(lazyMark(lazy) + bare);
           above = bare;
+          aboveLazy = true;
           continue;
         } else written = PAST_ANY_BLOCK + bare;
         lines.push(written);
         above = written;
+        aboveLazy = false;
       }
       html = lines.join("\n");
     }
