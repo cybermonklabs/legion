@@ -126,7 +126,7 @@ func TestAReadOnlyStampKeepsTheCompletenessOfTheRowItStamps(t *testing.T) {
 	}
 
 	now := eventAt.Add(time.Hour)
-	pulls, err := unrenamed().ReadPullRequestHead(ctx, pool, fake.newTestClient(), nil, "acme/widgets", 182, now, HeadAnswers{})
+	pulls, err := NewAttributor().ReadPullRequestHead(ctx, pool, fake.newTestClient(), nil, "acme/widgets", 182, now, HeadAnswers{})
 	if err != nil {
 		t.Fatalf("read #182, which GitHub answers 404 for: %v", err)
 	}
@@ -175,10 +175,10 @@ func TestAGitHubReadOfADeletedForksPullRequestIsComplete(t *testing.T) {
 		mustEncode(t, w, []any{})
 	})
 	client := fake.newTestClient()
-	if _, _, err := unrenamed().ReadThroughCommitPulls(ctx, pool, client, nil, "acme/widgets", sha, time.Now()); err != nil {
+	if _, _, err := NewAttributor().ReadThroughCommitPulls(ctx, pool, client, nil, "acme/widgets", sha, time.Now()); err != nil {
 		t.Fatalf("read through the pull requests of %s: %v", sha, err)
 	}
-	if err := unrenamed().RefreshPullRequestHead(ctx, pool, client, nil, nil, "acme/widgets", 184, time.Now()); err != nil {
+	if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, "acme/widgets", 184, time.Now()); err != nil {
 		t.Fatalf("refresh #184: %v", err)
 	}
 	for _, number := range []int{183, 184} {
@@ -214,7 +214,7 @@ func TestACutEnvelopeOfAForksPullRequestIsComplete(t *testing.T) {
 		t.Errorf("#%s's commit messages were paged; a cut envelope reads none", r.PathValue("number"))
 		mustEncode(t, w, []any{})
 	})
-	intake := newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), nil, nil, unrenamed())
+	intake := newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), nil, nil, NewAttributor())
 	for _, row := range []struct {
 		name     string
 		number   int

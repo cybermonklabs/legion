@@ -44,9 +44,9 @@ func TestTheCapPromptReachesAReleasedRole(t *testing.T) {
 	runner, _, pool := runnerIn(t, phase.Reviewing, "needs_review", publisher, quietLogger())
 	holdSlot(t, pool, "LEGION-208")
 	// The move starts the implementer, whose start provisions the issue's working copy.
-	runner.provision = func(context.Context, workspace.Request) (workspace.Workspace, error) {
+	runner.acts = outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 		return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
-	}
+	}}
 	records := runner.records
 	const reviewApp = "legion-reviewer[bot]"
 	reviewer := mustClaimToken(t, "LEGION-208", claim.RoleReviewer)
