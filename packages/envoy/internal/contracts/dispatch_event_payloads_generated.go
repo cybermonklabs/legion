@@ -11530,6 +11530,12 @@ const DispatchEventPayloadsSchemaJSON = `{
             "type": "string"
           }
         },
+        "needs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "advances": {
           "anyOf": [
             {
@@ -12215,6 +12221,10 @@ const DispatchEventPayloadsSchemaJSON = `{
         },
         "source": {
           "type": "string"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
         }
       },
       "required": [
@@ -12223,7 +12233,8 @@ const DispatchEventPayloadsSchemaJSON = `{
         "url",
         "from",
         "to",
-        "source"
+        "source",
+        "reason"
       ],
       "additionalProperties": false
     },

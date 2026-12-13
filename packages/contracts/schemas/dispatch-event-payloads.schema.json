@@ -11522,6 +11522,12 @@
             "type": "string"
           }
         },
+        "needs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "advances": {
           "anyOf": [
             {
@@ -12207,6 +12213,10 @@
         },
         "source": {
           "type": "string"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
         }
       },
       "required": [
@@ -12215,7 +12225,8 @@
         "url",
         "from",
         "to",
-        "source"
+        "source",
+        "reason"
       ],
       "additionalProperties": false
     },
