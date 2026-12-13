@@ -280,11 +280,12 @@ diff --git a/dev/lib/initialize/document.js b/dev/lib/initialize/document.js
 @@ -412,1 +495,1 @@
 -  function closeFlow() {
 +  function closeFlow(endOfFile) {
-@@ -416,7 +499,25 @@
+@@ -416,7 +499,29 @@
      )
      assert(childFlow, 'expected `childFlow` to be defined when closing it')
      childFlow.write([codes.eof])
 +    if (endOfFile) paragraphContinuation()
++    else if (childFlow._dispatchParagraphContinuation !== undefined) childFlow._dispatchParagraphContinuation = undefined
 +    const counters = self.parser.constructs.elementCount
 +    if (counters && counters.null) {
 +      for (const count of counters.null) count('flowEnd', self.now().offset, 0, self.parser)
@@ -295,9 +296,12 @@ diff --git a/dev/lib/initialize/document.js b/dev/lib/initialize/document.js
    }
 +
 +  function paragraphContinuation() {
-+    const record = self.parser.constructs.inlineSourceFact?.null?.[0]
 +    const paragraph = childFlow?._dispatchParagraphContinuation
-+    if (record && paragraph && paragraph.end === childFlow.now().offset) {
++    if (!paragraph) return
++    childFlow._dispatchParagraphContinuation = undefined
++    const record = self.parser.constructs.inlineSourceFact?.null?.[0]
++    const last = childFlow.events[childFlow.events.length - 1]
++    if (record && last && paragraph.end === last[1].end.offset) {
 +      const point = self.now()
 +      record('paragraphContinuation', {
 +        start: paragraph.start,
@@ -719,12 +723,13 @@ diff --git a/lib/initialize/document.js b/lib/initialize/document.js
        }
  
        // Note: this algorithm for moving events around is similar to the
-@@ -343,7 +409,25 @@
+@@ -343,7 +409,29 @@
    }
 -  function closeFlow() {
 +  function closeFlow(endOfFile) {
      childFlow.write([null]);
 +    if (endOfFile) paragraphContinuation();
++    else if (childFlow._dispatchParagraphContinuation !== undefined) childFlow._dispatchParagraphContinuation = undefined;
 +    const counters = self.parser.constructs.elementCount;
 +    if (counters && counters.null) {
 +      for (const count of counters.null) count('flowEnd', self.now().offset, 0, self.parser);
@@ -735,9 +740,12 @@ diff --git a/lib/initialize/document.js b/lib/initialize/document.js
    }
 +
 +  function paragraphContinuation() {
-+    const record = self.parser.constructs.inlineSourceFact?.null?.[0];
 +    const paragraph = childFlow?._dispatchParagraphContinuation;
-+    if (record && paragraph && paragraph.end === childFlow.now().offset) {
++    if (!paragraph) return;
++    childFlow._dispatchParagraphContinuation = undefined;
++    const record = self.parser.constructs.inlineSourceFact?.null?.[0];
++    const last = childFlow.events[childFlow.events.length - 1];
++    if (record && last && paragraph.end === last[1].end.offset) {
 +      const point = self.now();
 +      record('paragraphContinuation', {
 +        start: paragraph.start,
