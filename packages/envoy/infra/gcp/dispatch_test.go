@@ -915,6 +915,8 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 			a.MergeWindowRepos = []string{"owner-a/repo-a"}
 			a.MergeBotGroupSizes = map[string]int{"owner-a/" + lower: 4}
 		}},
+		{"a seed as the merge bot gate policy", "mergeBotGateAbsent", func(a *gcp.DispatchArgs) { a.MergeBotGateAbsent = seed }},
+		{"a seed as the merge bot CI mode", "mergeBotCI", func(a *gcp.DispatchArgs) { a.MergeBotCI = seed }},
 		{"a seed in a merge-group cancel entry", "mergeGroupCancels[1]", func(a *gcp.DispatchArgs) {
 			a.MergeGroupCancels = []string{"acme/widgets/ci.yaml", "acme/" + seed + "/ci.yaml"}
 		}},
