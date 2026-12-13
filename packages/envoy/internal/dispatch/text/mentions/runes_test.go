@@ -186,3 +186,29 @@ func TestHeadRefsCostsTheSameOnABodyOfAnyLength(t *testing.T) {
 		}
 	}
 }
+
+func TestHeadRefsClosesCodeWithTheSerializer(t *testing.T) {
+	for _, row := range []struct {
+		name, source, want string
+		limit              int
+	}{
+		{"same fence", "`abcdefghij` tail", "`abcde`…", 8},
+		{"shorter fence", "``abcdefghij`` tail", "`abcde`…", 10},
+		{"content needs two backticks", "``ab`cdefghijkl`` tail", "``ab`cdefgh``…", 14},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got := mustHeadRefs(t, row.source, row.limit, "…", text.Origins{}); got != row.want {
+				t.Fatalf("HeadRefs(%q, %d) = %q, want %q", row.source, row.limit, got, row.want)
+			}
+		})
+	}
+}
+
+func TestHeadRefsKeepsCodeAcrossATruncatedPartialLine(t *testing.T) {
+	const limit = 10
+	window := "See `" + strings.Repeat("x", limit+longestWholeReferenceRunes-len("See `\n ")) + "\n "
+	source := window + "continued` tail"
+	if got := mustHeadRefs(t, source, limit, "…", text.Origins{}); got != "See…" {
+		t.Fatalf("HeadRefs(partial line, %d) = %q, want %q", limit, got, "See…")
+	}
+}
