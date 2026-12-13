@@ -4609,6 +4609,7 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 		writeStoreError(ctx, w, err, http.StatusServiceUnavailable)
 		return
 	}
+	logger.Info("listener registration accepted", slog.String("outcome", "accepted"), slog.Int("status", http.StatusOK))
 	writeJSON(w, http.StatusOK, answer)
 }
 

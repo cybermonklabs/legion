@@ -1,9 +1,11 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -14,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // A registration whose store work before its known-session record spent the whole store budget
@@ -177,5 +180,219 @@ func TestARegistrationWhoseKnownSessionChunkIsNotWrittenIsRefusedAndLeavesNoReco
 	}
 	if record, ok := rig.known.Get(sessionID); ok {
 		t.Fatalf("the listener's copy holds %s's record %+v after a chunk of it was not written, want none", sessionID, record)
+	}
+}
+
+func TestRegistrationCompletionObservation(t *testing.T) {
+	t.Parallel()
+	t.Run("each terminal 200 including repeats and topic warnings", func(t *testing.T) {
+		t.Parallel()
+		rig := setupKnownRig(t)
+		rig.stillClock()
+		const sessionID = "ses_completion"
+		for i, topics := range [][]string{nil, nil, {"notifications.>"}} {
+			recorder := httptest.NewRecorder()
+			rig.mux.ServeHTTP(recorder, postJSON("/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-1", topics...)))
+			if recorder.Code != http.StatusOK {
+				t.Fatalf("registration %d answered %d %s; want 200", i+1, recorder.Code, recorder.Body.String())
+			}
+			if len(topics) > 0 {
+				var answer listenerwire.SubscribeResponse
+				if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil || len(answer.Warnings) == 0 {
+					t.Fatalf("registration of a private wildcard answered %s, %v; want an admitted warning", recorder.Body.String(), err)
+				}
+			}
+			requireRegistrationCompletions(t, rig.harness.logs.String(), i+1)
+		}
+	})
+	for _, row := range []struct {
+		name  string
+		known *session.KnownSessions
+		warn  bool
+	}{
+		{name: "no known-session store"},
+		{name: "known-session bucket not open", known: &session.KnownSessions{}, warn: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := setupKnownRig(t)
+			rig.stillClock()
+			rig.deps.known = row.known
+			for i := range 2 {
+				recorder := httptest.NewRecorder()
+				rig.mux.ServeHTTP(recorder, postJSON("/v1/interests/subscribe", consumerRegistration("ses_completion_degraded", "epoch-1")))
+				if recorder.Code != http.StatusOK {
+					t.Fatalf("registration answered %d %s; want 200", recorder.Code, recorder.Body.String())
+				}
+				if row.warn && !strings.Contains(recorder.Body.String(), knownBucketNotOpenWarning) {
+					t.Fatalf("registration answered %s; want the bucket-not-open warning", recorder.Body.String())
+				}
+				requireRegistrationCompletions(t, rig.harness.logs.String(), i+1)
+			}
+		})
+	}
+	t.Run("early refusals", func(t *testing.T) {
+		t.Parallel()
+		rig := setupKnownRig(t)
+		for _, row := range []struct {
+			name   string
+			method string
+			body   string
+			status int
+		}{
+			{name: "method", method: http.MethodGet, body: `{}`, status: http.StatusMethodNotAllowed},
+			{name: "malformed JSON", method: http.MethodPost, body: `{`, status: http.StatusBadRequest},
+			{name: "missing session", method: http.MethodPost, body: `{}`, status: http.StatusBadRequest},
+			{name: "port after attempt", method: http.MethodPost, body: `{"session_id":"ses_completion_port","port":1234}`, status: http.StatusBadRequest},
+			{name: "consumer not requested", method: http.MethodPost, body: `{"session_id":"ses_completion_no_consumer","self_subscribed":true,"topics":[]}`, status: http.StatusConflict},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				request := postJSON("/v1/interests/subscribe", row.body)
+				request.Method = row.method
+				recorder := httptest.NewRecorder()
+				rig.mux.ServeHTTP(recorder, request)
+				if recorder.Code != row.status {
+					t.Fatalf("registration answered %d %s; want %d", recorder.Code, recorder.Body.String(), row.status)
+				}
+				requireRegistrationCompletions(t, rig.harness.logs.String(), 0)
+			})
+		}
+	})
+	t.Run("session binding refusal", func(t *testing.T) {
+		t.Parallel()
+		rig := newGateRig(t)
+		token := rig.serviceToken("ses_completion_token", gateService)
+		recorder := rig.registerTitled(t, token, "ses_completion_other", "not this token's session")
+		if recorder.Code != http.StatusForbidden {
+			t.Fatalf("registration answered %d %s; want 403", recorder.Code, recorder.Body.String())
+		}
+		requireRegistrationCompletions(t, rig.harness.logs.String(), 0)
+	})
+	for _, row := range []struct {
+		name    string
+		initial bool
+		person  bool
+		status  int
+		events  int
+		line    string
+	}{
+		{name: "same-principal record stands with warning", initial: true, status: http.StatusOK, events: 2,
+			line: "listener known-session record not written; the record that stands names this registration's principal"},
+		{name: "principal admission refusal", initial: true, person: true, status: http.StatusServiceUnavailable, events: 1,
+			line: "listener refused a registration whose principal it could not record first"},
+		{name: "first record store refusal", status: http.StatusRequestEntityTooLarge,
+			line: "listener known-session record not written; the registration is refused with the store's answer"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const sessionID = "ses_completion_store"
+			rig := newGateRig(t)
+			token := rig.serviceToken(sessionID, gateService)
+			if row.initial {
+				rig.registerOn(t, token, sessionID)
+				requireRegistrationCompletions(t, rig.harness.logs.String(), 1)
+			}
+			js := rig.harness.client.JS()
+			info, err := js.StreamInfo("KV_" + bus.KnownSessionBucket)
+			if err != nil {
+				t.Fatalf("read the known-session stream: %v", err)
+			}
+			info.Config.MaxMsgSize = 1
+			if _, err := js.UpdateStream(&info.Config); err != nil {
+				t.Fatalf("make the known-session stream refuse record writes: %v", err)
+			}
+			if row.person {
+				token = rig.personToken(sessionID, gatePerson)
+			}
+			recorder := rig.registerTitled(t, token, sessionID, "a changed registration")
+			if recorder.Code != row.status {
+				t.Fatalf("registration answered %d %s; want %d", recorder.Code, recorder.Body.String(), row.status)
+			}
+			if row.status == http.StatusServiceUnavailable && recorder.Header().Get("Retry-After") != "1" {
+				t.Errorf("principal refusal carries Retry-After %q; want 1", recorder.Header().Get("Retry-After"))
+			}
+			if len(linesIn(rig.harness.logs.String(), row.line, nil)) != 1 {
+				t.Fatalf("registration did not reach %q:\n%s", row.line, rig.harness.logs.String())
+			}
+			requireRegistrationCompletions(t, rig.harness.logs.String(), row.events)
+		})
+	}
+	t.Run("late principal refusal after admission", func(t *testing.T) {
+		t.Parallel()
+		rig := setupKnownRig(t)
+		rig.stillClock()
+		const sessionID = "ses_completion_principal_race"
+		ctx := testwait.Context(t)
+		raced := make(chan error, 1)
+		var once sync.Once
+		rig.deps.consumers.beforeRepairPlan = func() {
+			once.Do(func() {
+				admission, err := rig.known.AdmitRegistration(ctx, sessionID, "service:"+gateService)
+				if err == nil {
+					err = rig.known.RecordRegistrationWithin(ctx, admission, session.KnownSession{
+						SessionID: sessionID,
+						Principal: "service:" + gateService,
+					})
+				}
+				raced <- err
+			})
+		}
+		recorder := httptest.NewRecorder()
+		rig.mux.ServeHTTP(recorder, postJSON("/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-1")))
+		rig.deps.consumers.beforeRepairPlan = nil
+		if err := testwait.Receive(t, "another principal to be recorded after admission", raced); err != nil {
+			t.Fatalf("record the other principal: %v", err)
+		}
+		if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") != "1" ||
+			!strings.Contains(recorder.Body.String(), session.ErrRecordWrittenSince.Error()) {
+			t.Fatalf("registration answered %d (Retry-After %q) %s; want the late principal-fence 503", recorder.Code, recorder.Header().Get("Retry-After"), recorder.Body.String())
+		}
+		requireRegistrationCompletions(t, rig.harness.logs.String(), 0)
+	})
+	t.Run("late known-session write unanswered", func(t *testing.T) {
+		t.Parallel()
+		url := testnats.URL(t)
+		relay := startListenerRelay(t, url)
+		client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1))
+		if err != nil {
+			t.Fatalf("connect the listener's bus through the relay: %v", err)
+		}
+		t.Cleanup(client.Close)
+		rig := newKnownSessionRigOn(t, client, url)
+		clock := rig.stillClock()
+		const sessionID = "ses_completion_unwritten"
+		relay.arm("PUB $KV."+bus.KnownSessionBucket+"."+sessionID, 1)
+		answers := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			recorder := httptest.NewRecorder()
+			rig.mux.ServeHTTP(recorder, postJSON("/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-1")))
+			answers <- recorder
+		}()
+		testwait.Receive(t, "the registration's final known-session write to be swallowed", relay.swallowed)
+		requireRegistrationCompletions(t, rig.harness.logs.String(), 0)
+		clock.Advance(sendRequestBudget)
+		recorder := testwait.Receive(t, "the registration whose final write was unanswered", answers)
+		wantWriteBusUnanswered(t, "the final known-session write", recorder)
+		requireRegistrationCompletions(t, rig.harness.logs.String(), 0)
+	})
+}
+
+func requireRegistrationCompletions(t *testing.T, logs string, want int) {
+	t.Helper()
+	records := linesIn(logs, "listener registration accepted", nil)
+	if len(records) != want {
+		t.Fatalf("got %d terminal registration events; want %d:\n%s", len(records), want, logs)
+	}
+	for _, record := range records {
+		if record["level"] != "INFO" || record["outcome"] != "accepted" || record["status"] != float64(200) {
+			t.Errorf("terminal registration event = %v; want INFO, outcome accepted and numeric status 200", record)
+		}
+		for key := range record {
+			switch key {
+			case "time", "level", "msg", "machine_id", "instance", "ts", "outcome", "status":
+			default:
+				t.Errorf("terminal registration event carries unexpected field %q: %v", key, record)
+			}
+		}
 	}
 }
