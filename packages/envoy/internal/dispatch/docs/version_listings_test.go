@@ -2,10 +2,14 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -375,6 +379,157 @@ func TestAWriteAfterAnUnindexedVersionLeavesItsBlocksToTheReconciliation(t *test
 			t.Errorf("block %s stands at version %d, want %d", id, version, want)
 		}
 	}
+}
+
+// An upload of exactly the live text changes nothing in the live document, and leaves its version
+// owed without rendering it; it still records that version's listing, in the transaction that
+// writes the version, from the live tree it read. The live document holds an unsettled third `---`
+// rule after version 1's two, so the reconciliation can tell the two rules apart only by the ids that
+// listing names: once it has indexed the upload's version and a later settled one, both original
+// rules stand at version 1, the added rule at the upload's version and the reworded closing
+// paragraph at the settlement's.
+func TestAnIdenticalUploadRecordsItsListing(t *testing.T) {
+	t.Parallel()
+	const (
+		original   = "Intro.\n\n---\n\n---\n\nClosing paragraph.\n"
+		threeRules = "Intro.\n\n---\n\n---\n\n---\n\nClosing paragraph.\n"
+		reworded   = "Intro.\n\n---\n\n---\n\n---\n\nClosing paragraph, reworded.\n"
+	)
+	ctx := context.Background()
+	database, service := blockIndexService(t)
+	id := createOwedDocument(t, database, service, "CORE-1", "", "owed-rules", original, "")
+	settle(t, database, id)
+	reconcileBlockIndex(t, service, "")
+	document := listedDocument{database: database, service: service, id: id}
+	if at := blockIndexAt(t, database, id); at == nil || *at != 1 {
+		t.Fatalf("the owed pass leaves the block index at %v, want version 1", at)
+	}
+	text, first, err := service.TextWithBlocks(ctx, id)
+	if err != nil || text != original || len(first) != 4 {
+		t.Fatalf("version 1 reads %q with %d blocks (%v), want %q with four", text, len(first), err, original)
+	}
+	intro, firstRule, secondRule, closing := first[0].ID, first[1].ID, first[2].ID, first[3].ID
+
+	// The service settles a room only after an hour, so the added rule stays unsettled.
+	var addedRule string
+	editLiveTree(t, service, id, func(tree *pmdoc.Node) *pmdoc.Node {
+		added := &pmdoc.Node{Type: "hr"}
+		edited := *tree
+		edited.Children = []*pmdoc.Node{tree.Children[0], tree.Children[1], tree.Children[2], added, tree.Children[3]}
+		pmdoc.EnsureBlockIDs(&edited)
+		addedRule = added.ID()
+		return &edited
+	})
+	live, liveBlocks, err := service.TextWithBlocks(ctx, id)
+	if err != nil || live != threeRules {
+		t.Fatalf("the live edit reads %q (%v), want %q", live, err, threeRules)
+	}
+	token := liveDocumentToken(t, service, id)
+	var written WrittenText
+	if err := joinedWrite(service, func(ctx context.Context) (err error) {
+		written, err = WriteDocumentText(ctx, service, id, live, model.Actor{Kind: "user", ID: "alice"}, nil, false, token)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if written.Version.Number != 2 || written.Markdown != threeRules {
+		t.Fatalf("the upload wrote version %d as %q, want version 2 holding %q", written.Version.Number, written.Markdown, threeRules)
+	}
+	if at := blockIndexAt(t, database, id); at != nil {
+		t.Fatalf("the upload indexed version 2, leaving the index at %d; want it owed", *at)
+	}
+	if !listedInItsWrite(t, document, 2) {
+		t.Errorf("the upload left version 2 owed with no listing written in its own transaction")
+	}
+	if listed := recordedListing(t, document, 2); !sameBlockPlaces(listed, liveBlocks) {
+		t.Errorf("version 2 lists the blocks %v, want the live document's %v", blockPlaces(listed), blockPlaces(liveBlocks))
+	}
+	var unstamped bool
+	if err := database.Pool.QueryRow(ctx, `select renderer_version is null and document_token is null from artifact_versions where artifact_id = $1 and number = 2`,
+		id).Scan(&unstamped); err != nil || !unstamped {
+		t.Errorf("the upload stamped version 2 (%v), want it unstamped, as a version with no rendering of its own is", err)
+	}
+
+	editLiveTree(t, service, id, func(tree *pmdoc.Node) *pmdoc.Node {
+		return rewordClosing(t, tree, listedClosing, listedReworded)
+	})
+	settleBrowserWrite(t, service, id)
+	settled, settledBlocks, err := service.TextWithBlocks(ctx, id)
+	if err != nil || settled != reworded {
+		t.Fatalf("the settled document reads %q (%v), want %q", settled, err, reworded)
+	}
+	service.readings.take()
+	reconcileBlockIndex(t, service, "")
+	if at := blockIndexAt(t, database, id); at == nil || *at != 3 {
+		t.Fatalf("the reconciliation leaves the block index at %v, want version 3", at)
+	}
+	if readings := service.readings.take(); readings.Unknown != 0 || readings.Ambiguous != 0 {
+		t.Errorf("the versions answer %+v, want no Unknown or Ambiguous reading", readings)
+	}
+	versions := changedVersions(t, document, settledBlocks)
+	for _, block := range []struct {
+		name, id string
+		want     int
+	}{{"intro", intro, 1}, {"first rule", firstRule, 1}, {"second rule", secondRule, 1}, {"added rule", addedRule, 2}, {"closing paragraph", closing, 3}} {
+		if got := versions[block.id]; got != block.want {
+			t.Errorf("the %s %s stands at version %d, want %d", block.name, block.id, got, block.want)
+		}
+	}
+}
+
+// listedInItsWrite is whether version number of document has a listing of its own, not one the
+// reconciliation carried, written by the transaction that wrote the version's row.
+func listedInItsWrite(t *testing.T, document listedDocument, number int) bool {
+	t.Helper()
+	var listed bool
+	if err := document.database.Pool.QueryRow(context.Background(), `
+		select exists (
+			select 1 from artifact_versions v
+			join document_version_listings l on l.artifact_id = v.artifact_id and l.version = v.number
+			where v.artifact_id = $1 and v.number = $2 and not l.carried and l.xmin = v.xmin
+		)
+	`, document.id, number).Scan(&listed); err != nil {
+		t.Fatalf("read the listing of version %d: %v", number, err)
+	}
+	return listed
+}
+
+// recordedListing is the listing version number of document's own write recorded, nil where it
+// recorded none.
+func recordedListing(t *testing.T, document listedDocument, number int) []model.ArtifactBlock {
+	t.Helper()
+	var encoded []byte
+	err := document.database.Pool.QueryRow(context.Background(),
+		`select blocks from document_version_listings where artifact_id = $1 and version = $2 and not carried`,
+		document.id, number).Scan(&encoded)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		t.Fatalf("read the listing of version %d: %v", number, err)
+	}
+	blocks, err := listingBlocks(encoded)
+	if err != nil {
+		t.Fatalf("decode the listing of version %d: %v", number, err)
+	}
+	return blocks
+}
+
+// sameBlockPlaces is whether listed and want name the same blocks, each with the same id, type
+// and byte range, in the same order.
+func sameBlockPlaces(listed, want []model.ArtifactBlock) bool {
+	return slices.EqualFunc(listed, want, func(a, b model.ArtifactBlock) bool {
+		return a.ID == b.ID && a.Type == b.Type && a.From == b.From && a.To == b.To
+	})
+}
+
+// blockPlaces is each of blocks for a message: its id, type and byte range.
+func blockPlaces(blocks []model.ArtifactBlock) []string {
+	places := make([]string, len(blocks))
+	for index, block := range blocks {
+		places[index] = fmt.Sprintf("%s %s %d-%d", block.ID, block.Type, block.From, block.To)
+	}
+	return places
 }
 
 // A backlog of 300 owed versions, half of them with no listing, is worked through in one tick, one

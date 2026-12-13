@@ -366,10 +366,11 @@ func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 
 	// State 7: an unrendered upload (identical markdown replacement), before and after its drains.
 	// The identical upload owes the document's excerpts in one row (reference_excerpt_owed), leaves
-	// its mention row's stamp as it was, and leaves its block index owed. The test deletes version
-	// 1's block_refs first, so the routes list the document's artifact mentions edge across the
-	// upload: the document's name while the document is owed, the block's text after the excerpt
-	// reconciliation, and the block edge after the block-index pass.
+	// its mention row's stamp as it was, and leaves its block index owed with the version's own block
+	// listing recorded. The test deletes version 1's block_refs first, so the routes list the
+	// document's artifact mentions edge across the upload: the document's name while the document is
+	// owed, the block's text after the excerpt reconciliation, and the block edge after the
+	// block-index pass.
 	tUnrendered := newTarget("unrendered")
 	unrenderedRef := "dispatch://" + tUnrendered.Key
 	unrenderedText := "Unrendered line cites " + unrenderedRef + "."
@@ -391,6 +392,10 @@ func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 	var owedVersion int
 	if err := database.Pool.QueryRow(ctx, `select coalesce(max(version), 0) from reference_excerpt_owed where artifact_id = $1::uuid`, sameDoc.ID).Scan(&owedVersion); err != nil || owedVersion != 2 {
 		t.Fatalf("unrendered upload owed row = %d, %v; want version 2", owedVersion, err)
+	}
+	var listed bool
+	if err := database.Pool.QueryRow(ctx, `select exists (select 1 from document_version_listings where artifact_id = $1::uuid and version = 2 and not carried)`, sameDoc.ID).Scan(&listed); err != nil || !listed {
+		t.Fatalf("unrendered upload listing of version 2 = %t, %v; want its own listing recorded", listed, err)
 	}
 	assertMention("unrendered upload before drains", unrenderedRef, sameDoc.RefKey, "artifact", sameDoc.ID, "", "same.md")
 	if docsRec, _, err := service.ReconcileReferenceExcerpts(ctx); err != nil || docsRec != 1 {
