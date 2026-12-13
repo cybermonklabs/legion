@@ -84,6 +84,8 @@ go_test(
         ":publishers_go_srcs",  # keep
         "//:go_work",  # keep
         "//packages/envoy/scripts:lib/legacy-subjects-gate-callout-publishers.json",  # keep
+        # Native Go also reads dependency test-file headers while loading their packages.
+        "//packages/envoy:tree",  # keep
     ],
     embed = [":natscallout"],
     # Go runs in the checkout (testcheckout), with the runner's module cache.

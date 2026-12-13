@@ -58,6 +58,9 @@ The listener's test targets declare `//:go_work` for the workspace and module fi
 Their existing `//packages/envoy:tree` input supplies the module's sources and fixtures.
 `natscallout_test` declares `publishers_go_srcs` over the config and natsgrant libraries for its `go list -deps -export` calls, plus `//:go_work`.
 The source group depends on those libraries, not on the test that reads it, so it creates no test dependency cycle.
+`natscallout_test` and the three forced-order server runs also declare `//packages/envoy:tree`.
+Native Go examines dependency `_test.go` headers during package loading, even when it does not run those tests.
+The tree keeps those headers declared as imports change; its other members are conservative inputs, not additional selected tests.
 
 The forced-order harnesses declare the `all_files` inputs of the packages whose `odatrace` sources they compile.
 `go_srcs` alone cannot supply those files when Bazel's Go configuration excludes them.

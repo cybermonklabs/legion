@@ -636,6 +636,8 @@ harness_test(
         "//packages/envoy/internal/testnats:all_files",
         "//packages/envoy/internal/testnats/hooktest:all_files",
         "//packages/envoy/internal/topology:all_files",
+        # Native Go also reads dependency test-file headers while loading their packages.
+        "//packages/envoy:tree",
     ],
     tags = [
         "manual",
@@ -679,6 +681,7 @@ harness_test(
         ":files",
         ":forced_order_go_srcs",
         "//:go_work",
+        "//packages/envoy:tree",
         "//packages/envoy/cmd/listener:all_files",
         "//packages/envoy/consumernames:all_files",
         "//packages/envoy/internal/bus:all_files",
@@ -731,6 +734,7 @@ harness_test(
         ":files",
         ":forced_order_go_srcs",
         "//:go_work",
+        "//packages/envoy:tree",
         "//packages/envoy/consumernames:all_files",
         "//packages/envoy/internal/forcedorder:all_files",
         "//packages/envoy/internal/testnats:all_files",

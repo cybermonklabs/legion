@@ -1,6 +1,7 @@
 kind: Changed
 body: |-
   The envoy-go-race suite declares the Go SDK and child-build sources its tests read,
+  including dependency test-file headers inspected by native Go package loading,
   and registers its 21 public targets for daily cache comparisons. Existing cache
   exclusions, test selection and execution arguments stay unchanged.
 time: 2026-12-12T22:32:31Z
