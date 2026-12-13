@@ -97,12 +97,45 @@ quint_tools = repository_rule(
     doc = "The pinned Quint CLI and complete Rust evaluator, installed by the native installer without Java.",
 )
 
+_POSTGRESQL_SERVER_BUILD = """package(default_visibility = ["//visibility:public"])
+filegroup(
+    name = "files",
+    srcs = ["host-runtime.json"] + glob(["bin/**", "host/**", "runtime/**"]),
+)
+filegroup(
+    name = "pg_config",
+    srcs = ["bin/pg_config"],
+    data = [":files"],
+)
+"""
+
+def _postgresql_server_unavailable(rctx, slug, detail):
+    # A host with no server keeps every target analysable. The test's pg_config then names a
+    # bindir with no initdb, which ownServer reports as an unavailable server: it skips outside
+    # CI and fails on GitHub Actions, as on such a host without Bazel.
+    rctx.file("bin/pg_config", """#!/bin/sh
+if [ "$1" = --bindir ]; then
+  echo /postgresql_server-unavailable/{slug}
+  exit 0
+fi
+echo 'postgresql_server: {slug}' >&2
+exit 1
+""".format(slug = slug), executable = True)
+    rctx.file("host-runtime.json", json.encode({"unavailable": slug, "detail": detail}), executable = False)
+    rctx.file("BUILD.bazel", _POSTGRESQL_SERVER_BUILD)
+
 def _postgresql_server_impl(rctx):
     if rctx.os.name != "linux":
-        fail("postgresql_server requires a native Linux PostgreSQL server install")
+        _postgresql_server_unavailable(rctx, "not-a-linux-host", rctx.os.name)
+        return
     pg_config = rctx.which("pg_config")
     if pg_config == None:
-        fail("postgresql_server requires the native pg_config on PATH")
+        # Watching each absent candidate refetches the repository once a server is installed.
+        for directory in rctx.os.environ.get("PATH", "").split(":"):
+            if directory.startswith("/"):
+                rctx.watch(rctx.path(directory).get_child("pg_config"))
+        _postgresql_server_unavailable(rctx, "no-pg_config-on-PATH", rctx.os.environ.get("PATH", ""))
+        return
     runtime = rctx.path(rctx.attr._runtime)
     rctx.watch(runtime)
     rctx.watch(pg_config)
@@ -113,7 +146,13 @@ def _postgresql_server_impl(rctx):
         environment = {"LC_ALL": "C", "LD_LIBRARY_PATH": ""},
     )
     if result.return_code != 0:
-        fail("postgresql_server: cannot capture the native server runtime:\n" + result.stdout + result.stderr)
+        # A pg_config without its server, as libpq-dev alone installs, is a host with no server.
+        bindir = rctx.execute([pg_config, "--bindir"], timeout = 30, environment = {"LC_ALL": "C"})
+        if bindir.return_code == 0 and bindir.stdout.strip().startswith("/"):
+            for name in ("initdb", "postgres"):
+                rctx.watch(rctx.path(bindir.stdout.strip()).get_child(name))
+        _postgresql_server_unavailable(rctx, "no-server-beside-pg_config", result.stdout + result.stderr)
+        return
     manifest = json.decode(result.stdout)
     for name, directory in manifest["directories"].items():
         root = rctx.path(directory)
@@ -133,17 +172,7 @@ def _postgresql_server_impl(rctx):
         rctx.watch(cache)
     rctx.symlink(pg_config, "bin/pg_config")
     rctx.file("host-runtime.json", result.stdout, executable = False)
-    rctx.file("BUILD.bazel", """package(default_visibility = ["//visibility:public"])
-filegroup(
-    name = "files",
-    srcs = ["host-runtime.json"] + glob(["bin/**", "host/**", "runtime/**"]),
-)
-filegroup(
-    name = "pg_config",
-    srcs = ["bin/pg_config"],
-    data = [":files"],
-)
-""")
+    rctx.file("BUILD.bazel", _POSTGRESQL_SERVER_BUILD)
 
 postgresql_server = repository_rule(
     implementation = _postgresql_server_impl,
