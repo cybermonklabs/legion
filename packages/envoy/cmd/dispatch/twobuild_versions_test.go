@@ -576,7 +576,8 @@ func writePreviousWorld(t *testing.T, builds *twoBuilds) *previousWorld {
 // before the cut and one of the versions after it; and the project's related terms. Those are the
 // reads at the present. Each is read again at the cut, where a route that answers as of a cut
 // answers the version visible then, or 404 for one written after it, and one that does not refuses
-// the cut (heldCuts). Each read names an operation of this build's documents (routesOfThisBuild).
+// the cut (heldCuts). A read whose route is no operation of this build's documents is mislabelled
+// or reads a route this build removed, so it fails here (routesOfThisBuild).
 func (w *previousWorld) reads(t *testing.T) (present []versionRead, cuts []cutRead) {
 	t.Helper()
 	add := func(subject, route, target string, trees bool) {
@@ -728,14 +729,15 @@ func sortCuts(cuts []cutRead, manifest versionManifest) heldCuts {
 }
 
 // heldToTheManifest is how reading, a later build's reading of the manifest's reads, differs from
-// the manifest, the previous build's: a line for each read at the present and each read at the cut
-// the previous build answered (heldCuts.answered) whose answer differs (versionManifest.differences),
-// and one for each read at the cut it refused for its cut (heldCuts.withoutCut) that reading answers
-// with neither the same refusal, by status and code, nor a 2xx or a 404 answer. The keys that a
-// QUERY_KEY_UNKNOWN refusal lists move whenever a route gains one, so they are not compared. Its
-// additions, which a deployed client of the previous release reads neither of, are each member only
-// reading's answer holds (acrossBuilds) and each read at the cut that reading answers where the
-// previous release refused it for its cut.
+// the manifest, the previous build's. It gives a line for each read at the present, and each read
+// at the cut the previous build answered (heldCuts.answered), whose answer differs
+// (versionManifest.differences) or is missing. It gives a line, too, for each read at the cut the
+// previous build refused for its cut (heldCuts.withoutCut) that reading leaves unanswered, or
+// answers with neither the same refusal, by status and code, nor a 2xx or a 404 answer: the keys a
+// QUERY_KEY_UNKNOWN refusal lists move whenever a route gains one, so they are not compared. A
+// deployed client of the previous release reads no addition: members holds each member only
+// reading's answer holds (acrossBuilds), and answers each read at the cut that reading answers
+// where the previous release refused it for its cut.
 func heldToTheManifest(manifest versionManifest, present []versionRead, held heldCuts, reading versionManifest) (lines, members, answers []string) {
 	compared := versionManifest{reads: slices.Clone(present), answers: manifest.answers}
 	for _, cut := range held.answered {
@@ -944,8 +946,11 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	for _, addition := range additions {
 		t.Logf("the %s: %s: the previous release does not send this member, and the comparison does not compare it", builds.currentName(), addition)
 	}
-	for _, answer := range cutAnswers {
+	logCutAnswer := func(t *testing.T, answer string) {
 		t.Logf("the %s: %s: an addition, since the previous release gives a client no answer at the cut to depend on", builds.currentName(), answer)
+	}
+	for _, answer := range cutAnswers {
+		logCutAnswer(t, answer)
 	}
 	for index, id := range versionIDs() {
 		fact := facts[index]
@@ -1070,8 +1075,8 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 			}},
 		{"control: a header this build's answer adds, which the manifest's answer lacks, fails the comparison, naming its version and route", versionJSON,
 			func(t *testing.T, answer *versionAnswer) {
-				if held := manifest.answers[versionJSON.key()].header.Values(addedHeader); held != nil {
-					t.Fatalf("the control needs a header the manifest's answer lacks, and its answer to %s, %s, carries %s %q", versionJSON.subject, versionJSON, addedHeader, held)
+				if values := manifest.answers[versionJSON.key()].header.Values(addedHeader); values != nil {
+					t.Fatalf("the control needs a header the manifest's answer lacks, and its answer to %s, %s, carries %s %q", versionJSON.subject, versionJSON, addedHeader, values)
 				}
 				answer.header.Set(addedHeader, "added")
 			}},
@@ -1112,15 +1117,13 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 		}
 	})
 	t.Run("control: a read at the cut the previous build refused for its cut, which this build answers 200, is an addition and no failure", func(t *testing.T) {
-		index := slices.IndexFunc(held.withoutCut, func(cut cutRead) bool {
-			return currentReading.answers[cut.present.key()].status == http.StatusOK && currentReading.answers[cut.atCut.key()].status == http.StatusBadRequest
-		})
+		index := slices.IndexFunc(held.withoutCut, func(cut cutRead) bool { return currentReading.answers[cut.present.key()].status == http.StatusOK })
 		if index < 0 {
-			t.Fatal("the control needs a read at the cut that both builds refuse for its cut, where this build answers its read at the present 200, and the reading holds none")
+			t.Fatal("the control needs a read at the cut the previous build refused for its cut, where this build answers its read at the present 200, and the reading holds none")
 		}
 		read, atThePresent := held.withoutCut[index].atCut, currentReading.answers[held.withoutCut[index].present.key()]
-		if lines, _, answers := heldToTheManifest(manifest, present, held, currentReading); namesRead(lines, read)+namesRead(answers, read) != 0 {
-			t.Fatalf("the control needs a read at the cut this build refuses as the previous build does, and %s, %s, is held as the lines %q and the additions %q", read.subject, read, lines, answers)
+		if lines, _, _ := heldToTheManifest(manifest, present, held, currentReading); namesRead(lines, read) != 0 {
+			t.Fatalf("the control needs a read at the cut this build's answer holds to the previous build's refusal, and %s, %s, differs: %q", read.subject, read, lines)
 		}
 		changed := currentReading.withAnswer(read, func(answer *versionAnswer) { *answer = atThePresent })
 		lines, _, answers := heldToTheManifest(manifest, present, held, changed)
@@ -1128,7 +1131,9 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 			t.Errorf("this build's answer to %s, %s, replaced by its 200 answer at the present, is held as the lines %q and the additions %q; want one addition naming that read and no line", read.subject, read, lines, answers)
 		}
 		for _, answer := range answers {
-			t.Logf("the %s: %s: an addition, since the previous release gives a client no answer at the cut to depend on", builds.currentName(), answer)
+			if namesRead([]string{answer}, read) == 1 {
+				logCutAnswer(t, answer)
+			}
 		}
 	})
 	t.Run("control: a read at the cut the previous build refuses with another code, where it answers its read at the present 200, fails, naming the read", func(t *testing.T) {
