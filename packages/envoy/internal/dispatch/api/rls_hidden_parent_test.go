@@ -1725,7 +1725,18 @@ func TestLegionObservationStreamingWindowHasAKeyedPredecessorPlan(t *testing.T) 
 					}
 					err = tx.QueryRow(ctx, "explain (analyze, format json) "+statement.sql, statement.args...).Scan(&raw)
 				} else {
-					err = tx.QueryRow(ctx, "explain (generic_plan, format json) "+statement.sql, pgx.QueryExecModeSimpleProtocol).Scan(&raw)
+					// EXPLAIN owns these placeholders; pgx's simple-query path tries to interpolate them.
+					results, genericErr := tx.Conn().PgConn().Exec(ctx, "explain (generic_plan, format json) "+statement.sql).ReadAll()
+					if genericErr != nil || len(results) != 1 {
+						t.Fatalf("%s generic request-role predecessor plan: %d results, %v", statement.name, len(results), genericErr)
+					}
+					if len(results[0].Rows) != 1 {
+						t.Fatalf("%s generic request-role predecessor plan: %d rows, want one", statement.name, len(results[0].Rows))
+					}
+					if len(results[0].Rows[0]) != 1 {
+						t.Fatalf("%s generic request-role predecessor plan: %d columns, want one", statement.name, len(results[0].Rows[0]))
+					}
+					raw = results[0].Rows[0][0]
 				}
 				if err != nil {
 					t.Fatalf("%s %s request-role predecessor plan: %v", statement.name, kind, err)
