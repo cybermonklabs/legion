@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -889,6 +890,15 @@ func versionPart(version string, i int) (int, bool) {
 // refusal decided before the lock was taken returns noUnlock. A refusal decided after the call
 // was sent says the filter may be on the consumer (deliveryRefusal.filtered).
 //
+// In the fixed naming mode a registration that finds the session consumers' marker gate shut, after
+// a reconnect whose hook has not yet read the cutover marker or while the client's recovery waits
+// to read it again, reads the marker on the current connection itself (bus.Client.OpenMarker)
+// before any consumer call, and is refused naming the marker only when that read does not open the
+// gate. Each call the hub answers 503 err_code 10008 is sent again within ctx (retryLeaderless):
+// the marker read, the stream read and the consumer's read, create or update. A create or update so
+// answered may still have been made (bus.ErrConsumerWriteUnconfirmed), so once one has been, the
+// registration's refusal says the filter may be on the consumer, whatever a later call answered.
+//
 // ctx bounds its calls: the route bounds every consumer call of one registration, and its store
 // work, from when it takes the request, by sendRequestBudget (subscribeHandler).
 func (m *sessionDelivery) consumerFor(ctx context.Context, body listenerwire.SubscribeRequest, topics []string, wasStopped bool) (sessionDeliveryOutcome, *deliveryRefusal, func()) {
@@ -929,8 +939,14 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, body listenerwire.Sub
 	}
 	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, m.registrationCallBudgetOr())
 	defer cancel()
-	streamID, err := m.consumers.StreamID(ctx)
-	if err != nil {
+	if err := m.retryLeaderless(ctx, body.SessionID, func() error { return m.consumers.OpenMarker(ctx) }); err != nil {
+		return sessionDeliveryOutcome{}, m.refused(body.SessionID, err), noUnlock
+	}
+	var streamID string
+	if err := m.retryLeaderless(ctx, body.SessionID, func() (err error) {
+		streamID, err = m.consumers.StreamID(ctx)
+		return err
+	}); err != nil {
 		return sessionDeliveryOutcome{}, m.refused(body.SessionID, err), noUnlock
 	}
 	var startSeq uint64
@@ -943,16 +959,25 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, body listenerwire.Sub
 	if wasStopped {
 		ensure = m.consumers.EnsureAfterStop
 	}
-	start, err := ensure(ctx, body.SessionID, sessionConsumerFilter(body.SessionID, topics), startSeq)
-	if err != nil {
+	filter := sessionConsumerFilter(body.SessionID, topics)
+	var start bus.SessionConsumerStart
+	// mayHaveWritten records a create or update the hub answered 10008 on any attempt: the meta
+	// leader may have made it, so no later answer, a read's or another 10008, takes it back.
+	mayHaveWritten := false
+	if err := m.retryLeaderless(ctx, body.SessionID, func() (err error) {
+		start, err = ensure(ctx, body.SessionID, filter, startSeq)
+		mayHaveWritten = mayHaveWritten || errors.Is(err, bus.ErrConsumerWriteUnconfirmed)
+		return err
+	}); err != nil {
 		// A call the server answered - the grant it may not make, the stream's consumer cap, a
 		// consumer it refused - set no filter, and the registration settles nothing for it: a
 		// hub without the grant would otherwise call the server once per refused registration,
-		// which the no-grant backoff exists to stop. A call whose answer did not come back may
-		// have set the plan's filter, and that one is settled against the bucket's newest row
-		// before the registration answers (registerSession, consumerCallAnswered).
+		// which the no-grant backoff exists to stop. A call whose answer did not come back, or a
+		// create or update answered 10008 on any attempt (mayHaveWritten), may have set the
+		// plan's filter, and that one is settled against the bucket's newest row before the
+		// registration answers (registerSession, consumerCallAnswered).
 		refusal := m.refused(body.SessionID, err)
-		refusal.filtered = !consumerCallAnswered(err)
+		refusal.filtered = mayHaveWritten || !consumerCallAnswered(err)
 		return sessionDeliveryOutcome{}, refusal, unlock
 	}
 	m.granted()
@@ -973,6 +998,64 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, body listenerwire.Sub
 		ackFloor:      start.AckFloor,
 		heard:         m.mark(),
 	}, nil, unlock
+}
+
+// jsClusterNotAvailable is nats-server's err_code for JSClusterNotAvailErr, the 503 "JetStream
+// system temporarily unavailable" (server/jetstream_errors_generated.go).
+const jsClusterNotAvailable = 10008
+
+// leaderlessRetryFirst is the pause before a registration sends again a consumer call the hub
+// answered 503 err_code 10008 (retryLeaderless); each later pause doubles the one before, up to
+// leaderlessRetryMax. So a call the hub keeps answering so is sent at most seven times within a
+// registration's budget (sendRequestBudget, 3.5 s).
+const (
+	leaderlessRetryFirst = 100 * time.Millisecond
+	leaderlessRetryMax   = time.Second
+)
+
+// clusterUnavailable reports whether err holds nats-server's answer 503 err_code 10008, "JetStream
+// system temporarily unavailable", as a consumer API answer (*jetstream.APIError) or a stored-message
+// read's (*nats.APIError). nats-server v2.15.3 gives it, before the member that answers acts on the
+// request (server/jetstream_api.go): to a consumer read or create, a stream read or a stored-message
+// read (jsConsumerInfoRequest, jsConsumerCreateRequest, jsStreamInfoRequest, jsMsgGetRequest) at a
+// member that has known no leader of the meta group for longer than lostQuorumInterval, 10 s
+// (js.isLeaderless); and to a consumer read or a stored-message read at a member of the consumer's
+// or the stream's own Raft group that knows that group to have no leader (js.isGroupLeaderless). It
+// lasts until that group elects a leader. A read so answered changed nothing. A create or update so
+// answered may still have been made, since every server takes the request and the meta leader may
+// apply it while another member answers so (bus.ErrConsumerWriteUnconfirmed).
+func clusterUnavailable(err error) bool {
+	var answer *jetstream.APIError
+	if errors.As(err, &answer) && answer.ErrorCode == jsClusterNotAvailable {
+		return true
+	}
+	var stored *nats.APIError
+	return errors.As(err, &stored) && stored.ErrorCode == jsClusterNotAvailable
+}
+
+// retryLeaderless makes call, a consumer call of sessionID's registration, and makes it again
+// while the hub answers it 503 err_code 10008 (clusterUnavailable) and ctx, the registration's call
+// budget, has not ended: first after leaderlessRetryFirst, then after twice the pause before, up to
+// leaderlessRetryMax. Each such answer is logged at WARN. It returns call's last error, nil once a
+// call succeeds, and the last 10008 answer when ctx ends during a pause, so a registration whose
+// budget the hub's election outlasts is refused as before. A call that writes keeps its own record
+// of a write so answered (consumerFor's mayHaveWritten), which a later answer does not undo. The
+// pause is on the real clock: it bounds nothing, and ctx's deadline, on the delivery's clock (clk),
+// ends it.
+func (m *sessionDelivery) retryLeaderless(ctx context.Context, sessionID string, call func() error) error {
+	pause := leaderlessRetryFirst
+	for {
+		err := call()
+		if !clusterUnavailable(err) || ctx.Err() != nil {
+			return err
+		}
+		m.logger.Warn("session consumer call answered that JetStream is temporarily unavailable; the registration sends it again",
+			slog.String("session_id", sessionID), slog.String("error", err.Error()), slog.String("retry_in", pause.String()))
+		if clock.Real().Sleep(ctx, pause) != nil {
+			return err
+		}
+		pause = min(2*pause, leaderlessRetryMax)
+	}
 }
 
 // noGrantRefusal is the refusal of sessionID's registration for want of the grant that manages
@@ -1047,6 +1130,16 @@ func (m *sessionDelivery) refused(sessionID string, err error) *deliveryRefusal 
 	// (consumernames' README, "Recovery").
 	const selectionRefused = "session consumer selection refused; the registration is refused"
 	switch {
+	case errors.Is(err, bus.ErrMarkerUnread):
+		// The fixed mode's gate is shut on the connection: the registration's own read of the
+		// cutover marker (bus.Client.OpenMarker) failed, said the cutover is done or did not answer
+		// within the registration's budget, or the connection reconnected after that read. The
+		// next registration reads it again. It comes first because that read's own error, an
+		// absent or malformed sentinel among them, is wrapped in it, and the fresh mode's cases
+		// below would read those as the fresh mode's lost selection state.
+		line = "session consumer naming has not read the cutover marker on this connection; the registration is refused"
+		refusal = "no read of the cutover marker " + consumernames.SentinelKey + " of the selection bucket " + consumernames.SessionBucket +
+			" on this listener's NATS connection since it last connected has said the cutover left the store unconverted, so " + sessionID + " gets no consumer until one does"
 	case errors.Is(err, consumernames.ErrMalformedRecord):
 		// The key holds something other than its record, which only an operator's repair ends:
 		// name the key and the bucket, so the session's transcript says what to repair.
@@ -1062,12 +1155,6 @@ func (m *sessionDelivery) refused(sessionID string, err error) *deliveryRefusal 
 			" gets no consumer until an operator repairs that key"
 	case errors.Is(err, consumernames.ErrCutoverNotRun) || consumernames.IsSelectionStateLost(err) || errors.Is(err, consumernames.ErrNoSafeStart):
 		level, line = slog.LevelError, selectionRefused
-	case errors.Is(err, bus.ErrMarkerUnread):
-		// The fixed mode's gate: the connection has not read the cutover marker since it last
-		// connected. Its reconnect hook reads it, and the next registration is answered then.
-		line = "session consumer naming has not read the cutover marker on this connection; the registration is refused"
-		refusal = "the cutover marker " + consumernames.SentinelKey + " of the selection bucket " + consumernames.SessionBucket +
-			" has not been read on this listener's NATS connection since it connected, so " + sessionID + " gets no consumer until it is"
 	}
 	m.logger.LogEvent(level, line, slog.String("session_id", sessionID), slog.String("error", err.Error()))
 	return &deliveryRefusal{

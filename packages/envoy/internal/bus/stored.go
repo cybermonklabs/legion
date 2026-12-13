@@ -444,7 +444,8 @@ func (c *Client) watchForSend(ctx context.Context) (connWatch, error) {
 // requestConfirmedOn is request's request of msg on the connection watch follows, once that
 // connection can take it, with its wait for the reply ended by that connection's loss
 // (connWatch.bound), and when gated is set it is refused with ErrMarkerUnread, unsent, unless the
-// marker gate (GateOnMarker) admits that connection. Its error is left for request to name.
+// marker gate (GateOnMarker) admits that connection, read within ctx (markerUnreadWithin). Its
+// error is left for request to name.
 // A send nats.go refuses while the connection is down is retried there within ctx
 // (sentNothingWhileDown). On a reconnect in place, a queued responder message is returned
 // when the loss ends the wait (readyReply).
@@ -464,7 +465,7 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 	replied := false
 	defer func() { endReplies(replies, replied && lifeCurrent(life)) }()
 	if gated {
-		if err := c.markerUnreadOn(conn); err != nil {
+		if err := c.markerUnreadWithin(ctx, conn); err != nil {
 			return nil, err
 		}
 	}

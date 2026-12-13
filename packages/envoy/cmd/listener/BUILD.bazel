@@ -281,6 +281,7 @@ go_test(
         "refilling_test.go",
         "registration_budget_test.go",
         "registration_known_record_test.go",
+        "registration_leaderless_test.go",
         "registration_left_out_log_test.go",
         "registration_loss_test.go",
         "relay_socket_caller_test.go",

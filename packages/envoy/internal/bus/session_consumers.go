@@ -122,6 +122,20 @@ var ErrConsumerNotGranted = errors.New("bus: the NATS user may not manage sessio
 // and writes nothing - no interest row, no session entry.
 var ErrConsumerLimitReached = errors.New("bus: the stream holds as many consumers as its max_consumers allows")
 
+// ErrConsumerWriteUnconfirmed is wrapped, with the server's answer, by a session consumer's create
+// or update (upsert) that the hub answered 503 err_code 10008, "JetStream system temporarily
+// unavailable". That answer does not say the write was not made: every server takes the JetStream
+// API on a plain subscription (nats-server v2.15.3 server/jetstream_api.go setJetStreamExportSubs,
+// sysSubscribe of $JS.API.>, with no queue group), so a member that knows no meta leader answers
+// so at once (jsConsumerCreateRequest) while the meta leader takes the same request and may apply
+// it. A caller counts such a write as one that may have landed, as it counts one whose answer was
+// lost.
+var ErrConsumerWriteUnconfirmed = errors.New("bus: the hub answered a session consumer write that JetStream is temporarily unavailable, which leaves open whether the write was made")
+
+// clusterNotAvailable is nats-server's err_code for JSClusterNotAvailErr, the 503 "JetStream system
+// temporarily unavailable" (server/jetstream_errors_generated.go).
+const clusterNotAvailable jetstream.ErrorCode = 10008
+
 // ErrSessionConsumerNotFound is returned by a call on a session consumer the stream does not hold:
 // never created, deleted, or removed by the server after SessionConsumerInactiveThreshold.
 var ErrSessionConsumerNotFound = errors.New("bus: no session consumer")
@@ -1746,6 +1760,9 @@ func (s *SessionConsumers) upsert(ctx context.Context, name string, config jetst
 	// the cause rather than report a consumer it could not create.
 	if errors.Is(refused, jetstream.ErrMaximumConsumersLimit) {
 		return nil, fmt.Errorf("%w: %s session consumer %s: %w", ErrConsumerLimitReached, action, name, refused)
+	}
+	if refused.ErrorCode == clusterNotAvailable {
+		return nil, fmt.Errorf("%w: %s session consumer %s: %w", ErrConsumerWriteUnconfirmed, action, name, refused)
 	}
 	return nil, fmt.Errorf("bus: %s session consumer %s: %w", action, name, refused)
 }
