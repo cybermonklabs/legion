@@ -15,6 +15,7 @@
 - **The architecture records.**
   When a design changes a component's responsibilities or dependencies, the spec requires the update of its package's `ARCHITECTURE.md` in the same pull request.
   When it changes the component's code layout or dependencies, the spec requires the update of the front matter (`paths`, `parent`, `depends_on`) of its `.dispatch/architecture/<id>.md` note there too.
+  The root `ARCHITECTURE.md`, "Component notes", says how to write `depends_on`.
   When it changes a principle, the spec requires the update of the root `ARCHITECTURE.md`.
 
 - **A change to the daemon API** (`packages/daemon/internal/api`) needs a contract entry: the spec names it, and the plan gives it a task.
