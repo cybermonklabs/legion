@@ -14,7 +14,7 @@ var _ = declareRoute(routeDecl{
 	Handler:     (*server).putUserAgentState,
 	Successor:   successorIs(http.MethodPatch, "/me/marks/{kind}/{id}", "kind=agent", "id={session_id}"),
 	WriteClass:  scopeSession,
-	OAuthScopes: routeScopeSet{model.ScopePerson},
+	OAuthScopes: routeScopeSet{model.ScopeInbox},
 	Shape: routeShape{
 		Status: http.StatusOK, Response: userAgentState{}, Request: userAgentStateInput{},
 	},

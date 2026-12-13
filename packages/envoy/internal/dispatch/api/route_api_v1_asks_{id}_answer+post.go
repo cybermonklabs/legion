@@ -49,7 +49,7 @@ var _ = declareRoute(routeDecl{
 	Successor:   successorIs(http.MethodPut, "/asks/{id}/state"),
 	WriteClass:  scopeProject,
 	ID:          &idRoute{Kind: "ask", NotFound: apicode.NotFound},
-	OAuthScopes: routeScopeSet{model.ScopePerson},
+	OAuthScopes: routeScopeSet{model.ScopeAsks},
 	// An approve-only token reaches this route for an approval request alone: answerAsk refuses it
 	// the answer of every other ask, 403 APPROVE_ONLY_TOKEN, once the ask's kind is read
 	// (ask_transitions.go).

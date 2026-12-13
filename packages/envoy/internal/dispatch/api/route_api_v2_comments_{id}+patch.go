@@ -9,7 +9,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Method: http.MethodPatch, Pattern: "/comments/{id}", Auth: authAny, Versions: onlyV2,
 		Description: "Edit a comment's body: its author alone (403 " +
 			"NOT_AUTHOR). A session names itself in actor where its credential proves none; a person's own " +
-			"credential - a browser cookie, or a personal token holding the person scope - is that person and names " +
+			"credential - a browser cookie, or a personal token holding the comments scope - is that person and names " +
 			"nothing. The body it replaces is kept and GET /api/v2/comments/{id}/corrections reads it. The dashboard " +
 			"editor also sends blocks (from in UTF-16 code units into the new body) and base_revision, " +
 			"the revision GET /api/v2/comments/{id}?include=blocks gave, so each block keeps its id; without them the " +

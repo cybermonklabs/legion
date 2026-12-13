@@ -139,10 +139,10 @@ func TestListProjectDefaultAssigneesOrdersByProjectKey(t *testing.T) {
 	}
 }
 
-// Both routes need the person scope: a project's default names a person, so a credential the
+// Both routes need people: a project's default names a person, so a credential the
 // deployment configured rather than a person is turned away, and a person's own token sets and
 // reads the default as their browser does.
-func TestProjectDefaultAssigneeRoutesNeedThePersonScope(t *testing.T) {
+func TestProjectDefaultAssigneeRoutesNeedThePeopleScope(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	createDefaultAssigneeProject(t, handler, "CORE", "Core")
@@ -157,7 +157,7 @@ func TestProjectDefaultAssigneeRoutesNeedThePersonScope(t *testing.T) {
 		t.Fatalf("the shared token sets a default: status=%d body=%s, want 403 %s", put.Code, put.Body.String(), apicode.OAuthScopeRequired.V1Name())
 	}
 
-	token := personalTokenHolding(t, database, model.ScopePerson)
+	token := personalTokenHolding(t, database, model.ScopePeople)
 	if own := agentRequest(t, handler, http.MethodPut, "/api/v1/projects/CORE/default-assignee",
 		map[string]any{"assignee": "bob"}, token); own.Code != http.StatusOK {
 		t.Fatalf("a person's own token sets a default: status=%d body=%s", own.Code, own.Body.String())

@@ -24,7 +24,7 @@ import (
 )
 
 // The issue detail carries the open asks themselves, not a count: agents read them from here
-// because the inbox needs the person scope, which an agent's credential does not hold.
+// because the inbox needs the inbox scope, which an agent's credential does not hold.
 func TestIssueDetailCarriesOpenAsks(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

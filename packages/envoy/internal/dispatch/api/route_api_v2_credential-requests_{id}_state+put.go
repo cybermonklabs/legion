@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -45,7 +46,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"request for a secret tagged with a project whatever the broker kept, and for any other unless it keeps " +
 			"an answer from within the hour that showed the caller each project the request's session names or whose " +
 			"issue its reason names. Deciding " +
-			"needs the person and approve scopes, dismissing the person scope; a credential scoped to one project is " +
+			"needs the approve scope, dismissing the inbox scope; a credential scoped to one project is " +
 			"refused. An approve-only token (the secrets broker's proxy for a person's approvals) may decide, and " +
 			"may dismiss nothing: state dismissed is 403 APPROVE_ONLY_TOKEN. " + brokerRelayText + ".",
 		Handler:  s.putCredentialRequestStateV2,
@@ -59,11 +60,10 @@ var _ = declareRow(func(s *server) routeRow {
 			Also:     []routeAnswer{{Status: http.StatusOK, Body: wire.DismissResponse{}}},
 			Refusals: brokerRefusalAnswers(brokerDecisionCall, brokerDismissalCall, brokerLookupCall.without(apicode.NoSuchCode)),
 		},
-		OAuthScopes: v2PersonScope,
 		Authorities: []authorityRule{
-			{Where: authorityWhere{In: partBody, Name: "state"}, Value: "approved", Scopes: v2SettlesScope},
-			{Where: authorityWhere{In: partBody, Name: "state"}, Value: "denied", Scopes: v2SettlesScope},
-			{Where: authorityWhere{In: partBody, Name: "state"}, Value: "dismissed", Scopes: v2PersonScope},
+			{Where: authorityWhere{In: partBody, Name: "state"}, Value: "approved", Scopes: routeScopeSet{model.ScopeApprove}},
+			{Where: authorityWhere{In: partBody, Name: "state"}, Value: "denied", Scopes: routeScopeSet{model.ScopeApprove}},
+			{Where: authorityWhere{In: partBody, Name: "state"}, Value: "dismissed", Scopes: routeScopeSet{model.ScopeInbox}},
 		},
 		CreatesCredentialStates: []string{"approved", "denied"},
 		Scope:                   scopeDeployment,

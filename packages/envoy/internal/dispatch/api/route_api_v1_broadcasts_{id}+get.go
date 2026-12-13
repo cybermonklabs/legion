@@ -19,7 +19,7 @@ var _ = declareRoute(routeDecl{
 	// rewritten to the canonical spelling, as it is on every route that takes an id
 	// (canonicalizeUUIDPath).
 	ID:          &idRoute{Reason: "a broadcast id: one send to many sessions"},
-	OAuthScopes: routeScopeSet{model.ScopePerson},
+	OAuthScopes: routeScopeSet{model.ScopeMessages},
 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
 	Shape:       routeShape{Status: http.StatusOK, Response: broadcastRead{}},
 })

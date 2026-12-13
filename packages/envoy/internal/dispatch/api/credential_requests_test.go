@@ -374,7 +374,7 @@ func TestEachBrokerCallOfTheCredentialRoutesCarriesTheBrowserHeaderForTheBrowser
 	broker, rig := newCredentialRelayRig(t)
 	id := strings.Repeat("a", 64)
 	broker.bodyByRoute["POST /v1/machine-logins/lookup"] = `{"record_id":"` + id + `","state":"pending"}`
-	personal := personalTokenOwnedBy(t, rig.database, brokerTestPerson, model.ScopePerson, model.ScopeApprove)
+	personal := personalTokenOwnedBy(t, rig.database, brokerTestPerson, model.ScopeApprove)
 	caller := newBrokerCaller(t)
 	const proxyToken = "proxy-approve-token"
 	rig.broker.Says(proxyToken, approveOnlyAnswer(caller.jkt))

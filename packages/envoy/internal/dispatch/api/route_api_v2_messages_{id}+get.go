@@ -16,7 +16,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"the id names, in body order, from and " +
 			"to UTF-16 code units into its stored body, ref absent for a direct message's block; a message owed a block " +
 			"index answers indexed false and no blocks. An issue thread is read by any caller. A direct (issue-less) " +
-			"thread is read whole by a credential holding the person scope, since the conversation is that person's own; " +
+			"thread is read whole by a credential holding the messages scope, since the conversation is that person's own; " +
 			"every other credential names its session in session= and reads only one whose root targets that session or " +
 			"that it replied in (400 SESSION_REQUIRED, 403 THREAD_FORBIDDEN), a guard against reading another session's " +
 			"conversation by mistake, not an authorization boundary. An id written short - 8 characters or more of the " +

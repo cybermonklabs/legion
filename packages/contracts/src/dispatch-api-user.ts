@@ -54,20 +54,21 @@ export interface AuthenticatedUser {
  *  older than the field leaves it out for every credential, and refuses a job's token outright.
  *
  *  `scopes` is the OAuth scopes the caller's own credential holds, which decide the routes it may
- *  call and whether it may make work P0 or create an issue, as `DISPATCH_SCOPES` says. All of them
- *  for a person at a browser, the set its row names for a personal token, `["person"]` for a
- *  broker-issued token acting for its person, and the approved set, sorted, for a Dispatch
- *  sign-in's token. Readers retain `issue-create` before sign-in and token APIs can grant it.
+ *  call and whether it may make work P0 or create an issue, as `DISPATCH_SCOPES` says: the ten
+ *  resource scopes, `approve`, `p0` and `issue-create` for a person at a browser, the set its row
+ *  names for a personal token, the ten resource scopes and `issue-create` for a broker-issued
+ *  token acting for its person, and the scopes its person approved for a Dispatch sign-in's
+ *  token. A personal token minted with no scopes holds what its maker holds of the ten resource
+ *  scopes, `approve` and `issue-create`, and never `p0`.
  *  The shared token, a verified service token and every other broker-issued token hold `[]`.
  *  A read-only credential, a broker's or a person's, is answered
- *  `read` after the scopes it holds
+ *  `read` after the scopes it holds, never beside `approve`, `p0` or `issue-create`
  *  (`DISPATCH_TOKEN_SCOPES`), and `cut` names the past time it reads at, null for none and for
  *  every credential that writes. A Dispatch older than read-only tokens names neither. A Legion
- *  daemon's own broker token answers `["legion-status"]`: where Dispatch runs with
- *  `DISPATCH_LEGION_STATUS_SCOPE` on, that scope or `person` lets a credential write a Legion
- *  issue's status, take its `legion` label off, and move it out from under every labelled issue.
- *  The kind stays `agent` for a personal token holding `person`, because the kind names the
- *  credential and not the act; the person it acts for is `owner`.
+ *  daemon's own broker token answers `["legion-status"]`, the scope that proves it for its step
+ *  records, its plans and its role-holder publications.
+ *  The kind stays `agent` for a personal token, because the kind names the credential and not
+ *  the act; the person it acts for is `owner`.
  *
  *  `origins`, on both forms, is the server's origins as `GET /auth/whoami` names them (the
  *  canonical origin, the served addresses, the former addresses), absent where neither list is

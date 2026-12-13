@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"golang.org/x/text/language"
 	"golang.org/x/text/message"
 )
@@ -56,19 +55,17 @@ const (
 	//   - The rows whose path names a session — the `agents/{session_id}` writes and
 	//     `PUT /api/v1/me/agents/{session_id}/state` — are held to it by withinSessionScope,
 	//     which refuses a credential that proved another session (project_scope.go). Only a
-	//     broker-issued token proves one; `POST /api/v1/agents/{session_id}/messages` and
-	//     `POST /api/v2/agents/{session_id}/messages`, the stream publish and the `me` state row
-	//     need the `person` scope besides, since a person writing to a session is writing to
-	//     someone else's conversation by design, and that scope is what lets their own
-	//     credential past the session check (withinSessionScope).
+	//     broker-issued token proves one. The conversation writes declare messages and the
+	//     `me` state row inbox, so their callers may address another session by design.
+	//     withinSessionScope exempts those already-scoped routes from the session check.
 	//   - `POST /api/v1/messages/{id}/deliveries/{attempt}/accept` and
 	//     `POST /api/v1/messages/{id}/reply`, and their /api/v2 routes
 	//     `PUT /api/v2/messages/{id}/deliveries/{attempt}/state` and
 	//     `POST /api/v2/messages/{id}/replies`, take the session from the caller's own credential
 	//     or `actor` and refuse an attempt that is not that session's, `403 ACCEPT_FORBIDDEN`
 	//     and `403 REPLY_FORBIDDEN`.
-	//   - The `me` token rows name no session at all: they are the calling person's, read and
-	//     written by a credential holding the `person` scope and keyed on that person.
+	//   - The `me` token rows name no session at all: the credentials scope opens the read,
+	//     approve opens the writes, and each is keyed on the calling person.
 	//   - `POST /api/v1/search-records/{id}/opened-hits` and its /api/v2 path name a search,
 	//     which may span every project and whose record names none, and refuse a search whose
 	//     record names another caller than the one reporting the hit, `403 SEARCH_RECORD_NOT_YOURS`
@@ -195,14 +192,6 @@ func undecidedIDRoutes(routes []apiRoute) []string {
 // caller may reach.
 type routeScopeSet []string
 
-// v2PersonScope and v2SettlesScope are the OAuth scope sets /api/v2 row files share: person for
-// routes acting as the caller's person, and person plus approve for routes that settle what a
-// person settles.
-var (
-	v2PersonScope  = routeScopeSet{model.ScopePerson}
-	v2SettlesScope = routeScopeSet{model.ScopePerson, model.ScopeApprove}
-)
-
 // routeDecl is one route as the file that declares it states it. Every route of this package is a
 // file of its own, route_<path>+<method>.go (internal/dispatch/routefile says how a pattern is
 // written into the name, and TestEachRouteIsDeclaredInTheFileItsNameNames holds each file to it),
@@ -268,33 +257,21 @@ type routeDecl struct {
 	// OAuthScopes is the set the route needs of the credential that calls it, which
 	// gateRouteScopes enforces; GET /api/v1 and `envoy-dispatch routes` list it.
 	//
-	// The routes that name any are the routes Dispatch refused every bearer token on until
-	// INFRA-1017, and two scopes decide them now: `person`, "this credential acts as its
-	// person", which every one of them needs, and `approve`, the right to settle what a person
-	// settles, which the routes that decide a credential, a sign-in, a review, a decision's
-	// Keep or a token need as well. A person's browser holds both and `p0` besides, which no
-	// route needs: a write that makes work P0 needs it, and the write itself checks it, since a
-	// route's declaration names a route and not what a request writes. Such a write names a
-	// priority of 0 on an issue whose own priority is not 0 (refuseP0WithoutScope or decidePatchP0),
-	// moves an issue under another parent or clears its own priority so that it, or an issue under
-	// it that takes its priority from it, goes to P0 (decidePatchP0), or files a new issue with
-	// no priority under a parent that reads P0 from a session that is not that parent's architect
-	// (refuseNewChildP0WithoutScope). Their personal tokens hold the set each token's row
-	// names. A broker-issued token that acts for its person holds `person` alone
-	// (brokerTokenActor), except three: an approve-only token, which holds `person` and `approve`
-	// and may call the routes of the approve list and caller-introspection routes; a confirmed
-	// box sign-in's token, which holds `person` and `approve` (brokerSignInApproveScopes) and is
-	// refused 403 BROWSER_SIGN_IN_REQUIRED on the routes that create or approve a credential
-	// (CreatesCredential, refuseLimitedToken); and a Dispatch sign-in's token, which holds the ones
-	// of `person` and `p0` its person approved; no other broker-issued token holds `p0`. The
-	// shared token, a pod's service-account token, a project-scoped session's token and a
-	// broker-issued token that names a service and no person hold none of them.
+	// Each resource route requires its resource scope; routes that settle credentials,
+	// sign-ins, reviews, decisions or tokens require approve alone. Handler and value checks
+	// require scopes only for the operation they protect, so a route with an unscoped arm
+	// declares no whole-route scope.
 	//
-	// The scope `read` a read-only token holds is never one of these: a scope here is one the
-	// caller must hold, and no person holds that one. The limited-token gate (refuseLimitedToken)
-	// admits a read-only credential on the GET routes classed as reads (Read) and on
-	// caller-introspection routes. The scope `results` is not an OAuthScopes value either: the
-	// same gate admits a results token on routes that state ResultsScope or CallerIntrospection.
+	// Credential identity is independent of these grants. A browser holds the resource
+	// scopes, approve, p0 and issue-create. A personal token holds its stored grants, and a
+	// broker token its kind's fixed or consented grants (brokerTokenActor). The shared token,
+	// service-account tokens and project-scoped sessions hold no resource scope or approve.
+	// Independent p0 and issue-create checks stay inside the writes that need them.
+	//
+	// The read-only marker is never a route requirement: the limited-token gate
+	// (refuseLimitedToken) admits read-only credentials on read-only GET routes and
+	// caller-introspection routes. ResultsScope separately admits the broker's results-only
+	// credential; a resource results grant alone does not set that mark.
 	//
 	// A route that takes an id written short needs no scope of its own for it: the prefix layer
 	// (resolveIDPrefixes, ID) runs inside this gate - register wraps the gate around it, so a
@@ -323,16 +300,12 @@ type routeDecl struct {
 	// table.
 	Read readEntry
 
-	// ResultsScope is a route a results token may call: a token the secrets broker minted from a
-	// result entry for one CI run, which holds the scope results alone and names a person, one
-	// project and the run (model.Credential.ResultsOnly). Every route that states neither
-	// ResultsScope nor CallerIntrospection, and GET /ws/live beside them, answers such a token
-	// 403 RESULTS_ONLY_TOKEN before anything else the route does (refuseLimitedToken), so a
-	// route added later stays closed to it until its declaration admits it. It is no value of
-	// OAuthScopes: a scope there is one the caller must hold, and no person holds results, so
-	// ResultsScope says what a credential that holds results alone may still call rather than
-	// what a route requires; for the same reason the route index (GET /api/v1), the OpenAPI
-	// document and the reference generated from it do not carry it.
+	// ResultsScope admits the broker's results-only credential for one CI run
+	// (model.Credential.ResultsOnly). Every route that states neither ResultsScope nor
+	// CallerIntrospection, and GET /ws/live, refuses it 403 RESULTS_ONLY_TOKEN before any
+	// handler work. This is a limited-token class, not a resource-scope requirement:
+	// a person's results grant permits the handler's retraction override but sets no
+	// ResultsOnly mark.
 	ResultsScope bool
 
 	// CreatesCredential marks a route that a box sign-in with approve cannot call
@@ -341,8 +314,8 @@ type routeDecl struct {
 
 	// ApproveOnly is a route an approve-only token may call: the token the secrets broker mints
 	// for a person's approve grant, binds to its own pod's key and spends through its proxy, never
-	// released (model.Credential.ApproveOnly). It acts as its person with the scopes person and
-	// approve (brokerApproveOnlyScopes). Every route that states neither ApproveOnly nor
+	// released (model.Credential.ApproveOnly). Its resource scopes, approve and issue-create
+	// (brokerApproveOnlyScopes) do not bypass that mark. Every route that states neither ApproveOnly nor
 	// CallerIntrospection, and GET /ws/live beside them, answers it 403 APPROVE_ONLY_TOKEN
 	// before anything else the route does (refuseLimitedToken), so a route added later stays
 	// closed to it until its declaration admits it.
@@ -533,7 +506,7 @@ type routeIndexEntry struct {
 }
 
 // routeIndexDocs names the agent-facing guide for the routes below.
-const routeIndexDocs = "skills/dispatch/SKILL.md"
+const routeIndexDocs = "skills/using-dispatch/SKILL.md"
 
 func searchRefusalDescription() string {
 	return fmt.Sprintf("Each keyword and meaning statement has a %s time limit. ", searchStatementBound) +
@@ -541,7 +514,8 @@ func searchRefusalDescription() string {
 		"Otherwise a statement timeout returns 503 SEARCH_TIMEOUT: the search did not finish, so its result is unknown, and it is not an empty result; a narrower query may finish inside the bound. " +
 		fmt.Sprintf("A search that finds every meaning slot held waits up to %s for one; if none comes free it searches by keywords alone and returns hits with degraded=%s, as when no query embedding came back, ", meaningSlotWait, contracts.SearchDegradedEmbedderUnavailable) +
 		fmt.Sprintf("or 503 SEARCH_BUSY with Retry-After: %d where that keyword search found nothing, since its meaning half never ran and its result is unknown. ", searchBusyRetryAfterSeconds) +
-		"A search of the present asked while the search table is still filling with the items written before it existed, while the fill's record of its progress is missing, or while the table's search indexes are still being built after a deploy, returns 503 SEARCH_ITEMS_NOT_FILLED; try again in a few minutes. The index build took 18 to 20 minutes at production's size, so after a first rollout expect that refusal for up to about 30 minutes. " +
+		"A search of the present asked while the search table is still filling with the items written before it existed, or while the fill's record of its progress is missing, returns 503 SEARCH_ITEMS_NOT_FILLED; try again in a few minutes. " +
+		fmt.Sprintf("While the table's search indexes are still being built after a deploy, which can take over an hour at production's size, a search of the present answers from the indexes that are built and returns its hits with degraded=%s, unless its meaning half already marked them: its keywords may then miss the items of a kind whose index is not built yet, the title list, the exact count or the ranking across kinds. ", contracts.SearchDegradedIndexesBuilding) +
 		"A q Postgres's query parser cannot hold, more than about 30 dashes before one word, returns 400 INVALID_QUERY."
 }
 
@@ -676,7 +650,14 @@ func (s *server) routes() []apiRoute {
 			routes = append(routes, testHookRoutes(s, declaration)...)
 		}
 	}
+	// computations are the rows of kind kindComputation, by method and version-free pattern, as a
+	// route file's successor names its /api/v2 route: each stores nothing, and neither does a
+	// /api/v1 route file that one of them answers for.
+	computations := map[string]bool{}
 	for _, row := range s.routeRows() {
+		if row.Kind == kindComputation {
+			computations[row.Method+" "+row.Pattern] = true
+		}
 		routes = append(routes, mountRow(row)...)
 	}
 	// What each route's read class says of as_of (asOfDescription), on every route whose query the
@@ -687,6 +668,8 @@ func (s *server) routes() []apiRoute {
 	// index, the OpenAPI document and each client generated from it carry it, and the
 	// declarations keep their own text: each route is this table's copy.
 	for index, route := range routes {
+		routes[index].storesNothing = route.Kind == kindComputation ||
+			(!route.columns && computations[route.Successor.Method+" "+route.Successor.Pattern])
 		if !route.decoded() {
 			routes[index].Description += asOfDescription(route.Method+" "+route.Pattern, route.Read)
 		}

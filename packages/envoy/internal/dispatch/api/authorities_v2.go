@@ -18,8 +18,8 @@ package api
 //
 // A check that depends on the data stays in the handler, and the row's description names it
 // (dispatch://INFRA-2946/artifact/decisions-md, "The authority of each state, field and query
-// value is in the table"): the `approve` scope of an answer to an approval ask (recordAnswer),
-// the author-or-person rule of an ask's reword (rewordAsk), and the holder's `force` of a claim.
+// value is in the table"): the approve scope of an answer to an approval ask (recordAnswer),
+// the author-or-asks rule of a reword (rewordAsk), and the claims scope of a forced claim.
 //
 // A write to the rows of one session the path names, on a row that declares no OAuth scopes, is
 // held to that session by withinSessionScope (the row's SessionPath); a row that declares any

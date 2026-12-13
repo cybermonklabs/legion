@@ -266,7 +266,7 @@ func TestAgentsIncludeGroupedOpenAskCountsAndLastActivity(t *testing.T) {
 }
 
 // A bearer session needs to see who advertises which delivery modes before it targets a
-// message; the issue-less POST /agents/{session}/messages needs the person scope, which the
+// message; the issue-less POST /agents/{session}/messages needs the messages scope, which the
 // deployment's shared token does not hold.
 func TestAgentsListsCapabilitiesForBearerCallers(t *testing.T) {
 	t.Parallel()

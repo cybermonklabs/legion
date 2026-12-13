@@ -4,12 +4,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/broadcasts", Auth: authAny, Versions: onlyV2,
-		Description: "Send one message to many sessions, which needs the person scope: one " +
+		Description: "Send one message to many sessions, which needs the messages scope: one " +
 			"targeted message per recipient under a shared broadcast, answered 201 once it is committed while each " +
 			"recipient's delivery runs behind the answer. A selected session the Envoy listener knows and that is not " +
 			"running is a recipient like any other, its copy stored for it; one " +
@@ -23,7 +24,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Resource: "broadcasts", Kind: kindCollection, Key: "{id}",
 		Body:        requestBody{Kind: bodyJSON, Type: createBroadcastV2Input{}},
 		Shape:       routeShape{Status: http.StatusCreated, Response: broadcastCreated{}},
-		OAuthScopes: v2PersonScope,
+		OAuthScopes: routeScopeSet{model.ScopeMessages},
 		Scope:       scopeDeployment,
 		Replay:      replayRecovered(s, s.replayBroadcast),
 		Refusals: []apicode.Refusal{

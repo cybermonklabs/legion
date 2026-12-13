@@ -1114,26 +1114,40 @@ export function xhrUpload(
   };
 }
 
-/** `response` with its body watched: `arrived` runs as each piece of it does, for a reader that
- *  bounds the silence between them (`exchange`'s idle deadline) rather than the download. A
- *  response with no body - a 204, a 304 - is handed back as it is: Chromium and WebKit give one
- *  an empty stream all the same, and refuse a new 204 Response built around it. */
-function watchBody(response: Response, arrived: () => void): Response {
+/** Watches body progress for `exchange`. With `quiet`, each pending pull owns the clock and
+ *  releases it when it settles or is cancelled (`response`); otherwise each piece restarts the
+ *  exchange's clock. Null bodies and null-body statuses pass through: Chromium and WebKit can
+ *  expose an empty stream for a 204, but refuse a new 204 Response built around it. */
+function watchBody(response: Response, arrived: () => void, quiet?: () => void): Response {
   const body = response.body;
   if (body === null || NULL_BODY_STATUSES.has(response.status)) return response;
   const pieces = body.getReader();
-  const watched = new ReadableStream<Uint8Array>({
-    async pull(toReader) {
-      const piece = await pieces.read();
-      if (piece.done) {
-        toReader.close();
-        return;
-      }
-      arrived();
-      toReader.enqueue(piece.value);
+  let cancelled = false;
+  const watched = new ReadableStream<Uint8Array>(
+    {
+      async pull(toReader) {
+        if (quiet !== undefined) arrived();
+        try {
+          const piece = await pieces.read();
+          if (cancelled) return;
+          if (piece.done) {
+            toReader.close();
+            return;
+          }
+          if (quiet === undefined) arrived();
+          toReader.enqueue(piece.value);
+        } finally {
+          quiet?.();
+        }
+      },
+      cancel(reason) {
+        cancelled = true;
+        quiet?.();
+        return pieces.cancel(reason);
+      },
     },
-    cancel: (reason) => pieces.cancel(reason),
-  });
+    quiet === undefined ? undefined : { highWaterMark: 0 }
+  );
   return new Response(watched, {
     headers: response.headers,
     status: response.status,
@@ -1154,17 +1168,19 @@ export class DispatchApiClient {
   /** One request to Dispatch, answered with what `read` makes of its response. It is held to a
    *  deadline on Dispatch's silence - `deadlineMs`, or `REQUEST_DEADLINE_MS` for a GET that names
    *  none, and none for any other method that names none - that starts over as the request's body
-   *  goes up (an upload's), as the response's headers arrive and as each piece of its body does,
-   *  `read` included: a transfer that keeps moving goes on however slowly, either way, and one
-   *  that stops fails as headers that never come do. A caller's `init.signal` still aborts the
-   *  request, as itself. */
+   *  goes up (an upload's) and as the response's headers arrive. For a body this method reads -
+   *  `read`'s, and a refusal's reason - it starts over as each piece arrives too: a transfer that
+   *  keeps moving goes on however slowly, and one that stops fails as headers that never come do.
+   *  A body the caller reads (`bodyRead` "caller") owns the clock as `response` says. A caller's
+   *  `init.signal` still aborts the request, as itself. */
   private async exchange<T>(
     path: string,
     init: RequestInit,
     deadlineMs: number | null | undefined,
     read: (response: Response) => Promise<T>,
     timing?: BrowserRequestTiming,
-    uploaded?: (loaded: number, total: number) => void
+    uploaded?: (loaded: number, total: number) => void,
+    bodyRead: "exchange" | "caller" = "exchange"
   ): Promise<T> {
     const limit =
       deadlineMs !== undefined
@@ -1191,15 +1207,25 @@ export class DispatchApiClient {
     const deadline = new AbortController();
     let timer = setTimeout(() => deadline.abort(), limit);
     const caller = init.signal ?? undefined;
+    const quiet = () => clearTimeout(timer);
     const arrived = () => {
-      clearTimeout(timer);
-      timer = setTimeout(() => deadline.abort(), limit);
+      quiet();
+      if (!deadline.signal.aborted && caller?.aborted !== true) {
+        timer = setTimeout(() => deadline.abort(), limit);
+      }
     };
     try {
       const signal =
         caller === undefined ? deadline.signal : AbortSignal.any([caller, deadline.signal]);
       return await readAnswer(
-        await this.answered(path, { ...init, signal }, arrived, timing, uploaded)
+        await this.answered(
+          path,
+          { ...init, signal },
+          arrived,
+          timing,
+          uploaded,
+          bodyRead === "caller" ? quiet : undefined
+        )
       );
     } catch (error) {
       timing?.failed();
@@ -1212,18 +1238,19 @@ export class DispatchApiClient {
       }
       throw error;
     } finally {
-      clearTimeout(timer);
+      quiet();
     }
   }
 
   /** Dispatch's response to one request, or its refusal as an `ApiError`; a connection that
    *  failed is a `NetworkError`, and says Dispatch cannot be reached on its route - its method
    *  and path (`unreachable`). `arrived`, for a request held to a deadline, runs as the request's
-   *  body goes up (an upload's), as the response's headers arrive and as each piece of its body
-   *  does, the body of a refusal included; `uploaded` is told how much of an upload's body has gone
-   *  up. Any answer of Dispatch's own - one below 500, which no gateway gives for a Dispatch that
-   *  is down - says it can be reached on that route (`reachable`), which matters only once it
-   *  could not be.
+   *  body goes up (an upload's), as the response's headers arrive and as each piece arrives of a
+   *  body `exchange` reads, a refusal's included; with `quiet`, a successful body is the caller's
+   *  to read, and `response` says how its clock runs. `uploaded` is told how much of an upload's
+   *  body has gone up. Any answer of Dispatch's own - one below 500, which no gateway gives for a
+   *  Dispatch that is down - says it can be reached on that route (`reachable`), which matters
+   *  only once it could not be.
    *
    *  A no-route answer is sent again after each of `NO_ROUTE_RETRY_DELAYS_MS`, with the same
    *  `init`, so the same body: while a release rolls out, the next attempt may reach the build
@@ -1236,7 +1263,8 @@ export class DispatchApiClient {
     init: RequestInit,
     arrived?: () => void,
     timing?: BrowserRequestTiming,
-    uploaded?: (loaded: number, total: number) => void
+    uploaded?: (loaded: number, total: number) => void,
+    quiet?: () => void
   ): Promise<Response> {
     // Every read and write of the page funnels through here, so this one line asks Dispatch for
     // the display tree of every stored text it answers with (`Dispatch-Trees`); no other client
@@ -1276,7 +1304,8 @@ export class DispatchApiClient {
       timing?.received(answer);
       if (answer.status < 500) reachable("answer", routeOf(init.method, path));
       arrived?.();
-      const response = arrived === undefined ? answer : watchBody(answer, arrived);
+      const response =
+        arrived === undefined ? answer : watchBody(answer, arrived, answer.ok ? quiet : undefined);
       if (!response.ok) throw await errorFrom(response);
       return response;
     };
@@ -1287,14 +1316,25 @@ export class DispatchApiClient {
     });
   }
 
-  /** The response itself, for a caller that reads its body: the deadline holds until the
-   *  response arrives, and the caller reads the body on its own time. */
+  /** The response itself, read on the caller's own time: no body timer runs until a read waits
+   *  for Dispatch, and each pending read gets the full idle deadline. Pauses between reads are
+   *  unbounded. EOF, cancellation and stream errors release the clock; a body deadline aborts
+   *  with the transport's AbortError, not exchange's RequestTimeoutError. A null deadline leaves
+   *  the response and the caller's signal alone, including artifact downloads. */
   private response(
     path: string,
     init: RequestInit = {},
     deadlineMs?: number | null
   ): Promise<Response> {
-    return this.exchange(path, init, deadlineMs, async (response) => response);
+    return this.exchange(
+      path,
+      init,
+      deadlineMs,
+      async (response) => response,
+      undefined,
+      undefined,
+      "caller"
+    );
   }
 
   private json<T>(path: string, init: RequestInit = {}, deadlineMs?: number | null): Promise<T> {
@@ -1460,14 +1500,14 @@ export class DispatchApiClient {
   }
 
   /** Every project with the person it defaults to: each one names somebody, so none is left out.
-   *  Needs the `person` scope. */
+   *  Needs the `people` scope. */
   listProjectDefaultAssignees() {
     return this.read("/api/v1/settings/project-default-assignees", {});
   }
 
   /** Moves the person a project's unowned work lands on, and the person a question on an issue
    *  nobody holds reaches. A project always names somebody: an assignee that is absent, null or
-   *  blank is refused `400 INVALID_PROJECT`, so nothing clears a default. Needs the `person`
+   *  blank is refused `400 INVALID_PROJECT`, so nothing clears a default. Needs the `people`
    *  scope, and a login nobody has signed in as is refused `400 ASSIGNEE_NOT_ALLOWED`. */
   putProjectDefaultAssignee(
     project: string,
@@ -1481,7 +1521,7 @@ export class DispatchApiClient {
    *  above it names one, `owner/name`. `{ repo: null }` clears it. The server stores the name in
    *  lower case with no `.git`, and its answer holds the stored value. A name GitHub could hold no
    *  repository at is refused `400 INVALID_PROJECT`. The write belongs to the deployment: it needs
-   *  no `person` scope, and a credential of one project is refused. */
+   *  no scope, and a credential of one project is refused. */
   putProjectDefaultRepository(
     project: string,
     input: Body<"/api/v1/projects/{key}/default-repository", "put">,
@@ -1752,7 +1792,7 @@ export class DispatchApiClient {
   }
 
   /** `PUT /api/v1/me/asks/{id}/snooze`: fold this inbox row away for the caller until
-   *  `snoozedUntil` (RFC3339). Needs the `person` scope, like the inbox itself. */
+   *  `snoozedUntil` (RFC3339). Needs the `inbox` scope, like the inbox itself. */
   async snoozeAsk(id: string, snoozedUntil: string, bounds: WriteBounds) {
     return this.send(askSnoozeRequest(id, snoozedUntil), bounds);
   }
@@ -1766,7 +1806,7 @@ export class DispatchApiClient {
   /** `PUT /api/v1/asks/{id}/asked-of`: hand an open ask to `askedOf`, the email of somebody who
    *  has signed in, so the ask waits on them wherever its issue goes and their Inbox lists it.
    *  Naming the assignee of the ask's own issue empties the stored field, which hands the ask
-   *  back to whoever holds that issue. Needs the `person` scope: handing a question on is one
+   *  back to whoever holds that issue. Needs the `asks` scope: handing a question on is one
    *  person asking another. */
   handAskTo(id: string, askedOf: string, bounds: WriteBounds) {
     return this.send(askHandOnRequest(id, askedOf), bounds);
@@ -1846,7 +1886,7 @@ export class DispatchApiClient {
   }
 
   /** `POST /api/v1/asks/{id}/decline`: close an open question with no answer, keeping the
-   *  person's note. Needs the `person` scope, as the answer route does; an approval request is
+   *  person's note. Needs the `asks` scope, as the answer route does; an approval request is
    *  refused `409 ASK_NOT_DECLINABLE`. */
   declineAsk(id: string, input: DeclineAskInput, bounds: WriteBounds) {
     return this.send(declineAskRequest(id, input), bounds);
@@ -1858,7 +1898,7 @@ export class DispatchApiClient {
    *  ends with the ask's quiet `ask.edited`, or with `ask.rewrite_failed` and its reason, both of
    *  which an open page follows on the live socket. One rewrite of an ask runs at a time, so a
    *  press while one runs starts none (`started: false`) and is answered with that one. Needs the
-   *  `person` scope; an approval request is refused `409 ASK_KIND_FIXED`, a closed question
+   *  `asks` scope; an approval request is refused `409 ASK_KIND_FIXED`, a closed question
    *  `409 ASK_NOT_OPEN`. The route's one success is its `202`, which `Answer` (a `200` or a
    *  `201`) does not name, so this write names what it is answered with. */
   rewriteAsk(id: string, bounds: WriteBounds): Promise<AskRewriteAnswer> {
@@ -1871,7 +1911,7 @@ export class DispatchApiClient {
    *  (`document`, its id) - read from Dispatch's record and answered at once. Words in an ask
    *  also put one side question to the session that asked it, whose answer `getDefinition` reads
    *  once it comes, within 60 s. A definition changes nothing in the record and is kept for the
-   *  caller alone. Needs the `person` scope. */
+   *  caller alone. Needs the `asks` scope. */
   defineWords(input: Body<"/api/v1/definitions", "post">, bounds: WriteBounds) {
     return this.post("/api/v1/definitions", {}, input, bounds);
   }
@@ -1887,13 +1927,13 @@ export class DispatchApiClient {
   }
 
   /** `GET /api/v1/me/answers`: the signed-in person's answers and ask replies, newest first,
-   *  one page at a time. Needs the `person` scope. */
+   *  one page at a time. Needs the `inbox` scope. */
   listMyAnswers(page: Query<"/api/v1/me/answers", "get">) {
     return this.read("/api/v1/me/answers", {}, page);
   }
 
   /** `GET /api/v1/people/{login}/nodes`: one person's page — what they wrote and what reached
-   *  them, newest first, one page at a time. Needs the `person` scope. */
+   *  them, newest first, one page at a time. Needs the `people` scope. */
   listPersonNodes(login: string, page: Query<"/api/v1/people/{login}/nodes", "get">) {
     return this.read("/api/v1/people/{login}/nodes", { login }, page);
   }
@@ -1906,7 +1946,7 @@ export class DispatchApiClient {
    *  at a time, newest dismissal first, and `cursor` reads the next page from its `next_cursor`,
    *  which is also what says whether another page follows, since that state's `total` is the page
    *  it answers rather than the whole pile; `limit` or `offset` there, and `cursor` anywhere else,
-   *  are refused. Needs the `person` scope. */
+   *  are refused. Needs the `inbox` scope. */
   listMyReplies(
     page: Omit<Query<"/api/v1/me/replies", "get">, "kind"> & {
       kind?: readonly InboxThreadKind[];
@@ -2245,7 +2285,7 @@ export class DispatchApiClient {
   }
 
   /** `GET /api/v1/agents/{session_id}/artifacts`: the newest 100 files and images of an agent's
-   *  conversation, newest first, each with its versions. It needs the `person` scope, as the
+   *  conversation, newest first, each with its versions. It needs the `messages` scope, as the
    *  conversation it belongs to does. */
   listAgentArtifacts(sessionId: string) {
     return this.read("/api/v1/agents/{session_id}/artifacts", { session_id: sessionId });

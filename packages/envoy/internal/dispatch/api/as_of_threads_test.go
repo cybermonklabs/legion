@@ -1375,7 +1375,7 @@ func turnsAre(turns map[string]string, want string) bool {
 }
 
 // TestADirectThreadAtACutIsReadByTheSessionRuleThen: a direct (issue-less) conversation is read by
-// a credential without the person scope as a session that names itself in ?session=, and only
+// a credential without the messages scope as a session that names itself in ?session=, and only
 // where that session is in it: the root targets it, or it wrote a reply (readableMessageThread).
 // At a cut the rule reads the conversation as it stood then. A session whose reply came after
 // the cut is refused 403 THREAD_FORBIDDEN at the cut and reads the thread now; a conversation

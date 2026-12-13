@@ -317,7 +317,7 @@ func TestMyRepliesListsDocumentAndMessageThreads(t *testing.T) {
 		t.Fatalf("the shared token's reply page: status=%d body=%s, want 403 %s", bearer.Code, bearer.Body.String(), apicode.OAuthScopeRequired.V1Name())
 	}
 	own := agentRequest(t, handler, http.MethodGet, "/api/v1/me/replies", nil,
-		personalTokenHolding(t, database, model.ScopePerson))
+		personalTokenHolding(t, database, model.ScopeInbox))
 	if own.Code != http.StatusOK {
 		t.Fatalf("Alice's own token reading her reply page: status=%d body=%s", own.Code, own.Body.String())
 	}

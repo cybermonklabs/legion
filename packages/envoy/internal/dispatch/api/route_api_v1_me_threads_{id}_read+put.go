@@ -15,6 +15,6 @@ var _ = declareRoute(routeDecl{
 	Successor:   successorIs(http.MethodPatch, "/me/marks/{kind}/{id}", "kind=thread"),
 	WriteClass:  scopeSession,
 	ID:          &idRoute{Reason: "a thread id: the root of a conversation, and no read of the message it names"},
-	OAuthScopes: routeScopeSet{model.ScopePerson},
+	OAuthScopes: routeScopeSet{model.ScopeInbox},
 	Shape:       routeShape{Status: http.StatusNoContent, Request: threadReadInput{}},
 })

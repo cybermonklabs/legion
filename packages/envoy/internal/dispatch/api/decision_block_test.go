@@ -110,7 +110,7 @@ const decisionMatrixRoute = "POST /api/v1/issues/{key}/comments"
 // rewrites, the mention and the targeted message the live session replies to, the issue's own
 // spec, which is the document the review of the exempt route is written on, the open ask a
 // reply hangs under, and alice's own agent token, which is how an agent writes on the three
-// routes that require the person scope.
+// routes that require a resource scope.
 type decisionFixture struct {
 	handler  http.Handler
 	database *store.Store
@@ -230,7 +230,7 @@ type decisionWrite struct {
 // decisionWrites is the table: the eight routes of the requirement, each under the actors it
 // takes. A person writes as alice does from a browser. An agent writes as the route lets it: as
 // a session, with the deployment's shared token and its own id in actor, on the five routes that
-// take a session actor, and under its person's own agent token, which carries the person scope,
+// take a session actor, and under its person's own agent token, which carries the resource scopes,
 // on the three that require it - the comment edit, the issue-less send to a session and the
 // broadcast. The two replies have no person's form at all: both refuse a caller that is not a
 // session (403 REPLY_FORBIDDEN) before any body is read, since a reply answers a delivery

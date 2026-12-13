@@ -477,7 +477,7 @@ export async function inboxCommand(
   try {
     rows = await client.inbox("me", cut);
   } catch (error) {
-    // The inbox route needs `person`, and a credential without it is refused 403
+    // The inbox route needs `inbox`, and a credential without it is refused 403
     // OAUTH_SCOPE_REQUIRED, whose message names the scope: the code is what the caller acts
     // on, so it reaches the text.
     throw refusalWithCode(error);

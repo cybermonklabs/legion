@@ -135,9 +135,10 @@ type listUsersResponse struct {
 	Users []dispatchUser `json:"users"`
 }
 
-// listUsers returns everyone who has signed in, sorted by email: the assignee picker's options.
+// listUsers returns everyone who has signed in, sorted by email: the assignee picker's options. The
+// list belongs to no project, so every authenticated caller reads it.
 func (s *server) listUsers(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.actingPerson(w, r); !ok {
+	if !s.requireAuthenticated(w, r) {
 		return
 	}
 	users, err := s.signedInUsers(r.Context())
@@ -223,7 +224,7 @@ type whoamiAgent struct {
 	// writes.
 	Cut *string `json:"cut"`
 	// Always "agent": whoami writes this body for every credential that is not a person's
-	// browser session, the personal token holding the person scope included.
+	// browser session, a personal token that acts as its person included.
 	Kind    string   `json:"kind" enum:"agent"`
 	Owner   *string  `json:"owner"`
 	Project *string  `json:"project"`
@@ -267,10 +268,10 @@ type whoamiAgent struct {
 //
 // Every caller is told the OAuth scopes its credential holds, which is what decides the routes it
 // may call (gateRouteScopes), whether it may make an issue's priority 0 (p0), and whether it may
-// create an issue under enforcement: all of model.Scopes for a person at a browser, the set its
+// create an issue under enforcement: model.BrowserScopes for a person at a browser, the set its
 // own row names for a personal token, and none for the shared
 // token, a pod's service-account token and a broker-issued token that names a service and no
-// person. The kind stays `agent` for a personal token holding the person scope, since the kind
+// person. The kind stays `agent` for a personal token that acts as its person, since the kind
 // names the credential and not the act; the
 // person that token acts for is its `owner`, which the dispatch command reads. A read-only
 // credential is told read among its scopes (whoamiScopes) and the cut it reads at, null for

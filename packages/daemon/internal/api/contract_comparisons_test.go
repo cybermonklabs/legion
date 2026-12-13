@@ -91,6 +91,12 @@ var contractComparisonRows = []contractComparisonRow{
 	{row: "The controller registration's watched workflows", compares: []comparisonSite{
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(watchedWorkflowsContract)"),
 	}},
+	// The repository-role entry's row of shapeAnswer (contract_20261205222410_repository-role.go),
+	// which takes `repositorySkills` off the controller's registration; the Design's table predates
+	// the entry.
+	{row: "The controller registration's repository skills", compares: []comparisonSite{
+		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(repositoryRoleContract)"),
+	}},
 	{row: "A caller's recorded contract", compares: []comparisonSite{
 		comparedIn("internal/api/shaping.go", "recordedContractAtOrBelow", "n >= DaemonAPIVersion()"),
 		comparedIn("internal/api/shaping.go", "restoreContract", "n < ServingFloor"),
@@ -147,10 +153,15 @@ var contractComparisonRows = []contractComparisonRow{
 	{row: "The added-key threshold", compares: []comparisonSite{
 		comparedIn("internal/api/shaping.go", "lowestPluginContract", "c.PluginContract < lowest"),
 	}},
+	// VerifyBootGate's guard is the same reading on the other side of the pane user's switch: the
+	// gate it runs as that user is sent the contract the plugin must declare, and a request that
+	// names none states no contract at all (internal/daemon's bootgate.go, run by `legion
+	// worker-shim host gate`).
 	{row: "No contract", compares: []comparisonSite{
 		comparedIn("internal/api/shaping.go", "statedContract", "contract <= 0"),
 		comparedIn("internal/api/shaping.go", "recordsContract", "c.PluginContract != 0"),
 		comparedIn("internal/runtime/sandbox/probe.go", "Runtime.ProbeImage", "p.Contract < 1"),
+		comparedIn("internal/daemon/bootgate.go", "VerifyBootGate", "asked.Contract <= 0"),
 	}},
 	// readDeclaredContract is the one equality of a manifest with the gate's contract, which the
 	// pane's and the pod's lanes run on pi-legion; the claude-envoy root's row below is its call

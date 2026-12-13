@@ -71,7 +71,7 @@
     },
     "x-auth": "any",
     "x-oauth-scopes": [
-      "person"
+      "inbox"
     ],
     "x-write-scope": "session"
   }

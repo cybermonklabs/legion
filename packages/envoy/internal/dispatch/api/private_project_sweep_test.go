@@ -15,7 +15,7 @@ package api
 //     PROJECT_SCOPE.
 //
 // Each route is sent objects of its own, so a write that deletes one leaves the next route its own.
-// A route that needs the person scope answers a broker token OAUTH_SCOPE_REQUIRED before the project
+// A route that needs a resource scope answers a broker token OAUTH_SCOPE_REQUIRED before the project
 // check reads anything, for a missing object as for a held one, so the walk counts those routes and
 // holds them to one answer all the same.
 
@@ -194,7 +194,7 @@ func projectWriteRoutes() []string {
 // TestEveryProjectRouteWritesAnotherPublicProjectsObject: for every route of class scopeProject, a
 // token that names BRK gets no 403 PROJECT_SCOPE at an object that exists in the public project
 // PUB, while the same write at an object that does not exist is 403 PROJECT_SCOPE, or is refused
-// OAUTH_SCOPE_REQUIRED first where the route needs the person scope.
+// OAUTH_SCOPE_REQUIRED first where the route needs a resource scope.
 func TestEveryProjectRouteWritesAnotherPublicProjectsObject(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})

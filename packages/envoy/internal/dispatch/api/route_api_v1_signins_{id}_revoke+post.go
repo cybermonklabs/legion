@@ -16,7 +16,7 @@ var _ = declareRoute(routeDecl{
 	Successor:   successorIs(http.MethodDelete, "/me/signins/{id}"),
 	WriteClass:  scopeDeployment,
 	ID:          &idRoute{Reason: "a sign-in id at the secrets broker"},
-	OAuthScopes: routeScopeSet{model.ScopePerson, model.ScopeApprove},
+	OAuthScopes: routeScopeSet{model.ScopeApprove},
 	ApproveOnly: true,
 	Shape: routeShape{
 		// POST /v1/person-signins/{id}/revoke (cipher.Client.RevokeSignIn), which says how

@@ -478,11 +478,11 @@ func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 }
 
 // TestTheLiveSocketRefusesAReadOnlyPersonalToken: GET /ws/live under a read-only personal token,
-// holding read alone or beside person, is 403 READ_ONLY_TOKEN and no socket opens, since a socket
+// holding read alone or beside resource scopes, is 403 READ_ONLY_TOKEN and no socket opens, since a socket
 // delivers whatever its views carry and so is no read. Each token is sent through the socket's own
 // chain (liveSocketHandler) with the socket replaced by a counter, which shows the socket never
 // opens, and through the mounted server, which shows the refusal is what a client is answered.
-// The control is a personal token that writes, holding the person scope too: the same chain opens
+// The control is a personal token that writes, holding messages: the same chain opens
 // the socket for it, so the refusals are the read-only mark's and not the chain's.
 func TestTheLiveSocketRefusesAReadOnlyPersonalToken(t *testing.T) {
 	t.Parallel()
@@ -507,7 +507,7 @@ func TestTheLiveSocketRefusesAReadOnlyPersonalToken(t *testing.T) {
 		}
 	}
 
-	minted := rig.asPerson(t, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{"name": "a writer", "scopes": []string{model.ScopePerson}})
+	minted := rig.asPerson(t, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{"name": "a writer", "scopes": []string{model.ScopeMessages}})
 	if minted.Code != http.StatusCreated {
 		t.Fatalf("mint a personal token that writes: status=%d body=%s", minted.Code, minted.Body.String())
 	}
@@ -725,7 +725,7 @@ func TestAnUnresolvedBearerKeepsTheAnswerItHadBeforeTheGate(t *testing.T) {
 	if response := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/me/agent-tokens/"+revoked.ID, nil, "alice"); response.Code != http.StatusNoContent {
 		t.Fatalf("revoke agent token: status=%d body=%s", response.Code, response.Body.String())
 	}
-	revokedReader := mintPersonalToken(t, handler, "alice", "revoked-reader", []string{model.ScopeRead, model.ScopePerson})
+	revokedReader := mintPersonalToken(t, handler, "alice", "revoked-reader", []string{model.ScopeRead})
 	if response := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/me/agent-tokens/"+revokedReader.ID, nil, "alice"); response.Code != http.StatusNoContent {
 		t.Fatalf("revoke the read-only agent token: status=%d body=%s", response.Code, response.Body.String())
 	}

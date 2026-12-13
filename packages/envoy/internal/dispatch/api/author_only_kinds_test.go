@@ -130,7 +130,7 @@ func TestAPersonPageAnswersOnlyWhereThePersonHoldsANodeTheReaderMaySee(t *testin
 	if err != nil {
 		t.Fatalf("record the run alice's cookie asked: %v", err)
 	}
-	token := personalTokenOwnedBy(t, database, "alice", model.ScopePerson)
+	token := personalTokenOwnedBy(t, database, "alice", model.ScopePeople)
 	resolving := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/people/alice/nodes", nil)
 	resolving.Header.Set("Authorization", "Bearer "+token)
 	tokenActor, _, err := server.optionalActor(resolving)

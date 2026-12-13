@@ -308,7 +308,7 @@ func requireOnlyTheFiveKindsTakeAuthor(t *testing.T) {
 // interaction - is answered to its author and to nobody else, and no other kind takes author.
 //
 // Two people each read and write with a cookie of their own, and each holds a personal token with
-// the person scope; every backlink count is read as the actor the server resolves the credential
+// no resource scope; every backlink count is read as the actor the server resolves the credential
 // to (server.optionalActor). Alice's cookie writes the project nodes: a pre-mortem on the spec
 // holding one finding, a risk under it, a second lens on the spec triggered by the pre-mortem, so
 // the two make a chain, a constraint, and the requirement's constrained_by to that constraint.
@@ -354,15 +354,15 @@ func TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse(t *testing.T) {
 		return reads
 	}
 	aliceCookie, bobCookie := reader("alice's cookie", alice, ""), reader("bob's cookie", bob, "")
-	aliceToken := reader("alice's personal token", "", personalTokenOwnedBy(t, rig.database, alice, model.ScopePerson))
-	bobToken := reader("bob's personal token", "", personalTokenOwnedBy(t, rig.database, bob, model.ScopePerson))
+	aliceToken := reader("alice's personal token", "", personalTokenOwnedBy(t, rig.database, alice))
+	bobToken := reader("bob's personal token", "", personalTokenOwnedBy(t, rig.database, bob))
 	for _, resolved := range []struct {
 		reads  *credentialReads
 		person string
 	}{{aliceCookie, alice}, {aliceToken, alice}, {bobCookie, bob}, {bobToken, bob}} {
 		actor, cookie := resolved.reads.actor, resolved.reads.token == ""
 		if cookie && (actor.Kind != "user" || actor.ID != resolved.person) ||
-			!cookie && (actor.Owner == nil || *actor.Owner != resolved.person || actor.Credential == nil) {
+			!cookie && (actor.Owner == nil || *actor.Owner != resolved.person || actor.Credential == nil || !actor.Credential.ActsAsPerson) {
 			t.Fatalf("%s resolves as %+v, want a credential that proves %s", resolved.reads.name, actor, resolved.person)
 		}
 	}

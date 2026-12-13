@@ -87,7 +87,7 @@ func (s *server) lockedMessageForCorrection(
 	// The author is compared as a writer and not field by field, as the comment edit compares:
 	// a person's actor carries the credential that acted beside them (model.ActorAct).
 	if !message.Author.SameAs(actor) {
-		writeError(w, r, apicode.NotAuthor, "only the message author may "+verb+" it")
+		refuseNotTheAuthor(w, r, "message", verb, message.Author, actor)
 		return model.Message{}, time.Time{}, false
 	}
 	if message.IssueKey == nil {
@@ -113,7 +113,7 @@ func (s *server) editMessage(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	actor, ok := s.correctionActor(w, r, input.Actor)
+	actor, ok := s.correctionActor(w, r, input.Actor, model.ScopeMessages)
 	if !ok {
 		return
 	}
@@ -238,7 +238,7 @@ func (s *server) deleteMessage(w http.ResponseWriter, r *http.Request) {
 	if !s.decodeOptionalJSON(w, r, &input) {
 		return
 	}
-	actor, ok := s.correctionActor(w, r, input.Actor)
+	actor, ok := s.correctionActor(w, r, input.Actor, model.ScopeMessages)
 	if !ok {
 		return
 	}

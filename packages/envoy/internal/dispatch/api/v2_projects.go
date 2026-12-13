@@ -67,21 +67,22 @@ const projectDefaultRepositoryText = "the repository, owner/name, an issue of th
 
 // projectProvenSessionsText is what the routes that read or write a project's proven-sessions
 // setting say of it.
-const projectProvenSessionsText = "true while the project's proven-sessions setting is on, under which an " +
-	"architect's write of an issue's spec or Verification document, and a role-holder publication, pass only on a " +
-	"credential that proves the writer's session"
+const projectProvenSessionsText = "true while the project's proven-sessions setting is on, under which a " +
+	"role-holder publication, the role a recorded result stores, and a parent's architect's filing of a child " +
+	"with no priority under a P0 issue without the p0 scope each count the writer's session only on a " +
+	"credential that proves it"
 
 // projectListV2Query is GET /api/v2/projects's query.
 type projectListV2Query struct {
 	pageQuery
-	// Include default_assignee adds each project's default assignee, which needs the person scope.
+	// Include default_assignee needs people because a project default names a person.
 	Include []string `query:"include,comma" enum:"default_assignee"`
 }
 
 // projectV2 is a project as /api/v2 reads of projects answer it: model.Project's members,
 // with its default repository under the name PATCH /api/v2/projects/{key} writes it by, and its
 // default assignee where the request asks for it (include=default_assignee, or a patch that wrote
-// it), since the default names a person and only a caller holding the person scope reads it, and
+// it), since the default names a person and only a caller holding the people scope reads it, and
 // on the create's answer, which tells the creator the default the create stored as POST
 // /api/v1/projects does (createdProject). It is a type of its own
 // (dispatch://INFRA-4071/spec R3).
@@ -182,7 +183,7 @@ func (s *server) createProjectV2(w http.ResponseWriter, r *http.Request) {
 // added), each absent to leave it as it stands.
 type patchProjectV2Input struct {
 	// DefaultAssignee is the email of the person the project's unowned work lands on, which
-	// needs the person scope; null leaves it as it stands, and blank is refused, since the default
+	// needs the people scope; null leaves it as it stands, and blank is refused, since the default
 	// cannot be cleared.
 	DefaultAssignee *string `json:"default_assignee"`
 	// GatedSteps is the design-gate steps the deployment that serves the project gates, in the
@@ -195,7 +196,7 @@ type patchProjectV2Input struct {
 	DefaultRepository json.RawMessage `json:"default_repository"`
 	// ProvenSessions turns the project's proven-sessions setting on (true), as PUT
 	// /api/v1/projects/{key}/proven-sessions does, or off (false), as its DELETE does, which needs
-	// the person scope (the row's authority rule).
+	// the people scope (the row's authority rule).
 	ProvenSessions *bool        `json:"proven_sessions"`
 	Actor          *model.Actor `json:"actor"`
 }
@@ -208,7 +209,7 @@ type patchProjectV2Input struct {
 // its own rule, in one transaction, answered as the project GET /api/v2/projects lists. The
 // default assignee is the person's own call, and turning the proven-sessions setting off weakens a
 // check, so a patch naming either writes its events as the person the credential acts for
-// (actingPerson), whose person scope the authority gate has already held it to; every other patch
+// (actingPerson), whose people scope the authority gate has already held it to; every other patch
 // names the caller (requireActor). The default repository belongs to the
 // deployment, so a credential scoped to one project is refused it here, the project this path
 // names included, as the PUT's write class refuses it (scopeDeployment); the row's own class,

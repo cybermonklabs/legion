@@ -252,17 +252,7 @@ func issueCreateRowCounts(t *testing.T, database *store.Store) map[string]int64 
 	}
 }
 
-// Before the client stage, issue-create is a word a personal token may store and no token input
-// accepts. An explicit issue-create, read beside it, person and an unknown word are 400
-// TOKEN_SCOPES_INPUT at both versions' mint and edit and change no token, and both versions'
-// generated mint and edit request enums advertise exactly the accepted words. A mint naming no
-// scopes gives the caller's holdings within the writing default (the ten resources, approve and
-// issue-create, never p0), so a browser's or a full holder's token creates an issue with
-// enforcement on, while a caller lacking issue-create delegates none, and an explicit all-resource
-// set gains none. A whole-set edit omitting issue-create keeps it on a target that held it, even
-// from an editor lacking it, and adds it to no target lacking it; a partial edit stores no legacy
-// person. Each is read from the stored row as well as from the answer and the token list.
-func TestIssueCreateStaysAReaderOnlyTokenWordUntilTheClientStage(t *testing.T) {
+func TestIssueCreateIsATokenInputAndAWholeSetEditRevokesIt(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{issueCreateScope: true})
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]any{
@@ -270,65 +260,50 @@ func TestIssueCreateStaysAReaderOnlyTokenWordUntilTheClientStage(t *testing.T) {
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: %d %s", response.Code, response.Body.String())
 	}
-	// expanded is a legacy writing person grant as the expansion migration stores it.
 	expanded := slices.Concat([]string{model.PersonWord}, model.WritingExpansionScopes)
 	writingDefault := credentialResourceScopes(model.ScopeApprove, model.ScopeIssueCreate)
 	browser := browserSender(handler)
 	fullHolder := bearerSender(handler, personalTokenHolding(t, database, slices.Concat(expanded, []string{model.ScopeApprove, model.ScopeP0})...))
 	lacking := bearerSender(handler, personalTokenHolding(t, database, credentialResourceScopes(model.ScopeApprove)...))
 	serial := 0
-	// requireCreates fails unless token's create of an issue at prefix, with enforcement on, answers
-	// 201 where creates and 403 ISSUE_CREATE_SCOPE_REQUIRED otherwise.
-	requireCreates := func(t *testing.T, prefix, token string, creates bool) {
+	requireCreates := func(t *testing.T, token string, creates bool) {
 		t.Helper()
-		serial++
-		response := agentRequest(t, handler, http.MethodPost, prefix+"/issues", map[string]any{
-			"project": brokerTestProject, "title": fmt.Sprintf("Issue created by a minted or edited token %d", serial),
-			"force": true, "actor": sessionActor(),
-		}, token)
-		if creates {
-			requireTaken(t, "create an issue with the token", response, http.StatusCreated)
-			return
+		for _, prefix := range []string{"/api/v1", "/api/v2"} {
+			serial++
+			response := agentRequest(t, handler, http.MethodPost, prefix+"/issues", map[string]any{
+				"project": brokerTestProject, "title": fmt.Sprintf("Issue created by a minted or edited token %d", serial),
+				"force": true, "actor": sessionActor(),
+			}, token)
+			if creates {
+				requireTaken(t, "create an issue with the token", response, http.StatusCreated)
+			} else {
+				requireRefused(t, response, http.StatusForbidden, apicode.IssueCreateScopeRequired.V1Name())
+			}
 		}
-		requireRefused(t, response, http.StatusForbidden, apicode.IssueCreateScopeRequired.V1Name())
 	}
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
 		t.Run(prefix, func(t *testing.T) {
 			path := prefix + "/me/agent-tokens"
 			t.Run("inputs outside the accepted vocabulary", func(t *testing.T) {
 				target := personalTokenID(t, database, personalTokenHolding(t, database, expanded...))
-				edit := path + "/" + target
-				for _, attempt := range []struct {
-					name, method, path string
-					body               map[string]any
-				}{
-					{"a mint naming issue-create", http.MethodPost, path,
-						map[string]any{"name": "issue-create", "scopes": []string{model.ScopeIssueCreate}}},
-					{"a mint naming messages and issue-create", http.MethodPost, path,
-						map[string]any{"name": "messages and issue-create", "scopes": []string{model.ScopeMessages, model.ScopeIssueCreate}}},
-					{"a mint naming read and issue-create", http.MethodPost, path,
-						map[string]any{"name": "read and issue-create", "scopes": []string{model.ScopeRead, model.ScopeIssueCreate}}},
-					{"a mint naming person", http.MethodPost, path,
-						map[string]any{"name": "person", "scopes": []string{model.PersonWord}}},
-					{"a mint naming an unknown word", http.MethodPost, path,
-						map[string]any{"name": "an unknown word", "scopes": []string{"not-a-scope"}}},
-					{"an edit naming issue-create", http.MethodPatch, edit,
-						map[string]any{"scopes": []string{model.ScopeIssueCreate}}},
-					{"an edit naming every accepted word and issue-create", http.MethodPatch, edit,
-						map[string]any{"scopes": credentialResourceScopes(model.ScopeApprove, model.ScopeP0, model.ScopeIssueCreate)}},
-					{"an edit naming person", http.MethodPatch, edit,
-						map[string]any{"scopes": []string{model.PersonWord}}},
-					{"an edit naming an unknown word", http.MethodPatch, edit,
-						map[string]any{"scopes": []string{"not-a-scope"}}},
-				} {
-					t.Run(attempt.name, func(t *testing.T) {
-						listed, stored := listedTokenScopes(t, handler), storedTokenScopes(t, database, target)
-						requireRefused(t, browser(t, attempt.method, attempt.path, attempt.body), http.StatusBadRequest, apicode.TokenScopesInput.V1Name())
-						requireTokensUnchanged(t, handler, listed)
-						if after := storedTokenScopes(t, database, target); !slices.Equal(after, stored) {
-							t.Errorf("the refused call changed the stored scopes of %s from %q to %q", target, stored, after)
-						}
-					})
+				for _, method := range []string{http.MethodPost, http.MethodPatch} {
+					for _, word := range []string{model.PersonWord, "not-a-scope"} {
+						t.Run(method+" "+word, func(t *testing.T) {
+							route := path
+							body := map[string]any{"scopes": []string{word}}
+							if method == http.MethodPost {
+								body["name"] = "invalid word"
+							} else {
+								route += "/" + target
+							}
+							listed, stored := listedTokenScopes(t, handler), storedTokenScopes(t, database, target)
+							requireRefused(t, browser(t, method, route, body), http.StatusBadRequest, apicode.TokenScopesInput.V1Name())
+							requireTokensUnchanged(t, handler, listed)
+							if after := storedTokenScopes(t, database, target); !slices.Equal(after, stored) {
+								t.Errorf("the refused call changed stored scopes from %q to %q", stored, after)
+							}
+						})
+					}
 				}
 			})
 			t.Run("a mint naming no scopes", func(t *testing.T) {
@@ -345,9 +320,31 @@ func TestIssueCreateStaysAReaderOnlyTokenWordUntilTheClientStage(t *testing.T) {
 						response := mint.by(t, http.MethodPost, path, map[string]any{"name": "default " + mint.name})
 						requireTaken(t, "a mint naming no scopes", response, http.StatusCreated)
 						minted := decodeBody[agentTokenResponse](t, response)
+						if minted.Token == "" {
+							t.Fatal("the mint answered no plaintext token")
+						}
 						requireTokenScopes(t, handler, database, minted.ID, minted.Scopes, mint.want)
-						requireCreates(t, prefix, minted.Token, slices.Contains(mint.want, model.ScopeIssueCreate))
+						requireCreates(t, minted.Token, slices.Contains(mint.want, model.ScopeIssueCreate))
 					})
+				}
+			})
+			t.Run("an explicit issue-create mint", func(t *testing.T) {
+				for _, maker := range []struct {
+					name string
+					by   tokenSender
+				}{{"browser", browser}, {"holder", fullHolder}} {
+					for _, scopes := range [][]string{{model.ScopeIssueCreate}, credentialResourceScopes(model.ScopeIssueCreate)} {
+						t.Run(maker.name+" "+strings.Join(scopes, ","), func(t *testing.T) {
+							response := maker.by(t, http.MethodPost, path, map[string]any{"name": "explicit creator", "scopes": scopes})
+							requireTaken(t, "mint explicit issue-create", response, http.StatusCreated)
+							minted := decodeBody[agentTokenResponse](t, response)
+							if minted.Token == "" {
+								t.Fatal("the mint answered no plaintext token")
+							}
+							requireTokenScopes(t, handler, database, minted.ID, minted.Scopes, scopes)
+							requireCreates(t, minted.Token, true)
+						})
+					}
 				}
 			})
 			t.Run("an explicit all-resource mint", func(t *testing.T) {
@@ -365,7 +362,7 @@ func TestIssueCreateStaysAReaderOnlyTokenWordUntilTheClientStage(t *testing.T) {
 						requireTaken(t, "an explicit all-resource mint", response, http.StatusCreated)
 						minted := decodeBody[agentTokenResponse](t, response)
 						requireTokenScopes(t, handler, database, minted.ID, minted.Scopes, mint.scopes)
-						requireCreates(t, prefix, minted.Token, false)
+						requireCreates(t, minted.Token, false)
 					})
 				}
 			})
@@ -374,19 +371,26 @@ func TestIssueCreateStaysAReaderOnlyTokenWordUntilTheClientStage(t *testing.T) {
 					name                 string
 					by                   tokenSender
 					target, scopes, want []string
+					restore              bool
 				}{
-					{"by a browser omitting issue-create keeps it", browser,
-						expanded, credentialResourceScopes(model.ScopeApprove), writingDefault},
-					{"by a token lacking issue-create omitting it keeps the target's", lacking,
-						expanded, credentialResourceScopes(model.ScopeApprove), writingDefault},
+					{"by a browser omitting issue-create revokes it", browser,
+						expanded, credentialResourceScopes(model.ScopeApprove), credentialResourceScopes(model.ScopeApprove), true},
+					{"by a holder omitting issue-create revokes it", fullHolder,
+						expanded, credentialResourceScopes(model.ScopeApprove), credentialResourceScopes(model.ScopeApprove), true},
+					{"by a token lacking issue-create omitting it revokes the target's", lacking,
+						expanded, credentialResourceScopes(model.ScopeApprove), credentialResourceScopes(model.ScopeApprove), false},
 					{"by a browser to every resource and approve adds none to a target lacking it", browser,
-						credentialResourceScopes(), credentialResourceScopes(model.ScopeApprove), credentialResourceScopes(model.ScopeApprove)},
-					{"by a token holding issue-create to every resource and approve adds none to a target lacking it", fullHolder,
-						credentialResourceScopes(), credentialResourceScopes(model.ScopeApprove), credentialResourceScopes(model.ScopeApprove)},
-					{"by a browser to a partial set keeps issue-create and stores no person", browser,
-						expanded, []string{model.ScopeMessages}, []string{model.ScopeMessages, model.ScopeIssueCreate}},
-					{"by a token lacking issue-create to a partial set keeps the target's and stores no person", lacking,
-						expanded, []string{model.ScopeMessages}, []string{model.ScopeMessages, model.ScopeIssueCreate}},
+						credentialResourceScopes(), credentialResourceScopes(model.ScopeApprove), credentialResourceScopes(model.ScopeApprove), false},
+					{"by a holder to every resource and approve adds none to a target lacking it", fullHolder,
+						credentialResourceScopes(), credentialResourceScopes(model.ScopeApprove), credentialResourceScopes(model.ScopeApprove), false},
+					{"by a browser to a partial set revokes issue-create and stores no person", browser,
+						expanded, []string{model.ScopeMessages}, []string{model.ScopeMessages}, false},
+					{"by a token lacking issue-create to a partial set revokes the target's and stores no person", lacking,
+						expanded, []string{model.ScopeMessages}, []string{model.ScopeMessages}, false},
+					{"by a browser explicitly retaining issue-create", browser,
+						[]string{model.ScopeIssueCreate}, []string{model.ScopeIssueCreate}, []string{model.ScopeIssueCreate}, false},
+					{"by a holder explicitly retaining issue-create", fullHolder,
+						[]string{model.ScopeIssueCreate}, []string{model.ScopeIssueCreate}, []string{model.ScopeIssueCreate}, false},
 				} {
 					t.Run(edit.name, func(t *testing.T) {
 						token := personalTokenHolding(t, database, edit.target...)
@@ -394,8 +398,78 @@ func TestIssueCreateStaysAReaderOnlyTokenWordUntilTheClientStage(t *testing.T) {
 						response := edit.by(t, http.MethodPatch, path+"/"+id, map[string]any{"scopes": edit.scopes})
 						requireTaken(t, "a whole-set or partial edit", response, http.StatusOK)
 						requireTokenScopes(t, handler, database, id, decodeBody[agentTokenRow](t, response).Scopes, edit.want)
-						requireCreates(t, prefix, token, slices.Contains(edit.want, model.ScopeIssueCreate))
+						requireCreates(t, token, slices.Contains(edit.want, model.ScopeIssueCreate))
+						if edit.restore {
+							scopes := []string{model.ScopeIssueCreate}
+							restored := edit.by(t, http.MethodPatch, path+"/"+id, map[string]any{"scopes": scopes})
+							requireTaken(t, "restore explicit issue-create", restored, http.StatusOK)
+							requireTokenScopes(t, handler, database, id, decodeBody[agentTokenRow](t, restored).Scopes, scopes)
+							requireCreates(t, token, true)
+						}
 					})
+				}
+			})
+			t.Run("a caller cannot delegate unheld issue-create", func(t *testing.T) {
+				for _, targetScopes := range [][]string{nil, {}, {model.ScopeIssueCreate}} {
+					method, route, target := http.MethodPost, path, ""
+					body := map[string]any{"name": "not delegated", "scopes": []string{model.ScopeIssueCreate}}
+					if targetScopes != nil {
+						target = personalTokenID(t, database, personalTokenHolding(t, database, targetScopes...))
+						method, route = http.MethodPatch, path+"/"+target
+						delete(body, "name")
+					}
+					listed := listedTokenScopes(t, handler)
+					var stored []string
+					if target != "" {
+						stored = storedTokenScopes(t, database, target)
+					}
+					response := lacking(t, method, route, body)
+					requireRefused(t, response, http.StatusForbidden, apicode.OAuthScopeRequired.V1Name())
+					_, message := refusalOf(t, response)
+					if !strings.Contains(message, model.ScopeIssueCreate) {
+						t.Error("delegation refusal names no issue-create scope")
+					}
+					if got, want := response.Header().Get("WWW-Authenticate"), `Bearer error="insufficient_scope", scope="issue-create"`; got != want {
+						t.Errorf("delegation challenge = %q, want %q", got, want)
+					}
+					requireTokensUnchanged(t, handler, listed)
+					if target != "" && !slices.Equal(storedTokenScopes(t, database, target), stored) {
+						t.Error("refused delegation changed the target's stored scopes")
+					}
+				}
+			})
+			t.Run("read and issue-create never share a token", func(t *testing.T) {
+				writer := personalTokenID(t, database, personalTokenHolding(t, database, model.ScopeMessages))
+				minted := browser(t, http.MethodPost, path, map[string]any{
+					"name": "reader", "scopes": credentialResourceScopes(model.ScopeRead),
+				})
+				requireTaken(t, "mint reader", minted, http.StatusCreated)
+				reader := decodeBody[createAgentTokenResponse](t, minted).ID
+				for _, attempt := range []struct {
+					method, route string
+					scopes        []string
+				}{
+					{http.MethodPost, path, []string{model.ScopeRead, model.ScopeIssueCreate}},
+					{http.MethodPost, path, credentialResourceScopes(model.ScopeIssueCreate, model.ScopeRead)},
+					{http.MethodPatch, path + "/" + reader, []string{model.ScopeRead, model.ScopeIssueCreate}},
+					{http.MethodPatch, path + "/" + writer, []string{model.ScopeRead, model.ScopeIssueCreate}},
+					{http.MethodPatch, path + "/" + reader, []string{model.ScopeIssueCreate}},
+				} {
+					listed := listedTokenScopes(t, handler)
+					writers := countRows(t, database, "select count(*) from agent_tokens")
+					readers := countRows(t, database, "select count(*) from agent_read_tokens")
+					body := map[string]any{"scopes": attempt.scopes}
+					if attempt.method == http.MethodPost {
+						body["name"] = "invalid combination"
+					}
+					requireRefused(t, browser(t, attempt.method, attempt.route, body), http.StatusBadRequest, apicode.TokenScopesInput.V1Name())
+					requireTokensUnchanged(t, handler, listed)
+					if got := countRows(t, database, "select count(*) from agent_tokens"); got != writers {
+						t.Errorf("refused request left %d writing tokens, want %d", got, writers)
+					}
+					if got := countRows(t, database, "select count(*) from agent_read_tokens"); got != readers {
+						t.Errorf("refused request left %d read-only tokens, want %d", got, readers)
+					}
 				}
 			})
 		})
@@ -420,8 +494,8 @@ func TestIssueCreateStaysAReaderOnlyTokenWordUntilTheClientStage(t *testing.T) {
 				name, path, method string
 				want               []string
 			}{
-				{"mint", path, "post", credentialResourceScopes(model.ScopeApprove, model.ScopeP0, model.ScopeRead)},
-				{"edit", path + "/{id}", "patch", credentialResourceScopes(model.ScopeApprove, model.ScopeP0)},
+				{"mint", path, "post", credentialResourceScopes(model.ScopeApprove, model.ScopeP0, model.ScopeIssueCreate, model.ScopeRead)},
+				{"edit", path + "/{id}", "patch", credentialResourceScopes(model.ScopeApprove, model.ScopeP0, model.ScopeIssueCreate)},
 			} {
 				body := resolve(openAPIAt(document, "paths", request.path, request.method, "requestBody", "content", "application/json", "schema"))
 				listed, _ := openAPIAt(body, "properties", "scopes", "items")["enum"].([]any)
@@ -436,11 +510,8 @@ func TestIssueCreateStaysAReaderOnlyTokenWordUntilTheClientStage(t *testing.T) {
 	})
 }
 
-// requireTokenScopes fails unless alice's writable personal token id holds exactly want, in any
-// order, in answered (its mint's or edit's answer), in her token list and in its stored row. The
-// stored row may also keep legacy person, which no answer and no list carries, but only beside the
-// whole writing expansion set: a row short of it that kept person would read as create authority to
-// an earlier build.
+// An incomplete writing set must not keep legacy person: an earlier build would read that as
+// creation authority even after a whole-set edit revoked issue-create.
 func requireTokenScopes(t *testing.T, handler http.Handler, database *store.Store, id string, answered, want []string) {
 	t.Helper()
 	requireScopeSet(t, "the answer", answered, want)
@@ -454,7 +525,6 @@ func requireTokenScopes(t *testing.T, handler http.Handler, database *store.Stor
 		slices.DeleteFunc(slices.Clone(stored), func(scope string) bool { return scope == model.PersonWord }), want)
 }
 
-// requireScopeSet fails unless got holds exactly the words of want, in any order.
 func requireScopeSet(t *testing.T, what string, got, want []string) {
 	t.Helper()
 	if !slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(want))) {
@@ -462,8 +532,6 @@ func requireScopeSet(t *testing.T, what string, got, want []string) {
 	}
 }
 
-// storedTokenScopes is the scopes column of the writable personal token id as stored, legacy
-// person included.
 func storedTokenScopes(t *testing.T, database *store.Store, id string) []string {
 	t.Helper()
 	var scopes []string
@@ -471,4 +539,59 @@ func storedTokenScopes(t *testing.T, database *store.Store, id string) []string 
 		t.Fatalf("read the stored scopes of personal token %s: %v", id, err)
 	}
 	return scopes
+}
+
+func TestPersonalIssueCreateTokensKeepAuthorityBoundaries(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRigOn(t, testServerOptions{issueCreateScope: true})
+	if response := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{
+		"key": brokerTestProject, "name": "Creation authority boundaries",
+	}); response.Code != http.StatusCreated {
+		t.Fatalf("create project: status %d, want %d", response.Code, http.StatusCreated)
+	}
+	for _, prefix := range []string{"/api/v1", "/api/v2"} {
+		path := prefix + "/me/agent-tokens"
+		creatorResponse := rig.asPerson(t, http.MethodPost, path, map[string]any{
+			"name": "creator", "scopes": []string{model.ScopeIssueCreate},
+		})
+		readerResponse := rig.asPerson(t, http.MethodPost, path, map[string]any{
+			"name": "reader", "scopes": credentialResourceScopes(model.ScopeRead),
+		})
+		if creatorResponse.Code != http.StatusCreated || readerResponse.Code != http.StatusCreated {
+			t.Fatalf("mint boundary tokens: creator status %d; reader status %d; want both %d",
+				creatorResponse.Code, readerResponse.Code, http.StatusCreated)
+		}
+		creator := decodeTokenAnswer[createAgentTokenResponse](t, creatorResponse).Token
+		reader := decodeTokenAnswer[createAgentTokenResponse](t, readerResponse).Token
+		body := map[string]any{
+			"project": brokerTestProject, "title": "Scope boundaries " + prefix, "priority": 0,
+			"actor": sessionActor(),
+		}
+		p0 := agentRequest(t, rig.handler, http.MethodPost, prefix+"/issues", body, creator)
+		p0Refusal := decodeTokenAnswer[refusalAnswer](t, p0)
+		if p0.Code != http.StatusForbidden || p0Refusal.Code != apicode.OAuthScopeRequired.V1Name() {
+			t.Errorf("create P0: status %d, want %d %s", p0.Code, http.StatusForbidden, apicode.OAuthScopeRequired.V1Name())
+		}
+		if got, want := p0.Header().Get("WWW-Authenticate"), `Bearer error="insufficient_scope", scope="`+model.ScopeP0+`"`; got != want {
+			t.Errorf("P0 challenge = %q, want %q", got, want)
+		}
+		if !strings.Contains(p0Refusal.Error, model.ScopeP0) {
+			t.Error("P0 refusal names no p0 scope")
+		}
+		before := listedTokenScopes(t, rig.handler)
+		mint := agentRequest(t, rig.handler, http.MethodPost, path, map[string]any{
+			"name": "cannot mint", "scopes": []string{model.ScopeIssueCreate},
+		}, creator)
+		refusal := decodeTokenAnswer[refusalAnswer](t, mint)
+		if mint.Code != http.StatusForbidden || refusal.Code != apicode.OAuthScopeRequired.V1Name() {
+			t.Errorf("mint without approve: status %d, want %d %s", mint.Code, http.StatusForbidden, apicode.OAuthScopeRequired.V1Name())
+		}
+		requireTokensUnchanged(t, rig.handler, before)
+		delete(body, "priority")
+		readOnly := agentRequest(t, rig.handler, http.MethodPost, prefix+"/issues", body, reader)
+		refusal = decodeTokenAnswer[refusalAnswer](t, readOnly)
+		if readOnly.Code != http.StatusForbidden || refusal.Code != apicode.ReadOnlyToken.V1Name() {
+			t.Errorf("create with read-only token: status %d, want %d %s", readOnly.Code, http.StatusForbidden, apicode.ReadOnlyToken.V1Name())
+		}
+	}
 }

@@ -42,7 +42,7 @@ func retractAsSession(t *testing.T, handler http.Handler, resultID, session, rea
 }
 
 // retractAsPerson retracts one result as a signed-in person, whose cookie carries them as its
-// owner and holds the person scope.
+// owner and holds the results scope.
 func retractAsPerson(t *testing.T, handler http.Handler, resultID, reason string) *httptest.ResponseRecorder {
 	t.Helper()
 	return dispatchRequest(t, handler, http.MethodPost, "/api/v1/results/"+resultID+"/retract",

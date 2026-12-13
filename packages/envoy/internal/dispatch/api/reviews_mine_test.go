@@ -22,7 +22,7 @@ func TestMyReviewsFilters(t *testing.T) {
 		t.Fatalf("parent: %d %s", response.Code, response.Body)
 	}
 	standalone := createProjectDocument(t, handler, "OTHER", "Independent review", "# Review\n")
-	token := mintPersonalToken(t, handler, "alice", "review-reader", []string{model.ScopePerson, model.ScopeApprove})
+	token := mintPersonalToken(t, handler, "alice", "review-reader", []string{model.ScopeApprove})
 	var reviews []model.ArtifactReview
 	for index, artifact := range []string{root.PrimaryArtifactID, child.PrimaryArtifactID, other.PrimaryArtifactID, standalone.ID} {
 		body := map[string]any{"state": "changes_requested", "reason": "Keep the reason"}

@@ -1,0 +1,5 @@
+kind: Fixed
+body: The worker test proxy intercepts conditional role claims when testing listener connection loss.
+time: 2026-12-11T12:47:47.481843192Z
+custom:
+    Issue: pr8959

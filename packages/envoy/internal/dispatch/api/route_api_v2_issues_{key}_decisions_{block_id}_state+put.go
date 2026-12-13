@@ -11,7 +11,7 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/decisions/{block_id}/state", Auth: authAny, Versions: onlyV2,
 		Description: "Record that the caller, a person, agrees with a decision as the text they read it at " +
-			"(the person and approve scopes): text_sha256 is the decision's own from GET " +
+			"(the approve scope): text_sha256 is the decision's own from GET " +
 			"/api/v2/issues/{key}/decisions, and a decision whose text changed since is 409 DECISION_CHANGED with " +
 			"nothing written (400 INVALID_KEEP for a body without it). {block_id} is the block of an agent's decision, " +
 			"a decision block of one of the issue's documents (the oldest of them that holds a decision at that block " +
@@ -28,7 +28,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Resource: "state", Kind: kindState,
 		Body:        requestBody{Kind: bodyStateUnion, Arms: map[string]any{"kept": keepDecisionStateInput{}}},
 		Shape:       routeShape{Status: http.StatusOK, Response: model.DecisionKeep{}},
-		OAuthScopes: routeScopeSet{model.ScopePerson, model.ScopeApprove},
+		OAuthScopes: routeScopeSet{model.ScopeApprove},
 		Scope:       scopeProject, ProjectOf: projectPathIssue,
 		IDs: &idRoute{Reason: "a decision's block id, which names a block of one of the issue's documents; " +
 			"the path names no document to resolve a prefix within"},

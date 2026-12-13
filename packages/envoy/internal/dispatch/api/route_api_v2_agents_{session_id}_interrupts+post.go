@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -55,7 +56,7 @@ var _ = declareRow(func(s *server) routeRow {
 			Status: http.StatusOK, Response: agentInterruptResponse{},
 			Refusals: []routeAnswer{{Status: http.StatusConflict, Body: agentInterruptNoAnswerResponse{}}},
 		},
-		OAuthScopes: v2PersonScope,
+		OAuthScopes: routeScopeSet{model.ScopeMessages},
 		Scope:       scopeSession, SessionPath: "session_id",
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal,

@@ -166,7 +166,10 @@ type testServerOptions struct {
 	// mergeWindowQueueCaps is each of those repositories' queue cap
 	// (DepsInput.MergeWindowQueueCaps); nil gives none a cap.
 	mergeWindowQueueCaps mergewindow.QueueCaps
-	conflictWorker       *conflicts.Client
+	// noMergeBot leaves Deps.MergeBot nil: the Dispatch that holds no merge bot records, which
+	// both merge-bot reads answer 404 FEATURE_OFF. False keeps the Store NewDeps builds.
+	noMergeBot     bool
+	conflictWorker *conflicts.Client
 	// app and githubAPIBase wire the GitHub App access-check client at a fake
 	// GitHub; both nil/empty leaves the client in its "no app credentials"
 	// state (every check answers ErrNoAppKey).
@@ -265,6 +268,8 @@ type testServerOptions struct {
 	// testTakeoverWindow. A test proving the window itself passes its own, listenerTakeoverWindow
 	// for the production twelve seconds.
 	takeoverWindow time.Duration
+	// defineBound replaces the bound of one Define (Deps.DefineBound); zero keeps DefineBound.
+	defineBound time.Duration
 	// tracer is installed on every connection of the server's pool (storetest.Traced), so a test
 	// sees each statement the server runs; nil leaves the pool untraced. The xid window tests
 	// (xid_window_test.go) pass a storetest.XidTracer.
@@ -378,12 +383,6 @@ type testServerOptions struct {
 	// metrics is the registry the server adds its held-send gauges to (Deps.Metrics); nil is
 	// none, as every test that reads no gauge leaves it.
 	metrics *metrics.Registry
-	// legionStatusScope is Deps.LegionStatusScope (DISPATCH_LEGION_STATUS_SCOPE): R26's refusal
-	// of a write that sets a Legion issue's status, takes the legion label off an issue, or moves
-	// a Legion issue out from under every labelled issue, from a credential that holds neither
-	// the person scope nor the legion-status scope. False is the deployment that has not turned
-	// it on, which every test but legion_status_scope_test.go's runs as.
-	legionStatusScope bool
 	// issueCreateScope is Deps.IssueCreateScope; false keeps the default create behavior.
 	issueCreateScope bool
 	// parentStatusRule turns DISPATCH_PARENT_STATUS_RULE on for the server (Deps.ParentStatusRule).
@@ -625,6 +624,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		// check no bearer.
 		EnvoyAccountTokenFile:  testEnvoyAccountTokenFile(t, options.envoyURL),
 		ListenerTakeoverWindow: cmp.Or(options.takeoverWindow, testTakeoverWindow),
+		DefineBound:            options.defineBound,
 		// The horizon warns of a stall at horizontest.StallWarning rather than at the production
 		// five and thirty seconds, as a cmd/dispatch test process's does, so a row's output names
 		// whoever holds the horizon while it waits; the wait itself reads no warning
@@ -648,7 +648,6 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		DashboardAssets:        options.dashboardAssets,
 		OutboxPublishes:        options.outboxPublishes,
 		Metrics:                options.metrics,
-		LegionStatusScope:      options.legionStatusScope,
 		IssueCreateScope:       options.issueCreateScope,
 		SearchHedgeAfter:       options.searchHedgeAfter,
 		ParentStatusRule:       ParentStatusRule{on: options.parentStatusRule},
@@ -665,6 +664,9 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	deps.LiveSocketPingClock = options.liveSocketPingClock
 	deps.GoingStreamPollClock = options.goingStreamPollClock
 	deps.BodyDrainClock = options.bodyDrainClock
+	if options.noMergeBot {
+		deps.MergeBot = nil
+	}
 	mux := http.NewServeMux()
 	served := register(mux, lifetime, deps)
 	maps.Copy(served.liveKinds, options.liveKinds)
@@ -1934,7 +1936,7 @@ func TestBearerReadRoutesDoNotRequireActor(t *testing.T) {
 		})
 	}
 
-	// The inbox is one of the rows the person scope opens, and the shared token holds no scope.
+	// The inbox needs the inbox scope, and the shared token holds no scope.
 	inbox := agentRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, "agent-token")
 	if inbox.Code != http.StatusForbidden || !strings.Contains(inbox.Body.String(), `"code":"`+apicode.OAuthScopeRequired.V1Name()+`"`) {
 		t.Fatalf("the shared token's inbox: status=%d body=%s, want 403 %s", inbox.Code, inbox.Body.String(), apicode.OAuthScopeRequired.V1Name())

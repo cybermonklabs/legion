@@ -82,15 +82,21 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 		held[at] = hold.held()
 	}
 	facts := record.CloseFacts{
-		Repo: issue.Repo, Merge: issue.Merge, Entered: entered, Beneath: record.OpenBeneath(issue, members), PullRequests: held, Read: read,
-		Generation: issue.Generation, Production: checks, ProductionOn: e.checkRole() != "", Defects: defects,
-		OpenChange: record.OnNextChange(issue),
+		Repo: issue.Repo, Merge: issue.Merge, Renames: e.cfg.RepositoryRenames,
+		Entered: entered, Beneath: record.OpenBeneath(issue, members), PullRequests: held, Read: read,
+		Generation: issue.Generation, Production: checks, ProductionOn: e.checkRole() != "",
+		Defects: defects, OpenChange: record.OnNextChange(issue),
 	}
 	view := closeView{facts: facts, members: members, holds: holds}
 	if read != nil && read.Failure == "" && len(read.Answer) > 0 {
 		var answer record.CheckReadAnswer
 		if err := json.Unmarshal(read.Answer, &answer); err == nil {
 			view.answer = &answer
+			scoped, err := record.CloseCheckFacts(ctx, e.store, tx, issue, e.cfg.RepositoryRenames, answer.Results.Checks)
+			if err != nil {
+				return closeView{}, err
+			}
+			view.facts.Merges = scoped.Merges
 			if view.facts.OpenChildren, err = e.openChildren(ctx, tx, answer.Children, members); err != nil {
 				return closeView{}, err
 			}
@@ -1003,7 +1009,7 @@ func (e *Engine) closeWaitNoResult(ctx context.Context, tx pgx.Tx, issue record.
 		reason += " "
 	}
 	reason += fmt.Sprintf("%s stays open in verifying. Read what its close waits for in close-wait.md.", issue.Key)
-	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "close-wait-no-result", Role: claim.RoleArchitect, Reason: reason})
+	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: record.CloseWaitNoResultNotice, Role: claim.RoleArchitect, Reason: reason})
 }
 
 // askAncestorsRead queues a read of the checks of each issue above issue that stands in
@@ -1223,7 +1229,7 @@ func (e *Engine) tellAtOnce(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		for _, check := range stored.Checks {
 			ids = append(ids, fmt.Sprintf("%s (%s)", check.ID, strings.Trim(check.Answer+", "+check.Reason, ", ")))
 		}
-		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "close-wait-no-result", Role: claim.RoleArchitect, Reason: fmt.Sprintf(
+		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: record.CloseWaitNoResultNotice, Role: claim.RoleArchitect, Reason: fmt.Sprintf(
 			"No role of this project runs a check after the merge of %s. These checks have no pass:%s\nHave an eligible agent run each check and record its result.",
 			issue.Key, bulleted(ids))}); err != nil {
 			return err
@@ -1403,7 +1409,7 @@ func (e *Engine) tellEachStanding(ctx context.Context, tx pgx.Tx, issues []recor
 		if len(terms) == 0 {
 			continue
 		}
-		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "close-wait-standing", Role: claim.RoleArchitect,
+		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: record.CloseWaitStandingNotice, Role: claim.RoleArchitect,
 			Reason: fmt.Sprintf("%s still waits in verifying for its close. Each term that holds it:", issue.Key) + bulleted(terms) + "\nRead the whole wait in close-wait.md."}); err != nil {
 			return err
 		}

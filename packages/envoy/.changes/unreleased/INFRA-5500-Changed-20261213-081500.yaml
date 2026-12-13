@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  Dispatch has no `person` scope. Ten scopes named for what they open replace it: `inbox`,
+  `asks`, `messages`, `people`, `subscribers`, `documents`, `comments`, `credentials`, `claims`
+  and `results`. Each route and each check inside a handler that needed `person` now needs one of
+  them, and `approve` needs no other scope. The type of a credential, not a scope, decides whom
+  it acts as. Each stored token keeps its routes: a migration gives each `agent_tokens` row that
+  holds `person` the ten scopes and `issue-create`, and each `agent_read_tokens` row that holds
+  `person` the ten scopes alone, and a trigger keeps both shapes while two builds share the
+  database. A mint or a change that names `person` is refused with `400 TOKEN_SCOPES_INPUT`.
+  With `DISPATCH_ISSUE_CREATE_SCOPE` on, issue creation needs `issue-create` alone.
+time: 2026-12-13T08:15:00Z
+custom:
+    Issue: INFRA-5500

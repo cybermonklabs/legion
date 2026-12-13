@@ -11,7 +11,7 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/artifacts/{id}/reviews", Auth: authAny, Versions: onlyV2,
 		Description: "Approve or request changes on a document, state: approved or changes_requested " +
-			"(the person and approve scopes); changes_requested needs a reason (400 REASON_REQUIRED), and any other " +
+			"(the approve scope); changes_requested needs a reason (400 REASON_REQUIRED), and any other " +
 			"state, or a version that is an integer below 1, is 400 INVALID_REVIEW (a version that is no integer 400 " +
 			"INVALID_JSON). The review records the document's latest settled version, or, with an approval ask " +
 			"open, the version that ask names for it, and then answers that ask, preserving its thread, and reviews every " +
@@ -30,7 +30,7 @@ var _ = declareRow(func(s *server) routeRow {
 			Status: http.StatusCreated, Response: model.ArtifactReview{},
 			Refusals: []routeAnswer{{Status: http.StatusConflict, Body: specFormError{}}},
 		},
-		OAuthScopes: routeScopeSet{model.ScopePerson, model.ScopeApprove},
+		OAuthScopes: routeScopeSet{model.ScopeApprove},
 		Scope:       scopeProject, ProjectOf: projectPathArtifact,
 		IDs: v2DocumentIDs(),
 		Refusals: []apicode.Refusal{

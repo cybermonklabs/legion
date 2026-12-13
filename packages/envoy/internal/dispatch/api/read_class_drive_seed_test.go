@@ -17,6 +17,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -77,7 +78,7 @@ type driveWorld struct {
 	caller *brokerCaller
 	// readOnly is the golden machine-login narrowed answer's token (read-person, P, S) and
 	// writer the same answer with the project scope person and no read; personalReadOnly is P's
-	// personal token holding read and person, and personalWriter P's holding person.
+	// personal token holding read and all resource scopes, and personalWriter the same scopes without read.
 	readOnly, writer, personalReadOnly, personalWriter string
 	values                                             map[string]string
 }
@@ -227,7 +228,7 @@ func (w *driveWorld) mintTokens(t *testing.T) {
 	}{{w.readOnly, true}, {w.writer, false}} {
 		actor, _, err := w.rig.served.brokerTokenActor(w.caller.presenting(t, http.MethodGet, "/api/v1/whoami", token.name, nil))
 		if err != nil || actor.Credential == nil || actor.Credential.ReadOnly != token.readOnly ||
-			actor.Owner == nil || *actor.Owner != drivePerson || actor.ID != driveSession {
+			!actor.Credential.ActsAsPerson || actor.Owner == nil || *actor.Owner != drivePerson || actor.ID != driveSession {
 			t.Fatalf("%s: Dispatch's actor is %+v (%v), want session %s of %s, read-only %v", token.name, actor, err, driveSession, drivePerson, token.readOnly)
 		}
 	}
@@ -236,14 +237,14 @@ func (w *driveWorld) mintTokens(t *testing.T) {
 		scopes   []string
 		readOnly bool
 	}{
-		{&w.personalReadOnly, []string{model.ScopeRead, model.ScopePerson}, true},
-		{&w.personalWriter, []string{model.ScopePerson}, false},
+		{&w.personalReadOnly, credentialResourceScopes(model.ScopeRead), true},
+		{&w.personalWriter, model.ResourceScopes, false},
 	} {
 		minted := mintPersonalToken(t, w.rig.handler, drivePerson, fmt.Sprintf("the drive's %v token", token.scopes), token.scopes)
 		actor, _, err := w.rig.served.optionalActor(brokerRequest(t, http.MethodGet, "/api/v1/whoami", nil, "Bearer "+minted.Token, ""))
 		if credential := actor.Credential; err != nil || credential == nil || credential.ReadOnly != token.readOnly ||
-			!credential.Holds(model.ScopePerson) || actor.Owner == nil || *actor.Owner != drivePerson {
-			t.Fatalf("P's personal token holding %v: Dispatch's credential is %+v (%v), want one of %s holding person, read-only %v",
+			!credential.ActsAsPerson || !slices.Equal(credential.Scopes, model.ResourceScopes) || actor.Owner == nil || *actor.Owner != drivePerson {
+			t.Fatalf("P's personal token holding %v: Dispatch's credential is %+v (%v), want one acting as %s with all resource scopes, read-only %v",
 				token.scopes, credential, err, drivePerson, token.readOnly)
 		}
 		*token.target = minted.Token

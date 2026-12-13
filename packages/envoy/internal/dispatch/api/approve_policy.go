@@ -4,8 +4,8 @@ package api
 // An
 // approve-only token is the token the secrets broker mints for a person's approve grant, binds to
 // its own pod's key and spends through its proxy, never released (model.Credential.ApproveOnly). It
-// acts as its person with the scopes person and approve (brokerApproveOnlyScopes), never p0, so
-// these checks keep it to approvals.
+// acts as its person with the resource scopes, approve and issue-create (brokerApproveOnlyScopes),
+// never p0, so these checks keep it to approvals.
 //
 // The approve list (approveList: the route files that state ApproveOnly) is compiled against the
 // route table once, as the table is built (applyApprovePolicy), and the rows carry the result: ApproveOnly, ApproveStates and

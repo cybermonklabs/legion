@@ -15,7 +15,7 @@ var _ = declareRoute(routeDecl{
 	Handler:           (*server).lookupMachineCredential,
 	Successor:         successorIs(http.MethodPost, "/machine-login-lookups"),
 	WriteClass:        scopeDeployment,
-	OAuthScopes:       routeScopeSet{model.ScopePerson, model.ScopeApprove},
+	OAuthScopes:       routeScopeSet{model.ScopeApprove},
 	ApproveOnly:       true,
 	CreatesCredential: true,
 	Shape: routeShape{

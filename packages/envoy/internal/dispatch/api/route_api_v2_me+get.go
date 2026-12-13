@@ -12,7 +12,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Read: declaredRead(asOfCallerRow),
 		Description: "Who the server takes the caller for. " +
 			"kind is user for a person at a browser and agent for every " +
-			"other credential, a personal token holding the person scope included, since the kind names the " +
+			"other credential, a personal token that acts as its person included, since the kind names the " +
 			"credential and not the act. person is the lowercase email of the person the credential acts for: the " +
 			"person at the browser, a personal token's owner, or a broker-issued token's person, null for the shared " +
 			"token, a service-account token and a broker-issued token that names a service. session is the session the credential proved, " +
@@ -29,8 +29,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"token that names no one project, person for a person's own token and for a machine's token that names " +
 			"no person, and none for a read entry's token; a token narrowed to reading answers the word it narrows. " +
 			"scopes is the " +
-			"OAuth scopes the credential holds, [] for none: person acts as the person on the routes the dashboard " +
-			"reaches, approve settles what a person settles, and p0 makes work P0: it sets an issue's own priority 0, " +
+			"OAuth scopes the credential holds, [] for none: inbox, asks, messages, people, subscribers, documents, " +
+			"comments, credentials, claims and results each open their resource's routes and checks, approve settles " +
+			"what a person settles, issue-create creates an issue while DISPATCH_ISSUE_CREATE_SCOPE is on, and p0 " +
+			"makes work P0: it sets an issue's own priority 0, " +
 			"and it lets a move under a parent, a clear of an issue's own priority and a new issue with no priority " +
 			"make an issue P0 by the priority it takes from an issue above it, though the parent's architect files " +
 			"such a new issue without it (a person at a browser holds all, a personal token holds p0 only where " +
@@ -38,11 +40,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"no other broker-issued token, shared token or service-account token holds it). Read-only credentials " +
 			"list read after those scopes. " +
 			"cut is their past read time in UTC, or null when there is no cut; this route reports the cut rather than " +
-			"reading Dispatch at that time. A Legion daemon's own broker token answers [\"legion-status\"]: with " +
-			"DISPATCH_LEGION_STATUS_SCOPE on, legion-status or person lets a credential make the writes of a " +
-			"Legion issue that PATCH /api/v2/issues/{key} refuses to every other credential, but " +
-			"for the owning architect's status write: a broker-issued token whose session the daemon's own token " +
-			"published as the architect of an issue above writes done, backlog, icebox or triage. sign_in_required " +
+			"reading Dispatch at that time. A Legion daemon's own broker token answers [\"legion-status\"], the " +
+			"scope that proves it for its step records, its plans and its role-holder publications. sign_in_required " +
 			"is true where Dispatch refuses " +
 			"every write of the credential with a 403 until a person signs in on its machine, which " +
 			"is a broker-issued token of a machine nobody has signed in on, and false for every other credential, " +

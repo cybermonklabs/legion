@@ -99,23 +99,25 @@ export const SET_P0: DispatchScopeChoice<"p0"> = {
   label: "Set P0",
 };
 
-/** What the issue-create grant allows. The consent page names it under the broker's word
- *  `person`, and a Settings token's row names a stored grant of it beside its boxes, which draw
- *  no box for it until INFRA-4117's client stage accepts it as an input. */
-export const ISSUE_CREATE_ALLOWS = "Create issues in projects you can access.";
+export const ISSUE_CREATE: DispatchScopeChoice<"issue-create"> = {
+  allows:
+    "Creates Dispatch issues within your existing project access, without acting as you on other routes.",
+  id: "issue-create",
+  label: "Create issues",
+};
 
 /** The broker's consentable words, separate from the granular Settings token choices.
- *  `person` grants the ten resources and issue creation (`issue-create`), never approve; the
- *  broker takes no consent word of its own for issue creation. Contracts' own key type requires
- *  words for every broker choice. */
+ *  `person` grants the ten resources and issue creation (`issue-create`), never approve.
+ *  Contracts' own key type requires words for every broker choice. */
 const SIGN_IN_SCOPE_CHOICES: Readonly<
   Record<DispatchSignInScope, DispatchScopeChoice<DispatchSignInScope>>
 > = {
+  "issue-create": ISSUE_CREATE,
   p0: SET_P0,
   person: {
     allows: [
       ...RESOURCE_SCOPE_CHOICES.map((scope) => scope.allows),
-      ISSUE_CREATE_ALLOWS,
+      "Create issues in projects you can access.",
     ].join(" "),
     id: "person",
     label: "Dispatch actions",

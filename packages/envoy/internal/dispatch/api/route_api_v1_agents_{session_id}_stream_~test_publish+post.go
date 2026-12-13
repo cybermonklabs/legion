@@ -14,7 +14,7 @@ var _ = declareRoute(routeDecl{
 	Handler:     (*server).publishAgentStreamFrame,
 	TestHook:    true,
 	WriteClass:  scopeSession,
-	OAuthScopes: routeScopeSet{model.ScopePerson},
+	OAuthScopes: routeScopeSet{model.ScopeMessages},
 	Shape: routeShape{
 		Status: http.StatusOK, Response: testHookOK{}, Params: publishFrameQuery{},
 		// The body is the frame's own bytes, read whole and published unparsed; only

@@ -113,7 +113,7 @@ func TestV2DeclaredAuthority(t *testing.T) {
 				return scopedProbe{request: tourRequest{Path: map[string]string{"id": id}, Body: body}, status: http.StatusOK,
 					result: func(t *testing.T, response *httptest.ResponseRecorder) {
 						ask := readBlockAsk(t, tour.handler, id)
-						if state == "answered" && (ask.State != "answered" || ask.Answer == nil || ask.Answer.Text != "Yes.") {
+						if state == "answered" && (ask.State != "answered" || ask.Answer == nil || ask.Answer.Text == nil || *ask.Answer.Text != "Yes.") {
 							t.Fatalf("answered ask = %+v", ask)
 						}
 						if state == "declined" && (ask.Resolution == nil || ask.Resolution.Kind != "declined") {
@@ -172,16 +172,14 @@ func TestV2DeclaredAuthority(t *testing.T) {
 	})
 	t.Run("partial-authorities-keep-ungated-values", func(t *testing.T) {
 		issue := tour.issue(t)
-		for _, kind := range []string{"ask", "comment"} {
-			pattern, id, body := "/asks/{id}/state", tour.ask(t, issue), map[string]any{"state": "resolved", "reason": "Settled on the issue.", "actor": sessionActor()}
-			body["actor"] = map[string]any{"kind": "session", "id": tourSession}
-			if kind == "comment" {
-				pattern, id, body = "/comments/{id}/state", tour.comment(t, issue), map[string]any{"state": "resolved", "actor": map[string]any{"kind": "session", "id": tourSession}}
-			}
-			response := tour.send(t, tour.requireMounted(t, http.MethodPut, pattern), tourRequest{Path: map[string]string{"id": id}, Query: asSession, Body: body, As: scopeless}, "")
-			probeStatus(t, response, http.StatusOK)
-			probeContains(id)(t, response)
-		}
+		id := tour.ask(t, issue)
+		response := tour.send(t, tour.requireMounted(t, http.MethodPut, "/asks/{id}/state"), tourRequest{
+			Path: map[string]string{"id": id}, Query: asSession,
+			Body: map[string]any{"state": "resolved", "reason": "Settled on the issue.", "actor": map[string]any{"kind": "session", "id": tourSession}},
+			As:   scopeless,
+		}, "")
+		probeStatus(t, response, http.StatusOK)
+		probeContains(id)(t, response)
 		project := tour.project(t)
 		for _, body := range []map[string]any{
 			{"gated_steps": []string{"spec"}, "actor": map[string]any{"kind": "session", "id": tourSession}},
@@ -194,10 +192,45 @@ func TestV2DeclaredAuthority(t *testing.T) {
 		}
 		session := "session-authority-single-file"
 		file := tour.agentFile(t, session)
-		response := tour.send(t, tour.requireMounted(t, http.MethodGet, "/agents/{session_id}/artifacts"),
+		response = tour.send(t, tour.requireMounted(t, http.MethodGet, "/agents/{session_id}/artifacts"),
 			tourRequest{Path: map[string]string{"session_id": session}, Query: url.Values{"slug": {file.Slug}}, As: scopeless}, "")
 		probeStatus(t, response, http.StatusOK)
 		probeContains(file.ID)(t, response)
+	})
+
+	t.Run("a comment's states", func(t *testing.T) {
+		route := tour.requireMounted(t, http.MethodPut, "/comments/{id}/state")
+		issue := tour.issue(t)
+		for _, state := range []struct {
+			state   string
+			comment func() string
+		}{
+			{"resolved", func() string { return tour.comment(t, issue) }},
+			{"open", func() string { return tour.resolvedComment(t, issue) }},
+			{"accepted", func() string { return tour.suggestion(t, issue, true) }},
+			{"rejected", func() string { return tour.suggestion(t, issue, false) }},
+		} {
+			id := state.comment()
+			set := tour.send(t, route, tourRequest{
+				Path: map[string]string{"id": id}, Query: asSession,
+				Body: map[string]any{"state": state.state, "actor": map[string]any{"kind": "session", "id": tourSession}}, As: scopeless,
+			}, "")
+			if set.Code != http.StatusOK {
+				t.Errorf("the session token setting a comment %s: %d %s, want 200", state.state, set.Code, set.Body.String())
+				continue
+			}
+			stored := readThreadComment(t, tour.handler, id)
+			if state.state == "open" {
+				if stored.Resolved || stored.ResolvedBy != nil {
+					t.Errorf("the comment the session token reopened = %#v, want it open with no resolver", stored)
+				}
+				continue
+			}
+			if !stored.Resolved || stored.ResolvedBy == nil || stored.ResolvedBy.Kind != "session" || stored.ResolvedBy.ID != tourSession {
+				t.Errorf("the comment the session token set %s is resolved %t by %#v, want resolved by the session %s",
+					state.state, stored.Resolved, stored.ResolvedBy, tourSession)
+			}
+		}
 	})
 
 	t.Run("an agent mark by a broker token", func(t *testing.T) {

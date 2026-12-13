@@ -19,8 +19,8 @@ import (
 // Dispatch what the deployment holds work for, without reading its configuration.
 //
 // The write belongs to the deployment's daemon and to no person, which is why the route declares
-// no personal scope: the daemon presents the credential the deployment configured, as it does on
-// PATCH /api/v1/issues/{key}, and such a credential holds no person scope. The shared token holds
+// no resource scope: the daemon presents the credential the deployment configured, as it does on
+// PATCH /api/v1/issues/{key}, and such a credential holds no resource scope. The shared token holds
 // no scope at all, and the daemon's own broker token holds legion-status alone (brokerTokenActor),
 // which no route's scope list names. The list is the daemon's own configuration published back,
 // not a choice a person makes here, so nothing is lost by letting a machine write it; a person who

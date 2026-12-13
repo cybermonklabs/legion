@@ -392,7 +392,7 @@ func scopeRouteFixture(t *testing.T, tour *routeTour, steps []tourStep, route ap
 			request.Body = map[string]any{"text": "The scoped answer."}
 			result = func(t *testing.T, _ *httptest.ResponseRecorder) {
 				ask := readBlockAsk(t, tour.handler, id)
-				if ask.State != "answered" || ask.Answer == nil || ask.Answer.Text != "The scoped answer." {
+				if ask.State != "answered" || ask.Answer == nil || ask.Answer.Text == nil || *ask.Answer.Text != "The scoped answer." {
 					t.Fatalf("answered ask = %+v", ask)
 				}
 			}

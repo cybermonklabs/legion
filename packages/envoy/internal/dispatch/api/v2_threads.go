@@ -28,20 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// The authorities of the thread rows (authorities_v2.go): the comment states a
-// person decides need the person scope, and a resolve, which any caller may make, none.
-var (
-	commentOpenAuthority = authorityRule{
-		Where: authorityWhere{In: partBody, Name: "state"}, Value: "open", Scopes: routeScopeSet{model.ScopePerson},
-	}
-	commentAcceptedAuthority = authorityRule{
-		Where: authorityWhere{In: partBody, Name: "state"}, Value: "accepted", Scopes: routeScopeSet{model.ScopePerson},
-	}
-	commentRejectedAuthority = authorityRule{
-		Where: authorityWhere{In: partBody, Name: "state"}, Value: "rejected", Scopes: routeScopeSet{model.ScopePerson},
-	}
-)
-
 // The refusals of a missing object a thread route's path names (dispatch://INFRA-4071/spec R7).
 var (
 	commentMissingRefusal   = apicode.Refusal{Condition: apicode.CommentMissing, Code: apicode.CommentNotFound}
@@ -73,7 +59,7 @@ var (
 )
 
 // The refusals of a direct conversation's read and of a handoff that the thread routes share: a
-// direct conversation read by a credential without the person scope that names no session, or
+// direct conversation read by a credential without the messages scope that names no session, or
 // as a session outside it; and a handoff's phase that is no lowercase slug, or a body that is not
 // one JSON object as a string.
 var (
@@ -161,9 +147,12 @@ type commentReadV2 struct {
 }
 
 // commentStateInput is the open, the accepted and the rejected arm of PUT
-// /api/v2/comments/{id}/state: the state alone, which a person moves the comment to.
+// /api/v2/comments/{id}/state: the state the comment moves to, and, for a bearer that names its
+// own session, who moves it (correctionActor). A person's own credential names them and carries
+// no actor at all.
 type commentStateInput struct {
-	State string `json:"state"`
+	State string       `json:"state"`
+	Actor *model.Actor `json:"actor,omitempty"`
 }
 
 // resolveCommentStateInput is the resolved arm of PUT /api/v2/comments/{id}/state, which any
@@ -398,7 +387,7 @@ func (s *server) editCommentV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	input := v2Body[editCommentInput](r)
-	actor, ok := s.correctionActor(w, r, input.Actor)
+	actor, ok := s.correctionActor(w, r, input.Actor, model.ScopeComments)
 	if !ok {
 		return
 	}
@@ -412,7 +401,7 @@ func (s *server) deleteCommentV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireCommentV2(w, r, r.PathValue("id")) {
 		return
 	}
-	actor, ok := s.correctionActor(w, r, v2Body[actorInput](r).Actor)
+	actor, ok := s.correctionActor(w, r, v2Body[actorInput](r).Actor, model.ScopeComments)
 	if !ok {
 		return
 	}
@@ -586,9 +575,11 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 		}
 	case commentStateInput:
 		state = body.State
-		actor, ok = s.actingPerson(w, r)
+		actor, ok = s.correctionActor(w, r, body.Actor, model.ScopeComments)
 		unchanged = func(current string, setter putSetter) bool {
-			return putChangesNothing(body, commentStateInput{State: current}, setter, actorIdentity(actor))
+			present := body
+			present.State = current
+			return putChangesNothing(body, present, setter, actorIdentity(actor))
 		}
 	default:
 		s.writeHandlerError(w, r, fmt.Errorf("PUT %s: the state body was decoded as %T, which no state of a comment is", r.URL.Path, body))
@@ -758,7 +749,7 @@ func (s *server) editMessageV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	input := v2Body[editMessageInput](r)
-	actor, ok := s.correctionActor(w, r, input.Actor)
+	actor, ok := s.correctionActor(w, r, input.Actor, model.ScopeMessages)
 	if !ok {
 		return
 	}
@@ -772,7 +763,7 @@ func (s *server) deleteMessageV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireMessageV2(w, r, r.PathValue("id")) {
 		return
 	}
-	actor, ok := s.correctionActor(w, r, v2Body[actorInput](r).Actor)
+	actor, ok := s.correctionActor(w, r, v2Body[actorInput](r).Actor, model.ScopeMessages)
 	if !ok {
 		return
 	}

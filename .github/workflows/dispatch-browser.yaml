@@ -51,7 +51,7 @@ jobs:
           token: ''
           cache: false
       # why: .github/ci-notes/dispatch-browser.md#binaries-cache
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - id: go-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -111,40 +111,19 @@ jobs:
     name: shard-share (${{ matrix.shard }})
     needs: [binaries, dashboard]
     # why: .github/ci-notes/dispatch-browser.md#bazel-units
-    if: inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['shard'] != null || inputs.lane == 'pull-request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['references'] != null
+    if: (inputs.job != 'dispatch-browser' || github.event_name != 'pull_request') && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['shard'] != null || inputs.lane == 'pull-request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['references'] != null)
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#shard-container
     container:
-      image: ghcr.io/cybermonklabs/legion/ci@sha256:07fa0af15ce30a7a27920cc57e375b40c610038821083c51aab244a429a3f57a
+      image: ghcr.io/cybermonklabs/legion/ci@sha256:06d9a460628aa0c9d86f42a2cfc3e12c8198a11d7ad68862e932d0ab0b630073
       options: --user 1001 --ipc=host --init
     # why: .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
     # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
     timeout-minutes: 56 # 2040 + 5 × 120 + 486 + 4 + 59 + 180 + 2 = 3371 s; ceiling 3360 s.
     env:
-      BAZEL_UNIT: dispatch-browser/shard[6]
-      BAZEL_TARGETS: >-
-        //packages/dispatch:e2e_full_shard_1
-        //packages/dispatch:e2e_full_shard_2
-        //packages/dispatch:e2e_full_shard_3
-        //packages/dispatch:e2e_full_shard_4
-        //packages/dispatch:e2e_full_shard_5
-        //packages/dispatch:e2e_full_shard_6
-      BAZEL_UNIT_2: dispatch-browser-pr/shard[6]
-      BAZEL_TARGETS_2: >-
-        //packages/dispatch:e2e_pull_request_shard_1
-        //packages/dispatch:e2e_pull_request_shard_2
-        //packages/dispatch:e2e_pull_request_shard_3
-        //packages/dispatch:e2e_pull_request_shard_4
-        //packages/dispatch:e2e_pull_request_shard_5
-        //packages/dispatch:e2e_pull_request_shard_6
-      BAZEL_UNIT_3: dispatch-browser-pr/references[6]
-      BAZEL_TARGETS_3: >-
-        //packages/dispatch:e2e_references_shard_1
-        //packages/dispatch:e2e_references_shard_2
-        //packages/dispatch:e2e_references_shard_3
-        //packages/dispatch:e2e_references_shard_4
-        //packages/dispatch:e2e_references_shard_5
-        //packages/dispatch:e2e_references_shard_6
+      CONFIGURED_GROUP: dispatch-browser/shard
+      CONFIGURED_GROUP_2: dispatch-browser-pr/shard
+      CONFIGURED_GROUP_3: dispatch-browser-pr/references
     strategy:
       fail-fast: false
       # why: .github/ci-notes/dispatch-browser.md#where-the-leg-count-is-written-and-how-it-was-chosen
@@ -218,7 +197,6 @@ jobs:
         name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
-          job: ${{ inputs.job }}
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
@@ -257,10 +235,6 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: shard
           leg: ${{ matrix.shard }}
-          flags: >-
-            --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=DISPATCH_E2E_FILE_STORE_ENDPOINT
-            --test_env=DISPATCH_E2E_FILE_STORE_BUCKET --test_env=GITHUB_WORKSPACE
-            --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH --test_env=LC_ALL --test_env=LANG
       - name: Browser-test dispatch dashboard (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
         if: inputs.ci-ok-changes != '' && inputs.lane == 'pull-request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['shard'] != null
         # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
@@ -277,10 +251,6 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: shard
           leg: ${{ matrix.shard }}
-          flags: >-
-            --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=DISPATCH_E2E_FILE_STORE_ENDPOINT
-            --test_env=DISPATCH_E2E_FILE_STORE_BUCKET --test_env=GITHUB_WORKSPACE
-            --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH --test_env=LC_ALL --test_env=LANG
       - name: Browser-test dispatch dashboard (shard ${{ matrix.shard }} of ${{ strategy.job-total }}), the leg's target by name
         if: inputs.ci-ok-changes == ''
         timeout-minutes: 34
@@ -336,10 +306,6 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: references
           leg: ${{ matrix.shard }}
-          flags: >-
-            --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=DISPATCH_E2E_FILE_STORE_ENDPOINT
-            --test_env=DISPATCH_E2E_FILE_STORE_BUCKET --test_env=GITHUB_WORKSPACE
-            --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH --test_env=LC_ALL --test_env=LANG
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always() && steps.references.outcome != 'skipped'
         with:
@@ -372,18 +338,13 @@ jobs:
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#alone-jobs
     container:
-      image: ghcr.io/cybermonklabs/legion/ci@sha256:07fa0af15ce30a7a27920cc57e375b40c610038821083c51aab244a429a3f57a
+      image: ghcr.io/cybermonklabs/legion/ci@sha256:06d9a460628aa0c9d86f42a2cfc3e12c8198a11d7ad68862e932d0ab0b630073
       options: --user 1001 --ipc=host --init
     # why: .github/ci-notes/dispatch-browser.md#alone-budget
-    timeout-minutes: 18 # 300 + 4 × 120 + 408 + 5 + 62 = 1255 s; ceiling 1080 s.
+    timeout-minutes: 18 # 360 + 4 × 120 + 435 + 10 + 62 = 1347 s; ceiling 1080 s.
     # why: .github/ci-notes/dispatch-browser.md#bazel-units
     env:
-      BAZEL_UNIT: dispatch-browser/alone[4]
-      BAZEL_TARGETS: >-
-        //packages/dispatch:e2e_chromium_alone
-        //packages/dispatch:e2e_chromium_bus
-        //packages/dispatch:e2e_firefox_alone
-        //packages/dispatch:e2e_webkit_alone
+      CONFIGURED_GROUP: dispatch-browser/alone
     strategy:
       fail-fast: false
       matrix:
@@ -462,8 +423,8 @@ jobs:
       - name: Browser-test dispatch dashboard (${{ matrix.project }})
         if: inputs.ci-ok-changes != ''
         # why: .github/ci-notes/dispatch-browser.md#alone-browser-budget
-        # chromium-alone: 224 x 1.15 = 258 s -> 5 min; the other legs: 141 x 1.15 = 162 s -> 3 min.
-        timeout-minutes: ${{ matrix.project == 'chromium-alone' && 5 || 3 }}
+        # chromium-alone: 293 x 1.15 = 337 s -> 6 min; the other legs: 141 x 1.15 = 162 s -> 3 min.
+        timeout-minutes: ${{ matrix.project == 'chromium-alone' && 6 || 3 }}
         uses: ./.github/actions/bazel-test
         env:
           DISPATCH_E2E_PG_CONNECTIONS: ${{ needs.binaries.outputs.connections }}
@@ -473,13 +434,10 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: alone
           leg: ${{ fromJSON('{"chromium-alone":1,"chromium-bus":2,"firefox-alone":3,"webkit-alone":4}')[matrix.project] }}
-          flags: >-
-            --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=GITHUB_WORKSPACE
-            --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH --test_env=LC_ALL --test_env=LANG
       - name: Browser-test dispatch dashboard (${{ matrix.project }}), the leg's target by name
         if: inputs.ci-ok-changes == ''
         # why: .github/ci-notes/dispatch-browser.md#alone-browser-budget
-        timeout-minutes: ${{ matrix.project == 'chromium-alone' && 5 || 3 }}
+        timeout-minutes: ${{ matrix.project == 'chromium-alone' && 6 || 3 }}
         shell: bash
         env:
           DISPATCH_E2E_PG_CONNECTIONS: ${{ needs.binaries.outputs.connections }}
@@ -519,8 +477,7 @@ jobs:
     # why: .github/ci-notes/dispatch-browser.md#multiprocess-budget
     timeout-minutes: 33 # 2 + 2 + 2 + 3 + 4 + 2 + 10 min plus 280 + 120 + 2 + 43 s = 32 min 25 s.
     env:
-      BAZEL_UNIT: dispatch-browser/multiprocess
-      BAZEL_TARGETS: //packages/dispatch:e2e_multiprocess
+      CONFIGURED_GROUP: dispatch-browser/multiprocess
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -537,7 +494,7 @@ jobs:
           token: ''
           cache: false
       # why: .github/ci-notes/dispatch-browser.md#multiprocess-cache
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - id: go-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -555,7 +512,7 @@ jobs:
           commit=$(packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve)
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
       # why: .github/ci-notes/dispatch-browser.md#previous-build
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # Before any step that writes a path it names: a restore after one replaces what it wrote.
       - name: Restore the previous build
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -618,7 +575,7 @@ jobs:
         working-directory: packages/dispatch
       - name: Pull the multiprocess stack's Postgres image
         # why: .github/ci-notes/dispatch-browser.md#postgres-image
-        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
+        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7
       - name: Read the connections the multiprocess stack's Postgres must allow
         # why: .github/ci-notes/dispatch-browser.md#postgres-connections
         id: connections
@@ -639,7 +596,7 @@ jobs:
         timeout-minutes: 10
         uses: ./.github/actions/bazel-test
         env:
-          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
+          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7
           DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.connections.outputs.connections }}
           DISPATCH_E2E_PG_STALL_DIR: ${{ runner.temp }}/pg-stall
           DISPATCH_E2E_RETENTION_BUILD: ${{ steps.retention.outputs.build }}
@@ -648,15 +605,11 @@ jobs:
           job: ${{ inputs.job }}
           changes: ${{ inputs.ci-ok-changes }}
           unit: multiprocess
-          flags: >-
-            --test_env=HOME --test_env=DISPATCH_E2E_PG_IMAGE --test_env=DISPATCH_E2E_PG_CONNECTIONS
-            --test_env=DISPATCH_E2E_PG_STALL_DIR --test_env=DISPATCH_E2E_RETENTION_BUILD
-            --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP --test_env=LC_ALL --test_env=LANG
       - name: Browser-test the two-builds rows, dispatch dashboard and a sign-in against two server processes, the target by name
         if: inputs.ci-ok-changes == ''
         timeout-minutes: 10
         env:
-          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
+          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7
           DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.connections.outputs.connections }}
           DISPATCH_E2E_PG_STALL_DIR: ${{ runner.temp }}/pg-stall
           DISPATCH_E2E_RETENTION_BUILD: ${{ steps.retention.outputs.build }}
@@ -681,14 +634,8 @@ jobs:
     timeout-minutes: 19 # 4 + 3 + 2 + 2 + 2 min plus 136 + 120 + 3 + 47 s = 18 min 6 s.
     # why: .github/ci-notes/dispatch-browser.md#bazel-units
     env:
-      BAZEL_UNIT: dispatch-browser/embedder
-      BAZEL_TARGETS: >-
-        //.github/ci/jobs:dispatch-browser_steps
-        //packages/dispatch:e2e_embedder
-      BAZEL_UNIT_2: dispatch-browser-pr/embedder
-      BAZEL_TARGETS_2: >-
-        //.github/ci/jobs:dispatch-browser-pr_steps
-        //packages/dispatch:e2e_embedder
+      CONFIGURED_GROUP: dispatch-browser/embedder
+      CONFIGURED_GROUP_2: dispatch-browser-pr/embedder
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -700,7 +647,7 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - id: go-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -748,7 +695,7 @@ jobs:
         working-directory: packages/dispatch
       - name: Pull the embedder stack's Postgres image
         # why: .github/ci-notes/dispatch-browser.md#postgres-image
-        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
+        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7
       - name: Read the connections the embedder stack's Postgres must allow
         # why: .github/ci-notes/dispatch-browser.md#postgres-connections
         id: connections
@@ -769,21 +716,18 @@ jobs:
         timeout-minutes: 3
         uses: ./.github/actions/bazel-test
         env:
-          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
+          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7
           DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.connections.outputs.connections }}
         with:
           workflow: ${{ job.workflow_file_path }}
           job: ${{ inputs.job }}
           changes: ${{ inputs.ci-ok-changes }}
           unit: embedder
-          flags: >-
-            --test_env=HOME --test_env=DISPATCH_E2E_PG_IMAGE --test_env=DISPATCH_E2E_PG_CONNECTIONS
-            --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP --test_env=LC_ALL --test_env=LANG
       - name: Browser-test the bar's two tiers against a counting embedder, the target by name
         if: inputs.ci-ok-changes == ''
         timeout-minutes: 3
         env:
-          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
+          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7
           DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.connections.outputs.connections }}
         run: >-
           bazel test --config=ci --test_env=HOME --test_env=DISPATCH_E2E_PG_IMAGE
@@ -803,8 +747,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20 # 4 + 5 + 2 + 2 + 2 min plus 171 + 120 s = 19 min 51 s.
     env:
-      BAZEL_UNIT: dispatch-browser-pr/ask-card
-      BAZEL_TARGETS: //packages/dispatch:e2e_ask_card
+      CONFIGURED_GROUP: dispatch-browser-pr/ask-card
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -816,7 +759,7 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - id: go-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -864,7 +807,7 @@ jobs:
         working-directory: packages/dispatch
       - name: Pull the ask-card stack's Postgres image
         # why: .github/ci-notes/dispatch-browser.md#postgres-image
-        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
+        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7
       - name: Read the connections the ask-card stack's Postgres must allow
         # why: .github/ci-notes/dispatch-browser.md#postgres-connections
         id: connections
@@ -878,7 +821,7 @@ jobs:
         # why: .github/ci-notes/dispatch-browser.md#ask-card-rows
         timeout-minutes: 5 # 258 s × 1.15 = 297 s -> 5 min.
         run: |
-          export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
+          export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7
           export DISPATCH_E2E_PG_CONNECTIONS=${{ steps.connections.outputs.connections }}
           bun run e2e:ask-card:run
         working-directory: packages/dispatch
@@ -897,8 +840,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15 # 240 + 120 + 120 + 297 + 120 + 2 + 45 + 2 = 946 s; ceiling 900 s.
     env:
-      BAZEL_UNIT: dispatch-browser/visual
-      BAZEL_TARGETS: //packages/dispatch:e2e_visual
+      CONFIGURED_GROUP: dispatch-browser/visual
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -911,7 +853,7 @@ jobs:
           token: ''
           cache: false
       # why: .github/ci-notes/dispatch-browser.md#visual-cache
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - id: go-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -958,7 +900,7 @@ jobs:
         run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f
       - name: Pull the stack's Postgres image
         # why: .github/ci-notes/dispatch-browser.md#visual-postgres
-        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
+        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7
       # why: .github/ci-notes/dispatch-browser.md#postgres-connections
       - name: Read the connections the visual stack's Postgres must allow
         id: connections
@@ -984,9 +926,6 @@ jobs:
           job: ${{ inputs.job }}
           changes: ${{ inputs.ci-ok-changes }}
           unit: visual
-          flags: >-
-            --test_env=HOME --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=GITHUB_WORKSPACE
-            --test_env=RUNNER_TEMP --test_env=LC_ALL --test_env=LANG
       - name: Browser-test dispatch dashboard against its baselines, the target by name
         if: inputs.ci-ok-changes == ''
         timeout-minutes: 4

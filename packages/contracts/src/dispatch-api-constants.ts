@@ -47,8 +47,7 @@ import { outage } from "./http-status";
  *  without `p0` when its broker credential proves the registered session.
  *  A move that sets no parent, and a status change's `unlink_children`, need no `p0`.
  *  `issue-create` permits issue creation when `DISPATCH_ISSUE_CREATE_SCOPE` is on, independently
- *  of the person mark. Every existing access, P0 and parent rule still applies. Readers accept
- *  it before sign-in and explicit token inputs can grant it.
+ *  of the person mark. Every existing access, P0 and parent rule still applies.
  *  A browser sign-in holds all these scopes. A personal token holds `p0` only where its maker gave
  *  it, and may hold it alone: no mint gives `p0` by default.
  *  Of the broker-issued tokens, only a Dispatch sign-in's holds `p0`, where its person ticked it
@@ -72,24 +71,25 @@ export const DISPATCH_SCOPES = [
   "issue-create",
 ] as const;
 
-export type DispatchSignInScope = "person" | "p0";
+export type DispatchSignInScope = "person" | "p0" | "issue-create";
 
 /** The broker's consentable input words for a Dispatch sign-in, separate from `DispatchScope`.
  *  `person` grants the ten resource permissions and issue creation, not a Dispatch OAuth scope.
  *  `p0` lets the sign-in make work P0 as `DISPATCH_SCOPES` says: set P0, or move, clear or file
- *  work under a P0 issue. The consent page starts `p0` unticked, so the sign-in holds it only
- *  where its person ticks it. `approve` is never among these consent words.
+ *  work under a P0 issue. `issue-create` lets it create issues within its existing project
+ *  access when `DISPATCH_ISSUE_CREATE_SCOPE` is on. Either narrow word may be requested without
+ *  `person`. The consent page starts `p0` unticked, so the sign-in holds it only where its
+ *  person ticks it. `approve` is never among these consent words.
  *  The broker (`oauthwire.ConsentableScopes`), the clients and the machine-login page each read
- *  this writer list; `scripts/gen-go.ts` emits it as `contracts.DispatchSignInScopes`.
- *  Token readers also retain `issue-create` before a consent flow can grant that word. */
+ *  this writer list; `scripts/gen-go.ts` emits it as `contracts.DispatchSignInScopes`. */
 export const DISPATCH_SIGN_IN_SCOPES = [
   "person",
   "p0",
+  "issue-create",
 ] as const satisfies readonly DispatchSignInScope[];
 
 /** The scope words the personal-token mint and edit inputs accept, with `read` for mints alone.
- *  Stored-word readers also retain `issue-create` before these inputs can grant it. Neither
- *  this input vocabulary nor the stored vocabulary defines default grants.
+ *  Neither this input vocabulary nor the stored vocabulary defines default grants.
  *  No mint gives `p0` by default. A token holding `read` is read-only (`DISPATCH_READ_ONLY_TOKEN`).
  *  It may hold `read` alone or beside any subset of the ten resource scopes, never beside
  *  `approve`, `p0` or `issue-create`. `read` restricts the token; current acts do not record it.
@@ -109,6 +109,7 @@ export const DISPATCH_TOKEN_SCOPES = [
   "results",
   "approve",
   "p0",
+  "issue-create",
   "read",
 ] as const;
 
@@ -704,6 +705,13 @@ export const SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE = "embedder_unavailable";
 
 /** `SearchResponse.degraded` when the meaning statement timed out and keyword search found hits. */
 export const SEARCH_DEGRADED_MEANING_TIMEOUT = "meaning_timeout";
+
+/** `SearchResponse.degraded` when a search of the present ran while one or more of the search
+ *  indexes it reads was missing or still being built, as after a deploy that adds or changes
+ *  one: the search answered from the indexes that were built, so its keyword half may lack the
+ *  items of a kind whose own index was missing, the title list, the exact count or the ranking
+ *  across kinds. An answer already marked for its meaning half keeps that mark. */
+export const SEARCH_DEGRADED_INDEXES_BUILDING = "indexes_building";
 
 /** The operator forms `GET /api/v1/search` reads in the words a person wrote: a `"phrase"` in
  *  quotes, the `OR` between two words, and a `-word` the search leaves out. Each is generated

@@ -8,7 +8,7 @@ type FocusRule = (query: { readonly state: { readonly status: QueryStatus } }) =
 export type EventFreshness = Readonly<{ refetchOnWindowFocus: FocusRule; staleTime: number }>;
 
 /** Whether `principal`, the sign-in read's answer (`/auth/whoami`), is a person (`kind: "user"`),
- *  whose sign-in holds the `person` scope that the routes behind these surfaces require: false
+ *  whose sign-in holds the resource scopes that the routes behind these surfaces require: false
  *  while the principal is still loading and for every other principal. */
 export function isHuman(principal: Pick<AuthenticatedUser, "kind"> | undefined): boolean {
   return principal?.kind === "user";

@@ -25,6 +25,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/sjawhar/envoy/listenfd"
+	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -332,7 +333,7 @@ func checkConfig(configPath string, stdout, stderr io.Writer) int {
 	var checked daemon.CheckedNATS
 	var warnings []string
 	if err == nil {
-		checked, warnings, err = daemon.CheckStart(cfg, os.LookupEnv)
+		checked, warnings, err = daemon.CheckStart(cfg, os.Environ())
 	}
 	if err != nil {
 		printRefusal(stderr, "legion config check", err)
@@ -476,8 +477,10 @@ func defaultStepsLine(key string, project config.Project) string {
 
 // watchedWorkflowsLine is `legion config check`'s line for one project's `watched_workflows`:
 // each entry with the events it resolved to (`schedule` for an entry that named none), quoted so
-// its commas stay inside it, and what they decide. A project that names none gets no line, so
-// every configuration without the key prints what it printed before.
+// its commas stay inside it, and who hears the runs: the daemon alerts on each failed one through
+// its alert route, which reaches a person only where the daemon's LEGION_ALERT_TOPIC names a
+// topic, which the check does not read. A project that names none gets no line, so every
+// configuration without the key prints what it printed before.
 func watchedWorkflowsLine(key string, project config.Project) string {
 	if len(project.WatchedWorkflows) == 0 {
 		return ""
@@ -486,8 +489,9 @@ func watchedWorkflowsLine(key string, project config.Project) string {
 	for i, workflow := range project.WatchedWorkflows {
 		entries[i] = fmt.Sprintf("%q", workflow.String())
 	}
-	return fmt.Sprintf("projects.%s.watched_workflows: [%s] — the project's controller hears each workflow's completed runs on its repository's default branch, of the events after its @, and no run a pull request names",
-		key, strings.Join(entries, ", "))
+	return fmt.Sprintf("projects.%s.watched_workflows: [%s] — each workflow's runs on its repository's default branch, of the events after its @, and no run a pull request names: "+
+		"the daemon alerts on each failed one where its %s names a topic, and where it names none logs each such alert as having no recipient",
+		key, strings.Join(entries, ", "), alertline.TopicVariable)
 }
 
 // reservedUnder is a cpu or memory reservation as `legion config check` names it: the one quantity when
@@ -1497,7 +1501,7 @@ func strandedSummary(stranded []api.StrandedClaim, suspended api.Suspenders) str
 
 // entryBehind is one issue the plain state names for its phase entry: the issue, the role it is
 // named for, the entry the phases row of the role of its current phase stands on and the entry
-// that role was given (record.Issue.RoleAt: phase.RoleFor, or at step the role of the running
+// that role was given (record.Issue.WorkerAt: phase.RoleFor, or at step the role of the running
 // step, the role the state's two numbers are of), and, for a root's architect, the arms the state
 // names for it.
 type entryBehind struct {

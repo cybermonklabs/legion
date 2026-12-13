@@ -13,7 +13,7 @@ var _ = declareRoute(routeDecl{
 	Description: "The caller's per-issue read state.",
 	Handler:     (*server).getUserState,
 	Successor:   successorIs(http.MethodGet, "/me/marks?kind=issue"),
-	OAuthScopes: routeScopeSet{model.ScopePerson},
+	OAuthScopes: routeScopeSet{model.ScopeInbox},
 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
 	Shape:       routeShape{Status: http.StatusOK, Response: userState{}},
 })

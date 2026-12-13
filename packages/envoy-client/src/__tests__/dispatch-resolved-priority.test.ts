@@ -239,7 +239,7 @@ const server = Bun.serve({
       });
     }
     if (pathname === "/api/v1/whoami") {
-      return Response.json({ kind: "agent", owner: ASSIGNEE, service: null, scopes: ["person"] });
+      return Response.json({ kind: "agent", owner: ASSIGNEE, service: null, scopes: ["inbox"] });
     }
     if (pathname === "/api/v1/inbox") {
       return Response.json([

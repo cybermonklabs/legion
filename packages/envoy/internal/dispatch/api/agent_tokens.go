@@ -109,9 +109,8 @@ type createAgentTokenInput struct {
 	// intersection of the caller's own grants and mintDefaultScopes (callerScopes), which is why
 	// the field is a pointer: an empty array asks for no scopes, not the default. A token holds
 	// p0 only where its body names it and its maker holds it. A set that holds read is a
-	// read-only token's: read alone or beside resource scopes, never beside approve or p0.
-	// Explicit inputs cannot name the reader-only issue-create word.
-	Scopes *[]string `json:"scopes" enum:"inbox,asks,messages,people,subscribers,documents,comments,credentials,claims,results,approve,p0,read"`
+	// read-only token's: read alone or beside resource scopes, never beside approve, p0 or issue-create.
+	Scopes *[]string `json:"scopes" enum:"inbox,asks,messages,people,subscribers,documents,comments,credentials,claims,results,approve,p0,issue-create,read"`
 }
 
 // createAgentToken is POST /api/v1/me/agent-tokens. Its answer is the one time the token's
@@ -179,12 +178,11 @@ func (s *server) createAgentTokenFrom(w http.ResponseWriter, r *http.Request, ac
 // updateAgentTokenScopesInput is the body of the /api/v1 and /api/v2 token PATCHes.
 // No token changes to or from read only.
 type updateAgentTokenScopesInput struct {
-	Scopes *[]string `json:"scopes" required:"true" enum:"inbox,asks,messages,people,subscribers,documents,comments,credentials,claims,results,approve,p0"`
+	Scopes *[]string `json:"scopes" required:"true" enum:"inbox,asks,messages,people,subscribers,documents,comments,credentials,claims,results,approve,p0,issue-create"`
 }
 
-// updateAgentTokenScopes is PATCH /api/v1/me/agent-tokens/{id}: the accepted set one of the
-// caller's own tokens is to hold, with the mint's refusals. Until issue-create is an accepted
-// input, an existing creation grant survives this replacement; revoking the token removes it.
+// updateAgentTokenScopes is PATCH /api/v1/me/agent-tokens/{id}: the whole set one of the
+// caller's own tokens is to hold, with the mint's refusals.
 // Its answer holds no plaintext — the token's secret was shown once, at the mint — so its key
 // keeps that answer, which is why it is not in answerHoldsSecret (request_keys.go).
 // The update runs in a transaction of the shared pool, as every keyed write does: the commit
@@ -235,14 +233,11 @@ func (s *server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	defer tx.Rollback(r.Context())
-	// Retain the target's reader-only grant in the same UPDATE, even when the editor lacks it.
-	// The requested set contains only accepted inputs, so it can neither add issue-create nor
-	// carry legacy person into a partial set.
 	token, err := scanAgentToken(tx.QueryRow(r.Context(), `
 		update agent_tokens
-		set scopes = $3::text[] || case when $4 = any(scopes) then array[$4] else '{}'::text[] end
+		set scopes = $3
 		where id = $1 and owner = $2
-		returning `+agentTokenColumns, r.PathValue("id"), actor.ID, scopes, model.ScopeIssueCreate))
+		returning `+agentTokenColumns, r.PathValue("id"), actor.ID, scopes))
 	if errors.Is(err, pgx.ErrNoRows) {
 		// No token of the caller's that writes. One of the caller's read-only tokens is still
 		// refused by name, so the person learns why rather than that it is not there.
@@ -273,7 +268,6 @@ func (s *server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Reque
 }
 
 // tokenWords is the explicit input vocabulary, not the supported stored words or default grants.
-// Readers retain issue-create before a later release lets these inputs grant it.
 var tokenWords = []string{
 	model.ScopeInbox,
 	model.ScopeAsks,
@@ -287,6 +281,7 @@ var tokenWords = []string{
 	model.ScopeResults,
 	model.ScopeApprove,
 	model.ScopeP0,
+	model.ScopeIssueCreate,
 	model.ScopeRead,
 }
 
@@ -324,7 +319,7 @@ func filterTokenScopes(scopes []string, keepRead bool) []string {
 // a browser's nil act is no permission to delegate an unsupported future grant.
 // It refuses an unsupported word with 400 TOKEN_SCOPES_INPUT and an unheld grant with
 // 403 OAUTH_SCOPE_REQUIRED. read needs no grant because it only restricts the token. It may
-// accompany resource scopes, never approve or p0, since those authorize writes. Repeats fold.
+// accompany resource scopes, never approve, p0 or issue-create, since those authorize writes. Repeats fold.
 func (s *server) tokenScopes(w http.ResponseWriter, r *http.Request, requested *[]string) ([]string, bool) {
 	caller, _, err := s.optionalActor(r)
 	if err != nil {
@@ -355,10 +350,11 @@ func (s *server) tokenScopes(w http.ResponseWriter, r *http.Request, requested *
 		}
 	}
 	if slices.Contains(scopes, model.ScopeRead) &&
-		(slices.Contains(scopes, model.ScopeApprove) || slices.Contains(scopes, model.ScopeP0)) {
+		(slices.Contains(scopes, model.ScopeApprove) || slices.Contains(scopes, model.ScopeP0) ||
+			slices.Contains(scopes, model.ScopeIssueCreate)) {
 		writeError(w, r, apicode.TokenScopesInput, fmt.Sprintf(
-			"a token holding %s holds it alone or beside resource scopes, never beside %s or %s: settling what a person settles and making work P0 are writes",
-			model.ScopeRead, model.ScopeApprove, model.ScopeP0))
+			"a token holding %s holds it alone or beside resource scopes, never beside %s, %s or %s: those scopes permit writes",
+			model.ScopeRead, model.ScopeApprove, model.ScopeP0, model.ScopeIssueCreate))
 		return nil, false
 	}
 	return scopes, true

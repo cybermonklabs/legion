@@ -12,7 +12,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Method: http.MethodDelete, Pattern: "/messages/{id}", Auth: authAny, Versions: onlyV2,
 		Description: "Delete an issue message: its author alone (403 NOT_AUTHOR). A session names itself in " +
 			"actor where its credential proves none; a person's own credential - a browser cookie, or a personal token " +
-			"holding the person scope - is that person and names nothing. The message keeps its row and its place in " +
+			"holding the messages scope - is that person and names nothing. The message keeps its row and its place in " +
 			"its thread, and every read of it gives deleted_at and deleted_by and no body; the body it held is kept, " +
 			"and GET /api/v2/messages/{id}/corrections reads the mark in its place. Each block is removed with its " +
 			"excerpt cleared, and every send still pending is failed, 'ended by the post's delete', which says nothing " +

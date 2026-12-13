@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -42,14 +43,14 @@ var _ = declareRow(func(s *server) routeRow {
 			"sweep pass after the wait clears a side question still owed with no answer, so the definition " +
 			"then reads agent.state none. The definition changes nothing in the record, " +
 			"appends no event, is kept for the caller alone, and is recorded as the caller's question about those words (GET " +
-			"/words). It needs the person scope; with no model group for Rewrite and Define (DISPATCH_REWRITE_DEFINE_MODEL_*) " +
+			"/words). It needs the asks scope; with no model group for Rewrite and Define (DISPATCH_REWRITE_DEFINE_MODEL_*) " +
 			"it is 503 DEFINE_NO_MODEL. A Dispatch-Test-Model header is 400 TEST_MODEL_REFUSED but on a server with its test " +
 			"hooks that lists the model it names (DISPATCH_TEST_MODELS).",
 		Handler:  s.createDefinition,
 		Resource: "definitions", Kind: kindCollection, Key: "{id}",
 		Body:        requestBody{Kind: bodyJSON, Type: defineInput{}},
 		Shape:       routeShape{Status: http.StatusCreated, Response: definitionRead{}},
-		OAuthScopes: v2PersonScope,
+		OAuthScopes: routeScopeSet{model.ScopeAsks},
 		// A definition is the calling person's own, as the `me` rows are: it reads the ask or the
 		// document it names as any read does, and writes nothing of theirs (definitions.go).
 		Scope: scopeSession,

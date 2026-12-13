@@ -16,7 +16,7 @@ var _ = declareRoute(routeDecl{
 	Successor:   successorIs(http.MethodDelete, "/machine-logins/{id}"),
 	WriteClass:  scopeDeployment,
 	ID:          &idRoute{Reason: "a machine login id"},
-	OAuthScopes: routeScopeSet{model.ScopePerson, model.ScopeApprove},
+	OAuthScopes: routeScopeSet{model.ScopeApprove},
 	ApproveOnly: true,
 	Shape: routeShape{
 		// POST /v1/launcher-credentials/{id}/revoke-by-approver

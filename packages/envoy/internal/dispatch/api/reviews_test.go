@@ -623,9 +623,9 @@ func TestAReviewNamingNoVersionOfTheDocumentIsRefusedWithNothingWritten(t *testi
 
 // The version a review names is read only once the credential is known to be that of a person who
 // may review (recordArtifactReview), so a caller who may not review is told that, and never that
-// its {number} is no version. A credential without the person scope - a machine's broker token
-// that names no person, or a personal token holding no scope - and a person's broker token on a
-// machine, which holds the person scope and never approve (brokerTokenActor), are each refused 403
+// its {number} is no version. A credential without approve - a machine's broker token
+// that names no person, a personal token holding no scope, or a person's broker token on a
+// machine holding resource scopes and issue-create but never approve (brokerTokenActor) - is refused 403
 // OAUTH_SCOPE_REQUIRED by the row's scope gate (gateRouteScopes), which runs before the handler.
 // The person's broker token is refused the same on POST /api/v2/artifacts/{id}/reviews, the
 // /api/v2 route that answers this one, with the version in its body, before its decoder reads it.
@@ -641,7 +641,7 @@ func TestAReviewByACallerWhoMayNotReviewIsRefusedForItsCredentialBeforeItsNumber
 	const machineToken = "a-machine-token-naming-no-person"
 	rig.broker.Says(machineToken, serviceOnlyToken(caller.jkt))
 	unscoped := personalTokenOwnedBy(t, rig.database, brokerTestPerson)
-	reviewer := personalTokenOwnedBy(t, rig.database, brokerTestPerson, model.ScopePerson, model.ScopeApprove)
+	reviewer := personalTokenOwnedBy(t, rig.database, brokerTestPerson, model.ScopeApprove)
 
 	if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{
 		"key": "REV", "name": "Reviews",
@@ -980,7 +980,7 @@ func writeReviewInTx(
 func TestAReviewBodyNamesTheActingSessionWithoutChangingThePerson(t *testing.T) {
 	t.Parallel()
 	rig := newApproveOnlyRig(t, testServerOptions{})
-	personal := mintPersonalToken(t, rig.handler, "alice", actingTokenName, nil)
+	personal := mintPersonalToken(t, rig.handler, "alice", actingTokenName, []string{model.ScopeApprove})
 	for _, route := range []struct {
 		name, project, prefix string
 		versioned             bool
@@ -1048,13 +1048,13 @@ func TestAReviewBodyNamesTheActingSessionWithoutChangingThePerson(t *testing.T) 
 				"the approval answer": latestAskEventActor(t, rig.database, request.Ask.ID, "ask.answered"),
 			} {
 				requirePersonActor(t, what, actor, "alice")
-				requireActingToken(t, what, actor.Act, actingSession, personal, model.ScopePerson, model.ScopeApprove)
+				requireActingToken(t, what, actor.Act, actingSession, personal, model.ScopeApprove)
 				if actor.Act.SessionProven {
 					t.Fatalf("%s proved a session the body alone named", what)
 				}
 			}
 			requireActingToken(t, "the stored approval answer", storedAskAnswer(t, rig.database, request.Ask.ID).Act,
-				actingSession, personal, model.ScopePerson, model.ScopeApprove)
+				actingSession, personal, model.ScopeApprove)
 
 			agreed := rig.send(t, rig.approveOnly, http.MethodPost, path, body(brokerTestSession))
 			if agreed.Code != http.StatusCreated {

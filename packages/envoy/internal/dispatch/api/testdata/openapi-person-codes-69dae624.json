@@ -14,9 +14,7 @@
       "path": "/api/v2/agents/{session_id}/artifacts",
       "method": "GET",
       "whole_route": false,
-      "authority_values": [
-        ""
-      ],
+      "authority_values": [""],
       "ACTOR_SESSION_MISMATCH": true,
       "ACTOR_KIND": false,
       "OAUTH_SCOPE_REQUIRED": true
@@ -61,9 +59,7 @@
       "path": "/api/v2/artifacts/{id}/asks",
       "method": "GET",
       "whole_route": false,
-      "authority_values": [
-        "mark"
-      ],
+      "authority_values": ["mark"],
       "ACTOR_SESSION_MISMATCH": true,
       "ACTOR_KIND": false,
       "OAUTH_SCOPE_REQUIRED": true
@@ -135,10 +131,7 @@
       "path": "/api/v2/asks/{id}/state",
       "method": "PUT",
       "whole_route": false,
-      "authority_values": [
-        "answered",
-        "declined"
-      ],
+      "authority_values": ["answered", "declined"],
       "ACTOR_SESSION_MISMATCH": true,
       "ACTOR_KIND": true,
       "OAUTH_SCOPE_REQUIRED": true
@@ -147,9 +140,7 @@
       "path": "/api/v2/asks/{id}",
       "method": "GET",
       "whole_route": false,
-      "authority_values": [
-        "mark"
-      ],
+      "authority_values": ["mark"],
       "ACTOR_SESSION_MISMATCH": true,
       "ACTOR_KIND": false,
       "OAUTH_SCOPE_REQUIRED": true
@@ -158,9 +149,7 @@
       "path": "/api/v2/asks/{id}",
       "method": "PATCH",
       "whole_route": false,
-      "authority_values": [
-        ""
-      ],
+      "authority_values": [""],
       "ACTOR_SESSION_MISMATCH": true,
       "ACTOR_KIND": true,
       "OAUTH_SCOPE_REQUIRED": true
@@ -169,10 +158,7 @@
       "path": "/api/v2/asks",
       "method": "GET",
       "whole_route": false,
-      "authority_values": [
-        "mark",
-        "me"
-      ],
+      "authority_values": ["mark", "me"],
       "ACTOR_SESSION_MISMATCH": true,
       "ACTOR_KIND": false,
       "OAUTH_SCOPE_REQUIRED": true
@@ -208,11 +194,7 @@
       "path": "/api/v2/comments/{id}/state",
       "method": "PUT",
       "whole_route": false,
-      "authority_values": [
-        "accepted",
-        "open",
-        "rejected"
-      ],
+      "authority_values": ["accepted", "open", "rejected"],
       "ACTOR_SESSION_MISMATCH": true,
       "ACTOR_KIND": true,
       "OAUTH_SCOPE_REQUIRED": true
@@ -239,11 +221,7 @@
       "path": "/api/v2/credential-requests/{id}/state",
       "method": "PUT",
       "whole_route": true,
-      "authority_values": [
-        "approved",
-        "denied",
-        "dismissed"
-      ],
+      "authority_values": ["approved", "denied", "dismissed"],
       "ACTOR_SESSION_MISMATCH": true,
       "ACTOR_KIND": false,
       "OAUTH_SCOPE_REQUIRED": true
@@ -279,9 +257,7 @@
       "path": "/api/v2/issues/{key}/asks",
       "method": "GET",
       "whole_route": false,
-      "authority_values": [
-        "mark"
-      ],
+      "authority_values": ["mark"],
       "ACTOR_SESSION_MISMATCH": true,
       "ACTOR_KIND": false,
       "OAUTH_SCOPE_REQUIRED": true
@@ -317,9 +293,7 @@
       "path": "/api/v2/issues",
       "method": "GET",
       "whole_route": false,
-      "authority_values": [
-        "true"
-      ],
+      "authority_values": ["true"],
       "ACTOR_SESSION_MISMATCH": true,
       "ACTOR_KIND": false,
       "OAUTH_SCOPE_REQUIRED": true
@@ -490,9 +464,7 @@
       "path": "/api/v2/projects/{key}/issues",
       "method": "GET",
       "whole_route": false,
-      "authority_values": [
-        "true"
-      ],
+      "authority_values": ["true"],
       "ACTOR_SESSION_MISMATCH": true,
       "ACTOR_KIND": false,
       "OAUTH_SCOPE_REQUIRED": true
@@ -501,10 +473,7 @@
       "path": "/api/v2/projects/{key}",
       "method": "PATCH",
       "whole_route": false,
-      "authority_values": [
-        "",
-        "false"
-      ],
+      "authority_values": ["", "false"],
       "ACTOR_SESSION_MISMATCH": true,
       "ACTOR_KIND": true,
       "OAUTH_SCOPE_REQUIRED": true
@@ -513,9 +482,7 @@
       "path": "/api/v2/projects",
       "method": "GET",
       "whole_route": false,
-      "authority_values": [
-        "default_assignee"
-      ],
+      "authority_values": ["default_assignee"],
       "ACTOR_SESSION_MISMATCH": false,
       "ACTOR_KIND": false,
       "OAUTH_SCOPE_REQUIRED": true

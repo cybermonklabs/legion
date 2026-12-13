@@ -19,7 +19,7 @@ import (
 //   - an issue document read on an issue path, not a project's:
 //     TestEachV2ArtifactListAnswersTheDocumentItsV1SlugReadAnswers, beside the v1 slug reads whose
 //     owner is the row's DocumentOwner;
-//   - the session check of an agent mark, which /api/v2 holds as the person scope its row needs
+//   - the session check of an agent mark, which /api/v2 holds as the inbox scope its row needs
 //     and as the session the credential proved (403 SESSION_SCOPE): TestV2DeclaredAuthority, "an
 //     agent mark by a broker token";
 //   - the replay of a keyed message, comment and broadcast create: TestV2RouteTour's replays, every

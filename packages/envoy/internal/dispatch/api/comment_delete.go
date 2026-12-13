@@ -44,7 +44,7 @@ func (s *server) deleteComment(w http.ResponseWriter, r *http.Request) {
 	if !s.decodeOptionalJSON(w, r, &input) {
 		return
 	}
-	actor, ok := s.correctionActor(w, r, input.Actor)
+	actor, ok := s.correctionActor(w, r, input.Actor, model.ScopeComments)
 	if !ok {
 		return
 	}

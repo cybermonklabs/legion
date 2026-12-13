@@ -131,7 +131,7 @@ func (s *server) uploadAgentArtifact(w http.ResponseWriter, r *http.Request) {
 // dispatch://agent/<session id>/artifact/<slug> address without having pasted it.
 //
 // A conversation's files are part of the conversation, so the list admits exactly the callers the
-// conversation read GET /api/v1/agents/{session_id}/messages admits: the `person` scope its
+// conversation read GET /api/v1/agents/{session_id}/messages admits: the `messages` scope its
 // declaration names (OAuthScopes) and actingPerson, which that read opens with too, before the
 // path is read.
 // `session` therefore means what it means on that read, the session the request acts for, and a

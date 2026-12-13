@@ -31,6 +31,6 @@ var _ = declareRoute(routeDecl{
 	Successor:   successorIs(http.MethodPut, "/asks/{id}/state"),
 	WriteClass:  scopeProject,
 	ID:          &idRoute{Kind: "ask", NotFound: apicode.NotFound},
-	OAuthScopes: routeScopeSet{model.ScopePerson},
+	OAuthScopes: routeScopeSet{model.ScopeAsks},
 	Shape:       routeShape{Status: http.StatusOK, Response: shapedAsk{}, Request: declineAskInput{}},
 })

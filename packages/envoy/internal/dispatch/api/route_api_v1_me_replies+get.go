@@ -23,7 +23,7 @@ var _ = declareRoute(routeDecl{
 		"Inbox Type filter draws the thread by that type.",
 	Handler:     (*server).listMyReplies,
 	Successor:   successorIs(http.MethodGet, "/me/threads"),
-	OAuthScopes: routeScopeSet{model.ScopePerson},
+	OAuthScopes: routeScopeSet{model.ScopeInbox},
 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
 	Shape:       routeShape{Status: http.StatusOK, Response: displaymodel.MyRepliesResponse{}, Params: myRepliesQuery{}},
 })

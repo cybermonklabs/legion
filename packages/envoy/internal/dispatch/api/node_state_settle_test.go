@@ -40,7 +40,7 @@ type settleRigIssue struct {
 // alice, the person, made, whose spec, at spec, opens with a paragraph. alice signs in with her
 // cookie (asAlice), and each of the two agents holds a broker-issued token bound to a session of
 // its own (agent), the first acting for bob and the second for carol, so each proves an author and
-// holds no person scope.
+// holds no documents scope.
 type settleRig struct {
 	*brokerTokenRig
 	issuer                     *serviceTokenIssuer
@@ -126,9 +126,9 @@ func storedNodeOf(t *testing.T, database *store.Store, address string) graphstor
 
 // TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor is c-settle
 // of the verification document (plan V18). alice signs in with her cookie and
-// holds a personal token with the person scope and two without it; two agents each hold a
+// holds a personal token with documents and two without it; two agents each hold a
 // broker-issued token bound to a session of its own, one for bob and one for carol, so each
-// proves an author - the person a broker session that names one proves - and holds no person
+// proves an author - the person a broker session that names one proves - and holds no documents
 // scope. The spec holds four requirements, each the block a version of its own first held: one
 // the first agent wrote, two the second wrote, one written on the shared bearer, beside a fifth
 // the shared bearer wrote that stays live. Each agent moves its own requirements into proposed
@@ -136,9 +136,9 @@ func storedNodeOf(t *testing.T, database *store.Store, address string) graphstor
 // she marks her own lens, reserved for her, proposed too. She settles the second agent's first
 // proposal, and the first agent its own, each read back settled with its writer as the tuple's
 // writer. The first agent is refused the second agent's other proposal, which alice's token then
-// settles as her. alice's personal token without the person scope writes one more proposal, a pod
+// settles as her. alice's personal token without documents writes one more proposal, a pod
 // token of another workload is refused its settle, and a second personal token of hers without
-// the person scope settles it, since both of her tokens prove her (graphstore.SameAuthor). alice
+// documents settles it as her, since both of her tokens prove her (graphstore.SameAuthor). alice
 // is refused a node already settled, and the shared bearer its own proposal. The first agent's
 // settle of alice's hidden lens answers, byte for byte, what a lens nobody wrote answers. The
 // second agent writes a third proposal of its own and settles it, and a broker session acting for
@@ -172,7 +172,7 @@ func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 		body["actor"] = sessionActor()
 		return rig.serve(brokerRequest(t, method, path, body, "Bearer agent-token", ""))
 	}
-	personal := personalTokenOwnedBy(t, rig.database, "alice", model.ScopePerson)
+	personal := personalTokenOwnedBy(t, rig.database, "alice", model.ScopeDocuments)
 	asPersonalToken := func(method, path string) *httptest.ResponseRecorder {
 		return rig.serve(brokerRequest(t, method, path, map[string]any{}, "Bearer "+personal, ""))
 	}
@@ -286,12 +286,12 @@ func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 
 	requireSettled("alice's personal token", "r-second-b", asPersonalToken(http.MethodPost, settlePath(requirement("r-second-b"))), alice)
 
-	// alice's personal token without the person scope writes one more proposal, which a second
+	// alice's personal token without documents writes one more proposal, which a second
 	// such token of hers settles, both proving her; a pod token of another workload is refused.
 	const firstTokenSession, secondTokenSession = "ses_alice_first_token", "ses_alice_second_token"
 	asAliceToken := func(token, session, method, path string, body map[string]any) *httptest.ResponseRecorder {
 		body["actor"] = map[string]any{"kind": "session", "id": session}
-		return rig.serve(brokerRequest(t, method, path, body, "Bearer "+token, ""))
+		return rig.serve(brokerRequest(t, method, path+"?session="+url.QueryEscape(session), body, "Bearer "+token, ""))
 	}
 	firstToken, secondToken := personalTokenOwnedBy(t, rig.database, "alice"), personalTokenOwnedBy(t, rig.database, "alice")
 	if written := asAliceToken(firstToken, firstTokenSession, http.MethodPost, edits, insert("r-token")); written.Code != http.StatusOK {
@@ -310,9 +310,12 @@ func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 		asAliceToken(otherWorkload, "ses_another_workload", http.MethodPost, settlePath(requirement("r-token")), map[string]any{}),
 		http.StatusForbidden, codeSettleNotPermitted)
 	requireNodeState(t, rig.handler, requirement("r-token"), graphstore.StateProposed)
-	requireSettled("alice's second personal token without the person scope", "r-token",
-		asAliceToken(secondToken, secondTokenSession, http.MethodPost, settlePath(requirement("r-token")), map[string]any{}),
-		model.Actor{Kind: "session", ID: secondTokenSession})
+	requireSettled("alice's second personal token without documents", "r-token",
+		asAliceToken(secondToken, secondTokenSession, http.MethodPost, settlePath(requirement("r-token")), map[string]any{}), alice)
+	if act := newestStateTuple(t, rig.database, refs.BlockNodeKind, refKey+"#r-token").Who.Act; act == nil ||
+		act.Session != secondTokenSession || act.SessionProven || act.TokenID != personalTokenID(t, rig.database, secondToken) || len(act.Scopes) != 0 {
+		t.Fatalf("the scopeless token's settlement carries act %+v, want its named unproved session, its token and no scopes", act)
+	}
 
 	requireRefusedSettle("alice's settle of a node already settled", "r-second-a",
 		dispatchRequest(t, rig.handler, http.MethodPost, settlePath(requirement("r-second-a")), nil, "alice"),
@@ -348,7 +351,7 @@ func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 		asSecond(http.MethodPost, settlePath(requirement("r-second-c")), map[string]any{}), model.Actor{Kind: "session", ID: secondSession})
 
 	// A broker session acting for alice writes a proposal and moves it into proposed, and another
-	// session of hers settles it: neither holds the person scope, and the one author rule names
+	// session of hers settles it: neither holds documents, and the one author rule names
 	// alice for both.
 	const aliceFirstSession, aliceSecondSession = "ses_alice_agent_0001", "ses_alice_agent_0002"
 	asAliceFirst := settle.agent(t, aliceFirstSession, aliceLogin, "alice's-first-session-token")
@@ -518,7 +521,7 @@ func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 
 // TestATokenThatProvesNoIDOfItsOwnSettlesWhatItWrote holds the settle, and the read of what a
 // token reserved for itself, to the root's one author rule (graphstore.SameAuthor, spec v43 R5)
-// for the two credentials that prove no id of their own: a personal token without the person
+// for the two credentials that prove no id of their own: a personal token with no resource
 // scope, which proves its owner, and a pod's service-account token, which proves its workload. A
 // lens either writes project-visible is made by the session its body names, with that owner or
 // that workload beside it, and one it reserves for its author by the credential itself

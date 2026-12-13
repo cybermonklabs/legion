@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -25,14 +26,14 @@ var _ = declareRow(func(s *server) routeRow {
 			"caller Dispatch calls a restricted member is no approver of a secret or of a service's machine login, " +
 			"so their list holds their own machine logins alone; while the broker cannot ask Dispatch what kind of " +
 			"member the caller is, it holds none of those other rows either, unless the broker kept the caller as a " +
-			"full member within the hour. Needs the person scope. " +
+			"full member within the hour. Needs the inbox scope. " +
 			brokerPageText + ". " + brokerRelayText + ", so a client tells a Dispatch with no broker from one with " +
 			"nothing waiting.",
 		Handler:  s.listCredentialRequestsV2,
 		Resource: "credential-requests", Kind: kindCollection, Key: "{id}",
 		Query:       brokerListV2Query{},
 		Shape:       routeShape{Status: http.StatusOK, Response: page[wire.PendingEntry]{}, Refusals: brokerRefusalAnswers(brokerPendingCall)},
-		OAuthScopes: v2PersonScope,
+		OAuthScopes: routeScopeSet{model.ScopeInbox},
 		Refusals:    listRefusals(brokerRefusals(nil, brokerPendingCall)...),
 	}
 })

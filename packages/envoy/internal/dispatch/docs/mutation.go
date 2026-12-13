@@ -915,10 +915,11 @@ func (e *textRefusalError) Unwrap() error { return e.error }
 // state would pass the decode cap, because of the items earlier versions deleted, is stored as a
 // fresh history of the document while no room of it is open (rebuildUpload).
 func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition) (string, error) {
-	if _, joined := txFromContext(ctx); !joined {
+	tx, joined := txFromContext(ctx)
+	if !joined {
 		return "", errUnjoined
 	}
-	anchors, err := s.openAnchoredMarks(ctx, s.queryFrom(ctx), artifactID)
+	anchors, err := s.openAnchoredMarks(ctx, tx, artifactID)
 	if err != nil {
 		return "", err
 	}
@@ -1139,7 +1140,6 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 	// that person: it is held as that person's removal before the version is written, as the
 	// settlement this version stands in for holds it (holdRoomRemovals).
 	if roomRead != nil {
-		tx, _ := txFromContext(ctx)
 		authors, err := pendingRoomAuthors(ctx, tx, artifactID, joinedLiveWrite(ctx, artifactID))
 		if err == nil {
 			err = holdRoomRemovals(ctx, tx, artifactID, roomRead, authors)
@@ -1246,22 +1246,22 @@ func placeList(places []string) string {
 	return strings.Join(places[:len(places)-1], ", ") + " and " + places[len(places)-1]
 }
 
-// personScopeKey marks the context of a write whose request credential holds the documents scope
-// (WithPersonScope).
-type personScopeKey struct{}
+// documentsScopeKey marks the context of a write whose request credential holds the documents
+// scope (WithDocumentsScope).
+type documentsScopeKey struct{}
 
-// WithPersonScope marks ctx, a document write's context, as a write whose request credential
+// WithDocumentsScope marks ctx, a document write's context, as a write whose request credential
 // holds the documents scope, so the write is the person's own (writtenByPerson). A write route records
 // a bearer's write as the session the bearer names (api's bearerSessionActor) and drops the
 // credential from that actor, so a person's own token and an agent's token give one actor shape:
 // only the route, which still holds the credential, can say which it was.
-func WithPersonScope(ctx context.Context) context.Context {
-	return context.WithValue(ctx, personScopeKey{}, true)
+func WithDocumentsScope(ctx context.Context) context.Context {
+	return context.WithValue(ctx, documentsScopeKey{}, true)
 }
 
 // writtenByPerson reports whether a write is a person's own: its actor is a person (kind user: a
 // signed-in person at a browser, since a write route records every bearer as a session), or its
-// route marked it as the write of a credential holding the documents scope (WithPersonScope). Every
+// route marked it as the write of a credential holding the documents scope (WithDocumentsScope). Every
 // other writer - an agent's session, a pod's service account, the deployment's shared token -
 // holds no documents scope, and may not take an answered ask's block out of a document
 // (refuseDroppedAnsweredAsks).
@@ -1269,7 +1269,7 @@ func writtenByPerson(ctx context.Context, actor model.Actor) bool {
 	if actor.Kind == "user" {
 		return true
 	}
-	marked, _ := ctx.Value(personScopeKey{}).(bool)
+	marked, _ := ctx.Value(documentsScopeKey{}).(bool)
 	return marked
 }
 

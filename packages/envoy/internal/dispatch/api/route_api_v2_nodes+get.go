@@ -20,7 +20,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"keeps its row with deleted_at and deleted_by and an empty title. project=<key>, repeatable, keeps the " +
 			"rows of each project it names; none " +
 			"keeps every project's (400 INVALID_PROJECT for a value that is no project key). {items, total, limit, " +
-			"offset}, limit 1 to 200 (default 50). Needs the person scope. A person none of whose nodes the reader " +
+			"offset}, limit 1 to 200 (default 50). Needs the people scope. A person none of whose nodes the reader " +
 			"may see, a login nobody holds among them, lists no row, so the answer never says whether that person " +
 			"exists; the reader's own login lists the rows they may see. GET /api/v1/people/{login}/nodes answers " +
 			"the same rows under rows, and a 404 where this lists none for another login.",
@@ -28,7 +28,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Resource: "nodes", Kind: kindCollection, CrossProject: true,
 		Query:       personNodesV2Query{},
 		Shape:       routeShape{Status: http.StatusOK, Response: page[personNode]{}},
-		OAuthScopes: routeScopeSet{model.ScopePerson},
+		OAuthScopes: routeScopeSet{model.ScopePeople},
 		Refusals:    listRefusals(queryProjectMalformedRefusal),
 	}
 })

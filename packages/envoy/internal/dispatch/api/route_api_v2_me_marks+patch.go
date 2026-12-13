@@ -2,6 +2,8 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -22,7 +24,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"false, dismissed_through?}, putting back the dismissed threads it narrows to, dismissed at or before " +
 			"dismissed_through where it is given. Each time is RFC3339 and no more than a minute ahead of the server. " +
 			"Both forms at once, neither, a malformed filter, and items naming one mark twice are 400 INVALID_QUERY. " +
-			markWriteText + " Needs the person scope, which a project-scoped session's token does not hold. A " +
+			markWriteText + " Needs the inbox scope, which a project-scoped session's token does not hold. A " +
 			"credential that proved a session, a token the secrets broker issued, writes through items the agent " +
 			"marks of that session alone: an agent item of another session is 403 SESSION_SCOPE, and no item is " +
 			"written. The filter form names no session, so with kind agent it marks the agent replies of every " +
@@ -34,7 +36,7 @@ var _ = declareRow(func(s *server) routeRow {
 			Status: http.StatusOK, Response: markUpdatesV2{},
 			Refusals: []routeAnswer{{Status: http.StatusConflict, Body: markStaleV2{}}},
 		},
-		OAuthScopes: v2PersonScope,
+		OAuthScopes: routeScopeSet{model.ScopeInbox},
 		Scope:       scopeSession,
 		Refusals:    markWriteRefusals(),
 	}

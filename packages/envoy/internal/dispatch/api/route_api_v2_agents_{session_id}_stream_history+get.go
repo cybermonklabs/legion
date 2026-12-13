@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -24,7 +25,7 @@ var _ = declareRow(func(s *server) routeRow {
 				"and Dispatch keeps nothing of the page it relays, so no cache may keep it either " +
 				"(private, no-store, getAgentStreamHistory).",
 		},
-		OAuthScopes: v2PersonScope,
+		OAuthScopes: routeScopeSet{model.ScopeMessages},
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal,
 			{Condition: apicode.HistorySessionNotUUID, Code: apicode.SessionIDInput},

@@ -14,7 +14,7 @@ var _ = declareRoute(routeDecl{
 	Handler:     (*server).markInboxRead,
 	Successor:   successorIs(http.MethodPatch, "/me/marks"),
 	WriteClass:  scopeSession,
-	OAuthScopes: routeScopeSet{model.ScopePerson},
+	OAuthScopes: routeScopeSet{model.ScopeInbox},
 	Shape: routeShape{
 		Status: http.StatusOK, Response: inboxReadResponse{}, Request: inboxReadRequest{},
 	},

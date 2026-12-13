@@ -307,7 +307,7 @@ func seedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *a
 // (graphseedtest.SeedAuthorOnly), as TestAPersonPageDecidesAndListsInOneSnapshot reserves one.
 // Written through the route, the comment has the event the keyword table's fill reads, so a
 // search at the cut matches it as a search at the present does. Reserved, it is seen by its
-// author alone: the read-only token that holds person names her and sees it, and the one that
+// author alone: the read-only token that acts as her names her and sees it, and the one that
 // names asOfOtherPerson does not.
 //
 // It is a comment, and no block of a document, because a keyword search answers a comment as a
@@ -559,13 +559,14 @@ var asOfEqualityRows = []asOfRow{
 }
 
 // asOfReader is one credential the rows are read with: what a failure calls it, the token the
-// stub broker answers for, whether its credential holds the person scope, and the person it
-// names, empty for a credential that names none.
+// stub broker answers for, whether it acts as a person, the resource scopes it holds, and the
+// person it names, empty for a credential that names none.
 type asOfReader struct {
 	name   string
 	token  string
 	person bool
 	login  string
+	scopes []string
 }
 
 // asOfRig is the server under test with the broker that answers its callers' tokens, the key
@@ -632,14 +633,12 @@ func newAsOfRigOn(t *testing.T, database *store.Store) *asOfRig {
 }
 
 // callers are the four credentials every row is read with, each said to the stub broker: a
-// read-only token, INFRA-4619's read entry's token (readOnlyToken); a read-only token that holds
-// person, the token narrowed from a machine login's (ciphertokentest.NarrowedAnswers), here
-// alice's (brokerTestPerson), who wrote the comment the world reserves for its author
-// (asOfWorld.hidden); the same token of a second person's machine login, asOfOtherPerson's, from
-// whom INFRA-1149's visibility hides that comment; and a caller the read filter at this head
-// holds, a session token that names a service and no person, so the person scope refuses it on
-// each person route. Each is held to be the credential it is said to be, the person it names
-// included, so a row cannot pass for want of one.
+// read-only token, INFRA-4619's read entry's token (readOnlyToken); a read-only token acting as its
+// person with all resource scopes, narrowed from a machine login (ciphertokentest.NarrowedAnswers),
+// here alice's (brokerTestPerson), who wrote the comment reserved for its author (asOfWorld.hidden);
+// the same token of asOfOtherPerson, from whom INFRA-1149's visibility hides that comment; and a
+// session token naming a service and no person, which holds no resource scope. Each is held to
+// its identity and scope set independently, so a row cannot pass for want of either.
 func (r *asOfRig) callers(t *testing.T) []asOfReader {
 	t.Helper()
 	expires := time.Now().Add(time.Hour).Unix()
@@ -653,18 +652,19 @@ func (r *asOfRig) callers(t *testing.T) []asOfReader {
 		readOnly bool
 	}{
 		{asOfReader{name: "a read-only token", token: "asof-read-only"}, readOnlyToken(r.key.jkt), true},
-		{asOfReader{name: "a read-only token that holds person", token: "asof-read-only-person", person: true, login: brokerTestPerson}, person, true},
-		{asOfReader{name: "a token without person", token: "asof-no-person"}, serviceOnlyToken(r.key.jkt), false},
-		{asOfReader{name: "a read-only token that holds person and names " + asOfOtherPerson, token: "asof-read-only-other-person",
-			person: true, login: asOfOtherPerson}, other, true},
+		{asOfReader{name: "a read-only token acting as its person", token: "asof-read-only-person", person: true, login: brokerTestPerson, scopes: model.ResourceScopes}, person, true},
+		{asOfReader{name: "a token acting as no person", token: "asof-no-person"}, serviceOnlyToken(r.key.jkt), false},
+		{asOfReader{name: "a read-only token acting as " + asOfOtherPerson, token: "asof-read-only-other-person",
+			person: true, login: asOfOtherPerson, scopes: model.ResourceScopes}, other, true},
 	}
 	callers := make([]asOfReader, 0, len(answers))
 	for _, said := range answers {
 		r.broker.Says(said.caller.token, said.answer)
 		actor, _, err := r.served.brokerTokenActor(r.key.presenting(t, http.MethodGet, "/api/v1/whoami", said.caller.token, nil))
 		if err != nil || actor.Credential == nil || actor.Credential.ReadOnly != said.readOnly ||
-			actor.Credential.Holds(model.ScopePerson) != said.caller.person || deref(actor.Owner) != said.caller.login || !actor.Credential.Cut.IsZero() {
-			t.Fatalf("%s: Dispatch's actor is %+v (%v), want a credential read-only %t, holding person %t, naming the person %q, with no cut",
+			actor.Credential.ActsAsPerson != said.caller.person || !slices.Equal(actor.Credential.Scopes, said.caller.scopes) ||
+			deref(actor.Owner) != said.caller.login || !actor.Credential.Cut.IsZero() {
+			t.Fatalf("%s: Dispatch's actor is %+v (%v), want a credential read-only %t, acting as person %t, naming the person %q, with its resource scopes and no cut",
 				said.caller.name, actor, err, said.readOnly, said.caller.person, said.caller.login)
 		}
 		callers = append(callers, said.caller)
@@ -672,14 +672,12 @@ func (r *asOfRig) callers(t *testing.T) []asOfReader {
 	return callers
 }
 
-// cutCaller is a read-only token that holds person and carries cut, said to the stub broker: the
-// token narrowed from a machine login's trade with a cut (ciphertokentest.NarrowedAnswers,
-// machine-login-with-a-cut), cut at cut and here alice's, so it is alice's read-only token that
-// holds person among callers but for its cut (cutTokenAnswer). Dispatch's credential of it is held
-// to be read-only, to hold person and to carry cut (sayCutToken).
+// cutCaller is alice's read-only token with all resource scopes and cut, narrowed from a machine
+// login's trade (ciphertokentest.NarrowedAnswers, machine-login-with-a-cut). Its identity, scopes
+// and read-only mark match alice's caller above; only the cut differs (sayCutToken).
 func (r *asOfRig) cutCaller(t *testing.T, cut asof.Cut) asOfReader {
 	t.Helper()
-	caller := asOfReader{name: "a read-only token that holds person, cut at the cut", token: "asof-cut", person: true, login: brokerTestPerson}
+	caller := asOfReader{name: "a read-only token acting as its person, cut at the cut", token: "asof-cut", person: true, login: brokerTestPerson, scopes: model.ResourceScopes}
 	sayCutToken(t, r.brokerTokenRig, r.key, caller.token, cut)
 	return caller
 }
@@ -786,12 +784,12 @@ func withAsOfValue(t *testing.T, target, value string) string {
 // caches Dispatch rebuilds.
 //
 // Each route is then read once more, with no as_of, by a fifth caller: a read-only token whose
-// cut is the harness's cut and that is otherwise alice's read-only token that holds person
+// cut is the harness's cut and that is otherwise alice's read-only token acting as her
 // (asOfRig.cutCaller). Its answer is held to that token's read at the cut, as an as_of read is.
 //
 // Each read at the cut must reach the row's own route (the mux names its pattern) and be served:
-// 200 for a caller its scopes admit, 403 OAUTH_SCOPE_REQUIRED for a caller without person on a
-// person route, which the as_of read must then be refused alike, and 404 for a read of what only
+// 200 for a caller its scopes admit, 403 OAUTH_SCOPE_REQUIRED for a caller lacking the route's
+// resource scope, which the as_of read must then be refused alike, and 404 for a read of what only
 // the writes after the cut made. And the writes after the cut must change what each row reads at
 // the present, for one caller at least, so no row passes because nothing it reads moved.
 //
@@ -983,15 +981,18 @@ func movedSinceTheCut(then, present asOfAnswer) bool {
 
 // servedAtTheCut says how a read at the cut fails to be one a row can compare against, and is
 // empty when it is one: 200 for a caller the route's scopes admit, 403 OAUTH_SCOPE_REQUIRED for a
-// caller without person on a route that needs it, and 404 for a read of what only the writes
+// caller lacking the route's scope, and 404 for a read of what only the writes
 // after the cut made.
 func servedAtTheCut(route string, read asOfRead, caller asOfReader, answer asOfAnswer) string {
-	needsPerson := slices.Contains(declared(route).OAuthScopes, model.ScopePerson)
-	if needsPerson && !caller.person {
+	for _, scope := range declared(route).OAuthScopes {
+		if slices.Contains(caller.scopes, scope) {
+			continue
+		}
 		var refusal refusalAnswer
 		_ = json.Unmarshal(answer.body, &refusal)
-		if answer.status != http.StatusForbidden || refusal.Code != readWalkScopeCode {
-			return fmt.Sprintf("a caller without person answered %d %s, want 403 %s", answer.status, abbreviateAnswer(answer.body), readWalkScopeCode)
+		if answer.status != http.StatusForbidden || refusal.Code != readWalkScopeCode ||
+			answer.header.Get("WWW-Authenticate") != insufficientScopeChallenge(scope) || !strings.Contains(refusal.Error, scope) {
+			return fmt.Sprintf("a caller without %s answered %d %s, want 403 %s naming that scope", scope, answer.status, abbreviateAnswer(answer.body), readWalkScopeCode)
 		}
 		return ""
 	}

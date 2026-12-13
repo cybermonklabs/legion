@@ -158,12 +158,12 @@ func TestAskAskedOf(t *testing.T) {
 
 	// A person's own credential moves it, and the address they wrote is stored as the canonical
 	// login both sides of askedOfPersonExpression compare with.
-	t.Run("a person-scoped caller moves the ask and the login is canonical", func(t *testing.T) {
+	t.Run("an asks-scoped caller moves the ask and the login is canonical", func(t *testing.T) {
 		handler, database := newTestHandlerWithStore(t)
 		seedPeople(t, database, "bob@example.com")
 		issue := createInteractionIssue(t, handler, "MOVE", "A question for somebody else", "A spec")
 		askID := createIssueAsk(t, handler, issue.Key, "Which transport?")
-		token := personalTokenHolding(t, database, model.ScopePerson)
+		token := personalTokenHolding(t, database, model.ScopeAsks)
 
 		moved := agentRequest(t, handler, http.MethodPut, "/api/v1/asks/"+askID+"/asked-of",
 			map[string]any{"asked_of": "  BoB@Example.COM  "}, token)
@@ -461,12 +461,12 @@ func TestAskAskedOf(t *testing.T) {
 		}
 	})
 
-	// The route is the person's in the declaration the gate reads, not only in the handler.
-	t.Run("the route's declaration names it person-scoped", func(t *testing.T) {
+	// The gate must refuse a credential that cannot hand an ask on.
+	t.Run("the route's declaration requires asks", func(t *testing.T) {
 		route, declared := declaredRoute("PUT /api/v1/asks/{id}/asked-of")
-		if !declared || !slices.Equal(route.OAuthScopes, routeScopeSet{model.ScopePerson}) {
+		if !declared || !slices.Equal(route.OAuthScopes, routeScopeSet{model.ScopeAsks}) {
 			t.Fatalf("the hand-on route's scopes are %v (declared=%t), want exactly %v",
-				route.OAuthScopes, declared, routeScopeSet{model.ScopePerson})
+				route.OAuthScopes, declared, routeScopeSet{model.ScopeAsks})
 		}
 	})
 

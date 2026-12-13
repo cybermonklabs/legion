@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -391,31 +390,45 @@ func TestListIssuesSummariesCarryAssignee(t *testing.T) {
 	expectAssignee(t, byTitle["Nobody's"], "")
 }
 
-// GET /users is the picker's option list: everyone who has signed in (`people`), sorted.
-// Every authenticated credential reads the same list without a scope.
-func TestListUsersReturnsSignedInPeopleToEveryCredential(t *testing.T) {
+// The picker lists people without a project, so every credential reads the same list on both versions.
+func TestListUsersAnswersEveryCredential(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
-	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/users", nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("list users: status=%d body=%s", response.Code, response.Body.String())
+	unscoped := personalTokenHolding(t, database)
+	peopleScoped := personalTokenHolding(t, database, model.ScopePeople)
+	readers := []struct {
+		name string
+		read func(target string) *httptest.ResponseRecorder
+	}{
+		{"a person's browser", func(target string) *httptest.ResponseRecorder {
+			return dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+		}},
+		{"the shared token", func(target string) *httptest.ResponseRecorder {
+			return agentRequest(t, handler, http.MethodGet, target, nil, "agent-token")
+		}},
+		{"a personal token holding no scope", func(target string) *httptest.ResponseRecorder {
+			return agentRequest(t, handler, http.MethodGet, target, nil, unscoped)
+		}},
+		{"a personal token holding the people scope", func(target string) *httptest.ResponseRecorder {
+			return agentRequest(t, handler, http.MethodGet, target, nil, peopleScoped)
+		}},
 	}
-	users := decodeBody[struct {
-		Users []struct {
-			Login string `json:"login"`
-		} `json:"users"`
-	}](t, response)
-	if len(users.Users) != 2 || users.Users[0].Login != "alice" || users.Users[1].Login != "bob" {
-		t.Fatalf("users = %#v, want alice then bob", users)
-	}
-	shared := agentRequest(t, handler, http.MethodGet, "/api/v1/users", nil, "agent-token")
-	if shared.Code != http.StatusOK || !strings.Contains(shared.Body.String(), `"login":"alice"`) {
-		t.Fatalf("the shared token lists users: status=%d body=%s, want 200 and alice", shared.Code, shared.Body.String())
-	}
-	own := agentRequest(t, handler, http.MethodGet, "/api/v1/users", nil,
-		personalTokenHolding(t, database))
-	if own.Code != http.StatusOK || !strings.Contains(own.Body.String(), `"login":"alice"`) {
-		t.Fatalf("a personal token without scopes lists users: status=%d body=%s, want 200 and alice", own.Code, own.Body.String())
+	for _, reader := range readers {
+		v1 := reader.read("/api/v1/users")
+		if v1.Code != http.StatusOK {
+			t.Fatalf("%s lists users on /api/v1: status=%d body=%s, want 200", reader.name, v1.Code, v1.Body.String())
+		}
+		users := decodeBody[listUsersResponse](t, v1).Users
+		if len(users) != 2 || users[0].Login != "alice" || users[1].Login != "bob" {
+			t.Fatalf("%s lists users on /api/v1: %#v, want alice then bob", reader.name, users)
+		}
+		v2 := reader.read("/api/v2/users")
+		if v2.Code != http.StatusOK {
+			t.Fatalf("%s lists users on /api/v2: status=%d body=%s, want 200", reader.name, v2.Code, v2.Body.String())
+		}
+		if got := decodeBody[page[dispatchUser]](t, v2).Items; !slices.Equal(got, users) {
+			t.Fatalf("%s lists users on /api/v2: %#v, want the /api/v1 list %#v", reader.name, got, users)
+		}
 	}
 }
 

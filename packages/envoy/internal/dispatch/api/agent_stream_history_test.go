@@ -78,17 +78,17 @@ func TestAgentStreamHistoryRequiresTheLiveViewCredentialBeforeRequesting(t *test
 		return agentstream.Frame(agentHistoryEmptyPage), nil
 	}}
 	handler, database, _ := newTestServer(t, testServerOptions{agentStream: source})
-	person := personalTokenHolding(t, database, model.ScopePerson)
+	person := personalTokenHolding(t, database, model.ScopeMessages)
 	scopeless := personalTokenHolding(t, database)
-	readOnly := mintPersonalToken(t, handler, "alice", "history reader", []string{model.ScopeRead, model.ScopePerson}).Token
+	readOnly := mintPersonalToken(t, handler, "alice", "history reader", []string{model.ScopeRead, model.ScopeMessages}).Token
 
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		target := version + agentHistoryPath + "?before=probe"
 		for _, token := range []string{scopeless, "agent-token"} {
 			response := bearerTokenRequest(t, handler, http.MethodGet, target, token, nil)
 			requireHistoryRefusal(t, response, apicode.OAuthScopeRequired)
-			if challenge := response.Header().Get("WWW-Authenticate"); !strings.Contains(challenge, `scope="person"`) {
-				t.Errorf("%s challenge = %q, want the person scope", version, challenge)
+			if challenge := response.Header().Get("WWW-Authenticate"); !strings.Contains(challenge, `scope="messages"`) {
+				t.Errorf("%s challenge = %q, want the messages scope", version, challenge)
 			}
 		}
 		requireHistoryRefusal(t, bearerTokenRequest(t, handler, http.MethodGet, target, readOnly, nil), apicode.ReadOnlyToken)

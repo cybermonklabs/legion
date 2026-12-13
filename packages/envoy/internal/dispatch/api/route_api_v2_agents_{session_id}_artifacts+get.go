@@ -15,7 +15,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"names it; a conversation holds no document, so no file name is matched. limit 1 to 200 (default 50) and offset" +
 			". A session Dispatch holds no file of answers the empty list; a session_id that " +
 			"is empty or holds /, ?, #, whitespace, a control character or <>\"'`[]| is 400 INVALID_SESSION_ID. The list " +
-			"that names no slug is part of the conversation, so it needs the person scope (403 OAUTH_SCOPE_REQUIRED)" +
+			"that names no slug is part of the conversation, so it needs the messages scope (403 OAUTH_SCOPE_REQUIRED)" +
 			", as GET " +
 			"/api/v1/agents/{session_id}/artifacts does; the read of one file by its slug needs no more than GET " +
 			"/api/v1/agents/{session_id}/artifacts/{slug} does.",
@@ -25,6 +25,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape:       routeShape{Status: http.StatusOK, Response: page[artifactV2]{}},
 		Authorities: []authorityRule{agentArtifactListAuthority},
 		Refusals: listRefusals(sessionIDMalformedRefusal, actingSessionMismatchRefusal,
-			apicode.Refusal{Condition: apicode.AgentArtifactListWithoutPersonScope, Code: apicode.OAuthScopeRequired}),
+			apicode.Refusal{Condition: apicode.AgentArtifactListWithoutMessagesScope, Code: apicode.OAuthScopeRequired}),
 	}
 })

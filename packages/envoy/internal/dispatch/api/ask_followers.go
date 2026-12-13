@@ -21,7 +21,7 @@ import (
 // A credential acting as the addressed session — the session a broker-issued token proved,
 // else the one its body names — follows or unfollows that session as it always did, and the
 // write is recorded as that session acting for its owner: its own act is no person's. Acting on
-// any other session is the person's act, which needs the `person` scope: a person's browser
+// any other session is the person's act, which needs the asks scope: a person's browser
 // cookie, or a token of theirs that holds it, may add or remove any session and sends no body
 // of its own, and the write is recorded as the person with the agent beside them. Every other
 // credential is refused that, 403 FOLLOWER_FORBIDDEN.
@@ -110,7 +110,7 @@ func (s *server) changeAskFollower(w http.ResponseWriter, r *http.Request, follo
 	if !ok {
 		return
 	}
-	actor, ok := s.followerActor(w, r, sessionID)
+	actor, ok := s.followerActor(w, r, sessionID, model.ScopeAsks)
 	if !ok {
 		return
 	}
@@ -139,12 +139,11 @@ func followerPathSession(w http.ResponseWriter, r *http.Request) (string, bool) 
 
 // askFollowerActor is whom a follower write by a credential that is no person at a browser is
 // recorded as, from the actor it resolved to and the session its body names: the addressed session
-// itself, or a person holding the person scope acting on another session, or nobody, which it
-// refuses itself and answers false. person is whether the credential holds the person scope. The
-// follower routes of an ask and of a comment thread take it through followerActor, and /api/v2's
-// ask follower routes call it themselves (changeAskFollowerV2).
+// itself, or a person holding the resource scope acting on another session, or nobody, which it
+// refuses itself and answers false. person says whether the credential holds scope. Ask followers
+// use asks and comment-thread followers comments; their own-session path needs neither.
 func (s *server) askFollowerActor(
-	w http.ResponseWriter, r *http.Request, actor model.Actor, person bool, sessionID string, named *model.Actor,
+	w http.ResponseWriter, r *http.Request, actor model.Actor, person bool, scope, sessionID string, named *model.Actor,
 ) (model.Actor, bool) {
 	// The session this credential acts as, where it acts as one, is bearerSessionActor's own
 	// answer: the session a broker-issued token proved, else the one the body names, as that call
@@ -157,9 +156,9 @@ func (s *server) askFollowerActor(
 		return asTheSession, true
 	case person:
 		// Putting another session on an ask or a thread is the person's act, so it is recorded as
-		// the person with the agent beside them. actingPerson cannot refuse the scope here, which
-		// the caller has just read; it still refuses a `?session=` naming a session other than the
-		// one a broker-issued token proved.
+		// the person with the agent beside them. actingPerson cannot refuse the person mark here,
+		// since only a marked credential holds a resource scope (model.Credential.Holds); it still
+		// refuses a `?session=` naming a session other than the one a broker-issued token proved.
 		acting, ok := s.actingPerson(w, r)
 		if !ok {
 			return model.Actor{}, false
@@ -173,7 +172,7 @@ func (s *server) askFollowerActor(
 			return model.Actor{}, false
 		}
 		writeError(w, r, apicode.FollowerForbidden,
-			"a session may follow or unfollow only itself; acting for another session needs the person scope")
+			"a session may follow or unfollow only itself; acting for another session needs the "+scope+" scope")
 		return model.Actor{}, false
 	}
 }
@@ -267,9 +266,9 @@ func (s *server) readFollowerBack(w http.ResponseWriter, r *http.Request, tx que
 
 // followerActor is who follows or unfollows sessionID, an ask's follower or a comment thread's
 // (thread_followers.go), and ok is false once it has written the refusal. A credential acting as
-// sessionID itself acts as that session; acting on any other session is the person's act, which
-// needs the `person` scope; every other credential is refused 403 FOLLOWER_FORBIDDEN.
-func (s *server) followerActor(w http.ResponseWriter, r *http.Request, sessionID string) (model.Actor, bool) {
+// sessionID itself acts as that session; acting on any other session needs the resource scope.
+// The caller names asks or comments so sharing the identity rule grants no cross-resource right.
+func (s *server) followerActor(w http.ResponseWriter, r *http.Request, sessionID, scope string) (model.Actor, bool) {
 	actor, human, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
@@ -283,11 +282,9 @@ func (s *server) followerActor(w http.ResponseWriter, r *http.Request, sessionID
 		return actor, true
 	}
 	var input actorInput
-	// A credential that holds no `person` scope acts only as a session, which the body has
-	// to name, so the body is required of it exactly as it always was. A person's own
-	// credential may send none: it acts as the person, and the body only names the agent
-	// beside them.
-	person := s.callerHoldsScope(r, model.ScopePerson)
+	// Without the resource scope the body must name the session that acts. With it an omitted
+	// writer acts as the person, and a body names only the agent beside them.
+	person := s.callerHoldsScope(r, scope)
 	if person {
 		if !s.decodeOptionalJSON(w, r, &input) {
 			return model.Actor{}, false
@@ -296,5 +293,5 @@ func (s *server) followerActor(w http.ResponseWriter, r *http.Request, sessionID
 		s.writeHandlerError(w, r, err)
 		return model.Actor{}, false
 	}
-	return s.askFollowerActor(w, r, actor, person, sessionID, input.Actor)
+	return s.askFollowerActor(w, r, actor, person, scope, sessionID, input.Actor)
 }

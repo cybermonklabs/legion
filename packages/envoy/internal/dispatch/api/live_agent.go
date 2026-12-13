@@ -58,17 +58,17 @@ const (
 )
 
 // startAgentView checks an agent view, then starts the view's subscription. Only a credential
-// acting as its person may watch a session's conversation — the person scope, which /ws/live
-// cannot take from the route table because it is one socket serving every view — and the view
+// holding the messages scope may watch a session's conversation — /ws/live cannot take that
+// scope from the route table because it is one socket serving every view — and the view
 // names its kind and a session uuid alone; a deployment with no relay (no NATS) has nothing to
 // watch. The refusal is the route gate's code (apicode.OAuthScopeRequired), by the name /api/v1
 // gives it, as a frame names every code apicode declares (liveRefusal, which names the socket's own
 // INVALID_FRAME and TOO_MANY_SUBSCRIPTIONS, codes apicode does not declare, by their own names); a
 // frame carries no HTTP header, so it carries no WWW-Authenticate challenge beside it.
 func (s *server) startAgentView(ctx context.Context, stream liveStreamer, sub string, view LiveView, _ *EventsLiveResume) (liveSubscription, *LiveError) {
-	if !stream.Holds(model.ScopePerson) {
+	if !stream.Holds(model.ScopeMessages) {
 		refusal := liveRefusal(sub, apicode.OAuthScopeRequired.V1Name(), "this socket's credential does not hold the "+
-			model.ScopePerson+" scope, which watching an agent's conversation requires")
+			model.ScopeMessages+" scope, which watching an agent's conversation requires")
 		return nil, &refusal
 	}
 	if view.Window != nil || view.Query != nil || view.At != nil {

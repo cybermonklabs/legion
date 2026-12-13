@@ -98,7 +98,7 @@ func TestLiveSocketCookieBuildCutover(t *testing.T) {
 
 // Each exempt caller presents its real credential through the registered live-socket handler:
 // the deployment's bearer, a person's token, a broker-proven session and a verified service token.
-// The person-scoped token also guards against deciding the build requirement from Actor.Kind.
+// The messages-scoped personal token also guards against deciding the build requirement from Actor.Kind.
 func TestLiveSocketCallersWithoutBuildRemainServed(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -110,7 +110,7 @@ func TestLiveSocketCallersWithoutBuildRemainServed(t *testing.T) {
 		}},
 		{"personal token", func(t *testing.T) (*liveSocketRig, http.Header) {
 			rig := newLiveSocketRig(t, testServerOptions{}, nil)
-			return rig, withBearer(personalTokenHolding(t, rig.database, model.ScopePerson))
+			return rig, withBearer(personalTokenHolding(t, rig.database, model.ScopeMessages))
 		}},
 		{"broker session", func(t *testing.T) (*liveSocketRig, http.Header) {
 			broker := ciphertokentest.NewStubBroker(t)

@@ -315,11 +315,11 @@ type authorityWhere struct {
 }
 
 // authorityRule is the authority one value of a request needs (R1.8), beside the route's own
-// OAuthScopes, which every request to it needs: a body member's value (`state` `accepted` needs
-// `person`), a body member's presence, where Value is empty (`default_assignee` needs `person`),
-// a query value (`waiting_on` `me` needs `person`; a value of a comma list such as `include`
+// OAuthScopes, which every request to it needs: a body member's value (`state` `answered` needs
+// `asks`), a body member's presence, where Value is empty (`default_assignee` needs `people`),
+// a query value (`waiting_on` `me` needs `inbox`; a value of a comma list such as `include`
 // is one of its members), or, where Absent, a query key's absence: the form of a read that names
-// no `slug` is the list of a conversation's files, which needs `person`, while the form naming one
+// no `slug` is the list of a conversation's files, which needs `messages`, while the form naming one
 // reads one file. The wrapper that refuses a request lacking one, 403 OAUTH_SCOPE_REQUIRED naming
 // the scope, runs after the decoder and before the handler (gateV2Authorities). A check that
 // depends on the data, such as who wrote the object, stays in the handler, and the row's
@@ -565,6 +565,10 @@ type apiRoute struct {
 	// may call for an approval request alone, on both versions: an approve-only token's keyed
 	// answer of any other ask is refused before its key is judged (gateApproveOnlyAskAnswer).
 	ApproveApprovalAsks bool
+	// storesNothing marks a computation that stores nothing: the mount of a row of kind
+	// kindComputation, at either version, and a /api/v1 route file whose successor is such a row
+	// (routes). Its answer names no write's recipients (reportsWriteRecipients).
+	storesNothing bool
 	// columns marks the mount of a routeRow, whose Query, Body and Authorities the decoder and the
 	// authority gate read and hold (apiRoute.decoded). A route file's declaration - a /api/v1
 	// route or a test hook - and a route a test builds by hand carry false: their facts are copied
@@ -578,6 +582,11 @@ type apiRoute struct {
 // Body.Arms (openAPIUnionArms, unionBody), so they leave Request nil here.
 func (route apiRoute) shape() routeShape {
 	shape := route.Shape
+	if reportsWriteRecipients(route) {
+		if shape.Status == http.StatusNoContent {
+			shape.Also = append(slices.Clone(shape.Also), routeAnswer{Status: http.StatusOK, Body: writeEmptyResponse{}})
+		}
+	}
 	if !route.columns {
 		return shape
 	}

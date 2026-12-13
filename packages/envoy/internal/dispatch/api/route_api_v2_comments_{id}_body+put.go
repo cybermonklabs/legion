@@ -20,7 +20,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"If-Match names, as PATCH /api/v1/comments/{id} takes base_revision, " +
 			"so each block keeps its id and a link to a block stays on it; without them the ids follow the text. A " +
 			"session names itself in actor where its credential proves none; a person's own credential - a browser " +
-			"cookie, or a personal token holding the person scope - is that person and names nothing. The body it " +
+			"cookie, or a personal token holding the comments scope - is that person and names nothing. The body it " +
 			"replaces is kept and GET /api/v2/comments/{id}/corrections reads it, and the edit appends comment.edited. " +
 			"A comment of a closed issue is edited too, and a deleted one is 409 POST_DELETED. Answers what GET " +
 			"/api/v2/comments/{id}/body answers once the edit is written, under its ETag; a body equal to the stored " +

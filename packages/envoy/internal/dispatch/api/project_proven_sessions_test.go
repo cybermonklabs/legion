@@ -102,7 +102,7 @@ func latestProjectUpdate(t *testing.T, database *store.Store, project string) pr
 // TestSpecWriteProvenSessionsSettingStartsOffAndOnlyAPersonTurnsItOff: a new project answers
 // proven_sessions false on its create and on GET /api/v1/projects. The shared token's PUT turns the
 // setting on and appends project.updated naming the session that wrote it; a second PUT changes
-// nothing and appends nothing. A personal token with the person scope turns it off, and its event
+// nothing and appends nothing. A personal token with people turns it off, and its event
 // names the person. A broker token scoped to another project turns the setting on, as the shared
 // token does, and its event names the session the token proved; one scoped to the project then
 // finds it on, changes nothing and appends nothing. The shared token's DELETE and the
@@ -158,7 +158,7 @@ func TestSpecWriteProvenSessionsSettingStartsOffAndOnlyAPersonTurnsItOff(t *test
 	}
 	requireSetting(t, "after the shared token's second PUT", true, 1)
 
-	personal := mintPersonalToken(t, rig.handler, brokerTestPerson, "a person-scoped token", []string{model.ScopePerson}).Token
+	personal := mintPersonalToken(t, rig.handler, brokerTestPerson, "a people-scoped token", []string{model.ScopePeople}).Token
 	turnOff := func(t *testing.T) *httptest.ResponseRecorder {
 		return rig.serve(brokerRequest(t, http.MethodDelete, path, nil, "Bearer "+personal, ""))
 	}

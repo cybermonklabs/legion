@@ -909,11 +909,11 @@ func TestANoProjectCredentialNamingAnotherProjectsDaemonWritesNoRecord(t *testin
 
 // A person's own credential names the session of the issue's project's daemon and writes none of
 // the daemon's records of the issue: each is refused 403 STEP_WRITER, or 403 ROLE_HOLDER_FORBIDDEN on
-// the role holders, and stores nothing. The credentials are a personal token holding person and one
-// holding no scope, each naming that session in its body, and two broker tokens that act for their
-// person and prove that session: one scoped to its person, which holds person, and a Dispatch
-// sign-in's token whose person approved p0 and not person, which holds no person scope. A
-// credential acting for a person is never the daemon, whatever session it names or proves. The
+// the role holders, and stores nothing. The credentials are a personal token holding all resources
+// and one holding no scope, each naming that session in its body, and two broker tokens that act
+// for their person and prove that session: one scoped to its person with the writing expansion
+// grants, and a Dispatch sign-in's token holding p0 alone. A credential acting for a person is
+// never the daemon, whatever session it names or proves. The
 // daemon's own two credentials still write each record and read it back: the shared agent token
 // naming that session, which acts for no person, and the daemon's broker token, which holds
 // legion-status and proves that session. Each of their writes is on an issue of its own, since the
@@ -943,11 +943,11 @@ func TestAPersonsTokenNamingTheDaemonWritesNoRecord(t *testing.T) {
 		name string
 		send func(t *testing.T, path string, body map[string]any) *http.Request
 	}{
-		{"a personal token holding person", bearer(personalTokenHolding(t, rig.database, model.ScopePerson))},
+		{"a personal token holding all resource scopes", bearer(personalTokenHolding(t, rig.database, model.ResourceScopes...))},
 		{"a personal token holding no scope", bearer(personalTokenHolding(t, rig.database))},
 		{"a person-scoped broker token proving the daemon's session",
 			provingTheDaemon("a-person-scoped-daemon-token", personScopedTokenAnswer(caller.jkt))},
-		{"a Dispatch sign-in's token holding p0 and not person, proving the daemon's session",
+		{"a Dispatch sign-in's token holding p0 alone, proving the daemon's session",
 			provingTheDaemon("a-consented-daemon-token", consentedToken(caller.jkt, model.ScopeP0))},
 	} {
 		issue := createAdviceIssue(t, rig.handler, brokerTestProject, "Records of "+person.name, nil).Key

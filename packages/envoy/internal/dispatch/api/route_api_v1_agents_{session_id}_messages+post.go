@@ -14,7 +14,7 @@ var _ = declareRoute(routeDecl{
 	Handler:     (*server).createAgentMessage,
 	Successor:   successorIs(http.MethodPost, "/agents/{session_id}/messages"),
 	WriteClass:  scopeSession,
-	OAuthScopes: routeScopeSet{model.ScopePerson},
+	OAuthScopes: routeScopeSet{model.ScopeMessages},
 	Shape: routeShape{
 		Status: http.StatusCreated, Response: shapedMessage{}, Request: createAgentMessageInput{},
 	},

@@ -16,7 +16,7 @@ var _ = declareRoute(routeDecl{
 	Successor:         successorIs(http.MethodPut, "/credential-requests/{id}/state"),
 	WriteClass:        scopeDeployment,
 	ID:                &idRoute{Reason: "a credential request id"},
-	OAuthScopes:       routeScopeSet{model.ScopePerson, model.ScopeApprove},
+	OAuthScopes:       routeScopeSet{model.ScopeApprove},
 	ApproveOnly:       true,
 	ApproveState:      "denied",
 	CreatesCredential: true,

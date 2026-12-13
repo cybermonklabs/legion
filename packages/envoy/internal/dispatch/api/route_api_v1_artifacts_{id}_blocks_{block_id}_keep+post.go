@@ -18,7 +18,7 @@ var _ = declareRoute(routeDecl{
 	ID:          &idRoute{Kind: "artifact", Blocks: true, NotFound: apicode.ArtifactNotFound, BlockNotFound: apicode.BlockNotFound},
 	// Keeping a decision records the person's agreement with it ("Kept by" in the web app), which
 	// takes it out of what waits on their review, so it settles what a person settles.
-	OAuthScopes:  routeScopeSet{model.ScopePerson, model.ScopeApprove},
+	OAuthScopes:  routeScopeSet{model.ScopeApprove},
 	ApproveOnly:  true,
 	ApproveState: "kept",
 	Shape: routeShape{

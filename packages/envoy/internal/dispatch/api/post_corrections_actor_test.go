@@ -12,8 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// A person's own personal token, holding the person scope and naming no session, corrects the
-// posts that person wrote: their comment and their issue message, each edited and each
+// A person's own personal token, holding comments and messages and naming no session, corrects
+// the posts that person wrote: their comment and their issue message, each edited and each
 // deleted. The token proves no session of its own, so without correctionActor
 // (comment_actions.go) bearerSessionActor asks its body to name one - 400 ACTOR_KIND - and a
 // body naming one makes the write that session's, which the author is not - 403 NOT_AUTHOR.
@@ -23,7 +23,7 @@ func TestAPersonsOwnTokenCorrectsTheirOwnPostAndNobodyElses(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TOK", "A person's token corrects", "before")
-	token := mintPersonalToken(t, handler, "alice", actingTokenName, []string{model.ScopePerson})
+	token := mintPersonalToken(t, handler, "alice", actingTokenName, []string{model.ScopeComments, model.ScopeMessages})
 
 	comment := createThreadComment(t, handler, issue.Key, map[string]any{"body": "alice's first comment body"}, "alice")
 	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "alice's first message body"}, "alice")
@@ -114,5 +114,5 @@ func requireDeletedByAlicesToken(t *testing.T, kind string, deletedBy *model.Act
 	if deletedBy == nil || deletedBy.Kind != "user" || deletedBy.ID != "alice" {
 		t.Fatalf("the deleted %s was deleted by %#v, want alice herself", kind, deletedBy)
 	}
-	requireActingToken(t, "the deleted "+kind+"'s deleted_by", deletedBy.Act, actingSession, token, model.ScopePerson)
+	requireActingToken(t, "the deleted "+kind+"'s deleted_by", deletedBy.Act, actingSession, token, model.ScopeComments, model.ScopeMessages)
 }

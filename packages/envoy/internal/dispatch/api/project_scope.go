@@ -229,12 +229,13 @@ func (s *server) projectOfIssue(ctx context.Context, q queryer, r *http.Request)
 
 // issueProject reads the project of the issue key and whether that project is private, in one
 // statement. An empty project with no error means that no issue has the key (scanProjectKey). It
-// serves the pre-handler check of an issue's address (projectOfIssue), the results routes' check
-// of a check's issue (checkIssueProject), a status change's check of its named issue under its
-// locks (planStatusChangeUnderLocks), and the reads under the locks of a parent
-// (validateIssueParent) and of a blocked_by target (writeBlockedBy). A write check that needs more
-// of the issue's row reads the project and its visibility in a statement of its own, as a
-// create's read of its parent under its locks does (readCreateParent).
+// serves the pre-handler check of an issue's address (projectOfIssue), the subscriber routes' hold
+// of their issue to the projects the caller sees (requireSeenIssue), the results routes' check of
+// a check's issue (checkIssueProject), a status change's check of its named issue under its locks
+// (planStatusChangeUnderLocks), and the reads under the locks of a parent (validateIssueParent)
+// and of a blocked_by target (writeBlockedBy). A write check that needs more of the issue's row
+// reads the project and its visibility in a statement of its own, as a create's read of its
+// parent under its locks does (readCreateParent).
 func issueProject(ctx context.Context, q queryer, key string) (project string, private bool, err error) {
 	return scanProjectKey(q.QueryRow(ctx, `
 		select i.project_key, p.visibility = 'private'
@@ -489,10 +490,10 @@ func outsideProjectScopeError(covers string) *apiError {
 //
 // A row that declares OAuth scopes passes whatever session the credential proved, because those
 // rows are the person's own writes into someone else's conversation:
-// `POST /api/v1/agents/{session_id}/messages` and `PUT /api/v1/me/agents/{session_id}/state`
-// need the `person` scope (its route's OAuthScopes), and a person writing to a session is by design writing
-// into a session that is not theirs. Without this a person's own broker-issued credential could
-// only ever address the session it was issued for, which is nobody's conversation but its own.
+// POST /api/v1/agents/{session_id}/messages needs messages and PUT /api/v1/me/agents/{session_id}/state
+// needs inbox (their routes' OAuthScopes), since they intentionally address another session.
+// Without this a person's own broker-issued credential could only ever address the session it
+// was issued for, which is nobody's conversation but its own.
 // The row decides it, not the request: gateRouteScopes stands ahead of this wrapper and has
 // already refused every credential that does not hold the row's whole set, so on a row that
 // declares any, the caller holds them. A row that declares none is open to every authenticated
@@ -502,7 +503,7 @@ func outsideProjectScopeError(covers string) *apiError {
 // /api/v2 row whose path names a session for one kind of object alone, or whose body names
 // several, is held by gateV2Authorities (sessionAddressing) to the session the credential proved,
 // and there the row's OAuth scopes exempt nothing (refusesSessionOtherThanProved): the agent
-// marks of PATCH /api/v2/me/marks/{kind}/{id} and PATCH /api/v2/me/marks need the person scope,
+// marks of PATCH /api/v2/me/marks/{kind}/{id} and PATCH /api/v2/me/marks need the inbox scope,
 // and a broker token of one session that holds it is still refused 403 SESSION_SCOPE for another
 // session's agent mark (c-authority of dispatch://INFRA-4071).
 func (s *server) withinSessionScope(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {

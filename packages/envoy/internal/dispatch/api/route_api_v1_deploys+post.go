@@ -25,8 +25,7 @@ var _ = declareRoute(routeDecl{
 		"failed GitHub read does not prove absence.\n\n" +
 		"recorded_by comes from the credential, not the request body. An unbound personal token records its " +
 		"proved account and the token ID, name and scopes in act. A credential that proves a nonempty session " +
-		"keeps that session as the writer. This field records audit attribution and does not grant person " +
-		"scope.\n\n" +
+		"keeps that session as the writer. This field records audit attribution and grants no scope.\n\n" +
 		"A new deploy gives 201 {deploy}. A deploy with no generation keeps the rule of the senders deployed " +
 		"before generations: a repeat of the current commit gives 200 {deploy} with the unchanged row, and a " +
 		"different build older than the current deploy gives 409 DEPLOY_NOT_NEWEST. A deploy with a generation " +

@@ -94,9 +94,9 @@ func (s *server) retractCheckResultAs(
 	// the pool (identity), and a caller that already holds a connection of the pool is refused
 	// a second one (store/pool.go): inside the transaction every person would read as holding
 	// no scope, which is the refusal this route must not make.
-	person := s.callerHoldsScope(r, model.ScopePerson)
+	holdsResults := s.callerHoldsScope(r, model.ScopeResults)
 	// The one project the credential names, empty for a credential that names none, read before
-	// the transaction opens, as the person scope above is. The check's issue, which the retraction
+	// the transaction opens, as the results scope above is. The check's issue, which the retraction
 	// is appended to, can be of another project than the result's own, reached through a parent of
 	// another project. The pre-handler check asked about both before any other layer ran
 	// (withinProjectScope, projectOfRetractedCheck), so a check of a private project that the
@@ -139,7 +139,7 @@ func (s *server) retractCheckResultAs(
 		s.writeHandlerError(w, r, err)
 		return model.CheckResultRetraction{}, false
 	}
-	if err := s.refuseRetractionBy(r.Context(), tx, actor, person, result); err != nil {
+	if err := s.refuseRetractionBy(r.Context(), tx, actor, holdsResults, result); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.CheckResultRetraction{}, false
 	}
@@ -200,16 +200,14 @@ func (s *server) retractCheckResultAs(
 //   - a session holding the Dispatch claim of the issue the result was recorded on, which is
 //     issue_key and not check_issue_key: the recording issue is the one whose session wrote the
 //     result, and its claimant answers for what that session recorded;
-//   - a caller whose credential carries a person, which is a personal token or a signed-in
-//     person's own session. That is the model.ScopePerson credential `dispatch whoami` prints
-//     an owner for, and the deployment's shared token holds no scope at all.
+//   - a caller whose credential holds the results scope: a person's browser, or a personal or
+//     broker token granted it. The deployment's shared token holds no scope at all.
 //
-// person is whether the request's own credential holds model.ScopePerson, which the handler
-// read before it opened its transaction. It is read off the credential (callerHoldsScope) and
-// not off actor: actorFrom drops the credential from the actor a handler records, and
-// s.actingPerson writes a refusal of its own, which would answer a session this route admits.
+// holdsResults is whether the request's own credential holds model.ScopeResults, which the
+// handler read before it opened its transaction. It is read off the credential (callerHoldsScope)
+// and not off actor: actorFrom drops the credential from the actor a handler records.
 func (s *server) refuseRetractionBy(
-	ctx context.Context, q queryer, actor model.Actor, person bool, result retractedResult,
+	ctx context.Context, q queryer, actor model.Actor, holdsResults bool, result retractedResult,
 ) error {
 	session := ""
 	if actor.Kind == "session" {
@@ -218,7 +216,7 @@ func (s *server) refuseRetractionBy(
 	if session != "" && session == result.Session {
 		return nil
 	}
-	if person {
+	if holdsResults {
 		return nil
 	}
 	holder, err := claimingSession(ctx, q, result.IssueKey)
@@ -229,7 +227,7 @@ func (s *server) refuseRetractionBy(
 		return nil
 	}
 	return errorf(apicode.RetractionForbidden,
-		"three callers retract this result: the session that recorded it, the session holding the Dispatch claim of %s, and a person. Take that claim, or send the request with a personal token.",
+		"three callers retract this result: the session that recorded it, the session holding the Dispatch claim of %s, and a credential holding the results scope. Take that claim, or send the request with a token that holds results.",
 		result.IssueKey)
 }
 

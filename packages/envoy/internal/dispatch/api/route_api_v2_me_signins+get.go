@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -14,12 +15,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"newest first: one per box key they have not revoked, " +
 			"naming the machine's account, the key's thumbprint, when the person signed in there and " +
 			"when that machine last used it. Nobody lists another person's: Dispatch names the person from its own " +
-			"session. Needs the person scope. " + brokerPageText + ". " + brokerRelayText + ".",
+			"session. Needs the credentials scope. " + brokerPageText + ". " + brokerRelayText + ".",
 		Handler:  s.listSignInsV2,
 		Resource: "signins", Kind: kindCollection, Key: "{id}",
 		Query:       brokerListV2Query{},
 		Shape:       routeShape{Status: http.StatusOK, Response: page[wire.PersonSignInResp]{}, Refusals: brokerRefusalAnswers(brokerSignInsCall)},
-		OAuthScopes: v2PersonScope,
+		OAuthScopes: routeScopeSet{model.ScopeCredentials},
 		Refusals:    listRefusals(brokerRefusals(nil, brokerSignInsCall)...),
 	}
 })

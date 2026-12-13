@@ -226,7 +226,7 @@ func TestAKeepIsTwoAppendsOnTheDecisionNodeThatDecisionKeepsProjects(t *testing.
 			history(refs.TupleKeptBy), history(refs.ValueKeptTextSum), len(keptEvents()), row(), kept)
 	}
 
-	// A credential that holds no person scope keeps nothing: the route is the person scope's.
+	// A credential that holds no approve scope keeps nothing: the route is the approve scope's.
 	expectRefusal(t, "a session's Keep", sessionRequest(t, handler, http.MethodPost,
 		"/api/v1/artifacts/"+choices.id+"/blocks/d1/keep", map[string]any{"text_sha256": reworded.TextSHA256}),
 		http.StatusForbidden, apicode.OAuthScopeRequired.V1Name())

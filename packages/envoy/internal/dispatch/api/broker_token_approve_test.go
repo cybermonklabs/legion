@@ -419,11 +419,8 @@ func assertPastBoxApproveGate(t *testing.T, response *httptest.ResponseRecorder)
 	}
 }
 
-// TestNoJobTokenReachesARowThatNeedsAPerson: a job's token names its identity and no person, so it
-// holds no OAuth scope, and each route whose declaration's OAuthScopes name person refuses both of
-// a job's tokens 403 OAUTH_SCOPE_REQUIRED naming person before its handler runs; a route that needs
-// approve as well names person, the first scope of its set. The walk is over every route the
-// server mounts, on a server that mounts the test hooks, so every declaration is probed.
+// A job acts as no person and holds no OAuth scope. Every scoped route must refuse it before its
+// handler runs, naming that route's first required scope. Test hooks are mounted too.
 func TestNoJobTokenReachesARowThatNeedsAPerson(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRigOn(t, testServerOptions{testHooks: true})
@@ -440,9 +437,10 @@ func TestNoJobTokenReachesARowThatNeedsAPerson(t *testing.T) {
 	}
 	probed := 0
 	for _, route := range rig.served.routes() {
-		if !slices.Contains(route.OAuthScopes, model.ScopePerson) {
+		if len(route.OAuthScopes) == 0 {
 			continue
 		}
+		scope := route.OAuthScopes[0]
 		name := route.Method + " " + route.Pattern
 		probed++
 		t.Run(name, func(t *testing.T) {
@@ -457,16 +455,16 @@ func TestNoJobTokenReachesARowThatNeedsAPerson(t *testing.T) {
 				if response.Code != http.StatusForbidden || refusal.Code != apicode.OAuthScopeRequired.V1Name() {
 					t.Fatalf("%s under %s = %d %s, want 403 %s", name, token.name, response.Code, response.Body.String(), apicode.OAuthScopeRequired.V1Name())
 				}
-				if challenge := response.Header().Get("WWW-Authenticate"); !strings.Contains(refusal.Error, model.ScopePerson) ||
-					challenge != insufficientScopeChallenge(model.ScopePerson) {
+				if challenge := response.Header().Get("WWW-Authenticate"); !strings.Contains(refusal.Error, scope) ||
+					challenge != insufficientScopeChallenge(scope) {
 					t.Fatalf("%s under %s refused %q with challenge %q, want the %s scope named in both",
-						name, token.name, refusal.Error, challenge, model.ScopePerson)
+						name, token.name, refusal.Error, challenge, scope)
 				}
 			}
 		})
 	}
 	if probed == 0 {
-		t.Fatal("no route's OAuthScopes name person: the walk held nothing to the rule")
+		t.Fatal("no route declares an OAuth scope: the walk held nothing to the rule")
 	}
-	t.Logf("%d routes' OAuthScopes name person", probed)
+	t.Logf("%d routes declare an OAuth scope", probed)
 }

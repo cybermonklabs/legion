@@ -43,7 +43,7 @@ func credentialResourceScopes(extra ...string) []string {
 
 // mintPersonalToken mints one of login's own personal agent tokens through the route a person
 // mints one on, named name and holding scopes (nil omits scopes and takes the mint's default
-// resource scopes and approve). The answer carries the plaintext once for the agent to present.
+// resource scopes, approve and issue-create). The answer carries the plaintext once for the agent to present.
 func mintPersonalToken(t *testing.T, handler http.Handler, login, name string, scopes []string) agentTokenResponse {
 	t.Helper()
 	body := map[string]any{"name": name}
@@ -126,10 +126,10 @@ func TestAnAgentsAnswerReviewAndSnoozeAreRecordedAsThePersonWithItsActBesideThem
 	if answer.User != "alice" {
 		t.Fatalf("the stored answer's user = %q, want the person alice", answer.User)
 	}
-	requireActingToken(t, "the stored answer's", answer.Act, actingSession, token, credentialResourceScopes(model.ScopeApprove)...)
+	requireActingToken(t, "the stored answer's", answer.Act, actingSession, token, credentialResourceScopes(model.ScopeApprove, model.ScopeIssueCreate)...)
 	event := latestAskEventActor(t, database, named, "ask.answered")
 	requirePersonActor(t, "the ask.answered event's", event, "alice")
-	requireActingToken(t, "the ask.answered event's", event.Act, actingSession, token, credentialResourceScopes(model.ScopeApprove)...)
+	requireActingToken(t, "the ask.answered event's", event.Act, actingSession, token, credentialResourceScopes(model.ScopeApprove, model.ScopeIssueCreate)...)
 
 	unnamed := openAskAs(t, handler, issue.Key, "session-asking", "Which option, with no session named?")
 	if answered := answerAsToken(t, handler, unnamed, token.Token, "", map[string]any{
@@ -138,7 +138,7 @@ func TestAnAgentsAnswerReviewAndSnoozeAreRecordedAsThePersonWithItsActBesideThem
 		t.Fatalf("answer naming no session: status=%d body=%s", answered.Code, answered.Body.String())
 	}
 	requireActingToken(t, "the answer of a caller that named no session", storedAskAnswer(t, database, unnamed).Act,
-		"", token, credentialResourceScopes(model.ScopeApprove)...)
+		"", token, credentialResourceScopes(model.ScopeApprove, model.ScopeIssueCreate)...)
 
 	reviewed := agentRequest(t, handler, http.MethodPost,
 		"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/reviews?session="+actingSession,
@@ -148,7 +148,7 @@ func TestAnAgentsAnswerReviewAndSnoozeAreRecordedAsThePersonWithItsActBesideThem
 	}
 	review := decodeBody[model.ArtifactReview](t, reviewed)
 	requirePersonActor(t, "the review's", review.Actor, "alice")
-	requireActingToken(t, "the review's", review.Actor.Act, actingSession, token, credentialResourceScopes(model.ScopeApprove)...)
+	requireActingToken(t, "the review's", review.Actor.Act, actingSession, token, credentialResourceScopes(model.ScopeApprove, model.ScopeIssueCreate)...)
 
 	// The route judges a snooze against the database's now() (putAskSnooze), so the snooze is set
 	// past the run on that clock, and no gap between it and the test process's can make it passed.
@@ -162,7 +162,7 @@ func TestAnAgentsAnswerReviewAndSnoozeAreRecordedAsThePersonWithItsActBesideThem
 	// its type alone.
 	snooze := scanEventActor(t, database, `select actor from events where type = 'user_state.updated' order by id desc limit 1`)
 	requirePersonActor(t, "the snooze's", snooze, "alice")
-	requireActingToken(t, "the snooze's", snooze.Act, actingSession, token, credentialResourceScopes(model.ScopeApprove)...)
+	requireActingToken(t, "the snooze's", snooze.Act, actingSession, token, credentialResourceScopes(model.ScopeApprove, model.ScopeIssueCreate)...)
 }
 
 // A broker-issued token proves its own session, so the act names that session and no token row;
@@ -204,9 +204,9 @@ func TestABrokerTokensAnswerActsAsTheSessionTheBrokerProved(t *testing.T) {
 		t.Fatalf("the stored answer's act = %+v, want the session the broker proved and no token row", answer.Act)
 	}
 	// The act records the credential's whole set: an ordinary person-scoped broker token holds
-	// all ten resource scopes and no approve.
-	if !slices.Equal(answer.Act.Scopes, credentialResourceScopes()) {
-		t.Fatalf("the stored answer's act scopes = %v, want all ten resource scopes and no approve", answer.Act.Scopes)
+	// all ten resource scopes and issue-create, without approve.
+	if !slices.Equal(answer.Act.Scopes, credentialResourceScopes(model.ScopeIssueCreate)) {
+		t.Fatalf("the stored answer's act scopes = %v, want all ten resource scopes and issue-create without approve", answer.Act.Scopes)
 	}
 }
 
@@ -306,7 +306,7 @@ func TestTheBodysActorNamesTheActingSessionWhereTheCredentialProvedNone(t *testi
 		t.Fatalf("answer with the session in the body: status=%d body=%s", answered.Code, answered.Body.String())
 	}
 	requireActingToken(t, "the answer of a caller that named its session in the body",
-		storedAskAnswer(t, database, askID).Act, actingSession, token, credentialResourceScopes(model.ScopeApprove)...)
+		storedAskAnswer(t, database, askID).Act, actingSession, token, credentialResourceScopes(model.ScopeApprove, model.ScopeIssueCreate)...)
 
 	state := agentRequest(t, handler, http.MethodPut, "/api/v1/me/issues/"+issue.Key+"/state", map[string]any{
 		"pinned": true, "actor": map[string]any{"kind": "session", "id": actingSession},
@@ -316,7 +316,7 @@ func TestTheBodysActorNamesTheActingSessionWhereTheCredentialProvedNone(t *testi
 	}
 	pinned := scanEventActor(t, database, `select actor from events where type = 'user_state.updated' order by id desc limit 1`)
 	requirePersonActor(t, "the pin's", pinned, "alice")
-	requireActingToken(t, "the pin's", pinned.Act, actingSession, token, credentialResourceScopes(model.ScopeApprove)...)
+	requireActingToken(t, "the pin's", pinned.Act, actingSession, token, credentialResourceScopes(model.ScopeApprove, model.ScopeIssueCreate)...)
 }
 
 // A broker-issued token proves the session it acts for, so a body naming another session is 403
@@ -408,7 +408,7 @@ func TestThePersonChangesTheAnswerTheirAgentMadeAndEveryReaderStillSeesThem(t *t
 	if len(history) != 2 {
 		t.Fatalf("the ask's answer history = %+v, want the agent's answer and the person's", history)
 	}
-	requireActingToken(t, "the first answer in the history", history[0].Act, actingSession, token, credentialResourceScopes(model.ScopeApprove)...)
+	requireActingToken(t, "the first answer in the history", history[0].Act, actingSession, token, credentialResourceScopes(model.ScopeApprove, model.ScopeIssueCreate)...)
 	if history[1].Act != nil {
 		t.Fatalf("the person's own answer in the history carries act %+v, want none", history[1].Act)
 	}
@@ -425,7 +425,7 @@ func TestThePersonChangesTheAnswerTheirAgentMadeAndEveryReaderStillSeesThem(t *t
 	if rows[0].Answer.Act != nil {
 		t.Fatalf("my answers' newest row carries act %+v, want none", rows[0].Answer.Act)
 	}
-	requireActingToken(t, "my answers' older row", rows[1].Answer.Act, actingSession, token, credentialResourceScopes(model.ScopeApprove)...)
+	requireActingToken(t, "my answers' older row", rows[1].Answer.Act, actingSession, token, credentialResourceScopes(model.ScopeApprove, model.ScopeIssueCreate)...)
 
 	var notified []bool
 	rowsOfEvents, err := database.Pool.Query(context.Background(), `
@@ -463,7 +463,7 @@ func TestTheSessionsAnswersListCarriesTheActOfAnAnswerMadeForThePerson(t *testin
 
 	item := f.only(t, answersSession)
 	requirePersonActor(t, "the listed answer's author", item.Author, "alice")
-	requireActingToken(t, "the listed answer's author", item.Author.Act, actingSession, token, credentialResourceScopes(model.ScopeApprove)...)
+	requireActingToken(t, "the listed answer's author", item.Author.Act, actingSession, token, credentialResourceScopes(model.ScopeApprove, model.ScopeIssueCreate)...)
 }
 
 // A message an agent sent for its person is recorded as the person with its act, and the accept
@@ -487,7 +487,7 @@ func TestAMessageAnAgentSentForItsPersonIsRecordedWithItsActAndRefusedByTheAccep
 	}
 	message := decodeBody[model.Message](t, created)
 	requirePersonActor(t, "the message's author", message.Author, "alice")
-	requireActingToken(t, "the message's author", message.Author.Act, actingSession, token, credentialResourceScopes(model.ScopeApprove)...)
+	requireActingToken(t, "the message's author", message.Author.Act, actingSession, token, credentialResourceScopes(model.ScopeApprove, model.ScopeIssueCreate)...)
 
 	refused := acceptDelivery(t, handler, message.ID, 1, "s1")
 	if refused.Code != http.StatusConflict || responseCode(t, refused) != "ACCEPT_WRITTEN_BY_AGENT" {

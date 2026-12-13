@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "The caller's personal agent tokens, newest first: a revoked token stays listed with its revoked_at; a read-only token lists read. Needs the person scope. limit 1 to 200 (default 50) and offset; {items, total, limit, offset}.",
+    "description": "The caller's personal agent tokens, newest first: a revoked token stays listed with its revoked_at; a read-only token lists read. Needs the credentials scope. limit 1 to 200 (default 50) and offset; {items, total, limit, offset}.",
     "operationId": "getApiV2MeAgentTokens",
     "parameters": [
       {
@@ -80,7 +80,7 @@
       "min_limit": 1
     },
     "x-oauth-scopes": [
-      "person"
+      "credentials"
     ],
     "x-refusal-codes": {
       "ACTOR_SESSION_MISMATCH": 403,
@@ -111,7 +111,7 @@
     }
   },
   "post": {
-    "description": "Mint a personal agent token: scopes is the set the new token holds, defaulting to every scope the caller's own credential holds but p0, which a token holds only where the body names it, and [] is a token that holds none. A blank name is 400 AGENT_TOKEN_INPUT. Read alone or with person mints a read-only token. An unknown scope, approve without person, or read with approve or p0 is 400 TOKEN_SCOPES_INPUT. Except for read, a scope the caller does not hold itself, p0 among them, is 403 OAUTH_SCOPE_REQUIRED. Answers 201 the token with its plaintext in token, the one time it is shown, so an Idempotency-Key never keeps the answer: a repeat under the key is 409 KEY_COMMITTED and mints no second token. Needs the person and approve scopes.",
+    "description": "Mint a personal agent token: scopes is the set the new token holds, defaulting to the caller's own scopes intersected with the ten resource scopes, approve and issue-create, never p0. A token holds p0 only where the body names it, p0 or issue-create may be held alone, and [] holds none. A blank name is 400 AGENT_TOKEN_INPUT. Read alone or with resource scopes mints a read-only token. An unknown scope, or read with approve, p0 or issue-create, is 400 TOKEN_SCOPES_INPUT. Except for read, a scope the caller does not hold itself, including p0 and issue-create, is 403 OAUTH_SCOPE_REQUIRED. Answers 201 the token with its plaintext in token, the one time it is shown, so an Idempotency-Key never keeps the answer: a repeat under the key is 409 KEY_COMMITTED and mints no second token. Needs the approve scope.",
     "operationId": "postApiV2MeAgentTokens",
     "parameters": [
       {
@@ -174,7 +174,6 @@
     },
     "x-auth": "any",
     "x-oauth-scopes": [
-      "person",
       "approve"
     ],
     "x-refusal-codes": {

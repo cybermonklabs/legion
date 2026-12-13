@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "List the files and images of an agent's conversation, oldest first. Each artifact is one row: its own fields (kind doc, image or file), latest_version, the number of its newest version, latest_version_at, when that version was written, and latest_version_size, the bytes it stores (each null for an artifact with no version, and the size null for a version that records none), version_count, how many versions it holds, and a document's approval; its versions are GET /api/v2/artifacts/{id}/versions. slug=\u003cslug\u003e keeps the one at ref_key agent/\u003csession_id\u003e/\u003cslug\u003e, as dispatch://agent/\u003csession_id\u003e/artifact/\u003cslug\u003e names it; a conversation holds no document, so no file name is matched. limit 1 to 200 (default 50) and offset. A session Dispatch holds no file of answers the empty list; a session_id that is empty or holds /, ?, #, whitespace, a control character or \u003c\u003e\"'`[]| is 400 INVALID_SESSION_ID. The list that names no slug is part of the conversation, so it needs the person scope (403 OAUTH_SCOPE_REQUIRED), as GET /api/v1/agents/{session_id}/artifacts does; the read of one file by its slug needs no more than GET /api/v1/agents/{session_id}/artifacts/{slug} does.",
+    "description": "List the files and images of an agent's conversation, oldest first. Each artifact is one row: its own fields (kind doc, image or file), latest_version, the number of its newest version, latest_version_at, when that version was written, and latest_version_size, the bytes it stores (each null for an artifact with no version, and the size null for a version that records none), version_count, how many versions it holds, and a document's approval; its versions are GET /api/v2/artifacts/{id}/versions. slug=\u003cslug\u003e keeps the one at ref_key agent/\u003csession_id\u003e/\u003cslug\u003e, as dispatch://agent/\u003csession_id\u003e/artifact/\u003cslug\u003e names it; a conversation holds no document, so no file name is matched. limit 1 to 200 (default 50) and offset. A session Dispatch holds no file of answers the empty list; a session_id that is empty or holds /, ?, #, whitespace, a control character or \u003c\u003e\"'`[]| is 400 INVALID_SESSION_ID. The list that names no slug is part of the conversation, so it needs the messages scope (403 OAUTH_SCOPE_REQUIRED), as GET /api/v1/agents/{session_id}/artifacts does; the read of one file by its slug needs no more than GET /api/v1/agents/{session_id}/artifacts/{slug} does.",
     "operationId": "getApiV2AgentsBySessionIdArtifacts",
     "parameters": [
       {
@@ -95,7 +95,7 @@
         "name": "slug",
         "absent": true,
         "scopes": [
-          "person"
+          "messages"
         ]
       }
     ],

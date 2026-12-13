@@ -625,7 +625,7 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 				document.Slug, document.Name, document.Project))
 	})
 
-	t.Run("the owner's refusals and the person scope come first", func(t *testing.T) {
+	t.Run("the owner's refusals and the documents scope come first", func(t *testing.T) {
 		issue := titleIssue(t, handler, "A closed issue's document")
 		closed := emptyDocument(t, handler, issue.Key, "Closed notes")
 		open := titleIssue(t, handler, "Who removes a document")

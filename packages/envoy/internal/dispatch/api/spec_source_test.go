@@ -198,7 +198,7 @@ func TestASpecSourceIsReadFromABranchTheAppReads(t *testing.T) {
 }
 
 // A removal, and a save that moves a source to another branch, can take a repository's issues out
-// of the person gate, so each needs the person scope, as turning a project's proven-sessions
+// of the person gate, so each needs the people scope, as turning a project's proven-sessions
 // setting off does. The shared token, which holds no scope, names a new source and saves one on
 // the branch it has, and is refused 403 OAUTH_SCOPE_REQUIRED for the move and for the removal,
 // each leaving the source as it stood and appending no event. A person then does both.

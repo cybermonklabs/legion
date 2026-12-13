@@ -320,7 +320,7 @@ test("a thread row whose refetch fails after its post's edit and delete reads as
   }
 });
 
-// A sign-in that is no person never makes the thread read, which needs the person scope, so the
+// A sign-in that is no person never makes the thread read, which needs the inbox scope, so the
 // list holds no thread row whatever it would answer: that none is its answer, once the sign-in read
 // says so, and the Filter's counts are drawn over the asks alone. Before the sign-in read answers,
 // nothing is known.

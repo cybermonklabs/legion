@@ -307,7 +307,7 @@ func assertNonScopeWordRefused(t *testing.T, response *httptest.ResponseRecorder
 	}
 	for _, allowed := range []string{
 		"inbox", "asks", "messages", "people", "subscribers",
-		"documents", "comments", "credentials", "claims", "results", "approve", "p0", "read",
+		"documents", "comments", "credentials", "claims", "results", "approve", "p0", "issue-create", "read",
 	} {
 		if !strings.Contains(refusal.Error, allowed) {
 			t.Errorf("request naming %q: refusal %q does not name the allowed scope %q", word, refusal.Error, allowed)
@@ -344,7 +344,7 @@ func TestAMintTakesOnlyTheScopesOfTheListAndOfItsMaker(t *testing.T) {
 		},
 		{name: "read beside messages", requested: []string{"read", "messages"}, want: []string{"read", "messages"}, table: "agent_read_tokens"},
 		{name: "read cannot share a token with approve", requested: []string{"read", "approve"}},
-		{name: "read cannot share a token with issue-create", requested: []string{"read", "issue-create"}, word: "issue-create"},
+		{name: "read cannot share a token with issue-create", requested: []string{"read", "issue-create"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			body := map[string]any{"name": row.name}
@@ -558,7 +558,6 @@ func TestAChangeRefusesNonScopeWordsAndKeepsTheTokensScopes(t *testing.T) {
 	}{
 		{name: "person", scopes: []string{"person"}, word: "person"},
 		{name: "an unknown word", scopes: []string{"not-a-scope"}, word: "not-a-scope"},
-		{name: "reader-only issue-create", scopes: []string{"issue-create"}, word: "issue-create"},
 		{name: "a valid granular-scope change", scopes: []string{"messages", "approve"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -594,9 +593,9 @@ func TestAChangeRefusesNonScopeWordsAndKeepsTheTokensScopes(t *testing.T) {
 			if row.word != "" {
 				assertNonScopeWordRefused(t, changed, row.word)
 			} else {
-				wantScopes = []string{"messages", "approve", "issue-create"}
-				wantStored = []string{"messages", "approve", "issue-create"}
-				wantList = [][]string{{"probe", "messages", "approve", "issue-create"}}
+				wantScopes = []string{"messages", "approve"}
+				wantStored = []string{"messages", "approve"}
+				wantList = [][]string{{"probe", "messages", "approve"}}
 				if changed.Code != http.StatusOK {
 					t.Errorf("a valid change: status=%d body=%s, want 200", changed.Code, changed.Body.String())
 				} else if got := decodeBody[agentTokenRow](t, changed); got.ID != id || !slices.Equal(got.Scopes, wantScopes) {
@@ -716,7 +715,7 @@ func TestEveryFixedScopeSetIsItsOwnList(t *testing.T) {
 			name: "tokenWords", got: tokenWords,
 			want: []string{
 				"inbox", "asks", "messages", "people", "subscribers",
-				"documents", "comments", "credentials", "claims", "results", "approve", "p0", "read",
+				"documents", "comments", "credentials", "claims", "results", "approve", "p0", "issue-create", "read",
 			},
 		},
 		{

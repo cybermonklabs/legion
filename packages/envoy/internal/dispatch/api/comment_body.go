@@ -201,7 +201,7 @@ func (s *server) putCommentBodyV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	input := v2Body[commentBodyInput](r)
-	actor, ok := s.correctionActor(w, r, input.Actor)
+	actor, ok := s.correctionActor(w, r, input.Actor, model.ScopeComments)
 	if !ok {
 		return
 	}

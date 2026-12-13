@@ -5,12 +5,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/artifacts/{id}/rebuilds", Auth: authAny, Versions: onlyV2,
-		Description: "Rebuild a document history ygo cannot load (the person scope) {markdown?}: the history is replaced " +
+		Description: "Rebuild a document history ygo cannot load (the documents scope) {markdown?}: the history is replaced " +
 			"by one seed update from the latest saved version, or from the markdown given, which writes a version and " +
 			"appends artifact.version where it differs from that version. Answers 200 the report {head, " +
 			"removed_checkpoints, removed_snapshots, removed_updates, source_version, validation_error}. A document a room " +
@@ -20,7 +21,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Resource: "rebuilds", Kind: kindCollection,
 		Body:        requestBody{Kind: bodyJSON, Type: rebuildArtifactInput{}},
 		Shape:       routeShape{Status: http.StatusOK, Response: docs.RebuildReport{}},
-		OAuthScopes: v2PersonScope,
+		OAuthScopes: routeScopeSet{model.ScopeDocuments},
 		Scope:       scopeProject, ProjectOf: projectPathArtifact,
 		IDs: v2DocumentIDs(),
 		// A rebuild replaces a history that does not load, so it answers no DOCUMENT_UNLOADABLE,

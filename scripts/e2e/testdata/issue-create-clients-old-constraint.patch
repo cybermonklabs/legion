@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/migrations/20261211114441_agent_token_scopes_expand.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261211114441_agent_token_scopes_expand.up.sql
+@@ -61,7 +61,7 @@
+             'inbox', 'asks', 'messages', 'people', 'subscribers',
+             'documents', 'comments', 'credentials', 'claims', 'results',
+             'approve', 'p0', 'issue-create', 'person'
+-        ]) not valid,
++        ] and ('issue-create' <> all(scopes) or 'person' = any(scopes))) not valid,
+     alter column scopes set default array[
+         'inbox', 'asks', 'messages', 'people', 'subscribers',
+         'documents', 'comments', 'credentials', 'claims', 'results',

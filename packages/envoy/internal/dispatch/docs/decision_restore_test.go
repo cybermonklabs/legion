@@ -193,12 +193,12 @@ var agentOfTheReleaseBefore = model.Actor{Kind: "session", ID: "session-of-the-r
 
 // replace writes markdown over document and its version as the release before's agent wrote one
 // (agentOfTheReleaseBefore), and settles it: the drop of an answered ask's block the restore
-// exists to undo. The write is made through this build's upload with the person scope's mark, the
+// exists to undo. The write is made through this build's upload with the documents scope's mark, the
 // one way it still takes such a drop, and the agent names no person, so it records no removal
 // (dropperOf) and its version names no person (versionPerson).
 func (issue *restoreIssue) replace(document, markdown string) {
 	issue.t.Helper()
-	issue.write(document, markdown, agentOfTheReleaseBefore, WithPersonScope)
+	issue.write(document, markdown, agentOfTheReleaseBefore, WithDocumentsScope)
 }
 
 // replaceAsPerson writes markdown over document as alice, a person, and its version, and settles
@@ -402,7 +402,7 @@ func (issue *restoreIssue) writeDuringRollback(document, markdown string, versio
 		if prior, err = clearRetirement(ctx, tx, document); err != nil {
 			return err
 		}
-		ctx = WithPersonScope(ctx)
+		ctx = WithDocumentsScope(ctx)
 		if _, err := issue.service.ReplaceText(ctx, document, markdown, agentOfTheReleaseBefore, base); err != nil {
 			return err
 		}

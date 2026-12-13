@@ -25,6 +25,7 @@ harness_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )
 
@@ -59,6 +60,20 @@ harness_test(
     ],
 )
 
+# Job test (unit test/test): the load cell's GitHub mix counter's unittest module in scripts/e2e.
+harness_test(
+    name = "test_github_mix",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/e2e",
+        "test_github_mix",
+    ],
+    data = [
+        "e2e/github_mix.py",
+        "e2e/test_github_mix.py",
+    ],
+)
+
 # Job test (unit test/test): the red-at-base tool's test (`bash
 # scripts/red-at-base.test.sh`). The tool builds its two Go programs out of scripts/red-at-base
 # with the host go and runs go test and bun test over a scratch repository, with GOPROXY=off and
@@ -86,9 +101,16 @@ harness_test(
 # ships and reads its package.json and license.
 bun_test(
     name = "bun_test_third_party_notices",
-    srcs = ["third-party-notices.test.ts"],
-    bun_args = ["scripts/third-party-notices.test.ts"],
+    srcs = [
+        "bundled-dependencies.test.ts",
+        "third-party-notices.test.ts",
+    ],
+    bun_args = [
+        "scripts/third-party-notices.test.ts",
+        "scripts/bundled-dependencies.test.ts",
+    ],
     data = [
+        "bundled-dependencies.ts",
         "third-party-notices.ts",
         "//packages/dispatch:reads_scripts",
     ],
@@ -171,6 +193,7 @@ filegroup(
 # (//packages/daemon:worker_image, //packages/envoy:smoke_image).
 exports_files(
     [
+        "bundled-dependencies.ts",
         "daemon-contract.sh",
         "pi-plugin-prepack.sh",
         "third-party-notices.ts",
@@ -197,6 +220,16 @@ exports_files(
     ],
 )
 
+# Files the tests of other packages read, each named in the data of that test.
+exports_files(
+    [
+        "e2e/consumer-lag-judge.sh",
+    ],
+    visibility = [
+        "//packages/daemon/internal/intake:__pkg__",
+    ],
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",
@@ -213,10 +246,13 @@ exports_files(
     [
         "assemble-third-party-notices.sh",
         "daemon-contract-order.sh",
+        "e2e/automatic-upgrade-kind.sh",
+        "e2e/broker-boot-recovery.sh",
         "e2e/burstable-kind.sh",
         "e2e/claude-backend-tmux.sh",
         "e2e/controller-sweep-kind.sh",
         "e2e/issue-pod-start-kind.sh",
+        "e2e/role-profile-kind.sh",
         "e2e/share-volumes-kind.sh",
         "e2e/stage1-skeleton.sh",
         "e2e/tar-pin.sh",
@@ -237,7 +273,6 @@ filegroup(
     name = "tree",
     srcs = [
         ":all_files",
-        "//scripts/approval-eval:all_files",
         "//scripts/conflicts:all_files",
         "//scripts/dispatch:all_files",
         "//scripts/e2e/lib:all_files",

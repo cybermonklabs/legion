@@ -213,7 +213,7 @@ export function useInboxThreadRows({
   // observer, so the cache listener that keeps those outcomes comes first (`useFetchRefusal`).
   const threadsRefused = useFetchRefusal(THREADS_HASH);
   const dismissedRefused = useFetchRefusal(DISMISSED_HASH);
-  // The reader's own threads, in one unpaged read. The route needs the `person` scope, which a
+  // The reader's own threads, in one unpaged read. The route needs the `inbox` scope, which a
   // signed-in browser holds, so the list only asks once the sign-in read says the principal is a
   // user; neither read is made for the view that is not showing.
   const principal = useQuery(whoAmIQuery()).data;

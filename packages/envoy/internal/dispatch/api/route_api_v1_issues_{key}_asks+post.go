@@ -15,7 +15,7 @@ var _ = declareRoute(routeDecl{
 		"{artifact, mark_id} for an existing browser mark. The server writes the ask ID and author on a quote " +
 		"mark. The marks are part of the live document, not its rendered Markdown. A quote mark that " +
 		"increases the total size of comment, suggestion and ask mark IDs and authors past " + docs.MaxAnchorSizeText() + " returns 413 " +
-		"CAP_EXCEEDED with the limit and both sizes. A caller without the person scope may also name asked_of. " +
+		"CAP_EXCEEDED with the limit and both sizes. A caller without the asks scope may also name asked_of. " +
 		"An unknown asked_of email is 400 ASSIGNEE_NOT_ALLOWED and creates nothing. An explicitly named " +
 		"recipient remains selected even if they were the issue's assignee at creation and the issue is " +
 		"later reassigned. The create response names the recipient in waiting_on_person, and the " +

@@ -419,6 +419,7 @@ test("DISPATCH_TOKEN_SCOPES is the token input vocabulary", () => {
     "results",
     "approve",
     "p0",
+    "issue-create",
     "read",
   ]);
 });

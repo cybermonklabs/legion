@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/server.go
++++ b/packages/envoy/internal/dispatch/api/server.go
+@@ -2114,8 +2114,4 @@
+ 			return
+ 		}
+-		if !read || route.Read.RefuseReadOnly {
+-			writeError(w, r, apicode.ReadOnlyToken, readOnlyRefusal)
+-			return
+-		}
+ 		next(w, r)
+ 	}

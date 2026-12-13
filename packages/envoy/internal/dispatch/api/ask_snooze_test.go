@@ -374,7 +374,7 @@ func TestAskSnoozeRefusesBadInputAndACredentialWithoutThePersonScope(t *testing.
 		}
 	}
 
-	// The inbox needs the person scope, so the snooze that folds one of its rows away needs it
+	// The inbox needs the inbox scope, so the snooze that folds one of its rows away needs it
 	// too, and the deployment's shared token holds none.
 	for _, method := range []string{http.MethodPut, http.MethodDelete} {
 		response := sessionRequest(t, handler, method, "/api/v1/me/asks/"+askID+"/snooze", map[string]any{

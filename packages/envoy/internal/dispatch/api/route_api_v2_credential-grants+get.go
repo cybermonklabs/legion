@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -29,13 +30,13 @@ var _ = declareRow(func(s *server) routeRow {
 			"sessions that act for them alone; while the broker cannot ask Dispatch what kind of member the caller " +
 			"is, the list holds no other grant either, unless the broker kept the caller as a full member within the " +
 			"hour. The list is not the set of grants the caller may revoke: the revoke route decides that by its " +
-			"own rule. Needs the person scope. " + brokerPageText + ". " +
+			"own rule. Needs the credentials scope. " + brokerPageText + ". " +
 			brokerRelayText + ".",
 		Handler:  s.listCredentialGrantsV2,
 		Resource: "credential-grants", Kind: kindCollection, Key: "{id}",
 		Query:       brokerListV2Query{},
 		Shape:       routeShape{Status: http.StatusOK, Response: page[wire.ApproverGrantResp]{}, Refusals: brokerRefusalAnswers(brokerGrantsCall)},
-		OAuthScopes: v2PersonScope,
+		OAuthScopes: routeScopeSet{model.ScopeCredentials},
 		Refusals:    listRefusals(brokerRefusals(nil, brokerGrantsCall)...),
 	}
 })

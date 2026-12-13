@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/server.go
++++ b/packages/envoy/internal/dispatch/api/server.go
+@@ -2011,7 +2011,7 @@
+ 		var admittedScope string
+ 		for _, scope := range scopes {
+-			if !actor.Credential.Holds(scope) {
++			if !actor.Credential.Holds(scope) && !(scope == model.ScopeApprove && actor.Credential.Holds(model.ScopeIssueCreate) && r.Method == http.MethodPost && (r.URL.Path == "/api/v1/me/agent-tokens" || r.URL.Path == "/api/v2/me/agent-tokens")) {
+ 				refuseMissingScope(w, r, scope, fmt.Sprintf(
+ 					"this request's credential does not hold the %s scope, which this route requires", scope))
+ 				return
+ 			}

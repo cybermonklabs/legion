@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "The newest 100 files and images of an agent's conversation, newest first (created_at, then id), each as GET /api/v1/agents/{session_id}/artifacts/{slug} reads it, with its versions; [] for a conversation that holds none. An older file is not listed and is still read by its slug. A reference picker lists them under the session, each addressed dispatch://agent/\u003csession_id\u003e/artifact/\u003cslug\u003e. A conversation's files are part of the conversation, so the route needs the person scope and admits exactly the callers GET /api/v1/agents/{session_id}/messages admits, reading session as that route does. The session query identifies the session the caller acts for, not the conversation named by session_id. If the credential proves a different session, this query returns 403 ACTOR_SESSION_MISMATCH. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+    "description": "The newest 100 files and images of an agent's conversation, newest first (created_at, then id), each as GET /api/v1/agents/{session_id}/artifacts/{slug} reads it, with its versions; [] for a conversation that holds none. An older file is not listed and is still read by its slug. A reference picker lists them under the session, each addressed dispatch://agent/\u003csession_id\u003e/artifact/\u003cslug\u003e. A conversation's files are part of the conversation, so the route needs the messages scope and admits exactly the callers GET /api/v1/agents/{session_id}/messages admits, reading session as that route does. The session query identifies the session the caller acts for, not the conversation named by session_id. If the credential proves a different session, this query returns 403 ACTOR_SESSION_MISMATCH. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
     "operationId": "getApiV1AgentsBySessionIdArtifacts",
     "parameters": [
       {
@@ -47,7 +47,7 @@
     },
     "x-auth": "any",
     "x-oauth-scopes": [
-      "person"
+      "messages"
     ]
   },
   "post": {

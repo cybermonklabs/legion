@@ -360,7 +360,7 @@ func (agentMarkV2Input) sessionsAddressed(r *http.Request) []string {
 //
 // An agent mark names a session, in the path's {id} or in an item's, and gateV2Authorities holds
 // each to the session the caller's credential proved (sessionAddressing). Marks writes need
-// the person scope, so a broker token that lacks it is refused by the route's own gate
+// the inbox scope, so a broker token that lacks it is refused by the route's own gate
 // (gateRouteScopes) before any session rule; one that holds it marks, through the path or the
 // items, its own session's agent conversation and is refused 403 SESSION_SCOPE for any other's,
 // though the row declares OAuth scopes (refusesSessionOtherThanProved, which exempts no such row

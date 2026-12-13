@@ -29,7 +29,7 @@ var _ = declareRoute(routeDecl{
 		"GET /api/v2/me/answers keeps its unfiltered row shape and takes only limit and offset.",
 	Handler:     (*server).listMyAnswers,
 	Successor:   successorIs(http.MethodGet, "/me/answers"),
-	OAuthScopes: routeScopeSet{model.ScopePerson},
+	OAuthScopes: routeScopeSet{model.ScopeInbox},
 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
 	Shape:       routeShape{Status: http.StatusOK, Response: displaymodel.MyAnswersResponse{}, Params: myHistoryQuery{}},
 })

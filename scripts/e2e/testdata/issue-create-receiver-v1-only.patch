@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/dispatch/api/issue_create.go
 +++ b/packages/envoy/internal/dispatch/api/issue_create.go
-@@ -85,6 +85,15 @@
+@@ -87,6 +87,15 @@
  		s.writeHandlerError(w, r, err)
  		return
  	}
@@ -17,13 +17,13 @@
  }
  
 @@ -98,10 +107,6 @@
+ 	caller, err := s.requestWriter(r, input.Actor)
+ 	if err != nil {
  		s.writeAuthenticationError(w, r, err)
- 		return
- 	}
--	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller); err != nil {
--		s.writeHandlerError(w, r, err)
 -		return
 -	}
+-	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller); err != nil {
+-		s.writeHandlerError(w, r, err)
+ 		return
+ 	}
  	actor := caller.actor
- 	blockers, err := normalizeIssueBlockers(input.BlockedBy)
- 	if err != nil {

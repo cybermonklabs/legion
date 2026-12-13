@@ -166,12 +166,17 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 		credential.actor = actor
 		return credential
 	}
-	alice := resolved(interactionCredential{name: "alice's personal token", token: personalTokenOwnedBy(t, database, "alice", model.ScopePerson)})
-	bob := resolved(interactionCredential{name: "bob's personal token", token: personalTokenOwnedBy(t, database, "bob", model.ScopePerson)})
+	alice := resolved(interactionCredential{name: "alice's personal token", token: personalTokenOwnedBy(t, database, "alice")})
+	bob := resolved(interactionCredential{name: "bob's personal token", token: personalTokenOwnedBy(t, database, "bob")})
 	cookie := resolved(interactionCredential{name: "alice's cookie", login: "alice"})
 	shared := resolved(interactionCredential{name: "the shared bearer", token: "agent-token"})
 	if cookie.actor.Kind != "user" || cookie.actor.ID != "alice" || shared.actor.Kind != "" || shared.actor.ID != "" || shared.actor.Owner != nil {
 		t.Fatalf("alice's cookie resolves as %+v and the shared bearer as %+v: want alice, and nobody", cookie.actor, shared.actor)
+	}
+	for _, person := range []interactionCredential{alice, bob} {
+		if person.actor.Credential == nil || !person.actor.Credential.ActsAsPerson {
+			t.Fatalf("%s resolves as %+v, want a credential acting as its person", person.name, person.actor)
+		}
 	}
 	// The premise: SameAs, which compares kind and id alone, calls the two tokens one writer, and
 	// only the whole credential tells them apart.

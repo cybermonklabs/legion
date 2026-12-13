@@ -14,7 +14,7 @@ var _ = declareRoute(routeDecl{
 	Handler:     (*server).putUserState,
 	Successor:   successorIs(http.MethodPatch, "/me/marks/{kind}/{id}", "kind=issue", "id={key}"),
 	WriteClass:  scopeSession,
-	OAuthScopes: routeScopeSet{model.ScopePerson},
+	OAuthScopes: routeScopeSet{model.ScopeInbox},
 	Shape: routeShape{
 		Status: http.StatusOK, Response: userIssueState{}, Request: userIssueStateInput{},
 		Refusals: []routeAnswer{{Status: http.StatusConflict, Body: userStateStaleError{}}},

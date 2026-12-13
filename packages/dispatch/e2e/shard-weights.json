@@ -653,7 +653,7 @@
       },
       "agent-view-settings.e2e.ts": {
         "a model picked in the header is the viewer's own Send of /model, holds Send until the session answers, and goes as a steer whatever Send as says @pr": 3.36,
-        "a person's own token sends a switch recorded as them with the agent beside it, the shared token holds no person scope, and the accept refuses to take an agent's message as the session's turn": 3.38,
+        "a person's own token sends a switch recorded as them with the agent beside it, the shared token holds no messages scope, and the accept refuses to take an agent's message as the session's turn": 3.38,
         "a switch from the header is stored under the person who made it and names them to everyone else": 3.6,
         "a switch the session never answers says so after 30 seconds and keeps the header, a late answer replaces that, and a send that failed says so without waiting for the deadline @phone": 3.55,
         "a switch the session refuses shows its reason and leaves the header on the values it last reported": 3.15,
@@ -3547,7 +3547,7 @@
         "the visual review's guard stops a planted live-socket frame and a planted sign-in write, naming each": 1.75
       },
       "workspace.e2e.ts": {
-        "the seeded workspace fills every surface the person scope opens @pr": 7.29
+        "the seeded workspace fills every surface a person's sign-in opens @pr": 7.29
       },
       "writer-spelling.e2e.ts": {
         "a document with escapes beside emphasis around a tilde is stored, and its page draws the runs the engine reads @pr": 2.28

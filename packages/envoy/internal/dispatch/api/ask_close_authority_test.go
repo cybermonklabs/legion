@@ -1,6 +1,6 @@
 // ask_close_authority_test.go holds the rule that a resolve or a retract of an open approval
 // request, on /api/v1 and on /api/v2, by a session that is not the request's author and holds no
-// person scope, is refused 403 NOT_AUTHOR inside the transition (recordResolution's Apply) and
+// asks scope, is refused 403 NOT_AUTHOR inside the transition (recordResolution's Apply) and
 // writes nothing, so the request stays in the person's Inbox. The author still retracts its own
 // request, a person and a person's own credential still close one, a credential of another project
 // is refused as it was, and an ask that is no approval request is closed by any caller as before.
@@ -24,7 +24,7 @@ const (
 	// closeAuthorityAsker is session A, which opens every approval request of the test: the
 	// session sessionActor names, as requestApproval opens one.
 	closeAuthorityAsker = "session-0123456789abcdef"
-	// closeAuthorityOther is session B, another session of the same project, with no person scope.
+	// closeAuthorityOther is session B, another session of the same project, with no asks scope.
 	closeAuthorityOther = "session-not-the-asker"
 	// closeAuthorityReason is the reason every close of the test gives.
 	closeAuthorityReason = "Closed without an answer."
@@ -49,11 +49,11 @@ func closeOnV2(state string, actor map[string]any) map[string]any {
 }
 
 // TestAnotherSessionCannotCloseAnApprovalRequest: session A opens approval requests, each on a
-// document of its own so that no refusal is ASK_RESOLVED. Session B, with no person scope, resolves
+// document of its own so that no refusal is ASK_RESOLVED. Session B, with no asks scope, resolves
 // and retracts them on /api/v1 and on /api/v2, and each is 403 NOT_AUTHOR: the request reads open,
 // its issue holds no ask.resolved for it, and the person's Inbox lists it. A retracts its own on
-// both versions; the person resolves one in her browser, and her own token holding the person
-// scope, naming B, resolves another on /api/v2, recorded as B as before. A token of another project
+// both versions; the person resolves one in her browser, and her own token holding asks,
+// naming B, resolves another on /api/v2, recorded as B as before. A token of another project
 // gets the answer it got before: a private project's request answers as an ask nobody has, and a
 // public project's reaches the handler, which refuses its session NOT_AUTHOR. A request A retracted
 // is 409 ASK_RESOLVED to B, the state check of the locked read answering before the author check.
@@ -145,8 +145,8 @@ func TestAnotherSessionCannotCloseAnApprovalRequest(t *testing.T) {
 		requireTaken(t, "alice's resolve in her browser",
 			dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+inBrowser+"/resolve", closeOnV1("resolved", nil), "alice"), http.StatusOK)
 		requireClosed(t, inBrowser, "resolved", model.Actor{Kind: "user", ID: "alice"})
-		// The person scope alone, without approve: closing a request records no review.
-		token := mintPersonalToken(t, handler, "alice", actingTokenName, []string{model.ScopePerson})
+		// Closing a request records no review, so asks without approve is enough.
+		token := mintPersonalToken(t, handler, "alice", actingTokenName, []string{model.ScopeAsks})
 		byToken := openRequest(t)
 		requireTaken(t, "alice's token, naming B, resolving on /api/v2",
 			agentRequest(t, handler, http.MethodPut, "/api/v2/asks/"+byToken+"/state", closeOnV2("resolved", other), token.Token), http.StatusOK)

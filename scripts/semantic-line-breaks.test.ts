@@ -181,7 +181,7 @@ test("R3 gives a nested item the same verdict whether a sibling follows it or no
 for (const [shape, text] of [
   [
     "a sentence over 160 characters with a colon in it",
-    "No broker-issued token holds the OAuth scope `approve`, whatever its project scope: one acting for its person holds `person` alone, and every other holds none (`brokerTokenActor`).\n",
+    "No broker-issued token holds the OAuth scope `approve`, whatever its project scope: one acting for its person holds the writing set, and every other holds none (`brokerTokenActor`).\n",
   ],
   [
     "a list item whose sentence breaks after a comma",

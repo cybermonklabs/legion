@@ -728,8 +728,8 @@ func TestGoingRequestWithNoModelConfiguredStreamsThatFault(t *testing.T) {
 func TestGoingStreamRefusesAnotherOwnersPersonalToken(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRoutesRig(t, nil)
-	alice := personalTokenOwnedBy(t, rig.database, "alice", model.ScopePerson)
-	bob := personalTokenOwnedBy(t, rig.database, "bob", model.ScopePerson)
+	alice := personalTokenOwnedBy(t, rig.database, "alice")
+	bob := personalTokenOwnedBy(t, rig.database, "bob")
 
 	asked := rig.askUnder(t, alice, map[string]any{"words": "who owns the broadcast order?"})
 	if asked.Code != http.StatusCreated {
@@ -761,7 +761,7 @@ func TestAGoingRunAskedUnderAnEarlierBuildsOwnerAnswersItsCanonicalOwner(t *test
 	t.Parallel()
 	const owner, stored = "dana@example.com", "Dana@Example.COM"
 	rig := newGoingRoutesRig(t, nil)
-	dana := personalTokenOwnedBy(t, rig.database, owner, model.ScopePerson)
+	dana := personalTokenOwnedBy(t, rig.database, owner)
 
 	asked := rig.askUnder(t, dana, map[string]any{"words": "who asked this run?"})
 	if asked.Code != http.StatusCreated {

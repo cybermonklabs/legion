@@ -166,7 +166,7 @@ func requireGoneRefused(t *testing.T, name string, response *httptest.ResponseRe
 // risk, which she proposes and settles. A move into gone, of a lens as of a finding, a risk or a
 // constraint, is a person's alone, since it takes the node's whole part_of subtree with it (spec
 // v59 R5): the shared bearer's gone on the lens is 403 STATE_NOT_PERMITTED naming the lens and
-// stores nothing, and so is the gone of bob's personal token, without the person scope, on a lens
+// stores nothing, and so is the gone of bob's personal token, without the documents scope, on a lens
 // bob wrote that holds only his own finding, in the same words once the lens is substituted; that
 // token marks its lens overtaken instead. A person's gone takes what stands under the lens to gone
 // whether or not she may see it: bob's cookie takes gone a lens of alice's holding a risk alice

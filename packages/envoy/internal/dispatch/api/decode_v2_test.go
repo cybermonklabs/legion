@@ -445,7 +445,7 @@ func TestARowTheV2DecoderCannotReadRefusesToMount(t *testing.T) {
 	type unreadType struct {
 		Ratio float64 `query:"ratio"`
 	}
-	person := routeScopeSet{"person"}
+	people := routeScopeSet{model.ScopePeople}
 	for name, broken := range map[string]struct {
 		change func(*routeRow)
 		names  string
@@ -464,19 +464,19 @@ func TestARowTheV2DecoderCannotReadRefusesToMount(t *testing.T) {
 		"a body that is a pointer":         {func(row *routeRow) { row.Body = requestBody{Kind: bodyJSON, Type: &widgetBody{}} }, "never nil and never a pointer"},
 		"a rule on an undeclared key": {func(row *routeRow) {
 			row.Query = widgetQuery{}
-			row.Authorities = []authorityRule{{Where: authorityWhere{In: partQuery, Name: "waiting_on"}, Value: "me", Scopes: person}}
+			row.Authorities = []authorityRule{{Where: authorityWhere{In: partQuery, Name: "waiting_on"}, Value: "me", Scopes: people}}
 		}, "reads a query key the route's Query does not declare"},
 		"a rule on a value the enum does not list": {func(row *routeRow) {
 			row.Query = widgetQuery{}
-			row.Authorities = []authorityRule{{Where: authorityWhere{In: partQuery, Name: "state"}, Value: "opne", Scopes: person}}
+			row.Authorities = []authorityRule{{Where: authorityWhere{In: partQuery, Name: "state"}, Value: "opne", Scopes: people}}
 		}, "names a value the key's enum does not list"},
 		"a rule on a member no type declares": {func(row *routeRow) {
 			row.Body = requestBody{Kind: bodyJSON, Type: widgetBody{}}
-			row.Authorities = []authorityRule{{Where: authorityWhere{In: partBody, Name: "colour"}, Scopes: person}}
+			row.Authorities = []authorityRule{{Where: authorityWhere{In: partBody, Name: "colour"}, Scopes: people}}
 		}, "reads a body member no type of the route's Body declares"},
 		"a rule on a state no arm is": {func(row *routeRow) {
 			row.Body = requestBody{Kind: bodyStateUnion, Arms: map[string]any{"resolved": widgetResolved{}}}
-			row.Authorities = []authorityRule{{Where: authorityWhere{In: partBody, Name: "state"}, Value: "accepted", Scopes: person}}
+			row.Authorities = []authorityRule{{Where: authorityWhere{In: partBody, Name: "state"}, Value: "accepted", Scopes: people}}
 		}, "names a state no arm of the union is"},
 		"a rule with no scope": {func(row *routeRow) {
 			row.Body = requestBody{Kind: bodyJSON, Type: widgetBody{}}
@@ -493,7 +493,7 @@ func TestARowTheV2DecoderCannotReadRefusesToMount(t *testing.T) {
 	infra979 := madeUpRow()
 	infra979.OfINFRA979 = true
 	infra979.Body = requestBody{Kind: bodyJSON, Type: widgetBody{}}
-	infra979.Authorities = []authorityRule{{Where: authorityWhere{In: partBody, Name: "owner"}, Scopes: person}}
+	infra979.Authorities = []authorityRule{{Where: authorityWhere{In: partBody, Name: "owner"}, Scopes: people}}
 	faults := undecodableRoutes(mountRow(infra979))
 	if len(faults) != 2 || !strings.HasPrefix(faults[0], "GET /api/v1/widgets: declares Authorities") ||
 		!strings.HasPrefix(faults[1], "GET /api/v2/widgets: declares Authorities") {
@@ -526,7 +526,7 @@ func TestABothVersionRowIsDecodedAndGatedAtBothPaths(t *testing.T) {
 	row.Scope = scopeDeployment
 	row.Query = widgetQuery{}
 	row.Body = requestBody{Kind: bodyJSON, Type: widgetBody{}}
-	row.Authorities = []authorityRule{{Where: authorityWhere{In: partBody, Name: "owner"}, Scopes: routeScopeSet{model.ScopePerson}}}
+	row.Authorities = []authorityRule{{Where: authorityWhere{In: partBody, Name: "owner"}, Scopes: routeScopeSet{model.ScopePeople}}}
 	var runs atomic.Int32
 	row.Handler = func(w http.ResponseWriter, r *http.Request) {
 		runs.Add(1)
@@ -552,7 +552,7 @@ func TestABothVersionRowIsDecodedAndGatedAtBothPaths(t *testing.T) {
 		t.Fatalf("the row is mounted at %q, want %q", paths, want)
 	}
 	scopeless := personalTokenOwnedBy(t, database, "alice")
-	personOnly := personalTokenOwnedBy(t, database, "alice", model.ScopePerson)
+	peopleOnly := personalTokenOwnedBy(t, database, "alice", model.ScopePeople)
 
 	var answers []string
 	for _, path := range paths {
@@ -565,9 +565,9 @@ func TestABothVersionRowIsDecodedAndGatedAtBothPaths(t *testing.T) {
 		}
 		answers = append(answers, admitted.Body.String())
 
-		withScope := tokenRequest(t, mux, http.MethodPatch, path, map[string]any{"owner": "bob"}, personOnly, "")
+		withScope := tokenRequest(t, mux, http.MethodPatch, path, map[string]any{"owner": "bob"}, peopleOnly, "")
 		if owner := decodeBody[widgetEcho](t, withScope).Owner; withScope.Code != http.StatusOK || owner == nil || *owner != "bob" {
-			t.Errorf("%s: a member that needs person, with it, was answered %d %s, want 200 naming the owner", path, withScope.Code, withScope.Body.String())
+			t.Errorf("%s: a member that needs people, with it, was answered %d %s, want 200 naming the owner", path, withScope.Code, withScope.Body.String())
 		}
 
 		before := runs.Load()
@@ -578,9 +578,9 @@ func TestABothVersionRowIsDecodedAndGatedAtBothPaths(t *testing.T) {
 			t.Errorf("%s: a query key the row does not declare was answered %d %s, want 400 QUERY_KEY_UNKNOWN naming it and %v",
 				path, unknown.Code, unknown.Body.String(), widgetQueryDeclares)
 		}
-		assertGateRefused(t, path+": a member that needs person",
+		assertGateRefused(t, path+": a member that needs people",
 			tokenRequest(t, mux, http.MethodPatch, path, map[string]any{"title": "Renamed", "owner": "bob"}, scopeless, ""),
-			model.ScopePerson, "the member owner")
+			model.ScopePeople, "the member owner")
 		if ran := runs.Load() - before; ran != 0 {
 			t.Errorf("%s: the handler ran %d times behind the two refusals, want none", path, ran)
 		}

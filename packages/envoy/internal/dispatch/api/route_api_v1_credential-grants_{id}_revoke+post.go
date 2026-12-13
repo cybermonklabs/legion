@@ -16,7 +16,7 @@ var _ = declareRoute(routeDecl{
 	Successor:   successorIs(http.MethodDelete, "/credential-grants/{id}"),
 	WriteClass:  scopeDeployment,
 	ID:          &idRoute{Reason: "a credential grant id"},
-	OAuthScopes: routeScopeSet{model.ScopePerson, model.ScopeApprove},
+	OAuthScopes: routeScopeSet{model.ScopeApprove},
 	ApproveOnly: true,
 	Shape: routeShape{
 		// POST /v1/grants/{id}/revoke-by-approver (cipher.Client.RevokeByApprover).

@@ -114,7 +114,7 @@ func onePersonRead(t *testing.T) {
 	if read.Auth != authAny {
 		t.Fatalf("the person read is %q, want %q: a person reaches it and nobody else", read.Auth, authAny)
 	}
-	if want := []string{model.ScopePerson}; !slices.Equal([]string(read.OAuthScopes), want) {
+	if want := []string{model.ScopePeople}; !slices.Equal([]string(read.OAuthScopes), want) {
 		t.Fatalf("the person read needs %v, want %v, which is how gateRouteScopes refuses the shared token",
 			read.OAuthScopes, want)
 	}
@@ -146,7 +146,7 @@ func personReadReach(t *testing.T) {
 	comment := decodeBody[struct {
 		ID string `json:"id"`
 	}](t, created)
-	personal := personalTokenHolding(t, database, model.ScopePerson)
+	personal := personalTokenHolding(t, database, model.ScopePeople)
 	const page = "/api/v1/people/alice/nodes"
 
 	anonymous := personPageRequest(t, handler, page, "")
@@ -163,7 +163,7 @@ func personReadReach(t *testing.T) {
 
 	answered := personPageRequest(t, handler, page, personal)
 	if answered.Code != http.StatusOK {
-		t.Fatalf("a person-scoped credential: status=%d body=%s, want 200", answered.Code, answered.Body.String())
+		t.Fatalf("a people-scoped credential: status=%d body=%s, want 200", answered.Code, answered.Body.String())
 	}
 	read := decodeBody[personNodes](t, answered)
 	if read.Person != "alice" || read.Total != 1 || len(read.Rows) != 1 {
@@ -204,7 +204,7 @@ func personReadReach(t *testing.T) {
 	// written nothing and been reached by nothing opens their own page from the signed-in login
 	// and reads it empty, which tells them nothing they did not know. Another person's credential
 	// still reads that same login as the 404 above.
-	carol := personalTokenOwnedBy(t, database, "carol", model.ScopePerson)
+	carol := personalTokenOwnedBy(t, database, "carol", model.ScopePeople)
 	for _, own := range []*httptest.ResponseRecorder{
 		personPageRequest(t, handler, "/api/v1/people/carol/nodes", carol),
 		dispatchRequest(t, handler, http.MethodGet, "/api/v1/people/Carol/nodes", nil, "carol"),
@@ -721,6 +721,8 @@ var routesNoSeedAnswers = map[string]string{
 	"GET /api/v2/going-requests/{id}/stream":                   "a going request's answer run",
 	"GET /api/v2/broadcasts/{id}":                              "a broadcast",
 	"GET /api/v2/credential-grants":                            "the agent-secrets broker",
+	"GET /api/v2/merge-bot/groups":                             "the required repo/day query, which routeProbeQueries omits, so this probe never reaches the recorded-group read",
+	"GET /api/v2/merge-bot/shadow":                             "the required repo/day query, which routeProbeQueries omits, so this probe never reaches the records or GitHub reads",
 	"GET /api/v2/credential-requests":                          "the agent-secrets broker",
 	"GET /api/v2/machine-logins":                               "the agent-secrets broker",
 	"GET /api/v2/me/signins":                                   "the agent-secrets broker",
@@ -771,6 +773,7 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		"GET /api/v2/known-sessions":    url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
 		"GET /api/v2/deploys":           url.Values{"repo": {owned.deployRepo}}.Encode(),
 		"GET /api/v2/search-records":    searchedWindow,
+		"GET /api/v2/events/pages":      url.Values{"issue": {owned.issue}}.Encode(),
 		"GET /api/v2/repositories/{owner}/{repo}/forward-merge": url.Values{
 			"base": {"main"},
 			"from": {"1111111111111111111111111111111111111111"},
@@ -784,6 +787,10 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		// The reader's words, of both versions: alice reads her own.
 		"GET /api/v1/words": url.Values{"reader": {"alice"}}.Encode(),
 		"GET /api/v2/words": url.Values{"reader": {"alice"}}.Encode(),
+		// The observation window, which both versions require: seedTwoProjects writes one TEST
+		// observation at its own clock, inside the hour on each side of the probe.
+		"GET /api/v1/projects/{key}/legion/observations": searchedWindow,
+		"GET /api/v2/projects/{key}/legion/observations": searchedWindow,
 	}
 }
 

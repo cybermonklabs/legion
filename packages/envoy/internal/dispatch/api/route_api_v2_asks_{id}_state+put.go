@@ -10,7 +10,7 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/asks/{id}/state", Auth: authAny, Versions: onlyV2,
 		Description: "Move an ask to a state, its body by state. state: answered" +
-			" answers it, which needs the person scope, and the approve scope for an approval request: " +
+			" answers it, which needs the asks scope, and the approve scope for an approval request: " +
 			"expected_edited_at is the edited_at of the wording answered, null for one never edited (absent is 400 " +
 			"ASK_REVISION_REQUIRED, one the ask has moved past 409 ASK_EDITED), and a change of the current answer by the " +
 			"person who gave it names that answer's at in expected_answer_at (another person's change is 403 NOT_ANSWERER, " +
@@ -19,9 +19,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"a reference inside code names nobody, a named person is not told, and nothing the text names refuses the " +
 			"answer; an approve-only token's answer names nobody. state: resolved " +
 			"or retracted closes it without an answer, a bearer naming its session in actor: an approval request only by " +
-			"the session that asked for it or a credential holding the person scope (any other session is 403 NOT_AUTHOR), " +
+			"the session that asked for it or a credential holding the asks scope (any other session is 403 NOT_AUTHOR), " +
 			"and any other ask by any caller. " +
-			"state: declined declines it, which needs the person scope: the reason stands beside the words " +
+			"state: declined declines it, which needs the asks scope: the reason stands beside the words " +
 			"Dispatch writes for the asking agent, and an approval request is 409 ASK_NOT_DECLINABLE. A block ask's block " +
 			"records the state too. A body equal to the ask's present state and fields, from the caller who set them, " +
 			"answers 200 and writes nothing; any other first answer to an answered ask, and a resolve, a retraction or a " +
@@ -35,9 +35,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"and its rule; " +
 			"400 STATE_INVALID for a state it does not declare, 400 INVALID_ANSWER, REASON_REQUIRED (an approval's Request " +
 			"changes with no text), INVALID_RESOLUTION or CAP_EXCEEDED for a body its " +
-			"state refuses, 409 ISSUE_CLOSED on a closed issue, 404 ASK_NOT_FOUND. " +
-			specWriterDocumentText("a retraction or a resolution of a block ask whose block, or a copy of it, is in its "+
-				"spec or Verification document,"),
+			"state refuses, 409 ISSUE_CLOSED on a closed issue, 404 ASK_NOT_FOUND.",
 		Handler:  s.putAskStateV2,
 		Resource: "state", Kind: kindState,
 		Body: requestBody{Kind: bodyStateUnion, Arms: map[string]any{
@@ -69,7 +67,6 @@ var _ = declareRow(func(s *server) routeRow {
 			apicode.Refusal{Condition: apicode.ResolutionInvalid, Code: apicode.InvalidResolution},
 			apicode.Refusal{Condition: apicode.NotTheAnswerer, Code: apicode.NotAnswerer},
 			reasonMissingRefusal,
-			specWriterNotArchitectRefusal,
 			specFormBrokenRefusal,
 		),
 	}

@@ -428,7 +428,7 @@
 //
 // POST /api/v1/live/_test/rotate closes each open live socket with code 4001 (max age).
 //
-// POST /api/v1/agents/{session_id}/stream/_test/publish requires the person scope.
+// POST /api/v1/agents/{session_id}/stream/_test/publish requires the messages scope.
 // It feeds the in-memory agent relay. With as=drop, it ends the viewer streams as dropped.
 // The dashboard subscribes again and rebuilds from replay.
 //

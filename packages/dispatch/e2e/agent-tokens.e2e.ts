@@ -2,10 +2,12 @@
 import { mkdirSync } from "node:fs";
 
 import { DISPATCH_READ_ONLY_TOKEN } from "@legion/contracts";
+import type { AgentToken } from "../web/src/api/types";
 
 import { getSentMessages, listedSession, setLiveSessions } from "./agents";
 import { baseUrl, createIssue, createProject, e2eAgentToken, getIssue } from "./api";
 import { runDispatch } from "./dispatch-cli";
+import { answerTo, keyedWrite } from "./keyed-writes";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -83,6 +85,12 @@ const TOKEN_SCOPE_CHOICES = [
     allows: "Makes work P0: sets P0, or moves, clears or files work under a P0 issue.",
   },
   {
+    id: "issue-create",
+    label: "Create issues",
+    allows:
+      "Creates Dispatch issues within your existing project access, without acting as you on other routes.",
+  },
+  {
     id: "read",
     label: "Read only",
     allows: "Only reads: Dispatch refuses it every write, whatever else it holds.",
@@ -101,6 +109,7 @@ const DEFAULT_TOKEN_SCOPES = [
   "claims",
   "results",
   "approve",
+  "issue-create",
 ] as const;
 
 async function createAskWithToken(issue: string, token: string): Promise<Response> {
@@ -253,6 +262,7 @@ test("Settings lists every scope and mints messages-only and approve-only tokens
     if (id !== "messages") await box(label).uncheck();
   }
   await box("Approve documents and decisions").uncheck();
+  await box("Create issues").uncheck();
   const messenger = await makeToken(page, "Messenger", ["messages"]);
   const messengerWhoami = await whoamiWithToken(messenger);
   expect(messengerWhoami.status).toBe(200);
@@ -288,6 +298,7 @@ test("Settings lists every scope and mints messages-only and approve-only tokens
   for (const { label } of RESOURCE_SCOPE_CHOICES) await box(label).uncheck();
   const approve = box("Approve documents and decisions");
   await approve.uncheck();
+  await box("Create issues").uncheck();
   await approve.check();
   for (const { id, label } of TOKEN_SCOPE_CHOICES) {
     await expect(box(label)).toBeChecked({ checked: id === "approve" });
@@ -325,12 +336,12 @@ test("read-only tokens made in Settings list their scopes, read whoami, and are 
   await expect(box("Set P0")).toBeVisible();
   await expectFormHolds(DEFAULT_TOKEN_SCOPES);
 
-  // Ticking Read only clears Approve, and ticking Approve clears Read only. Neither box is
-  // disabled for it: each press is taken, and the other box follows it.
+  // Ticking Read only clears Approve and Create issues, and ticking Approve clears Read only.
+  // Neither box is disabled for it: each press is taken, and the other box follows it.
   await readOnly.check();
   await expectFormHolds([...RESOURCE_SCOPE_CHOICES.map(({ id }) => id), "read"]);
   await approve.check();
-  await expectFormHolds(DEFAULT_TOKEN_SCOPES);
+  await expectFormHolds([...RESOURCE_SCOPE_CHOICES.map(({ id }) => id), "approve"]);
 
   // A token that only reads, with every resource box cleared.
   await readOnly.check();
@@ -369,6 +380,75 @@ test("read-only tokens made in Settings list their scopes, read whoami, and are 
     expect(comment.status, `POST /api/v1/issues/${issue.key}/comments with ${label}`).toBe(403);
     expect(await comment.json()).toMatchObject({ code: DISPATCH_READ_ONLY_TOKEN });
   }
+});
+
+// This row carries no `@pr` tag: the pull-request lane's real-stack share is at its cap
+// (`realStackBudget`, e2e/__tests__/pull-request-lane.test.ts), so the full lane runs it.
+test("Settings mints Create issues by default and saves its removal and addition on a token", async ({
+  page,
+}) => {
+  const label = "Issue filer";
+  const path = "/api/v1/me/agent-tokens";
+  const withoutCreation = [...RESOURCE_SCOPE_CHOICES.map(({ id }) => id), "approve"];
+  const withCreation = [...withoutCreation, "issue-create"];
+  /** The one token Dispatch lists for alice, read through her signed-in session after a save:
+   *  it is labelled `label` and holds `scopes`. Answers its id. */
+  const savedScopes = async (scopes: readonly string[]): Promise<string> => {
+    const listed = await page.request.get(path);
+    expect(listed.status(), "GET /api/v1/me/agent-tokens after saving").toBe(200);
+    const tokens = (await listed.json()) as AgentToken[];
+    expect(tokens.length, "the saved token list holds one token").toBe(1);
+    const [saved] = tokens;
+    if (saved === undefined) throw new Error("the saved token is missing from the list");
+    expect(saved.name, "the saved token's label").toBe(label);
+    expect(saved.scopes, "the token list's saved scopes").toEqual([...scopes]);
+    return saved.id;
+  };
+
+  await page.goto("/settings");
+  await expect(page.getByText("No agent tokens yet.")).toBeVisible();
+  const newChoice = page.getByRole("checkbox", {
+    exact: true,
+    name: "Create issues (new token)",
+  });
+  // A build before the Create issues choice draws no such box on the mint form, so it fails here.
+  await expect(newChoice, 'the mint form has a "Create issues (new token)" box').toBeVisible();
+  await expect(newChoice).toBeChecked();
+  await page.getByLabel("Token label").fill(label);
+  const minting = answerTo(page, "POST", path);
+  await page.getByRole("button", { name: "New token" }).click();
+  const minted = await minting;
+  expect(minted.status(), "POST /api/v1/me/agent-tokens").toBe(201);
+  expect(keyedWrite(minted.request()).input).toEqual({ name: label, scopes: withCreation });
+  const token = await page.getByRole("status").locator("code").first().textContent();
+  if (token === null) throw new Error("the default Settings token was not shown");
+  const whoami = await whoamiWithToken(token);
+  expect(whoami.status, "GET /api/v1/whoami with the default Settings token").toBe(200);
+  expect(await whoami.json(), "the default Settings token's scopes").toMatchObject({
+    scopes: withCreation,
+  });
+  const id = await savedScopes(withCreation);
+  await expect(newChoice).toBeChecked();
+
+  const choice = page.getByRole("checkbox", {
+    exact: true,
+    name: `Create issues (${label})`,
+  });
+  await expect(choice).toBeChecked();
+  for (const [checked, scopes] of [
+    [false, withoutCreation],
+    [true, withCreation],
+  ] as const) {
+    const saving = answerTo(page, "PATCH", `${path}/${id}`);
+    await choice.click();
+    const saved = await saving;
+    expect(saved.status(), "PATCH the token's scopes").toBe(200);
+    expect(keyedWrite(saved.request()).input).toEqual({ scopes });
+    expect(await savedScopes(scopes), "the scope change keeps the same token").toBe(id);
+    await expect(choice).toBeChecked({ checked });
+  }
+  await page.reload();
+  await expect(choice).toBeChecked();
 });
 
 /** The `--priority` row of a command's help: the flag's own line and the lines of its

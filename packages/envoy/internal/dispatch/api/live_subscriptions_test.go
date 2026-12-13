@@ -46,7 +46,7 @@ func (k *fakeLiveKind) kind(resumes bool) liveKind {
 func (k *fakeLiveKind) start(ctx context.Context, stream liveStreamer, sub string, view LiveView, resume *EventsLiveResume) (liveSubscription, *LiveError) {
 	ctx, cancel := context.WithCancel(ctx)
 	running := &fakeLiveSubscription{
-		sub: sub, view: view, resume: resume, holdsPerson: stream.Holds(model.ScopePerson), cancel: cancel,
+		sub: sub, view: view, resume: resume, holdsMessages: stream.Holds(model.ScopeMessages), cancel: cancel,
 		done: make(chan struct{}), firstQueued: make(chan struct{}), goroutine: make(chan uint64, 1),
 	}
 	event := json.RawMessage(`{"pad":"` + strings.Repeat("x", k.pad) + `"}`)
@@ -93,11 +93,11 @@ func (k *fakeLiveKind) none(t *testing.T, what string) {
 
 // fakeLiveSubscription is one subscription a fakeLiveKind started.
 type fakeLiveSubscription struct {
-	sub         string
-	view        LiveView
-	resume      *EventsLiveResume
-	holdsPerson bool
-	cancel      context.CancelFunc
+	sub           string
+	view          LiveView
+	resume        *EventsLiveResume
+	holdsMessages bool
+	cancel        context.CancelFunc
 	// done closes once the subscription's goroutine returns; err is then what SendWait answered
 	// that ended its sending, nil when it sent every frame.
 	done  chan struct{}
@@ -533,17 +533,17 @@ func TestASubscriptionKnowsWhichScopesItsCallerHolds(t *testing.T) {
 	events := newFakeLiveKind(0, 0)
 	rig := newLiveSocketRig(t, testServerOptions{liveKinds: map[string]liveKind{liveEventsView: events.kind(true)}}, nil)
 	for name, test := range map[string]struct {
-		build       string
-		header      http.Header
-		holdsPerson bool
+		build         string
+		header        http.Header
+		holdsMessages bool
 	}{
 		"a person signed in":      {"dev", asUser("alice"), true},
 		"the deployment's bearer": {"", withBearer("agent-token"), false},
 	} {
 		client := rig.dialBuild(t, test.build, test.header)
 		client.send(t, liveSubscribe("e", eventsView(), ""))
-		if started := events.next(t, name+"'s events subscription"); started.holdsPerson != test.holdsPerson {
-			t.Errorf("%s: the subscription's stream says Holds(person) = %t, want %t", name, started.holdsPerson, test.holdsPerson)
+		if started := events.next(t, name+"'s events subscription"); started.holdsMessages != test.holdsMessages {
+			t.Errorf("%s: the subscription's stream says Holds(messages) = %t, want %t", name, started.holdsMessages, test.holdsMessages)
 		}
 	}
 }

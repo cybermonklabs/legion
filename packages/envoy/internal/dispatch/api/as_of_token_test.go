@@ -45,14 +45,15 @@ func cutTokenAnswer(t *testing.T, jkt string, cut asof.Cut) ciphertoken.Introspe
 
 // sayCutToken says token to rig's stub broker as the machine login's read token cut at cut
 // (cutTokenAnswer), bound to caller's key. It holds Dispatch's credential of the token to be
-// read-only, to hold person and to carry cut, so a test cannot pass for want of any of them.
+// read-only, to act as its person, to hold all resource scopes and to carry cut.
 func sayCutToken(t *testing.T, rig *brokerTokenRig, caller *brokerCaller, token string, cut asof.Cut) *model.Credential {
 	t.Helper()
 	rig.broker.Says(token, cutTokenAnswer(t, caller.jkt, cut))
 	actor, _, err := rig.served.brokerTokenActor(caller.presenting(t, http.MethodGet, "/api/v1/whoami", token, nil))
 	if credential := actor.Credential; err != nil || credential == nil || !credential.ReadOnly ||
-		!credential.Holds(model.ScopePerson) || !credential.Cut.Equal(cut.Time()) {
-		t.Fatalf("the token cut at %s: Dispatch's actor is %+v (%v), want a read-only credential holding person and carrying the cut", cut, actor, err)
+		!credential.ActsAsPerson || !slices.Equal(credential.Scopes, model.ResourceScopes) ||
+		deref(actor.Owner) != brokerTestPerson || !credential.Cut.Equal(cut.Time()) {
+		t.Fatalf("the token cut at %s: Dispatch's actor is %+v (%v), want a read-only credential acting as its person with all resource scopes and the cut", cut, actor, err)
 	}
 	return actor.Credential
 }
@@ -89,8 +90,8 @@ const malformedAsOf = "yesterday"
 // from the routes' declarations (declaredReads), with a read-only token cut at the cut. The world
 // is the t-routes harness's (seedAsOfWorld), written again after the cut (writeAfterTheCut), and
 // each read is the harness's read of that route (asOfEqualityRows). For each read, the read-only
-// token that holds person and no cut, sent as_of at the cut, gives the answer the cut token must
-// give: 200 naming the cut in Dispatch-As-Of, or 404 for what the world holds only after the cut.
+// token acting as its person with all resource scopes and no cut, sent as_of at the cut, gives the
+// answer the cut token must give: 200 naming the cut in Dispatch-As-Of, or 404 for a later write.
 // The cut token, the same token but for its cut, sends the read four times: with no as_of, with an
 // as_of an hour before the cut, before the world was written, with an as_of later than the cut,
 // the database's clock after the later writes, and with an as_of that is no time (yesterday),

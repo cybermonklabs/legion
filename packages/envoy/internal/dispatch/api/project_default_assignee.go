@@ -16,12 +16,12 @@ import (
 // reaches (askedOfPersonExpression and defaultAssignee, issue_assignee.go): it names a person by
 // lowercase email, and every project names one — the column refuses nothing
 // (store/migrations/20261111210103_projects_default_assignee_not_null.up.sql) — so both routes
-// below need the `person` scope, the gate GET /api/v1/users uses. That is deliberate and not an
-// oversight to be tidied away: no credential the deployment configured — the shared token, a
-// pod's — gains the power to move a project's default, however the architecture-source
-// routes beside it are shaped. Such a credential acts for a machine and for no person; choosing
-// which person a project's unowned work lands on is a person's call, which their own credential
-// makes, and the only agent-visible effect is the assignee a create comes back with.
+// below need the `people` scope. That is deliberate and not an oversight to be tidied away: no
+// credential the deployment configured — the shared token, a pod's — gains the power to move a
+// project's default, however the architecture-source routes beside it are shaped. Such a
+// credential acts for a machine and for no person; choosing which person a project's unowned work
+// lands on is a person's call, which their own credential makes, and the only agent-visible effect
+// is the assignee a create comes back with.
 //
 // Nothing here clears a default: a project always names somebody, so the write below moves the
 // default from one person to another and refuses a body that names none.
@@ -82,7 +82,7 @@ type projectDefaultAssigneeInput struct {
 }
 
 // putProjectDefaultAssignee moves a project's default assignee to another person. It needs the
-// `person` scope, as the file's head says. Nothing clears a default: a body whose assignee is
+// `people` scope, as the file's head says. Nothing clears a default: a body whose assignee is
 // absent, null or blank is refused (400 INVALID_PROJECT), so neither a PUT of `{}` nor one of
 // `{"assignee": null}` can leave a project naming nobody. A login that is not a person who has
 // signed in is refused here (400 ASSIGNEE_NOT_ALLOWED) so a typo never becomes a stored

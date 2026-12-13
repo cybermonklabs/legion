@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "The caller's own answers and replies on asks across issues and project documents, newest first: each item is an answer (an ask.answered event's answer, and whether it is still the ask's current one) or a reply, with the ask's question, state, owner and deep link. Needs the person scope. limit 1 to 200 (default 50) and offset; {items, total, limit, offset}.",
+    "description": "The caller's own answers and replies on asks across issues and project documents, newest first: each item is an answer (an ask.answered event's answer, and whether it is still the ask's current one) or a reply, with the ask's question, state, owner and deep link. Needs the inbox scope. limit 1 to 200 (default 50) and offset; {items, total, limit, offset}.",
     "operationId": "getApiV2MeAnswers",
     "parameters": [
       {
@@ -80,7 +80,7 @@
       "min_limit": 1
     },
     "x-oauth-scopes": [
-      "person"
+      "inbox"
     ],
     "x-refusal-codes": {
       "ACTOR_SESSION_MISMATCH": 403,

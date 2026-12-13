@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -15,7 +16,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"query parameter names, and its actor is ignored. default_assignee moves " + projectDefaultAssigneeText + " to another " +
 			"person, the email of a person who has signed in (400 ASSIGNEE_NOT_ALLOWED otherwise), and appends " +
 			"settings.project_default_assignee.updated naming the people; a body naming default_assignee at all, null " +
-			"included, needs the person scope (403 OAUTH_SCOPE_REQUIRED otherwise), and since a project always names a " +
+			"included, needs the people scope (403 OAUTH_SCOPE_REQUIRED otherwise), and since a project always names a " +
 			"person, the default cannot be cleared (null leaves it as it stands). gated_steps publishes the " +
 			"design-gate steps the Legion deployment that serves the project gates, a list of decisions, criteria and " +
 			"spec in the order it gates them or [] for none, which needs no scope: the deployment's daemon writes it at " +
@@ -24,14 +25,16 @@ var _ = declareRow(func(s *server) routeRow {
 			"and null clears it. The default " +
 			"belongs to the deployment and needs no scope, so a credential scoped to one project is refused it (403 " +
 			"PROJECT_SCOPE_DEPLOYMENT), the project this path names included. proven_sessions turns the project's " +
-			"proven-sessions setting on (true) or off (false): with it on, an architect's write of an issue's spec or " +
-			"Verification document passes only on a credential that proves the architect's session, and a role-holder " +
-			"publication only on one that proves legion-daemon:<project>, or legion-daemon:<P> of another project's daemon " +
-			"on a broker token that names P. Turning it on makes a check stronger, so any credential that may write " +
+			"proven-sessions setting on (true) or off (false): with it on, a role-holder publication passes only on " +
+			"a credential that proves legion-daemon:<project>, or legion-daemon:<P> of another project's daemon on a " +
+			"broker token that names P (403 ROLE_HOLDER_NOT_PROVEN otherwise), a result recorded on an issue of the " +
+			"project stores the role its session holds only on a credential that proves that session, and a parent's " +
+			"architect files a child with no priority under a P0 issue of the project without the p0 scope only on a " +
+			"credential that proves its session. Turning it on makes a check stronger, so any credential that may write " +
 			"the project's issues turns it on and it needs no scope, a token scoped to another project included; a " +
 			"token scoped to one project gets 403 PROJECT_SCOPE for a project that does not exist and for a private " +
 			"project that it does not name. Turning it off weakens " +
-			"the check, so proven_sessions false needs the person scope (403 OAUTH_SCOPE_REQUIRED otherwise), and its " +
+			"the check, so proven_sessions false needs the people scope (403 OAUTH_SCOPE_REQUIRED otherwise), and its " +
 			"event names the person. A list, a default repository or a setting the project already holds changes " +
 			"nothing and appends no event; another appends project.updated. A body that names none of the " +
 			"fields with a value (a null default_assignee, gated_steps or proven_sessions names nothing; a null " +
@@ -44,8 +47,8 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:  requestBody{Kind: bodyJSON, Type: patchProjectV2Input{}},
 		Shape: routeShape{Status: http.StatusOK, Response: projectV2{}},
 		Authorities: []authorityRule{
-			{Where: authorityWhere{In: partBody, Name: "default_assignee"}, Scopes: v2PersonScope},
-			{Where: authorityWhere{In: partBody, Name: "proven_sessions"}, Value: "false", Scopes: v2PersonScope},
+			{Where: authorityWhere{In: partBody, Name: "default_assignee"}, Scopes: routeScopeSet{model.ScopePeople}},
+			{Where: authorityWhere{In: partBody, Name: "proven_sessions"}, Value: "false", Scopes: routeScopeSet{model.ScopePeople}},
 		},
 		Scope: scopeProject, ProjectOf: projectPathProject,
 		Refusals: []apicode.Refusal{

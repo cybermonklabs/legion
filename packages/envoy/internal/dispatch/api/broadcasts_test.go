@@ -183,7 +183,7 @@ func TestBroadcastSendsOneMessagePerRecipientAndExcludesTheRest(t *testing.T) {
 	for _, item := range created.Excluded {
 		excluded[item.SessionID] = item.Reason
 	}
-	if excluded["reviewer"] != "does not advertise steer" || excluded["ghost"] != "no live session" {
+	if excluded["reviewer"] != "does not advertise steer" || excluded["ghost"] != contracts.NoLiveSession {
 		t.Fatalf("excluded = %#v", created.Excluded)
 	}
 	if len(excluded) != 2 {
@@ -414,7 +414,7 @@ func TestBroadcastWithNoReachableRecipientIsRefusedAndWritesNothing(t *testing.T
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}
 	if body := response.Body.String(); !strings.Contains(body, "Reviewer does not advertise steer") ||
-		!strings.Contains(body, "ghost no live session") {
+		!strings.Contains(body, "ghost "+contracts.NoLiveSession) {
 		t.Fatalf("the refusal must name each reason: %s", body)
 	}
 	if got := sends.targets(); len(got) != 0 {
@@ -580,10 +580,10 @@ func TestBroadcastWhoseBudgetEndsBeforeEverySessionIsReadWritesNothingAndLeavesI
 	awaitBroadcastDeliveries(t, handler, created.ID)
 }
 
-// Broadcasting needs the person scope, like the one-session route it is built from, and so does
+// Broadcasting needs messages, like the one-session route it is built from, and so does
 // reading one back: the deployment's shared token holds no scope and is turned away from all
 // three rows, and the person's own token reads the list her browser reads.
-func TestBroadcastRoutesRefuseACredentialWithoutThePersonScope(t *testing.T) {
+func TestBroadcastRoutesRefuseACredentialWithoutTheMessagesScope(t *testing.T) {
 	t.Parallel()
 	listener, _ := newBroadcastListener(t, broadcastSessions)
 	handler, database := newTargetedMessageHandler(t, listener.URL)
@@ -615,7 +615,7 @@ func TestBroadcastRoutesRefuseACredentialWithoutThePersonScope(t *testing.T) {
 		})
 	}
 	own := agentRequest(t, handler, http.MethodGet, "/api/v1/broadcasts", nil,
-		personalTokenHolding(t, database, model.ScopePerson))
+		personalTokenHolding(t, database, model.ScopeMessages))
 	if own.Code != http.StatusOK {
 		t.Fatalf("Alice's own token listing her broadcasts: status=%d body=%s", own.Code, own.Body.String())
 	}

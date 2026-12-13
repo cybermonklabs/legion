@@ -14,7 +14,7 @@ var _ = declareRoute(routeDecl{
 	Handler:     (*server).createBroadcast,
 	Successor:   successorIs(http.MethodPost, "/broadcasts"),
 	WriteClass:  scopeDeployment,
-	OAuthScopes: routeScopeSet{model.ScopePerson},
+	OAuthScopes: routeScopeSet{model.ScopeMessages},
 	Shape: routeShape{
 		Status: http.StatusCreated, Response: broadcastCreated{}, Request: createBroadcastInput{},
 	},

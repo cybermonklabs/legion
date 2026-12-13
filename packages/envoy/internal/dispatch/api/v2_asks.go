@@ -29,23 +29,22 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
-// The authorities of the ask rows (authorities_v2.go): a value that reads or
-// writes as a person needs the person scope.
+// Ask values read the caller's Inbox marks under inbox and change the ask under asks.
 var (
 	askMarkAuthority = authorityRule{
-		Where: authorityWhere{In: partQuery, Name: "include"}, Value: "mark", Scopes: routeScopeSet{model.ScopePerson},
+		Where: authorityWhere{In: partQuery, Name: "include"}, Value: "mark", Scopes: routeScopeSet{model.ScopeInbox},
 	}
 	askWaitingOnMeAuthority = authorityRule{
-		Where: authorityWhere{In: partQuery, Name: "waiting_on"}, Value: "me", Scopes: routeScopeSet{model.ScopePerson},
+		Where: authorityWhere{In: partQuery, Name: "waiting_on"}, Value: "me", Scopes: routeScopeSet{model.ScopeInbox},
 	}
 	askAskedOfAuthority = authorityRule{
-		Where: authorityWhere{In: partBody, Name: "asked_of"}, Scopes: routeScopeSet{model.ScopePerson},
+		Where: authorityWhere{In: partBody, Name: "asked_of"}, Scopes: routeScopeSet{model.ScopeAsks},
 	}
 	askAnsweredAuthority = authorityRule{
-		Where: authorityWhere{In: partBody, Name: "state"}, Value: "answered", Scopes: routeScopeSet{model.ScopePerson},
+		Where: authorityWhere{In: partBody, Name: "state"}, Value: "answered", Scopes: routeScopeSet{model.ScopeAsks},
 	}
 	askDeclinedAuthority = authorityRule{
-		Where: authorityWhere{In: partBody, Name: "state"}, Value: "declined", Scopes: routeScopeSet{model.ScopePerson},
+		Where: authorityWhere{In: partBody, Name: "state"}, Value: "declined", Scopes: routeScopeSet{model.ScopeAsks},
 	}
 )
 
@@ -73,7 +72,7 @@ var (
 
 // askRowText is what a description of a route answering asks says of the row it answers.
 const askRowText = "The ask's own fields at top level, ref (its dispatch:// address, " +
-	"\"\" for an ask no address names); include=thread adds its thread and include=mark (the person scope) the " +
+	"\"\" for an ask no address names); include=thread adds its thread and include=mark (the inbox scope) the " +
 	"caller's mark on it."
 
 func v2AskIDs() *idRoute { return &idRoute{Kind: "ask", NotFound: apicode.AskNotFound} }
@@ -219,7 +218,7 @@ type askV2Include struct {
 
 // askIncludeOf reads include's members: thread, and mark, which is the caller's own and so needs
 // the person the caller acts for (actingPerson, which the row's authority has already held to the
-// person scope). It writes a refusal itself and answers false.
+// inbox scope). It writes a refusal itself and answers false.
 func (s *server) askIncludeOf(w http.ResponseWriter, r *http.Request, include []string) (askV2Include, bool) {
 	read := askV2Include{thread: slices.Contains(include, "thread")}
 	if slices.Contains(include, "mark") {
@@ -793,7 +792,7 @@ func (s *server) getAskV2(w http.ResponseWriter, r *http.Request) {
 
 // editAskV2 answers PATCH /api/v2/asks/{id}: a reword (rewordAsk, PATCH /api/v1/asks/{id}'s
 // work) or a hand-on (handAskOn, PUT /api/v1/asks/{id}/asked-of's), which the row's authority
-// holds to the person scope, answered with the ask read on the write's transaction
+// holds to the asks scope, answered with the ask read on the write's transaction
 // (writtenAskV2).
 func (s *server) editAskV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
@@ -970,7 +969,7 @@ func (s *server) changeAskFollowerV2(
 	// as the addressed session, or as a person on another, as its body and scopes say.
 	actor = actor.Recorded()
 	if !human {
-		if actor, ok = s.askFollowerActor(w, r, actor, s.callerHoldsScope(r, model.ScopePerson), sessionID, v2Body[actorInput](r).Actor); !ok {
+		if actor, ok = s.askFollowerActor(w, r, actor, s.callerHoldsScope(r, model.ScopeAsks), model.ScopeAsks, sessionID, v2Body[actorInput](r).Actor); !ok {
 			return false
 		}
 	}

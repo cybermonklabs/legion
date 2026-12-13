@@ -542,7 +542,7 @@ func shapeRules() []shapeRule {
 				undeclared.Body = requestBody{Kind: bodyJSON, Type: struct {
 					Name string `json:"name"`
 				}{}}
-				undeclared.Authorities = []authorityRule{{Where: authorityWhere{In: partBody, Name: "owner"}, Scopes: routeScopeSet{model.ScopePerson}}}
+				undeclared.Authorities = []authorityRule{{Where: authorityWhere{In: partBody, Name: "owner"}, Scopes: routeScopeSet{model.ScopePeople}}}
 				return []routeRow{undeclared}
 			},
 		},

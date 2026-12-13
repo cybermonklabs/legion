@@ -7,12 +7,12 @@ import { expect, test } from "./test";
 import { asUser } from "./users";
 import { seedWorkspace } from "./workspace";
 
-// Every surface the `person` scope opens has to come up non-empty from this one seed: an empty
+// Every surface a person's sign-in opens has to come up non-empty from this one seed: an empty
 // Inbox, Agents page or broadcast would prove nothing about a change to it.
 // SLOW(>=2s): the whole workspace seed, the four surfaces it has to fill and three full-page
 // screenshots of them.
-// @pr: The seeded workspace every other row builds on: each surface the person scope opens has to come up non-empty.
-test("the seeded workspace fills every surface the person scope opens @pr", async ({
+// @pr: The seeded workspace every other row builds on: each surface a person's sign-in opens has to come up non-empty.
+test("the seeded workspace fills every surface a person's sign-in opens @pr", async ({
   browser,
 }, testInfo) => {
   // The seed waits for the Inbox rows this row reads first, and gives up at the bound the row's

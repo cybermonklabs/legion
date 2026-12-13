@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The Dispatch client and its guide name the resource scopes that replace `person`. A credential's
+  type decides whom it acts as. A Dispatch sign-in still asks the broker for its consent words
+  (`person`, `p0` and `issue-create`); Dispatch reads consented `person` as the ten resource scopes
+  and issue creation. A stored act keeps its recorded scope words, so older records remain readable.
+time: 2026-12-13T08:15:00Z
+custom:
+    Issue: INFRA-5500

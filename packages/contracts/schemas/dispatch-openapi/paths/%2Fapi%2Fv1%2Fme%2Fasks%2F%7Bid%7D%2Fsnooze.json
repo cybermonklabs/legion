@@ -54,7 +54,7 @@
     },
     "x-auth": "any",
     "x-oauth-scopes": [
-      "person"
+      "inbox"
     ],
     "x-write-scope": "session"
   },
@@ -90,13 +90,23 @@
           }
         }
       },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/WriteEmptyResponse"
+            }
+          }
+        }
+      },
       "204": {
         "description": "No Content"
       }
     },
     "x-auth": "any",
     "x-oauth-scopes": [
-      "person"
+      "inbox"
     ],
     "x-write-scope": "session"
   }

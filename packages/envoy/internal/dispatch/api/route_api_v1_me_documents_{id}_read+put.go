@@ -16,7 +16,7 @@ var _ = declareRoute(routeDecl{
 	Successor:   successorIs(http.MethodPatch, "/me/marks/{kind}/{id}", "kind=document"),
 	WriteClass:  scopeSession,
 	ID:          &idRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
-	OAuthScopes: routeScopeSet{model.ScopePerson},
+	OAuthScopes: routeScopeSet{model.ScopeInbox},
 	Shape: routeShape{
 		Status: http.StatusOK, Response: model.DocumentRead{}, Request: documentReadInput{},
 	},

@@ -13,10 +13,10 @@ import (
 // expectSameCallersAsConversationRead holds route, a read that answers what one agent session's
 // conversation holds, to the callers GET /api/v1/agents/{session_id}/messages admits: every kind
 // of caller that read tells apart - no credential, a person's browser, a person's own token with
-// and without the person scope, the deployment's shared token, and the broker's tokens for a
+// and without messages, the deployment's shared token, and the broker's tokens for a
 // person, for one project, for a service with no person and for a machine login - is answered by
-// route exactly as it is answered by session's conversation. Both read `session` as every person
-// route does, so the broker's token for a person, which proved a session, naming another is
+// route exactly as it is answered by session's conversation. Both read `session` as every
+// messages route does, so the broker's token for a person, which proved a session, naming another is
 // refused both, 403 ACTOR_SESSION_MISMATCH.
 //
 // Every such route calls this, so a kind of caller added to Dispatch is covered for all of them
@@ -43,9 +43,9 @@ func expectSameCallersAsConversationRead(t *testing.T, rig *brokerTokenRig, what
 		"a broker token for a machine login": broker("machine", machineLoginToken(caller.jkt)),
 	}
 	bearers := map[string]string{
-		"the deployment's shared token":             "agent-token",
-		"a person's token holding the person scope": personalTokenHolding(t, rig.database, model.ScopePerson),
-		"a person's token holding no scope":         personalTokenHolding(t, rig.database),
+		"the deployment's shared token":               "agent-token",
+		"a person's token holding the messages scope": personalTokenHolding(t, rig.database, model.ScopeMessages),
+		"a person's token holding no scope":           personalTokenHolding(t, rig.database),
 	}
 
 	conversation := "/api/v1/agents/" + session + "/messages"

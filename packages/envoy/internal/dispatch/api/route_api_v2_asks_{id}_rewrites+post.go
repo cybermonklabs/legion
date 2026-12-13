@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -21,13 +22,13 @@ var _ = declareRow(func(s *server) routeRow {
 			"from Dispatch holding the old wording, who asked, and whether the agent's answer was read; ask.rewriting, " +
 			"ask.edited and ask.rewrite_failed reach no session as a card. Each request is recorded rewrite_requested. A " +
 			"question that is not open is 409 ASK_NOT_OPEN, an approval request 409 ASK_KIND_FIXED, an id no ask has 404 " +
-			"NOT_FOUND; it needs the person scope, and with no model group for Rewrite and Define " +
+			"NOT_FOUND; it needs the asks scope, and with no model group for Rewrite and Define " +
 			"(DISPATCH_REWRITE_DEFINE_MODEL_*) it is 503 REWRITE_NO_MODEL. A Dispatch-Test-Model header is 400 " +
 			"TEST_MODEL_REFUSED but on a server with its test hooks that lists the model it names (DISPATCH_TEST_MODELS).",
 		Handler:  s.rewriteAsk,
 		Resource: "rewrites", Kind: kindCollection,
 		Shape:       routeShape{Status: http.StatusAccepted, Response: askRewriteAnswer{}},
-		OAuthScopes: v2PersonScope,
+		OAuthScopes: routeScopeSet{model.ScopeAsks},
 		Scope:       scopeProject, ProjectOf: projectPathAsk,
 		IDs: &idRoute{Kind: "ask", NotFound: apicode.NotFound},
 		Refusals: []apicode.Refusal{

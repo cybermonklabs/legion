@@ -15,7 +15,7 @@ var _ = declareRoute(routeDecl{
 	// No Successor: a merge on main adds this route after /api/v2's freeze, and it awaits its
 	// /api/v2 route (testdata/v1-awaiting-v2-routes.txt), so its answers link GET /api/v2.
 	WriteClass:  scopeSession,
-	OAuthScopes: routeScopeSet{model.ScopePerson},
+	OAuthScopes: routeScopeSet{model.ScopeInbox},
 	Shape: routeShape{
 		Status: http.StatusOK, Response: inboxDismissResponse{}, Request: inboxTypedDismissRequest{},
 	},

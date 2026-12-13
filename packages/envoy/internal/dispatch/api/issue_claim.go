@@ -221,7 +221,7 @@ func (s *server) fetchHolderLiveness(ctx context.Context, holder model.IssueClai
 // difference between claiming and releasing. override is whether acting as the person is itself
 // enough to act over a live holder: releasing a claim is the person's to do, while claiming over
 // a live holder takes an explicit {force: true}. Each route decides it from the request's own
-// credential (server.callerHoldsScope, model.ScopePerson), never from the kind of the actor the
+// credential (server.callerHoldsScope, model.ScopeClaims), never from the kind of the actor the
 // write records: that actor is the session a bearer acts for, so reading it would refuse a
 // person's own token what the same person's browser is allowed. forcible is whether the route
 // has that force at all, so a refusal offers only what its caller can use — the claim, POST
@@ -768,10 +768,10 @@ func (s *server) claimIssueAs(w http.ResponseWriter, r *http.Request, input clai
 	if !ok {
 		return
 	}
-	// Taking a live session's claim away is the person's call, so the credential and not the
+	// Taking a live session's claim away needs the claims scope, so the credential and not the
 	// actor decides it: a bearer records the session it acts for, and what it may do is the
 	// scopes its own credential holds (requireCallerScope, server.go).
-	if input.Force && !s.requireCallerScope(w, r, model.ScopePerson) {
+	if input.Force && !s.requireCallerScope(w, r, model.ScopeClaims) {
 		return
 	}
 	key := r.PathValue("key")
@@ -859,11 +859,10 @@ func (s *server) releaseIssueClaim(w http.ResponseWriter, r *http.Request) {
 // DELETE /api/v1/issues/{key}/claim and DELETE /api/v2/issues/{key}/claim.
 func (s *server) releaseIssueClaimAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {
 	key := r.PathValue("key")
-	// Releasing a claim is the person's to do, whichever credential of theirs makes it, and this
-	// route has no force to point a refused caller at. The scope is read from the request's own
-	// credential rather than from the actor the release records, which for a bearer is the
-	// session it acts for.
-	rule := personRule{override: s.callerHoldsScope(r, model.ScopePerson)}
+	// Releasing another holder's claim needs the claims scope, and this route has no force to
+	// point a refused caller at. The scope is read from the request's own credential rather than
+	// from the actor the release records, which for a bearer is the session it acts for.
+	rule := personRule{override: s.callerHoldsScope(r, model.ScopeClaims)}
 	s.claimCycle(w, r, key, actor, rule, func(before model.Issue, judged judgement) (claimChange, error) {
 		if before.Claim == nil {
 			// Nothing to release, including on a closed issue, whose close already cleared

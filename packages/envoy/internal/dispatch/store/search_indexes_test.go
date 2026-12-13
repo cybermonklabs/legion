@@ -118,10 +118,52 @@ func TestBuildSearchIndexesBuildsEachMissingIndexOnceAndThenNone(t *testing.T) {
 	requireSearchIndexesReady(t, store, true, "after the second build")
 }
 
+// MissingSearchIndexes answers which of searchIndexes are not valid on search_items, which a
+// search of the present reads around: every one on a database whose indexes are dropped, none once
+// BuildSearchIndexes has built them, and exactly the two the test drops after that, each by its own
+// bit, so the set says which indexes are missing and not just that one is. No set holds the name
+// of an index that is none of searchIndexes, such as search_items' primary key.
+func TestMissingSearchIndexesNamesEachIndexThatIsNotBuilt(t *testing.T) {
+	t.Parallel()
+	store := withoutSearchIndexes(t)
+	ctx := context.Background()
+	requireMissing := func(want []string, when string) {
+		t.Helper()
+		missing, err := store.MissingSearchIndexes(ctx)
+		if err != nil {
+			t.Fatalf("%s: read which search indexes are missing: %v", when, err)
+		}
+		var named []string
+		for _, name := range searchIndexNames() {
+			if missing.Has(name) {
+				named = append(named, name)
+			}
+		}
+		if !slices.Equal(named, want) || (missing == 0) != (len(want) == 0) {
+			t.Fatalf("%s: MissingSearchIndexes answered %b, naming %q; want %q", when, missing, named, want)
+		}
+		if missing.Has("search_items_pkey") {
+			t.Fatalf("%s: MissingSearchIndexes answered %b, which holds search_items_pkey, no search index", when, missing)
+		}
+	}
+	requireMissing(searchIndexNames(), "with every search index dropped")
+	if _, err := store.BuildSearchIndexes(ctx); err != nil {
+		t.Fatalf("build the search indexes: %v", err)
+	}
+	requireMissing(nil, "once every search index is built")
+	dropped := []string{searchIndexes[1].Name, searchIndexes[len(searchIndexes)-1].Name}
+	for _, name := range dropped {
+		if _, err := store.Pool.Exec(ctx, "drop index "+name); err != nil {
+			t.Fatalf("drop %s: %v", name, err)
+		}
+	}
+	requireMissing(dropped, "with "+strings.Join(dropped, " and ")+" dropped")
+}
+
 // A build cut short leaves an INVALID index of its name, which IF NOT EXISTS alone would skip over
 // for good. The test makes one in a way any login may: a transaction of its own holds ROW
 // EXCLUSIVE on search_items, as a writer's does, and the store's concurrent builds wait under a
-// lock_timeout of 200 ms (locking.IndexBuildTimeout), so the first build, search_items_bm25_issue,
+// lock_timeout of 200 ms (locking.IndexBuildTimeout), so the first build, search_items_kind_written_at,
 // commits its catalog row, then gives up waiting for that writer and leaves the index INVALID.
 // Once the writer is gone, the next BuildSearchIndexes drops that leftover and builds it again
 // with every other index: the index is then valid, under an oid other than the leftover's, and
@@ -606,8 +648,9 @@ func TestASearchIndexBuildStoppedBeforeItsStatementIsSentLeavesNothingRunning(t 
 }
 
 // A build that runs on past its context's end and then fails, in a process that still runs, logs
-// its error at ERROR (searchIndexOutlivedBuildFailedLine) with the index before its connection is
-// closed, and the index is left INVALID for the next build. Control: a buildOutlivingContext that
+// its error at ERROR (searchIndexOutlivedBuildFailedLine) with the index, and no other ending line,
+// once its connection is closed and the catalog, read on a connection of the pool, holds the index
+// not valid; the index is left INVALID for the next build. Control: a buildOutlivingContext that
 // drops the outlived build's error logs no such line.
 func TestASearchIndexBuildThatRunsOnAndFailsLogsItsError(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault) to read the build's lines.
@@ -617,8 +660,22 @@ func TestASearchIndexBuildThatRunsOnAndFailsLogsItsError(t *testing.T) {
 	logtest.SetDefault(t, records)
 	pid, _ := endSlowBuildInMidway(t, store, failing)
 	oneLine(t, records, searchIndexBuildOutlivedLine)
-	// The line is logged before the close, and the backend ends only at the close.
+	// The backend ends at the close, and the build's end is logged only after the close and
+	// logOutlivedBuildEnd's read of the catalog, so the test waits for that line.
 	waitForGoneBackend(t, store, pid, "the failed build's connection stays open")
+	endings := []string{searchIndexOutlivedBuildFailedLine, searchIndexOutlivedBuildEndedLine, searchIndexOutlivedBuildUnreadLine}
+	testwait.Until(t, "the outlived build's end to be logged", func() (int, bool) {
+		logged := 0
+		for _, line := range endings {
+			logged += len(loggedLines(records, line))
+		}
+		return logged, logged > 0
+	})
+	for _, line := range endings[1:] {
+		if logged := loggedLines(records, line); len(logged) != 0 {
+			t.Fatalf("the failed build logged %q; want %q alone", line, endings[0])
+		}
+	}
 	failed := oneLine(t, records, searchIndexOutlivedBuildFailedLine)
 	if failed.Level != slog.LevelError {
 		t.Fatalf("the failed build's line is at %s; want ERROR", failed.Level)

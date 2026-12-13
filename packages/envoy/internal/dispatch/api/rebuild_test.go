@@ -22,7 +22,7 @@ import (
 
 // A rebuild is only for a history ygo cannot load. A healthy, idle document can carry updates
 // newer than its latest version, so the route refuses it without deleting any history. The route
-// needs the person scope, which the deployment's shared token does not hold.
+// needs the documents scope, which the deployment's shared token does not hold.
 func TestRebuildArtifactRouteNeedsThePersonScopeAndRefusesADocumentThatLoads(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})

@@ -333,7 +333,7 @@ func TestAgentStreamWritesNothingToPostgres(t *testing.T) {
 
 // A caller with no credential never gets a socket at all, so it never reaches the session it
 // asked about. What a credential that does resolve may watch is the scope it holds, which
-// TestAnAgentViewIsServedToThePersonScopeAndRefusedWithoutIt below decides.
+// TestAnAgentViewIsServedToTheMessagesScopeAndRefusedWithoutIt below decides.
 func TestAgentStreamRefusesAViewerWithNoCredential(t *testing.T) {
 	t.Parallel()
 	source := agentstream.NewMemory()
@@ -351,24 +351,24 @@ func TestAgentStreamRefusesAViewerWithNoCredential(t *testing.T) {
 }
 
 // What a socket may watch is what its credential holds, not whether it is a browser: a personal
-// token holding the person scope is served a session's conversation exactly as a person's cookie
+// token holding the messages scope is served a session's conversation exactly as a person's cookie
 // is, and a credential that holds no scope — another personal token, the deployment's shared
 // token — is refused the view with the code the HTTP routes answer, OAUTH_SCOPE_REQUIRED, in a
 // frame naming the scope it lacks. /ws/live is one socket serving every view, so this check is
 // the view's own and not the route table's.
-func TestAnAgentViewIsServedToThePersonScopeAndRefusedWithoutIt(t *testing.T) {
+func TestAnAgentViewIsServedToTheMessagesScopeAndRefusedWithoutIt(t *testing.T) {
 	t.Parallel()
 	source := agentstream.NewMemory()
 	source.SetReplay(plannerSessionID, agentstream.Frame(`{"v":1,"kind":"replay-body"}`))
 	rig := newLiveSocketRig(t, testServerOptions{agentStream: source}, nil)
 
-	holder := rig.dial(t, withBearer(personalTokenHolding(t, rig.database, model.ScopePerson)))
+	holder := rig.dial(t, withBearer(personalTokenHolding(t, rig.database, model.ScopeMessages)))
 	holder.subscribeAgent(t, "agent", plannerSessionID)
 	if data := holder.agentFrame(t, "agent", "responder"); data != `{"v":1,"responding":true}` {
-		t.Fatalf("the person-scoped token's first frame is %s, want the responder verdict", data)
+		t.Fatalf("the messages-scoped token's first frame is %s, want the responder verdict", data)
 	}
 	if data := holder.agentFrame(t, "agent", "replay"); data != `{"v":1,"kind":"replay-body"}` {
-		t.Fatalf("the person-scoped token's second frame is %s, want the session's replay", data)
+		t.Fatalf("the messages-scoped token's second frame is %s, want the session's replay", data)
 	}
 
 	// Each refused caller asks after a second session, which no admitted viewer watches, so the
@@ -380,8 +380,8 @@ func TestAnAgentViewIsServedToThePersonScopeAndRefusedWithoutIt(t *testing.T) {
 		client := rig.dial(t, withBearer(token))
 		client.subscribeAgent(t, "agent", reviewerSessionID)
 		refusal := client.refusal(t, "agent", apicode.OAuthScopeRequired.V1Name())
-		if !strings.Contains(refusal.Message, model.ScopePerson) {
-			t.Fatalf("%s was refused %q, which does not name the %s scope", name, refusal.Message, model.ScopePerson)
+		if !strings.Contains(refusal.Message, model.ScopeMessages) {
+			t.Fatalf("%s was refused %q, which does not name the %s scope", name, refusal.Message, model.ScopeMessages)
 		}
 		client.quiet(t, 300*time.Millisecond, refusedViewWhy, "after the agent view of "+name+" was refused")
 		if got := source.Watches(reviewerSessionID); got != 0 {

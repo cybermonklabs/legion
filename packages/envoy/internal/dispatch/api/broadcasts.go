@@ -45,7 +45,7 @@ import (
 // same capability list, and the response covers the race where a session's capabilities or
 // liveness changed in between. What the broadcast persists is who was actually sent to.
 //
-// Broadcasting needs the person scope (its route's OAuthScopes, at /api/v1 its declaration's and
+// Broadcasting needs the messages scope (its route's OAuthScopes, at /api/v1 its declaration's and
 // at /api/v2 the row's), like the one-session route it is built from.
 
 // broadcastDeliveryWorkers is how many recipients are delivered to at once, once the create
@@ -266,8 +266,8 @@ func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 	}
 	sending := detachedFrom(r.Context())
 	s.detached.Go(func() { s.deliverBroadcast(sending, sends, delivery, actor) })
-	// The send's own answer carries the body it has just stored the tree of, so it is read where
-	// it stands rather than from the table.
+	// The send's own answer carries the body whose tree it stores, so it is read where it stands
+	// rather than from the table.
 	shapeBuilt(wantsDisplayTrees(r), created.attachTrees)
 	WriteJSON(w, http.StatusCreated, broadcastCreated{broadcastRead: created, Excluded: excluded})
 }
@@ -438,7 +438,7 @@ func resolveBroadcastTargets(
 		session, ok := live[sessionID]
 		switch {
 		case !ok, session.State == dispatchenvoy.StateGone:
-			targets = append(targets, broadcastTarget{sessionID: sessionID, reason: "no live session"})
+			targets = append(targets, broadcastTarget{sessionID: sessionID, reason: contracts.NoLiveSession})
 		case !advertisesDelivery(session, delivery):
 			targets = append(targets, broadcastTarget{
 				sessionID: sessionID, title: session.Title, reason: "does not advertise " + delivery,

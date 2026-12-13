@@ -71,8 +71,8 @@ import (
 // asks, added, edited or removed, are no change to anything its reviewer approved (readingCase):
 // the version a session writes when it adds its reading of a person's decision still reads
 // approved, at the version it wrote. The server-owned ask attributes are R10's
-// (attributeRemovalCase). An edit that only adds a check's marks, subject or program, where the
-// approved block held neither does not reword the check (checkMarksCase). The answered asks the
+// (attributeRemovalCase). An edit that only adds a check's marks, subject or program, that the
+// approved block lacked does not reword the check (checkMarksCase). The answered asks the
 // restore returns to the spec's `## Decisions` part, in place of the part's pointer line, are R7's
 // (restoreCase): the restore changes where an ask's block stands and not its words. The decisions
 // the conversion of an issue's decisions document writes into that part, and the links it gives
@@ -442,7 +442,7 @@ func asksAgreeWithTheirNodes(ctx context.Context, tx pgx.Tx, artifactID string, 
 // it (onItsNode). Each answer must also be one the person could have approved with, as the release
 // before held it: made at a browser, where they acted themselves (no act), or by an agent of
 // theirs under a credential holding the approve scope (model.ScopeApprove). An approval is theirs
-// to settle, and a credential they narrowed to the person scope alone cannot settle what they
+// to settle, and a credential they narrowed to resource scopes without approve cannot settle what they
 // settle; the scopes read are the act's own, written when the answer was made, so narrowing a
 // token now changes nothing it did then. A review no person gave holds no answer of its
 // reviewer's, and a copy of another document's ask is no block of this document's own, so neither

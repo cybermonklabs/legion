@@ -6,11 +6,11 @@ import (
 )
 
 // A fail recorded after an issue closed by its checks is the controller's to route, as any defect
-// is, and no architect's: the issue's tree has closed. So closed-check-failed is a controller-only
-// kind. It is queued as a controller notice and refused as an architect's.
+// is, and no architect's: the issue's tree has closed. So the controller notice table classes
+// closed-check-failed a wake. It is queued as a controller notice and refused as an architect's.
 func TestTheClosedCheckFailedNoticeIsTheControllersAlone(t *testing.T) {
-	if !controllerOnlyNoticeKind(ClosedCheckFailedNotice) {
-		t.Fatalf("the %s kind is not controller-only, so a notice of it would be queued to an architect's topic", ClosedCheckFailedNotice)
+	if class, classed := ControllerNoticeClass(ClosedCheckFailedNotice); !classed || class != ClassWake {
+		t.Fatalf("the %s kind is classed %q (%t), want a wake, so a notice of it reaches the controller", ClosedCheckFailedNotice, class, classed)
 	}
 	if validNoticeKind(ClosedCheckFailedNotice) {
 		t.Fatalf("the %s kind is on the architect's own list, so an architect would be told a fail after its tree closed", ClosedCheckFailedNotice)

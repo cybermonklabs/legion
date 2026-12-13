@@ -2,6 +2,8 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -12,14 +14,14 @@ var _ = declareRow(func(s *server) routeRow {
 			"or ask; every kind where it names none), each of the ids id= names (repeatable; every id where it names " +
 			"none), by kind in that order and then by id. " + markText + ". An agent mark is listed for the sessions " +
 			"the caller has cleared, read, pinned or holds an unread reply from; a thread mark for the threads the " +
-			"caller wrote in; a mark of any other kind once the caller has written it. Needs the person scope. limit 1 " +
+			"caller wrote in; a mark of any other kind once the caller has written it. Needs the inbox scope. limit 1 " +
 			"to 200 (default 50) and offset; {items, total, " +
 			"limit, offset}.",
 		Handler:  s.listMarksV2,
 		Resource: "marks", Kind: kindCollection, Key: "{kind}/{id}",
 		Query:       markListV2Query{},
 		Shape:       routeShape{Status: http.StatusOK, Response: page[markV2]{}},
-		OAuthScopes: v2PersonScope,
+		OAuthScopes: routeScopeSet{model.ScopeInbox},
 		Refusals:    listRefusals(),
 	}
 })

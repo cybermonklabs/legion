@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -32,12 +33,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"be ended then by that person, who asks Dispatch nothing; a grant on a session that acts for no person " +
 			"(a service's pod, a person's pod the broker no longer maps, or a machine's own session) is ended " +
 			"through the broker, until Dispatch answers, only by its named approver and, where its approver is anyone " +
-			"or a group that lists them, by a person the broker kept as a full member within the hour. Needs the person and " +
-			"approve scopes; a credential scoped to one project is refused. " + brokerRelayText + ".",
+			"or a group that lists them, by a person the broker kept as a full member within the hour. Needs the " +
+			"approve scope; a credential scoped to one project is refused. " + brokerRelayText + ".",
 		Handler:  s.revokeCredentialGrantV2,
 		Resource: "credential-grants", Kind: kindItem, Key: "{id}",
 		Shape:       routeShape{Status: http.StatusNoContent, Refusals: brokerRefusalAnswers(brokerRevokeGrantCall)},
-		OAuthScopes: v2SettlesScope,
+		OAuthScopes: routeScopeSet{model.ScopeApprove},
 		Scope:       scopeDeployment,
 		IDs:         &idRoute{Reason: "a credential grant id"},
 		Refusals:    brokerRefusals([]apicode.Refusal{undeclaredKeyRefusal}, brokerRevokeGrantCall),

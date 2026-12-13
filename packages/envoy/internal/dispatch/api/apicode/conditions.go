@@ -121,6 +121,13 @@ var (
 	// NotThePlan is a plan review of a document that is not its issue's plan, or a plan an upload
 	// stored as a file or an image.
 	NotThePlan = Condition{"plan review of a document that is not the plan"}
+	// CommentInAskThread is a comment of an ask's thread on a route of a comment thread's
+	// followers, which an ask's thread has none of: the ask's are its own.
+	CommentInAskThread = Condition{"comment in an ask's thread"}
+	// ThreadWithoutRoot is a comment whose thread reaches no root comment within the replies a
+	// walk up the thread reads (threadreach.MaxDepth), on a route of a comment thread's
+	// followers, which name a thread by its root.
+	ThreadWithoutRoot = Condition{"comment thread without a root"}
 )
 
 // The conditions of the state the object a request's path names stands in.
@@ -159,6 +166,9 @@ var (
 	SessionNotSubscribed = Condition{"session not subscribed"}
 	// TopicNotRemovable is the unsubscription of a session that only a broader topic matches.
 	TopicNotRemovable = Condition{"topic not removable"}
+	// UnsubscribeOfAnotherSession is the unsubscription of a session other than the one the
+	// request acts as, from a credential that does not hold the subscribers scope.
+	UnsubscribeOfAnotherSession = Condition{"unsubscription of another session without the subscribers scope"}
 )
 
 // The conditions of a request body's members.
@@ -270,17 +280,12 @@ var (
 	// RoleHolderSessionUnproven is a role-holder set written, on a project whose proven-sessions
 	// setting is on, by a credential that does not prove the daemon's session.
 	RoleHolderSessionUnproven = Condition{"role holders on a credential that does not prove the daemon's session"}
-	// LegionStatusWriteWithoutScope is a write of a Legion issue's status, a removal of its legion
-	// label, or a move that takes it out from under every labelled issue (R26, #4601), by a
-	// credential that holds neither the person scope nor legion-status, other than the owning
-	// architect's status write.
-	LegionStatusWriteWithoutScope = Condition{"Legion issue status written without the person or legion-status scope"}
-	// IssueCreateWithoutScope is issue creation under enforcement by a credential holding
-	// neither person nor issue-create, independent of the actor the request body names.
-	IssueCreateWithoutScope = Condition{"issue creation without the person or issue-create scope"}
-	// AgentArtifactListWithoutPersonScope is the list of an agent conversation's files and images,
-	// the form that names no slug, read by a credential that does not hold the person scope.
-	AgentArtifactListWithoutPersonScope = Condition{"agent conversation's file list without the person scope"}
+	// IssueCreateWithoutScope is issue creation under enforcement by a credential holding no
+	// issue-create scope, independent of the actor the request body names.
+	IssueCreateWithoutScope = Condition{"issue creation without the issue-create scope"}
+	// AgentArtifactListWithoutMessagesScope is the list of an agent conversation's files and images,
+	// the form that names no slug, read by a credential that does not hold the messages scope.
+	AgentArtifactListWithoutMessagesScope = Condition{"agent conversation's file list without the messages scope"}
 	// PriorityZeroWithoutP0Scope is an issue write, a create or a change, that makes the issue's own
 	// priority 0 from a credential that does not hold the p0 scope (refuseP0WithoutScope).
 	PriorityZeroWithoutP0Scope = Condition{"issue priority 0 written without the p0 scope"}
@@ -292,13 +297,7 @@ var (
 	DeployCommitAbsent = Condition{"deploy commit absent from its repository"}
 	// DeployOlderThanCurrent is a deploy older than the program's current deploy.
 	DeployOlderThanCurrent = Condition{"deploy older than its program's current one"}
-	// SpecWriterNotArchitect is a write of the spec or the Verification document of an issue
-	// Legion runs - a version of the document, a create or a move under a parent, a close, a
-	// reopen, or a write that takes the issue out of Legion - by a session that is no person and
-	// no architect of the issue or of an issue above it, or by such an architect's session on a
-	// credential that does not prove it while the project's proven-sessions setting is on.
-	SpecWriterNotArchitect = Condition{"spec or Verification document of a Legion-run issue written by no person and no architect of it"}
-	// DirectThreadWithoutSession is a direct conversation read by a credential without the person
+	// DirectThreadWithoutSession is a direct conversation read by a credential without the messages
 	// scope that names no session.
 	DirectThreadWithoutSession = Condition{"direct conversation read with no session named"}
 	// DirectThreadOfAnotherSession is a direct conversation read as a session it is not addressed
@@ -406,8 +405,8 @@ var (
 	// or a write that changes or drops the block of an open ask.
 	AskBlockRefused = Condition{"ask block refused"}
 	// CICheckRuleBroken is a check block a write puts into a document that carries ci_check and
-	// breaks one of the rules of a check CI proves, or that carries ci_repo and breaks one of its
-	// rules: no ci_check beside it, or a value that is not one GitHub owner/repo.
+	// breaks one of the rules of a check CI proves, or that carries ci_repo with a value
+	// that is not one GitHub owner/repo. Repository applicability needs no ci_check.
 	CICheckRuleBroken = Condition{"ci check rule broken"}
 	// DocumentPastSizeBound is a write that would leave a document, its margin or the marks on its
 	// text larger than the server stores.
@@ -445,6 +444,7 @@ var (
 	AdvancesRevisionMoved    = Condition{"advances revision moved"}
 	AssigneeNotSignedIn      = Condition{"assignee nobody signed in as"}
 	BlockedByInvalid         = Condition{"blocked_by invalid"}
+	NeedsInvalid             = Condition{"needs invalid"}
 	ComponentsInvalid        = Condition{"components invalid"}
 	DueDateInvalid           = Condition{"due_date invalid"}
 	IssueInputInvalid        = Condition{"issue input invalid"}
@@ -474,7 +474,6 @@ var (
 	ParentLockContended        = Condition{"parent lock contended"}
 	ParentStatusRuleBroken     = Condition{"parent status would be out of line with child status"}
 	StatusChangeOptionsInvalid = Condition{"status change options or fields invalid"}
-	StatusCascadeNeedsBrowser  = Condition{"closing descendants requires a signed-in browser"}
 	// StatusWriteInputInvalid is a marked status write's body (POST
 	// /api/v2/issues/{key}/status-writes) without status or expected_sequence, or whose write_id
 	// is no UUID: the write stores write_id on its own event, so it writes nothing without the
@@ -494,9 +493,9 @@ var (
 	ClaimHolderMoved = Condition{"claim holder moved"}
 	// IssueHeldByAnother is a claim or a release the caller may not make over the holder.
 	IssueHeldByAnother = Condition{"issue held by another"}
-	// ForceWithoutPersonScope is a forced claim from a credential that does not hold the person
+	// ForceWithoutClaimsScope is a forced claim from a credential that does not hold the claims
 	// scope.
-	ForceWithoutPersonScope = Condition{"forced claim without the person scope"}
+	ForceWithoutClaimsScope = Condition{"forced claim without the claims scope"}
 	// DecisionTextMoved is a keep of a decision whose text changed since the caller read it.
 	DecisionTextMoved = Condition{"decision text moved"}
 	// KeepWithoutDigest is a keep of a decision that names no text_sha256.
@@ -543,7 +542,7 @@ var (
 	ResolutionInvalid       = Condition{"resolution invalid"}
 	NotTheAnswerer          = Condition{"answer change by another than the answerer"}
 	FollowerSessionBlank    = Condition{"follower session blank"}
-	FollowOfAnotherSession  = Condition{"follow of another session without the person scope"}
+	FollowOfAnotherSession  = Condition{"follow of another session without the asks scope"}
 )
 
 // The conditions of what a search, a going request, a related search and an opened hit name.
@@ -568,8 +567,8 @@ var (
 	// keyword search alone found nothing, so its result is unknown.
 	SearchAtCapacity = Condition{"meaning search at capacity"}
 	// SearchItemsUnfilled is a search of the present asked while search_items, the table it
-	// reads, is not ready to read: its fill has not finished, or its search indexes are still
-	// being built.
+	// reads, is not ready to read: its fill has not finished, or the fill's record is missing. A
+	// search index still being built is no refusal: the search reads around it.
 	SearchItemsUnfilled = Condition{"search items unfilled"}
 	// SearchTimedOut is a search whose keyword or meaning statement ran past its bound.
 	SearchTimedOut = Condition{"search timed out"}
@@ -774,6 +773,9 @@ var (
 	// to and from, or names one that is no dispatch:// reference: GET /api/v2/references,
 	// /reference-targets and /block-links.
 	ReferenceQueryInvalid = Condition{"reference query invalid"}
+	// MergeBotDayInvalid is a merge-bot read's day that is no UTC date, YYYY-MM-DD: GET
+	// /api/v2/merge-bot/groups and /shadow.
+	MergeBotDayInvalid = Condition{"merge bot day invalid"}
 )
 
 // The conditions of what the caller's credential covers.
@@ -793,7 +795,7 @@ var (
 	// from a caller that is not that author: the edit and the delete of a comment and of an issue
 	// message (PATCH and DELETE /api/v2/comments/{id} and /api/v2/messages/{id}), another
 	// session's reword of an ask (PATCH /api/v2/asks/{id}), and another session's resolve or
-	// retraction of an approval request, from a credential without the person scope (POST
+	// retraction of an approval request, from a credential without the asks scope (POST
 	// /api/v1/asks/{id}/resolve, and PUT /api/v2/asks/{id}/state with resolved or retracted).
 	// Whether the caller wrote the post or the ask is read from its row, so the handler decides
 	// it, after the row is found.
@@ -824,6 +826,11 @@ var (
 	// DeliveryUnconfigured is a request to a route that reads the deployment's delivery settings,
 	// on a Dispatch that holds none (no delivery_settings row).
 	DeliveryUnconfigured = Condition{"delivery settings unconfigured"}
+	// MergeBotUnconfigured is a request to a merge-bot read, GET /api/v2/merge-bot/groups or
+	// /shadow, on a Dispatch that holds no merge bot records (api.Deps.MergeBot nil).
+	MergeBotUnconfigured = Condition{"merge bot unconfigured"}
+	// MergeBotRepositoryUnserved is a shadow read of a repository outside this process's merge window.
+	MergeBotRepositoryUnserved = Condition{"merge bot repository unserved"}
 	// RewriteModelUnconfigured and DefineModelUnconfigured are a person's Rewrite and Define on a
 	// Dispatch that sets no model group for them (DISPATCH_REWRITE_DEFINE_MODEL_* unset): one
 	// condition for each route, since a Rewrite answers it RewriteNoModel and a Define DefineNoModel.

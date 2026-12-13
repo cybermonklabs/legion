@@ -26,7 +26,7 @@ import (
 // lens another person keeps for themselves under it. A risk and a constraint taken to gone take the
 // lens invoked on each. A move of a finding, a risk or a constraint into gone is a person's alone,
 // as a lens's is (the ruling of 2026-11-20 07:15Z): the node's own author, proved by a token
-// without the person scope, is refused 403 STATE_NOT_PERMITTED naming the node and marks it
+// without the documents scope, is refused 403 STATE_NOT_PERMITTED naming the node and marks it
 // overtaken instead.
 //
 // Then a tree on the rig of c-settle's other tests (settleRig), whose two agents each hold a
@@ -101,7 +101,7 @@ func TestANodeTakenGoneTakesItsWholePartOfSubtree(t *testing.T) {
 		}
 	}
 
-	// alice's token without the person scope proves her, the author of what it writes, and is no person.
+	// alice's token without the documents scope proves her, the author of what it writes, and is no person.
 	token := personalTokenOwnedBy(t, rig.database, "alice")
 	asAgent := func(path string, body map[string]any) *httptest.ResponseRecorder {
 		body["actor"] = map[string]any{"kind": "session", "id": "ses_alice_gone_agent"}

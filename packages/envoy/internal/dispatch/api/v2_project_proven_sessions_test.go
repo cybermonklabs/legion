@@ -40,7 +40,7 @@ func v2ListedProvenSessions(t *testing.T, handler http.Handler, project string) 
 // /api/v1/projects all read it on, and one project.updated names the session that wrote it - and a
 // second such patch changes nothing and appends nothing. proven_sessions false from the shared
 // token is 403 OAUTH_SCOPE_REQUIRED and leaves it on, as the DELETE refuses that token; from a
-// personal token holding the person scope it turns the setting off as the DELETE does, and its
+// personal token holding people it turns the setting off as the DELETE does, and its
 // event names the person. A PUT on /api/v1 and a patch on /api/v2 read back the same setting in
 // both versions.
 func TestV2PatchWritesAndRemovesTheProvenSessionsSetting(t *testing.T) {
@@ -99,7 +99,7 @@ func TestV2PatchWritesAndRemovesTheProvenSessionsSetting(t *testing.T) {
 	}
 	requireSetting(t, "after the shared token's patch of proven_sessions false", true, 1)
 
-	personal := mintPersonalToken(t, rig.handler, brokerTestPerson, "a person-scoped token", []string{model.ScopePerson}).Token
+	personal := mintPersonalToken(t, rig.handler, brokerTestPerson, "a people-scoped token", []string{model.ScopePeople}).Token
 	turnOff := rig.serve(brokerRequest(t, http.MethodPatch, path, map[string]any{"proven_sessions": false}, "Bearer "+personal, ""))
 	if answeredProvenSessions(t, "the personal token's patch of proven_sessions false", http.StatusOK, turnOff) {
 		t.Errorf("the personal token's patch of proven_sessions false answers proven_sessions true, want false")

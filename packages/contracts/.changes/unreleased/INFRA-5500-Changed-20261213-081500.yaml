@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `DISPATCH_SCOPES` lists the ten resource scopes, `approve`, `p0` and `issue-create`, and no
+  `person`. `DISPATCH_TOKEN_SCOPES` is the token input vocabulary, a list of its own. The broker's
+  consent words, `DISPATCH_SIGN_IN_SCOPES`, keep `person` and are typed apart as
+  `DispatchSignInScope`. `ActorActSchema.scopes` reads any string, since a stored act keeps the
+  scopes it recorded, `person` among them.
+time: 2026-12-13T08:15:00Z
+custom:
+    Issue: INFRA-5500

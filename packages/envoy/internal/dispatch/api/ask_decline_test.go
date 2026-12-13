@@ -94,7 +94,7 @@ func openApprovalAsk(t *testing.T, handler http.Handler, artifactID string) stri
 // question to decline: it is refused whoever sends it and keeps the two review options. The
 // resolve route is unchanged beside it, so the room a decline makes for a person who writes
 // nothing is the decline's alone.
-func TestOnlyAPersonScopeRecordsADeclineAndNeverOnAnApprovalRequest(t *testing.T) {
+func TestOnlyTheAsksScopeRecordsADeclineAndNeverOnAnApprovalRequest(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "DEC", "Declining a question", "A spec")
@@ -117,7 +117,7 @@ func TestOnlyAPersonScopeRecordsADeclineAndNeverOnAnApprovalRequest(t *testing.T
 	requireAskState(t, database, "after the person's decline", browser, "resolved")
 
 	// That person's own credential, presented by an agent naming its session.
-	token := mintPersonalToken(t, handler, "alice", actingTokenName, nil)
+	token := mintPersonalToken(t, handler, "alice", actingTokenName, []string{model.ScopeAsks})
 	byAgent := openAskAs(t, handler, issue.Key, "session-asking", "Which transport, asked of an agent?")
 	if declined := agentRequest(t, handler, http.MethodPost,
 		"/api/v1/asks/"+byAgent+"/decline?session="+actingSession, declineBody(&note), token.Token); declined.Code != http.StatusOK {
@@ -125,7 +125,7 @@ func TestOnlyAPersonScopeRecordsADeclineAndNeverOnAnApprovalRequest(t *testing.T
 	}
 	resolution := storedAskResolution(t, database, byAgent)
 	requirePersonActor(t, "the stored resolution's", resolution.Actor, "alice")
-	requireActingToken(t, "the stored resolution's", resolution.Actor.Act, actingSession, token, model.ScopePerson, model.ScopeApprove)
+	requireActingToken(t, "the stored resolution's", resolution.Actor.Act, actingSession, token, model.ScopeAsks)
 	requirePersonActor(t, "the ask.resolved event's", latestAskEventActor(t, database, byAgent, "ask.resolved"), "alice")
 
 	// An approval request is answered with its two options, by whoever may answer it.

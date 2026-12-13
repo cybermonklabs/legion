@@ -11,7 +11,7 @@ import {
 } from "./BlockedOnYou";
 
 /** The read of the unread total below, which asks only while `human` holds: while the sign-in
- *  read names a person (`isHuman`), as the route's `person` scope needs. */
+ *  read names a person (`isHuman`), as the route's `inbox` scope needs. */
 function useUnreadThreadRead(human: boolean, reader: Partial<typeof READER_ONLY> = {}) {
   return useQuery({ ...myRepliesCountQuery(), enabled: human, ...reader });
 }
@@ -19,7 +19,7 @@ function useUnreadThreadRead(human: boolean, reader: Partial<typeof READER_ONLY>
 /** How many of the Inbox's thread rows are unread: the `total` of
  *  `GET /api/v1/me/replies?kind=reply,agent&limit=1`, which the sidebar's and the compact
  *  header's one Inbox number adds to the work waiting on the reader. One request per page load,
- *  never the Inbox's own unpaged read. The route needs the `person` scope, which a signed-in
+ *  never the Inbox's own unpaged read. The route needs the `inbox` scope, which a signed-in
  *  browser holds, so nothing without it asks. Undefined until that read answers, and after a
  *  first read that failed. Its own module, so the shell reads it without loading the Inbox. */
 export function useUnreadThreadCount(): number | undefined {

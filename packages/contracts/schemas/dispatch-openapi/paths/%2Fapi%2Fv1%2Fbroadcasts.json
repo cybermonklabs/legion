@@ -39,7 +39,7 @@
     },
     "x-auth": "any",
     "x-oauth-scopes": [
-      "person"
+      "messages"
     ]
   },
   "post": {
@@ -89,7 +89,7 @@
     },
     "x-auth": "any",
     "x-oauth-scopes": [
-      "person"
+      "messages"
     ],
     "x-write-scope": "deployment"
   }

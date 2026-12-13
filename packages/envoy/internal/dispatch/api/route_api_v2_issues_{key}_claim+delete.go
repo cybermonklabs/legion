@@ -7,7 +7,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodDelete, Pattern: "/issues/{key}/claim", Auth: authAny, Versions: onlyV2,
-		Description: "Release the issue's claim: its holder, a caller whose credential holds the person scope, or " +
+		Description: "Release the issue's claim: its holder, a caller whose credential holds the claims scope, or " +
 			"anyone when the holding session is gone, or unresponsive and last seen more than 20 minutes ago; a bearer " +
 			"names its session in actor. An issue nobody " +
 			"holds answers the issue and writes nothing. " + issueClaimText + " 409 ISSUE_CLAIMED names the holder this " +

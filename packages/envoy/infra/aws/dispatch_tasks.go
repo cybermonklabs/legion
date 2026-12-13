@@ -2,6 +2,7 @@ package aws
 
 import (
 	"cmp"
+	"path"
 
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/cloudwatch"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ecs"
@@ -43,6 +44,26 @@ func (b *dispatchBuild) fargateDefinition(part string, t fargateTask, volumes ec
 // databaseURLSecret is a container's DATABASE_URL, the database_url field of the credentials.
 func databaseURLSecret(credentials string) []core.Object {
 	return []core.Object{secretFrom("DATABASE_URL", credentials+":database_url::")}
+}
+
+// databaseClientScript installs the endpoint's RDS roots for the plain postgres images.
+func databaseClientScript(host, script string) (string, error) {
+	region := rdsHostRegion(host)
+	if region == "" {
+		return script, nil
+	}
+	bundle, err := regionCABundle(dispatchType, region)
+	if err != nil {
+		return "", err
+	}
+	return "mkdir -p " + path.Dir(brokerRDSCABundle) + "\ncat > " + brokerRDSCABundle + " <<'PEM'\n" + bundle + "\nPEM\n" + script, nil
+}
+
+func (b *dispatchBuild) databaseScriptHost() pulumi.StringInput {
+	if b.args.DatabaseTls == "require" {
+		return pulumi.String("")
+	}
+	return b.db.endpoint
 }
 
 // operatorTask registers the execution role's policies, the task role's inline policy and the log
@@ -87,16 +108,20 @@ func (b *dispatchBuild) newRestore() error {
 		return err
 	}
 	container := b.s.logical("restore")
-	definitions := pulumi.All(logs.Name, b.credentials.Arn, b.region).ApplyT(func(v []any) string {
+	definitions := pulumi.All(logs.Name, b.credentials.Arn, b.region, b.databaseScriptHost()).ApplyT(func(v []any) (string, error) {
+		script, err := databaseClientScript(v[3].(string), restoreScript)
+		if err != nil {
+			return "", err
+		}
 		return core.PyJSON([]core.Object{{
 			{Key: "name", Value: container},
 			{Key: "image", Value: postgresImage},
 			{Key: "essential", Value: true},
 			{Key: "entryPoint", Value: []string{"/bin/sh", "-ec"}},
-			{Key: "command", Value: []string{restoreScript}},
+			{Key: "command", Value: []string{script}},
 			{Key: "secrets", Value: databaseURLSecret(v[1].(string))},
 			{Key: "logConfiguration", Value: awslogs(v[0].(string), v[2].(string), container)},
-		}}, core.PyJSONOptions{EnsureASCII: true})
+		}}, core.PyJSONOptions{EnsureASCII: true}), nil
 	}).(pulumi.StringOutput)
 	b.restoreLogs = logs
 	b.restoreTask, err = b.fargateDefinition("restore-task", fargateTask{
@@ -261,15 +286,19 @@ func (b *dispatchBuild) newBackup() error {
 	}
 	dump, upload, volume := s.logical("backup-dump"), s.logical("backup"), s.logical("backup-dump")
 	environmentName := s.environment(b.args)
-	definitions := pulumi.All(logs.Name, b.credentials.Arn, b.backupBucket.Bucket, b.region).ApplyT(func(v []any) string {
+	definitions := pulumi.All(logs.Name, b.credentials.Arn, b.backupBucket.Bucket, b.region, b.databaseScriptHost()).ApplyT(func(v []any) (string, error) {
 		group, region := v[0].(string), v[3].(string)
+		script, err := databaseClientScript(v[4].(string), backupDumpScript)
+		if err != nil {
+			return "", err
+		}
 		return core.PyJSON([]core.Object{
 			{
 				{Key: "name", Value: dump},
 				{Key: "image", Value: postgresDumpImage},
 				{Key: "essential", Value: false},
 				{Key: "entryPoint", Value: []string{"/bin/sh", "-ec"}},
-				{Key: "command", Value: []string{backupDumpScript}},
+				{Key: "command", Value: []string{script}},
 				{Key: "environment", Value: []core.Object{environment("DISPATCH_BACKUP_DUMP_DIR", "/dump")}},
 				{Key: "secrets", Value: databaseURLSecret(v[1].(string))},
 				{Key: "mountPoints", Value: []core.Object{mountAt(volume, "/dump", false)}},
@@ -292,7 +321,7 @@ func (b *dispatchBuild) newBackup() error {
 				{Key: "mountPoints", Value: []core.Object{mountAt(volume, "/dump", true)}},
 				{Key: "logConfiguration", Value: awslogs(group, region, upload)},
 			},
-		}, core.PyJSONOptions{EnsureASCII: true})
+		}, core.PyJSONOptions{EnsureASCII: true}), nil
 	}).(pulumi.StringOutput)
 	b.backupLogs = logs
 	b.backupTask, err = b.fargateDefinition("backup-task", fargateTask{

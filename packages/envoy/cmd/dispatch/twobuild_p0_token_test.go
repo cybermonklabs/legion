@@ -29,11 +29,11 @@ type twobuildListedToken struct {
 
 // A personal token keeps its routes on both builds while a release rolls, whichever build wrote
 // it. This tree makes a token of alice's as Settings does: a mint naming no scopes, then a PATCH
-// whose whole set is the ten resource scopes, approve and p0. The PATCH keeps the issue-create
-// the default gave, so the row holds the writing expansion set and the expansion trigger adds
-// person, which the previous build reads. The PATCH answer and this tree's whoami name the ten
-// resource scopes, approve, p0 and issue-create, and the stored row holds person too. The
-// previous process's Inbox declaration selects its supported legacy or granular mint shape.
+// whose whole set is the ten resource scopes, approve, p0 and issue-create. The row holds the
+// writing expansion set, so the expansion trigger adds person, which the previous build reads.
+// The PATCH answer and this tree's whoami name the ten resource scopes, approve, p0 and
+// issue-create, and the stored row holds person too. The previous process's Inbox declaration
+// selects its supported legacy or granular mint shape.
 // The row makes a project and four issues, one for each process and token, each with its spec. On
 // each process, with each token: GET /api/v1/inbox answers 200; a review of the spec of the issue
 // of that process and token (POST /api/v1/artifacts/{id}/reviews) answers 201; GET /api/v1/whoami
@@ -62,10 +62,9 @@ func TestAPersonalTokenHoldingP0KeepsItsRoutesOnBothBuilds(t *testing.T) {
 		{builds.currentName(), current},
 		{builds.previousName(), previous},
 	}
-	// This build cannot name issue-create, and an explicit set without it gets no person, which
-	// the previous build reads. So the default mint gives the token issue-create, and the whole-set
-	// PATCH keeps it on the row that held it (updateAgentTokenScopesFrom).
-	currentName := "a token the " + builds.currentName() + " mints by default and edits to the resources, approve and p0"
+	// An explicit set without issue-create gets no person, which the previous build reads, so the
+	// whole-set PATCH names issue-create to keep the grant the default mint gave.
+	currentName := "a token the " + builds.currentName() + " mints by default and edits to the resources, approve, p0 and issue-create"
 	var minted struct {
 		ID    string `json:"id"`
 		Token string `json:"token"`
@@ -82,7 +81,7 @@ func TestAPersonalTokenHoldingP0KeepsItsRoutesOnBothBuilds(t *testing.T) {
 	}
 	answer = current.call(t, http.MethodPatch, "/api/v1/me/agent-tokens/"+minted.ID, jsonBody(t, map[string]any{"scopes": []string{
 		"inbox", "asks", "messages", "people", "subscribers",
-		"documents", "comments", "credentials", "claims", "results", "approve", "p0",
+		"documents", "comments", "credentials", "claims", "results", "approve", "p0", "issue-create",
 	}}), http.StatusOK)
 	if err := json.Unmarshal(answer, &edited); err != nil || edited.ID != minted.ID {
 		t.Fatalf("decode the edit of %s: %v: %s", currentName, err, answer)

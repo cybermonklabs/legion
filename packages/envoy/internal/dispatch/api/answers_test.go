@@ -150,7 +150,7 @@ func TestListMyAnswersReturnsOwnAnswersAndRepliesNewestFirst(t *testing.T) {
 		t.Fatalf("the shared token's answer page: status=%d body=%s, want 403 %s", bearer.Code, bearer.Body.String(), apicode.OAuthScopeRequired.V1Name())
 	}
 	own := agentRequest(t, handler, http.MethodGet, "/api/v1/me/answers", nil,
-		personalTokenHolding(t, database, model.ScopePerson))
+		personalTokenHolding(t, database, model.ScopeInbox))
 	if own.Code != http.StatusOK {
 		t.Fatalf("Alice's own token reading her answer page: status=%d body=%s", own.Code, own.Body.String())
 	}
@@ -391,7 +391,7 @@ func newAnswerFilterFixture(t *testing.T) answerFilterFixture {
 			t.Fatalf("parent: %d %s", response.Code, response.Body)
 		}
 	}
-	token := mintPersonalToken(t, handler, "alice", "decision-reader", []string{model.ScopePerson})
+	token := mintPersonalToken(t, handler, "alice", "decision-reader", []string{model.ScopeAsks})
 	f := answerFilterFixture{handler: handler, root: root.Key, child: child.Key, leaf: leaf.Key, other: other.Key}
 	for index, key := range []string{root.Key, child.Key, leaf.Key, other.Key} {
 		ask := createAnswerListAsk(t, handler, key, fmt.Sprintf("Filter question %d", index))

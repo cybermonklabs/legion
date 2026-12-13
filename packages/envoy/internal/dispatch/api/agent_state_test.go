@@ -74,13 +74,13 @@ func TestPerUserAgentStateRoundTripsAndIsIsolated(t *testing.T) {
 	} {
 		session := agentRequest(t, handler, probe.method, probe.path, probe.body, "agent-token")
 		if session.Code != http.StatusForbidden || !strings.Contains(session.Body.String(), `"code":"`+apicode.OAuthScopeRequired.V1Name()+`"`) ||
-			!strings.Contains(session.Body.String(), model.ScopePerson) {
+			!strings.Contains(session.Body.String(), model.ScopeInbox) {
 			t.Fatalf("%s %s as the shared token: status=%d body=%s, want 403 %s naming the %s scope",
-				probe.method, probe.path, session.Code, session.Body.String(), apicode.OAuthScopeRequired.V1Name(), model.ScopePerson)
+				probe.method, probe.path, session.Code, session.Body.String(), apicode.OAuthScopeRequired.V1Name(), model.ScopeInbox)
 		}
 	}
 	own := agentRequest(t, handler, http.MethodGet, "/api/v1/me/agents/state", nil,
-		personalTokenHolding(t, database, model.ScopePerson))
+		personalTokenHolding(t, database, model.ScopeInbox))
 	if own.Code != http.StatusOK {
 		t.Fatalf("Alice's own token reading her agent state: status=%d body=%s", own.Code, own.Body.String())
 	}

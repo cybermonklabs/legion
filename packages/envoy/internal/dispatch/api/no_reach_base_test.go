@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
 	"github.com/sjawhar/envoy/internal/testbaseline"
 )
@@ -45,6 +46,9 @@ import (
 // the shape now named, and it is logged, naming the operation and the shape (compareAnswer). A
 // request body the fork point took as JSON of no shape is held as before, since a shape named on
 // it refuses bodies the fork point took.
+//
+// The two personal-token input scope enums also remove legacy person while adding the resource
+// scopes that replace it. tokenInputPersonScopeRemoval permits that named change alone.
 //
 // It runs under the build tag `basebuild` because it reads the repository's history: a checkout
 // that does not hold the named commit (a shallow clone, an archive) has nothing to read, which is
@@ -195,11 +199,8 @@ func TestAnAnswerTheForkPointLeftOpaqueNarrowsAndNoOtherAnswerMoves(t *testing.T
 	}
 }
 
-// TestAnEnumNarrowsAnAnsweredFieldAndFailsARequestedOne holds compareSchemas to its one allowance
-// both ways, over this build's own render moved by hand: a fork point whose GraphNode.kind and
-// GraphNodeRead.kind named no values reads the enum they name now as narrowings, logged, and the
-// same enum added to a string field of a schema a request takes fails, naming that field. It
-// reads no history, so it runs wherever the tag is given.
+// TestAnEnumNarrowsAnAnsweredFieldAndFailsARequestedOne checks response-only enum additions and
+// the one named token-input exception without hiding other removed words or changed responses.
 func TestAnEnumNarrowsAnAnsweredFieldAndFailsARequestedOne(t *testing.T) {
 	t.Parallel()
 	rendered := renderOpenAPI(t, apiV1)
@@ -274,12 +275,51 @@ func TestAnEnumNarrowsAnAnsweredFieldAndFailsARequestedOne(t *testing.T) {
 	if len(narrowings) != len(answered) {
 		t.Errorf("compareSchemas reads %d narrowings, want the %d of %v: %v", len(narrowings), len(answered), answered, narrowings)
 	}
+	for _, input := range []string{"CreateAgentTokenInput", "UpdateAgentTokenScopesInput"} {
+		for _, row := range []struct {
+			name      string
+			schema    string
+			field     string
+			current   string
+			requested bool
+			refused   bool
+		}{
+			{"person removal", input, "scopes", `["asks","approve"]`, true, false},
+			{"another removed request word", input, "scopes", `["person","asks"]`, true, true},
+			{"person and another removed word", input, "scopes", `["asks"]`, true, true},
+			{"changed response enum", input, "scopes", `["asks","approve"]`, false, true},
+			{"another request schema", "OtherTokenInput", "scopes", `["asks","approve"]`, true, true},
+			{"another request field", input, "permissions", `["asks","approve"]`, true, true},
+		} {
+			t.Run(input+"/"+row.name, func(t *testing.T) {
+				shape := func(words string) string {
+					return schemaShape(t, json.RawMessage(`{"items":{"enum":`+words+`,"type":"string"},"type":["null","array"]}`))
+				}
+				before := servedDocument{schemas: map[string]servedSchema{
+					row.schema: {properties: map[string]string{row.field: shape(`["person","approve"]`)}},
+				}}
+				after := servedDocument{schemas: map[string]servedSchema{
+					row.schema: {properties: map[string]string{row.field: shape(row.current)}},
+				}}
+				failures, narrowings := compareSchemas(t, before, after, map[string]bool{row.schema: row.requested})
+				if row.refused {
+					if len(failures) != 1 || len(narrowings) != 0 {
+						t.Fatalf("changed enum failures=%v, narrowings=%v; want one failure", failures, narrowings)
+					}
+				} else if len(failures) != 0 || len(narrowings) != 1 {
+					t.Fatalf("token person removal failures=%v, narrowings=%v; want one named exception", failures, narrowings)
+				}
+			})
+		}
+	}
 }
 
 // compareSchemas holds every schema the fork point declared to this build's (now), field by
 // field: a failure for each schema, field or requirement that is gone and each shape that moved,
 // and apart from them each narrowing, a field of a schema no request takes (requested names
 // those a request does) whose shape is the fork point's with an enum added (narrowedToEnum).
+// The named request exception removes the legacy Dispatch person scope only from the two
+// personal-token inputs; all other request words and response enum changes still fail.
 func compareSchemas(t *testing.T, base, now servedDocument, requested map[string]bool) (failures, narrowings []string) {
 	t.Helper()
 	for _, name := range slices.Sorted(maps.Keys(base.schemas)) {
@@ -300,6 +340,10 @@ func compareSchemas(t *testing.T, base, now servedDocument, requested map[string
 				failures = append(failures, fmt.Sprintf("%s.%s was a field at the fork point and has disappeared", name, field))
 			case current == shape:
 			default:
+				if requested[name] && tokenInputPersonScopeRemoval(t, name, field, shape, current) {
+					narrowings = append(narrowings, fmt.Sprintf("%s.%s removes the legacy person request scope and adds resource scopes", name, field))
+					continue
+				}
 				if enum, narrowed := narrowedToEnum(t, shape, current); narrowed && !requested[name] {
 					narrowings = append(narrowings, fmt.Sprintf("%s.%s was %s at the fork point and names its values now, %s; no request takes %s, so a reader of the fork point reads every value it is sent",
 						name, field, shape, enum, name))
@@ -315,6 +359,41 @@ func compareSchemas(t *testing.T, base, now servedDocument, requested map[string
 		}
 	}
 	return failures, narrowings
+}
+
+func tokenInputPersonScopeRemoval(t *testing.T, name, field, base, current string) bool {
+	t.Helper()
+	if field != "scopes" || (name != "CreateAgentTokenInput" && name != "UpdateAgentTokenScopesInput") {
+		return false
+	}
+	var was, is map[string]any
+	if json.Unmarshal([]byte(base), &was) != nil || json.Unmarshal([]byte(current), &is) != nil {
+		return false
+	}
+	wasItems, _ := was["items"].(map[string]any)
+	isItems, _ := is["items"].(map[string]any)
+	before, _ := wasItems["enum"].([]any)
+	after, _ := isItems["enum"].([]any)
+	if !slices.Contains(before, any("person")) || slices.Contains(after, any("person")) {
+		return false
+	}
+	for _, value := range before {
+		if value != "person" && !slices.Contains(after, value) {
+			return false
+		}
+	}
+	for _, value := range after {
+		word, ok := value.(string)
+		if !ok || (!slices.Contains(before, value) && !slices.Contains(model.ResourceScopes, word)) {
+			return false
+		}
+	}
+	wasItems["enum"] = after
+	translated, err := json.Marshal(was)
+	if err != nil {
+		t.Fatalf("encode the token scope exception: %v", err)
+	}
+	return string(translated) == current
 }
 
 // narrowedToEnum reports whether current, a field's shape now (schemaShape), is base, its shape at

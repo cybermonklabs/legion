@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -11,11 +12,11 @@ var _ = declareRow(func(s *server) routeRow {
 		Method: http.MethodGet, Pattern: "/definitions/{id}", Auth: authAny,
 		Read: readNoHistory, // Reads one of the caller's definitions rows.
 		Description: "One of the caller's own definitions (POST /definitions), the asking session's answer with it once it " +
-			"came. Another person's, or none, is 404 DEFINITION_NOT_FOUND. It needs the person scope.",
+			"came. Another person's, or none, is 404 DEFINITION_NOT_FOUND. It needs the asks scope.",
 		Handler:  s.getDefinition,
 		Resource: "definitions", Kind: kindItem, Key: "{id}",
 		Shape:       routeShape{Status: http.StatusOK, Response: definitionRead{}},
-		OAuthScopes: v2PersonScope,
+		OAuthScopes: routeScopeSet{model.ScopeAsks},
 		IDs:         &idRoute{Reason: "a definition's id: a uuid of one person's definition, of no kind a prefix resolves"},
 		Refusals:    []apicode.Refusal{undeclaredKeyRefusal, actingSessionMismatchRefusal, definitionMissingRefusal},
 	}

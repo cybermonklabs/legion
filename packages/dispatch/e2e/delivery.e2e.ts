@@ -1,15 +1,18 @@
 /** @stack real facet counts come from the server; a reconcile error must arrive from the server
  *  mid-gesture; the title says it: the server narrows */
+import { CONTROL } from "../web/src/components/control-names";
 import { mintAgentToken } from "./api";
 import {
   FIXTURE_WINDOW as MEASURES_WINDOW,
   seedDeliveryFixture,
   seedMeasuresFixture,
+  seedSessionGroupsFixture,
   TIMELINE_FIXTURE_QUERY,
 } from "./delivery-seed";
 import { seedFakeGithub } from "./fake-github-helpers";
-import { listTrigger, openFilterPanel, pickFromList } from "./filters";
+import { control, listTrigger, openFilterPanel, pickFromList } from "./filters";
 import { sql } from "./psql";
+import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { expect, type Page, test } from "./test";
 import { pressFinger } from "./touch";
 import { asUser } from "./users";
@@ -790,4 +793,72 @@ test("the definitions fold opens to the per-day table", async ({ browser }, test
   await expect(table.locator("tbody tr").first()).toHaveText(/^2026-09-27 \(partial\)/);
   await page.screenshot({ path: testInfo.outputPath("delivery-measures.png"), fullPage: true });
   await context.close();
+});
+
+// @firefox: the engine makes a box that scrolls a Tab stop of its own,
+// holding controls or not.
+// SLOW(>=2s): loading the Delivery page at 1280 px and walking every Tab stop on it.
+test("the Delivery page at 1280 px makes no unnamed Tab stop @firefox", async ({ browser }) => {
+  await seedSessionGroupsFixture();
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({ height: 720, width: 1280 });
+    await page.goto("/delivery");
+    await expect(page.getByRole("heading", { name: "Delivery timeline" })).toBeVisible();
+    await expect(page.getByLabel("KPI targets")).toBeVisible();
+    const section = page.locator("main > section");
+    await expect(section, "the Delivery page section is not drawn").toBeVisible();
+    await expect(
+      section.getByRole("button").first(),
+      "the Delivery page section holds no control"
+    ).toBeVisible();
+    await expectRunsPast(section, "the Delivery page section at 1280 by 720", { axis: "y" });
+
+    const stops = await walkTabStops(page, { bound: 300 });
+    expectNoUnnamedScrollStop({ "Delivery page at 1280": stops });
+  } finally {
+    await context.close();
+  }
+});
+
+// @firefox: the engine makes a box that scrolls a Tab stop of its own,
+// holding controls or not.
+// SLOW(>=2s): seeding thirty PRs in the Delivery list and walking every Tab stop on the page.
+test("the PR list box makes no unnamed Tab stop @firefox", async ({ browser }) => {
+  await seedSessionGroupsFixture();
+  await sql(
+    `INSERT INTO delivery_pull_requests (
+       repo, number, title, url, author, created_at, merged_at, first_commit_at,
+       additions, deletions, rework, issue_key, sessions, partial
+     )
+     SELECT
+       'acme/widgets', 200 + i, 'feat: scroll PR ' || i,
+       'https://github.com/acme/widgets/pull/' || (200 + i), 'octocat',
+       now() - ((i + 1) || ' hours')::interval,
+       now() - (i || ' hours')::interval,
+       now() - ((i + 2) || ' hours')::interval,
+       20, 4, false, 'ACME-7', ARRAY[]::text[], false
+     FROM generate_series(1, 28) AS i`
+  );
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({ height: 720, width: 1280 });
+    await page.goto("/delivery?mode=list");
+    await expect(page.getByLabel("KPI targets")).toBeVisible();
+    const box = control(page, CONTROL.dataTable).and(page.getByTestId("delivery-pr-list"));
+    await expect(box, "the PR list box is not drawn").toBeVisible();
+    await expect(box.locator("tbody tr[data-pr-row]").first()).toBeVisible();
+    await expect(
+      box.locator("thead button").first(),
+      "the PR list box holds no header control"
+    ).toBeVisible();
+    await expectRunsPast(box, "the PR list box", { axis: "either" });
+
+    const stops = await walkTabStops(page, { bound: 400 });
+    expectNoUnnamedScrollStop({ "Delivery PR list at 1280": stops });
+  } finally {
+    await context.close();
+  }
 });

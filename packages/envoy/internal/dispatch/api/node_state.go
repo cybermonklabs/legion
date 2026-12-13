@@ -75,13 +75,13 @@ const (
 	codeNodeGone = "NODE_GONE"
 	// codeNotProposed is a settle of a node that is not at proposed.
 	codeNotProposed = "NODE_NOT_PROPOSED"
-	// codeSettleNotPermitted is a settle by a caller who is neither a person nor the proposal's
-	// own author.
+	// codeSettleNotPermitted is a settle by a caller that holds no documents scope and is not the
+	// proposal's own author.
 	codeSettleNotPermitted = "SETTLE_NOT_PERMITTED"
 	// codeStateNotPermitted is a move of a lens, a finding, a risk or a constraint into gone
-	// through the state route by a caller who is no person (goneNotPermitted), and any other move
-	// of a node into or out of proposed or settled by a caller who is neither a person nor the
-	// node's own author (maySettle).
+	// through the state route by a caller without the documents scope (goneNotPermitted), and any
+	// other move of a node into or out of proposed or settled by a caller that holds no documents
+	// scope and is not the node's own author (maySettle).
 	codeStateNotPermitted = "STATE_NOT_PERMITTED"
 	// codeAskHoldsState is a write of any value, the settle's among them, on the block node of an
 	// `:::ask` block of a document: the block is only the question's place in its document, and
@@ -103,15 +103,14 @@ func nodeGone(kind, address string) error {
 
 // goneNotPermitted is the 403 STATE_NOT_PERMITTED of a move of target - a lens, a finding, a risk
 // or a constraint, the nodes the state route takes to gone (stateRefusal) - into gone by a caller
-// who is no person (spec requirement r-proposed). That move takes the node's whole part_of subtree
-// to gone with it, those nodes the caller may not see among them, so it is a person's alone: a
-// rule that read what stands under the node would tell the caller what stands there. So the
-// refusal reads nothing under the node and names the node alone, in the same words whatever stands
-// under it, and the node's own author is refused it as every other caller is; an agent marks a
-// node it wrote overtaken instead.
+// without the documents scope. That move takes the node's whole part_of subtree to gone with it,
+// those nodes the caller may not see among them: a rule that read what stands under the node would
+// tell the caller what stands there. So the refusal reads nothing under the node and names the
+// node alone, in the same words whatever stands under it, and the node's own author is refused it
+// as every other caller is; an agent marks a node it wrote overtaken instead.
 func goneNotPermitted(target stateTarget) error {
 	return errorf(apicode.StateNotPermitted,
-		"this credential may not move the %s %s to gone: a person alone takes a lens, a finding, a risk or a constraint to gone, with everything that stands under it, and its author marks it overtaken instead",
+		"this credential may not move the %s %s to gone: a credential holding the documents scope alone takes a lens, a finding, a risk or a constraint to gone, with everything that stands under it, and its author marks it overtaken instead",
 		target.kind, target.address)
 }
 
@@ -404,7 +403,7 @@ func stateRefusal(target stateTarget, held, asked string) error {
 // with 409 NODE_STATE_NOT_WRITABLE. A node the store holds no row of is the same 409: a block of
 // an ask, a comment or a message, of which the store keeps none (itemBlockRefusal), and a node
 // written before the store existed that the backfill has not reached yet. A move into gone, which
-// the route makes on a lens, a finding, a risk or a constraint alone, is a person's alone
+// the route makes on a lens, a finding, a risk or a constraint alone, needs the documents scope
 // (goneNotPermitted), read off the credential and nothing under the node, since it takes the
 // node's whole part_of subtree with it. Any other move of the node into or out of proposed or
 // settled (takesTheSettleRule) then takes the settle's caller rule over the node's made_by
@@ -425,14 +424,14 @@ func (s *server) writeNodeStateRoute(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 			if input.State == graphstore.StateGone {
-				if !proving.Credential.Holds(model.ScopePerson) {
+				if !proving.Credential.Holds(model.ScopeDocuments) {
 					return goneNotPermitted(target)
 				}
 				return nil
 			}
 			if takesTheSettleRule(stored.State, input.State) && !maySettle(proving, stored.MadeBy) {
 				return errorf(apicode.StateNotPermitted,
-					"this credential may not move the %s %s from %s to %s: a person makes any move into or out of proposed or settled, and any other caller only on a node whose author is the author this credential proves",
+					"this credential may not move the %s %s from %s to %s: a credential holding the documents scope makes any move into or out of proposed or settled, and any other caller only on a node whose author is the author this credential proves",
 					target.kind, target.address, stored.State, input.State)
 			}
 			return nil
@@ -454,7 +453,7 @@ func (s *server) writeNodeStateRoute(w http.ResponseWriter, r *http.Request) {
 // takesTheSettleRule is whether a write of asked on a node the store holds at held is a move the
 // settle's caller rule decides (maySettle): a move of the node into or out of proposed or settled,
 // other than the settle itself, which this route never writes (stateRefusal). A move into gone,
-// out of proposed or settled or not, never reaches this rule: the route holds it to a person alone
+// out of proposed or settled or not, never reaches this rule: the route holds it to the documents scope
 // first (goneNotPermitted). A move out of settled undoes what a settle decided; a move out of
 // proposed ends a proposal, and counts a proposed check or plan task as serving its requirement as
 // a settle would; and a move into proposed takes a requirement's gaps out of the coverage read and
@@ -468,8 +467,8 @@ func takesTheSettleRule(held, asked string) bool {
 // --- POST /api/v1/issues/{key}/nodes/{id}/settle ------------------------------------------------
 
 // maySettle is whether the caller whose credential is proving settles a proposal whose made_by is
-// author (spec requirement r-proposed): a person settles any proposal - a browser's
-// cookie, or a token holding the person scope, the credential actingPerson acts for a person on -
+// author (spec requirement r-proposed): a credential holding the documents scope settles any
+// proposal - a person's browser, or a token granted documents -
 // and any other caller only a proposal whose recorded author is the author its credential proves,
 // by the root's one author rule (graphstore.SameAuthor, the Go half of graphstore.AuthorIsSQL,
 // which every read binds): the same person for a personal token, the same session for a session
@@ -481,7 +480,7 @@ func takesTheSettleRule(held, asked string) bool {
 // this same rule, so the callers who may settle a node are the callers who may move it into or
 // out of proposed or settled.
 func maySettle(proving, author model.Actor) bool {
-	return proving.Credential.Holds(model.ScopePerson) || graphstore.SameAuthor(author, proving)
+	return proving.Credential.Holds(model.ScopeDocuments) || graphstore.SameAuthor(author, proving)
 }
 
 // settleNode is POST /api/v1/issues/{key}/nodes/{id}/settle: the one write that settles a proposed
@@ -491,7 +490,7 @@ func maySettle(proving, author model.Actor) bool {
 // the ask whose node holds the question's state (its own or the source of a copy), or saying no
 // ask holds it yet, and writing nothing (askHoldsState); any other node not at proposed, a node
 // the store holds no row of among them, which every read answers live, is 409 NODE_NOT_PROPOSED;
-// and a caller who is neither a person nor the proposal's own author (maySettle) is 403
+// and a caller that holds no documents scope and is not the proposal's own author (maySettle) is 403
 // SETTLE_NOT_PERMITTED. A node's author is its made_by: for a block of a document the writer of
 // the version that first held the block, not whoever marked it proposed.
 func (s *server) settleNode(w http.ResponseWriter, r *http.Request) {
@@ -510,7 +509,7 @@ func (s *server) settleNode(w http.ResponseWriter, r *http.Request) {
 			}
 			if !maySettle(proving, stored.MadeBy) {
 				return errorf(apicode.SettleNotPermitted,
-					"this credential may not settle the %s %s: a person settles any proposal, and any other caller only a proposal whose author is the author this credential proves",
+					"this credential may not settle the %s %s: a credential holding the documents scope settles any proposal, and any other caller only a proposal whose author is the author this credential proves",
 					target.kind, target.address)
 			}
 			return nil
@@ -617,9 +616,11 @@ func (s *server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 	// An excerpt is a cut of the node's text, which no writer stores a tree of, so it is read
 	// where it stands (shapeBuilt), in the mode of the node it was cut from (graphTextMode), as an
 	// edge's excerpt is (graphEdgeReads): an excerpt cut from a document's block with the footnotes
-	// it calls that its document defines outside the block, its source under its node's target
-	// (registerBlockTree), and every other excerpt from its text alone. Each excerpt stands on the
-	// heap, so its field stays where it is registered however the list grows after it.
+	// it calls that its document defines outside the block, its source under its node's target,
+	// one cut from a document's block or from a block of a comment's or a message's body as a
+	// piece, and the head of a node's own text as the whole text it starts (registerGraphText).
+	// Each excerpt stands on the heap, so its field stays where it is registered however the list
+	// grows after it.
 	wantsTrees := wantsDisplayTrees(r)
 	footnotes := s.proposedFootnotes(ctx, targets, resolved, wantsTrees)
 	read := issueProposed{Issue: key, Nodes: []proposedNode{}}
@@ -631,7 +632,7 @@ func (s *server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 				proposed := proposedNode{Node: node.Node}
 				if node.Excerpt != nil {
 					proposed.Excerpt = &proposedExcerptRead{GraphExcerpt: *node.Excerpt}
-					registerBlockTree(trees, graphTextMode(node.Node), &proposed.Excerpt.TextTree, node.Excerpt.Text, footnotes[target])
+					registerGraphText(trees, node.Node, node.Excerpt.BlockID, &proposed.Excerpt.TextTree, node.Excerpt.Text, footnotes[target])
 				}
 				read.Nodes = append(read.Nodes, proposed)
 			}

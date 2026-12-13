@@ -21,8 +21,9 @@ import {
   transcriptRecordsIn,
 } from "@legion/pi-shared/test/omp-harness";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
-import { until } from "@legion/test-fixtures/wait";
+import { settled, until } from "@legion/test-fixtures/wait";
 import { ACTIVITY_ROUTE, wakeReportsAfter } from "../test/activity-wakes";
+import { TYPED_ANSWER_ROUTE, TYPED_LINE_ROUTE, type TypedLine } from "../test/typed-input";
 
 // The model fallback on the real Oh My Pi (src/model-fallback.ts): only the real binary shows
 // which model each request went to across a provider's refusal. Oh My Pi's router (LINUX-2309's
@@ -298,6 +299,11 @@ interface RunningPane {
   /** The end (epoch ms) of each cooldown of `route` the router has recorded so far, in order, read
    * from the transcript as the host writes it (`cooldownEndsIn`). */
   readonly cooldownEnds: (route: string) => Promise<number[]>;
+  /** Types `line` into the session as pi-envoy types a person's Send (`test/typed-input.ts`), and
+   * resolves with the host's answer (`UserInputResult`) once the host has run it, through the
+   * shared wait. `signal` stops that wait at teardown. Only a pane started with `typed` loads the
+   * extension that types it; in any other pane it rejects at once. */
+  readonly type: (line: string, signal: AbortSignal) => Promise<Record<string, unknown>>;
 }
 
 /** `POST /legion/v1/claims/owed`: what a phase worker's claim owes, which its phase reminder asks
@@ -308,6 +314,12 @@ const OWED_ROUTE = "/legion/v1/claims/owed";
  * names it while FALL-2 stands in implementing (`owedBy`, packages/daemon/internal/api/owed.go),
  * which the reminder that answer earns quotes. */
 const OWED_WORK = "the implementing phase of FALL-2";
+
+/** The extension a `typed` pane loads, which types a line as pi-envoy types a person's Send. */
+const TYPED_INPUT_EXTENSION = path.resolve(import.meta.dir, "../test/typed-input.ts");
+
+/** The tag the typed line carries, where pi-envoy puts the Dispatch message's id. */
+const TYPED_TAG = "switch-message-1";
 
 /** Every entry of the transcripts under `sessions`, each line parsed whole; a line that does not
  * parse is one the host is still writing, and is left for the next read. */
@@ -354,6 +366,8 @@ async function fallbackPane(options: {
   readonly providers?: readonly StandinProvider[];
   /** Words on omp's command line in the pane's first life (`LegionPaneOptions.args`). */
   readonly args?: readonly string[];
+  /** Loads the extension that types a line as a person's Send (`RunningPane.type`). */
+  readonly typed?: boolean;
   readonly whileUp?: (life: IdleLife) => Promise<void>;
 }): Promise<FallbackPane> {
   const { binary, nats } = setup();
@@ -369,6 +383,12 @@ async function fallbackPane(options: {
   const liveTranscript = (): Promise<unknown[]> =>
     transcriptsUnder(path.join(path.dirname(workspace), "sessions"));
   const { whileUp } = options;
+  /** The line the case types (`RunningPane.type`), which answers the typed-input extension's held
+   * read, and the host's answer to it, which the extension posts. */
+  const typedLine = Promise.withResolvers<TypedLine | undefined>();
+  const typedAnswer = Promise.withResolvers<Record<string, unknown>>();
+  // The extension can fail before the cooldown ends and `type` starts awaiting its answer.
+  typedAnswer.promise.catch(() => undefined);
 
   /** The case's view of the life `rpc` belongs to. */
   const idleLife = (rpc: Rpc): IdleLife => {
@@ -414,6 +434,11 @@ async function fallbackPane(options: {
       providers: options.providers ?? PROVIDERS,
       ...(role === "architect" ? {} : { env: { LEGION_PROJECT: "fallback" } }),
       ...(options.args === undefined ? {} : { args: options.args }),
+      ...(options.typed === true
+        ? // The extension's read is held until the case types its line, longer than the
+          // stand-in's default 10 s idle bound may allow on a slow start.
+          { extensions: [TYPED_INPUT_EXTENSION], standinIdleTimeout: 0 }
+        : {}),
       prepare: async (paths) => {
         workspace = paths.workspace;
       },
@@ -445,6 +470,22 @@ async function fallbackPane(options: {
         // (`acknowledge` in pi-shared's daemon-client.ts): a refused report would clear the
         // plugin's last report and have its interval send the same report again.
         if (url.pathname === ACTIVITY_ROUTE) return new Response(null, { status: 204 });
+        // The extension's held read is released by the case's line, or by the pane's finally
+        // before shared cleanup starts, even if this request arrived late.
+        if (url.pathname === TYPED_LINE_ROUTE) {
+          return typedLine.promise.then((typed) =>
+            typed === undefined ? new Response(null, { status: 204 }) : Response.json(typed)
+          );
+        }
+        // The extension's post of the host's answer, or of the failure that stopped its input.
+        if (url.pathname === TYPED_ANSWER_ROUTE) {
+          if (typeof body.error === "string") {
+            typedAnswer.reject(new Error(`the typed input failed: ${body.error}`));
+          } else {
+            typedAnswer.resolve(body);
+          }
+          return new Response(null, { status: 204 });
+        }
         // A turn of the pane: Anthropic Messages, or OpenAI Chat Completions for a provider of
         // the OpenAI API (`StandinProvider.api`).
         const { pathname } = url;
@@ -461,12 +502,30 @@ async function fallbackPane(options: {
             served,
             workspace,
             cooldownEnds: async (route) => cooldownEndsIn(await liveTranscript(), route),
+            type: async (line, signal) => {
+              if (options.typed !== true) {
+                throw new Error("the pane loads no typed-input extension: start it with `typed`");
+              }
+              signal.throwIfAborted();
+              const cancelled = Promise.withResolvers<never>();
+              const cancel = (): void => cancelled.reject(signal.reason);
+              signal.addEventListener("abort", cancel, { once: true });
+              try {
+                typedLine.resolve({ line, tag: TYPED_TAG });
+                return await settled(
+                  "the host's answer to the typed line",
+                  Promise.race([typedAnswer.promise, cancelled.promise])
+                );
+              } finally {
+                signal.removeEventListener("abort", cancel);
+              }
+            },
           }
         );
       },
     },
     cleanup
-  );
+  ).finally(() => typedLine.resolve(undefined));
   return {
     ...pane,
     served,
@@ -688,14 +747,18 @@ type Outcome<T> =
 /**
  * Starts the row's barrier at the weaker model's first turn and owns it to the end of the row. The
  * release waits, through the shared wait, for the router's cooldown of the stronger model in the
- * transcript and for that cooldown's end, then makes `COOLDOWN_OVER` in the session's working
- * directory. Its outcome is read at once, so its failure is never a detached rejection: the case
- * reads it from the answer. Its teardown is registered now, after the pane's own, so it runs first
- * (`cleanup` runs the last step registered first): it stops the release's waits, joins it, and
- * makes `COOLDOWN_OVER`, so the session's shell stops waiting before the pane's files are removed.
- * It throws a failure of the release that its own stop did not cause.
+ * transcript and for that cooldown's end, runs `beforeRelease` when the case gives one, then makes
+ * `COOLDOWN_OVER` in the session's working directory. Failure releases the tool too, so the pane
+ * can settle and the case can read the failure without waiting for its deadline. Its outcome is
+ * read at once, so its failure is never a detached rejection. Its teardown is registered after
+ * the pane's own, so it runs first (`cleanup` runs the last step registered first): it stops the
+ * release's waits, and `beforeRelease` with the signal it was given, and joins the release before
+ * the pane's files are removed. It throws a failure of the release that its own stop did not cause.
  */
-function startBarrier(running: RunningPane): Promise<Outcome<Barrier>> {
+function startBarrier(
+  running: RunningPane,
+  beforeRelease?: (signal: AbortSignal) => Promise<void>
+): Promise<Outcome<Barrier>> {
   const stopped = new Error("the row ended before the barrier came down");
   const stop = new AbortController();
   const live = (): void => {
@@ -703,29 +766,32 @@ function startBarrier(running: RunningPane): Promise<Outcome<Barrier>> {
   };
   const file = path.join(running.workspace, COOLDOWN_OVER);
   const outcome = (async (): Promise<Barrier> => {
-    const cooledUntil = await until(
-      "the router to record the stronger model's cooldown",
-      async () => {
+    try {
+      const cooledUntil = await until(
+        "the router to record the stronger model's cooldown",
+        async () => {
+          live();
+          return (await running.cooldownEnds(STRONG))[0];
+        }
+      );
+      await until("the stronger model's recorded cooldown to end", () => {
         live();
-        return (await running.cooldownEnds(STRONG))[0];
-      }
-    );
-    await until("the stronger model's recorded cooldown to end", () => {
+        return Date.now() > cooledUntil;
+      });
       live();
-      return Date.now() > cooledUntil;
-    });
-    live();
-    const served = running.served.length;
-    await writeFile(file, "");
-    return { cooledUntil, served };
+      if (beforeRelease !== undefined) await beforeRelease(stop.signal);
+      live();
+      return { cooledUntil, served: running.served.length };
+    } finally {
+      await writeFile(file, "");
+    }
   })().then(
     (value): Outcome<Barrier> => ({ ok: true, value }),
     (error: unknown): Outcome<Barrier> => ({ ok: false, error })
   );
   cleanup.push(async () => {
-    stop.abort();
+    stop.abort(stopped);
     const ended = await outcome;
-    await writeFile(file, "");
     if (!ended.ok && ended.error !== stopped) throw ended.error;
   });
   return outcome;
@@ -734,6 +800,31 @@ function startBarrier(running: RunningPane): Promise<Outcome<Barrier>> {
 /** What the weaker model says beside its tool call: the words a settle of the fallback run's end
  * would write into the phase reminder's record as the worker's last message. */
 const FALLBACK_WORDS = "Carrying on with the task on the weaker model.";
+
+/** The weaker model's first turn: its words and one tool call, which runs until the barrier comes
+ * down (`COOLDOWN_OVER`). */
+function fallbackStep(nth: number): Response {
+  return replies(
+    [
+      { type: "text", text: FALLBACK_WORDS },
+      call("bash", {
+        command: `until [ -e ${COOLDOWN_OVER} ]; do sleep 0.2; done; echo fallback-step-1`,
+      }),
+    ],
+    `msg_${nth}`
+  );
+}
+
+/** `request`, the first after the barrier, goes on with the same task: it carries `prompt` once
+ * and the result of the weaker model's one tool call once, and that result names its step once. */
+function expectSameTask(request: Request, prompt: string): void {
+  expect(userText(request).split(prompt).length - 1).toBe(1);
+  const results = toolResultsIn(request);
+  expect(results.map((result) => /fallback-step-\d+/.exec(result.text)?.[0])).toEqual([
+    "fallback-step-1",
+  ]);
+  expect(results.map((result) => result.text.split("fallback-step-").length - 1)).toEqual([1]);
+}
 
 /** What the session's own model answers each turn it serves after the overload. */
 const OWN_WORDS = "Done on the strong model.";
@@ -749,6 +840,17 @@ function reminderRecords(entries: readonly unknown[]): Record<string, unknown>[]
       typeof entry === "object" && entry !== null ? { ...entry } : {};
     return { count: data.count, lastMessage: data.lastMessage };
   });
+}
+
+/** The barrier once its release has come down (`startBarrier`): fails the row, naming why, when
+ * the weaker model served no first turn to start it, and with the release's own failure. */
+async function released(release: Promise<Outcome<Barrier>> | undefined): Promise<Barrier> {
+  if (release === undefined) {
+    throw new Error("the weaker model served no first turn, so no barrier started");
+  }
+  const outcome = await release;
+  if (!outcome.ok) throw outcome.error;
+  return outcome.value;
 }
 
 // The return at a turn: Oh My Pi's router chooses the route of a run once, so a session that fell
@@ -788,26 +890,15 @@ test.skipIf(skip)(
           return replies([{ type: "text", text: "Done on the weak model." }], `msg_${nth}`);
         }
         release = startBarrier(running);
-        // Its first turn calls one tool, which runs until the barrier comes down.
-        return replies(
-          [
-            { type: "text", text: FALLBACK_WORDS },
-            call("bash", {
-              command: `until [ -e ${COOLDOWN_OVER} ]; do sleep 0.2; done; echo fallback-step-1`,
-            }),
-          ],
-          `msg_${nth}`
-        );
+        return fallbackStep(nth);
       },
     });
 
     const models = pane.models();
-    const outcome = await release;
-    if (outcome?.ok === false) throw outcome.error;
-    const barrier = outcome?.value;
+    const barrier = await released(release);
     // The barrier came down while the weaker model's one turn held its call: the overloaded
     // request and that turn were all the gateway had served.
-    expect(barrier?.served).toBe(2);
+    expect(barrier.served).toBe(2);
     // The overloaded request, the weaker model's one turn, the session's own model at the very
     // next request, the first after the cooldown's end, in the one task the one prompt started,
     // and the session's own model again for the phase reminder its answer earned (below). Red on
@@ -815,18 +906,9 @@ test.skipIf(skip)(
     expect(models).toEqual(["strong-model", "weak-model", "strong-model", "strong-model"]);
     // The router cooled the stronger model once, for the overload's wait, and that is the
     // cooldown the barrier waited out.
-    const cooldowns: (number | undefined)[] = await pane.cooldownEnds(STRONG);
-    expect(cooldowns).toEqual([barrier?.cooledUntil]);
-    // The same task: the request that went back carries the one prompt once and the result of the
-    // weaker model's tool call once.
+    expect(await pane.cooldownEnds(STRONG)).toEqual([barrier.cooledUntil]);
     const turns = pane.turns();
-    const back = turns[2] as Request;
-    expect(userText(back).split("Start FALL-2.").length - 1).toBe(1);
-    const results = toolResultsIn(back);
-    expect(results.map((result) => /fallback-step-\d+/.exec(result.text)?.[0])).toEqual([
-      "fallback-step-1",
-    ]);
-    expect(results.map((result) => result.text.split("fallback-step-").length - 1)).toEqual([1]);
+    expectSameTask(turns[2] as Request, "Start FALL-2.");
     // The return is no change of the session's model, and the plugin recorded nothing of it.
     expect(await pane.modelTimeline()).toEqual([STRONG]);
     expect(await pane.failures()).toEqual([]);
@@ -884,3 +966,82 @@ test.skipIf(skip)(
   },
   COLD_PANE_GUARD_MS
 );
+
+/** The models a person's switch names in the rows below, each with the id its requests carry: the
+ * session's own model, which the switch brings the task back to, and the middle model, which the
+ * chain does not name, so that only the switch can put a turn on it. */
+const SWITCH_TARGETS = [
+  { selector: STRONG, id: "strong-model" },
+  { selector: MIDDLE, id: "middle-model" },
+] as const;
+
+// A person's switch while a fallback run serves: pi-envoy types the person's `/model` Send into
+// the running session (`runTypedInput`), and the host sets the session's requested model at once.
+// The pinned build ends the run at its next turn's request once its router would choose the model
+// the switch named, and goes on with the task in a new run on that model
+// (`#returnToRequestedModel`, `session/agent-session.ts`). A build before
+// `18.18.6-sami.20261211-212232` left a model chosen during a run to the next run, and the switch
+// then held back the return too: the fallback run went on on the weaker model until it ended. The
+// switch comes once the stronger model's cooldown has ended, while the weaker model's tool call
+// holds the run, so the call's result reaches the first turn boundary after it. With no switch,
+// that boundary hands the task back to the session's own model, so the row whose switch names the
+// middle model is the one that shows the switch, not the return, chooses the next turn's model.
+for (const target of SWITCH_TARGETS) {
+  test.skipIf(skip)(
+    `a person's /model ${target.selector}, typed while a fallback run serves, takes effect at that run's next turn, in the same task with no new prompt`,
+    async () => {
+      useRowGuard(COLD_PANE_GUARD_MS);
+      let overloads = 0;
+      /** The host's answer to the typed switch. */
+      let switched: Record<string, unknown> | undefined;
+      /** The barrier's outcome (`startBarrier`), started at the weaker model's first turn. */
+      let release: Promise<Outcome<Barrier>> | undefined;
+      const pane = await fallbackPane({
+        typed: true,
+        prompt: ["Start FALL-1."],
+        answer: (model, nth, _request, running) => {
+          // The session's own model, overloaded once, which moves the task to the weaker model.
+          if (model === "strong-model" && overloads === 0) {
+            overloads += 1;
+            return overloaded(OVERLOAD_COOLDOWN_MS);
+          }
+          // The weaker model's first turn calls one tool, which runs until the barrier comes down,
+          // once the person has switched.
+          if (model === "weak-model" && release === undefined) {
+            release = startBarrier(running, async (signal) => {
+              switched = await running.type(`/model ${target.selector}`, signal);
+            });
+            return fallbackStep(nth);
+          }
+          // Every other turn ends the task, so a build that leaves the switch to the next run ends
+          // it on the weaker model one turn after the barrier.
+          return replies([{ type: "text", text: `Done on ${model}.` }], `msg_${nth}`);
+        },
+      });
+
+      const barrier = await released(release);
+      // The host set the named model, a command, while the weaker model's one turn held its call:
+      // the overloaded request and that turn were all the gateway had served when the barrier came
+      // down, and the router had cooled the stronger model once, for the overload's wait. A
+      // `/model` the host refuses answers `handled: "command"` too, with other words.
+      expect(switched).toEqual({ handled: "command", output: `Model set to ${target.selector}.` });
+      expect(barrier.served).toBe(2);
+      expect(await pane.cooldownEnds(STRONG)).toEqual([barrier.cooledUntil]);
+      // The overloaded request, the weaker model's one turn, and the switch's model at the very
+      // next request, which ends the task. Red on a build that leaves the switch to the next run,
+      // where the switch also holds back the return: the request after the barrier goes to the
+      // weaker model. The return alone sends that request to the session's own model, so for the
+      // row that names it the timeline below is what shows the switch was taken; for the middle
+      // model's row this line decides it.
+      expect(pane.models()).toEqual(["strong-model", "weak-model", target.id]);
+      expectSameTask(pane.turns()[2] as Request, "Start FALL-1.");
+      // The switch is the session's one change of model, and the plugin recorded nothing.
+      expect(await pane.modelTimeline()).toEqual([STRONG, target.selector]);
+      expect(await pane.failures()).toEqual([]);
+      expect(await pane.records()).toEqual([]);
+      // No new prompt: the daemon's one prompt has its one result, after the last turn.
+      expect(pane.promptResults).toEqual([{ status: "completed", afterTurns: 3 }]);
+    },
+    COLD_PANE_GUARD_MS
+  );
+}

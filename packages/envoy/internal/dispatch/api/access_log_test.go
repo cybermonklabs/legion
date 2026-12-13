@@ -856,8 +856,8 @@ func TestEachOwnWriteThatDismissesNamesItsCountOnItsLine(t *testing.T) {
 // inbox_page=first with no state; inbox and first for state=inbox; inbox and next for
 // state=inbox&offset=1; dismissed and first for state=dismissed; dismissed and next for
 // state=dismissed from the first page's next_cursor; and dismissed and first for an empty
-// cursor=. A state the route refuses (400), a read nobody signed in sent (401) and a read by a
-// person-scope agent token (200, caller_kind=token) name none of the Inbox fields. No line
+// cursor=. A state the route refuses (400), a read nobody signed in sent (401) and a read by an
+// inbox-scoped agent token (200, caller_kind=token) name none of the Inbox fields. No line
 // carries the cursor, its thread id or a text the seed wrote.
 func TestTheRepliesReadNamesItsStateAndPage(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
@@ -868,7 +868,7 @@ func TestTheRepliesReadNamesItsStateAndPage(t *testing.T) {
 	shape := &dismissedScaleShape{handler: handler, database: database, issue: issue.Key}
 	dismissedScaleCommentPairs(t, shape, dismissedScalePileLabel, myRepliesDismissedPage+1, dismissedScalePileAge)
 	markDismissedScaleThreads(t, shape, myRepliesDismissedPage+1)
-	token := mintPersonalToken(t, handler, "alice", "inbox reader", []string{model.ScopePerson}).Token
+	token := mintPersonalToken(t, handler, "alice", "inbox reader", []string{model.ScopeInbox}).Token
 	const route = "/api/v1/me/replies"
 	var cursor string
 	logged := captureLog(t)

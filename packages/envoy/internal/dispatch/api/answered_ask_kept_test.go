@@ -30,14 +30,14 @@ const (
 // wrote, which changed only the block's server-owned attributes (R3), and the answer is still in
 // the spec when it is read back, and the ask's node holds no removal. The same three writes by the
 // person are taken, whether they are made at a browser or through the person's own token, which
-// holds the person scope that the refusal reads (docs.WithPersonScope), and each leaves one
+// holds the documents scope that permits the override, and each leaves one
 // asserted removed_by from the ask's node to that person, so the decisions step never writes the
 // block back. The person then writes the block back, and the settlement that binds the ask's row
 // to it retracts the removal.
 func TestAnAgentCannotDropAnAnsweredAsk(t *testing.T) {
 	t.Parallel()
 	handler, database := blockAskHandler(t)
-	personalToken := personalTokenHolding(t, database, model.ScopePerson)
+	personalToken := personalTokenHolding(t, database, model.ScopeDocuments)
 	writes := []struct {
 		name string
 		// path is the route the write goes to, on the issue and its spec.

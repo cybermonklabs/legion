@@ -3,9 +3,19 @@
     "scopes": {
       "items": {
         "enum": [
-          "person",
+          "inbox",
+          "asks",
+          "messages",
+          "people",
+          "subscribers",
+          "documents",
+          "comments",
+          "credentials",
+          "claims",
+          "results",
           "approve",
-          "p0"
+          "p0",
+          "issue-create"
         ],
         "type": "string"
       },

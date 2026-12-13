@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "One broadcast, which needs the person scope, with every recipient: the copy it was sent with its delivery attempts, and the replies threaded under it, recipients in the order the send named them (a broadcast from before that order was stored falls back to created_at, id). 404 BROADCAST_NOT_FOUND for an id no broadcast has.",
+    "description": "One broadcast, which needs the messages scope, with every recipient: the copy it was sent with its delivery attempts, and the replies threaded under it, recipients in the order the send named them (a broadcast from before that order was stored falls back to created_at, id). 404 BROADCAST_NOT_FOUND for an id no broadcast has.",
     "operationId": "getApiV2BroadcastsById",
     "parameters": [
       {
@@ -64,7 +64,7 @@
     },
     "x-auth": "any",
     "x-oauth-scopes": [
-      "person"
+      "messages"
     ],
     "x-refusal-codes": {
       "ACTOR_SESSION_MISMATCH": 403,

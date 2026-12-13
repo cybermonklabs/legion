@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -18,13 +19,13 @@ var _ = declareRow(func(s *server) routeRow {
 			"person's list holds it, and its person names that person; person is null on every other login. A " +
 			"caller Dispatch calls a restricted member is listed their own machines' and pods' logins alone, and so " +
 			"is any caller while the broker cannot ask Dispatch what kind of member the caller is, unless the broker " +
-			"kept the caller as a full member within the hour. Needs the person " +
-			"scope. " + brokerPageText + ". " + brokerRelayText + ".",
+			"kept the caller as a full member within the hour. Needs the credentials scope. " + brokerPageText + ". " +
+			brokerRelayText + ".",
 		Handler:  s.listMachineLoginsV2,
 		Resource: "machine-logins", Kind: kindCollection, Key: "{id}",
 		Query:       brokerListV2Query{},
 		Shape:       routeShape{Status: http.StatusOK, Response: page[wire.LauncherCredentialResp]{}, Refusals: brokerRefusalAnswers(brokerMachineLoginsCall)},
-		OAuthScopes: v2PersonScope,
+		OAuthScopes: routeScopeSet{model.ScopeCredentials},
 		Refusals:    listRefusals(brokerRefusals(nil, brokerMachineLoginsCall)...),
 	}
 })

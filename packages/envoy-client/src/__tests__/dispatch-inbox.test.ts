@@ -199,10 +199,10 @@ function refusal(code: string, error: string, status: number): Answer {
   return { status, body: { code, error } };
 }
 
-/** The refusal every one of these routes gives a credential that holds no `person` scope. */
+/** The refusal every one of these routes gives a credential that holds no `inbox` scope. */
 const SCOPE_REFUSED = refusal(
   "OAUTH_SCOPE_REQUIRED",
-  "this request's credential does not hold the person scope, which this route requires",
+  "this request's credential does not hold the inbox scope, which this route requires",
   403
 );
 
@@ -220,7 +220,7 @@ const server = Bun.serve({
         kind: "agent",
         owner: VIEWER,
         service: null,
-        scopes: ["person"],
+        scopes: ["inbox"],
       });
     }
     if (pathname === "/api/v1/inbox") return answered(inboxAnswer, ROWS);
@@ -493,7 +493,7 @@ describe("dispatch inbox", () => {
 
       expect(code).toBe(1);
       expect(stdout).toContain("OAUTH_SCOPE_REQUIRED");
-      expect(stdout).toContain("does not hold the person scope");
+      expect(stdout).toContain("does not hold the inbox scope");
       expect(stdout).not.toContain("Needs you");
     }
   });
@@ -676,7 +676,7 @@ describe("dispatch inbox", () => {
 
     expect(code).toBe(1);
     expect(stdout).toContain("OAUTH_SCOPE_REQUIRED");
-    expect(stdout).toContain("does not hold the person scope");
+    expect(stdout).toContain("does not hold the inbox scope");
     expect(stdout).not.toContain("Needs you");
   });
 });

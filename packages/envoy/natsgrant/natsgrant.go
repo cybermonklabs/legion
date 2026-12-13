@@ -67,10 +67,17 @@ const resumeLane = bus.SessionResumeSubjectPrefix + ">"
 //     NATS, a role lane's forward among them (/v1/messages/publish refuses by name a
 //     notifications. topic no stream subject captures);
 //   - the stream's info, create and update, its stored-message get, its durable's
-//     (bus.ListenerDurable) info and create, the durable's acknowledgements, and JetStream's
-//     account info. The stored-message get reads one stored message at a time and can create,
-//     change or delete nothing; SessionPattern does not hold it, so no session reads the stream's
-//     stored messages itself and each takes its own from the consumer its listener relays;
+//     (bus.ListenerDurable) info and create, the durable's acknowledgements, JetStream's account
+//     info, and JetStream's stream names ($JS.API.STREAM.NAMES). The stored-message get reads one
+//     stored message at a time and can create, change or delete nothing; SessionPattern does not
+//     hold it, so no session reads the stream's stored messages itself and each takes its own from
+//     the consumer its listener relays. $JS.API.STREAM.NAMES is answered by the meta leader alone
+//     from its applied assignments: a bucket write (bus.KeyValue, writtenOn and writtenWithin) and
+//     a stored publish (bus.Client.sendStored) read it after a stream-not-found answer to
+//     STREAM.INFO so a lagging assigned member is distinguished from a deleted stream. Every set
+//     built on listenerGrant holds it — Listener, ListenerHost, WebhookListener,
+//     WebhookListenerHost, Edge, Dispatch, and Host (the host user its listener shares with
+//     sessions) — and no session-only or daemon set does;
 //   - for each bucket of bus.ListenerBuckets in turn (the buckets the listener's keeper raises),
 //     the calls nats.go's KV makes and the raise a start sends (KVWrite): the bucket's stream
 //     info, create and update, direct and stream message gets, writes to its keys, its watchers'
@@ -117,6 +124,7 @@ func listenerGrant(machineID string) Permissions {
 		jsAPI + "CONSUMER.CREATE." + bus.Stream + "." + durable,
 		jsAck + bus.Stream + "." + durable + ".>",
 		jsAPI + "INFO",
+		jsAPI + "STREAM.NAMES",
 	}
 	// Each bucket named here is granted to every user built on this grant: the listener's own,
 	// the host user a host's sessions share (Host) and Dispatch's. What that lets a session on a
@@ -312,17 +320,17 @@ func EdgeRelayReplyPrefix(machineID string) string {
 // ensureSpentProofBucket), so a full listener starts before an edge listener. It holds no call of
 // the listener state bucket (ListenerState) or of the last-seen bucket (LastSeen), so a listener
 // under this grant cannot open either bucket. The rest of Listener's publish list stays as it is:
-// the stream's info and stored-message get, its durable's calls, JetStream's account info, the KV
-// calls of every bucket of bus.ListenerBuckets but its stream's create, its update and its direct
-// get, the purges of the interest bucket and of the known-session bucket (the edge's known-session
-// store runs the chunk-marker pass too), the session consumers' calls, and the session consumers'
-// selection bucket's leader read (KVRecordStore of consumernames.SessionBucket), which the fixed
-// naming mode's read of the cutover marker and the fresh mode's selection records take, and which
-// holds no direct get. Its writes to that bucket are narrowed (edgeSelectionWrites): a session's
-// record, under a key of one token, and its own durable's record alone, so it writes neither the
-// sentinel (consumernames.SentinelKey) nor another listener's durable record. A shared listener's
-// sweep ends the bucket's replay mode, which rewrites the sentinel; an edge listener's sweep does
-// not (cmd/listener's sessionConsumerSweep).
+// the stream's info and stored-message get, its durable's calls, JetStream's account info and
+// stream names ($JS.API.STREAM.NAMES), the KV calls of every bucket of bus.ListenerBuckets but its
+// stream's create, its update and its direct get, the purges of the interest bucket and of the
+// known-session bucket (the edge's known-session store runs the chunk-marker pass too), the session
+// consumers' calls, and the session consumers' selection bucket's leader read (KVRecordStore of
+// consumernames.SessionBucket), which the fixed naming mode's read of the cutover marker and the
+// fresh mode's selection records take, and which holds no direct get. Its writes to that bucket are
+// narrowed (edgeSelectionWrites): a session's record, under a key of one token, and its own
+// durable's record alone, so it writes neither the sentinel (consumernames.SentinelKey) nor another
+// listener's durable record. A shared listener's sweep ends the bucket's replay mode, which
+// rewrites the sentinel; an edge listener's sweep does not (cmd/listener's sessionConsumerSweep).
 //
 // It holds no subject of the Legion task bucket, as Listener holds none.
 //
@@ -663,13 +671,15 @@ func DispatchDurables() []string {
 // (resumeLane).
 //
 // It keeps the rest of the listener's own lanes, the kept lane (bus.KeptTopicPrefix) and the
-// takeover lane (bus.TakeoverSubjectPrefix), and the wake topic (bus.LegionWakeTopic), since this
-// user publishes them. The outbox keeps a role route's copy on the kept lane
+// takeover lane (bus.TakeoverSubjectPrefix), and every wake subject (bus.IsLegionWakeSubject),
+// since this user publishes them. The outbox keeps a role route's copy on the kept lane
 // (internal/dispatch/outbox/role.go). The listener beside envoy-dispatch keeps a role message with
 // no holder there and moves the kept lane's drain cursors (cmd/listener/role_keep.go). Its sweep
 // also runs the passes of the takeover records, and a pass writes its record again on the takeover
-// lane (cmd/listener/role_takeover.go). It also reports role and agent wakes and its
-// listener_ready on the wake topic (cmd/listener/wake.go). It keeps every session's agent subject
+// lane (cmd/listener/role_takeover.go). It also reports role, agent and followed-topic wakes on
+// the shared wake subject (bus.LegionWakeTopic) and on each known project's
+// (contracts.LegionWakeSubject), and its listener_ready on the shared one alone
+// (cmd/listener/wake.go). It keeps every session's agent subject
 // too (contracts.LegacyAgentSubject): Dispatch queues a person's targeted message there for a
 // session no store of the listener's holds (internal/dispatch/api/message_queue_publish.go).
 //

@@ -54,7 +54,7 @@
     },
     "x-auth": "any",
     "x-oauth-scopes": [
-      "person"
+      "asks"
     ],
     "x-write-scope": "project"
   }

@@ -1297,7 +1297,7 @@ func TestContractABoxApproveRequestIsDecidedOnlyAtTheBrowser(t *testing.T) {
 	proxy.Person, box.Person = contractApprover, contractApprover
 	introspection.Says(proxyToken, proxy)
 	introspection.Says(boxToken, box)
-	personal := personalTokenOwnedBy(t, rig.dispatchStore, contractApprover, model.ScopePerson, model.ScopeApprove)
+	personal := personalTokenOwnedBy(t, rig.dispatchStore, contractApprover, model.ScopeApprove)
 	const machine = "box@machines.example"
 	first, firstKey := rig.openBoxApprove(t, machine)
 	second, secondKey := rig.openBoxApprove(t, machine)

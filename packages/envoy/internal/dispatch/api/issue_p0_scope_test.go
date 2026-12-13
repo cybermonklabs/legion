@@ -9,7 +9,7 @@
 // which issue_resolved_priority_test.go holds.
 //
 // The tests send their writes from the credentials of one inventory (p0Inventory): those of
-// newLegionStatusRigOn with R26's setting off, and three personal tokens. They need
+// newLegionStatusRigOn, and three personal tokens. They need
 // DISPATCH_TEST_DATABASE_URL, as every test of this package that opens a store.
 package api
 
@@ -54,17 +54,17 @@ type p0Credential struct {
 
 // The three personal tokens the inventory adds to newLegionStatusRigOn's credentials.
 const (
-	p0TokenAlone         = "a personal token holding p0 alone"
-	p0TokenPersonApprove = "a personal token holding person and approve"
-	p0TokenAll           = "a personal token holding person, approve and p0"
+	p0TokenAlone            = "a personal token holding p0 alone"
+	p0TokenResourcesApprove = "a personal token holding all resource scopes and approve"
+	p0TokenAll              = "a personal token holding all resource scopes, approve and p0"
 )
 
 // p0Inventory is every credential of rig, which newLegionStatusRigOn built, and three personal
-// tokens of the rig's person: one holding p0 alone, one holding person and approve (the shape of
-// a token a person minted before p0), and one holding person, approve and p0.
+// tokens of the rig's person: one holding p0 alone, one holding every resource scope and approve,
+// and one holding those same grants and p0.
 //
-//   - Written: a browser sign-in, the token holding p0 alone, and the token holding person,
-//     approve and p0. Of rig's credentials only the browser sign-in holds p0.
+//   - Written: a browser sign-in, the token holding p0 alone, and the token holding every
+//     resource scope, approve and p0. Of rig's credentials only the browser sign-in holds p0.
 //   - Refused for want of p0: every other credential that reaches the handler.
 //   - Refused in front of the handler, each with its own code: the read-only broker token (403
 //     READ_ONLY_TOKEN) and the broker token naming a service and no person (403
@@ -88,8 +88,8 @@ func p0Inventory(t *testing.T, rig *legionStatusRig) []p0Credential {
 		verdict p0Verdict
 	}{
 		{p0TokenAlone, []string{model.ScopeP0}, p0Written},
-		{p0TokenPersonApprove, []string{model.ScopePerson, model.ScopeApprove}, p0Refused},
-		{p0TokenAll, []string{model.ScopePerson, model.ScopeApprove, model.ScopeP0}, p0Written},
+		{p0TokenResourcesApprove, credentialResourceScopes(model.ScopeApprove), p0Refused},
+		{p0TokenAll, credentialResourceScopes(model.ScopeApprove, model.ScopeP0), p0Written},
 	} {
 		inventory = append(inventory, p0Credential{
 			legionCredential: legionCredential{name: token.name, send: rig.bearer(personalTokenHolding(t, rig.database, token.scopes...), sessionActor())},
@@ -446,7 +446,7 @@ func TestEveryOperationThatTakesAnIssuePriorityNeedsP0ForZero(t *testing.T) {
 			operation, strings.Join(found[operation], ", "))
 	}
 
-	rig := newLegionStatusRig(t, false)
+	rig := newLegionStatusRig(t)
 	inventory := p0Inventory(t, rig)
 	for _, operation := range writes {
 		write := p0IssueWrites[operation]
@@ -553,7 +553,7 @@ func TestARefusedP0WriteWritesNothingElseOfItsRequest(t *testing.T) {
 // the shared token's session is no architect of it (J2 of dispatch://INFRA-5793).
 func TestTheIssuesOwnPriorityDecidesTheP0Check(t *testing.T) {
 	t.Parallel()
-	rig := newLegionStatusRig(t, false)
+	rig := newLegionStatusRig(t)
 	shared := rig.credential(t, legionSharedToken)
 	root := rig.personIssue(t, map[string]any{"priority": 0}).Key
 	if made := readP0Issue(t, rig.database, root); !isP0(made.priority) {
@@ -593,7 +593,7 @@ func TestTheIssuesOwnPriorityDecidesTheP0Check(t *testing.T) {
 // own priority 0.
 func TestAWriteThatKeepsOrLowersP0OrSetsAnotherPriorityNeedsNoScope(t *testing.T) {
 	t.Parallel()
-	rig := newLegionStatusRig(t, false)
+	rig := newLegionStatusRig(t)
 	shared := rig.credential(t, legionSharedToken)
 	for _, patch := range []struct {
 		name     string
@@ -651,7 +651,7 @@ func TestAWriteThatKeepsOrLowersP0OrSetsAnotherPriorityNeedsNoScope(t *testing.T
 // ISSUE_CHANGED from a browser. No refusal changes the issue.
 func TestTheP0RefusalComesBeforeTheClosedAndChangedRefusals(t *testing.T) {
 	t.Parallel()
-	rig := newLegionStatusRig(t, false)
+	rig := newLegionStatusRig(t)
 	shared, browser := rig.credential(t, legionSharedToken), rig.credential(t, legionBrowserSignIn)
 	refusals := []struct {
 		credential legionCredential

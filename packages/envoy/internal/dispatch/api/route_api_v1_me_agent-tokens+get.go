@@ -14,7 +14,7 @@ var _ = declareRoute(routeDecl{
 		" The response lists metadata and scopes for read-only and writable personal tokens together.",
 	Handler:     (*server).listAgentTokens,
 	Successor:   successorIs(http.MethodGet, "/me/agent-tokens"),
-	OAuthScopes: routeScopeSet{model.ScopePerson},
+	OAuthScopes: routeScopeSet{model.ScopeCredentials},
 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
 	Shape:       routeShape{Status: http.StatusOK, Response: []model.AgentToken{}},
 })

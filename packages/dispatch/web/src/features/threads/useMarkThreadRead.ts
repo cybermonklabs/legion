@@ -86,7 +86,7 @@ export function useMarkThreadRead({
   // the largest issue's Conversation would observe both, and each answer of the set would draw
   // them all again. Its newest reply is off the screen, so it marks nothing meanwhile.
   const subscribed = !useContext(ReferenceReadsHeld);
-  // The routes need the `person` scope, which a signed-in browser holds; any other principal
+  // The routes need the `inbox` scope, which a signed-in browser holds; any other principal
   // never asks, so never cycles on a 403.
   const human = useIsHuman({ freshness, subscribed });
   const watching = enabled && human && owner !== undefined && newestShownAt !== undefined;

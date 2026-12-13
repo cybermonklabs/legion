@@ -37,7 +37,7 @@ var _ = declareRoute(routeDecl{
 	Successor:   successorIs(http.MethodPost, "/artifacts/{id}/rebuilds"),
 	WriteClass:  scopeProject,
 	ID:          &idRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
-	OAuthScopes: routeScopeSet{model.ScopePerson},
+	OAuthScopes: routeScopeSet{model.ScopeDocuments},
 	Shape: routeShape{
 		Status: http.StatusOK, Response: docs.RebuildReport{}, Request: rebuildArtifactInput{},
 	},

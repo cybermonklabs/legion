@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -19,14 +20,14 @@ var _ = declareRow(func(s *server) routeRow {
 			"Dispatch calls a restricted member revokes their own logins alone: a service's login is answered them " +
 			"as an id no login has, and so it is to any caller while the broker cannot ask Dispatch what kind of " +
 			"member the caller is, unless the broker kept the caller as a full member within the hour, and the caller " +
-			"still revokes their own. 204. Needs the person and approve scopes; a " +
+			"still revokes their own. 204. Needs the approve scope; a " +
 			"credential scoped to one project is refused. 404 MACHINE_LOGIN_NOT_FOUND for a uuid the broker holds " +
 			"no machine login of (an id that is not a uuid is the broker's 400 CREDENTIAL_ID_INPUT), and " +
 			brokerRelayText + ".",
 		Handler:  s.revokeMachineLoginV2,
 		Resource: "machine-logins", Kind: kindItem, Key: "{id}",
 		Shape:       routeShape{Status: http.StatusNoContent, Refusals: brokerRefusalAnswers(brokerRevokeMachineLoginCall)},
-		OAuthScopes: v2SettlesScope,
+		OAuthScopes: routeScopeSet{model.ScopeApprove},
 		Scope:       scopeDeployment,
 		IDs:         &idRoute{Reason: "a machine login id"},
 		Refusals:    brokerRefusals([]apicode.Refusal{undeclaredKeyRefusal}, brokerRevokeMachineLoginCall),

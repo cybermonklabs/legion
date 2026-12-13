@@ -155,7 +155,7 @@ func TestAClaimSurvivesItsHoldersSilenceForTheGrace(t *testing.T) {
 		personRule
 	}{
 		{name: "a claim", personRule: personRule{forcible: true}},
-		// A release carries no force, and its override is the `person` scope the request's own
+		// A release carries no force, and its override is the `claims` scope the request's own
 		// credential holds (handleIssueClaimDelete), which another agent does not: the rule it
 		// reaches claimBlockedBy with is the zero one.
 		{name: "an agent's release", personRule: personRule{}},
