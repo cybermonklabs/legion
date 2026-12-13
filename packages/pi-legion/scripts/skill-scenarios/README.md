@@ -528,7 +528,8 @@ Keep those records under the same access restrictions as the original case.
 A case's served commit is the commit of the Dispatch that production ran at the case's moment, not the commit that merged that image's pin: a merged pin reaches production only when the deployment next applies it.
 It is the source revision, the `org.opencontainers.image.revision` label of the image's linux/amd64 config, of the deployment's last successful apply of Dispatch's server image that ended before the moment.
 A planning case names it as `world.served`. An owner case's entry of `cases.json` names `served`: its `commit`, the `image` by its digest, `appliedAt`, when that apply ended, and `until`, when the next successful apply ended, null only when there is no later apply.
-The launcher refuses a moment at or past `until`. A missing `until` leaves the served commit at the moment unknown, so the launcher refuses a case whose entry does not record it.
+The launcher refuses a moment at or past `until`.
+A missing `until` leaves the served commit at the moment unknown, so the launcher refuses a case whose entry does not record it.
 A case before the first deploy record has no served commit: neither its world nor its entry names one, and its parser and schema come from the case's own commit; only a case of split may be one.
 The case list document on Dispatch names each case's apply record and the reads of the image's config that gave its commit.
 For a catch-up case, the stage resolves the newest first-parent commit of `main` whose committer time is at or before `at`. This chain records main's successive tips rather than the earlier commits of merged branches. A different input `commit` refuses the case with a `commit` row in `rebuild.jsonl` naming both hashes and the moment.
@@ -568,13 +569,15 @@ It refuses the case where the catch-up cannot be written from the record as of t
 - a new launch of the owner after T and by the moment: Dispatch recorded the owner issue's `claim.architect` changing into `launch_uncertain`, `launching`, `shim_connected` or `registered`, states only a launch enters (the daemon's `supervise.ClaimState`), or into `ready` after a state outside those five; the launch that delivered the catch-up had reached `ready` before T, since the daemon queues an architect's catch-up at the claim's ready, but Dispatch records the daemon's state as it samples it, so that `ready` alone can be recorded after T;
 
 - the owner's own `register_gate` call in the session after T and by the moment, in any of the three forms a session calls the `legion` tool by: the tool itself; a `write` whose `path`, trimmed, is `xd://legion` and whose `content` is JSON with `op: "register_gate"`; or an `eval` whose `code` holds `tool.legion(` and `register_gate`.
-  No record shows a gate's registration. The refusal names the call's time and form, T and the moment;
+  No record shows a gate's registration.
+  The refusal names the call's time and form, T and the moment;
 
 - for a root owner, a change between T and the moment of the approval state, the approved version or the latest version of a gated document: the root's spec, its primary document; each document that a registered gate entry of the card names, criteria and spec alike; and the ancestor's document that an entry's basis rests on.
   Each version and review of these documents can move the head daemon's gate rows (`workflow/gate.go` `dispatchArtifact`, `workflow/gate_basis.go` `basisArtifact`), which the catch-up at T does not show.
   The stage reads them from the documents lists (`GET /api/v1/issues/<key>/artifacts`, read at each cut) of the root, of each issue of the recorded tree and of each basis's issue, which can be outside the tree.
   A root's list that answers no documents list at either cut refuses the case, and so does a gated document that no list holds at either cut, since its change is unknown.
-  The refusal names the document, its approval at T and at the moment, and both times. A child's catch-up states no gates, so the stage compares no document for a child owner;
+  The refusal names the document, its approval at T and at the moment, and both times.
+  A child's catch-up states no gates, so the stage compares no document for a child owner;
 
 - a child's catch-up states gates, or a registered gate names no document or version, or a pending basis names no approval request. The stage does not refuse criteria, older approved versions or basis gates merely because they differ from a single approved spec.
 
