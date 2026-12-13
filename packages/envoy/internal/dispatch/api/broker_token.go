@@ -308,7 +308,7 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	// BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS. A named token that names no project, including the
 	// shared public-session account's token, gets no scope because oneProject is false. The
 	// broker never grants issue-create beside legion-status; an answer that held both would get
-	// legionStatusScopes alone, since that case comes first below.
+	// daemonTokenScopes alone, since that case comes first below.
 	oneProject := (caller.ProjectScope == ciphertoken.ProjectScopeNamed || caller.ResultsOnly) && len(caller.Projects) == 1
 	var scopes []string
 	switch {
