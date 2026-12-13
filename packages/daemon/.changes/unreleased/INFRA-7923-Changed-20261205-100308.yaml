@@ -1,5 +1,10 @@
 kind: Changed
 body: |-
+    Worker images use Oh My Pi `v18.18.6-sami.20261213-000545` (`10f91a97`) in place of
+    `v18.18.6-sami.20261212-072304`, with indexed session lookup, scoped store reads and
+    bounded reducer state for partial resumes. The worker and CI installers verify the
+    release's linux-x64 archive against the same SHA-256.
+
     `ompsessions.FindByID`, the role launcher's lookup of a session named by its id alone, reads
     its candidates from the id table `omp_session_files_ids` through its `session_id` index, newest
     by `mtime_ms`, then the least path. It reads each candidate's first bytes and answers the first

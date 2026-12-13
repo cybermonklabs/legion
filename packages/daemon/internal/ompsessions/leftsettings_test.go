@@ -22,7 +22,7 @@ import (
 // query it was read with.
 var settingCaptures = []string{"postgresql-16.txt", "cloud-sql-postgresql-16.txt", "postgresql-18.txt"}
 
-// storeTables are the five tables of Oh My Pi's session store at the pinned release (createTables'
+// storeTables are the five required tables of Oh My Pi's session store at the pinned release (createTables'
 // comment in ompsessions.go): a temporary table at each name is an entry of the class.
 var storeTables = []string{"omp_session_files", "omp_session_files_parts", "omp_session_leases", "omp_session_files_blobs", "omp_session_files_refs"}
 

@@ -512,10 +512,9 @@ func (r *busyRelaunchLive) busyLateTurn() {
 // sent only after the turn ends.
 //
 // The turn is held at its model request rather than at a recall: at the pin the turn a job's
-// result starts runs no recall — a run of the pin made for this proof saw the job's result start
-// that turn with no recall asked, where every prompt before it asked one — and its agent_start
-// reaches the daemon at once, so the daemon has seen the turn begin and sends the task nothing
-// while it runs. This step reads one busy answer at most, for a send that reached the agent before
+// result starts runs no recall (#prepareAgentStart's wake path in session/agent-session.ts), and its
+// agent_start reaches the daemon at once, so the daemon has seen the turn begin and sends the task
+// nothing while it runs. This step reads one busy answer at most, for a send that reached the agent before
 // that agent_start did.
 func (r *busyRelaunchLive) busyOwnTurn() {
 	pane := r.pane(r.own)

@@ -23,9 +23,9 @@ import (
 )
 
 // OMPHome puts in home, a fresh HOME a test runs omp under, the native module omp would otherwise
-// write there on its first run: one .node file of about 125 MiB at the pin, the variant the CPU
-// runs, which omp extracts from its own binary into .omp/natives/<version>-<digest prefix> (the
-// version and the first 12 hexadecimal digits of the embedded addons' digest) under any HOME that
+// write there on its first run: one .node file (about 125 MiB for the linux-x64 baseline at the pin),
+// the variant the CPU runs, which omp extracts from its own binary into .omp/natives/<version>-<digest prefix>
+// (the version and the first 12 hexadecimal digits of the embedded addons' digest) under any HOME that
 // lacks it. Oh My Pi reads that directory from elsewhere only under a variable a test would have to
 // set (getNativesDir, @oh-my-pi/pi-natives native/natives-dir.js, in this order): PI_NATIVES_DIR or
 // OMP_DOWNLOAD_ROOT, which no pod or pane sets, then $XDG_CACHE_HOME/omp/natives when
@@ -170,8 +170,8 @@ func fillNativesCache(root, omp string) (string, error) {
 }
 
 // embeddedNative is one native file omp embeds, as pi-natives' scripts/embed-native.ts writes each
-// into the compiled binary: `{ variant: "modern", filename: "pi_natives.linux-x64-modern.node",
-// size: 130957512, sha256: "8c537182…", zstdPath: l0 }` at the pin. The scan finds each by its
+// into the compiled binary. At the pin the linux-x64 baseline has filename
+// `pi_natives.linux-x64-baseline.node`, size 131058760 and sha256 "1baaeffe…". The scan finds each by its
 // marker with bytes.Index, since a regexp over the whole binary takes seconds, and reads no member
 // after `size`.
 var (

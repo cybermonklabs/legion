@@ -186,7 +186,7 @@ ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
 # archive of the gh release ARG GH_TOOL names (gh_<version>_linux_amd64.tar.gz of cli/cli). A pin
 # and its digest move in one commit: a bump of .omp-pin, ARG JJ_TOOL or ARG GH_TOOL that leaves its
 # digest fails the tools stage's sha256sum check in that change's own merge-group worker-image build.
-# Oh My Pi's was read at its 18.18.6-sami.20261212-072304 pin, jj's at its
+# Oh My Pi's was read at its 18.18.6-sami.20261213-000545 pin, jj's at its
 # 0.46.0-sami.20261209-063922 pin and gh's at 2.98.0, each as the `digest` GitHub's API gives
 # the release asset (`gh api repos/<owner>/<repo>/releases/tags/<tag> --jq '.assets[]'`), and
 # each equals the sha256 of the archive downloaded from the address the tools stage reads.
@@ -198,7 +198,7 @@ ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
 # at refs/heads/sami (`gh attestation verify <archive> --repo sjawhar/jj --source-digest
 # c3e850bd1a43e06b73f9117ab4041de5d3b81b46 --source-ref refs/heads/sami
 # --signer-workflow sjawhar/jj/.github/workflows/sami-build.yml`). A bump repeats those reads.
-ARG OMP_SHA256=9cdff773930a040180504985595fe1e27c2cf15148ccb0dca45e6b6e0b720ff8
+ARG OMP_SHA256=2c9d50f77c9fa62bf5a4db19503e6846bc7d71f684eaa4e3ed140ce1b58a1985
 ARG JJ_SHA256=2ebea8b4c827ce6c302e034baa7c5a6666d6ac7f3dcab8759f3e9cf5cd120a2f
 ARG GH_SHA256=3b8ac6b30336802fc1a858d7c084e11cdf24ac1a761ca90b68022d7d729208de
 # The SHA-256 of the linux-amd64 binary of the gh-stack release ARG GH_STACK_TOOL names (the release
@@ -2206,14 +2206,15 @@ WORKDIR /home/legion
 #    @oh-my-pi/pi-natives native/natives-dir.js names .omp/natives, since the build sets none of
 #    PI_NATIVES_DIR, OMP_DOWNLOAD_ROOT, XDG_CACHE_HOME and OMP_CONFIG_ROOT) — the build's success is
 #    the check. From 18.11.0 OMP writes only the variant the CPU selects, so this is the build runner's
-#    (ubuntu-24.04, AVX2), 125 MiB; this layer ships it, so a pod whose node selects the same
+#    (ubuntu-24.04, AVX2); this layer ships it, so a pod whose node selects the same
 #    variant extracts nothing, while a node that selects the other has each role write that one into
 #    its own home overlay's upper layer, on the pod's role-homes volume, at its first OMP run: one
 #    copy for each role of an issue pod. The probes in the final step never wait on it.
+#    The linux-x64 baseline is about 125 MiB at the pin.
 # Any failure fails the build: a broken image never publishes. The pinned omp must list
 # --session-id in its help, which the fork's 18.18.6 builds do from 18.18.6-sami.20261117-074351
-# on: a pin older than that, such as 18.18.6-sami.20261117-013345, fails here. Nothing of Legion's
-# passes the flag yet; the check is a floor on the pin and does not prove the session leases that
+# on: a pin older than that, such as 18.18.6-sami.20261117-013345, fails here. The check is a floor
+# on the pin and does not prove the session leases that
 # OMP_SESSION_EXCLUSIVE relies on, which come with 18.18.6-sami.20261118-101239.
 RUN set -eu; \
     bun --version; omp --version; omp --help | grep -q -e '--session-id'; jj --version; gh --version; git --version; codegraph --version; \

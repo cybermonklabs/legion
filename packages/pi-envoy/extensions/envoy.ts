@@ -4939,10 +4939,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // The interval holds the frame back, never the read: a reading a turn's last message is owed -
   // a short reply, a quick tool round - is taken here and published when the interval is up, so
   // the ring follows the turn rather than holding the figure before its last message for as long
-  // as the session then stays idle. The read cannot wait for the timer, because the host answers
-  // for the turn that is running: measured on the pinned binary, a session whose turn read 7,661
-  // tokens answers 5 two seconds later, with the turn over, and a ring drawn from that would show
-  // a full session as empty.
+  // as the session then stays idle.
   //
   // Each frame carries the session's own record of when it read and published: the number of the
   // interval it went out in (`interval`), when it went out under that number (`at`), and when its
@@ -8287,9 +8284,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // "you just said you are waiting on a human" would describe a reply it has left behind.
     if (superseded) return;
     if (verdict === undefined || !isWaitingVerdict(verdict.trim())) return;
-    // `deliverAs: "nextTurn"` with `triggerTurn` is the host's documented form for a message
-    // sent during prompt teardown; on the pin this steer produced exactly one continuation in
-    // every interactive and RPC run, so it stays the channel `deliver` already uses.
     void pi.sendMessage(
       { customType: ASK_REMINDER_MESSAGE, content: UNASKED_WAIT_REMINDER, display: false },
       { deliverAs: "steer", triggerTurn: true }

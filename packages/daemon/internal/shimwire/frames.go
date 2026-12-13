@@ -917,31 +917,32 @@ type PromptResult struct {
 	Error        *PromptError `json:"error,omitempty"`
 }
 
-// PromptError is how a prompt's work failed, as the pinned Oh My Pi declares it: `{message,
-// provider?, model?, httpStatus?, retryable, code?}`, the "Failure detail for a `prompt_result`
-// with `status: \"error\"`" (`RpcPromptError` in packages/coding-agent/src/modes/rpc/rpc-types.ts
-// of cybermonklabs/oh-my-pi at the pinned tag). Oh My Pi writes it for a prompt
+// PromptError preserves a failed prompt's reason, identity and retry metadata across this transport:
+// `{message, provider?, model?, httpStatus?, retryable, code?}`, from `RpcPromptError` in
+// packages/coding-agent/src/modes/rpc/rpc-types.ts of cybermonklabs/oh-my-pi at the pinned tag.
+// Oh My Pi writes it for a prompt
 // whose last assistant message ended with stopReason "error" — a provider request its own retries
 // could not get through, where Retryable says it may still succeed later — and for one it failed
 // outright before any turn.
 //
-// Code is Oh My Pi's class of the failure, when it gives one, and it declares three values there:
+// Code is Oh My Pi's class of the failure, when it gives one, with six declared values. These
+// three explain the decisions below:
 // `cost_cap`, the session reached `session.maxCost` and Oh My Pi sent no request; `session_busy`,
 // the agent was busy: the prompt was refused, or it waited at least 30 s and another run still
 // held the agent; and `cyber_policy`, OpenAI refused the session's content for cybersecurity risk,
 // or Oh My Pi held the request after such a refusal. A `cyber_policy` failure always has Retryable
 // false, and the status it carries is whatever a gateway relayed the refusal under, a 503 among
 // them (`promptError` in packages/coding-agent/src/modes/rpc/rpc-prompt-results.ts there).
+// The other declared values are `model_cooldown`, `context_overflow` and `no_route`.
 //
 // Message is the reason a failed prompt is recorded with (PromptResult.Reason), for a person to
 // read, and internal/stream carries Retryable, HTTPStatus, Provider, Model and Code onto its own
 // PromptResult event. The daemon distinguishes failures by Code, not Message:
 // CodeSessionBusy is the agent's busy answer, and supervise's providerErrored decides on
 // HTTPStatus and Code: a `cyber_policy` failure clears whatever its status, and a
-// `cost_cap` one is named as the cause. Every member is modelled, read or not, so the frame
-// survives this package whole, the way every other frame does. A decode that kept only what
-// today's reader wants would quietly drop the class, the provider, the model and the status
-// behind a failure from anything that re-encodes it.
+// `cost_cap` one is named as the cause. Keeping these fields across re-encoding avoids dropping
+// the class, the provider, the model or the status behind a failure just because today's reader
+// does not use them. The host's optional `route` and `retryAtMs` fields are not preserved here.
 type PromptError struct {
 	Message    string `json:"message"`
 	Provider   string `json:"provider,omitempty"`

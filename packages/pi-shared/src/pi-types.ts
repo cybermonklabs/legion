@@ -35,9 +35,9 @@ export interface HostModel {
 export interface SessionContext {
   readonly cwd: string;
   /**
-   * Whether the host gave this run a UI context. Measured on the pinned build: false for
-   * `omp -p` and any other headless launch, true for a terminal and for an RPC host (every
-   * Legion pane). A run with no UI is disposed when its one run ends, so nothing can act on a
+   * Whether the host gave this run a UI context. At the pin, false for `omp -p`, true for a
+   * terminal and for an RPC host (every Legion pane) unless it sets `--no-ui`. Print mode disposes
+   * its session when its run ends, so nothing can act on a
    * message an extension sends at the stop. ACP supplies one too; there, a client that defers
    * agent-initiated turns has the host queue such a message as hidden next-turn context rather
    * than run a turn for it.
@@ -46,7 +46,7 @@ export interface SessionContext {
   readonly taskDepth?: number;
   /** Which runner the event belongs to: the top-level session's is `main`, a `task` subagent's
    * `sub`. `id` is the host's agent registry id for that runner (`ExtensionAgentIdentity`,
-   * `extensibility/extensions/types.ts:641-658` at the pinned tag). */
+   * `extensibility/extensions/types.ts:643-660` at the pinned tag). */
   readonly agent?: { readonly kind: "main" | "sub"; readonly id?: string };
   readonly sessionManager: {
     readonly getSessionId: () => string;
@@ -169,7 +169,7 @@ export interface SessionContext {
   ) => { readonly withdrawn: readonly { readonly tag: string }[] };
   /** The models the host holds, the one the session runs now, and what one selector such as
    * `anthropic/claude-opus-4-5` resolves to (`ExtensionModelQuery`,
-   * `extensibility/extensions/types.ts:584-602` at the pinned tag). */
+   * `extensibility/extensions/types.ts:586-604` at the pinned tag). */
   readonly models?: {
     readonly list: () => readonly HostModel[];
     /** On the host of Oh My Pi's router (LINUX-2309's member), the route serving the session:
@@ -293,7 +293,7 @@ export interface AsyncJobDelivery {
  * Read out of Oh My Pi 18.16.0-sami.20261105-032528 (the fork's build of 2026-11-05), which builds
  * the extension context with `getContextUsage: () => this.#d()` over a session method answering
  * `{tokens: usedTokens, contextWindow, percent: usedTokens / contextWindow * 100}`. The pinned
- * build (18.18.6-sami.20261212-072304, `.omp-pin`) returns undefined before the runner binds
+ * build (18.18.6-sami.20261213-000545, `.omp-pin`) returns undefined before the runner binds
  * the host's context actions. After binding, `SessionStats.getContextUsage` returns
  * `contextWindow: 0` if there is no model or its window is not positive and finite.
  * `percent` is nullable because the older build's status-line startup wiring answered
@@ -381,7 +381,7 @@ export interface AgentEndMessage {
   readonly errorMessage?: string;
   /** The HTTP status of the provider request an `error` stop failed on, where the provider gave
    * one (`AssistantMessage.errorStatus`, `packages/ai/src/types.ts:1580-1581` of
-   * cybermonklabs/oh-my-pi at the pinned tag `v18.18.6-sami.20261212-072304`). The host copies it
+   * cybermonklabs/oh-my-pi at the pinned tag `v18.18.6-sami.20261213-000545`). The host copies it
    * to `prompt_result.error.httpStatus` (`rpc-prompt-results.ts`'s `promptError` at that tag).
    * The outcome of a refused turn carries it if valid (`packages/pi-legion/src/turn-outcome.ts`). */
   readonly errorStatus?: number;
@@ -394,10 +394,10 @@ export interface AgentEndMessage {
 /**
  * One assistant reply the provider's stream ended, a reply that ended in an `error` stop
  * included, before it reaches the agent's context, the transcript or `message_end`
- * (`AssistantMessageRewriteEvent`, `extensibility/extensions/types.ts:1341-1360` at the pinned
+ * (`AssistantMessageRewriteEvent`, `extensibility/extensions/types.ts:1343-1362` at the pinned
  * tag). The agent loop awaits every handler while the run that produced the reply still runs
- * (`packages/agent/src/agent-loop.ts:3352-3390`, `sdk.ts:5459-5473`,
- * `extensibility/extensions/runner.ts:2299-2340` at that tag), and a run keeps one route from its
+ * (`packages/agent/src/agent-loop.ts:3352-3390`, `sdk.ts:5496-5510`,
+ * `extensibility/extensions/runner.ts:2368-2409` at that tag), and a run keeps one route from its
  * start to its end (`agent-loop.ts:1671-1675`), so `ctx.models.current()` in such a handler is the
  * route that produced the reply. `message` is a copy; a handler may return replacement text, which
  * no handler of this package does.
@@ -422,10 +422,10 @@ export interface AgentEndEvent {
   /** Set with `willContinue` when the turn ends while a background job runs or its result waits to
    * be delivered: the pane is idle until the job's result starts the next run. The pinned host
    * publishes this end before the turn's `session_stop` pass, which it defers until the wait ends
-   * (`session/agent-session.ts:7262-7282` at v18.18.6-sami.20261130-161159). If the wait ends
-   * with no wake, the host runs that pass and can publish the same end again (`:7330-7355`).
-   * Each publication has a new array with the same message objects (`:7239,7296,7352`).
-   * If a job's result starts a new run, its `agent_start` clears the deferred end (`:5772-5778`).
+   * (`session/agent-session.ts:8850-8874` at the pinned tag). If the wait ends
+   * with no wake, the host runs that pass and can publish the same end again (`:8943-8962`).
+   * Each publication has a new array with the same message objects (`:8829,8886,8959`).
+   * If a job's result starts a new run, its `agent_start` clears the deferred end (`:6985-6991`).
    */
   readonly awaitingAsyncWork?: boolean;
   /** The run's messages; the last assistant entry says how the run ended. */
@@ -531,7 +531,7 @@ export interface ToolCallEventResult {
  * (`src/stall-watchdog.ts`). The payload names the call and its tool, and carries the call's
  * arguments under `args`, where `tool_call` and `tool_result` carry them under `input`
  * (`extensibility/extensions/lifecycle-mirror.ts:154-162` of Oh My Pi at the pinned tag
- * `v18.18.6-sami.20261212-072304`). The host types them `unknown`. The watch reads a call's
+ * `v18.18.6-sami.20261213-000545`). The host types them `unknown`. The watch reads a call's
  * arguments from `tool_call` rather than from here, because that is the one event the host fires
  * before the call can run at all; a start whose `tool_call` it never saw opens the call from these.
  *
