@@ -211,53 +211,121 @@ function documentReadings(doc: DocumentJSON | undefined): Reading[] {
   });
 }
 
-/** The reading of each element `blocks` matches as the page draws it: its text nodes in order and
- *  each hard break (`br[data-type="hardbreak"]`) as one line feed, each under the marks the
- *  elements up to the block draw (`strong`, `em`, `del`, `s`, `code`, `a`, and the span a host that
- *  takes no link of its own draws a link's words in, `span[data-markdown-link]`, `inertLinks` in
- *  `useRenderedMarkdown.tsx`); an element that is no paragraph names its tag. ProseMirror's own
- *  `br` and `img` fillers, text in `contenteditable="false"` chrome, in a button, in an SVG or
- *  hidden from the reader, and a span with no mark stand for nothing of the document. */
-async function drawnReadings(blocks: Locator): Promise<Reading[]> {
-  const drawn = await blocks.evaluateAll((elements) =>
-    elements.map((element) => {
-      const tags: Record<string, string | undefined> = {
-        A: "link",
-        CODE: "inlineCode",
-        DEL: "strike_through",
-        EM: "emphasis",
-        S: "strike_through",
-        STRONG: "strong",
-      };
+/** A rule `drawnReadings` reads the page's drawing by to reach the parse's tree, which a control
+ *  drops to show the rule decides its sample:
+ *  - `proof marks`: a Proof or dispatch mark's span (`span[data-proof]`, `span[data-dispatch]`,
+ *    drawn by `proof-marks.ts` and `dispatch-marks.ts`) is that mark.
+ *  - `bare references`: an address the page's link pass wrapped in a link after the paint
+ *    (`[data-dispatch-bare]`, `referenceLink` in `RefLink.tsx`, an `a`, or the span a control
+ *    host's `inertLinks` puts in its place) is the plain words the parse left,
+ *    the address itself where the portal drew the target's name in its place.
+ *  - `missing references`: a link whose target the page found missing
+ *    (`[data-dispatch-missing]`, `unlinkMissingReference`) is the link the parse drew, even where a
+ *    control host's inert span lost its link marker with it. */
+type ReaderRule = "proof marks" | "bare references" | "missing references";
+
+/** The reading of each element `blocks` matches as the parse drew it, before the page's
+ *  reference pass (`ReaderRule`): its text nodes in order and each hard break
+ *  (`br[data-type="hardbreak"]`) as one line feed, each under the marks the elements up to the
+ *  block draw (`strong`, `em`, `del`, `s`, `code`, `a`, the span a host that takes no link of its
+ *  own draws a link's words in, `span[data-markdown-link]`, `inertLinks` in
+ *  `useRenderedMarkdown.tsx`, and the mark spans); an element that is no paragraph names its tag.
+ *  ProseMirror's own `br` and `img` fillers, text in `contenteditable="false"` chrome, in a button,
+ *  in an SVG or hidden from the reader, and a span with no mark stand for nothing of the document.
+ *  `without` drops one rule, for a control. */
+async function drawnReadings(blocks: Locator, without?: ReaderRule): Promise<Reading[]> {
+  const drawn = await blocks.evaluateAll((elements, dropped) => {
+    const tags: Record<string, string | undefined> = {
+      A: "link",
+      CODE: "inlineCode",
+      DEL: "strike_through",
+      EM: "emphasis",
+      S: "strike_through",
+      STRONG: "strong",
+    };
+    const proofMarks: Record<string, string | undefined> = {
+      approved: "proofApproved",
+      authored: "proofAuthored",
+      comment: "proofComment",
+      flagged: "proofFlagged",
+      suggestion: "proofSuggestion",
+    };
+    const markOf = (at: Element): string | undefined => {
+      if (dropped !== "proof marks") {
+        const proof = at.getAttribute("data-proof");
+        if (proof !== null) return proofMarks[proof];
+        if (at.getAttribute("data-dispatch") === "ask") return "dispatchAsk";
+      }
+      if (at.hasAttribute("data-markdown-link")) return "link";
+      const tag = tags[at.tagName];
+      if (tag !== undefined) return tag;
+      if (dropped !== "missing references" && at.hasAttribute("data-dispatch-missing")) {
+        return "link";
+      }
+      return undefined;
+    };
+    return elements.map((element) => {
       const runs: { marks: string[]; text: string }[] = [];
+      const above = (node: Node): { marks: string[]; chrome: boolean } => {
+        const marks: string[] = [];
+        let chrome = false;
+        for (let at = node.parentElement; at !== null && at !== element; at = at.parentElement) {
+          if (
+            at.tagName === "BUTTON" ||
+            at instanceof SVGElement ||
+            at.getAttribute("aria-hidden") === "true" ||
+            (at.getAttribute("contenteditable") === "false" && at.dataset.type !== "html")
+          ) {
+            chrome = true;
+          }
+          const mark = markOf(at);
+          if (mark !== undefined) marks.push(mark);
+        }
+        return { chrome, marks };
+      };
+      const bareOf = (node: Node): Element | null => {
+        if (dropped === "bare references") return null;
+        const bare = node.parentElement?.closest("[data-dispatch-bare]") ?? null;
+        return bare !== null && bare !== element && element.contains(bare) ? bare : null;
+      };
       const walker = document.createTreeWalker(
         element,
         NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT
       );
       for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+        if (
+          dropped !== "bare references" &&
+          node instanceof Element &&
+          node.matches("[data-dispatch-bare]")
+        ) {
+          const { chrome, marks } = above(node);
+          const address =
+            node.getAttribute("data-dispatch-ref") ?? node.getAttribute("data-dispatch-missing");
+          // An address's words are the address; another form's portal draws the words it reads.
+          const words = [...node.querySelectorAll("*")]
+            .filter(
+              (inner) => inner instanceof SVGElement || inner.getAttribute("aria-hidden") === "true"
+            )
+            .reduce(
+              (text, chromeNode) => text.replace(chromeNode.textContent ?? "", ""),
+              node.textContent ?? ""
+            );
+          const text =
+            node.getAttribute("data-dispatch-bare") === "address" && address !== null
+              ? address
+              : words;
+          if (!chrome) runs.push({ marks, text });
+          continue;
+        }
+        if (bareOf(node) !== null) continue;
         const hardBreak = node instanceof HTMLBRElement && node.dataset.type === "hardbreak";
         if (node.nodeType !== Node.TEXT_NODE && !hardBreak) continue;
-        const marks: string[] = [];
-        let chrome = false;
-        for (let at = node.parentElement; at !== null && at !== element; at = at.parentElement) {
-          const hidden =
-            at.tagName === "BUTTON" ||
-            at instanceof SVGElement ||
-            at.getAttribute("aria-hidden") === "true";
-          if (
-            hidden ||
-            (at.getAttribute("contenteditable") === "false" && at.dataset.type !== "html")
-          ) {
-            chrome = true;
-          }
-          const mark = at.hasAttribute("data-markdown-link") ? "link" : tags[at.tagName];
-          if (mark !== undefined) marks.push(mark);
-        }
+        const { chrome, marks } = above(node);
         if (!chrome) runs.push({ marks, text: hardBreak ? "\n" : (node.textContent ?? "") });
       }
       return { block: element.tagName === "P" ? "paragraph" : element.tagName.toLowerCase(), runs };
-    })
-  );
+    });
+  }, without);
   return drawn.map(({ block, runs }) => readingOf(runs, block));
 }
 
@@ -888,76 +956,92 @@ const RESOLVED = "resolved-href";
  *  is read through, as are the classes, ids, block ids and styles of every element, since a
  *  drawing of a document carries them by its paint and not by its tree; a button, an SVG, an
  *  element hidden from the reader and `contenteditable="false"` chrome are left out. A reference's
- *  `href` is kept as `RESOLVED` beside its destination. */
-function drawnStructures(roots: Locator): Promise<Shape[][]> {
-  return roots.evaluateAll((elements, resolved) => {
-    const keep = [
-      "align",
-      "alt",
-      "checked",
-      "colspan",
-      "data-dispatch-ref",
-      "data-type",
-      "href",
-      "rowspan",
-      "src",
-      "start",
-      "title",
-      "type",
-    ];
-    type Drawn = string | [string, Record<string, string>, ...Drawn[]];
-    const add = (out: Drawn[], piece: Drawn) => {
-      const last = out.at(-1);
-      if (typeof piece === "string" && typeof last === "string") out[out.length - 1] = last + piece;
-      else out.push(piece);
-    };
-    const read = (node: Node): Drawn[] => {
-      const out: Drawn[] = [];
-      for (const child of node.childNodes) {
-        if (child.nodeType === Node.TEXT_NODE) {
-          if ((child.textContent ?? "") !== "") add(out, child.textContent ?? "");
-          continue;
+ *  `href` is kept as `RESOLVED` beside its destination, and a reference whose target the page found
+ *  missing (`data-dispatch-missing`, the `missing references` rule of `ReaderRule`) keeps its
+ *  destination with no resolved page; `without` drops that rule, for a control. */
+function drawnStructures(roots: Locator, without?: "missing references"): Promise<Shape[][]> {
+  return roots.evaluateAll(
+    (elements, { dropped, resolved }) => {
+      const keep = [
+        "align",
+        "alt",
+        "checked",
+        "colspan",
+        "data-dispatch-ref",
+        "data-type",
+        "href",
+        "rowspan",
+        "src",
+        "start",
+        "title",
+        "type",
+      ];
+      type Drawn = string | [string, Record<string, string>, ...Drawn[]];
+      const add = (out: Drawn[], piece: Drawn) => {
+        const last = out.at(-1);
+        if (typeof piece === "string" && typeof last === "string")
+          out[out.length - 1] = last + piece;
+        else out.push(piece);
+      };
+      const read = (node: Node): Drawn[] => {
+        const out: Drawn[] = [];
+        for (const child of node.childNodes) {
+          if (child.nodeType === Node.TEXT_NODE) {
+            if ((child.textContent ?? "") !== "") add(out, child.textContent ?? "");
+            continue;
+          }
+          if (!(child instanceof Element)) continue;
+          const tag = child.tagName.toLowerCase();
+          if (
+            tag === "button" ||
+            tag === "svg" ||
+            child.getAttribute("aria-hidden") === "true" ||
+            child.getAttribute("contenteditable") === "false"
+          ) {
+            continue;
+          }
+          const attrs: Record<string, string> = {};
+          for (const name of keep) {
+            const value = child.getAttribute(name);
+            if (value !== null) attrs[name] = value;
+          }
+          const missing = child.getAttribute("data-dispatch-missing");
+          if (dropped !== "missing references" && missing !== null) {
+            attrs["data-dispatch-ref"] ??= missing;
+          }
+          if (attrs["data-dispatch-ref"] !== undefined && attrs.href !== undefined) {
+            attrs[resolved] = attrs.href;
+            delete attrs.href;
+          }
+          if (tag === "span" && Object.keys(attrs).length === 0) {
+            for (const piece of read(child)) add(out, piece);
+          } else {
+            out.push([tag, attrs, ...read(child)]);
+          }
         }
-        if (!(child instanceof Element)) continue;
-        const tag = child.tagName.toLowerCase();
-        if (
-          tag === "button" ||
-          tag === "svg" ||
-          child.getAttribute("aria-hidden") === "true" ||
-          child.getAttribute("contenteditable") === "false"
-        ) {
-          continue;
-        }
-        const attrs: Record<string, string> = {};
-        for (const name of keep) {
-          const value = child.getAttribute(name);
-          if (value !== null) attrs[name] = value;
-        }
-        if (attrs["data-dispatch-ref"] !== undefined && attrs.href !== undefined) {
-          attrs[resolved] = attrs.href;
-          delete attrs.href;
-        }
-        if (tag === "span" && Object.keys(attrs).length === 0) {
-          for (const piece of read(child)) add(out, piece);
-        } else {
-          out.push([tag, attrs, ...read(child)]);
-        }
-      }
-      return out;
-    };
-    return elements.map(read);
-  }, RESOLVED);
+        return out;
+      };
+      return elements.map(read);
+    },
+    { dropped: without, resolved: RESOLVED }
+  );
 }
 
 /** The drawing of each of `stored` on the issue Conversation tab, from the display tree the server
  *  read its body into: the page's own drawing of the server's tree, by the renderer every body
- *  takes. A sample the server refused is drawn as nothing. */
-async function storedStructures(page: Page, stored: readonly Stored[]): Promise<Shape[][]> {
-  const drawn: Shape[][] = [];
+ *  takes. A sample the server refused is drawn as nothing. `control` names one sample drawn again
+ *  without the `missing references` rule, as `controlShape`. */
+async function storedStructures(
+  page: Page,
+  stored: readonly Stored[],
+  control: number
+): Promise<{ shapes: Shape[][]; controlShape: Shape[] }> {
+  const shapes: Shape[][] = [];
+  let controlShape: Shape[] = [];
   let open: string | undefined;
-  for (const { id, issue } of stored) {
+  for (const [at, { id, issue }] of stored.entries()) {
     if (id === undefined) {
-      drawn.push([]);
+      shapes.push([]);
       continue;
     }
     if (issue !== open) {
@@ -971,9 +1055,13 @@ async function storedStructures(page: Page, stored: readonly Stored[]): Promise<
     await body.scrollIntoViewIfNeeded();
     await expect(body).toBeVisible();
     const [shape = []] = await drawnStructures(body);
-    drawn.push(shape);
+    shapes.push(shape);
+    if (at === control) {
+      await expect(body.locator("[data-dispatch-missing]").first()).toBeAttached();
+      [controlShape = []] = await drawnStructures(body, "missing references");
+    }
   }
-  return drawn;
+  return { controlShape, shapes };
 }
 
 /** Holds what the page drew for the sample `name` to the reading of `tree`, the server's display
@@ -1164,21 +1252,56 @@ async function bodyTrees(
   return { trees, unstorable };
 }
 
-/** Records `unstorable` and how many there are, and holds each to the one refusal the body's write
- *  policy gives a sample of the set, an ask block in a message body (`DECISION_BLOCK_IN_BODY`). */
-async function expectUnstorable(unstorable: readonly Unstorable[]): Promise<void> {
+/** The corpus samples that hold an ask block, which a message body refuses with
+ *  `DECISION_BLOCK_IN_BODY` at both B and H. */
+const DECISION_BLOCK_SAMPLES = [
+  "corpus ask",
+  "corpus ask-answer-holding-a-backslash-escape",
+  "corpus ask-answered",
+  "corpus ask-opening-with-a-list",
+  "corpus footnote-definition-ask-opening-with-a-list",
+  "corpus typed-block-with-a-server-attribute",
+  "corpus typed-blocks-of-every-type",
+] as const;
+
+/** Records `unstorable` and how many there are, and asserts refusal parity: the exact expected
+ *  samples are refused as messages, each with `DECISION_BLOCK_IN_BODY`. */
+async function expectUnstorable(
+  unstorable: readonly Unstorable[],
+  expected: readonly string[] = DECISION_BLOCK_SAMPLES
+): Promise<void> {
   await attach(
     "each sample not storable as a message, its refusal and the server's tree",
     unstorable
   );
   await attach("the number of samples not storable as a message", unstorable.length);
-  const soft = expect.configure({ soft: true });
-  for (const { code, name } of unstorable) {
-    soft(code, `${name}: the server's refusal to store it as a message`).toBe(
-      "DECISION_BLOCK_IN_BODY"
-    );
-  }
+  expect
+    .soft(
+      unstorable
+        .map(({ code, name }) => ({ code, name }))
+        .sort((left, right) => left.name.localeCompare(right.name)),
+      "the samples refused as messages and their refusal codes"
+    )
+    .toEqual(expected.map((name) => ({ code: "DECISION_BLOCK_IN_BODY", name })));
 }
+
+/** The sample of the live view each rule of `drawnReadings` decides: a control reads it without
+ *  that rule, where its reading must differ from the server's. */
+const LIVE_VIEW_CONTROLS: Readonly<Record<string, ReaderRule>> = {
+  "corpus marks": "proof marks",
+  "corpus mention": "bare references",
+};
+
+/** The sample of the GitHub card each host-side rule of `drawnReadings` decides: a missing target
+ *  under the card's inert links, and a bare address whose portal drew the target's name. */
+const GITHUB_CARD_CONTROLS: Readonly<Record<string, ReaderRule>> = {
+  "corpus links-followed-by-a-word-or-an-email": "missing references",
+  "corpus markdown-surfaces-fixture": "bare references",
+};
+
+/** The sample whose bare address names an issue that does not exist, which the page drawing the
+ *  server's tree finds missing: the control of `drawnStructures`' `missing references` rule. */
+const MISSING_REFERENCE_CONTROL = "corpus link-addresses-after-a-bracket-no-link-opens";
 
 /** The body's display tree the real server's engine reads `markdown` into, with soft breaks as
  *  `softBreaks` says. The authenticated test hook is mounted only when the harness enables the
@@ -1231,6 +1354,7 @@ test("the live view draws each streamed sample as the server's display tree of t
     const thread = frontLiveView(page).getByTestId("agent-thread");
     const records = [];
     const soft = expect.configure({ soft: true });
+    const controlled: string[] = [];
     for (const [index, { name, text }] of samples.entries()) {
       const body = thread
         .locator(`[data-message-id="sample-${index}"]`)
@@ -1242,7 +1366,18 @@ test("the live view draws each streamed sample as the server's display tree of t
       const server = inlineReadings(documentReadings(trees[index]));
       records.push({ drawn, name, server, text, tree: trees[index] });
       soft(drawn, `${name}: the live view against the server's tree in line mode`).toEqual(server);
+      const rule = LIVE_VIEW_CONTROLS[name];
+      if (rule !== undefined) {
+        soft(
+          inlineReadings(await drawnReadings(body.locator(":scope > *"), rule)),
+          `${name}: the live view read without the ${rule} rule differs from the server's tree`
+        ).not.toEqual(server);
+        controlled.push(name);
+      }
     }
+    soft(controlled.sort(), "the live view's control samples, each read").toEqual(
+      Object.keys(LIVE_VIEW_CONTROLS).sort()
+    );
     await attach("every sample, its drawing and the server's tree in line mode", records);
     await attach("the number of samples the live view drew", records.length);
   });
@@ -1361,6 +1496,7 @@ test("a GitHub card draws each sample as the server's display tree of the same t
   await page.setViewportSize(WIDE);
   const soft = expect.configure({ soft: true });
   const records = [];
+  const controlled: string[] = [];
   let open: string | undefined;
   for (const [index, { name, text }] of samples.entries()) {
     const { id, issue, refused } = cards[index] ?? {};
@@ -1384,7 +1520,25 @@ test("a GitHub card draws each sample as the server's display tree of the same t
     records.push(
       compareDrawing(name, text, read, trees[index], "the card's drawing", paintedReading)
     );
+    const rule = GITHUB_CARD_CONTROLS[name];
+    if (rule !== undefined) {
+      if (rule === "missing references") {
+        await expect(preview.locator("[data-dispatch-missing]").first()).toBeAttached();
+      } else if (rule === "bare references") {
+        await expect(preview.locator('[data-dispatch-bare="address"]').first()).not.toHaveText(
+          /^dispatch:\/\//
+        );
+      }
+      soft(
+        inlineReadings(await drawnReadings(preview, rule)),
+        `${name}: the card read without the ${rule} rule differs from the server's tree`
+      ).not.toEqual(paintedReading(trees[index]));
+      controlled.push(name);
+    }
   }
+  soft(controlled.sort(), "the GitHub card's control samples, each read").toEqual(
+    Object.keys(GITHUB_CARD_CONTROLS).sort()
+  );
   await attach("each sample, the card's drawing and the server's display tree", records);
   await attach("the number of samples the GitHub cards drew", records.length);
   await expectUnstorable(unstorable);
@@ -1497,10 +1651,12 @@ test("a message whose answer carries no tree draws each sample as the server's d
   await createProject({ key: "CORE", name: "Core" });
   const stored = await storeSamples(samples);
   const { unstorable } = await bodyTrees(samples, stored);
+  const control = samples.findIndex(({ name }) => name === MISSING_REFERENCE_CONTROL);
   let served: Shape[][] = [];
+  let controlShape: Shape[] = [];
   await withAlice(browser, async (page) => {
     await page.setViewportSize(WIDE);
-    served = await storedStructures(page, stored);
+    ({ controlShape, shapes: served } = await storedStructures(page, stored, control));
   });
   await withAlice(browser, async (page) => {
     const answers = await withoutTrees(page);
@@ -1538,6 +1694,15 @@ test("a message whose answer carries no tree draws each sample as the server's d
       records
     );
     const compared = compareStructures(samples, stored, drawn, served, "the fallback's drawing");
+    expect
+      .soft(control, `${MISSING_REFERENCE_CONTROL}: the control sample is in the set`)
+      .not.toBe(-1);
+    expect
+      .soft(
+        controlShape.map(written),
+        `${MISSING_REFERENCE_CONTROL}: the server's drawing read without the missing references rule differs from the fallback's`
+      )
+      .not.toEqual((drawn[control] ?? []).map(written));
     await attach(
       "each sample whose fallback drawing differs from the server's tree drawn",
       compared.differing
@@ -1687,7 +1852,7 @@ test("a draft's reference pill reads each sample's words as the server's display
   }
   await attach("each draft, its pills and the server's tree", records);
   await attach("the number of samples the draft's pills drew", records.length);
-  await expectUnstorable(unstorable);
+  await expectUnstorable(unstorable, []);
 });
 
 /** A paragraph holding strong, emphasis, a link and inline code, which step (6) quotes whole. */
