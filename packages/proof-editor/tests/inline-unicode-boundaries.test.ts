@@ -570,8 +570,7 @@ const UNDELIMITABLE_ROWS: readonly UndelimitableRow[] = [
     kept: [["strong", 5, 8]],
     dropped: [["emphasis", 1, 10]],
   },
-  // U+1F600, `Zed` and U+0085 under strong and emphasis, then U+0085, `Mid` and U+2003 under the
-  // strong: the emphasis closes at U+0085 (2).
+  // U+0085 is letter-like to the engine, so both touching ranges can keep their delimiters.
   {
     name: "C start S*>E_ ['U+1F600', 'U+0085', 'U+0085', 'U+2003']",
     runs: [
@@ -580,8 +579,11 @@ const UNDELIMITABLE_ROWS: readonly UndelimitableRow[] = [
       { text: "\u0085Mid\u2003", marks: [STRONG_STAR] },
       plain("y"),
     ],
-    kept: [["strong", 1, 11]],
-    dropped: [["emphasis", 1, 6]],
+    kept: [
+      ["emphasis", 1, 6],
+      ["strong", 1, 11],
+    ],
+    dropped: [],
   },
   // Plain `b`, then strikethrough over `` `Z `` under emphasis held with `*`, two tabs under
   // emphasis held with `_` and strong, U+0085 and `Z\` under strong: the emphasis, one mark over
@@ -611,8 +613,8 @@ const UNDELIMITABLE_ROWS: readonly UndelimitableRow[] = [
   {
     name: "1, U+0085: emphasis over U+0085 and Zed",
     runs: [plain("x"), { text: "\u0085Zed", marks: [EMPHASIS_STAR] }, plain("y")],
-    kept: [],
-    dropped: [["emphasis", 1, 5]],
+    kept: [["emphasis", 1, 5]],
+    dropped: [],
   },
   // (2) The words end with the character.
   {
@@ -624,8 +626,8 @@ const UNDELIMITABLE_ROWS: readonly UndelimitableRow[] = [
   {
     name: "2, U+0085: strong over Zed and U+0085",
     runs: [plain("x"), { text: "Zed\u0085", marks: [STRONG_STAR] }, plain("y")],
-    kept: [],
-    dropped: [["strong", 1, 5]],
+    kept: [["strong", 1, 5]],
+    dropped: [],
   },
   // The controls, each mark kept: U+000B right before the opening run or right after the closing
   // run is whitespace to both readers, and U+0085 beside a letter inside the run lets micromark

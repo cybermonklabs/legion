@@ -758,12 +758,12 @@ function strandsOtherRun(
 /**
  * Whether `node`, `parent`'s child, a strong or emphasis held with `*`, is written with `_` beside a
  * touching strong or emphasis of the other kind written with `*`, so that their runs do not join:
- * where the joined run would not turn as it stands (`joinedRunTurns`), the
- * reference it would write on the other mark's side would keep that mark's other run from opening
- * or closing for the engine (`strandsOtherRun`), the one on this mark's side would not, and this
- * mark's run of `_` opens and closes at both of its edges (`underscoreBlocked`). Its run of `_` then
- * stands beside the other's run of `*`, punctuation, beside which each opens and
- * closes, and the handler's rules for `_` write the character on its other side as a reference
+ * where the joined run would not turn as it stands (`joinedRunTurns`) and either its character
+ * cannot be written as a reference without replacing it, or the reference on the other mark's
+ * side would keep that mark's other run from opening or closing (`strandsOtherRun`). This mark's
+ * run of `_` must open and close at both edges (`underscoreBlocked`). Its run then stands beside
+ * the other's run of `*`, punctuation, beside which each opens and closes; the handler's rules
+ * for `_` write the character on its other side as a reference
  * where `_` needs one (`keepsUnderscore`). The other mark is written with `*` where it holds `*`,
  * or holds `_` and its run of `_` cannot open or close (`underscoreBlocked`): the marker it
  * holds decides, not its own neighbours, so the judgments of the two marks do not depend on
@@ -790,7 +790,12 @@ function underscoreForJoin(
     const [first, second] = edge === "start" ? [other, node] : [node, other];
     const left = beyondRun(first, "end", parent, state, info);
     const right = beyondRun(second, "start", parent, state, info);
-    if (left !== undefined && right !== undefined && joinedRunTurns(left, right)) return false;
+    if (left !== undefined && right !== undefined) {
+      if (joinedRunTurns(left, right)) return false;
+      const inside = edge === "start" ? right : left;
+      const beside = edge === "start" ? left : right;
+      if (decodesAsReplacement(inside) && kindInsideRun(beside) === "punctuation") return true;
+    }
     return (
       strandsOtherRun(other, edge === "start" ? "end" : "start", parent, state) &&
       !strandsOtherRun(node, edge, parent, state)

@@ -1656,3 +1656,49 @@ func TestTheLiveWritingOfALeadingSpaceSpanReadsBackWithItsRange(t *testing.T) {
 		t.Errorf("Parse(%q) = %s, want its second paragraph to be %q under proofAuthored(by=human:alice)", live, got, want.Text)
 	}
 }
+
+// A reference cannot turn the joined run beside a literal noncharacter without replacing that
+// character. Separating the delimiter runs must retain each mark's range instead.
+func TestTouchingMarksKeepANoncharacterWithoutExtendingItsMark(t *testing.T) {
+	t.Parallel()
+	var names []string
+	var trees []*Node
+	for _, character := range []string{"\ufdd0", "\ufdd0\u0085", "\U0001fffe"} {
+		for _, kinds := range [][2]string{{"strong", "emphasis"}, {"emphasis", "strong"}} {
+			for _, block := range []string{"", "list_item", "blockquote"} {
+				name := fmt.Sprintf("%+q between %s in %s", character, kinds[0], block)
+				marked := func(text, kind string) treeRun {
+					return treeRun{Text: text, Marks: []treeMark{{Type: kind, Marker: "*"}}}
+				}
+				runs := []treeRun{
+					marked(".", kinds[0]),
+					marked(character, kinds[1]),
+					marked(".", kinds[0]),
+				}
+				names = append(names, name)
+				tree := runsParagraph(t, name, runs, block)
+				if block == "list_item" {
+					list := tree.Children[0]
+					list.Attrs = decodeNodeAttrs("bullet_list", map[string]any{"spread": false}, false, false)
+					list.Children[0].Attrs = decodeNodeAttrs("list_item", map[string]any{
+						"checked": nil, "label": "•", "listType": "bullet", "spread": false,
+					}, false, false)
+				}
+				trees = append(trees, tree)
+			}
+		}
+	}
+	writings := renderings(t, names, trees)
+	readings := engineReadings(t, writings)
+	readsBackInBothParsers(t, "the rendering", names, writings, readings, trees)
+	for index, markdown := range writings {
+		if references := replacementReferences(markdown); len(references) != 0 {
+			t.Errorf("%s writes replacement references %v", names[index], references)
+		}
+		if readings[index] != nil {
+			if again := mustRender(t, readings[index]); again != markdown {
+				t.Errorf("%s: second rendering %q differs from first %q", names[index], again, markdown)
+			}
+		}
+	}
+}

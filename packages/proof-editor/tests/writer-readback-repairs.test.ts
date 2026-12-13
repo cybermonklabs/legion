@@ -1,7 +1,7 @@
 /**
- * Writer regressions from the Markdown side-by-side inputs. Each seed declares a tree the
- * reader can hold. The writer must preserve that tree, its text, marks and attributes, and
- * writing the read-back again must produce the same bytes.
+ * Writer regressions from the Markdown side-by-side inputs. A readable seed keeps its text,
+ * marks, attributes and stable writing. An edit can need a blank line that spreads its item;
+ * the read that settles that edit must keep its blocks and then write stably.
  */
 import { beforeAll, expect, test } from "bun:test";
 import type { DocumentJSON } from "../src/document-json.js";
@@ -386,5 +386,160 @@ test("a typed block's fence outgrows a tab-indented colon line past its containe
     'Intro.\n\n> ::::callout{#c1 kind="note" title}\n> ```\n> a\n> \t:::\n> b\n> ```\n> ::::\n\nAfter.\n',
   ]) {
     roundTrip(markdown);
+  }
+});
+
+test("touching marks keep a noncharacter's range without a replacement reference", () => {
+  for (const character of ["\uFDD0", "\uFDD0\u0085", "\u{1FFFE}"]) {
+    for (const [outer, inner, outsideRun, insideRun] of [
+      ["strong", "emphasis", "**", "_"],
+      ["emphasis", "strong", "*", "__"],
+    ] as const) {
+      const source = `${outsideRun}.${outsideRun}${insideRun}${character}${insideRun}${outsideRun}.${outsideRun}`;
+      for (const prefix of ["", "* ", "> "]) {
+        const tree = read(`${prefix}${source}\n`);
+        let paragraph = tree.content?.[0];
+        while (paragraph !== undefined && paragraph.type !== "paragraph") {
+          paragraph = paragraph.content?.[0];
+        }
+        expect(readingOf(paragraph?.content ?? [])).toEqual([
+          `.${character}.`,
+          [
+            `${outer} 0 1`,
+            `${inner} 1 ${1 + character.length}`,
+            `${outer} ${1 + character.length} ${2 + character.length}`,
+          ].sort(),
+        ]);
+        const written = write(tree);
+        expect(written).toContain(character);
+        const back = read(written);
+        expect(back, JSON.stringify(written)).toEqual(tree);
+        expect(write(back)).toBe(written);
+      }
+    }
+  }
+});
+
+const itemCallout = ':::callout{#c1 kind="note" title="T"}';
+const itemTable = "  | h | i |\n  | --- | --- |\n  | c | d |\n";
+const itemBlockPairs = [
+  {
+    name: "a paragraph after a quote",
+    before: `- a\n  ${itemCallout}\n  > q\n  \`\`\`\n  x\n  \`\`\`\n  r\n  :::\n- b\n`,
+    after: `- a\n\n  ${itemCallout}\n  > q\n\n  r\n  :::\n- b\n`,
+  },
+  {
+    name: "an ordered list that cannot interrupt a paragraph",
+    before: `- a\n  ${itemCallout}\n  q\n  \`\`\`\n  x\n  \`\`\`\n  2. r\n  :::\n- b\n`,
+    after: `- a\n\n  ${itemCallout}\n  q\n\n  2. r\n  :::\n- b\n`,
+  },
+  {
+    name: "a list whose first item is empty",
+    before: `- a\n  ${itemCallout}\n  q\n  \`\`\`\n  x\n  \`\`\`\n  -\n  :::\n- b\n`,
+    after: `- a\n\n  ${itemCallout}\n  q\n\n  - \n  :::\n- b\n`,
+  },
+  {
+    name: "a quote after a quote",
+    before: `- a\n  ${itemCallout}\n  > q\n  \`\`\`\n  x\n  \`\`\`\n  > r\n  :::\n- b\n`,
+    after: `- a\n\n  ${itemCallout}\n  > q\n\n  > r\n  :::\n- b\n`,
+  },
+  {
+    name: "a table after a list inside a typed block",
+    before: `- a\n  ${itemCallout}\n  - q\n  \`\`\`\n  x\n  \`\`\`\n${itemTable}  :::\n- b\n`,
+    after: `- a\n\n  ${itemCallout}\n  - q\n\n${itemTable}  :::\n- b\n`,
+  },
+  {
+    name: "a table after a list among an item's own blocks",
+    before: `- a\n  - q\n  \`\`\`\n  x\n  \`\`\`\n${itemTable}- b\n`,
+    after: `- a\n\n  - q\n\n${itemTable}- b\n`,
+  },
+] as const;
+
+for (const row of itemBlockPairs) {
+  test(`item blocks do not spread their tight item: ${row.name}`, () => {
+    const tree = roundTrip(row.before);
+    expect(tree.content?.[0]?.content?.[0]?.attrs?.spread).toBe(false);
+  });
+
+  test(`deleting a separator keeps item blocks apart: ${row.name}`, () => {
+    const removeCode = (node: DocumentJSON): DocumentJSON => {
+      if (node.content === undefined) return node;
+      return {
+        ...node,
+        content: node.content.filter((child) => child.type !== "code_block").map(removeCode),
+      };
+    };
+    const edited = removeCode(read(row.before));
+    const written = write(edited);
+    const settled = read(written);
+    expect(settled, JSON.stringify(written)).toEqual(read(row.after));
+    const canonical = write(settled);
+    expect(read(canonical)).toEqual(settled);
+    expect(write(read(canonical))).toBe(canonical);
+  });
+}
+
+test("a replaced paragraph keeps the text after its inserted sublist", () => {
+  const source = read("- foo one bar\n- two\n");
+  const list = source.content?.[0];
+  const item = list?.content?.[0];
+  const paragraph = item?.content?.[0];
+  const sublist = read("- a\n- b\n").content?.[0];
+  if (
+    list === undefined ||
+    item === undefined ||
+    paragraph === undefined ||
+    sublist === undefined
+  ) {
+    throw new Error("the source has no first item and paragraph");
+  }
+  const edited = {
+    ...source,
+    content: [
+      {
+        ...list,
+        content: [
+          {
+            ...item,
+            content: [
+              { ...paragraph, content: [{ type: "text", text: "foo" }] },
+              sublist,
+              { ...paragraph, content: [{ type: "text", text: "bar" }] },
+            ],
+          },
+          ...(list.content?.slice(1) ?? []),
+        ],
+      },
+    ],
+  };
+  const written = write(edited);
+  const settled = read(written);
+  expect(settled, JSON.stringify(written)).toEqual(read("- foo\n\n  - a\n  - b\n\n  bar\n- two\n"));
+  const canonical = write(settled);
+  expect(read(canonical)).toEqual(settled);
+  expect(write(read(canonical))).toBe(canonical);
+});
+
+test("tight and spread task items keep their checkboxes around a callout", () => {
+  for (const [name, markdown, spread] of [
+    [
+      "tight task item holding a callout",
+      `- [x] a\n  ${itemCallout}\n  > q\n  \`\`\`\n  x\n  \`\`\`\n  r\n  :::\n- [ ] b\n`,
+      false,
+    ],
+    [
+      "spread task item holding a callout",
+      `- [x] a\n\n  ${itemCallout}\n  > q\n\n  r\n  :::\n\n- [ ] b\n`,
+      true,
+    ],
+  ] as const) {
+    const tree = roundTrip(markdown);
+    const first = tree.content?.[0]?.content?.[0];
+    const second = tree.content?.[0]?.content?.[1];
+    expect(first?.attrs?.checked, name).toBe(true);
+    expect(first?.attrs?.spread, name).toBe(spread);
+    expect(second?.attrs?.checked, name).toBe(false);
+    expect(write(tree), name).toContain("[x] a");
+    expect(write(tree), name).toContain("[ ] b");
   }
 });

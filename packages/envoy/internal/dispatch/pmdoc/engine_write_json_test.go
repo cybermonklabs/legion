@@ -10,14 +10,14 @@ import (
 	"testing"
 )
 
-// The engine's writer takes engineWriteJSON's bytes for a document. Where no node or mark carries
-// an attribute outside its type's declared fields, those bytes are Node.JSON's, so no answer of
-// the engine and no key made of those bytes changes with the encoder. Each such tree is a reading
-// of a corpus file (testdata/corpus and testdata/corpus-display), a fixture's tree
-// (testdata/fixtures.json), a document of the written cases (writtenCases), tables laid out on
-// spans, and a table whose cells carry what encoding/json spells otherwise than plainly: a
-// non-finite number in a core attribute, fractions and numbers past 1e21, and text holding `<`,
-// `>`, `&`, controls, quotes, U+2028 and invalid UTF-8.
+// The engine's writer takes engineWriteJSON's bytes for a document: Node.JSON's bytes for the same
+// tree without the attributes its nodes and marks carry outside their declared fields, so no answer
+// of the engine and no key made of those bytes changes with the encoder. Each tree is a reading of
+// a corpus file (testdata/corpus and testdata/corpus-display), a fixture's tree
+// (testdata/fixtures.json), a document of the written cases (writtenCases, one of which carries an
+// attribute), tables laid out on spans, and a table whose cells carry what encoding/json spells
+// otherwise than plainly: a non-finite number in a core attribute, fractions and numbers past 1e21,
+// and text holding `<`, `>`, `&`, controls, quotes, U+2028 and invalid UTF-8.
 func TestEngineWriteJSONIsNodeJSON(t *testing.T) {
 	t.Parallel()
 	trees := map[string]*Node{}
@@ -73,11 +73,18 @@ func TestEngineWriteJSONIsNodeJSON(t *testing.T) {
 		t.Fatalf("%d trees, want the corpus, the fixtures and the written cases", len(trees))
 	}
 	for name, doc := range trees {
+		plain := doc
 		if holdsCarriedAttrs(doc) {
-			t.Errorf("%s carries an attribute outside its declared fields, so it is not ordinary input", name)
-			continue
+			plain = cloneNode(doc)
+			Walk(plain, func(node *Node) bool {
+				node.Attrs.carried = nil
+				for index := range node.Marks {
+					node.Marks[index].Attrs.carried = nil
+				}
+				return true
+			})
 		}
-		want, wantErr := doc.JSON()
+		want, wantErr := plain.JSON()
 		if wantErr != nil {
 			t.Errorf("%s: Node.JSON: %v", name, wantErr)
 			continue
@@ -102,7 +109,7 @@ func TestEngineWriteJSONLeavesOutAttributesTheWriterDoesNotRead(t *testing.T) {
 	t.Parallel()
 	text := func(value string, marks ...Mark) *Node { return &Node{Type: "text", Text: value, Marks: marks} }
 	callout := func() *Node {
-		return &Node{Type: "callout", Attrs: decodeNodeAttrs("callout", map[string]any{BlockIDAttr: "c1", "kind": "warning", "title": "T", "undeclared": "u"}, false, false), Children: []*Node{
+		return &Node{Type: "callout", Attrs: decodeNodeAttrs("callout", map[string]any{BlockIDAttr: "c1", "kind": "warning", "title": "T"}, false, false), Children: []*Node{
 			{Type: "paragraph", Children: []*Node{text("inside")}},
 		}}
 	}
