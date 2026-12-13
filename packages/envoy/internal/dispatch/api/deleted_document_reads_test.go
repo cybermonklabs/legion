@@ -530,8 +530,8 @@ var deletedRoutes = map[string]deletedRoute{
 	"POST /api/v2/issues/{key}/quoted-comments": sentAt(issueDocument, issueTarget("v2", "/quoted-comments"), func(_ *deletedFixture, s deletedSubject) any {
 		return quotedCommentBody(s.artifact.Slug, s.name)
 	}),
-	"POST /api/v1/issues/{key}/asks":     sentAt(issueDocument, issueTarget("v1", "/asks"), anchored(walkAsk)),
-	"POST /api/v2/issues/{key}/asks":     sentAt(issueDocument, issueTarget("v2", "/asks"), anchored(walkAsk)),
+	"POST /api/v1/issues/{key}/asks": sentAt(issueDocument, issueTarget("v1", "/asks"), anchored(walkAsk)),
+	"POST /api/v2/issues/{key}/asks": sentAt(issueDocument, issueTarget("v2", "/asks"), anchored(walkAsk)),
 	// A lens invoked before the delete stays readable with all its data.
 	"GET /api/v2/lenses": sentAt(issueDocument, func(_ *deletedFixture, s deletedSubject) string {
 		return "/api/v2/lenses?on=" + url.QueryEscape(s.ref)
