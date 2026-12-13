@@ -57,6 +57,10 @@ Two runs of each of the first two gave the same bytes.
 - `outputs/compare.ref-e7542214.vs.ref-38030052.txt` and `outputs/compare.base-1df7a8a2.inputs-49c6a355.vs.ref-38030052.txt`: the confined reference gives every row as the corrected reference does, and so moves the same 14.
 - `outputs/compare.base-1df7a8a2.inputs-49c6a355.vs.base-1df7a8a2.reference-fixtures.txt` and `outputs/compare.base-1df7a8a2.reference-fixtures.vs.ref-e7542214.txt`: the baseline's code decodes the 7 new updates field for field as the reference's code does; the two differ only in the 7 `corpus` rows, which the baseline parses with the old rule.
 
+- `outputs/recapture.7b7c2aaa.level-zero.json` and `outputs/recapture.7481eb71.order-negative-zero.json` (`capture/run-recapture.sh`, each `.run.txt` beside it): each recorded recapture command, run at its own commit on the baseline reproduction, gives its rows field for field as the committed capture holds them, and changes no other row.
+  "head of INFRA-7440 after 54786d0b" is `7b7c2aaa84f31e335993a16fc4e2535994cc7c28`, the commit after `54786d0b` in #6923; its own harness ran, and it writes the older single `recapture_command` field. `7481eb71e2e7a1bd40abfb4206768ac29d90e9aa` is a `main` commit with no harness, so the route copies in `fd2f88d0`'s.
+  `level-zero` and `level-negative-zero` differ from the baseline's values, and `order-negative-zero` holds the baseline's value, as the committed capture says.
+
 The 7 documents:
 
 - `empty-items-in-a-quote-after-indented-code`
@@ -66,6 +70,8 @@ The 7 documents:
 - `lists-after-code-after-a-quote`
 - `lists-opening-in-a-container-after-code`
 - `tab-indented-list-markers`
+
+`rows.tsv` maps each of the 14 rows to its document, the SHA-256 of its corpus input, of its baseline browser update and of its corrected browser update (the same at the reference and at `main`), the commit its corrected value is recorded at, its identity in LINUX-3461's checks (the corpus input path and the fixture name, which `c-engine-parity` keys its rows by), and its row in #8766's capture at `a5ff59b6`, where all 14 stay baseline rows.
 
 ## The corrected engine's fixtures
 

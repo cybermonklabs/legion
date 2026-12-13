@@ -1,0 +1,6 @@
+code 7481eb71e2e7a1bd40abfb4206768ac29d90e9aa
+harness fd2f88d038625863ba8a71a986ac6b0d04e30e33 ce41a3771871970742d13d84cb3187b3732fe55ec615ec82fc45a64d1df3c7ae
+fixture base-1df7a8a2.inputs-fd2f88d0.json 6259805e9c018a884cb13d6f45597724efd414a375eb6b98b653dc7bfdfcb252
+PMDOC_CAPTURE_BASE=7481eb71e2e7a1bd40abfb4206768ac29d90e9aa PMDOC_CAPTURE_ROWS=order-negative-zero PMDOC_CAPTURE_REASON=dispatch://INFRA-7440/comment/589c1d89-3457-4af6-870c-ce110126b8d1
+ok  	github.com/sjawhar/envoy/internal/dispatch/pmdoc	0.019s
+output 9009c4718af9f45aa7feb69cc07f916895045d37b743cc358a69ba65ca20f69e outputs/recapture.7481eb71.order-negative-zero.json
