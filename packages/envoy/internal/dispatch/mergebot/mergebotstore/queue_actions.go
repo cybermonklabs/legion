@@ -150,7 +150,7 @@ func (s *Store) RecordQueueRemoval(ctx context.Context, repo string, number int,
 	err := s.pool.QueryRow(ctx, `insert into merge_bot_queue_actions(repo,staging,number,head,action,reason,intended_at,confirmed_at)
 		select e.repo,e.staging,e.number,e.head,'removed',$4,$5,$5
 		from merge_bot_queue_actions e
-		where e.repo=$1 and e.number=$2 and e.head=$3 and e.action='enqueue' and e.confirmed_at is not null and date_trunc('second',e.intended_at)<=$5
+		where e.repo=$1 and e.number=$2 and e.head=$3 and e.action='enqueue' and e.confirmed_at is not null and e.intended_at - interval '1 minute' <= $5
 		order by e.intended_at desc,e.id desc limit 1
 		on conflict(repo,staging,number,head,action) do update set reason=excluded.reason
 		where merge_bot_queue_actions.reason=excluded.reason and merge_bot_queue_actions.confirmed_at=excluded.confirmed_at

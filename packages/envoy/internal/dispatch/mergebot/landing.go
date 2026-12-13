@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -83,14 +84,23 @@ func (b *Bot) landUnderLease(ctx context.Context, store QueueStore, reads QueueR
 				continue
 			}
 			action, _ := queueAction(actions, member, "enqueue")
-			state, _, err := reads.QueueHistory(ctx, s.Repo, member.Number, action.IntendedAt)
+			state, _, err := reads.QueueHistory(ctx, s.Repo, member.Number, historySince(action.IntendedAt))
 			if err != nil {
 				return b.failLanding(ctx, store, reads, writes, s, "queue timeline cannot be read in full")
 			}
-			if state == "removed" || state == "ambiguous" {
-				return b.failLanding(ctx, store, reads, writes, s, "a confirmed queue entry was removed or its history is ambiguous")
+			if state == "added" {
+				// GitHub has the entry between the queue and the merge; read again next pass.
+				return nil
 			}
-			return nil
+			// GitHub can report the removal before the pull request reads as merged.
+			_, _, _, _, mergedNow, err := reads.QueuePull(ctx, s.Repo, member.Number)
+			if err != nil {
+				return err
+			}
+			if mergedNow {
+				continue
+			}
+			return b.failLanding(ctx, store, reads, writes, s, "a confirmed queue entry left the queue without merging")
 		}
 		if allMerged {
 			_, err := store.FinishLanding(ctx, s.Repo, s.ID)
@@ -143,7 +153,7 @@ func (b *Bot) landUnderLease(ctx context.Context, store QueueStore, reads QueueR
 			continue
 		}
 		if exists {
-			state, at, err := reads.QueueHistory(ctx, s.Repo, member.Number, action.IntendedAt)
+			state, at, err := reads.QueueHistory(ctx, s.Repo, member.Number, historySince(action.IntendedAt))
 			if err != nil {
 				return b.failLanding(ctx, store, reads, writes, s, "queue timeline cannot be read in full")
 			}
@@ -296,7 +306,7 @@ func (b *Bot) rollbackLanding(ctx context.Context, store QueueStore, reads Queue
 		dequeue, attempted := queueAction(actions, member, "dequeue")
 		if index < 0 {
 			if attempted && dequeue.ConfirmedAt.IsZero() {
-				state, at, err := reads.QueueRemovalHistory(ctx, s.Repo, member.Number, dequeue.IntendedAt)
+				state, at, err := reads.QueueRemovalHistory(ctx, s.Repo, member.Number, historySince(dequeue.IntendedAt))
 				if err != nil || state != "removed" {
 					return errors.New("cannot prove a pending dequeue completed")
 				}
@@ -309,7 +319,8 @@ func (b *Bot) rollbackLanding(ctx context.Context, store QueueStore, reads Queue
 					return err
 				}
 				if !observed {
-					return errors.New("a confirmed queue entry disappeared without a readable removal")
+					// The queue no longer holds it, so rollback has nothing to remove.
+					b.log().Warn("dispatch: merge bot: confirmed queue entry left with no readable removal", "repo", s.Repo, "number", member.Number, "head", member.Head)
 				}
 			}
 			continue
@@ -319,7 +330,7 @@ func (b *Bot) rollbackLanding(ctx context.Context, store QueueStore, reads Queue
 			return errors.New("cannot attribute a queue entry during rollback")
 		}
 		if enqueue.ConfirmedAt.IsZero() {
-			state, at, err := reads.QueueHistory(ctx, s.Repo, member.Number, enqueue.IntendedAt)
+			state, at, err := reads.QueueHistory(ctx, s.Repo, member.Number, historySince(enqueue.IntendedAt))
 			if err != nil || state != "added" {
 				return errors.New("cannot attribute an unconfirmed queue entry")
 			}
@@ -334,7 +345,7 @@ func (b *Bot) rollbackLanding(ctx context.Context, store QueueStore, reads Queue
 			return fmt.Errorf("dequeue was refused: %s", dequeue.Failure)
 		}
 		if attempted {
-			state, _, err := reads.QueueRemovalHistory(ctx, s.Repo, member.Number, dequeue.IntendedAt)
+			state, _, err := reads.QueueRemovalHistory(ctx, s.Repo, member.Number, historySince(dequeue.IntendedAt))
 			if err != nil || state != "none" {
 				return errors.New("pending dequeue history is ambiguous")
 			}
@@ -376,8 +387,16 @@ func (b *Bot) rollbackLanding(ctx context.Context, store QueueStore, reads Queue
 	return err
 }
 
+// queueClockSkew covers GitHub's event clock lagging Dispatch's database clock,
+// so an event for an intent is never filtered out as earlier than the intent.
+const queueClockSkew = time.Minute
+
+func historySince(intended time.Time) time.Time {
+	return intended.Add(-queueClockSkew)
+}
+
 func observeQueueRemoval(ctx context.Context, store QueueStore, reads QueueReads, s Staging, member Member, enqueue QueueAction) (bool, error) {
-	event, found, err := reads.QueueRemovalObservation(ctx, s.Repo, member.Number, enqueue.IntendedAt)
+	event, found, err := reads.QueueRemovalObservation(ctx, s.Repo, member.Number, historySince(enqueue.IntendedAt))
 	if err != nil || !found {
 		return false, err
 	}
