@@ -19,7 +19,14 @@ if (
     "usage: display-policies-check.ts <head> <inputs.jsonl> <server.jsonl> <host|headless> <build> [without-misplaced|strict-version]"
   );
 }
-const inputs = [...records<{ id: string; md: string }>(inputsPath)];
+const inputs = [
+  ...records<{
+    id: string;
+    md: string;
+    observe?: boolean;
+    displayRefusal?: boolean;
+  }>(inputsPath),
+];
 const server = new Map(
   [...records<{ id: string; reads: Record<string, { tree?: JSONNode }> }>(serverPath)].map(
     (row) => [row.id, row]
@@ -31,11 +38,18 @@ deepStrictEqual(
 );
 const engine = await createParityEngine(root, kind);
 deepStrictEqual(engine.kind, kind);
+const oracleHost = inputs.some((input) => input.displayRefusal)
+  ? kind === "host"
+    ? engine
+    : await createParityEngine(root, "host")
+  : undefined;
 const sources = [
   ["adapter", join(import.meta.dir, "engine.ts")],
   ["headless", join(root, "packages/proof-editor/src/lib-headless.ts")],
   ["display", join(root, "packages/proof-editor/src/display-read.ts")],
-  ...(kind === "host" ? [["host", join(root, "packages/proof-editor/src/engine-host.ts")]] : []),
+  ...(kind === "host" || oracleHost
+    ? [["host", join(root, "packages/proof-editor/src/engine-host.ts")]]
+    : []),
 ];
 console.log(
   `identity\t${kind}\t${build}\t${JSON.stringify(
@@ -53,7 +67,7 @@ for (const [mode, original] of Object.entries(DISPLAY_POLICIES)) {
   if (control === "without-misplaced") delete policy.displayMisplaced;
   if (control === "strict-version" && mode === "display_version") policy.typedBlocks = "strict";
   let mismatches = 0;
-  for (const { id, md } of inputs) {
+  for (const { id, md, observe, displayRefusal } of inputs) {
     const tree = server.get(id)?.reads[mode]?.tree;
     if (!tree) throw new Error(`${id}: server gave no ${mode} display tree`);
     const answer = engine.read(md, policy);
@@ -62,6 +76,34 @@ for (const [mode, original] of Object.entries(DISPLAY_POLICIES)) {
       "doc" in answer
         ? stableJSON(canonicalTree(dropMintedIds(answer.doc, md), engine.schema))
         : stableJSON(answer);
+    if (observe) {
+      console.log(`reading\t${kind}\t${build}\t${mode}\t${id}\trun ${actual}\tserver ${expected}`);
+    }
+    if (displayRefusal) {
+      const hostAnswer = kind === "host" ? answer : oracleHost?.read(md, policy);
+      const literal = stableJSON(
+        canonicalTree(
+          {
+            type: "doc",
+            content: [{ type: "paragraph", content: [{ type: "text", text: md }] }],
+          },
+          engine.schema
+        )
+      );
+      if (
+        hostAnswer &&
+        "refusal" in hostAnswer &&
+        "refusal" in answer &&
+        stableJSON(answer) === stableJSON(hostAnswer) &&
+        expected === literal
+      )
+        continue;
+      console.error(
+        `difference\t${kind}\t${build}\t${mode}\t${id}\trun ${actual}\thost ${stableJSON(hostAnswer)}\tserver ${expected}`
+      );
+      mismatches++;
+      continue;
+    }
     if (actual !== expected) {
       console.error(
         `difference\t${kind}\t${build}\t${mode}\t${id}\trun ${actual}\tserver ${expected}`
@@ -74,6 +116,13 @@ for (const [mode, original] of Object.entries(DISPLAY_POLICIES)) {
       `FAIL ${kind} ${build} ${mode}: ${mismatches} of ${inputs.length} readings differ`
     );
     failed = true;
-  } else console.log(`ok ${kind} ${build} ${mode}: ${inputs.length} readings equal the server`);
+  } else
+    console.log(
+      `ok ${kind} ${build} ${mode}: ${inputs.length} ${
+        oracleHost
+          ? "display outcomes satisfy the host/server contracts"
+          : "readings equal the server"
+      }`
+    );
 }
 process.exitCode = failed ? 1 : 0;
