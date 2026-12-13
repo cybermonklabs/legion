@@ -985,9 +985,13 @@ func TestTheCatchUpReadKeepsAGenericPlanThatReadsEachTableThroughAnIndex(t *test
 	if err := database.Pool.QueryRow(ctx, `select prosrc from pg_proc where proname = 'doc_catch_up_rows'`).Scan(&body); err != nil {
 		t.Fatalf("read the catch-up's function: %v", err)
 	}
-	// The body names its two arguments; written as $1 and $2 it is the statement the function
-	// plans.
-	statement := regexp.MustCompile(`\bthrough\b`).ReplaceAllString(regexp.MustCompile(`\broom\b`).ReplaceAllString(body, "$$1"), "$$2")
+	// The body returns one query that names the function's two arguments; written with $1 and
+	// $2, that query is the statement the function plans.
+	query := regexp.MustCompile(`(?s)return query(.*);\s*end`).FindStringSubmatch(body)
+	if query == nil {
+		t.Fatalf("the catch-up's function returns no one query:\n%s", body)
+	}
+	statement := regexp.MustCompile(`\bthrough\b`).ReplaceAllString(regexp.MustCompile(`\broom\b`).ReplaceAllString(query[1], "$$1"), "$$2")
 	plan := explaintest.ExplainAfter(t, ctx, database.Pool, []explaintest.Statement{{SQL: "set local enable_seqscan = off"}},
 		explaintest.Statement{SQL: statement, Args: []any{room, int64(0)}}, "force_generic_plan", "json")
 	if unkeyed := explaintest.ScansWithoutIndexCond(t, plan); len(unkeyed) > 0 {
