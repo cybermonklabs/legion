@@ -305,8 +305,7 @@ func cursorlessDispatchGap(epoch record.IntakeEpoch) bool {
 // the range read, what the passes applied, skipped, gave up and held back; a gap that gave up or
 // held back an event is resolved as given up.
 func (c *Consumers) repairDispatch(ctx context.Context, epoch record.IntakeEpoch, progress *repairProgress, handlers []Handler) (gapResolution, error) {
-	scope := repairScope{epoch: epoch, filters: epoch.Gap.Filters, handlers: handlers,
-		newest: func(ctx context.Context) (int64, error) { return c.newestPastGap(ctx, epoch, progress) }}
+	scope := repairScope{epoch: epoch, filters: epoch.Gap.Filters, handlers: handlers}
 	if scope.filters == nil {
 		scope.filters = epoch.Filters
 		c.spec.Logger.Warn("intake: lost filters were not recorded; repair uses the new filters", "consumer", epoch.Consumer)
@@ -426,15 +425,12 @@ func (p *repairProgress) givenUpRun(run unreadableRun) {
 
 // repairScope is what a pass of a Dispatch repair reads its gap's events by: the gap's epoch, the
 // filters the lost durable heard, the window's first and last creation times (end zero for the
-// log's end), the first Dispatch event the stream holds after the gap (gapEnd, 0 for none), and the
-// read of the largest it holds past the gap (newest, newestPastGap), which bounds the search for a
-// run's end and what end an empty page may mark (readLogPage).
+// log's end), and the first Dispatch event the stream holds after the gap (gapEnd, 0 for none).
 type repairScope struct {
 	epoch    record.IntakeEpoch
 	filters  []string
 	low, end time.Time
 	gapEnd   int64
-	newest   func(context.Context) (int64, error)
 	handlers []Handler
 }
 
@@ -477,7 +473,7 @@ const (
 func (c *Consumers) repairRange(ctx context.Context, scope repairScope, progress *repairProgress, after, until int64, mode repairMode) (rangeResult, error) {
 	result := rangeResult{reached: after}
 	for until == 0 || result.reached < until {
-		page, last, err := c.readLogPage(ctx, scope, result.reached, until)
+		page, last, err := c.readLogPage(ctx, scope, progress, result.reached, until)
 		var unreadable unreadableRunError
 		if errors.As(err, &unreadable) {
 			given, err := c.noteUnreadableRun(ctx, scope.epoch, unreadable)

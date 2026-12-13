@@ -352,7 +352,8 @@ func TestAWrongAnswerPastEveryEventIsNoRun(t *testing.T) {
 	}
 }
 
-// failingStream is the stream with its message reads failing while fail is set.
+// failingStream is the stream with its message reads, of a message by its sequence or of a
+// subject's last, failing while fail is set.
 type failingStream struct {
 	jetstream.Stream
 	fail *atomic.Bool
@@ -363,6 +364,13 @@ func (s failingStream) GetMsg(ctx context.Context, seq uint64, opts ...jetstream
 		return nil, errors.New("nats: timeout")
 	}
 	return s.Stream.GetMsg(ctx, seq, opts...)
+}
+
+func (s failingStream) GetLastMsgForSubject(ctx context.Context, subject string) (*jetstream.RawStreamMsg, error) {
+	if s.fail.Load() {
+		return nil, errors.New("nats: timeout")
+	}
+	return s.Stream.GetLastMsgForSubject(ctx, subject)
 }
 
 // A read of the newest Dispatch event the stream holds past the gap that fails fails the pass with

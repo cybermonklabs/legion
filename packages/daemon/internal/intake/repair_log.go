@@ -23,14 +23,15 @@ import (
 // unreadableThrough finds where the run of events that cannot be read ends, at a read past it that
 // answers, and the run, cut at until, is answered as an unreadableRunError, a page at a time when
 // it is longer (boundUnreadableRun). The search reads no further than searchMargin ids past the
-// newest Dispatch event the stream holds past the gap (repairScope.newest), and a read of that event
-// that fails fails the pass with its error. A log no read of which past `after` answers, that far,
-// is down as far as the repair can tell, however reads below `after` answer (its first event's,
-// say), and keeps the gap. A run only an empty page ends past that newest event keeps it too: an
-// honest log ends there only for events the outbox has not published yet, which it waits for, and a
-// wrong empty answer would otherwise make the outage a run. So does a run boundUnreadableRun gives up
-// no part of. Each is a heldGapError, which answers the first read's error.
-func (c *Consumers) readLogPage(ctx context.Context, scope repairScope, after, until int64) ([]json.RawMessage, bool, error) {
+// newest Dispatch event the stream holds past the gap (newestPastGap, which reads it on from where
+// progress got), and a read of that event that fails fails the pass with its error. A log no read
+// of which past `after` answers, that far, is down as far as the repair can tell, however reads
+// below `after` answer (its first event's, say), and keeps the gap. A run only an empty page ends
+// past that newest event keeps it too: an honest log ends there only for events the outbox has not
+// published yet, which it waits for, and a wrong empty answer would otherwise make the outage a
+// run. So does a run boundUnreadableRun gives up no part of. Each is a heldGapError, which answers
+// the first read's error.
+func (c *Consumers) readLogPage(ctx context.Context, scope repairScope, progress *repairProgress, after, until int64) ([]json.RawMessage, bool, error) {
 	var failed error
 	first := repairPage
 	if until != 0 {
@@ -48,7 +49,7 @@ func (c *Consumers) readLogPage(ctx context.Context, scope repairScope, after, u
 			return nil, false, failed
 		}
 	}
-	newest, err := scope.newest(ctx)
+	newest, err := c.newestPastGap(ctx, scope.epoch, progress)
 	if err != nil {
 		return nil, false, fmt.Errorf("%w; and the run's end cannot be judged: %w", failed, err)
 	}
@@ -166,29 +167,151 @@ func (c *Consumers) unreadableThrough(ctx context.Context, after, newest int64) 
 }
 
 // newestPastGap is the largest Dispatch event id among the messages the stream holds past epoch's
-// gap, of every project (0 for none). Dispatch publishes out of id order, so the last message's
-// id can be below an earlier one's; the largest is the log's newest event the stream is known to
-// hold, which the log therefore holds. It reads those messages once, one at a time from the gap's
-// start, and then on later calls only the ones stored since (progress.newestSeq), so it costs a
-// read per message past the gap in all; it is read only when a run is measured (readLogPage). A
-// read that fails is an error, never none: none would turn off the check of a run's end against
-// it.
+// gap, of every project (0 for none). Dispatch publishes out of id order, so the last message's id
+// can be below an earlier one's; the largest is the log's newest event the stream is known to hold,
+// which the log therefore holds. Dispatch publishes two events out of their id order only within
+// dispatchReorderWindow of each other, the repair's own assumption. So take the last message past
+// the gap that names an event. Every message stored after it names none; a message stored before
+// it whose event is larger came first although later in id order, so out of order, and was stored
+// at most a window earlier. The largest therefore lies among the messages stored from one window
+// before that message, and the read reads only those, from where dispatchStoredFrom finds they
+// start through the stream's last: a window of messages whatever the gap's age and however often a
+// restart forgets the progress. Dispatch also publishes messages that name no event, its
+// announcements of a fleet start (startup.Subject); for each that ends the stream, the read finds
+// the message before it (dispatchBefore), about log2 of the messages past the gap in reads. A
+// later call reads only the messages stored since the last (progress.newestSeq), the largest
+// before them being the one it found. It is read only when a run is measured (readLogPage). A read
+// that fails is an error, never none: none would turn off the check of a run's end against it.
 func (c *Consumers) newestPastGap(ctx context.Context, epoch record.IntakeEpoch, progress *repairProgress) (int64, error) {
-	seq := max(progress.newestSeq, epoch.StartSeq-1)
+	newest, err := c.readNewestPastGap(ctx, epoch, progress)
+	if err != nil {
+		return 0, fmt.Errorf("read the Dispatch messages the stream holds past the gap: %w", err)
+	}
+	return newest, nil
+}
+
+func (c *Consumers) readNewestPastGap(ctx context.Context, epoch record.IntakeEpoch, progress *repairProgress) (int64, error) {
+	last, err := c.stream.GetLastMsgForSubject(ctx, dispatchSubjects)
+	if errors.Is(err, jetstream.ErrMsgNotFound) {
+		return progress.newest, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("read the stream's last Dispatch message: %w", err)
+	}
+	from := max(progress.newestSeq+1, epoch.StartSeq)
+	if last.Sequence < from {
+		return progress.newest, nil
+	}
+	named := last
 	for {
-		message, err := c.stream.GetMsg(ctx, seq+1, jetstream.WithGetMsgSubject("notifications.dispatch.>"))
-		if errors.Is(err, jetstream.ErrMsgNotFound) {
+		if _, ok := dispatchEnvelopeEventID(named.Data); ok {
+			break
+		}
+		before, err := c.dispatchBefore(ctx, from, named.Sequence)
+		if err != nil {
+			return 0, err
+		}
+		if before == nil {
+			// No message from `from` on names an event, so none raises newest.
+			progress.newestSeq = last.Sequence
 			return progress.newest, nil
 		}
+		named = before
+	}
+	first, err := c.dispatchStoredFrom(ctx, named.Time.Add(-dispatchReorderWindow), from, last.Sequence)
+	if err != nil {
+		return 0, err
+	}
+	if err := c.readDispatchIDs(ctx, first, last.Sequence, progress); err != nil {
+		return 0, err
+	}
+	progress.newestSeq = last.Sequence
+	return progress.newest, nil
+}
+
+// dispatchSubjects is the subject filter of every Dispatch message the stream holds.
+const dispatchSubjects = "notifications.dispatch.>"
+
+// nextDispatchMessage is the first Dispatch message the stream holds at or after stream sequence
+// seq, through `through`; nil for none. Asking by subject passes over the sequences of other
+// messages and of messages the stream no longer holds.
+func (c *Consumers) nextDispatchMessage(ctx context.Context, seq, through uint64) (*jetstream.RawStreamMsg, error) {
+	message, err := c.stream.GetMsg(ctx, seq, jetstream.WithGetMsgSubject(dispatchSubjects))
+	if errors.Is(err, jetstream.ErrMsgNotFound) || (err == nil && message.Sequence > through) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the Dispatch message at or after stream sequence %d: %w", seq, err)
+	}
+	return message, nil
+}
+
+// dispatchStoredFrom is the first Dispatch message the stream holds from stream sequence from
+// through `through` that it stored at or after at; nil for none. It reads the first from `from`,
+// and when that one is older, halves the sequences between it and `through`: the stream's stored
+// times rise with its sequence, as NATS's own lookup of a consumer's start time takes them to. So it
+// costs a read and about log2 of the sequences more.
+func (c *Consumers) dispatchStoredFrom(ctx context.Context, at time.Time, from, through uint64) (*jetstream.RawStreamMsg, error) {
+	first, err := c.nextDispatchMessage(ctx, from, through)
+	if err != nil || first == nil || !first.Time.Before(at) {
+		return first, err
+	}
+	// Every message below low is stored before at; the first message at or after high is not, or
+	// there is none through `through` (found).
+	low, high := first.Sequence+1, through+1
+	var found *jetstream.RawStreamMsg
+	for low < high {
+		mid := low + (high-low)/2
+		message, err := c.nextDispatchMessage(ctx, mid, through)
 		if err != nil {
-			return 0, fmt.Errorf("read the Dispatch messages the stream holds past the gap after stream sequence %d: %w", seq, err)
+			return nil, err
 		}
+		if message == nil || !message.Time.Before(at) {
+			high, found = mid, message
+		} else {
+			low = message.Sequence + 1
+		}
+	}
+	return found, nil
+}
+
+// dispatchBefore is the last Dispatch message the stream holds from stream sequence from up to, not
+// at, seq; nil for none. It halves the sequences between: about log2 of them in reads.
+func (c *Consumers) dispatchBefore(ctx context.Context, from, seq uint64) (*jetstream.RawStreamMsg, error) {
+	// found is a Dispatch message below low, and the stream holds none from high up to seq.
+	low, high := from, seq
+	var found *jetstream.RawStreamMsg
+	for low < high {
+		mid := low + (high-low)/2
+		message, err := c.nextDispatchMessage(ctx, mid, seq-1)
+		if err != nil {
+			return nil, err
+		}
+		if message == nil {
+			high = mid
+		} else {
+			low, found = message.Sequence+1, message
+		}
+	}
+	return found, nil
+}
+
+// readDispatchIDs reads the Dispatch messages from first through `through` and raises
+// progress.newest to the largest event id among them.
+func (c *Consumers) readDispatchIDs(ctx context.Context, first *jetstream.RawStreamMsg, through uint64, progress *repairProgress) error {
+	for message := first; message != nil && message.Sequence <= through; {
 		if id, ok := dispatchEnvelopeEventID(message.Data); ok {
 			progress.newest = max(progress.newest, id)
 		}
-		seq = message.Sequence
-		progress.newestSeq = seq
+		if message.Sequence == through {
+			return nil
+		}
+		var err error
+		if message, err = c.nextDispatchMessage(ctx, message.Sequence+1, through); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 // gapEndID is the Dispatch event id of the first message the stream holds past the gap that names
