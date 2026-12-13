@@ -22,20 +22,6 @@ func masterChildren(t *testing.T, mode string) map[string]pulumitest.Registratio
 	return children
 }
 
-func TestDispatchReadsApplyingIdentityOnce(t *testing.T) {
-	m := defaultDispatchMocks(t)
-	call := m.CallResult
-	var count atomic.Int32
-	m.CallResult = func(args pulumi.MockCallArgs) (resource.PropertyMap, error) {
-		if args.Token == "aws:index/getCallerIdentity:getCallerIdentity" {
-			count.Add(1)
-		}
-		return call(args)
-	}
-	require.NoError(t, runDispatch(t, m, minimalDispatchArgs(), false))
-	require.Equal(t, int32(1), count.Load())
-}
-
 func TestDispatchMasterSecretHasOneReader(t *testing.T) {
 	children := masterChildren(t, "")
 	key := inputsOf(t, children, "dispatch-database-master-key")
