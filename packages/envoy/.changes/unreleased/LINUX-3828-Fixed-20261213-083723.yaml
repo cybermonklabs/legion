@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  Splitting a list item right before an inline HTML tag, such as Enter before `</kbd>`, no longer
+  lets the tag open a block of HTML that takes the item's sublist and the items after it. Where a
+  paragraph, or a heading of level 1 or 2 written with an underline, starts with a complete inline
+  HTML tag, comment or other construct on a line that would otherwise open a block of HTML, the Go
+  renderer and both browser editor writers now write an empty link, `[]()`, right before it; both
+  readers read the empty link as nothing and keep the HTML in its paragraph. A value that the
+  writer's own reader would not read back as that one HTML node after the empty link, or that a
+  reader takes as the opening of a comment, suggestion or ask mark, is written as before. The
+  renderer version is now 11, so Dispatch renders a stored rendering of an earlier version again
+  when it reads it. While an older server build still serves beside this one, that build can
+  refuse an edit of a document holding such a paragraph until the release completes.
+time: 2026-12-13T08:37:23Z
+custom:
+  Issue: LINUX-3828
