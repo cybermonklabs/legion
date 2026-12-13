@@ -72,6 +72,241 @@ def file_hash(path):
             size += len(block)
 
 
+def preload_files(graph, execution_root, report, *, configuration_checksum=None):
+    """Hash Bazel 8's public TestRunner input mapping without traversing compile outputs.
+
+    A Middleman's SymlinkTree and SourceSymlinkManifest declare its runfiles mapping.
+    Their materialized manifests must match the configured fileContents byte for byte.
+    MANIFEST is declaration evidence, not an additional native spawn input.
+    """
+    execution_root = Path(execution_root)
+
+    def index(field):
+        rows = graph.get(field, [])
+        result = {row["id"]: row for row in rows}
+        require(len(result) == len(rows), "duplicate-configured-input-id")
+        return result
+
+    artifacts, fragments = index("artifacts"), index("pathFragments")
+    sets, targets, configurations = index("depSetOfFiles"), index("targets"), index("configuration")
+    producers = {}
+    for action in graph["actions"]:
+        for number in action.get("outputIds", []):
+            require(number not in producers, "ambiguous-configured-input-producer")
+            producers[number] = action
+    selected = [action for action in graph["actions"] if action["mnemonic"] == "TestRunner"
+                and targets[action["targetId"]]["label"] == LABEL
+                and not configurations[action["configurationId"]].get("isTool", False)
+                and (configuration_checksum is None or
+                     configurations[action["configurationId"]]["checksum"] == configuration_checksum)]
+    require(bool(selected) and len({action["configurationId"] for action in selected}) == 1,
+            "ambiguous-configured-test-actions")
+    require(not any(action.get("discoversInputs", False) for action in selected),
+            "discovering-configured-test-inputs")
+    paths, expanded_sets = {}, {}
+
+    def fragment_path(number, active):
+        require(number in fragments and number not in active, "invalid-configured-input-path")
+        row = fragments[number]
+        part = row["label"]
+        require(isinstance(part, str) and part not in ("", ".", "..") and "/" not in part and "\0" not in part,
+                "invalid-configured-input-path")
+        parent = row.get("parentId", 0)
+        return fragment_path(parent, active | {number}) + "/" + part if parent else part
+
+    def artifact_path(number):
+        require(number in artifacts, "missing-configured-input-artifact")
+        if number not in paths:
+            paths[number] = fragment_path(artifacts[number]["pathFragmentId"], set())
+        return paths[number]
+
+    def dep_set(number, active):
+        require(number in sets and number not in active, "invalid-configured-input-depset")
+        if number not in expanded_sets:
+            row = sets[number]
+            result = set(row.get("directArtifactIds", []))
+            for child in row.get("transitiveDepSetIds", []):
+                result.update(dep_set(child, active | {number}))
+            for artifact in result:
+                artifact_path(artifact)
+            expanded_sets[number] = result
+        return expanded_sets[number]
+
+    declared_links = {execution_root / artifact_path(number): action["unresolvedSymlinkTarget"]
+                      for number, action in producers.items() if action["mnemonic"] == "UnresolvedSymlink"}
+
+    def inputs(action):
+        result = set()
+        for number in action.get("inputDepSetIds", []):
+            result.update(dep_set(number, set()))
+        return result
+
+    def failed(path, operation, resource, error):
+        report["failed_input"] = {
+            "operation": operation, "resource": resource,
+            "path_sha256": hashlib.sha256(os.fsencode(path)).hexdigest(),
+            "errno": error.errno if type(error.errno) is int else None}
+
+    def read_manifest(path):
+        try:
+            return path.read_bytes()
+        except OSError as error:
+            failed(path, "manifest-read", "runfiles-manifest", error)
+            raise
+
+    def unescape(value, target=False):
+        escapes = {ord("b"): b"\\", ord("n"): b"\n"}
+        if not target:
+            escapes[ord("s")] = b" "
+        result, position = bytearray(), 0
+        while position < len(value):
+            if value[position] == ord("\\"):
+                position += 1
+                require(position < len(value) and value[position] in escapes, "invalid-runfiles-manifest-escape")
+                result.extend(escapes[value[position]])
+            else:
+                result.append(value[position])
+            position += 1
+        return bytes(result)
+
+    mappings, manifests, runfiles = {}, {}, set()
+
+    def add(logical, kind, path):
+        value = (kind, path)
+        require(logical not in mappings or mappings[logical] == value, "conflicting-configured-input-mapping")
+        mappings[logical] = value
+
+    def middleman(producer):
+        members = inputs(producer)
+        trees = [(member, producers[member]) for member in members if member in producers
+                 and producers[member]["mnemonic"] == "SymlinkTree"]
+        require(len(trees) == 1, "missing-configured-runfiles-tree")
+        manifest_id, tree = trees[0]
+        require(all(tree.get(key) == producer.get(key) for key in ("targetId", "configurationId")),
+                "changed-configured-runfiles-owner")
+        manifest_path = execution_root / artifact_path(manifest_id)
+        require(manifest_path.name == "MANIFEST", "invalid-configured-runfiles-manifest")
+        sources = [(member, producers[member]) for member in inputs(tree) if member in producers
+                   and producers[member]["mnemonic"] == "SourceSymlinkManifest"]
+        require(len(sources) == 1, "missing-configured-runfiles-source-manifest")
+        source_id, source = sources[0]
+        require(all(source.get(key) == tree.get(key) for key in ("targetId", "configurationId")),
+                "changed-configured-runfiles-owner")
+        raw = read_manifest(manifest_path)
+        source_path = execution_root / artifact_path(source_id)
+        require(read_manifest(source_path) == raw, "changed-configured-runfiles-manifest")
+        require(source.get("fileContents", "").encode("latin-1") == raw, "changed-configured-runfiles-declaration")
+        manifests[str(manifest_path)] = [hashed(str(manifest_path)), hashlib.sha256(raw).hexdigest(), len(raw)]
+        root = artifact_path(manifest_id).rsplit("/", 1)[0]
+        runfiles.add(root)
+        symlinks = {}
+        for member in inputs(source):
+            link = producers.get(member, {})
+            require(link.get("mnemonic") == "UnresolvedSymlink", "unsupported-runfiles-symlink-declaration")
+            target, path = link["unresolvedSymlinkTarget"], execution_root / artifact_path(member)
+            require(target not in symlinks or symlinks[target] == path, "ambiguous-runfiles-symlink-declaration")
+            symlinks[target] = path
+        tree_paths = {str(execution_root / artifact_path(member)) for member in members
+                      if artifacts[member].get("isTreeArtifact", False)}
+        require(not raw or raw.endswith(b"\n"), "incomplete-runfiles-manifest")
+        seen = set()
+        for line in raw.split(b"\n")[:-1]:
+            escaped = line.startswith(b" ")
+            relative, separator, target = (line[1:] if escaped else line).partition(b" ")
+            require(bool(separator), "invalid-runfiles-manifest-entry")
+            if escaped:
+                relative, target = unescape(relative), unescape(target, target=True)
+            relative, target = os.fsdecode(relative), os.fsdecode(target)
+            require(relative and all(part not in ("", ".", "..") for part in relative.split("/"))
+                    and not relative.startswith("/") and "\0" not in relative + target and relative not in seen,
+                    "invalid-runfiles-manifest-path")
+            seen.add(relative)
+            logical = root + "/" + relative
+            if not target:
+                add(logical, "empty", None)
+            elif target in symlinks:
+                add(logical, "symlink", symlinks[target])
+            else:
+                require(Path(target).is_absolute(), "unsupported-relative-runfiles-target")
+                add(logical, "runfiles-tree" if target in tree_paths else "file", Path(target))
+
+    for action in selected:
+        for number in sorted(inputs(action)):
+            producer = producers.get(number, {})
+            if producer.get("mnemonic") == "Middleman":
+                middleman(producer)
+            else:
+                relative = artifact_path(number)
+                kind = ("symlink" if producer.get("mnemonic") == "UnresolvedSymlink" else
+                        "tree" if artifacts[number].get("isTreeArtifact", False) else "file")
+                add(relative, kind, execution_root / relative)
+
+    digest = hashlib.sha256()
+    counts = {"files": 0, "bytes": 0, "empty_files": 0, "empty_directories": 0, "symlinks": 0}
+
+    def record(logical, kind, *value):
+        digest.update(json.dumps([logical, kind, *value], separators=(",", ":")).encode())
+
+    def walk(logical, path, tree=False, active=frozenset()):
+        try:
+            if path.is_symlink() and not tree:
+                record(logical, "followed-symlink", os.readlink(path))
+            directory = path.is_dir()
+            if directory:
+                status = path.stat()
+                identity = (status.st_dev, status.st_ino)
+                require(identity not in active, "cyclic-declared-input-directory")
+                children = sorted(path.iterdir())
+            else:
+                if path.exists():
+                    require(stat.S_ISREG(path.stat().st_mode), "unsupported-declared-input-type")
+                sha, length = file_hash(path)
+        except OSError as error:
+            failed(path, "file-hash", "declared-test-input", error)
+            raise
+        if directory:
+            leaves = 0
+            for child in children:
+                leaves += walk(logical + "/" + child.name, child, tree, active | {identity})
+            if not children and not tree:
+                counts["empty_directories"] += 1
+                record(logical, "directory")
+            return leaves
+        counts["files"] += 1
+        counts["bytes"] += length
+        record(logical, "file", sha, length)
+        return 1
+
+    for logical, (kind, path) in sorted(mappings.items()):
+        if kind == "empty":
+            counts["empty_files"] += 1
+            record(logical, "empty")
+        elif kind == "symlink":
+            try:
+                target = os.readlink(path)
+            except OSError as error:
+                failed(path, "symlink-read", "declared-test-input", error)
+                raise
+            require(target == declared_links[path], "changed-declared-input-symlink")
+            counts["symlinks"] += 1
+            record(logical, "symlink", target)
+        else:
+            if kind in ("tree", "runfiles-tree"):
+                try:
+                    require(stat.S_ISDIR(path.stat().st_mode), "invalid-declared-input-tree")
+                except OSError as error:
+                    failed(path, "directory-stat", "declared-test-input", error)
+                    raise
+            leaves = walk(logical, path, tree=kind in ("tree", "runfiles-tree"))
+            if not leaves and kind == "tree":
+                counts["empty_directories"] += 1
+                record(logical, "directory")
+    require(counts["files"] > 0, "missing-declared-input-bytes")
+    return {**counts, "actions": len(selected), "runfiles_trees": len(runfiles), "manifests": len(manifests),
+            "declared_bytes_sha256": digest.hexdigest(),
+            "declarations_sha256": hashed([manifests[path] for path in sorted(manifests)])}
+
+
 def failure_site(error):
     frames, omitted = [], 0
     trace = error.__traceback__
@@ -510,6 +745,7 @@ class Prototype:
                 re.fullmatch(r"[^\s]+@sha256:[0-9a-f]{64}", expected["images"]["judge"]), "invalid-source-image")
         self.image = expected["images"]["judge"]
         self.image_was_present = self.run(["docker", "image", "inspect", self.image], check=False)[0] == 0
+        self.fact("preload-operation", operation="image-helper", state="started")
         # Reuse the source-owned image helper, never another image or a local build.
         original_output = self.env.get("GITHUB_OUTPUT")
         self.env["GITHUB_OUTPUT"] = str(output)
@@ -529,40 +765,32 @@ class Prototype:
         self.image_env = image["Config"].get("Env")
         self.preloaded_images = self.images()
         require(set(self.preloaded_images) == set(self.before["images"]) | {self.image_id}, "unrelated-preloaded-image")
+        self.fact("preload-operation", operation="image-helper", state="completed")
         build = ["build", *self.words[1:]]
         for i, word in enumerate(build):
             for name in ("--build_event_json_file", "--execution_log_compact_file"):
                 if word.startswith(name + "="):
                     build[i] = name + "=" + str(self.directory / name[2:])
+        self.fact("preload-operation", operation="root-build", state="started")
         self.run([self.bazel, *build], user=True, seconds=300)
+        self.fact("preload-operation", operation="root-build", state="completed")
         execution_root = Path(self.text([self.bazel, "info", "execution_root"], user=True))
-        outputs = self.text([self.bazel, "cquery", "--config=ci", "--output=files", "deps(" + LABEL + ")"], user=True, seconds=120).splitlines()
-        require(bool(outputs), "missing-declared-output-bytes")
-        digest, count, size = hashlib.sha256(), 0, 0
-        for relative in sorted(set(outputs)):
-            path = execution_root / relative
-            paths = sorted(path.rglob("*")) if path.is_dir() else [path]
-            for item in paths:
-                if item.is_dir():
-                    continue
-                try:
-                    sha, length = file_hash(item)
-                except OSError as error:
-                    self.report["failed_input"] = {
-                        "operation": "file-hash", "resource": "declared-output",
-                        "path_sha256": hashlib.sha256(os.fsencode(item)).hexdigest(),
-                        "errno": error.errno if type(error.errno) is int else None}
-                    raise
-                digest.update(json.dumps([hashed(str(item)), sha, length]).encode())
-                count += 1
-                size += length
-        require(count > 0, "missing-declared-output-bytes")
-        self.fact("preloaded", files=count, bytes=size, declared_bytes_sha256=digest.hexdigest(),
+        self.fact("preload-operation", operation="configured-input-query", state="started")
+        graph = self.document([self.bazel, "aquery", *self.words[1:7], "--include_file_write_contents",
+                               "--include_artifacts", "--include_pruned_inputs=false", "--output=jsonproto",
+                               "deps(" + LABEL + ")"], user=True, seconds=120)
+        self.fact("preload-operation", operation="configured-input-query", state="completed")
+        self.fact("preload-operation", operation="input-hash", state="started")
+        inventory = preload_files(graph, execution_root, self.report)
+        self.fact("preload-operation", operation="input-hash", state="completed")
+        self.fact("preloaded", **inventory,
                   image_id_sha256=hashed(self.image_id), image_sha256=hashed(image), settings_sha256=hashed(json.loads(values["settings"])))
         self.old_server = HeldProcess(int(self.text([self.bazel, "info", "server_pid"], user=True)))
+        self.fact("preload-operation", operation="bazel-shutdown", state="started")
         self.run([self.bazel, "shutdown"], user=True, seconds=30)
         require(not live(self.old_server.fd), "old-bazel-server-survived")
         self.old_server.close()
+        self.fact("preload-operation", operation="bazel-shutdown", state="completed")
         self.baselines = {}
         for mode in ("local", "bridge", "host"):
             for family in (4, 6):
@@ -999,10 +1227,15 @@ class Prototype:
     def execute(self):
         status = 2
         try:
+            self.report["phase"] = "preflight"
             self.preflight()
+            self.report["phase"] = "preload"
             self.preload()
+            self.report["phase"] = "namespace-creation"
             self.keep_namespace()
+            self.report["phase"] = "service-transition"
             self.transition()
+            self.report["phase"] = "native-command"
             status = self.run([self.bazel, *self.words], user=True, native=True, seconds=None)
             self.observe()
             self.network_state()
@@ -1011,6 +1244,13 @@ class Prototype:
             self.native_evidence()
             self.report["disposition"] = "native-completed-prototype-only" if status == 0 else "native-failed"
         except BaseException as error:
+            self.report["failure_state"] = {
+                "phase": self.report.get("phase", "unobserved"),
+                "preload_operations": {row["operation"]: row["state"] for row in self.events
+                                       if row["kind"] == "preload-operation"},
+                "services_transition_started": self.mutated,
+                "keeper_forked": self.keeper_pid is not None,
+                "private_bazel_start_attempted": self.bazel_private_started}
             self.report["failure_site"] = failure_site(error)
             with (self.directory / "failure").open("a") as private:
                 traceback.print_exc(file=private)

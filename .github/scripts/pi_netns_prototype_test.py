@@ -322,6 +322,240 @@ class PIDControls(unittest.TestCase):
         self.assertEqual(done.stdout, b"")
 
 
+class ConfiguredInputControls(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR") or os.environ.get("TMPDIR"))
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.graph = {
+            "artifacts": [], "pathFragments": [],
+            "targets": [{"id": 1, "label": protocol.LABEL, "ruleClassId": 1},
+                        {"id": 2, "label": protocol.LABEL + "_inner", "ruleClassId": 2}],
+            "ruleClasses": [{"id": 1, "name": "service_test"}, {"id": 2, "name": "sh_test"}],
+            "configuration": [{"id": 1, "mnemonic": "k8-fastbuild", "checksum": "target"},
+                              {"id": 2, "mnemonic": "k8-opt-exec", "checksum": "tool", "isTool": True}],
+            "actions": [
+                {"targetId": 1, "configurationId": 1, "mnemonic": "TestRunner", "inputDepSetIds": [1]},
+                {"targetId": 1, "configurationId": 1, "mnemonic": "Middleman",
+                 "inputDepSetIds": [4], "outputIds": [1]},
+                {"targetId": 1, "configurationId": 1, "mnemonic": "SymlinkTree",
+                 "inputDepSetIds": [5], "outputIds": [4], "primaryOutputId": 4},
+                {"targetId": 1, "configurationId": 1, "mnemonic": "SourceSymlinkManifest",
+                 "inputDepSetIds": [6], "outputIds": [10], "primaryOutputId": 10},
+                {"targetId": 2, "configurationId": 1, "mnemonic": "TestRunner", "inputDepSetIds": [7]},
+                {"targetId": 1, "configurationId": 2, "mnemonic": "TestRunner", "inputDepSetIds": [7]},
+                {"targetId": 2, "configurationId": 1, "mnemonic": "GoCompilePkg", "outputIds": [9]},
+                {"targetId": 2, "configurationId": 1, "mnemonic": "UnresolvedSymlink",
+                 "outputIds": [12], "unresolvedSymlinkTarget": "../absent-target"}],
+            "depSetOfFiles": [
+                {"id": 1, "transitiveDepSetIds": [2, 3], "directArtifactIds": [3]},
+                {"id": 2, "directArtifactIds": [1, 2]},
+                {"id": 3, "transitiveDepSetIds": [2], "directArtifactIds": [2]},
+                {"id": 4, "directArtifactIds": [4, 5, 6, 7, 8, 11, 12, 13]},
+                {"id": 5, "directArtifactIds": [10]},
+                {"id": 6, "directArtifactIds": [12]},
+                {"id": 7, "directArtifactIds": [9]}]}
+        for number, name, tree in (
+                (1, "virtual-with-no-filename-convention", False),
+                (2, "test-setup", False), (3, "xml-generator", False),
+                (4, "public-runfiles/MANIFEST", False), (5, "public-executable", False),
+                (6, "data/source", False), (7, "generated/tree", True),
+                (8, "generated/empty-tree", True), (9, "unused-transitive-output", False),
+                (10, "source-map", False), (11, "repo-map", False),
+                (12, "generated/link", False), (13, "overridden-not-a-spawn-input", False)):
+            parts, parent = name.split("/"), None
+            for part in parts:
+                fragment = {"id": len(self.graph["pathFragments"]) + 1, "label": part}
+                if parent is not None:
+                    fragment["parentId"] = parent
+                self.graph["pathFragments"].append(fragment)
+                parent = fragment["id"]
+            artifact = {"id": number, "pathFragmentId": parent}
+            if tree:
+                artifact["isTreeArtifact"] = True
+            self.graph["artifacts"].append(artifact)
+        for name, content in (("test-setup", b"setup"), ("xml-generator", b"xml"),
+                              ("public-executable", b"exe"), ("data/source", b"data"),
+                              ("generated/tree/deep/child", b"tree"), ("repo-map", b"repo")):
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+        (self.root / "generated/empty-tree").mkdir()
+        (self.root / "generated/link").symlink_to("../absent-target")
+        (self.root / "public-runfiles").mkdir()
+        self.manifest = self.root / "public-runfiles/MANIFEST"
+        self.manifest.write_text(
+            "_main/executable " + str(self.root / "public-executable") + "\n"
+            "_main/custom/data " + str(self.root / "data/source") + "\n"
+            "_main/tree " + str(self.root / "generated/tree") + "\n"
+            "_main/empty-tree " + str(self.root / "generated/empty-tree") + "\n"
+            "_main/empty-file \n"
+            "_main/link ../absent-target\n"
+            "_repo_mapping " + str(self.root / "repo-map") + "\n")
+        self.manifest.rename(self.root / "source-map")
+        self.manifest.symlink_to("../source-map")
+        self.graph["actions"][3]["fileContents"] = self.manifest.read_bytes().decode("latin-1")
+
+    def set_manifest(self, content):
+        self.manifest.write_bytes(content)
+        self.graph["actions"][3]["fileContents"] = content.decode("latin-1")
+
+    def collect(self):
+        self.report = {}
+        return supervisor.preload_files(self.graph, self.root, self.report)
+
+    def test_public_spawn_expands_shared_dag_and_virtual_middleman_not_unused_outputs(self):
+        result = self.collect()
+        self.assertEqual(result["actions"], 1)
+        self.assertEqual(result["files"], 6)
+        self.assertEqual(result["bytes"], 23)
+        self.assertEqual(result["empty_files"], 1)
+        self.assertEqual(result["symlinks"], 1)
+        self.assertEqual(result["runfiles_trees"], 1)
+        self.assertEqual(result["manifests"], 1)
+        self.assertFalse((self.root / "virtual-with-no-filename-convention").exists())
+        (self.root / "unused-transitive-output").write_bytes(b"unused compile bytes")
+        (self.root / "overridden-not-a-spawn-input").write_bytes(b"overridden runfile bytes")
+        self.assertEqual(self.collect(), result)
+        (self.root / "test-setup").write_bytes(b"changed direct runtime input")
+        self.assertNotEqual(self.collect()["declared_bytes_sha256"], result["declared_bytes_sha256"])
+
+    def test_tree_child_and_manifest_mapping_both_bind_the_input_digest(self):
+        before = self.collect()
+        (self.root / "generated/tree/deep/child").write_bytes(b"changed tree bytes")
+        after = self.collect()
+        self.assertNotEqual(before["declared_bytes_sha256"], after["declared_bytes_sha256"])
+        self.set_manifest(self.manifest.read_bytes().replace(b"_main/custom/data ", b"custom-root/data "))
+        moved = self.collect()
+        self.assertEqual(moved["files"], after["files"])
+        self.assertEqual(moved["bytes"], after["bytes"])
+        self.assertNotEqual(moved["declared_bytes_sha256"], after["declared_bytes_sha256"])
+
+    def test_manifest_escapes_keep_spaces_newlines_backslashes_and_nonascii_bytes(self):
+        source = self.root / "target with space\nand\\slash-\N{SNOWMAN}"
+        source.write_bytes(b"escaped")
+        target = str(source).replace("\\", "\\b").replace("\n", "\\n")
+        self.set_manifest(self.manifest.read_bytes() +
+                          (" _main/path\\swith\\nnewline\\band-slash " + target + "\n").encode())
+        result = self.collect()
+        self.assertEqual((result["files"], result["bytes"]), (7, 30))
+        source.unlink()
+        with self.assertRaises(FileNotFoundError) as raised:
+            self.collect()
+        self.assertEqual(raised.exception.filename, str(source))
+        self.assertNotIn(str(source), json.dumps(self.report))
+
+    def test_missing_declared_bytes_fail_without_reading_an_unused_transitive_output(self):
+        missing = self.root / "data/source"
+        missing.unlink()
+        with self.assertRaises(FileNotFoundError) as raised:
+            self.collect()
+        self.assertEqual(raised.exception.filename, str(missing))
+        self.assertEqual(self.report["failed_input"], {
+            "operation": "file-hash", "resource": "declared-test-input",
+            "path_sha256": hashlib.sha256(os.fsencode(missing)).hexdigest(), "errno": errno.ENOENT})
+        self.assertFalse((self.root / "unused-transitive-output").exists())
+        self.assertNotIn(str(missing), json.dumps(self.report))
+
+    def test_missing_manifest_is_a_failure_not_an_empty_runfiles_tree(self):
+        self.manifest.unlink()
+        with self.assertRaises(FileNotFoundError) as raised:
+            self.collect()
+        self.assertEqual(raised.exception.filename, str(self.manifest))
+        self.assertEqual(self.report["failed_input"]["resource"], "runfiles-manifest")
+
+    def test_ordinary_file_and_directory_links_hash_reachable_bytes(self):
+        path = self.root / "data/source"
+        path.unlink()
+        path.symlink_to("../public-executable")
+        (self.root / "generated/tree/alias").symlink_to("deep", target_is_directory=True)
+        result = self.collect()
+        self.assertEqual((result["files"], result["bytes"]), (7, 26))
+        path.unlink()
+        path.symlink_to("../not-materialized")
+        with self.assertRaises(FileNotFoundError):
+            self.collect()
+
+    def test_unresolved_symlink_hashes_link_text_without_inventing_target_bytes(self):
+        before = self.collect()
+        path = self.root / "generated/link"
+        self.assertFalse(path.exists())
+        path.unlink()
+        path.symlink_to("../different-absent-target")
+        with self.assertRaises(protocol.Unsupported):
+            self.collect()
+        self.graph["actions"][-1]["unresolvedSymlinkTarget"] = "../different-absent-target"
+        self.set_manifest(self.manifest.read_bytes().replace(b"../absent-target", b"../different-absent-target"))
+        after = self.collect()
+        self.assertNotEqual(before["declared_bytes_sha256"], after["declared_bytes_sha256"])
+        self.assertEqual(before["bytes"], after["bytes"])
+
+    def test_empty_direct_tree_is_kept_but_empty_runfiles_tree_has_no_file_input(self):
+        self.graph["depSetOfFiles"][0]["directArtifactIds"].append(8)
+        result = self.collect()
+        self.assertEqual(result["empty_directories"], 1)
+        self.assertEqual((result["files"], result["bytes"]), (6, 23))
+        (self.root / "generated/empty-tree").rmdir()
+        with self.assertRaises(FileNotFoundError):
+            self.collect()
+
+    def test_missing_producer_does_not_turn_a_virtual_input_into_an_empty_file(self):
+        self.graph["actions"].pop(1)
+        with self.assertRaises(FileNotFoundError):
+            self.collect()
+
+    def test_broken_reference_cycles_and_ambiguous_configuration_refuse(self):
+        variants = []
+        missing = copy.deepcopy(self.graph)
+        missing["depSetOfFiles"][1]["directArtifactIds"].append(999)
+        variants.append(missing)
+        cycle = copy.deepcopy(self.graph)
+        cycle["depSetOfFiles"][1]["transitiveDepSetIds"] = [1]
+        variants.append(cycle)
+        cycle = copy.deepcopy(self.graph)
+        cycle["pathFragments"][0]["parentId"] = cycle["pathFragments"][0]["id"]
+        variants.append(cycle)
+        configured = copy.deepcopy(self.graph)
+        configured["configuration"].append({"id": 3, "checksum": "other-target"})
+        configured["actions"].append(dict(configured["actions"][0], configurationId=3))
+        variants.append(configured)
+        for graph in variants:
+            with self.subTest(graph=graph), self.assertRaises(protocol.Unsupported):
+                supervisor.preload_files(graph, self.root, {})
+
+    def test_exact_checksum_selects_one_configuration_without_merging_its_inputs(self):
+        before = self.collect()
+        self.graph["configuration"].append({"id": 3, "checksum": "native-test"})
+        self.graph["actions"].append({
+            "targetId": 1, "configurationId": 3, "mnemonic": "TestRunner", "inputDepSetIds": [7]})
+        self.assertEqual(supervisor.preload_files(
+            self.graph, self.root, {}, configuration_checksum="target"), before)
+        with self.assertRaises(FileNotFoundError) as raised:
+            supervisor.preload_files(self.graph, self.root, {}, configuration_checksum="native-test")
+        self.assertEqual(raised.exception.filename, str(self.root / "unused-transitive-output"))
+        with self.assertRaises(protocol.Unsupported):
+            supervisor.preload_files(self.graph, self.root, {}, configuration_checksum="not-an-analyzed-configuration")
+
+    def test_matching_disk_manifests_cannot_replace_the_configured_declaration(self):
+        self.manifest.write_bytes(b"changed-mapping " + os.fsencode(self.root / "data/source") + b"\n")
+        with self.assertRaisesRegex(protocol.Unsupported, "changed-configured-runfiles-declaration"):
+            self.collect()
+
+    def test_malformed_mapping_never_becomes_an_empty_or_normalized_input(self):
+        for content in (b"missing-separator\n", b"../outside /unused\n", b"/absolute /unused\n",
+                        b" _main/bad\\xescape /unused\n", b"_main/empty \n_main/empty \n",
+                        b"_main/unterminated "):
+            with self.subTest(content=content):
+                self.set_manifest(content)
+                with self.assertRaises(protocol.Unsupported):
+                    self.collect()
+
+    def test_directory_cycle_is_refused_instead_of_omitting_input_bytes(self):
+        (self.root / "generated/tree/deep/back").symlink_to("..", target_is_directory=True)
+        with self.assertRaises(protocol.Unsupported):
+            self.collect()
+
+
 class LifecycleControls(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR") or os.environ.get("TMPDIR"))
@@ -349,7 +583,13 @@ class LifecycleControls(unittest.TestCase):
         p.snapshot = lambda: copy.deepcopy(p.before)
         p.system = lambda *args: self.calls.append(args)
         p.run = lambda argv, **kw: self.calls.append(tuple(argv))
-        p.fact = lambda kind, **kw: self.calls.append(kind)
+        p.events = []
+
+        def fact(kind, **fields):
+            self.calls.append(kind)
+            p.events.append({"kind": kind, **fields})
+
+        p.fact = fact
         p.save = lambda: None
         p.report = {}
 
@@ -490,7 +730,14 @@ class LifecycleControls(unittest.TestCase):
         p.root, p.env, p.words = p.directory, {"GITHUB_OUTPUT": "original-output"}, authority()[1]
         expected = {"images": {"judge": "source@sha256:" + "1" * 64}, "settings": {}}
         image = {"Id": "sha256:source", "Config": {"Env": ["PUBLIC=value"]}}
-        p.document = mock.Mock(side_effect=[expected, [image]])
+        graph = {"artifacts": [{"id": 1, "pathFragmentId": 1}],
+                 "pathFragments": [{"id": 1, "label": "private-" + resource}],
+                 "targets": [{"id": 1, "label": protocol.LABEL}],
+                 "configuration": [{"id": 1, "checksum": "target"}],
+                 "actions": [{"targetId": 1, "configurationId": 1, "mnemonic": "TestRunner",
+                              "inputDepSetIds": [1]}],
+                 "depSetOfFiles": [{"id": 1, "directArtifactIds": [1]}]}
+        p.document = mock.Mock(side_effect=[expected, [image], graph])
         p.images = lambda: {image["Id"]: "image-hash"}
         missing = p.directory / ("judge-inputs" if resource == "judge-inputs" else "private-" + resource)
         missing.write_bytes(b"owned")
@@ -505,7 +752,7 @@ class LifecycleControls(unittest.TestCase):
             return 0, b""
 
         p.run = run
-        p.text = mock.Mock(side_effect=[str(p.directory), missing.name])
+        p.text = mock.Mock(return_value=str(p.directory))
         return missing
 
     def test_missing_preload_bytes_reraise_original_with_hashed_input(self):
@@ -525,7 +772,7 @@ class LifecycleControls(unittest.TestCase):
         self.assertIs(raised.exception, seen[0])
         self.assertEqual(raised.exception.filename, str(missing))
         self.assertEqual(self.p.report["failed_input"], {
-            "operation": "file-hash", "resource": "declared-output",
+            "operation": "file-hash", "resource": "declared-test-input",
             "path_sha256": hashlib.sha256(os.fsencode(missing)).hexdigest(), "errno": errno.ENOENT})
         self.assertEqual(self.p.env["GITHUB_OUTPUT"], "original-output")
         self.assertNotIn("preloaded", self.calls)
@@ -548,9 +795,15 @@ class LifecycleControls(unittest.TestCase):
         self.assertEqual(report["failure_site"]["exception_class"], "FileNotFoundError")
         self.assertEqual(report["failure_site"]["errno"], errno.ENOENT)
         self.assertEqual([frame["function"] for frame in report["failure_site"]["frames"]],
-                         ["execute", "preload", "file_hash"])
+                         ["execute", "preload", "preload_files", "walk", "file_hash"])
         self.assertFalse(report["failure_site"]["frames_truncated"])
         self.assertEqual(report["failure_site"]["omitted_own_frames"], 0)
+        self.assertEqual(report["failure_state"], {
+            "phase": "preload",
+            "preload_operations": {"image-helper": "completed", "root-build": "completed",
+                                   "configured-input-query": "completed", "input-hash": "started"},
+            "services_transition_started": False, "keeper_forked": False,
+            "private_bazel_start_attempted": False})
         self.assertEqual(report["cleanup_failures"][0]["exception_class"], "Unsupported")
         self.assertIsNone(report["cleanup_failures"][0]["errno"])
         self.assertEqual([frame["function"] for frame in report["cleanup_failures"][0]["frames"]],
@@ -574,6 +827,8 @@ class LifecycleControls(unittest.TestCase):
         site = self.p.report["failure_site"]
         self.assertEqual((site["exception_class"], site["errno"]), ("FileNotFoundError", errno.ENOENT))
         self.assertEqual([frame["function"] for frame in site["frames"]], ["execute", "preload"])
+        self.assertEqual(self.p.report["failure_state"]["phase"], "preload")
+        self.assertEqual(self.p.report["failure_state"]["preload_operations"], {"image-helper": "started"})
         self.assertNotIn("failed_input", self.p.report)
         self.assertNotIn(str(missing), json.dumps(self.p.report))
         self.assertEqual(self.p.env["GITHUB_OUTPUT"], "original-output")
