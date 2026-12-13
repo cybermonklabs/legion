@@ -193,6 +193,10 @@ type shotCorpus struct {
 	// decision-card/useStatementExcerpts.ts): each by the address a decision's tie names it by
 	// (refs.BlockRef), sorted, as that batch names its set (referenceTargetsQuery).
 	statements []string
+	// specBlock is the id of the spec's first block, whose readiness the Inbox reads before it
+	// opens a decision block's question: the spec holds no decision block, and the route answers
+	// any block of a document.
+	specBlock string
 }
 
 // shotReadPaths is the path this test sends each route of the list at, in its corpus, with the
@@ -200,56 +204,57 @@ type shotCorpus struct {
 func shotReadPaths(c shotCorpus) map[string]string {
 	// The person page of the signed-in person, as the visual seed's person row opens it.
 	return map[string]string{
-		"/api/v1/agents":                              "/api/v1/agents",
-		"/api/v1/agents/{session_id}/messages":        "/api/v1/agents/planner/messages",
-		"/api/v1/artifacts/{id}":                      "/api/v1/artifacts/" + c.spec,
-		"/api/v1/artifacts/{id}/asks":                 "/api/v1/artifacts/" + c.runbook + "/asks",
-		"/api/v1/artifacts/{id}/blocks":               "/api/v1/artifacts/" + c.spec + "/blocks",
-		"/api/v1/artifacts/{id}/comments":             "/api/v1/artifacts/" + c.runbook + "/comments",
-		"/api/v1/artifacts/{id}/subscribers":          "/api/v1/artifacts/" + c.runbook + "/subscribers",
-		"/api/v1/artifacts/{id}/text":                 "/api/v1/artifacts/" + c.spec + "/text",
-		"/api/v1/asks/{id}":                           "/api/v1/asks/" + c.ask,
-		"/api/v1/broadcasts":                          "/api/v1/broadcasts",
-		"/api/v1/broadcasts/{id}":                     "/api/v1/broadcasts/" + c.broadcast,
-		"/api/v1/credential-grants":                   "/api/v1/credential-grants?approver=me",
-		"/api/v1/credential-requests":                 "/api/v1/credential-requests?approver=me",
-		"/api/v1/credentials/capabilities":            "/api/v1/credentials/capabilities",
-		"/api/v1/inbox":                               "/api/v1/inbox",
-		"/api/v1/issues":                              "/api/v1/issues",
-		"/api/v1/issues/{key}":                        "/api/v1/issues/" + c.issue,
-		"/api/v1/issues/{key}/artifacts":              "/api/v1/issues/" + c.issue + "/artifacts",
-		"/api/v1/issues/{key}/asks":                   "/api/v1/issues/" + c.issue + "/asks?thread=1",
-		"/api/v1/issues/{key}/comments":               "/api/v1/issues/" + c.issue + "/comments",
-		"/api/v1/issues/{key}/coverage":               "/api/v1/issues/" + c.issue + "/coverage",
-		"/api/v1/issues/{key}/decisions":              "/api/v1/issues/" + c.issue + "/decisions",
-		"/api/v1/issues/{key}/events":                 "/api/v1/issues/" + c.issue + "/events",
-		"/api/v1/issues/{key}/handoffs":               "/api/v1/issues/" + c.issue + "/handoffs",
-		"/api/v1/issues/{key}/map":                    "/api/v1/issues/" + c.issue + "/map",
-		"/api/v1/issues/{key}/references":             "/api/v1/issues/" + c.issue + "/references?versions=latest",
-		"/api/v1/issues/{key}/results":                "/api/v1/issues/" + c.issue + "/results",
-		"/api/v1/issues/{key}/subscribers":            "/api/v1/issues/" + c.issue + "/subscribers",
-		"/api/v1/issues/{key}/summary":                "/api/v1/issues/" + c.issue + "/summary",
-		"/api/v1/me/agent-tokens":                     "/api/v1/me/agent-tokens",
-		"/api/v1/me/agents/state":                     "/api/v1/me/agents/state",
-		"/api/v1/me/answers":                          "/api/v1/me/answers",
-		"/api/v1/me/documents/{id}/read":              "/api/v1/me/documents/" + c.spec + "/read",
-		"/api/v1/me/replies":                          "/api/v1/me/replies",
-		"/api/v1/me/state":                            "/api/v1/me/state",
-		"/api/v1/people/{login}/nodes":                "/api/v1/people/" + shotPerson + "/nodes?limit=50&offset=0",
-		"/api/v1/priorities":                          "/api/v1/priorities",
-		"/api/v1/priorities/{id}/history":             "/api/v1/priorities/" + c.priority + "/history",
-		"/api/v1/projects":                            "/api/v1/projects",
-		"/api/v1/projects/{key}/architecture-sources": "/api/v1/projects/" + c.project + "/architecture-sources",
-		"/api/v1/projects/{key}/artifacts":            "/api/v1/projects/" + c.project + "/artifacts",
-		"/api/v1/projects/{key}/artifacts/{slug}":     "/api/v1/projects/" + c.project + "/artifacts/" + c.runbookSlug,
-		"/api/v1/projects/{key}/legion/daemon":        "/api/v1/projects/" + c.project + "/legion/daemon",
-		"/api/v1/reference-targets":                   referenceTargetsOf(c.statements...),
-		"/api/v1/references":                          "/api/v1/references?to=dispatch://" + c.issue,
-		"/api/v1/settings/architecture-sources":       "/api/v1/settings/architecture-sources",
-		"/api/v1/settings/delivery":                   "/api/v1/settings/delivery",
-		"/api/v1/settings/project-default-assignees":  "/api/v1/settings/project-default-assignees",
-		"/api/v1/signins":                             "/api/v1/signins",
-		"/api/v1/whoami":                              "/api/v1/whoami",
+		"/api/v1/agents":                                     "/api/v1/agents",
+		"/api/v1/agents/{session_id}/messages":               "/api/v1/agents/planner/messages",
+		"/api/v1/artifacts/{id}":                             "/api/v1/artifacts/" + c.spec,
+		"/api/v1/artifacts/{id}/asks":                        "/api/v1/artifacts/" + c.runbook + "/asks",
+		"/api/v1/artifacts/{id}/blocks":                      "/api/v1/artifacts/" + c.spec + "/blocks",
+		"/api/v1/artifacts/{id}/comments":                    "/api/v1/artifacts/" + c.runbook + "/comments",
+		"/api/v1/artifacts/{id}/subscribers":                 "/api/v1/artifacts/" + c.runbook + "/subscribers",
+		"/api/v1/artifacts/{id}/text":                        "/api/v1/artifacts/" + c.spec + "/text",
+		"/api/v1/asks/{id}":                                  "/api/v1/asks/" + c.ask,
+		"/api/v1/broadcasts":                                 "/api/v1/broadcasts",
+		"/api/v1/broadcasts/{id}":                            "/api/v1/broadcasts/" + c.broadcast,
+		"/api/v1/credential-grants":                          "/api/v1/credential-grants?approver=me",
+		"/api/v1/credential-requests":                        "/api/v1/credential-requests?approver=me",
+		"/api/v1/credentials/capabilities":                   "/api/v1/credentials/capabilities",
+		"/api/v1/inbox":                                      "/api/v1/inbox",
+		"/api/v1/issues":                                     "/api/v1/issues",
+		"/api/v1/issues/{key}":                               "/api/v1/issues/" + c.issue,
+		"/api/v1/issues/{key}/artifacts":                     "/api/v1/issues/" + c.issue + "/artifacts",
+		"/api/v1/issues/{key}/asks":                          "/api/v1/issues/" + c.issue + "/asks?thread=1",
+		"/api/v1/issues/{key}/comments":                      "/api/v1/issues/" + c.issue + "/comments",
+		"/api/v1/issues/{key}/coverage":                      "/api/v1/issues/" + c.issue + "/coverage",
+		"/api/v1/issues/{key}/decisions":                     "/api/v1/issues/" + c.issue + "/decisions",
+		"/api/v1/issues/{key}/events":                        "/api/v1/issues/" + c.issue + "/events",
+		"/api/v1/issues/{key}/handoffs":                      "/api/v1/issues/" + c.issue + "/handoffs",
+		"/api/v1/issues/{key}/map":                           "/api/v1/issues/" + c.issue + "/map",
+		"/api/v1/issues/{key}/references":                    "/api/v1/issues/" + c.issue + "/references?versions=latest",
+		"/api/v1/issues/{key}/results":                       "/api/v1/issues/" + c.issue + "/results",
+		"/api/v1/issues/{key}/subscribers":                   "/api/v1/issues/" + c.issue + "/subscribers",
+		"/api/v1/issues/{key}/summary":                       "/api/v1/issues/" + c.issue + "/summary",
+		"/api/v1/me/agent-tokens":                            "/api/v1/me/agent-tokens",
+		"/api/v1/me/agents/state":                            "/api/v1/me/agents/state",
+		"/api/v1/me/answers":                                 "/api/v1/me/answers",
+		"/api/v1/me/documents/{id}/read":                     "/api/v1/me/documents/" + c.spec + "/read",
+		"/api/v1/me/replies":                                 "/api/v1/me/replies",
+		"/api/v1/me/state":                                   "/api/v1/me/state",
+		"/api/v1/people/{login}/nodes":                       "/api/v1/people/" + shotPerson + "/nodes?limit=50&offset=0",
+		"/api/v1/priorities":                                 "/api/v1/priorities",
+		"/api/v1/priorities/{id}/history":                    "/api/v1/priorities/" + c.priority + "/history",
+		"/api/v1/projects":                                   "/api/v1/projects",
+		"/api/v1/projects/{key}/architecture-sources":        "/api/v1/projects/" + c.project + "/architecture-sources",
+		"/api/v1/projects/{key}/artifacts":                   "/api/v1/projects/" + c.project + "/artifacts",
+		"/api/v1/projects/{key}/artifacts/{slug}":            "/api/v1/projects/" + c.project + "/artifacts/" + c.runbookSlug,
+		"/api/v1/projects/{key}/legion/daemon":               "/api/v1/projects/" + c.project + "/legion/daemon",
+		"/api/v1/reference-targets":                          referenceTargetsOf(c.statements...),
+		"/api/v1/references":                                 "/api/v1/references?to=dispatch://" + c.issue,
+		"/api/v1/settings/architecture-sources":              "/api/v1/settings/architecture-sources",
+		"/api/v1/settings/delivery":                          "/api/v1/settings/delivery",
+		"/api/v1/settings/project-default-assignees":         "/api/v1/settings/project-default-assignees",
+		"/api/v1/signins":                                    "/api/v1/signins",
+		"/api/v1/whoami":                                     "/api/v1/whoami",
+		"/api/v2/artifacts/{id}/blocks/{block_id}/readiness": readinessTarget(c.spec, c.specBlock),
 	}
 }
 
@@ -350,13 +355,15 @@ func buildShotCorpus(t *testing.T, handler http.Handler) shotCorpus {
 	if corpus.spec == "" {
 		t.Fatalf("%s holds no spec", full.key)
 	}
-	for _, block := range decodeBody[[]model.ArtifactBlock](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+corpus.spec+"/blocks", nil, "alice")) {
+	blocks := decodeBody[[]model.ArtifactBlock](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+corpus.spec+"/blocks", nil, "alice"))
+	for _, block := range blocks {
 		corpus.statements = append(corpus.statements, refs.BlockRef("dispatch://"+corpus.issue+"/spec", block.ID))
 	}
 	slices.Sort(corpus.statements)
 	if len(corpus.statements) < 2 {
 		t.Fatalf("%s's spec holds %d blocks, want two at least: a list of decision cards reads several statements in its one batch", corpus.issue, len(corpus.statements))
 	}
+	corpus.specBlock = blocks[0].ID
 	// Each address names a block that stands, so the batch the reads send is one a page sends.
 	named := dispatchRequest(t, handler, http.MethodGet, referenceTargetsOf(corpus.statements...), nil, "alice")
 	if named.Code != http.StatusOK {
