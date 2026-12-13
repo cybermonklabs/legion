@@ -1,0 +1,28 @@
+{
+  "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "held": {
+      "type": [
+        "null",
+        "boolean"
+      ]
+    },
+    "reason": {
+      "enum": [
+        "record_unsaved",
+        "behind_undecided"
+      ],
+      "type": "string"
+    }
+  },
+  "type": "object"
+}
