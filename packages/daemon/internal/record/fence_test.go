@@ -251,6 +251,15 @@ func TestAWriteOutsideTheHeldTreesRefuses(t *testing.T) {
 		{"none: the project's memory-guard-kill controller notice", &none, []string{controllerNoticeRow("TEST", MemoryGuardKillNotice)}, true},
 		{"none: the project's tick controller notice", &none, []string{controllerNoticeRow("TEST", TickNotice)}, false},
 		{"none: an issue's memory-guard-kill controller notice", &none, []string{controllerNoticeRow("B-1", MemoryGuardKillNotice)}, false},
+		// The pass is an insert's alone, of that one shape (INFRA-6726's architect,
+		// dispatch://INFRA-9065/comment/7942f69a-04c3-4723-ae43-64c0efc56337).
+		{"none: an update of the project's memory-guard-kill controller notice", &none, []string{controllerNoticeRow("TEST", MemoryGuardKillNotice),
+			`update outbox set attempts = 1 where kind = 'controller_notice' and issue = 'TEST'`}, false},
+		{"none: a delete of the project's memory-guard-kill controller notice", &none, []string{controllerNoticeRow("TEST", MemoryGuardKillNotice),
+			`delete from outbox where kind = 'controller_notice' and issue = 'TEST'`}, false},
+		{"none: a supervise row of the project", &none, []string{outboxRow("supervise", "TEST")}, false},
+		{"none: a row of another kind carrying a memory-guard-kill payload", &none, []string{`insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+			values ('supervise', 'TEST', '{"kind": "memory-guard-kill"}', 0, now(), '')`}, false},
 		{"nothing taken: a row of B", nil, []string{`update issues set title = 'b.' where key = 'B-1'`}, true},
 		{"nothing taken: an exclusive row", nil, []string{`insert into dispatch_issue_refills (project) values ('TEST')`}, true},
 	} {
