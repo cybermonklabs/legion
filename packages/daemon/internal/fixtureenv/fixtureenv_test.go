@@ -108,6 +108,7 @@ func TestGuardTakesOutWhatAPodSetsAndKeepsTheTestsInputs(t *testing.T) {
 	inputs := map[string]string{
 		"LEGION_TEST_PG_DSN": "postgres://test", "LEGION_E2E_REPO": "acme/widgets", "GITHUB_ACTIONS": "true",
 		"LEGION_GO_JOB_ARTIFACTS":    "/scratch/out/artifacts",
+		"LEGION_FALLBACK_CENSUS":     "/scratch/out/artifacts",
 		"LEGION_KEPT_BY_THE_PACKAGE": "1",
 	}
 	for name, value := range pod {
