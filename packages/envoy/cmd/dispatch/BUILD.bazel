@@ -361,6 +361,7 @@ go_test(
         "twobuild_staged_test.go",
         "twobuild_transition_test.go",
         "twobuild_typed_nodes_test.go",
+        "twobuild_writer_transition_test.go",
         "typed_document_test.go",
         "upload_base_test.go",
         "window_off_test.go",

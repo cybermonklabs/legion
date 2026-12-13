@@ -10,7 +10,9 @@ import {
   NO_ROUTE_MESSAGE_PREFIX,
   NO_ROUTE_RETRY_DELAYS_MS,
 } from "@legion/contracts";
+import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
+import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import type { BlockSchema, LiveClientFrame, LiveServerFrame } from "../web/src/api/types";
 import { schemaCreatable } from "../web/src/features/doc/schema-creatable";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
@@ -33,7 +35,7 @@ import {
 import { measureBrowserLoad } from "./browser-consumption";
 import { expectBuildlessPageRefused } from "./cross-build-live";
 import { seedDeliveryFixture } from "./delivery-seed";
-import { connectedDot, documentEditor, typeAtEnd } from "./editor";
+import { connectedDot, documentEditor, openSpec, placeCaretIn, typeAtEnd } from "./editor";
 import { expectTimeout } from "./expect-timeout";
 import { firstRolloutCommit, firstRolloutRefusal, type LiveFleet } from "./first-rollout";
 import {
@@ -1767,3 +1769,210 @@ test(`a comment edit (d): a save a page of ${builds.a} kept unsent is listed in 
     await context.close();
   }
 });
+
+// A reload of a document whose list item holds an empty first paragraph and then a paragraph of
+// words, at each crossing: a page reload loads the room's tree and never the stored Markdown, so
+// what the page's plugins do with that tree on load is shown only by a real page. The previous
+// build writes its document through a room update (its page deletes a task's words, as a person
+// does), and this tree writes its own through the API from the corpus's class item. A page of the
+// previous build opens the document this tree wrote, a page of this tree opens the one the
+// previous build wrote, and after the rollback (A stopped) a page of the previous build opens one
+// more that this tree wrote. Each page waits for its editor, reloads, and its editor's tree must
+// equal the authored tree; a fresh page of the same build then reads the room's tree, which must
+// equal it too. Every read is asserted in every pairing: the route packet predicts that the
+// editor's and the room's trees keep the item.
+// SLOW(>=2s): seven page loads across the two builds, a deletion that waits for the room, and a
+// stop and a start of A.
+test("a list item whose empty first paragraph stands before words keeps both paragraphs through a reload at each crossing", async ({
+  browser,
+}) => {
+  test.setTimeout(150_000);
+  const noEarlierBuild =
+    binaryB === undefined
+      ? "one build: Dispatch B runs this tree (DISPATCH_E2E_BINARY_B is unset), so no reload crosses between two builds"
+      : undefined;
+  if (noEarlierBuild !== undefined) console.log(noEarlierBuild);
+  test.skip(noEarlierBuild !== undefined, noEarlierBuild);
+  const firstRollout =
+    firstRolloutCommit !== undefined
+      ? "the first-rollout build is no release this change rolls beside; the reload row runs beside the previous release"
+      : undefined;
+  if (firstRollout !== undefined) console.log(firstRollout);
+  test.skip(firstRollout !== undefined, firstRollout);
+  test.info().annotations.push({
+    description:
+      buildB !== undefined &&
+      existsSync(resolve(buildB, "pmdoc/testdata/corpus/task-words-then-a-paragraph.md"))
+        ? "the previous build carries the change: its corpus holds task-words-then-a-paragraph.md"
+        : "the previous build lacks the change: its corpus holds no task-words-then-a-paragraph.md",
+    type: "previous build",
+  });
+
+  const onA = { process: "a" } as const;
+  const onB = { process: "b" } as const;
+  await createProject({ key: "WT", name: "Writer transition" }, onB);
+  const deleted = await createIssue(
+    {
+      project: "WT",
+      spec: fixture("task-words-then-a-paragraph").markdown,
+      title: "Deleted on the previous build",
+    },
+    onB
+  );
+  const throughB = await splitContext(browser, "b", "b");
+  try {
+    const page = await throughB.newPage();
+    await openSpec(page, deleted.key, "Gone");
+    const editor = documentEditor(page);
+    await placeCaretIn(editor, "before", "Gone");
+    await page.keyboard.press("Shift+End");
+    await page.keyboard.press("Backspace");
+    await expect
+      .poll(() => editorTree(editor), `the deletion on ${builds.b}'s page`)
+      .toEqual(deletedOnThePreviousBuild);
+  } finally {
+    await throughB.close();
+  }
+  await expectRoom(browser, "b", deleted.key, deletedOnThePreviousBuild);
+  const written = await createIssue(
+    {
+      project: "WT",
+      spec: fixture("empty-first-paragraph-item").markdown,
+      title: "Written by this tree",
+    },
+    onA
+  );
+  const writtenBeforeTheRollback = await createIssue(
+    {
+      project: "WT",
+      spec: fixture("empty-first-paragraph-item").markdown,
+      title: "Written before the rollback",
+    },
+    onA
+  );
+
+  await expectReloaded(browser, "b", written.key, writtenThroughTheAPI);
+  await expectRoom(browser, "b", written.key, writtenThroughTheAPI);
+  await expectReloaded(browser, "a", deleted.key, deletedOnThePreviousBuild);
+  await expectRoom(browser, "a", deleted.key, deletedOnThePreviousBuild);
+  let stopped = false;
+  try {
+    stopped = true;
+    await stopProcess("a");
+    await expectReloaded(browser, "b", writtenBeforeTheRollback.key, writtenThroughTheAPI);
+    await expectRoom(browser, "b", writtenBeforeTheRollback.key, writtenThroughTheAPI);
+  } finally {
+    if (stopped) await startProcess("a");
+  }
+});
+
+/** The authored tree of the class item the previous build's page leaves: the task whose words it
+ *  deleted keeps its box and its spread in the room, with its empty first paragraph and `After`. */
+const deletedOnThePreviousBuild: DocumentJSON = {
+  content: [
+    {
+      attrs: { spread: false },
+      content: [
+        {
+          attrs: { checked: false, label: "•", listType: "bullet", spread: true },
+          content: [
+            { attrs: {}, type: "paragraph" },
+            { attrs: {}, content: [{ text: "After", type: "text" }], type: "paragraph" },
+          ],
+          type: "list_item",
+        },
+      ],
+      type: "bullet_list",
+    },
+  ],
+  type: "doc",
+};
+
+/** The authored tree of the corpus's class item as this tree writes it through the API: its
+ *  Markdown reads back spread, since a blank line stands between the item's paragraphs. */
+const writtenThroughTheAPI: DocumentJSON = {
+  content: [
+    { attrs: {}, content: [{ text: "Text.", type: "text" }], type: "paragraph" },
+    {
+      attrs: { spread: false },
+      content: [
+        {
+          attrs: { checked: null, label: "•", listType: "bullet", spread: true },
+          content: [
+            { attrs: {}, type: "paragraph" },
+            { attrs: {}, content: [{ text: "After", type: "text" }], type: "paragraph" },
+          ],
+          type: "list_item",
+        },
+      ],
+      type: "bullet_list",
+    },
+  ],
+  type: "doc",
+};
+
+/** The document `editor` holds, as `ProseMirrorNode.toJSON()` writes it, with no block id: the
+ *  root element ProseMirror draws into keeps its description of the document it draws
+ *  (`pmViewDesc`). */
+function editorTree(editor: Locator): Promise<DocumentJSON> {
+  return editor.evaluate((root) => {
+    const drawn = (root as Element & { pmViewDesc?: { node?: { toJSON(): DocumentJSON } } })
+      .pmViewDesc?.node;
+    if (drawn === undefined) throw new Error("the editor's root draws no ProseMirror document");
+    const withoutIds = (node: DocumentJSON): DocumentJSON => {
+      const { attrs, content, ...rest } = node;
+      const kept =
+        attrs === undefined
+          ? undefined
+          : Object.fromEntries(Object.entries(attrs).filter(([name]) => name !== "blockId"));
+      return {
+        ...rest,
+        ...(kept === undefined ? {} : { attrs: kept }),
+        ...(content === undefined ? {} : { content: content.map(withoutIds) }),
+      };
+    };
+    return withoutIds(drawn.toJSON());
+  });
+}
+
+/** Opens issue `key`'s spec on a page and API of `build`, reloads it, and requires its editor to
+ *  draw `want`. */
+async function expectReloaded(
+  browser: Browser,
+  build: DispatchProcess,
+  key: string,
+  want: DocumentJSON
+): Promise<void> {
+  const context = await splitContext(browser, build, build);
+  try {
+    const page = await context.newPage();
+    await openSpec(page, key, "After");
+    await page.reload();
+    await expect(documentEditor(page)).toContainText("After");
+    await expect(connectedDot(page)).toHaveText("connected");
+    await expect
+      .poll(() => editorTree(documentEditor(page)), `${builds[build]}'s page reloaded over ${key}`)
+      .toEqual(want);
+  } finally {
+    await context.close();
+  }
+}
+
+/** The room's tree of issue `key`'s spec, as a fresh page of `build` loads it, must be `want`. */
+async function expectRoom(
+  browser: Browser,
+  build: DispatchProcess,
+  key: string,
+  want: DocumentJSON
+): Promise<void> {
+  const context = await splitContext(browser, build, build);
+  try {
+    const page = await context.newPage();
+    await openSpec(page, key, "After");
+    await expect
+      .poll(() => editorTree(documentEditor(page)), `the room of ${key} on ${builds[build]}`)
+      .toEqual(want);
+  } finally {
+    await context.close();
+  }
+}
