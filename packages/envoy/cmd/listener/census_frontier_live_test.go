@@ -95,7 +95,9 @@ type killedStart struct {
 // so that they come in one batch, and holds it at census-before-commit; rest more messages are
 // stored, which complete the set H; A is killed there. B then gains the pin and makes its start
 // commit, which awaits X, at F the durable's delivered sequence, and is killed at
-// census-after-start, before it counts anything.
+// census-after-start, before it counts anything. It returns once the server pins no client: the
+// next listener's first fetch then gets the pin for its whole wait, where a fetch that waited
+// while B's pin lapsed would get it only for what was left of its wait, and part of its batch.
 func killedHolders(t *testing.T, uri, name string, rest int) killedStart {
 	t.Helper()
 	a := startCensusListener(t, uri, name+"-a")
@@ -134,6 +136,10 @@ func killedHolders(t *testing.T, uri, name string, rest int) killedStart {
 		t.Fatalf("the second listener counted %d team messages before its first count", got)
 	}
 	b.Killed(t)
+	testwait.Until(t, "the killed second listener's pin to lapse", func() (string, bool) {
+		pinned := wire.info(t).PinnedClientID
+		return pinned, pinned == ""
+	})
 	return killedStart{wire: wire, first: name + "-a", set: set, batch: batch, counted: counted, record: record}
 }
 
