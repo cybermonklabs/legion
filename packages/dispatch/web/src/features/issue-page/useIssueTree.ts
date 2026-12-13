@@ -1,4 +1,10 @@
-import { hashKey, queryOptions, useQueries, useQuery } from "@tanstack/react-query";
+import {
+  hashKey,
+  queryOptions,
+  replaceEqualDeep,
+  useQueries,
+  useQuery,
+} from "@tanstack/react-query";
 import { useMemo, useRef } from "react";
 
 import { api } from "../../api/client";
@@ -235,6 +241,130 @@ function useLastAnswered(refs: readonly string[], answered: boolean): readonly s
   return last.current;
 }
 
+/** Whether `one` and `other` hold the very same items in the same order. */
+function sameItems<T>(one: readonly T[] | undefined, other: readonly T[] | undefined): boolean {
+  return (
+    one === other ||
+    (one !== undefined &&
+      other !== undefined &&
+      one.length === other.length &&
+      one.every((item, at) => item === other[at]))
+  );
+}
+
+/** Whether `one` and `other` read the same documents' very same blocks, in the same order. */
+function sameDocuments(
+  one: readonly DocumentBlocks[] | undefined,
+  other: readonly DocumentBlocks[] | undefined
+): boolean {
+  return (
+    one === other ||
+    (one !== undefined &&
+      other !== undefined &&
+      one.length === other.length &&
+      one.every(
+        (document, at) =>
+          document.artifactId === other[at]?.artifactId &&
+          sameItems(document.blocks, other[at]?.blocks)
+      ))
+  );
+}
+
+/** Whether `one` and `other` hold the very same answers of the reads the tree is built from. */
+function sameReads(one: IssueTreeReads, other: IssueTreeReads): boolean {
+  return (
+    one.asks === other.asks &&
+    one.comments === other.comments &&
+    one.coverage === other.coverage &&
+    one.decisions === other.decisions &&
+    one.issue === other.issue &&
+    one.messages === other.messages &&
+    one.results === other.results &&
+    one.viewer === other.viewer &&
+    sameItems(one.targets, other.targets) &&
+    sameDocuments(one.documents, other.documents)
+  );
+}
+
+/**
+ * `derive` made once for every caller that gives it the same input (`same`), until another input
+ * comes. Every slot of the page that draws from the tree calls the outline's reads itself
+ * (`outline-reads.ts`) - the body, the Contents list, the view row, the foot, Details - and an
+ * answer is told to all of them in one task, where each built the whole tree, named it and
+ * listed what it cites again from the same answers.
+ */
+function sharedLast<I, R>(derive: (input: I) => R, same: (one: I, other: I) => boolean) {
+  let last: { readonly input: I; readonly result: R } | undefined;
+  return (input: I): R => {
+    if (last !== undefined && same(last.input, input)) return last.result;
+    const result = derive(input);
+    last = { input, result };
+    return result;
+  };
+}
+
+/** One build of each of the tree's three kinds for every caller of the outline's reads: before
+ *  the names, with the batched read's names, and with the one more read's too (`useIssueTree`). */
+const unnamedTree = sharedLast(buildIssueTree, sameReads);
+const firstNamedTree = sharedLast(buildIssueTree, sameReads);
+const namedTree = sharedLast(buildIssueTree, sameReads);
+const sharedNaming = sharedLast(targetNaming, sameReads);
+
+/** Whether two lists of what a tree and the asks cite were asked of the very same tree and asks. */
+const sameCited = (
+  one: { readonly asks?: readonly TreeAsk[]; readonly root: TreeNode },
+  other: { readonly asks?: readonly TreeAsk[]; readonly root: TreeNode }
+) => one.root === other.root && one.asks === other.asks;
+
+/** What a tree and the asks cite (`treeReferences`), listed once for every caller, for each of
+ *  the two trees the page lists it of: before the names, and with the batched read's names. */
+const unnamedReferences = sharedLast(
+  ({ asks, root }: { readonly asks?: readonly TreeAsk[]; readonly root: TreeNode }) =>
+    treeReferences(root, asks),
+  sameCited
+);
+const firstNamedReferences = sharedLast(
+  ({ asks, root }: { readonly asks?: readonly TreeAsk[]; readonly root: TreeNode }) =>
+    treeReferences(root, asks),
+  sameCited
+);
+
+/** The one value every caller publishes for the same naming and the same addresses asked. */
+const sharedPublished = sharedLast(
+  ({
+    extra,
+    naming,
+    refs,
+  }: {
+    readonly extra: readonly string[];
+    readonly naming: Omit<PublishedReferences, "asked">;
+    readonly refs: readonly string[];
+  }): PublishedReferences => ({ ...naming, asked: new Set([...refs, ...extra]) }),
+  (one, other) =>
+    one.naming === other.naming && one.refs === other.refs && sameItems(one.extra, other.extra)
+);
+
+/** The tree each tree a caller held is kept as for the build given after it (`keptTree`), by the
+ *  tree it held. */
+const keptTrees = new WeakMap<TreeNode, { readonly built: TreeNode; readonly kept: TreeNode }>();
+
+/**
+ * `built`, with every part that holds what the same part of `held` holds taken from `held`, and
+ * `held` itself where the two hold the same throughout (`replaceEqualDeep`): what draws from the
+ * tree - the Contents list, the view row, the foot, Details, the rows - draws again only what
+ * changed. An answer that changes no node's words, as the names read's answer mostly is, leaves
+ * the tree the object it was. One keeping for every caller that held `held` and was given
+ * `built`.
+ */
+function keptTree(held: TreeNode | undefined, built: TreeNode): TreeNode {
+  if (held === undefined || held === built) return built;
+  const last = keptTrees.get(held);
+  if (last?.built === built) return last.kept;
+  const kept = replaceEqualDeep(held, built);
+  keptTrees.set(held, { built, kept });
+  return kept;
+}
+
 /** The issue's comments as the tree reads them (`listComments`), under the key the feed's rules
  *  refresh (`["comments", key]`); a view of the same read takes its key from here. */
 export const issueCommentsQuery = (key: string) =>
@@ -406,8 +536,11 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
     }),
     [documents.blocks, issue, own.data, viewer]
   );
-  const unnamed = useMemo(() => buildIssueTree(reads), [reads]);
-  const refs = useMemo(() => treeReferences(unnamed, own.data.asks), [unnamed, own.data.asks]);
+  const unnamed = useMemo(() => unnamedTree(reads), [reads]);
+  const refs = useMemo(
+    () => unnamedReferences({ asks: own.data.asks, root: unnamed }),
+    [unnamed, own.data.asks]
+  );
   // One request for every name, not one per read that landed. Each of these reads adds nodes to
   // the tree as it arrives, so asking while any is still out would ask for the addresses known
   // so far and ask again for the rest: measured on this pod, that cost the first load two reads
@@ -462,7 +595,7 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
     [firstAnswer]
   );
   const firstTree = useMemo(
-    () => (first === undefined ? unnamed : buildIssueTree({ ...reads, targets: first })),
+    () => (first === undefined ? unnamed : firstNamedTree({ ...reads, targets: first })),
     [first, reads, unnamed]
   );
   // What the named tree's words cite that the first read was not given: a typed block's words
@@ -486,7 +619,7 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
     const asked = new Set(askedFor);
     const held = new Set(refs);
     const before = new Set(kept.current);
-    return treeReferences(firstTree).filter(
+    return firstNamedReferences({ root: firstTree }).filter(
       (reference) => !asked.has(reference) && (!held.has(reference) || before.has(reference))
     );
   }, [askedFor, first, firstTree, refs]);
@@ -585,25 +718,25 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
     () =>
       named === undefined
         ? NO_TARGET_NAMING
-        : targetNaming({ documents: documents.blocks, issue, targets: named }),
+        : sharedNaming({ documents: documents.blocks, issue, targets: named }),
     [documents.blocks, issue, named]
   );
   // The tree is read anew whenever any of its reads answers, and so is each set of references
   // published from it; the store hands readers the set it already holds where a new one holds
   // the same references (`refs/reference-names.tsx`'s `merged`), so such a set draws nothing
   // again.
-  const published = useMemo<PublishedReferences>(
-    () => ({ ...naming, asked: new Set([...refs, ...extra]) }),
-    [extra, naming, refs]
-  );
+  const published = useMemo(() => sharedPublished({ extra, naming, refs }), [extra, naming, refs]);
   usePublishReferenceNames(published);
-  const root = useMemo(
+  const built = useMemo(
     () =>
-      named === undefined || named === first
-        ? firstTree
-        : buildIssueTree({ ...reads, targets: named }),
+      named === undefined || named === first ? firstTree : namedTree({ ...reads, targets: named }),
     [first, firstTree, named, reads]
   );
+  // The tree this caller drew last, which the next build keeps what it holds of (`keptTree`):
+  // written during render, as `useLastAnswer`'s ref is, with the tree of that render.
+  const lastRoot = useRef<TreeNode | undefined>(undefined);
+  const root = useMemo(() => keptTree(lastRoot.current, built), [built]);
+  lastRoot.current = root;
   const conversation = useMemo(
     (): IssueTreeView["reads"] => ({
       asks: own.data.asks,

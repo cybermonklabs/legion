@@ -15,6 +15,8 @@ body: |-
   are drawn in the act's task until 50 ms after the act's render; the rest wait in the queue's
   slices, ahead of rows no act needs. A row whose newer state still waits shows its last drawn
   state, and its fold control and the Right and Left keys act on the fold it shows.
+  A fold leaves the focus where it was, so the rows it brings are drawn nearest the row the
+  reader is at, which the page keeps in place, rather than nearest the branch.
   The acknowledgment stands after the rows drawn so far, so it covers no row, and showing or
   removing it does not move rows. Its text follows that space by a transform rather than by
   changing its layout position while rows arrive. On the new issue page, the end-of-outline
@@ -50,6 +52,11 @@ body: |-
   scroll input that arrived before it. Corrections answer only movement the browser's own
   anchoring left behind, and the reader's own scrolling takes priority from its input rather
   than waiting for its first scroll.
+
+  Every part of the new issue page that draws from the outline's tree shares one build of it for
+  each answer, and an answer that changes no node keeps the tree as it was, so the names read's
+  answer draws again only what shows a changed name. The names store names a cited post in the
+  render that takes the page's names, in one pass rather than in a pass of its own.
 time: 2026-12-09T09:32:54Z
 custom:
     Issue: pr8625

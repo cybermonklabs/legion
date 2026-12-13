@@ -522,6 +522,26 @@ interface Named {
   readonly pointer: string | undefined;
 }
 
+/** Whether the store names `reference` by its post's citation alone (`citedPostName`), which
+ *  reads no projection of its words: every post but an ask, which a `#id` reads by its question,
+ *  and but a block of a post, which a chip names by its line (`chipLineReading`). The store
+ *  names such a post in the render that takes the page's value, where a projection's own report
+ *  named it a render later, and every reader of the store drew once more for it. */
+function namedByCitation(
+  route: DispatchReferenceRoute,
+  reference: string,
+  reading: ReferenceNameReading
+): boolean {
+  return (
+    citesPost(route) &&
+    referenceTargetKind(route) !== "ask" &&
+    chipLineReading(reference, reading) === undefined
+  );
+}
+
+/** A reference no projection has named. */
+const NOT_NAMED: Named = { line: undefined, name: undefined, pointer: undefined };
+
 /** How one projection tells the store what its reading projected to, and `undefined` while
  *  nothing of it has answered and as it leaves. */
 type NameReport = (reference: string, named: Named | undefined) => void;
@@ -571,14 +591,39 @@ function NameProjection({
   return null;
 }
 
-/** The names the projections reported, the references whose reading projected to no words, the
- *  line a chip names each block and each whole document by, and the name a `#id` reads each ask
- *  by. */
+/** The names the projections reported and the posts' citations (`namedByCitation`), the
+ *  references whose reading projected to no words, the line a chip names each block and each
+ *  whole document by, and the name a `#id` reads each ask by. */
 interface Projected {
   readonly blank: ReadonlySet<string>;
   readonly lines: ReadonlyMap<string, string>;
   readonly names: ReadonlyMap<string, string>;
   readonly pointers: ReadonlyMap<string, string>;
+}
+
+/** Nothing projected: what the store holds before any reading is projected. */
+const NOTHING_PROJECTED: Projected = {
+  blank: NO_REFERENCES,
+  lines: NO_NAMES,
+  names: NO_NAMES,
+  pointers: NO_NAMES,
+};
+
+/** `kept` where `next` holds the same entries, so a reader is handed the map it already holds. */
+function keptEntries(
+  next: ReadonlyMap<string, string>,
+  kept: ReadonlyMap<string, string>
+): ReadonlyMap<string, string> {
+  if (next.size === 0) return NO_NAMES;
+  const same =
+    next.size === kept.size && [...next].every(([key, entry]) => kept.get(key) === entry);
+  return same ? kept : next;
+}
+
+/** `kept` where `next` holds the same references, so a reader is handed the set it holds. */
+function keptReferences(next: ReadonlySet<string>, kept: ReadonlySet<string>): ReadonlySet<string> {
+  if (next.size === 0) return NO_REFERENCES;
+  return next.size === kept.size && holdsEvery(kept, next) ? kept : next;
 }
 
 export function ReferenceNamesProvider({ children }: { children: ReactNode }): ReactNode {
@@ -598,26 +643,48 @@ export function ReferenceNamesProvider({ children }: { children: ReactNode }): R
     else all.set(reference, named);
     setVersion((count) => count + 1);
   }, []);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `version` counts each change of the map the ref holds.
+  const { ambiguous, asked, deleted, edited, gone, readings, statuses, unnamed } = value;
+  // What was handed to readers last, kept where a publisher publishes the same posts again in
+  // new objects: a post's name is read here from each new reading, where a projection reported
+  // only a name that changed.
+  const lastProjected = useRef(NOTHING_PROJECTED);
   const projected = useMemo<Projected>(() => {
     const names = new Map<string, string>();
     const lines = new Map<string, string>();
     const pointers = new Map<string, string>();
     const blank = new Set<string>();
-    for (const [reference, { line, name, pointer }] of reported.current) {
+    for (const [reference, reading] of readings) {
+      const route = parseNodeReference(reference);
+      const { line, name, pointer } =
+        route !== undefined && namedByCitation(route, reference, reading)
+          ? {
+              line: undefined,
+              name: citedPostName(route, reading.cited, NAMES_TEXT, {
+                deleted: deleted.get(reference),
+              }),
+              pointer: undefined,
+            }
+          : (reported.current.get(reference) ?? NOT_NAMED);
       if (name === "") blank.add(reference);
       else if (name !== undefined) names.set(reference, name);
       if (line !== undefined && line !== "") lines.set(reference, line);
       if (pointer !== undefined && pointer !== "") pointers.set(reference, pointer);
     }
-    return {
-      blank: blank.size === 0 ? NO_REFERENCES : blank,
-      lines: lines.size === 0 ? NO_NAMES : lines,
-      names: names.size === 0 ? NO_NAMES : names,
-      pointers: pointers.size === 0 ? NO_NAMES : pointers,
+    const last = lastProjected.current;
+    const next = {
+      blank: keptReferences(blank, last.blank),
+      lines: keptEntries(lines, last.lines),
+      names: keptEntries(names, last.names),
+      pointers: keptEntries(pointers, last.pointers),
     };
-  }, [version]);
-  const { ambiguous, asked, deleted, edited, gone, readings, statuses, unnamed } = value;
+    const same =
+      next.blank === last.blank &&
+      next.lines === last.lines &&
+      next.names === last.names &&
+      next.pointers === last.pointers;
+    return same ? last : next;
+  }, [deleted, readings, version]);
+  lastProjected.current = projected;
   const known = useMemo<KnownReferences>(
     () => ({
       ambiguous,
@@ -635,18 +702,24 @@ export function ReferenceNamesProvider({ children }: { children: ReactNode }): R
     [ambiguous, asked, cited, deleted, edited, gone, projected, statuses, unnamed]
   );
   // Drawn again only where the readings, or the deletes a post's citation ends on, do, so a
-  // publisher that publishes the same readings again projects none of them again.
+  // publisher that publishes the same readings again projects none of them again. A post named
+  // by its citation alone needs no projection (`namedByCitation`).
   const projections = useMemo(
     () =>
-      [...readings].map(([reference, reading]) => (
-        <NameProjection
-          deletion={deleted.get(reference)}
-          key={reference}
-          onName={onName}
-          reading={reading}
-          reference={reference}
-        />
-      )),
+      [...readings]
+        .filter(([reference, reading]) => {
+          const route = parseNodeReference(reference);
+          return route === undefined || !namedByCitation(route, reference, reading);
+        })
+        .map(([reference, reading]) => (
+          <NameProjection
+            deletion={deleted.get(reference)}
+            key={reference}
+            onName={onName}
+            reading={reading}
+            reference={reference}
+          />
+        )),
     [deleted, onName, readings]
   );
   return (
