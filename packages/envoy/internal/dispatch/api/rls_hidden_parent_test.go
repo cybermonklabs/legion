@@ -2453,15 +2453,19 @@ const (
 )
 
 // agentAskActs are the acts on a block ask that the shared token's rows make, each of an ask of its
-// own, whose block id is "ask-" and the act.
+// own, whose block id is agentAskBlockID's.
 var agentAskActs = []string{"reword", "retract", "resolve"}
 
 // agentAskQuestion is the question of the block ask act is made on.
 func agentAskQuestion(act string) string { return "Does the agent " + act + " this?" }
 
-// agentAskBlock is the `:::ask` block of the ask act is made on.
-func agentAskBlock(act string) string {
-	return ":::ask{#ask-" + act + " urgency=\"high\" multiple=\"false\"}\n" + agentAskQuestion(act) + "\n\n- Yes: Go ahead\n- No: Hold it\n:::\n"
+// agentAskBlockID is the block id of the ask act is made on in side's spec. It names the side
+// because alice's inbox, which awaitIndexedAskBlock reads, holds both sides' asks.
+func agentAskBlockID(side, act string) string { return "ask-" + side + "-" + act }
+
+// agentAskBlock is the `:::ask` block of the ask act is made on in side's spec.
+func agentAskBlock(side, act string) string {
+	return ":::ask{#" + agentAskBlockID(side, act) + " urgency=\"high\" multiple=\"false\"}\n" + agentAskQuestion(act) + "\n\n- Yes: Go ahead\n- No: Hold it\n:::\n"
 }
 
 // agentSubscriber is the session the listener holds as a subscriber of side's owner, "work" for
@@ -2521,14 +2525,14 @@ func (w *agentWorld) seed(t *testing.T) {
 		awaitSettled(t, w.database, work.PrimaryArtifactID)
 		blocks := make([]string, 0, len(agentAskActs))
 		for _, act := range agentAskActs {
-			blocks = append(blocks, agentAskBlock(act))
+			blocks = append(blocks, agentAskBlock(side, act))
 		}
 		requireTaken(t, "the session's ask blocks in "+work.Key+"'s spec", w.write(t, http.MethodPost, "/api/v1/artifacts/"+work.PrimaryArtifactID+"/edits", map[string]any{
 			"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": strings.Join(blocks, "\n")}},
 		}), http.StatusOK)
 		for _, act := range agentAskActs {
-			awaitIndexedAskBlock(t, w.handler, work.PrimaryArtifactID, "ask-"+act, agentAskQuestion(act))
-			w.ids[side+" ask-"+act] = blockAskID(t, w.handler, work.Key, "ask-"+act)
+			awaitIndexedAskBlock(t, w.handler, work.PrimaryArtifactID, agentAskBlockID(side, act), agentAskQuestion(act))
+			w.ids[side+" ask-"+act] = blockAskID(t, w.handler, work.Key, agentAskBlockID(side, act))
 		}
 		awaitSettled(t, w.database, work.PrimaryArtifactID)
 		w.ids[side+" suggestion"] = w.comment(t, work.Key, map[string]any{
