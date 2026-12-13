@@ -1,0 +1,211 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestFailedInputsRequiresTheOrdinaryRunsStatus(t *testing.T) {
+	for _, tc := range []struct{name, value string}{ {"missing", ""}, {"not a number", "broken\n"}, {"different exit", "0\n"} } {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newWriterFixture(t, "failure", "//:fail_test\n")
+			path := filepath.Join(f.leg, "ordinary", "status")
+			if tc.value == "" { if err := os.Remove(path); err != nil { t.Fatal(err) } } else { fixtureWrite(t, path, []byte(tc.value)) }
+			got := f.requireRun(t)
+			if got.Complete || !strings.Contains(strings.ToLower(got.Reason), "status") || len(got.Targets) != 1 || got.Targets[0].Label != "//:fail_test" { t.Fatalf("bad status: %+v", got) }
+		})
+	}
+}
+
+func TestFailedInputsKeepsANonZeroRunWithNoFailedTargetUnexplained(t *testing.T) {
+	f := newWriterFixture(t, "cold", "//:pass_test\n")
+	fixtureWrite(t, filepath.Join(f.leg, "ordinary", "status"), []byte("3\n"))
+	got := f.requireRun(t)
+	if got.Complete || len(got.Targets) != 0 || got.Reason == "" { t.Fatalf("unexplained nonzero run: %+v", got) }
+}
+
+func setCanonicalStatusCommand(t *testing.T, f writerFixture, command string) {
+	t.Helper()
+	path := filepath.Join(f.leg, "ordinary", "bep.json")
+	raw, err := os.ReadFile(path); if err != nil { t.Fatal(err) }
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	changed := false
+	for i, line := range lines {
+		var event map[string]any
+		if err := json.Unmarshal([]byte(line), &event); err != nil { t.Fatal(err) }
+		payload, ok := event["structuredCommandLine"].(map[string]any)
+		if !ok || payload["commandLineLabel"] != "canonical" { continue }
+		for _, section := range payload["sections"].([]any) {
+			s := section.(map[string]any)
+			if s["sectionLabel"] != "command options" { continue }
+			list := s["optionList"].(map[string]any)
+			var options []any
+			for _, value := range list["option"].([]any) { if value.(map[string]any)["optionName"] != "workspace_status_command" { options = append(options, value) } }
+			options = append(options, map[string]any{"optionName":"workspace_status_command", "optionValue":command, "combinedForm":"--workspace_status_command="+command})
+			list["option"] = options
+			changed = true
+		}
+		encoded, err := json.Marshal(event); if err != nil { t.Fatal(err) }; lines[i] = string(encoded)
+	}
+	if !changed { t.Fatal("capture has no canonical command options") }
+	fixtureWrite(t, path, []byte(strings.Join(lines, "\n")+"\n"))
+}
+
+func writerGraph(t *testing.T, f writerFixture, lines ...string) {
+	t.Helper()
+	path := filepath.Join(filepath.Dir(f.bazel), "graph.json")
+	fixtureWrite(t, path, []byte(strings.Join(lines, "\n")+"\n"))
+	fixtureWrite(t, f.bazel, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" >> '"+f.calls+"'\ncat '"+path+"'\n"))
+	if err := os.Chmod(f.bazel, 0755); err != nil { t.Fatal(err) }
+}
+
+func statusGraph(t *testing.T, f writerFixture) {
+	t.Helper()
+	writerGraph(t, f,
+		`{"type":"RULE","rule":{"name":"//:fail_test","ruleClass":"sh_test","location":"/ws/BUILD.bazel:1:1","ruleInput":["//:fail_test.sh"]}}`,
+		`{"type":"SOURCE_FILE","sourceFile":{"name":"//:fail_test.sh"}}`,
+		`{"type":"RULE","rule":{"name":"//:status.sh.inputs","ruleClass":"filegroup","location":"/ws/BUILD.bazel:2:1","ruleInput":["//:status.sh","//:helper.sh"]}}`,
+		`{"type":"SOURCE_FILE","sourceFile":{"name":"//:status.sh"}}`,
+		`{"type":"SOURCE_FILE","sourceFile":{"name":"//:helper.sh"}}`)
+}
+
+func TestFailedInputsReadsWorkspaceStatusCommandInputs(t *testing.T) {
+	f := newWriterFixture(t, "failure", "//:fail_test\n")
+	fixtureWrite(t, filepath.Join(f.root, "status.sh"), nil); fixtureWrite(t, filepath.Join(f.root, "helper.sh"), nil)
+	setCanonicalStatusCommand(t, f, "status.sh"); statusGraph(t, f)
+	got := f.requireRun(t)
+	target := requireFailure(t, got, "//:fail_test", "FAILED")
+	if !got.Complete || !slices.Equal(target.Inputs, []string{"BUILD.bazel", "fail_test.sh", "helper.sh", "status.sh"}) { t.Fatalf("status closure: %+v", got) }
+	calls, err := os.ReadFile(f.calls); if err != nil { t.Fatal(err) }; if !strings.Contains(string(calls), "//:status.sh.inputs") { t.Fatalf("query omitted status closure: %s", calls) }
+}
+
+func TestFailedInputsReadsCanonicalWorkspaceStatusCommand(t *testing.T) {
+	f := newWriterFixture(t, "failure", "//:fail_test\n")
+	fixtureWrite(t, filepath.Join(f.root, "status.sh"), nil); fixtureWrite(t, filepath.Join(f.root, "helper.sh"), nil)
+	setCanonicalStatusCommand(t, f, "status.sh"); statusGraph(t, f)
+	got := f.requireRun(t, "--query-flag=--lockfile_mode=error")
+	target := requireFailure(t, got, "//:fail_test", "FAILED")
+	if !got.Complete || !slices.Contains(target.Inputs, "helper.sh") || !slices.Contains(target.Inputs, "status.sh") { t.Fatalf("canonical command ignored: %+v", got) }
+}
+
+func TestFailedInputsRefusesUnmodelledStatusCommands(t *testing.T) {
+	for _, command := range []string{"status.sh", "bash status.sh"} {
+		t.Run(command, func(t *testing.T) {
+			f := newWriterFixture(t, "failure", "//:fail_test\n")
+			fixtureWrite(t, filepath.Join(f.root, "status.sh"), nil); setCanonicalStatusCommand(t, f, command)
+			got := f.requireRun(t)
+			if got.Complete || !strings.Contains(strings.ToLower(got.Reason), "status") || len(got.Targets) != 1 { t.Fatalf("unmodelled command %q: %+v", command, got) }
+		})
+	}
+}
+
+func repositoryGraph(t *testing.T, f writerFixture, dependency, name, file string, mapped bool) {
+	t.Helper()
+	inputs := `[]`
+	if dependency != "" { raw, err := json.Marshal([]string{"//:fail_test.sh", dependency}); if err != nil { t.Fatal(err) }; inputs = string(raw) } else { inputs = `["//:fail_test.sh"]` }
+	lines := []string{
+		`{"type":"RULE","rule":{"name":"//:fail_test","ruleClass":"sh_test","location":"/ws/BUILD.bazel:1:1","ruleInput":`+inputs+`}}`,
+		`{"type":"SOURCE_FILE","sourceFile":{"name":"//:fail_test.sh"}}`,
+		`{"type":"RULE","rule":{"name":"//:repository_inputs","ruleClass":"filegroup","location":"/ws/BUILD.bazel:2:1","ruleInput":["//:fixture_inputs"],"attribute":[{"name":"tags","stringListValue":["repository-inputs"]}]}}`,
+	}
+	if mapped {
+		tags := []string{"repository-inputs=" + name}
+		if name == "postgresql" { tags = append(tags, "repository-inputs=+_repo_rules6+postgresql") }
+		tagJSON, err := json.Marshal(tags); if err != nil { t.Fatal(err) }
+		lines = append(lines, `{"type":"RULE","rule":{"name":"//:fixture_inputs","ruleClass":"filegroup","location":"/ws/BUILD.bazel:3:1","ruleInput":[`+jsonString(file)+`],"attribute":[{"name":"tags","stringListValue":`+string(tagJSON)+`}]}}`, `{"type":"SOURCE_FILE","sourceFile":{"name":`+jsonString(file)+`}}`)
+	} else {
+		fixtureWrite(t, filepath.Join(f.root, "fixture.lock"), nil)
+		lines = append(lines, `{"type":"RULE","rule":{"name":"//:fixture_inputs","ruleClass":"filegroup","location":"/ws/BUILD.bazel:3:1","ruleInput":["//:fixture.lock"],"attribute":[{"name":"tags","stringListValue":["repository-inputs=unrelated"]}]}}`, `{"type":"SOURCE_FILE","sourceFile":{"name":"//:fixture.lock"}}`)
+	}
+	if dependency != "" { lines = append(lines, `{"type":"RULE","rule":{"name":`+jsonString(dependency)+`,"ruleClass":"filegroup"}}`) }
+	writerGraph(t, f, lines...)
+}
+
+func jsonString(s string) string { b, _ := json.Marshal(s); return string(b) }
+
+func TestFailedInputsScopesRepositoryLocksToReachedRepositories(t *testing.T) {
+	for _, dep := range []string{"", "@postgresql//:psql", "@@+_repo_rules6+postgresql//:psql"} {
+		t.Run(dep, func(t *testing.T) {
+			f := newWriterFixture(t, "failure", "//:fail_test\n")
+			fixtureWrite(t, filepath.Join(f.root, "bazel/deb/packages.lock.json"), nil)
+			repositoryGraph(t, f, dep, "postgresql", "//bazel/deb:packages.lock.json", true)
+			got := f.requireRun(t, "--also=//:repository_inputs")
+			target := requireFailure(t, got, "//:fail_test", "FAILED")
+			if !got.Complete || slices.Contains(target.Inputs, "bazel/deb/packages.lock.json") != (dep != "") { t.Fatalf("dependency %q: %+v", dep, got) }
+		})
+	}
+}
+
+func TestFailedInputsRefusesARepositoryRuleRepositoryNoCarrierMaps(t *testing.T) {
+	for _, tc := range []struct{dep, module, want string; complete bool}{
+		{"@@+_repo_rules7+unmapped//:x", "r = use_repo_rule(\"//:defs.bzl\", \"r\")\nr(name = \"unmapped\")", "+_repo_rules7+unmapped", false},
+		{"@bun_deps//:x", "r = use_repo_rule(\"//:defs.bzl\", \"r\")\nr(name = \"bun_deps\")", "bun_deps", false},
+		{"@@+_repo_rules+bun_deps//:x", "r = use_repo_rule(\"//:defs.bzl\", \"r\")\nr(name = \"bun_deps\")", "bun_deps", false},
+		{"@@rules_go+//go:def.bzl", "", "", true},
+	} {
+		t.Run(tc.dep, func(t *testing.T) {
+			f := newWriterFixture(t, "failure", "//:fail_test\n")
+			fixtureWrite(t, filepath.Join(f.root, "MODULE.bazel"), []byte(tc.module+"\n"))
+			repositoryGraph(t, f, tc.dep, "", "", false)
+			got := f.requireRun(t, "--also=//:repository_inputs")
+			requireFailure(t, got, "//:fail_test", "FAILED")
+			if got.Complete != tc.complete || (!tc.complete && !strings.Contains(got.Reason, tc.want)) { t.Fatalf("dependency %s: %+v", tc.dep, got) }
+		})
+	}
+}
+
+func overrideFixture(t *testing.T, mapped bool) writerFile {
+	t.Helper()
+	f := newWriterFixture(t, "failure", "//:fail_test\n")
+	fixtureWrite(t, filepath.Join(f.root, "MODULE.bazel"), []byte("go_deps = use_extension(\"@gazelle//:extensions.bzl\", \"go_deps\")\ngo_deps.module_override(path = \"github.com/pganalyze/pg_query_go/v6\", patches = [\"//patches:pg_query_go-parser-headers.patch\"])\n"))
+	fixtureWrite(t, filepath.Join(f.root, "patches", "pg_query_go-parser-headers.patch"), nil)
+	repositoryGraph(t, f, "@com_github_pganalyze_pg_query_go_v6//parser:parser", "com_github_pganalyze_pg_query_go_v6", "//patches:pg_query_go-parser-headers.patch", mapped)
+	return f.requireRun(t, "--also=//:repository_inputs")
+}
+
+func TestFailedInputsReadsAModuleOverridesPatch(t *testing.T) {
+	got := overrideFixture(t, true)
+	target := requireFailure(t, got, "//:fail_test", "FAILED")
+	if !got.Complete || !slices.Contains(target.Inputs, "patches/pg_query_go-parser-headers.patch") { t.Fatalf("override input: %+v", got) }
+}
+
+func TestFailedInputsRefusesAnOverriddenRepositoryNoCarrierMaps(t *testing.T) {
+	got := overrideFixture(t, false)
+	requireFailure(t, got, "//:fail_test", "FAILED")
+	if got.Complete || !strings.Contains(got.Reason, "com_github_pganalyze_pg_query_go_v6") { t.Fatalf("unmapped override: %+v", got) }
+}
+
+func TestFailedInputsIncludesLoadOnlyRepositoryInputs(t *testing.T) {
+	work := t.TempDir()
+	deps := filepath.Join(work, "deps.json")
+	fixtureWrite(t, deps, []byte(strings.Join([]string{
+		`{"type":"RULE","rule":{"name":"//bazel/bun:tool_row_test","ruleClass":"test","location":"/ws/bazel/bun/BUILD.bazel:1:1"}}`,
+		`{"type":"RULE","rule":{"name":"//plain:test","ruleClass":"test","location":"/ws/plain/BUILD.bazel:1:1"}}`,
+		`{"type":"RULE","rule":{"name":"//:repository_inputs","ruleClass":"filegroup","location":"/ws/BUILD.bazel:1:1","ruleInput":["//:fixture_inputs"],"attribute":[{"name":"tags","stringListValue":["repository-inputs"]}]}}`,
+		`{"type":"RULE","rule":{"name":"//:fixture_inputs","ruleClass":"filegroup","location":"/ws/BUILD.bazel:2:1","ruleInput":["//tools/bazelci/pins:testdata/rows.yaml","//tools/bazelci/pins:testdata/rows.golden.json"],"attribute":[{"name":"tags","stringListValue":["repository-inputs=tool_row_fixture"]}]}}`,
+		`{"type":"SOURCE_FILE","sourceFile":{"name":"//tools/bazelci/pins:testdata/rows.yaml"}}`,
+		`{"type":"SOURCE_FILE","sourceFile":{"name":"//tools/bazelci/pins:testdata/rows.golden.json"}}`,
+	}, "\n")))
+	loads := filepath.Join(work, "loads.json")
+	fixtureWrite(t, loads, []byte(`{"type":"SOURCE_FILE","sourceFile":{"name":"@tool_row_fixture//:rows.bzl"}}`+"\n"))
+	t.Setenv("QUERY_DEPS", deps); t.Setenv("QUERY_LOADS", loads)
+	bazel := filepath.Join(work, "bazel")
+	fixtureWrite(t, bazel, []byte("#!/bin/sh\ncase \"$*\" in\n*buildfiles*//bazel/bun:tool_row_test*) cat \"$QUERY_LOADS\";;\n*buildfiles*) printf '%s\\n' '{\"type\":\"SOURCE_FILE\",\"sourceFile\":{\"name\":\"//plain:BUILD.bazel\"}}';;\n*) cat \"$QUERY_DEPS\";;\nesac\n"))
+	if err := os.Chmod(bazel, 0755); err != nil { t.Fatal(err) }
+	var stderr bytes.Buffer
+	graph, err := queryGraph(t.Context(), bazel, nil, nil, work, []string{"//bazel/bun:tool_row_test", "//plain:test", "//:repository_inputs"}, &stderr)
+	if err != nil { t.Fatal(err) }
+	repositories, carrier, err := graph.repositoryInputs("//:repository_inputs")
+	if err != nil || !carrier { t.Fatalf("repository model: %v; carrier %t", err, carrier) }
+	for _, target := range []string{"//bazel/bun:tool_row_test", "//plain:test"} {
+		files, err := graph.files(target, repositories); if err != nil { t.Fatal(err) }
+		for _, input := range []string{"tools/bazelci/pins/testdata/rows.yaml", "tools/bazelci/pins/testdata/rows.golden.json"} {
+			if slices.Contains(files, input) != (target == "//bazel/bun:tool_row_test") { t.Errorf("%s reads %q", target, files) }
+		}
+	}
+}

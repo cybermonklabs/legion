@@ -1,0 +1,12 @@
+# A test whose data is a symlink, alias.txt -> backing/value.txt, that fails after only
+# backing/value.txt changed; with Bazel 8.9.0, in a workspace that failedinputs_test.go writes again
+# (symlinkWorkspace): MODULE.bazel, .bazelrc (build --symlink_prefix=/), defs.bzl (audit_test, a
+# test rule whose script checks that alias.txt reads good), BUILD.bazel (audit_test symlink_test,
+# data alias.txt) and backing/value.txt. The capture directory is written /capture, and the host
+# and user fields of the build events are capture-host and capture-user.
+# 1. With backing/value.txt holding good, the test passes:
+(cd /capture/workspace && env -i PATH=/usr/bin:/bin HOME=/capture/home USER=capture-user TMPDIR=/capture/tmp /capture/bin/bazel --output_user_root=/capture/root --host_jvm_args=-Xmx1536m test --lockfile_mode=off --nocache_test_results //:symlink_test)
+# 2. With backing/value.txt holding bad, it fails (exit 3), writing bep.json:
+(cd /capture/workspace && env -i PATH=/usr/bin:/bin HOME=/capture/home USER=capture-user TMPDIR=/capture/tmp /capture/bin/bazel --output_user_root=/capture/root --host_jvm_args=-Xmx1536m test --lockfile_mode=off --nocache_test_results --nobuild_event_json_file_path_conversion --build_event_json_file=/capture/bep.json //:symlink_test)
+# 3. The query of its graph, deps.streamed_jsonproto:
+(cd /capture/workspace && env -i PATH=/usr/bin:/bin HOME=/capture/home USER=capture-user TMPDIR=/capture/tmp /capture/bin/bazel --output_user_root=/capture/root --host_jvm_args=-Xmx1536m query --lockfile_mode=off --output=streamed_jsonproto 'deps(set("//:symlink_test"))' > /capture/deps.streamed_jsonproto)
