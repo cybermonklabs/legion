@@ -140,9 +140,9 @@ func TestEndHoldsReadTheNamedTasksFixAndPullRequest(t *testing.T) {
 		if !reflect.DeepEqual(got[issue.Key], []string{"k-a"}) {
 			t.Fatalf("the CI hold of task a = %v, want its own failed check, not task b's passing head", got)
 		}
-		sets, merges, err := records.PullRequestSetsAndMergesOf(ctx, tx, []string{issue.Key})
+		_, merges, err := records.PullRequestSetsAndMergesOf(ctx, tx, []string{issue.Key})
 		must(t, err)
-		cached := &EndHoldRead{Issue: issue.Key, Sets: sets, Merges: merges}
+		cached := &EndHoldRead{Issue: issue.Key, Merges: merges}
 		got, err = EndHoldsOf(ctx, tx, records, []Issue{issue}, cached)
 		must(t, err)
 		if !reflect.DeepEqual(got[issue.Key], []string{"k-a"}) {

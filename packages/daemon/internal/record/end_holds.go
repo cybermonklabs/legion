@@ -7,12 +7,12 @@ import (
 )
 
 // EndHoldRead limits diagnostic end-hold reads to Issue when it is nonempty and supplies the
-// pull requests already read for that scope (Store.PullRequestSetsAndMergesOf). Missing entries
-// mean no pull request, not an instruction to read again. A nil *EndHoldRead reads every supplied
-// issue and obtains each task's pull request from the store.
+// merge pull requests already read for issues without a task view (Store.PullRequestSetsAndMergesOf).
+// Missing merge entries mean no pull request, not an instruction to read again. Named task views
+// read their own pull request from the store. A nil *EndHoldRead reads every supplied issue and
+// obtains each task's pull request from the store.
 type EndHoldRead struct {
 	Issue  string
-	Sets   map[string][]PullRequest
 	Merges map[string]PullRequest
 }
 
@@ -120,8 +120,8 @@ func RunsBesideStep(issue *Issue, fix *TaskFix) bool {
 }
 
 // ciHolding is each check that has not passed at the task's own open pull request's head
-// (CIWaits). With no cached read, PullRequestRowOfTask reads no settled-head memory, since this
-// writes nothing back.
+// (CIWaits). A named task or an uncached read uses PullRequestRowOfTask, which reads no settled-head
+// memory, since this writes nothing back.
 func ciHolding(ctx context.Context, tx pgx.Tx, store Store, issue Issue, read *EndHoldRead) ([]string, error) {
 	task := issue.ViewTask
 	if task == "" {
@@ -139,10 +139,12 @@ func ciHolding(ctx context.Context, tx pgx.Tx, store Store, issue Issue, read *E
 	}
 	var pr *PullRequest
 	var err error
-	if read == nil {
-		pr, err = store.PullRequestRowOfTask(ctx, tx, issue.Key, task)
+	if read != nil && issue.ViewTask == "" {
+		if cached, ok := read.Merges[issue.Key]; ok {
+			pr = &cached
+		}
 	} else {
-		pr = read.pullRequest(issue, task)
+		pr, err = store.PullRequestRowOfTask(ctx, tx, issue.Key, task)
 	}
 	if err != nil || pr == nil || pr.State != PullRequestOpen {
 		return nil, err
@@ -152,28 +154,4 @@ func ciHolding(ctx context.Context, tx pgx.Tx, store Store, issue Issue, read *E
 		return nil, err
 	}
 	return CIWaits(head), nil
-}
-
-// pullRequest is the task's own pull request from the cached read. An issue with no named task
-// has already resolved its plan's one task (or no plan), so its merge is that task's own row.
-// A named task can be another task of a multi-task plan: use the same ownPullRequest ranking
-// among its rows, not the issue's merge or the first open pull request of its set.
-func (read *EndHoldRead) pullRequest(issue Issue, task string) *PullRequest {
-	if pr, ok := read.Merges[issue.Key]; ok && (issue.ViewTask == "" || pr.Task == task) {
-		return &pr
-	}
-	if task == "" {
-		return nil
-	}
-	set := read.Sets[issue.Key]
-	rows := make([]pullRequestRow, 0, len(set))
-	for i := range set {
-		if set[i].Task == task {
-			rows = append(rows, pullRequestRow{PullRequest: set[i], held: true, taskBase: issue.DefaultBranch})
-		}
-	}
-	if at := ownPullRequest(rows, task); at >= 0 {
-		return &rows[at].PullRequest
-	}
-	return nil
 }

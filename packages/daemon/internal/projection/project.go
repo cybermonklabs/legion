@@ -269,7 +269,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// issue for the full state, using the pull requests already read above. Admission still
 	// judges the whole project, including for an unrecorded or missing record request.
 	judged, err := blockers.JudgeAdmissionUnder(ctx, in.Tx, in.Store, in.Project, in.Steps, in.SlotRule, slots, in.Cap, in.Now,
-		&record.EndHoldRead{Issue: in.Issue, Sets: sets, Merges: merges})
+		&record.EndHoldRead{Issue: in.Issue, Merges: merges})
 	if err != nil {
 		return api.State{}, err
 	}

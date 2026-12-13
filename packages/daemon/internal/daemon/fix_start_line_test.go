@@ -192,7 +192,7 @@ func (r *fixLineRig) startRows(role claim.Role, fix bool) []record.OutboxRow {
 
 // sends runs row, a start of role, through the start executor, readies role's claim, and waits
 // for its agent to be sent the task. It checks and answers the runtime's adoptions: one for the
-// implementer, none for the reviewer.
+// implementer, none for the reviewer, whose working copy stays unchanged.
 func (r *fixLineRig) sends(role claim.Role, row record.OutboxRow) []runtime.Adoption {
 	r.t.Helper()
 	if err := r.runner.execute(r.ctx, row); err != nil {
@@ -324,9 +324,7 @@ func TestAFixStartAndAReviewerStartBothStand(t *testing.T) {
 			if got := r.sends(claim.RoleImplementer, fixes[0])[0]; got.FixFrom != fixLineHead {
 				t.Fatalf("the fix's adoption = %+v, want its own copy at %s", got, fixLineHead)
 			}
-			if got := r.sends(claim.RoleReviewer, reviews[0]); len(got) != 0 {
-				t.Fatalf("the reviewer's adoptions = %+v, want none: reviewing leaves the working copy unchanged", got)
-			}
+			r.sends(claim.RoleReviewer, reviews[0])
 		})
 	}
 }

@@ -70,7 +70,7 @@ func JudgeAdmissionUnder(ctx context.Context, tx pgx.Tx, store record.Store, pro
 	if endHolds != nil {
 		facts.EndHolds, err = record.EndHoldsOf(ctx, tx, store, issues, endHolds)
 		if err != nil {
-			return AdmissionJudgement{}, fmt.Errorf("judge the admission of %s: read what holds the end of each task of %s: %w", project, project, err)
+			return AdmissionJudgement{}, fmt.Errorf("judge the admission of %s: read what holds the end of each task: %w", project, err)
 		}
 	}
 	own := record.OwnSlots(issues, slots)

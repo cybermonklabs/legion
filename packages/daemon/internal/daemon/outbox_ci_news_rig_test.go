@@ -521,26 +521,8 @@ func writeOpenPull(w io.Writer, repo string, number int, branch, head, base stri
 func ciGitHub(t *testing.T, refs *githubtest.Refs) string {
 	t.Helper()
 	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-		rest, isRepository := strings.CutPrefix(r.URL.Path, "/repos/")
-		parts := strings.Split(rest, "/")
-		if isRepository && len(parts) >= 2 {
-			repository := "/repos/" + parts[0] + "/" + parts[1]
-			switch {
-			case r.Method == http.MethodGet && len(parts) == 2:
-				_, _ = io.WriteString(w, `{"full_name":"`+parts[0]+"/"+parts[1]+`","default_branch":"main"}`)
-				return
-			case r.Method == http.MethodGet && r.URL.Path == repository+"/git/ref/heads/main":
-				_, _ = io.WriteString(w, `{"ref":"refs/heads/main","object":{"sha":"`+branchBaseCommit+`","type":"commit"}}`)
-				return
-			case r.Method == http.MethodPost && r.URL.Path == repository+"/git/refs":
-				status, answer := branchExists()
-				w.WriteHeader(status)
-				_, _ = io.WriteString(w, answer)
-				return
-			case r.Method == http.MethodGet && r.URL.Path == repository+"/pulls":
-				_, _ = io.WriteString(w, `[]`)
-				return
-			}
+		if answerStartedAgainGitHub(w, r) {
+			return
 		}
 		if refs.Handle(w, r) {
 			return
