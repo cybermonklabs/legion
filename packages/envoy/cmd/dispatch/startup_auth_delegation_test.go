@@ -36,7 +36,7 @@ func TestDispatchStartupVerifierServesDelegation(t *testing.T) {
 		t.Fatalf("verified caller = %+v; want delegated subject %q and acting session legion-daemon:ACME", verified, fixture.Subject.Session)
 	}
 	wrongKey := ciphertokentest.NewCaller(t)
-	if _, err := verifier.Verify(t.Context(), wrongKey.Signed(t, http.MethodGet, origin+"/api/v2/me", fixture.Response.AccessToken)); !errors.Is(err, ciphertoken.ErrProofInvalid) {
-		t.Fatalf("a delegated token presented with another key = %v; want ErrProofInvalid", err)
+	if _, err := verifier.Verify(t.Context(), wrongKey.Signed(t, http.MethodGet, origin+"/api/v2/me", fixture.Response.AccessToken)); !errors.Is(err, ciphertoken.ErrKeyMismatch) {
+		t.Fatalf("a delegated token presented with another key = %v; want ErrKeyMismatch", err)
 	}
 }

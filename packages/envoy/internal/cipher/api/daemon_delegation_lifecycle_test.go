@@ -200,17 +200,24 @@ func TestDaemonDelegationEdgeRefusal(t *testing.T) {
 	}
 }
 
+// Kept apart from TestDaemonDelegationEdgeRefusesDelegationFieldsOnEveryGrant: this refusal
+// predates delegation and must also hold on a broker without it.
 func TestDaemonDelegationEdgeRefusesActorTokenGrant(t *testing.T) {
 	t.Parallel()
 	r := ciphertest.NewRig(t, ciphertest.WithDelegationAccounts(), ciphertest.WithEdge())
 	daemon := r.DelegationDaemon(t, ciphertest.DelegationDaemonAccount)
-	for _, grant := range []string{"urn:ietf:params:oauth:grant-type:token-exchange", "refresh_token"} {
-		t.Run(grant, func(t *testing.T) {
-			form := ciphertest.DelegationForm("acme-agent", daemon.AccessToken)
-			form.Set("grant_type", grant)
-			assertDelegationEdgeRefusal(t, r, form)
-		})
-	}
+	assertDelegationEdgeRefusal(t, r, ciphertest.DelegationForm("acme-agent", daemon.AccessToken))
+}
+
+func TestDaemonDelegationEdgeRefusesDelegationFieldsOnEveryGrant(t *testing.T) {
+	t.Parallel()
+	r := ciphertest.NewRig(t, ciphertest.WithDelegationAccounts(), ciphertest.WithEdge())
+	daemon := r.DelegationDaemon(t, ciphertest.DelegationDaemonAccount)
+	t.Run("refresh_token", func(t *testing.T) {
+		form := ciphertest.DelegationForm("acme-agent", daemon.AccessToken)
+		form.Set("grant_type", "refresh_token")
+		assertDelegationEdgeRefusal(t, r, form)
+	})
 	for _, row := range []struct{ field, value string }{
 		{"actor_token", daemon.AccessToken},
 		{"actor_token_type", "urn:ietf:params:oauth:token-type:access_token"},
