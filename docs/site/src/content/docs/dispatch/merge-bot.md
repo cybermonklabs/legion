@@ -222,9 +222,11 @@ staging `not_ready` regardless of unit count, without splitting it or assigning 
 
 ## Cancelled-group and setup recovery
 
-[recoveryOf](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_recovery.go)
+In staging CI mode, [recoveryOf](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_recovery.go)
 recognizes cancelled jobs, a failed job with no steps or no failed-step evidence, and setup-only
-failures, including `ci-ok (staging)` when it fails only in setup. Setup classification uses known workflow
+failures, including `ci-ok (staging)` when it fails only in setup. Dispatch CI mode treats a
+completed failed run as unknown rather than classifying its setup or failed-target evidence.
+Setup classification uses known workflow
 step identities, including GitHub's `Set up job`, plus that job's artifact evidence. Setup
 evidence matches the check-run ID, not the display name; it does not search failure-message
 words. A real failed work step prevents setup recovery from hiding the test failure.

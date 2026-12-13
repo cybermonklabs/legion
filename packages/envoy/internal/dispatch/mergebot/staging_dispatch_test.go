@@ -196,3 +196,56 @@ func TestDispatchStagingTimedOutJobSplitsWithoutRetry(t *testing.T) {
 		t.Fatalf("job timeout did not keep unknown-cause split: %+v; %s", s, r.logs.String())
 	}
 }
+
+type unreadableDispatchFailures struct{ mergebot.StagingReads }
+
+func (unreadableDispatchFailures) FailedTargets(context.Context, string, mergebot.GroupRun) (mergebot.RunFailures, error) {
+	return mergebot.RunFailures{}, errors.New("failed-target evidence unavailable")
+}
+
+func requireDispatchUnknownSplit(t *testing.T, r *stagingRig) {
+	t.Helper()
+	s := r.first(t)
+	if s.Verdict != mergebot.StagingSplits || len(s.Pushes) != 1 || len(s.Pushes[0].Retry) != 0 || len(s.Retried) != 0 || len(s.Cancels) != 0 || !reflect.DeepEqual(s.Halves, [][]int{{1, 2}, {3, 4}}) || len(recoveryLeft(t, r)) != 0 {
+		t.Fatalf("dispatch did not split without retry or attribution: %+v; %s", s, r.logs.String())
+	}
+	var verdict string
+	var named, tests int
+	err := r.p.QueryRow(t.Context(), `select verdict,cardinality(named),cardinality(tests) from merge_bot_run_causes where repo=$1 and run=100 and attempt=1`, stagingRepo).Scan(&verdict, &named, &tests)
+	if err != nil || verdict != "unknown" || named != 0 || tests != 0 {
+		t.Fatalf("run cause = %q, named=%d tests=%d, err=%v", verdict, named, tests, err)
+	}
+}
+
+func TestDispatchStagingSetupFailureSplitsWithUnknownCause(t *testing.T) {
+	t.Parallel()
+	r, d := dispatchStagingRig(t)
+	d.completed, d.conclusion = true, "failure"
+	r.g.jobs[100] = []mergebot.RunJob{{CheckRunID: 501, Name: "setup shard", Status: "completed", Conclusion: "failure", Steps: 2, FailedSteps: 1, FailedInSetupStep: true}}
+	r.g.failures[100] = mergebot.RunFailures{Jobs: []mergebot.FailedJob{{CheckRunID: 501, Name: "setup shard", SetupOnly: true}}}
+	r.step(t)
+	requireDispatchUnknownSplit(t, r)
+}
+
+func TestDispatchStagingFailureDoesNotRequireFailedTargets(t *testing.T) {
+	t.Parallel()
+	r, d := dispatchStagingRig(t)
+	d.completed, d.conclusion = true, "failure"
+	r.g.jobs[100] = []mergebot.RunJob{{CheckRunID: 501, Name: "setup shard", Status: "completed", Conclusion: "failure", Steps: 2, FailedSteps: 1, FailedInSetupStep: true}}
+	r.b.StagingGitHub = unreadableDispatchFailures{r.g}
+	r.step(t)
+	requireDispatchUnknownSplit(t, r)
+}
+
+func TestDispatchStagingCancelledRunWithTimedOutJobSplits(t *testing.T) {
+	t.Parallel()
+	r, d := dispatchStagingRig(t)
+	d.completed, d.conclusion = true, "cancelled"
+	r.g.jobs[100] = []mergebot.RunJob{
+		{Name: "ci-ok (dispatch)", Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1},
+		{Name: "slow test", Status: "completed", Conclusion: "timed_out"},
+		{Name: "cancelled sibling", Status: "completed", Conclusion: "cancelled"},
+	}
+	r.step(t)
+	requireDispatchUnknownSplit(t, r)
+}
