@@ -663,9 +663,9 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 			}
 			// This answer would move 61 away and add 62 if applied. A title mention does not end
 			// the walk before the commit trailers, so the writer's read pages two empty commit
-			// lists: 61's, once for both fetches, since the read's commit-message memo answers the
-			// discarded fetch's attribution of 61 with the applied fetch's read, and 62's in this
-			// one, although the entire fetch is discarded.
+			// lists: 61's once, which both fetches' attributions of 61 share through the read's
+			// commit-message memo, whichever fetch reaches it first, and 62's in this fetch,
+			// although the entire fetch is discarded.
 			return "[" + parityOpenPullTitled(61, newHeadCommit, issue+" moved") + "," +
 				parityOpenPullTitled(62, strayCommit, "Tidy the build") + "]"
 		})

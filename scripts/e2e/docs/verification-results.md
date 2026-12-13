@@ -337,7 +337,8 @@ DATABASE_URL="$SCRATCH_DATABASE_URL" DISPATCH_BIN="$TMPDIR/envoy-dispatch-head" 
   That retained fixture is not counted as proof of a new event writer.
 
 - `standingProof` takes where the case put the result: at the head of a pull request the fixture opened or merged, with its number, or at none of the compared commits.
-  It requires the same result, at that commit, from the API and from `dispatch results --json`, with that place in its basis, in the check's `compared_with` and, at a head, a standing pass.
+  It requires the same result, at that commit, from the API and from `dispatch results --json`, standing where the case put it.
+  At a head, it also requires that pull request in the result's basis and in the check's `compared_with`, and a standing pass.
   In the text of `dispatch results` it reads only the check's own block: the result's line, found by its result ID, names the whole commit and the fixture's pull request number, or says the commit is none of the compared commits, and at a head the check's own first line says `A pass stands: yes`.
   It pins no wording of the head or final head, so a merged pull request's head reads as such.
 
