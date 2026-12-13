@@ -189,27 +189,38 @@ func (b Pods) AskWithReason(p Pod, secretName, reason string) RequestReply {
 }
 
 // Request is one POST /v1/requests a pod sends (Send): the agent secrets its signed request
-// object names, the lifetime it signs (nil for none, which takes the broker's default) and, for a
-// successor request, Replaces, the id of the grant it replaces ("" for an ordinary request).
+// object names, the lifetime it signs (nil for none, which takes the broker's default), the one
+// location it signs as its target ("" for none), the body's github_app field, an earlier client's
+// narrowing (nil for none), and, for a successor request, Replaces, the id of the grant it
+// replaces ("" for an ordinary request).
 type Request struct {
 	Names           []string
 	LifetimeSeconds *int
+	Target          string
+	GitHubApp       json.RawMessage
 	Replaces        string
 }
 
 // Body is the POST /v1/requests body p sends for req: a request object p signs for the broker at
-// Base, naming why it asks, and req.Replaces as replaces where req names a grant to replace.
+// Base, naming why it asks, and req's github_app field and replaces where it names them.
 func (b Pods) Body(p Pod, req Request) map[string]any {
 	b.T.Helper()
+	var locations []string
+	if req.Target != "" {
+		locations = []string{req.Target}
+	}
 	details := make([]record.AuthorizationDetail, 0, len(req.Names))
 	for _, name := range req.Names {
-		details = append(details, record.AuthorizationDetail{Type: record.KindAgentSecret, Identifier: name, Actions: []string{"inject"}})
+		details = append(details, record.AuthorizationDetail{Type: record.KindAgentSecret, Identifier: name, Actions: []string{"inject"}, Locations: locations})
 	}
 	request, err := record.Sign(p.Key, b.Base, details, p.RuntimeID+" needs its secrets", "", req.LifetimeSeconds, time.Now())
 	if err != nil {
 		b.T.Fatalf("sign %s's request for %v: %v", p.RuntimeID, req.Names, err)
 	}
 	body := map[string]any{"request": request, "session_id": nil}
+	if req.GitHubApp != nil {
+		body["github_app"] = req.GitHubApp
+	}
 	if req.Replaces != "" {
 		body["replaces"] = req.Replaces
 	}

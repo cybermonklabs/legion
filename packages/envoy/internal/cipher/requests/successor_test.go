@@ -124,33 +124,61 @@ func TestSuccessorPreservesTheJudgesEffectiveLifetime(t *testing.T) {
 	}
 }
 
-// The predecessor's names come back from request_secrets in the database's collation, which need
-// not be Go's byte order: under ICU, DB_PASS sorts before DBT_TOKEN, and in bytes after it.
-func TestASuccessorMatchesItsGrantsNamesWhateverTheDatabaseOrder(t *testing.T) {
-	t.Parallel()
-	m, enrollment, key, _ := newFixture(t)
+// collateNamesUnlikeGo serves DB_PASS and DBT_TOKEN at tier and gives request_secrets.name m's
+// database an ICU collation, under which DB_PASS sorts before DBT_TOKEN, where Go's byte order
+// puts it after.
+func collateNamesUnlikeGo(t *testing.T, m *Machine, tier string) {
+	t.Helper()
 	retag(t, m,
-		requestTypeSecret("DB_PASS", policy.TypeGoogleLogin, policy.TierAgent, ""),
-		requestTypeSecret("DBT_TOKEN", policy.TypeGoogleLogin, policy.TierAgent, ""),
+		requestTypeSecret("DB_PASS", policy.TypeGoogleLogin, tier, ""),
+		requestTypeSecret("DBT_TOKEN", policy.TypeGoogleLogin, tier, ""),
 	)
 	if _, err := m.Store.Pool.Exec(t.Context(), `alter table request_secrets alter column name type text collate "en-x-icu"`); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// requireNamesUnlikeGo fails t unless the database orders requestID's names otherwise than Go
+// does, since a test of the comparison proves nothing where the two orders agree.
+func requireNamesUnlikeGo(t *testing.T, m *Machine, requestID string) {
+	t.Helper()
+	var stored []string
+	if err := m.Store.Pool.QueryRow(t.Context(), `select array_agg(name order by name) from request_secrets where request_id=$1`, requestID).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if slices.IsSorted(stored) {
+		t.Fatalf("the database orders the names %v as Go does, so this test proves nothing", stored)
+	}
+}
+
+func TestASuccessorMatchesItsGrantsNamesWhateverTheDatabaseOrder(t *testing.T) {
+	t.Parallel()
+	m, enrollment, key, _ := newFixture(t)
+	collateNamesUnlikeGo(t, m, policy.TierAgent)
 	first, err := m.Create(t.Context(), enrollment, signRequestFor(t, m, key, 3600, "DB_PASS", "DBT_TOKEN"), "")
 	if err != nil || first.GrantID == nil {
 		t.Fatalf("initial grant = %+v, %v", first, err)
 	}
-	var stored []string
-	if err := m.Store.Pool.QueryRow(t.Context(), `select array_agg(name order by name) from request_secrets where request_id=$1`, first.ID).Scan(&stored); err != nil {
-		t.Fatal(err)
-	}
-	if slices.IsSorted(stored) {
-		t.Fatalf("the database orders the names %v as Go does, so this row proves nothing", stored)
-	}
+	requireNamesUnlikeGo(t, m, first.ID)
 	age(t, m, *first.GrantID, time.Minute)
 	next, err := m.CreateReplacing(t.Context(), enrollment, signRequestFor(t, m, key, 3600, "DB_PASS", "DBT_TOKEN"), "", *first.GrantID)
 	if err != nil || next.GrantID == nil || *next.GrantID == *first.GrantID {
 		t.Fatalf("successor of the same names = %+v, %v; want a new grant", next, err)
+	}
+}
+
+func TestAnIdenticalRequestJoinsThePendingOneWhateverTheDatabaseOrder(t *testing.T) {
+	t.Parallel()
+	m, enrollment, key, _ := newFixture(t)
+	collateNamesUnlikeGo(t, m, policy.TierHuman)
+	first, err := m.Create(t.Context(), enrollment, signRequestFor(t, m, key, 3600, "DB_PASS", "DBT_TOKEN"), "")
+	if err != nil || first.State != "pending" || first.RecordID == nil {
+		t.Fatalf("first request = %+v, %v; want it pending", first, err)
+	}
+	requireNamesUnlikeGo(t, m, first.ID)
+	again, err := m.Create(t.Context(), enrollment, signRequestFor(t, m, key, 3600, "DB_PASS", "DBT_TOKEN"), "")
+	if err != nil || !again.Coalesced || again.ID != first.ID {
+		t.Fatalf("the identical request = %+v, %v; want it joined to %s", again, err, first.ID)
 	}
 }
 

@@ -25,7 +25,7 @@ func TestASuccessorThatWouldNotEndLaterInsertsNothing(t *testing.T) {
 	}
 	before := protocolCounts(t, rig)
 	ctx := testwait.Context(t)
-	tx := protocolHoldNames(t, ctx, rig)
+	tx := protocolHoldNames(t, ctx, rig, "CONCURRENT_KEY")
 	request := podclient.Request{Names: []string{"CONCURRENT_KEY"}, LifetimeSeconds: new(3600), Replaces: first.GrantID}
 	a, b := protocolStartRequest(t, ctx, rig, request), protocolStartRequest(t, ctx, rig, request)
 	protocolAwaitLocked(t, ctx, tx, 2)

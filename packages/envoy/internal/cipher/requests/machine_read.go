@@ -1609,6 +1609,9 @@ func pendingRequests(ctx context.Context, q querier, enrollmentID string, sorted
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (pendingRequestRow, error) {
 		var p pendingRequestRow
 		err := row.Scan(&p.ID, &p.Lifetime, &p.Names, &p.Legacy, &p.RecordBody, &p.RecordCreatedAt)
+		// array_agg orders the names in the database's collation, and Create compares them with
+		// names sorted in Go's.
+		slices.Sort(p.Names)
 		return p, err
 	})
 }

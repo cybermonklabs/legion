@@ -21,6 +21,8 @@ import (
 
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest/podclient"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -403,14 +405,16 @@ func protocolRead(t *testing.T, ctx context.Context, answers <-chan protocolResu
 	}
 }
 
-func protocolHoldNames(t *testing.T, ctx context.Context, rig grantProtocolRig) pgx.Tx {
+// protocolHoldNames takes, on rig's database, the names lock a request of rig.pod's for name
+// waits on, and answers the transaction that holds it.
+func protocolHoldNames(t *testing.T, ctx context.Context, rig grantProtocolRig, name string) pgx.Tx {
 	t.Helper()
 	tx, err := rig.db.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
-	lock, _ := json.Marshal([]string{rig.pod.EnrollmentID, "CONCURRENT_KEY"})
+	lock, _ := json.Marshal([]string{rig.pod.EnrollmentID, name})
 	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended($1,0))`, string(lock)); err != nil {
 		t.Fatal(err)
 	}
@@ -426,40 +430,86 @@ func protocolAwaitLocked(t *testing.T, ctx context.Context, tx pgx.Tx, want int)
 	})
 }
 
+// protocolAppBroker starts another compiled broker over rig's database that serves APP_KEY alone,
+// an agent-tier github-app secret of rig's service whose own profile reaches the account ada, and
+// answers an earlier client's github_app field for that service and that secret, and answers
+// pods that call it. A grant of it asks GitHub nothing: only a release mints.
+func protocolAppBroker(t *testing.T, rig grantProtocolRig) podclient.Pods {
+	t.Helper()
+	value, err := json.Marshal(policytest.TypeValue(policy.TypeGitHubApp))
+	if err != nil {
+		t.Fatal(err)
+	}
+	secrets := writeTempFile(t, "app-secrets.json", []byte(`{"secrets": [{"name": "`+testSecretsPrefix+`app-key",
+		"tags": {"owner": "`+grantService+`", "tier": "agent", "`+policy.TagType+`": "`+policy.TypeGitHubApp+`", "`+policy.TagGitHubOwners+`": "ada"},
+		"value": `+string(value)+`}]}`))
+	profiles := profilesFile(t, policytest.ProfilesFile(`{"name": "APP_KEY", "github": {"accounts": ["ada"], "permissions": {"metadata": "read"}}}`))
+	return protocolBroker(t, rig, nil, "BROKER_MEMORY_SECRETS_FILE="+secrets, "BROKER_PROFILES_FILE="+profiles,
+		"BROKER_GITHUB_APP_FIELD_REQUESTERS="+grantService, "BROKER_GITHUB_APP_FIELD_SECRETS=APP_KEY")
+}
+
+// Two successor requests of one grant that wait together on the names lock get one grant
+// between them, whether the grant has no target, a --target or an earlier client's github_app
+// narrowing: the one that waits second finds under the lock the grant the first wrote, which is
+// of its own target and github_app field, and reads for its reuse again.
 func TestConcurrentReplacementsMakeOneSuccessor(t *testing.T) {
 	t.Parallel()
-	rig := newGrantProtocolRig(t, false)
-	g1 := protocolGranted(t, rig.pods, rig.pod, "CONCURRENT_KEY", 3600, "")
-	ctx := testwait.Context(t)
-	tx := protocolHoldNames(t, ctx, rig)
-	body := podclient.Request{Names: []string{"CONCURRENT_KEY"}, LifetimeSeconds: new(3600), Replaces: g1.GrantID}
-	a, b := protocolStartRequest(t, ctx, rig, body), protocolStartRequest(t, ctx, rig, body)
-	// Both requests must miss pre-lock reuse before either may insert.
-	protocolAwaitLocked(t, ctx, tx, 2)
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	var ids []string
-	for _, answers := range []<-chan protocolResult{a, b} {
-		answer := protocolRead(t, ctx, answers)
-		var reply protocolGrant
-		if err := json.Unmarshal(answer.body, &reply); err != nil {
-			t.Fatal(err)
-		}
-		if answer.status != http.StatusOK || reply.GrantID == "" {
-			t.Fatalf("concurrent replacement = %d %s", answer.status, answer.body)
-		}
-		ids = append(ids, reply.GrantID)
-	}
-	if ids[0] != ids[1] || ids[0] == g1.GrantID {
-		t.Fatal("concurrent replacements did not share one new successor")
-	}
-	var count int
-	if err := rig.db.QueryRow(ctx, `select count(*) from grants where enrollment_id=$1`, rig.pod.EnrollmentID).Scan(&count); err != nil {
-		t.Fatal(err)
-	}
-	if count != 2 {
-		t.Fatalf("concurrent replacement made %d grants including its predecessor, want 2", count)
+	for _, row := range []struct {
+		name    string
+		app     bool
+		request podclient.Request
+	}{
+		{"no target", false, podclient.Request{Names: []string{"CONCURRENT_KEY"}, LifetimeSeconds: new(3600)}},
+		{"target", true, podclient.Request{Names: []string{"APP_KEY"}, LifetimeSeconds: new(3600), Target: "https://github.com/ada/r0"}},
+		{"narrowed", true, podclient.Request{Names: []string{"APP_KEY"}, LifetimeSeconds: new(3600), GitHubApp: json.RawMessage(`{"owner": "ada"}`)}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newGrantProtocolRig(t, false)
+			if row.app {
+				rig.pods = protocolAppBroker(t, rig)
+			}
+			status, body := rig.pods.Send(rig.pod, row.request)
+			var g1 protocolGrant
+			if err := json.Unmarshal(body, &g1); err != nil {
+				t.Fatal(err)
+			}
+			if status != http.StatusOK || g1.State != "granted" || g1.GrantID == "" {
+				t.Fatalf("predecessor = %d %s; want a grant", status, body)
+			}
+			ctx := testwait.Context(t)
+			tx := protocolHoldNames(t, ctx, rig, row.request.Names[0])
+			successor := row.request
+			successor.Replaces = g1.GrantID
+			a, b := protocolStartRequest(t, ctx, rig, successor), protocolStartRequest(t, ctx, rig, successor)
+			// Both requests must miss pre-lock reuse before either may insert.
+			protocolAwaitLocked(t, ctx, tx, 2)
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			var ids []string
+			for _, answers := range []<-chan protocolResult{a, b} {
+				answer := protocolRead(t, ctx, answers)
+				var reply protocolGrant
+				if err := json.Unmarshal(answer.body, &reply); err != nil {
+					t.Fatal(err)
+				}
+				if answer.status != http.StatusOK || reply.GrantID == "" {
+					t.Fatalf("concurrent replacement = %d %s", answer.status, answer.body)
+				}
+				ids = append(ids, reply.GrantID)
+			}
+			if ids[0] != ids[1] || ids[0] == g1.GrantID {
+				t.Fatalf("concurrent replacements got grants %v of predecessor %s; want one new successor", ids, g1.GrantID)
+			}
+			var count int
+			if err := rig.db.QueryRow(ctx, `select count(*) from grants where enrollment_id=$1`, rig.pod.EnrollmentID).Scan(&count); err != nil {
+				t.Fatal(err)
+			}
+			if count != 2 {
+				t.Fatalf("concurrent replacement made %d grants including its predecessor, want 2", count)
+			}
+		})
 	}
 }
 
@@ -496,7 +546,7 @@ func TestASuccessorHoldsOneConnectionUnderTheNamesLock(t *testing.T) {
 			if _, err := rig.db.Exec(ctx, `update grants set expires_at=$2 where id=$1`, candidate.GrantID, firstEnd); err != nil {
 				t.Fatal(err)
 			}
-			tx := protocolHoldNames(t, ctx, rig)
+			tx := protocolHoldNames(t, ctx, rig, "CONCURRENT_KEY")
 			request := podclient.Request{Names: []string{"CONCURRENT_KEY"}, LifetimeSeconds: new(3600), Replaces: first.GrantID}
 			answers := protocolStartRequest(t, ctx, rig, request)
 			var backend int
@@ -569,7 +619,7 @@ func TestReplacementRechecksRevocationAndExpiryUnderTheNamesLock(t *testing.T) {
 		rig := newGrantProtocolRig(t, false)
 		g1 := protocolGranted(t, rig.pods, rig.pod, "CONCURRENT_KEY", 3600, "")
 		ctx := testwait.Context(t)
-		tx := protocolHoldNames(t, ctx, rig)
+		tx := protocolHoldNames(t, ctx, rig, "CONCURRENT_KEY")
 		answers := protocolStartRequest(t, ctx, rig, podclient.Request{Names: []string{"CONCURRENT_KEY"}, LifetimeSeconds: new(3600), Replaces: g1.GrantID})
 		protocolAwaitLocked(t, ctx, tx, 1)
 		if _, err := tx.Exec(ctx, change, g1.GrantID); err != nil {
