@@ -638,6 +638,8 @@ func (r *lateCompletionLive) rollbackPreserved(migration migrations.Migration, b
 	wantOutbox = slices.DeleteFunc(wantOutbox, func(row map[string]any) bool {
 		payload, _ := row["payload"].(map[string]any)
 		switch {
+		case strings.HasSuffix(migration.Name, "_outbox_project.up.sql"):
+			delete(row, "project")
 		case strings.HasSuffix(migration.Name, "_step_runs.up.sql"):
 			return row["kind"] == "task_pull_requests_close" || row["kind"] == "task_copy_remove"
 		case strings.HasSuffix(migration.Name, "_task_attestations.up.sql"):

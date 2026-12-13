@@ -947,7 +947,7 @@ func TestATodoSourceRechecksTheCurrentCommittedClose(t *testing.T) {
 				LinksAfter: current.LastDispatchSeq, Change: &intake.StatusChange{Seq: 1, Changed: true}}
 			if tc.current != nil {
 				tc.current(&current)
-				seedRecord(t, rig.pool, func(tx pgx.Tx) error { return rig.engine.store.PutIssue(t.Context(), tx, current) })
+				seedAt(t, rig.pool, current, current.Phase)
 			}
 			if tc.source != nil {
 				tc.source(&source)
