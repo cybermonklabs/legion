@@ -958,12 +958,13 @@ const VALUE_MARK = "\uE000";
  * the uncorrected one, which ends the tag there unless `>` follows, the reading with each such
  * `/` but that one replaced by `"`, which ends no tag either. Neither replacement moves a point,
  * since each is one UTF-16 unit, and `restore` puts each `/` back into a reading, so the
- * prediction is the whole reading: a tree's JSON holds the marker escaped (`\"`) or as itself, and
- * HTML holds it as itself in raw HTML, escaped (`&quot;`) in text, or percent-encoded in an
- * address. The later-slash family holds no `"` of its own and no construct whose HTML the compiler
- * quotes, so every `"` of its HTML is a marker. A backslash-escaped `<` opens no tag and is left
- * as it is; a text that holds its marker already cannot be predicted, and its prediction fails
- * every comparison.
+ * prediction is the whole reading: a tree's JSON holds the marker inside its string values, which
+ * are read and written again with each marker replaced, so a value that ends in a backslash keeps
+ * it; HTML holds the marker as itself in raw HTML, escaped (`&quot;`) in text, or percent-encoded
+ * in an address. The later-slash family holds no `"` of its own and no construct whose HTML the
+ * compiler quotes, so every `"` of its HTML and of its tree's values is a marker. A
+ * backslash-escaped `<` opens no tag and is left as it is; a text that holds its marker already
+ * cannot be predicted, and its prediction fails every comparison.
  */
 function slashSpelling(
   body: string,
@@ -997,7 +998,9 @@ function slashSpelling(
       ? (reading) => reading.replaceAll(VALUE_MARK, "/").replaceAll(/%EE%80%80/gi, "/")
       : (reading) =>
           reading.startsWith("{")
-            ? reading.replaceAll('\\"', "/")
+            ? JSON.stringify(JSON.parse(reading), (_key, value) =>
+                typeof value === "string" ? value.replaceAll('"', "/") : value
+              )
             : reading.replaceAll("&quot;", "/").replaceAll('"', "/"),
   };
 }
