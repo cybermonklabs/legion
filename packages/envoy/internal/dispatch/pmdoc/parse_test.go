@@ -497,17 +497,13 @@ func TestParseJoinsAParagraphsLinesOnce(t *testing.T) {
 }
 
 // A list whose first item could not interrupt a paragraph - an empty item, a bare marker, an
-// ordered marker that is not a lone `1` - opens after indented code only where the code is no
-// longer the open construct, as the browser editor's parser reads it (interruptsOpenBlock). That
-// parser keeps the code open while the line opening the item opens the container it stands in, so
-// `    code\n> -` is a quote holding the paragraph `-`, and a blank line between them opens
-// nothing and leaves it open; but a line carrying the container's markers opened that container a
-// line earlier, and in its flow nothing is open by the item's line, so `    code\n>\n> -` is a
-// quote holding a list with one empty item. Where the code is the container's own last block
-// instead, lines of markers and whitespace inside it leave the code open, so `>     code\n>  \n> -`
-// is a quoted paragraph. Before this, every line of markers and whitespace left the code open, so
-// the five rows below whose quote opened a line earlier read as that quote's paragraph.
-func TestParseOpensAnItemAfterIndentedCodeWhereTheContainerOpenedEarlier(t *testing.T) {
+// ordered marker that is not a lone `1` - opens after indented code, as CommonMark and the browser
+// editor's parser with micromark's pull request 273 read it: indented code ends where the line's
+// container opens, so it holds none of a paragraph's rules for that list. `    code\n> -` is a
+// quote holding a list with one empty item whether a blank line stands between them or not, and
+// whether the quote opened on the item's own line or a line earlier. Code that the container itself
+// holds ends there too: `>     code\n>  \n> -` is a quoted list.
+func TestParseOpensAnItemAfterIndentedCode(t *testing.T) {
 	t.Parallel()
 	text := func(value string) *Node { return &Node{Type: "text", Text: value} }
 	paragraph := func(children ...*Node) *Node { return &Node{Type: "paragraph", Children: children} }
@@ -531,19 +527,19 @@ func TestParseOpensAnItemAfterIndentedCodeWhereTheContainerOpenedEarlier(t *test
 		want     *Node
 	}{
 		{
-			name:     "a quote opening on the item's own line holds the marker as a paragraph",
+			name:     "a quote opening on the item's own line holds the list",
 			markdown: "    code\n> -\n",
-			want:     &Node{Type: "doc", Children: []*Node{code("code"), quote(paragraph(text("-")))}},
+			want:     &Node{Type: "doc", Children: []*Node{code("code"), quote(bullets(emptyItem))}},
 		},
 		{
-			name:     "a blank line between the code and that quote opens nothing",
+			name:     "a blank line between the code and that quote changes none of it",
 			markdown: "    code\n\n> -\n",
-			want:     &Node{Type: "doc", Children: []*Node{code("code"), quote(paragraph(text("-")))}},
+			want:     &Node{Type: "doc", Children: []*Node{code("code"), quote(bullets(emptyItem))}},
 		},
 		{
-			name:     "an ordered marker on the quote's own opening line is that paragraph too",
+			name:     "an ordered marker on the quote's own opening line opens its list",
 			markdown: "    code\n> 2. b\n",
-			want:     &Node{Type: "doc", Children: []*Node{code("code"), quote(paragraph(text("2. b")))}},
+			want:     &Node{Type: "doc", Children: []*Node{code("code"), quote(ordered(2, item(paragraph(text("b")))))}},
 		},
 		{
 			name:     "a quote opened a line earlier holds a list with one empty item",
@@ -571,9 +567,9 @@ func TestParseOpensAnItemAfterIndentedCodeWhereTheContainerOpenedEarlier(t *test
 			want:     &Node{Type: "doc", Children: []*Node{code("code"), quote(ordered(2, item(paragraph(text("b")))))}},
 		},
 		{
-			name:     "code the quote itself holds stays open across the quote's whitespace line",
+			name:     "code the quote itself holds ends at the quote's list",
 			markdown: ">     code\n>  \n> -\n",
-			want:     &Node{Type: "doc", Children: []*Node{quote(code("code"), paragraph(text("-")))}},
+			want:     &Node{Type: "doc", Children: []*Node{quote(code("code"), bullets(emptyItem))}},
 		},
 		{
 			name:     "a quote with no code before it holds the list",

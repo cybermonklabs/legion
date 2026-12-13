@@ -10,9 +10,9 @@
  * - **The four patches** (`patches/micromark@4.0.2.patch`,
  *   `patches/micromark-core-commonmark@2.0.3.patch`,
  *   `patches/micromark-extension-gfm-footnote@2.1.0.patch`,
- *   `patches/mdast-util-from-markdown@2.0.3.patch`), which claim the same output in less time.
- *   The HTML micromark writes and the mdast tree mdast-util-from-markdown builds, positions
- *   included, must be identical to the unpatched packages', in plain, GFM and GFM + typed-block
+ *   `patches/mdast-util-from-markdown@2.0.3.patch`), whose optimizations claim the same output in
+ *   less time. The HTML micromark writes and the mdast tree mdast-util-from-markdown builds,
+ *   positions included, must be identical to the oracle's, in plain, GFM and GFM + typed-block
  *   parses. Any difference is a defect in a patch.
  * - **The bound** (../src/block-nesting.ts). The bound is the one change here that may alter a
  *   reading, and only for a document the document service refuses: a list or quote opener
@@ -22,10 +22,14 @@
  *   (the dump gen/differential.sh runs). Any other document the bound changed fails the run.
  *
  * The oracle is installed under `$TMPDIR`, at the versions this workspace resolves, and the
- * workspace's own `node_modules` is never written to. The run asserts that the oracle's sources
- * carry none of the four patches and that the workspace's carry all four, so a comparison of a
- * patched tree against itself cannot pass unnoticed, and that the bound, once installed, does
- * change the reading of a chain past it, so a wrap that reached no construct cannot pass either.
+ * workspace's own `node_modules` is never written to. It carries one correctness fix the
+ * workspace's micromark patch also holds, micromark's pull request 273 (the reference patch in
+ * `parity-oracle/`), so that a difference is an optimization's alone. The run asserts that the
+ * oracle's sources carry none of the four patches' optimizations and that the workspace's carry
+ * all four, that both carry the correctness fix, so a comparison of a patched tree against itself,
+ * or of a fix against a tree without it, cannot pass unnoticed, and that the bound, once
+ * installed, does change the reading of a chain past it, so a wrap that reached no construct
+ * cannot pass either.
  *
  * The alphabet follows
  * docs/solutions/integration-patterns/replacing-a-micromark-construct-fuzzes-old-against-new-with-every-construct-its-lines-meet-pr2403.md:
@@ -107,6 +111,23 @@ const packages = [
   },
 ] as const;
 
+/**
+ * The correctness fixes the workspace's patches hold beside their optimizations. The oracle holds
+ * each one too, from the reference patch beside this script, so that the comparison holds the
+ * optimizations alone: micromark's pull request 273, which lets a list open after indented code
+ * as CommonMark reads it (docs/upstream.md, "Editor and parser patches").
+ */
+const corrections = [
+  {
+    name: "micromark",
+    patch: join(import.meta.dir, "parity-oracle", "micromark@4.0.2.patch"),
+    sources: [
+      { file: "lib/initialize/document.js", marker: "childFlow.currentConstruct !== codeIndented" },
+      { file: "dev/lib/initialize/document.js", marker: "childFlow.currentConstruct !== codeIndented" },
+    ],
+  },
+] as const;
+
 type Tree = Record<string, string>;
 
 /**
@@ -141,21 +162,37 @@ function patchState(at: Tree): Record<string, boolean> {
 }
 
 /**
- * Installs the unpatched packages under `$TMPDIR`, at the versions the workspace resolves, and
- * answers where they stand. A tree already there at those versions is kept.
+ * Installs the unpatched packages under `$TMPDIR`, at the versions the workspace resolves, with the
+ * correctness-only reference patches applied through Bun's own patchedDependencies (so no file a
+ * Bun install shares through its cache is written), and answers where they stand. A tree already
+ * there at those versions and patches is kept.
  */
 function installOracle(directory: string, at: Tree): Tree {
   const dependencies: Record<string, string> = {};
   for (const name of ["remark-parse", "remark-gfm", ...packages.map((one) => one.name)]) {
     dependencies[name] = JSON.parse(readFileSync(join(at[name], "package.json"), "utf8")).version;
   }
-  // The point of this tree: the same versions as the workspace resolves, none of them patched.
+  mkdirSync(join(directory, "patches"), { recursive: true });
+  const patchedDependencies: Record<string, string> = {};
+  for (const { name, patch } of corrections) {
+    const bytes = readFileSync(patch);
+    // The file's name carries its content's hash, so a changed patch changes the manifest below.
+    const file = `patches/${name}@${dependencies[name]}.${Bun.hash(bytes).toString(16)}.patch`;
+    writeFileSync(join(directory, file), bytes);
+    patchedDependencies[`${name}@${dependencies[name]}`] = file;
+  }
+  // The point of this tree: the same versions as the workspace resolves, with no optimization.
   const manifest = `${JSON.stringify(
-    { name: "proof-editor-parity-oracle", private: true, dependencies, overrides: dependencies },
+    {
+      name: "proof-editor-parity-oracle",
+      private: true,
+      dependencies,
+      overrides: dependencies,
+      patchedDependencies,
+    },
     null,
     2
   )}\n`;
-  mkdirSync(directory, { recursive: true });
   const manifestPath = join(directory, "package.json");
   const installed = join(directory, "node_modules");
   const current = existsSync(manifestPath) ? readFileSync(manifestPath, "utf8") : "";
@@ -607,6 +644,17 @@ const unpatched = patchState(oracleAt);
 for (const { name } of packages) {
   if (!patched[name]) throw new Error(`${name} in this workspace carries no patch`);
   if (unpatched[name]) throw new Error(`${name} in the oracle carries its patch`);
+}
+for (const [tree, at] of [
+  ["this workspace", patchedAt],
+  ["the oracle", oracleAt],
+] as const) {
+  const missing = corrections.flatMap(({ name, sources }) =>
+    sources
+      .filter(({ file, marker }) => !readFileSync(join(at[name], file), "utf8").includes(marker))
+      .map(({ file }) => `${name}/${file}`)
+  );
+  if (missing.length > 0) throw new Error(`${tree} lacks a correctness fix in ${missing.join(", ")}`);
 }
 console.log(`patched: ${dirname(dirname(patchedAt.micromark))}`);
 console.log(`oracle:  ${dirname(dirname(oracleAt.micromark))}`);

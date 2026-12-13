@@ -1,0 +1,49 @@
+diff --git a/dev/lib/initialize/document.js b/dev/lib/initialize/document.js
+index bca159ead63c2ccb5910d09076ef63b94c307e90..b74c5b803183a4f98de53358f25220a32057d317 100644
+--- a/dev/lib/initialize/document.js
++++ b/dev/lib/initialize/document.js
+@@ -18,6 +18,7 @@
+  */
+ 
+ import {ok as assert} from 'devlop'
++import {codeIndented} from 'micromark-core-commonmark'
+ import {factorySpace} from 'micromark-factory-space'
+ import {markdownLineEnding} from 'micromark-util-character'
+ import {splice} from 'micromark-util-chunked'
+@@ -170,10 +171,14 @@ function initializeDocument(effects) {
+       // If we do have flow, it could still be a blank line,
+       // but we’d be interrupting it w/ a new container if there’s a current
+       // construct.
++      // Indented code ends when the new container starts, so it does not
++      // impose the list marker restrictions for interrupting a paragraph.
+       // To do: next major: remove `_gfmTableDynamicInterruptHack` (no longer
+       // needed in micromark-extension-gfm-table@1.0.6).
+       self.interrupt = Boolean(
+-        childFlow.currentConstruct && !childFlow._gfmTableDynamicInterruptHack
++        childFlow.currentConstruct &&
++        childFlow.currentConstruct !== codeIndented &&
++        !childFlow._gfmTableDynamicInterruptHack
+       )
+     }
+ 
+diff --git a/lib/initialize/document.js b/lib/initialize/document.js
+index 75e47495681f63306f98a1146f15b9ff4682a063..b11261512fc8af700f4633960f3c5b9bc4464cf3 100644
+--- a/lib/initialize/document.js
++++ b/lib/initialize/document.js
+@@ -17,6 +17,7 @@
+  *   Construct and its state.
+  */
+ 
++import { codeIndented } from 'micromark-core-commonmark';
+ import { factorySpace } from 'micromark-factory-space';
+ import { markdownLineEnding } from 'micromark-util-character';
+ import { splice } from 'micromark-util-chunked';
+@@ -146,7 +147,7 @@ function initializeDocument(effects) {
+       // construct.
+       // To do: next major: remove `_gfmTableDynamicInterruptHack` (no longer
+       // needed in micromark-extension-gfm-table@1.0.6).
+-      self.interrupt = Boolean(childFlow.currentConstruct && !childFlow._gfmTableDynamicInterruptHack);
++      self.interrupt = Boolean(childFlow.currentConstruct && childFlow.currentConstruct !== codeIndented && !childFlow._gfmTableDynamicInterruptHack);
+     }
+ 
+     // Check if there is a new container.

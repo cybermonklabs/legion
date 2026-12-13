@@ -26,6 +26,11 @@ import (
 // the run reads back as written (inlineWithEscapes), so a parser change that moves what a run
 // reads back as moves what the renderer writes of it, and raises this number too.
 //
+// Version 12 reads a list that opens on the line after indented code as CommonMark does
+// (micromark's pull request 273, emptyItemGuard), so a document the parser reads from such text
+// holds the list where earlier versions held a paragraph, and its rendering and its token change
+// with it.
+//
 // Version 11 writes a list item that opens with an empty paragraph before a list it cannot write on
 // its marker's line (writesSublistOnMarkerLine) as its marker alone, the list on the lines after it,
 // since a line of markers alone, as `- - - `, reads as a thematic break; writes a blank line between
@@ -90,7 +95,7 @@ import (
 // Version 4 writes each blank line between two items of a list once; versions 1 and 3 wrote two
 // lines for each blank line they counted there, the first carrying its containers' prefix with the
 // space after it. Version 2 was that change alone, on a build without version 3's.
-const RendererVersion = 11
+const RendererVersion = 12
 
 type renderer struct {
 	b                bytes.Buffer
