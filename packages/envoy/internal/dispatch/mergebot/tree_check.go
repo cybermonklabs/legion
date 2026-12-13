@@ -50,6 +50,8 @@ const (
 	TreeTestedTree TreeCheckVerdict = "tested_tree"
 	// TreeEarlierPart fails a merge group that a larger passed staging holds as a strict prefix.
 	TreeEarlierPart TreeCheckVerdict = "earlier_part"
+	// TreeUntestedTree fails a merge group without a matching tested tree.
+	TreeUntestedTree TreeCheckVerdict = "untested_tree"
 	// TreeRunsCI starts CI on the merge group and completes the check from that run.
 	TreeRunsCI TreeCheckVerdict = "runs_ci"
 	// TreeHeadTested passes a pull request's head that a passed staging held.
@@ -232,12 +234,18 @@ func (b *treePass) bindTreeCheck(ctx context.Context, c TreeCheck, now time.Time
 			if c.Verdict != TreeTestedTree && hasPrefix {
 				c.Verdict, c.Staging = TreeEarlierPart, prefix.ID
 			}
+			if b.CIMode == "dispatch" && c.Verdict == TreeRunsCI {
+				c.Verdict = TreeUntestedTree
+			}
 			c.State = TreePostIntended
 			return c, true, nil
 		}
 	}
 	if now.Sub(c.IntendedAt) >= MembershipGrace {
 		c.Verdict, c.State = TreeRunsCI, TreePostIntended
+		if b.CIMode == "dispatch" {
+			c.Verdict = TreeUntestedTree
+		}
 		return c, true, nil
 	}
 	return c, false, nil
@@ -252,6 +260,8 @@ func treeCheckPost(c TreeCheck) githubapp.CheckRunPost {
 		p.Title = fmt.Sprintf("tested in staging %s at %s", c.Staging, c.BaseSHA)
 	case TreeEarlierPart:
 		p.Conclusion, p.Title = "failure", "an earlier part of a tested group: the last merge group lands it"
+	case TreeUntestedTree:
+		p.Conclusion, p.Title = "failure", "not the tree the merge bot tested"
 	default:
 		p.Status, p.Conclusion, p.Title = "in_progress", "", "testing this merge group's tree"
 	}
@@ -262,6 +272,18 @@ func treeCheckPost(c TreeCheck) githubapp.CheckRunPost {
 func (b *treePass) resumeTreeCheck(ctx context.Context, c TreeCheck, now time.Time) error {
 	for range 12 {
 		from, to := c.State, c
+		if b.CIMode == "dispatch" && c.Verdict == TreeRunsCI {
+			switch from {
+			case TreeCIIntended, TreeCISending, TreeCIDispatched, TreeCIRunning:
+				to.Verdict, to.State, to.Conclusion = TreeUntestedTree, TreeCompleteIntended, "failure"
+				changed, err := b.TreeChecks.AdvanceTreeCheck(ctx, c.Repo, c.ID, from, to)
+				if err != nil || !changed {
+					return err
+				}
+				c = to
+				continue
+			}
+		}
 		switch from {
 		case TreeBinding:
 			next, ready, err := b.bindTreeCheck(ctx, c, now)
@@ -316,6 +338,9 @@ func (b *treePass) resumeTreeCheck(ctx context.Context, c TreeCheck, now time.Ti
 			title := "CI completed on this merge group"
 			if c.CIRun == 0 {
 				title = "CI could not be started on this merge group"
+			}
+			if c.Verdict == TreeUntestedTree {
+				title = "not the tree the merge bot tested"
 			}
 			if err := b.Writes.CompleteCheck(ctx, c.Repo, c.CheckRun, c.Conclusion, title, title); err != nil {
 				return err

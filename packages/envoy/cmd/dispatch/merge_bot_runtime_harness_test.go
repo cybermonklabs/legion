@@ -403,6 +403,9 @@ func (h *mergeBotRuntime) seedInactiveIntents() {
 func (h *mergeBotRuntime) startServer() {
 	env := map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.merge-bot-runtime", "DISPATCH_APP_ID": "1", "DISPATCH_APP_PEM_B64": h.pem, "DISPATCH_GITHUB_API_BASE": h.githubURL, "DISPATCH_MERGE_WINDOW_REPOS": runtimeRepo, "DISPATCH_MERGE_BOT_MODES": runtimeRepo + "=" + h.mode, "DISPATCH_MERGE_BOT_GROUP_SIZES": runtimeRepo + "=4", "DISPATCH_MERGE_WINDOW_WORKER_URL": h.workerURL, "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s", "DISPATCH_TEST_CI_RECONCILE_INTERVAL": "1h"}
 	env["GOMAXPROCS"] = "4"
+	if strings.HasPrefix(h.scenario.Name, "dispatch-") {
+		env["DISPATCH_MERGE_BOT_CI"] = "dispatch"
+	}
 	if !h.scenario.NoRetrySetting {
 		env["DISPATCH_MERGE_BOT_RETRY_RECORD"] = "on"
 	}
@@ -598,6 +601,9 @@ func (h *mergeBotRuntime) jobs(run runtimeRun) []any {
 				continue
 			}
 		}
+		if run.Event == "workflow_dispatch" && strings.HasPrefix(h.scenario.Name, "dispatch-") && h.scenario.Failure != "" && name == "ci-ok (dispatch)" {
+			conclusion = "failure"
+		}
 		if run.Event == "workflow_dispatch" && !h.ciComplete {
 			status, conclusion = "in_progress", ""
 		}
@@ -790,12 +796,24 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 				sha = q.Group
 			}
 		}
+		if dispatch.Inputs["merge-bot-staging"] == "true" {
+			command := exec.Command("git", "--git-dir="+h.bare, "rev-parse", "refs/heads/"+strings.TrimPrefix(dispatch.Ref, "refs/heads/"))
+			command.Env = h.origin.Environment()
+			b, err := command.Output()
+			if err != nil {
+				return http.StatusBadRequest, []byte(`{"message":"unknown staging ref"}`)
+			}
+			sha = strings.TrimSpace(string(b))
+		}
 		id := int64(800 + h.dispatches)
 		status, conclusion := "completed", "success"
 		if !h.ciComplete {
 			status, conclusion = "in_progress", ""
 		}
 		h.runs[id] = runtimeRun{ID: id, SHA: sha, Branch: strings.TrimPrefix(dispatch.Ref, "refs/heads/"), Event: "workflow_dispatch", Title: "merge-bot check " + dispatch.Inputs["merge-bot-intent"], Status: status, Conclusion: conclusion, Attempt: 1}
+		if dispatch.Inputs["merge-bot-staging"] == "true" {
+			return encode(map[string]any{"workflow_run_id": id})
+		}
 		return 204, nil
 	case strings.HasSuffix(path, "/cancel") && method == "POST":
 		parts := strings.Split(path, "/")

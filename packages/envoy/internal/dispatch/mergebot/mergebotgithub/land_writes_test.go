@@ -1,6 +1,7 @@
 package mergebotgithub_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
@@ -89,6 +91,40 @@ func TestLandWritesDispatchesWithTheScopedTokenAndIntent(t *testing.T) {
 	want := map[string]any{"ref": "refs/heads/gh-readonly-queue/main/pr-7-parent", "inputs": map[string]any{"migration-base": "base", "merge-bot-intent": "intent"}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("body=%v want=%v", got, want)
+	}
+}
+func TestStagingDispatchUsesScopedTokenAndListsExactHead(t *testing.T) {
+	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost:
+			if r.Header.Get("Authorization") != "Bearer actions-write-token" {
+				t.Errorf("wrong dispatch authorization")
+			}
+			_, _ = fmt.Fprint(w, `{"workflow_run_id":701}`)
+		case r.URL.Path == "/repos/acme/widgets/actions/workflows/ci.yaml/runs":
+			if r.URL.Query().Get("event") != "workflow_dispatch" || r.URL.Query().Get("head_sha") != head {
+				t.Errorf("unexpected query: %s", r.URL)
+			}
+			_, _ = fmt.Fprintf(w, `{"total_count":1,"workflow_runs":[{"id":701,"head_sha":%q,"head_branch":"automation/merge-bot/x/1","event":"workflow_dispatch","status":"completed","conclusion":"success","run_attempt":1}]}`, head)
+		default:
+			t.Errorf("unexpected request %s", r.URL)
+		}
+	})
+	var candidate any = mergebotgithub.NewLandWrites(client, nil)
+	dispatch, ok := candidate.(interface {
+		Start(context.Context, string, string, string) (int64, error)
+		Runs(context.Context, string, string) ([]mergebot.StagingRun, error)
+	})
+	if !ok {
+		t.Fatal("staging dispatch adapter is missing")
+	}
+	run, err := dispatch.Start(t.Context(), repo, "automation/merge-bot/x/1", "base")
+	if err != nil || run != 701 {
+		t.Fatalf("dispatch run=%d err=%v", run, err)
+	}
+	runs, err := dispatch.Runs(t.Context(), repo, head)
+	if err != nil || len(runs) != 1 || runs[0].ID != 701 || !runs[0].Completed {
+		t.Fatalf("runs=%+v err=%v", runs, err)
 	}
 }
 

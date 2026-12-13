@@ -130,22 +130,24 @@ const GitHubCaller = "merge_bot"
 // from mergewindow.BaseHeads; acceptance at an earlier head needs a clean-base-merge-only proof.
 // A failed read is not ready. Now is the bot's time, time.Now when nil.
 type Bot struct {
-	Modes         Modes
-	GroupSizes    GroupSizes
-	Store         BotStore
-	GitHub        GitHubReads
-	Stagings      StagingStore
-	StagingGitHub StagingReads
-	TreeChecks    TreeCheckStore
-	TreeGitHub    TreeCheckReads
-	Results       func(ctx context.Context, issueKey, head, repo, base string) (IssueResults, error)
-	Log           *slog.Logger
-	Now           func() time.Time
-	Builder       StagingBuilder
-	Tokens        StagingTokens
-	Teller        Teller
-	Flaky         FlakyRecord
-	Writes        LandWrites
+	Modes           Modes
+	CIMode          string
+	GroupSizes      GroupSizes
+	Store           BotStore
+	GitHub          GitHubReads
+	Stagings        StagingStore
+	StagingDispatch StagingDispatch
+	StagingGitHub   StagingReads
+	TreeChecks      TreeCheckStore
+	TreeGitHub      TreeCheckReads
+	Results         func(ctx context.Context, issueKey, head, repo, base string) (IssueResults, error)
+	Log             *slog.Logger
+	Now             func() time.Time
+	Builder         StagingBuilder
+	Tokens          StagingTokens
+	Teller          Teller
+	Flaky           FlakyRecord
+	Writes          LandWrites
 	// TimeoutClock controls only GitHub read deadlines, not logical ages or
 	// polling. Nil uses the real clock and OutcomeReadTimeout.
 	TimeoutClock clock.Timeouts
@@ -167,6 +169,10 @@ type Bot struct {
 	lastSeen map[string]time.Time
 	latest   map[string]evaluated
 	outcomes map[string]*outcomeState
+}
+type StagingDispatch interface {
+	Start(ctx context.Context, repo, ref, migrationBase string) (int64, error)
+	Runs(ctx context.Context, repo, sha string) ([]StagingRun, error)
 }
 
 // StagingBuilder builds a staging chain and pushes or deletes its refs through the worker.
