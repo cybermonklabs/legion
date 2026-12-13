@@ -1613,8 +1613,6 @@ and without that flag Dispatch's migrations cannot create `pg_textsearch`
 ([A cluster and a database instance the component does not make](#a-cluster-and-a-database-instance-the-component-does-not-make)).
 The component refuses a `databaseVersion` that is not `POSTGRES_17` or later by name before it
 registers a resource.
-Search index builds also pin `transaction_timeout`, which PostgreSQL 17 added
-(pgmigrate's `indexBuildSettings`).
 A stack that sets `databaseVersion: POSTGRES_16` moves it to `POSTGRES_17`
 or later, a major-version upgrade as above, before it moves the pin.
 
