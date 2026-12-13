@@ -4,11 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { PmNode } from "../display-read-census.ts";
 import {
+  censusReport,
+  changedReaders,
   liveClass,
   type Reading,
   readRows,
   repliedBlockChanged,
   type StoredText,
+  Tally,
   textClasses,
 } from "../reading-change-census.ts";
 
@@ -187,5 +190,29 @@ describe("a live document", () => {
     };
     expect(liveClass(bullet, [])).toBe("none");
     expect(liveClass(plainTree, explained)).toBe("none");
+  });
+});
+
+describe("the report's completeness", () => {
+  const snapshot = { database: "d", transactionStarted: "t", snapshot: "1:1:", counts: {} };
+
+  test("a browser run in which a browser reader gave no reading of some text is incomplete", () => {
+    const tally = new Tally();
+    tally.browserMissing["issue-comment"] = 1;
+    const report = censusReport(snapshot, tally, true);
+    expect(report.complete).toBe(false);
+    expect(report.unknown.map((one) => one.what)).toContain(
+      "issue-comment texts a browser reader gave no reading of"
+    );
+  });
+
+  test("an engine that throws on a text in one tree alone reads it otherwise", () => {
+    const tree: PmNode = { type: "doc", content: [] };
+    expect(
+      changedReaders(
+        { engine: tree, engineReadOnly: tree, askOpeners: [] },
+        { engine: { error: "boom" }, engineReadOnly: tree, askOpeners: [] }
+      )
+    ).toEqual(["engine"]);
   });
 });
