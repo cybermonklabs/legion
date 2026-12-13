@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -209,7 +210,9 @@ func Open(ctx context.Context, host Host, agent Agent, question string) (*Answer
 	if err != nil {
 		return nil, fmt.Errorf("the gh tool for %s: the %s's github credential: %w", question, agent.Role, err)
 	}
-	if _, err := ghconfig.WriteBundle(a.owners, bundle); err != nil {
+	// The answer's gh runs as the daemon's own user, never a pane user, so its files keep the
+	// owner-only modes (the zero paneuser.Modes).
+	if _, err := ghconfig.WriteBundle(a.owners, bundle, paneuser.Modes{}); err != nil {
 		return nil, fmt.Errorf("the gh tool for %s: write the %s's github credential: %w", question, agent.Role, err)
 	}
 	written := bundle.Dirs[bundle.Default]

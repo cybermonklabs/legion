@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
@@ -538,14 +539,15 @@ func (e *Engine) writeAnswerSettings(req Request, work string) error {
 }
 
 // writeAgentFile writes content into the agent directory's file name, 0600, by a rename so a
-// process starting meanwhile reads the old file or the new one whole (runtime.ReplaceFile), and
+// process starting meanwhile reads the old file or the new one whole (paneuser.Modes.WriteFile:
+// the zero Modes, since the answer's Oh My Pi runs as the daemon's own user), and
 // only where they differ, so Oh My Pi's own reload sees no change it need act on.
 func (e *Engine) writeAgentFile(name string, content []byte) error {
 	path := filepath.Join(e.agentDir(), name)
 	if current, err := os.ReadFile(path); err == nil && bytes.Equal(current, content) {
 		return nil
 	}
-	if err := runtime.ReplaceFile(path, string(content)); err != nil {
+	if err := (paneuser.Modes{}).WriteFile(path, 0o600, string(content)); err != nil {
 		return fmt.Errorf("answer: write %s: %w", name, err)
 	}
 	return nil
