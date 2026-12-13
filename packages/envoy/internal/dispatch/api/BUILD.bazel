@@ -1,6 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
-load(":test_groups.bzl", "GROUPS")  # keep
+load(":test_groups.bzl", "GROUPS", "NO_DATABASE")  # keep
 
 go_library(
     name = "api",
@@ -1853,10 +1853,11 @@ go_test(
         "xid_window_test.go",
     ],
     # The race legs' third group, and every test no group names (test_groups.bzl) but the
-    # repository walks and module-wide source guards (both run by text-checks).
+    # repository walks and module-wide source guards (both run by text-checks) and the tests that
+    # need no database (api_no_database_test).
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + REPOSITORY_WALKS + MODULE_SOURCE_GUARDS),
+        anchored(GROUPS[0] + GROUPS[1] + REPOSITORY_WALKS + MODULE_SOURCE_GUARDS + NO_DATABASE),
     ],  # keep
     data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
@@ -2124,6 +2125,26 @@ go_test_part(
         "requires-network",
     ],
     tools = ["postgresql"],
+)
+
+# The tests that open no database, start no process and read nothing outside their data
+# (NO_DATABASE, test_groups.bzl), sandboxed with no service: their result is cached until an input
+# changes. The empty database variables keep the job's Postgres out of its environment and its
+# cache key, so a test that comes to need a database skips here and the race legs' database skip
+# count fails it.
+# keep
+go_test_part(
+    name = "api_no_database_test",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(NO_DATABASE),
+    ],
+    env = {
+        "BROKER_TEST_DATABASE_URL": "",
+        "DISPATCH_TEST_DATABASE_URL": "",
+    },
+    tags = ["daily-compare"],
 )
 
 # The repository walks (REPOSITORY_WALKS), with the whole tree in their data; text-checks' unit,
