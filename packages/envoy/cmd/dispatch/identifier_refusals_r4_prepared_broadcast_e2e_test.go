@@ -24,6 +24,21 @@ func init() {
 
 func r4PreparedRegister(t *testing.T, s *r4PreparedStack, sessionID string, fields map[string]any) map[string]any {
 	t.Helper()
+	ans := r4PreparedTryRegister(t, s, sessionID, fields)
+	if ans.status != http.StatusOK {
+		t.Fatalf("native registration refused: status=%d response_sha=%s", ans.status, r4PreparedDigest(string(ans.body)))
+	}
+	var registered map[string]any
+	if err := json.Unmarshal(ans.body, &registered); err != nil {
+		t.Fatal(err)
+	}
+	return registered
+}
+
+// r4PreparedTryRegister registers sessionID with the stack's native listener and answers what the
+// listener answered, which a case that seeds a value the listener may refuse records.
+func r4PreparedTryRegister(t *testing.T, s *r4PreparedStack, sessionID string, fields map[string]any) httpAnswer {
+	t.Helper()
 	body := map[string]any{
 		"session_id": sessionID, "dir": "/work/r4", "host": "r4-machine", "title": "R4 session",
 		"topics": []string{"notifications.agent." + sessionID}, "capabilities": []string{"aside"},
@@ -36,16 +51,8 @@ func r4PreparedRegister(t *testing.T, s *r4PreparedStack, sessionID string, fiel
 	if err != nil {
 		t.Fatal(err)
 	}
-	ans := doHTTPRequest(t, s.DirectHTTP, http.MethodPost, s.Listener.url("/v1/interests/subscribe"), "",
+	return doHTTPRequest(t, s.DirectHTTP, http.MethodPost, s.Listener.url("/v1/interests/subscribe"), "",
 		http.Header{"Authorization": {"Bearer " + idRefListenerAPIToken}}, string(encoded))
-	if ans.status != http.StatusOK {
-		t.Fatalf("native registration refused: status=%d response_sha=%s", ans.status, r4PreparedDigest(string(ans.body)))
-	}
-	var registered map[string]any
-	if err := json.Unmarshal(ans.body, &registered); err != nil {
-		t.Fatal(err)
-	}
-	return registered
 }
 
 func r4PreparedListenerRead(t *testing.T, s *r4PreparedStack, path string) httpAnswer {
@@ -162,7 +169,17 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, name string
 			prefix := fmt.Sprintf("v%d|", index)
 			okID := fmt.Sprintf("r4p-bc-ok-%d", index)
 			topics := []string{fmt.Sprintf("notifications.agent.r4p-bc-topic-%d", index)}
-			r4PreparedRegister(t, s, variant.sessionID, map[string]any{"title": variant.title, "capabilities": []string{"btw"}, "topics": topics})
+			registration := r4PreparedTryRegister(t, s, variant.sessionID, map[string]any{"title": variant.title, "capabilities": []string{"btw"}, "topics": topics})
+			if registration.status != http.StatusOK {
+				if name != "session-id-fallback-guard" {
+					t.Fatalf("%s native registration refused: status=%d", role.Name, registration.status)
+				}
+				// The native listener refuses this session id at registration, so no send can name
+				// it; the refusal's status is what the programs are compared on.
+				r4PreparedObserveRow(obs, prefix+"registration", "session", map[string]any{"status": registration.status})
+				r4PreparedEvidence(t, []string{"D20", "D38"}, fmt.Sprintf("role=%s case=%s variant=%d native registration refused status=%d", role.Name, name, index, registration.status))
+				continue
+			}
 			ids := []string{variant.sessionID}
 			if !refusal {
 				r4PreparedRegister(t, s, okID, nil)
@@ -192,7 +209,7 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, name string
 					t.Errorf("%s broadcast-title/%s %s: the empty-title exclusion does not name the exact session id", role.Name, name, prefix)
 				}
 			case name == "new-recovery":
-				if _, err := s.Pool.Exec(context.Background(), `update request_keys set status=null,headers=null,response=null,leased_at=now()-interval '1 hour' where idempotency_key=$1`, key); err != nil {
+				if _, err := s.Pool.Exec(context.Background(), `update request_keys set status=null,headers=null,response=null,leased_at=$2 where idempotency_key=$1`, key, r4PreparedClaimedAt); err != nil {
 					t.Fatal(err)
 				}
 				// The resume reads the listener for the owed recipients, so a changed title is what
@@ -281,12 +298,13 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, name string
 				slot("P11-refusal-stored", r4TableLocation(prefix+"request_keys", row, "response.error")))
 			continue
 		}
-		permitted = append(permitted,
-			r4PreparedLineFeedsAt("P11-answer", r4JSONLocation(prefix+"create", "$.excluded[0].title")),
-			r4PreparedLineFeedsAt("P11-stored-answer", r4TableLocation(prefix+"request_keys", row, "response.excluded[0].title")),
-			r4PreparedLineFeedsAt("P11-recovery", r4TableLocation(prefix+"request_keys", row, "recovery.excluded[0].title")))
-		if name == "new-recovery" {
-			permitted = append(permitted, r4PreparedLineFeedsAt("P11-recovery-replay", r4JSONLocation(prefix+"replay", "$.excluded[0].title")))
+		// Every copy of the title in the answers and stored rows, but the listener's own record,
+		// which no broadcast changes.
+		for _, permit := range r4PreparedPermitCopies("P11-title", bObs, variant.title) {
+			if permit.Location.Kind == r4LocTableColumn && strings.HasSuffix(permit.Location.Table, "|listener") {
+				continue
+			}
+			permitted = append(permitted, permit)
 		}
 	}
 	if bObs == nil {
@@ -305,9 +323,9 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, name string
 		for index := range variants {
 			prefix := fmt.Sprintf("v%d|", index)
 			events, deliveries := prefix+"events", prefix+"message_deliveries"
-			if rule, ok := r4PreparedWB1Sent(t, bObs, bObs.Answers[prefix+"create"].Body, events, deliveries); ok {
+			if want, ok := r4PreparedWB1Sent(t, bObs, bObs.Answers[prefix+"create"].Body, events, deliveries); ok {
 				answerCfg := wToB.AnswerConfigs[prefix+"create"]
-				answerCfg.CompatRules = append(answerCfg.CompatRules, rule)
+				answerCfg.CompatRules = append(answerCfg.CompatRules, wb1FreshObjectWriteRecipients(want))
 				wToB.AnswerConfigs[prefix+"create"] = answerCfg
 			}
 			if name != "fresh-201" {
@@ -319,10 +337,8 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, name string
 				if err != nil {
 					t.Fatal(err)
 				}
-				if rule, ok := r4PreparedWB1Sent(t, bObs, body, events, deliveries); ok && stored.Key == row {
-					wToB.TableCompatRules = append(wToB.TableCompatRules, r4TableCompatibilityRule{
-						Location: r4TableLocation(prefix+"request_keys", row, "response"), JSONPath: "$", Rule: rule,
-					})
+				if want, ok := r4PreparedWB1Sent(t, bObs, body, events, deliveries); ok && stored.Key == row {
+					wToB.TableCompatRules = append(wToB.TableCompatRules, wb1StoredResponseTableRule(r4TableLocation(prefix+"request_keys", row, "response"), "$", want))
 				}
 			}
 		}
@@ -361,7 +377,7 @@ func r4PreparedBroadcastHistorical(t *testing.T, h *identifierRefusalsHarness, n
 			t.Fatal("B historical broadcast exclusion title fixture holds no lone CR")
 		}
 		if name == "historical-recovery" {
-			if _, err := base.Pool.Exec(context.Background(), `update request_keys set status=null,headers=null,response=null,leased_at=now()-interval '1 hour' where idempotency_key=$1`, key); err != nil {
+			if _, err := base.Pool.Exec(context.Background(), `update request_keys set status=null,headers=null,response=null,leased_at=$2 where idempotency_key=$1`, key, r4PreparedClaimedAt); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -399,5 +415,9 @@ func r4PreparedBroadcastHistorical(t *testing.T, h *identifierRefusalsHarness, n
 			t.Errorf("%s historical-answer: the kept request-key row changed during replay", side.obs.Role)
 		}
 	}
-	r4PreparedCompare(t, "broadcast-title/"+name, nil, nil, bObs, hObs, r4ComparisonConfig{}, r4ComparisonConfig{})
+	bToH := r4ComparisonConfig{IDBinder: newIdentifierIDBinder()}
+	if err := bToH.IDBinder.BindPair(keys[bObs], keys[hObs], "idempotency key"); err != nil {
+		t.Fatal(err)
+	}
+	r4PreparedCompare(t, "broadcast-title/"+name, nil, nil, bObs, hObs, r4ComparisonConfig{}, bToH)
 }

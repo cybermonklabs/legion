@@ -46,11 +46,14 @@ type r4PreparedArchGitHub struct {
 	server *httptest.Server
 	mu     sync.Mutex
 	repos  map[string]*r4PreparedArchRepo
+	// hold, while set, keeps every installation token request waiting until it is closed.
+	hold  chan struct{}
+	trees map[string]int
 }
 
 func r4PreparedNewArchGitHub(t *testing.T) *r4PreparedArchGitHub {
 	t.Helper()
-	g := &r4PreparedArchGitHub{repos: map[string]*r4PreparedArchRepo{}}
+	g := &r4PreparedArchGitHub{repos: map[string]*r4PreparedArchRepo{}, trees: map[string]int{}}
 	g.server = githubtest.Serve(t, githubtest.Spec{Handle: g.serve})
 	return g
 }
@@ -59,6 +62,34 @@ func (g *r4PreparedArchGitHub) setRepo(full string, state *r4PreparedArchRepo) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.repos[full] = state
+}
+
+// holdTokens holds every installation token request until release: a sync resolves its token
+// before it stamps its head lookup, so a held flight is one any caller that asks before release
+// takes its answer from.
+func (g *r4PreparedArchGitHub) holdTokens() (release func()) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	hold := make(chan struct{})
+	g.hold = hold
+	return func() {
+		g.mu.Lock()
+		g.hold = nil
+		g.mu.Unlock()
+		close(hold)
+	}
+}
+
+func (g *r4PreparedArchGitHub) treeReads(repo string) int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.trees[repo]
+}
+
+func (g *r4PreparedArchGitHub) resetTreeReads() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.trees = map[string]int{}
 }
 
 func (g *r4PreparedArchGitHub) serve(w http.ResponseWriter, r *http.Request) {
@@ -75,6 +106,16 @@ func (g *r4PreparedArchGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			"permissions": map[string]string{"contents": "read"},
 		})
 	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/app/installations/") && strings.HasSuffix(r.URL.Path, "/access_tokens"):
+		g.mu.Lock()
+		hold := g.hold
+		g.mu.Unlock()
+		if hold != nil {
+			select {
+			case <-hold:
+			case <-r.Context().Done():
+				return
+			}
+		}
 		writeJSON(http.StatusCreated, map[string]any{
 			"token":      "ghs_r4p_arch",
 			"expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
@@ -99,6 +140,9 @@ func (g *r4PreparedArchGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "text/plain")
 			_, _ = w.Write([]byte(state.commit))
 		case strings.HasPrefix(tail, "git/trees/"):
+			g.mu.Lock()
+			g.trees[full]++
+			g.mu.Unlock()
 			if state.treeErrCode != 0 {
 				w.Header().Set("Content-Type", "text/plain")
 				w.WriteHeader(state.treeErrCode)
@@ -531,17 +575,14 @@ func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string
 	}
 	var wToB r4ComparisonConfig
 	if wObs != nil {
-		var eventIDs []int64
+		want := expectedWriteRecipients{Known: true, Items: []expectedRecipientItem{}, EventIDs: []int64{}}
 		for _, row := range bObs.Tables["events"] {
 			id, _ := row.Columns["id"].(json.Number).Int64()
-			eventIDs = append(eventIDs, id)
+			want.EventIDs = append(want.EventIDs, id)
 		}
 		// The project event reaches no session: compatibility list v1's known-event, no-recipient
 		// pattern, with the events B's own events table holds.
-		wToB.AnswerConfigs = map[string]identifierComparisonConfig{"sync-1": {CompatRules: []identifierCompatibilityRule{{
-			ID: "WB-1", Version: wToBCompatibilityListV1Version,
-			ExpectWriteRecipients: &expectedWriteRecipients{Known: true, Items: []expectedRecipientItem{}, EventIDs: eventIDs},
-		}}}}
+		wToB.AnswerConfigs = map[string]identifierComparisonConfig{"sync-1": {CompatRules: []identifierCompatibilityRule{wb1FreshObjectWriteRecipients(want)}}}
 	}
 	r4PreparedCompare(t, "architecture-title/"+name, wObs, nil, baseline, hObs, wToB, r4ComparisonConfig{Permitted: permitted})
 }

@@ -15,16 +15,18 @@ import (
 )
 
 func init() {
-	for _, kind := range []string{"issue-claimed", "contended", "unreachable-listener"} {
-		for _, source := range []string{"live", "origin-fallback"} {
-			registerR4Case(r4Case{
-				Name: "claim-title/" + kind + "/" + source, PRow: "P16", DRows: []string{"D25", "D38"},
-				Run: func(t *testing.T, h *identifierRefusalsHarness) { r4PreparedClaimTitle(t, h, kind, source) },
-			})
-		}
+	for _, c := range []struct{ kind, source string }{
+		{"issue-claimed", "live"}, {"issue-claimed", "origin-fallback"},
+		{"contended", "origin-fallback"}, {"contended", "no-title"},
+		{"unreachable-listener", "live"}, {"unreachable-listener", "origin-fallback"},
+	} {
+		registerR4Case(r4Case{
+			Name: "claim-title/" + c.kind + "/" + c.source, PRow: "P16", DRows: []string{"D25", "D38"},
+			Run: func(t *testing.T, h *identifierRefusalsHarness) { r4PreparedClaimTitle(t, h, c.kind, c.source) },
+		})
 	}
 	registerR4Case(r4Case{
-		Name: "claim-title/historical-replay", PRow: "P16", DRows: []string{"D25"},
+		Name: "claim-title/historical-replay", PRow: "P16", DRows: []string{"D25", "D38"},
 		Run: r4PreparedClaimHistoricalReplay,
 	})
 }
@@ -90,29 +92,10 @@ func r4PreparedClaimActor(id, originTitle string) map[string]any {
 	return actor
 }
 
-type r4PreparedClaimShot struct {
-	status    int
-	code      string
-	errorText string
-	claim     json.RawMessage
-}
-
-func r4PreparedClaimShotOf(t *testing.T, ans httpAnswer) r4PreparedClaimShot {
-	t.Helper()
-	var body struct {
-		Code  string          `json:"code"`
-		Error string          `json:"error"`
-		Claim json.RawMessage `json:"claim"`
-	}
-	if err := json.Unmarshal(ans.body, &body); err != nil {
-		t.Fatalf("decode claim refusal status=%d: %v", ans.status, err)
-	}
-	return r4PreparedClaimShot{status: ans.status, code: body.Code, errorText: body.Error, claim: body.Claim}
-}
-
-// r4PreparedContendedHook moves the issue's claim between two holders on every registry read
+// r4PreparedContendedHook moves the issue's claim between holders on every registry read
 // Dispatch makes, so each attempt of the claim cycle judges a holder the row no longer shows and
-// the cycle ends CLAIM_CONTENDED on the real route.
+// the cycle ends CLAIM_CONTENDED on the real route. Each move stamps the claim with the case's
+// fixed instant, so a stored claim reads the same on every program.
 func r4PreparedContendedHook(t *testing.T, s *r4PreparedStack, key string, movers []map[string]any) func() {
 	t.Helper()
 	var mu sync.Mutex
@@ -126,7 +109,7 @@ func r4PreparedContendedHook(t *testing.T, s *r4PreparedStack, key string, mover
 		next++
 		mu.Unlock()
 		if _, err := s.Pool.Exec(context.Background(),
-			`update issues set claimed_by = $1::jsonb, claimed_at = now() where key = $2`, r4PreparedJSON(t, actor), key); err != nil {
+			`update issues set claimed_by = $1::jsonb, claimed_at = $3 where key = $2`, r4PreparedJSON(t, actor), key, r4PreparedClaimedAt); err != nil {
 			t.Errorf("move claim during held liveness read: %v", err)
 		}
 		return false
@@ -142,8 +125,8 @@ type r4PreparedClaimVariant struct {
 	idWords  bool
 }
 
-func r4PreparedClaimVariants() []r4PreparedClaimVariant {
-	return []r4PreparedClaimVariant{
+func r4PreparedClaimVariants(kind, source string) []r4PreparedClaimVariant {
+	all := []r4PreparedClaimVariant{
 		{name: "lone-cr", title: "R4CLTITLEA\rR4CLTITLEB", holderID: "r4p-claim-holder-a", prepared: true},
 		{name: "ordinary", title: "R4CLPLAIN title", holderID: "r4p-claim-holder-b"},
 		{name: "lf", title: "R4CLLF\ntitle", holderID: "r4p-claim-holder-c"},
@@ -152,20 +135,106 @@ func r4PreparedClaimVariants() []r4PreparedClaimVariant {
 		{name: "literal", title: `R4CLLIT\rtitle`, holderID: "r4p-claim-holder-f"},
 		{name: "holder-id", title: "R4CLIDTITLE", holderID: "R4CLHOLDERA\rR4CLHOLDERB", idWords: true},
 	}
+	var out []r4PreparedClaimVariant
+	for _, v := range all {
+		switch {
+		case source == "no-title":
+			// A contended answer with no origin title names the holder alone, so only the holder
+			// controls apply.
+			if v.name == "ordinary" || v.idWords {
+				v.title = ""
+				out = append(out, v)
+			}
+		case v.idWords && kind == "issue-claimed":
+		default:
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// r4PreparedClaimPermitted is what H may change in B's observation of one variant: where the
+// formatter shows a title from a source that can hold a lone CR, that title with its lone CRs as
+// LF; where it shows the holder, the lone-CR holder ID as the whole-identifier words, in the
+// claim text (claimHolder) or, for the unreachable listener, in the client's path-escaped GET
+// target (P04). Each holds in the first answer, its replays and its stored answer.
+func r4PreparedClaimPermitted(t *testing.T, kind, source string, v r4PreparedClaimVariant, base *r4Observation, bToH *r4ComparisonConfig) {
+	t.Helper()
+	titleReaches := kind == "issue-claimed" || (kind == "contended" && source == "origin-fallback")
+	for name := range base.Answers {
+		if !strings.HasPrefix(name, v.name+"|") {
+			continue
+		}
+		switch {
+		case v.prepared && titleReaches:
+			bToH.Permitted = append(bToH.Permitted, r4PermittedTransform{
+				RuleID: "P16-title", Location: r4JSONLocation(name, "$.error"), Kind: r4TransformLoneCRToLF, Slot: v.title,
+			})
+		case v.idWords && kind == "contended":
+			bToH.Permitted = append(bToH.Permitted, r4PermittedTransform{
+				RuleID: "P16-holder-id", Location: r4JSONLocation(name, "$.error"), Kind: r4TransformWholeIdentifier, Slot: r4PreparedClaimHolderOf(t, base.Answers[name].Body),
+			})
+		case v.idWords && kind == "unreachable-listener":
+			answerCfg := bToH.AnswerConfigs[name]
+			answerCfg.R4Permissions = append(answerCfg.R4Permissions, r4NativePathEscapedSlotPerm("P04-client-target", "$.error", v.holderID, r4LoneCRWords))
+			bToH.AnswerConfigs[name] = answerCfg
+		}
+	}
+	for table, rows := range base.Tables {
+		if !strings.HasPrefix(table, v.name+"|") || !strings.HasSuffix(table, "request_keys") {
+			continue
+		}
+		for _, row := range rows {
+			response, _ := row.Columns["response"].(map[string]any)
+			stored, _ := response["error"].(string)
+			switch {
+			case v.prepared && titleReaches:
+				bToH.Permitted = append(bToH.Permitted, r4PermittedTransform{
+					RuleID: "P16-title-stored", Location: r4TableLocation(table, row.Key, "response.error"), Kind: r4TransformLoneCRToLF, Slot: v.title,
+				})
+			case v.idWords && kind == "contended" && stored != "":
+				body, _ := json.Marshal(response)
+				bToH.Permitted = append(bToH.Permitted, r4PermittedTransform{
+					RuleID: "P16-holder-id-stored", Location: r4TableLocation(table, row.Key, "response.error"), Kind: r4TransformWholeIdentifier, Slot: r4PreparedClaimHolderOf(t, body),
+				})
+			}
+		}
+	}
+}
+
+// r4PreparedClaimHolderOf is the holder id a claim refusal's claim member names: the row's holder
+// as the answer read it, which the text names too.
+func r4PreparedClaimHolderOf(t *testing.T, body []byte) string {
+	t.Helper()
+	var answer struct {
+		Claim struct {
+			Actor struct {
+				ID string `json:"id"`
+			} `json:"actor"`
+		} `json:"claim"`
+	}
+	if err := json.Unmarshal(body, &answer); err != nil || answer.Claim.Actor.ID == "" {
+		t.Fatalf("the claim refusal names no claim actor: %v", err)
+	}
+	return answer.Claim.Actor.ID
 }
 
 func r4PreparedClaimTitle(t *testing.T, h *identifierRefusalsHarness, kind, source string) {
 	roles := r4PreparedRolesOf(h)
-	type key struct{ variant, route string }
+	variants := r4PreparedClaimVariants(kind, source)
+	wantStatus, wantCode := http.StatusConflict, "ISSUE_CLAIMED"
+	switch kind {
+	case "contended":
+		wantCode = "CLAIM_CONTENDED"
+	case "unreachable-listener":
+		wantStatus, wantCode = http.StatusServiceUnavailable, "ENVOY_UNAVAILABLE"
+	}
 
-	run := func(role r4PreparedRole) map[key]r4PreparedClaimShot {
+	run := func(role r4PreparedRole) *r4Observation {
+		obs := r4PreparedNewObservation(role.Name)
 		stack := r4PreparedStart(t, h, role, r4PreparedStackOptions{Listener: kind != "unreachable-listener", Label: "claim-" + kind + "-" + source})
 		defer stack.stop(t)
-		out := map[key]r4PreparedClaimShot{}
-		for _, variant := range r4PreparedClaimVariants() {
-			if variant.idWords && (kind == "issue-claimed" || source == "live") {
-				continue
-			}
+		for _, variant := range variants {
 			issueKey := r4PreparedCreateIssue(t, stack, "R4 claim title "+variant.name)
 			claimant := "r4p-claim-claimant-" + variant.name
 			originTitle := ""
@@ -174,7 +243,7 @@ func r4PreparedClaimTitle(t *testing.T, h *identifierRefusalsHarness, kind, sour
 			}
 			if kind != "unreachable-listener" && !variant.idWords {
 				liveTitle := variant.title
-				if source == "origin-fallback" {
+				if source != "live" {
 					liveTitle = ""
 				}
 				r4PreparedRegister(t, stack, variant.holderID, map[string]any{"title": liveTitle})
@@ -182,22 +251,17 @@ func r4PreparedClaimTitle(t *testing.T, h *identifierRefusalsHarness, kind, sour
 			r4PreparedSetClaim(t, stack, issueKey, r4PreparedClaimActor(variant.holderID, originTitle))
 			var release func()
 			if kind == "contended" {
-				// A contended answer names the row's holder without a listener read, so only an
-				// origin title reaches it: the live branch carries one as today's writers store it,
-				// with no lone CR, and the fallback branch a legacy one stored before the first stage.
-				moverTitle := r4PreparedLineFeeds(variant.title)
-				if source == "origin-fallback" {
-					moverTitle = variant.title
-				}
 				// Each read moves the claim off the holder the attempt just judged (sameHolder
-				// compares actors), so the first mover is not the seeded holder.
+				// compares actors), so the first mover is not the seeded holder. A contended answer
+				// names the row's holder with its origin title only, or none.
 				movers := []map[string]any{
-					r4PreparedClaimActor(variant.holderID+"-moved", moverTitle),
-					r4PreparedClaimActor(variant.holderID, moverTitle),
+					r4PreparedClaimActor(variant.holderID+"-moved", originTitle),
+					r4PreparedClaimActor(variant.holderID, originTitle),
 				}
 				release = r4PreparedContendedHook(t, stack, issueKey, movers)
 			}
 			for _, route := range r4PreparedClaimRoutes(issueKey) {
+				prefix := variant.name + "|" + route.name
 				header := http.Header{}
 				idemKey := ""
 				if route.keyed {
@@ -205,164 +269,95 @@ func r4PreparedClaimTitle(t *testing.T, h *identifierRefusalsHarness, kind, sour
 					header.Set("Idempotency-Key", idemKey)
 				}
 				body := r4PreparedJSON(t, map[string]any{"actor": map[string]string{"kind": "session", "id": claimant}})
+				stack.quiesce(t, role.Name+" before "+prefix)
+				before := captureR4Probes(t, stack.Probes)
+				win := identifierTimeWindow{Start: time.Now()}
 				ans := stack.call(t, credSharedAgent, route.method, route.path, body, header)
-				shot := r4PreparedClaimShotOf(t, ans)
-				wantStatus, wantCode := http.StatusConflict, "ISSUE_CLAIMED"
-				switch kind {
-				case "contended":
-					wantCode = "CLAIM_CONTENDED"
-				case "unreachable-listener":
-					wantStatus, wantCode = http.StatusServiceUnavailable, "ENVOY_UNAVAILABLE"
-				}
-				if shot.status != wantStatus || shot.code != wantCode {
-					t.Fatalf("%s %s %s %s: status=%d code=%s, want %d %s", role.Name, kind, variant.name, route.name, shot.status, shot.code, wantStatus, wantCode)
+				win.End = time.Now()
+				r4PreparedObserveAnswer(obs, prefix, route.method, ans, win)
+				if ans.status != wantStatus || ans.code() != wantCode {
+					t.Fatalf("%s %s %s %s: status=%d code=%s, want %d %s", role.Name, kind, variant.name, route.name, ans.status, ans.code(), wantStatus, wantCode)
 				}
 				// The stack starts no listener, and an unset ENVOY_URL defaults to this machine's
 				// (cmd/dispatch boot_config_features.go), so deps.Envoy is never nil in a process and
 				// the 503 is fetchHolderLiveness's ErrUnavailable branch (issue_claim.go): the envoy
 				// client's own error for its read of the holder's registry record.
-				if kind == "unreachable-listener" && !strings.HasPrefix(shot.errorText, r4PreparedUnreachableListenerPrefix) {
-					t.Fatalf("%s unreachable-listener %s %s: the 503 is not fetchHolderLiveness's unreachable-listener answer (%s)", role.Name, variant.name, route.name, r4PreparedShape(shot.errorText))
-				}
-				if len(shot.claim) > 0 && kind != "contended" {
-					var stored string
-					if err := stack.Pool.QueryRow(context.Background(), `select claimed_by::text from issues where key = $1`, issueKey).Scan(&stored); err != nil {
-						t.Fatal(err)
-					}
-					var claim struct {
-						Actor json.RawMessage `json:"actor"`
-					}
-					if err := json.Unmarshal(shot.claim, &claim); err != nil {
-						t.Fatal(err)
-					}
-					var gotActor, storedActor any
-					_ = json.Unmarshal(claim.Actor, &gotActor)
-					_ = json.Unmarshal([]byte(stored), &storedActor)
-					if r4PreparedJSON(t, gotActor) != r4PreparedJSON(t, storedActor) {
-						t.Errorf("%s %s %s: claim member is not the stored claim (digest %s vs %s)", role.Name, variant.name, route.name,
-							r4PreparedDigest(r4PreparedJSON(t, gotActor)), r4PreparedDigest(r4PreparedJSON(t, storedActor)))
-					}
+				if errorText, _ := r4PreparedDecodeMember(ans.body, "error").(string); kind == "unreachable-listener" && !strings.HasPrefix(errorText, r4PreparedUnreachableListenerPrefix) {
+					t.Fatalf("%s unreachable-listener %s %s: the 503 is not fetchHolderLiveness's unreachable-listener answer (%s)", role.Name, variant.name, route.name, r4PreparedShape(errorText))
 				}
 				if route.keyed && wantStatus < 500 {
-					before := r4PreparedKeySnapshot(t, stack, idemKey)
 					for _, prefer := range []string{"", r4NativePreferRecip} {
 						replayHeader := http.Header{"Idempotency-Key": {idemKey}}
 						if prefer != "" {
 							replayHeader.Set("Prefer", prefer)
 						}
-						replay := r4PreparedClaimShotOf(t, stack.call(t, credSharedAgent, route.method, route.path, body, replayHeader))
-						if replay.status != shot.status || replay.code != shot.code || replay.errorText != shot.errorText {
-							t.Errorf("%s %s %s: keyed replay differs from first answer (prefer=%q)", role.Name, variant.name, route.name, prefer)
-						}
-					}
-					if after := r4PreparedKeySnapshot(t, stack, idemKey); after != before {
-						t.Errorf("%s %s %s: replay rewrote the stored request-key row", role.Name, variant.name, route.name)
+						win := identifierTimeWindow{Start: time.Now()}
+						replay := stack.call(t, credSharedAgent, route.method, route.path, body, replayHeader)
+						win.End = time.Now()
+						r4PreparedObserveAnswer(obs, prefix+"|replay prefer="+prefer, route.method, replay, win)
 					}
 				}
-				out[key{variant.name, route.name}] = shot
-				r4PreparedEvidence(t, []string{"D25"}, fmt.Sprintf("role=%s kind=%s source=%s variant=%s route=%s", role.Name, kind, source, variant.name, route.name), r4PreparedShape(shot.errorText))
+				stack.quiesce(t, role.Name+" after "+prefix)
+				for probe, delta := range r4ProbeDelta(before, captureR4Probes(t, stack.Probes)) {
+					obs.Probes[prefix+" "+probe] = delta
+				}
+				if route.keyed {
+					r4PreparedObserveRequestKey(t, obs, prefix+"|request_keys", "idempotency_key="+idemKey, stack, idemKey)
+				}
+				r4PreparedEvidence(t, []string{"D25", "D38"}, fmt.Sprintf("role=%s kind=%s source=%s variant=%s route=%s status=%d", role.Name, kind, source, variant.name, route.name, ans.status),
+					"answer_sha="+r4PreparedDigest(string(ans.body)))
 			}
 			if release != nil {
 				release()
 			}
+			r4PreparedObserveRows(t, obs, variant.name+"|issues", []string{"title"}, stack, `
+				select row_to_json(r)::text from (select title, claimed_by, claimed_at from issues where key = $1) r`, issueKey)
 		}
-		return out
+		return obs
 	}
 
+	var wObs, bObs *r4Observation
 	if roles.Warning != nil {
-		run(*roles.Warning)
+		wObs = run(*roles.Warning)
 	}
-	var base map[key]r4PreparedClaimShot
 	if roles.Base != nil {
-		base = run(*roles.Base)
+		bObs = run(*roles.Base)
 	}
-	head := run(roles.Head)
-	for k, got := range head {
-		var variant r4PreparedClaimVariant
-		for _, v := range r4PreparedClaimVariants() {
-			if v.name == k.variant {
-				variant = v
+	hObs := run(roles.Head)
+	if bObs == nil {
+		for name, answer := range hObs.Answers {
+			if errorText, _ := r4PreparedDecodeMember(answer.Body, "error").(string); r4PreparedHoldsLoneCR(errorText) {
+				t.Errorf("claim-title/%s/%s %s: P claim text holds a raw lone CR", kind, source, name)
 			}
-		}
-		label := fmt.Sprintf("claim-title/%s/%s/%s/%s", kind, source, k.variant, k.route)
-		if variant.idWords {
-			if r4PreparedHoldsLoneCR(got.errorText) || strings.Contains(got.errorText, "R4CLHOLDERA") ||
-				(!strings.Contains(got.errorText, r4PreparedLoneCRWords) && !strings.Contains(got.errorText, url.PathEscape(r4PreparedLoneCRWords))) {
-				t.Errorf("%s: lone-CR holder ID must render as whole-identifier words (%s)", label, r4PreparedShape(got.errorText))
-			}
-			if base != nil {
-				r4PreparedRequireHolderIDWords(t, label, kind, base[k], got)
-			}
-			continue
-		}
-		if base == nil {
-			if r4PreparedHoldsLoneCR(got.errorText) {
-				t.Errorf("%s: newly formatted claim text holds a lone CR", label)
-			}
-			continue
-		}
-		want := base[k]
-		// Only these callers format a holder title from a source that can hold a lone CR: the
-		// unreachable-listener 503 formats the client's error alone (issue_claim.go,
-		// fetchHolderLiveness's ErrUnavailable branch), and a contended answer formats the row's
-		// origin title only (issue_claim.go:822), which the live fixture stores as today's writers
-		// do, with no lone CR.
-		titleReaches := kind == "issue-claimed" || (kind == "contended" && source == "origin-fallback")
-		if variant.prepared && titleReaches {
-			r4PreparedRequirePrepared(t, label, want.errorText, got.errorText)
-		} else {
-			r4PreparedRequireSame(t, label, want.errorText, got.errorText)
-		}
-	}
-}
-
-// r4PreparedRequireHolderIDWords holds a lone-CR holder ID's answer against B's: every byte but
-// the holder-ID slot is B's. A contended answer names the holder through claimHolder, so H's is
-// B's with the claim's stored actor id written as the whole-identifier words. The
-// unreachable-listener answer names it in the client's GET target, path-escaped, whose protected
-// rendering the target owner chooses, so only the bytes on either side of that slot are B's.
-func r4PreparedRequireHolderIDWords(t *testing.T, label, kind string, base, got r4PreparedClaimShot) {
-	t.Helper()
-	if got.status != base.status || got.code != base.code {
-		t.Errorf("%s: status or code differs from B's", label)
-	}
-	if kind == "unreachable-listener" {
-		var holderID string
-		for _, v := range r4PreparedClaimVariants() {
-			if v.idWords {
-				holderID = v.holderID
-			}
-		}
-		slot := strings.Index(base.errorText, url.PathEscape(holderID))
-		if slot < 0 {
-			t.Fatalf("%s: B's GET target does not carry the escaped holder ID (%s)", label, r4PreparedShape(base.errorText))
-		}
-		head, tail := base.errorText[:slot], base.errorText[slot+len(url.PathEscape(holderID)):]
-		if !strings.HasPrefix(got.errorText, head) || !strings.HasSuffix(got.errorText, tail) {
-			t.Errorf("%s: H changed bytes outside the holder-ID slot (%s vs %s)", label, r4PreparedShape(got.errorText), r4PreparedShape(base.errorText))
 		}
 		return
 	}
-	var claim struct {
-		Actor struct {
-			ID string `json:"id"`
-		} `json:"actor"`
+	bToH := r4ComparisonConfig{AnswerConfigs: map[string]identifierComparisonConfig{}}
+	for _, variant := range variants {
+		r4PreparedClaimPermitted(t, kind, source, variant, bObs, &bToH)
 	}
-	if err := json.Unmarshal(base.claim, &claim); err != nil || claim.Actor.ID == "" {
-		t.Fatalf("%s: B's answer names no claim actor: %v", label, err)
-	}
-	want := strings.Replace(base.errorText, claim.Actor.ID, r4PreparedLoneCRWords, 1)
-	if want == base.errorText {
-		t.Fatalf("%s: B's text does not name the stored holder ID (%s)", label, r4PreparedShape(base.errorText))
-	}
-	if got.errorText != want {
-		t.Errorf("%s: H is not B with the holder-ID slot written as the whole-identifier words (%s vs %s)", label, r4PreparedShape(got.errorText), r4PreparedShape(want))
-	}
+	r4PreparedCompare(t, fmt.Sprintf("claim-title/%s/%s", kind, source), wObs, nil, bObs, hObs, r4ComparisonConfig{}, bToH)
 }
 
-// r4PreparedClaimHistoricalReplay stores CLAIM_CONTENDED answers on W and on B, each naming a
-// lone-CR holder ID and a lone-CR origin title, and replays them on H against the same database
-// under both Prefer settings: only the holder-ID slot changes, to the whole-identifier words.
+// r4PreparedHistoricalClaim is one CLAIM_CONTENDED answer a producer stores: the holder id and
+// origin title the contended row names, and whether either holds a lone CR.
+type r4PreparedHistoricalClaim struct {
+	name, holderID, title string
+	loneCR                bool
+}
+
+var r4PreparedHistoricalClaims = []r4PreparedHistoricalClaim{
+	{"lone-cr", "R4HCLHOLDERA\rR4HCLHOLDERB", "R4HCLTITLEA\rR4HCLTITLEB", true},
+	{"crlf", "R4HCLCRLFA\r\nR4HCLCRLFB", "R4HCLCRLF\r\ntitle", false},
+	{"lf", "R4HCLLFA\nR4HCLLFB", "R4HCLLF\ntitle", false},
+	{"literal", `R4HCLLITA\rR4HCLLITB`, `R4HCLLIT\rtitle`, false},
+}
+
+// r4PreparedClaimHistoricalReplay has W and then B store, for each historical claim, two keyed
+// CLAIM_CONTENDED answers on the real route. The producer replays one of them itself and stops;
+// H replays the other against the same database under both Prefer settings. The producer's own
+// replay is the baseline: H changes only a lone-CR holder ID, to the whole-identifier words, and
+// keeps the historical title and every other byte, status, header and stored column.
 func r4PreparedClaimHistoricalReplay(t *testing.T, h *identifierRefusalsHarness) {
 	roles := r4PreparedRolesOf(h)
 	if roles.Base == nil || roles.Warning == nil {
@@ -371,44 +366,82 @@ func r4PreparedClaimHistoricalReplay(t *testing.T, h *identifierRefusalsHarness)
 	for _, producer := range []r4PreparedRole{*roles.Warning, *roles.Base} {
 		t.Run(producer.Name, func(t *testing.T) {
 			stack := r4PreparedStart(t, h, producer, r4PreparedStackOptions{Listener: true, Label: "claim-history"})
-			issueKey := r4PreparedCreateIssue(t, stack, "R4 historical claim")
-			const holderID, title = "R4HCLHOLDERA\rR4HCLHOLDERB", "R4HCLTITLEA\rR4HCLTITLEB"
-			r4PreparedSetClaim(t, stack, issueKey, r4PreparedClaimActor(holderID, title))
-			release := r4PreparedContendedHook(t, stack, issueKey, []map[string]any{
-				r4PreparedClaimActor(holderID+"2", title),
-				r4PreparedClaimActor(holderID, title),
-			})
-			route := r4PreparedClaimRoutes(issueKey)[1]
-			idemKey := "r4p-claim-history-" + producer.Name
-			body := r4PreparedJSON(t, map[string]any{"actor": map[string]string{"kind": "session", "id": "r4p-claim-history-claimant"}})
-			stored := r4PreparedClaimShotOf(t, stack.call(t, credSharedAgent, route.method, route.path, body, http.Header{"Idempotency-Key": {idemKey}}))
-			release()
-			if stored.code != "CLAIM_CONTENDED" || !r4PreparedHoldsLoneCR(stored.errorText) {
-				t.Fatalf("%s did not store a CLAIM_CONTENDED naming the lone-CR holder (code=%s %s)", producer.Name, stored.code, r4PreparedShape(stored.errorText))
+			pObs := r4PreparedNewObservation(producer.Name)
+			hObs := r4PreparedNewObservation(roles.Head.Name)
+			type stored struct {
+				route         r4PreparedClaimRoute
+				body          string
+				ownKey, hKey  string
+				claim         r4PreparedHistoricalClaim
+				storedAnswers []byte
 			}
-			rowBefore := r4PreparedKeySnapshot(t, stack, idemKey)
+			var all []stored
+			for _, claim := range r4PreparedHistoricalClaims {
+				issueKey := r4PreparedCreateIssue(t, stack, "R4 historical claim "+claim.name)
+				r4PreparedSetClaim(t, stack, issueKey, r4PreparedClaimActor(claim.holderID, claim.title))
+				release := r4PreparedContendedHook(t, stack, issueKey, []map[string]any{
+					r4PreparedClaimActor(claim.holderID+"2", claim.title),
+					r4PreparedClaimActor(claim.holderID, claim.title),
+				})
+				route := r4PreparedClaimRoutes(issueKey)[1]
+				body := r4PreparedJSON(t, map[string]any{"actor": map[string]string{"kind": "session", "id": "r4p-claim-history-claimant"}})
+				entry := stored{route: route, body: body, claim: claim,
+					ownKey: "r4p-claim-history-" + producer.Name + "-" + claim.name + "-own",
+					hKey:   "r4p-claim-history-" + producer.Name + "-" + claim.name + "-h"}
+				for _, key := range []string{entry.ownKey, entry.hKey} {
+					ans := stack.call(t, credSharedAgent, route.method, route.path, body, http.Header{"Idempotency-Key": {key}})
+					if ans.code() != "CLAIM_CONTENDED" {
+						t.Fatalf("%s did not store CLAIM_CONTENDED for %s (code=%s)", producer.Name, claim.name, ans.code())
+					}
+					entry.storedAnswers = ans.body
+				}
+				release()
+				if errorText, _ := r4PreparedDecodeMember(entry.storedAnswers, "error").(string); claim.loneCR != r4PreparedHoldsLoneCR(errorText) {
+					t.Fatalf("%s stored %s claim text whose lone CR is %t, want %t", producer.Name, claim.name, r4PreparedHoldsLoneCR(errorText), claim.loneCR)
+				}
+				all = append(all, entry)
+			}
+			replay := func(obs *r4Observation, s *r4PreparedStack, entry stored, key string) {
+				for _, prefer := range []string{"", r4NativePreferRecip} {
+					header := http.Header{"Idempotency-Key": {key}}
+					if prefer != "" {
+						header.Set("Prefer", prefer)
+					}
+					win := identifierTimeWindow{Start: time.Now()}
+					ans := s.call(t, credSharedAgent, entry.route.method, entry.route.path, entry.body, header)
+					win.End = time.Now()
+					r4PreparedObserveAnswer(obs, entry.claim.name+"|replay prefer="+prefer, entry.route.method, ans, win)
+				}
+				r4PreparedObserveRequestKey(t, obs, entry.claim.name+"|request_keys", "historical", s, key)
+			}
+			for _, entry := range all {
+				replay(pObs, stack, entry, entry.ownKey)
+			}
 			stack.Process.Terminate(t)
 			stack.Process.WaitExit(t, "stop producer "+producer.Name)
 			head := r4PreparedStart(t, h, roles.Head, r4PreparedStackOptions{Peer: stack, Label: "claim-history-on-" + producer.Name})
-			for _, prefer := range []string{"", r4NativePreferRecip} {
-				header := http.Header{"Idempotency-Key": {idemKey}}
-				if prefer != "" {
-					header.Set("Prefer", prefer)
-				}
-				replay := r4PreparedClaimShotOf(t, head.call(t, credSharedAgent, route.method, route.path, body, header))
-				if replay.status != stored.status || replay.code != stored.code || string(replay.claim) != string(stored.claim) {
-					t.Errorf("%s replay on H changed status/code/claim (prefer=%q)", producer.Name, prefer)
-				}
-				if strings.Contains(replay.errorText, "R4HCLHOLDERA") || !strings.Contains(replay.errorText, r4PreparedLoneCRWords) {
-					t.Errorf("%s replay on H shows the stored lone-CR holder ID (prefer=%q, %s)", producer.Name, prefer, r4PreparedShape(replay.errorText))
-				}
-				if !strings.Contains(replay.errorText, title) {
-					t.Errorf("%s replay on H rewrote the historical title (prefer=%q)", producer.Name, prefer)
+			for _, entry := range all {
+				replay(hObs, head, entry, entry.hKey)
+			}
+			bToH := r4ComparisonConfig{IDBinder: newIdentifierIDBinder()}
+			for _, entry := range all {
+				if err := bToH.IDBinder.BindPair(entry.ownKey, entry.hKey, "idempotency key"); err != nil {
+					t.Fatal(err)
 				}
 			}
-			if rowAfter := r4PreparedKeySnapshot(t, head, idemKey); rowAfter != rowBefore {
-				t.Errorf("%s stored request-key row changed on H replay", producer.Name)
+			for _, entry := range all {
+				if !entry.claim.loneCR {
+					continue
+				}
+				for name, answer := range pObs.Answers {
+					if strings.HasPrefix(name, entry.claim.name+"|") {
+						bToH.Permitted = append(bToH.Permitted, r4PermittedTransform{
+							RuleID: "P16-holder-id-replay", Location: r4JSONLocation(name, "$.error"), Kind: r4TransformWholeIdentifier, Slot: r4PreparedClaimHolderOf(t, answer.Body),
+						})
+					}
+				}
 			}
+			r4PreparedCompare(t, "claim-title/historical-replay/"+producer.Name, nil, nil, pObs, hObs, r4ComparisonConfig{}, bToH)
 		})
 	}
 }

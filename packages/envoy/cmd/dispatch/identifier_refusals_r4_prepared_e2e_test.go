@@ -138,6 +138,11 @@ func r4PreparedNewObservation(role string) *r4Observation {
 }
 
 func r4PreparedObserveAnswer(obs *r4Observation, name, method string, answer httpAnswer, win identifierTimeWindow) {
+	// A replay or a later read carries timestamps the case's earlier writes stamped, so the
+	// answer's window starts at the observation's start.
+	if !obs.Window.Start.IsZero() && (win.Start.IsZero() || obs.Window.Start.Before(win.Start)) {
+		win.Start = obs.Window.Start
+	}
 	obs.Answers[name] = identifierObservedAnswer{Method: method, Status: answer.status, Header: answer.header, Body: answer.body, Window: win}
 }
 
@@ -194,7 +199,10 @@ func r4PreparedLineFeedsAt(rule string, location r4Location) r4PermittedTransfor
 	return r4PermittedTransform{RuleID: rule, Location: location, Kind: r4TransformLoneCRToLF}
 }
 
-var r4PreparedUUIDText = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+var (
+	r4PreparedUUIDText = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	r4PreparedHexID    = regexp.MustCompile(`^[0-9a-f]{32}$`)
+)
 
 // r4PreparedIDMember reports whether path ends in a member whose name says it holds ids.
 func r4PreparedIDMember(path string) bool {
@@ -240,7 +248,8 @@ func r4PreparedBindGenerated(binder *identifierIDBinder, path string, left, righ
 		if !ok || rv == lv {
 			return nil
 		}
-		if r4PreparedUUIDText.MatchString(lv) && r4PreparedUUIDText.MatchString(rv) {
+		if (r4PreparedUUIDText.MatchString(lv) && r4PreparedUUIDText.MatchString(rv)) ||
+			(r4PreparedIDMember(path) && r4PreparedHexID.MatchString(lv) && r4PreparedHexID.MatchString(rv)) {
 			ids[path] = path
 			return binder.BindPair(lv, rv, path)
 		}
@@ -434,14 +443,15 @@ func r4PreparedObserveRequestKey(t *testing.T, obs *r4Observation, table, rowKey
 	return true
 }
 
-// r4PreparedWB1Sent is compatibility list v1's WB-1 under its direct-message recipient pattern
-// for a write that sent one copy to each session: known, one attempted session item per copy with
-// no item session_id, whose one attempt names the copy's message, target and session, attempt 1,
-// not kept, in the write's mode, and the write's message.created events in id order. Message ids,
-// sessions, modes, attempt numbers and event ids come from base's stored rows; each attempt's state
-// is read from stated, the B answer or stored answer the rule is for, because it is a state of
-// the instant that answer was made. It answers false where stated carries no write_recipients.
-func r4PreparedWB1Sent(t *testing.T, base *r4Observation, stated []byte, eventsTable, deliveriesTable string) (identifierCompatibilityRule, bool) {
+// r4PreparedWB1Sent is the recipients compatibility list v1's WB-1 expects under its
+// direct-message pattern for a write that sent one copy to each session: known, one attempted
+// session item per copy with no item session_id, whose one attempt names the copy's message,
+// target and session, attempt 1, not kept, in the write's mode, and the write's message.created
+// events in id order. Message ids, sessions, modes, attempt numbers and event ids come from
+// base's stored rows; each attempt's state is read from stated, the B answer or stored answer the
+// rule is for, because it is a state of the instant that answer was made. It answers false where
+// stated carries no write_recipients.
+func r4PreparedWB1Sent(t *testing.T, base *r4Observation, stated []byte, eventsTable, deliveriesTable string) (expectedWriteRecipients, bool) {
 	t.Helper()
 	var answered struct {
 		WriteRecipients *struct {
@@ -454,7 +464,7 @@ func r4PreparedWB1Sent(t *testing.T, base *r4Observation, stated []byte, eventsT
 		} `json:"write_recipients"`
 	}
 	if err := json.Unmarshal(stated, &answered); err != nil || answered.WriteRecipients == nil {
-		return identifierCompatibilityRule{}, false
+		return expectedWriteRecipients{}, false
 	}
 	states := map[string]string{}
 	for _, item := range answered.WriteRecipients.Items {
@@ -462,7 +472,7 @@ func r4PreparedWB1Sent(t *testing.T, base *r4Observation, stated []byte, eventsT
 			states[attempt.ItemID] = attempt.State
 		}
 	}
-	want := &expectedWriteRecipients{Known: true, Items: []expectedRecipientItem{}, EventIDs: []int64{}}
+	want := expectedWriteRecipients{Known: true, Items: []expectedRecipientItem{}, EventIDs: []int64{}}
 	for _, row := range base.Tables[eventsTable] {
 		if row.Columns["type"] != "message.created" {
 			continue
@@ -490,7 +500,7 @@ func r4PreparedWB1Sent(t *testing.T, base *r4Observation, stated []byte, eventsT
 			}},
 		})
 	}
-	return identifierCompatibilityRule{ID: "WB-1", Version: wToBCompatibilityListV1Version, ExpectWriteRecipients: want}, true
+	return want, true
 }
 
 // r4PreparedDecodeMember is the top-level member name of a JSON object body, nil when the body is

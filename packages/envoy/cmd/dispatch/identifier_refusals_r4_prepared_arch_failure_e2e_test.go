@@ -6,10 +6,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
-	"slices"
+	"net/http/httptrace"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -32,6 +34,51 @@ const (
 	r4PreparedArchFailRepoA   = "acme/arch-a"
 	r4PreparedArchFailRepoB   = "acme/arch-b"
 )
+
+// r4PreparedJoinMargin is how long shared-flight holds the flight past both callers' written
+// requests, and r4PreparedJoinAttempts how many fresh stacks it tries before it reports that no
+// attempt joined.
+const (
+	r4PreparedJoinMargin   = 2 * time.Second
+	r4PreparedJoinAttempts = 5
+)
+
+// r4PreparedArchSyncRequest is the v1 single-source sync of source A as s.call sends it, built on
+// the test's goroutine so another goroutine only sends it; wrote is closed once it is written.
+func r4PreparedArchSyncRequest(t *testing.T, s *r4PreparedStack, wrote chan struct{}) *http.Request {
+	t.Helper()
+	path := "/api/v1/projects/" + r4PreparedArchFailProject + "/architecture-sources/acme/arch-a/sync"
+	header := s.credentialHeaders(t, credPersonalPerson, http.MethodPost, path)
+	header.Set("User-Agent", s.harness.nextUserAgent("r4p-"+s.Role))
+	request, err := http.NewRequest(http.MethodPost, s.Process.url(path), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header = header
+	request.Host = idRefCanonicalHost
+	var once sync.Once
+	return request.WithContext(httptrace.WithClientTrace(request.Context(), &httptrace.ClientTrace{
+		WroteRequest: func(httptrace.WroteRequestInfo) { once.Do(func() { close(wrote) }) },
+	}))
+}
+
+type r4PreparedSent struct {
+	answer httpAnswer
+	win    identifierTimeWindow
+	err    error
+}
+
+func r4PreparedSend(client *http.Client, request *http.Request) r4PreparedSent {
+	win := identifierTimeWindow{Start: time.Now()}
+	response, err := client.Do(request)
+	if err != nil {
+		return r4PreparedSent{err: err}
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	win.End = time.Now()
+	return r4PreparedSent{answer: httpAnswer{status: response.StatusCode, header: response.Header, body: body}, win: win, err: err}
+}
 
 // r4PreparedArchFailRepo is the failing source repository a case reads. Most cases fail its tree
 // read with errBody; line-cap instead lists notes whose names notes.Parse refuses, one line each,
@@ -223,7 +270,8 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 		probe.stop(t)
 	}
 
-	run := func(role r4PreparedRole) (*r4Observation, string) {
+	runOnce := func(role r4PreparedRole) (*r4Observation, string, bool) {
+		joined := true
 		obs := r4PreparedNewObservation(role.Name)
 		opts := r4PreparedStackOptions{GitHubURL: gh.server.URL, Label: "archfail-" + name}
 		if name == "leased-loop" {
@@ -260,30 +308,49 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 				t.Errorf("%s architecture-failure/keyed: the keyed sync left no request_keys row", role.Name)
 			}
 		case "shared-flight":
-			// Whether the second caller joins the first's flight or starts its own after it is a
-			// race no hook outside the process can fix, and each answer's event_ids depend on it,
-			// so the answers stay out of the comparison. Either way exactly one sync_failed event
-			// is appended, and the two answers together name it and no other.
-			second := r4PreparedNewObservation(role.Name)
-			done := make(chan struct{})
-			go func() {
-				defer close(done)
-				r4PreparedSendArchSync(t, second, "sync-b", s, "", "", "")
-			}()
-			first := r4PreparedNewObservation(role.Name)
-			r4PreparedSendArchSync(t, first, "sync-a", s, "", "", "")
-			<-done
-			named := map[string]bool{}
-			for _, answer := range []identifierObservedAnswer{first.Answers["sync-a"], second.Answers["sync-b"]} {
-				if answer.Status != http.StatusOK {
-					t.Errorf("%s architecture-failure/shared-flight: status=%d", role.Name, answer.Status)
+			// Both callers ask while the flight is held at its token read, before it stamps its
+			// head lookup, so a caller that asked by the release takes the flight's answer. The
+			// stand-in's tree reads tell whether both did: one read is one flight.
+			gh.resetTreeReads()
+			release := gh.holdTokens()
+			firstWrote, secondWrote := make(chan struct{}), make(chan struct{})
+			firstReq := r4PreparedArchSyncRequest(t, s, firstWrote)
+			secondReq := r4PreparedArchSyncRequest(t, s, secondWrote)
+			first, second := make(chan r4PreparedSent, 1), make(chan r4PreparedSent, 1)
+			go func() { first <- r4PreparedSend(s.DirectHTTP, firstReq) }()
+			go func() { second <- r4PreparedSend(s.DirectHTTP, secondReq) }()
+			for _, wrote := range []chan struct{}{firstWrote, secondWrote} {
+				select {
+				case <-wrote:
+				case <-time.After(r4PreparedWait):
+					release()
+					t.Fatalf("%s architecture-failure/shared-flight: a sync request was never written", role.Name)
 				}
-				recipients, _ := r4PreparedDecodeMember(answer.Body, "write_recipients").(map[string]any)
+			}
+			// Each caller stamps its call and joins inside the process with nothing the test can
+			// see (importer.go syncAfter, between calledAt and DoChan); this margin past both
+			// written requests is the time they get to reach it, and the tree reads below say
+			// afterwards whether they did.
+			time.Sleep(r4PreparedJoinMargin)
+			release()
+			named := map[string]bool{}
+			for _, sent := range []struct {
+				name   string
+				answer chan r4PreparedSent
+			}{{"sync-a", first}, {"sync-b", second}} {
+				got := <-sent.answer
+				if got.err != nil {
+					t.Fatalf("%s architecture-failure/shared-flight %s: %v", role.Name, sent.name, got.err)
+				}
+				r4PreparedObserveAnswer(obs, sent.name, http.MethodPost, got.answer, got.win)
+				recipients, _ := r4PreparedDecodeMember(got.answer.body, "write_recipients").(map[string]any)
 				ids, _ := recipients["event_ids"].([]any)
 				for _, id := range ids {
 					named[fmt.Sprint(id)] = true
 				}
 			}
+			joined = gh.treeReads(r4PreparedArchFailRepoA) == 1
+			t.Logf("%s architecture-failure/shared-flight: tree reads=%d joined=%t", role.Name, gh.treeReads(r4PreparedArchFailRepoA), joined)
 			var appended []string
 			rows, err := s.Pool.Query(context.Background(), `select id::text from events where id > $1 and type = 'architecture.sync_failed'`, lastEvent)
 			if err != nil {
@@ -297,7 +364,7 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 				appended = append(appended, id)
 			}
 			rows.Close()
-			if len(appended) != 1 || len(named) != 1 || !named[appended[0]] {
+			if joined && (len(appended) != 1 || len(named) != 1 || !named[appended[0]]) {
 				t.Errorf("%s architecture-failure/shared-flight: the answers named %d event ids for %d appended sync_failed events", role.Name, len(named), len(appended))
 			}
 		case "leased-loop":
@@ -339,12 +406,24 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 			t.Errorf("%s architecture-failure/%s: source A recorded no last_error", role.Name, name)
 		}
 		r4PreparedEvidence(t, []string{"D21", "D38"}, fmt.Sprintf("role=%s case=%s events=%d", role.Name, name, len(obs.Tables["events"])), r4PreparedShape(lastError))
-		return obs, lastError
+		return obs, lastError, joined
+	}
+	run := func(role r4PreparedRole) (*r4Observation, string) {
+		for attempt := 1; ; attempt++ {
+			obs, lastError, joined := runOnce(role)
+			if joined {
+				return obs, lastError
+			}
+			if attempt == r4PreparedJoinAttempts {
+				t.Errorf("%s architecture-failure/shared-flight: no attempt of %d joined the two callers in one flight", role.Name, attempt)
+				return obs, lastError
+			}
+		}
 	}
 
 	var wObs, bObs *r4Observation
 	var bLastError string
-	if roles.Warning != nil && name == "null" {
+	if roles.Warning != nil && r4PreparedArchFailWShapes[name] {
 		wObs, _ = run(*roles.Warning)
 	}
 	if roles.Base != nil {
@@ -381,20 +460,50 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 	}
 	var wToB r4ComparisonConfig
 	if wObs != nil {
-		wToB.AnswerConfigs = map[string]identifierComparisonConfig{}
-		var eventIDs []int64
-		for _, row := range bObs.Tables["events"] {
-			id, _ := row.Columns["id"].(json.Number).Int64()
-			eventIDs = append(eventIDs, id)
-		}
-		// The project event reaches no session: compatibility list v1's known-event, no-recipient
-		// pattern, with the event B's own events table holds.
-		wToB.AnswerConfigs["sync"] = identifierComparisonConfig{CompatRules: []identifierCompatibilityRule{{
-			ID: "WB-1", Version: wToBCompatibilityListV1Version,
-			ExpectWriteRecipients: &expectedWriteRecipients{Known: true, Items: []expectedRecipientItem{}, EventIDs: slices.Clip(eventIDs)},
-		}}}
+		wToB = r4PreparedArchFailWToB(name, bObs)
 	}
 	r4PreparedCompare(t, "architecture-failure/"+name, wObs, nil, baseline, hObs, wToB, bToH)
+}
+
+// r4PreparedArchFailWShapes are the cases W runs: one for each answer shape the failure's write
+// takes. Cases that seed a prior derived from B's own text have none on W.
+var r4PreparedArchFailWShapes = map[string]bool{
+	"null": true, "single-source-object": true, "plural-preferred": true, "bare-array": true, "v2-page": true, "keyed": true,
+}
+
+// r4PreparedArchFailWToB is compatibility list v1 for the case's answers: the project event
+// reaches no session, so B's recipients follow the known-event, no-recipient pattern with the
+// events B's own events table holds. An object answer takes WB-1 and its kept replays WB-5, the
+// unkeyed array WB-2 without the preference and WB-3 with it, and a keyed object's stored answer
+// WB-1's storage clause.
+func r4PreparedArchFailWToB(name string, base *r4Observation) r4ComparisonConfig {
+	want := expectedWriteRecipients{Known: true, Items: []expectedRecipientItem{}, EventIDs: []int64{}}
+	for _, row := range base.Tables["events"] {
+		id, _ := row.Columns["id"].(json.Number).Int64()
+		want.EventIDs = append(want.EventIDs, id)
+	}
+	cfg := r4ComparisonConfig{AnswerConfigs: map[string]identifierComparisonConfig{}}
+	rule := func(answer string, compat identifierCompatibilityRule) {
+		answerCfg := cfg.AnswerConfigs[answer]
+		answerCfg.CompatRules = append(answerCfg.CompatRules, compat)
+		cfg.AnswerConfigs[answer] = answerCfg
+	}
+	switch name {
+	case "plural-preferred":
+		rule("sync", wb3UnkeyedPreferEnvelope(want))
+	case "bare-array":
+		rule("sync", wb2UnkeyedNoPreferVary())
+	case "keyed":
+		rule("sync", wb1FreshObjectWriteRecipients(want))
+		for _, prefer := range []string{"", r4NativePreferRecip} {
+			rule("replay|prefer="+prefer, wb5KeptObjectKeyReplay(want))
+		}
+		cfg.TableCompatRules = append(cfg.TableCompatRules,
+			wb1StoredResponseTableRule(r4TableLocation("request_keys", "idempotency_key=r4p-arch-fail-key", "response"), "$", want))
+	default:
+		rule("sync", wb1FreshObjectWriteRecipients(want))
+	}
+	return cfg
 }
 
 // r4PreparedReadCause is read's newest recorded attempt, found false where the record holds none.
