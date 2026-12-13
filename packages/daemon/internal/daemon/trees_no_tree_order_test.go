@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
@@ -323,17 +325,21 @@ func runNoTreeOrder(t *testing.T, at phase.Phase, pair noTreePair) {
 	}
 }
 
+// workflowApply is what overrides.applyOn hands a test: a function that applies one fact with the
+// workflow's own handlers on the pool it names.
+type workflowApply = func(ctx context.Context, pool store.TxPool, source, eventID string, fact intake.Fact) (intake.Result, error)
+
 // runNoTreeCommits is one run of runNoTreeOrder: stream order noTreeFirst and commit order
 // openedCommitsFirst, whose final record must be reference.
 func runNoTreeCommits(t *testing.T, at phase.Phase, pair noTreePair, noTreeFirst, openedCommitsFirst bool, reference string) {
-	got := make(chan []intake.Handler, 1)
+	got := make(chan workflowApply, 1)
 	// heldDelivered holds the delivered fact after its handlers, inside its transaction, where it
 	// is the one held first: the opened in its exclusive attempt, or the fact with no tree in its
 	// attempt with no tree, which wrote nothing.
 	heldDelivered := newTreesFactHold(func(intake.Fact) bool { return false })
 	var delivered, applied noTreeMessage
 	r, g, noTree, opened := newNoTreeRun(t, at, pair, noTreeFirst, func(o *overrides) {
-		o.workflowHandlers = func(h []intake.Handler) { got <- h }
+		o.applyOn = func(apply workflowApply) { got <- apply }
 	}, func(noTree, opened noTreeMessage) func(context.Context, intake.Fact) {
 		ordered := orderOf(noTreeFirst, noTree, opened)
 		delivered, applied = ordered[0], ordered[1]
@@ -342,11 +348,11 @@ func runNoTreeCommits(t *testing.T, at phase.Phase, pair noTreePair, noTreeFirst
 		}
 		return afterFactHolds(t, heldDelivered)
 	})
-	var handlers []intake.Handler
+	var applyOn workflowApply
 	select {
-	case handlers = <-got:
+	case applyOn = <-got:
 	case <-time.After(treesWait):
-		t.Fatal("the daemon handed over no workflow handlers")
+		t.Fatal("the daemon handed over no function that applies a fact with the workflow's handlers")
 	}
 	outside := r.outsidePool()
 	noTreeTake := func(scope treelock.Scope, roots []string) bool {
@@ -388,7 +394,8 @@ func runNoTreeCommits(t *testing.T, at phase.Phase, pair noTreePair, noTreeFirst
 	apply := func() chan error {
 		done := make(chan error, 1)
 		go func() {
-			done <- applyOutside(markHold(context.Background(), "applied"), outside, "github", applied.id, applied.fact, handlers...)
+			_, err := applyOn(pg.InClass(markHold(context.Background(), "applied"), pg.ClassFacts), outside, "github", applied.id, applied.fact)
+			done <- err
 		}()
 		return done
 	}
