@@ -37,12 +37,14 @@ import {
   PROJECT,
   readPosition,
   START_MS,
+  serverOf,
   sessionUser,
   startSession,
   storeCopy,
 } from "../../test/native/session-harness";
 import { type StallProxy, startStallProxy } from "../../test/stall-proxy";
 import { type NativePeriods, nativePeriods } from "../native/clock";
+import type { NativeCopy } from "../native/host";
 import { randomId128 } from "../native/ids";
 import type { NativeRoleReads, RoleCatchupRequest } from "../native/roles";
 import type { AgentStreamControl, NativeSession } from "../native/session";
@@ -130,17 +132,31 @@ describe.skipIf(!nativeClusterEnabled)("the native session's frame identity case
       /** Awaited after each flush of the session's connection has been answered: a row holds the
        *  session's confirmation of its subscription with it. */
       readonly afterFlush?: () => Promise<void>;
+      /** Awaited before the host handles each copy: a row holds a copy's handling open with it. */
+      readonly beforeHandle?: (copy: NativeCopy) => Promise<void>;
     } = {}
   ) {
     const clock = drivenClock(START_MS);
     const host = hostStandIn({ directory: hostDirectory(), now: () => clock.now() });
+    const { beforeHandle } = options;
     const session = await settled(
       "the native session's start",
       startSession({
         cluster,
         user,
         clock,
-        host,
+        host:
+          beforeHandle === undefined
+            ? host
+            : {
+                handle: async (copy) => {
+                  await beforeHandle(copy);
+                  return host.handle(copy);
+                },
+                reportGap: (gap) => host.reportGap(gap),
+                waitsForNewerReader: (copy) => host.waitsForNewerReader(copy),
+                follows: () => host.follows(),
+              },
         periods: options.periods ?? periods,
         connect: async (connectOptions) => {
           const connection = await connect(connectOptions);
@@ -421,12 +437,24 @@ describe.skipIf(!nativeClusterEnabled)("the native session's frame identity case
     expect(catchup.requestsOf("tail", OTHER).length).toBe(tails + 1);
   });
 
-  test("(6) role copies 20 and 30 whose live frames come as 30 then 20 reach the host as 20 then 30", async () => {
+  test("(6) role copies 20 and 30 whose live frames come as 30 then 20 reach the host as 20 then 30, and no receipt goes before the host has handled 20", async () => {
     // The committed position is the earlier copy's predecessor; the role catch-up read the later
     // frame asks for is recorded and never answered, so only the live frames bring the copies.
     let committed = 0n;
     const roleReads: RoleCatchupRequest[] = [];
+    const origin = roleSubject(PROJECT, ROLE);
+    const ids = [randomId128(), randomId128()] as const;
+    const digests = ids.map((id) =>
+      publicationDigest("sender-session", msgIdPublicationId(id), origin)
+    );
+    // The host's handling of 20 stays open until the row lets it go on.
+    const twentyCalled = Promise.withResolvers<void>();
+    const twentyGoesOn = Promise.withResolvers<void>();
+    const controls: AgentStreamControl[] = [];
+    // The fence below goes through the server where the session confirmed its subscriptions.
     const { host, session } = await begin(ROLES, {
+      controls,
+      servers: [serverOf(harness)],
       roleReads: {
         catchup: (request) => {
           roleReads.push(request);
@@ -434,10 +462,14 @@ describe.skipIf(!nativeClusterEnabled)("the native session's frame identity case
         },
         committedPosition: async () => ({ type: "position", position: committed }),
       },
+      beforeHandle: async (copy) => {
+        if (copy.publicationDigest !== digests[0]) return;
+        twentyCalled.resolve();
+        await twentyGoesOn.promise;
+      },
     });
     await until("the context's first read", () => catchup.requestsOf("catchup", ROLES).length > 0);
-    const origin = roleSubject(PROJECT, ROLE);
-    const ids = [randomId128(), randomId128()] as const;
+    const receiptsBefore = roles.receipts.length;
     const earlier = await roles.storeCopy({
       originSubject: origin,
       sender: "sender-session",
@@ -463,10 +495,19 @@ describe.skipIf(!nativeClusterEnabled)("the native session's frame identity case
     await until("the later frame waiting on its predecessor", () => roleReads.length === 1);
     expect(roleReads).toEqual([{ project: PROJECT, role: ROLE, after: earlier.predecessor }]);
     await roles.sendFrame(earlier.sequence);
+    try {
+      await settled("the host called for 20", twentyCalled.promise);
+      await fence(harness, ROLES.sid, controls);
+      expect(roles.receipts.slice(receiptsBefore)).toEqual([]);
+    } finally {
+      twentyGoesOn.resolve();
+    }
     await until("both role copies handled", () => shown(host, ROLES.sid).length === 2);
-    expect(shown(host, ROLES.sid)).toEqual(
-      ids.map((id) => publicationDigest("sender-session", msgIdPublicationId(id), origin))
-    );
+    expect(shown(host, ROLES.sid)).toEqual(digests);
+    await until("both receipts sent", () => roles.receipts.length === receiptsBefore + 2);
+    expect(
+      roles.receipts.slice(receiptsBefore).map((receipt) => receipt.request?.receipt_seq)
+    ).toEqual([earlier.sequence, later.sequence]);
   });
 
   // Last: it replaces the stream every row above stores in.
