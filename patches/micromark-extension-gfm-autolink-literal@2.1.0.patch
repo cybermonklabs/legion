@@ -1,8 +1,47 @@
 diff --git a/dev/lib/syntax.js b/dev/lib/syntax.js
-index 904e27200ae4980183beda525d33feef70c2e7f7..c1850668b3ff2704328d572204715238d89abb67 100644
+index 904e27200ae4980183beda525d33feef70c2e7f7..c09227a240548a3740d9bcc044d3c93c4f4e9a98 100644
 --- a/dev/lib/syntax.js
 +++ b/dev/lib/syntax.js
-@@ -708,7 +708,18 @@ function tokenizePath(effects, ok) {
+@@ -502,6 +502,10 @@ function tokenizeWwwPrefix(effects, ok, nok) {
+  * @type {Tokenizer}
+  */
+ function tokenizeDomain(effects, ok, nok) {
++  const self = this
++  const start = self.now().offset
++  const failed = self._gfmAutolinkDomainFailed
++  let lastUnderscore
+   /** @type {boolean | undefined} */
+   let underscoreInLastSegment
+   /** @type {boolean | undefined} */
+@@ -509,7 +513,7 @@ function tokenizeDomain(effects, ok, nok) {
+   /** @type {boolean | undefined} */
+   let seen
+ 
+-  return domainInside
++  return failed && failed.from <= start && start <= failed.to ? nok : domainInside
+ 
+   /**
+    * In domain.
+@@ -563,6 +567,7 @@ function tokenizeDomain(effects, ok, nok) {
+     // There is an underscore in the last segment of the domain
+     if (code === codes.underscore) {
+       underscoreInLastSegment = true
++      lastUnderscore = self.now().offset
+     }
+     // Otherwise, it’s a `.`: save the last segment underscore in the
+     // penultimate segment slot.
+@@ -588,6 +593,10 @@ function tokenizeDomain(effects, ok, nok) {
+     // Note: that’s GH says a dot is needed, but it’s not true:
+     // <https://github.com/github/cmark-gfm/issues/279>
+     if (underscoreInLastLastSegment || underscoreInLastSegment || !seen) {
++      if ((underscoreInLastLastSegment || underscoreInLastSegment) && lastUnderscore !== undefined) {
++        // Every later start through this underscore keeps it in the last two segments.
++        self._gfmAutolinkDomainFailed = {from: start, to: lastUnderscore}
++      }
+       return nok(code)
+     }
+ 
+@@ -708,7 +717,18 @@ function tokenizePath(effects, ok) {
   * @type {Tokenizer}
   */
  function tokenizeTrail(effects, ok, nok) {
@@ -22,7 +61,7 @@ index 904e27200ae4980183beda525d33feef70c2e7f7..c1850668b3ff2704328d572204715238
  
    /**
     * In trail of domain or path.
-@@ -744,6 +755,7 @@ function tokenizeTrail(effects, ok, nok) {
+@@ -744,6 +764,7 @@ function tokenizeTrail(effects, ok, nok) {
      // as a whole considered as trailing punctuation.
      // In all other cases, it is considered as continuation of the URL.
      if (code === codes.ampersand) {
@@ -30,7 +69,7 @@ index 904e27200ae4980183beda525d33feef70c2e7f7..c1850668b3ff2704328d572204715238
        effects.consume(code)
        return trailCharacterReferenceStart
      }
-@@ -767,6 +779,10 @@ function tokenizeTrail(effects, ok, nok) {
+@@ -767,6 +788,10 @@ function tokenizeTrail(effects, ok, nok) {
        return ok(code)
      }
  
@@ -41,11 +80,118 @@ index 904e27200ae4980183beda525d33feef70c2e7f7..c1850668b3ff2704328d572204715238
      return nok(code)
    }
  
+@@ -946,15 +971,34 @@ function gfmAtext(code) {
+   )
+ }
+ 
++/** @type {WeakMap<Array<Event>, Array<{seen: number, at: Event, floor: number, floorAt: Event}>>} */
++const unbalancedWalks = new WeakMap()
++
+ /**
+  * @param {Array<Event>} events
+  * @returns {boolean}
+  */
+ function previousUnbalanced(events) {
++  let stack = unbalancedWalks.get(events)
++  let top = stack ? stack.length : 0
+   let index = events.length
+   let result = false
+ 
+   while (index--) {
++    while (top > 0 && stack[top - 1].seen - 1 > index) {
++      top--
++    }
++
++    if (top > 0 && index === stack[top - 1].seen - 1) {
++      const entry = stack[top - 1]
++      if (events[index] === entry.at && events[entry.floor] === entry.floorAt) {
++        index = entry.floor
++        top--
++      } else {
++        top--
++      }
++    }
++
+     const token = events[index][1]
+ 
+     if (
+@@ -973,10 +1017,29 @@ function previousUnbalanced(events) {
+     }
+   }
+ 
+-  if (events.length > 0 && !result) {
+-    // Mark the last token as “walked into” w/o finding
+-    // anything.
+-    events[events.length - 1][1]._gfmAutolinkLiteralWalkedInto = true
++  if (events.length > 0) {
++    if (!result) {
++      // Mark the last token as “walked into” w/o finding
++      // anything.
++      events[events.length - 1][1]._gfmAutolinkLiteralWalkedInto = true
++      if (stack) stack.length = 0
++    } else {
++      // Skip this clean suffix on later walks while both boundary events survive.
++      if (!stack) {
++        stack = []
++        unbalancedWalks.set(events, stack)
++      }
++
++      stack.length = top
++      stack.push({
++        seen: events.length,
++        at: events[events.length - 1],
++        floor: index,
++        floorAt: events[index]
++      })
++    }
++  } else if (stack) {
++    stack.length = 0
+   }
+ 
+   return result
 diff --git a/lib/syntax.js b/lib/syntax.js
-index dffbaf15146b34d3b3f634286629ccb148866f4c..d9c00d6c7b8ce6c86223ac4cc63d33dab0c7b947 100644
+index dffbaf15146b34d3b3f634286629ccb148866f4c..db54156d726aeae5866f0100c2adc1729ca95d77 100644
 --- a/lib/syntax.js
 +++ b/lib/syntax.js
-@@ -627,7 +627,16 @@ function tokenizePath(effects, ok) {
+@@ -454,13 +454,17 @@ function tokenizeWwwPrefix(effects, ok, nok) {
+  * @type {Tokenizer}
+  */
+ function tokenizeDomain(effects, ok, nok) {
++  const self = this;
++  const start = self.now().offset;
++  const failed = self._gfmAutolinkDomainFailed;
++  let lastUnderscore;
+   /** @type {boolean | undefined} */
+   let underscoreInLastSegment;
+   /** @type {boolean | undefined} */
+   let underscoreInLastLastSegment;
+   /** @type {boolean | undefined} */
+   let seen;
+-  return domainInside;
++  return failed && failed.from <= start && start <= failed.to ? nok : domainInside;
+ 
+   /**
+    * In domain.
+@@ -508,6 +512,7 @@ function tokenizeDomain(effects, ok, nok) {
+     // There is an underscore in the last segment of the domain
+     if (code === 95) {
+       underscoreInLastSegment = true;
++      lastUnderscore = self.now().offset;
+     }
+     // Otherwise, it’s a `.`: save the last segment underscore in the
+     // penultimate segment slot.
+@@ -532,6 +537,10 @@ function tokenizeDomain(effects, ok, nok) {
+     // Note: that’s GH says a dot is needed, but it’s not true:
+     // <https://github.com/github/cmark-gfm/issues/279>
+     if (underscoreInLastLastSegment || underscoreInLastSegment || !seen) {
++      if ((underscoreInLastLastSegment || underscoreInLastSegment) && lastUnderscore !== undefined) {
++        // Every later start through this underscore keeps it in the last two segments.
++        self._gfmAutolinkDomainFailed = {from: start, to: lastUnderscore};
++      }
+       return nok(code);
+     }
+     return ok(code);
+@@ -627,7 +636,16 @@ function tokenizePath(effects, ok) {
   * @type {Tokenizer}
   */
  function tokenizeTrail(effects, ok, nok) {
@@ -63,7 +209,7 @@ index dffbaf15146b34d3b3f634286629ccb148866f4c..d9c00d6c7b8ce6c86223ac4cc63d33da
  
    /**
     * In trail of domain or path.
-@@ -650,6 +659,7 @@ function tokenizeTrail(effects, ok, nok) {
+@@ -650,6 +668,7 @@ function tokenizeTrail(effects, ok, nok) {
      // as a whole considered as trailing punctuation.
      // In all other cases, it is considered as continuation of the URL.
      if (code === 38) {
@@ -71,7 +217,7 @@ index dffbaf15146b34d3b3f634286629ccb148866f4c..d9c00d6c7b8ce6c86223ac4cc63d33da
        effects.consume(code);
        return trailCharacterReferenceStart;
      }
-@@ -668,6 +678,10 @@ function tokenizeTrail(effects, ok, nok) {
+@@ -668,6 +687,10 @@ function tokenizeTrail(effects, ok, nok) {
      code === null || markdownLineEndingOrSpace(code) || unicodeWhitespace(code)) {
        return ok(code);
      }
@@ -82,3 +228,69 @@ index dffbaf15146b34d3b3f634286629ccb148866f4c..d9c00d6c7b8ce6c86223ac4cc63d33da
      return nok(code);
    }
  
+@@ -824,14 +847,31 @@ function gfmAtext(code) {
+   return code === 43 || code === 45 || code === 46 || code === 95 || asciiAlphanumeric(code);
+ }
+ 
++/** @type {WeakMap<Array<Event>, Array<{seen: number, at: Event, floor: number, floorAt: Event}>>} */
++const unbalancedWalks = new WeakMap();
++
+ /**
+  * @param {Array<Event>} events
+  * @returns {boolean}
+  */
+ function previousUnbalanced(events) {
++  let stack = unbalancedWalks.get(events);
++  let top = stack ? stack.length : 0;
+   let index = events.length;
+   let result = false;
+   while (index--) {
++    while (top > 0 && stack[top - 1].seen - 1 > index) {
++      top--;
++    }
++    if (top > 0 && index === stack[top - 1].seen - 1) {
++      const entry = stack[top - 1];
++      if (events[index] === entry.at && events[entry.floor] === entry.floorAt) {
++        index = entry.floor;
++        top--;
++      } else {
++        top--;
++      }
++    }
+     const token = events[index][1];
+     if ((token.type === 'labelLink' || token.type === 'labelImage') && !token._balanced) {
+       result = true;
+@@ -845,10 +885,28 @@ function previousUnbalanced(events) {
+       break;
+     }
+   }
+-  if (events.length > 0 && !result) {
+-    // Mark the last token as “walked into” w/o finding
+-    // anything.
+-    events[events.length - 1][1]._gfmAutolinkLiteralWalkedInto = true;
++  if (events.length > 0) {
++    if (!result) {
++      // Mark the last token as “walked into” w/o finding
++      // anything.
++      events[events.length - 1][1]._gfmAutolinkLiteralWalkedInto = true;
++      if (stack) stack.length = 0;
++    } else {
++      // Skip this clean suffix on later walks while both boundary events survive.
++      if (!stack) {
++        stack = [];
++        unbalancedWalks.set(events, stack);
++      }
++      stack.length = top;
++      stack.push({
++        seen: events.length,
++        at: events[events.length - 1],
++        floor: index,
++        floorAt: events[index]
++      });
++    }
++  } else if (stack) {
++    stack.length = 0;
+   }
+   return result;
+ }
+\ No newline at end of file
