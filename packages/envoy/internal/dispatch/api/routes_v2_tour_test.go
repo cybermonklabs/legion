@@ -60,8 +60,10 @@ type tourStep struct {
 	// Name tells apart two steps of one route; empty for a route's only step.
 	Name string
 	// Setup makes what the request names on the tour's database - an issue, a document, an ask -
-	// tells the tour's fakes what to answer, and answers the request. It runs once for each
-	// subtest that sends the step, so each send has objects of its own to change.
+	// tells the tour's fakes what to answer, and answers the request. The tour runs it once for
+	// each subtest that sends the step, so each send has objects of its own to change;
+	// TestV2RouteTourRefusalsAreListedOnTheirOperations runs it once a step, since its refusals
+	// change nothing.
 	Setup func(t *testing.T, tour *routeTour) tourRequest
 	// Status is the status the request is answered with.
 	Status int
