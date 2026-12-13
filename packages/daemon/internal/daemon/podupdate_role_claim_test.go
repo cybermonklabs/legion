@@ -1067,6 +1067,14 @@ func (r *replacedPodRuntime) PodLacks(_ string, _ claim.Agent, role claim.Role) 
 	return podUpdateReplacementPod, runtime.PodLack{}
 }
 
+// SlotWaitsForCredential answers that every slot's launcher waits for a start's credential, as a
+// launcher of this release does.
+func (*replacedPodRuntime) SlotWaitsForCredential(string, claim.Agent) (string, bool, error) {
+	return "", true, nil
+}
+
+var _ runtime.IssuePodRoles = (*replacedPodRuntime)(nil)
+
 // The walk names a claim whose launch waits on the pod (waitingRoles) with what the pod lacked of
 // it at the one read that took the claim (awaitingPodClaims): where the pod is replaced after that
 // read, as a launch can replace it mid-sweep, the checker's claim is still named by the role the

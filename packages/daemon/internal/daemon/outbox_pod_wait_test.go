@@ -113,6 +113,8 @@ func (r podRolesRuntime) SlotWaitsForCredential(_ string, slot claim.Agent) (str
 	return pod, false, nil
 }
 
+var _ runtime.IssuePodRoles = podRolesRuntime{}
+
 // replaced is whether a replacement took pod: a round's through a process (ReplacePod) or by the
 // issue (ReplaceIssuePod).
 func (r podRolesRuntime) replaced(pod string) bool {

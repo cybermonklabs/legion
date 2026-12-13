@@ -139,6 +139,14 @@ func (r *lacksRoleRuntime) PodLacks(issue string, slot claim.Agent, role claim.R
 	return p.uid, lack
 }
 
+// SlotWaitsForCredential answers that every slot's launcher waits for a start's credential, as a
+// launcher of this release does.
+func (*lacksRoleRuntime) SlotWaitsForCredential(string, claim.Agent) (string, bool, error) {
+	return "", true, nil
+}
+
+var _ runtime.IssuePodRoles = (*lacksRoleRuntime)(nil)
+
 // IssuePod answers the pod an issue's Sandbox holds, "" once a replacement or a teardown took it.
 func (r *lacksRoleRuntime) IssuePod(issue string) (string, bool) {
 	r.mu.Lock()

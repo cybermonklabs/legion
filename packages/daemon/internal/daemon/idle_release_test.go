@@ -109,6 +109,8 @@ func (r *releaseRuntime) SlotWaitsForCredential(_ string, slot claim.Agent) (str
 	return "", true, nil
 }
 
+var _ runtime.IssuePodRoles = (*releaseRuntime)(nil)
+
 func (r *releaseRuntime) PodLacksTaskBranch(string) (string, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
