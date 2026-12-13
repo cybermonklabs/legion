@@ -2815,7 +2815,7 @@ func applyDelete(tree *batchTree, op model.EditOp, target deleteTarget) (*pmdoc.
 	if target.block != "" {
 		return deleteHeldBlock(tree, op, target)
 	}
-	sourceEdit, _, edited, err := formulaSourceSplice(tree.node, target.at, target.text, op.Find, "", "find", "deleting find", op.Find)
+	sourceEdit, _, edited, err := formulaSourceSplice(tree.node, target.at, target.text, op.Find, formulaSourceText(op), "find", "deleting find", op.Find)
 	if err != nil || edited {
 		return sourceEdit, err
 	}
@@ -3167,22 +3167,25 @@ func findEditQuote(tree *batchTree, op model.EditOp) (r pmdoc.Range, at pmdoc.Te
 	// edits that source alone, which leaves every span and link as it was, so no span is weighed,
 	// unless its list marker selected an item a delete removes whole, or the edit leaves the source
 	// empty: the document then writes no formula there, so the edit is weighed as a removal of the
-	// whole formula, and a link that held only the formula goes with it.
+	// whole formula, and a link that held only the formula goes with it. A find the refusal of such
+	// an edit names would match the whole formula, and so keeps the edit's scope only where the
+	// refused find matched the whole source.
 	match, formula, position, inside := formulaReach(at, r)
 	if formula != nil && !inside {
 		return pmdoc.Range{}, pmdoc.TextblockAt{}, pmdoc.Spelling{}, false, partialFormulaRefusal(op.Find, formula)
 	}
 	removed := removedText(at, match, op.Op == "replace", byMarker)
-	weighed := op
+	weighed, names := op, true
 	if inside && removed == r {
-		if !sourceEditEmpties(at, formula, position, r, op) {
+		if written, err := splicedFormulaSource(at, formula, position, r, formulaSourceText(op)); err != nil || written != "" {
 			return r, at, spelled, byMarker, nil
 		}
 		// The with goes into the source it empties, so the edit writes no text over the formula.
 		match = pmdoc.Range{From: position, To: position + pmdoc.Size(formula)}
 		removed, weighed.With = match, ""
+		names = r == pmdoc.Range{From: match.From + 1, To: match.To - 1}
 	}
-	if err := refuseCrossing(tree, at, weighed, match, removed, spelled, byMarker); err != nil {
+	if err := refuseCrossing(tree, at, weighed, match, removed, spelled, byMarker, names); err != nil {
 		return pmdoc.Range{}, pmdoc.TextblockAt{}, pmdoc.Spelling{}, false, err
 	}
 	return r, at, spelled, byMarker, nil
@@ -3192,9 +3195,9 @@ func findEditQuote(tree *batchTree, op model.EditOp) (r pmdoc.Range, at pmdoc.Te
 // op removes there (pmdoc.TextblockAt.CrossedSpan), text being written over its match where op is
 // a replace, and nil where it crosses none. The find matched r in the textblock at, spelling
 // spelled over it, and selected the item r opens where byMarker says its list marker did. The
-// refusal names the find to send in its place (findKeepingRange), or else the span that stops
-// every find and what of it the find leaves on a space.
-func refuseCrossing(tree *batchTree, at pmdoc.TextblockAt, op model.EditOp, r, removed pmdoc.Range, spelled pmdoc.Spelling, byMarker bool) error {
+// refusal names the find to send in its place (findKeepingRange) where names says one keeps the
+// edit's scope, or else the span that stops every find and what of it the find leaves on a space.
+func refuseCrossing(tree *batchTree, at pmdoc.TextblockAt, op model.EditOp, r, removed pmdoc.Range, spelled pmdoc.Spelling, byMarker, names bool) error {
 	at = tree.formula.weigh(at)
 	writes := op.Op == "replace"
 	span, crossing, written := crossedSpan(tree, at, op, r, removed, spelled, byMarker)
@@ -3248,6 +3251,9 @@ func refuseCrossing(tree *batchTree, at pmdoc.TextblockAt, op model.EditOp, r, r
 	var blocking pmdoc.Crossing
 	// blockedWritten is the text the replace writes over the find that crosses Blocked.
 	var blockedWritten pmdoc.Written
+	if !names {
+		quotes = nil
+	}
 	for index, quote := range quotes {
 		// A find whose list marker selected its item is named with that marker, the text after it
 		// being what the marker made it match (pmdoc.ParseListItemQuote), so the find named selects
@@ -3812,7 +3818,7 @@ func applyReplace(tree *batchTree, op model.EditOp, sentWith string, budget *pmd
 	if err != nil {
 		return nil, err
 	}
-	sourceEdit, match, edited, err := formulaSourceSplice(tree.node, at, r, op.Find, op.With, "with", "with", op.With)
+	sourceEdit, match, edited, err := formulaSourceSplice(tree.node, at, r, op.Find, formulaSourceText(op), "with", "with", op.With)
 	if err != nil || edited {
 		return sourceEdit, err
 	}
@@ -3850,7 +3856,7 @@ func applyReplace(tree *batchTree, op model.EditOp, sentWith string, budget *pmd
 			if removed, err = blockReplacementRemoves(at, r); err != nil {
 				return nil, err
 			}
-			if err := refuseCrossing(tree, at, op, r, removed, spelled, byMarker); err != nil {
+			if err := refuseCrossing(tree, at, op, r, removed, spelled, byMarker, true); err != nil {
 				return nil, err
 			}
 			// The blocks the document keeps are the second parse's, the one the batch pays for.
@@ -4519,14 +4525,10 @@ func formulaSourceSplice(tree *pmdoc.Node, at pmdoc.TextblockAt, r pmdoc.Range, 
 		return nil, match, false, partialFormulaRefusal(find, formula)
 	}
 	source := pmdoc.MathSource(formula)
-	start := position + 1
-	// A position inside a surrogate pair is refused as the arm's splice of text refuses one: a
-	// plain error, which invalidSchemaOp hands on as it is.
-	spliced, err := pmdoc.Splice16(source, r.From-start, r.To-start, text)
+	written, err := splicedFormulaSource(at, formula, position, r, text)
 	if err != nil {
 		return nil, match, false, invalidSchemaOp(field, err)
 	}
-	written := pmdoc.CanonicalInlineSource(spliced, at.InTableCell())
 	var children []*pmdoc.Node
 	if written != "" {
 		children = []*pmdoc.Node{{Type: "text", Text: written}}
@@ -4547,17 +4549,26 @@ func formulaSourceSplice(tree *pmdoc.Node, at pmdoc.TextblockAt, r pmdoc.Range, 
 	return next, match, true, nil
 }
 
-// sourceEditEmpties reports whether op, whose find matched r inside the source of the inline
-// formula formula that begins at position, leaves that source empty in canonical form as
-// formulaSourceSplice writes it: a replace writes its with over r, and a delete writes nothing.
-// The document then writes no formula there.
-func sourceEditEmpties(at pmdoc.TextblockAt, formula *pmdoc.Node, position int, r pmdoc.Range, op model.EditOp) bool {
-	text := ""
-	if op.Op == "replace" {
-		text = op.With
+// splicedFormulaSource is the source of the inline formula formula, which begins at position,
+// with text written over r, a range inside that source, in the canonical form the formula stores
+// (formulaSourceSplice); an empty one leaves the document no formula there. A position inside a
+// surrogate pair is refused as the arm's splice of text refuses one: a plain error.
+func splicedFormulaSource(at pmdoc.TextblockAt, formula *pmdoc.Node, position int, r pmdoc.Range, text string) (string, error) {
+	start := position + 1
+	spliced, err := pmdoc.Splice16(pmdoc.MathSource(formula), r.From-start, r.To-start, text)
+	if err != nil {
+		return "", err
 	}
-	spliced, err := pmdoc.Splice16(pmdoc.MathSource(formula), r.From-position-1, r.To-position-1, text)
-	return err == nil && pmdoc.CanonicalInlineSource(spliced, at.InTableCell()) == ""
+	return pmdoc.CanonicalInlineSource(spliced, at.InTableCell()), nil
+}
+
+// formulaSourceText is the text op writes into a formula's source where its find lies inside it:
+// a replace's with, and nothing for a delete.
+func formulaSourceText(op model.EditOp) string {
+	if op.Op == "replace" {
+		return op.With
+	}
+	return ""
 }
 
 // partialFormulaRefusal is the refusal of find, whose match takes in part of the source of the

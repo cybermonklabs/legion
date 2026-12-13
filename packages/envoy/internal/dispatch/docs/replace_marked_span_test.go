@@ -570,29 +570,41 @@ func TestABoldSpanReplaceIsWeighedByTheWriterOfTheDocumentItsBatchLeaves(t *test
 
 // A find inside an inline formula's source edits that source alone, but an edit that leaves the
 // source empty in canonical form leaves the document no formula there (formulaSourceSplice), so it
-// is weighed as a removal of the whole formula (findEditQuote). In a link that holds only the
-// formula, a delete, or a replace whose with is empty in canonical form, is refused where its find
-// spells the link with another URL, as a delete of a plain link's text is, and taken where it
-// spells the link as it is; an edit that leaves a source is taken whatever URL its find spells. A
-// formula an earlier operation of the batch emptied writes nothing either, so a link it shares
-// with the formula a later operation empties is removed whole (pmdoc.TextblockAt.CrossedSpan).
+// is weighed as a removal of the whole formula that writes no text (findEditQuote). In a link that
+// holds only the formula, a delete, or a replace whose with is empty in canonical form, is refused
+// where its find spells the link with another URL, as a delete of a plain link's text is, and the
+// creating build's refusal names the find over the whole formula, which, sent back, is taken; the
+// edit is taken where its find spells the link as it is or no link, and an edit that leaves a
+// source is taken whatever URL its find spells. Where the refused find matched only part of the
+// source, as a with ending in a comment empties `%foo`, a find over the whole formula would write
+// that with over all of the source, so the refusal names none. Inside bold markup the find spells,
+// the emptying with lands in the source, so it writes no text beside the span's parts. A formula an
+// earlier operation of the batch emptied writes nothing either, so a link it shares with the
+// formula a later operation empties is removed whole (pmdoc.TextblockAt.CrossedSpan).
 func TestAnEditThatEmptiesAFormulaIsWeighedAsRemovingItWhole(t *testing.T) {
 	// Not parallel: seedRebuildableMath and onMathBuild use pmdoc.CreateStagedForTest, which the
 	// whole process shares.
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	const linked = "See [$x$](https://a.example/1) now.\n"
+	const whole = "[$x$](https://a.example/1)"
 	for _, build := range mathBuilds {
 		for _, row := range []struct {
 			name, markdown string
 			ops            []model.EditOp
-			// want is the document the batch leaves, "" where it is refused for the link.
-			want string
+			// want is the document the batch leaves, "" where it is refused for the link. own is
+			// the find the creating build's refusal names, "-" where the row does not read it, and
+			// resent what that find leaves when its operation is sent back with it.
+			want, own, resent string
 		}{
-			{"a delete that spells another URL", linked, []model.EditOp{{Op: "delete", Find: "[x](https://b.example/2)"}}, ""},
-			{"an empty replace that spells another URL", linked, []model.EditOp{{Op: "replace", Find: "[x](https://b.example/2)", With: " "}}, ""},
-			{"a delete that spells the link as it is", linked, []model.EditOp{{Op: "delete", Find: "[x](https://a.example/1)"}}, "See  now.\n"},
-			{"a replace that leaves a source and spells another URL", "See [$xy$](https://a.example/1) now.\n", []model.EditOp{{Op: "replace", Find: "[x](https://b.example/2)", With: "z"}}, "See [$zy$](https://a.example/1) now.\n"},
-			{"a delete after one that empties the formula beside it", "See [$x$$y$](https://a.example/1) now.\n", []model.EditOp{{Op: "delete", Find: "x"}, {Op: "delete", Find: "[y](https://b.example/2)"}}, ""},
+			{"a delete that spells another URL", linked, []model.EditOp{{Op: "delete", Find: "[x](https://b.example/2)"}}, "", whole, "See  now.\n"},
+			{"an empty replace that spells another URL", linked, []model.EditOp{{Op: "replace", Find: "[x](https://b.example/2)", With: " "}}, "", whole, "See  now.\n"},
+			{"a delete that spells the link as it is", linked, []model.EditOp{{Op: "delete", Find: "[x](https://a.example/1)"}}, "See  now.\n", "", ""},
+			{"an empty replace that spells the link as it is", linked, []model.EditOp{{Op: "replace", Find: "[x](https://a.example/1)", With: " "}}, "See  now.\n", "", ""},
+			{"a delete that spells no link", linked, []model.EditOp{{Op: "delete", Find: "x"}}, "See  now.\n", "", ""},
+			{"a replace that leaves a source and spells another URL", "See [$xy$](https://a.example/1) now.\n", []model.EditOp{{Op: "replace", Find: "[x](https://b.example/2)", With: "z"}}, "See [$zy$](https://a.example/1) now.\n", "", ""},
+			{"a comment that empties part of a source", "See [$%foo$](https://a.example/1) now.\n", []model.EditOp{{Op: "replace", Find: "[foo](https://b.example/2)", With: "q\n"}}, "", "", ""},
+			{"an empty replace inside bold markup", "See **a $x$ b** now.\n", []model.EditOp{{Op: "replace", Find: "**x**", With: " "}}, "See **a  b** now.\n", "", ""},
+			{"a delete after one that empties the formula beside it", "See [$x$$y$](https://a.example/1) now.\n", []model.EditOp{{Op: "delete", Find: "x"}, {Op: "delete", Find: "[y](https://b.example/2)"}}, "", "-", ""},
 		} {
 			t.Run(build.name+", "+row.name, func(t *testing.T) {
 				// The service settles after an hour, so the live document shows what the edit left
@@ -615,6 +627,29 @@ func TestAnEditThatEmptiesAFormulaIsWeighedAsRemovingItWhole(t *testing.T) {
 					t.Fatalf("the edit = %v, want it refused for removing the link", err)
 				}
 				requireUnchanged(t, service, artifactID, before, row.markdown, "the refused edit")
+				if row.own == "-" {
+					return
+				}
+				// A build that may only read math reads the dollars of a named find as text, so it
+				// names none.
+				own := ""
+				if build.creating {
+					own = row.own
+				}
+				if crossed.Own.Quote != own {
+					t.Fatalf("the refusal names the find %q, want %q", crossed.Own.Quote, own)
+				}
+				if row.resent == "" || !build.creating {
+					return
+				}
+				resend := row.ops[len(row.ops)-1]
+				resend.Find, resend.Occurrence = crossed.Own.Quote, crossed.Own.Occurrence
+				if _, err := joinedApplyOps(service, artifactID, []model.EditOp{resend}, alice, nil); err != nil {
+					t.Fatalf("resend the named find %q: %v, want it taken", crossed.Own.Quote, err)
+				}
+				if read, _, err := service.Text(context.Background(), artifactID); err != nil || read != row.resent {
+					t.Fatalf("the resent find left %q (%v), want %q", read, err, row.resent)
+				}
 			})
 		}
 	}
