@@ -2173,6 +2173,16 @@ func (a *statementAnswer) read(row pgx.CollectableRow) error {
 	return nil
 }
 
+// page is the statement's answer at offset for limit rows, cut from a, its answer from offset 0
+// at a limit of at least offset + limit: the same total and reachable, and the items from offset
+// on, as many as the page holds. A read that answers fewer items than its limit answers every item
+// the statement pages, so a page past them holds none, as the statement's own page past its last
+// row holds none. The rows are not cut: requirePresentAnswer reads no row of main's answer.
+func (a statementAnswer) page(offset, limit int) statementAnswer {
+	return statementAnswer{total: a.total, reachable: a.reachable,
+		items: a.items[min(offset, len(a.items)):min(offset+limit, len(a.items))]}
+}
+
 // searchFilterTotal is what a filter row of R3 requires of the total its answer counts.
 type searchFilterTotal int
 
@@ -2336,6 +2346,12 @@ func searchKeptByKeywords(t *testing.T, ctx context.Context, database *store.Sto
 // main's, and the items only main's two arms find by meaning are not: those are found at a cut,
 // whose statements TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable holds to main's. A set
 // that ranks documents, comments or both and no other kind is held so too.
+//
+// Main's answer to a search read at both offsets is read once, from offset 0 through the page at
+// offset 50, and each page's answer is cut from it (statementAnswer.page): main's texts read the
+// limit ($3) and the offset ($6) only in the page's `limit $3 offset $6`, its totals never read
+// the page, and the page's order ends in the id, so main's page at either offset is that slice
+// of its answer. A second read would run main's exact candidate scans again for the same answer.
 func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	t.Parallel()
 	fixture := newSearchResultsFixture(t)
@@ -2383,33 +2399,43 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 			}, searchKindFilters(index)...)
 			for _, statement := range statements {
 				for _, project := range statement.projects {
+					scope := "every project"
+					if project != every {
+						scope = project
+					}
+					settings := searchScanSettings(searchKeywordScan, searchStatementBound)
+					if statement.meaning {
+						settings = searchScanSettings(searchMeaningScan, searchStatementBound)
+					}
+					if statement.generic && project != every {
+						settings = append(settings, searchGenericPlanSetting)
+					}
+					bind := func(parameters searchParameters) []any {
+						if statement.meaning {
+							return searchMeaningQueryArguments(parameters, vectors[0], fixture.embedder.Identity())
+						}
+						return searchQueryArguments(parameters)
+					}
 					for _, filter := range filters {
+						parameters := searchParameters{text: kind.word, project: project, limit: searchDefaultLimit, viewer: everyProjectViewer}
+						if filter.narrow != nil {
+							filter.narrow(&parameters)
+						}
+						live := statement.selectText(parameters.kinds.statements())
+						main := statement.selectText(mainAt4975Statements(uint8(parameters.kinds)))
 						offsets := []int{0, 50}
 						if filter.total == totalNone {
 							offsets = offsets[:1]
 						}
-						for _, offset := range offsets {
-							scope := "every project"
-							if project != every {
-								scope = project
-							}
-							t.Run(fmt.Sprintf("%s, %s, %s, offset %d", statement.name, scope, filter.name, offset), func(t *testing.T) {
-								parameters := searchParameters{text: kind.word, project: project, limit: searchDefaultLimit, offset: offset, viewer: everyProjectViewer}
-								if filter.narrow != nil {
-									filter.narrow(&parameters)
-								}
-								arguments, settings := searchQueryArguments(parameters), searchScanSettings(searchKeywordScan, searchStatementBound)
-								if statement.meaning {
-									arguments = searchMeaningQueryArguments(parameters, vectors[0], fixture.embedder.Identity())
-									settings = searchScanSettings(searchMeaningScan, searchStatementBound)
-								}
-								mainArguments := mainAt4975Arguments(arguments, statement.meaning)
-								arguments = presentSearchArguments(t, ctx, fixture.database, parameters, arguments)
-								if statement.generic && project != every {
-									settings = append(settings, searchGenericPlanSetting)
-								}
-								live := statement.selectText(parameters.kinds.statements())
-								main := statement.selectText(mainAt4975Statements(uint8(parameters.kinds)))
+						// whole is main's answer from offset 0 through the last offset's page. The first of
+						// the filter's subtests that runs reads it, with its own t, so a run that selects one
+						// subtest still reads it and a failed read fails that subtest.
+						var whole *statementAnswer
+						reference := func(t *testing.T) statementAnswer {
+							t.Helper()
+							if whole == nil {
+								through := parameters
+								through.limit = offsets[len(offsets)-1] + parameters.limit
 								referenceSettings := settings
 								if statement.meaning {
 									// Exact reference work is not a production latency check.
@@ -2422,9 +2448,19 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 										"set local enable_bitmapscan = off",
 										searchWithoutUnkeptWindows(searchKeptByKeywords(t, ctx, fixture.database, parameters)))
 								}
-								want := readStatementAnswer(t, ctx, fixture.database, main, mainArguments, referenceSettings)
+								answer := readStatementAnswer(t, ctx, fixture.database, main, mainAt4975Arguments(bind(through), statement.meaning), referenceSettings)
+								whole = &answer
+							}
+							return *whole
+						}
+						for _, offset := range offsets {
+							t.Run(fmt.Sprintf("%s, %s, %s, offset %d", statement.name, scope, filter.name, offset), func(t *testing.T) {
+								page := parameters
+								page.offset = offset
+								arguments := presentSearchArguments(t, ctx, fixture.database, page, bind(page))
+								want := reference(t).page(offset, page.limit)
 								got := readStatementAnswer(t, ctx, fixture.database, live, arguments, settings)
-								requirePresentAnswer(t, ctx, fixture.database, parameters, got, want)
+								requirePresentAnswer(t, ctx, fixture.database, page, got, want)
 								switch filter.total {
 								case totalEvery:
 									matches := int64(searchResultsItems)
