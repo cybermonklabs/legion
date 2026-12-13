@@ -411,6 +411,9 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261212195802_rule_project_policies_message_blocks":       {"message_blocks": {"AccessExclusiveLock"}},
 		"20261212195805_rule_project_policies_messages":             {"messages": {"AccessExclusiveLock"}},
 		"20261212195820_rule_project_policies_refs":                 {"refs": {"AccessExclusiveLock"}},
+		// The mark table is created by a pending migration, so this lock is counted only in
+		// the all-table inventory; the policy and trigger-mode change read and rewrite no row.
+		"20261213161747_row_security_artifact_deletions": {},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))

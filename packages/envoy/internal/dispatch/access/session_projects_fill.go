@@ -21,8 +21,8 @@ const SessionActsMarkMargin = 24 * time.Hour
 // sessionProjectsFillLockNamespace is the first key of the transaction advisory lock
 // FillSessionProjects takes ("SESP"), with 0 as its second key, so two processes that start at
 // once fill the pairs one after the other, and the second finds the marker written. No other
-// first key of the two-key space is this one: the store's repoRenameLockNamespace and the keys its
-// doc lists, and api's personMarksLockNamespace.
+// first key of the two-key space is this one: store.OwnerLockNamespace and the other keys its
+// documentation lists.
 const sessionProjectsFillLockNamespace int32 = 0x53455350
 
 // FillSessionProjects fills session_projects from the stored events, in tx, the caller's

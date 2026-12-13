@@ -100,8 +100,6 @@ func copiedReferenceStatement(t *testing.T, kind string) probedStatement {
 			})
 		case "clear excerpts":
 			err = store.RunWrite(ctx, tx, func(b *store.WriteBatch) error { refs.ClearExcerpts(b, copiedReferenceSource); return nil })
-		case "removed document":
-			err = refs.ForgetDocument(ctx, tx, copiedReferenceSource)
 		default:
 			t.Fatalf("unhandled writer %q", kind)
 		}
@@ -127,7 +125,7 @@ func copiedReferenceStatement(t *testing.T, kind string) probedStatement {
 
 func testCopiedProjectOrderedReferences(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []string{"replacement", "stamp", "record excerpts", "queued excerpts", "clear excerpts", "stale excerpts", "removed document", "orphan sweep", "gone source"} {
+	for _, kind := range []string{"replacement", "stamp", "record excerpts", "queued excerpts", "clear excerpts", "stale excerpts", "orphan sweep", "gone source"} {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
 			statement := copiedReferenceStatement(t, kind)

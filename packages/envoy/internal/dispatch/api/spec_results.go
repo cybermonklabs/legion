@@ -103,7 +103,7 @@ func (s *server) recordSpecCheckResult(w http.ResponseWriter, r *http.Request) {
 	// its numbers and its workflow's path are read off it, never parsed again here.
 	project := r.PathValue("key")
 	ctx := r.Context()
-	isDefault, err := specresults.IsProjectsDefaultRepository(ctx, s.deps.Store.Pool, s.deps.Renames, project, run.Repository)
+	isDefault, err := specresults.IsProjectsDefaultRepository(ctx, s.deps.Store.Pool, project, run.Repository)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -314,7 +314,7 @@ func (s *server) readSpecCheckRunReadReasons(ctx context.Context, tx pgx.Tx, pro
 		}
 		reason, found := reasons[read.Repository]
 		if !found {
-			projects, err := specresults.DefaultRepositoryProjects(ctx, tx, s.deps.Renames, read.Repository)
+			projects, err := specresults.DefaultRepositoryProjects(ctx, tx, read.Repository)
 			if err != nil {
 				return err
 			}

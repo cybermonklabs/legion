@@ -125,25 +125,26 @@ func reportProjectProblems(t *testing.T, problems []string) {
 
 func init() {
 	for name, run := range map[string]func(*testing.T, *ruleProjectInventory){
-		"no_request_statement_reads_a_copy":                              noRequestStatementReadsACopy,
-		"no_statement_requests_nowait":                                   noStatementRequestsNowait,
-		"no_statement_skips_a_locked_source":                             noStatementSkipsALockedSource,
-		"every_lock_timeout_writer_is_listed":                            everyLockTimeoutWriterIsListed,
-		"every_writer_of_a_cleared_table_holds_the_owner_or_room_lock":   everyWriterOfAClearedTableHoldsTheOwnerOrRoomLock,
-		"every_child_is_written_apart_from_its_source":                   everyChildIsWrittenApartFromItsSource,
-		"every_table_without_a_producer_is_listed":                       everyTableWithoutAProducerIsListed,
-		"every_multi_row_write_of_a_cascade_table_is_ordered":            everyMultiRowWriteOfACascadeTableIsOrdered,
-		"every_walk_key_update_is_named":                                 everyWalkKeyUpdateIsNamed,
-		"no_statement_deletes_an_issue_or_moves_its_project":             noStatementDeletesAnIssueOrMovesItsProject,
-		"no_statement_updates_a_post":                                    noStatementUpdatesAPost,
-		"no_write_truncates_a_source":                                    noWriteTruncatesASource,
-		"every_write_runs_at_read_committed":                             everyWriteRunsAtReadCommitted,
-		"every_arm_call_is_reviewed":                                     everyArmCallIsReviewed,
-		"every_block_delete_retries_a_deadlock":                          everyBlockDeleteRetriesADeadlock,
-		"no_statement_changes_a_documents_address":                       noStatementChangesADocumentsAddress,
-		"every_graph_nodes_write_keeps_its_tuples_copies":                everyGraphNodesWriteKeepsItsTuplesCopies,
-		"every_fixture_that_removes_a_project_node_turns_the_copies_off": everyFixtureThatRemovesAProjectNodeTurnsTheCopiesOff,
-		"every_fixture_registration_names_its_writer":                    everyFixtureRegistrationNamesItsWriter,
+		"no_request_statement_reads_a_copy":                                  noRequestStatementReadsACopy,
+		"no_statement_requests_nowait":                                       noStatementRequestsNowait,
+		"no_statement_skips_a_locked_source":                                 noStatementSkipsALockedSource,
+		"every_lock_timeout_writer_is_listed":                                everyLockTimeoutWriterIsListed,
+		"every_document_search_and_mark_writer_holds_the_owner_or_room_lock": everyDocumentSearchAndMarkWriterHoldsTheOwnerOrRoomLock,
+		"no_statement_deletes_a_document":                                    noStatementDeletesADocument,
+		"every_child_is_written_apart_from_its_source":                       everyChildIsWrittenApartFromItsSource,
+		"every_table_without_a_producer_is_listed":                           everyTableWithoutAProducerIsListed,
+		"every_multi_row_write_of_a_cascade_table_is_ordered":                everyMultiRowWriteOfACascadeTableIsOrdered,
+		"every_walk_key_update_is_named":                                     everyWalkKeyUpdateIsNamed,
+		"no_statement_deletes_an_issue_or_moves_its_project":                 noStatementDeletesAnIssueOrMovesItsProject,
+		"no_statement_updates_a_post":                                        noStatementUpdatesAPost,
+		"no_write_truncates_a_source":                                        noWriteTruncatesASource,
+		"every_write_runs_at_read_committed":                                 everyWriteRunsAtReadCommitted,
+		"every_arm_call_is_reviewed":                                         everyArmCallIsReviewed,
+		"every_block_delete_retries_a_deadlock":                              everyBlockDeleteRetriesADeadlock,
+		"no_statement_changes_a_documents_address":                           noStatementChangesADocumentsAddress,
+		"every_graph_nodes_write_keeps_its_tuples_copies":                    everyGraphNodesWriteKeepsItsTuplesCopies,
+		"every_fixture_that_removes_a_project_node_turns_the_copies_off":     everyFixtureThatRemovesAProjectNodeTurnsTheCopiesOff,
+		"every_fixture_registration_names_its_writer":                        everyFixtureRegistrationNamesItsWriter,
 	} {
 		ruleProjectSourceInventories[name] = run
 	}
@@ -182,10 +183,9 @@ var projectLockTimeoutSites = map[string]string{
 	"infra/aws/secretsbroker_bootstrap.sql":                                                                          "5s: the secrets broker's role bootstrap, not a Dispatch database writer",
 	"internal/cipher/enroll/serving.go Beat":                                                                         "the secrets broker's heartbeat bounds its waits on its own tables",
 	"internal/cipher/requests/machine_state.go approvalLanded":                                                       "the broker's wait for a landed approval, bounded at half the run's time left (landedWait)",
-	"internal/dispatch/api/artifact_removal.go removeArtifact":                                                       "5s: bounds the removal after the owner's lock (the base's removeArtifact contract)",
+	"internal/dispatch/api/artifact_removal.go deleteArtifactAs":                                                     "5s: bounds the delete after the owner's lock (the base's deleteArtifactAs contract)",
 	"internal/dispatch/api/search.go embeddingProjectKeysFilled":                                                     "200ms: the progress row is no lookup source",
 	"internal/dispatch/docs/service.go lockSettlementCursor":                                                         "100ms: a settlement's wait for the room's cursor, short against ShutdownDrainBudget",
-	"internal/dispatch/store/repo_rename_pass.go rewriteRepoRenameLine":                                              "5s: a head line is retried at the next pass",
 	"internal/dispatch/store/storetest/server_template.go waitForBuildLock":                                          "test support bounds the template build-lock wait by the test's end, at most lockTimeoutMax, then resets it",
 	"internal/dispatch/textversions/fill.go batch":                                                                   "5s: the text-version fill's own cursor and plain reads (batchBoundsQuery)",
 	"internal/dispatch/textversions/restore.go restoreTx":                                                            "1s: sweepBoundsQuery bounds the keyword restore's own cursor-row wait",
@@ -3039,7 +3039,6 @@ func everyTableWithoutAProducerIsListed(t *testing.T, i *ruleProjectInventory) {
 }
 
 // Walk keys are the primary-key cursors, not every unique index a table happens to hold.
-// The store's generated-line inventory applies the same reader to every repoRenameLines step.
 func everyWalkKeyUpdateIsNamed(t *testing.T, inventory *ruleProjectInventory) {
 	walk, inputs := sourcetest.RuleKeys(t, inventory.base.database.Pool)
 	class := map[string]bool{}
@@ -3991,35 +3990,37 @@ func graphNodeArmProblems(name, arms string, intervalLocks bool) []string {
 	return nil
 }
 
-// The clear inventory derives its table set from the removal's actual statements. The inter-
-// procedural proof below starts at all transaction roots, not just the HTTP routes.
-func everyWriterOfAClearedTableHoldsTheOwnerOrRoomLock(t *testing.T, i *ruleProjectInventory) {
-	tables := map[string]bool{}
-	var removal []string
-	for _, clear := range artifactRemovalClears(model.Artifact{}) {
-		removal = append(removal, clear.statement)
-		for _, m := range projectDelete.FindAllStringSubmatch(clear.statement, -1) {
-			tables[m[1]] = true
-		}
-	}
-	for s := range projectStatements(t, false) {
-		if s.Path == "internal/dispatch/refs/documents.go" && s.Function == "ForgetDocument" {
-			removal = append(removal, s.SQL)
-			for _, m := range projectDelete.FindAllStringSubmatch(s.SQL, -1) {
-				tables[m[1]] = true
-			}
-		}
-	}
-	for _, table := range []string{"doc_compaction_owed", "refs_grammar_owed", "refs_forms_owed", "reference_excerpt_backoff"} {
-		delete(tables, table)
-	} // no RLS or lookup, hence no artifact lock
-	rows := clearedRowFilters(removal, tables)
+// Marks retain the search row; both writers must remain ordered by the document's owner or room.
+func everyDocumentSearchAndMarkWriterHoldsTheOwnerOrRoomLock(t *testing.T, _ *ruleProjectInventory) {
+	tables := map[string]bool{"document_search": true, "artifact_deletions": true}
 	fixture := parseRuleProjectFixture(t, "cleared_writer_control.go.txt")
-	sourcetest.RequireControl(t, "FillDocumentSearch without room locks", clearedWriterProblems([]sourcetest.Source{fixture}, nil, tables, rows))
+	sourcetest.RequireControl(t, "FillDocumentSearch without room locks", clearedWriterProblems([]sourcetest.Source{fixture}, nil, tables, nil))
 	t.Run("forwarded_error_flow", testClearedWriterErrorFlow)
 	t.Run("row_source_flow", testClearedWriterRowFlow)
-	reportProjectProblems(t, clearedWriterProblems(sourceFacts(t).sources, sourceFacts(t).constants, tables, rows, copyLockGraph(t)))
-	_ = i
+	t.Run("mark_mutations", testClearedWriterMarkMutations)
+	t.Run("boolean_success", testClearedWriterBooleanFlow)
+	reportProjectProblems(t, clearedWriterProblems(sourceFacts(t).sources, sourceFacts(t).constants, tables, nil, copyLockGraph(t)))
+}
+
+// A document's delete and restore only change its mark. A physical delete would reintroduce
+// copy cascades that the former pre-clear protocol, no longer a production writer, prevented.
+func noStatementDeletesADocument(t *testing.T, _ *ruleProjectInventory) {
+	judge := func(s sourcetest.Statement) []string {
+		writes, err := sourcetest.MutationTargets(s.SQL)
+		if err != nil {
+			return nil
+		}
+		for _, write := range writes {
+			if write.Kind == "delete" && write.Table == "artifacts" {
+				return []string{s.Site() + ": physically deletes a retained document: " + s.SQL}
+			}
+		}
+		return nil
+	}
+	sourcetest.RequireControl(t, "physical document delete", judge(sourcetest.Statement{SQL: "with removed as (delete from artifacts where id = $1) select 1"}))
+	for s := range projectStatements(t, false) {
+		reportProjectProblems(t, judge(s))
+	}
 }
 
 func testClearedWriterErrorFlow(t *testing.T) {
@@ -4117,6 +4118,116 @@ func run(skip bool) error {
 			problems := clearedWriterProblems(graph.sources, nil, map[string]bool{"document_search": true}, nil, graph)
 			if got := len(problems) != 0; got != control.problems {
 				t.Errorf("cleared writer problems = %v, want finding=%t", problems, control.problems)
+			}
+		})
+	}
+}
+
+func TestClearedWriterMarkAndBooleanProof(t *testing.T) {
+	t.Parallel()
+	t.Run("mark_mutations", testClearedWriterMarkMutations)
+	t.Run("boolean_success", testClearedWriterBooleanFlow)
+}
+
+func testClearedWriterMarkMutations(t *testing.T) {
+	t.Helper()
+	for _, mutation := range []struct{ name, sql string }{
+		{"alias insert", "insert into artifact_deletions as d (artifact_id, deleted_at) values ($1, now())"},
+		{"alias upsert", "insert into artifact_deletions as d (artifact_id, delete_count) select id, 1 from artifacts where id = $1 on conflict (artifact_id) do update set delete_count = d.delete_count + 1"},
+		{"restore", "update artifact_deletions d set deleted_at = null, deleted_by = null where d.artifact_id = $1"},
+		{"delete", "delete from artifact_deletions d where d.artifact_id = $1"},
+		{"parent change", "update artifact_deletions d set artifact_id = $2 where d.artifact_id = $1"},
+		{"nested delete", "with cleared as (delete from public.artifact_deletions where artifact_id = $1) select 1"},
+	} {
+		for _, held := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/locked_%t", mutation.name, held), func(t *testing.T) {
+				lock := ""
+				if held {
+					lock = "if err := store.LockOwners(); err != nil { return err };"
+				}
+				graph := sourceInventoryLockGraph(t, map[string]string{
+					"control/store": "package store; func LockOwners() error { return nil }",
+					"control/api": `package api
+import "control/store"
+var _ = store.LockOwners
+func write(sql string) {}
+func run() error { ` + lock + ` write(` + strconv.Quote(mutation.sql) + `); return nil }
+`,
+				}, "control/api")
+				problems := clearedWriterProblems(graph.sources, nil, map[string]bool{"artifact_deletions": true}, nil, graph)
+				if got := len(problems) > 0; got != !held {
+					t.Errorf("mark mutation findings = %v, want finding=%t", problems, !held)
+				}
+			})
+		}
+	}
+}
+
+func testClearedWriterBooleanFlow(t *testing.T) {
+	t.Helper()
+	const locked = "if err := store.LockOwners(); err != nil { return false, err }; return true, nil"
+	const mayRefuse = "if skip { return false, nil }; " + locked
+	const guarded = "ok, err := acquire(skip); if err != nil { return err }; if !ok { return nil };"
+	for _, control := range []struct {
+		name, signature, body, guard, extra string
+		problems                            bool
+	}{
+		{"guarded true", "(bool, error)", mayRefuse, guarded, "", false},
+		{"nil error alone", "(bool, error)", mayRefuse, "_, err := acquire(skip); if err != nil { return err };", "", true},
+		{"false nil is not success", "(bool, error)", "return false, nil", "_, err := acquire(skip); if err != nil { return err };", "", true},
+		{"unlocked true", "(bool, error)", "return true, nil", guarded, "", true},
+		{"ignored owner error", "(bool, error)", "_ = store.LockOwners(); return true, nil", guarded, "", true},
+		{"early unlocked true", "(bool, error)", "if skip { return true, nil }; " + locked, guarded, "", true},
+		{"ignored boolean", "(bool, error)", mayRefuse, "_, _ = acquire(skip);", "", true},
+		{"ignored error with proved true", "(bool, error)", mayRefuse, "ok, _ := acquire(skip); if !ok { return nil };", "", false},
+		{"sibling guard", "(bool, error)", mayRefuse, "ok, err := acquire(skip); if err != nil { return err }; if ok {};", "", true},
+		{"partial refusal guard", "(bool, error)", mayRefuse, "ok, err := acquire(skip); if err != nil { return err }; if !ok && skip { return nil };", "", true},
+		{"false branch", "(bool, error)", mayRefuse, "ok, err := acquire(skip); if err != nil { return err }; if ok { return nil };", "", true},
+		{"combined refusal", "(bool, error)", mayRefuse, "ok, err := acquire(skip); if err != nil || !ok { return err };", "", false},
+		{"boolean equality", "(bool, error)", mayRefuse, "ok, err := acquire(skip); if err != nil { return err }; if ok == false { return nil };", "", false},
+		{"reversed boolean inequality", "(bool, error)", mayRefuse, "ok, err := acquire(skip); if err != nil { return err }; if true != ok { return nil };", "", false},
+		{"aliased boolean", "(bool, error)", mayRefuse, "ok, err := acquire(skip); if err != nil { return err }; admitted := ok; if !admitted { return nil };", "", false},
+		{"overwritten boolean", "(bool, error)", mayRefuse, "ok, err := acquire(skip); if err != nil { return err }; ok = skip; if !ok { return nil };", "", true},
+		{"loop overwrite", "(bool, error)", mayRefuse, "ok, err := acquire(skip); if err != nil { return err }; for skip { ok = skip; break }; if !ok { return nil };", "", true},
+		{"captured overwrite", "(bool, error)", mayRefuse, "ok, err := acquire(skip); if err != nil { return err }; func() { ok = skip }(); if !ok { return nil };", "", true},
+		{"addressed boolean", "(bool, error)", mayRefuse, "ok, err := acquire(skip); if err != nil { return err }; touch(&ok); if !ok { return nil };", "func touch(ok *bool) { *ok = true }", true},
+		{"new transaction", "(bool, error)", mayRefuse, "ok, err := acquire(skip); if err != nil { return err }; _, _ = store.Begin(); if !ok { return nil };", "", true},
+		{"direct boolean", "bool", "if skip { return false }; if err := store.LockOwners(); err != nil { return false }; return true", "if !acquire(skip) { return nil };", "", false},
+		{"direct unlocked boolean", "bool", "return true", "if !acquire(skip) { return nil };", "", true},
+		{"last tuple boolean", "(int, bool, bool)", "if skip { return 0, false, false }; if err := store.LockOwners(); err != nil { return 0, false, false }; return 1, false, true", "_, _, ok := acquire(skip); if !ok { return nil };", "", false},
+		{"unrelated tuple boolean", "(int, bool, bool)", "if skip { return 0, false, false }; if err := store.LockOwners(); err != nil { return 0, false, false }; return 1, false, true", "_, ok, _ := acquire(skip); if ok { return nil };", "", true},
+		{"returned boolean variable", "(bool, error)", "ok := false; if !skip { if err := store.LockOwners(); err != nil { return false, err }; ok = true }; return ok, nil", guarded, "", false},
+		{"forwarded tuple", "(bool, error)", "return inner(skip)", guarded, "func inner(skip bool) (bool, error) { " + mayRefuse + " }", false},
+		{"unlocked alternative callee", "(bool, error)", mayRefuse, "read := acquire; if skip { read = unlocked }; ok, err := read(skip); if err != nil { return err }; if !ok { return nil };", "func unlocked(bool) (bool, error) { return true, nil }", true},
+		{"deferred named boolean", "(ok bool, err error)", "defer func() { ok = true }(); " + mayRefuse, guarded, "", true},
+		{"loop success", "(int, bool)", "if skip { return 0, false }; for range 3 { if err := store.LockOwners(); err != nil { return 0, false }; return 1, true }; return 0, false", "_, ok := acquire(skip); if !ok { return nil };", "", false},
+		{"guarded named boolean", "(ok bool)", "if skip { return false }; if err := store.LockOwners(); err != nil { return false }; ok = true; return", "if !acquire(skip) { return nil };", "", false},
+		{"ignored named boolean", "(ok bool)", "if skip { return false }; if err := store.LockOwners(); err != nil { return false }; ok = true; return", "_ = acquire(skip);", "", true},
+		{"forwarded direct boolean", "bool", "return inner(skip)", "if !acquire(skip) { return nil };", "func inner(skip bool) bool { if skip { return false }; if err := store.LockOwners(); err != nil { return false }; return true }", false},
+		{"empty loop cannot grant", "(bool, error)", "for range []int{} { if err := store.LockOwners(); err != nil { return false, err } }; return true, nil", guarded, "", true},
+	} {
+		t.Run(control.name, func(t *testing.T) {
+			graph := sourceInventoryLockGraph(t, map[string]string{
+				"control/store": `package store
+func LockOwners() error { return nil }
+func Begin() (int, error) { return 0, nil }
+`,
+				"control/api": `package api
+import "control/store"
+var _ = store.LockOwners
+func acquire(skip bool) ` + control.signature + ` { ` + control.body + ` }
+` + control.extra + `
+func write(sql string) {}
+func run(skip bool) error {
+	` + control.guard + `
+	write("insert into artifact_deletions as d (artifact_id) values ('document')")
+	return nil
+}
+`,
+			}, "control/api")
+			problems := clearedWriterProblems(graph.sources, nil, map[string]bool{"artifact_deletions": true}, nil, graph)
+			if got := len(problems) > 0; got != control.problems {
+				t.Errorf("boolean-success findings = %v, want finding=%t", problems, control.problems)
 			}
 		})
 	}
@@ -4266,12 +4377,17 @@ type clearedLockError struct {
 	held, nonNil bool
 }
 
-// clearedValue is what the walk knows of a string or a struct value: a string that equals none
-// of the removal's row literals (excluded), or a struct's fields, where a field absent from
-// fields holds its zero value if zero is set and is unknown otherwise. A nil value is unknown.
+// clearedValue keeps row-literal exclusions, struct fields and boolean implications.
+// A boolean grants a lock only on outcomes whose returning paths all held it.
 type clearedValue struct {
 	excluded, zero bool
 	fields         map[*types.Var]*clearedValue
+	boolean        *clearedBoolean
+}
+
+type clearedBoolean struct {
+	mayFalse, mayTrue   bool
+	heldFalse, heldTrue bool
 }
 type clearedLockState struct {
 	held, live bool
@@ -4755,12 +4871,19 @@ func clearedString(t types.Type) bool {
 	basic, ok := t.Underlying().(*types.Basic)
 	return ok && basic.Info()&types.IsString != 0
 }
+func clearedBooleanType(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	basic, ok := t.Underlying().(*types.Basic)
+	return ok && basic.Info()&types.IsBoolean != 0
+}
 func clearedTracked(t types.Type) bool {
 	if t == nil {
 		return false
 	}
 	_, structure := t.Underlying().(*types.Struct)
-	return structure || clearedString(t)
+	return structure || clearedString(t) || clearedBooleanType(t)
 }
 func clearedFieldPath(t types.Type, index []int) []*types.Var {
 	path := make([]*types.Var, 0, len(index))
@@ -4788,6 +4911,8 @@ func (w *clearedLockWalk) zeroValue(t types.Type) *clearedValue {
 	switch {
 	case clearedString(t):
 		return w.text("")
+	case clearedBooleanType(t):
+		return &clearedValue{boolean: &clearedBoolean{mayFalse: true}}
 	case clearedTracked(t):
 		return &clearedValue{zero: true}
 	}
@@ -4820,6 +4945,18 @@ func (w *clearedLockWalk) withField(value *clearedValue, path []*types.Var, fiel
 func (w *clearedLockWalk) joinValues(a, b *clearedValue) *clearedValue {
 	if a == nil || b == nil {
 		return nil
+	}
+	if a.boolean != nil || b.boolean != nil {
+		if a.boolean == nil || b.boolean == nil {
+			return nil
+		}
+		left, right := a.boolean, b.boolean
+		return &clearedValue{boolean: &clearedBoolean{
+			mayFalse:  left.mayFalse || right.mayFalse,
+			mayTrue:   left.mayTrue || right.mayTrue,
+			heldFalse: (!left.mayFalse || left.heldFalse) && (!right.mayFalse || right.heldFalse),
+			heldTrue:  (!left.mayTrue || left.heldTrue) && (!right.mayTrue || right.heldTrue),
+		}}
 	}
 	if a.excluded || b.excluded {
 		if a.excluded && b.excluded {
@@ -4867,6 +5004,9 @@ func (w *clearedLockWalk) valueKey(value *clearedValue) string {
 		return "?"
 	case value.excluded:
 		return "x"
+	case value.boolean != nil:
+		b := value.boolean
+		return fmt.Sprintf("b%t%t/%t%t", b.mayFalse, b.mayTrue, b.heldFalse, b.heldTrue)
 	}
 	var parts []string
 	for field, known := range value.fields {
@@ -4903,6 +5043,10 @@ func (w *clearedLockWalk) value(frame *clearedFrame, state clearedLockState, exp
 	if typed, found := w.graph.info.Types[expr]; found && typed.Value != nil {
 		if typed.Value.Kind() == constant.String {
 			return w.text(constant.StringVal(typed.Value))
+		}
+		if typed.Value.Kind() == constant.Bool {
+			truth := constant.BoolVal(typed.Value)
+			return &clearedValue{boolean: &clearedBoolean{mayFalse: !truth, mayTrue: truth}}
 		}
 		return nil
 	}
@@ -5000,7 +5144,52 @@ func (w *clearedLockWalk) assign(state clearedLockState, target ast.Expr, value 
 	if !exact {
 		value = nil
 	}
+	targetType := root.Type()
+	if len(path) > 0 {
+		targetType = path[len(path)-1].Type()
+	}
+	value = clearedWithBooleanLock(value, targetType, state.held)
 	return state.setValue(root, w.withField(state.values[root], path, value))
+}
+
+func clearedWithBooleanLock(value *clearedValue, t types.Type, held bool) *clearedValue {
+	if !held || !clearedBooleanType(t) {
+		return value
+	}
+	fact := clearedBoolean{mayFalse: true, mayTrue: true}
+	if value != nil && value.boolean != nil {
+		fact = *value.boolean
+	}
+	fact.heldFalse, fact.heldTrue = true, true
+	return &clearedValue{boolean: &fact}
+}
+
+// A new transaction keeps value provenance, not a previous transaction's conditional lock.
+func clearedWithoutBooleanLocks(value *clearedValue) *clearedValue {
+	if value == nil {
+		return nil
+	}
+	copy := *value
+	changed := false
+	fieldsCopied := false
+	if fact := value.boolean; fact != nil && (fact.heldFalse || fact.heldTrue) {
+		copy.boolean = &clearedBoolean{mayFalse: fact.mayFalse, mayTrue: fact.mayTrue}
+		changed = true
+	}
+	for field, known := range value.fields {
+		if cleared := clearedWithoutBooleanLocks(known); cleared != known {
+			if !fieldsCopied {
+				copy.fields = maps.Clone(value.fields)
+				fieldsCopied = true
+			}
+			copy.fields[field] = cleared
+			changed = true
+		}
+	}
+	if changed {
+		return &copy
+	}
+	return value
 }
 
 // invalidate leaves unknown every local variable node assigns: a loop's body before its first
@@ -5086,6 +5275,13 @@ func (w *clearedLockWalk) invocation(frame *clearedFrame, state clearedLockState
 }
 func (w *clearedLockWalk) returned(frame *clearedFrame, state clearedLockState, results []ast.Expr) {
 	values := make([]*clearedValue, frame.arity)
+	if len(results) == 0 {
+		if signature := w.signatures[frame.fn]; signature != nil {
+			for index := range values {
+				values[index] = w.local(state, signature.Results().At(index))
+			}
+		}
+	}
 	if len(results) == 1 && frame.arity > 1 {
 		if call, ok := ast.Unparen(results[0]).(*ast.CallExpr); ok && len(frame.results[call]) == frame.arity {
 			copy(values, frame.results[call])
@@ -5099,7 +5295,9 @@ func (w *clearedLockWalk) returned(frame *clearedFrame, state clearedLockState, 
 	// changes what the function returns after its return statement.
 	if signature := w.signatures[frame.fn]; signature != nil {
 		for index := range values {
-			if result := signature.Results().At(index); w.untracked[result] || len(w.addressed[result]) > 0 {
+			result := signature.Results().At(index)
+			values[index] = clearedWithBooleanLock(values[index], result.Type(), state.held)
+			if w.untracked[result] || len(w.addressed[result]) > 0 {
 				values[index] = nil
 			}
 		}
@@ -5223,18 +5421,45 @@ func (w *clearedLockWalk) errorValue(bound map[types.Object]clearedLockError, va
 	result.nonNil = result.nonNil || w.sentinels[object]
 	return result
 }
-func (w *clearedLockWalk) condition(state clearedLockState, condition ast.Expr, truth bool) clearedLockState {
+func (w *clearedLockWalk) condition(frame *clearedFrame, state clearedLockState, condition ast.Expr, truth bool) clearedLockState {
+	if !state.live {
+		return state
+	}
+	if value := w.value(frame, state, condition); value != nil && value.boolean != nil {
+		fact := *value.boolean
+		if truth {
+			state.live = fact.mayTrue
+			state.held = state.held || fact.heldTrue
+			fact.mayFalse = false
+		} else {
+			state.live = fact.mayFalse
+			state.held = state.held || fact.heldFalse
+			fact.mayTrue = false
+		}
+		return w.assign(state, condition, &clearedValue{boolean: &fact})
+	}
 	switch expr := ast.Unparen(condition).(type) {
 	case *ast.UnaryExpr:
 		if expr.Op == token.NOT {
-			return w.condition(state, expr.X, !truth)
+			return w.condition(frame, state, expr.X, !truth)
 		}
 	case *ast.BinaryExpr:
 		if expr.Op == token.LAND && truth || expr.Op == token.LOR && !truth {
-			return w.condition(w.condition(state, expr.X, truth), expr.Y, truth)
+			return w.condition(frame, w.condition(frame, state, expr.X, truth), expr.Y, truth)
 		}
 		if expr.Op != token.EQL && expr.Op != token.NEQ {
 			return state
+		}
+		if w.graph != nil {
+			for _, sides := range [][2]ast.Expr{{expr.X, expr.Y}, {expr.Y, expr.X}} {
+				if typed := w.graph.info.Types[ast.Unparen(sides[1])]; typed.Value != nil && typed.Value.Kind() == constant.Bool {
+					wanted := constant.BoolVal(typed.Value)
+					if expr.Op == token.NEQ {
+						wanted = !wanted
+					}
+					return w.condition(frame, state, sides[0], truth == wanted)
+				}
+			}
 		}
 		value, other := expr.X, expr.Y
 		if id, ok := ast.Unparen(value).(*ast.Ident); ok && id.Name == "nil" {
@@ -5368,6 +5593,11 @@ func (w *clearedLockWalk) statement(frame *clearedFrame, node ast.Stmt, state cl
 				}
 			}
 		}
+		if signature := w.signatures[frame.fn]; signature != nil && signature.Results().Len() > 0 &&
+			clearedBooleanType(signature.Results().At(signature.Results().Len()-1).Type()) {
+			// Boolean success is conditional even for a forwarded or naked return.
+			success = false
+		}
 		if success {
 			*returns = append(*returns, state.held)
 		}
@@ -5379,8 +5609,8 @@ func (w *clearedLockWalk) statement(frame *clearedFrame, node ast.Stmt, state cl
 			state = w.statement(frame, s.Init, state, returns)
 		}
 		state, _ = w.expression(frame, s.Cond, state)
-		yes := w.statements(frame, s.Body.List, w.condition(state, s.Cond, true), returns)
-		no := w.condition(state, s.Cond, false)
+		yes := w.statements(frame, s.Body.List, w.condition(frame, state, s.Cond, true), returns)
+		no := w.condition(frame, state, s.Cond, false)
 		if s.Else != nil {
 			no = w.statement(frame, s.Else, no, returns)
 		}
@@ -5392,11 +5622,6 @@ func (w *clearedLockWalk) statement(frame *clearedFrame, node ast.Stmt, state cl
 		bodyState = bodyState.bindError(w.errorObject(s.Value), clearedLockError{})
 		body := w.statements(frame, s.Body.List, bodyState, returns)
 		state.errors = w.join(state, body).errors
-		// A batch locks every id it writes; with no id the later upsert writes no row.
-		// TestFillDocumentSearchLocksEachRoomBeforeItWrites separately drives that identity.
-		if body.live && body.held {
-			state.held = true
-		}
 	case *ast.ForStmt:
 		if s.Init != nil {
 			state = w.statement(frame, s.Init, state, returns)
@@ -5434,16 +5659,16 @@ func (w *clearedLockWalk) statement(frame *clearedFrame, node ast.Stmt, state cl
 				if s.Tag == nil {
 					for _, other := range s.Body.List {
 						for _, condition := range other.(*ast.CaseClause).List {
-							branch = w.condition(branch, condition, false)
+							branch = w.condition(frame, branch, condition, false)
 						}
 					}
 				}
 			} else if s.Tag == nil {
 				if len(clause.List) == 1 {
-					branch = w.condition(branch, clause.List[0], true)
+					branch = w.condition(frame, branch, clause.List[0], true)
 				}
 				for _, condition := range clause.List {
-					remaining = w.condition(remaining, condition, false)
+					remaining = w.condition(frame, remaining, condition, false)
 				}
 			}
 			joined = w.join(joined, w.statements(frame, clause.Body, branch, returns))
@@ -5501,16 +5726,6 @@ func (w *clearedLockWalk) expression(frame *clearedFrame, node ast.Node, state c
 		before := state
 		locked := false
 		switch name {
-		case "api.server.queueFileVersion":
-			// Only the file/image branch calls this writer; artifactRowIsUntouched
-			// refuses those kinds before removal can delete their versions.
-			return false
-		case "refs.readSourceUnderOwner":
-			// The unlocked branch is a direct message. Its refs have from_kind
-			// message, never the artifact source ForgetDocument clears.
-			locked = true
-		}
-		switch name {
 		// lockedOwnerRead returns the reader an owner check calls at once, which takes the owner's
 		// lock before its read (store.LockOwnerAndRead, api/owner.go): the lock is held from the
 		// check on, though the graph cannot follow a call through the returned function value.
@@ -5530,6 +5745,11 @@ func (w *clearedLockWalk) expression(frame *clearedFrame, node ast.Node, state c
 		if transaction {
 			state.held = false
 			state.errors = nil
+			for object, value := range state.values {
+				if cleared := clearedWithoutBooleanLocks(value); cleared != value {
+					state = state.setValue(object, cleared)
+				}
+			}
 		}
 		entry := state.held
 		if locked {
@@ -5540,15 +5760,33 @@ func (w *clearedLockWalk) expression(frame *clearedFrame, node ast.Node, state c
 				if !known {
 					continue
 				}
-				sql := strings.ToLower(statement)
-				for table := range w.tables {
-					insert := regexp.MustCompile(`\binsert\s+into\s+(?:public\.)?` + regexp.QuoteMeta(table) + `\s*\(`).MatchString(sql)
-					move := changedColumns(sql)[table]["artifact_id"]
-					if table == "search_term_queue" && !strings.Contains(sql, "artifact_id") {
-						insert = false
+				writes, err := sourcetest.MutationTargets(statement)
+				if err != nil {
+					if sourcetest.SQLStart.MatchString(statement) {
+						for table := range w.tables {
+							if projectMentionsWord(statement, table) {
+								w.problems = append(w.problems, ruleProjectPath(fn.source.Path)+" "+fn.name+": cannot inventory "+table+" mutation: "+err.Error())
+							}
+						}
 					}
-					if !state.held && (move || insert && w.insertMayClear(frame, state, call, index, statement, table)) {
-						w.problems = append(w.problems, ruleProjectPath(fn.source.Path)+" "+fn.name+": "+table+" writer runs before an owner or room lock on the path "+strings.Join(w.stack, " > "))
+					continue
+				}
+				seen := map[string]bool{}
+				for _, write := range writes {
+					if !w.tables[write.Table] || seen[write.Table] {
+						continue
+					}
+					_, filtered := w.rows[write.Table]
+					needsLock := !filtered || slices.Contains(write.Columns, "artifact_id")
+					if write.Kind == "insert" {
+						needsLock = w.insertMayClear(frame, state, call, index, statement, write.Table)
+						if write.Table == "search_term_queue" && !strings.Contains(strings.ToLower(statement), "artifact_id") {
+							needsLock = false
+						}
+					}
+					if !state.held && needsLock {
+						w.problems = append(w.problems, ruleProjectPath(fn.source.Path)+" "+fn.name+": "+write.Table+" writer runs before an owner or room lock on the path "+strings.Join(w.stack, " > "))
+						seen[write.Table] = true
 					}
 				}
 			}
@@ -5598,6 +5836,18 @@ func (w *clearedLockWalk) expression(frame *clearedFrame, node ast.Node, state c
 		if transaction && (leaf == "BeginFunc" || leaf == "BeginTxFunc" || leaf == "RetryDeadlock") {
 			state = before
 			after = before.held
+			results := frame.results[call]
+			copied := false
+			for index, value := range results {
+				if cleared := clearedWithoutBooleanLocks(value); cleared != value {
+					if !copied {
+						results = slices.Clone(results)
+						copied = true
+					}
+					results[index] = cleared
+				}
+			}
+			frame.results[call] = results
 		}
 		if call == rootCall {
 			onNil = after
@@ -5620,7 +5870,6 @@ var removedProjectFixtureReasons = map[string]string{
 	"internal/dispatch/docs/graph_edges_cutover_test.go unwriteTheStoreOfADocument":                                        "delete block nodes: pre-cutover state",
 	"internal/dispatch/api/block_references_test.go putBlocksBeforeTheStore":                                               "delete block nodes: pre-store references",
 	"internal/dispatch/refs/block_parent_test.go unwriteTheStore":                                                          "delete block nodes: pre-store parent projection",
-	"internal/dispatch/api/object_node_removal_test.go TestARemovalOfADocumentWithNoNodeDatesTheNodeAtItsCreation":         "delete artifact node: pre-store document",
 	"internal/dispatch/api/going_run_issue_patch_test.go TestAPatchForARunGivesAnIssueWithNoNodeTheNodeTheBackfillGivesIt": "delete issue node: pre-backfill state",
 }
 var safeProjectFixtureReasons = map[string]string{

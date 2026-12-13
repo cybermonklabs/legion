@@ -1,0 +1,5 @@
+kind: Fixed
+body: For a reader who does not see every project, the global event log (`GET /api/v1/events/log`, `GET /api/v2/events`) reads past events its privacy masks leave out until the page holds its limit or the log's safe horizon is reached, so a short page is still the last. On `GET /api/v2/events` and an issue's or a document's v2 event log, that reader's offset counts the events it is answered, and an owner log answers it a null total; its offset reads through every event before it, so a walk by `after` or `before` costs less. Readers who see every project keep the source offset and the exact total.
+time: 2026-12-13T11:37:51Z
+custom:
+    Issue: INFRA-6168

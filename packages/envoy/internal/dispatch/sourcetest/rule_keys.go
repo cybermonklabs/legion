@@ -47,8 +47,7 @@ func RuleKeys(t testing.TB, q catalogQueryer) (walk, inputs map[string]map[strin
 	return walk, inputs
 }
 
-// WalkUpdateProblems holds every spelled non-lookup cursor update to the two rename paths.
-// Callers pass generated rename statements too, so a runtime table parameter cannot hide one.
+// WalkUpdateProblems refuses any non-lookup cursor-key update on a copied table.
 func WalkUpdateProblems(statement Statement, class map[string]bool, walk, inputs map[string]map[string]bool) []string {
 	updates, err := Updates(statement.SQL)
 	if err != nil {
@@ -61,9 +60,6 @@ func WalkUpdateProblems(statement Statement, class map[string]bool, walk, inputs
 		}
 		for _, column := range update.Columns {
 			if !walk[update.Table][column] || inputs[update.Table][column] {
-				continue
-			}
-			if statement.Path == "internal/dispatch/store/repo_rename_pass.go" && ((update.Table == "issue_external_links" && column == "url") || (update.Table == "pull_request_attribution_moves" && column == "repo")) {
 				continue
 			}
 			problems = append(problems, statement.Site()+": unreviewed walk-key update "+update.Table+"."+column)

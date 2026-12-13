@@ -397,20 +397,6 @@ func CascadeTables(t testing.TB, q catalogQueryer, statements iter.Seq[Statement
 			server = append(server, s)
 		}
 	}
-	cleared := map[string]map[string]bool{}
-	for _, s := range server {
-		for deleter, clears := range clearedBeforeTheirSource {
-			if !slices.Contains(clears, s.Site()) {
-				continue
-			}
-			writes, _ := MutationTargets(s.SQL)
-			for _, w := range writes {
-				if w.Kind == "delete" {
-					addPair(cleared, deleter, w.Table)
-				}
-			}
-		}
-	}
 	for _, s := range server {
 		writes, err := MutationTargets(s.SQL)
 		if err != nil {
@@ -420,7 +406,7 @@ func CascadeTables(t testing.TB, q catalogQueryer, statements iter.Seq[Statement
 			switch w.Kind {
 			case "delete":
 				for _, target := range deleted[w.Table] {
-					if !goesWith[target][w.Table] && !cleared[s.Site()][target] {
+					if !goesWith[target][w.Table] {
 						add(target, s.Site()+" deletes "+w.Table)
 					}
 				}
@@ -434,19 +420,6 @@ func CascadeTables(t testing.TB, q catalogQueryer, statements iter.Seq[Statement
 		}
 	}
 	return cascade, derivation
-}
-
-// clearedBeforeTheirSource names each delete of a source whose transaction first deletes that
-// source's rows of some dependents, with the sites of those clears: the cascade of the source's
-// delete finds none of the rows they deleted. The document removal clears the document's tables
-// (artifactRemovalClears) and its own links (refs.ForgetDocument, plan section 5: "A document's
-// removal sets no link") before it deletes the artifact row. The tables come from the clears'
-// own statements, so a table the removal stops clearing is a cascade table again.
-var clearedBeforeTheirSource = map[string][]string{
-	"internal/dispatch/api/artifact_removal.go removeArtifact": {
-		"internal/dispatch/api/artifact_removal.go artifactRemovalClears",
-		"internal/dispatch/refs/documents.go ForgetDocument",
-	},
 }
 
 // writesCascadeTable reports, by PostgreSQL's lexer, a DELETE FROM or an UPDATE (not an upsert's

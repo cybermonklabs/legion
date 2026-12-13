@@ -1113,6 +1113,28 @@ func sessionActorWrites() map[string]sessionActorWrite {
 		document := sweep.document(t)
 		return actorRequest{path: map[string]string{"id": document}, body: map[string]any{"name": "Renamed by " + session + " " + document + ".md"}}
 	}})
+	both(http.MethodDelete, "/artifacts/{id}", sessionActorWrite{
+		setup: func(t *testing.T, sweep *actorSweep, _ string) actorRequest {
+			return actorRequest{path: map[string]string{"id": sweep.document(t)}}
+		},
+		stored: func(t *testing.T, sweep *actorSweep, sent sweepSent) {
+			kind, id := "session", sent.session
+			if sweep.caller.login != "" {
+				kind, id = "user", sweep.caller.login
+			}
+			requireDeletedBy(t, sweep.database, sent.request.path["id"], kind, id)
+		},
+	})
+	both(http.MethodPost, "/artifacts/{id}/restores", sessionActorWrite{
+		setup: func(t *testing.T, sweep *actorSweep, _ string) actorRequest {
+			document := sweep.document(t)
+			removedDocument(t, sweep.handler, document)
+			return actorRequest{path: map[string]string{"id": document}}
+		},
+		stored: func(t *testing.T, sweep *actorSweep, sent sweepSent) {
+			requireLive(t, sweep.database, sent.request.path["id"])
+		},
+	})
 	// A session removes its own subscription with no scope: the session the write names is the
 	// one the setup subscribed (subscriptionRemover).
 	both(http.MethodDelete, "/issues/{key}/subscribers/{session_id}", sessionActorWrite{setup: func(t *testing.T, sweep *actorSweep, _ string) actorRequest {

@@ -407,12 +407,11 @@ type connectCallbacks struct {
 // error: a publish while reconnecting waits for the reconnect instead (ensureConnWithContext), and
 // so does a bucket call a caller bounds by its deadline (Bounded, BoundedOn). A send that fails was
 // not sent, and one nats.go refused while reconnecting fails as ErrReconnecting (Reconnecting),
-// never as nats.go's "outbound buffer limit exceeded". AsyncErrorCB hands over the line of each
-// error the connection reports on its own, at ERROR but for a watcher's missed heartbeats and a
-// refusal of a request of the private forms (refusedPrivateForm), each a WARN, the refusal's line
-// once a privateFormsWarnEvery for each subject (refusalThrottle), and then hands the error to
-// callbacks.asyncErr, where the client reads the server's refusal of its core subscription
-// (onAsyncError). Every line goes through lines to its logger.
+// never as nats.go's "outbound buffer limit exceeded". AsyncErrorCB logs a refused publish once
+// per copied or kept bucket and request kind until the server answers a request of that kind
+// for that bucket. Missed watcher heartbeats and refusals of the private forms are WARNs; private
+// refusals are throttled per subject (refusalThrottle). It always hands the error to
+// callbacks.asyncErr (onAsyncError), even when the log line is suppressed.
 func options(lines *callbackLines, name string, urls []string, callbacks connectCallbacks, now func() time.Time) nats.Options {
 	// The throttle is built here, one per call, so it is per connection and has its own mutex:
 	// connectTrying calls options for every dial attempt of its loop and only the attempt that
@@ -533,7 +532,17 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 			}
 			return
 		}
-		level, logged := slog.LevelError, true
+		level, logError := slog.LevelError, true
+		if errors.Is(err, nats.ErrPermissionViolation) {
+			if subject, ok := RefusedPublishSubject(err); ok {
+				if owner := clientOwning(nc); owner != nil {
+					if key, tracked := owner.bucketSubjectKey(subject); tracked {
+						level = slog.LevelWarn
+						logError = owner.logBucketRefusal(key)
+					}
+				}
+			}
+		}
 		if errors.Is(err, nats.ErrConsumerNotActive) {
 			// Every consumer Envoy runs with idle heartbeats is a KV watcher's ordered consumer,
 			// which reports missed heartbeats only while the connection is not connected; once it
@@ -548,17 +557,17 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 			// subscribe, which the role lane sends again at each self-health probe - and what the
 			// client reads as no project being private: no fault, so
 			// a WARN, and one a privateFormsWarnEvery for each refused subject.
-			level, logged = slog.LevelWarn, privateRefusals.allow(subject)
+			level, logError = slog.LevelWarn, privateRefusals.allow(subject) && logError
 		}
 		// The error by its class (natsconn.ConnectionClass), as every bus line names one: nats.go's
 		// own fixed words and a server's refusal print as they are, and an error nats.go formatted
 		// from what the server sent, or any other, by a fixed class.
-		switch {
-		case !logged:
-		case sub != nil:
-			lines.hand(level, "envoy nats async error", slog.String("name", name), slog.String("subject", sub.Subject), slog.String("error", natsconn.ConnectionClass(err)))
-		default:
-			lines.hand(level, "envoy nats async error", slog.String("name", name), slog.String("error", natsconn.ConnectionClass(err)))
+		if logError {
+			if sub != nil {
+				lines.hand(level, "envoy nats async error", slog.String("name", name), slog.String("subject", sub.Subject), slog.String("error", natsconn.ConnectionClass(err)))
+			} else {
+				lines.hand(level, "envoy nats async error", slog.String("name", name), slog.String("error", natsconn.ConnectionClass(err)))
+			}
 		}
 		if callbacks.asyncErr != nil {
 			callbacks.asyncErr(nc, err)

@@ -16,6 +16,7 @@ import (
 )
 
 var copiedProjectChildTables = []string{
+	"artifact_deletions",
 	"artifact_retirements", "artifact_reviews", "artifact_versions", "artifacts", "ask_block_refs", "ask_block_state", "ask_block_texts", "ask_blocks", "ask_followers", "ask_rewrites", "asks", "block_refs", "check_result_retractions", "check_results", "comment_block_refs", "comment_block_state", "comment_block_texts", "comment_blocks", "comment_deliveries", "comment_fallback_copies", "comment_mentions", "comment_thread_follows", "comment_watermarks", "comments", "decision_keeps", "definitions", "delivery_pull_requests", "design_gates", "doc_ask_block_authors", "doc_checkpoints", "doc_closed_edit_sources", "doc_conditional_edit_queue", "doc_pending_authors", "doc_retired_clients", "doc_snapshots", "doc_updates", "document_block_texts", "document_block_versions", "document_blocks", "document_edit_notices", "document_indexed_versions", "document_search", "embedding_issue_sources", "embedding_window_states", "event_write_ids", "events", "going_events", "going_request_posts", "graph_nodes", "graph_tuples", "handoffs", "issue_components", "issue_external_links", "issue_links", "issue_role_holders", "issue_role_session_holders", "issue_sessions", "kept_delivery_expiries", "message_block_refs", "message_block_state", "message_blocks", "message_deliveries", "message_send_request_keys", "messages", "outbox_role_copy_expiries", "outbox_role_undelivered_notes", "post_body_history", "priority_tuples", "project_access_changes", "pull_request_attribution_moves", "pull_request_heads", "pull_request_reads_owed", "pull_request_texts", "question_document_revisions", "question_owner_revisions", "question_version_revisions", "reference_excerpt_freshness", "reference_excerpt_owed", "refs", "search_coverage_issues", "search_term_queue", "search_text_versions_spec", "user_agent_thread_dismissed", "user_ask_snooze", "user_document_reads", "user_issue_state", "workflow_nodes", "workflow_tuples", "write_suggestions",
 }
 
@@ -260,6 +261,10 @@ func driveCopiedProjectChild(t *testing.T, database *store.Store, table string, 
 	copiedProjectExec(t, database.Pool, "alter table public."+name+" enable trigger a_rule_project_copy")
 	lookup, parameters, typ, arguments := "dispatch_rule_project_of_issue", "issue_key text", "text", "$1"
 	lock := `select from issues where key='ACME-1' for update`
+	if table == "artifact_deletions" {
+		lookup, parameters, typ = "dispatch_rule_project_of_document", "artifact_id uuid", "uuid"
+		lock = `select from artifacts where id='` + copiedFixtureArtifact + `' for update`
+	}
 	if table == "going_events" || table == "going_request_posts" {
 		lookup, parameters, typ = "dispatch_rule_project_of_going_request", "request_id uuid", "uuid"
 		lock = `select from going_requests where id='` + copiedFixtureRequest + `' for update`

@@ -152,9 +152,8 @@ func (s *server) requireSeenIssue(w http.ResponseWriter, r *http.Request, key st
 // the refusal: an artifact that does not exist, or of a project the caller does not see, is 404
 // ARTIFACT_NOT_FOUND, so a caller cannot tell a document of a project it does not see from nothing,
 // and no later refusal names that document's issue to it. A file of an agent's conversation
-// belongs to no project, so nothing holds it here. Both versions of the document's list and of its
-// removal call it first for every caller, a person among them; each refuses an artifact that is
-// no project document only after it (requireProjectDocument), before the listener is asked.
+// belongs to no project, so nothing holds it here. Both versions of the document's list and
+// removal apply sight before the deleted mark, project-document refusal and listener calls.
 func (s *server) seenDocument(w http.ResponseWriter, r *http.Request) (model.Artifact, bool) {
 	if _, _, err := s.optionalActor(r); err != nil {
 		s.writeAuthenticationError(w, r, err)
@@ -167,6 +166,10 @@ func (s *server) seenDocument(w http.ResponseWriter, r *http.Request) (model.Art
 	}
 	if artifact.Project != "" &&
 		!s.requireSeenProject(w, r, artifact.Project, errorf(apicode.ArtifactNotFound, "artifact not found")) {
+		return model.Artifact{}, false
+	}
+	if refusal := artifactDeletedError(artifact); refusal != nil {
+		s.writeHandlerError(w, r, refusal)
 		return model.Artifact{}, false
 	}
 	return artifact, true

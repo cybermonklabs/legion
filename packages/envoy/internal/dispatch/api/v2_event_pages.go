@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // This report has no outer list page: its bounds apply independently to each issue's events.
@@ -114,11 +113,10 @@ func (s *server) listEventPagesV2(w http.ResponseWriter, r *http.Request) {
 }
 
 // Full readers need no masks, so their independent pages share one bounded statement.
-// Restricted pages use the owner's reader so filtering cannot strand a projected page.
+// Restricted pages each read past what the masks leave out (readVisibleEventPage), so filtering
+// cannot strand a projected page.
 func (s *server) readIssueEventPagesV2(ctx context.Context, who model.Actor, query eventPagesV2Query, before []int64) ([]issueEventPageV2, error) {
-	viewer, viewed := store.ViewerFrom(ctx)
-	masked := viewed && !viewer.SeesEveryProject()
-	if masked {
+	if !readsAsTheOwner(ctx) {
 		return s.readRestrictedIssueEventPagesV2(ctx, who, query, before)
 	}
 	rows, err := s.deps.Store.Pool.Query(ctx, `
@@ -221,11 +219,11 @@ func (s *server) readRestrictedIssueEventPagesV2(ctx context.Context, who model.
 		if page.Error != nil {
 			continue
 		}
-		options := eventListOptions{descending: true, limit: query.EventsLimit}
+		where, arguments := "e.issue_key = $1", []any{page.IssueKey}
 		if before[index] <= int64(maxIntegerColumn) {
-			options.before, options.hasBefore = before[index], true
+			where, arguments = where+" and e.seq < $2", append(arguments, before[index])
 		}
-		events, err := s.readEvents(ctx, who, issueOwner(page.IssueKey), options)
+		events, err := s.readVisibleEventPage(ctx, who, where, arguments, eventWalk{order: seqOrder, descending: true, limit: query.EventsLimit})
 		if err != nil {
 			return nil, err
 		}

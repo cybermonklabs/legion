@@ -50,8 +50,7 @@ const (
 	// "OWNG"), a conditional edit's admission's (docs.conditionalEditQueueLockNamespace, "QUEU"),
 	// a person's marks' (personMarksLockNamespace, "MARK"), the issue dependencies'
 	// (lockProjectIssueDependencies), the deployment's own issue dependencies'
-	// (lockDeploymentIssueDependencies), the boot's repository rename pass's
-	// (store.repoRenameLockNamespace, "RNAM") and the session projects fill's
+	// (lockDeploymentIssueDependencies) and the session projects fill's
 	// (access.sessionProjectsFillLockNamespace, "SESP"). The second key is the listening
 	// connection's backend pid, which no other live connection has, so two processes' keys never
 	// meet.

@@ -18,10 +18,11 @@ import (
 )
 
 // Where many names score alike, their texts order the title list (searchBM25ReadSQL): of twenty
-// issues titled Orrery and a number, each name two words and so each name's score the same, the
-// one whose text holds the word most leads the answer, though it is the oldest. A title list that
-// took tied names in a scan's order and broke the tie by recency placed it last there, and the
-// newer issues, each in both lists, stood above it.
+// issues titled Orrery and a number, each name the issue's key and its title
+// (store.SearchNameOfIssue), four words of which orrery is one, and so each name's score the same,
+// the one whose text holds the word most leads the answer, though it is the oldest. A title list
+// that took tied names in a scan's order and broke the tie by recency placed it last there, and
+// the newer issues, each in both lists, stood above it.
 func TestTheBestTextLeadsAmongNamesThatScoreAlike(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -42,7 +43,7 @@ func TestTheBestTextLeadsAmongNamesThatScoreAlike(t *testing.T) {
 			if len(body.Results) > 0 {
 				first = body.Results[0].ID
 			}
-			t.Fatalf("keywords_only=%s: q=orrery leads with %q; want %s, whose text holds the word most among twenty issues of one title", mode, first, best.Key)
+			t.Fatalf("keywords_only=%s: q=orrery leads with %q; want %s, whose text holds the word most among twenty issues whose names score alike", mode, first, best.Key)
 		}
 	}
 }

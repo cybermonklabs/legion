@@ -8,8 +8,6 @@ declare
     words text := quote_literal(coalesce(p_words, ''));
     must text := quote_literal(coalesce(p_must, ''));
     name_query text := quote_literal(coalesce(p_name_query, ''));
-    score_depth_cap constant integer := 10000;
-    score_depth integer := 0;
     seen text := quote_nullable(p_seen) || '::jsonb';
     every_text_built boolean := not coalesce('search_items_bm25' = any(p_missing), false);
     names_built boolean := not coalesce('search_items_name_bm25' = any(p_missing)
@@ -39,7 +37,6 @@ declare
     body_score text := '';
     title_score text := '';
     kind_scores text := '';
-    score_scan text := '';
     score text;
     title text := '';
     scans text[] := array[]::text[];
@@ -88,7 +85,9 @@ begin
             join public.projects p on p.key = a.project_key
             join public.document_search d on d.artifact_id = a.id
             join public.artifact_versions v on v.artifact_id = a.id and v.number = d.number
-            where a.id = case when s.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then s.id::uuid end and a.kind = 'doc' and %2$s offset 0)
+            where a.id = case when s.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then s.id::uuid end and a.kind = 'doc'
+              and not exists (select 1 from public.artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
+              and %2$s offset 0)
         when 'comment' then exists (select from public.comments c
             left join public.issues i on i.key = c.issue_key
             left join public.artifacts a on a.id = c.artifact_id
@@ -136,16 +135,6 @@ begin
             return 'select null::text as kind, null::text as id where false';
         end if;
         return 'select s.kind, s.id from public.search_items s where ' || matches || filters || stands || ' limit ' || (p_total_cap + 1)::text;
-    end if;
-    -- Decide this as the owner function's caller, not from caller-supplied SQL or a depth input.
-    -- Hidden matches must not decide which source scores a restricted viewer's candidates.
-    -- Narrowed candidates can stand deep in the all-kinds index, so score them from text too.
-    -- Write an integer literal: pg_textsearch 1.5.1 gives its top-k hint only to an int8 Const.
-    if every_text_built and public.dispatch_caller_reads_every_row()
-        and array['issue', 'document', 'comment', 'ask', 'message'] <@ p_kinds
-        and p_until is null and coalesce(p_status, '') = '' and coalesce(p_author, '') = ''
-        and p_since is null then
-        score_depth := score_depth_cap;
     end if;
     if not every_text_built then
         body_score := ', public.bm25_get_current_score() as score';
@@ -211,18 +200,8 @@ begin
     end if;
     if cardinality(scans) > 0 then
         if every_text_built then
-            score_scan := format($sql$
-            cross join lateral (select array_agg(g.item) as items, array_agg(g.score) as scores
-                from (select top.item, top.score
-                    from (select s.ctid as item, public.bm25_get_current_score() as score
-                        from public.search_items s
-                        order by (s.text || '') operator(public.<@>) public.to_bm25query(%1$s, 'public.search_items_bm25')
-                        limit %2$s) top
-                    where top.item = any(found.items)
-                    limit coalesce(cardinality(found.items), 0)) g) scored$sql$, words, score_depth);
-            score := format($sql$coalesce(scored.scores[array_position(scored.items, c.item)],
-                    public.bm25_text_bm25query_score((select candidate_text.text from public.search_items candidate_text
-                        where candidate_text.ctid = c.item), public.to_bm25query(%1$s, 'public.search_items_bm25')))$sql$, words);
+            score := format($sql$public.bm25_text_bm25query_score((select candidate_text.text from public.search_items candidate_text
+                where candidate_text.ctid = c.item), public.to_bm25query(%1$s, 'public.search_items_bm25'))$sql$, words);
         else
             -- min() skips a title scan's null, so a hit both scans found keeps its body score.
             score := 'coalesce(c.score, ' || case when kind_scores = '' then 'null::float8'
@@ -234,20 +213,13 @@ begin
                 where c.name <> '' and to_tsvector('english', c.name) operator(pg_catalog.@@) plainto_tsquery('english', %1$s)$sql$, name_query);
         end if;
         lists := array_append(lists, format($sql$select v.list, c.kind, c.id, c.written_at, v.first, v.second
-            from (select array_agg(kind) as kinds, array_agg(id) as ids, array_agg(written_at) as written,
-                    array_agg(name) as names, array_agg(body) as bodies, array_agg(item) as items%5$s
-                from (select kind, id, any_value(written_at) as written_at, any_value(name) as name,
-                        bool_or(body) as body, any_value(item) as item%6$s
-                    from (%1$s) candidates group by kind, id) grouped) found%2$s
-            cross join lateral unnest(found.kinds, found.ids, found.written, found.names, found.bodies, found.items%7$s)
-                as c(kind, id, written_at, name, body, item%8$s)
-            cross join lateral (select %3$s as score offset 0) cs
-            cross join lateral (select 'keyword' as list, cs.score as first, null::float8 as second where c.body%4$s) v$sql$,
-            array_to_string(scans, E'\nunion all\n'), score_scan, score, title,
-            case when every_text_built then '' else ', array_agg(score) as scores' end,
-            case when every_text_built then '' else ', min(score) as score' end,
-            case when every_text_built then '' else ', found.scores' end,
-            case when every_text_built then '' else ', score' end));
+            from (select kind, id, any_value(written_at) as written_at, any_value(name) as name,
+                    bool_or(body) as body, any_value(item) as item%4$s
+                from (%1$s) candidates group by kind, id) c
+            cross join lateral (select %2$s as score offset 0) cs
+            cross join lateral (select 'keyword' as list, cs.score as first, null::float8 as second where c.body%3$s) v$sql$,
+            array_to_string(scans, E'\nunion all\n'), score, title,
+            case when every_text_built then '' else ', min(score) as score' end));
     end if;
     if cardinality(newest) > 0 then
         lists := array_append(lists, array_to_string(newest, E'\nunion all\n'));

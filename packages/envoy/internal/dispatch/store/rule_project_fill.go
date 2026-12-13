@@ -217,6 +217,7 @@ var ruleProjectFillTables = map[string]ruleProjectFillTable{
 	"artifacts": ruleProjectCopied("public.dispatch_rule_project_of_artifact(l.issue_key, l.project_key)",
 		keyedBy("issues", "key", "l.issue_key")),
 	// D: through a document.
+	"artifact_deletions":          ofDocument("artifact_id"),
 	"artifact_reviews":            ofDocument("artifact_id"),
 	"artifact_versions":           ofDocument("artifact_id"),
 	"artifact_retirements":        ofDocument("artifact_id"),
@@ -1019,7 +1020,7 @@ func (s *Store) RuleProjectFillState(ctx context.Context) (RuleProjectFillState,
 	var st RuleProjectFillState
 	var arrived *string
 	err := s.Pool.QueryRow(ctx, `
-		select mark.generation, mark.writing, held.reading, mark.arrived_commit, fill.generation, fill.ended, fill.pass
+		select mark.generation, mark.writing, public.dispatch_rule_project_reading(), mark.arrived_commit, fill.generation, fill.ended, fill.pass
 		from public.rule_project_earlier_mark mark
 		cross join public.rule_project_reading held
 		cross join (select max(generation) as generation, coalesce(bool_and(ended_at is not null), false) as ended,
@@ -1680,7 +1681,12 @@ func (f RuleProjectFill) endPass(ctx context.Context, s *Store, generation int64
 	if err := f.step(ctx, RuleProjectFillEnding, ""); err != nil {
 		return false, err
 	}
-	if now != generation || !writing || live {
+	var complete bool
+	if err := tx.QueryRow(ctx, `select coalesce(bool_and(generation is not distinct from $1 and done_at is not null), false)
+		from public.rule_project_fill`, generation).Scan(&complete); err != nil {
+		return false, fmt.Errorf("read whether every registered copied table completed its walk: %w", err)
+	}
+	if now != generation || !writing || live || !complete {
 		if _, err := tx.Exec(ctx, `update public.rule_project_fill set cursor = '{}', examined = 0, written = 0, done_at = null`); err != nil {
 			return false, fmt.Errorf("put the rule project fill's cursors back: %w", err)
 		}

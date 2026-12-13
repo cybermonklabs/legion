@@ -18,7 +18,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Resource: "events", Kind: kindLog, Position: seqPosition,
 		Query:    ownerEventsV2Query{},
 		List:     listBounds{Default: maxEventPage, Max: maxEventPage},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[model.Event]{}},
+		Shape:    routeShape{Status: http.StatusOK, Response: logPage[model.Event]{}},
 		Refusals: listRefusals(positionRefusal, issueMissingRefusal),
 	}
 })

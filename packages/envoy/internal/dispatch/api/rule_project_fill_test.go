@@ -190,6 +190,7 @@ func requireRefsCopies(w *ruleProjectFillWorld, from string, targets []string) {
 // lists); the drive world's rows and readers are T6's.
 func TestTheFillSetsEachOldRowAndKeepsEachAnswer(t *testing.T) {
 	t.Parallel()
+	t.Run("deletion_marks_fill_and_repair_without_changing_visibility", testDeletionMarkFill)
 
 	t.Run("the_cursor_follows_rows_examined", func(t *testing.T) {
 		t.Parallel()

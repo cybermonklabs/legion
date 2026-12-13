@@ -11,7 +11,7 @@ var _ = declareRoute(routeDecl{
 	Pattern: "/api/v1/events/log",
 	Auth:    authAny,
 	Description: "Page the whole event log by id, whatever owns each event (an issue, a document, a project or none): the events with id > after (default 0), oldest first, at most limit (1 to 1000, default 1000). An event's actor carries proven: true when the write's credential proved it (a browser's person, a broker-issued token's session), and no proven when the request only named it." +
-		" Each event has the same shape as in the issue and document event lists. An invalid after or limit " +
+		" Each event has the same shape as in the issue and document event lists. For a reader who does not see every project, read-time masks can leave events out, and additional reads continue up to the log's safe horizon until the page holds limit events, so a short page is the last up to it. An invalid after or limit " +
 		"returns 400 INVALID_QUERY.",
 	Handler:   (*server).listEventLog,
 	Successor: successorIs(http.MethodGet, "/events"),

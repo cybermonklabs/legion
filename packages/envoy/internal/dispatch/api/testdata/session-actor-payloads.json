@@ -19,6 +19,54 @@
   },
   {
     "event": "artifact.created",
+    "path": "artifact.deleted_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "artifact.removed",
+    "path": "artifact.deleted_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "artifact.renamed",
+    "path": "artifact.deleted_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "artifact.restored",
+    "path": "artifact.approval.by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "artifact.restored",
+    "path": "artifact.approval.requested_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "artifact.restored",
+    "path": "artifact.created_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "artifact.restored",
+    "path": "artifact.deleted_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "artifact.restored",
+    "path": "artifact.versions[].authors[]",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "artifact.created",
     "path": "artifact.approval.by",
     "kind": "actor",
     "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"

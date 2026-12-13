@@ -59,6 +59,7 @@ func init() {
 }
 
 func testCopiedProjectRuntime(t *testing.T, inventory *ruleProjectInventory) {
+	t.Run("deletion_marks_follow_their_document", testDeletionMarkCopies)
 	t.Run("an_ask_pointer_restore_matches_the_base", func(t *testing.T) {
 		testCopiedAskPointerRestore(t, inventory)
 	})

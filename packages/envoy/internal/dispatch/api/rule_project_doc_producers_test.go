@@ -29,6 +29,7 @@ import (
 func init() {
 	ruleProjectProducerFamilies["docs_lifecycle"] = ruleProjectProducerFamily{
 		Tables: map[string]string{
+			"artifact_deletions":          "DELETE /api/v1/artifacts/{id} and POST restores -> deletedMarkStatement/clearedMarkStatement (api/artifact_removal.go), retaining the restored mark row",
 			"artifact_retirements":        "docs.RetireDocument -> retireDocument (docs/retire.go)",
 			"artifact_reviews":            "POST /api/v1/artifacts/{id}/reviews -> docs.QueueReview (docs/approval_review.go)",
 			"decision_keeps":              "POST /api/v1/artifacts/{id}/blocks/{block_id}/keep -> keepDecisionNode (api/decisions.go)",
@@ -100,6 +101,20 @@ func seedRuleProjectDocProducers(t *testing.T, world *driveWorld) {
 		awaitSettled(t, world.raw, artifact)
 		reviewDocument(t, world.rig.handler, artifact, ruleProjectProducerPerson, "approved", "The document producer is reviewed.")
 		ruleProjectDocWitness(t, world, "artifact_reviews", "artifact_id", artifact)
+
+		for _, restore := range []bool{false, true} {
+			name := "producer-deleted.md"
+			if restore {
+				name = "producer-restored.md"
+			}
+			deleted := ruleProjectDocUpload(t, world, issue, name, "The document keeps its history through deletion.\n")
+			awaitSettled(t, world.raw, deleted.ID)
+			world.as(t, ruleProjectProducerPerson, http.MethodDelete, "/api/v1/artifacts/"+deleted.ID, nil, http.StatusNoContent)
+			if restore {
+				world.as(t, ruleProjectProducerPerson, http.MethodPost, "/api/v1/artifacts/"+deleted.ID+"/restores", nil, http.StatusOK)
+			}
+			ruleProjectDocWitness(t, world, "artifact_deletions", "artifact_id", deleted.ID)
+		}
 
 		choices := ruleProjectDocUpload(t, world, issue, "producer-choices.md", ":::decision{#producer-decision}\nKeep the document's own decision.\n:::\n")
 		awaitSettled(t, world.raw, choices.ID)

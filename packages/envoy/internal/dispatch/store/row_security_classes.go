@@ -226,6 +226,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	// D: through a document.
 	"artifact_versions":          {RowSecurityThroughDocument, reasonThroughDocument},
 	"artifact_retirements":       {RowSecurityThroughDocument, reasonThroughDocument},
+	"artifact_deletions":         {RowSecurityThroughDocument, reasonThroughDocument},
 	"doc_updates":                {RowSecurityThroughDocument, reasonThroughDocument},
 	"doc_snapshots":              {RowSecurityThroughDocument, reasonThroughDocument},
 	"doc_checkpoints":            {RowSecurityThroughDocument, reasonThroughDocument},
@@ -256,7 +257,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"question_document_revisions": {RowSecurityThroughDocument, "the document (artifacts) it names, under the row security of artifacts: " +
 		"the question map's kept revision of a document, which a request reads under its viewer beside the map and its copies " +
 		"(refs.QuestionMap, refs.QuestionMapCopies) and in the validator's check (refs.ReadQuestionMapRevisions); " +
-		"only question_document_bump writes it, as the owner, from the triggers of artifact_versions, artifacts, asks, document_blocks, " +
+		"only question_document_bump writes it, as the owner, from the triggers of artifact_versions, artifacts, artifact_deletions, asks, document_blocks, " +
 		"graph_nodes and graph_tuples"},
 	"question_version_revisions": {RowSecurityThroughDocument, "the document (artifacts) it names, under the row security of artifacts: " +
 		"the stamp of one stored version of a document, which a request reads under its viewer beside the question map (refs.QuestionMap) " +
@@ -500,7 +501,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"search_items":                             {RowSecurityNoPrivilege, "holds searchable text of every project, written on the system pool by the search items worker, synchronous drain and fill; request searches use reviewed owner-run BM25 candidate/count/keyed functions that apply existing item rules before limits and expose only keys, list/rank and the cached written_at needed for document metadata, never text or name; dispatch_app holds no table privilege"},
 	"priority_members_fields_fill":             {RowSecurityNoPrivilege, "the progress of the stored-fields boot fill, read and written only on the system pool by CursorFill and api's priorityMembersFieldsFilled; dispatch_app holds no privilege on it"},
 	"priority_members_order_fill":              {RowSecurityNoPrivilege, "the progress of the stored-order boot fill, read and written only on the system pool by CursorFill and api's priorityMembersOrderFilled; dispatch_app holds no privilege on it"},
-	"pull_request_closes":                      {RowSecurityNoPrivilege, "holds the stale pull request close pass's attempts on the pull requests of every project's issues (repo, number, issue_key), read and written only on the system pool by the closer (prclose) and the boot's repository rename pass (store.RewriteRenamedRepositories); dispatch_app holds no privilege on it (the role migration revokes it), so no request can read a private project's issue or repository through it"},
+	"pull_request_closes":                      {RowSecurityNoPrivilege, "holds the stale pull request close pass's attempts on the pull requests of every project's issues (repo, number, issue_key), read and written only on the system pool by the closer (prclose); dispatch_app holds no privilege on it (the role migration revokes it), so no request can read a private project's issue or repository through it"},
 	"merge_window_verdicts":                    {RowSecurityNoPrivilege, "holds the merge-window check run Dispatch last posted to each head of every project's repositories (repo, head_sha, its conclusion and title), read and written only on the system pool by the merge window's evaluator (mergewindow.Run) and read by no request; dispatch_app holds no privilege on it (the role migration revokes it), so no request can read a private project's repository or verdict through it"},
 	"merge_window_passes":                      {RowSecurityNoPrivilege, "holds the merge window evaluator's pass over each repository of every project (repo, the fingerprints of the inputs it completed and has pending, its retry), read and written only on the system pool by the evaluator (mergewindow.Run) and read by no request; dispatch_app holds no privilege on it (the role migration revokes it), so no request can read a private project's repository through it"},
 	"merge_window_post_attempts":               {RowSecurityNoPrivilege, "holds the merge window evaluator's tries to post a check run, by installation, with the repository and head of every project's pull request each posted to, read and written only on the system pool by the evaluator (mergewindow.Run) and read by no request; dispatch_app holds no privilege on it or on its identity sequence (the role migration revokes both), so no request can read a private project's repository or head through it"},

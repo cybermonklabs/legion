@@ -8,9 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// Each new content table must hide its own rows without a handler's filter.
-// Red controls: disable row security on artifact_retirements or merge_window_queues,
-// respectively. Only that table's restricted-reader case must then expose PRIV.
+// A handler's filter can conceal a table policy defect, so this drive reads each table directly.
 func TestMergedContentTablesKeepTheirOwnersSight(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -27,6 +25,7 @@ func TestMergedContentTablesKeepTheirOwnersSight(t *testing.T) {
 	priv := seedRequestPoolProject(t, ctx, system, "PRIV", model.ProjectPrivate, "2", made)
 	exec(`update projects set default_repo = case key when 'PUB' then 'acme/public' else 'acme/private' end`)
 	exec(`insert into artifact_retirements (artifact_id) values ($1), ($2)`, pub, priv)
+	exec(`insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count) values ($1, now(), '{"kind":"user","id":"alice"}', 1), ($2, now(), '{"kind":"user","id":"alice"}', 1)`, pub, priv)
 	exec(`insert into merge_window_queues (repo, read_at, entries) values
 		('acme/public', now(), '[{"number":1,"head":"public-head","position":1,"state":"QUEUED"}]'),
 		('acme/private', now(), '[{"number":2,"head":"private-head","position":1,"state":"QUEUED"}]')`)
@@ -37,6 +36,7 @@ func TestMergedContentTablesKeepTheirOwnersSight(t *testing.T) {
 	t.Cleanup(request.Close)
 	for _, table := range []struct{ name, statement string }{
 		{"artifact_retirements", `select count(*) from artifact_retirements`},
+		{"artifact_deletions", `select count(*) from artifact_deletions`},
 		{"merge_window_queues", `select count(*) from merge_window_queues`},
 	} {
 		t.Run(table.name, func(t *testing.T) {
@@ -64,7 +64,7 @@ func TestMergedContentTablesKeepTheirOwnersSight(t *testing.T) {
 	}
 	exec(`update projects set visibility = 'public' where key = 'PRIV'`)
 	public := WithViewer(ctx, model.Viewer{Person: "bob@example.com", Open: true})
-	for _, table := range []string{"artifact_retirements", "merge_window_queues"} {
+	for _, table := range []string{"artifact_retirements", "artifact_deletions", "merge_window_queues"} {
 		if got := countRows(t, public, request, table); got != 2 {
 			t.Errorf("all-public request reads %d rows of %s, want both", got, table)
 		}

@@ -21,6 +21,7 @@ func ruleProjectCountFixture(t *testing.T, table string) *store.Store {
 }
 
 func testRuleProjectWholeTables(t *testing.T) {
+	t.Run("deletion_mark_policy_controls", testDeletionMarkPolicyCalls)
 	inventory := openRuleProjectInventory(t)
 	tables := make([]string, 0, len(inventory.class))
 	for _, table := range inventory.class {

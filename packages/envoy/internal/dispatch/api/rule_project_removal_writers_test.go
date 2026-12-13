@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -59,7 +58,7 @@ func testCopiedProjectRemovalSearchFill(t *testing.T) {
 				}()
 				gate.Arm(func(data pgx.TraceQueryStartData) bool {
 					if removalFirst {
-						return strings.Contains(data.SQL, "delete from artifact_versions")
+						return strings.Contains(data.SQL, documentAsksOf+"(a.state = 'open' or "+withdrawnAsk+")")
 					}
 					return strings.Contains(data.SQL, "insert into document_search")
 				}, func(ctx context.Context, _ *pgx.Conn) {
@@ -120,7 +119,12 @@ func testCopiedProjectRemovalSearchFill(t *testing.T) {
 				if err := testwait.Receive(t, "the search fill", filled); err != nil {
 					t.Fatal(err)
 				}
-				assertNoRowNamesTheDocument(t, database, document.ID)
+				if at, _ := deletedMark(t, database, document.ID); at == nil {
+					t.Fatal("the delete left no mark on the retained document")
+				}
+				requireDocumentSearchRow(t, database, document.ID, 1, "", "")
+				restoredDocument(t, handler, document.ID)
+				requireDocumentSearchRow(t, database, document.ID, 1, "", "")
 			})
 		}
 	}
@@ -176,21 +180,6 @@ func testCopiedProjectRemovalRows(t *testing.T) {
 	for _, table := range tables {
 		snapshots = append(snapshots, copiedRemovalSnapshotOf(t, database, table))
 	}
-	for _, clear := range artifactRemovalClears(model.Artifact{ID: document.ID}) {
-		for _, deleted := range projectDelete.FindAllStringSubmatch(clear.statement, -1) {
-			table := deleted[1]
-			listed := false
-			for _, snapshot := range snapshots {
-				listed = listed || snapshot.table == table
-			}
-			if !listed {
-				t.Fatalf("the removal clears %s, which the behavioral fixture does not capture", table)
-			}
-			if count := w.number(`select count(*) from `+pgx.Identifier{table}.Sanitize()+` where artifact_id = $1::uuid`, document.ID); count == 0 {
-				t.Fatalf("the fixture seeded no removed-document row of %s", table)
-			}
-		}
-	}
 	filled := storetest.Filled{Key: t.Name() + " seed", Fill: func(ctx context.Context, target *store.Store) error {
 		return pgx.BeginFunc(ctx, target.Pool, func(tx pgx.Tx) error {
 			for _, snapshot := range snapshots {
@@ -222,13 +211,28 @@ func testCopiedProjectRemovalRows(t *testing.T) {
 			}
 			drive := func(writing bool) outcome {
 				clone := storetest.OpenFilled(t, filled)
-				handler, _, deps := newTestServer(t, testServerOptions{store: clone, identity: headerIdentity(clone), settle: pastTheRun})
+				handler, _, _ := newTestServer(t, testServerOptions{store: clone, identity: headerIdentity(clone), settle: pastTheRun})
 				world := newRuleProjectFillWorld(t, clone)
 				if !writing {
 					world.register("00000000-0000-4000-8000-000000000096", 0, 0)
 				}
+				readRows := func(q queryer) map[string]string {
+					left := map[string]string{}
+					for _, snapshot := range snapshots[3:] {
+						name := pgx.Identifier{snapshot.table}.Sanitize()
+						var rows string
+						if err := q.QueryRow(t.Context(), `select coalesce(jsonb_agg(value order by value::text), '[]'::jsonb)::text
+							from (select to_jsonb(r) - public.dispatch_rule_project_columns($1) as value from `+name+` r) kept`, snapshot.table).Scan(&rows); err != nil {
+							t.Fatal(err)
+						}
+						left[snapshot.table] = rows
+					}
+					return left
+				}
+				var expected map[string]string
 				var answer *httptest.ResponseRecorder
 				if move == "none" {
+					expected = readRows(clone.Pool)
 					answer = dispatchRequest(t, handler, http.MethodDelete, "/api/v1/artifacts/"+document.ID, nil, "bob")
 				} else {
 					world.exec(`update search_term_queue set issue_key = $2 where id = $1`, queue, visible.Key)
@@ -239,30 +243,26 @@ func testCopiedProjectRemovalRows(t *testing.T) {
 					} else {
 						copiedProjectExec(t, holder, `update search_term_queue set artifact_id = $2::uuid where id = $1`, queue, other.ID)
 					}
-					var pid uint32
-					handler, pid = oneConnectionHandler(t, deps)
+					expected = readRows(holder)
 					answered := make(chan *httptest.ResponseRecorder, 1)
 					go func() {
 						answered <- dispatchRequest(t, handler, http.MethodDelete, "/api/v1/artifacts/"+document.ID, nil, "bob")
 					}()
-					if got, early := storetest.WaitForQueuedBehind(t, holder, pid, answered); early {
-						t.Fatalf("removal never rechecked the moved queue row: %d %s", got.Code, got.Body.String())
-					}
+					// A soft delete neither clears nor locks this child's row.
+					answer = testwait.Receive(t, "the delete while the queue row is still held", answered)
 					copiedProjectCommit(t, holder)
-					answer = testwait.Receive(t, "the removal after the queue row moves", answered)
 				}
-				if answer.Code != http.StatusNoContent {
+				if answer.Code != http.StatusNoContent || answer.Body.Len() != 0 {
 					t.Fatalf("remove with writing=%t: %d %s", writing, answer.Code, answer.Body.String())
 				}
-				left := map[string]string{}
-				for _, snapshot := range snapshots[6:] {
-					name := pgx.Identifier{snapshot.table}.Sanitize()
-					var rows string
-					if err := clone.Pool.QueryRow(t.Context(), `select coalesce(jsonb_agg(value order by value::text), '[]'::jsonb)::text
-						from (select to_jsonb(r) - public.dispatch_rule_project_columns($1) as value from `+name+` r) kept`, snapshot.table).Scan(&rows); err != nil {
-						t.Fatal(err)
+				if at, _ := deletedMark(t, clone, document.ID); at == nil {
+					t.Fatal("the delete left no mark on the retained document")
+				}
+				left := readRows(clone.Pool)
+				for table, rows := range expected {
+					if left[table] != rows {
+						t.Errorf("%s changed across the document's delete: before=%s after=%s", table, rows, left[table])
 					}
-					left[snapshot.table] = rows
 				}
 				return outcome{answer.Code, answer.Body.String(), left}
 			}

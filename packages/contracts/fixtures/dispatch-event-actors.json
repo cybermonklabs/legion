@@ -25,6 +25,10 @@
       "kind": "actor"
     },
     {
+      "path": "artifact.deleted_by",
+      "kind": "actor"
+    },
+    {
       "path": "artifact.versions[].authors[]",
       "kind": "actor"
     }
@@ -43,6 +47,10 @@
       "kind": "actor"
     },
     {
+      "path": "artifact.deleted_by",
+      "kind": "actor"
+    },
+    {
       "path": "artifact.versions[].authors[]",
       "kind": "actor"
     }
@@ -58,6 +66,32 @@
     },
     {
       "path": "artifact.created_by",
+      "kind": "actor"
+    },
+    {
+      "path": "artifact.deleted_by",
+      "kind": "actor"
+    },
+    {
+      "path": "artifact.versions[].authors[]",
+      "kind": "actor"
+    }
+  ],
+  "artifact.restored": [
+    {
+      "path": "artifact.approval.by",
+      "kind": "actor"
+    },
+    {
+      "path": "artifact.approval.requested_by",
+      "kind": "actor"
+    },
+    {
+      "path": "artifact.created_by",
+      "kind": "actor"
+    },
+    {
+      "path": "artifact.deleted_by",
       "kind": "actor"
     },
     {

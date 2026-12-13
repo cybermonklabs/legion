@@ -113,6 +113,12 @@ var boundaryWrites = []string{
 	`insert into projects (key, name, default_assignee, created_at) values ('BNDL', 'Boundary later', 'alice@example.com', ` + boundaryAt + `)`,
 	`insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by, created_at) values
 		('8a0b6b52-6d55-4f3c-9f0e-000000000002', 'BNDA-1', 'BNDA', 'spec', 'spec.md', 'doc', '{"kind":"user","id":"alice@example.com"}', ` + boundaryAt + `)`,
+	`insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count)
+		values ('8a0b6b52-6d55-4f3c-9f0e-000000000002', ` + boundaryAt + `, '{"kind":"user","id":"alice@example.com"}', 1)`,
+	`update artifact_deletions set deleted_at=null, deleted_by=null where artifact_id='8a0b6b52-6d55-4f3c-9f0e-000000000002'`,
+	`insert into artifact_deletions as d (artifact_id, deleted_at, deleted_by, delete_count)
+		values ('8a0b6b52-6d55-4f3c-9f0e-000000000002', ` + boundaryEnds + `, '{"kind":"user","id":"alice@example.com"}', 1)
+		on conflict (artifact_id) do update set deleted_at=excluded.deleted_at, deleted_by=excluded.deleted_by, delete_count=d.delete_count+1`,
 	`insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at, created_at) values
 		('8a0b6b52-6d55-4f3c-9f0e-000000000002', 'b-one', 'BNDA-1/spec#b-one', 'paragraph', 'sha', 'One', 1, ` + boundaryAt + `, ` + boundaryAt + `)`,
 	`insert into comments (id, issue_key, author, body, created_at) values
@@ -173,6 +179,9 @@ func TestEachMigrationBoundaryAcceptsEveryWrite(t *testing.T) {
 	t.Parallel()
 	set := ruleProjectMigrations(t)
 	base := openRuleProjectBaseTemplate(t, set)
+	t.Run("the_deletion_mark_extension_invalidates_a_completed_fill", func(t *testing.T) {
+		testDeletionMarkCopyExtension(t, set, base)
+	})
 	baseline := base.open(t)
 	tables := boundaryColumns(t, baseline)
 	roles := []struct {
@@ -733,4 +742,92 @@ func boundaryNormalized(name string, table boundaryTable, text string) (string, 
 	}
 	slices.Sort(lines)
 	return strings.Join(lines, "\n"), nil
+}
+
+func testDeletionMarkCopyExtension(t *testing.T, set *sourcetest.RuleProjectMigrationSet, base ruleProjectBaseTemplate) {
+	t.Helper()
+	ctx := t.Context()
+	database := base.open(t)
+	before, err := set.Through(20261212195902)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := database.MigrateSet(ctx, before); err != nil {
+		t.Fatal(err)
+	}
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	exec(`update rule_project_earlier_mark set seen_at='-infinity',writing=true where singleton`)
+	exec(`update rule_project_fill set generation=(select generation from rule_project_earlier_mark where singleton),done_at=now(),ended_at=now()`)
+	exec(`update rule_project_reading set reading=true where singleton`)
+	exec(`insert into projects(key,name,default_assignee) values ('MARK','Mark copies','owner@example.com')`)
+	exec(`insert into issues(key,project_key,number,title,created_by,rank) values ('MARK-1','MARK',1,'Mark copies','{}','a')`)
+	const document = "00000000-0000-4000-8000-000000000079"
+	exec(`insert into artifacts(id,issue_key,project_key,slug,name,kind,created_by) values ($1,'MARK-1','MARK','mark','Mark','doc','{}')`, document)
+	exec(`insert into artifact_deletions(artifact_id,deleted_at,deleted_by,delete_count) values ($1,now(),'{"kind":"user","id":"owner@example.com"}',1)`, document)
+	old, err := database.RuleProjectFillState(ctx)
+	if err != nil || old.Due() {
+		t.Fatalf("the completed earlier table set is due=%t, error=%v", old.Due(), err)
+	}
+	for _, version := range []int{20261213212714, 20261213212715, 20261213212716, 20261213212717} {
+		boundary, err := set.Through(version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := database.MigrateSet(ctx, boundary); err != nil {
+			t.Fatal(err)
+		}
+		state, err := database.RuleProjectFillState(ctx)
+		if err != nil || state.Writing || state.Reading || !state.Due() || state.Generation != old.Generation+1 {
+			t.Fatalf("after %d: state=%+v error=%v, want both switches off and a new full generation", version, state, err)
+		}
+		var pending bool
+		if err := database.Pool.QueryRow(ctx, `select generation is null and done_at is null and ended_at is null
+			from rule_project_fill where table_name='artifact_deletions'`).Scan(&pending); err != nil || !pending {
+			t.Fatalf("after %d the new table is marked filled: pending=%t error=%v", version, pending, err)
+		}
+	}
+	exec(`update rule_project_earlier_mark set writing=true where singleton`)
+	exec(`update rule_project_fill set generation=(select generation from rule_project_earlier_mark where singleton)`)
+	exec(`update rule_project_reading set reading=true where singleton`)
+	state, err := database.RuleProjectFillState(ctx)
+	if err != nil || state.Reading || !state.Due() {
+		t.Fatalf("an older pass's raw reading flag authorized the unwalked mark table: state=%+v error=%v", state, err)
+	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `create or replace function public.dispatch_rule_project_reading() returns boolean
+		language sql stable security definer set search_path=pg_catalog,public
+		begin atomic select coalesce((select reading from public.rule_project_reading where singleton),false); end`); err != nil {
+		_ = tx.Rollback(ctx)
+		t.Fatal(err)
+	}
+	var wronglyReading bool
+	if err := tx.QueryRow(ctx, `select public.dispatch_rule_project_reading()`).Scan(&wronglyReading); err != nil || !wronglyReading {
+		_ = tx.Rollback(ctx)
+		t.Fatalf("removing the new-table activation guard did not expose the stale reading flag: reading=%t error=%v", wronglyReading, err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	ended, err := (RuleProjectFill{}).endPass(ctx, database, state.Generation, true)
+	if err != nil || ended {
+		t.Fatalf("a pass with an unwalked registered table ended=%t error=%v", ended, err)
+	}
+	if _, err := (RuleProjectFill{}).Run(ctx, database); err != nil {
+		t.Fatal(err)
+	}
+	var complete bool
+	if err := database.Pool.QueryRow(ctx, `select public.dispatch_rule_project_reading() and d.rule_project='MARK'
+		and d.delete_count=1 and d.deleted_at is not null and f.done_at is not null
+		from artifact_deletions d join rule_project_fill f on f.table_name='artifact_deletions'
+		where d.artifact_id=$1::uuid`, document).Scan(&complete); err != nil || !complete {
+		t.Fatalf("the full extension fill left an incomplete mark or changed its retained fields: complete=%t error=%v", complete, err)
+	}
 }

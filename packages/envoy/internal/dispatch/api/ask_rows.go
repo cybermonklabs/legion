@@ -103,26 +103,10 @@ end`
 // (store/migrations/20261111210103_projects_default_assignee_not_null.up.sql), so every question
 // reaches a person.
 //
-// Six reads share it. One is askReadColumns below, the column list every ask read selects: the
-// Inbox's rows (api/inbox.go), one ask, an issue's ask list, a document's ask list (api/asks.go)
-// and the decisions read (api/decisions.go). The other five write it into a statement of their
-// own: the Inbox read's person filter (?assignee=, listInbox in api/inbox.go), the author's read
-// behind `dispatch open-asks` (the active CTE of listOpenAsks in api/asks.go), the open ask the
-// Replies list leaves out, since the Inbox already lists it (myRepliesOwner in api/replies.go),
-// the read the hand-on route takes before it writes, which is whom the question waited on
-// until then (putAskAskedOf in api/ask_asked_of.go), and the person a write that opens a
-// question answers with (askWaitingOnPerson below).
-//
-// It names the ask a, its issue i and its project p, so every query reading it joins all three
-// the way askReadFrom does, the ask's own document among them: a question owned by an issue has
-// no document row and one owned by a document has no issue row, so the project is reached
-// through the issue's project key, else the document's (ownerProjectJoin). A query that reads the
-// expression without those joins fails at run time rather than at compile time, which is why
-// TestOneExpressionDecidesWhoWaits drives the routes behind the reads and
-// TestTheWriteNamesThePerson the writes behind askWaitingOnPerson; the joins themselves are
-// askedOfPersonJoins below, which every statement reading the expression builds its FROM clause
-// from - the Inbox's person filter through askReadFrom, as it sits in the statement that
-// selects askReadColumns.
+// The expression requires the ask as a, its issue as i and its project as p. Build those joins
+// from askedOfPersonJoins: an issue-owned ask has no document row and a document-owned ask has no
+// issue row, so ownerProjectJoin reaches the project through the issue or document key.
+// A missing join fails only at run time.
 //
 // It compares with = rather than wrapping either column in lower(btrim(...)): asks.asked_of,
 // issues.assignee and projects.default_assignee all hold what model.CanonicalLogin returns, so
@@ -160,22 +144,11 @@ const ownerProjectKey = `case when i.project_key is not null then i.project_key 
 // whole, where the case keeps artifacts_pkey.
 const askDocumentID = `case when k.artifact_id is null then k.block_artifact_id else k.artifact_id end`
 
-// askedOfPersonJoins are the three tables askedOfPersonExpression reads beside the ask aliased
-// a: its issue as i, its own document as ar, and the project of whichever of the two owns it as
-// p. Five FROM clauses carry them - askReadFrom and askWaitingOnPerson below, the active CTE of
-// listOpenAsks (api/asks.go), the not-exists subquery of myRepliesOwner (api/replies.go), and the
-// read putAskAskedOf takes before it writes (api/ask_asked_of.go). Each builds them from this
-// text. The five clauses serve six reads: askReadFrom serves askReadColumns and the Inbox's
-// person filter, which share one statement, and each other clause serves one.
-// TestOneExpressionDecidesWhoWaits holds them to this spelling as it holds the
-// expression to its own.
+// askedOfPersonJoins keeps the aliases required by askedOfPersonExpression in one SQL fragment.
 //
-// Each is an outer join: a question owned by an issue has no document row and one owned by a
-// document has no issue row, and the constraint asks_one_owner (migration 0009) guarantees
-// exactly one of the two, so the join names the project either way - the shape this
-// repository already reads a question's project through (api/inbox.go, api/asks.go,
-// projectListQuery in api/projects.go). The leading newline makes it a block a caller appends
-// to its own `from <table> a`, whatever that caller indents its statement by.
+// Each is an outer join: an issue-owned ask has no document row and a document-owned ask has no
+// issue row. The asks_one_owner constraint guarantees exactly one owner. The leading newline
+// lets callers append the fragment to `from <table> a`.
 const askedOfPersonJoins = `
 	left join issues i on i.key = a.issue_key
 	left join artifacts ar on ar.id = a.artifact_id` + ownerProjectJoin
@@ -243,18 +216,9 @@ func askWaitingOnPerson(ctx context.Context, q queryer, owner owner, askedOf *st
 var askReadColumns = askRowColumns + `, lr.author, lr.created_at, ` + waitingOnExpression +
 	` as waiting_on, ` + askedOfPersonExpression + ` as waiting_on_person, ` + asks.NodeAnswerColumn("a") + ` as node_answer`
 
-// askOpenOf is how a statement that reads open asks across owners - the Inbox (listInbox), the
-// asks the Replies list leaves out for it (myRepliesOwner), a session's or a project's open asks
-// (listOpenAsks) and the open approval requests of a list of documents
-// (openApprovalAsksStatement) - picks the open ask aliased ask: its row's state open and its
-// node's state open (asks.NodeStateOf), which decides (R3). For the first three the row's state is
-// what the partial index asks_open (0001) holds, so the index picks the candidates out of every
-// ask stored; openApprovalAsksStatement's ids come from dispatch_open_approval_asks, which keeps
-// the read on the index of open approval requests, so there the row's state repeats that
-// function's own test. An ask its node holds anything but open is never picked. The two agree
-// outside a roll; inside its window the row is the newer of the two, written by a process of the
-// release before and not yet stated on the node by the decisions step's catch-up, so an ask that
-// process answered is left out until then.
+// The row predicate uses the asks_open partial index to select candidates; the node state
+// decides whether the ask is open. During a rolling release, an older process can answer an
+// ask on its row before catch-up updates the node, so the row predicate must also exclude it.
 func askOpenOf(ask string) string {
 	return ask + `.state = '` + asks.StateOpen + `' and ` + asks.NodeStateOf(ask) + ` = '` + asks.StateOpen + `'`
 }

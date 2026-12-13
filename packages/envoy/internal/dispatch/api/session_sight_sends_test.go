@@ -69,6 +69,7 @@ type sendsListener struct {
 	listings atomic.Int32
 	mu       sync.Mutex
 	holders  map[string]string
+	sessions string
 }
 
 // hold makes session the holder the listener names for role.
@@ -111,7 +112,7 @@ func newSendsWorldWith(t *testing.T, sessions string, system func(*store.Store) 
 	t.Helper()
 	database := storetest.Open(t)
 	seedRLSPeople(t, database)
-	listener := &sendsListener{holders: map[string]string{}}
+	listener := &sendsListener{holders: map[string]string{}, sessions: sessions}
 	server, recorded := newBroadcastListener(t, sessions, func(w http.ResponseWriter, r *http.Request) bool {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
@@ -120,6 +121,11 @@ func newSendsWorldWith(t *testing.T, sessions string, system func(*store.Store) 
 				w.WriteHeader(http.StatusServiceUnavailable)
 				return true
 			}
+			listener.mu.Lock()
+			sessions := listener.sessions
+			listener.mu.Unlock()
+			_, _ = w.Write([]byte(sessions))
+			return true
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/roles/"):
 			role := strings.TrimPrefix(r.URL.Path, "/v1/roles/")
 			listener.mu.Lock()
