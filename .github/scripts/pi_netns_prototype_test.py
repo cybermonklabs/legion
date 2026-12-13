@@ -869,6 +869,7 @@ class PIDControls(unittest.TestCase):
         p = supervisor.Prototype.__new__(supervisor.Prototype)
         p.cancelled, p.restoring, p.nsfd = None, False, 17
         p.root, p.env, p.enter = Path("/original/cwd"), {"ORIGINAL": "unchanged"}, mock.Mock()
+        p.report, p.save = {}, lambda: None
         command = mock.Mock(returncode=0)
         command.communicate.return_value = (b"done", b"")
         command.poll.return_value = 0
@@ -880,6 +881,32 @@ class PIDControls(unittest.TestCase):
             self.assertEqual(options["cwd"], p.root)
             options["preexec_fn"]()
             p.enter.assert_called_once_with(True)
+        receipt, = p.report["command_receipts"]
+        self.assertEqual(receipt["status"], 0)
+        self.assertEqual(receipt["argv_sha256"], protocol.hashed(["original-bazel", "info"]))
+        self.assertGreaterEqual(receipt["finished_ns"], receipt["started_ns"])
+        self.assertNotIn("ORIGINAL", json.dumps(p.report))
+
+    def test_control_failure_keeps_original_status_and_private_streams_out_of_report(self):
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR") or os.environ.get("TMPDIR")) as directory:
+            p = supervisor.Prototype.__new__(supervisor.Prototype)
+            p.directory, p.root, p.env = Path(directory), ROOT, {"PRIVATE_ENV": "private-env-value"}
+            p.cancelled, p.restoring, p.nsfd = None, False, None
+            p.report, p.save, p.enter = {}, lambda: None, lambda user: None
+            command = mock.Mock(returncode=17)
+            command.communicate.return_value = (b"private-command-output", b"private-command-error")
+            command.poll.return_value = 17
+            with mock.patch.object(supervisor.subprocess, "Popen", return_value=command):
+                with self.assertRaisesRegex(protocol.Unsupported, "^control-command-failed$"):
+                    p.run(["private-command-argument"], user=True)
+            receipt, = p.report["command_receipts"]
+            self.assertEqual(receipt["status"], 17)
+            self.assertGreaterEqual(receipt["finished_ns"], receipt["started_ns"])
+            self.assertEqual(receipt["duration_ns"], receipt["finished_ns"] - receipt["started_ns"])
+            self.assertIn(b"private-command-output", (p.directory / "diagnostics").read_bytes())
+            self.assertIn(b"private-command-error", (p.directory / "diagnostics").read_bytes())
+            for value in ("private-command-argument", "private-command-output", "private-command-error", "private-env-value"):
+                self.assertNotIn(value, json.dumps(p.report))
 
     def test_enter_changes_only_network_then_restores_exact_credentials(self):
         p = supervisor.Prototype.__new__(supervisor.Prototype)
@@ -1170,6 +1197,9 @@ class ConfiguredInputControls(unittest.TestCase):
 
 class LifecycleControls(unittest.TestCase):
     def setUp(self):
+        stage = mock.patch.object(supervisor, "SOURCE_STAGE", "native")
+        stage.start()
+        self.addCleanup(stage.stop)
         self.temporary = tempfile.TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR") or os.environ.get("TMPDIR"))
         self.addCleanup(self.temporary.cleanup)
         self.calls = []
@@ -1789,7 +1819,7 @@ class LifecycleControls(unittest.TestCase):
         self.assertEqual(self.p.execute(), 2)
         site = self.p.report["failure_site"]
         self.assertEqual((site["exception_class"], site["errno"]), ("FileNotFoundError", errno.ENOENT))
-        self.assertEqual([frame["function"] for frame in site["frames"]], ["execute", "preload"])
+        self.assertEqual([frame["function"] for frame in site["frames"]], ["execute", "preload", "prepare_image"])
         self.assertEqual(self.p.report["failure_state"]["phase"], "preload")
         self.assertEqual(self.p.report["failure_state"]["preload_operations"], {"image-helper": "started"})
         self.assertNotIn("failed_input", self.p.report)
@@ -1920,6 +1950,441 @@ class LifecycleControls(unittest.TestCase):
                 os.close(writer)
             if held is not None:
                 held.close()
+
+
+class UntouchedPreflightControls(unittest.TestCase):
+    def setUp(self):
+        LifecycleControls.setUp(self)
+        LifecycleControls.without_keeper(self)
+        stage = mock.patch.object(supervisor, "SOURCE_STAGE", "untouched-preflight")
+        stage.start()
+        self.addCleanup(stage.stop)
+        p = self.p
+        p.cancelled, p.host_ns = None, 1
+        p.root, p.env = ROOT, {"PATH": os.defpath, "GITHUB_OUTPUT": "original-output",
+                              "NATIVE_ENV": "private-environment"}
+        p.uid, p.gid = os.getuid(), os.getgid()
+        p.out = p.directory / "published"
+        p.out.mkdir()
+        p.words = authority()[1]
+        self.pin = "source@sha256:" + "1" * 64
+        self.image = {"Id": "sha256:source", "Config": {"Env": ["PUBLIC=value"]}}
+        self.expected = {"images": {"judge": self.pin}, "settings": {}}
+        self.present, self.prepared = False, False
+        self.scanner_status = 0
+        self.snapshots = 0
+        self.after_change = None
+        self.probes = []
+        self.rows = {(mode, family): {
+            "family": family, "netns": 1 if mode != "bridge" else 2,
+            "outcome": "connected" if family == 4 else "rejected",
+            "errno": 0 if family == 4 else errno.ENETUNREACH}
+            for mode in ("local", "bridge", "host") for family in (4, 6)}
+        p.before["services"]["containerd.service"] = copy.deepcopy(p.before["services"]["docker.service"])
+        for index, service in enumerate(p.before["services"].values()):
+            service["identity"].update(pid=100 + index, parent=1, start_ticks=10 + index)
+        p.before["host"] = host_snapshot(FIREWALL_DUMP, FIREWALL_DUMP)
+        self.original = copy.deepcopy(p.before)
+        self.loopbacks = [{"address": address, "healthy": True} for address in ("127.0.0.1", "127.73.29.11", "::1")]
+
+        def snapshot():
+            self.snapshots += 1
+            self.calls.append("snapshot")
+            raw = FIREWALL_DUMP if self.snapshots == 1 else COUNTER_MOVED_FIREWALL_DUMP
+            for family in (4, 6):
+                p.retain_firewall(raw, family, self.snapshots)
+            state = copy.deepcopy(self.original)
+            state["host"] = host_snapshot(raw, raw)
+            if self.snapshots > 1 and self.after_change is not None:
+                self.after_change(state)
+            return state
+
+        def preflight():
+            self.calls.append("validate-native-context")
+            p.before = p.snapshot()
+
+        def document(argv, **options):
+            self.calls.append(tuple(argv))
+            if argv == ["bash", str(ROOT / "packages/pi-legion/scripts/skill-scenarios/rig.sh"), "judge-inputs"]:
+                self.assertEqual(self.snapshots, 2)
+                self.assertIn("untouched-comparison", self.calls)
+                self.assertEqual(options, {"user": True})
+                return copy.deepcopy(self.expected)
+            if argv == ["docker", "image", "inspect", self.pin]:
+                return [copy.deepcopy(self.image)]
+            if argv == [sys.executable, str(Path(supervisor.__file__).resolve()), "--loopback"]:
+                self.assertEqual(options, {"user": True})
+                return copy.deepcopy(self.loopbacks)
+            raise AssertionError(("unexpected-document", argv))
+
+        def run(argv, **options):
+            self.calls.append(tuple(argv))
+            if argv == ["docker", "image", "inspect", self.pin]:
+                return (0, json.dumps([self.image]).encode()) if self.present or self.prepared else (1, b"")
+            if argv == ["bash", str(supervisor.HERE / "pi-legion-runtime-inputs.sh")]:
+                self.assertEqual(self.snapshots, 2)
+                self.assertEqual(options, {"user": True, "seconds": 300})
+                self.assertEqual(p.env["GITHUB_OUTPUT"], str(p.directory / "judge-inputs"))
+                self.prepared = True
+                (p.directory / "judge-inputs").write_text(
+                    "images=" + json.dumps(self.expected["images"]) + "\nsettings={}\n")
+                return 0, b""
+            raise AssertionError(("unexpected-command", argv))
+
+        def docker(*args, **options):
+            self.calls.append(tuple(args))
+            self.assertEqual(args, ("image", "rm", self.pin))
+            self.prepared = False
+            return ""
+
+        def probe(mode, family, phase):
+            self.probes.append((mode, family, phase))
+            self.calls.append(("probe", mode, family, phase))
+            return self.rows[(mode, family)].copy()
+
+        p.snapshot, p.preflight, p.document, p.run, p.docker = snapshot, preflight, document, run, docker
+        p.probe = probe
+        p.images = lambda: {"sha256:source": "image-hash"}
+        p.dns = lambda phase: self.calls.append(("dns", phase))
+        p.unit = lambda name: {"ActiveState": "active", "NetworkNamespacePath": "", "MainPID": "100"}
+        for name in ("preload", "keep_namespace", "transition", "native_evidence", "observe", "network_state", "idle_engine"):
+            setattr(p, name, mock.Mock(side_effect=AssertionError("forbidden-stage2-operation")))
+
+    def execute(self):
+        def scanner(argv, **options):
+            self.assertEqual(argv[:2], ["bash", str(supervisor.HERE / "check-private-names.sh")])
+            self.assertEqual(options["env"]["PRIVATE_NAME_PUBLIC_ONLY"], "yes")
+            self.assertNotIn("PRIVATE_NAME_TERMS", options["env"])
+            return subprocess.CompletedProcess(argv, self.scanner_status)
+
+        with mock.patch.object(supervisor.subprocess, "run", side_effect=scanner), \
+                mock.patch.object(supervisor, "process", return_value={"netns": 1}):
+            return self.p.execute()
+
+    def assert_incomplete(self):
+        self.assertEqual(self.p.report["diagnostic"], {
+            "stage": "untouched-preflight", "result": "failed", "complete": False})
+        self.assertFalse(self.p.report["native_invoked"])
+        self.assertFalse(self.p.report["ownership_proven"])
+        self.assertNotIn("native_status", self.p.report)
+        self.assertFalse((self.p.out / "bep.json").exists())
+        self.assertFalse((self.p.out / "test.xml").exists())
+
+    def test_complete_stage_uses_only_ordered_same_image_baselines_and_checked_restoration(self):
+        self.rows[("bridge", 6)].update(outcome="connected", errno=0)
+        self.assertEqual(self.execute(), 0)
+        p = self.p
+        self.assertEqual(p.report["diagnostic"], {
+            "stage": "untouched-preflight", "result": "passed", "complete": True})
+        self.assertEqual(p.report["disposition"], "diagnostic-completed-prototype-only")
+        self.assertEqual((p.report["execution_status"], p.report["supervisor_status"]), (0, 0))
+        self.assertFalse(p.report["native_invoked"])
+        self.assertFalse(p.report["ownership_proven"])
+        self.assertFalse(p.mutated or p.bazel_private_started)
+        self.assertIsNone(p.keeper_pid)
+        self.assertEqual(self.snapshots, 3)
+        self.assertEqual(self.probes, [(mode, family, "before")
+                                      for mode in ("local", "bridge", "host") for family in (4, 6)])
+        baselines = {(row["mode"], row["family"]): row for row in p.events if row["kind"] == "outside-baseline"}
+        self.assertEqual(baselines[("bridge", 6)]["state"], "connected")
+        self.assertEqual(baselines[("local", 6)]["state"], "ipv6-unreachable-enetunreach")
+        self.assertEqual(baselines[("host", 6)]["state"], "ipv6-unreachable-enetunreach")
+        self.assertTrue(all(not row["counts_as_proof"] for row in baselines.values()))
+        self.assertIn(("dns", "before"), self.calls)
+        self.assertEqual(p.env["GITHUB_OUTPUT"], "original-output")
+        preparation, = [row for row in p.events if row["kind"] == "prepared-image"]
+        self.assertFalse(preparation["initially_present"])
+        self.assertEqual(preparation["image_id_sha256"], protocol.hashed("sha256:source"))
+        self.assertIn(("image", "rm", self.pin), self.calls)
+        self.assertLess(self.calls.index(("image", "rm", self.pin)), self.calls.index("exact-restoration"))
+        self.assertEqual(p.report["restoration"], "verified")
+        self.assertEqual(p.report["firewall_artifact"]["state"], "published")
+        self.assertEqual(len(json.loads((p.out / "namespace-firewall-config.json").read_text())["snapshots"]), 6)
+        self.assertTrue(all(not isinstance(call, tuple) or call[0] not in ("start", "stop", "daemon-reload")
+                            for call in self.calls))
+        helper = ("bash", str(supervisor.HERE / "pi-legion-runtime-inputs.sh"))
+        self.assertLess(self.calls.index(helper), self.calls.index(("probe", "local", 4, "before")))
+        operations = p.report["operations"]
+        self.assertEqual([row["operation"] for row in operations[:2]], ["preflight", "untouched-comparison"])
+        for row in operations:
+            self.assertEqual(row["state"], "completed")
+            self.assertGreaterEqual(row["finished_ns"], row["started_ns"])
+            self.assertEqual(row["duration_ns"], row["finished_ns"] - row["started_ns"])
+        self.assertNotIn("first_failed_operation", p.report)
+        self.assertNotIn("native_status", p.report)
+        self.assertFalse((p.out / "bep.json").exists())
+        self.assertFalse((p.out / "test.xml").exists())
+        self.assertNotIn("private-environment", json.dumps(p.report))
+
+    def test_preexisting_image_is_not_removed(self):
+        self.present = True
+        self.original["images"] = {"sha256:source": "image-hash"}
+        self.assertEqual(self.execute(), 0)
+        self.assertNotIn(("image", "rm", self.pin), self.calls)
+        preparation, = [row for row in self.p.events if row["kind"] == "prepared-image"]
+        self.assertTrue(preparation["initially_present"])
+
+    def test_environment_cannot_select_native_execution_or_a_payload(self):
+        self.p.env.update(SOURCE_STAGE="native", PI_NETNS_STAGE="native", PI_NETNS_PAYLOAD="untrusted-payload")
+        self.assertEqual(self.execute(), 0)
+        self.assertEqual(self.p.report["diagnostic"], {
+            "stage": "untouched-preflight", "result": "passed", "complete": True})
+        self.assertFalse(self.p.report["native_invoked"])
+        self.assertNotIn("untrusted-payload", json.dumps(self.p.report))
+
+    def test_every_service_incarnation_field_refuses_before_image_work_but_cleanup_allows_restarts(self):
+        for name in ("docker.service", "containerd.service"):
+            for field in ("pid", "parent", "start_ticks"):
+                with self.subTest(service=name, field=field):
+                    self.setUp()
+                    self.after_change = lambda state: state["services"][name]["identity"].update({field: 999})
+                    self.assertEqual(self.execute(), 2)
+                    self.assert_incomplete()
+                    self.assertEqual(self.p.report["failure_code"], "untouched-service-incarnation-changed")
+                    self.assertEqual(self.p.report["first_failed_operation"]["operation"], "untouched-comparison")
+                    self.assertEqual(self.p.report["restoration"], "verified")
+                    self.assertFalse(self.prepared)
+                    self.assertFalse(self.probes)
+                    self.assertNotIn("prepared-image", self.calls)
+
+    def test_untouched_netns_and_engine_changes_refuse_before_preparation(self):
+        for category in ("netns", "store", "objects", "images", "host"):
+            with self.subTest(category=category):
+                self.setUp()
+
+                def change(state):
+                    if category == "netns":
+                        state["services"]["docker.service"]["identity"]["netns"] = 9
+                    elif category == "host":
+                        state["host"]["routes4"] = "changed"
+                    else:
+                        state[category] = {"changed": True}
+
+                self.after_change = change
+                self.assertEqual(self.execute(), 2)
+                self.assert_incomplete()
+                self.assertEqual(self.p.report["failure_state"]["phase"], "untouched-comparison")
+                self.assertFalse(self.prepared)
+                self.assertFalse(self.probes)
+
+    def test_restart_during_canaries_cannot_complete_even_when_shared_cleanup_accepts_restarted_pids(self):
+        def restart(phase):
+            self.after_change = lambda state: state["services"]["docker.service"]["identity"].update(
+                pid=300, start_ticks=30)
+
+        self.p.dns = restart
+        self.assertEqual(self.execute(), 2)
+        self.assert_incomplete()
+        self.assertEqual(self.p.report["restoration"], "verified")
+        self.assertEqual(self.p.report["first_failed_operation"]["operation"], "final-service-incarnations")
+        self.assertEqual(self.p.report["disposition"], "restoration-failed")
+
+    def test_invalid_native_context_never_prepares_image_or_runs_canaries(self):
+        self.p.preflight = mock.Mock(side_effect=protocol.Unsupported("changed-native-command"))
+        self.assertEqual(self.execute(), 2)
+        self.assert_incomplete()
+        self.assertEqual(self.p.report["failure_code"], "changed-native-command")
+        self.assertEqual(self.p.report["first_failed_operation"]["operation"], "preflight")
+        self.assertFalse(self.prepared)
+        self.assertFalse(self.probes)
+
+    def test_each_mode_unknown_baseline_fails_and_preserves_cleanup_and_first_operation(self):
+        for mode in ("local", "bridge", "host"):
+            for family in (4, 6):
+                with self.subTest(mode=mode, family=family):
+                    self.setUp()
+                    self.rows[(mode, family)].update(outcome="unknown", errno=errno.ETIMEDOUT)
+                    self.assertEqual(self.execute(), 2)
+                    self.assert_incomplete()
+                    first = self.p.report["first_failed_operation"]
+                    self.assertEqual((first["operation"], first["mode"], first["family"]), ("outside-canary", mode, family))
+                    self.assertEqual(self.p.report["failure_code"], "outside-baseline-unknown")
+                    self.assertEqual(self.p.report["restoration"], "verified")
+                    self.assertIn(("image", "rm", self.pin), self.calls)
+                    self.assertNotIn(("dns", "before"), self.calls)
+
+    def test_unhealthy_local_loopback_fails_before_outside_canaries(self):
+        self.loopbacks[1]["healthy"] = False
+        self.assertEqual(self.execute(), 2)
+        self.assert_incomplete()
+        self.assertEqual(self.p.report["failure_code"], "local-loopback-unhealthy")
+        self.assertEqual(self.p.report["first_failed_operation"]["operation"], "local-loopback")
+        self.assertFalse(self.probes)
+        self.assertEqual(self.p.report["restoration"], "verified")
+
+    def test_unpinned_substituted_or_unsupported_image_never_reaches_canaries(self):
+        for case, code in (("unpinned", "invalid-source-image"), ("substituted", "changed-source-image"),
+                           ("volumes", "canary-image-creates-unowned-volumes"),
+                           ("inventory", "unrelated-preloaded-image")):
+            with self.subTest(case=case):
+                self.setUp()
+                if case == "unpinned":
+                    self.expected["images"]["judge"] = "source:latest"
+                elif case == "substituted":
+                    original = self.p.run
+
+                    def substitute(argv, **options):
+                        result = original(argv, **options)
+                        if argv == ["bash", str(supervisor.HERE / "pi-legion-runtime-inputs.sh")]:
+                            (self.p.directory / "judge-inputs").write_text(
+                                'images={"judge":"other@sha256:' + "2" * 64 + '"}\nsettings={}\n')
+                        return result
+
+                    self.p.run = substitute
+                elif case == "volumes":
+                    self.image["Config"]["Volumes"] = {"/unowned": {}}
+                else:
+                    self.p.images = lambda: {"sha256:source": "image-hash", "sha256:unrelated": "other-hash"}
+                self.assertEqual(self.execute(), 2)
+                self.assert_incomplete()
+                self.assertEqual(self.p.report["failure_code"], code)
+                self.assertFalse(self.probes)
+                self.assertEqual(self.p.env["GITHUB_OUTPUT"], "original-output")
+                self.assertFalse(self.p.mutated or self.p.bazel_private_started)
+
+    def test_image_failure_and_cleanup_failure_keep_both_sites_and_original_status(self):
+        original = self.p.run
+
+        def fail(argv, **options):
+            if argv == ["bash", str(supervisor.HERE / "pi-legion-runtime-inputs.sh")]:
+                raise OSError(errno.EIO, "private-image-error", "private-image-path")
+            return original(argv, **options)
+
+        self.p.run = fail
+        self.after_change = lambda state: state.update(store="private-store-change") if self.snapshots > 2 else None
+        self.assertEqual(self.execute(), 2)
+        self.assert_incomplete()
+        report = self.p.report
+        self.assertEqual(report["failure_site"]["errno"], errno.EIO)
+        self.assertEqual(report["first_failed_operation"]["operation"], "image-helper")
+        self.assertIn("cleanup_failure", report)
+        self.assertEqual(report["disposition"], "restoration-failed")
+        self.assertEqual((report["execution_status"], report["supervisor_status"]), (2, 2))
+        self.assertEqual(self.p.env["GITHUB_OUTPUT"], "original-output")
+        for raw in ("private-image-error", "private-image-path", "private-store-change"):
+            self.assertNotIn(raw, json.dumps(report))
+
+    def test_cleanup_scanner_and_publication_failures_cannot_leave_a_passing_stage(self):
+        for failure in ("cleanup", "scanner", "publication", "missing-capture", "cancelled"):
+            with self.subTest(failure=failure):
+                self.setUp()
+                if failure == "cleanup":
+                    self.p.docker = mock.Mock(side_effect=OSError(errno.EIO, "private-cleanup-error"))
+                elif failure == "scanner":
+                    self.scanner_status = 1
+                elif failure == "publication":
+                    self.p.publish_firewall_artifact = mock.Mock(side_effect=OSError(errno.EIO, "private-publish-error"))
+                elif failure == "missing-capture":
+                    self.p.publish_firewall_artifact = lambda: self.p.report.update(
+                        firewall_artifact={"state": "not-captured"}) or True
+                else:
+                    self.p.dns = lambda phase: setattr(self.p, "cancelled", signal.SIGTERM)
+                self.assertEqual(self.execute(), 128 + signal.SIGTERM if failure == "cancelled" else 2)
+                self.assert_incomplete()
+                self.assertEqual(self.p.report["execution_status"], 0)
+                self.assertNotEqual(self.p.report["supervisor_status"], 0)
+                self.assertNotEqual(self.p.report["disposition"], "diagnostic-completed-prototype-only")
+                self.assertNotIn("private-", json.dumps(self.p.report))
+
+    def container_backend(self):
+        p = self.p
+        p.image, p.image_id, p.image_env = self.pin, "sha256:source", ["PUBLIC=value"]
+        p.report["phase"] = "baseline-canaries"
+        containers, removed = {}, []
+        self.container_loopback_failure = False
+        self.container_remove_failure = False
+
+        def docker(*args, **options):
+            if args[0] == "create":
+                self.assertIn("--pull=never", args)
+                self.assertIn(self.pin, args)
+                mode = next(word.partition("=")[2] for word in args if word.startswith("--network="))
+                name = next(word.partition("=")[2] for word in args if word.startswith("--name="))
+                row = canary()
+                row["Id"] = f"{len(containers) + 1:064x}"
+                row["Name"], row["Config"]["Image"] = "/" + name, self.pin
+                row["HostConfig"]["NetworkMode"] = mode
+                row["State"] = {"Pid": 300 if mode == "host" else 301}
+                containers[row["Id"]] = row
+                return row["Id"]
+            row = containers[args[1] if args[0] in ("start", "exec") else args[-1]]
+            if args[0] == "start":
+                return ""
+            if args[0] == "exec":
+                self.assertEqual(options, {"seconds": 10})
+                if args[4] == supervisor.LOOPBACK_PROGRAM:
+                    healthy = copy.deepcopy(self.loopbacks)
+                    if self.container_loopback_failure:
+                        healthy[0]["healthy"] = False
+                    return json.dumps(healthy)
+                self.assertEqual(args[4], supervisor.TCP_PROGRAM)
+                family = int(args[5])
+                self.assertEqual(args[6], protocol.ENDPOINTS[family])
+                return json.dumps(self.rows[(row["HostConfig"]["NetworkMode"], family)])
+            self.assertEqual(args[:3], ("rm", "--force", "--volumes"))
+            if self.container_remove_failure:
+                raise OSError(errno.EIO, "private-owned-removal-error")
+            removed.append(row["Id"])
+            return ""
+
+        def document(argv, **options):
+            if argv[:2] == ["docker", "inspect"]:
+                return [copy.deepcopy(containers[argv[2]])]
+            self.assertEqual(argv[:3], [sys.executable, str(Path(supervisor.__file__).resolve()), "--tcp"])
+            self.assertEqual(options, {"user": True})
+            return self.rows[("local", int(argv[3]))].copy()
+
+        def run(argv, **options):
+            self.assertEqual(options, {"check": False})
+            if argv[:3] == ["docker", "container", "inspect"]:
+                row, = [row for row in containers.values() if row["Name"] == "/" + argv[3]]
+                return 0, json.dumps([row]).encode()
+            self.assertEqual(argv[:2], ["docker", "inspect"])
+            return 0, json.dumps([containers[argv[2]]]).encode()
+
+        p.docker, p.document, p.run = docker, document, run
+        p.probe = supervisor.Prototype.probe.__get__(p)
+        return containers, removed
+
+    def test_real_canary_path_records_each_mode_family_identity_loopback_and_owned_removal(self):
+        containers, removed = self.container_backend()
+
+        def held(pid):
+            return mock.Mock(identity={"pid": pid, "parent": 100, "start_ticks": 20,
+                                       "netns": 1 if pid == 300 else 2})
+
+        with mock.patch.object(supervisor, "HeldProcess", side_effect=held):
+            self.p.outside_controls("before")
+        self.assertEqual(len(removed), 4)
+        self.assertEqual(set(removed), set(containers))
+        self.assertFalse(self.p.canaries or self.p.canary_intents)
+        for kind in ("container-loopback", "container-namespace"):
+            rows = [row for row in self.p.events if row["kind"] == kind]
+            self.assertEqual([(row["mode"], row["family"]) for row in rows],
+                             [("bridge", 4), ("bridge", 6), ("host", 4), ("host", 6)])
+        outside = [row for row in self.p.events if row["kind"] == "outside-control"]
+        self.assertEqual([(row["mode"], row["family"]) for row in outside],
+                         [(mode, family) for mode in ("local", "bridge", "host") for family in (4, 6)])
+        self.assertTrue(all(row["netns"] == (2 if row["mode"] == "bridge" else 1) for row in outside))
+
+    def test_canary_probe_failure_survives_failed_owned_removal_and_cleanup_can_retry(self):
+        containers, removed = self.container_backend()
+        self.container_loopback_failure = self.container_remove_failure = True
+        with mock.patch.object(supervisor, "HeldProcess", return_value=mock.Mock(
+                identity={"pid": 301, "parent": 100, "start_ticks": 20, "netns": 2})):
+            with self.assertRaisesRegex(protocol.Unsupported, "^container-loopback-unhealthy$"):
+                self.p.outside_controls("before")
+        self.assertEqual(self.p.report["first_failed_operation"]["operation"], "canary-loopback")
+        self.assertEqual(self.p.report["canary_cleanup_failures"][0]["errno"], errno.EIO)
+        self.assertEqual(set(self.p.canaries), set(containers))
+        self.assertFalse(removed)
+        self.container_remove_failure = False
+        self.p.cleanup()
+        self.assertEqual(set(removed), set(containers))
+        self.assertFalse(self.p.canaries)
+        self.assertFalse(self.p.canary_intents)
+        self.assertEqual(self.p.report["restoration"], "verified")
+        self.assertNotIn("private-owned-removal-error", json.dumps(self.p.report))
 
 
 class EntryWitnessControls(unittest.TestCase):

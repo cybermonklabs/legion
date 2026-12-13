@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
 """One scratch-only prototype using the existing engine, store and native command.
 
-No ownership check is proven. Only --supervise runs privileged operations. launch
-keeps the original identity/environment private, then execs sudo; the supervisor
-enters only a new network namespace, and drops back to that exact identity for
-EVERY Bazel call. Original application output is retained privately, without rewriting.
+SOURCE_STAGE selects untouched-preflight or native in reviewed, commit-bound source,
+never from operator input. Untouched preflight validates the saved native context
+but executes only same-image baseline canaries; its checked report, not a native
+verdict or workflow color, determines diagnostic completeness. Neither stage proves
+ownership. Original application output stays private, without rewriting.
+
+Only --supervise runs privileged operations. launch carries the original identity
+and environment privately before sudo; every Bazel call drops to that identity.
 """
 import base64
 import ctypes
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -31,6 +36,7 @@ from pi_netns_protocol import (CONTROLS, ENDPOINTS, LABEL, REF, HeldProcess, Uns
                                native_command, process, require, tcp)
 
 HERE = Path(__file__).resolve().parent
+SOURCE_STAGE = "untouched-preflight"
 FAILURE_SOURCES = {__file__: "pi-netns-prototype.py",
                    require.__code__.co_filename: "pi_netns_protocol.py"}
 CLONE_NEWNET = 0x40000000
@@ -432,6 +438,26 @@ class Prototype:
         self.events.append({"kind": kind, "monotonic_ns": time.monotonic_ns(), **fields})
         self.save()
 
+    @contextmanager
+    def operation(self, name, **fields):
+        row = {"phase": self.report.get("phase", "unobserved"), "operation": name,
+               "started_ns": time.monotonic_ns(), "state": "started", **fields}
+        self.report.setdefault("operations", []).append(row)
+        self.save()
+        try:
+            yield
+        except BaseException as error:
+            row.update(state="failed", failure_site=failure_site(error))
+            raise
+        else:
+            row["state"] = "completed"
+        finally:
+            row["finished_ns"] = time.monotonic_ns()
+            row["duration_ns"] = row["finished_ns"] - row["started_ns"]
+            if row["state"] == "failed":
+                self.report.setdefault("first_failed_operation", row.copy())
+            self.save()
+
     def save(self):
         if self.out is not None:
             path = self.out / "namespace-prototype.json"
@@ -561,6 +587,10 @@ class Prototype:
         stderr_file = (self.directory / "native.stderr").open("wb") if native else None
         command = None
         held = None
+        receipt = {"phase": self.report.get("phase", "unobserved"), "argv_sha256": hashed(argv),
+                   "started_ns": time.monotonic_ns(), "user": user, "native": native}
+        self.report.setdefault("command_receipts", []).append(receipt)
+        self.save()
         try:
             command = subprocess.Popen(launched, cwd=self.root, env=self.env, preexec_fn=lambda: self.enter(user),
                                        pass_fds=tuple(fd for fd in (self.nsfd, gate_r) if fd is not None), stdin=subprocess.DEVNULL,
@@ -576,6 +606,7 @@ class Prototype:
                 self.client = command
                 self.owned[command.pid] = held
                 self.fact("native-client", **held.identity, **self.client_identity(command.pid))
+                self.report["native_invoked"] = True
                 os.write(gate_w, b"go")
                 os.close(gate_w)
                 gate_w = None
@@ -619,6 +650,9 @@ class Prototype:
             for target in (stdout_file, stderr_file):
                 if target is not None:
                     target.close()
+            receipt.update(finished_ns=time.monotonic_ns(), status=command.returncode if command is not None else None)
+            receipt["duration_ns"] = receipt["finished_ns"] - receipt["started_ns"]
+            self.save()
 
     def text(self, argv, **kw):
         return self.run(argv, **kw)[1].decode().strip()
@@ -830,33 +864,43 @@ class Prototype:
                 except (FileNotFoundError, ProcessLookupError):
                     pass
 
-    def preload(self):
+    def prepare_image(self):
         output = self.directory / "judge-inputs"
-        expected = self.document(["bash", str(self.root / "packages/pi-legion/scripts/skill-scenarios/rig.sh"), "judge-inputs"], user=True)
-        require(set(expected["images"]) == {"judge"} and
-                re.fullmatch(r"[^\s]+@sha256:[0-9a-f]{64}", expected["images"]["judge"]), "invalid-source-image")
-        self.image = expected["images"]["judge"]
-        self.image_was_present = self.run(["docker", "image", "inspect", self.image], check=False)[0] == 0
+        with self.operation("image-metadata"):
+            expected = self.document(["bash", str(self.root / "packages/pi-legion/scripts/skill-scenarios/rig.sh"), "judge-inputs"], user=True)
+            require(set(expected["images"]) == {"judge"} and
+                    re.fullmatch(r"[^\s]+@sha256:[0-9a-f]{64}", expected["images"]["judge"]), "invalid-source-image")
+            self.image = expected["images"]["judge"]
+        with self.operation("image-presence"):
+            self.image_was_present = self.run(["docker", "image", "inspect", self.image], check=False)[0] == 0
+            self.fact("image-presence", initially_present=self.image_was_present, image_sha256=hashed(self.image))
+        with self.operation("image-helper"):
+            original_output = self.env.get("GITHUB_OUTPUT")
+            self.env["GITHUB_OUTPUT"] = str(output)
+            try:
+                self.run(["bash", str(HERE / "pi-legion-runtime-inputs.sh")], user=True, seconds=300)
+            finally:
+                if original_output is None:
+                    self.env.pop("GITHUB_OUTPUT", None)
+                else:
+                    self.env["GITHUB_OUTPUT"] = original_output
+        with self.operation("image-identity"):
+            values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            require(json.loads(values["images"]) == expected["images"], "changed-source-image")
+            image = self.document(["docker", "image", "inspect", self.image])[0]
+            require(not image["Config"].get("Volumes"), "canary-image-creates-unowned-volumes")
+            self.image_id = image["Id"]
+            self.image_env = image["Config"].get("Env")
+            self.preloaded_images = self.images()
+            require(set(self.preloaded_images) == set(self.before["images"]) | {self.image_id}, "unrelated-preloaded-image")
+            settings = json.loads(values["settings"])
+            self.fact("prepared-image", initially_present=self.image_was_present, image_sha256=hashed(self.image),
+                      image_id_sha256=hashed(self.image_id), metadata_sha256=hashed(image), settings_sha256=hashed(settings))
+        return image, settings
+
+    def preload(self):
         self.fact("preload-operation", operation="image-helper", state="started")
-        # Reuse the source-owned image helper, never another image or a local build.
-        original_output = self.env.get("GITHUB_OUTPUT")
-        self.env["GITHUB_OUTPUT"] = str(output)
-        try:
-            self.run(["bash", str(HERE / "pi-legion-runtime-inputs.sh")], user=True, seconds=300)
-        finally:
-            if original_output is None:
-                self.env.pop("GITHUB_OUTPUT", None)
-            else:
-                self.env["GITHUB_OUTPUT"] = original_output
-        values = dict(line.split("=", 1) for line in output.read_text().splitlines())
-        images = json.loads(values["images"])
-        require(images == expected["images"], "changed-source-image")
-        image = self.document(["docker", "image", "inspect", self.image])[0]
-        require(not image["Config"].get("Volumes"), "canary-image-creates-unowned-volumes")
-        self.image_id = image["Id"]
-        self.image_env = image["Config"].get("Env")
-        self.preloaded_images = self.images()
-        require(set(self.preloaded_images) == set(self.before["images"]) | {self.image_id}, "unrelated-preloaded-image")
+        image, settings = self.prepare_image()
         self.fact("preload-operation", operation="image-helper", state="completed")
         build = ["build", *self.words[1:]]
         for i, word in enumerate(build):
@@ -876,7 +920,7 @@ class Prototype:
         inventory = preload_files(graph, execution_root, self.report)
         self.fact("preload-operation", operation="input-hash", state="completed")
         self.fact("preloaded", **inventory,
-                  image_id_sha256=hashed(self.image_id), image_sha256=hashed(image), settings_sha256=hashed(json.loads(values["settings"])))
+                  image_id_sha256=hashed(self.image_id), image_sha256=hashed(image), settings_sha256=hashed(settings))
         self.old_server = HeldProcess(int(self.text([self.bazel, "info", "server_pid"], user=True)))
         self.fact("preload-operation", operation="bazel-shutdown", state="started")
         self.run([self.bazel, "shutdown"], user=True, seconds=30)
@@ -1033,18 +1077,19 @@ class Prototype:
             self.baselines = {}
         for mode in ("local", "bridge", "host"):
             for family in (4, 6):
-                row = self.probe(mode, family, phase)
-                if phase == "before":
-                    self.baselines[(mode, family)] = row
-                    state = baseline_state(row)
-                    self.fact("outside-baseline", mode=mode, family=family, state=state,
-                              counts_as_block=False, counts_as_proof=False)
-                    require(state != "unknown", "outside-baseline-unknown")
-                else:
-                    coverage = control_coverage(self.baselines[(mode, family)], row)
-                    self.fact("outside-control-coverage", mode=mode, family=family, coverage=coverage,
-                              positive_before_refused_during=coverage == "positive-before-refused-during")
-                    require(coverage != "unknown", "outside-control-unknown")
+                with self.operation("outside-canary", mode=mode, family=family, control_phase=phase):
+                    row = self.probe(mode, family, phase)
+                    if phase == "before":
+                        self.baselines[(mode, family)] = row
+                        state = baseline_state(row)
+                        self.fact("outside-baseline", mode=mode, family=family, state=state,
+                                  counts_as_block=False, counts_as_proof=False)
+                        require(state != "unknown", "outside-baseline-unknown")
+                    else:
+                        coverage = control_coverage(self.baselines[(mode, family)], row)
+                        self.fact("outside-control-coverage", mode=mode, family=family, coverage=coverage,
+                                  positive_before_refused_during=coverage == "positive-before-refused-during")
+                        require(coverage != "unknown", "outside-control-unknown")
 
     def probe(self, mode, family, phase):
         if mode == "local":
@@ -1056,35 +1101,48 @@ class Prototype:
                     "--security-opt=no-new-privileges", "--pids-limit=32", "--label=org.legion.namespace-prototype=canary",
                     "--entrypoint=python3", self.image, "-c", "import time; time.sleep(120)"]
             self.canary_intents[name] = mode
-            cid = self.docker(*argv)
-            require(re.fullmatch(r"[0-9a-f]{64}", cid) is not None, "invalid-canary-id")
-            inspect = self.document(["docker", "inspect", cid])[0]
-            self.canaries[cid] = canary_identity(inspect, self.image, self.image_id, self.image_env, mode, name)
-            try:
-                self.docker("start", cid)
+            with self.operation("canary-create", mode=mode, family=family):
+                cid = self.docker(*argv)
+                require(re.fullmatch(r"[0-9a-f]{64}", cid) is not None, "invalid-canary-id")
                 inspect = self.document(["docker", "inspect", cid])[0]
-                held = HeldProcess(int(inspect["State"]["Pid"]))
+                self.canaries[cid] = canary_identity(inspect, self.image, self.image_id, self.image_env, mode, name)
+            try:
+                with self.operation("canary-start", mode=mode, family=family):
+                    self.docker("start", cid)
+                    inspect = self.document(["docker", "inspect", cid])[0]
+                    held = HeldProcess(int(inspect["State"]["Pid"]))
                 try:
-                    namespace = held.identity["netns"]
-                    if mode == "host":
-                        require(namespace == (self.namespace if self.nsfd is not None else self.host_ns), "host-container-wrong-namespace")
-                    else:
-                        require(namespace != (self.namespace if self.nsfd is not None else self.host_ns), "bridge-container-wrong-namespace")
-                        if self.nsfd is not None:
-                            networks = inspect["NetworkSettings"]["Networks"]
-                            require(set(networks) == {"bridge"}, "canary-outside-network")
-                            self.network_state()
-                    healthy = json.loads(self.docker("exec", cid, "python3", "-c", LOOPBACK_PROGRAM, seconds=10))
-                    require(healthy == [{"address": a, "healthy": True} for a in ("127.0.0.1", "127.73.29.11", "::1")],
-                            "container-loopback-unhealthy")
-                    self.fact("container-loopback", phase=phase, mode=mode, controls=healthy)
-                    row = json.loads(self.docker("exec", cid, "python3", "-c", TCP_PROGRAM, str(family), ENDPOINTS[family], seconds=10))
-                    require(row["netns"] == namespace, "container-exec-wrong-namespace")
-                    self.fact("container-namespace", phase=phase, mode=mode, id_sha256=hashed(cid), image_id_sha256=hashed(self.image_id), **held.identity)
+                    with self.operation("canary-namespace", mode=mode, family=family):
+                        namespace = held.identity["netns"]
+                        if mode == "host":
+                            require(namespace == (self.namespace if self.nsfd is not None else self.host_ns), "host-container-wrong-namespace")
+                        else:
+                            require(namespace != (self.namespace if self.nsfd is not None else self.host_ns), "bridge-container-wrong-namespace")
+                            if self.nsfd is not None:
+                                networks = inspect["NetworkSettings"]["Networks"]
+                                require(set(networks) == {"bridge"}, "canary-outside-network")
+                                self.network_state()
+                    with self.operation("canary-loopback", mode=mode, family=family):
+                        healthy = json.loads(self.docker("exec", cid, "python3", "-c", LOOPBACK_PROGRAM, seconds=10))
+                        require(healthy == [{"address": a, "healthy": True} for a in ("127.0.0.1", "127.73.29.11", "::1")],
+                                "container-loopback-unhealthy")
+                        self.fact("container-loopback", phase=phase, mode=mode, family=family, controls=healthy)
+                    with self.operation("canary-outside", mode=mode, family=family):
+                        row = json.loads(self.docker("exec", cid, "python3", "-c", TCP_PROGRAM, str(family), ENDPOINTS[family], seconds=10))
+                        require(row["netns"] == namespace, "container-exec-wrong-namespace")
+                        self.fact("container-namespace", phase=phase, mode=mode, family=family,
+                                  id_sha256=hashed(cid), image_id_sha256=hashed(self.image_id), **held.identity)
                 finally:
                     held.close()
             finally:
-                self.remove_canary(cid)
+                primary_failure = sys.exc_info()[0] is not None
+                try:
+                    with self.operation("canary-remove", mode=mode, family=family):
+                        self.remove_canary(cid)
+                except BaseException as error:
+                    self.report.setdefault("canary_cleanup_failures", []).append(failure_site(error))
+                    if not primary_failure:
+                        raise
             self.canary_intents.pop(name, None)
         require(set(row) == {"family", "netns", "outcome", "errno"} and row["family"] == family and
                 type(row["netns"]) is int and row["outcome"] in ("connected", "rejected", "unknown") and
@@ -1206,6 +1264,15 @@ class Prototype:
         self.fact("native-descendant-samples", processes=list(self.observed.values()), every_process_observed=False,
                   observed_read_gaps=self.sample_gaps, unobserved_short_lived_processes="unknown")
 
+    def untouched_service_incarnations(self, after):
+        for name, old in self.before["services"].items():
+            actual = after["services"][name]["identity"]
+            expected = old["identity"]
+            matched = all(actual[key] == expected[key] for key in ("pid", "parent", "start_ticks", "netns"))
+            self.fact("untouched-service-incarnation", service=name, matched=matched,
+                      before=expected, after=actual)
+            require(matched, "untouched-service-incarnation-changed")
+
     def restoration_comparisons(self, after):
         def services():
             for name, old in self.before["services"].items():
@@ -1248,9 +1315,10 @@ class Prototype:
             return
         self.restoring = True
         errors = []
-        def attempt(operation):
+        def attempt(operation, name="cleanup-operation"):
             try:
-                operation()
+                with self.operation(name):
+                    operation()
             except BaseException as error:
                 errors.append("restoration-operation-failed")
                 self.report.setdefault("cleanup_failures", []).append(failure_site(error))
@@ -1271,9 +1339,9 @@ class Prototype:
                     row = json.loads(raw)[0]
                     self.canaries[row["Id"]] = canary_identity(row, self.image, self.image_id, self.image_env, mode, name)
                 self.canary_intents.pop(name, None)
-            attempt(recover)
+            attempt(recover, "canary-recovery")
         for cid in list(self.canaries):
-            attempt(lambda cid=cid: self.remove_canary(cid))
+            attempt(lambda cid=cid: self.remove_canary(cid), "canary-cleanup")
         if self.mutated:
             attempt(lambda: self.system("stop", "docker.socket"))
             attempt(lambda: self.system("stop", "docker.service"))
@@ -1321,9 +1389,10 @@ class Prototype:
                         identity = json.loads(raw)[0]["Id"]
                         require(self.image_id is None or identity == self.image_id, "preloaded-image-identity-changed")
                         self.docker("image", "rm", self.image)
-            attempt(restore_image)
+            attempt(restore_image, "image-cleanup")
             def verify():
                 after = self.snapshot()
+                self.after = after
                 for category, pairs in self.restoration_comparisons(after):
                     for old, actual, code in pairs:
                         require(self.restoration_matches(category, old, actual), code)
@@ -1331,7 +1400,7 @@ class Prototype:
                         self.services_restored = True
                 self.fact("exact-restoration", matched=True, host=after["host"], store_sha256=hashed(after["store"]),
                           images_sha256=hashed(after["images"]), objects_sha256=hashed(after["objects"]), runner=self.runner_before)
-            attempt(verify)
+            attempt(verify, "restoration-verification")
         release = not self.mutated or self.services_restored
         keeper_created = self.keeper_pid is not None
         if release and self.nsfd is not None:
@@ -1369,28 +1438,58 @@ class Prototype:
 
     def execute(self):
         status = 2
+        diagnostic_ready = False
+        self.report.update(source_stage=SOURCE_STAGE, native_invoked=False, ownership_proven=False)
+        diagnostic = SOURCE_STAGE == "untouched-preflight"
+        if diagnostic:
+            self.report["diagnostic"] = {"stage": SOURCE_STAGE, "result": "incomplete", "complete": False}
         try:
+            require(SOURCE_STAGE in ("untouched-preflight", "native"), "unsupported-source-stage")
             self.report["phase"] = "preflight"
-            self.preflight()
+            with self.operation("preflight"):
+                self.preflight()
             self.report["phase"] = "untouched-comparison"
-            for category, pairs in self.restoration_comparisons(self.snapshot()):
-                for old, actual, code in pairs:
-                    require(self.restoration_matches(category, old, actual), code)
-            self.fact("untouched-comparison", matched=True)
-            self.report["phase"] = "preload"
-            self.preload()
-            self.report["phase"] = "namespace-creation"
-            self.keep_namespace()
-            self.report["phase"] = "service-transition"
-            self.transition()
-            self.report["phase"] = "native-command"
-            status = self.run([self.bazel, *self.words], user=True, native=True, seconds=None)
-            self.observe()
-            self.network_state()
-            require(self.objects() == self.before["objects"], "unexpected-native-docker-objects")
-            require(self.runner() == self.runner_before, "runner-control-identity-changed")
-            self.native_evidence()
-            self.report["disposition"] = "native-completed-prototype-only" if status == 0 else "native-failed"
+            with self.operation("untouched-comparison"):
+                after = self.snapshot()
+                for category, pairs in self.restoration_comparisons(after):
+                    for old, actual, code in pairs:
+                        require(self.restoration_matches(category, old, actual), code)
+                if diagnostic:
+                    self.untouched_service_incarnations(after)
+                self.fact("untouched-comparison", matched=True)
+            if diagnostic:
+                self.report["phase"] = "image-preparation"
+                self.prepare_image()
+                self.report["phase"] = "baseline-canaries"
+                with self.operation("local-loopback"):
+                    controls = self.document([sys.executable, str(Path(__file__).resolve()), "--loopback"], user=True)
+                    require(controls == [{"address": address, "healthy": True}
+                                         for address in ("127.0.0.1", "127.73.29.11", "::1")], "local-loopback-unhealthy")
+                    self.fact("loopback", phase="before", controls=controls)
+                self.outside_controls("before")
+                with self.operation("resolver-controls"):
+                    self.dns("before")
+                diagnostic_ready = True
+                status = 0
+            else:
+                self.report["phase"] = "preload"
+                with self.operation("preload"):
+                    self.preload()
+                self.report["phase"] = "namespace-creation"
+                with self.operation("namespace-creation"):
+                    self.keep_namespace()
+                self.report["phase"] = "service-transition"
+                with self.operation("service-transition"):
+                    self.transition()
+                self.report["phase"] = "native-command"
+                with self.operation("native-command"):
+                    status = self.run([self.bazel, *self.words], user=True, native=True, seconds=None)
+                    self.observe()
+                    self.network_state()
+                    require(self.objects() == self.before["objects"], "unexpected-native-docker-objects")
+                    require(self.runner() == self.runner_before, "runner-control-identity-changed")
+                    self.native_evidence()
+                self.report["disposition"] = "native-completed-prototype-only" if status == 0 else "native-failed"
         except BaseException as error:
             self.report["failure_state"] = {
                 "phase": self.report.get("phase", "unobserved"),
@@ -1408,23 +1507,48 @@ class Prototype:
                 self.report["failure_code"] = str(error)
             status = 2
         finally:
+            self.report["execution_status"] = status
+            self.report["phase"] = "cleanup"
             try:
-                self.cleanup()
+                with self.operation("cleanup"):
+                    self.cleanup()
+                if diagnostic and diagnostic_ready:
+                    with self.operation("final-service-incarnations"):
+                        self.untouched_service_incarnations(self.after)
             except BaseException as error:
                 self.report["cleanup_failure"] = failure_site(error)
                 self.report["disposition"] = "restoration-failed"
                 status = 2
-            if not self.publish_firewall_artifact():
+            self.report["phase"] = "firewall-publication"
+            try:
+                with self.operation("firewall-publication"):
+                    published = self.publish_firewall_artifact()
+                    require(published and (not diagnostic or
+                            self.report.get("firewall_artifact", {}).get("state") == "published"),
+                            "firewall-artifact-publication-refused")
+            except BaseException as error:
+                self.report["publication_failure"] = failure_site(error)
                 status = 2
-                if self.report["disposition"] == "native-completed-prototype-only":
+                disposition = self.report.get("disposition")
+                if disposition not in ("native-failed", "restoration-failed"):
                     self.report["disposition"] = "unsupported-or-incomplete"
-                    self.report["failure_code"] = "firewall-artifact-publication-refused"
+                if disposition != "native-failed":
+                    self.report.setdefault("failure_code", "firewall-artifact-publication-refused")
+            status = 128 + self.cancelled if self.cancelled else status
+            if diagnostic:
+                complete = diagnostic_ready and status == 0 and self.report.get("restoration") == "verified"
+                self.report["diagnostic"].update(result="passed" if complete else "failed", complete=complete)
+                if complete:
+                    self.report["disposition"] = "diagnostic-completed-prototype-only"
+                elif self.report.get("disposition") not in ("restoration-failed", "unsupported-or-incomplete"):
+                    self.report["disposition"] = "unsupported-or-incomplete"
+            self.report["supervisor_status"] = status
             self.save()
             # A nonempty directory retains native streams and diagnostics privately
             # on this ephemeral runner, never in the artifact directory.
             if not any(self.directory.iterdir()):
                 self.directory.rmdir()
-        return 128 + self.cancelled if self.cancelled else status
+        return status
 
 
 def main():
