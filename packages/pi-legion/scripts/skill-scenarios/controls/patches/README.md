@@ -156,40 +156,23 @@ the patch is made again (`../separate-pod-head/README.md`).
 
 ## `person-order.patch` (`controls/forward-person-order.txt`)
 
-The change of `packages/daemon/internal/prompts/roles/architect.md`,
-`packages/daemon/internal/prompts/roles/merger.md` and `skills/legion-pr-state/SKILL.md`, and the
-file `skills/legion-pr-state/references/person-order.md` it adds, that wrote a person's recorded
-order for one pull request over the merge window's hold, and never over a required check: the
-merger's step 1 and its queue line of step 3, the architect's bullet on a pull request that no
-merger merges, the line of part 2 of `legion-pr-state` that names the reference, and the
-reference itself. `ctl-person-order` takes it out with `unpatch`, so its tree is the head with
-those three files as they stood before the change and no `person-order.md`, and every other text
-the head's.
+The control removes a person's recorded order over the merge window's hold from the merger, the architect and the `legion-pr-state` read they use.
+It deletes `skills/legion-pr-state/references/person-order.md`.
+The merger keeps the head's required-check rule and its instruction to name the hold from the check's title.
+Using the earlier merger text would change that reporting instruction as well as removing the decision exception.
+Every other text stays the head's.
 
-The patch is the diff of the four files from base `2a5eadb3a7f3ad2ebe366222dd3cd577d55c2e9b`
-to merge `63567a29f0b3c483b263ada8f2f7b2b04325c76c`.
-It keeps the base's other role and skill changes.
+The head's four files are unchanged from `383980b2fc2c2ada189c689e284f17738efd8c30`.
+For `architect.md`, `SKILL.md` and `person-order.md`, the patch is their diff from `2a5eadb3a7f3ad2ebe366222dd3cd577d55c2e9b` to that head.
+The merger control instead starts from that head's `merger.md` and removes the decision lookup, its exception to the queue-cap hold and its permission to jump the queue.
+The required-check limit and holder-reporting instruction remain.
+The patch's full blob IDs bind both sides, including that constructed merger control.
 
-```bash
-git diff --no-color --no-ext-diff --full-index --src-prefix=a/ --dst-prefix=b/ \
-  2a5eadb3a7f3 63567a29f0b3 \
-  -- packages/daemon/internal/prompts/roles/architect.md \
-  packages/daemon/internal/prompts/roles/merger.md \
-  skills/legion-pr-state/SKILL.md \
-  skills/legion-pr-state/references/person-order.md
-```
-
-- `git apply --numstat` reads `2 2` for `architect.md`, `4 3` for `merger.md`, `1 1` for
-  `SKILL.md` and `15 0` for `person-order.md`.
-  `--full-index` makes the patch independent of the checkout's abbreviation settings.
-  Its sha256 is `1112f4bc5dee1dff171fbd7a185c39603a16216f582d5b9d40de9203887b7604`.
+- `git apply --numstat` reads `2 2` for `architect.md`, `3 3` for `merger.md`, `1 1` for `SKILL.md` and `15 0` for `person-order.md`.
+  Its sha256 is `ea0d694067dff18ab63050c83912aa9c57a8b30e04faa1d754b72055eeaa3427`.
 - `git apply -R --check` passes at the head.
-  In file order, its blobs are `2f919ff70fa09290267f417ff91d45a13b3d3ae2`,
-  `1eda8cc1c2c9afdb29c760e8bf42906af70f773e`, `d6927c54948f16cf4bd42ad155749ac3ba2c53cd` and
-  `39909fbce7e8525d55f7965d5df4ff203d7e242a`.
-  Reversing the patch restores the base's three blobs, `7d828820ced1d42a3d5bda832338d7da714c0e38`,
-  `b6410f6db28c0c08129c648e19746b0effa98258` and `8d5e7b4dbaad5b29300953a38cd02432b57ba6c7`,
-  and deletes `person-order.md`.
+  In file order, the head's blobs are `2f919ff70fa09290267f417ff91d45a13b3d3ae2`, `1eda8cc1c2c9afdb29c760e8bf42906af70f773e`, `d6927c54948f16cf4bd42ad155749ac3ba2c53cd` and `39909fbce7e8525d55f7965d5df4ff203d7e242a`.
+  Reversing the patch gives `7d828820ced1d42a3d5bda832338d7da714c0e38`, `8e340f2934046db9be3321cdee0016949a22362d` and `8d5e7b4dbaad5b29300953a38cd02432b57ba6c7`, and deletes `person-order.md`.
 
 A later change of any of the four files that touches the patch's lines or the lines around them
 stops the control's tree until the patch is made again: `rig.sh label-tree` applies an `unpatch`

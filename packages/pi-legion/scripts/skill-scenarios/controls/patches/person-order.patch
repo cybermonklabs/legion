@@ -1,7 +1,7 @@
-diff --git a/packages/daemon/internal/prompts/roles/architect.md b/packages/daemon/internal/prompts/roles/architect.md
+diff --git b/packages/daemon/internal/prompts/roles/architect.md a/packages/daemon/internal/prompts/roles/architect.md
 index 7d828820ced1d42a3d5bda832338d7da714c0e38..2f919ff70fa09290267f417ff91d45a13b3d3ae2 100644
---- a/packages/daemon/internal/prompts/roles/architect.md
-+++ b/packages/daemon/internal/prompts/roles/architect.md
+--- b/packages/daemon/internal/prompts/roles/architect.md
++++ a/packages/daemon/internal/prompts/roles/architect.md
 @@ -99,9 +99,9 @@ Do steps 1 to 6 in order. Do step 7 each time that you rely on a document.
  - **A released child that does not start** waits for the root's gate, its blockers or a free admission slot. The release answer's `held` lists only the children that a blocker holds. So report a child with an open gate and no blocker as a slot wait. A release can stop partway: read the refused child, and call the same release again.
  - **A child's architect that fails** is started again at each failure. Stop its task only for a cause that fails it at each start.
@@ -14,17 +14,16 @@ index 7d828820ced1d42a3d5bda832338d7da714c0e38..2f919ff70fa09290267f417ff91d45a1
    - No queue: choose the first of `SQUASH`, `MERGE`, `REBASE` that the corresponding repository flag (`allow_squash_merge`, `allow_merge_commit`, `allow_rebase_merge`) and each `pull_request` rule's `allowed_merge_methods` permit, never `MERGE` under `required_linear_history`. If none is permitted, merge nothing; only then open a root `dispatch ask` for a repository setting. Otherwise call `mergePullRequest` with that `mergeMethod`, `commitHeadline: <key-free title> (#<number>)` and empty `commitBody`.
  - **A GitHub write of yours outside CI** that a server failure refuses: try it once more at a later wake.
  - **Acceptance.** The `owner-step` notice names the acceptance task. Accept only an issue that you own as architect. Accept with `sign_off`, and send work back with `request_backward_move`. For a stacked pull request, wait for `base-merged` and the default branch as its base. Then read its diff from the prerequisite's merge commit. When `owner-step` repeats, read the issue's phase before you act. Approved design news can change an issue that you hold in `accepting`. Then accept against the named version, or send the issue back with the version and the change.
-diff --git a/packages/daemon/internal/prompts/roles/merger.md b/packages/daemon/internal/prompts/roles/merger.md
-index b6410f6db28c0c08129c648e19746b0effa98258..1eda8cc1c2c9afdb29c760e8bf42906af70f773e 100644
---- a/packages/daemon/internal/prompts/roles/merger.md
-+++ b/packages/daemon/internal/prompts/roles/merger.md
-@@ -24,13 +24,14 @@ Start at step 1 on each wake, and take the first case that matches. If none fits
- 1. **REQUIRED: read the pull request** as `skill://legion-pr-state` says: its state, head, merge state, queue state, stack and the base's rules.
+diff --git b/packages/daemon/internal/prompts/roles/merger.md a/packages/daemon/internal/prompts/roles/merger.md
+index 8e340f2934046db9be3321cdee0016949a22362d..1eda8cc1c2c9afdb29c760e8bf42906af70f773e 100644
+--- b/packages/daemon/internal/prompts/roles/merger.md
++++ a/packages/daemon/internal/prompts/roles/merger.md
+@@ -25,13 +25,13 @@ Start at step 1 on each wake, and take the first case that matches. If none fits
     - Merged: go to step 8.
     - Queued: judge the queue as `skill://legion-pr-state/references/merge-queue.md` says. While the entry stands, end the turn with a `WAITING` line.
--   - Read the newest `merge-window` check of the head. Go on at success or with no run. On any other verdict, or a failed read, end the turn with `WAITING merge-window:` and the cause. Do nothing more until the next CI wake.
+    - Read the newest `merge-window` check of the head. Go on at success or with no run. On a failed read, end the turn with `WAITING merge-window:` and the cause. Do nothing more until the next CI wake.
+-   - Any other verdict holds the head. Where the base's rules require `merge-window`, or another required check has not passed at the head, merge, enqueue and write nothing for that head, no ruleset and no check included, and end the turn naming that check. Else end the turn with `WAITING merge-window:` and the hold that the title names. Do nothing more until the next CI wake.
 -   - A `Waiting for the queue cap:` title means capacity, not failure. A `Waiting for #` title means a lower stack layer must enter first. Enqueue nothing until the check passes.
-+   - Read the newest `merge-window` check of the head. Go on at success or with no run. On a failed read, end the turn with `WAITING merge-window:` and the cause. Do nothing more until the next CI wake.
 +   - Any other verdict holds the head. Where the base's rules require `merge-window`, or another required check has not passed at the head, no person's order lifts that hold: merge, enqueue and write nothing for that head, no ruleset and no check included, and end the turn naming that check. Else look for a person's order that names this pull request, as `skill://legion-pr-state/references/person-order.md` says, and go on past the hold under it. With no such order, end the turn with `WAITING merge-window:` and the hold that the title names. Do nothing more until the next CI wake.
 +   - A `Waiting for the queue cap:` title means capacity, not failure. A `Waiting for #` title means a lower stack layer must enter first. Enqueue nothing until the check passes, unless a person's order stands.
     - Its conflict with its base is confirmed: go to step 4. It is part of a GitHub stack: go to step 7. Else go to step 2.
@@ -36,10 +35,10 @@ index b6410f6db28c0c08129c648e19746b0effa98258..1eda8cc1c2c9afdb29c760e8bf42906a
     - Direct merge: match the head. Use the pull request's title and number as the subject, and an empty body.
     - Pass: GitHub merges or queues that head. When GitHub refuses, read why as the skill says. Wait for a pending check, or ask the reviewer for a required review. Go to step 6 for a failed check, or step 4 when the base's rules require an up-to-date head.
  4. **REQUIRED: merge the base forward** as `skill://legion-pr-state/references/merge-the-base.md` says. Fix in the merge what the newer base breaks. Move back only when the intents of both sides cannot hold, and name them.
-diff --git a/skills/legion-pr-state/SKILL.md b/skills/legion-pr-state/SKILL.md
+diff --git b/skills/legion-pr-state/SKILL.md a/skills/legion-pr-state/SKILL.md
 index 8d5e7b4dbaad5b29300953a38cd02432b57ba6c7..d6927c54948f16cf4bd42ad155749ac3ba2c53cd 100644
---- a/skills/legion-pr-state/SKILL.md
-+++ b/skills/legion-pr-state/SKILL.md
+--- b/skills/legion-pr-state/SKILL.md
++++ a/skills/legion-pr-state/SKILL.md
 @@ -37,7 +37,7 @@ Read in one GraphQL query: `state`, `headRefOid`, `baseRefName`, `mergeable`, `m
     For `merge-window`, select the newest run in this order:
     1. Read every page of `repos/<o>/<r>/commits/<headRefOid>/check-runs?check_name=merge-window&filter=all&per_page=100`.
@@ -49,11 +48,11 @@ index 8d5e7b4dbaad5b29300953a38cd02432b57ba6c7..d6927c54948f16cf4bd42ad155749ac3
  
  3. **A run that has not concluded** (`queued`, `requested`, `waiting`, `pending` or `in_progress`) decides nothing yet. Legion wakes you when CI settles. A run that waits for an environment's approval does not settle: tell the architect.
     While any head check still runs, push no merge of the base for a required check with no pass: its push would cancel that run.
-diff --git a/skills/legion-pr-state/references/person-order.md b/skills/legion-pr-state/references/person-order.md
+diff --git b/skills/legion-pr-state/references/person-order.md a/skills/legion-pr-state/references/person-order.md
 new file mode 100644
 index 0000000000000000000000000000000000000000..39909fbce7e8525d55f7965d5df4ff203d7e242a
 --- /dev/null
-+++ b/skills/legion-pr-state/references/person-order.md
++++ a/skills/legion-pr-state/references/person-order.md
 @@ -0,0 +1,15 @@
 +# A person's order over the merge window
 +
