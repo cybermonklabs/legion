@@ -1609,7 +1609,7 @@ test("nested U+0020 boundaries keep every enclosing mark in getMarkdown and the 
 // and mark attribute (including delimiter marker) is held exact without normalization.
 function exactParagraphContent(doc: ProseMirrorNode): readonly DocumentJSON[] {
   const paragraph = (doc.toJSON() as DocumentJSON).content?.[0];
-  if (paragraph?.type !== "paragraph") {
+  if (doc.childCount !== 1 || paragraph?.type !== "paragraph") {
     throw new Error(`expected one paragraph, got ${paragraph?.type}`);
   }
   return paragraph.content ?? [];
