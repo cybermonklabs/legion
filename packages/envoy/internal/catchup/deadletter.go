@@ -131,9 +131,9 @@ type refusedCopy struct {
 	seq      uint64
 	// copy is the copy's digest and origin, as a frame of it names them.
 	copy native.FrameCopy
-	// sender is the copy's stated sender, the envelope's sender.session_id that its publication
-	// digest takes, and "" for a body that names no session id of the native path or is no
-	// envelope; eventID is that envelope's event id.
+	// sender is the copy's stated sender as its publication digest takes it (native.StatedSender),
+	// and "" for a body that is no supported envelope or names no session id of the native path;
+	// eventID is that envelope's event id.
 	sender  string
 	eventID string
 }
@@ -165,11 +165,11 @@ func (s *Service) refusedCopy(ctx context.Context, sid, requestID string, seq ui
 		return refusedCopy{}, notFound
 	}
 	refused := refusedCopy{identity: pair.identity, subject: msg.Subject, seq: seq, copy: *frame.Item.Copy}
-	var envelope listenerwire.Envelope
-	if json.Unmarshal(msg.Data, &envelope) == nil {
-		refused.eventID = envelope.EventID
-		if envelope.Sender != nil && native.ValidNativeSessionID(envelope.Sender.SessionID) {
-			refused.sender = envelope.Sender.SessionID
+	if sender := native.StatedSender(msg.Data); native.ValidNativeSessionID(sender) {
+		refused.sender = sender
+		var envelope listenerwire.Envelope
+		if json.Unmarshal(msg.Data, &envelope) == nil {
+			refused.eventID = envelope.EventID
 		}
 	}
 	return refused, nil

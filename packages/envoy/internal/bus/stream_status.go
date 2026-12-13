@@ -161,7 +161,8 @@ func (page *streamStatusPage) status() StreamStatus {
 	}
 }
 
-// ConsumerState is what one durable's leader answers of it: its acknowledgement wait, the count of
+// ConsumerState is what one durable's leader answers of it: its acknowledgement wait, its limits on
+// pending acknowledgements (MaxAckPending) and deliveries per message (MaxDeliver), the count of
 // messages under its filter it has yet to deliver (Pending), the stream sequences of the last
 // message it delivered (Delivered) and of the last below which every message is acknowledged
 // (AckFloor), and how it delivers: whether its readers pull from it (Pull), which they do from a
@@ -170,6 +171,8 @@ func (page *streamStatusPage) status() StreamStatus {
 // filter_subjects in the order its configuration lists them, none for a durable of no filter.
 type ConsumerState struct {
 	AckWait        time.Duration
+	MaxAckPending  int
+	MaxDeliver     int
 	Pending        uint64
 	Delivered      uint64
 	AckFloor       uint64
@@ -223,6 +226,8 @@ func (c *Client) ConsumerState(ctx context.Context, stream, durable string) (Con
 	}
 	return ConsumerState{
 		AckWait:        info.Config.AckWait,
+		MaxAckPending:  info.Config.MaxAckPending,
+		MaxDeliver:     info.Config.MaxDeliver,
 		Pending:        info.NumPending,
 		Delivered:      info.Delivered.Stream,
 		AckFloor:       info.AckFloor.Stream,

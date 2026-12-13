@@ -1,7 +1,9 @@
 package listenerwire
 
 import (
+	"cmp"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -135,6 +137,43 @@ func (c RecoveryChain) LinkTo(identity string) (RecoveryLink, bool) {
 // Restore is the restore that gave the stream its current identity, or false when none is recorded.
 func (c RecoveryChain) Restore() (RecoveryLink, bool) {
 	return c.LinkTo(c.Identity)
+}
+
+// Path returns the restores from c.Identity back to from, newest first, for rebuild markers.
+// Unreachable origins return no partial path, including cyclic histories; results are detached.
+func (c RecoveryChain) Path(from string) ([]RecoveryLink, bool) {
+	id := c.Identity
+	for count := 0; count <= len(c.links); count++ {
+		if id == from {
+			if count == 0 {
+				return nil, true
+			}
+			path := make([]RecoveryLink, count)
+			id = c.Identity
+			for i := range path {
+				path[i] = c.links[id]
+				id = path[i].From
+			}
+			return path, true
+		}
+		link, ok := c.links[id]
+		if !ok {
+			return nil, false
+		}
+		id = link.From
+	}
+	return nil, false
+}
+
+// Links includes disconnected history so two stream-status reads can identify a new restore.
+// Its result is ordered by destination and shares no mutable state with the chain.
+func (c RecoveryChain) Links() []RecoveryLink {
+	links := make([]RecoveryLink, 0, len(c.links))
+	for _, link := range c.links {
+		links = append(links, link)
+	}
+	slices.SortFunc(links, func(a, b RecoveryLink) int { return cmp.Compare(a.To, b.To) })
+	return links
 }
 
 // Map maps a sequence under identity to c.Identity, clamped by every restored_through along that
