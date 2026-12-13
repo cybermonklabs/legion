@@ -2,7 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import * as markdown from "mdast-util-from-markdown";
 
 import { listNewlineEdit } from "./textarea-list-newline";
-import { boxBlocks, isEmptyItemChain } from "./textarea-list-source";
+import { type Block, boxBlocks, isEmptyItemChain, readerBlocks } from "./textarea-list-source";
 import { listTabEdit } from "./textarea-list-tab";
 
 type Key = "Enter" | "Tab";
@@ -22,6 +22,16 @@ function alternating(units: number): string {
   return `- a\n${lines.join("\n")}\n- Last ${crypto.randomUUID()}`;
 }
 
+function quotedCascade(units: number): string {
+  const lines = Array.from({ length: units }, () => ">   - -\n>    a");
+  return `> - a\n${lines.join("\n")}\n>* a\n\t- 1.\n>     + a\n>         +`;
+}
+
+function indentedLazyPrefix(units: number): string {
+  const lines = Array.from({ length: units }, () => "      - - \n      b");
+  return `   - a\n    -\n${lines.join("\n")}\n- Last ${crypto.randomUUID()}`;
+}
+
 function press(text: string, key: Key): void {
   if (key === "Enter") listNewlineEdit(text, text.length);
   else listTabEdit(text, text.length, false);
@@ -36,6 +46,36 @@ function wholeReads(text: string, key: Key): number {
   } finally {
     read.mockRestore();
   }
+}
+
+/** The physical line numbers the box reads as chains of empty items. */
+function chainLines(text: string): number[] {
+  const starts = [0];
+  for (let at = text.indexOf("\n"); at !== -1; at = text.indexOf("\n", at + 1)) starts.push(at + 1);
+  return starts.flatMap((at, line) => (isEmptyItemChain(text, at) ? [line + 1] : []));
+}
+
+type ItemReading = [words: string, parent: string | null, depth: number];
+
+function itemReadings(blocks: readonly Block[]): ItemReading[] {
+  const items: ItemReading[] = [];
+  const visit = (nodes: readonly Block[], parent: string | null, depth: number) => {
+    for (const node of nodes) {
+      if (node.type === "listItem") {
+        const first = node.children[0];
+        const words =
+          first?.type === "paragraph"
+            ? first.children.map((child) => (child.type === "text" ? child.value : "")).join("")
+            : "";
+        items.push([words, parent, depth + 1]);
+        visit(node.children, words, depth + 1);
+      } else if (node.type === "list" || node.type === "blockquote") {
+        visit(node.children, parent, depth);
+      }
+    }
+  };
+  visit(blocks, null, 0);
+  return items;
 }
 
 for (const key of ["Enter", "Tab"] as const) {
@@ -53,17 +93,113 @@ for (const key of ["Enter", "Tab"] as const) {
     expect(reads[0]).toBeGreaterThan(0);
     expect(reads).toEqual([reads[0], reads[0], reads[0]]);
   });
+
+  // The empty item above the outline is a candidate line under no item's words, which the box
+  // reads before the outline's chain lines: settling them at once must not end at it.
+  test(`${key} reads as many whole texts on an alternating outline of 10, 20 and 40 units under an empty item`, () => {
+    press(alternating(2), "Enter");
+    press(alternating(2), "Tab");
+    const reads = [10, 20, 40].map((units) => wholeReads(`-\n\n${alternating(units)}`, key));
+    expect(reads[0]).toBeGreaterThan(0);
+    expect(reads).toEqual([reads[0], reads[0], reads[0]]);
+  });
+
+  test(`${key} reads as many whole texts on an alternating outline of 5, 10, 20 and 40 units after a lazy indent`, () => {
+    press(indentedLazyPrefix(2), "Enter");
+    press(indentedLazyPrefix(2), "Tab");
+    const reads = [5, 10, 20, 40].map((units) => {
+      const text = indentedLazyPrefix(units);
+      const count = wholeReads(text, key);
+      expect(chainLines(text)).toEqual([]);
+      expect(boxBlocks(text)).toEqual(readerBlocks(text));
+      return count;
+    });
+    expect(reads[0]).toBeGreaterThan(0);
+    expect(reads).toEqual([reads[0], reads[0], reads[0], reads[0]]);
+  });
+
+  test(`${key} reads as many whole texts on a quoted cascade of 10, 20 and 40 units with a lazy tail`, () => {
+    press(alternating(2), "Enter");
+    press(alternating(2), "Tab");
+    const reads = [10, 20, 40].map((units) => {
+      const text = `${quotedCascade(units)}\n- Last ${crypto.randomUUID()}`;
+      const count = wholeReads(text, key);
+      expect(chainLines(text)).toEqual(Array.from({ length: units }, (_, index) => index * 2 + 2));
+      expect(itemReadings(boxBlocks(text)).slice(-3, -1)).toEqual([
+        ["a\n- 1.", null, 1],
+        ["a\n+", "a\n- 1.", 2],
+      ]);
+      return count;
+    });
+    expect(reads[0]).toBeGreaterThan(0);
+    expect(reads).toEqual([reads[0], reads[0], reads[0]]);
+  });
 }
 
-// `\t- 1.` goes on lazily with the words of `* a` in the quote, but its own blank line would end
-// the quote and make it code, so it is no chain. While it is held, that blank line also ends the
-// quote above `+ a`, so the `+` under `+ a` reads as code and would be judged no chain.
-test("a lazy line of markers that its own blank line takes out of its item hides no chain below it", () => {
+test("a rejected lazy marker leaves the seed's terminal item as words while keeping its earlier chain", () => {
   const text =
     "\t- [ ]\r\n- -\r\n   - 1.\r\n>* a\r\n\t- 1.\r\n>     + a\r\n>         +\r\n        1. -";
-  const starts = [0];
-  for (let at = text.indexOf("\n"); at !== -1; at = text.indexOf("\n", at + 1)) starts.push(at + 1);
-  const chains = starts.flatMap((at, line) => (isEmptyItemChain(text, at) ? [line + 1] : []));
-  expect(chains).toEqual([3, 7]);
-  expect(boxBlocks(text).at(-1)).toMatchObject({ position: { start: { line: 8 } }, type: "code" });
+  expect(chainLines(text)).toEqual([3]);
+  expect(itemReadings(boxBlocks(text))).toEqual([
+    ["-", null, 1],
+    ["", "-", 2],
+    ["", "", 3],
+    ["a\r\n- 1.", null, 1],
+    ["a\r\n+\r\n1. -", "a\r\n- 1.", 2],
+  ]);
+  expect(boxBlocks(text).map((block) => block.type)).toEqual(["code", "list", "blockquote"]);
+  expect(boxBlocks(text)[0]).toMatchObject({ type: "code", value: "- [ ]" });
+});
+
+for (const units of [1, 2, 3, 4, 5, 6]) {
+  test(`a quoted cascade of ${units} units keeps its chains and reads its lazy tail as words`, () => {
+    const text = quotedCascade(units);
+    expect(chainLines(text)).toEqual(Array.from({ length: units }, (_, index) => index * 2 + 2));
+    expect(itemReadings(boxBlocks(text))).toEqual([
+      ["a", null, 1],
+      ...Array.from({ length: units }, (): ItemReading[] => [
+        ["", "a", 2],
+        ["", "", 3],
+      ]).flat(),
+      ["a\n- 1.", null, 1],
+      ["a\n+", "a\n- 1.", 2],
+    ]);
+  });
+}
+
+test("a rejected lazy marker in an inner quote creates no chain among the following empty items", () => {
+  const text = "> - a\n>   > - b\n>       code\n>       -\n>   +\n>     +\n>   \t-\n>     1.";
+  expect(chainLines(text)).toEqual([]);
+  expect(boxBlocks(text)).toEqual(readerBlocks(text));
+});
+
+// In the next two texts, a blank line before the lazy marker line makes its tab take it out of
+// its item, and every held candidate below it then reads as code. No candidate stays held, so the
+// raw reading stands, and the lines judged against that blank line keep their raw reading.
+test("numbered words below a dropped lazy marker line stay words when no chain remains held", () => {
+  const text = " # h\n  b\n   - [ ]\n\t-\n        1. -\n        -\t";
+  expect(chainLines(text)).toEqual([]);
+  expect(boxBlocks(text)).toEqual(readerBlocks(text));
+  expect(boxBlocks(text)[2]).toMatchObject({
+    children: [
+      {
+        children: [
+          { type: "paragraph" },
+          { children: [{ children: [{ children: [{ type: "text" }], type: "paragraph" }] }] },
+          { children: [{ children: [] }], ordered: false, type: "list" },
+        ],
+      },
+    ],
+    type: "list",
+  });
+});
+
+test("bare numbered markers under a dropped lazy marker line stay paragraph words", () => {
+  const text = "   - [ ]\n\t- -\n      1)\n   b\n      code\n\t1)";
+  expect(chainLines(text)).toEqual([]);
+  expect(boxBlocks(text)).toEqual(readerBlocks(text));
+  expect(boxBlocks(text)[0]).toMatchObject({
+    children: [{ children: [{ type: "paragraph" }] }],
+    type: "list",
+  });
 });

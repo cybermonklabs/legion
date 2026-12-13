@@ -340,14 +340,15 @@ function readsLiftedItem(text: string, edit: NewlineEdit): boolean {
  *  nothing beyond that line, or on the last item of a sublist that opens with a sublist of its
  *  own, where its parent holds nothing after its sublist (`newlineEdit`). The last item of a
  *  sublist moves out one level, with what it holds, as Shift+Tab moves it (`itemTabEdit`), and the
- *  caret ends at the end of its marker line, where Dispatch's readers, or the box's reading of a
- *  chain of empty items, must read it as that item (`readsLiftedItem`). A bare marker gets the
- *  space after it that typing into the item needs. An empty task stays a task, as the editor lifts
- *  one: its moved line keeps the blanks after its box, which becomes unchecked, or gets one space
- *  where none follow it, so the words typed there are the task's. Where the parent item holds
- *  blocks after the sublist, the key changes nothing: the editor's Enter there puts them in a new
- *  item after the moved one, whose marker would go on a line of those blocks. Any other empty item
- *  loses its marker, a task's box with it, and its line
+ *  caret ends at the end of its marker line. Only an item that opens with a list must also be read
+ *  as that item there by Dispatch's readers or the box's reading of a chain of empty items
+ *  (`readsLiftedItem`); an item that holds nothing passes only `itemTabEdit`'s `readsBack`. A bare
+ *  marker gets the space after it that typing into the item needs. An empty task stays a task, as
+ *  the editor lifts one: its moved line keeps the blanks after its box, which becomes unchecked,
+ *  or gets one space where none follow it, so the words typed there are the task's. Where the
+ *  parent item holds blocks after the sublist, the key changes nothing: the editor's Enter there
+ *  puts them in a new item after the moved one, whose marker would go on a line of those blocks.
+ *  Any other empty item loses its marker, a task's box with it, and its line
  *  becomes a paragraph line: in a sublist, of the parent item, at that item's content column; at
  *  the first level, outside the list. A blank line, inside the item's quotes, then goes between
  *  that line and each line with words right before and after it, so the words typed there are a

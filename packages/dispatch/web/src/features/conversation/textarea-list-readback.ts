@@ -4,6 +4,8 @@ import {
   type Block,
   boxBlocks,
   caretLineItem,
+  itemContextAt,
+  itemTree,
   type Located,
   lineStart,
   markerAt,
@@ -67,30 +69,7 @@ export function intendedPlace(text: string, blocks: readonly Block[], split: num
     const { depth, parent, quotes } = raw.found;
     return { depth, parent: parent?.position?.start.offset, quotes };
   }
-  const holds = (node: Block) => {
-    const start = node.position?.start.offset;
-    const end = node.position?.end.offset;
-    return start !== undefined && end !== undefined && start <= split && split < end;
-  };
-  let nodes = blocks;
-  let depth = 2;
-  let quotes = 0;
-  let parent: number | undefined;
-  for (;;) {
-    const node = nodes.find(holds);
-    if (node?.type === "blockquote") {
-      depth++;
-      quotes++;
-      parent = undefined;
-      nodes = node.children;
-      continue;
-    }
-    const item = node?.type === "list" ? node.children.find(holds) : undefined;
-    if (item === undefined) return { depth, parent, quotes };
-    depth += 2;
-    parent = item.position?.start.offset;
-    nodes = item.children;
-  }
+  return itemContextAt(blocks, split);
 }
 
 /** Where a block a key moves stands once the key is made: in the item whose marker stands at
@@ -398,35 +377,6 @@ function keepsOutsideBlocks(
     if (outside(block) && imageOf(block) === undefined) return false;
   }
   return true;
-}
-
-/** A list item as `itemTree` reads it: how deep it stands, as `Located` counts it, where the item
- *  it stands right in starts, none where a quote stands between them or no item holds it, and
- *  where it ends. */
-interface TreeItem {
-  readonly depth: number;
-  readonly parent: number | undefined;
-  readonly end: number;
-}
-
-/** Each list item of `blocks`, by where its marker starts. */
-function itemTree(blocks: readonly Block[]): ReadonlyMap<number, TreeItem> {
-  const items = new Map<number, TreeItem>();
-  const visit = (nodes: readonly Block[], parent: number | undefined, depth: number) => {
-    for (const node of nodes) {
-      if (node.type === "blockquote") visit(node.children, undefined, depth + 1);
-      if (node.type !== "list") continue;
-      for (const item of node.children) {
-        const at = item.position?.start.offset;
-        const end = item.position?.end.offset;
-        if (at === undefined || end === undefined) continue;
-        items.set(at, { depth: depth + 2, end, parent });
-        visit(item.children, at, depth + 2);
-      }
-    }
-  };
-  visit(blocks, undefined, 0);
-  return items;
 }
 
 /** Whether `edits` to `text`, the newline key's with the blank line it puts before the line of an

@@ -145,46 +145,138 @@ export interface Located {
   readonly lineQuotes: number;
 }
 
-/** Uses CommonMark's containers, so code, thematic breaks and separate lists are not siblings.
- *  Where a quote around `nodes` opens on `line`, `lineQuotes` is how many quotes stand around the
- *  outermost such quote. */
-function locate(
+type ItemContext = Pick<Located, "depth" | "parent" | "quotes"> &
+  (
+    | {
+        readonly kind: "item";
+        readonly node: Item;
+        readonly list: List;
+        readonly previous: Item | undefined;
+        readonly nodes: readonly Block[];
+        readonly lineQuotes: number | undefined;
+      }
+    | { readonly kind: "quote"; readonly node: Extract<Block, { type: "blockquote" }> }
+  );
+
+function holdsOffset(node: Block, offset: number): boolean {
+  const start = node.position?.start.offset;
+  const end = node.position?.end.offset;
+  return start !== undefined && end !== undefined && start <= offset && offset < end;
+}
+
+/** Quotes need contexts even where they hold no list item: a marker the raw reader treats as
+ *  words can still stand inside them. A line lookup stops at its first item without building a
+ *  tree map. */
+function* itemContexts(
   nodes: readonly Block[],
-  line: number,
+  query: { readonly line?: number; readonly offset?: number; readonly requireOffsets?: boolean },
   parent?: Item,
   quotes = 0,
   depth = 0,
   lineQuotes?: number
-): Located | undefined {
+): Generator<ItemContext> {
   for (const node of nodes) {
+    if (query.offset !== undefined && !holdsOffset(node, query.offset)) continue;
     if (node.type === "blockquote") {
-      const opensHere = node.position?.start.line === line;
+      const opensHere = query.line !== undefined && node.position?.start.line === query.line;
       const outside = lineQuotes ?? (opensHere ? quotes : undefined);
-      const nested = locate(node.children, line, undefined, quotes + 1, depth + 1, outside);
-      if (nested !== undefined) return nested;
+      yield { depth: depth + 1, kind: "quote", node, parent: undefined, quotes: quotes + 1 };
+      yield* itemContexts(node.children, query, undefined, quotes + 1, depth + 1, outside);
     }
-    if (node.type !== "list") continue;
-    for (let index = 0; index < node.children.length; index++) {
-      const item = node.children[index];
-      if (item.position?.start.line === line) {
-        const before = nodes[nodes.indexOf(node) - 1];
-        return {
-          after: nodes.slice(nodes.indexOf(node) + 1),
-          before,
+    if (node.type === "list") {
+      for (let index = 0; index < node.children.length; index++) {
+        const item = node.children[index];
+        if (
+          query.requireOffsets &&
+          (item.position?.start.offset === undefined || item.position?.end.offset === undefined)
+        ) {
+          continue;
+        }
+        if (query.offset !== undefined && !holdsOffset(item, query.offset)) continue;
+        yield {
           depth: depth + 2,
-          item,
-          lineQuotes: lineQuotes ?? quotes,
+          kind: "item",
+          lineQuotes,
           list: node,
+          node: item,
+          nodes,
           parent,
           previous: node.children[index - 1],
           quotes,
         };
+        yield* itemContexts(item.children, query, item, quotes, depth + 2);
+        if (query.offset !== undefined) break;
       }
-      const nested = locate(item.children, line, item, quotes, depth + 2);
-      if (nested !== undefined) return nested;
     }
+    if (query.offset !== undefined) break;
+  }
+}
+
+/** Uses CommonMark's containers, so code, thematic breaks and separate lists are not siblings. */
+function locate(nodes: readonly Block[], line: number): Located | undefined {
+  for (const context of itemContexts(nodes, { line })) {
+    if (context.kind !== "item" || context.node.position?.start.line !== line) continue;
+    const {
+      depth,
+      lineQuotes,
+      list,
+      nodes: siblings,
+      node: item,
+      parent,
+      previous,
+      quotes,
+    } = context;
+    return {
+      after: siblings.slice(siblings.indexOf(list) + 1),
+      before: siblings[siblings.indexOf(list) - 1],
+      depth,
+      item,
+      lineQuotes: lineQuotes ?? quotes,
+      list,
+      parent,
+      previous,
+      quotes,
+    };
   }
   return undefined;
+}
+
+interface TreeItem extends Pick<Located, "depth" | "quotes"> {
+  readonly parent: number | undefined;
+  readonly end: number;
+}
+
+/** Each list item of `blocks`, by where its marker starts, with the same context a line lookup
+ *  reads. */
+export function itemTree(blocks: readonly Block[]): ReadonlyMap<number, TreeItem> {
+  const items = new Map<number, TreeItem>();
+  for (const context of itemContexts(blocks, { requireOffsets: true })) {
+    if (context.kind !== "item") continue;
+    const at = context.node.position?.start.offset;
+    const end = context.node.position?.end.offset;
+    if (at === undefined || end === undefined) continue;
+    items.set(at, {
+      depth: context.depth,
+      end,
+      parent: context.parent?.position?.start.offset,
+      quotes: context.quotes,
+    });
+  }
+  return items;
+}
+
+/** A marker the raw reader treats as words needs a new list right inside its innermost item or
+ *  quote, including a quote that holds no item. */
+export function itemContextAt(blocks: readonly Block[], offset: number) {
+  let depth = 2;
+  let quotes = 0;
+  let parent: number | undefined;
+  for (const context of itemContexts(blocks, { offset })) {
+    depth = context.depth + 2;
+    quotes = context.quotes;
+    parent = context.kind === "item" ? context.node.position?.start.offset : undefined;
+  }
+  return { depth, parent, quotes };
 }
 
 type DocumentEntry = ReturnType<typeof parse>["constructs"]["document"][string];
@@ -485,29 +577,16 @@ function readLines(
   return lines;
 }
 
-/** `text` as the box reads it (`boxBlocks`, `sourceLine`). A line right under an item's words
- *  that, read alone from its first marker or its content, is a chain of empty items
- *  (`emptyItemChain`), and that CommonMark reads as more of those words, as a setext underline or
- *  as an item whose words are the markers after its own, holds the chain of empty items the box
- *  reads there, and the items and blocks after it stand where that chain puts them: a blank line
- *  inside that line's quotes goes before it in the source read. Each line is judged with the
- *  chains of the lines above it in place, so a line of markers inside an earlier chain's empty
- *  item is that item's content, not words to read as a chain again. Reading the line alone decides
- *  the chain's own bound (`emptyItemChain`); the reading of the whole text with those blank lines
- *  keeps each chain only where its first marker then stands in another item. The read-back reads
- *  through this same reading. Every line's pieces are read from that text and placed back in
- *  `text` (`withProbes`). */
+/** CommonMark absorbs bare marker lines into words or setext headings, so the box exposes their
+ *  empty items with blank-line probes. A probe that leaves its item can hide later markers:
+ *  removing that failed prefix must not invent another chain. Only accepted probes enter the
+ *  final source, whose parser supplies every block, quote and line piece. */
 function sourceReading(text: string): Reading {
   const kept = readings.get(text);
   if (kept !== undefined) return kept;
   const tree = fromMarkdown(text, BOX_READING).children;
   let lines = readLines(text);
-  const chainLines: {
-    readonly at: number;
-    readonly number: number;
-    readonly probe: Probe;
-    readonly quoteMarks: number;
-  }[] = [];
+  const chainLines: { readonly at: number; readonly number: number; readonly probe: Probe }[] = [];
   let number = 0;
   for (const line of lines.values()) {
     number++;
@@ -517,49 +596,87 @@ function sourceReading(text: string): Reading {
     while (quote >= 0 && (line.pieces[quote].kind !== "quote" || line.pieces[quote].end > at))
       quote--;
     const quotes = text.slice(line.start, line.pieces[quote]?.end ?? line.start);
-    const prefix = line.pieces.slice(0, quote + 1);
-    const quoteMarks = prefix.filter(({ kind }) => kind === "quote").length;
-    chainLines.push({ at, number, probe: { at: line.start, text: `${quotes}\n` }, quoteMarks });
+    chainLines.push({ at, number, probe: { at: line.start, text: `${quotes}\n` } });
   }
-  // One whole-text read judges every line. A line's judgement depends only on the chains above
-  // it, so a read settles each line above the first whose judgement it changes, and only the
-  // lines from there need another read. Every line starts held, as a chain that Tab writes stands
-  // under an item's words: where a chain line stands under words only once the chain line above it
-  // is a chain, a start from the raw reading would take one read per line. A held line is judged
-  // by what its own blank line leaves (`afterItemWords`), since that blank line ends the words it
-  // stood under. A line that changes to unheld is settled too. One that changes to held, because a
-  // read finds it under words without its blank line, is judged again with it: a line that its
-  // own blank line takes out of the item is no chain, and must hide no chain below it. A line that
-  // holds fewer quotes than stand around that item is such a line, as a lazy line is, so it is
-  // judged no chain at once (`leavesItem`), without a read of its own.
-  const held = chainLines.map(() => true);
+  // A speculative blank can take every candidate out of its item. Their negative judgements
+  // survive returning to the raw tree; otherwise dropping that blank would invent new chains.
+  // Once a settled chain survives, probing the remaining suffix together exposes independent
+  // chains without settling one per whole-text read.
+  const held = chainLines.map((chain) => underItemWords(tree, chain.number));
   let read: readonly Block[] = tree;
+  let allHeld: readonly Block[] | undefined;
   for (let settled = 0; ; ) {
     const probes = chainLines.filter((_, index) => held[index]).map(({ probe }) => probe);
-    read = probes.length === 0 ? tree : probedBlocks(text, probes);
+    if (probes.length === 0) {
+      read = tree;
+      break;
+    }
+    read = allHeld ?? probedBlocks(text, probes);
+    allHeld = undefined;
     let changed = -1;
     for (let index = settled; index < chainLines.length; index++) {
       const line = chainLines[index].number;
-      const now = held[index]
-        ? afterItemWords(read, line)
-        : underItemWords(read, line) && !leavesItem(read, line, chainLines[index].quoteMarks);
+      const now = held[index] ? afterItemWords(read, line) : underItemWords(read, line);
       if (now === held[index]) continue;
       held[index] = now;
       if (changed === -1) changed = index;
     }
     if (changed === -1) break;
-    settled = held[changed] ? changed : changed + 1;
+    settled = changed + 1;
+    if (settled === chainLines.length || !held.slice(0, settled).includes(true)) continue;
+    const trial = chainLines.filter((_, index) => index >= settled || held[index]);
+    const all = probedBlocks(
+      text,
+      trial.map(({ probe }) => probe)
+    );
+    let run = settled;
+    while (run < chainLines.length && afterItemWords(all, chainLines[run].number)) run++;
+    if (run === settled) continue;
+    held.fill(true, settled, run);
+    settled = run;
+    if (run === chainLines.length) allHeld = all;
   }
   const candidates = chainLines.filter((_, index) => held[index]);
   let blocks: readonly Block[] = tree;
   let chains: ReadonlySet<number> = new Set();
   if (candidates.length > 0) {
     const nested = nestedItems(read);
-    const accepted = candidates.filter(({ at }) => nested.has(at)).map(({ probe }) => probe);
+    let accepted = candidates.filter(({ at }) => nested.has(at));
     if (accepted.length > 0) {
-      chains = new Set(accepted.map(({ at }) => at));
-      blocks = accepted.length === candidates.length ? read : probedBlocks(text, accepted);
-      const { inserted, original, source } = withProbes(text, accepted);
+      const heldAt = new Set(candidates.map(({ at }) => at));
+      const contextual = chainLines.filter(
+        (chain) => heldAt.has(chain.at) || underItemWords(read, chain.number)
+      );
+      if (contextual.length > candidates.length) {
+        const trial = probedBlocks(
+          text,
+          contextual.map(({ probe }) => probe)
+        );
+        const trialNested = nestedItems(trial);
+        const rejected = new Set(
+          contextual.filter(({ at }) => !heldAt.has(at) && !trialNested.has(at)).map(({ at }) => at)
+        );
+        if (rejected.size > 0) {
+          // A failed prefix supplies only negative evidence. Its blank must not authorize a
+          // chain that the settled reading lacked, nor may removing it expose a new one.
+          const guards = contextual.filter(({ at }) => heldAt.has(at) || rejected.has(at));
+          const guarded =
+            guards.length === contextual.length
+              ? trial
+              : probedBlocks(
+                  text,
+                  guards.map(({ probe }) => probe)
+                );
+          const guardedNested = nestedItems(guarded);
+          accepted = accepted.filter(({ at }) => guardedNested.has(at));
+        }
+      }
+    }
+    if (accepted.length > 0) {
+      const probes = accepted.map(({ probe }) => probe);
+      chains = new Set(probes.map(({ at }) => at));
+      blocks = accepted.length === candidates.length ? read : probedBlocks(text, probes);
+      const { inserted, original, source } = withProbes(text, probes);
       lines = readLines(text, source, original, inserted);
     }
   }
@@ -1190,31 +1307,6 @@ function afterItemWords(tree: readonly Block[], line: number): boolean {
       return blocks[next].type === "list" || blocks[next].type === "code";
     }
     return afterItemWords(blocks, line);
-  }
-  return false;
-}
-
-/** Whether the line `line` of `nodes`, which `quotes` quotes stand around, goes on with the words
- *  of a list item (`continuedItem`) that more quotes stand around than the `quoteMarks` its own
- *  markers hold. The blank line of a chain there holds only the line's own quotes, so it would
- *  end that item, and the line would leave it, as a lazy line does: `afterItemWords` would find
- *  it under no item's words. */
-function leavesItem(
-  nodes: readonly Block[],
-  line: number,
-  quoteMarks: number,
-  quotes = 0
-): boolean {
-  for (const node of nodes) {
-    const span = node.position;
-    // Blocks side by side share no line: only the one that spans `line` can hold it.
-    if (span === undefined || span.start.line > line || span.end.line < line) continue;
-    if (node.type === "blockquote") return leavesItem(node.children, line, quoteMarks, quotes + 1);
-    if (node.type === "list") return leavesItem(node.children, line, quoteMarks, quotes);
-    if (node.type !== "listItem") return false;
-    return continuedItem([node], line, false)?.item === node
-      ? quotes > quoteMarks
-      : leavesItem(node.children, line, quoteMarks, quotes);
   }
   return false;
 }
