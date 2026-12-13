@@ -576,16 +576,6 @@ func (scan *blockScan) interruptsOpenBlock(parent *scanBlock) bool {
 	switch previous.kind {
 	case scanParagraph:
 		return opensContainers && !previous.table && scan.index-previous.lastLine <= 1
-	case scanCode:
-		if before := previous.previous; before != nil && (before.kind == scanList || before.kind == scanQuote && !previous.blankBefore) {
-			return false
-		}
-		for _, row := range scan.lines[previous.lastLine+1 : scan.index] {
-			if !blankText(row) && (opensContainers || strings.Trim(row, " \t>") != "") {
-				return false
-			}
-		}
-		return true
 	}
 	return false
 }

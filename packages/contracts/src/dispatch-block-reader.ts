@@ -584,12 +584,7 @@ function interruptsOpenBlock(scan: BlockScan, parent: ScanBlock): boolean {
   if (previous?.kind === "paragraph") {
     return opensContainers && !previous.table && scan.index - previous.lastLine <= 1;
   }
-  if (previous?.kind !== "code") return false;
-  if (previous.previous?.kind === "list") return false;
-  if (previous.previous?.kind === "quote" && !previous.blankBefore) return false;
-  return scan.lines
-    .slice(previous.lastLine + 1, scan.index)
-    .every((row) => /^[ \t]*$/.test(row) || (!opensContainers && /^[ \t>]*$/.test(row)));
+  return false;
 }
 
 /**

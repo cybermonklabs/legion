@@ -109,25 +109,6 @@ func interruptsOpenBlock(parent ast.Node, source []byte, start int, pc parser.Co
 		}
 		last := previous.Lines().At(previous.Lines().Len() - 1)
 		return bytes.Count(source[last.Start:start], []byte("\n")) <= 1
-	case *ast.CodeBlock:
-		if heldOpenBy(previous) != nil {
-			return false
-		}
-		if previous.Lines().Len() == 0 {
-			return false
-		}
-		last := previous.Lines().At(previous.Lines().Len() - 1)
-		between := source[last.Start:start]
-		between = between[bytes.IndexByte(between, '\n')+1:]
-		for _, line := range bytes.Split(bytes.TrimSuffix(between, []byte("\n")), []byte("\n")) {
-			if util.IsBlank(line) {
-				continue
-			}
-			if opensContainers || !markersOrWhitespace(line) {
-				return false
-			}
-		}
-		return true
 	}
 	return false
 }
