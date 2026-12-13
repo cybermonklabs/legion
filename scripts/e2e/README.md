@@ -165,8 +165,6 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ### [Part two](docs/approved-version-news.md#part-two)
 
-## [merger-queued-conflict.sh](docs/merger-queued-conflict.md)
-
 ## [dispatch-broker.sh](docs/dispatch-broker.md)
 
 ## [broker-boot-recovery.sh](docs/broker-boot-recovery.md)

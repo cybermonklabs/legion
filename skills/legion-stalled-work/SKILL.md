@@ -22,7 +22,7 @@ Each entry is advice that the architect weighs against the evidence. None is a l
 
 | Signal in the record | Advice |
 | --- | --- |
-| Several approved pull requests of one delivery wait for the merge queue. | Combine them, and send them through the queue in one trip. |
+| Several approved pull requests of one delivery wait for the merge queue. | For `cybermonklabs/legion` on `main`, make each head ready and let Dispatch's merge bot group it (INFRA-7964). Else combine them, and send them through the queue in one trip. |
 | A pull request stays open a long time, or goes through many review rounds. | It may be too big to review well. Split it into parts that each merge alone. |
 | Many pull requests of the tree are open at once. | Finish and merge some before starting more. |
 | So much work is in flight that the work conflicts with itself. | Lower the work in progress, and order the parts that touch the same files. |

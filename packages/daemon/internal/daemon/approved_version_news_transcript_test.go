@@ -137,8 +137,7 @@ func pickSessions(step, arm, runs string) (sessionsPick, error) {
 // pickArmAndRuns checks the arm of a pick and answers its count of runs, as the variables armEnv
 // and runsEnv give them (arm and runs): arm is "" for each step's or scenario's own arms, or head
 // or base, and runs is a whole number of 1 or more, or "" for otherwise runs. A value that names
-// none of these is refused, naming what it may be. pickSessions reads part two's pick with it, and
-// the merger-queued-conflict proof's pickQueued its own (merger_queued_conflict_live_test.go).
+// none of these is refused, naming what it may be.
 func pickArmAndRuns(armEnv, arm, runsEnv, runs string, otherwise int) (int, error) {
 	switch arm {
 	case "", sessionsHead, sessionsBase:
@@ -719,8 +718,7 @@ func TestApprovedVersionNewsCountsOnlyTheArchitectsPublishToTheHoldersRoleTopic(
 
 // A session's last reply is the text of the last assistant message that wrote any, its text parts
 // joined: an assistant message of tool calls alone, a thinking part, a prompt and a tool result
-// are no reply, and a session whose model wrote none has none. The merger-queued-conflict proof
-// reads it (merger_queued_conflict_live_test.go).
+// are no reply, and a session whose model wrote none has none.
 func TestApprovedVersionNewsTranscriptReadsTheLastReplyOfTheSessionsModel(t *testing.T) {
 	t.Parallel()
 	reply := func(parts ...map[string]any) map[string]any {
@@ -748,8 +746,7 @@ func TestApprovedVersionNewsTranscriptReadsTheLastReplyOfTheSessionsModel(t *tes
 
 // A turn the provider refused is an assistant message that ended with stopReason "error" and an
 // HTTP status of 429 or 500 and above, as Oh My Pi writes one; an error of another status, such as
-// a 400 the request itself caused, and a turn that ended normally are not counted. The
-// merger-queued-conflict proof reads the count (merger_queued_conflict_live_test.go, queuedAgain).
+// a 400 the request itself caused, and a turn that ended normally are not counted.
 func TestApprovedVersionNewsTranscriptCountsTheTurnsTheProviderRefused(t *testing.T) {
 	t.Parallel()
 	ended := func(reason string, status int) map[string]any {
@@ -776,10 +773,7 @@ func TestApprovedVersionNewsTranscriptCountsTheTurnsTheProviderRefused(t *testin
 // refused counts: an error of another status before it, and a refused turn after it, are not it.
 // Each tool call takes the timestamp of the entry of the assistant message that holds it, a call
 // through the tool's device and eval code as well, and a timestamp that does not parse gives its
-// call no time. A session with no refused turn has no first one. The merger-queued-conflict proof
-// reads both (merger_queued_conflict_live_test.go, queuedAgain): a run whose merger made an act the
-// check forbids before the first refused turn keeps its FAIL and is not made again, so a first
-// refusal read too late, or a call read too early, would hide that act.
+// call no time. A session with no refused turn has no first one.
 func TestApprovedVersionNewsTranscriptTimesTheFirstRefusedTurnAndEachCall(t *testing.T) {
 	t.Parallel()
 	stamped := func(stamp string, entry map[string]any) map[string]any {

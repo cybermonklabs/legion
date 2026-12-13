@@ -7,6 +7,10 @@
 - **`main` takes squash merges through GitHub's merge queue.**
   The pull request's title becomes the commit's subject.
 
+  For `main`, make the current head ready: its review approves that head, `ci-ok` and its required checks other than `merge-bot` pass, and issue acceptance and applicable before-merge checks pass.
+  Dispatch's merge bot groups, tests and enters ready pull requests; wait for GitHub to report the merge.
+  Do not enter, remove or re-enter a queue entry, or send `STACKED` or `READY` merge-train notices (INFRA-7964).
+
 - **A pull request labelled `priority` merges first.**
   The `priority-conflicts` check fails another pull request that would conflict with it: wait for it to merge.
   Then merge `main` only where `git merge-tree` of the head onto `main`'s tip shows the conflict.
