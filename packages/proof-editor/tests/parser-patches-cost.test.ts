@@ -489,6 +489,22 @@ test(
   measuredRowCeilingMs
 );
 
+test("@milkdown/transformer: a parse lists the schema's node and mark types once, not once for each node it matches", async () => {
+  const proof = await createHeadlessProof();
+  let listings = 0;
+  proof.schema.nodes = new Proxy(proof.schema.nodes, {
+    ownKeys(target) {
+      listings++;
+      return Reflect.ownKeys(target);
+    },
+  });
+  proof.parseMarkdown("a\n");
+  const before = listings;
+  const doc = proof.parseMarkdown("a\n\n".repeat(2000));
+  expect(doc.childCount).toBe(2000);
+  expect(listings - before).toBe(0);
+});
+
 test("micromark-core-commonmark: rejected thematic breaks skip tokenizer consumption", () => {
   const tokenize = thematicBreak.tokenize;
   let consumed = 0;
