@@ -113,3 +113,184 @@ func reviewedPriorityWithWholeRow() {
 	}
 }
 func unknownExecutableArgument() { q.Query(ctx, unavailableStatement()) }
+
+func reviewedStoredPriorityPageSendingGate() {
+	if priorityMembersSeen() && priorityMembersFilled() && priorityMembersFieldsFilled() && priorityMembersOrderFilled() {
+		q.QueryRow(ctx, inheritedConsumerIdentity(priorityPageTexts.stored.unpaged)+``)
+	}
+}
+func reviewedResolvedPriorityPageSendingGate() {
+	if priorityMembersSeen() && priorityMembersFilled() && priorityMembersFieldsFilled() && priorityMembersOrderFilled() {
+		q.QueryRow(ctx, inheritedConsumerIdentity(priorityPageTexts.resolved.unpaged)+``)
+	}
+}
+func priorityPageOutsideFastPath() {
+	if priorityMembersFilled() && priorityMembersFieldsFilled() && priorityMembersOrderFilled() {
+		q.QueryRow(ctx, priorityPageTexts.stored.unpaged)
+	}
+}
+func priorityPageBeforeMembershipFill() {
+	if priorityMembersSeen() && priorityMembersFieldsFilled() && priorityMembersOrderFilled() {
+		q.QueryRow(ctx, priorityPageTexts.resolved.unpaged)
+	}
+}
+func priorityPageBeforeFieldsFill() {
+	if priorityMembersSeen() && priorityMembersFilled() && priorityMembersOrderFilled() {
+		q.QueryRow(ctx, priorityPageTexts.stored.unpaged)
+	}
+}
+func priorityPageBeforeOrderFill() {
+	if priorityMembersSeen() && priorityMembersFilled() && priorityMembersFieldsFilled() {
+		q.QueryRow(ctx, priorityPageTexts.resolved.unpaged)
+	}
+}
+func unreviewedPriorityPageConsumer() {
+	if priorityMembersSeen() && priorityMembersFilled() && priorityMembersFieldsFilled() && priorityMembersOrderFilled() {
+		reused := inheritedConsumerIdentity(priorityPageTexts.stored.unpaged) + ``
+		q.QueryRow(ctx, reused)
+	}
+}
+func unreviewedPriorityPageBuilder() {
+	if priorityMembersSeen() && priorityMembersFilled() && priorityMembersFieldsFilled() && priorityMembersOrderFilled() {
+		q.QueryRow(ctx, priorityPageAllQuery(listingStored))
+	}
+}
+func reviewedPriorityPageWithAnotherCopy() {
+	if priorityMembersSeen() && priorityMembersFilled() && priorityMembersFieldsFilled() && priorityMembersOrderFilled() {
+		q.QueryRow(ctx, priorityPageTexts.stored.unpaged+`
+			union all select rule_projects from priority_members`)
+	}
+}
+func reviewedPriorityPageWithWholeRow() {
+	if priorityMembersSeen() && priorityMembersFilled() && priorityMembersFieldsFilled() && priorityMembersOrderFilled() {
+		q.QueryRow(ctx, priorityPageTexts.resolved.unpaged+`
+			union all select to_jsonb(m) from priority_members m`)
+	}
+}
+
+var reviewedPageTexts = priorityPageSources{stored: priorityPageShapesOf(listingStored), resolved: priorityPageShapesOf(listingResolved)}
+
+func reviewedPageShapesOf(source issueListingSource) priorityPageShapes {
+	return priorityPageShapes{
+		unpaged:  priorityPageQuery(source, priorityPageAll),
+		atOffset: priorityPageQuery(source, priorityPageAtOffset),
+		after:    priorityPageQuery(source, priorityPageAfter),
+	}
+}
+func reviewedPageAllBranch(source issueListingSource, from priorityPageFrom) {
+	if from == priorityPageAll {
+		return priorityPageAllQuery(source)
+	}
+}
+func reviewedPageSourcesOf(sources priorityPageSources, source issueListingSource) priorityPageShapes {
+	if source == listingResolved {
+		return sources.resolved
+	}
+	return sources.stored
+}
+func reviewedPageStatement(source issueListingSource, priority string, open bool, page *issuePage) (string, []any) {
+	texts := priorityPageTexts.of(source)
+	if page == nil {
+		return texts.unpaged, []any{priority, open}
+	}
+	arguments := []any{priority, open, page.limit}
+	if after := page.after; after != nil {
+		return texts.after, append(arguments, after.Status, after.Rank, after.CreatedAt, after.Key)
+	}
+	return texts.atOffset, append(arguments, page.offset)
+}
+func reviewedPageSend() {
+	text, arguments := priorityPageStatement(source, priority, open, page)
+	issues, total, more, err := s.scanPriorityPage(r.Context(), text, arguments, page)
+}
+func reviewedPageForward() {
+	issues, total, more, ok := s.readPriorityPage(w, r, source, priority, open, page)
+}
+func reviewedPageGate() {
+	if source, served := s.priorityPageSource(r.Context()); served {
+		s.listPriorityPage(w, r, source, priority, open, page)
+	}
+}
+func priorityPageWrongSourceGate() {
+	if source, served := s.listingSource(r.Context(), true); served {
+		s.listPriorityPage(w, r, source, priority, open, page)
+	}
+}
+func priorityPageReusedSource() {
+	if source, served := s.priorityPageSource(r.Context()); served {
+		source = listingStored
+		s.listPriorityPage(w, r, source, priority, open, page)
+	}
+}
+func priorityPageNewSender() {
+	text, arguments := priorityPageStatement(source, priority, open, page)
+	q.Query(r.Context(), text, arguments...)
+}
+func reviewedPageCutGate() {
+	_, atCut := asof.CutFrom(r.Context())
+	if priority, onePriority := priorityPageRequest(query, advances, noAdvances, anyAdvances); !atCut && onePriority {
+		s.listPriorityPage(w, r, source, priority, open, page)
+	}
+}
+func priorityPageAtACut() {
+	_, atCut := asof.CutFrom(r.Context())
+	if priority, onePriority := priorityPageRequest(query, advances, noAdvances, anyAdvances); onePriority {
+		s.listPriorityPage(w, r, source, priority, open, page)
+	}
+}
+func priorityPageAdditionalSender() {
+	if priorityMembersSeen() && priorityMembersFilled() && priorityMembersFieldsFilled() && priorityMembersOrderFilled() {
+		q.QueryRow(ctx, priorityPageTexts.stored.unpaged)
+		q.QueryRow(ctx, inheritedConsumerIdentity(priorityPageTexts.stored.unpaged)+``)
+	}
+}
+
+func reviewedListingChooseV1() {
+	var listQuery string
+	switch {
+	case atCut && inSQL:
+		listQuery = listIssuesPageQueryAtCut
+	case atCut:
+		listQuery = listIssuesQueryAtCut
+	default:
+		source := s.listingSource(r.Context(), len(advances) > 0 || noAdvances || anyAdvances)
+		listQuery = listingTextsV1.selectTextFor(r.Context(), pinned, inSQL, source)
+	}
+}
+func reviewedListingChooseV2() {
+	source := s.listingSource(r.Context(), len(advances) > 0 || noAdvances || anyAdvances)
+	listQuery := listingTextsV2.selectTextFor(r.Context(), filters.Pinned, inSQL, source)
+}
+func reviewedListingPick(shapes listingShapes, pinned, paged bool) string {
+	switch {
+	case pinned && paged:
+		return shapes.pinnedPaged
+	case pinned:
+		return shapes.pinned
+	case paged:
+		return shapes.paged
+	}
+	return shapes.unpaged
+}
+func reviewedListingSelect(texts listingTexts, pinned, paged bool, source issueListingSource) string {
+	switch source {
+	case listingStored:
+		return texts.stored.pick(pinned, paged)
+	case listingResolved:
+		return texts.resolved.pick(pinned, paged)
+	}
+	return texts.walk.pick(pinned, paged)
+}
+func reviewedListingSelectFor(texts listingTexts, ctx context.Context, pinned, paged bool, source issueListingSource) string {
+	if viewer, ok := store.ViewerFrom(ctx); source == listingWalk && ok && !viewer.ReadsEveryRow() {
+		return texts.keyedWalk.pick(pinned, paged)
+	}
+	return texts.selectText(pinned, paged, source)
+}
+
+func priorityAdditionalSender() {
+	if priorityMembersSeen() && priorityMembersFilled() && priorityMembersFieldsFilled() {
+		q.QueryRow(ctx, priorityReadQuery)
+		q.QueryRow(ctx, inheritedConsumerIdentity(priorityReadQuery)+``)
+	}
+}

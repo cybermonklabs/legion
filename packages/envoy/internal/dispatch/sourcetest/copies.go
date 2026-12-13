@@ -24,11 +24,20 @@ type rowValue struct {
 	member bool
 	fields map[string]rowValue
 }
+
+// InheritedRead identifies one base-table read inside an already verified consumer and gate.
+// Query paths distinguish a CTE or FROM subquery from another use of the same relation alias.
+type InheritedRead struct {
+	Scope, Relation, Clause string
+}
+
 type copyReader struct {
 	class     map[string]bool
 	columns   map[string]map[string]bool
 	problems  []string
-	inherited bool
+	inherited map[InheritedRead]bool
+	path      string
+	clause    string
 }
 type rowScope map[string]rowValue
 
@@ -47,9 +56,18 @@ func containsWholeRow(v rowValue) bool {
 	return false
 }
 
-func (r *copyReader) field(v rowValue, name string) rowValue {
-	if CopyColumns[name] || (name == "inherited" && !r.inherited && v.member) {
+func (r *copyReader) field(v rowValue, name, relation string) rowValue {
+	if CopyColumns[name] {
 		r.problems = append(r.problems, "reads "+name)
+		return rowValue{}
+	}
+	if name == "inherited" && v.member {
+		site := InheritedRead{Scope: r.path, Relation: relation, Clause: r.clause}
+		if !r.inherited[site] {
+			r.problems = append(r.problems, "reads inherited outside reviewed site "+r.path+" "+r.clause)
+		} else {
+			r.inherited[site] = false
+		}
 		return rowValue{}
 	}
 	if v.fields != nil {
@@ -97,7 +115,7 @@ func (r *copyReader) expression(n *pg.Node, scope rowScope, ctes rowScope) rowVa
 			return scope[localRows]
 		}
 		if len(names) > 1 {
-			return r.field(scope[names[len(names)-2]], last)
+			return r.field(scope[names[len(names)-2]], last, names[len(names)-2])
 		}
 		column := false
 		for _, relation := range scope {
@@ -114,7 +132,7 @@ func (r *copyReader) expression(n *pg.Node, scope rowScope, ctes rowScope) rowVa
 		// row, priority_members row, named fields) so a JSON key read from it is still checked.
 		v := rowValue{}
 		for _, a := range scope {
-			f := r.field(a, last)
+			f := r.field(a, last, "")
 			v.whole = v.whole || f.whole
 			v.member = v.member || f.member
 			for name, field := range f.fields {
@@ -134,7 +152,7 @@ func (r *copyReader) expression(n *pg.Node, scope rowScope, ctes rowScope) rowVa
 		left := r.expression(e.GetLexpr(), scope, ctes)
 		if (op == "->" || op == "->>") && containsWholeRow(left) {
 			if constant := e.GetRexpr().GetAConst(); constant != nil && constant.GetSval() != nil {
-				return r.field(left, constant.GetSval().GetSval())
+				return r.field(left, constant.GetSval().GetSval(), "")
 			}
 		}
 		right := r.expression(e.GetRexpr(), scope, ctes)
@@ -171,21 +189,21 @@ func (r *copyReader) expression(n *pg.Node, scope rowScope, ctes rowScope) rowVa
 		v := r.expression(a.GetArg(), scope, ctes)
 		for _, field := range a.GetIndirection() {
 			if field.GetString_() != nil {
-				v = r.field(v, field.GetString_().GetSval())
+				v = r.field(v, field.GetString_().GetSval(), "")
 			} else {
 				r.sink(v, "unreadable field extraction")
 			}
 		}
 		return v
 	case n.GetSubLink() != nil:
-		v := r.query(n.GetSubLink().GetSubselect(), scope, ctes)
+		v := r.query(n.GetSubLink().GetSubselect(), scope, ctes, r.path+"/sublink")
 		out := rowValue{whole: v.whole}
 		for _, f := range v.fields {
 			out.whole = out.whole || containsWholeRow(f)
 		}
 		return out
 	case n.GetSelectStmt() != nil:
-		return r.query(n, scope, ctes)
+		return r.query(n, scope, ctes, r.path+"/select")
 	case n.GetRowExpr() != nil:
 		v := rowValue{fields: map[string]rowValue{}}
 		for index, arg := range n.GetRowExpr().GetArgs() {
@@ -204,6 +222,13 @@ func (r *copyReader) expression(n *pg.Node, scope rowScope, ctes rowScope) rowVa
 		return v
 	}
 	return r.expressionFields(n.ProtoReflect(), scope, ctes, "")
+}
+
+func (r *copyReader) inClause(n *pg.Node, scope, ctes rowScope, clause string) rowValue {
+	before := r.clause
+	r.clause = clause
+	defer func() { r.clause = before }()
+	return r.expression(n, scope, ctes)
 }
 
 func (r *copyReader) expressionFields(message protoreflect.Message, scope, ctes rowScope, skip protoreflect.Name) rowValue {
@@ -283,7 +308,7 @@ func (r *copyReader) relation(n *pg.Node, scope, ctes rowScope) {
 		scope[localRows] = local
 	case n.GetRangeSubselect() != nil:
 		s := n.GetRangeSubselect()
-		v := r.query(s.GetSubquery(), scope, ctes)
+		v := r.query(s.GetSubquery(), scope, ctes, r.path+"/from:"+s.GetAlias().GetAliasname())
 		scope[s.GetAlias().GetAliasname()] = v
 		local := scope[localRows]
 		local.whole = local.whole || v.whole
@@ -313,10 +338,13 @@ func copyScope(in rowScope) rowScope {
 	}
 	return out
 }
-func (r *copyReader) query(n *pg.Node, outer, known rowScope) rowValue {
+func (r *copyReader) query(n *pg.Node, outer, known rowScope, path string) rowValue {
 	if n == nil {
 		return rowValue{}
 	}
+	beforePath, beforeClause := r.path, r.clause
+	r.path, r.clause = path, ""
+	defer func() { r.path, r.clause = beforePath, beforeClause }()
 	scope, ctes := copyScope(outer), copyScope(known)
 	scope[localRows] = rowValue{}
 	var with *pg.WithClause
@@ -344,7 +372,7 @@ func (r *copyReader) query(n *pg.Node, outer, known rowScope) rowValue {
 	if with != nil {
 		for _, item := range with.GetCtes() {
 			c := item.GetCommonTableExpr()
-			v := r.query(c.GetCtequery(), scope, ctes)
+			v := r.query(c.GetCtequery(), scope, ctes, r.path+"/cte:"+c.GetCtename())
 			if len(c.GetAliascolnames()) > 0 {
 				renamed := map[string]rowValue{} // aliases are applied in select-list order below
 				if q := c.GetCtequery().GetSelectStmt(); q != nil {
@@ -375,16 +403,18 @@ func (r *copyReader) query(n *pg.Node, outer, known rowScope) rowValue {
 		scope[localRows] = scope[name]
 	}
 	out := rowValue{fields: map[string]rowValue{}}
-	project := func(list []*pg.Node) {
+	project := func(list []*pg.Node, clause string) {
 		for _, item := range list {
 			t := item.GetResTarget()
-			v := r.expression(t.GetVal(), scope, ctes)
 			name := t.GetName()
-			if cr := t.GetVal().GetColumnRef(); cr != nil {
+			if cr := t.GetVal().GetColumnRef(); cr != nil && name == "" {
 				names := columnNames(cr)
-				if len(names) > 0 && name == "" {
+				if len(names) > 0 {
 					name = names[len(names)-1]
 				}
+			}
+			v := r.inClause(t.GetVal(), scope, ctes, clause+":"+name)
+			if t.GetVal().GetColumnRef() != nil {
 				if name == "*" {
 					out.whole = out.whole || v.whole
 					out.member = out.member || v.member
@@ -403,8 +433,8 @@ func (r *copyReader) query(n *pg.Node, outer, known rowScope) rowValue {
 			r.relation(from, scope, ctes)
 		}
 		if q.GetLarg() != nil {
-			a := r.query(&pg.Node{Node: &pg.Node_SelectStmt{SelectStmt: q.GetLarg()}}, scope, ctes)
-			b := r.query(&pg.Node{Node: &pg.Node_SelectStmt{SelectStmt: q.GetRarg()}}, scope, ctes)
+			a := r.query(&pg.Node{Node: &pg.Node_SelectStmt{SelectStmt: q.GetLarg()}}, scope, ctes, r.path+"/left")
+			b := r.query(&pg.Node{Node: &pg.Node_SelectStmt{SelectStmt: q.GetRarg()}}, scope, ctes, r.path+"/right")
 			a.whole = a.whole || b.whole
 			for k, v := range b.fields {
 				if v.whole {
@@ -413,8 +443,8 @@ func (r *copyReader) query(n *pg.Node, outer, known rowScope) rowValue {
 			}
 			return a
 		}
-		project(q.GetTargetList())
-		r.sink(r.expression(q.GetWhereClause(), scope, ctes), "predicate")
+		project(q.GetTargetList(), "select")
+		r.sink(r.inClause(q.GetWhereClause(), scope, ctes, "where"), "predicate")
 		r.sink(r.expression(q.GetHavingClause(), scope, ctes), "having")
 		for _, order := range q.GetSortClause() {
 			r.sink(r.expression(order, scope, ctes), "order")
@@ -455,7 +485,7 @@ func (r *copyReader) query(n *pg.Node, outer, known rowScope) rowValue {
 					r.sink(r.expression(target.GetResTarget().GetVal(), scope, ctes), "conflict assignment")
 				}
 			}
-			v := r.query(i.GetSelectStmt(), scope, ctes)
+			v := r.query(i.GetSelectStmt(), scope, ctes, r.path+"/insert")
 			r.sink(v, "insert input")
 			for _, a := range v.fields {
 				r.sink(a, "insert input")
@@ -468,19 +498,25 @@ func (r *copyReader) query(n *pg.Node, outer, known rowScope) rowValue {
 			}
 			scope[localRows] = scope[name]
 		}
-		project(outputs)
+		project(outputs, "returning")
 	}
 	return out
 }
 
 // CopyReads fails a copy-column reference, not an output alias, and follows whole rows to
 // every sink. The outer list may extract named base fields from an inner whole-row value.
-func CopyReads(sql string, class map[string]bool, columns map[string]map[string]bool, allowInherited bool) ([]string, error) {
+func CopyReads(sql string, class map[string]bool, columns map[string]map[string]bool, inherited []InheritedRead) ([]string, error) {
 	tree, err := ParseSQL(sql)
 	if err != nil {
 		return nil, err
 	}
-	r := copyReader{class: class, columns: columns, inherited: allowInherited}
+	r := copyReader{class: class, columns: columns, inherited: map[InheritedRead]bool{}}
+	for _, site := range inherited {
+		if _, duplicate := r.inherited[site]; duplicate {
+			return nil, fmt.Errorf("duplicate reviewed inherited read %+v", site)
+		}
+		r.inherited[site] = true
+	}
 	WalkSQL(tree.ProtoReflect(), func(message protoreflect.Message) {
 		if column, ok := message.Interface().(*pg.ColumnRef); ok {
 			fields := columnNames(column)
@@ -490,10 +526,15 @@ func CopyReads(sql string, class map[string]bool, columns map[string]map[string]
 		}
 	})
 	for _, stmt := range tree.GetStmts() {
-		v := r.query(stmt.GetStmt(), rowScope{}, rowScope{})
+		v := r.query(stmt.GetStmt(), rowScope{}, rowScope{}, "$")
 		r.sink(v, "output or RETURNING")
 		for _, a := range v.fields {
 			r.sink(a, "output or RETURNING")
+		}
+	}
+	for site, unused := range r.inherited {
+		if unused {
+			r.problems = append(r.problems, "reviewed inherited read absent from "+site.Scope+" "+site.Clause)
 		}
 	}
 	return r.problems, nil

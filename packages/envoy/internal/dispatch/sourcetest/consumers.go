@@ -116,6 +116,40 @@ func (e *sqlStringEvaluator) expressionList(expressions []ast.Expr, pkg string, 
 	return rows
 }
 
+func packageSQLField(expression *ast.SelectorExpr, pkg string, values map[string]sqlFlowValue, info *types.Info) string {
+	var fields []string
+	var root ast.Expr = expression
+	for {
+		field, ok := root.(*ast.SelectorExpr)
+		if !ok {
+			break
+		}
+		if info != nil {
+			selection := info.Selections[field]
+			if selection == nil || selection.Kind() != types.FieldVal {
+				return ""
+			}
+		}
+		fields = append(fields, field.Sel.Name)
+		root = ast.Unparen(field.X)
+	}
+	name, ok := root.(*ast.Ident)
+	if !ok {
+		return ""
+	}
+	if _, local := values[name.Name]; local {
+		return ""
+	}
+	if info != nil {
+		variable, ok := info.ObjectOf(name).(*types.Var)
+		if !ok || variable.Pkg() == nil || variable.Pkg().Name() != pkg || variable.Parent() != variable.Pkg().Scope() {
+			return ""
+		}
+	}
+	slices.Reverse(fields)
+	return pkg + "." + name.Name + "." + strings.Join(fields, ".")
+}
+
 func (e *sqlStringEvaluator) evaluate(expression ast.Expr, pkg string, values map[string]sqlFlowValue) sqlFlowValue {
 	expression = ast.Unparen(expression)
 	if identifier, ok := expression.(*ast.Ident); ok {
@@ -185,6 +219,12 @@ func (e *sqlStringEvaluator) evaluate(expression ast.Expr, pkg string, values ma
 			if value, found := receiver.fields[node.Sel.Name]; found {
 				value.err = errors.Join(receiver.err, value.err)
 				return value
+			}
+		}
+		// Only an explicitly supplied, producer-proved field gets a consumer identity.
+		if key := packageSQLField(node, pkg, values, e.info); key != "" {
+			if text, known := e.constants[key]; known {
+				return sqlFlowValue{text: text, consumer: key, known: true}
 			}
 		}
 		if qualifier, ok := node.X.(*ast.Ident); ok {
@@ -1245,7 +1285,7 @@ func sqlFlow(
 							}
 							dispatches = append(dispatches, SQLDispatch{
 								SQLCandidate: SQLCandidate{
-									SQL:  SQLWhitespace.ReplaceAllString(strings.ToLower(value.text), " "),
+									SQL:  value.text,
 									Err:  value.err,
 									Call: call,
 									Arg:  arg,
@@ -1299,7 +1339,7 @@ func sqlFlow(
 				}
 				dispatches = append(dispatches, SQLDispatch{
 					SQLCandidate: SQLCandidate{
-						SQL: normalized,
+						SQL: value.text,
 						Err: value.err,
 						Arg: expression,
 					},

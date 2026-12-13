@@ -46,7 +46,7 @@ func composed() { query("with fragment as (" + scoped("select issue_key, inherit
 			if candidate.Err != nil {
 				t.Fatalf("%s: %v", fn.Name, candidate.Err)
 			}
-			problems, err := CopyReads(candidate.SQL, map[string]bool{"priority_members": true}, nil, false)
+			problems, err := CopyReads(candidate.SQL, map[string]bool{"priority_members": true}, nil, nil)
 			if err != nil {
 				t.Fatalf("%s: %v: %s", fn.Name, err, candidate.SQL)
 			}
@@ -112,7 +112,7 @@ func read() { transaction(func() { query("select to_jsonb(m) from priority_membe
 	if len(candidates) != 1 || candidates[0].Err != nil {
 		t.Fatalf("closure candidates = %+v", candidates)
 	}
-	problems, err := CopyReads(candidates[0].SQL, map[string]bool{"priority_members": true}, nil, false)
+	problems, err := CopyReads(candidates[0].SQL, map[string]bool{"priority_members": true}, nil, nil)
 	if err != nil || len(problems) == 0 {
 		t.Fatalf("closure whole-row read = %v, %v", problems, err)
 	}
@@ -134,7 +134,7 @@ func keyed() { _ = specification{SQL: selected("inherited")} }
 		if len(candidates) != 1 || candidates[0].Err != nil {
 			t.Fatalf("%s candidates = %+v", fn.Name, candidates)
 		}
-		problems, err := CopyReads(candidates[0].SQL, map[string]bool{"priority_members": true}, nil, false)
+		problems, err := CopyReads(candidates[0].SQL, map[string]bool{"priority_members": true}, nil, nil)
 		if err != nil || len(problems) == 0 {
 			t.Errorf("%s inherited read = %v, %v", fn.Name, problems, err)
 		}
@@ -194,7 +194,7 @@ func nested() { q.QueryRow(nil, "select issue_key from priority_members where is
 			if candidate.Err != nil {
 				t.Fatalf("%s: %v", fn.Name, candidate.Err)
 			}
-			problems, err := CopyReads(candidate.SQL, map[string]bool{"priority_members": true}, nil, false)
+			problems, err := CopyReads(candidate.SQL, map[string]bool{"priority_members": true}, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -223,7 +223,7 @@ func read() { query(selected("a' rule_project")) }
 	if want := "select issue_key from priority_members where issue_key = 'a'' rule_project'"; candidates[0].SQL != want {
 		t.Errorf("formatted SQL = %q, want %q", candidates[0].SQL, want)
 	}
-	problems, err := CopyReads(candidates[0].SQL, map[string]bool{"priority_members": true}, nil, false)
+	problems, err := CopyReads(candidates[0].SQL, map[string]bool{"priority_members": true}, nil, nil)
 	if err != nil || len(problems) != 0 {
 		t.Errorf("quoted data copy reads = %v, %v", problems, err)
 	}
@@ -343,7 +343,7 @@ func read() { query(selected("inherited")) }
 	if len(candidates) != 1 || candidates[0].Err != nil {
 		t.Fatalf("locally assembled candidates = %+v", candidates)
 	}
-	problems, err := CopyReads(candidates[0].SQL, map[string]bool{"priority_members": true}, nil, false)
+	problems, err := CopyReads(candidates[0].SQL, map[string]bool{"priority_members": true}, nil, nil)
 	if err != nil || len(problems) == 0 {
 		t.Errorf("locally assembled inherited read = %v, %v", problems, err)
 	}
@@ -365,7 +365,7 @@ func read() { q.QueryRow(ctx, transitive) }
 	if err != nil {
 		t.Fatal(err)
 	}
-	problems, err := CopyReads(constants["reader.complete"], map[string]bool{"priority_members": true}, nil, false)
+	problems, err := CopyReads(constants["reader.complete"], map[string]bool{"priority_members": true}, nil, nil)
 	if err != nil || len(problems) == 0 {
 		t.Fatalf("complete assembled constant = %v, %v", problems, err)
 	}
@@ -449,7 +449,7 @@ func splice(where string) { q.QueryRow(nil, "select issue_key from priority_memb
 				if candidate.Err != nil {
 					t.Fatalf("callerClean: %v", candidate.Err)
 				}
-				problems, err := CopyReads(candidate.SQL, map[string]bool{"priority_members": true}, nil, false)
+				problems, err := CopyReads(candidate.SQL, map[string]bool{"priority_members": true}, nil, nil)
 				if err != nil || len(problems) != 0 {
 					t.Errorf("callerClean copy reads = %v, %v", problems, err)
 				}
@@ -458,7 +458,7 @@ func splice(where string) { q.QueryRow(nil, "select issue_key from priority_memb
 			if len(candidates) != 1 || candidates[0].Err != nil {
 				t.Fatalf("%s candidates = %+v", fn.Name, candidates)
 			}
-			problems, err := CopyReads(candidates[0].SQL, map[string]bool{"priority_members": true}, nil, false)
+			problems, err := CopyReads(candidates[0].SQL, map[string]bool{"priority_members": true}, nil, nil)
 			if err != nil || len(problems) == 0 {
 				t.Errorf("%s missed inherited read: %v, %v", fn.Name, problems, err)
 			}
@@ -616,7 +616,7 @@ func shadowed(sql string) {
 				rejected++
 				continue
 			}
-			problems, err := CopyReads(candidate.SQL, map[string]bool{"priority_members": true}, nil, false)
+			problems, err := CopyReads(candidate.SQL, map[string]bool{"priority_members": true}, nil, nil)
 			if err != nil {
 				t.Fatalf("%s: %v: %s", fn.Name, err, candidate.SQL)
 			}
@@ -692,7 +692,7 @@ func alternatives(scope mode) { q.QueryRow(nil, selected(scope)) }
 			if candidate.Err != nil {
 				t.Fatalf("%s: %v", fn.Name, candidate.Err)
 			}
-			problems, err := CopyReads(candidate.SQL, map[string]bool{"priority_members": true}, nil, false)
+			problems, err := CopyReads(candidate.SQL, map[string]bool{"priority_members": true}, nil, nil)
 			if err != nil {
 				t.Fatalf("%s: %v: %s", fn.Name, err, candidate.SQL)
 			}
@@ -934,7 +934,7 @@ func loop(raw string, values []string) {
 				continue
 			}
 			seen[strings.TrimSpace(candidate.SQL)] = true
-			problems, err := CopyReads(candidate.SQL, map[string]bool{"priority_members": true}, nil, false)
+			problems, err := CopyReads(candidate.SQL, map[string]bool{"priority_members": true}, nil, nil)
 			if err != nil {
 				t.Errorf("%s copy reads = %v, %v: %s", fn.Name, problems, err, candidate.SQL)
 			}
@@ -976,8 +976,77 @@ func loop(raw string, values []string) {
 	if len(candidates) != 1 || candidates[0].Err != nil {
 		t.Fatalf("changed typed method must be interpreted from its body: %+v", candidates)
 	}
-	problems, err := CopyReads(candidates[0].SQL, map[string]bool{"priority_members": true}, nil, false)
+	problems, err := CopyReads(candidates[0].SQL, map[string]bool{"priority_members": true}, nil, nil)
 	if err != nil || len(problems) == 0 {
 		t.Errorf("changed typed param body hid its inherited read: %v, %v: %s", problems, err, candidates[0].SQL)
+	}
+}
+
+func TestSQLDispatchesKeepExactPackageRecordFieldConsumers(t *testing.T) {
+	t.Parallel()
+	sources := requestFixtureSources(t, map[string]string{
+		"reader/queries.go": `package reader
+type row interface { Scan(...any) }
+type queryer interface { QueryRow(ctx any, sql string, args ...any) row }
+var q queryer
+type shapes struct { unpaged, missing string }
+type texts struct { stored, resolved shapes }
+var pageTexts texts
+var reusedTexts texts
+func identity(sql string) string { return sql }
+func stored() { q.QueryRow(nil, identity(pageTexts.stored.unpaged) + "") }
+func resolved() { q.QueryRow(nil, pageTexts.resolved.unpaged) }
+func reused() { q.QueryRow(nil, reusedTexts.stored.unpaged) }
+func shadowed(pageTexts texts) { q.QueryRow(nil, pageTexts.stored.unpaged) }
+func unknown() { q.QueryRow(nil, pageTexts.stored.missing) }
+func alias() { held := pageTexts; q.QueryRow(nil, held.stored.unpaged) }
+`,
+	})
+	info := &types.Info{
+		Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{},
+		Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{},
+	}
+	if _, err := (&types.Config{}).Check("reader", sources[0].Positions, []*ast.File{sources[0].File}, info); err != nil {
+		t.Fatal(err)
+	}
+	const sql = "SELECT m.inherited\n  FROM priority_members m"
+	constants := map[string]string{
+		"reader.pageTexts.stored.unpaged":   sql,
+		"reader.pageTexts.resolved.unpaged": sql,
+		"reader.reusedTexts.stored.unpaged": sql,
+	}
+	builders := StringBuilders(sources)
+	for _, declared := range sources[0].File.Decls {
+		fn, ok := declared.(*ast.FuncDecl)
+		if !ok || fn.Name.Name == "identity" {
+			continue
+		}
+		dispatches := SQLDispatches(fn.Body, "reader", constants, builders, nil, info)
+		if len(dispatches) != 1 {
+			t.Fatalf("%s dispatches = %+v, want one executable argument", fn.Name, dispatches)
+		}
+		want := ""
+		switch fn.Name.Name {
+		case "stored":
+			want = "reader.pageTexts.stored.unpaged"
+		case "resolved":
+			want = "reader.pageTexts.resolved.unpaged"
+		case "reused":
+			want = "reader.reusedTexts.stored.unpaged"
+		}
+		got := dispatches[0]
+		if want == "" {
+			if got.Err == nil {
+				t.Errorf("%s resolved an unproved record as %+v", fn.Name, got)
+			}
+		} else if got.Err != nil || got.Consumer != want || got.SQL != sql {
+			t.Errorf("%s dispatch = %+v, want exact consumer %s", fn.Name, got, want)
+		}
+		if want != "" {
+			candidates := SQLCandidatesWithFlow(fn.Body, "reader", constants, builders, info, nil, "")
+			if len(candidates) != 1 || candidates[0].Err != nil || candidates[0].SQL != sql {
+				t.Errorf("%s raw SQL candidate changed: %+v", fn.Name, candidates)
+			}
+		}
 	}
 }

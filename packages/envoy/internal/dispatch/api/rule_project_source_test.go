@@ -823,10 +823,18 @@ var inheritedConsumerReviews = map[string]inheritedConsumerReview{
 		gate:   "readPriorities: priorityMembersSeen && priorityMembersFilled && priorityMembersFieldsFilled",
 		reason: "the summary stored-field consumer is sent only after both fills to a reader of every member row",
 	},
+	"api.priorityPageTexts.stored.unpaged": {
+		gate:   "readPriorityPage: priorityPageSource -> listingSource(ctx, true), membership, fields and order fills",
+		reason: "the stored unpaged record field is sent only to a reader of every member row after all three fills",
+	},
+	"api.priorityPageTexts.resolved.unpaged": {
+		gate:   "readPriorityPage: priorityPageSource -> listingSource(ctx, true), membership, fields and order fills",
+		reason: "the resolved unpaged record field is sent only to a reader of every member row after all three fills",
+	},
 }
 
 type inheritedSendingGate struct {
-	fast, members, projects, fields, summary bool
+	fast, members, projects, fields, order, summary bool
 }
 
 func (gate inheritedSendingGate) inputs(typed bool) map[string]bool {
@@ -840,30 +848,78 @@ func (gate inheritedSendingGate) inputs(typed bool) map[string]bool {
 		method + "priorityMembersFilled":        gate.members,
 		method + "priorityMemberProjectsFilled": gate.projects,
 		method + "priorityMembersFieldsFilled":  gate.fields,
+		method + "priorityMembersOrderFilled":   gate.order,
 	}
 }
 
-func inheritedConsumerPermission(function string, dispatch sourcetest.SQLDispatch, gate inheritedSendingGate) (bool, []string) {
-	if dispatch.Consumer != "api.priorityReadQuery" && dispatch.Consumer != "api.prioritySummaryQuery" {
+func inheritedConsumerPermission(function string, dispatch sourcetest.SQLDispatch, gate inheritedSendingGate, reviewedSend *ast.CallExpr) (bool, []string) {
+	sender := "readPriorities"
+	page := false
+	switch dispatch.Consumer {
+	case "api.priorityReadQuery", "api.prioritySummaryQuery":
+	case "api.priorityPageTexts.stored.unpaged", "api.priorityPageTexts.resolved.unpaged":
+		sender, page = "readPriorityPage", true
+	default:
 		return false, nil
 	}
 	var problems []string
-	if function != "readPriorities" {
+	if function != sender {
 		problems = append(problems, "unreviewed consumer "+function+" reuses "+dispatch.Consumer)
 	}
-	if !gate.fast || !gate.members || !gate.fields {
+	if reviewedSend == nil || dispatch.Call != reviewedSend {
+		problems = append(problems, "unreviewed sending site reuses "+dispatch.Consumer)
+	}
+	if !gate.fast || !gate.members || !gate.fields || page && !gate.order {
 		problems = append(problems, dispatch.Consumer+" is sent outside its reviewed fast-path sending gate")
 	}
 	return len(problems) == 0, problems
 }
 
+func inheritedConsumerReads(consumer string) []sourcetest.InheritedRead {
+	switch consumer {
+	case "api.issueAdvancesTermsStored":
+		return []sourcetest.InheritedRead{{Scope: "$/cte:advances_held", Relation: "m", Clause: "select:inherited"}}
+	case "api.issueAdvancesFilterTermsStored":
+		return []sourcetest.InheritedRead{{Scope: "$/cte:advances_originating", Relation: "m", Clause: "where"}}
+	case "api.priorityReadQuery", "api.prioritySummaryQuery":
+		return []sourcetest.InheritedRead{{Scope: "$/cte:members", Relation: "m", Clause: "select:inherited"}}
+	case "api.priorityPageTexts.stored.unpaged", "api.priorityPageTexts.resolved.unpaged":
+		return []sourcetest.InheritedRead{
+			{Scope: "$/cte:priority_page/from:p", Relation: "m", Clause: "select:inherited"},
+			{Scope: "$/from:n/from:other_adv", Relation: "m", Clause: "select:inherited"},
+		}
+	}
+	return nil
+}
+
 type requestCopyCandidate struct {
 	sourcetest.SQLCandidate
-	inherited bool
+	inherited []sourcetest.InheritedRead
 }
 
 func priorityConsumerCandidates(t *testing.T, fn *lockFunction, g *lockGraph, constants map[string]string, builders map[string]sourcetest.StringBuilder) []requestCopyCandidate {
 	t.Helper()
+	reviewedSends := map[string]*ast.CallExpr{}
+	for _, call := range ownCalls(fn) {
+		consumer := ""
+		switch types.ExprString(call) {
+		case "s.deps.Store.Pool.QueryRow(ctx, read, ids, projects)":
+			consumer = "api.priorityReadQuery"
+		case "s.deps.Store.Pool.QueryRow(ctx, summarize, ids, projects)":
+			consumer = "api.prioritySummaryQuery"
+		}
+		if consumer != "" {
+			if reviewedSends[consumer] != nil {
+				t.Fatalf("%s has multiple sending sites for %s", fn.name, consumer)
+			}
+			reviewedSends[consumer] = call
+		}
+	}
+	for _, consumer := range []string{"api.priorityReadQuery", "api.prioritySummaryQuery"} {
+		if reviewedSends[consumer] == nil {
+			t.Fatalf("%s has no reviewed sending site for %s", fn.name, consumer)
+		}
+	}
 	var candidates []requestCopyCandidate
 	seen := map[string]bool{}
 	consumers := map[string]bool{}
@@ -873,7 +929,7 @@ func priorityConsumerCandidates(t *testing.T, fn *lockFunction, g *lockGraph, co
 			fields: mask&8 != 0, summary: mask&16 != 0,
 		}
 		for _, dispatch := range sourcetest.SQLDispatches(fn.body, fn.pkg, constants, builders, gate.inputs(true), g.info) {
-			allowed, problems := inheritedConsumerPermission("readPriorities", dispatch, gate)
+			allowed, problems := inheritedConsumerPermission("readPriorities", dispatch, gate, reviewedSends[dispatch.Consumer])
 			for _, problem := range problems {
 				t.Errorf("%s: %s (fast=%t membership=%t fields=%t)", fn.name, problem, gate.fast, gate.members, gate.fields)
 			}
@@ -881,7 +937,11 @@ func priorityConsumerCandidates(t *testing.T, fn *lockFunction, g *lockGraph, co
 			key := fmt.Sprintf("%t %s %s %v", allowed, dispatch.Consumer, dispatch.SQL, dispatch.Err)
 			if !seen[key] {
 				seen[key] = true
-				candidates = append(candidates, requestCopyCandidate{SQLCandidate: dispatch.SQLCandidate, inherited: allowed})
+				var inherited []sourcetest.InheritedRead
+				if allowed {
+					inherited = inheritedConsumerReads(dispatch.Consumer)
+				}
+				candidates = append(candidates, requestCopyCandidate{SQLCandidate: dispatch.SQLCandidate, inherited: inherited})
 			}
 		}
 	}
@@ -896,6 +956,8 @@ func priorityConsumerCandidates(t *testing.T, fn *lockFunction, g *lockGraph, co
 func inheritedConsumerControls(t *testing.T, class map[string]bool, columns map[string]map[string]bool, constants map[string]string) {
 	t.Helper()
 	fixture := parseRuleProjectFixture(t, "source_controls.go.txt")
+	constants = maps.Clone(constants)
+	constants["api.call:priorityPageAllQuery(listingStored)"] = priorityPageAllQuery(listingStored)
 	builders := sourcetest.StringBuilders([]sourcetest.Source{fixture})
 	seen := map[string]bool{}
 	for _, declared := range fixture.File.Decls {
@@ -904,17 +966,40 @@ func inheritedConsumerControls(t *testing.T, class map[string]bool, columns map[
 			continue
 		}
 		switch fn.Name.Name {
-		case "unreviewedInheritedConsumer", "priorityOutsideFastPath", "priorityBeforeFieldsFill", "reviewedPrioritySendingGate", "reviewedPriorityWithAnotherCopy", "reviewedPriorityWithWholeRow":
+		case "unreviewedInheritedConsumer", "priorityOutsideFastPath", "priorityBeforeFieldsFill", "reviewedPrioritySendingGate", "reviewedPriorityWithAnotherCopy", "reviewedPriorityWithWholeRow",
+			"reviewedStoredPriorityPageSendingGate", "reviewedResolvedPriorityPageSendingGate", "priorityPageOutsideFastPath", "priorityPageBeforeMembershipFill", "priorityPageBeforeFieldsFill", "priorityPageBeforeOrderFill",
+			"unreviewedPriorityPageConsumer", "unreviewedPriorityPageBuilder", "reviewedPriorityPageWithAnotherCopy", "reviewedPriorityPageWithWholeRow", "priorityPageAdditionalSender", "priorityAdditionalSender":
 		default:
 			continue
 		}
 		seen[fn.Name.Name] = true
+		var reviewedSend *ast.CallExpr
+		prioritySends := map[string]*ast.CallExpr{}
+		ast.Inspect(fn.Body, func(node ast.Node) bool {
+			if call, ok := node.(*ast.CallExpr); ok && functionLeaf(call.Fun) == "QueryRow" && len(call.Args) > 1 {
+				if reviewedSend == nil {
+					reviewedSend = call
+				}
+				consumer := ""
+				text := types.ExprString(call.Args[1])
+				switch {
+				case text == "read" || strings.Contains(text, "priorityReadQuery"):
+					consumer = "api.priorityReadQuery"
+				case text == "summarize" || strings.Contains(text, "prioritySummaryQuery"):
+					consumer = "api.prioritySummaryQuery"
+				}
+				if consumer != "" && prioritySends[consumer] == nil {
+					prioritySends[consumer] = call
+				}
+			}
+			return true
+		})
 		var findings []string
 		dispatched := 0
-		for mask := range 32 {
+		for mask := range 64 {
 			gate := inheritedSendingGate{
 				fast: mask&1 != 0, members: mask&2 != 0, projects: mask&4 != 0,
-				fields: mask&8 != 0, summary: mask&16 != 0,
+				fields: mask&8 != 0, summary: mask&16 != 0, order: mask&32 != 0,
 			}
 			for _, dispatch := range sourcetest.SQLDispatches(fn.Body, "api", constants, builders, gate.inputs(false), nil) {
 				dispatched++
@@ -922,12 +1007,24 @@ func inheritedConsumerControls(t *testing.T, class map[string]bool, columns map[
 					t.Fatalf("consumer control %s did not assemble: %v", fn.Name, dispatch.Err)
 				}
 				slot := fn.Name.Name
-				if slot != "unreviewedInheritedConsumer" {
+				switch slot {
+				case "unreviewedInheritedConsumer", "unreviewedPriorityPageConsumer", "unreviewedPriorityPageBuilder":
+				case "reviewedStoredPriorityPageSendingGate", "reviewedResolvedPriorityPageSendingGate", "priorityPageOutsideFastPath", "priorityPageBeforeMembershipFill", "priorityPageBeforeFieldsFill", "priorityPageBeforeOrderFill", "reviewedPriorityPageWithAnotherCopy", "reviewedPriorityPageWithWholeRow", "priorityPageAdditionalSender":
+					slot = "readPriorityPage"
+				default:
 					slot = "readPriorities"
 				}
-				allowed, problems := inheritedConsumerPermission(slot, dispatch, gate)
+				site := reviewedSend
+				if dispatch.Consumer == "api.priorityReadQuery" || dispatch.Consumer == "api.prioritySummaryQuery" {
+					site = prioritySends[dispatch.Consumer]
+				}
+				allowed, problems := inheritedConsumerPermission(slot, dispatch, gate, site)
 				findings = append(findings, problems...)
-				reads, err := sourcetest.CopyReads(dispatch.SQL, class, columns, allowed)
+				var inherited []sourcetest.InheritedRead
+				if allowed {
+					inherited = inheritedConsumerReads(dispatch.Consumer)
+				}
+				reads, err := sourcetest.CopyReads(dispatch.SQL, class, columns, inherited)
 				if err != nil {
 					t.Fatalf("consumer control %s did not parse: %v", fn.Name, err)
 				}
@@ -939,15 +1036,19 @@ func inheritedConsumerControls(t *testing.T, class map[string]bool, columns map[
 		}
 		wanted := ""
 		switch fn.Name.Name {
-		case "unreviewedInheritedConsumer":
+		case "unreviewedInheritedConsumer", "unreviewedPriorityPageBuilder":
 			wanted = "reads inherited"
-		case "priorityOutsideFastPath", "priorityBeforeFieldsFill":
+		case "unreviewedPriorityPageConsumer":
+			wanted = "unreviewed consumer"
+		case "priorityPageAdditionalSender", "priorityAdditionalSender":
+			wanted = "unreviewed sending site"
+		case "priorityOutsideFastPath", "priorityBeforeFieldsFill", "priorityPageOutsideFastPath", "priorityPageBeforeMembershipFill", "priorityPageBeforeFieldsFill", "priorityPageBeforeOrderFill":
 			wanted = "outside its reviewed fast-path sending gate"
-		case "reviewedPriorityWithAnotherCopy":
+		case "reviewedPriorityWithAnotherCopy", "reviewedPriorityPageWithAnotherCopy":
 			wanted = "reads rule_projects"
-		case "reviewedPriorityWithWholeRow":
+		case "reviewedPriorityWithWholeRow", "reviewedPriorityPageWithWholeRow":
 			wanted = "whole copied row"
-		case "reviewedPrioritySendingGate":
+		case "reviewedPrioritySendingGate", "reviewedStoredPriorityPageSendingGate", "reviewedResolvedPriorityPageSendingGate":
 			if len(findings) != 0 {
 				t.Errorf("reviewed consumer rejected: %v", findings)
 			}
@@ -956,7 +1057,9 @@ func inheritedConsumerControls(t *testing.T, class map[string]bool, columns map[
 			t.Errorf("consumer control %s missed %q: %v", fn.Name, wanted, findings)
 		}
 	}
-	for _, name := range []string{"unreviewedInheritedConsumer", "priorityOutsideFastPath", "priorityBeforeFieldsFill", "reviewedPrioritySendingGate", "reviewedPriorityWithAnotherCopy", "reviewedPriorityWithWholeRow"} {
+	for _, name := range []string{"unreviewedInheritedConsumer", "priorityOutsideFastPath", "priorityBeforeFieldsFill", "reviewedPrioritySendingGate", "reviewedPriorityWithAnotherCopy", "reviewedPriorityWithWholeRow",
+		"reviewedStoredPriorityPageSendingGate", "reviewedResolvedPriorityPageSendingGate", "priorityPageOutsideFastPath", "priorityPageBeforeMembershipFill", "priorityPageBeforeFieldsFill", "priorityPageBeforeOrderFill",
+		"unreviewedPriorityPageConsumer", "unreviewedPriorityPageBuilder", "reviewedPriorityPageWithAnotherCopy", "reviewedPriorityPageWithWholeRow", "priorityPageAdditionalSender", "priorityAdditionalSender"} {
 		if !seen[name] {
 			t.Errorf("missing inherited consumer control %s", name)
 		}
@@ -1080,70 +1183,525 @@ func inheritedListingGate(t *testing.T, g *lockGraph, constants map[string]strin
 	}
 }
 
-var reviewedMemberInherited = regexp.MustCompile(`\bm\.inherited\b`)
-
-// allowReviewedListingFragments scopes the spec-v101 listing exception to the exact reviewed
-// fragment texts inside a verified storedListing consumer, never globally across the module.
-func allowReviewedListingFragments(sql string) string {
-	maskedTerms := reviewedMemberInherited.ReplaceAllString(issueAdvancesTermsStored, "m.__reviewed_priority_inherited as inherited")
-	maskedFilter := reviewedMemberInherited.ReplaceAllString(issueAdvancesFilterTermsStored, "m.__reviewed_priority_inherited")
-	sql = strings.ReplaceAll(sql, issueAdvancesTermsStored, maskedTerms)
-	sql = strings.ReplaceAll(sql, issueAdvancesFilterTermsStored, maskedFilter)
-	return sql
-}
-
-func listingConsumerCandidates(texts listingTexts) []requestCopyCandidate {
-	var out []requestCopyCandidate
-	add := func(shapes listingShapes, maskReviewed bool) {
-		for _, sql := range []string{shapes.unpaged, shapes.pinned, shapes.paged, shapes.pinnedPaged} {
-			if maskReviewed {
-				sql = allowReviewedListingFragments(sql)
+func listingConsumerCandidates(t *testing.T, g *lockGraph, version int, texts listingTexts) ([]requestCopyCandidate, *ast.CallExpr) {
+	t.Helper()
+	fixture := parseRuleProjectFixture(t, "source_controls.go.txt")
+	contracts := map[string]*ast.FuncDecl{}
+	for _, declared := range fixture.File.Decls {
+		if fn, ok := declared.(*ast.FuncDecl); ok {
+			contracts[fn.Name.Name] = fn
+		}
+	}
+	for name, contract := range map[string]string{
+		"api.listingShapes.pick":         "reviewedListingPick",
+		"api.listingTexts.selectText":    "reviewedListingSelect",
+		"api.listingTexts.selectTextFor": "reviewedListingSelectFor",
+	} {
+		fn, expected := g.named[name], contracts[contract]
+		if fn == nil || expected == nil || priorityPageSourceShape(fn.body) != priorityPageSourceShape(expected.Body) {
+			t.Fatalf("listing record selection no longer matches %s", contract)
+		}
+	}
+	caller, contract := "api.server.listIssues", "reviewedListingChooseV1"
+	if version == 2 {
+		caller, contract = "api.server.answerIssueListV2", "reviewedListingChooseV2"
+	}
+	fn, expected := g.named[caller], contracts[contract]
+	if fn == nil || expected == nil {
+		t.Fatalf("missing listing source/send contract %s", caller)
+	}
+	var selected token.Pos
+	for index := 0; index+1 < len(fn.body.List); index++ {
+		body := &ast.BlockStmt{List: fn.body.List[index : index+2]}
+		if priorityPageSourceShape(body) == priorityPageSourceShape(expected.Body) {
+			if selected != token.NoPos {
+				t.Fatalf("%s has multiple reviewed source selections", caller)
 			}
-			out = append(out, requestCopyCandidate{SQLCandidate: sourcetest.SQLCandidate{SQL: sourcetest.SQLWhitespace.ReplaceAllString(strings.ToLower(sql), " ")}})
+			selected = fn.body.List[index+1].End()
+		}
+	}
+	if selected == token.NoPos {
+		t.Fatalf("%s does not select its record fields through the reviewed listingSource gate", caller)
+	}
+	var send *ast.CallExpr
+	for _, call := range ownCalls(fn) {
+		if !slices.Contains(g.callees(call), g.named["api.server.readIssueListing"]) {
+			continue
+		}
+		if send != nil || types.ExprString(call) != "s.readIssueListing(w, r, listQuery, arguments, inSQL, routeStatus)" || call.Pos() <= selected {
+			t.Fatalf("%s has an unreviewed listing sending site", caller)
+		}
+		send = call
+	}
+	if send == nil {
+		t.Fatalf("%s has no reviewed listing send", caller)
+	}
+	query := g.info.ObjectOf(send.Args[2].(*ast.Ident))
+	if query == nil {
+		t.Fatalf("%s has no typed listing statement binding", caller)
+	}
+	ast.Inspect(fn.body, func(node ast.Node) bool {
+		if node == nil || node.Pos() < selected || node.Pos() >= send.Pos() {
+			return node != nil && node.End() >= selected && node.Pos() < send.Pos()
+		}
+		switch node := node.(type) {
+		case *ast.AssignStmt:
+			for _, left := range node.Lhs {
+				if name, ok := left.(*ast.Ident); ok && g.info.ObjectOf(name) == query {
+					t.Fatalf("%s reassigns its reviewed listing statement before sending", caller)
+				}
+			}
+		case *ast.UnaryExpr:
+			if node.Op == token.AND {
+				if name, ok := node.X.(*ast.Ident); ok && g.info.ObjectOf(name) == query {
+					t.Fatalf("%s lets its reviewed listing statement escape before sending", caller)
+				}
+			}
+		}
+		return true
+	})
+	var out []requestCopyCandidate
+	add := func(shapes listingShapes, stored bool) {
+		for _, sql := range []string{shapes.unpaged, shapes.pinned, shapes.paged, shapes.pinnedPaged} {
+			var inherited []sourcetest.InheritedRead
+			if stored {
+				inherited = append(inheritedConsumerReads("api.issueAdvancesTermsStored"), inheritedConsumerReads("api.issueAdvancesFilterTermsStored")...)
+			}
+			out = append(out, requestCopyCandidate{SQLCandidate: sourcetest.SQLCandidate{SQL: sql, Call: send, Arg: send.Args[2]}, inherited: inherited})
 		}
 	}
 	add(texts.walk, false)
 	add(texts.keyedWalk, false)
 	add(texts.stored, true)
 	add(texts.resolved, true)
-	return out
+	return out, send
 }
 
-func priorityPageConsumerCandidates() []requestCopyCandidate {
-	var out []requestCopyCandidate
-	for _, shapes := range []priorityPageShapes{priorityPageTexts.stored, priorityPageTexts.resolved} {
-		// Paged shapes reuse issueAdvancesTermsStored under priorityPageSource -> listingSource;
-		// unpaged priorityPageAllQuery reads m.inherited directly and stays unexempted.
-		for _, sql := range []string{shapes.unpaged, shapes.atOffset, shapes.after} {
-			masked := allowReviewedListingFragments(sql)
-			out = append(out, requestCopyCandidate{SQLCandidate: sourcetest.SQLCandidate{SQL: sourcetest.SQLWhitespace.ReplaceAllString(strings.ToLower(masked), " ")}})
+func priorityPageSourceShape(node ast.Node) string {
+	var shape strings.Builder
+	ast.Inspect(node, func(node ast.Node) bool {
+		if node == nil {
+			shape.WriteByte(')')
+			return false
+		}
+		fmt.Fprintf(&shape, "(%T", node)
+		switch node := node.(type) {
+		case *ast.Ident:
+			fmt.Fprintf(&shape, ":%q", node.Name)
+		case *ast.BasicLit:
+			fmt.Fprintf(&shape, ":%s:%s", node.Kind, node.Value)
+		case *ast.AssignStmt:
+			fmt.Fprintf(&shape, ":%s", node.Tok)
+		case *ast.BinaryExpr:
+			fmt.Fprintf(&shape, ":%s", node.Op)
+		case *ast.UnaryExpr:
+			fmt.Fprintf(&shape, ":%s", node.Op)
+		case *ast.CallExpr:
+			fmt.Fprintf(&shape, ":%t", node.Ellipsis.IsValid())
+		case *ast.GenDecl:
+			fmt.Fprintf(&shape, ":%s", node.Tok)
+		case *ast.BranchStmt:
+			fmt.Fprintf(&shape, ":%s", node.Tok)
+		case *ast.IncDecStmt:
+			fmt.Fprintf(&shape, ":%s", node.Tok)
+		case *ast.RangeStmt:
+			fmt.Fprintf(&shape, ":%s", node.Tok)
+		}
+		return true
+	})
+	return shape.String()
+}
+
+func priorityPageSourceGateProblems(body *ast.BlockStmt, send *ast.CallExpr, info *types.Info) []string {
+	same := func(left, right ast.Expr) bool {
+		a, aOK := left.(*ast.Ident)
+		b, bOK := right.(*ast.Ident)
+		if !aOK || !bOK || a.Name != b.Name {
+			return false
+		}
+		return info == nil || info.ObjectOf(a) != nil && info.ObjectOf(a) == info.ObjectOf(b)
+	}
+	var guard *ast.IfStmt
+	var source ast.Expr
+	ast.Inspect(body, func(node ast.Node) bool {
+		if _, closure := node.(*ast.FuncLit); closure {
+			return false
+		}
+		branch, ok := node.(*ast.IfStmt)
+		if !ok || send.Pos() < branch.Body.Pos() || send.End() > branch.Body.End() {
+			return true
+		}
+		initial, ok := branch.Init.(*ast.AssignStmt)
+		if !ok || initial.Tok != token.DEFINE || len(initial.Lhs) != 2 || len(initial.Rhs) != 1 || len(send.Args) < 3 {
+			return true
+		}
+		call, ok := initial.Rhs[0].(*ast.CallExpr)
+		if !ok || functionLeaf(call.Fun) != "priorityPageSource" || len(call.Args) != 1 {
+			return true
+		}
+		if info != nil && sourcetest.SQLCallName(call, "api", info) != "api.server.priorityPageSource" {
+			return true
+		}
+		gateMethod, gateOK := call.Fun.(*ast.SelectorExpr)
+		sendMethod, sendOK := send.Fun.(*ast.SelectorExpr)
+		ctx, contextOK := call.Args[0].(*ast.CallExpr)
+		if !gateOK || !sendOK || !same(gateMethod.X, sendMethod.X) || !contextOK || len(ctx.Args) != 0 {
+			return true
+		}
+		contextMethod, ok := ctx.Fun.(*ast.SelectorExpr)
+		if !ok || contextMethod.Sel.Name != "Context" || !same(contextMethod.X, send.Args[1]) {
+			return true
+		}
+		if same(initial.Lhs[0], send.Args[2]) && same(initial.Lhs[1], branch.Cond) {
+			guard, source = branch, initial.Lhs[0]
+		}
+		return true
+	})
+	if guard == nil {
+		return []string{"priority page source is sent outside its reviewed priorityPageSource sending gate"}
+	}
+	var problems []string
+	ast.Inspect(guard.Body, func(node ast.Node) bool {
+		if node != nil && node.Pos() >= send.Pos() {
+			return false
+		}
+		switch node := node.(type) {
+		case *ast.AssignStmt:
+			for _, left := range node.Lhs {
+				if same(left, source) {
+					problems = append(problems, "priority page source is reassigned after its sending gate")
+				}
+			}
+		case *ast.UnaryExpr:
+			if node.Op == token.AND && same(node.X, source) {
+				problems = append(problems, "priority page source escapes after its sending gate")
+			}
+		}
+		return true
+	})
+	return problems
+}
+
+func priorityPageCutGateProblems(body *ast.BlockStmt, send *ast.CallExpr, contract *ast.FuncDecl, info *types.Info) []string {
+	if contract == nil || len(contract.Body.List) != 2 {
+		return []string{"missing priority page cut-gate contract"}
+	}
+	wantCut := contract.Body.List[0].(*ast.AssignStmt)
+	wantGuard := contract.Body.List[1].(*ast.IfStmt)
+	var cut *ast.AssignStmt
+	for _, statement := range body.List {
+		if assignment, ok := statement.(*ast.AssignStmt); ok && assignment.End() < send.Pos() && priorityPageSourceShape(assignment) == priorityPageSourceShape(wantCut) {
+			cut = assignment
 		}
 	}
-	return out
+	if cut == nil {
+		return []string{"priority page sender has no bound request cut"}
+	}
+	var guarded bool
+	ast.Inspect(body, func(node ast.Node) bool {
+		branch, ok := node.(*ast.IfStmt)
+		if !ok || send.Pos() < branch.Body.Pos() || send.End() > branch.Body.End() || branch.Init == nil {
+			return true
+		}
+		if priorityPageSourceShape(branch.Init) == priorityPageSourceShape(wantGuard.Init) && priorityPageSourceShape(branch.Cond) == priorityPageSourceShape(wantGuard.Cond) {
+			named := branch.Cond.(*ast.BinaryExpr).X.(*ast.UnaryExpr).X.(*ast.Ident)
+			held := cut.Lhs[1].(*ast.Ident)
+			guarded = info == nil || info.ObjectOf(held) != nil && info.ObjectOf(held) == info.ObjectOf(named)
+		}
+		return true
+	})
+	if !guarded {
+		return []string{"priority page source can be sent at a cut"}
+	}
+	var problems []string
+	ast.Inspect(body, func(node ast.Node) bool {
+		if node != nil && node.Pos() >= send.Pos() {
+			return false
+		}
+		assignment, ok := node.(*ast.AssignStmt)
+		if !ok || assignment == cut {
+			return true
+		}
+		for _, left := range assignment.Lhs {
+			if named, ok := left.(*ast.Ident); ok && named.Name == "atCut" && (info == nil || info.ObjectOf(named) == info.ObjectOf(cut.Lhs[1].(*ast.Ident))) {
+				problems = append(problems, "priority page request cut is reassigned before sending")
+			}
+		}
+		return true
+	})
+	return problems
+}
+
+func priorityPageConsumerCandidates(t *testing.T, g *lockGraph, constants map[string]string, forwarders map[string]int) ([]requestCopyCandidate, *ast.CallExpr) {
+	t.Helper()
+	fixture := parseRuleProjectFixture(t, "source_controls.go.txt")
+	contracts := map[string]*ast.FuncDecl{}
+	var initializer ast.Expr
+	for _, declared := range fixture.File.Decls {
+		if fn, ok := declared.(*ast.FuncDecl); ok {
+			contracts[fn.Name.Name] = fn
+		}
+		if declaration, ok := declared.(*ast.GenDecl); ok {
+			for _, spec := range declaration.Specs {
+				if value, ok := spec.(*ast.ValueSpec); ok && len(value.Names) == 1 && value.Names[0].Name == "reviewedPageTexts" && len(value.Values) == 1 {
+					initializer = value.Values[0]
+				}
+			}
+		}
+	}
+	function := func(name string) *lockFunction {
+		fn := g.named[name]
+		if fn == nil || !strings.HasSuffix(filepath.ToSlash(fn.source.Path), "/internal/dispatch/api/priority_page.go") {
+			t.Fatalf("missing exact priority page producer/sender %s", name)
+		}
+		return fn
+	}
+	match := func(actual ast.Node, contract string) {
+		expected := contracts[contract]
+		if expected == nil || priorityPageSourceShape(actual) != priorityPageSourceShape(expected.Body) {
+			t.Fatalf("priority page record/send provenance no longer matches %s", contract)
+		}
+	}
+	shapes := function("api.priorityPageShapesOf")
+	match(shapes.body, "reviewedPageShapesOf")
+	match(function("api.priorityPageSources.of").body, "reviewedPageSourcesOf")
+	match(function("api.priorityPageStatement").body, "reviewedPageStatement")
+	query := function("api.priorityPageQuery")
+	if len(query.body.List) == 0 {
+		t.Fatal("priorityPageQuery has no unpaged producer branch")
+	}
+	match(&ast.BlockStmt{List: query.body.List[:1]}, "reviewedPageAllBranch")
+	var record types.Object
+	for _, declared := range shapes.source.File.Decls {
+		declaration, ok := declared.(*ast.GenDecl)
+		if !ok || declaration.Tok != token.VAR {
+			continue
+		}
+		for _, spec := range declaration.Specs {
+			value, ok := spec.(*ast.ValueSpec)
+			if !ok || len(value.Names) != 1 || value.Names[0].Name != "priorityPageTexts" {
+				continue
+			}
+			if initializer == nil || len(value.Values) != 1 || priorityPageSourceShape(value.Values[0]) != priorityPageSourceShape(initializer) {
+				t.Fatal("priorityPageTexts no longer has its reviewed package-init source tuples")
+			}
+			record = g.info.ObjectOf(value.Names[0])
+		}
+	}
+	if record == nil {
+		t.Fatal("missing typed package-init priorityPageTexts")
+	}
+	isRecord := func(expression ast.Expr) bool {
+		for {
+			expression = ast.Unparen(expression)
+			field, ok := expression.(*ast.SelectorExpr)
+			if !ok {
+				break
+			}
+			expression = field.X
+		}
+		name, ok := expression.(*ast.Ident)
+		return ok && g.info.ObjectOf(name) == record
+	}
+	for _, source := range g.sources {
+		ast.Inspect(source.File, func(node ast.Node) bool {
+			switch node := node.(type) {
+			case *ast.AssignStmt:
+				for _, left := range node.Lhs {
+					if isRecord(left) {
+						t.Fatalf("%s: priorityPageTexts is changed after package initialization", source.Path)
+					}
+				}
+			case *ast.SelectorExpr:
+				if selection := g.info.Selections[node]; isRecord(node.X) && selection != nil && selection.Kind() != types.FieldVal {
+					method, ok := selection.Obj().(*types.Func)
+					if !ok || g.declared[method] != g.named["api.priorityPageSources.of"] {
+						t.Fatalf("%s: priorityPageTexts reaches an unreviewed method", source.Path)
+					}
+				}
+			case *ast.UnaryExpr:
+				if node.Op == token.AND && isRecord(node.X) {
+					t.Fatalf("%s: priorityPageTexts escapes by address", source.Path)
+				}
+			}
+			return true
+		})
+	}
+	reader, wrapper := function("api.server.readPriorityPage"), function("api.server.listPriorityPage")
+	if len(reader.body.List) < 2 || len(wrapper.body.List) == 0 {
+		t.Fatal("priority page sender/forwarder has no reviewed statement binding")
+	}
+	match(&ast.BlockStmt{List: reader.body.List[:2]}, "reviewedPageSend")
+	match(&ast.BlockStmt{List: wrapper.body.List[:1]}, "reviewedPageForward")
+	send := reader.body.List[1].(*ast.AssignStmt).Rhs[0].(*ast.CallExpr)
+	wrapperSend := wrapper.body.List[0].(*ast.AssignStmt).Rhs[0].(*ast.CallExpr)
+	if forwarders["api.server.scanPriorityPage"] != 1 {
+		t.Fatal("scanPriorityPage no longer forwards the exact SQL argument to its executor")
+	}
+	arguments := sourceExecutableArguments(t, g, "internal/dispatch/api/priority_page.go", "api.server.scanPriorityPage", "Query", 1, 1)
+	if arguments[0] != "text" {
+		t.Fatalf("scanPriorityPage executes %s instead of its bound text parameter", arguments[0])
+	}
+	expectedCallers := map[*lockFunction]*lockFunction{
+		g.named["api.server.listIssues"]:        wrapper,
+		g.named["api.server.answerIssueListV2"]: reader,
+		wrapper:                                 reader,
+	}
+	counts := map[*lockFunction]int{}
+	for _, caller := range g.functions {
+		for _, call := range ownCalls(caller) {
+			targets := g.callees(call)
+			if !slices.Contains(targets, reader) && !slices.Contains(targets, wrapper) {
+				continue
+			}
+			expected := expectedCallers[caller]
+			if expected == nil || !slices.Contains(targets, expected) {
+				t.Fatalf("%s: unreviewed priority page sending path", caller.name)
+			}
+			counts[caller]++
+			if caller == wrapper && call == wrapperSend {
+				continue
+			}
+			if problems := priorityPageSourceGateProblems(caller.body, call, g.info); len(problems) != 0 {
+				t.Fatalf("%s: %v", caller.name, problems)
+			}
+			if caller == g.named["api.server.listIssues"] {
+				if problems := priorityPageCutGateProblems(caller.body, call, contracts["reviewedPageCutGate"], g.info); len(problems) != 0 {
+					t.Fatalf("%s: %v", caller.name, problems)
+				}
+			}
+		}
+	}
+	for caller := range expectedCallers {
+		if caller == nil || counts[caller] != 1 {
+			t.Fatalf("priority page sender %v has %d paths, want one", caller, counts[caller])
+		}
+	}
+	for _, name := range []string{"reviewedPageGate", "priorityPageWrongSourceGate", "priorityPageReusedSource"} {
+		fn := contracts[name]
+		if fn == nil {
+			t.Fatalf("missing priority page source-gate control %s", name)
+		}
+		var calls []*ast.CallExpr
+		ast.Inspect(fn.Body, func(node ast.Node) bool {
+			if call, ok := node.(*ast.CallExpr); ok && functionLeaf(call.Fun) == "listPriorityPage" {
+				calls = append(calls, call)
+			}
+			return true
+		})
+		if len(calls) != 1 {
+			t.Fatalf("priority page source-gate control %s has %d sends", name, len(calls))
+		}
+		problems := priorityPageSourceGateProblems(fn.Body, calls[0], nil)
+		if name == "reviewedPageGate" {
+			reportProjectProblems(t, problems)
+		} else {
+			sourcetest.RequireControl(t, name, problems)
+		}
+	}
+	for _, name := range []string{"reviewedPageCutGate", "priorityPageAtACut"} {
+		fn := contracts[name]
+		if fn == nil {
+			t.Fatalf("missing priority page cut-gate control %s", name)
+		}
+		send := fn.Body.List[1].(*ast.IfStmt).Body.List[0].(*ast.ExprStmt).X.(*ast.CallExpr)
+		problems := priorityPageCutGateProblems(fn.Body, send, contracts["reviewedPageCutGate"], nil)
+		if name == "reviewedPageCutGate" {
+			reportProjectProblems(t, problems)
+		} else {
+			sourcetest.RequireControl(t, name, problems)
+		}
+	}
+	if fn := contracts["priorityPageNewSender"]; fn == nil || priorityPageSourceShape(fn.Body) == priorityPageSourceShape(contracts["reviewedPageSend"].Body) {
+		t.Fatal("new priority page sender inherited the reviewed send-site contract")
+	}
+	// Compiled texts supply values only after the AST proves the exact producer and send path.
+	var out []requestCopyCandidate
+	for _, source := range []struct {
+		value issueListingSource
+		name  string
+	}{{listingStored, "stored"}, {listingResolved, "resolved"}} {
+		for _, shape := range []struct {
+			name string
+			page *issuePage
+		}{{"unpaged", nil}, {"atOffset", &issuePage{limit: 1}}, {"after", &issuePage{limit: 1, after: &priorityPageCursor{}}}} {
+			text, _ := priorityPageStatement(source.value, "source-census", false, shape.page)
+			consumer := "api.priorityPageTexts." + source.name + "." + shape.name
+			unpaged := shape.page == nil
+			if unpaged {
+				constants[consumer] = text
+			}
+			var inherited []sourcetest.InheritedRead
+			if !unpaged {
+				inherited = inheritedConsumerReads("api.issueAdvancesTermsStored")
+			}
+			allowed, problems := inheritedConsumerPermission("readPriorityPage", sourcetest.SQLDispatch{SQLCandidate: sourcetest.SQLCandidate{Call: send}, Consumer: consumer},
+				inheritedSendingGate{fast: true, members: true, fields: true, order: true}, send)
+			if unpaged {
+				reportProjectProblems(t, problems)
+				if !allowed {
+					t.Fatalf("unreviewed unpaged priority page consumer %s", consumer)
+				}
+				inherited = inheritedConsumerReads(consumer)
+			}
+			out = append(out, requestCopyCandidate{
+				SQLCandidate: sourcetest.SQLCandidate{SQL: text, Call: send, Arg: send.Args[1]},
+				inherited:    inherited,
+			})
+		}
+	}
+	return out, send
 }
 
 func listingFragmentScopeControls(t *testing.T, class map[string]bool, columns map[string]map[string]bool) {
 	t.Helper()
-	for _, sql := range []string{listingTextsV1.stored.unpaged, listingTextsV2.stored.unpaged} {
-		if problems, err := sourcetest.CopyReads(allowReviewedListingFragments(sql), class, columns, false); err != nil || len(problems) != 0 {
-			t.Errorf("reviewed storedListing consumer refused: %v, %v", problems, err)
+	listing := append(inheritedConsumerReads("api.issueAdvancesTermsStored"), inheritedConsumerReads("api.issueAdvancesFilterTermsStored")...)
+	priority := inheritedConsumerReads("api.priorityReadQuery")
+	unpaged := inheritedConsumerReads("api.priorityPageTexts.stored.unpaged")
+	paged := inheritedConsumerReads("api.issueAdvancesTermsStored")
+	for _, consumer := range []struct {
+		name, sql string
+		inherited []sourcetest.InheritedRead
+	}{
+		{"listing v1 stored", listingTextsV1.stored.unpaged, listing},
+		{"listing v1 resolved", listingTextsV1.resolved.unpaged, listing},
+		{"listing v2 stored", listingTextsV2.stored.unpaged, listing},
+		{"listing v2 resolved", listingTextsV2.resolved.unpaged, listing},
+		{"priorities full", priorityReadQuery, priority},
+		{"priorities summary", prioritySummaryQuery, priority},
+		{"page stored unpaged", priorityPageTexts.stored.unpaged, unpaged},
+		{"page resolved unpaged", priorityPageTexts.resolved.unpaged, unpaged},
+		{"page stored offset", priorityPageTexts.stored.atOffset, paged},
+		{"page resolved offset", priorityPageTexts.resolved.atOffset, paged},
+		{"page stored cursor", priorityPageTexts.stored.after, paged},
+		{"page resolved cursor", priorityPageTexts.resolved.after, paged},
+	} {
+		if problems, err := sourcetest.CopyReads(consumer.sql, class, columns, consumer.inherited); err != nil || len(problems) != 0 {
+			t.Errorf("reviewed raw consumer %s refused: %v, %v: %s", consumer.name, problems, err, consumer.sql)
 		}
-	}
-	const ctePrefix = "with recursive "
-	if !strings.HasPrefix(listingTextsV1.stored.unpaged, ctePrefix) {
-		t.Fatalf("listingTextsV1.stored.unpaged does not open with %q", ctePrefix)
-	}
-	extraInherited := strings.Replace(listingTextsV1.stored.unpaged, ctePrefix, ctePrefix+`extra_check as (select x.inherited from priority_members x), `, 1)
-	if problems, err := sourcetest.CopyReads(allowReviewedListingFragments(extraInherited), class, columns, false); err != nil {
-		t.Fatalf("extra inherited control did not parse: %v", err)
-	} else {
-		sourcetest.RequireControl(t, "unreviewed inherited beside reviewed listing fragment", problems)
-	}
-	extraCopy := strings.Replace(listingTextsV1.stored.unpaged, ctePrefix, ctePrefix+`extra_check as (select x.rule_projects from priority_members x), `, 1)
-	if problems, err := sourcetest.CopyReads(allowReviewedListingFragments(extraCopy), class, columns, false); err != nil {
-		t.Fatalf("extra copy control did not parse: %v", err)
-	} else {
-		sourcetest.RequireControl(t, "copy column beside reviewed listing fragment", problems)
+		const ctePrefix = "with recursive "
+		if !strings.HasPrefix(consumer.sql, ctePrefix) || !strings.Contains(consumer.sql, "m.own, m.inherited") {
+			t.Fatalf("%s no longer has its reviewed CTE/projection control sites", consumer.name)
+		}
+		for _, control := range []struct {
+			name, sql, wanted string
+			inherited         []sourcetest.InheritedRead
+		}{
+			{"extra inherited", strings.Replace(consumer.sql, ctePrefix, ctePrefix+`extra_check as (select m.inherited from priority_members m), `, 1), "reads inherited", consumer.inherited},
+			{"duplicate protected projection", strings.Replace(consumer.sql, "m.own, m.inherited", "m.own, m.inherited, m.inherited", 1), "reads inherited", consumer.inherited},
+			{"reused reviewed fragment", strings.Replace(consumer.sql, ctePrefix, ctePrefix+`extra_check as (with subjects as (select key from issues), `+issueAdvancesTermsStored+` select inherited from advances_held), `, 1), "reads inherited", consumer.inherited},
+			{"extra copy", strings.Replace(consumer.sql, ctePrefix, ctePrefix+`extra_check as (select m.rule_projects from priority_members m), `, 1), "reads rule_projects", consumer.inherited},
+			{"whole row", "(" + consumer.sql + `) union all select to_jsonb(m) from priority_members m`, "whole copied row", consumer.inherited},
+			{"wrong gate or sender", consumer.sql, "reads inherited", nil},
+		} {
+			problems, err := sourcetest.CopyReads(control.sql, class, columns, control.inherited)
+			if err != nil {
+				t.Fatalf("%s %s control did not parse: %v", consumer.name, control.name, err)
+			}
+			if !strings.Contains(strings.Join(problems, "; "), control.wanted) {
+				t.Errorf("%s %s missed %q: %v", consumer.name, control.name, control.wanted, problems)
+			}
+		}
 	}
 }
 
@@ -1265,7 +1823,7 @@ func captureRefsStatements(t *testing.T, g *lockGraph, class map[string]bool, co
 						kind, len(ids) == 1, len(exclude) > 0, len(capture.statements), err)
 					continue
 				}
-				sql := sourcetest.SQLWhitespace.ReplaceAllString(strings.ToLower(capture.statements[0]), " ")
+				sql := capture.statements[0]
 				if !seenCounts[sql] {
 					seenCounts[sql] = true
 					out.backlinkCounts = append(out.backlinkCounts, requestCopyCandidate{SQLCandidate: sourcetest.SQLCandidate{SQL: sql}})
@@ -1281,7 +1839,7 @@ func captureRefsStatements(t *testing.T, g *lockGraph, class map[string]bool, co
 	if _, err := refs.BacklinkCounts(controlCtx, &controlCapture, actor, "issue", []string{uuidA}, nil); !errors.Is(err, errCapturedSQL) || len(controlCapture.statements) != 1 {
 		t.Fatalf("captured BacklinkCounts control emitted %d statements, err=%v", len(controlCapture.statements), err)
 	}
-	if problems, err := sourcetest.CopyReads(controlCapture.statements[0], class, columns, false); err != nil {
+	if problems, err := sourcetest.CopyReads(controlCapture.statements[0], class, columns, nil); err != nil {
 		t.Fatalf("captured BacklinkCounts control did not parse: %v", err)
 	} else {
 		sourcetest.RequireControl(t, "captured BacklinkCounts copy read", problems)
@@ -1326,7 +1884,7 @@ func captureRefsStatements(t *testing.T, g *lockGraph, class map[string]bool, co
 							t.Errorf("refs.Edges(%+v) emitted %d statements, err=%v", query, len(capture.statements), err)
 							continue
 						}
-						sql := sourcetest.SQLWhitespace.ReplaceAllString(strings.ToLower(capture.statements[0]), " ")
+						sql := capture.statements[0]
 						if !seenEdges[sql] {
 							seenEdges[sql] = true
 							out.edges = append(out.edges, requestCopyCandidate{SQLCandidate: sourcetest.SQLCandidate{SQL: sql}})
@@ -1344,7 +1902,7 @@ func captureRefsStatements(t *testing.T, g *lockGraph, class map[string]bool, co
 			t.Errorf("refs.PinnedParent(%q) emitted %d statements, err=%v", kind, len(capture.statements), err)
 			continue
 		}
-		sql := sourcetest.SQLWhitespace.ReplaceAllString(strings.ToLower(capture.statements[0]), " ")
+		sql := capture.statements[0]
 		if !seenParents[sql] {
 			seenParents[sql] = true
 			out.pinnedParents = append(out.pinnedParents, requestCopyCandidate{SQLCandidate: sourcetest.SQLCandidate{SQL: sql}})
@@ -1430,23 +1988,23 @@ func captureGraphAppendStatements(t *testing.T) (plain, marked, changed []reques
 	if len(withoutRun) != 1 {
 		t.Fatalf("tuple-only append emitted %d statements, want its one QueueBuilt argument", len(withoutRun))
 	}
-	normalize := func(sql string) requestCopyCandidate {
+	captured := func(sql string) requestCopyCandidate {
 		return requestCopyCandidate{SQLCandidate: sourcetest.SQLCandidate{
-			SQL: sourcetest.SQLWhitespace.ReplaceAllString(strings.ToLower(sql), " "),
+			SQL: sql,
 		}}
 	}
-	plain = append(plain, normalize(withoutRun[0].SQL))
+	plain = append(plain, captured(withoutRun[0].SQL))
 	nodes := graphNodeBatchSQL(t, "graphstore.queueNodes", "", false)
 	if len(nodes) == 0 {
 		t.Fatal("node append emitted no statements")
 	}
-	marked = append(marked, normalize(nodes[len(nodes)-1]))
+	marked = append(marked, captured(nodes[len(nodes)-1]))
 	tuple.Changes = true
 	withRun := explaintest.BatchedBy(t, func(tx pgx.Tx) error {
 		return graphstore.Write(store.WithRun(t.Context(), "00000000-0000-4000-8000-000000000003"), tx, nil, []graphstore.Tuple{tuple})
 	})
 	for _, statement := range withRun {
-		candidate := normalize(statement.SQL)
+		candidate := captured(statement.SQL)
 		if candidate.SQL != plain[0].SQL {
 			changed = append(changed, candidate)
 		}
@@ -1534,7 +2092,7 @@ func captureUnheldStatements(t *testing.T, g *lockGraph, database *store.Store) 
 						if write.Kind == "insert" && write.Table == "graph_tuples" {
 							found++
 							candidates = append(candidates, requestCopyCandidate{SQLCandidate: sourcetest.SQLCandidate{
-								SQL: sourcetest.SQLWhitespace.ReplaceAllString(strings.ToLower(statement.sql), " "),
+								SQL: statement.sql,
 							}})
 						}
 					}
@@ -1589,7 +2147,7 @@ func pointerReadCandidates(t *testing.T, g *lockGraph, constants map[string]stri
 				found = true
 				text, err := sourcetest.StringText(field.Value, "graphstore", constants, builders)
 				candidates = append(candidates, requestCopyCandidate{SQLCandidate: sourcetest.SQLCandidate{
-					SQL: sourcetest.SQLWhitespace.ReplaceAllString(strings.ToLower(text), " "), Err: err,
+					SQL: text, Err: err,
 				}})
 			}
 			if !found {
@@ -1610,8 +2168,8 @@ func compiledSearchCandidates(t *testing.T) (keyword, meaning, bm25 []requestCop
 	seen := [3]map[string]bool{{}, {}, {}}
 	add := func(group int, into *[]requestCopyCandidate, statements ...string) {
 		for _, statement := range statements {
-			sql := sourcetest.SQLWhitespace.ReplaceAllString(strings.ToLower(statement), " ")
-			if sql == "" {
+			sql := statement
+			if strings.TrimSpace(sql) == "" {
 				t.Fatal("compiled search alternative is empty")
 			}
 			if !seen[group][sql] {
@@ -1686,7 +2244,7 @@ func captureAskEventStatements(t *testing.T) map[string][]requestCopyCandidate {
 				t.Fatalf("%s emitted %d ask-event statements, err=%v", reader.name, len(capture.statements), err)
 			}
 			out[reader.name] = append(out[reader.name], requestCopyCandidate{SQLCandidate: sourcetest.SQLCandidate{
-				SQL: sourcetest.SQLWhitespace.ReplaceAllString(strings.ToLower(capture.statements[0]), " "),
+				SQL: capture.statements[0],
 			}})
 		}
 	}
@@ -1727,7 +2285,7 @@ func captureMyReviewStatements(t *testing.T, database *store.Store) []requestCop
 				t.Fatalf("readMyReviews(%s) emitted %d statements, want one", query.Encode(), len(statements))
 			}
 			candidates = append(candidates, requestCopyCandidate{SQLCandidate: sourcetest.SQLCandidate{
-				SQL: sourcetest.SQLWhitespace.ReplaceAllString(strings.ToLower(statements[0].sql), " "),
+				SQL: statements[0].sql,
 			}})
 		}
 	}
@@ -1880,7 +2438,7 @@ func noRequestStatementReadsACopy(t *testing.T, i *ruleProjectInventory) {
 		}
 	}
 	judge := func(s sourcetest.Statement) []string {
-		p, err := sourcetest.CopyReads(s.SQL, class, columns, false)
+		p, err := sourcetest.CopyReads(s.SQL, class, columns, nil)
 		if err != nil {
 			return []string{s.Site() + ": cannot parse candidate copy read: " + err.Error()}
 		}
@@ -1895,6 +2453,10 @@ func noRequestStatementReadsACopy(t *testing.T, i *ruleProjectInventory) {
 	g := copyLockGraph(t)
 	constants := requestSQLConstants(t, g)
 	builders := sourcetest.StringBuilders(g.sources)
+	forwarders, forwardedParams := sourcetest.SQLForwardingExecutors(g.sources, g.info)
+	priorityPages, priorityPageSend := priorityPageConsumerCandidates(t, g, constants, forwarders)
+	listingsV1, listingSendV1 := listingConsumerCandidates(t, g, 1, listingTextsV1)
+	listingsV2, listingSendV2 := listingConsumerCandidates(t, g, 2, listingTextsV2)
 	unknownExecutableArgumentControl(t)
 	inheritedConsumerControls(t, class, columns, constants)
 	inheritedListingGate(t, g, constants, builders)
@@ -1920,9 +2482,9 @@ func noRequestStatementReadsACopy(t *testing.T, i *ruleProjectInventory) {
 		{"internal/dispatch/refs/backlink_counts.go", "QueueBacklinkCounts", "statement", "backlinkCountStatement", capturedRefs.backlinkCounts},
 		{"internal/dispatch/refs/graph.go", "readEdgeRows", "sql.String()", "sql.String()", capturedRefs.edges},
 		{"internal/dispatch/refs/reasoning_nodes.go", "PinnedParent", "`select ` + pinnedParentColumns(\"pinned\") + ` from (` + pinnedParentSQL(`$1::text`, `$2::text`) + `) pinned`", "pinnedParentSQL", capturedRefs.pinnedParents},
-		{"internal/dispatch/api/issue_queries.go", "listIssues", "listQuery", "listingTextsV1.selectTextFor", listingConsumerCandidates(listingTextsV1)},
-		{"internal/dispatch/api/v2_issues.go", "answerIssueListV2", "listQuery", "listingTextsV2.selectTextFor", listingConsumerCandidates(listingTextsV2)},
-		{"internal/dispatch/api/priority_page.go", "readPriorityPage", "text", "priorityPageStatement", priorityPageConsumerCandidates()},
+		{"internal/dispatch/api/issue_queries.go", "listIssues", "listQuery", "listingTextsV1.selectTextFor", listingsV1},
+		{"internal/dispatch/api/v2_issues.go", "answerIssueListV2", "listQuery", "listingTextsV2.selectTextFor", listingsV2},
+		{"internal/dispatch/api/priority_page.go", "readPriorityPage", "text", "priorityPageStatement", priorityPages},
 		{"internal/dispatch/graphstore/write.go", "queueNodes", "insert", "", nodeInserts},
 		{"internal/dispatch/graphstore/write.go", "queueNodes", "move", "Move", nodeMoves},
 		{"internal/dispatch/graphstore/pointer_check.go", "queue", "read.sql", "read.sql", pointerReadCandidates(t, g, constants, builders)},
@@ -1941,7 +2503,6 @@ func noRequestStatementReadsACopy(t *testing.T, i *ruleProjectInventory) {
 		{"internal/dispatch/api/reviews_mine.go", "readMyReviews", reviewArgument[0], "filters.where", reviews},
 	}
 	matchedBound := make([]bool, len(boundSites))
-	forwarders, forwardedParams := sourcetest.SQLForwardingExecutors(g.sources, g.info)
 	for name, review := range inheritedConsumerReviews {
 		t.Logf("reviewed inherited consumer %s requires %s: %s", name, review.gate, review.reason)
 	}
@@ -1970,6 +2531,11 @@ func noRequestStatementReadsACopy(t *testing.T, i *ruleProjectInventory) {
 						errText := candidate.Err.Error()
 						bound := false
 						for index, site := range boundSites {
+							if site.path == "internal/dispatch/api/priority_page.go" && candidate.Call != priorityPageSend ||
+								site.path == "internal/dispatch/api/issue_queries.go" && candidate.Call != listingSendV1 ||
+								site.path == "internal/dispatch/api/v2_issues.go" && candidate.Call != listingSendV2 {
+								continue
+							}
 							if site.path == path && site.function == name && site.arg == argText && strings.Contains(errText, site.errContains) {
 								matchedBound[index] = true
 								candidates = append(candidates, site.candidates...)
@@ -1991,8 +2557,11 @@ func noRequestStatementReadsACopy(t *testing.T, i *ruleProjectInventory) {
 				t.Errorf("%s %s: cannot assemble candidate copy read: %v: %s", path, name, candidate.Err, sql)
 				continue
 			}
-			if candidate.Call == nil && candidate.Arg != nil && !sourcetest.NamesColumn(sql) && !strings.Contains(sql, "*") && !strings.Contains(sql, "to_json") && !strings.Contains(sql, "row_to_json") {
-				continue
+			if candidate.Call == nil && candidate.Arg != nil && !sourcetest.NamesColumn(sql) {
+				filter := strings.ToLower(sql)
+				if !strings.Contains(filter, "*") && !strings.Contains(filter, "to_json") && !strings.Contains(filter, "row_to_json") {
+					continue
+				}
 			}
 			p, err := sourcetest.CopyReads(sql, class, columns, candidate.inherited)
 			if err != nil {
@@ -2039,7 +2608,7 @@ func noRequestStatementReadsACopy(t *testing.T, i *ruleProjectInventory) {
 			t.Errorf("shadow %s was not bound: %v", table, err)
 			continue
 		}
-		problems, err := sourcetest.CopyReads(bound, class, columns, false)
+		problems, err := sourcetest.CopyReads(bound, class, columns, nil)
 		if err != nil {
 			t.Errorf("shadow %s: %v", table, err)
 		}
