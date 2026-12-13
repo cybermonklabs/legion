@@ -129,14 +129,16 @@ const LARGEST_ORDERED = 999_999_999;
  *  so three bullet markers never join into a `* * *` thematic break. */
 function sublistOnMarkerLineAfterTable(
   node: Parameters<typeof defaultHandlers.list>[0],
-  parent: Parameters<typeof defaultHandlers.list>[1]
+  parent: Parameters<typeof defaultHandlers.list>[1],
+  state: Parameters<typeof defaultHandlers.list>[2]
 ): Parameters<typeof defaultHandlers.list>[0] {
   if (parent === undefined || parent.type !== "listItem" || (parent as Block).spread === true) {
     return node;
   }
+  // containerFlow records the child it is writing, so this needs no scan of the item's blocks.
+  const index = state.indexStack.at(-1) ?? -1;
   const siblings = (parent as Block).children ?? [];
-  const index = siblings.indexOf(node as unknown as Block);
-  if (index <= 0 || siblings[index - 1]?.type !== "table") return node;
+  if (index <= 0 || siblings[index] !== node || siblings[index - 1]?.type !== "table") return node;
   const firstItem = node.children[0];
   if (firstItem === undefined || firstItem.children.length < 2) return node;
   const opening = firstItem.children[0];
@@ -162,7 +164,7 @@ function sublistOnMarkerLineAfterTable(
  *  first marker's number, so where the numbers would pass the largest, every item repeats the
  *  start rather than write a tenth digit, which would end the list. */
 const list: Handle = (node, parent, state, info) => {
-  const shaped = sublistOnMarkerLineAfterTable(node, parent);
+  const shaped = sublistOnMarkerLineAfterTable(node, parent, state);
   if (shaped.ordered !== true) return defaultHandlers.list(shaped, parent, state, info);
   const order = shaped.start;
   const start =
