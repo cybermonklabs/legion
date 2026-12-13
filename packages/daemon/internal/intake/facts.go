@@ -3709,7 +3709,9 @@ func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 	}
 	var result Result
 	var marked bool
-	if err := store.TransactScoped(ctx, pool, fmt.Sprintf("apply fact %s/%s (%T)", source, eventID, fact), ScopeOf(fact), func(ctx context.Context, tx pgx.Tx) error {
+	scope, overridden := scopeOf(fact)
+	ctx = treelock.WithFact(ctx, strings.TrimPrefix(fmt.Sprintf("%T", fact), "intake."), !overridden)
+	if err := store.TransactScoped(ctx, pool, fmt.Sprintf("apply fact %s/%s (%T)", source, eventID, fact), scope, func(ctx context.Context, tx pgx.Tx) error {
 		result, marked = Result{}, false
 		firstSeen, err := record.NewStore().MarkProcessed(ctx, tx, source, eventID)
 		if err != nil {
