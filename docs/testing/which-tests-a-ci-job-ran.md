@@ -8,7 +8,9 @@ Missing groups, labels, terminal results or run/head identity refuse the proof; 
 The same artifact's `test-results.jsonl` records each BEP result's label, run, shard, attempt, status and `execution`: `executed`, `reused-local` (`cachedLocally`) or `reused-remote` (`executionInfo.cachedRemotely`).
 The retained `test.log` and `test.xml` of a reused result describe the earlier execution, not work done by this job.
 Only an event with a `testResult` payload is a result: an `aborted` event under a result id, which Bazel writes for a result it announced and did not post, gets no line in `test-results.jsonl`.
-For a selected test with no result in the BEP file for a configuration (its run cut short by the job's time limit or a cancel), the files it wrote in that invocation are kept under the artifact's `unfinished/<mnemonic>/`, where `<mnemonic>` names the configuration's output directory (such as `aarch64-fastbuild`), at the path its `testlogs/` directory would take, as partial output, and no status, `test.xml` or result is made for it.
+For a selected test with no result in the BEP file for a configuration, the files it wrote in that invocation are kept under the artifact's `unfinished/<mnemonic>/`, where `<mnemonic>` names the configuration's output directory (such as `aarch64-fastbuild`), at the path its `testlogs/` directory would take, as partial output, and no status, `test.xml` or result is made for it.
+No `testResult` was posted before the stream stopped.
+The test's phase and cause remain unknown.
 `unfinished/` covers only a selected test with no result at all in that configuration or its output directory.
 Once any shard, run or attempt of the test has a result there, `unfinished/` gets nothing for it: the partial files of its other shards, runs or attempts are kept only where they lie in the directory of a result's `test.log`, which `testlogs/` keeps.
 Unfinished collection reads the test's directory under `<localExecRoot>/bazel-out/<mnemonic>/testlogs/` and keeps only regular files modified strictly after that BEP invocation's start, not the job's start.

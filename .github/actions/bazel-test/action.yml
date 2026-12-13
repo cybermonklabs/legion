@@ -127,8 +127,9 @@ runs:
     # result id it announced and did not post, and such an event gets no line in
     # test-results.jsonl.
     # A selected test that has no result in one of the configurations its targetConfigured event
-    # names (the job's time limit or a cancel cut its run) keeps its partial files apart, under
-    # unfinished/<configuration>/ at the path its testlogs directory would take, where
+    # names keeps its available files apart under unfinished/<configuration>/ at the path its
+    # testlogs directory would take. No testResult was posted before the stream stopped.
+    # The test's phase and cause remain unknown.
     # <configuration> is the configuration's mnemonic, the name of its output directory. The files
     # are read from that configuration's testlogs directory under the workspace's localExecRoot,
     # and only files changed after the BEP file's start time are copied, so a file an earlier
