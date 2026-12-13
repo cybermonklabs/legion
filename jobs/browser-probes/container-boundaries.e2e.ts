@@ -179,6 +179,10 @@ for (const [id, before, at, after, placed] of [
   ["T-new-task-tab", "- [ ]\tb", 7, "- [ ]\tb\n- [ ] ", 14],
   ["T-new-task-tab-checked", "- [x]\tb\n- c", 7, "- [x]\tb\n- [ ] \n- c", 14],
   ["T-new-task-tab-code", "- [ ]\tb\n\n\t  code", 7, "- [ ]\tb\n\n- [ ] \n\n\t  code", 15],
+  ["T-task-start", "- [x]\ta", 6, "- [ ] \n- [x]\ta", 13],
+  ["T-task-start-spaces", "- [ ]   a b", 8, "- [ ] \n- [ ]   a b", 15],
+  ["T-task-start-numbered", "1. [x]\ta", 7, "1. [ ] \n2. [x]\ta", 15],
+  ["T-task-start-quote", "> - [x]\ta", 8, "> - [ ] \n> - [x]\ta", 17],
 ] as const) {
   // SLOW(>=2s): Splits the real textarea and checks its native undo step.
   test(`newline writes a new empty task as its box and one space: ${id}`, async ({ page }) => {
@@ -194,6 +198,21 @@ for (const [id, before, at, after, placed] of [
     await expect(field).toHaveValue(before);
   });
 }
+
+// SLOW(>=2s): Lifts an empty task in the real textarea and checks its native undo step.
+test("newline lifts an empty last task and keeps its separator: T-lift-tab", async ({ page }) => {
+  const before = "- a\n  - [x] b\n  - [x]\t";
+  const world = await seedWritingBoxes();
+  const { field } = await openBox(page, world, "comment");
+  await field.fill(before);
+  await caret(field, before.length);
+  await field.press("Enter");
+  await expect(field).toHaveValue("- a\n  - [x] b\n- [ ]\t");
+  await expect(field).toBeFocused();
+  expect(await field.evaluate((element: HTMLTextAreaElement) => [element.selectionStart, element.selectionEnd])).toEqual([20, 20]);
+  await field.press("ControlOrMeta+z");
+  await expect(field).toHaveValue(before);
+});
 
 for (const [id, before, at] of [
   ["X-heading", "- a\n\n  ===", 3],

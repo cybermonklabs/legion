@@ -230,6 +230,12 @@
     "expect": 1
   },
   {
+    "label": "control-pre-v90-task-start",
+    "entry": "e2e/container-boundaries.e2e.ts::newline writes a new empty task as its box and one space: T-task-start$",
+    "dist": "dist-pre-v90",
+    "expect": 1
+  },
+  {
     "label": "control-new-item-marker-typed-heading",
     "entry": "e2e/container-boundaries.e2e.ts::newline refuses where typed words would change a later block: X-heading$",
     "dist": "dist-new-item-marker",
