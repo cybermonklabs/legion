@@ -1,0 +1,57 @@
+package mergebot
+
+import (
+	"context"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// QueueRefusal is a definite GitHub refusal or an answer that does not match the requested entry.
+// A transport error instead leaves the write's outcome unknown and needs timeline reconciliation.
+type QueueRefusal struct{ Reason string }
+
+func (e *QueueRefusal) Error() string { return e.Reason }
+
+type QueueAction struct {
+	ID                      int64
+	Number                  int
+	Head, Action            string
+	IntendedAt, ConfirmedAt time.Time
+	Failure                 string
+}
+
+type QueueJournalEntry struct {
+	Number               int
+	Head, Action, Reason string
+	At                   time.Time
+	ConfirmedAt          *time.Time
+}
+
+type QueueStore interface {
+	QueueActions(context.Context, string, uuid.UUID) ([]QueueAction, error)
+	IntendQueueAction(context.Context, string, uuid.UUID, int, string, string) (int64, error)
+	ConfirmQueueAction(context.Context, int64, string) error
+	ConfirmQueueActionAt(context.Context, int64, string, time.Time) error
+	RefuseQueueAction(context.Context, int64, string) error
+	RecordQueueRemoval(context.Context, string, int, string, string, time.Time) (bool, error)
+	HeadChecksReady(context.Context, string, uuid.UUID) (bool, error)
+	LandingFailure(context.Context, string, uuid.UUID) (string, error)
+	FailLanding(context.Context, string, uuid.UUID, string) error
+	FinishLanding(context.Context, string, uuid.UUID) (bool, error)
+	DiscardStaging(context.Context, string, uuid.UUID, string) (bool, error)
+}
+
+type QueueReads interface {
+	QueueSnapshot(context.Context, string) ([]QueueEntry, error)
+	QueuePull(context.Context, string, int) (node, head, base string, closed, merged bool, err error)
+	// QueueHistory returns none, added, removed or ambiguous after the intent.
+	QueueHistory(context.Context, string, int, time.Time) (string, time.Time, error)
+	QueueRemovalObservation(context.Context, string, int, time.Time) (RemovalEvent, bool, error)
+	QueueRemovalHistory(context.Context, string, int, time.Time) (string, time.Time, error)
+}
+
+type QueueWrites interface {
+	Enqueue(context.Context, string, string, string, string) (int, error)
+	Dequeue(context.Context, string, string, string, string) (int, error)
+}
