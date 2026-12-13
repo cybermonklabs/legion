@@ -61,8 +61,10 @@ func TestRenderBuiltTreeRefusesATreeNestedPastTheReadersBound(t *testing.T) {
 // and the render is refused with ErrRenderTooLarge. Render, which is unbounded, is the measure of
 // both. The rendering stops at builtTreeCeiling, so a tree whose markdown would be about thirty
 // times MaxDocumentBytes allocates a bounded multiple of that ceiling: the markdown's buffer
-// doubles as it grows, and the code's text is copied once. The test is not parallel, so no other
-// test allocates beside it.
+// doubles as it grows to the ceiling, and the code's text is copied once. Measured, it allocates
+// 33,907,008 bytes, 2.9 times the ceiling; without the stop it allocates 67,473,464, 5.8 times.
+// It is held to 3.5 times the ceiling, 19% above the measure. The test is not parallel, so no
+// other test allocates beside it.
 func TestRenderBuiltTreeStopsAtTheDocumentBound(t *testing.T) {
 	measure := func(lines int) int {
 		t.Helper()
@@ -99,7 +101,7 @@ func TestRenderBuiltTreeStopsAtTheDocumentBound(t *testing.T) {
 	runtime.ReadMemStats(&before)
 	_, err = RenderBuiltTree(far)
 	runtime.ReadMemStats(&after)
-	allocated, most := after.TotalAlloc-before.TotalAlloc, uint64(4*builtTreeCeiling)
+	allocated, most := after.TotalAlloc-before.TotalAlloc, uint64(builtTreeCeiling)*7/2
 	t.Logf("a tree whose markdown would be about %d MiB allocated %d bytes before the stop (%.1f times the bound)",
 		30*MaxDocumentBytes>>20, allocated, float64(allocated)/MaxDocumentBytes)
 	if !errors.Is(err, ErrRenderTooLarge) {

@@ -256,6 +256,7 @@ go_test(
         "document_copy_plain_test.go",
         "document_copy_test.go",
         "dropped_update_answer_test.go",
+        "durable_tree_test.go",
         "edit_notice_spread_test.go",
         "edit_notices_loop_test.go",
         "edit_notices_test.go",

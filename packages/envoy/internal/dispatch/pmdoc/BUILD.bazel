@@ -220,6 +220,7 @@ go_test(
         "reanchor_test.go",
         "refusals_test.go",
         "render_blocks_test.go",
+        "render_built_tree_test.go",
         "render_lone_cr_test.go",
         "render_nul_test.go",
         "render_readback_test.go",
