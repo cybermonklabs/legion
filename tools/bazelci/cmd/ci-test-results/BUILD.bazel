@@ -5,9 +5,13 @@ go_library(
     srcs = [
         "main.go",
         "manifest.go",
+        "measurement.go",
         "race.go",
         "readers.go",
         "reports.go",
+        "runs.go",
+        "samesuite.go",
+        "source.go",
         "sources.go",
     ],
     embedsrcs = [
@@ -20,6 +24,8 @@ go_library(
     deps = [
         "//tools/bazelci/bep",
         "//tools/bazelci/github",
+        "@com_github_bazelbuild_buildtools//build",
+        "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )
 
@@ -31,9 +37,18 @@ go_binary(
 
 go_test(
     name = "ci-test-results_test",
-    srcs = ["reports_test.go"],
+    srcs = [
+        "measurement_test.go",
+        "reports_test.go",
+        "runs_test.go",
+        "samesuite_test.go",
+    ],
+    data = glob(["testdata/**"]),
     embed = [":ci-test-results_lib"],
     # The reader converts each test.log with `go tool test2json`.
-    tools = ["go"],
-    deps = ["//tools/bazelci/bep"],
+    tools = ["go"],  # keep
+    deps = [
+        "//tools/bazelci/bep",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
 )

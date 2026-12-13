@@ -262,7 +262,7 @@ func holderClaimsReadEachClaimsOwnStartAndWake(t *testing.T) {
 	var claims []record.HolderClaim
 	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		claims, err = record.NewStore().HolderClaims(ctx, tx, "legion")
+		claims, err = record.NewStore().HolderClaims(ctx, tx, "legion", "LEGION")
 		return err
 	}); err != nil {
 		t.Fatalf("read the slot holders of %s: %v", rootIssue, err)

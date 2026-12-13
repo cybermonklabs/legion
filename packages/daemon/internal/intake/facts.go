@@ -71,11 +71,17 @@ type DispatchIssue struct {
 	// of Dispatch's issues writes them with the rest of the observation (blockers.Mirror), and
 	// nothing else reads them: a decision reads HandedOver.
 	Labels []string
-	// ActorSession is the id of a non-daemon session that wrote the event. DaemonActor tells its
-	// own status write from a user or an untyped actor: a pending hand-over fence is consumed only
-	// by its daemon-authored todo event.
+	// ActorSession is the id of a non-daemon session that wrote a delivered event.
+	// A listing recovers no ActorSession.
 	ActorSession string
-	DaemonActor  bool
+	// DaemonActor classifies the status source: a decoded event's delivered actor at its own Seq,
+	// or a listing's recovered status-change actor. The status change's sequence is at or below
+	// the listing's Seq; a later title edit by another author can advance that Seq without changing
+	// the status source. True means the source is the issue's daemon session, which tells the
+	// daemon's own status write from a user's or an untyped actor's: a pending hand-over fence is
+	// consumed only by its daemon-authored todo event. It supplies neither PersonActor nor
+	// authority to confirm never-merged work.
+	DaemonActor bool
 	// PersonActor is the id of the person whose event wrote the state: a Dispatch user actor's
 	// nonempty id as decoded, or the operator's own write through its grant (api's
 	// recordOwnStatusWrite). It is empty for a session, for Dispatch's own system actor, for an
@@ -198,14 +204,22 @@ type DispatchIssue struct {
 	// event a route's own status write made (api's recordOwnStatusWrite); nil for a view prepared in
 	// place of no event (release_children's view of a child Dispatch already showed todo).
 	Delivered *DispatchIssue
-	// StatusMove is a status Dispatch confirmed the daemon wrote: the fact an API route applies for
-	// its own write (OwnStatusWrite), at the sequence Dispatch answered it with. The workflow takes
-	// its status as a move even when the record already shows Dispatch at that status: the record
-	// can be behind events the consumer has not delivered (a session's status and the daemon's
-	// re-assert of its own), so Dispatch's status at the event before this one is not known, and the
-	// edit test (a status equal to the one Dispatch showed before) does not hold for it. Never set by
-	// a decoded event.
-	StatusMove bool
+	// StatusMoveSeq is the sequence of the actual status change that proves the fact a move of the
+	// issue's status, 0 for none. A route's own write (OwnStatusWrite) is its own status event, so
+	// it carries its Seq, the sequence Dispatch answered the write with. A listing's preparation
+	// (the daemon's listedWrite) sets the sequence of a person's actual status change it read from
+	// the issue's event log, strictly after the record's applied Dispatch sequence and at or below
+	// the listing's sequence (Seq), which a later comment or edit moves past it. The workflow takes
+	// such a fact as a move even when the record already shows Dispatch at that status, since
+	// undelivered intervening moves may return to the same status, but only while the proof is
+	// no later than the observation (0 < StatusMoveSeq <= Seq) and the record, read in the
+	// transaction that decides, has not applied the event at StatusMoveSeq (workflow's
+	// statusMoved): the consumer can apply that change while a preparation reads the log, and a
+	// proof at or below the record's sequence is spent however new the observation that carries
+	// it. History grants this proof only to a change dispatch.Actor.Person() made, never to
+	// another session or a historical daemon echo, and comments, edits and same-status writes
+	// prove no move. Never set by a decoded event.
+	StatusMoveSeq int64
 	// StatusChanged says the event changed the issue's status, by the rule StatusChangeOf reads the
 	// same event by (statusChanged): an issue.closed, or an issue.updated whose changed list holds
 	// status. Only the decoder sets it. A listing or a detail read (ObservedIssue) and a route's own
@@ -353,7 +367,7 @@ func DetailLinks(issue dispatch.Issue) ([]PullRequestLink, bool) {
 // daemon's, so only the route can say who asked.
 func OwnStatusWrite(written dispatch.Issue, requester claim.Role, personActor string) DispatchIssue {
 	event := ObservedIssue(written)
-	event.Observed, event.DaemonActor, event.StatusMove, event.Type = false, true, true, "issue.updated"
+	event.Observed, event.DaemonActor, event.StatusMoveSeq, event.Type = false, true, event.Seq, "issue.updated"
 	event.Requester, event.PersonActor = requester, personActor
 	if written.Status == "done" {
 		event.Type = "issue.closed"
@@ -363,7 +377,10 @@ func OwnStatusWrite(written dispatch.Issue, requester claim.Role, personActor st
 
 // ListedIssue is issue as Dispatch's issue listing shows it, as a fact at the issue's sequence, with
 // no event's type or actor: what a boot's reconcile records or prepares from. The listing serves no
-// links, so it says nothing of them (DispatchIssue.LinksKnown).
+// links, so it says nothing of them (DispatchIssue.LinksKnown). A recorded issue's preparation
+// gives the fact the write and the author of the status change it shows, read from the issue's
+// event log, where it reads one (the daemon's listedWrite), and sets StatusMoveSeq only to the
+// sequence of a person's actual status change within that read's bounds.
 func ListedIssue(issue dispatch.IssueSummary) DispatchIssue {
 	parent := ""
 	if issue.Parent != nil {
@@ -1090,14 +1107,43 @@ type IssueStatus struct {
 	// showed them. The copy of Dispatch's issues is their one reader.
 	Labels []string
 	Rank   string
+	// Source is what the turn read of the issue's Dispatch event log behind a todo this reading
+	// shows of a recorded member whose committed status is done, at a sequence past that record's
+	// (record.ClosedMemberTodo; the daemon's workflowRuntime.sourceTodoReadings). It is nil for
+	// every other reading and for one whose read failed. It lives in memory with the tick and is
+	// never stored or sent: the mirror writes none of it, and only the workflow reads it, judging
+	// it again in the tick's own transaction (workflow's keepStaleTodo), where it can grant nothing
+	// but the record of this reading with the committed done kept.
+	Source *TodoSource
+}
+
+// TodoSource is the event-log read behind one todo reading of a controller turn
+// (IssueStatus.Source). The reading's own sequence (Reading.Seq) is the observation's; the
+// sequence of the status change (Change.Seq) is the source's, which a later comment or edit leaves
+// below the reading's, so the workflow never takes the one for the other.
+type TodoSource struct {
+	// Reading is the whole reading the status was taken from, as a fact at the reading's sequence:
+	// a listing's summary (ListedIssue) or a single read of the issue (ObservedIssue). It holds
+	// only values Dispatch showed.
+	Reading DispatchIssue
+	// LinksAfter is the record sequence the preparation read. For a listing, Reading carries the
+	// newest known links in the fetched events in (LinksAfter, Reading.Seq], so recording the
+	// reading cannot fence out an unseen links-only edit. A single read keeps its own links.
+	LinksAfter int64
+	// Change is the newest status change of the issue's whole event log at or below Reading.Seq
+	// (NewestStatusChange over dispatch.Client.EventsAfter from sequence 0), nil where the log
+	// holds none there. It can stand at or below the record's applied sequence, which a read after
+	// that sequence would never see.
+	Change *StatusChange
 }
 
 // ControllerTick is the daemon's periodic wake for the project's controller, applied as a
 // synthetic fact every `controller_wake_interval_seconds` and never decoded from an event. Three
 // handlers act on it, in the order the daemon wires them (the workflow runtime's openWorkflow):
-// blockers.Mirror writes what the tick's own Dispatch read saw, the workflow engine runs its
-// status repair (workflow.Engine.correctStatuses), and admission decides whether to wake the
-// controller (admit.Admission.wakeController and its callers).
+// blockers.Mirror writes what the tick's own Dispatch read saw, the workflow engine records each
+// todo reading whose source proves it a closed member's stale todo (workflow.Engine.keepStaleTodo)
+// and runs its status repair (workflow.Engine.correctStatuses), and admission decides whether to
+// wake the controller (admit.Admission.wakeController and its callers).
 type ControllerTick struct {
 	// Observed is what the turn's own re-read of Dispatch saw: the issues anything is currently
 	// waiting on, as Dispatch answers for them now (workflowRuntime.tickController reads them
