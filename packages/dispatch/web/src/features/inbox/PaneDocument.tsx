@@ -1262,7 +1262,7 @@ function UnreadableDecision({
             />
           </div>
         )}
-        {ask.answer === null || ask.answer.text === "" ? null : (
+        {ask.answer === null || ask.answer.text === null || ask.answer.text === "" ? null : (
           <div className={`mt-2 text-sm ${textMutedOnSurfaceMuted}`} data-dispatch-ask-answer="">
             {markdownText({ markdown: ask.answer.text, source, surface: "answered-ask" })}
           </div>
