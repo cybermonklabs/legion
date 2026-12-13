@@ -129,6 +129,150 @@ func TestBranchScopedChecksUseTheirHeadsAcrossRepositories(t *testing.T) {
 	eachHeadWants(t, "the consumer with only a producer pass", eachHeadAt(t, wrong, eachHeadH2), "no", "no_result")
 }
 
+func TestAnOrdinaryCheckIntersectsItsRepositoryAndBranches(t *testing.T) {
+	// Not parallel: seeding temporarily swaps the process-global schema manifest.
+	const one, two = "acme/one", "acme/two"
+	handler, database := resultsGitHubAnswering(t, map[string]bool{one: true, two: true}, nil, "main",
+		func(string, string) (int, string) { return http.StatusOK, "diverged" })
+	issue := issueInRepository(t, handler, "SCOPE", one, "A part in one repository")
+	seedRepositoryApplicability(t, func() {
+		uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+			ciCheckBlock("part", `ci_repo="`+one+`" branches="`+partRef+`" run="Read the matching head."`)+"\n"+
+				ciCheckBlock("foreign", `ci_repo="`+two+`" branches="`+partRef+`"`)+"\n"+
+				ciCheckBlock("other", `ci_repo="`+one+`" branches="`+wholeIssueRef+`"`))
+	})
+	store := func(head delivery.PullRequestHead, mergedAt *time.Time) {
+		t.Helper()
+		head.URL = fmt.Sprintf("https://github.com/%s/pull/%d", head.Repo, head.Number)
+		head.BaseRef, head.IssueKey, head.AttributionSource, head.AttributionComplete, head.State = "main", &issue.Key, "title", true, "open"
+		if mergedAt != nil {
+			head.State, head.MergedAt = "merged", mergedAt
+		}
+		if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, nil, head); err != nil {
+			t.Fatalf("store head of %s#%d: %v", head.Repo, head.Number, err)
+		}
+	}
+	foreign := delivery.PullRequestHead{Repo: two, Number: 1, HeadRef: partRef, HeadSHA: eachHeadH1}
+	other := delivery.PullRequestHead{Repo: one, Number: 2, HeadRef: wholeIssueRef, HeadSHA: eachHeadH2}
+	store(foreign, nil)
+	store(other, nil)
+	wrong := recordStored(t, handler, issue.Key, "part", eachHeadH1)
+	if repo := storedCommitRepo(t, database, wrong); repo == nil || *repo != two {
+		t.Fatalf("foreign result repository = %v, want %s", repo, two)
+	}
+	requireBranchCheck(t, "no head in the intersection", checkOf(t, readResults(t, handler, issue.Key), "part"),
+		nil, nil, "no", model.ReasonNoPullRequestOnBranches)
+
+	local := delivery.PullRequestHead{Repo: one, Number: 3, HeadRef: partRef, HeadSHA: eachHeadH1}
+	store(local, nil)
+	read := readResults(t, handler, issue.Key)
+	part := checkOf(t, read, "part")
+	requireBranchCheck(t, "foreign result at the same SHA", part, []string{eachHeadH1}, []string{eachHeadH1}, "no", "")
+	if part.CICheck != "" || part.CI != nil || part.CIRepo != one {
+		t.Fatalf("ordinary scoped check = %+v, want repository scope without CI derivation", part)
+	}
+	if len(part.PassStands.Subjects) != 1 || part.PassStands.Subjects[0].Reason != model.PassSubjectReasonNoResult ||
+		part.PassStands.Subjects[0].Basis.Repo != "" || part.PassStands.Subjects[0].Basis.PullRequest == nil ||
+		*part.PassStands.Subjects[0].Basis.PullRequest != 3 {
+		t.Fatalf("foreign result decided the local subject: %+v", part.PassStands)
+	}
+	standsAt(t, read, "part", wrong.ID, "a foreign result at the local SHA", model.CommitOtherCommit, false)
+	requireBranchCheck(t, "same branch in the other repository", checkOf(t, read, "foreign"),
+		[]string{eachHeadH1}, []string{eachHeadH1}, "no", "")
+	foreignCheck := checkOf(t, read, "foreign")
+	if len(foreignCheck.ComparedWith) != 1 || foreignCheck.ComparedWith[0].Repo != two {
+		t.Fatalf("repository scopes shared their comparison: %+v", foreignCheck.ComparedWith)
+	}
+	requireBranchCheck(t, "another branch in the scoped repository", checkOf(t, read, "other"),
+		[]string{eachHeadH2}, []string{eachHeadH2}, "no", "")
+
+	right := recordStored(t, handler, issue.Key, "part", eachHeadH1)
+	if repo := storedCommitRepo(t, database, right); repo != nil {
+		t.Fatalf("local result repository = %q, want the issue's repository", *repo)
+	}
+	read = readResults(t, handler, issue.Key)
+	requireBranchCheck(t, "local result at the matching head", checkOf(t, read, "part"),
+		[]string{eachHeadH1}, []string{eachHeadH1}, "yes", "")
+	standsAt(t, read, "part", right.ID, "the local result", model.CommitAtBasis, false)
+
+	merged := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	store(local, &merged)
+	requireBranchCheck(t, "only excluded heads remain open", checkOf(t, readResults(t, handler, issue.Key), "part"),
+		[]string{eachHeadH1}, []string{eachHeadH1}, "yes", "")
+	localLater := delivery.PullRequestHead{Repo: one, Number: 4, HeadRef: partRef, HeadSHA: eachHeadH3}
+	mergedLater := merged.Add(time.Hour)
+	store(localLater, &mergedLater)
+	excludedLater := mergedLater.Add(time.Hour)
+	store(other, &excludedLater)
+	store(foreign, &excludedLater)
+	read = readResults(t, handler, issue.Key)
+	requireBranchCheck(t, "the last matching merge has no result", checkOf(t, read, "part"),
+		[]string{eachHeadH1, eachHeadH3}, []string{eachHeadH3}, "no", "")
+	recordStored(t, handler, issue.Key, "part", eachHeadH3)
+	read = readResults(t, handler, issue.Key)
+	part = checkOf(t, read, "part")
+	requireBranchCheck(t, "the final head of the last matching merge", part,
+		[]string{eachHeadH1, eachHeadH3}, []string{eachHeadH3}, "yes", "")
+	if len(part.PassStands.Subjects) != 1 || !part.PassStands.Subjects[0].Basis.Merged {
+		t.Fatalf("the final matching subject is not merged: %+v", part.PassStands.Subjects)
+	}
+}
+
+func TestWholeIssueChecksWaitOnlyForPartsInTheirCombinedScope(t *testing.T) {
+	// Not parallel: seeding temporarily swaps the process-global schema manifest.
+	const two = "acme/two"
+	for _, tc := range []struct {
+		name, scope, branch string
+		defers              bool
+	}{
+		{name: "an unqualified branch in its declared repository", scope: ciJobRepository, branch: partRef, defers: true},
+		{name: "a qualified branch in its declared repository", scope: ciJobRepository, branch: ciJobRepository + ":" + partRef, defers: true},
+		{name: "a qualified branch contradicts its declared repository", scope: ciJobRepository, branch: two + ":" + partRef},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler, database := resultsGitHubAnswering(t, map[string]bool{ciJobRepository: true, two: true}, nil, "main",
+				func(string, string) (int, string) { return http.StatusOK, "diverged" })
+			issue := issueInRepository(t, handler, "SCOPE", ciJobRepository, "Only an applicable part defers the whole")
+			rig := headRuleRig{handler: handler, database: database, issue: issue.Key}
+			seedRepositoryApplicability(t, func() {
+				uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+					ciCheckBlock("part", `ci_repo="`+tc.scope+`" branches="`+tc.branch+`"`)+"\n"+
+						ciCheckBlock("foreign-whole", `ci_repo="`+two+`"`)+"\n"+
+						ciCheckBlock("all", ""))
+			})
+			writeBranchCheckHead(t, rig, 1, wholeIssueRef, eachHeadH1, nil)
+			if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, nil, delivery.PullRequestHead{
+				Repo: two, Number: 2, HeadRef: partRef, HeadSHA: eachHeadH2, BaseRef: "main",
+				IssueKey: &issue.Key, AttributionSource: "title", AttributionComplete: true, State: "open",
+				URL: "https://github.com/" + two + "/pull/2",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			recordStored(t, handler, issue.Key, "foreign-whole", eachHeadH2)
+			recordStored(t, handler, issue.Key, "all", eachHeadH1)
+			recordStored(t, handler, issue.Key, "all", eachHeadH2)
+			read := readResults(t, handler, issue.Key)
+			requireBranchCheck(t, "a branch match outside the part's repository", checkOf(t, read, "foreign-whole"),
+				[]string{eachHeadH2}, []string{eachHeadH2}, "yes", "")
+			requireBranchCheck(t, "no applicable part is open", checkOf(t, read, "all"),
+				[]string{eachHeadH1, eachHeadH2}, []string{eachHeadH1, eachHeadH2}, "yes", "")
+
+			writeBranchCheckHead(t, rig, 3, partRef, eachHeadH3, nil)
+			recordStored(t, handler, issue.Key, "all", eachHeadH3)
+			read = readResults(t, handler, issue.Key)
+			requireBranchCheck(t, "the other repository still has no applicable part", checkOf(t, read, "foreign-whole"),
+				[]string{eachHeadH2}, []string{eachHeadH2}, "yes", "")
+			if tc.defers {
+				requireBranchCheck(t, "an applicable part is open", checkOf(t, read, "all"),
+					nil, nil, "no", model.ReasonNotYetDue)
+			} else {
+				requireBranchCheck(t, "the part's repository and qualified branch have no intersection", checkOf(t, read, "all"),
+					[]string{eachHeadH1, eachHeadH2, eachHeadH3}, []string{eachHeadH1, eachHeadH2, eachHeadH3}, "yes", "")
+			}
+		})
+	}
+}
+
 // TestACheckNamingItsCIRepositoryWaitsOnlyForAPartThere: check y names legion/KEY-y, so an open
 // pull request on that branch is a part, and check R names acme/one in ci_repo and no branch. A
 // part is open on legion/KEY-y in acme/two and a pull request on legion/KEY in acme/one, where R's
@@ -146,7 +290,9 @@ func TestACheckNamingItsCIRepositoryWaitsOnlyForAPartThere(t *testing.T) {
 		func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
 	issue := issueInRepository(t, handler, "KEY", one, "A check CI proves in one repository beside a part in another")
 	work, part := "legion/"+issue.Key, "legion/"+issue.Key+"-y"
-	text := ciCheckBlock("r", ciCheckKept+` ci_repo="`+one+`"`) + "\n" + ciCheckBlock("y", `branches="`+part+`"`)
+	text := ciCheckBlock("r", ciCheckKept+` ci_repo="`+one+`"`) + "\n" +
+		ciCheckBlock("ordinary", `ci_repo="`+one+`" run="Read the heads of this repository."`) + "\n" +
+		ciCheckBlock("y", `branches="`+part+`"`)
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", text)
 	store := func(head delivery.PullRequestHead, mergedAt *time.Time) {
 		t.Helper()
@@ -164,11 +310,14 @@ func TestACheckNamingItsCIRepositoryWaitsOnlyForAPartThere(t *testing.T) {
 	store(partInTwo, nil)
 	github.set(one, eachHeadH1, completedRun(61, ciCheckRun, "success"))
 	github.set(two, eachHeadH2, completedRun(62, ciCheckRun, "failure"))
+	recordStored(t, handler, issue.Key, "ordinary", eachHeadH1)
 
 	read := readResults(t, handler, issue.Key)
 	headOfOne := []string{eachHeadH1}
 	r := checkOf(t, read, "r")
 	requireBranchCheck(t, "the part open in acme/two", r, headOfOne, headOfOne, "yes", "")
+	requireBranchCheck(t, "the ordinary check with the part open in acme/two", checkOf(t, read, "ordinary"),
+		headOfOne, headOfOne, "yes", "")
 	if r.CI == nil || r.CI.Commit != eachHeadH1 || r.CI.Repo != one {
 		t.Errorf("with the part open in acme/two, R's CI = %+v, want the read of acme/one's head %s", r.CI, eachHeadH1)
 	}
@@ -182,6 +331,8 @@ func TestACheckNamingItsCIRepositoryWaitsOnlyForAPartThere(t *testing.T) {
 	read = readResults(t, handler, issue.Key)
 	r = checkOf(t, read, "r")
 	requireBranchCheck(t, "the part open in acme/one", r, nil, nil, "no", model.ReasonNotYetDue)
+	requireBranchCheck(t, "the ordinary check with the part open in acme/one", checkOf(t, read, "ordinary"),
+		nil, nil, "no", model.ReasonNotYetDue)
 	if r.CI != nil {
 		t.Errorf("with the part open in acme/one, R's CI = %+v, want none: a check that is not yet due reads no CI", r.CI)
 	}

@@ -563,6 +563,9 @@ func (f CloseFacts) checkAtMergeHead(check dispatch.CheckBlock, atMergeHead *dis
 			return CloseCheckOf(check), true
 		}
 		subject = subjects[0]
+		if strings.TrimSpace(check.CIRepo) != "" && !f.Renames.Same(f.basisRepository(subject.Basis), merge.Repo) {
+			return CheckWait{}, false
+		}
 	}
 	atSubject := check
 	atSubject.PassStands = dispatch.PassStands{Answer: subject.Answer, Reason: subject.Reason, Results: subject.Results, Commit: subject.Basis.Commit}

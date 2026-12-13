@@ -38,8 +38,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"read_failed (a read Dispatch makes did not answer), not_merged (an after_merge check whose issue " +
 			"Dispatch holds no merge of, in its own repository or through a linked pull request), " +
 			"no_pull_request_on_branches (no pull request matches a before_merge check's branches) or " +
-			"not_yet_due (a before_merge check without branches while a pull request matching another check's branches " +
-			"is open, where a check that carries ci_repo is a check of that repository alone, compared with its heads " +
+			"not_yet_due (a before_merge check without branches while a pull request matching another check's branches, " +
+			"in that check's ci_repo repository where it names one, is open, where a check that carries ci_repo is a check of that repository alone, compared with its heads " +
 			"alone, and waits only on such a pull request there; its pass_stands answers no with that reason). A branch name in branches matches in every repository " +
 			"of the issue; `<owner>/<repo>:<branch>` matches only in that repository, under its current name when Dispatch records a rename. Repository names ignore case. " +
 			"Branch names match exactly. Each check carries " +

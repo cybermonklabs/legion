@@ -13,13 +13,13 @@ body: |-
   `20261203111020_graph_supertags_ask_waits_on_person` wrote.
   It uses the runner's lock and statement timeouts and CI's migration lint.
   There is no pre-deploy migration census or separate release prerequisite for its admission.
-  A `before_merge` check that names branches compares only with matching pull request heads.
+  An ordinary or CI-derived `before_merge` check that names branches compares only with matching
+  pull request heads, restricted to its `ci_repo` repository when named.
   A branch name matches in every repository of the issue; `<owner>/<repo>:<branch>` matches
   only in that repository, under its new name if Dispatch records a rename.
-  A `before_merge` check with no `branches` is not yet due while any matching pull request is open.
-  A check that names a repository in `ci_repo` is a check of that repository alone:
-  it uses only that repository's heads, and with no `branches` it is not yet due only while
-  a matching pull request in that repository is open.
+  A `before_merge` check with no `branches` is not yet due while a pull request in another check's
+  combined repository-and-branch scope is open.
+  A check that names `ci_repo` waits only for such a part in that repository.
   Where the block schema lets a document write add or change `branches`, the write is refused
   with `400 INVALID_CHECK_BRANCHES` if the list is empty or an entry has an invalid Git branch
   name or GitHub owner or repository name.

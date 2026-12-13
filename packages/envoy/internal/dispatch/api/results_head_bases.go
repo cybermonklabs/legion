@@ -45,10 +45,11 @@ func (c *comparisonReader) attributedHeads(ctx context.Context, issueKey string)
 // ordered, and which of them merged last there. A head of another repository is then neither a
 // basis nor a subject of the check, nor a part that holds it back, and where the issue has no pull
 // request in that repository, the check compares with nothing for the reason nothingReason gives
-// an issue with none. A check without branches is not yet due while a part, a pull request that
-// matches another check's branches, is open among those heads: in its `ci_repo` repository where
-// it names one, and in any repository of the issue where it names none. A check's branches then
-// narrow the heads to the ones on its branches.
+// an issue with none. A check without branches is not yet due while a part, a pull request in
+// another check's branches and that check's `ci_repo` repository where it names one
+// (learnPartBranches), is open among those heads: in its own `ci_repo` repository where it names
+// one, and in any repository of the issue where it names none. A check's branches then narrow the
+// heads to the ones on its branches.
 //
 // The pull request heads answer whether or not Dispatch can read the repository. A head
 // Dispatch holds is a fact about the work whatever the App can see today, so a result at one
@@ -98,7 +99,9 @@ func (c *comparisonReader) headBases(ctx context.Context, check displaymodel.Che
 	return comparison{bases: bases, subjects: subjects, unordered: !ordered}
 }
 
-// learnPartBranches parses each check's scope once for this results read and collects it per issue.
+// learnPartBranches parses each check's scope once for this results read and collects, per issue,
+// the matchers of its parts: a check's branches within its `ci_repo` repository where it names
+// one, so a qualified branch of another repository names no part.
 func (c *comparisonReader) learnPartBranches(checks []displaymodel.CheckBlock) {
 	for i := range checks {
 		check := &checks[i]
@@ -106,12 +109,19 @@ func (c *comparisonReader) learnPartBranches(checks []displaymodel.CheckBlock) {
 			continue
 		}
 		check.BranchScope = c.canonicalBranchScope(docs.CheckBranchScope(check.Branches))
+		scope := c.server.ciRepoScope(*check)
 		branches := c.partBranches[check.IssueKey]
 		if branches == nil {
 			branches = make(model.CheckBranchSet, len(check.BranchScope))
 			c.partBranches[check.IssueKey] = branches
 		}
 		for branch := range check.BranchScope {
+			if scope != "" {
+				if branch.Repo != "" && !strings.EqualFold(branch.Repo, scope) {
+					continue
+				}
+				branch.Repo = scope
+			}
 			branches[branch] = struct{}{}
 		}
 	}
