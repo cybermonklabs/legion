@@ -51,7 +51,7 @@ export const packages = [
     sources: [
       { file: "lib/edit-map.js", marker: "this.changes" },
       { file: "lib/syntax.js", marker: "elementCount" },
-      { file: "lib/syntax.js", marker: "'tableHead'" },
+      { file: "lib/syntax.js", marker: "count('tableHead', head.start.offset, size)" },
     ],
   },
   {

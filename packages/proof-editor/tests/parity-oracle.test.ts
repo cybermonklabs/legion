@@ -49,7 +49,7 @@ beforeAll(async () => {
       ],
       { cwd: clean[name], env, encoding: "utf8" }
     );
-    expect(result.status, `${result.stdout}${result.stderr}`).toBe(0);
+    expect(result.status, `${name}: ${result.stdout}${result.stderr}`).toBe(0);
   }
 });
 
@@ -101,7 +101,7 @@ function stageVersions(roots: Record<string, Dependency>): {
   return { directory, copies };
 }
 
-test("the oracle refuses a drifted transitive package before comparison", () => {
+test("the oracle refuses the drifted autolink package before comparison", () => {
   const roots = dependencyTree(locate(packageDirectory));
   const autolink =
     roots["remark-gfm"].dependencies["mdast-util-gfm"].dependencies[
@@ -115,5 +115,19 @@ test("the oracle refuses a drifted transitive package before comparison", () => 
   writeFileSync(path, JSON.stringify(manifest));
   expect(() => checkVersions(roots, staged.directory)).toThrow(
     `mdast-util-gfm-autolink-literal: workspace ${autolink.version}, oracle 2.1.2`
+  );
+});
+
+test("the oracle checks a dependency below the loaded package roots", () => {
+  const roots = dependencyTree(locate(packageDirectory));
+  const count = roots["mdast-util-gfm-autolink-literal"].dependencies.ccount;
+  const staged = stageVersions(roots);
+  checkVersions(roots, staged.directory);
+  const path = join(staged.copies.get(count) as string, "package.json");
+  const manifest = JSON.parse(readFileSync(path, "utf8"));
+  manifest.version = "2.0.0";
+  writeFileSync(path, JSON.stringify(manifest));
+  expect(() => checkVersions(roots, staged.directory)).toThrow(
+    `ccount: workspace ${count.version}, oracle 2.0.0`
   );
 });

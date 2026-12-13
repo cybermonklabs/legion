@@ -124,6 +124,7 @@ It does not check the repository-root Playwright paths.
 The installer starts from every package root the comparison resolves, walks its transitive, optional and peer dependencies, and pins each installed dependency by its parent and version in the oracle's overrides.
 Before comparison, `scripts/parity-oracle.ts` refuses an oracle dependency whose version differs from the workspace's, naming the package and both versions.
 It also checks each source in the assembly's optimization-marker inventory: every marker must be present in the workspace and absent from the oracle, including the thematic-break and email-ahead optimizations.
+The table-head marker matches the added count call, not the upstream token name.
 An otherwise version-matched oracle with only one optimized source file is refused before either comparison engine loads.
 The inventory identifies optimizations under comparison, not correctness-only changes.
 `tests/parity-oracle.test.ts` checks each optimized file against clean upstream sources, with valid inputs before each refusal case, and refuses a drifted transitive dependency.
