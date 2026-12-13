@@ -1958,8 +1958,9 @@ const buildGeneration = 5
 // The apply stamps topology.StreamGeneration, 1000 plus the table's version, on the notification
 // stream, a generation above every build's. On a stream an owning build made at its own
 // generation, with its identity, the apply sets the generation, the inputs' digest and the table's
-// version, a change for each, keeps the runtime identity and refuses and preserves undeclared
-// metadata; on an empty hub it makes the stream at that generation.
+// version, a change for each, makes each consumer the row declares, keeps the runtime identity and
+// refuses and preserves undeclared metadata; on an empty hub it makes the stream at that
+// generation.
 func TestApplyStampsAGenerationAboveEveryBuild(t *testing.T) {
 	t.Parallel()
 	generation, err := strconv.Atoi(topology.StreamGeneration)
@@ -1994,16 +1995,15 @@ func TestApplyStampsAGenerationAboveEveryBuild(t *testing.T) {
 		if !errors.As(err, &refusal) || refusal.Difference != metadataDifference {
 			t.Fatalf("apply returned %v, want a refusal of %v", err, metadataDifference)
 		}
-		got := make([]changeKey, len(changes))
-		for i, change := range changes {
-			got[i] = changeKey{change.Stream, change.Consumer, change.Field}
-		}
 		want := []changeKey{
 			{topology.Stream, "", "metadata." + topology.StreamGenerationMetadataKey},
 			{topology.Stream, "", "metadata." + topology.InputsMetadataKey},
 			{topology.Stream, "", "metadata." + topology.VersionMetadataKey},
 		}
-		if !slices.Equal(got, want) {
+		for _, consumer := range row.Consumers {
+			want = append(want, changeKey{topology.Stream, consumer.Config.Durable, ""})
+		}
+		if got := changeKeys(changes); !slices.Equal(got, want) {
 			t.Fatalf("apply returned %v, want changes of %v", changes, want)
 		}
 		metadata := h.stream(t, topology.Stream).Metadata
