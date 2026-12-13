@@ -315,8 +315,8 @@ func liveBucket(t *testing.T, bucket, key string) KeyValue {
 
 // CreateWithin's marker read on a client with stream message reads takes the caller's context:
 // over a live value the write is refused, and the read of the marker from the stream's leader
-// (createFromLeader) keeps the caller's reported deadline. The client's clock ends the held read,
-// rather than a real caller deadline that could pass before the first write was refused.
+// (createFromLeader) retains the caller's deadline as an upper bound. The client's clock ends the
+// held read, rather than a real caller deadline that could pass before the first write was refused.
 func TestABoundCreatesMarkerReadTakesTheCallersContext(t *testing.T) {
 	t.Parallel()
 	const key = "ses_live"
