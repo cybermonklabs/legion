@@ -14,9 +14,9 @@
 //     contract before the hold's entry is served the task without it, and parses it.
 //   - holder-told, TestBackgroundHoldHolderIsToldLive: the holder's role topic gets one plain
 //     message for each hold, and none more for later decisions, a daemon restart or a refreshed
-//     report; new kinds and a hold that comes back each send one more; a claim's own work holding
-//     its own task says so; and a turn's report still owed holds the task for its grace and sends
-//     nothing.
+//     report; a replacement holder at unchanged kinds, new kinds at the same holder and a hold
+//     that comes back each send one more; a claim's own work holding its own task says so; and a
+//     turn's report still owed holds the task for its grace and sends nothing.
 //   - clear-resends, TestBackgroundHoldClearDecidesLive: within 5 s of a clearing report's receipt
 //     the daemon logs one decision line naming the holder, the receipt and each claim the report's
 //     launch held, and each of those decides its task there: it is sent, or the gate that still
@@ -29,7 +29,7 @@
 // about jj's adoption of the working copy the issue's roles share.
 //
 // Each held task is a real phase task (rig.queuePhaseTask), queued once the work that is to hold it
-// is reported, so its send adopts the working copy and meets the hold. Each case's first step reads
+// is reported, so its send reaches the adoption gate and meets the hold. Each case's first step reads
 // supervise's line that the task holds on background activity (holdGateWords) before its own
 // assertion, so a task that never reached the hold fails at gate. The negative control runs this
 // driver over the commit before the change (the script's --control-commit), whose daemon writes
@@ -171,22 +171,23 @@ func TestBackgroundHoldIsNamedLive(t *testing.T) {
 	h.step("an-older-client-is-served-the-task-without-the-hold", func() { h.olderClientReads(own, subagent) })
 }
 
-// TestBackgroundHoldHolderIsToldLive is holder-told, on three issues: the first's tester's job and
-// then its subagent hold its implementer's task through rows (a) to (e); the second's implementer's
-// own subagent holds its own task (f); and the third's tester ends a turn while the daemon's front
-// leaves its report unanswered (g).
+// TestBackgroundHoldHolderIsToldLive keeps holder replacement on a separate issue so it cannot
+// change the holder or task used by the refresh, changed-kinds and re-entry rows.
 func TestBackgroundHoldHolderIsToldLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 	h := startHoldRig(t, 0)
-	shared, own, owed := h.cfg.Project+"-1", h.cfg.Project+"-2", h.cfg.Project+"-3"
-	h.seed(holdSeed(shared, claim.RoleTester), holdSeed(own), holdSeed(owed, claim.RoleTester))
+	shared, own, owed, replacement := h.cfg.Project+"-1", h.cfg.Project+"-2", h.cfg.Project+"-3", h.cfg.Project+"-4"
+	h.seed(holdSeed(shared, claim.RoleTester), holdSeed(own), holdSeed(owed, claim.RoleTester),
+		holdSeed(replacement, claim.RoleTester, claim.RolePlanner))
 	h.boot()
 	h.started(h.token(shared, claim.RoleImplementer), h.token(shared, claim.RoleTester), h.token(own, claim.RoleImplementer),
-		h.token(owed, claim.RoleImplementer), h.token(owed, claim.RoleTester))
+		h.token(owed, claim.RoleImplementer), h.token(owed, claim.RoleTester), h.token(replacement, claim.RoleImplementer),
+		h.token(replacement, claim.RoleTester), h.token(replacement, claim.RolePlanner))
 	told := &holdTold{}
 	h.step("the-testers-async-job-tells-the-tester-once", func() { *told = h.toldOnce(shared) })
 	h.step("later-decisions-and-a-restart-tell-nothing-more", func() { h.toldNothingMoreForDecisions(told) })
 	h.step("a-refreshed-report-tells-nothing-more", func() { h.toldNothingMoreForARefresh(told) })
+	h.step("a-replacement-holder-at-the-same-kinds-is-told-once", func() { h.toldOnceMoreForAReplacementHolder(replacement) })
 	h.step("new-kinds-tell-the-holder-once-more", func() { h.toldOnceMoreForNewKinds(told) })
 	h.step("a-hold-that-clears-and-comes-back-tells-once-more", func() { h.toldOnceMoreWhenItComesBack(told) })
 	h.step("the-implementers-own-subagent-tells-it-its-own-work-holds-its-own-task", func() { h.toldOfItsOwnWork(own) })
@@ -401,7 +402,7 @@ func (h *holdLive) awaitPendingWithoutHold(read, issue string, role claim.Role, 
 // ---- holder-told --------------------------------------------------------------------------------
 
 // holdTold is what holder-told's rows on its first issue pass on: the issue, row (a)'s job and held
-// task, and row (d)'s subagent.
+// task, and row (d2)'s subagent.
 type holdTold struct {
 	issue    string
 	job      holdJob
@@ -511,25 +512,158 @@ func (h *holdLive) toldNothingMoreForARefresh(c *holdTold) {
 		refreshed, now-was, kept.Since)
 }
 
-// toldOnceMoreForNewKinds is row (d): the tester starts a `task` subagent beside its job, its report
-// names both kinds, and one more message reaches its role topic, naming both (new-kinds-message).
+func (h *holdLive) toldOnceMoreForAReplacementHolder(issue string) {
+	implementer, tester, planner := h.token(issue, claim.RoleImplementer), h.token(issue, claim.RoleTester), h.token(issue, claim.RolePlanner)
+	oldSession, oldTold := h.toldSoFar(tester, issue)
+	newSession, newTold := h.toldSoFar(planner, issue)
+	if oldSession == newSession {
+		h.fails("different-sessions", "the tester and planner both hold their roles as session %s, want different live workers", oldSession)
+	}
+	suffix := randomSuffix(h.t)
+	job := holdJob{file: h.jobFile(issue, "former-"+suffix), done: "FORMER-HOLDER-DONE-" + suffix}
+	h.startsAJob(tester, job.file, job.done)
+	queued := time.Now()
+	from := h.daemon.count()
+	delivery := h.queuePhaseTask(issue, claim.RoleImplementer, "Implement the replacement change. REPLACEMENT-"+suffix)
+	h.awaitGate("gate", from, delivery, tester, holdRunningReason)
+	initial := h.oneMoreMessage("initial-message", oldSession, tester, issue, oldTold,
+		"no message about the initial hold reached the tester's role topic within %s", holdMessageWithin)
+	if len(initial) != oldTold+1 {
+		h.fails("initial-message", "%d messages reached the tester's role topic, want one: %v", len(initial)-oldTold, bodies(initial[oldTold:]))
+	}
+	// Overlapping jobs keep the task held throughout the switch; starting the planner's second
+	// leaves only the tester eligible when the task first meets the hold.
+	h.startsAJob(planner, h.jobFile(issue, "replacement-"+suffix), "REPLACEMENT-HOLDER-DONE-"+suffix)
+	h.pastGrace(implementer, tester, planner)
+	reported := h.stored(tester)
+	replacement := h.stored(planner)
+	if !reported.running || !replacement.running || !slices.Equal(reported.kinds, []string{"async-job"}) ||
+		!slices.Equal(replacement.kinds, reported.kinds) {
+		h.fails("same-kinds", "before replacement the tester reports %s and the planner reports %s, want both running async-job alone", reported, replacement)
+	}
+	opening := h.pendingVia("", "state", issue, claim.RoleImplementer, "same-task").parsed
+	queuedBefore := queuedAtOf(opening)
+	first, held := holdIn(opening)
+	if queuedBefore == "" || !held || first.Role != string(claim.RoleTester) || !slices.Equal(first.Kinds, reported.kinds) {
+		h.fails("initial-holder", "with both jobs running the implementer's pendingTask is %s, want the original tester's async-job hold with a queuedAt", opening)
+	}
+	if pending := h.claim(implementer).Pending; pending == nil || pending.ID != delivery {
+		h.fails("same-task", "before replacement the implementer holds %+v, want delivery %s", pending, delivery)
+	}
+	if messages := h.holdMessages(newSession, planner, issue); len(messages) != newTold {
+		h.fails("initial-holder", "the planner received a hold message before replacing the tester: %v", bodies(messages[newTold:]))
+	}
+	holders := [...]struct {
+		token   claim.Token
+		session string
+	}{{tester, oldSession}, {planner, newSession}}
+	for _, holder := range holders {
+		if live := h.liveHolder(holder.token); live != holder.session || h.claim(holder.token).Session != holder.session {
+			h.fails("same-sessions", "%s's live role holder is %s, want its original worker session %s", holder.token, live, holder.session)
+		}
+	}
+	from = h.daemon.count()
+	switched := time.Now()
+	if err := os.WriteFile(job.file, nil, 0o600); err != nil {
+		h.t.Fatalf("end the former holder's job, writing %s: %v", job.file, err)
+	}
+	h.mustStored(tester, "its newer report that the former holder's job ended", func(a activityRow) bool {
+		return !a.running && a.at.After(reported.at)
+	})
+	h.awaitGate("replacement-gate", from, delivery, planner, holdRunningReason)
+	messages := h.oneMoreMessage("replacement-message", newSession, planner, issue, newTold,
+		"no message about the replacement hold reached the planner's role topic within %s", holdMessageWithin)
+	words := fmt.Sprintf("Your background work (async-job) holds the %s's %s task of %s since ", claim.RoleImplementer, phase.Implementing, issue)
+	if len(messages) != newTold+1 || !strings.HasPrefix(messages[newTold].body, words) ||
+		messages[newTold].seq <= initial[oldTold].seq || messages[newTold].at.Before(switched) {
+		h.fails("replacement-message", "want one new async-job hold message to the planner after the switch at %s, following the tester's sequence %d; got %v",
+			clockAt(switched), initial[oldTold].seq, bodies(messages[newTold:]))
+	}
+	if former := h.holdMessages(oldSession, tester, issue); len(former) != oldTold+1 {
+		h.fails("former-holder-not-told", "%d new messages reached the former holder's role topic after its initial notice: %v",
+			len(former)-oldTold-1, bodies(former[oldTold+1:]))
+	}
+	for _, holder := range holders {
+		if live := h.liveHolder(holder.token); live != holder.session || h.claim(holder.token).Session != holder.session {
+			h.fails("same-sessions", "after replacement %s's live role holder is %s, want its original worker session %s", holder.token, live, holder.session)
+		}
+	}
+	if pending := h.claim(implementer).Pending; pending == nil || pending.ID != delivery {
+		h.fails("same-task", "after replacement the implementer holds %+v, want the same delivery %s", pending, delivery)
+	}
+	for _, read := range []string{"state", "record"} {
+		pending := h.pendingVia("", read, issue, claim.RoleImplementer, "same-task").parsed
+		if absent(pending) || queuedAtOf(pending) != queuedBefore {
+			h.fails("same-task", "after replacement read_%s names pendingTask %s, want the task queued at %s", read, pending, queuedBefore)
+		}
+		current, held := holdIn(pending)
+		if !held || current.Role != string(claim.RolePlanner) || !slices.Equal(current.Kinds, first.Kinds) {
+			h.fails("replacement-holder", "after replacement read_%s names hold %+v, want the planner with the original kinds %v", read, current, first.Kinds)
+		}
+	}
+	if current := h.stored(planner); !current.running || !slices.Equal(current.kinds, replacement.kinds) {
+		h.fails("same-kinds", "after replacement the planner reports %s, want its running report's unchanged kinds %v", current, replacement.kinds)
+	}
+	if sent, ok := h.sentAfter(implementer, delivery, queued); ok {
+		h.fails("same-task", "delivery %s was sent at %s while its holder was replaced", delivery, clockAt(sent))
+	}
+	h.note("delivery %s stayed pending, queued at %s, as its holder changed from %s (live session %s) to %s (live session %s), both reporting async-job; no new message reached the tester, and the planner received %v",
+		delivery, queuedBefore, tester, oldSession, planner, newSession, bodies(messages[newTold:]))
+}
+
 func (h *holdLive) toldOnceMoreForNewKinds(c *holdTold) {
 	h.rowALeftATask(c)
-	tester := h.token(c.issue, claim.RoleTester)
+	implementer, tester := h.token(c.issue, claim.RoleImplementer), h.token(c.issue, claim.RoleTester)
 	session, told := h.toldSoFar(tester, c.issue)
+	opening := h.pendingVia("", "state", c.issue, claim.RoleImplementer, "same-task").parsed
+	queuedBefore := queuedAtOf(opening)
+	first, held := holdIn(opening)
+	if queuedBefore == "" || !held || first.Role != string(claim.RoleTester) || !slices.Equal(first.Kinds, []string{"async-job"}) {
+		h.fails("premise", "before the kinds change the implementer's pendingTask is %s, want the tester's async-job hold with a queuedAt", opening)
+	}
+	if reported := h.stored(tester); !reported.running || !slices.Equal(reported.kinds, first.Kinds) {
+		h.fails("premise", "before the kinds change the tester reports %s, want its running async-job report", reported)
+	}
+	if pending := h.claim(implementer).Pending; pending == nil || pending.ID != c.job.delivery {
+		h.fails("same-task", "before the kinds change the implementer holds %+v, want delivery %s", pending, c.job.delivery)
+	}
+	if h.claim(tester).Session != session {
+		h.fails("same-holder", "the tester's live role holder %s is not its current worker session", session)
+	}
+	changed := time.Now()
 	c.subagent = h.startsASubagent(tester, "NEW-KINDS-"+randomSuffix(h.t))
 	h.mustStored(tester, "its report to name both kinds", func(a activityRow) bool {
-		return slices.Contains(a.kinds, "async-job") && slices.Contains(a.kinds, "subagent")
+		return a.running && slices.Equal(a.kinds, []string{"async-job", "subagent"})
 	})
 	messages := h.oneMoreMessage("new-kinds-message", session, tester, c.issue, told,
 		"no message about the hold's new kinds reached the tester's role topic within %s", holdMessageWithin)
 	if len(messages) != told+1 || !strings.Contains(messages[len(messages)-1].body, "(async-job, subagent)") {
 		h.fails("new-kinds-message", "%d messages reached the tester's role topic for the new kinds, want one naming both: %v", len(messages)-told, bodies(messages[told:]))
 	}
-	h.note("one more message reached the tester's role topic: %s", messages[len(messages)-1].body)
+	if live := h.liveHolder(tester); live != session || h.claim(tester).Session != session {
+		h.fails("same-holder", "after the kinds change the tester's live role holder is %s, want its original worker session %s", live, session)
+	}
+	if pending := h.claim(implementer).Pending; pending == nil || pending.ID != c.job.delivery {
+		h.fails("same-task", "after the kinds change the implementer holds %+v, want the same delivery %s", pending, c.job.delivery)
+	}
+	for _, read := range []string{"state", "record"} {
+		pending := h.pendingVia("", read, c.issue, claim.RoleImplementer, "same-task").parsed
+		if absent(pending) || queuedAtOf(pending) != queuedBefore {
+			h.fails("same-task", "after the kinds change read_%s names pendingTask %s, want the task queued at %s", read, pending, queuedBefore)
+		}
+		current, held := holdIn(pending)
+		if !held || current.Role != first.Role || !slices.Equal(current.Kinds, []string{"async-job", "subagent"}) {
+			h.fails("same-holder", "after the kinds change read_%s names hold %+v, want the same tester with async-job and subagent", read, current)
+		}
+	}
+	if sent, ok := h.sentAfter(implementer, c.job.delivery, changed); ok {
+		h.fails("same-task", "delivery %s was sent at %s while its kinds changed", c.job.delivery, clockAt(sent))
+	}
+	h.note("delivery %s stayed pending, queued at %s, and the tester kept the hold as live session %s while its kinds changed from %v to [async-job subagent]; one more message reached its role topic: %v",
+		c.job.delivery, queuedBefore, session, first.Kinds, bodies(messages[told:]))
 }
 
-// toldOnceMoreWhenItComesBack is row (e). Row (d)'s subagent ends first, and its kinds leaving the
+// toldOnceMoreWhenItComesBack is row (e). Row (d2)'s subagent ends first, and its kinds leaving the
 // report are new kinds again, whose message comes before the count this row reads. Then the job
 // ends, its result starts a turn of Oh My Pi's own that the stand-in holds, and while it runs the
 // report says nothing runs and the hold leaves the implementer's task (hold-gone). The stand-in
