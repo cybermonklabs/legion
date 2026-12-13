@@ -93,7 +93,7 @@ Steps 1 to 4 end the run at the first failure; steps 5 and 6 run every row.
    - `pre-indented-code`: all non-test `textarea-list-*.ts` helper modules from `8c7ffe1002e448c3f0050447a8c52f8da7c16fad`, without the newline key's empty-item read-back after indented code.
    - `pre-same-line-quote`: all non-test `textarea-list-*.ts` helper modules from `807dc7b5de8a8a2c993a08cbf612975b9200be82`, before the same-line quote kept its preceding block.
    - `pre-reader-operation`: all non-test `textarea-list-*.ts` helper modules from `85c61a7c9833495eb41e67d04e479c1321df1c30`, before the newline key read the whole candidate for an empty marker after a definition and kept the space after each quote.
-   - `overbroad-indented-code`: the tested helper with that read-back replaced by an unconditional refusal after indented code, even where the empty item reads as an item.
+   - `overbroad-indented-code`: the tested helper with an empty marker refused wherever its line opens right after code, before Dispatch's readers are asked, even where they read the empty item as an item.
 
    Each passage must be in the file exactly once; each control commit is fetched by its SHA (`fetch-control-<name>`).
    Then `helper-restored` (`git diff --exit-code` of every helper module), `web-build` and `harness-server` (the dispatch-e2e server).
@@ -131,8 +131,9 @@ Each step must answer as stated; the first that does not ends the run.
 
 1. `install-head`, `contracts`.
 2. `fixtures`: `bun $RUNNER_TEMP/tools/zz-compare/fixtures.ts /work/src` in `packages/proof-editor`, the tool's fixtures and classifier controls; exit 0.
-3. For each negative control below: `checkout-<stem>` (the control commit), `install-<stem>`, `<stem>-expected-failure` (`run-job.sh` on the control's texts with `SHARDS=1`, which must exit 1; its observed exit goes to `compare/<name>/run-job-exit`), and `<stem>-proof` (`lib/compare_proofs.py <name>`, which must find that exit, a failing gate and the failures the control is for).
-4. `compare`: `run-job.sh /work/src` with `SHARDS=<shards>`. Over the whole generated set it must exit 0 (`GATE: PASS`). With `--texts`, over those texts alone, it must exit 3 (`GATE: PARTIAL` with no failing case among them).
+3. `preflight`: `zz-compare/preflight.ts /work/src zz-compare/reviewer-contracts-v37.json` in `packages/proof-editor`, the plan v157 ledger's bounded controls; exit 0. `reader-steps`: `zz-compare/reader-steps.ts /work/src /work/out/compare/reader-steps.json`, the count of plan v159's reader steps over every generated Enter case, with each step-5 case named; exit 0.
+4. For each negative control below: `checkout-<stem>` (the control commit), `install-<stem>`, `<stem>-expected-failure` (`run-job.sh` on the control's texts with `SHARDS=1`, which must exit 1; its observed exit goes to `compare/<name>/run-job-exit`), and `<stem>-proof` (`lib/compare_proofs.py <name>`, which must find that exit, a failing gate and the failures the control is for).
+5. `compare`: `run-job.sh /work/src` with `SHARDS=<shards>`. Over the whole generated set it must exit 0 (`GATE: PASS`). With `--texts`, over those texts alone, it must exit 3 (`GATE: PARTIAL` with no failing case among them).
 
 | Name | Stem | Commit | Texts | The proof requires |
 | --- | --- | --- | --- | --- |

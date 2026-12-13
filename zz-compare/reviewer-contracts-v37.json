@@ -1,0 +1,1791 @@
+[
+  {
+    "id": "A1-1",
+    "key": "tab",
+    "text": "- z\n-\t- b",
+    "caret": 5,
+    "expect": "- z\n  -   - b"
+  },
+  {
+    "id": "A1-2",
+    "key": "stab",
+    "text": "- z\n  - a\n    -\t-\tb",
+    "caret": 9,
+    "expect": "- z\n- a\n  -   -   b"
+  },
+  {
+    "id": "A1-3",
+    "key": "tab",
+    "text": "- z\n- a\n  > -\t> q",
+    "caret": 7,
+    "expect": "- z\n  - a\n    > -   > q"
+  },
+  {
+    "id": "A1-4",
+    "key": "tab",
+    "text": "- z\n- a\n  - >\t-\tb",
+    "caret": 7,
+    "expect": "- z\n  - a\n    - >   -   b"
+  },
+  {
+    "id": "A1-4s",
+    "key": "tab",
+    "text": "- z\n- a\n  - >\t-\tb",
+    "selection": [
+      4,
+      7
+    ],
+    "expect": "- z\n  - a\n    - >   -   b"
+  },
+  {
+    "id": "A1-5",
+    "key": "tab",
+    "text": "- z\n- a\n    >\t> q",
+    "caret": 7,
+    "expect": "- z\n  - a\n      >   > q"
+  },
+  {
+    "id": "A1-6",
+    "key": "tab",
+    "text": "- z\n-\n  1.\t-\tkid",
+    "caret": 5,
+    "expect": "- z\n  - 1.    -   kid"
+  },
+  {
+    "id": "A2-nl",
+    "key": "nl",
+    "text": "9. a\n   > p\n         >\tq",
+    "caret": 4,
+    "expect": "9. a\n10. \n    > p\n          >\tq"
+  },
+  {
+    "id": "A2-tab",
+    "key": "tab",
+    "text": "- z\n- a\n  > p\n        >\tq",
+    "caret": 7,
+    "expect": "- z\n  - a\n    > p\n          >\tq"
+  },
+  {
+    "id": "A2-stab",
+    "key": "stab",
+    "text": "- z\n  - a\n    > p\n          >\tq",
+    "caret": 9,
+    "expect": "- z\n- a\n  > p\n        >\tq"
+  },
+  {
+    "id": "Q-nested",
+    "key": "tab",
+    "text": "- z\n- a\n   > > p\n   >\tq",
+    "caret": 7,
+    "expect": "- z\n  - a\n     > > p\n     >    q"
+  },
+  {
+    "id": "A3-bullet-p1-num-tab",
+    "key": "nl",
+    "text": "- Zed\n\n     2.\t\n        kid",
+    "caret": 5,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-bullet-p1-num-s2",
+    "key": "nl",
+    "text": "- Zed\n\n     2.  \n        kid",
+    "caret": 5,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-bullet-p1-num-s3",
+    "key": "nl",
+    "text": "- Zed\n\n     2.   \n        kid",
+    "caret": 5,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-bullet-p1-num-s4",
+    "key": "nl",
+    "text": "- Zed\n\n     2.    \n        kid",
+    "caret": 5,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-bullet-p1-bul-tab",
+    "key": "nl",
+    "text": "- Zed\n\n     -\t\n       kid",
+    "caret": 5,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-bullet-p1-bul-s2",
+    "key": "nl",
+    "text": "- Zed\n\n     -  \n       kid",
+    "caret": 5,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-bullet-p1-bul-s3",
+    "key": "nl",
+    "text": "- Zed\n\n     -   \n       kid",
+    "caret": 5,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-bullet-p1-bul-s4",
+    "key": "nl",
+    "text": "- Zed\n\n     -    \n       kid",
+    "caret": 5,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-bullet-p2-num-tab",
+    "key": "nl",
+    "text": "-  Zed\n\n      2.\t\n         kid",
+    "caret": 6,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-bullet-p2-num-s2",
+    "key": "nl",
+    "text": "-  Zed\n\n      2.  \n         kid",
+    "caret": 6,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-bullet-p2-num-s3",
+    "key": "nl",
+    "text": "-  Zed\n\n      2.   \n         kid",
+    "caret": 6,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-bullet-p2-num-s4",
+    "key": "nl",
+    "text": "-  Zed\n\n      2.    \n         kid",
+    "caret": 6,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-bullet-p2-bul-tab",
+    "key": "nl",
+    "text": "-  Zed\n\n      -\t\n        kid",
+    "caret": 6,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-bullet-p2-bul-s2",
+    "key": "nl",
+    "text": "-  Zed\n\n      -  \n        kid",
+    "caret": 6,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-bullet-p2-bul-s3",
+    "key": "nl",
+    "text": "-  Zed\n\n      -   \n        kid",
+    "caret": 6,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-bullet-p2-bul-s4",
+    "key": "nl",
+    "text": "-  Zed\n\n      -    \n        kid",
+    "caret": 6,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-bullet-p3-num-tab",
+    "key": "nl",
+    "text": "-   Zed\n\n       2.\t\n          kid",
+    "caret": 7,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-bullet-p3-num-s2",
+    "key": "nl",
+    "text": "-   Zed\n\n       2.  \n          kid",
+    "caret": 7,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-bullet-p3-num-s3",
+    "key": "nl",
+    "text": "-   Zed\n\n       2.   \n          kid",
+    "caret": 7,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-bullet-p3-num-s4",
+    "key": "nl",
+    "text": "-   Zed\n\n       2.    \n          kid",
+    "caret": 7,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-bullet-p3-bul-tab",
+    "key": "nl",
+    "text": "-   Zed\n\n       -\t\n         kid",
+    "caret": 7,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-bullet-p3-bul-s2",
+    "key": "nl",
+    "text": "-   Zed\n\n       -  \n         kid",
+    "caret": 7,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-bullet-p3-bul-s3",
+    "key": "nl",
+    "text": "-   Zed\n\n       -   \n         kid",
+    "caret": 7,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-bullet-p3-bul-s4",
+    "key": "nl",
+    "text": "-   Zed\n\n       -    \n         kid",
+    "caret": 7,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-bullet-p4-num-tab",
+    "key": "nl",
+    "text": "-    Zed\n\n        2.\t\n           kid",
+    "caret": 8,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-bullet-p4-num-s2",
+    "key": "nl",
+    "text": "-    Zed\n\n        2.  \n           kid",
+    "caret": 8,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-bullet-p4-num-s3",
+    "key": "nl",
+    "text": "-    Zed\n\n        2.   \n           kid",
+    "caret": 8,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-bullet-p4-num-s4",
+    "key": "nl",
+    "text": "-    Zed\n\n        2.    \n           kid",
+    "caret": 8,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-bullet-p4-bul-tab",
+    "key": "nl",
+    "text": "-    Zed\n\n        -\t\n          kid",
+    "caret": 8,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-bullet-p4-bul-s2",
+    "key": "nl",
+    "text": "-    Zed\n\n        -  \n          kid",
+    "caret": 8,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-bullet-p4-bul-s3",
+    "key": "nl",
+    "text": "-    Zed\n\n        -   \n          kid",
+    "caret": 8,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-bullet-p4-bul-s4",
+    "key": "nl",
+    "text": "-    Zed\n\n        -    \n          kid",
+    "caret": 8,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-numbered-p1-num-tab",
+    "key": "nl",
+    "text": "1. Zed\n\n      2.\t\n         kid",
+    "caret": 6,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-numbered-p1-num-s2",
+    "key": "nl",
+    "text": "1. Zed\n\n      2.  \n         kid",
+    "caret": 6,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-numbered-p1-num-s3",
+    "key": "nl",
+    "text": "1. Zed\n\n      2.   \n         kid",
+    "caret": 6,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-numbered-p1-num-s4",
+    "key": "nl",
+    "text": "1. Zed\n\n      2.    \n         kid",
+    "caret": 6,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-numbered-p1-bul-tab",
+    "key": "nl",
+    "text": "1. Zed\n\n      -\t\n        kid",
+    "caret": 6,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-numbered-p1-bul-s2",
+    "key": "nl",
+    "text": "1. Zed\n\n      -  \n        kid",
+    "caret": 6,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-numbered-p1-bul-s3",
+    "key": "nl",
+    "text": "1. Zed\n\n      -   \n        kid",
+    "caret": 6,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-numbered-p1-bul-s4",
+    "key": "nl",
+    "text": "1. Zed\n\n      -    \n        kid",
+    "caret": 6,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-numbered-p2-num-tab",
+    "key": "nl",
+    "text": "1.  Zed\n\n       2.\t\n          kid",
+    "caret": 7,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-numbered-p2-num-s2",
+    "key": "nl",
+    "text": "1.  Zed\n\n       2.  \n          kid",
+    "caret": 7,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-numbered-p2-num-s3",
+    "key": "nl",
+    "text": "1.  Zed\n\n       2.   \n          kid",
+    "caret": 7,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-numbered-p2-num-s4",
+    "key": "nl",
+    "text": "1.  Zed\n\n       2.    \n          kid",
+    "caret": 7,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-numbered-p2-bul-tab",
+    "key": "nl",
+    "text": "1.  Zed\n\n       -\t\n         kid",
+    "caret": 7,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-numbered-p2-bul-s2",
+    "key": "nl",
+    "text": "1.  Zed\n\n       -  \n         kid",
+    "caret": 7,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-numbered-p2-bul-s3",
+    "key": "nl",
+    "text": "1.  Zed\n\n       -   \n         kid",
+    "caret": 7,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-numbered-p2-bul-s4",
+    "key": "nl",
+    "text": "1.  Zed\n\n       -    \n         kid",
+    "caret": 7,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-numbered-p3-num-tab",
+    "key": "nl",
+    "text": "1.   Zed\n\n        2.\t\n           kid",
+    "caret": 8,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-numbered-p3-num-s2",
+    "key": "nl",
+    "text": "1.   Zed\n\n        2.  \n           kid",
+    "caret": 8,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-numbered-p3-num-s3",
+    "key": "nl",
+    "text": "1.   Zed\n\n        2.   \n           kid",
+    "caret": 8,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-numbered-p3-num-s4",
+    "key": "nl",
+    "text": "1.   Zed\n\n        2.    \n           kid",
+    "caret": 8,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-numbered-p3-bul-tab",
+    "key": "nl",
+    "text": "1.   Zed\n\n        -\t\n          kid",
+    "caret": 8,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-numbered-p3-bul-s2",
+    "key": "nl",
+    "text": "1.   Zed\n\n        -  \n          kid",
+    "caret": 8,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-numbered-p3-bul-s3",
+    "key": "nl",
+    "text": "1.   Zed\n\n        -   \n          kid",
+    "caret": 8,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-numbered-p3-bul-s4",
+    "key": "nl",
+    "text": "1.   Zed\n\n        -    \n          kid",
+    "caret": 8,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-numbered-p4-num-tab",
+    "key": "nl",
+    "text": "1.    Zed\n\n         2.\t\n            kid",
+    "caret": 9,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-numbered-p4-num-s2",
+    "key": "nl",
+    "text": "1.    Zed\n\n         2.  \n            kid",
+    "caret": 9,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-numbered-p4-num-s3",
+    "key": "nl",
+    "text": "1.    Zed\n\n         2.   \n            kid",
+    "caret": 9,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-numbered-p4-num-s4",
+    "key": "nl",
+    "text": "1.    Zed\n\n         2.    \n            kid",
+    "caret": 9,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-numbered-p4-bul-tab",
+    "key": "nl",
+    "text": "1.    Zed\n\n         -\t\n           kid",
+    "caret": 9,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-numbered-p4-bul-s2",
+    "key": "nl",
+    "text": "1.    Zed\n\n         -  \n           kid",
+    "caret": 9,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-numbered-p4-bul-s3",
+    "key": "nl",
+    "text": "1.    Zed\n\n         -   \n           kid",
+    "caret": 9,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "A3-numbered-p4-bul-s4",
+    "key": "nl",
+    "text": "1.    Zed\n\n         -    \n           kid",
+    "caret": 9,
+    "expect": "kid stays in the empty item: kidDepth after equals before (2)"
+  },
+  {
+    "id": "J-words",
+    "key": "tab",
+    "text": "- z\n-\n  more",
+    "caret": 5,
+    "expect": "- z\n  - more"
+  },
+  {
+    "id": "J-box",
+    "key": "tab",
+    "text": "- z\n- [ ]\n  more",
+    "caret": 9,
+    "expect": "- z\n  - [ ] more"
+  },
+  {
+    "id": "J-list",
+    "key": "tab",
+    "text": "- z\n-\n  - kid",
+    "caret": 5,
+    "expect": "- z\n  - - kid"
+  },
+  {
+    "id": "B-fence",
+    "key": "tab",
+    "text": "- z\n-\n  ```\n  x\n  ```",
+    "caret": 5,
+    "expect": "- z\n  - \n    ```\n    x\n    ```",
+    "expectCaret": 8
+  },
+  {
+    "id": "B-quote",
+    "key": "tab",
+    "text": "- z\n-\n  > q",
+    "caret": 5,
+    "expect": "- z\n  - \n    > q",
+    "expectCaret": 8
+  },
+  {
+    "id": "B-indented",
+    "key": "tab",
+    "text": "- z\n-\n      code",
+    "caret": 5,
+    "expect": "- z\n  - \n        code",
+    "expectCaret": 8
+  },
+  {
+    "id": "B-heading",
+    "key": "tab",
+    "text": "- z\n-\n  # h",
+    "caret": 5,
+    "expect": "- z\n  - \n    # h",
+    "expectCaret": 8
+  },
+  {
+    "id": "B-html",
+    "key": "tab",
+    "text": "- z\n-\n  <div>\n  x\n  </div>",
+    "caret": 5,
+    "expect": "- z\n  - \n    <div>\n    x\n    </div>",
+    "expectCaret": 8
+  },
+  {
+    "id": "B-table",
+    "key": "tab",
+    "text": "- z\n-\n  | a |\n  | - |\n  | b |",
+    "caret": 5,
+    "expect": "- z\n  - \n    | a |\n    | - |\n    | b |",
+    "expectCaret": 8
+  },
+  {
+    "id": "B-break",
+    "key": "tab",
+    "text": "- z\n-\n  ***",
+    "caret": 5,
+    "expect": "- z\n  - \n    ***",
+    "expectCaret": 8
+  },
+  {
+    "id": "B-list2",
+    "key": "tab",
+    "text": "- z\n-\n  2. kid",
+    "caret": 5,
+    "expect": "- z\n  - \n    2. kid",
+    "expectCaret": 8
+  },
+  {
+    "id": "E-empty",
+    "key": "tab",
+    "text": "- z\n-",
+    "caret": 5,
+    "expect": "- z\n  - ",
+    "expectCaret": 8
+  },
+  {
+    "id": "C-chain",
+    "key": "tab",
+    "text": "- z\n- -",
+    "caret": 4,
+    "expect": "- z\n  - - ",
+    "expectCaret": 8
+  },
+  {
+    "id": "C-chain-quote",
+    "key": "tab",
+    "text": "- z\n- -\n    > q",
+    "caret": 4,
+    "expect": "- z\n  - - \n      > q",
+    "expectCaret": 8
+  },
+  {
+    "id": "C-chain-fence",
+    "key": "tab",
+    "text": "- z\n- -\n    ```\n    x\n    ```",
+    "caret": 4,
+    "expect": "- z\n  - - \n      ```\n      x\n      ```",
+    "expectCaret": 8
+  },
+  {
+    "id": "C-chain-inner",
+    "key": "tab",
+    "text": "- z\n- -",
+    "caret": 7,
+    "expect": "- z\n- -",
+    "expectCaret": 7
+  },
+  {
+    "id": "C-chain-quote-inner",
+    "key": "tab",
+    "text": "- z\n- -\n    > q",
+    "caret": 7,
+    "expect": "- z\n- -\n    > q",
+    "expectCaret": 7
+  },
+  {
+    "id": "A1-1-inner",
+    "key": "tab",
+    "text": "- z\n-\t- b",
+    "caret": 9,
+    "expect": "- z\n-\t- b",
+    "expectCaret": 9
+  },
+  {
+    "id": "L-empty",
+    "key": "stab",
+    "text": "- z\n  - a\n  -",
+    "caret": 9,
+    "expect": "- z\n- a\n  -",
+    "expectCaret": 7
+  },
+  {
+    "id": "L-empty-quote",
+    "key": "stab",
+    "text": "- z\n  - a\n  -\n    > q",
+    "caret": 9,
+    "expect": "- z\n- a\n  -\n    > q",
+    "expectCaret": 7
+  },
+  {
+    "id": "L-two-2",
+    "key": "stab",
+    "text": "- z\n  - a\n  - 2. x",
+    "caret": 9,
+    "expect": "- z\n  - a\n  - 2. x",
+    "expectCaret": 9
+  },
+  {
+    "id": "L-chain-lift",
+    "key": "stab",
+    "text": "- z\n  - - a\n  - b",
+    "caret": 11,
+    "expect": "- z\n  -\n  - a\n  - b",
+    "expectCaret": 13
+  },
+  {
+    "id": "L-chain-lift-lazy",
+    "key": "stab",
+    "text": "- y\n  z\n  - - a",
+    "caret": 15,
+    "expect": "- y\n  z\n  -\n  - a",
+    "expectCaret": 17
+  },
+  {
+    "id": "P-code",
+    "key": "nl",
+    "text": "-    ab\n\n    code",
+    "caret": 6,
+    "expect": "-    a\n-    b\n\n    code",
+    "expectCaret": 12
+  },
+  {
+    "id": "P-sibling",
+    "key": "nl",
+    "text": "-  ab\n  - kid",
+    "caret": 4,
+    "expect": "-  a\n-  b\n  - kid",
+    "expectCaret": 8
+  },
+  {
+    "id": "P-lazy-dash",
+    "key": "nl",
+    "text": "-    ab\n    - kid",
+    "caret": 6,
+    "expect": "-    a\n-    b\n    - kid",
+    "expectCaret": 12
+  },
+  {
+    "id": "P-lazy-quote",
+    "key": "nl",
+    "text": "-    ab\n    > kid",
+    "caret": 6,
+    "expect": "-    a\n-    b\n    > kid",
+    "expectCaret": 12
+  },
+  {
+    "id": "P-digit",
+    "key": "nl",
+    "text": "9.   ab\n\n    code",
+    "caret": 6,
+    "expect": "9.   a\n10.  b\n\n    code",
+    "expectCaret": 12
+  },
+  {
+    "id": "P-quoted",
+    "key": "nl",
+    "text": "> -    ab\n>\n>     code",
+    "caret": 8,
+    "expect": "> -    a\n> -    b\n>\n>     code",
+    "expectCaret": 16
+  },
+  {
+    "id": "P-tab",
+    "key": "nl",
+    "text": "-\t ab\n\n    code",
+    "caret": 4,
+    "expect": "-\t a\n-    b\n\n    code",
+    "expectCaret": 10
+  },
+  {
+    "id": "I-code-blank",
+    "key": "nl",
+    "text": "- a ```x\n   y``` z",
+    "caret": 11,
+    "expect": "no fenced code block; two inline code spans; see note"
+  },
+  {
+    "id": "I-code-blank-indent",
+    "key": "nl",
+    "text": "- a ```x\n   y``` z",
+    "caret": 9,
+    "expect": "no fenced code block; two inline code spans; see note"
+  },
+  {
+    "id": "I-code-blank-tab",
+    "key": "nl",
+    "text": "- a ```x\n  \ty``` z",
+    "caret": 11,
+    "expect": "no fenced code block; two inline code spans; see note"
+  },
+  {
+    "id": "I-code-blank-quote",
+    "key": "nl",
+    "text": "> - a ```x\n>    y``` z",
+    "caret": 15,
+    "expect": "no fenced code block; two inline code spans; see note"
+  },
+  {
+    "id": "Z-shift0",
+    "key": "stab",
+    "text": "- z\n  - a\n  -\tb",
+    "caret": 9,
+    "expect": "- z\n- a\n  -\tb",
+    "expectCaret": 7
+  },
+  {
+    "id": "Z-shift0-quote",
+    "key": "stab",
+    "text": "> - z\n>   - a\n>   -\tb",
+    "caret": 13,
+    "expect": "> - z\n> - a\n>   -\tb",
+    "expectCaret": 11
+  },
+  {
+    "id": "Q-empty-quote-tab",
+    "key": "tab",
+    "text": "- old\n- move\n  >\t",
+    "caret": 12,
+    "expect": "- old\n  - move\n    > ",
+    "expectCaret": 14
+  },
+  {
+    "id": "V-bullet",
+    "key": "nl",
+    "text": "-  a\n  - kid",
+    "caret": 4,
+    "expect": "-  a\n  - kid",
+    "expectCaret": 4
+  },
+  {
+    "id": "V-ord3",
+    "key": "nl",
+    "text": "1.  a\n   - kid",
+    "caret": 5,
+    "expect": "1.  a\n   - kid",
+    "expectCaret": 5
+  },
+  {
+    "id": "V-ord3-sibling",
+    "key": "nl",
+    "text": "1.  a\n   2. kid",
+    "caret": 5,
+    "expect": "1.  a\n   2. kid",
+    "expectCaret": 5
+  },
+  {
+    "id": "V-ord2-moves",
+    "key": "nl",
+    "text": "1.  a\n  - kid",
+    "caret": 5,
+    "expect": "1.  a\n2. \n  - kid",
+    "expectCaret": 9
+  },
+  {
+    "id": "V-child-moves",
+    "key": "nl",
+    "text": "- a\n  - kid",
+    "caret": 3,
+    "expect": "- a\n- \n  - kid",
+    "expectCaret": 6
+  },
+  {
+    "id": "V-no-later",
+    "key": "nl",
+    "text": "-  a",
+    "caret": 4,
+    "expect": "-  a\n- ",
+    "expectCaret": 7
+  },
+  {
+    "id": "V-bullet-after-child",
+    "key": "nl",
+    "text": "-  a\n   - inner\n  - kid",
+    "caret": 4,
+    "expect": "-  a\n   - inner\n  - kid",
+    "expectCaret": 4
+  },
+  {
+    "id": "V-inside-child-moves",
+    "key": "nl",
+    "text": "-  a\n   - inner",
+    "caret": 4,
+    "expect": "-  a\n- \n  - inner",
+    "expectCaret": 7
+  },
+  {
+    "id": "W-lazy-sibling",
+    "key": "nl",
+    "text": "-  a\n  b\n  - kid",
+    "caret": 4,
+    "expect": "-  a\n  b\n  - kid",
+    "expectCaret": 4
+  },
+  {
+    "id": "W-lazy-sibling-3",
+    "key": "nl",
+    "text": "-  a\n   b\n  - kid",
+    "caret": 4,
+    "expect": "-  a\n   b\n  - kid",
+    "expectCaret": 4
+  },
+  {
+    "id": "W-lazy-code",
+    "key": "nl",
+    "text": "-    a\n    b\n\n    code",
+    "caret": 6,
+    "expect": "-    a\n    b\n\n    code",
+    "expectCaret": 6
+  },
+  {
+    "id": "W-lazy-moves",
+    "key": "nl",
+    "text": "-    a\n    b",
+    "caret": 6,
+    "expect": "-    a\n- \n  b",
+    "expectCaret": 9
+  },
+  {
+    "id": "W-one-space-child-moves",
+    "key": "nl",
+    "text": "- a\n  b\n  - kid",
+    "caret": 3,
+    "expect": "- a\n- \n  b\n  - kid",
+    "expectCaret": 6
+  },
+  {
+    "id": "QF-quoted-fence-tab",
+    "key": "tab",
+    "text": "- Parent\n- Item\n  > ```\n  > before\n  > \t\n  > after\n  > ```",
+    "caret": 15,
+    "expect": "- Parent\n  - Item\n    > ```\n    > before\n    > \t\n    > after\n    > ```",
+    "expectCaret": 17
+  },
+  {
+    "id": "M-empty-tab",
+    "key": "tab",
+    "text": "- z\n-\t",
+    "caret": 6,
+    "expect": "- z\n  - ",
+    "expectCaret": 8
+  },
+  {
+    "id": "M-empty-tab-numbered",
+    "key": "tab",
+    "text": "1. z\n2.\t",
+    "caret": 8,
+    "expect": "1. z\n   1. ",
+    "expectCaret": 11
+  },
+  {
+    "id": "U-empty-tab-kept",
+    "key": "tab",
+    "text": "- z\n- a\n-\t",
+    "caret": 7,
+    "expect": "- z\n  - a\n-\t",
+    "expectCaret": 9
+  },
+  {
+    "id": "E-end-code-moves",
+    "key": "nl",
+    "text": "-    a\n    b\n\n    code",
+    "caret": 12,
+    "expect": "-    a\n    b\n\n    code",
+    "expectCaret": 12
+  },
+  {
+    "id": "B-blank-split",
+    "key": "nl",
+    "text": "- a b",
+    "caret": 3,
+    "expect": "- a\n-  b",
+    "expectCaret": 6
+  },
+  {
+    "id": "B-blank-split-later",
+    "key": "nl",
+    "text": "- a b\n  c",
+    "caret": 3,
+    "expect": "- a\n-  b\n   c",
+    "expectCaret": 6
+  },
+  {
+    "id": "B-blank-split-mark",
+    "key": "nl",
+    "text": "- Alpha **Bold text**",
+    "caret": 14,
+    "expect": "- Alpha **Bold**\n-  **text**",
+    "expectCaret": 19
+  },
+  {
+    "id": "B-blank-split-code",
+    "key": "nl",
+    "text": "- a b\n\n      code",
+    "caret": 3,
+    "expect": "- a b\n\n      code",
+    "expectCaret": 3
+  },
+  {
+    "id": "B-blank-split-numbered",
+    "key": "nl",
+    "text": "1. a b\n   c",
+    "caret": 4,
+    "expect": "1. a\n2.  b\n    c",
+    "expectCaret": 8
+  },
+  {
+    "id": "B-blank-split-code-run",
+    "key": "nl",
+    "text": "- a     b",
+    "caret": 3,
+    "expect": "- a\n- b",
+    "expectCaret": 6
+  },
+  {
+    "id": "T-new-task-tab",
+    "key": "nl",
+    "text": "- [ ]\tb",
+    "caret": 7,
+    "expect": "- [ ]\tb\n- [ ] ",
+    "expectCaret": 14
+  },
+  {
+    "id": "T-new-task-tab-checked",
+    "key": "nl",
+    "text": "- [x]\tb\n- c",
+    "caret": 7,
+    "expect": "- [x]\tb\n- [ ] \n- c",
+    "expectCaret": 14
+  },
+  {
+    "id": "T-new-task-tab-code",
+    "key": "nl",
+    "text": "- [ ]\tb\n\n\t  code",
+    "caret": 7,
+    "expect": "- [ ]\tb\n\n- [ ] \n\n\t  code",
+    "expectCaret": 15
+  },
+  {
+    "id": "H-quote-tab-pre",
+    "key": "stab",
+    "text": "- z\n  - a\n    >\t<pre>\n    >\tx\n    >\t</pre>",
+    "caret": 8,
+    "expect": "- z\n- a\n  >   <pre>\n  >   x\n  >   </pre>",
+    "expectCaret": 6
+  },
+  {
+    "id": "H-quote-tab-div",
+    "key": "stab",
+    "text": "- z\n  - a\n    >\t<div>\n    >\tx\n    >\t</div>",
+    "caret": 8,
+    "expect": "- z\n- a\n  >   <div>\n  >   x\n  >   </div>",
+    "expectCaret": 6
+  },
+  {
+    "id": "H-quote-tab-blank",
+    "key": "stab",
+    "text": "- z\n  - a\n\n    >\t<pre>\n    >\tx\n    >\t</pre>",
+    "caret": 8,
+    "expect": "- z\n- a\n\n  >   <pre>\n  >   x\n  >   </pre>",
+    "expectCaret": 6
+  },
+  {
+    "id": "H-quote-tab-words",
+    "key": "stab",
+    "text": "- z\n  - a\n    >\tb\n    >\n    >\t<pre>\n    >\tx\n    >\t</pre>",
+    "caret": 8,
+    "expect": "- z\n- a\n  >   b\n  >\n  >   <pre>\n  >   x\n  >   </pre>",
+    "expectCaret": 6
+  },
+  {
+    "id": "H-quote-tab-empty",
+    "key": "stab",
+    "text": "- z\n  - a\n\n    >\t\n    >\t<pre>\n    >\tx\n    >\t</pre>",
+    "caret": 8,
+    "expect": "- z\n- a\n\n  >   \n  >   <pre>\n  >   x\n  >   </pre>",
+    "expectCaret": 6
+  },
+  {
+    "id": "H-quote-tab-tab-control",
+    "key": "tab",
+    "text": "- z\n- a\n  >\t<pre>\n  >\tx\n  >\t</pre>",
+    "caret": 6,
+    "expect": "- z\n  - a\n    > <pre>\n    > x\n    > </pre>",
+    "expectCaret": 8
+  },
+  {
+    "id": "X-heading",
+    "key": "nl",
+    "text": "- a\n\n  ===",
+    "caret": 3,
+    "expect": "- a\n\n  ===",
+    "expectCaret": 3
+  },
+  {
+    "id": "X-code",
+    "key": "nl",
+    "text": "- a\n\n      code",
+    "caret": 3,
+    "expect": "- a\n\n      code",
+    "expectCaret": 3
+  },
+  {
+    "id": "Y-heading",
+    "key": "nl",
+    "text": "-    a\n    ===",
+    "caret": 6,
+    "expect": "-    a\n    ===",
+    "expectCaret": 6
+  },
+  {
+    "id": "Y-code",
+    "key": "nl",
+    "text": "-    a\n\n          code",
+    "caret": 6,
+    "expect": "-    a\n\n          code",
+    "expectCaret": 6
+  },
+  {
+    "id": "Y-code2",
+    "key": "nl",
+    "text": "-    a\n    b\n\n          code",
+    "caret": 6,
+    "expect": "-    a\n- \n  b\n\n       code",
+    "expectCaret": 9
+  },
+  {
+    "id": "Y-underline",
+    "key": "nl",
+    "text": "-    a\n    -",
+    "caret": 6,
+    "expect": "-    a\n- \n  \\-",
+    "expectCaret": 9
+  },
+  {
+    "id": "Y-ordered2",
+    "key": "nl",
+    "text": "-    a\n    2. kid",
+    "caret": 6,
+    "expect": "-    a\n- \n  2\\. kid",
+    "expectCaret": 9
+  },
+  {
+    "id": "X-para-control",
+    "key": "nl",
+    "text": "- a\n\n  b",
+    "caret": 3,
+    "expect": "- a\n\n- \n  b",
+    "expectCaret": 7
+  },
+  {
+    "id": "Q-quote-control",
+    "key": "nl",
+    "text": "- a\n  > b",
+    "caret": 3,
+    "expect": "- a\n- \n  > b",
+    "expectCaret": 6
+  },
+  {
+    "id": "Q-quote-blank-control",
+    "key": "nl",
+    "text": "- a\n\n  > b",
+    "caret": 3,
+    "expect": "- a\n\n- \n  > b",
+    "expectCaret": 7
+  },
+  {
+    "id": "P-lift-para",
+    "key": "nl",
+    "text": "- P\n  - B\n  -\npara",
+    "caret": 13,
+    "expect": "- P\n  - B\n  -\npara",
+    "expectCaret": 13
+  },
+  {
+    "id": "B-blank-split-more",
+    "key": "nl",
+    "text": "- a b\n\n  more",
+    "caret": 3,
+    "expect": "- a\n-  b\n\n   more",
+    "expectCaret": 6
+  },
+  {
+    "id": "P-lift-para-indented",
+    "key": "nl",
+    "text": "- P\n  - B\n  -\n  para",
+    "caret": 13,
+    "expect": "- P\n  - B\n  -\n  para",
+    "expectCaret": 13
+  },
+  {
+    "id": "T-task-start",
+    "key": "nl",
+    "text": "- [x]\ta",
+    "caret": 6,
+    "expect": "- [ ] \n- [x]\ta",
+    "expectCaret": 13
+  },
+  {
+    "id": "T-task-start-spaces",
+    "key": "nl",
+    "text": "- [ ]   a b",
+    "caret": 8,
+    "expect": "- [ ] \n- [ ]   a b",
+    "expectCaret": 15
+  },
+  {
+    "id": "T-task-start-numbered",
+    "key": "nl",
+    "text": "1. [x]\ta",
+    "caret": 7,
+    "expect": "1. [ ] \n2. [x]\ta",
+    "expectCaret": 15
+  },
+  {
+    "id": "T-task-start-quote",
+    "key": "nl",
+    "text": "> - [x]\ta",
+    "caret": 8,
+    "expect": "> - [ ] \n> - [x]\ta",
+    "expectCaret": 17
+  },
+  {
+    "id": "T-task-start-space",
+    "key": "nl",
+    "text": "- [x] a",
+    "caret": 6,
+    "expect": "- [ ] \n- [x] a",
+    "expectCaret": 13
+  },
+  {
+    "id": "T-lift-tab",
+    "key": "nl",
+    "text": "- a\n  - [x] b\n  - [x]\t",
+    "caret": 22,
+    "expect": "- a\n  - [x] b\n- [ ]\t",
+    "expectCaret": 20
+  },
+  {
+    "id": "J-begin-in-item",
+    "key": "nl",
+    "text": "- a\n\n      code\n  1) b",
+    "caret": 21,
+    "expect": "- a\n\n      code\n  1) b",
+    "expectCaret": 21
+  },
+  {
+    "id": "J-begin-top",
+    "key": "nl",
+    "text": "    code\n1) b",
+    "caret": 12,
+    "expect": "    code\n1) b",
+    "expectCaret": 12
+  },
+  {
+    "id": "J-begin-control",
+    "key": "nl",
+    "text": "- a\n\n      code\n  1) b c",
+    "caret": 23,
+    "expect": "- a\n\n      code\n  1) b \n  2) c",
+    "expectCaret": 29
+  },
+  {
+    "id": "K-code-bullet",
+    "key": "nl",
+    "text": "- a\n\n      code\n  - b",
+    "caret": 20,
+    "expect": "- a\n\n      code\n  - b",
+    "expectCaret": 20
+  },
+  {
+    "id": "K-code-top-blank",
+    "key": "nl",
+    "text": "    code\n\n1) b",
+    "caret": 13,
+    "expect": "    code\n\n1) b",
+    "expectCaret": 13
+  },
+  {
+    "id": "K-fence-bullet",
+    "key": "nl",
+    "text": "- a\n\n  ```\n  code\n  ```\n  - b",
+    "caret": 28,
+    "expect": "- a\n\n  ```\n  code\n  ```\n  - \n  - b",
+    "expectCaret": 33,
+    "expectItems": [
+      [
+        "a",
+        1
+      ],
+      [
+        "",
+        2
+      ],
+      [
+        "b",
+        2
+      ]
+    ]
+  },
+  {
+    "id": "K-code-quote",
+    "key": "nl",
+    "text": "> - a\n>\n>       code\n>   - b",
+    "caret": 27,
+    "expect": "> - a\n>\n>       code\n>   - b",
+    "expectCaret": 27
+  },
+  {
+    "id": "E-list-end",
+    "key": "nl",
+    "text": "    code\n1) a",
+    "caret": 13,
+    "expect": "    code\n1) a\n2) ",
+    "expectCaret": 17
+  },
+  {
+    "id": "E-list-start",
+    "key": "nl",
+    "text": "    code\n1) a\n2) b",
+    "caret": 17,
+    "expect": "    code\n1) a\n2) \n3) b",
+    "expectCaret": 21
+  },
+  {
+    "id": "E-quote-earlier",
+    "key": "nl",
+    "text": "    code\n>\n> - b",
+    "caret": 15,
+    "expect": "    code\n>\n> - \n> - b",
+    "expectCaret": 20
+  },
+  {
+    "id": "E-heading-quote",
+    "key": "nl",
+    "text": "    code\n> # x\n> - b",
+    "caret": 19,
+    "expect": "    code\n> # x\n> - \n> - b",
+    "expectCaret": 24
+  },
+  {
+    "id": "K-code-bullet-blank",
+    "key": "nl",
+    "text": "- a\n\n      code\n\n  - b",
+    "caret": 21,
+    "expect": "- a\n\n      code\n\n  - b",
+    "expectCaret": 21
+  },
+  {
+    "id": "K-code-deeper",
+    "key": "nl",
+    "text": "- x\n  - a\n\n        code\n    - b",
+    "caret": 30,
+    "expect": "- x\n  - a\n\n        code\n    - b",
+    "expectCaret": 30
+  },
+  {
+    "id": "K-tab-code",
+    "key": "tab",
+    "text": "- a\n\n      code\n- ",
+    "caret": 18,
+    "expect": "- a\n\n      code\n- ",
+    "expectCaret": 18
+  },
+  {
+    "id": "K-tab-fence",
+    "key": "tab",
+    "text": "- a\n\n  ```\n  code\n  ```\n- ",
+    "caret": 26,
+    "expect": "- a\n\n  ```\n  code\n  ```\n  - ",
+    "expectCaret": 28
+  },
+  {
+    "id": "E-code-after-list",
+    "key": "nl",
+    "text": "-    a\n\n    code\n\n1) b",
+    "caret": 21,
+    "expect": "-    a\n\n    code\n\n1) \n2) b",
+    "expectCaret": 25
+  },
+  {
+    "id": "E-heading-quote-code",
+    "key": "nl",
+    "text": "> # x\n    code\n\n1) b",
+    "caret": 19,
+    "expect": "> # x\n    code\n\n1) \n2) b",
+    "expectCaret": 23
+  },
+  {
+    "id": "Q-code-same-line",
+    "key": "nl",
+    "text": "    code\n- > - b",
+    "caret": 15,
+    "expect": "    code\n- > - b",
+    "expectCaret": 15
+  },
+  {
+    "id": "Q-code-same-line-nested",
+    "key": "nl",
+    "text": "    code\n- > > - b",
+    "caret": 17,
+    "expect": "    code\n- > > - b",
+    "expectCaret": 17
+  },
+  {
+    "id": "Q-code-top-same-line",
+    "key": "nl",
+    "text": "    code\n> - b",
+    "caret": 13,
+    "expect": "    code\n> - b",
+    "expectCaret": 13
+  },
+  {
+    "id": "Q-code-earlier-line",
+    "key": "nl",
+    "text": "    code\n- >\n  > - b",
+    "caret": 19,
+    "expect": "    code\n- >\n  > - \n  > - b",
+    "expectCaret": 26
+  },
+  {
+    "id": "P-para-quote",
+    "key": "nl",
+    "text": "para\n- > - b",
+    "caret": 11,
+    "expect": "moves; reads expectItems; caret right before `b`",
+    "expectItems": [
+      [
+        "",
+        1
+      ],
+      [
+        "",
+        2
+      ],
+      [
+        "b",
+        2
+      ]
+    ]
+  },
+  {
+    "id": "P-para-quote-nested",
+    "key": "nl",
+    "text": "para\n- > > - b",
+    "caret": 13,
+    "expect": "moves; reads expectItems; caret right before `b`",
+    "expectItems": [
+      [
+        "",
+        1
+      ],
+      [
+        "",
+        2
+      ],
+      [
+        "b",
+        2
+      ]
+    ]
+  },
+  {
+    "id": "P-para-top-quote",
+    "key": "nl",
+    "text": "para\n> - b",
+    "caret": 9,
+    "expect": "moves; reads expectItems; caret right before `b`",
+    "expectItems": [
+      [
+        "",
+        1
+      ],
+      [
+        "b",
+        1
+      ]
+    ]
+  },
+  {
+    "id": "P-para-in-item",
+    "key": "nl",
+    "text": "- x\n\n  para\n  - > - b",
+    "caret": 20,
+    "expect": "moves; reads expectItems; caret right before `b`",
+    "expectItems": [
+      [
+        "x",
+        1
+      ],
+      [
+        "",
+        2
+      ],
+      [
+        "",
+        3
+      ],
+      [
+        "b",
+        3
+      ]
+    ]
+  },
+  {
+    "id": "P-para-earlier-line",
+    "key": "nl",
+    "text": "para\n- >\n  > - b",
+    "caret": 15,
+    "expect": "para\n- >\n  > - \n  > - b",
+    "expectCaret": 22
+  },
+  {
+    "id": "M-pad-bullet-tab-code",
+    "key": "nl",
+    "text": "-\tb\n\n\t    code",
+    "caret": 3,
+    "expect": "-\tb\n\n\t    code",
+    "expectCaret": 3
+  },
+  {
+    "id": "M-pad-bullet-s2-code",
+    "key": "nl",
+    "text": "-  b\n\n       code",
+    "caret": 4,
+    "expect": "-  b\n\n       code",
+    "expectCaret": 4
+  },
+  {
+    "id": "M-pad-bullet-s3-code",
+    "key": "nl",
+    "text": "-   b\n\n        code",
+    "caret": 5,
+    "expect": "-   b\n\n        code",
+    "expectCaret": 5
+  },
+  {
+    "id": "M-pad-bullet-s4-code",
+    "key": "nl",
+    "text": "-    b\n\n         code",
+    "caret": 6,
+    "expect": "-    b\n\n         code",
+    "expectCaret": 6
+  },
+  {
+    "id": "M-pad-numbered-tab-code",
+    "key": "nl",
+    "text": "1.\tb\n\n\t    code",
+    "caret": 4,
+    "expect": "1.\tb\n\n\t    code",
+    "expectCaret": 4
+  },
+  {
+    "id": "M-pad-numbered-s2-code",
+    "key": "nl",
+    "text": "1.  b\n\n        code",
+    "caret": 5,
+    "expect": "1.  b\n\n        code",
+    "expectCaret": 5
+  },
+  {
+    "id": "M-pad-numbered-s3-code",
+    "key": "nl",
+    "text": "1.   b\n\n         code",
+    "caret": 6,
+    "expect": "1.   b\n\n         code",
+    "expectCaret": 6
+  },
+  {
+    "id": "M-pad-numbered-s4-code",
+    "key": "nl",
+    "text": "1.    b\n\n          code",
+    "caret": 7,
+    "expect": "1.    b\n\n          code",
+    "expectCaret": 7
+  },
+  {
+    "id": "D-def-item",
+    "key": "nl",
+    "text": "[r]: /u\n- b",
+    "caret": 10,
+    "expect": "moves; reads expectItems; caret right before `b`",
+    "expectItems": [
+      [
+        "",
+        1
+      ],
+      [
+        "b",
+        1
+      ]
+    ]
+  },
+  {
+    "id": "D-def-quote",
+    "key": "nl",
+    "text": "[r]: /u\n- > - b",
+    "caret": 14,
+    "expect": "moves; reads expectItems; caret right before `b`",
+    "expectItems": [
+      [
+        "",
+        1
+      ],
+      [
+        "",
+        2
+      ],
+      [
+        "b",
+        2
+      ]
+    ]
+  },
+  {
+    "id": "D-def-top-quote",
+    "key": "nl",
+    "text": "[r]: /u\n> - b",
+    "caret": 12,
+    "expect": "moves; reads expectItems; caret right before `b`",
+    "expectItems": [
+      [
+        "",
+        1
+      ],
+      [
+        "b",
+        1
+      ]
+    ]
+  },
+  {
+    "id": "D-def-in-quote",
+    "key": "nl",
+    "text": "> [r]: /u\n> - b",
+    "caret": 14,
+    "expect": "moves; reads expectItems; caret right before `b`",
+    "expectItems": [
+      [
+        "",
+        1
+      ],
+      [
+        "b",
+        1
+      ]
+    ]
+  },
+  {
+    "id": "D-def-in-item",
+    "key": "nl",
+    "text": "- [r]: /u\n  - b",
+    "caret": 14,
+    "expect": "moves; reads expectItems; caret right before `b`",
+    "expectItems": [
+      [
+        "",
+        1
+      ],
+      [
+        "",
+        2
+      ],
+      [
+        "b",
+        2
+      ]
+    ]
+  },
+  {
+    "id": "Q-nospace-start",
+    "key": "nl",
+    "text": ">- > - b",
+    "caret": 7,
+    "expect": "moves; reads expectItems; caret right before `b`",
+    "expectItems": [
+      [
+        "",
+        1
+      ],
+      [
+        "",
+        2
+      ],
+      [
+        "b",
+        2
+      ]
+    ]
+  },
+  {
+    "id": "Q-nospace-end",
+    "key": "nl",
+    "text": ">- > - b",
+    "caret": 8,
+    "expect": "moves; reads expectItems; caret at the end of the text",
+    "expectItems": [
+      [
+        "",
+        1
+      ],
+      [
+        "b",
+        2
+      ],
+      [
+        "",
+        2
+      ]
+    ]
+  },
+  {
+    "id": "Q-nospace-num",
+    "key": "nl",
+    "text": ">1. > 1. b",
+    "caret": 9,
+    "expect": "moves; reads expectItems; caret right before `b`",
+    "expectItems": [
+      [
+        "",
+        1
+      ],
+      [
+        "",
+        2
+      ],
+      [
+        "b",
+        2
+      ]
+    ]
+  },
+  {
+    "id": "Q-nospace-in-item",
+    "key": "nl",
+    "text": "- >- > - b",
+    "caret": 9,
+    "expect": "moves; reads expectItems; caret right before `b`",
+    "expectItems": [
+      [
+        "",
+        1
+      ],
+      [
+        "",
+        2
+      ],
+      [
+        "",
+        3
+      ],
+      [
+        "b",
+        3
+      ]
+    ]
+  },
+  {
+    "id": "Q-nospace-tab",
+    "key": "nl",
+    "text": ">-\t> - b",
+    "caret": 7,
+    "expect": "moves; reads expectItems; caret right before `b`",
+    "expectItems": [
+      [
+        "",
+        1
+      ],
+      [
+        "",
+        2
+      ],
+      [
+        "b",
+        2
+      ]
+    ]
+  },
+  {
+    "id": "D-def-blank",
+    "key": "nl",
+    "text": "[r]: /u\n\n- b",
+    "caret": 11,
+    "expect": "[r]: /u\n\n- \n- b",
+    "expectCaret": 14
+  },
+  {
+    "id": "Q-space-start",
+    "key": "nl",
+    "text": "> - > - b",
+    "caret": 8,
+    "expect": "> - > - \n>   > - b",
+    "expectCaret": 17
+  }
+]

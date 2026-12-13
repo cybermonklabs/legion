@@ -8,8 +8,8 @@ At the checkout under test (/work/src, JOB_HEAD merged with JOB_MERGE_WITH where
    use an earlier helper; marker-padding, new-item-marker, reader-boundaries, kept-task-state,
    pre-v90, v87-rule, pre-indented-code, pre-same-line-quote and pre-reader-operation use other
    helper modules;
-   overbroad-indented-code refuses without its read-back. Restore the modules after each build,
-   then build the checkout's own client and dispatch-e2e server;
+   overbroad-indented-code refuses an empty marker after code without reading it. Restore the
+   modules after each build, then build the checkout's own client and dispatch-e2e server;
 3. a PostgreSQL of the run's own, its data and socket under $RUNNER_TEMP/pg, at 127.0.0.1:5433;
 4. the probe files of browser-probes/ copied into packages/dispatch/e2e/;
 5. each group of browser-groups.json and of browser-probe-groups.json (the tester's kept-task
@@ -76,13 +76,9 @@ CONTROL_CLIENTS = [
     ('pre-reader-operation', 'helpers', '85c61a7c9833495eb41e67d04e479c1321df1c30'),
     ('overbroad-indented-code', 'replace', (
         'packages/dispatch/web/src/features/conversation/textarea-list-newline.ts',
-        '    if (afterCode) {\n'
-        '      const written = `${text.slice(0, edit.start)}${edit.text}${text.slice(edit.end)}`;\n'
-        '      const at = head.at + blank.length;\n'
-        '      const left = caretLineItem(written, lineStart(written, at), at + head.token.length);\n'
-        '      if (left?.head.at !== at) return { caret, end: caret, start: caret, text: "" };\n'
-        '    }\n',
-        '    if (afterCode) return { caret, end: caret, start: caret, text: "" };\n',
+        '  const { at, found, token } = marker;\n',
+        '  const { at, found, token } = marker;\n'
+        '  if (found.lineOpensAfter?.type === "code") return { caret, end: caret, start: caret, text: "" };\n',
     )),
 ]
 PG_BIN = Path('/usr/lib/postgresql/18/bin')

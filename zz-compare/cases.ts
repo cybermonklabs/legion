@@ -532,15 +532,17 @@ export function item37Texts(): TextSpec[] {
 }
 
 /** Plan item 37's closed-family gate over the generated plans: each combination of the declared
- *  piece dimensions (`PIECE_*`), of the empty-first-block ones (`EMPTY_FIRST_*`) and of spec
- *  v92's after-code ones (`AFTER_CODE_*`) is one cell, each cell is one text of the set, and each
- *  text has a caret Enter, Tab and Shift+Tab case, and Tab and Shift+Tab selections where two of
- *  its items have places. `coverage` in run.ts and the fixtures fail on any error. */
+ *  piece dimensions (`PIECE_*`), of the empty-first-block ones (`EMPTY_FIRST_*`), of spec v92's
+ *  after-code ones (`AFTER_CODE_*`) and of plan v156's definition and tight-quote ones
+ *  (`DEFINITION_*`, `TIGHT_QUOTE_*`) is one cell, each cell is one text of the set, and each text
+ *  has a caret Enter, Tab and Shift+Tab case, and Tab and Shift+Tab selections where two of its
+ *  items have places. `coverage` in run.ts and the fixtures fail on any error. */
 export function pieceFamilyErrors(plans: readonly TextPlan[]): string[] {
   const errors: string[] = [];
   const pieceCells = pieceMatrix().cells;
   const emptyCells = emptyFirstMatrix().cells;
   const afterCodeCells = afterCodeMatrix().cells;
+  const definitionQuoteCells = definitionQuoteMatrix().cells;
   for (const layout of PIECE_LAYOUTS)
     for (const piece of PIECE_KINDS)
       for (const padding of PIECE_PADDINGS)
@@ -559,7 +561,17 @@ export function pieceFamilyErrors(plans: readonly TextPlan[]): string[] {
         for (const block of AFTER_CODE_BLOCKS)
           if (afterCodeCells.filter((cell) => cell.holder === holder && cell.marker === marker && cell.gap === gap && cell.block === block).length !== 1)
             errors.push(`after-code cell ${holder}/${marker}/${gap}/${block} is not one cell`);
-  const cells = [...pieceCells, ...emptyCells, ...afterCodeCells];
+  for (const holder of DEFINITION_HOLDERS)
+    for (const gap of DEFINITION_GAPS)
+      if (definitionQuoteCells.filter((cell) => cell.family === "definition" && cell.holder === holder && cell.gap === gap).length !== 1)
+        errors.push(`definition cell ${holder}/${gap} is not one cell`);
+  for (const holder of TIGHT_QUOTE_HOLDERS)
+    for (const marker of TIGHT_QUOTE_MARKERS)
+      for (const spacing of TIGHT_QUOTE_SPACINGS)
+        for (const padding of TIGHT_QUOTE_PADDINGS)
+          if (definitionQuoteCells.filter((cell) => cell.family === "quote" && cell.holder === holder && cell.marker === marker && cell.spacing === spacing && cell.padding === padding).length !== 1)
+            errors.push(`tight-quote cell ${holder}/${marker}/${spacing}/${padding} is not one cell`);
+  const cells = [...pieceCells, ...emptyCells, ...afterCodeCells, ...definitionQuoteCells];
   const seen = new Set<string>();
   for (const { textId } of cells) {
     if (seen.has(textId)) errors.push(`piece-family cell repeated: ${textId}`);
@@ -788,6 +800,75 @@ export function sameLineQuoteTexts(): TextSpec[] {
     ["p-para-in-item", "- x\n\n  para\n  - > - b"],
     ["p-para-earlier-line", "para\n- >\n  > - b"],
   ] as const).map(([id, text]) => ({ id: `bullet/dimensions/same-line-quote/${id}`, kind: "bullet" as const, shape: "dimensions-same-line-quote", text }));
+}
+
+/** Plan v156's two families, after plan v154's group so that every earlier id stays. An item right
+ *  after a link reference definition, which Dispatch's reader keeps open as it keeps a paragraph,
+ *  so that no empty item starts right under it (`def-<holder>-<gap>`): at the top level (`top`,
+ *  `[r]: /u` / `- b`), opening a quote on its marker line (`same-line-quote`, `- > - b`), inside a
+ *  quote that opens on its line (`top-quote`, `> - b`), with the definition and the item in one
+ *  quote (`in-quote`) or in one item (`in-item`), and no line or a blank line between them
+ *  (`DEFINITION_GAPS`). And a line where a quote's `>` stands right before a list marker, whose
+ *  item opens a second quote (`quote-<holder>-<marker>-<spacing>-<padding>`): at the top level or
+ *  inside an item (`TIGHT_QUOTE_HOLDERS`), with bullets or numbers, no blank or, as the control, a
+ *  space after the first `>` (`TIGHT_QUOTE_SPACINGS`), and a space or a tab after the outer marker
+ *  (`TIGHT_QUOTE_PADDINGS`). Reviewer fixture v37's D-def, Q-nospace and control rows are cells of
+ *  these families byte for byte. */
+export const DEFINITION_HOLDERS = ["top", "same-line-quote", "top-quote", "in-quote", "in-item"] as const;
+export const DEFINITION_GAPS = ["none", "blank"] as const;
+export const TIGHT_QUOTE_HOLDERS = ["top", "item"] as const;
+export const TIGHT_QUOTE_MARKERS = ["bullet", "numbered"] as const;
+export const TIGHT_QUOTE_SPACINGS = ["none", "space"] as const;
+export const TIGHT_QUOTE_PADDINGS = ["space", "tab"] as const;
+export type DefinitionQuoteCell =
+  | {
+      readonly family: "definition";
+      readonly holder: (typeof DEFINITION_HOLDERS)[number];
+      readonly gap: (typeof DEFINITION_GAPS)[number];
+      readonly textId: string;
+    }
+  | {
+      readonly family: "quote";
+      readonly holder: (typeof TIGHT_QUOTE_HOLDERS)[number];
+      readonly marker: (typeof TIGHT_QUOTE_MARKERS)[number];
+      readonly spacing: (typeof TIGHT_QUOTE_SPACINGS)[number];
+      readonly padding: (typeof TIGHT_QUOTE_PADDINGS)[number];
+      readonly textId: string;
+    };
+
+export function definitionQuoteMatrix(): { readonly cells: DefinitionQuoteCell[]; readonly texts: TextSpec[] } {
+  const definitions = {
+    "in-item": ["- [r]: /u", "", "  - b"],
+    "in-quote": ["> [r]: /u", ">", "> - b"],
+    "same-line-quote": ["[r]: /u", "", "- > - b"],
+    top: ["[r]: /u", "", "- b"],
+    "top-quote": ["[r]: /u", "", "> - b"],
+  } as const;
+  const cells: DefinitionQuoteCell[] = [];
+  const texts: TextSpec[] = [];
+  for (const holder of DEFINITION_HOLDERS)
+    for (const gap of DEFINITION_GAPS) {
+      const [definition, blank, item] = definitions[holder];
+      const textId = `bullet/dimensions/definition-quote/def-${holder}-${gap}`;
+      cells.push({ family: "definition", gap, holder, textId });
+      texts.push({ id: textId, kind: "bullet", shape: "dimensions-definition-quote", text: [definition, ...(gap === "blank" ? [blank] : []), item].join("\n") });
+    }
+  for (const holder of TIGHT_QUOTE_HOLDERS)
+    for (const marker of TIGHT_QUOTE_MARKERS)
+      for (const spacing of TIGHT_QUOTE_SPACINGS)
+        for (const padding of TIGHT_QUOTE_PADDINGS) {
+          const token = marker === "bullet" ? "-" : "1.";
+          const kind: Kind = marker === "bullet" ? "bullet" : holder === "top" ? "numbered" : "mixed";
+          const textId = `${kind}/dimensions/definition-quote/quote-${holder}-${marker}-${spacing}-${padding}`;
+          cells.push({ family: "quote", holder, marker, padding, spacing, textId });
+          texts.push({
+            id: textId,
+            kind,
+            shape: "dimensions-definition-quote",
+            text: `${holder === "item" ? "- " : ""}>${spacing === "space" ? " " : ""}${token}${padding === "tab" ? "\t" : " "}> ${token} b`,
+          });
+        }
+  return { cells, texts };
 }
 
 /** Every text of the set, each with a stable id. */
@@ -1398,7 +1479,7 @@ export function generateTexts(): TextSpec[] {
     texts.push(spec);
   }
   // No spec v92 text is dropped as a repeat: checks outside this tool name each by its id.
-  texts.push(...afterCodeMatrix().texts, ...specV92Texts(), ...sameLineQuoteTexts());
+  texts.push(...afterCodeMatrix().texts, ...specV92Texts(), ...sameLineQuoteTexts(), ...definitionQuoteMatrix().texts);
   return texts;
 }
 
@@ -1842,8 +1923,9 @@ export function planSet(placesOfText: (text: string) => ItemPlaces[]): {
   const v17 = plans.findIndex(({ spec }) => spec.id.includes("/dimensions/reviewer-v17/"));
   const v92 = plans.findIndex(({ spec }) => spec.id.includes("/dimensions/spec-v92/"));
   const sameLineQuote = plans.findIndex(({ spec }) => spec.id.includes("/dimensions/same-line-quote/"));
-  if ([v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, v92, sameLineQuote].includes(-1)) throw new Error("the first text of an appended group is missing");
-  const starts = [0, v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, v92, sameLineQuote, plans.length];
+  const definitionQuote = plans.findIndex(({ spec }) => spec.id.includes("/dimensions/definition-quote/"));
+  if ([v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, v92, sameLineQuote, definitionQuote].includes(-1)) throw new Error("the first text of an appended group is missing");
+  const starts = [0, v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, v92, sameLineQuote, definitionQuote, plans.length];
   for (const group of starts.slice(1).map((end, index) => plans.slice(starts[index], end))) {
     for (const casesOf of phases) {
       for (const plan of group) {

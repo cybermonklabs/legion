@@ -53,6 +53,7 @@ import {
 import {
   afterCodeMatrix,
   type CaseSpec,
+  definitionQuoteMatrix,
   dimensionMatrix,
   DIMENSIONS,
   emptyFirstMatrix,
@@ -3323,7 +3324,7 @@ const planById = new Map(allPlans.map((plan) => [plan.spec.id, plan]));
 want(
   "M every kind × shape × dimension cell names a generated text: 3 × 16 × 16 cells, 48 + 6 + 3 reused, 711 appended",
   [matrix.cells.length, matrix.cells.filter((cell) => !planById.has(cell.textId)).length, matrix.cells.filter((cell) => cell.reused).length,
-    dimensionPlans.length - tabAfterPlans.length - item34Plans.length - dimensionPlans.filter((plan) => /\/(reviewer-item37|empty-first-block|pieces|reviewer-v10|reviewer-v12|reviewer-v14|spec-v84|reviewer-v15|reviewer-v17|spec-v92|same-line-quote)\//.test(plan.spec.id)).length],
+    dimensionPlans.length - tabAfterPlans.length - item34Plans.length - dimensionPlans.filter((plan) => /\/(reviewer-item37|empty-first-block|pieces|reviewer-v10|reviewer-v12|reviewer-v14|spec-v84|reviewer-v15|reviewer-v17|spec-v92|same-line-quote|definition-quote)\//.test(plan.spec.id)).length],
   [768, 0, 57, 711]
 );
 want(
@@ -3844,7 +3845,7 @@ want("L3 paragraph ownership is named without changing the comparison's class", 
 ], [["Para"], []]);
 // The item 37 families are read the same way, apart: a text whose editor document differs from
 // GFM before any key fails the gate, so none may be generated; their carried count is printed.
-const item37Family = (id: string) => /\/dimensions\/(reviewer-item37|empty-first-block|pieces|reviewer-v10|reviewer-v12|reviewer-v14|spec-v84|reviewer-v15|reviewer-v17|spec-v92|same-line-quote)\//.test(id);
+const item37Family = (id: string) => /\/dimensions\/(reviewer-item37|empty-first-block|pieces|reviewer-v10|reviewer-v12|reviewer-v14|spec-v84|reviewer-v15|reviewer-v17|spec-v92|same-line-quote|definition-quote)\//.test(id);
 const dimensionBaselines: string[] = [];
 const item37Baselines: string[] = [];
 const linkSplitBaselines: string[] = [];
@@ -5244,6 +5245,113 @@ for (const [id, caret, moved] of [
   want(`v154 ${id}: the key moves`, [
     plainNewlineAt(plan.spec.text, parse, plan.items, spec),
     readBackRefusalAt(plan.spec.text, parse, plan.items, spec),
+  ], [moved, undefined]);
+}
+// Plan v156's model rules, each on a generated case the model refused while the key moved. Where
+// the newline key removes an empty sub-item's marker, the line stays at the parent's text column,
+// in a quote, on a tab-indented line and on a marker line that only the box reads as an item; a
+// task's box alone before later content of its item gets an unchecked empty task above it, from
+// any place of its line, a space after it where none stood; after a join the caret stands before
+// the joined marker, in the new item; no join where only the box's reading put a blank line before
+// the marker line; and a split that would leave `- - - ` takes the other bullet. Each is the
+// model's own move and caret, and the key moves.
+for (const [id, caret, moved] of [
+  ["bullet/empty-child-middle", 22, { caret: 21, text: "- Alpha\n  - Bravo\n\n  \n\n  - Charlie\n- Delta" }],
+  ["bullet/dimensions/empty-child-middle/quotes", 28, { caret: 28, text: "> - Alpha\n>   - Bravo\n>\n>   \n>\n>   - Charlie\n> - Delta" }],
+  ["bullet/dimensions/empty-child-middle/tab-indent", 20, { caret: 20, text: "- Alpha\n\t- Bravo\n\n  \n\n\t- Charlie\n- Delta" }],
+  ["bullet/readback-v78-padded-empty-sibling", 10, { caret: 11, text: "- Alpha\n\n  \n\n  - Charlie" }],
+  ["task/dimensions/empty-last/fenced-code", 30, { caret: 37, text: "- [ ] Alpha\n- [x] Bravo\n- [ ] \n- [ ] \n\n  ```\n  literal\n  ```" }],
+  ["task/empty-box-no-space", 5, { caret: 13, text: "- [ ] \n- [x] \n\n  more" }],
+  ["task/empty-line-sublist-box", 30, { caret: 42, text: "- [ ] Zero\n  - [ ] Alpha\n  - [ ] \n  - [x] \n    - [ ] kid\n- [x] Bravo" }],
+  ["mixed/dimensions/pieces/newline-widens-bullet-space-empty-indented-code", 4, { caret: 9, text: "9. a\n10. - \n          code" }],
+  ["bullet/readback-v78-padded-empty-para", 7, { caret: 10, text: "- Alpha\n- \n  -    \n\n    Para" }],
+  ["bullet/tester-three-markers", 14, { caret: 21, text: "- Alpha\n- - * \n    * Bravo\n- Charlie" }],
+] as const) {
+  const { plan, spec } = v92Case(id, "Enter", caret);
+  want(`v156 ${id} at ${caret}: the model's move and caret, and the key moves`, [
+    plainNewlineAt(plan.spec.text, parse, plan.items, spec),
+    readBackRefusalAt(plan.spec.text, parse, plan.items, spec),
+  ], [moved, undefined]);
+}
+// Their boundaries: a lone box with nothing after it in its item still ends the list, with no item
+// above it; and two markers make no thematic break, so their split keeps the list's bullet.
+const loneBox = "- [ ] Alpha\n- [ ] ";
+const twoMarkerSplit = v92Case("bullet/two-markers", "Enter", 12);
+want("v156 a lone box with no later content ends the list; a split of two markers keeps its bullet", [
+  plainNewlineAt(loneBox, parse, adHoc(loneBox).items, enterAt(loneBox, 18)),
+  plainNewlineAt(twoMarkerSplit.plan.spec.text, parse, twoMarkerSplit.plan.items, twoMarkerSplit.spec),
+], [{ caret: 13, text: "- [ ] Alpha\n\n" }, { caret: 17, text: "- Alpha\n- - \n  - Bravo\n- Charlie" }]);
+// A tab in the blanks a split moves after a quote reaches the next multiple of four columns of the
+// whole new line, quotes included: one that then reaches five columns past the marker would open
+// code and goes, and one that reaches four stays.
+for (const [text, caret, moved] of [
+  ["> - Alpha \tB\n> - Charlie", 9, { caret: 14, text: "> - Alpha\n> - B\n> - Charlie" }],
+  [">  - Alpha \tB\n>  - Charlie", 10, { caret: 16, text: ">  - Alpha\n>  -  \tB\n>  - Charlie" }],
+] as const) {
+  want(`v156 ${JSON.stringify(text)} at ${caret}: a quoted tab counted from the line's start, and the key moves`, [
+    plainNewlineAt(text, parse, adHoc(text).items, enterAt(text, caret)),
+    readBackRefusalAt(text, parse, adHoc(text).items, enterAt(text, caret)),
+  ], [moved, undefined]);
+}
+// Plan v156's group: a definition right before an item and a `>` right before a marker, closed
+// families whose cells hold reviewer fixture v37's twelve rows byte for byte, appended last so that
+// the 335716 earlier case ids stay; a missing cell of either family fails the family gate.
+const definitionQuote = definitionQuoteMatrix();
+const definitionQuoteIds = definitionQuote.cells.map(({ textId }) => textId);
+const definitionQuotePlans = allPlans.filter(({ spec }) => spec.id.includes("/dimensions/definition-quote/"));
+const definitionQuoteCases = definitionQuotePlans.flatMap(({ specs }) => specs.map(({ id }) => id)).sort((a, b) => a - b);
+const earlierCases = allPlans.filter(({ spec }) => !spec.id.includes("/dimensions/definition-quote/")).flatMap(({ specs }) => specs.map(({ id }) => id));
+want("v156 the group is last, its cells in order, its case ids after the 335716 earlier ones", [
+  definitionQuotePlans.map(({ spec }) => spec.id),
+  allPlans.slice(-definitionQuoteIds.length).map(({ spec }) => spec.id),
+  definitionQuoteCases.every((id, index) => id === 335716 + index),
+  definitionQuoteCases.at(-1),
+  earlierCases.length,
+  earlierCases.reduce((most, id) => Math.max(most, id), -1),
+], [definitionQuoteIds, definitionQuoteIds, true, total - 1, 335716, 335715]);
+want("v156 the families are closed: 26 cells, none repeated; a missing definition or tight-quote cell fails the family gate", [
+  new Set(definitionQuoteIds).size,
+  pieceFamilyErrors(set.plans.filter(({ spec }) => spec.id !== definitionQuoteIds[0])),
+  pieceFamilyErrors(set.plans.filter(({ spec }) => spec.id !== definitionQuoteIds[definitionQuoteIds.length - 1])),
+], [26, [`piece-family cell has 0 texts: ${definitionQuoteIds[0]}`], [`piece-family cell has 0 texts: ${definitionQuoteIds[definitionQuoteIds.length - 1]}`]]);
+const definitionQuotePlan = (text: string) => {
+  const found = definitionQuotePlans.filter(({ spec }) => spec.text === text);
+  assert.equal(found.length, 1, `${JSON.stringify(text)} is one text of plan v156's group`);
+  return found[0];
+};
+// The ten rows that must move: Dispatch's reader reads each row's items in the model's own result,
+// a blank line before an emptied marker right after a definition, and every quote boundary of a
+// `>` with no space after it kept on the new line; the caret right before `b`, or at the end.
+for (const [row, text, caret, items, tail] of [
+  ["D-def-item", "[r]: /u\n- b", 10, [["", 1], ["b", 1]], "b"],
+  ["D-def-quote", "[r]: /u\n- > - b", 14, [["", 1], ["", 2], ["b", 2]], "b"],
+  ["D-def-top-quote", "[r]: /u\n> - b", 12, [["", 1], ["b", 1]], "b"],
+  ["D-def-in-quote", "> [r]: /u\n> - b", 14, [["", 1], ["b", 1]], "b"],
+  ["D-def-in-item", "- [r]: /u\n  - b", 14, [["", 1], ["", 2], ["b", 2]], "b"],
+  ["Q-nospace-start", ">- > - b", 7, [["", 1], ["", 2], ["b", 2]], "b"],
+  ["Q-nospace-end", ">- > - b", 8, [["", 1], ["b", 2], ["", 2]], ""],
+  ["Q-nospace-num", ">1. > 1. b", 9, [["", 1], ["", 2], ["b", 2]], "b"],
+  ["Q-nospace-in-item", "- >- > - b", 9, [["", 1], ["", 2], ["", 3], ["b", 3]], "b"],
+  ["Q-nospace-tab", ">-\t> - b", 7, [["", 1], ["", 2], ["b", 2]], "b"],
+] as const) {
+  const { plan, spec } = v92Case(definitionQuotePlan(text).spec.id, "Enter", caret);
+  const moved = plainNewlineAt(text, parse, plan.items, spec);
+  want(`v156 ${row}: the key moves, its result reads the row's items, and only ${JSON.stringify(tail)} follows its caret`, [
+    moved === undefined ? undefined : read(moved.text).map(([words, , depth]) => [words, depth]),
+    moved === undefined ? undefined : moved.text.slice(moved.caret),
+    readBackRefusalAt(text, parse, plan.items, spec),
+  ], [items, tail, undefined]);
+}
+// The two controls keep their exact texts and carets: a blank line already after the definition,
+// and a quote that takes its space.
+for (const [row, text, caret, moved] of [
+  ["D-def-blank", "[r]: /u\n\n- b", 11, { caret: 14, text: "[r]: /u\n\n- \n- b" }],
+  ["Q-space-start", "> - > - b", 8, { caret: 17, text: "> - > - \n>   > - b" }],
+] as const) {
+  const { plan, spec } = v92Case(definitionQuotePlan(text).spec.id, "Enter", caret);
+  want(`v156 ${row}: the key moves to the row's exact text and caret`, [
+    plainNewlineAt(text, parse, plan.items, spec),
+    readBackRefusalAt(text, parse, plan.items, spec),
   ], [moved, undefined]);
 }
 console.log(`${rows} fixtures passed (fixtures, not a Go run)`);
