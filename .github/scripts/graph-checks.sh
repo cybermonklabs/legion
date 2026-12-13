@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # graph-checks.sh [--execution FILE]: the one command that checks the Bazel graph and what CI reads
-# beside it. One leg of a test job of .github/workflows/ci.yaml that ci-ok needs runs it on every
-# route, after the leg's tests and beside the other legs (the root ruling's fallback: in targets it
-# held every leg back), and any other caller (a local pre-push route) runs this same command, with
-# no list of its own. It runs three checks, each under its own ceiling, and each to its end however the others
-# end:
+# beside it. The last step of test-arm64 leg 3 in .github/workflows/ci.yaml runs it on pull_request,
+# group and full routes, plus dispatches naming test-arm64. This head does not run it on release
+# or dispatches naming other jobs; whether those routes must also run this prerequisite remains
+# open. It runs after that leg's tests, beside the other legs, not before all legs in targets.
+# Any other caller (a local pre-push route) runs this same command, with no list of its own.
+# It runs three checks, each under its own ceiling and to its end however the others end:
 #   the image trigger check  .github/scripts/check-image-trigger-paths.sh, 600 s;
 #   the test inventory       bazel/test-inventory.sh, 120 s: every test file in a target, each
 #                            wrapper's inner, and the lock inputs of the Bun tests;

@@ -7,8 +7,10 @@ and .github/scripts/edited-migrations-base.sh its base. Two commands:
 select --route <route> [--job <job>] --execution <file> [--impacted <file> --base <sha>] --out <dir>
   1. The population: `tests(<universe>)` without the tests tagged ci-inner, the inner tests of the
      wrappers, which only their wrapper runs, and without the tests tagged graph-audit, the graph
-     audits that .github/scripts/graph-checks.sh runs itself, in one leg, on every route (the
-     repository-cache fill still fetches them). The universe is the impacted targets
+     audits that .github/scripts/graph-checks.sh runs itself in test-arm64 leg 3 on pull_request,
+     group, full and named test-arm64 dispatches. This head does not run the command on release or
+     other named dispatches; whether those routes must also run this prerequisite remains open.
+     The repository-cache fill still fetches the audits. The universe is the impacted targets
      .github/scripts/ci-targets/impacted.sh wrote on the pull_request route (all of them, //...,
      where it wrote that pattern), and //... on every other route: group (a merge group or the
      train) requests every required test, and Bazel's test cache answers the ones the change did
@@ -92,8 +94,8 @@ ROUTES = ("pull_request", "group", "full", "release", "named")
 NATIVE_JOBS = ("envoy-go-legs", "envoy-go-race-docs")
 # The tag of the tests a retained native leg job runs: no route selects them.
 NATIVE_TAG = "native-envoy-go"
-# The tag of the graph audits that .github/scripts/graph-checks.sh runs itself, in one leg: no
-# route selects them, so no leg's part holds one.
+# The tag of the graph audits that .github/scripts/graph-checks.sh runs itself in test-arm64 leg 3:
+# no route selects them, so no leg's part holds one. Its header lists the routes that run the command.
 AUDIT_TAG = "graph-audit"
 TIMES = Path(".github/ci/test-times.json")
 # The tests that need unprivileged user namespaces, which the leg's preparation allows with

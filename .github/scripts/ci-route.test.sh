@@ -9,8 +9,10 @@
 # The fixture's context holds the event fields and the run attempt alone, so a job condition that
 # read anything else (a job's output among them) would be unresolved here and fail. Broken copies of ci.yaml are the
 # negative controls. The verdict step of ci-ok is run over fixtures of its needs, too, and every job
-# of ci.yaml is in ci-ok's needs or exempt by name, with why; and one leg of one test job that ci-ok
-# needs runs the graph checks, which targets does not.
+# of ci.yaml is in ci-ok's needs or exempt by name, with why. At this head the graph-check step is
+# admitted only in test-arm64 leg 3 on pull_request, group, full and named test-arm64 dispatches,
+# not release or other named jobs; whether those routes must also run it remains open.
+# targets does not run it.
 set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" <<'PY'
@@ -26,7 +28,7 @@ import yaml
 
 SCRIPTS = Path(sys.argv[1])
 sys.path.insert(0, str(SCRIPTS))
-from workflow_expressions import Evaluator, expression_of, runs  # noqa: E402
+from workflow_expressions import Evaluator, expression_of, resolved_matrix, runs  # noqa: E402
 
 REPO = SCRIPTS.parent.parent
 CI_PATH = REPO / ".github/workflows/ci.yaml"
@@ -218,6 +220,39 @@ class Routes(unittest.TestCase):
         self.assertEqual({case.route for case in CASES if case.route}, {"pull_request", "group", "full", "release", "named"})
         self.assertEqual({case.job for case in CASES if case.route == "named"}, WORK_JOBS)
         self.assertGreaterEqual(sum(1 for case in CASES if case.refusal), 8)
+
+    def graph_check_legs(self, document, case):
+        results, _ = started(document, case, case.refusal is not None)
+        if results["test-arm64"] != "success":
+            return []
+        job = document["jobs"]["test-arm64"]
+        context = case.context(document)
+        rows, unresolved = resolved_matrix(job["strategy"]["matrix"], Evaluator(context))
+        self.assertEqual(unresolved, {})
+        return [row["leg"] for row in rows for step in job.get("steps") or []
+                if "graph-checks.sh" in str(step.get("run", ""))
+                and runs(step, Evaluator({**context, "matrix": row}), f"test-arm64 leg {row['leg']} graph checks")]
+
+    def test_graph_checks_run_in_test_arm64_leg_3_on_admitted_routes(self):
+        document = load(CI_TEXT)
+        for case in CASES:
+            with self.subTest(case=case.name):
+                expected = [3] if (case.route in {"pull_request", "group", "full"}
+                                   or (case.route, case.job) == ("named", "test-arm64")) else []
+                self.assertEqual(self.graph_check_legs(document, case), expected)
+
+    def test_removed_graph_check_route_admission_is_caught(self):
+        for label, replacements, case_name in (
+            ("test-arm64 forgets its named dispatch",
+             [("|| inputs.job == 'test-arm64' }}", "}}")], "named test-arm64 on a branch"),
+            ("the graph-check step skips merge groups",
+             [("${{ !cancelled() && matrix.leg == 3 }}",
+               "${{ !cancelled() && matrix.leg == 3 && github.event_name != 'merge_group' }}")], "merge group"),
+        ):
+            with self.subTest(label=label):
+                case = next(case for case in CASES if case.name == case_name)
+                self.assertEqual(self.graph_check_legs(load(CI_TEXT), case), [3])
+                self.assertEqual(self.graph_check_legs(mutate(*replacements), case), [])
 
     def test_broken_copies_are_caught(self):
         for label, replacements, case_name in (

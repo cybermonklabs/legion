@@ -100,11 +100,18 @@ The repository-cache fill still fetches it, and no target carries it yet.
 
 ## The graph checks
 
-One leg of a test job that `ci-ok` needs runs `.github/scripts/graph-checks.sh`, the one command of the graph checks, on every route, after that leg's tests; a local caller runs the same command with no list of its own.
-It reads the `ci-executed` list that `targets` wrote before its selection and keeps in the `ci-targets` artifact.
+The last step of `test-arm64` leg 3 runs `.github/scripts/graph-checks.sh`, the one command of the graph checks, on `pull_request`, `group` and `full` routes, plus a dispatch naming `test-arm64`.
+This head does not run it on `release` or dispatches naming other jobs.
+Whether those routes must also run the graph checks remains an unanswered retained-prerequisite scope question.
+Their current omission does not settle that question.
+The command runs after that leg's tests, beside the other legs, not before all legs in `targets`.
+A local caller runs the same command with no list of its own.
+The command reads the `ci-executed` list that `targets` wrote before its selection and keeps in the `ci-targets` artifact.
 It ran in `targets` at first, as the root ruling placed it (dispatch://INFRA-6606/comment/bb55ff7f-0f93-4e89-9d49-f0bcee069db8), and took 11 minutes there before any leg could start; the ruling's fallback moved it unchanged into one leg, adding no job.
 `.github/scripts/ci-route.test.sh` holds that exactly one step runs it, in one leg of a test job `ci-ok` needs.
-It runs three checks, each to its end and each under its own ceiling, and fails when any fails:
+The existing route fixtures and workflow-expression evaluator also prove the current admission: `test-arm64` starts and its actual matrix admits the graph-check step only in leg 3 on those routes, with no admission on `release`, other named jobs or refused routes at this head.
+Negative controls remove the job's named-dispatch admission and the step's merge-group admission.
+The command runs three checks, each to its end and each under its own ceiling, and fails when any fails:
 
 - the image trigger check, `.github/scripts/check-image-trigger-paths.sh`, 600 seconds;
 - the test inventory, `bazel/test-inventory.sh`, 120 seconds: every test file in a target, each wrapper's inner, and the lock inputs of the Bun tests;
