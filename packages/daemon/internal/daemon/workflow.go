@@ -3529,6 +3529,10 @@ func (w *workflowRuntime) runIntake(ctx context.Context) error {
 	// one (store.ErrNestedAcquire). The intake marks each message it hands a loop of its own
 	// (intake's consumeMessage).
 	group.Go(func() error {
+		w.outbox.Run(store.ForConcurrentWorker(running))
+		return nil
+	})
+	group.Go(func() error {
 		if err := w.consumers.Run(store.ForConcurrentWorker(running), w.consumerHandlers()...); err != nil {
 			// A terminal close's cause is the connection's alone (natsauth.WithLastError).
 			return fmt.Errorf("workflow intake stopped: %w", natsauth.WithLastError(err, w.conn.Load()))
@@ -3580,10 +3584,6 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 	group, running := errgroup.WithContext(ctx)
 	// Each loop takes a hold mark of its own for the pool, as runIntake's do (it says why); the
 	// outbox marks each of its lanes (outbox.runLane).
-	group.Go(func() error {
-		w.outbox.Run(store.ForConcurrentWorker(running))
-		return nil
-	})
 	group.Go(func() error {
 		w.refreshRepositories(store.ForConcurrentWorker(running))
 		return nil
