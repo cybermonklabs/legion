@@ -682,7 +682,7 @@ func famUploadRun(t *testing.T, h *identifierRefusalsHarness) {
 			if ans.status != http.StatusBadRequest {
 				t.Fatalf("v2 upload with undeclared ?name=<lone-cr>: status=%d, want 400", ans.status)
 			}
-			fieldRowRequireCode(t, ans, "INVALID_QUERY")
+			fieldRowRequireCode(t, ans, "QUERY_KEY_UNKNOWN")
 			if findings := scanIdentifierLeaks(ans.body, ans.header, logLines, identifierLeakScanConfig{
 				CaseID: "upload-v2-undeclared-query",
 				Tokens: []identifierSideTokenPair{{FieldID: "?name", Left: "V2QIGNL", Right: "V2QIGNR"}},

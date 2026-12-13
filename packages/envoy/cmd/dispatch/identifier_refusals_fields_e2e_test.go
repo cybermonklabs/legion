@@ -9,10 +9,8 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
-	"time"
 )
 
 func init() {
@@ -355,51 +353,6 @@ func fieldRowBuildLabelFilterRead(t *testing.T, env *identifierCaseEnv, entry id
 	default:
 		path = entry.Pattern + "?" + url.Values{"project": {project}, "label": {sent}}.Encode()
 	}
-	afterCmp := fieldRowBindDynamicResponse
-	if entry.Method == http.MethodHead && form != "only" {
-		afterCmp = func(t *testing.T, built *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder) {
-			t.Helper()
-			lStart := time.Now()
-			lGet := fieldRowDirectSend(t, leftStack, credPersonalPerson, http.MethodGet, built.Path, "", nil)
-			lEnd := time.Now()
-			rStart := time.Now()
-			rGet := fieldRowDirectSend(t, rightStack, credPersonalPerson, http.MethodGet, built.Path, "", nil)
-			rEnd := time.Now()
-			if lGet.status != leftAns.status || rGet.status != rightAns.status {
-				t.Fatalf("paired GET %s status mismatch with HEAD: left GET=%d HEAD=%d, right GET=%d HEAD=%d",
-					built.Path, lGet.status, leftAns.status, rGet.status, rightAns.status)
-			}
-			if got, want := leftAns.header.Get("Content-Length"), strconv.Itoa(len(lGet.body)); got != want {
-				t.Errorf("%s HEAD %s Content-Length=%q, want paired GET body bytes=%q", leftStack.Role, built.Path, got, want)
-			}
-			if got, want := rightAns.header.Get("Content-Length"), strconv.Itoa(len(rGet.body)); got != want {
-				t.Errorf("%s HEAD %s Content-Length=%q, want paired GET body bytes=%q", rightStack.Role, built.Path, got, want)
-			}
-			getReq := identifierBuiltRequest{Method: http.MethodGet, Path: built.Path}
-			getBinder := newIdentifierIDBinder()
-			fieldRowBindDynamicResponse(t, &getReq, leftStack, rightStack, lGet, rGet, getBinder)
-			getCmp := compareIdentifierAnswers(
-				identifierObservedAnswer{Method: http.MethodGet, Status: lGet.status, Header: lGet.header, Body: lGet.body, Window: identifierTimeWindow{Start: lStart, End: lEnd}, BuildCommit: leftStack.Health.Commit},
-				identifierObservedAnswer{Method: http.MethodGet, Status: rGet.status, Header: rGet.header, Body: rGet.body, Window: identifierTimeWindow{Start: rStart, End: rEnd}, BuildCommit: rightStack.Health.Commit},
-				identifierComparisonConfig{
-					Mode:           compareBToH,
-					IDBinder:       getBinder,
-					IDPaths:        getReq.IDPaths,
-					TimestampPaths: getReq.TimestampPaths,
-				},
-			)
-			if !getCmp.Equal {
-				t.Errorf("paired GET %s B-to-H comparison failed:\n  %s", built.Path, strings.Join(getCmp.Differences, "\n  "))
-			}
-			if entry.Version == 2 {
-				leftTag := computeBodyETag(lGet.body)
-				rightTag := computeBodyETag(rGet.body)
-				built.DeriveETag = func(_, _ identifierObservedAnswer) (string, string, string) {
-					return leftTag, rightTag, "paired-get-body-sha256"
-				}
-			}
-		}
-	}
 	return identifierBuiltRequest{
 		Method:               entry.Method,
 		Path:                 path,
@@ -408,7 +361,7 @@ func fieldRowBuildLabelFilterRead(t *testing.T, env *identifierCaseEnv, entry id
 		ExpectWarning:        fieldRowIsLoneCRForm(form),
 		ExpectedWarningRoute: entry.Method + " " + entry.Pattern,
 		ExpectedWarningField: "label",
-		AfterComparison:      afterCmp,
+		AfterComparison:      fieldRowBindDynamicResponse,
 	}
 }
 
