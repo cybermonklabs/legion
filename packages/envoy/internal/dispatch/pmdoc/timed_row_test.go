@@ -173,6 +173,7 @@ var engineCostRows = map[string]func() []countedShape{
 	"TestParseIsLinearInFootnoteReferences":                                              footnoteReferenceShapes,
 	"TestBareURLShapesParseAndRenderLinearly":                                            bareURLShapes,
 	"TestUnclosedRawHTMLShapesParseAndRenderLinearly":                                    unclosedRawHTMLShapes,
+	"TestDisplayBodyIsLinearInItsComments":                                               displayBodyCommentShapes,
 	"TestSearchSnippetIsLinearInItsSource":                                               searchSnippetShapes,
 	"TestHeavyBodiesAtTheBlockCapAreStoredOrRefusedWithinTheirStepsAndBytesPerCharacter": heavyBodyCapShapes,
 	"TestHeavyBodiesAtTheBlockCapParseInWorkProportionalToTheirLength":                   heavyBodyParseShapes,
@@ -258,6 +259,9 @@ func runEngineCostChild(t *testing.T, control bool) {
 			t.Logf("engine CPU: the verdict caught the quadratic control: %s", failure)
 		case failure != "":
 			t.Fatal(failure)
+		}
+		if !control && (leaf.engineScanFloor > 0 || leaf.engineBytesCeiling > 0) {
+			checkEnginePerUnitBounds(t, leaf)
 		}
 		t.Log(engineCostMark + engineCostMode(control))
 		return
@@ -367,4 +371,35 @@ func engineCPU(t *testing.T, leaf countedShape, size, step int, reads bool) (tim
 		t.Fatalf("%s at %d units: %d measured calls made %d engine reads, want at least one each", leaf.name, size, executed, got)
 	}
 	return cpu, elapsed, capped
+}
+
+// checkEnginePerUnitBounds measures leaf across its two recorded sizes in this isolated child
+// process and holds each added unit to leaf.engineScanFloor (proving the engine's scan read every
+// byte) and leaf.engineBytesCeiling (Go heap bytes allocated by the adapter call).
+func checkEnginePerUnitBounds(t *testing.T, leaf countedShape) {
+	t.Helper()
+	measure := func(size int) countedMeasurement {
+		units, characters, run := leaf.prepare(t, size)
+		return measureCountedOperation(t, countedMeasurement{Size: size, Units: units, Characters: characters}, run)
+	}
+	small := measure(leaf.sizes[0])
+	large := measure(leaf.sizes[1])
+	added := float64(large.Units - small.Units)
+	if added <= 0 {
+		t.Fatalf("%s: the recorded sizes %v must increase", leaf.name, leaf.sizes)
+	}
+	perUnit := func(small, large uint64) float64 { return (float64(large) - float64(small)) / added }
+	scanPerUnit := perUnit(small.Stages.Scan, large.Stages.Scan)
+	bytesPerUnit := perUnit(small.Bytes, large.Bytes)
+	t.Logf("engine CPU: %s: %d -> %d %ss: %.2f scan bytes and %.2f Go bytes allocated per added %s (floor %.2f, ceiling %.2f)",
+		leaf.name, small.Units, large.Units, leaf.unit, scanPerUnit, bytesPerUnit, leaf.unit,
+		leaf.engineScanFloor, leaf.engineBytesCeiling)
+	if leaf.engineScanFloor > 0 && scanPerUnit < leaf.engineScanFloor {
+		t.Fatalf("%s: each %s past %d scanned %.2f bytes (%d -> %d), fewer than %.2f: the engine did not read every %s",
+			leaf.name, leaf.unit, small.Units, scanPerUnit, small.Stages.Scan, large.Stages.Scan, leaf.engineScanFloor, leaf.unit)
+	}
+	if leaf.engineBytesCeiling > 0 && bytesPerUnit > leaf.engineBytesCeiling {
+		t.Fatalf("%s: each %s past %d allocated %.2f Go bytes (%d -> %d), more than the ceiling of %.2f",
+			leaf.name, leaf.unit, small.Units, bytesPerUnit, small.Bytes, large.Bytes, leaf.engineBytesCeiling)
+	}
 }

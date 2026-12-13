@@ -3,6 +3,7 @@
 package mdengine
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
 	"encoding/json"
@@ -143,7 +144,7 @@ func (e *Engine) Read(ctx context.Context, markdown string, policy ReadPolicy, s
 	if !utf8.ValidString(markdown) {
 		return ReadResult{}, errors.New("mdengine: the Markdown is not valid UTF-8")
 	}
-	request, err := json.Marshal(readRequest{Op: "read", Markdown: markdown, Policy: policy, Syntax: syntax})
+	request, err := encodeRequest(readRequest{Op: "read", Markdown: markdown, Policy: policy, Syntax: syntax})
 	if err != nil {
 		return ReadResult{}, err
 	}
@@ -212,7 +213,7 @@ func (e *Engine) WriteWithin(ctx context.Context, doc json.RawMessage, limits Wr
 // value quoted and escaped by the serializer's directive handler, with no attribute added or left
 // out.
 func (e *Engine) WriteAttributes(ctx context.Context, name string, attributes []WrittenAttribute) (string, error) {
-	request, err := json.Marshal(writeAttributesRequest{Op: "writeAttributes", Name: name, Attributes: attributes})
+	request, err := encodeRequest(writeAttributesRequest{Op: "writeAttributes", Name: name, Attributes: attributes})
 	if err != nil {
 		return "", err
 	}
@@ -234,7 +235,7 @@ func (e *Engine) WithoutHTMLComments(ctx context.Context, value string) (HTMLCom
 	if !utf8.ValidString(value) {
 		return HTMLCommentResult{}, errors.New("mdengine: the HTML value is not valid UTF-8")
 	}
-	request, err := json.Marshal(struct {
+	request, err := encodeRequest(struct {
 		Op    string `json:"op"`
 		Value string `json:"value"`
 	}{Op: "withoutHTMLComments", Value: value})
@@ -301,6 +302,19 @@ type readRequest struct {
 	Markdown string     `json:"markdown"`
 	Policy   ReadPolicy `json:"policy"`
 	Syntax   bool       `json:"syntax,omitempty"`
+}
+
+// encodeRequest encodes value as JSON without escaping `<`, `>` or `&`: the engine reads the
+// request with JSON.parse rather than embedding it in HTML, so HTML escaping would expand markup
+// sixfold without changing what the engine reads.
+func encodeRequest(value any) ([]byte, error) {
+	var out bytes.Buffer
+	enc := json.NewEncoder(&out)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(value); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(out.Bytes(), []byte("\n")), nil
 }
 
 type writeRequest struct {

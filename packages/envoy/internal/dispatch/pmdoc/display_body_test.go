@@ -252,24 +252,24 @@ func commentsAgainstEachOther(size int) string {
 const commentsAgainstEachOtherFull = 280_000
 
 // A body of comments written against each other costs its length, not its length squared: any
-// commenter can write one. The row counts the scan at two sizes growthStep apart: the statements
-// it runs, the bytes it allocates and the bytes its searches for an opener or a closer reach
-// (ScanWork). A scan that starts over for each comment, for either its opener or its closer,
-// reads about growthStep² times as many bytes at the larger size and fails.
+// commenter can write one. The row holds the engine call's thread CPU time across doublings to
+// engineCostGrowth, requires the engine's scan counter (ScanWork) to read every added byte, and
+// holds Go's per-byte request allocation to the recorded ceiling.
 func TestDisplayBodyIsLinearInItsComments(t *testing.T) {
-	runLinearRow(t)
+	runEngineCostRow(t)
 }
 
 // displayBodyCommentShapes is TestDisplayBodyIsLinearInItsComments's one leaf, which fails when
 // anything of the body draws.
 func displayBodyCommentShapes() []countedShape {
 	leaf := linearShape("dropping comments written against each other", "withoutHTMLComments", "byte")
-	// Five comments (35 bytes) are the smallest input with a nonzero allocation count.
-	// The harness rejects four comments (28 bytes) because the counted build allocates nothing.
 	const small = 36
 	leaf.sizes = [2]int{small, small * growthStep}
-	// Go 1.27.3 reading.
-	leaf.reading = countedReading{past: 4.714285714285714, most: 5.527777777777778, scanMost: 0.9444444444444444, pastMost: 18.857142857142858, bytesPastMost: 3.8095238095238093, targetC: 0.5, bytesTargetC: 0.5}
+	// Each 7-byte `<!---->` advances the engine's scan by 6 bytes. The floor is that rate over
+	// countedMargin, as a statement floor is; a call that returns early scans none of the added
+	// bytes. The ceiling is the one the counted row held the allocation to.
+	leaf.engineScanFloor = (6.0 / 7.0) / countedMargin
+	leaf.engineBytesCeiling = 3.8095238095238093
 	leaf.prepare = func(t *testing.T, size int) (int, int, func() countedResult) {
 		body := commentsAgainstEachOther(size)
 		return size, len(body), func() countedResult {
