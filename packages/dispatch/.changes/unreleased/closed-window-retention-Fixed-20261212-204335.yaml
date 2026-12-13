@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  Keep the last answered rows, facts, counts and reader position through consecutive hourly
-  Closed-window steps while newer facts reads fail. Hold listing facet clocks until the
-  displayed read answers again, including an unchanged successful response.
-time: 2026-12-12T20:43:35Z
-custom:
-  Issue: closed-window-retention

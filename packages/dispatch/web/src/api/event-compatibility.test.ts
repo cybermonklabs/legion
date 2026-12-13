@@ -301,11 +301,10 @@ const projectReaders = (project: string): QueryKey[] => [
   ["inbox", project],
 ];
 // Keyed by their project, but each reads issues or documents in it, which a project id alone does
-// not name: a document summary, the related-items search, a board's missing parents, a board.
+// not name: a document summary, the related-items search, a board.
 const projectWideReaders = (project: string): QueryKey[] => [
   documentSummaryQuery(project, "a").queryKey,
   ["related", project, "A title"],
-  ["issue-ancestors", project, "CORE-9"],
   projectIssuesQuery(project).queryKey,
 ];
 const projectOthers = [

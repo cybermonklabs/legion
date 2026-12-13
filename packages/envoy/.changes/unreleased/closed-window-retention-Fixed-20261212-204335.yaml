@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  On the Issues tab, a rolling Closed window keeps its last answered rows, facts, counts and the
+  reader's place through consecutive hourly steps while the newer facts reads fail. A listing's
+  facet counts keep their clock until the read on screen answers again, also when the answer is
+  unchanged.
+time: 2026-12-12T20:43:35Z
+custom:
+  Issue: closed-window-retention
