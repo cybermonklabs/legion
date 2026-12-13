@@ -366,7 +366,12 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 	if err := os.WriteFile(cfg, body, 0600); err != nil {
 		h.t.Fatal(err)
 	}
-	env := append(fixtureenv.Isolated(h.home), "PATH="+strings.Join([]string{workerbin.LauncherDir(h.cfg.StateDir), bin, os.Getenv("PATH")}, string(os.PathListSeparator)),
+	// Only the driver writes pairing receipts; tmux would copy this JSON into its command arguments.
+	env := slices.DeleteFunc(fixtureenv.Isolated(h.home), func(entry string) bool {
+		key, _, _ := strings.Cut(entry, "=")
+		return key == "LATE_COMPLETION_PROMISE_RESOLUTIONS"
+	})
+	env = append(env, "PATH="+strings.Join([]string{workerbin.LauncherDir(h.cfg.StateDir), bin, os.Getenv("PATH")}, string(os.PathListSeparator)),
 		"HOME="+h.home, "OMP_PROFILE="+h.profile, "TMUX_TMPDIR="+h.cfg.StateDir, "TMUX=",
 		"HTTPS_PROXY="+h.proxy, "HTTP_PROXY="+h.proxy, "NO_PROXY=127.0.0.0/8,localhost,::1", "SSL_CERT_FILE="+h.ca,
 		"GIT_SSL_CAINFO="+h.ca, "LEGION_OMP_PATH="+h.ompLauncher)
