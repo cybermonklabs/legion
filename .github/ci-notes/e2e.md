@@ -39,6 +39,8 @@ Install the workspace's dependencies, install-jj, install-omp, and Download the 
 job builds) carries its own `timeout-minutes` fitted to the tightest leg that runs it; each step's
 comment in .github/workflows/e2e.yaml states its arithmetic, the tightest leg, and the run that
 measured the job's other work.
+The Go module download runs only on rows that set `go_modules`: consumer-lag-judge-fixtures.sh,
+trees-in-flight-judge-fixtures.sh and tar-pin.sh make no go call and set it false.
 
 ## The Kind row's job limit
 
@@ -71,9 +73,6 @@ Its off-pod elapsed reading is not a measurement of a hosted job's setup steps.
 consumer-lag-judge-fixtures.sh, trees-in-flight-judge-fixtures.sh and pane-environment-tmux.sh
 also came after the sample: their `run_timeout_minutes` are 4, 4 and 19, one minute below their
 `timeout_minutes` of 5, 5 and 20, by the same rule.
-consumer-lag-judge-fixtures.sh and trees-in-flight-judge-fixtures.sh make no go call, so their
-rows set `go_modules` false and skip the Go module download step, which stays held at
-tar-pin.sh's 10-minute job limit, the tightest row that runs it.
 
 pane-environment-tmux.sh sources scripts/e2e/lib/pane-rig.sh, which installs nats-server with a
 retried `go install` when the host has none: `5 x (180 + 5) + 150 = 1075 s` at most.

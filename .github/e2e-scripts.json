@@ -664,7 +664,7 @@
     {
       "script": "tar-pin.sh",
       "go_version_file": "packages/daemon/go.mod",
-      "go_modules": true,
+      "go_modules": false,
       "apt": [],
       "bun": false,
       "omp": false,

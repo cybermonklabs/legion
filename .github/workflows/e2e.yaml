@@ -288,10 +288,10 @@ jobs:
       - name: Download the Go modules this job builds
         if: matrix.go_modules
         # Its own retry arithmetic: two calls, 2 x (5 x (180 + 5) + 150) = 2150 s -> 36 min.
-        # Held at tar-pin's 10-minute job limit, the tightest row that sets go_modules: no run has
-        # measured that job, so its whole limit is its room, and no run has measured the step, so it
-        # has no floor (floor rule: .github/ci-budgets.md#the-budgets-note).
-        timeout-minutes: 10
+        # Cut to fit on live-rig-smoke: other work 606 s (run 48098968794, before this step existed,
+        # so the figure holds the script's own module download too) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 9
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "the root workspace's Go modules" 180 -- go mod download
