@@ -5,10 +5,17 @@ and subtraction in one set never removes a target supplied by another set.
 Independent readers retain query_lines, query, expression, path_of, flag_value and Graph.
 """
 
+from contextlib import ExitStack, closing, contextmanager
+import filecmp
+import hashlib
+import io
 import json
 import os
 import re
+from pathlib import Path
+import shutil
 import subprocess
+import sys
 import tempfile
 
 
@@ -16,9 +23,11 @@ class QueryFailed(Exception):
     """A `bazel query` that gave no answer. `reason` is the last ERROR: line of its stderr, else its
     last line, else its exit status, or why Bazel did not start; the message names the query too."""
 
-    def __init__(self, text, reason):
+    def __init__(self, text, reason, returncode=None, stderr=b""):
         super().__init__(f"bazel query {text[:200]} failed: {reason}")
         self.reason = reason
+        self.returncode = returncode
+        self.stderr = stderr
 
 
 CONFIGURATIONS = ".github/ci/configurations.json"
@@ -44,6 +53,10 @@ def pattern_sets(root):
             if name in names:
                 raise ValueError(f"duplicate configuration {name}")
             names.add(name)
+            if type(configuration.get("required", False)) is not bool:
+                raise ValueError(f"{name}: invalid required population")
+            if configuration.get("graph_audit") is not None:
+                validate_graph_audit(configuration["graph_audit"])
             if not configuration["pattern_sets"]:
                 raise ValueError(f"{name}: no pattern sets")
             executor = configuration["executor"]
@@ -304,8 +317,16 @@ class InvocationProjection:
                 if action == self.BAZEL_TEST:
                     if unknown_setup:
                         raise expressions.Refused("; ".join(unknown_setup))
-                    calls.append({"env": self.invocation(entry, step, evaluator, environment),
-                                  "cache_restore_paths": list(restores)})
+                    call = {"env": self.invocation(entry, step, evaluator, environment),
+                            "cache_restore_paths": list(restores)}
+                    groups = entry.get("groups", [])
+                    preparations = [group["graph_audit"] for group in groups if group.get("graph_audit") is not None]
+                    if preparations:
+                        if len(groups) != 1:
+                            raise expressions.Refused("graph preparation requires one dedicated group")
+                        validate_graph_audit(preparations[0])
+                        call["graph_audit"] = preparations[0]
+                    calls.append(call)
                 elif action == self.SETUP_BAZEL:
                     environment.update(self.setup_bazel(step, evaluator, environment))
                 elif action in self.RESTORES:
@@ -335,7 +356,8 @@ class InvocationProjection:
                    **expressions.evaluated_env(run, expressions.Evaluator({"inputs": inputs}))}
         started["LEGION_TEST_RUNTIME_ID"] = workflow_runtime_id(self.root, given["workflow"])
         # The configured runner's own client facts come last, as its commandEnvironment applies them.
-        for name in ("CI_BASE_SHA", "CI_COMPARISON_KIND", "ACTIONS_ID_TOKEN_REQUEST_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_URL"):
+        for name in ("CI_BASE_SHA", "CI_COMPARISON_KIND", "ACTIONS_ID_TOKEN_REQUEST_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_URL",
+                     "GRAPH_AUDIT_RECORDS", "GRAPH_AUDIT_HEAD"):
             started.pop(name, None)
         if self.plan.get("comparison"):
             started["CI_COMPARISON_KIND"] = "none"
@@ -398,6 +420,15 @@ def normalize_workflow(value):
     return path.as_posix()
 
 
+def validate_graph_audit(value):
+    if (not isinstance(value, dict) or set(value) - {"checker", "timeout_seconds"}
+            or not isinstance(value.get("checker"), str)
+            or not re.fullmatch(r"[a-z][a-z0-9_]*", value.get("checker", ""))
+            or type(value.get("timeout_seconds", 0)) is not int
+            or not 0 <= value.get("timeout_seconds", 0) <= (2**63 - 1) // 1_000_000_000):
+        raise ValueError("invalid graph preparation identity or combined bound")
+
+
 def read_configured_plan(path, head, run_id, attempt):
     """Read digest-bound requested groups, separating plan-producer attempt from current attempt."""
     import hashlib
@@ -431,6 +462,12 @@ def read_configured_plan(path, head, run_id, attempt):
                 raise ValueError(f"duplicate or incomplete group {identity}")
             seen.add(identity)
             for group in entry["groups"]:
+                if group.get("graph_audit") is not None:
+                    validate_graph_audit(group["graph_audit"])
+                    if (len(entry["groups"]) != 1 or entry["leg"] != 1 or group["count"] > 1
+                            or group["command"] != "test" or group["execution"] != "bazel"
+                            or group.get("startup_flags") or group.get("run_under")):
+                        raise ValueError("invalid dedicated graph invocation")
                 relative = Path(group["labels_file"])
                 if relative.is_absolute() or ".." in relative.parts:
                     raise ValueError("labels file escapes plan")
@@ -441,6 +478,9 @@ def read_configured_plan(path, head, run_id, attempt):
                         or any(not label.startswith("//") or ":" not in label for label in labels)
                         or entry["selected"] and not labels):
                     raise ValueError(f"invalid requested labels of {identity}")
+                if group.get("graph_audit") is not None and any(
+                        label.split(":", 1)[1] != group["graph_audit"]["checker"] for label in labels):
+                    raise ValueError("graph preparation and requested target differ")
                 group["labels"] = labels
             if entry["selected"]:
                 selected.setdefault(entry["caller"], {}).setdefault(entry["unit"], []).append(entry["leg"])
@@ -452,44 +492,464 @@ def read_configured_plan(path, head, run_id, attempt):
         raise ConfigurationsFailed(f"{path}: {error}") from error
 
 
-def query_lines(text, output="label"):
-    """Yield each non-empty stripped line `bazel query --output=<output>` prints for the query text,
-    in Bazel's order, streaming stdout so large formats (`streamed_jsonproto`) are not buffered
-    whole. The text is passed in a --query_file, so no command line limits how long it is (a query
-    of every unit's patterns at once)."""
-    bazel = os.environ.get("BAZEL", "bazel")
-    with tempfile.NamedTemporaryFile("w", suffix=".query", delete=False) as handle:
-        handle.write(text + "\n")
+class BackendUnusable(Exception):
+    """The query boundary cannot supply a native answer, not a native query refusal."""
+
+
+class RecordMissing(BackendUnusable):
+    """The record does not contain the requested native invocation."""
+
+
+class RecordInvalid(BackendUnusable):
+    """A published record is incomplete or does not describe the requested invocation."""
+
+
+class RecordingFailed(BackendUnusable):
+    """A live invocation could not be recorded completely and consistently."""
+
+    def __init__(self, reason):
+        # A checker may catch the exception; publication must still refuse its partial facts.
+        if os.environ.get("BAZEL_PATTERNS_BACKEND") == "record":
+            staging = os.environ.get("BAZEL_PATTERNS_STAGING")
+            if staging and Path(staging).is_absolute():
+                try:
+                    root = Path(staging)
+                    root.mkdir(parents=True, exist_ok=True)
+                    with (root / ".recording-failed").open("a") as marker:
+                        marker.write(reason + "\n")
+                except OSError as error:
+                    reason += f" (cannot write recording failure marker: {error})"
+        super().__init__(reason)
+
+
+# https://bazel.build/versions/8.9.0/run/scripts#exit-codes
+# Only completed success, partial success with BUILD errors, and query failure describe
+# the queried tree. Interruption, resource, CLI, environment and unknown exits do not.
+QUERY_RECORD_STATUSES = frozenset((0, 3, 7))
+
+
+def _backend():
+    mode = os.environ.get("BAZEL_PATTERNS_BACKEND", "live")
+    staging = os.environ.get("BAZEL_PATTERNS_STAGING")
+    record = os.environ.get("BAZEL_PATTERNS_RECORD")
+    if mode not in ("live", "record", "replay"):
+        raise BackendUnusable(f"invalid BAZEL_PATTERNS_BACKEND: {mode!r}")
+    if staging is not None and mode != "record":
+        raise BackendUnusable("BAZEL_PATTERNS_STAGING is record-only")
+    if record is not None and mode != "replay":
+        raise BackendUnusable("BAZEL_PATTERNS_RECORD is replay-only")
+    if mode == "record":
+        if not staging or not Path(staging).is_absolute():
+            raise BackendUnusable("record mode requires an absolute BAZEL_PATTERNS_STAGING")
+        return mode, Path(staging)
+    if mode == "replay":
+        if not record or Path(record).is_absolute() or ".." in Path(record).parts:
+            raise BackendUnusable("replay mode requires a relative BAZEL_PATTERNS_RECORD without '..'")
+        return mode, Path(record)
+    return mode, None
+
+
+def _request(tool, args, text, directory=None, environment=None):
+    fields = {"tool": tool, "args": list(args), "input": text}
+    if directory is not None:
+        fields["directory"] = directory
+    if environment is not None:
+        fields["environment"] = environment
+    request = json.dumps(fields, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+    return request, hashlib.sha256(request).hexdigest()
+
+
+def _record_status(tool, status):
+    return status in QUERY_RECORD_STATUSES if tool == "bazel" else status == 0
+
+
+def _record_entry(root, request, key, tool, publishing=False):
+    entry = root / key
+    description = f"{request.decode('ascii')} (key {key})" if request is not None else f"key {key}"
     try:
-        with tempfile.TemporaryFile("w+") as errors:
+        if not entry.exists():
+            raise RecordMissing(f"{root}: missing native request {description}")
+        if not root.is_dir() or root.is_symlink():
+            raise RecordInvalid(f"{root}: not a native record directory for {description}")
+        if not publishing and root.is_dir() and any(path.name.startswith(".") for path in root.iterdir()):
+            raise RecordInvalid(f"{root}: unpublished native records for {description}")
+        if not entry.is_dir() or entry.is_symlink():
+            raise RecordInvalid(f"{entry}: not a record directory for {description}")
+        expected = {"request", "status", "stdout"}
+        names = {path.name for path in entry.iterdir()}
+        if not expected <= names or names - expected - {"stderr"}:
+            raise RecordInvalid(f"{entry}: incomplete or unexpected files for {description}")
+        if any(not (entry / name).is_file() or (entry / name).is_symlink() for name in names):
+            raise RecordInvalid(f"{entry}: non-file native payload for {description}")
+        if request is None:
+            fields = json.loads((entry / "request").read_bytes())
+            if (not isinstance(fields, dict) or set(fields) - {"tool", "args", "input", "directory", "environment"}
+                    or fields.get("tool") not in ("bazel", "git", "go")
+                    or not isinstance(fields.get("args"), list) or not all(isinstance(arg, str) for arg in fields["args"])
+                    or not isinstance(fields.get("input"), str)
+                    or "directory" in fields and not isinstance(fields["directory"], str)
+                    or "environment" in fields and (not isinstance(fields["environment"], dict)
+                        or not all(isinstance(name, str) and isinstance(value, str) for name, value in fields["environment"].items()))):
+                raise RecordInvalid(f"{entry}: invalid native request identity")
+            tool = fields["tool"]
+            if not _supported_fact(tool, fields["args"], fields["input"], fields.get("directory"), fields.get("environment")):
+                raise RecordInvalid(f"{entry}: unsupported native fact invocation")
+            request, actual_key = _request(tool, fields["args"], fields["input"], fields.get("directory"), fields.get("environment"))
+            if key != actual_key:
+                raise RecordInvalid(f"{entry}: native request key differs")
+        if (entry / "request").read_bytes() != request:
+            raise RecordInvalid(f"{entry}: request differs from {description}")
+        status_bytes = (entry / "status").read_bytes()
+        status = int(status_bytes)
+        if status_bytes != f"{status}\n".encode("ascii") or not _record_status(tool, status):
+            raise RecordInvalid(f"{entry}: invalid native status for {description}")
+        if status:
+            expected.add("stderr")
+        if names != expected:
+            raise RecordInvalid(f"{entry}: incomplete or unexpected files for {description}")
+        stderr = (entry / "stderr").read_bytes() if status else b""
+        return entry, status, stderr
+    except (OSError, ValueError, TypeError, UnicodeError) as error:
+        raise RecordInvalid(f"{entry}: unreadable native record for {description}: {error}") from error
+
+
+def validate_records(root):
+    """Validate every record, including requests this replay will not consume."""
+    if not root.is_dir() or root.is_symlink():
+        raise RecordInvalid(f"{root}: not a native record directory")
+    entries = list(root.iterdir())
+    if not entries:
+        raise RecordInvalid(f"{root}: empty native record directory")
+    for entry in entries:
+        if not re.fullmatch(r"[0-9a-f]{64}", entry.name):
+            raise RecordInvalid(f"{entry}: unpublished or invalid native record key")
+        _record_entry(root, None, entry.name, None)
+
+
+def validate_record_tree(root):
+    if not root.is_dir() or root.is_symlink():
+        raise RecordInvalid(f"{root}: not a graph records directory")
+    checkers = list(root.iterdir())
+    if not checkers:
+        raise RecordInvalid(f"{root}: empty graph records directory")
+    for checker in checkers:
+        if not re.fullmatch(r"[a-z][a-z0-9_]*", checker.name):
+            raise RecordInvalid(f"{checker}: unpublished or invalid graph checker")
+        validate_records(checker)
+
+
+def _publish(partial, root, request, key, tool):
+    entry = root / key
+    if not entry.exists():
+        try:
+            os.rename(partial, entry)
+            return
+        except OSError:
+            if not entry.exists():
+                raise
+    # A repeated request still runs live; an earlier publication never supplies its answer.
+    try:
+        _record_entry(root, request, key, tool, publishing=True)
+    except BackendUnusable as error:
+        raise RecordingFailed(f"cannot repeat native request {key}: {error}") from error
+    names = {path.name for path in partial.iterdir()}
+    if {path.name for path in entry.iterdir()} != names:
+        raise RecordingFailed(f"native status/stderr changed for {request.decode('ascii')} (key {key})")
+    for name in names:
+        if not filecmp.cmp(partial / name, entry / name, shallow=False):
+            raise RecordingFailed(
+                f"native bytes changed in {name} for {request.decode('ascii')} (key {key})"
+            )
+
+
+class _RecordingReader(io.RawIOBase):
+    """Tee exact bytes as readers consume stdout; EOF distinguishes completion from close."""
+
+    def __init__(self, source, sink=None):
+        super().__init__()
+        self.source, self.sink, self.eof = source, sink, False
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        count = self.source.readinto1(buffer)
+        if not count:
+            self.eof = True
+            return 0
+        if self.sink is not None and self.sink.write(memoryview(buffer)[:count]) != count:
+            raise RecordingFailed("short write while recording native stdout")
+        return count
+
+
+class _Answer:
+    def __init__(self, stdout):
+        self.stdout, self.returncode, self.stderr = stdout, None, b""
+
+
+def _relative_directory(value):
+    if not isinstance(value, str) or not value or "\0" in value:
+        return False
+    path = Path(value)
+    return not path.is_absolute() and ".." not in path.parts and path.as_posix() == value
+
+
+def _supported_fact(tool, args, text, directory=None, environment=None):
+    if (not isinstance(text, str) or not isinstance(args, (list, tuple))
+            or any(not isinstance(arg, str) or "\0" in arg for arg in args)):
+        return False
+    if tool == "bazel":
+        return (directory is None and environment is None and len(args) >= 2
+                and args[0] == "query" and args[1].startswith("--output="))
+    if tool == "git":
+        return (directory is None and environment is None and text == ""
+                and tuple(args) in (("ls-files",), ("rev-parse", "--verify", "HEAD")))
+    if (tool != "go" or text != "" or not _relative_directory(directory)
+            or not isinstance(environment, dict) or environment.get("GOENV") != "off"
+            or any(not isinstance(value, str) or "\0" in value for value in environment.values())):
+        return False
+    if tuple(args) == ("tool", "dist", "list"):
+        return environment == {"GOENV": "off"}
+    required = {"GOENV", "GOOS", "GOARCH", "GOPROXY"}
+    if (not required <= environment.keys() or environment.keys() - required - {"CGO_ENABLED"}
+            or not environment["GOOS"] or not environment["GOARCH"] or environment["GOPROXY"] != "off"):
+        return False
+    if tuple(args[:3]) != ("list", "-e", "-find"):
+        return False
+    offset = 4 if len(args) > 3 and args[3] == "-race" else 3
+    if (len(args) < offset + 4
+            or tuple(args[offset:offset + 2]) != (
+                "-json=ImportPath,GoFiles,CgoFiles,TestGoFiles,XTestGoFiles", "-tags")):
+        return False
+    return all(pattern == "." or (
+        pattern.startswith("./") and pattern[2:] != "." and "..." not in pattern
+        and _relative_directory(pattern[2:])) for pattern in args[offset + 3:])
+
+
+@contextmanager
+def _answer(tool, args, text, directory=None, environment=None, native_environment=None):
+    mode, root = _backend()
+    if not _supported_fact(tool, args, text, directory, environment):
+        reason = f"unsupported {tool} fact invocation: {args!r}"
+        if tool == "go":
+            reason += f" in {directory!r}"
+        if mode == "record":
+            raise RecordingFailed(reason)
+        raise BackendUnusable(reason)
+    request, key = (_request(tool, args, text, directory, environment)
+                    if mode != "live" else (None, None))
+    try:
+        with ExitStack() as stack:
+            if mode == "replay":
+                entry, status, stderr = _record_entry(root, request, key, tool)
+                source = stack.enter_context((entry / "stdout").open("rb"))
+                answer = _Answer(source)
+                yield answer
+                answer.returncode, answer.stderr = status, stderr
+                return
+            partial, sink = None, None
+            if mode == "record":
+                root.mkdir(parents=True, exist_ok=True)
+                partial = Path(stack.enter_context(tempfile.TemporaryDirectory(
+                    prefix=f".{key}.partial-", dir=root,
+                )))
+                (partial / "request").write_bytes(request)
+                sink = stack.enter_context((partial / "stdout").open("wb"))
+                errors = stack.enter_context((partial / "stderr").open("w+b"))
+            else:
+                errors = stack.enter_context(tempfile.TemporaryFile("w+b"))
+            command = [os.environ.get("BAZEL", "bazel") if tool == "bazel" else tool, *args]
+            if tool == "bazel":
+                handle = stack.enter_context(tempfile.NamedTemporaryFile("wb", suffix=".query"))
+                handle.write((text + "\n").encode("utf-8"))
+                handle.flush()
+                command.append(f"--query_file={handle.name}")
             try:
-                process = subprocess.Popen(
-                    [bazel, "query", f"--output={output}", f"--query_file={handle.name}"],
-                    stdout=subprocess.PIPE, stderr=errors, text=True,
-                )
+                process = subprocess.Popen(command, cwd=directory, env=native_environment,
+                                           stdout=subprocess.PIPE, stderr=errors)
             except OSError as error:
-                raise QueryFailed(text, f"{bazel} does not run: {error}") from error
+                if mode == "record":
+                    raise RecordingFailed(f"{command[0]} does not run for request {key}: {error}") from error
+                if tool == "bazel":
+                    raise QueryFailed(text, f"{command[0]} does not run: {error}") from error
+                raise
+            reader = _RecordingReader(process.stdout, sink)
+            output = io.BufferedReader(reader)
+            answer = _Answer(output)
             try:
-                for line in process.stdout:
-                    stripped = line.strip()
-                    if stripped:
-                        yield stripped
-            finally:
-                process.stdout.close()
-                rc = process.wait()
-            if rc != 0:
+                yield answer
+                if not reader.eof:
+                    return
+                answer.returncode = process.wait()
                 errors.seek(0)
-                lines = [line for line in errors.read().splitlines() if line.strip()]
-                error_lines = [line for line in lines if line.startswith("ERROR:")]
-                raise QueryFailed(text, (error_lines or lines or [f"exit {rc}"])[-1])
-    finally:
-        os.unlink(handle.name)
+                if answer.returncode:
+                    answer.stderr = errors.read()
+                else:
+                    # Successful diagnostics vary across runs without changing the native answer.
+                    shutil.copyfileobj(errors, sys.stderr.buffer)
+                    sys.stderr.buffer.flush()
+                if mode == "record":
+                    if not _record_status(tool, answer.returncode):
+                        raise RecordingFailed(
+                            f"unusable native exit {answer.returncode} for "
+                            f"{request.decode('ascii')} (key {key})"
+                        )
+                    sink.close()
+                    errors.close()
+                    if not answer.returncode:
+                        (partial / "stderr").unlink()
+                    (partial / "status").write_bytes(f"{answer.returncode}\n".encode("ascii"))
+                    _publish(partial, root, request, key, tool)
+            finally:
+                # Never drain an abandoned producer: it may never reach EOF.
+                if mode == "record" and not reader.eof:
+                    RecordingFailed(f"stdout closed before EOF for {request.decode('ascii')} (key {key})")
+                output.close()
+                process.stdout.close()
+                if process.poll() is None:
+                    process.kill()
+                process.wait()
+    except OSError as error:
+        if mode == "record":
+            raise RecordingFailed(f"cannot record {request.decode('ascii')} (key {key}): {error}") from error
+        if mode == "replay":
+            raise RecordInvalid(f"cannot replay {request.decode('ascii')} (key {key}): {error}") from error
+        raise
 
 
-def query(text, output="label"):
-    """The lines `bazel query --output=<output>` prints for the query text, each stripped, blank
-    ones left out, in Bazel's order."""
-    return list(query_lines(text, output=output))
+def rule_attr_options(attrs):
+    """Query options for only the named rule attributes, without source locations."""
+    return ("--noproto:locations", "--proto:output_rule_attrs=" + ",".join(attrs))
+
+
+def require_rule_attrs(rule, names):
+    """Require attribute objects even when their native values are empty."""
+    attributes = {attribute.get("name"): attribute for attribute in rule.get("attribute", [])}
+    required = {}
+    for name in names:
+        if name not in attributes:
+            raise ValueError(f"{rule.get('name', '')}: query rule is missing required attribute object {name!r}")
+        required[name] = attributes[name]
+    return required
+
+
+def _query_args(output, options):
+    if isinstance(options, str):
+        raise BackendUnusable("query options must be a sequence of arguments, not a string")
+    options = tuple(options)
+    if any(not isinstance(option, str) for option in options):
+        raise BackendUnusable(f"invalid query options: {options!r}")
+    return ("query", f"--output={output}", *options)
+
+
+def _check_query(text, answer):
+    if answer.returncode:
+        with io.TextIOWrapper(io.BytesIO(answer.stderr)) as errors:
+            lines = [line for line in errors.read().splitlines() if line.strip()]
+        error_lines = [line for line in lines if line.startswith("ERROR:")]
+        raise QueryFailed(
+            text, (error_lines or lines or [f"exit {answer.returncode}"])[-1],
+            answer.returncode, answer.stderr,
+        )
+
+
+def query_output(text, output="label", options=()):
+    """Yield unstripped text lines, including empty root-package lines, with native refusals."""
+    with _answer("bazel", _query_args(output, options), text) as answer:
+        with io.TextIOWrapper(answer.stdout) as stdout:
+            yield from stdout
+    _check_query(text, answer)
+
+
+def query_lines(text, output="label", options=()):
+    """Yield non-empty stripped lines in native order, streaming large outputs.
+
+    The expression travels in a query file without command-line length limits.
+    Closing an unfinished iterator reaps its process and makes recording incomplete.
+    """
+    with closing(query_output(text, output=output, options=options)) as lines:
+        for line in lines:
+            stripped = line.strip()
+            if stripped:
+                yield stripped
+
+
+def query(text, output="label", options=()):
+    """The stripped, non-empty query lines in Bazel's order, retaining duplicates."""
+    return list(query_lines(text, output=output, options=options))
+
+
+def _git_output(args):
+    with _answer("git", args, "") as answer:
+        with io.TextIOWrapper(answer.stdout) as stdout:
+            text = stdout.read()
+    if answer.returncode:
+        raise subprocess.CalledProcessError(answer.returncode, ["git", *args], text, answer.stderr)
+    return text
+
+
+def git_ls_files():
+    """Git's native quoted inventory through the live/record/replay boundary."""
+    return _git_output(("ls-files",))
+
+
+def git_head():
+    """Git's verified HEAD through the live/record/replay boundary."""
+    return _git_output(("rev-parse", "--verify", "HEAD"))
+
+
+def go_output(module, args, environment, native_environment):
+    """Raw Go facts scoped to a declared repository-relative module and explicit build context."""
+    directory = Path(module).resolve().relative_to(Path.cwd().resolve()).as_posix()
+    with _answer("go", args, "", directory, environment, native_environment) as answer:
+        with io.TextIOWrapper(answer.stdout) as stdout:
+            text = stdout.read()
+    if answer.stderr:
+        sys.stderr.buffer.write(answer.stderr)
+        sys.stderr.buffer.flush()
+    if answer.returncode:
+        raise subprocess.CalledProcessError(answer.returncode, ["go", *args], text, answer.stderr)
+    return text
+
+
+
+
+def _native_main(argv):
+    """Raw-byte shell interface; unusable facts cannot enter a native-refusal fallback."""
+    try:
+        if argv == ["ls-files"]:
+            tool, args, text = "git", ("ls-files",), ""
+        elif argv == ["head"]:
+            tool, args, text = "git", ("rev-parse", "--verify", "HEAD"), ""
+        elif argv and argv[0] == "query" and "--" in argv:
+            separator = argv.index("--")
+            flags, expressions = argv[1:separator], argv[separator + 1:]
+            if len(expressions) != 1:
+                raise BackendUnusable("query requires one expression after '--'")
+            output, options = "label", []
+            for flag in flags:
+                if flag.startswith("--output="):
+                    output = flag.split("=", 1)[1]
+                else:
+                    options.append(flag)
+            tool, args, text = "bazel", _query_args(output, options), expressions[0]
+        else:
+            raise BackendUnusable("usage: bazel_patterns.py query [--output=FORMAT] [OPTION...] -- TEXT | ls-files | head")
+        with _answer(tool, args, text) as answer:
+            shutil.copyfileobj(answer.stdout, sys.stdout.buffer)
+            sys.stdout.buffer.flush()
+        if answer.stderr:
+            sys.stderr.buffer.write(answer.stderr)
+            sys.stderr.buffer.flush()
+        if answer.returncode < 0:
+            raise BackendUnusable(f"native process died from signal {-answer.returncode}")
+        return answer.returncode
+    except KeyboardInterrupt:
+        print("bazel_patterns.py: native invocation interrupted", file=sys.stderr)
+        return 70
+    except Exception as error:
+        print(f"bazel_patterns.py: {error}", file=sys.stderr)
+        return 70
 
 
 def expression(patterns):
@@ -592,7 +1052,14 @@ if __name__ == "__main__":
             with open(sys.argv[2]) as handle:
                 plan = json.load(handle)
             print(json.dumps(InvocationProjection(".", plan, {}, "").plain_checks()))
+        elif len(sys.argv) == 3 and sys.argv[1] == "validate-records":
+            validate_record_tree(Path(sys.argv[2]))
+        elif sys.argv[1:2] in (["query"], ["ls-files"], ["head"]):
+            raise SystemExit(_native_main(sys.argv[1:]))
         else:
-            raise SystemExit("usage: bazel_patterns.py inventory | runtime-id WORKFLOW | invocation | checks PLAN")
+            raise SystemExit("usage: bazel_patterns.py inventory | runtime-id WORKFLOW | invocation | checks PLAN | validate-records DIRECTORY | query [OPTION...] -- TEXT | ls-files | head")
+    except BackendUnusable as error:
+        print(f"bazel_patterns: {error}", file=sys.stderr)
+        raise SystemExit(70)
     except (ConfigurationsFailed, OSError, ValueError, KeyError, TypeError) as error:
         raise SystemExit(str(error))

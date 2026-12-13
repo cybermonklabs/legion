@@ -133,7 +133,6 @@ from functools import cache
 import json
 import os
 import re
-import subprocess
 import sys
 from pathlib import Path
 from time import monotonic
@@ -145,7 +144,6 @@ import bazel_patterns  # noqa: E402
 from bazel_patterns import Graph, expression, path_of  # noqa: E402
 from ci_ok_classes import classes, native_fallbacks  # noqa: E402
 
-BAZEL = os.environ["BAZEL"]
 out_dir = Path(sys.argv[1])
 modes = sys.argv[2:]
 timing = open(os.environ["CI_BAZEL_JOBS_TIMING_PIPE"], "w", buffering=1)
@@ -157,7 +155,7 @@ BUN_TARGETS = f'attr(srcs, "{re.escape(BUN_RUNNER)}", tests(//...))'
 
 @cache
 def tracked():
-    return set(subprocess.run(["git", "ls-files"], capture_output=True, text=True, check=True).stdout.splitlines())
+    return set(bazel_patterns.git_ls_files().splitlines())
 
 
 @cache
@@ -604,15 +602,20 @@ def closures(roots):
     root. None when a query fails."""
     if not roots:
         return {}
-    run = subprocess.run([BAZEL, "query", "--output=graph", "--nograph:factored", f"deps({' + '.join(roots)})"], capture_output=True, text=True)
-    files, _ = query(f'kind("source file", deps({" + ".join(roots)}))')
-    if run.returncode != 0 or files is None:
-        return None
     edges = {}
-    for line in run.stdout.splitlines():
-        match = re.match(r'\s*"([^"]+)"\s*->\s*"([^"]+)"', line)
-        if match:
-            edges.setdefault(match.group(1), []).append(match.group(2))
+    try:
+        for line in bazel_patterns.query_lines(
+            f"deps({' + '.join(roots)})", output="graph",
+            options=("--nograph:factored", "--order_output=full", "--graph:node_limit=-1"),
+        ):
+            match = re.match(r'\s*"([^"]+)"\s*->\s*"([^"]+)"', line)
+            if match:
+                edges.setdefault(match.group(1), []).append(match.group(2))
+    except bazel_patterns.QueryFailed:
+        edges = None
+    files, _ = query(f'kind("source file", deps({" + ".join(roots)}))')
+    if edges is None or files is None:
+        return None
     files = set(files)
     held = {}
     for root in roots:
@@ -816,7 +819,11 @@ def every_test_target_in_a_unit():
         problems.append(f"the query of the test targets no unit holds fails: {error}")
         return
     coverage, checkout, native_rows, native = native_declarations()
-    rules = coverage.query_rules("set(" + " ".join(unheld) + ")") if unheld else {}
+    rules = coverage.query_rules(
+        "set(" + " ".join(unheld) + ")",
+        options=bazel_patterns.rule_attr_options(("srcs", "data", "args")),
+        required_attrs=("srcs", "data", "args"),
+    ) if unheld else {}
     for label in sorted(unheld):
         if label in rules and prepared_native_target(label, rules[label], coverage, checkout, native_rows, native):
             continue
@@ -905,6 +912,9 @@ for mode in modes:
         CASES[mode]()
         (out_dir / f"{mode}.out").write_text("\n".join(problems) + ("\n" if problems else ""))
         (out_dir / f"{mode}.status").write_text("1" if problems else "0")
+    except bazel_patterns.BackendUnusable as error:
+        print(f"ci-bazel-jobs: incomplete graph facts: {error}", file=sys.stderr)
+        raise SystemExit(70) from None
     finally:
         print(f"timing: case {mode} elapsed={monotonic() - started:.3f}s", file=timing, flush=True)
 PY
@@ -945,7 +955,7 @@ PY
 tree_aggregates_complete() {
   local status=0
   env PYTHONDONTWRITEBYTECODE=1 python3 -c "$NESTED" || status=1
-  bazel/tree-aggregates.sh --check || status=1
+  bazel/tree-aggregates.sh --check || { [ "$?" -ne 70 ] || return 70; status=1; }
   return "$status"
 }
 
@@ -965,6 +975,7 @@ run_case() {
   if [ -n "$out" ]; then
     sed 's/^/    /' <<< "$out"
   fi
+  [ "$status" -ne 70 ] || exit 70
   check "$name" "$(is "$status" 0)"
 }
 
@@ -1035,13 +1046,18 @@ chmod +x "$py_dir/bazel"
 export BAZEL="$py_dir/bazel"
 report_duration startup "$harness_started"
 py_err=""
+py_status=0
 if [ "${#py_cases[@]}" -gt 0 ]; then
   batch_started=$(monotonic)
   echo "timing: shared-python-batch start" >&2
   # All requested Python cases run in one process, sharing tracked files, units, step files and
   # graph queries; PYTHONDONTWRITEBYTECODE leaves no __pycache__ in .github/scripts or bazel.
-  py_err=$(env PYTHONDONTWRITEBYTECODE=1 python3 -u -c "$PROGRAM" "$py_dir" "${py_cases[@]}" 2>&1) || true
+  py_err=$(env PYTHONDONTWRITEBYTECODE=1 python3 -u -c "$PROGRAM" "$py_dir" "${py_cases[@]}" 2>&1) || py_status=$?
   report_duration shared-python-batch "$batch_started"
+fi
+if [ "$py_status" -eq 70 ]; then
+  printf '%s\n' "$py_err" >&2
+  exit 70
 fi
 
 for name in "${cases[@]}"; do

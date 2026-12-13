@@ -27,17 +27,36 @@ type File struct {
 // Configuration describes an invocation before its sorted labels are divided into dedicated legs.
 // Native configurations describe graph admission only; their existing workflow runs the command.
 type Configuration struct {
-	Name         string       `json:"name"`
-	Architecture string       `json:"architecture"`
-	Command      string       `json:"command"`
-	StartupFlags []string     `json:"startup_flags,omitempty"`
-	Flags        []string     `json:"flags"`
-	Tag          string       `json:"tag,omitempty"`
-	RunUnder     string       `json:"run_under,omitempty"`
-	Execution    string       `json:"execution"`
-	Profile      string       `json:"profile,omitempty"`
-	Executor     Executor     `json:"executor"`
-	PatternSets  []PatternSet `json:"pattern_sets"`
+	Name         string   `json:"name"`
+	Architecture string   `json:"architecture"`
+	Command      string   `json:"command"`
+	StartupFlags []string `json:"startup_flags,omitempty"`
+	Flags        []string `json:"flags"`
+	Tag          string   `json:"tag,omitempty"`
+	RunUnder     string   `json:"run_under,omitempty"`
+	Execution    string   `json:"execution"`
+	Profile      string   `json:"profile,omitempty"`
+	// Required prevents graph reach from dropping prerequisites of independently admitted callers.
+	Required    bool         `json:"required,omitempty"`
+	GraphAudit  *GraphAudit  `json:"graph_audit,omitempty"`
+	Executor    Executor     `json:"executor"`
+	PatternSets []PatternSet `json:"pattern_sets"`
+}
+
+// GraphAudit's optional bound covers preparation, the native producer and final verification.
+// Zero retains the caller's outer bound; it does not substitute the executor-job deadline.
+type GraphAudit struct {
+	Checker        string `json:"checker"`
+	TimeoutSeconds int    `json:"timeout_seconds,omitempty"`
+}
+
+var graphCheckerPattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+
+func (g *GraphAudit) Validate() error {
+	if g != nil && (!graphCheckerPattern.MatchString(g.Checker) || g.TimeoutSeconds < 0 || int64(g.TimeoutSeconds) > (1<<63-1)/1_000_000_000) {
+		return fmt.Errorf("invalid graph preparation identity or combined bound")
+	}
+	return nil
 }
 
 // Executor names a literal source job and its concrete matrix coordinates in leg order.
@@ -237,6 +256,24 @@ func (c Configuration) validate() error {
 	}
 	if !slices.Contains([]string{"", "pull-request", "full"}, c.Profile) {
 		return fmt.Errorf("invalid profile %q", c.Profile)
+	}
+	if err := c.GraphAudit.Validate(); err != nil {
+		return err
+	}
+	if c.GraphAudit != nil {
+		if !c.Required || c.Execution != "bazel" || c.Command != "test" || c.Tag != "" || c.RunUnder != "" || len(c.StartupFlags) != 0 || len(c.Executor.Matrix) != 1 || len(c.PatternSets) != 1 || len(c.PatternSets[0].Patterns) != 1 {
+			return fmt.Errorf("graph preparation requires one required whole native test")
+		}
+		label := c.PatternSets[0].Patterns[0]
+		_, target, explicit := strings.Cut(label, ":")
+		if !explicit || target != c.GraphAudit.Checker || strings.HasPrefix(label, "-") || strings.Contains(label, "*") || strings.Contains(label, "...") {
+			return fmt.Errorf("graph preparation must name its checker target explicitly")
+		}
+		for _, flag := range c.Flags {
+			if strings.Contains(flag, "GRAPH_AUDIT_") {
+				return fmt.Errorf("graph binding belongs to its native invocation, not a flag")
+			}
+		}
 	}
 	if c.Tag != "" && (!slices.Contains([]string{"memory", "multiprocess", "serverchange", "natslive", "twobuild"}, c.Tag) || c.Command != "test") {
 		return fmt.Errorf("invalid tagged test mode %q", c.Tag)

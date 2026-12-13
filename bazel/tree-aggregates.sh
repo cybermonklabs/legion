@@ -36,7 +36,7 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-bazel=${BAZEL:-bazel}
+export BAZEL=${BAZEL:-bazel}
 mode=write
 case "${1:-}" in
   --check) mode=check ;;
@@ -94,9 +94,13 @@ CONTEXT_TREES=(
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 
-if ! "$bazel" query --output=package //... > "$scratch/packages" 2> "$scratch/query.err"; then
+status=0
+python3 bazel/bazel_patterns.py query --output=package -- //... \
+  > "$scratch/packages" 2> "$scratch/query.err" || status=$?
+if [ "$status" -ne 0 ]; then
   echo "::error::bazel query //... failed, so the packages under each tree are unknown:" >&2
   cat "$scratch/query.err" >&2
+  [ "$status" -ne 70 ] || exit 70
   exit 1
 fi
 
@@ -104,10 +108,14 @@ patterns=()
 for dir in "${GO_TREES[@]}"; do
   patterns+=("//$dir/...")
 done
-if ! "$bazel" query --output=label_kind "kind(\"go_library|go_binary\", set(${patterns[*]}))" \
-  > "$scratch/go-targets" 2> "$scratch/query.err"; then
+status=0
+python3 bazel/bazel_patterns.py query --output=label_kind -- \
+  "kind(\"go_library|go_binary\", set(${patterns[*]}))" \
+  > "$scratch/go-targets" 2> "$scratch/query.err" || status=$?
+if [ "$status" -ne 0 ]; then
   echo "::error::bazel query of the Go packages under ${GO_TREES[*]} failed, so each go_tree_srcs' list is unknown:" >&2
   cat "$scratch/query.err" >&2
+  [ "$status" -ne 70 ] || exit 70
   exit 1
 fi
 
