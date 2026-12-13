@@ -159,25 +159,10 @@ runs:
           chmod +x "$bin/bazel-diff"
         fi
         echo "$bin" >> "$GITHUB_PATH"
-        # The rules_jvm_external 6.3 archive from mirror.bazel.build first and from its GitHub release
-        # URL second; the module's integrity holds either. The path is absolute, because Bazel resolves
-        # a relative one against each workspace, and bazel-diff hashes the base in a worktree of its own.
+        # ~/.bazelrc: the repository cache and the downloader config every Bazel command of this
+        # job reads, bazel-diff's in the detached base worktree among them.
         # why: .github/ci-notes/ci-caches.md#the-downloader-config
-        downloader_config="$RUNNER_TEMP/bazel-downloader.cfg"
-        cat > "$downloader_config" <<'CFG'
-        rewrite (github\.com/bazelbuild/rules_jvm_external/releases/download/6\.3/rules_jvm_external-6\.3\.tar\.gz) https://mirror.bazel.build/$1
-        rewrite (github\.com/bazelbuild/rules_jvm_external/releases/download/6\.3/rules_jvm_external-6\.3\.tar\.gz) https://$1
-        CFG
-        # The repository cache and the downloader config every Bazel command of this job reads:
-        # `common` applies an option to each command that takes it (Bazel 8), so a query uses them as
-        # a build does. The repository cache is under /tmp, not $RUNNER_TEMP: the runner gives a
-        # container job's steps $RUNNER_TEMP as /__w/_temp, and the restore below hashes its path into
-        # the entry's version, so a path under it would miss in a container every entry a bare fill
-        # saved (.github/ci-notes/ci-caches.md#why-the-caches-are-at-tmplegion-bazel).
-        {
-          echo "common --repository_cache=/tmp/legion-bazel/repository-cache"
-          echo "common --downloader_config=$downloader_config"
-        } > "$HOME/.bazelrc"
+        downloader_config=$(bash "$GITHUB_ACTION_PATH/home-rc.sh")
         echo "setup-bazel: bazelisk $(ci_tools_field "$bazelisk_row" version) as bazel, Bazel $version from its row, repository cache under /tmp/legion-bazel, downloader config $downloader_config"
 
     # The shared repository cache for this OS and architecture (.github/workflows/ci-caches.yaml's

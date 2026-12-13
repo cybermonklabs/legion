@@ -950,8 +950,9 @@ The `-` after a base separates architectures, so one platform's run deletes none
 
 ### The downloader config
 
-`.github/actions/setup-bazel` writes `$RUNNER_TEMP/bazel-downloader.cfg` and names it in `~/.bazelrc` by its absolute path, `common --downloader_config=<path>`, beside the repository cache.
-Its two `rewrite` rules match one URL alone, the `rules_jvm_external` 6.3 archive's `github.com/bazelbuild/rules_jvm_external/releases/download/6.3/rules_jvm_external-6.3.tar.gz`: the first sends the download to `https://mirror.bazel.build/` followed by that URL, and the second to the URL itself.
+`.github/actions/setup-bazel/home-rc.sh`, which the action runs, writes `$RUNNER_TEMP/bazel-downloader.cfg` and names it in `~/.bazelrc` by its absolute path, `common --downloader_config=<path>`, beside the repository cache.
+Its two `rewrite` rules match one URL alone, the `rules_jvm_external` 6.3 archive's `github.com/bazelbuild/rules_jvm_external/releases/download/6.3/rules_jvm_external-6.3.tar.gz`: the first sends the download to `mirror.bazel.build/` followed by that URL, and the second to the URL itself.
+Neither replacement names a scheme, so Bazel gives each the URL's own (`UrlRewriter.prefixWithProtocol`): `https` for the registry's URL.
 Bazel's downloader tries the two in that order, the order of Bazel's own [`bazel_downloader.cfg`](https://github.com/bazelbuild/bazel/blob/8.9.0/bazel_downloader.cfg), and every other URL stays as it is.
 The module is in the dependency graph, its [registry entry](https://bcr.bazel.build/modules/rules_jvm_external/6.3/source.json) names the GitHub release asset alone, and GitHub's release-asset host can refuse that download (`GET returned 618 jwt:jwt-not-provided`).
 The mirror serves the same bytes, whose SHA-256 is the registry's integrity for 6.3 (`c18a69d784bcd851be95897ca0eca0b57dc86bb02e62402f15736df44160eb02`).
@@ -961,6 +962,10 @@ A repository cache entry is keyed by that SHA-256, so an entry the mirror filled
 The path is absolute because Bazel resolves a relative `--downloader_config` against each command's workspace.
 `bazel-shards plan` hashes the base commit with bazel-diff in a detached worktree of its own (`tools/bazelci/cmd/bazel-shards/git.go#impactedTargets`), and bazel-diff, which it runs without `--noBazelrc`, starts Bazel there in the job's environment, so Bazel reads `~/.bazelrc` there as it does in the checkout.
 `common` reaches `mod`, `query` and every other command in both, with or without `--config=ci`, and no module or lock file of either commit changes.
+
+`.github/actions/setup-bazel/downloader-config.test.sh`, a harness of the `test` job after its `setup-bazel` step, holds this with the pinned Bazel.
+`home-rc.sh` writes a fixture home, and Bazel fetches the modules of a fixture registry that names its archives by `http` URLs, so each URL and each rewrite of it reaches a stand-in proxy (`http_proxy`) that plays `mirror.bazel.build` and `github.com`.
+It runs in a fixture repository's checkout and in a detached worktree of its older commit, each case with a repository cache and an output base of its own: the mirror serves the archive and GitHub is not asked; the mirror lacks it and the GitHub URL serves it; neither serves it, with GitHub's 618 answer; the mirror serves other bytes, which fail the integrity whether or not the GitHub URL then serves the archive; and the 6.2 archive and another repository's release are fetched from their own URLs alone.
 
 ### Test-result inputs and execution evidence
 
