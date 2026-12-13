@@ -196,6 +196,10 @@ func (c *apiClient) recordPublications(ctx context.Context, repo string) ([]reco
 	return publications, err
 }
 
+func verdictJob(name string) bool {
+	return name == "ci-ok" || name == "ci-ok (staging)" || name == "ci-ok (dispatch)"
+}
+
 func (c *apiClient) evidence(ctx context.Context, repo string, run int64) (runEvidence, error) {
 	var e runEvidence
 	if err := c.get(ctx, fmt.Sprintf("/repos/%s/actions/runs/%d/attempts/1", repo, run), &e.Run); err != nil {
@@ -213,7 +217,7 @@ func (c *apiClient) evidence(ctx context.Context, repo string, run int64) (runEv
 	var artifacts []artifact
 	for _, j := range e.Jobs {
 		class := cievidence.Conclusion(j.Conclusion).Class()
-		if class == cievidence.ClassPass || class == cievidence.ClassNoResult || j.Name == "ci-ok" {
+		if class == cievidence.ClassPass || class == cievidence.ClassNoResult || verdictJob(j.Name) {
 			continue
 		}
 		if artifacts == nil {
@@ -417,7 +421,7 @@ func checkGoal(r *goalRecord, _ options) result {
 		}
 		for _, j := range land.Evidence.Jobs {
 			class := cievidence.Conclusion(j.Conclusion).Class()
-			if class == cievidence.ClassPass || class == cievidence.ClassNoResult || j.Name == "ci-ok" {
+			if class == cievidence.ClassPass || class == cievidence.ClassNoResult || verdictJob(j.Name) {
 				continue
 			}
 			file := land.Evidence.FailedTargets[strconv.FormatInt(j.ID, 10)]
