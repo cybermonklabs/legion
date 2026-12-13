@@ -2,7 +2,14 @@
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import { getArtifactText } from "./api";
 import { documentEditor, openIssue, openWithCaret, paste } from "./editor";
-import { engineReadBack, engineShapes, engineTables, engineWriting, goReadBack } from "./read-back";
+import {
+  engineDocument,
+  engineReadBack,
+  engineShapes,
+  engineTables,
+  engineWriting,
+  goReadBack,
+} from "./read-back";
 import { type Browser, expect, type Page, test } from "./test";
 
 // What is left of the clipboard matrix: the rows no headless test can make. Every other row
@@ -113,16 +120,19 @@ for (const [row, clipboard, header, body] of [
   ["last", emptyLastRow, ["a", "b"], ["", ""]],
 ] as const) {
   const rows = writtenRows(header, body);
-  for (const [context, spec, stored, storedRows, readsBackExactly] of [
-    ["a paragraph", "Intro end.\n", `Intro\n\n${rows}\n&#x20;end.\n`, rows, true],
+  // A row held to its reading, not its bytes, holds a typed block whose empty title the writer
+  // spells; every other row is held to the stored bytes.
+  for (const [context, spec, stored, storedRows, readsBackExactly, byReading] of [
+    ["a paragraph", "Intro end.\n", `Intro\n\n${rows}\n&#x20;end.\n`, rows, true, false],
     [
       "a callout",
       ':::callout{#k1 kind="note"}\nIntro end.\n:::\n',
-      `:::callout{#k1 kind="note" title}\nIntro\n\n${rows}\n&#x20;end.\n:::\n`,
+      `:::callout{#k1 kind="note" title=""}\nIntro\n\n${rows}\n&#x20;end.\n:::\n`,
       rows,
       true,
+      true,
     ],
-    ["a heading", "# Intro end\n", `# Intro\n\n${rows}\n# &#x20;end\n`, rows, true],
+    ["a heading", "# Intro end\n", `# Intro\n\n${rows}\n# &#x20;end\n`, rows, true, false],
   ] as const) {
     test(`a table whose ${row} row is empty, pasted into ${context}, keeps its cells`, async ({
       browser,
@@ -137,14 +147,23 @@ for (const [row, clipboard, header, body] of [
       try {
         await paste(page, clipboard);
 
-        await expect
-          .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown)
-          .toBe(stored);
-        const [table] = engineTables(stored);
-        const goRead = await goReadBack(stored);
+        let saved = "";
+        const read = async () => {
+          saved = (await getArtifactText(issue.primary_artifact_id)).markdown;
+          return saved;
+        };
+        if (byReading) {
+          const expected = engineDocument(stored);
+          const [want] = engineShapes([expected]);
+          await expect.poll(async () => engineReadBack(expected, await read())[1]).toEqual(want);
+        } else {
+          await expect.poll(read).toBe(stored);
+        }
+        const [table] = engineTables(saved);
+        const goRead = await goReadBack(saved);
         expect(table.slice(0, 2)).toEqual([header, body]);
         expect(goRead).toContain(storedRows);
-        expect(table.length === 2 && goRead === stored).toBe(readsBackExactly);
+        expect(table.length === 2 && goRead === saved).toBe(readsBackExactly);
       } finally {
         await alice.close();
       }

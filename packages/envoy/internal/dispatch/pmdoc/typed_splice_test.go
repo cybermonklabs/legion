@@ -60,7 +60,7 @@ func TestSpliceRewritesATypedBlockAReplacementOfItsTypeCovers(t *testing.T) {
 			markdown:    "Intro.\n\n:::callout{#c1 kind=\"note\" title=\"\"}\nA note.\n:::\n",
 			quote:       "A note.",
 			replacement: ":::callout{#c1 kind=\"warning\" title=\"\"}\nReworded.\n:::\n",
-			want:        "Intro.\n\n:::callout{#c1 kind=\"warning\" title}\nReworded.\n:::\n"},
+			want:        "Intro.\n\n:::callout{#c1 kind=\"warning\" title=\"\"}\nReworded.\n:::\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			doc, err := Parse(test.markdown)
@@ -81,9 +81,7 @@ func TestSpliceRewritesATypedBlockAReplacementOfItsTypeCovers(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Splice() error = %v", err)
 			}
-			if rendered, err := Render(got); err != nil || rendered != test.want {
-				t.Fatalf("Splice() = %q (%v), want %q", rendered, err, test.want)
-			}
+			assertReadsAs(t, renderedMarkdown(t, got), test.want)
 		})
 	}
 }

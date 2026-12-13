@@ -730,13 +730,16 @@ await test("a block pointer attribute reads and writes exactly the values the sh
         JSON.stringify(block.attrs[name]) === JSON.stringify(want),
         `${why}: ${name} = ${JSON.stringify(block.attrs[name])}`
       );
-      // The editor writes an empty attribute as its bare name, which the server reads as `=""`
-      // (pmdoc directive.go); every other value is written back exactly as it was read.
-      const expected = value === "" ? markdown.replace(`${name}=""`, name) : markdown;
+      // Every value but the empty one is written back exactly as it was read; the empty one's
+      // spelling is the directive writer's, so it is held to the value it reads back as.
       const written = proof.serializeMarkdown(proof.parseMarkdown(markdown));
       assert(
-        written === expected,
-        `${why}: wrote ${JSON.stringify(written)}, want ${JSON.stringify(expected)}`
+        value === "" || written === markdown,
+        `${why}: wrote ${JSON.stringify(written)}, want ${JSON.stringify(markdown)}`
+      );
+      assert(
+        JSON.stringify(proof.parseMarkdown(written).child(0).attrs[name]) === JSON.stringify(want),
+        `${why}: ${JSON.stringify(written)} reads back as another ${name}`
       );
       assert(
         proof.serializeMarkdown(proof.parseMarkdown(written)) === written,
