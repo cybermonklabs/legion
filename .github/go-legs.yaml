@@ -94,6 +94,7 @@ packages/envoy:
       - internal/cipher/store/storetest
       - internal/cipher/config
       - internal/cipher/answer
+      - internal/cipher/approvalload
       - internal/cipher/projectaccess
       - internal/cipher/record
       - internal/cipher/logmask
@@ -115,6 +116,7 @@ packages/envoy:
       - internal/cipher/identity/identitytest
       - internal/cipher/placeholder
       - internal/cipher/policy/policytest
+      - internal/cipher/policyrev
       - internal/cipher/projectaccess/projectaccesstest
       - internal/cipher/wire
       - internal/ciphertoken/ciphertokentest
@@ -232,9 +234,11 @@ packages/envoy:
       - internal/dispatch/asof                  # 10 s (run 46107251772)
       - tlstimeout                              # 9 s (run 47450597182, the unlisted leg)
       - cmd/merge-window
+      - cmd/merge-window-replay
       - internal/dispatch/mergewindow/mergewindowtest
       - internal/dispatch/mergewindow/cancel
       - internal/dispatch/mergewindow/conflicts/conflictstest
+      - internal/dispatch/decisionread
       - internal/dispatch/mergebot
       - internal/dispatch/mergebot/mergebotgithub
       - internal/dispatch/mergebot/mergebotstore
@@ -379,8 +383,9 @@ packages/envoy:
       - cmd/listener: 1
     2:
       - cmd/listener: 2
-    # The bus, the registry store, the session cache, kvwatch, the NATS credentials and the test
-    # NATS servers. internal/testnats took 16 s alone under the detector on 8 CPUs (a build Job).
+    # The bus, the registry store, the session cache, kvwatch, the NATS credentials, the test NATS
+    # servers and the role generation object. internal/testnats took 16 s alone under the detector
+    # on 8 CPUs (a build Job).
     3:
       - internal/bus                            # 458 s
       - internal/store                          # 308 s
@@ -389,6 +394,8 @@ packages/envoy:
       - natscred                                # 32 s
       - internal/testnats
       - internal/kvwatch/kvwatchtest
+      - rolegeneration
+      - rolegeneration/rolegenerationtest
     # Dispatch's delivery, with the packages under it and under the Dispatch store, beside the NATS
     # auth service and the sign-in code flow; the times beside them are their Elapsed in throwaway
     # run 46045787166, which ran these packages in two legs of their own. Delivery's time is its
