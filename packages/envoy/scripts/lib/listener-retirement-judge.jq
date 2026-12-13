@@ -36,7 +36,14 @@ def parse_metrics:
 
 def sample_matches($s): . as $x | $x.name == $s.series and all($s.label | to_entries[]; $x.labels[.key] == .value);
 def value_of($s): [.samples[] | select(sample_matches($s)) | .value] | add // 0;
-def serves($s): .start_line or (.types | index($s.series)) != null;
+# Role series and relay gauges register zero samples; TYPE headers alone are not coverage.
+def has_required_samples($s):
+  . as $ob
+  | all(($s.required_labels // [{}])[]; . as $labels
+      | any($ob.samples[]; sample_matches($s + {label: $labels})));
+def serves($s):
+  .start_line or ((.types | index($s.series)) != null
+    and (if $s.source == "role_counts" or $s.use == "above_zero" then has_required_samples($s) else true end));
 def label_text: if (.label | length) == 0 then "" else "{" + ([.label | to_entries[] | "\(.key)=\(.value)"] | join(",")) + "}" end;
 
 # --- the census of connections (lib/legacy-subjects-gate-census.sh) ------------------------------
@@ -150,7 +157,8 @@ def judge_series($in; $series):
          elif $l.start >= $from then {at: $l.start, samples: [], types: [], start_line: true, final: false}
          else ([$l.obs[] | select(.at <= $from)] | last) end) as $base
       | (if $base == null then ($l.obs[0] // null) else $base end) as $from_ob
-      | [$l.obs[] | select($from_ob != null and .at > $from_ob.at)] as $later
+      | [$l.obs[] | select($from_ob != null and
+          (.at > $from_ob.at or ($from_ob.start_line and .at == $from_ob.at)))] as $later
       | ([$from_ob] + $later | map(select(. != null))) as $chain
       | ($l.instance + (if $l.kind == "role_counts" then " (\($line_names.role_counts))" else "" end)) as $who
       | ($chain | last) as $last

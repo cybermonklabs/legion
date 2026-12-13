@@ -508,6 +508,13 @@ row_short_process() {
   expect_line "UNKNOWN: role: envoy-listener-gggggggggg-run01 (listener role retirement counts) ended with no last line after $(/bin/date -u -d "@$((t0 - 1800 + 50))" +%Y-%m-%dT%H:%M:%SZ)"
   expect_no_line "UNKNOWN: session"
   expect_verdicts UNKNOWN "NOT YET"
+  new_case "the first physical count at the process start is observed use, not an assumed zero"
+  fleet --argjson s "$((t0 - 200))" '.processes[0].start = $s | .processes[0].first_delay = 0
+    | .processes[0].uses = [{at: $s, series: "envoy_role_lane_arrivals", labels: {family: "role"}, n: 1}]'
+  reading
+  expect_status 1
+  expect_line "USE: role: role-lane arrivals: envoy_role_lane_arrivals rose by 1 at envoy-listener-gggggggggg-run01"
+  expect_verdicts USE "NOT YET"
 }
 row_missed_startup() {
   new_case "a process whose first line comes ten minutes after its start: the minutes from its start are UNKNOWN"
@@ -684,6 +691,28 @@ row_inputs_absent() {
         and contains("envoy_role_exception_publish_attempts")
         and contains("envoy_role_takeover_reads"))' "$FAKE/metric.run" >/dev/null ||
     fail "the recorded role counts do not omit exactly the required arrivals family while retaining the other physical families"
+  local missing
+  for missing in 'envoy_role_lane_arrivals{family="role"}' 'envoy_role_takeover_reads 0'; do
+    new_case "a required physical sample is absent but its TYPE header remains: $missing"
+    reading
+    expect_verdicts "NOT YET" "NOT YET"
+    FAKE_NOW=$((t0 + 3600))
+    fleet --arg missing "$missing" '.processes[0].omit_metric = $missing'
+    reading
+    expect_status 3
+    expect_line "carries no envoy_role_"
+    expect_line "ROLE: UNKNOWN: the clean interval restarts at"
+    expect_verdicts UNKNOWN "NOT YET"
+  done
+  new_case "the relay gauge sample is absent but its TYPE header remains: only session coverage restarts"
+  reading
+  expect_verdicts "NOT YET" "NOT YET"
+  FAKE_NOW=$((t0 + 3600))
+  fleet '.processes[0].omit_metric = "envoy_listener_relay_sockets 0"'
+  reading
+  expect_status 3
+  expect_line "carries no envoy_listener_relay_sockets"
+  expect_verdicts "NOT YET" UNKNOWN
 }
 row_no_build() {
   new_case "a serving connection that names no build: that process's release UNKNOWN, no clean start"
@@ -932,6 +961,10 @@ PY
       '| ($info.answer.ts // null) as $ts' '| (($in.now - 172800) | todate) as $ts'
     control no-pre-decode-counts row_malformed lib/listener-retirement-surfaces.json \
       '"series": "envoy_role_lane_arrivals", "label": {}, "use": "rise"' '"series": "envoy_role_lane_arrivals", "label": {}, "use": "report"'
+    control ignore-physical-samples row_inputs_absent lib/listener-retirement-judge.jq \
+      'then has_required_samples($s) else true' 'then true else true'
+    control ignore-first-count row_short_process lib/listener-retirement-judge.jq \
+      'or ($from_ob.start_line and .at == $from_ob.at)' 'or false'
     control omit-one-record row_recording listener-retirement-reader.sh \
       'for series in role session; do
   issue=${series}_issue' 'for series in role; do

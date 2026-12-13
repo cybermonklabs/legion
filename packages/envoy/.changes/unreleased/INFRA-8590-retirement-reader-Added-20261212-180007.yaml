@@ -9,6 +9,8 @@ body: |-
   and appends a record of the run to a document on each series' issue, with the run's complete
   evidence uploaded as files. A series reads `CLEAN` only after seven days in which every serving
   process was seen at every minute, from its start to its final line, and none was used.
+  Required physical samples and family labels, and the relay gauge's sample, must be present;
+  TYPE headers alone give no coverage. Counts at a process's first timestamp are included.
   The listener's one-minute collector line (`listener legacy subjects`) now also carries
   `envoy_listener_requests_total` and the new gauge `envoy_listener_relay_sockets`, and the
   listener writes one more line of it at shutdown, after its HTTP server and relay sockets have

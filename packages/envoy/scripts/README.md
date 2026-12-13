@@ -1982,6 +1982,9 @@ mounts; the relay gauge above zero; INFRA-8588's four counts; a take-over record
 consumer). No route releases a role, and the manifest says so. `/v1/legion/` requests are reported
 for INFRA-8597 (`REPORT`) and judge nothing. A line of INFRA-8588's that a process does not log
 makes the role series `UNKNOWN`, which it stays until that measurement is deployed.
+The physical role series must carry their registered zero samples, including every required family label, and the relay gauge must carry its sample.
+A TYPE header without those samples makes the affected series `UNKNOWN`.
+A count on the first observation is included even when its timestamp equals the process start.
 
 It prints `SKIP`, `SOURCE` (each source and the interval it covered), `REPORT`, `USE`, `RELEASE`
 and `UNKNOWN` lines, the Jobs' creation and deletion, `RECORD` per document written, and each

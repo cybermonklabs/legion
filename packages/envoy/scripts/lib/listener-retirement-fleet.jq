@@ -47,7 +47,7 @@ def iso($t): $t | todate;
 # end, and the last line its stop writes at its end when final.
 def line_times($p; $to):
   ([$p.end // $to, $to] | min) as $last
-  | ([range($p.start + 5; $last + 1; 60)] + (if $p.end != null and $p.final != false and $p.end <= $to then [$p.end] else [] end))
+  | ([range($p.start + ($p.first_delay // 5); $last + 1; 60)] + (if $p.end != null and $p.final != false and $p.end <= $to then [$p.end] else [] end))
   | map(select(. as $t | ($p.drop // []) | index($t) | not))
   | unique;
 def stop_line($p; $t): $p.end != null and $p.final != false and $t == $p.end;
