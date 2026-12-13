@@ -117,6 +117,8 @@ const (
 	// LeftOutWaitsForLayer is a pull request stacked on a lower one, LeftOut.Behind, that the group
 	// does not hold.
 	LeftOutWaitsForLayer LeftOutReason = "waits_for_layer"
+	// LeftOutStackedWaitsForRetarget is a land-mode layer whose base is not the default branch.
+	LeftOutStackedWaitsForRetarget LeftOutReason = "stacked_waits_for_retarget"
 	// LeftOutWaitsForCap is a pull request the window's queue cap leaves out of the queue.
 	LeftOutWaitsForCap LeftOutReason = "waits_for_cap"
 	// LeftOutNotJudged is a pull request the window's pass did not judge.
