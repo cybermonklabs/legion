@@ -301,15 +301,15 @@ func (r *layoutCaptureRun) boot(name, image string) {
 	r.d = startDaemonLogging(r.t, cfg, overrides{
 		listen: upgradeSocketListen(r.apiSocket, r.apiPort), streamListen: upgradeSocketListen(r.streamSocket, r.streamPort),
 		workflowTokens: idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}, githubAPI: r.github,
-		runtime: func(ctx context.Context, listener *stream.Listener, address string, _ appauth.Source,
+		runtime: func(ctx context.Context, listener *stream.Listener, address string, _ appauth.Source, roleApps appauth.RoleApps,
 			_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository) (runtime.Runtime, error) {
 			rt, _, err := burstableLiveRuntime(ctx, cfg, r.rc, listener, r.leakCheck, r.log, burstableLiveRepository, func(opts *sandbox.Options) {
 				opts.Store, opts.StreamURL, opts.Agent = st, address, nil
 				opts.KeptPodStart = keptPodStart(st, opts.Project)
-				opts.DeploymentApps = deploymentApps(cfg.Roles)
+				opts.RoleApps = roleApps
 				opts.GitHubBundles = appauth.GitHubBundles(layoutBundleTokens{}, func(repo ghrepo.Repository) bool {
 					return strings.EqualFold(repo.String(), burstableLiveRepository.String())
-				}, ghrepo.Renames{}, nil, nil, opts.DeploymentApps, opts.Log)
+				}, ghrepo.Renames{}, nil, nil, opts.RoleApps, opts.Log)
 			})
 			return rt, err
 		},
