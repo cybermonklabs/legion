@@ -418,7 +418,13 @@ case $verb in
         fi
         ;;
       "nats --server nats://nats.$FAKE_NS.svc:4222 stream info "*" --json") echo '{"config":{"num_replicas":3}}' ;;
-      "nats --server nats://nats.$FAKE_NS.svc:4222 stream ls --names") echo ENVOY_NOTIFICATIONS ;;
+      # The fixture's marker stream is listed while the fake fixturebuckets has made it and no stream
+      # rm has removed it since.
+      "nats --server nats://nats.$FAKE_NS.svc:4222 stream ls --names")
+        echo ENVOY_NOTIFICATIONS
+        [ ! -f "$FAKE_DIR/fixture-marker" ] || echo ENVOY_TEST_FIXTURE
+        ;;
+      "nats --server nats://nats.$FAKE_NS.svc:4222 stream rm ENVOY_TEST_FIXTURE -f") rm -f "$FAKE_DIR/fixture-marker" ;;
       "nats --server nats://nats.$FAKE_NS.svc:4222 kv ls --names") echo interests ;;
       "nats --server nats://nats.$FAKE_NS.svc:4222 "*) ;;
       # A restored seed with no older id map to move.
@@ -534,6 +540,12 @@ case $verb in
     esac
     ;;
   logs) echo 'fake log line' ;;
+  # A port-forward: the lines kubectl prints once it listens, on the port this fake always takes,
+  # and then held until it is killed, as kubectl holds one.
+  port-forward)
+    printf 'Forwarding from 127.0.0.1:14222 -> 4222\nForwarding from [::1]:14222 -> 4222\n'
+    exec tail -f /dev/null
+    ;;
   cp)
     # A copy into the runner lands under FAKE_DIR/runner, where runner_has reads it, and one into
     # the drive's pod under FAKE_DIR/drive, where that pod's execs run.
@@ -638,6 +650,23 @@ if [ "${*: -1}" = ./loadtest/browsertype ]; then
   else
     printf '#!/usr/bin/env bash\n[ "$1" = -help ] && { echo "  -protect value"; echo "  -person string"; exit 0; }\necho "fake browsertype: $*"\n' >"$out"
   fi
+  chmod +x "$out"
+  exit 0
+fi
+if [ "${*: -1}" = ./internal/testnats/cmd/fixturebuckets ]; then
+  cat >"$out" <<'FIXTUREBUCKETS'
+#!/usr/bin/env bash
+# The fake fixturebuckets: as the real one, it leaves a server that holds the fixture's marker
+# stream (FAKE_DIR/fixture-marker, which the fake nats-box lists and removes) as it is, and on any
+# other makes the buckets and the marker. Each call is one line of FAKE_DIR/fixturebuckets.log:
+# what it did and its arguments.
+if [ -f "$FAKE_DIR/fixture-marker" ]; then
+  printf 'kept %s\n' "$*" >>"$FAKE_DIR/fixturebuckets.log"
+else
+  : >"$FAKE_DIR/fixture-marker"
+  printf 'provisioned %s\n' "$*" >>"$FAKE_DIR/fixturebuckets.log"
+fi
+FIXTUREBUCKETS
   chmod +x "$out"
   exit 0
 fi
@@ -993,7 +1022,7 @@ unset FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER \
   FAKE_RUNNER_EXEC_FAIL FAKE_RUNNER_EXEC_FAIL_AT_STOP FAKE_RUNNER_EXEC_FAIL_AT_KILL FAKE_RUNNER_EXEC_FAIL_AT_START \
   FAKE_SLEEP_GATE FAKE_SLEEP_HOLD FAKE_MINT_TOKEN FAKE_DAEMON_START_NAPS \
   FAKE_DRIVE_SAMPLED
-# The session that runs up labels every pod of the copy (hh): none, but where a case sets one, so
+# The session that runs up labels every pod of the copy (ii): none, but where a case sets one, so
 # the session that runs this suite labels nothing.
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
 export DISPATCH_URL=http://dispatch.invalid DISPATCH_TOKEN_FILE=$fake/token
@@ -1093,6 +1122,7 @@ reset_fake() {
     "$fake/sleep.log" "$fake/replay-template" "$fake/pod-dump" \
     "$fake/stored-order.log" "$fake/go-dispatch.log" "$fake/go-browsertype.log" "$fake/git.log" \
     "$fake/runner-exec-fail" "$fake/pg-df-started" "$fake/pg-df-go" \
+    "$fake/fixturebuckets.log" "$fake/fixture-marker" \
     "$fake/identity-probes" "$fake/clock" \
     "$fake/naps.log" "$fake/daemon-start-holds" "$fake/daemon-start-releases" \
     "$fake/drive-job.log" "$fake/drive-credentials" \
@@ -1746,7 +1776,7 @@ pass "up --browsertype-commit builds browsertype; step and replay --typing start
 
 part_open_docs() {
 
-# ---- (ii) the open-documents drive -------------------------------------------------------------------
+# ---- (jj) the open-documents drive -------------------------------------------------------------------
 
 local mix run job dispatch_token mark odir create_line delete_line copy_at start want
 mix=$here/../open-docs-2026-11-30.json

@@ -3,6 +3,7 @@ package record
 import (
 	"context"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -33,6 +34,18 @@ func TestPhasesOfAndPlansOfAnswerEachIssueAsItsOwnReadInOneStatement(t *testing.
 	records := NewStore()
 	issues := []Issue{issueFixture("LEGION-208"), issueFixture("LEGION-209"), issueFixture("LEGION-210"), issueFixture("LEGION-211"),
 		issueFixture("LEGION-212")}
+	defined := map[string][]PlanRole{
+		issues[0].Key: {planRole(issues[0].Key, issues[0].Generation, 2, "critic"), planRole(issues[0].Key, issues[0].Generation, 2, "prober")},
+		issues[1].Key: {planRole(issues[1].Key, issues[1].Generation, 2, "critic")},
+		issues[3].Key: {planRole(issues[3].Key, issues[3].Generation, 1, "prober")},
+		issues[4].Key: {},
+	}
+	putRoles := func(tx pgx.Tx, issue Issue, version int) {
+		t.Helper()
+		written := slices.Clone(defined[issue.Key])
+		slices.Reverse(written)
+		must(t, records.PutPlanRoles(ctx, tx, issue.Key, issue.Generation, version, written))
+	}
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, issue := range issues {
 			must(t, records.PutIssue(ctx, tx, issue))
@@ -46,6 +59,7 @@ func TestPhasesOfAndPlansOfAnswerEachIssueAsItsOwnReadInOneStatement(t *testing.
 			steps = append(steps, PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: "b", Position: 1, Role: "tester", Type: "testing",
 				Agent: "tester-2"})
 			putPlan(t, tx, v, tasks, steps)
+			putRoles(tx, issue, 2)
 			for _, row := range []PhaseRow{
 				{Issue: issue.Key, Role: claim.RoleImplementer, StepTask: "a", StepPlace: 1, Entry: 1, EntryTask: "implement a"},
 				{Issue: issue.Key, Role: claim.RoleImplementer, StepTask: "a", StepPlace: 3, Entry: 3, Claim: "legion-legion-legion-208-implementer-2"},
@@ -58,6 +72,7 @@ func TestPhasesOfAndPlansOfAnswerEachIssueAsItsOwnReadInOneStatement(t *testing.
 		putPlan(t, tx, older, tasks, steps)
 		emptied, tasks, steps := ownersPlan(issues[3].Key, issues[3].Generation, 1, planOwner, planGivenAt)
 		putPlan(t, tx, emptied, tasks, steps)
+		putRoles(tx, issues[3], 1)
 		must(t, records.DeleteTasks(ctx, tx, issues[3].Key, issues[3].Generation, []string{"a"}))
 		beside, tasks, steps := ownersPlan(issues[4].Key, issues[4].Generation, 1, planOwner, planGivenAt)
 		putPlan(t, tx, beside, tasks, steps)
@@ -86,6 +101,11 @@ func TestPhasesOfAndPlansOfAnswerEachIssueAsItsOwnReadInOneStatement(t *testing.
 			stored := readPlan(t, tx, issue.Key, issue.Generation)
 			if bulk, listed := plans[issue.Key]; stored == nil && listed || stored != nil && !reflect.DeepEqual(bulk, stored) {
 				t.Errorf("PlansOf answers %s %+v (listed %t), and Plan at generation %d answers %+v", issue.Key, bulk, listed, issue.Generation, stored)
+			}
+		}
+		for key, want := range defined {
+			if stored := plans[key]; stored == nil || !reflect.DeepEqual(stored.Roles, want) {
+				t.Errorf("PlansOf answers %s the plan %+v, want the roles %#v", key, stored, want)
 			}
 		}
 		if len(plans[issues[0].Key].Tasks) != 2 || len(phases[issues[0].Key]) != 3 {

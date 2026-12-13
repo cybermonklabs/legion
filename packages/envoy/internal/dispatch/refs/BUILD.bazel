@@ -17,7 +17,6 @@ go_library(
         "comment_nodes.go",
         "decision_nodes.go",
         "decisions_document.go",
-        "documents.go",
         "excerpts.go",
         "external_ref.go",
         "graph.go",

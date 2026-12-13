@@ -61,7 +61,7 @@ func TestAReviewerReceivesItsTaskAndMessageWhilePodReplacementIsPaced(t *testing
 			row := mustOutboxRow(t, podUpdateIssue, hold, rig.clock.Now())
 			held := heldMessage{issue: record.Issue{Key: podUpdateIssue, Tree: podUpdateIssue, Repo: podUpdateRepo, Phase: phase.Reviewing},
 				phase: hold.Phase, token: token, role: reviewer, what: "the merge-forward hold of " + podUpdateIssue,
-				message: hold.Message(podUpdateIssue, podUpdateRepo), attributes: []any{"row", row.ID},
+				message: hold.Message(podUpdateIssue, record.PullRequest{Repo: podUpdateRepo}), attributes: []any{"row", row.ID},
 				claimEnded: "ended", delivered: "delivered"}
 			if err := rig.lane.deliverHeld(rig.ctx, row, held); err != nil {
 				t.Fatalf("deliver the held message in the drifted pod: %v", err)
