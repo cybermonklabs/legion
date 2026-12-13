@@ -195,6 +195,8 @@ type sqlFlowValue struct {
 	integer     *sqlIntegerRange
 	unknownType types.Type
 	unknownExpr ast.Expr
+	// A bound location is stable when no caller of the binding body writes it after the call.
+	stable bool
 }
 
 type sqlFlowState struct {
@@ -204,15 +206,17 @@ type sqlFlowState struct {
 }
 
 type sqlHelperInvocation struct {
-	name   string
-	body   *ast.BlockStmt
-	values string
-	active string
+	name      string
+	body      *ast.BlockStmt
+	values    string
+	active    string
+	locations string
 }
 
 type sqlHelperResult struct {
-	rows [][]sqlFlowValue
-	err  error
+	rows    [][]sqlFlowValue
+	err     error
+	formals []map[string]sqlFlowValue
 }
 
 type sqlStringEvaluator struct {
@@ -222,6 +226,59 @@ type sqlStringEvaluator struct {
 	info      *types.Info
 	active    map[string]bool
 	completed map[sqlHelperInvocation]sqlHelperResult
+	kept      map[sqlKeptKey]sqlKept
+	fresh     map[*ast.FuncDecl]bool
+	owned     map[sqlOwnedKey]bool
+	// Capturing after preparation would include the target's own escape.
+	entry   ast.Node
+	entries []sqlFlowState
+	// A retained callback's captures are checked against the body that registers it.
+	scope *ast.BlockStmt
+}
+
+type sqlKeptKey struct {
+	declaration *ast.FuncDecl
+	index       int
+}
+
+type sqlKept struct {
+	kept, writes bool
+}
+
+type sqlOwnedKey struct {
+	at       ast.Node
+	variable *types.Var
+}
+
+type sqlKeepMode int8
+
+const (
+	// A pointer parameter: written only through, never replaced, never copied out.
+	sqlKeepFormal sqlKeepMode = iota
+	// A local its function returns: built fresh and kept by nothing else the function calls.
+	sqlKeepResult
+	// A caller's location once the call that binds it has run: only read from then on.
+	sqlKeepOwner
+)
+
+// sqlLocation is a caller's local record a call can write: its receiver or a pointer argument.
+type sqlLocation struct {
+	formal, name string
+	receiver     bool
+	operand      *ast.Ident
+	address      *ast.UnaryExpr
+}
+
+// sqlEffect is a call whose effects on its locations are interpreted from its declaration and
+// copied back to those same locations, each with the return tuple of its own path.
+type sqlEffect struct {
+	builder   StringBuilder
+	key       string
+	body      *ast.BlockStmt
+	locations []sqlLocation
+	operands  map[ast.Expr]bool
+	receiver  bool
+	missing   ast.Expr
 }
 
 type sqlFlowContext struct {
@@ -290,6 +347,21 @@ func (e *sqlStringEvaluator) expressionList(expressions []ast.Expr, pkg string, 
 		}
 	}
 	return rows
+}
+
+func unresolvedSQLCallArity(call *ast.CallExpr, info *types.Info, arguments []sqlFlowValue) bool {
+	expected := len(call.Args)
+	if len(call.Args) == 1 {
+		if info != nil {
+			if tuple, ok := info.TypeOf(call.Args[0]).(*types.Tuple); ok {
+				expected = tuple.Len()
+			}
+		} else if _, invocation := ast.Unparen(call.Args[0]).(*ast.CallExpr); invocation &&
+			len(arguments) == 1 && arguments[0].err != nil {
+			return true
+		}
+	}
+	return info != nil && len(arguments) != expected || info == nil && len(arguments) < expected
 }
 
 func packageSQLField(expression *ast.SelectorExpr, pkg string, values map[string]sqlFlowValue, info *types.Info) string {
@@ -778,6 +850,14 @@ func (e *sqlStringEvaluator) evaluate(expression ast.Expr, pkg string, values ma
 					builder, known = *function.callable, true
 					key = "\x00function:" + strconv.Itoa(int(builder.body.Pos()))
 				}
+			}
+			if known && unresolvedSQLCallArity(node, e.info, arguments) {
+				err := fmt.Errorf("unresolved string expression %s", types.ExprString(node))
+				if len(arguments) == 1 && arguments[0].err != nil {
+					err = arguments[0].err
+				}
+				choices = append(choices, sqlFlowValue{text: literalsWithin(node), err: err})
+				continue
 			}
 			if known && builder.variadic && len(arguments) >= len(builder.parameters)-1 && !node.Ellipsis.IsValid() {
 				start := len(builder.parameters) - 1
@@ -1389,6 +1469,12 @@ func sqlFlowCallKey(call *ast.CallExpr) string {
 	return "\x00call:" + strconv.Itoa(int(call.Pos()))
 }
 
+// sqlFlowBorrowKey marks an address operand whose record a call's effects were carried back to, so
+// the statement does not also treat that address as an escape.
+func sqlFlowBorrowKey(address *ast.UnaryExpr) string {
+	return "\x00borrow:" + strconv.Itoa(int(address.Pos()))
+}
+
 func (e *sqlStringEvaluator) mutableBuilder(call *ast.CallExpr, pkg string) (StringBuilder, bool) {
 	builder, found := e.builders[SQLCallName(call, pkg, e.info)]
 	if !found || builder.mutable == nil || e.info == nil {
@@ -1458,69 +1544,247 @@ func refineSQLNil(expression ast.Expr, values map[string]sqlFlowValue, truth boo
 	values[left.Name] = value
 }
 
-func (e *sqlStringEvaluator) mutableCall(call *ast.CallExpr, builder StringBuilder, pkg string, state sqlFlowState) []sqlFlowState {
-	selector := ast.Unparen(call.Fun).(*ast.SelectorExpr)
-	name, direct := ast.Unparen(selector.X).(*ast.Ident)
-	receiver := e.evaluate(selector.X, pkg, state.values)
-	key := SQLCallName(call, pkg, e.info)
+// effectCall interprets a call from its own declaration and copies each location's final value
+// back to that same location, with the return tuple and parameter assumptions of the same callee
+// path: one path's effects never combine with another path's return.
+func (e *sqlStringEvaluator) effectCall(call *ast.CallExpr, effect sqlEffect, pkg string, state sqlFlowState) []sqlFlowState {
 	fail := func(err error) []sqlFlowState {
 		state.values[sqlFlowCallKey(call)] = sqlFlowValue{err: err}
-		if direct {
-			value := state.values[name.Name]
+		for _, location := range effect.locations {
+			value := state.values[location.name]
 			value.err = err
-			state.values[name.Name] = value
+			state.values[location.name] = value
+			if location.address != nil {
+				state.values[sqlFlowBorrowKey(location.address)] = sqlFlowValue{known: true}
+			}
 		}
 		return []sqlFlowState{state}
 	}
-	if !direct || receiver.fields == nil || receiver.err != nil || e.active[key] {
-		return fail(errors.Join(receiver.err, fmt.Errorf("SQL receiver %s must be an unescaped local record", types.ExprString(selector.X))))
+	if effect.missing != nil {
+		receiver := e.evaluate(effect.missing, pkg, state.values)
+		return fail(errors.Join(receiver.err, fmt.Errorf("SQL receiver %s must be an unescaped local record", types.ExprString(effect.missing))))
 	}
+	var refused error
+	formals := make([]string, len(effect.locations))
+	for index, location := range effect.locations {
+		formals[index] = location.formal
+		value := e.evaluate(location.operand, pkg, state.values)
+		if value.fields == nil || value.err != nil || e.active[effect.key] {
+			var operand ast.Expr = location.operand
+			if location.address != nil {
+				operand = location.address
+			}
+			refused = errors.Join(refused, value.err, fmt.Errorf("SQL receiver %s must be an unescaped local record", types.ExprString(operand)))
+		}
+	}
+	if refused != nil {
+		return fail(refused)
+	}
+	builder := effect.builder
 	var states []sqlFlowState
 	for _, arguments := range e.expressionList(call.Args, pkg, state.values) {
+		if unresolvedSQLCallArity(call, e.info, arguments) {
+			return fail(fmt.Errorf("unresolved SQL method arguments %s", types.ExprString(call)))
+		}
+		if builder.variadic && !call.Ellipsis.IsValid() && len(arguments) >= len(builder.parameters)-1 {
+			start := len(builder.parameters) - 1
+			tail := slices.Clone(arguments[start:])
+			arguments = append(slices.Clone(arguments[:start]), sqlFlowValue{sequence: true, length: len(tail), elements: tail})
+		}
 		if len(arguments) != len(builder.parameters) {
 			return fail(fmt.Errorf("unresolved SQL method arguments %s", types.ExprString(call)))
 		}
-		bound := map[string]sqlFlowValue{}
-		receiver.object = nil
-		bound[builder.receiver] = receiver
+		bound := make(map[string]sqlFlowValue, len(arguments)+len(builder.results)+1)
 		for index, argument := range arguments {
 			argument.object = nil
 			bound[builder.parameters[index]] = argument
 		}
-		context := &sqlFlowContext{evaluator: e, initial: bound, results: builder.results}
-		e.active[key] = true
-		sqlFlow(builder.body, builder.pkg, e.constants, e.builders, e.inputs, e.info, nil, "", false, false, nil, context)
-		delete(e.active, key)
-		if context.err != nil || len(context.rows) == 0 {
-			return fail(errors.Join(context.err, fmt.Errorf("unresolved SQL method return %s", types.ExprString(call))))
+		if selector, method := ast.Unparen(call.Fun).(*ast.SelectorExpr); method && builder.receiver != "" && !effect.receiver {
+			receiver := e.evaluate(selector.X, pkg, state.values)
+			receiver.object = nil
+			bound[builder.receiver] = receiver
 		}
-		for index, row := range context.rows {
-			if len(row) > 1 {
+		for _, location := range effect.locations {
+			value := e.evaluate(location.operand, pkg, state.values)
+			value.object = nil
+			bound[location.formal] = value
+		}
+		for _, name := range builder.results {
+			if name != "" && builder.mutable == nil {
+				bound[name] = sqlFlowValue{known: true}
+			}
+		}
+		// A transfer is keyed apart from a rows-only helper result, which carries no locations.
+		invocation := sqlHelperInvocation{
+			name:      effect.key,
+			body:      effect.body,
+			values:    sqlFlowStateKey(sqlFlowState{values: bound}),
+			active:    strings.Join(slices.Sorted(maps.Keys(e.active)), "\x01"),
+			locations: strings.Join(formals, "\x01"),
+		}
+		result, cached := e.completed[invocation]
+		if !cached {
+			context := &sqlFlowContext{evaluator: e, initial: bound, results: builder.results}
+			e.active[effect.key] = true
+			sqlFlow(effect.body, builder.pkg, e.constants, e.builders, e.inputs, e.info, nil, "", false, false, nil, context)
+			delete(e.active, effect.key)
+			result = sqlHelperResult{rows: context.rows, err: context.err}
+			for _, after := range context.states {
+				final := make(map[string]sqlFlowValue, len(formals)+len(builder.parameters))
+				for _, name := range append(slices.Clone(formals), builder.parameters...) {
+					final[name] = after[name]
+				}
+				result.formals = append(result.formals, final)
+			}
+			if e.completed == nil {
+				e.completed = make(map[sqlHelperInvocation]sqlHelperResult)
+			}
+			e.completed[invocation] = result
+		}
+		if result.err != nil || len(result.rows) == 0 {
+			return fail(errors.Join(result.err, fmt.Errorf("unresolved SQL method return %s", types.ExprString(call))))
+		}
+		for index, row := range result.rows {
+			if builder.mutable != nil && len(row) > 1 {
 				return fail(fmt.Errorf("unresolved multi-value SQL method %s", types.ExprString(call)))
 			}
 			next := sqlFlowState{values: maps.Clone(state.values)}
-			value := context.states[index][builder.receiver]
-			value.object = state.values[name.Name].object
-			next.values[name.Name] = value
-			result := sqlFlowValue{}
-			if len(row) == 1 {
-				result = row[0]
-				result.err = errors.Join(result.err, value.err)
+			var receiverErr error
+			for _, location := range effect.locations {
+				value := result.formals[index][location.formal]
+				prior := state.values[location.name]
+				value.object, value.stable = prior.object, prior.stable
+				next.values[location.name] = value
+				if location.address != nil {
+					next.values[sqlFlowBorrowKey(location.address)] = sqlFlowValue{known: true}
+				}
+				if location.receiver {
+					receiverErr = value.err
+				}
 			}
-			next.values[sqlFlowCallKey(call)] = result
+			returned := sqlFlowValue{}
+			if len(row) == 1 {
+				returned = row[0]
+				returned.err = errors.Join(returned.err, receiverErr)
+			} else if len(row) > 1 {
+				returned = sqlFlowValue{tuple: row}
+			}
+			next.values[sqlFlowCallKey(call)] = returned
 			for argument, parameter := range builder.parameters {
+				if argument >= len(call.Args) {
+					break
+				}
 				identifier, ok := ast.Unparen(call.Args[argument]).(*ast.Ident)
-				assumption := context.states[index][parameter].nilness
-				if ok && assumption != 0 && unchangedSQLParameter(builder.body, parameter) {
-					value := next.values[identifier.Name]
-					value.nilness = assumption
-					next.values[identifier.Name] = value
+				assumption := result.formals[index][parameter].nilness
+				if ok && assumption != 0 && unchangedSQLParameter(effect.body, parameter) {
+					assumed := next.values[identifier.Name]
+					assumed.nilness = assumption
+					next.values[identifier.Name] = assumed
 				}
 			}
 			states = append(states, next)
 		}
 	}
 	return dedupFlowStates(states)
+}
+
+// sqlEffectPlan names the local records a call can write whose effects its declaration can carry
+// back: a mutable builder's receiver, or a receiver or pointer argument the callee keeps.
+func (e *sqlStringEvaluator) sqlEffectPlan(call *ast.CallExpr, mutable StringBuilder, supported bool, states []sqlFlowState) (sqlEffect, bool) {
+	if supported {
+		selector := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+		effect := sqlEffect{builder: mutable, key: SQLCallName(call, "", e.info), body: mutable.body}
+		name, direct := ast.Unparen(selector.X).(*ast.Ident)
+		if !direct {
+			effect.missing = selector.X
+			return effect, true
+		}
+		effect.locations = []sqlLocation{{formal: mutable.receiver, name: name.Name, receiver: true, operand: name}}
+		effect.receiver = true
+		return effect, true
+	}
+	builder, key, found := e.sqlDeclaration(call)
+	if !found || builder.unsupported || builder.mutable != nil {
+		return sqlEffect{}, false
+	}
+	if signature, ok := e.info.TypeOf(call.Fun).(*types.Signature); !ok || signature.Params().Len() != len(builder.parameters) {
+		return sqlEffect{}, false
+	}
+	held := func(expression ast.Expr) (*ast.Ident, bool) {
+		identifier, ok := expression.(*ast.Ident)
+		if !ok {
+			return nil, false
+		}
+		for _, state := range states {
+			if value := state.values[identifier.Name]; value.fields != nil || value.err != nil {
+				return identifier, true
+			}
+		}
+		return nil, false
+	}
+	effect := sqlEffect{builder: builder, key: key, body: builder.function.Body, operands: map[ast.Expr]bool{}}
+	if selector, method := ast.Unparen(call.Fun).(*ast.SelectorExpr); method && builder.receiver != "" {
+		receiver := ast.Unparen(selector.X)
+		selection := e.info.Selections[selector]
+		if name, local := held(receiver); local && selection != nil && selection.Kind() == types.MethodVal &&
+			sqlRecordType(e.info.TypeOf(receiver)) && sqlPointerReceiver(selection) {
+			kept, writes := e.sqlFormalKept(call, -1)
+			if !kept {
+				return sqlEffect{}, false
+			}
+			if writes || len(builder.results) == 0 {
+				effect.locations = append(effect.locations, sqlLocation{formal: builder.receiver, name: name.Name, receiver: true, operand: name})
+				effect.receiver = true
+			}
+		}
+	}
+	fixed := len(builder.parameters)
+	if builder.variadic {
+		fixed--
+	}
+	for index, argument := range call.Args {
+		if index >= fixed {
+			break
+		}
+		operand := ast.Unparen(argument)
+		address, addressed := operand.(*ast.UnaryExpr)
+		if addressed {
+			if address.Op != token.AND {
+				continue
+			}
+			operand = ast.Unparen(address.X)
+		}
+		name, local := held(operand)
+		kind := e.info.TypeOf(argument)
+		if !local || kind == nil {
+			continue
+		}
+		if _, pointer := kind.Underlying().(*types.Pointer); !pointer || !sqlRecordType(kind) {
+			continue
+		}
+		if kept, _ := e.sqlFormalKept(call, index); !kept {
+			return sqlEffect{}, false
+		}
+		effect.locations = append(effect.locations, sqlLocation{formal: builder.parameters[index], name: name.Name, operand: name, address: address})
+		effect.operands[argument] = true
+	}
+	if len(effect.locations) == 0 {
+		return sqlEffect{}, false
+	}
+	// Two formals over one location would each copy back their own view of it.
+	for _, location := range effect.locations {
+		object, uses := e.info.ObjectOf(location.operand), 0
+		ast.Inspect(call, func(node ast.Node) bool {
+			if identifier, ok := node.(*ast.Ident); ok && e.info.Uses[identifier] == object {
+				uses++
+			}
+			return true
+		})
+		if uses != 1 {
+			return sqlEffect{}, false
+		}
+	}
+	return effect, true
 }
 
 func (e *sqlStringEvaluator) prepare(node ast.Node, pkg string, states []sqlFlowState, mutable bool) []sqlFlowState {
@@ -1631,24 +1895,48 @@ func (e *sqlStringEvaluator) prepare(node ast.Node, pkg string, states []sqlFlow
 				}
 			}
 		}
-		if !tracked && !pureMethod {
+		effect, routed := e.sqlEffectPlan(node, builder, supported, states)
+		routed = routed && (supported || !tracked || effect.receiver)
+		if !routed {
+			effect = sqlEffect{}
+		}
+		// The target's own escape belongs to the continuation, not its entry.
+		if e.entry == node || e.entry != nil && (e.consumesEntry(node, states) || e.retainsEntry(node, states)) {
+			e.entries = append(e.entries, e.prepareEntry(node, pkg, states, mutable, !tracked && !pureMethod && receiver == nil, effect.operands)...)
+		}
+		// An address keeps its proved transfer only for the call that just carried it back.
+		for _, argument := range node.Args {
+			if address, ok := ast.Unparen(argument).(*ast.UnaryExpr); ok && address.Op == token.AND {
+				for _, state := range states {
+					delete(state.values, sqlFlowBorrowKey(address))
+				}
+			}
+		}
+		if !tracked && !pureMethod && !effect.receiver {
 			states = e.prepare(node.Fun, pkg, states, mutable)
 		}
 		for _, argument := range node.Args {
-			states = e.prepare(argument, pkg, states, mutable)
+			if !effect.operands[argument] {
+				states = e.prepare(argument, pkg, states, mutable)
+			}
 		}
-		if tracked {
+		if routed || tracked {
 			var next []sqlFlowState
 			for _, state := range states {
-				if supported && mutable {
-					next = append(next, e.mutableCall(node, builder, pkg, state)...)
+				if routed && mutable {
+					next = append(next, e.effectCall(node, effect, pkg, state)...)
 				} else {
 					err := fmt.Errorf("unresolved SQL receiver call %s", types.ExprString(node))
 					state.values[sqlFlowCallKey(node)] = sqlFlowValue{err: err}
-					if receiver != nil {
+					if receiver != nil && !routed {
 						value := state.values[receiver.Name]
 						value.err = err
 						state.values[receiver.Name] = value
+					}
+					for _, location := range effect.locations {
+						value := state.values[location.name]
+						value.err = err
+						state.values[location.name] = value
 					}
 					next = append(next, state)
 				}
@@ -1679,6 +1967,791 @@ func (e *sqlStringEvaluator) prepare(node ast.Node, pkg string, states []sqlFlow
 		return false
 	})
 	return states
+}
+
+// A callback its consumer invokes once, directly, before returning reads the state its call
+// entered with; a callback the consumer can keep needs retainsEntry's proof instead.
+func (e *sqlStringEvaluator) consumesEntry(call *ast.CallExpr, states []sqlFlowState) bool {
+	closure, ok := e.entry.(*ast.FuncLit)
+	if !ok || e.info == nil || call.Ellipsis.IsValid() {
+		return false
+	}
+	index := slices.IndexFunc(call.Args, func(argument ast.Expr) bool { return ast.Unparen(argument) == closure })
+	if index < 0 {
+		return false
+	}
+	for position := -1; position < len(call.Args); position++ {
+		operand := call.Fun
+		if position >= 0 {
+			operand = call.Args[position]
+		}
+		reaches := false
+		if position != index {
+			ast.Inspect(operand, func(node ast.Node) bool {
+				if identifier, ok := node.(*ast.Ident); ok {
+					for _, state := range states {
+						value := state.values[identifier.Name]
+						reaches = reaches || value.fields != nil || value.sequence || value.entries != nil
+					}
+				}
+				return !reaches
+			})
+		}
+		if reaches {
+			return false
+		}
+	}
+	builder, _, found := e.sqlDeclaration(call)
+	if !found {
+		return false
+	}
+	declaration := builder.function
+	parameter := sqlParameter(declaration, index, e.info)
+	if parameter == nil {
+		return false
+	}
+	uses, invoked, jumps := 0, false, false
+	ast.PreorderStack(declaration.Body, nil, func(node ast.Node, stack []ast.Node) bool {
+		if branch, ok := node.(*ast.BranchStmt); ok && branch.Tok == token.GOTO {
+			jumps = true
+		}
+		identifier, ok := node.(*ast.Ident)
+		if !ok || e.info.Uses[identifier] != parameter {
+			return true
+		}
+		uses++
+		invocation, direct := stack[len(stack)-1].(*ast.CallExpr)
+		invoked = direct && invocation.Fun == identifier
+		for _, ancestor := range stack {
+			switch ancestor.(type) {
+			case *ast.FuncLit, *ast.ForStmt, *ast.RangeStmt, *ast.DeferStmt, *ast.GoStmt:
+				invoked = false
+			}
+		}
+		return true
+	})
+	return uses == 1 && invoked && !jumps
+}
+
+func (e *sqlStringEvaluator) prepareEntry(call *ast.CallExpr, pkg string, states []sqlFlowState, mutable, function bool, operands map[ast.Expr]bool) []sqlFlowState {
+	entry := make([]sqlFlowState, len(states))
+	for index, state := range states {
+		entry[index] = sqlFlowState{values: maps.Clone(state.values), ended: state.ended, control: state.control}
+	}
+	if function {
+		entry = e.prepare(call.Fun, pkg, entry, mutable)
+	}
+	for _, argument := range call.Args {
+		if ast.Unparen(argument) != e.entry && !operands[argument] {
+			entry = e.prepare(argument, pkg, entry, mutable)
+		}
+	}
+	return entry
+}
+
+// sqlDeclaration is the declaration a call reaches, including one that returns nothing, provided it
+// is the callee itself rather than a same-named function of another package.
+func (e *sqlStringEvaluator) sqlDeclaration(call *ast.CallExpr) (StringBuilder, string, bool) {
+	if e.info == nil {
+		return StringBuilder{}, "", false
+	}
+	key := SQLCallName(call, "", e.info)
+	builder, found := e.builders[key]
+	if !found || builder.function == nil {
+		builder, found = e.builders[sqlDeclarationKey(key)]
+	}
+	if key == "" || !found || builder.function == nil || builder.function.Body == nil {
+		return StringBuilder{}, "", false
+	}
+	var callee types.Object
+	switch function := ast.Unparen(call.Fun).(type) {
+	case *ast.Ident:
+		callee = e.info.Uses[function]
+	case *ast.SelectorExpr:
+		if selection := e.info.Selections[function]; selection == nil {
+			callee = e.info.Uses[function.Sel]
+		} else if selection.Kind() == types.MethodVal {
+			callee = selection.Obj()
+		}
+	}
+	if callee == nil || e.info.Defs[builder.function.Name] != callee {
+		return StringBuilder{}, "", false
+	}
+	return builder, key, true
+}
+
+// sqlParameter is the declared variable of a non-variadic parameter, or of the receiver at -1.
+func sqlParameter(declaration *ast.FuncDecl, index int, info *types.Info) *types.Var {
+	if index < 0 {
+		if declaration.Recv == nil || len(declaration.Recv.List) != 1 || len(declaration.Recv.List[0].Names) != 1 {
+			return nil
+		}
+		variable, _ := info.Defs[declaration.Recv.List[0].Names[0]].(*types.Var)
+		return variable
+	}
+	position := 0
+	for _, field := range declaration.Type.Params.List {
+		if _, variadic := field.Type.(*ast.Ellipsis); variadic {
+			return nil
+		}
+		if len(field.Names) == 0 {
+			position++
+			continue
+		}
+		for _, name := range field.Names {
+			if position == index {
+				variable, _ := info.Defs[name].(*types.Var)
+				return variable
+			}
+			position++
+		}
+	}
+	return nil
+}
+
+func sqlRecordType(kind types.Type) bool {
+	if kind == nil {
+		return false
+	}
+	if pointer, ok := kind.Underlying().(*types.Pointer); ok {
+		kind = pointer.Elem()
+	}
+	_, record := kind.Underlying().(*types.Struct)
+	return record
+}
+
+func sqlPointerReceiver(selection *types.Selection) bool {
+	if selection == nil {
+		return false
+	}
+	signature, ok := selection.Obj().Type().(*types.Signature)
+	if !ok || signature.Recv() == nil {
+		return false
+	}
+	_, pointer := signature.Recv().Type().(*types.Pointer)
+	return pointer
+}
+
+func sqlBuiltin(info *types.Info, call *ast.CallExpr, name string) bool {
+	identifier, ok := ast.Unparen(call.Fun).(*ast.Ident)
+	if !ok {
+		return false
+	}
+	builtin, ok := info.Uses[identifier].(*types.Builtin)
+	return ok && builtin.Name() == name
+}
+
+// sqlSharesReference reports whether a copy of a value of kind shares memory the flow follows. An
+// interface's dynamic value never resolves to SQL text, so a slice of interfaces, such as bound
+// arguments, shares nothing the flow reads as SQL.
+func sqlSharesReference(kind types.Type) bool {
+	if kind == nil {
+		return true
+	}
+	if _, generic := kind.(*types.TypeParam); generic {
+		return true
+	}
+	switch kind := kind.Underlying().(type) {
+	case *types.Basic:
+		return kind.Kind() == types.UnsafePointer
+	case *types.Interface:
+		return false
+	case *types.Slice:
+		_, opaque := kind.Elem().Underlying().(*types.Interface)
+		return !opaque
+	case *types.Array:
+		return sqlSharesReference(kind.Elem())
+	case *types.Struct:
+		for index := range kind.NumFields() {
+			if sqlSharesReference(kind.Field(index).Type()) {
+				return true
+			}
+		}
+		return false
+	case *types.Tuple:
+		for index := range kind.Len() {
+			if sqlSharesReference(kind.At(index).Type()) {
+				return true
+			}
+		}
+		return false
+	}
+	return true
+}
+
+// sqlFormalKept reports whether a call's declaration keeps the parameter at index (the receiver at
+// -1), and whether it can write it. A recursive declaration is not kept.
+func (e *sqlStringEvaluator) sqlFormalKept(call *ast.CallExpr, index int) (bool, bool) {
+	builder, _, found := e.sqlDeclaration(call)
+	if !found || builder.unsupported {
+		return false, false
+	}
+	key := sqlKeptKey{declaration: builder.function, index: index}
+	if proof, done := e.kept[key]; done {
+		return proof.kept, proof.writes
+	}
+	if e.kept == nil {
+		e.kept = map[sqlKeptKey]sqlKept{}
+	}
+	e.kept[key] = sqlKept{}
+	proof := sqlKept{}
+	if variable := sqlParameter(builder.function, index, e.info); variable != nil {
+		proof.kept, proof.writes = e.sqlLocationKept(builder.function.Body, variable, sqlKeepFormal, nil, nil)
+	}
+	e.kept[key] = proof
+	return proof.kept, proof.writes
+}
+
+// sqlLocationKept reports whether every use of variable in body keeps the memory it holds where the
+// flow follows it: read, written in a form the flow applies, or lent to a call that keeps its own
+// parameter the same way; writes reports a use that can change it. As an owner, a use that can run
+// once at has run may only read, and at may name the variable once, as the operand it binds.
+func (e *sqlStringEvaluator) sqlLocationKept(body *ast.BlockStmt, variable *types.Var, mode sqlKeepMode, at, skip ast.Node) (kept, writes bool) {
+	kept = true
+	registered := false
+	_, pointer := variable.Type().Underlying().(*types.Pointer)
+	ast.PreorderStack(body, nil, func(node ast.Node, stack []ast.Node) bool {
+		if !kept || node == skip {
+			return false
+		}
+		if branch, ok := node.(*ast.BranchStmt); ok && branch.Tok == token.GOTO {
+			kept = false
+			return false
+		}
+		identifier, ok := node.(*ast.Ident)
+		if !ok || e.info.ObjectOf(identifier) != variable {
+			return true
+		}
+		later := false
+		for _, ancestor := range stack {
+			switch ancestor.(type) {
+			case *ast.FuncLit, *ast.DeferStmt, *ast.GoStmt:
+				later = true
+			case *ast.ForStmt, *ast.RangeStmt:
+				later = later || at != nil && ancestor.Pos() <= at.Pos() && at.End() <= ancestor.End()
+			}
+		}
+		switch {
+		case mode == sqlKeepOwner && at.Pos() <= identifier.Pos() && identifier.End() <= at.End():
+			kept = !registered && skip == nil && sqlRegistration(identifier, stack, at)
+			registered = true
+		case mode != sqlKeepOwner && later:
+			kept = false
+		case e.sqlReadOnly(identifier, stack):
+		case mode == sqlKeepOwner && (later || identifier.Pos() >= at.End()):
+			kept = false
+		default:
+			kept = e.sqlKeptWrite(identifier, stack, variable, mode == sqlKeepResult, mode == sqlKeepFormal || pointer)
+			writes = writes || kept
+		}
+		return false
+	})
+	return kept, writes
+}
+
+// sqlRegistration reports whether identifier is the operand at binds: its receiver, or a direct
+// argument taken by address or not.
+func sqlRegistration(identifier *ast.Ident, stack []ast.Node, at ast.Node) bool {
+	call, ok := at.(*ast.CallExpr)
+	if !ok || len(stack) == 0 {
+		return false
+	}
+	switch parent := stack[len(stack)-1].(type) {
+	case *ast.SelectorExpr:
+		return parent.X == ast.Expr(identifier) && ast.Unparen(call.Fun) == ast.Expr(parent)
+	case *ast.UnaryExpr:
+		return parent.Op == token.AND && len(stack) > 1 && stack[len(stack)-2] == at && slices.Contains(call.Args, ast.Expr(parent))
+	case *ast.CallExpr:
+		return parent == call && slices.Contains(call.Args, ast.Expr(identifier))
+	}
+	return false
+}
+
+// sqlKeptWrite reports whether a use that is not a read is a write the flow applies to the variable
+// itself from memory nothing else holds, or a loan to a call that keeps its parameter. fixed refuses
+// replacing the variable, which for a pointer would leave the caller's location behind.
+func (e *sqlStringEvaluator) sqlKeptWrite(identifier *ast.Ident, stack []ast.Node, variable *types.Var, returned, fixed bool) bool {
+	parent := stack[len(stack)-1]
+	if e.info.Defs[identifier] != nil {
+		switch parent := parent.(type) {
+		case *ast.ValueSpec:
+			position := slices.Index(parent.Names, identifier)
+			switch {
+			case len(parent.Values) == 0:
+				return true
+			case len(parent.Values) == len(parent.Names):
+				return e.sqlFresh(parent.Values[position], nil)
+			case len(parent.Values) == 1:
+				return e.sqlFresh(parent.Values[0], nil)
+			}
+		case *ast.AssignStmt:
+			return e.sqlAssignedFresh(parent, identifier)
+		case *ast.RangeStmt:
+			return !sqlSharesReference(variable.Type())
+		}
+		return false
+	}
+	var grandparent ast.Node
+	if len(stack) > 1 {
+		grandparent = stack[len(stack)-2]
+	}
+	switch parent := parent.(type) {
+	case *ast.AssignStmt:
+		return !fixed && e.sqlAssignedFresh(parent, identifier)
+	case *ast.ReturnStmt:
+		return returned
+	case *ast.SelectorExpr:
+		if parent.X != ast.Expr(identifier) {
+			return false
+		}
+		selection := e.info.Selections[parent]
+		if selection != nil && selection.Kind() == types.FieldVal {
+			assign, ok := grandparent.(*ast.AssignStmt)
+			return ok && e.sqlAssignedFresh(assign, parent)
+		}
+		call, ok := grandparent.(*ast.CallExpr)
+		if !ok || ast.Unparen(call.Fun) != ast.Expr(parent) {
+			return false
+		}
+		kept, writes := e.sqlFormalKept(call, -1)
+		return kept && (!writes || sqlPointerReceiver(selection))
+	case *ast.IndexExpr:
+		assign, ok := grandparent.(*ast.AssignStmt)
+		return parent.X == ast.Expr(identifier) && ok && e.sqlAssignedFresh(assign, parent)
+	case *ast.UnaryExpr:
+		call, ok := grandparent.(*ast.CallExpr)
+		return parent.Op == token.AND && ok && e.sqlArgumentKept(call, parent)
+	case *ast.CallExpr:
+		return e.sqlArgumentKept(parent, identifier)
+	}
+	return false
+}
+
+// sqlArgumentKept reports whether a call keeps the parameter an argument binds. A copy it receives
+// must also stay unwritten, since its slices still share the caller's backing.
+func (e *sqlStringEvaluator) sqlArgumentKept(call *ast.CallExpr, argument ast.Expr) bool {
+	index := slices.Index(call.Args, argument)
+	kind := e.info.TypeOf(argument)
+	if index < 0 || kind == nil {
+		return false
+	}
+	kept, writes := e.sqlFormalKept(call, index)
+	_, pointer := kind.Underlying().(*types.Pointer)
+	return kept && (pointer || !writes)
+}
+
+func (e *sqlStringEvaluator) sqlAssignedFresh(assign *ast.AssignStmt, target ast.Expr) bool {
+	position := slices.Index(assign.Lhs, target)
+	if position < 0 {
+		return false
+	}
+	switch assign.Tok {
+	case token.DEFINE, token.ASSIGN, token.ADD_ASSIGN:
+	default:
+		return false
+	}
+	if len(assign.Rhs) == len(assign.Lhs) {
+		return e.sqlFresh(assign.Rhs[position], target)
+	}
+	return len(assign.Rhs) == 1 && e.sqlFresh(assign.Rhs[0], nil)
+}
+
+// sqlReadOnly reports whether one use of a variable only reads it: it writes nothing, takes no
+// address, calls nothing that can write through it and copies out no memory it shares.
+func (e *sqlStringEvaluator) sqlReadOnly(identifier *ast.Ident, stack []ast.Node) bool {
+	var child ast.Expr = identifier
+	index := len(stack) - 1
+climb:
+	for ; index >= 0; index-- {
+		switch parent := stack[index].(type) {
+		case *ast.ParenExpr:
+		case *ast.StarExpr:
+			if parent.X != child {
+				break climb
+			}
+		case *ast.SelectorExpr:
+			selection := e.info.Selections[parent]
+			if parent.X != child || selection == nil || selection.Kind() != types.FieldVal {
+				break climb
+			}
+		case *ast.IndexExpr:
+			if parent.X != child {
+				break climb
+			}
+		default:
+			break climb
+		}
+		child = stack[index].(ast.Expr)
+	}
+	if index < 0 {
+		return false
+	}
+	copied := !sqlSharesReference(e.info.TypeOf(child))
+	switch parent := stack[index].(type) {
+	case *ast.AssignStmt:
+		return copied && !slices.Contains(parent.Lhs, child)
+	case *ast.SelectorExpr:
+		selection := e.info.Selections[parent]
+		return copied && parent.X == child && selection != nil && selection.Kind() == types.MethodVal && !sqlPointerReceiver(selection)
+	case *ast.CallExpr:
+		if parent.Fun == child {
+			return false
+		}
+		if name, ok := ast.Unparen(parent.Fun).(*ast.Ident); ok {
+			if builtin, ok := e.info.Uses[name].(*types.Builtin); ok {
+				switch builtin.Name() {
+				case "len", "cap":
+					return true
+				case "min", "max":
+					return copied
+				case "append":
+					return parent.Args[0] == child && index > 0 && sqlOwnAppend(stack[index-1], parent)
+				}
+				return false
+			}
+		}
+		if parent.Ellipsis.IsValid() && parent.Args[len(parent.Args)-1] == child {
+			kind := e.info.TypeOf(child)
+			if kind == nil {
+				return false
+			}
+			sequence, ok := kind.Underlying().(*types.Slice)
+			return ok && !sqlSharesReference(sequence.Elem())
+		}
+		return copied
+	case *ast.RangeStmt:
+		if parent.X != child {
+			return false
+		}
+		for _, bound := range []ast.Expr{parent.Key, parent.Value} {
+			if name, named := bound.(*ast.Ident); bound == nil || named && name.Name == "_" {
+				continue
+			}
+			if sqlSharesReference(e.info.TypeOf(bound)) {
+				return false
+			}
+		}
+		return true
+	case *ast.BinaryExpr, *ast.IfStmt, *ast.SwitchStmt, *ast.CaseClause, *ast.ForStmt, *ast.ExprStmt:
+		return true
+	case *ast.UnaryExpr:
+		return parent.Op != token.AND && parent.Op != token.ARROW
+	case *ast.ReturnStmt, *ast.ValueSpec, *ast.CompositeLit, *ast.IndexExpr:
+		return copied
+	case *ast.KeyValueExpr:
+		return parent.Key == child || copied
+	}
+	return false
+}
+
+// sqlOwnAppend reports whether node assigns call, an append, back to the slice it extends.
+func sqlOwnAppend(node ast.Node, call *ast.CallExpr) bool {
+	assign, ok := node.(*ast.AssignStmt)
+	if !ok || len(assign.Lhs) != len(assign.Rhs) || len(call.Args) == 0 {
+		return false
+	}
+	position := slices.Index(assign.Rhs, ast.Expr(call))
+	return position >= 0 && types.ExprString(assign.Lhs[position]) == types.ExprString(call.Args[0])
+}
+
+// sqlFresh reports whether expression makes memory nothing else holds, so a record built from it
+// shares no slice, map or pointer with another variable. target is the location it is assigned to,
+// whose own slice an append may extend.
+func (e *sqlStringEvaluator) sqlFresh(expression, target ast.Expr) bool {
+	expression = ast.Unparen(expression)
+	if !sqlSharesReference(e.info.TypeOf(expression)) {
+		return true
+	}
+	switch node := expression.(type) {
+	case *ast.Ident:
+		return e.info.ObjectOf(node) == types.Universe.Lookup("nil")
+	case *ast.CompositeLit:
+		for _, element := range node.Elts {
+			if pair, ok := element.(*ast.KeyValueExpr); ok {
+				element = pair.Value
+			}
+			if !e.sqlFresh(element, nil) {
+				return false
+			}
+		}
+		return true
+	case *ast.UnaryExpr:
+		literal, ok := ast.Unparen(node.X).(*ast.CompositeLit)
+		return node.Op == token.AND && ok && e.sqlFresh(literal, nil)
+	case *ast.CallExpr:
+		if e.info.Types[node.Fun].IsType() {
+			return len(node.Args) == 1 && e.sqlFresh(node.Args[0], nil)
+		}
+		if sqlBuiltin(e.info, node, "make") || sqlBuiltin(e.info, node, "new") {
+			return true
+		}
+		if !sqlBuiltin(e.info, node, "append") {
+			return e.sqlFreshResults(node)
+		}
+		if len(node.Args) == 0 || (target == nil || types.ExprString(node.Args[0]) != types.ExprString(target)) && !e.sqlFresh(node.Args[0], nil) {
+			return false
+		}
+		for position, element := range node.Args[1:] {
+			if node.Ellipsis.IsValid() && position == len(node.Args)-2 {
+				kind := e.info.TypeOf(element)
+				if kind == nil {
+					return false
+				}
+				sequence, ok := kind.Underlying().(*types.Slice)
+				if !ok || sqlSharesReference(sequence.Elem()) {
+					return false
+				}
+				continue
+			}
+			if !e.sqlFresh(element, nil) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+// sqlFreshResults reports whether every value a source-known callee returns is fresh: a fresh
+// expression, or a local whose memory nothing else the callee calls or keeps can reach.
+func (e *sqlStringEvaluator) sqlFreshResults(call *ast.CallExpr) bool {
+	builder, _, found := e.sqlDeclaration(call)
+	if !found || builder.unsupported {
+		return false
+	}
+	declaration := builder.function
+	if fresh, done := e.fresh[declaration]; done {
+		return fresh
+	}
+	if e.fresh == nil {
+		e.fresh = map[*ast.FuncDecl]bool{}
+	}
+	e.fresh[declaration] = false
+	body := declaration.Body
+	var named []*types.Var
+	if results := declaration.Type.Results; results != nil {
+		for _, field := range results.List {
+			for _, name := range field.Names {
+				if variable, ok := e.info.Defs[name].(*types.Var); ok {
+					named = append(named, variable)
+				}
+			}
+		}
+	}
+	owned := func(variable *types.Var) bool {
+		if !sqlSharesReference(variable.Type()) {
+			return true
+		}
+		if !slices.Contains(named, variable) && (variable.Pos() < body.Lbrace || variable.Pos() >= body.Rbrace) {
+			return false
+		}
+		kept, _ := e.sqlLocationKept(body, variable, sqlKeepResult, nil, nil)
+		return kept
+	}
+	fresh := true
+	ast.Inspect(body, func(node ast.Node) bool {
+		if _, closure := node.(*ast.FuncLit); closure || !fresh {
+			return false
+		}
+		returned, ok := node.(*ast.ReturnStmt)
+		if !ok {
+			return true
+		}
+		if len(returned.Results) == 0 {
+			for _, variable := range named {
+				fresh = fresh && owned(variable)
+			}
+		}
+		for _, result := range returned.Results {
+			if identifier, ok := ast.Unparen(result).(*ast.Ident); ok {
+				if variable, ok := e.info.Uses[identifier].(*types.Var); ok {
+					fresh = fresh && owned(variable)
+					continue
+				}
+			}
+			fresh = fresh && e.sqlFresh(result, nil)
+		}
+		return false
+	})
+	e.fresh[declaration] = fresh
+	return fresh
+}
+
+// A retained callback can run after its registering call returns, so its entry snapshot needs every
+// later write to what it captures ruled out: by the callback itself, by the rest of the registering
+// body, and by the callers that bound a captured parameter (stable). Registration is not execution:
+// the snapshot is what the callback reads whenever it runs, if it runs at all.
+func (e *sqlStringEvaluator) retainsEntry(call *ast.CallExpr, states []sqlFlowState) bool {
+	closure, ok := e.entry.(*ast.FuncLit)
+	if !ok || e.info == nil || e.scope == nil || call.Ellipsis.IsValid() {
+		return false
+	}
+	index := slices.IndexFunc(call.Args, func(argument ast.Expr) bool { return ast.Unparen(argument) == closure })
+	if index < 0 {
+		return false
+	}
+	if _, consumed := e.sqlCallbackConsumer(call, index, map[*ast.FuncDecl]bool{}); !consumed {
+		return false
+	}
+	captured := map[*types.Var]bool{}
+	read := true
+	ast.PreorderStack(closure.Body, nil, func(node ast.Node, stack []ast.Node) bool {
+		identifier, ok := node.(*ast.Ident)
+		if !read || !ok {
+			return read
+		}
+		variable, ok := e.info.Uses[identifier].(*types.Var)
+		if !ok || variable.IsField() || variable.Pkg() != nil && variable.Parent() == variable.Pkg().Scope() ||
+			closure.Pos() <= variable.Pos() && variable.Pos() < closure.End() {
+			return true
+		}
+		captured[variable] = true
+		read = e.sqlReadOnly(identifier, stack)
+		return read
+	})
+	if !read {
+		return false
+	}
+	body := e.scope
+	for variable := range captured {
+		_, pointer := variable.Type().Underlying().(*types.Pointer)
+		local := body.Lbrace <= variable.Pos() && variable.Pos() < body.Rbrace
+		parameter := variable.Pos() < body.Lbrace && variable.Parent() != nil && variable.Parent().End() == body.End()
+		if local && pointer || !local && !parameter {
+			return false
+		}
+		if parameter && sqlSharesReference(variable.Type()) {
+			for _, state := range states {
+				if value := state.values[variable.Name()]; !value.stable || value.object != variable {
+					return false
+				}
+			}
+		}
+		if kept, _ := e.sqlLocationKept(body, variable, sqlKeepOwner, call, closure); !kept {
+			return false
+		}
+	}
+	return true
+}
+
+// sqlCallbackConsumer reports whether a call's source-known callee only invokes the callback,
+// forwards it to another such consumer, or stores it in a typed field or package variable.
+// retained says some path stores it to run later or never, which makes no execution claim.
+func (e *sqlStringEvaluator) sqlCallbackConsumer(call *ast.CallExpr, index int, active map[*ast.FuncDecl]bool) (retained, consumed bool) {
+	builder, _, found := e.sqlDeclaration(call)
+	if !found || index < 0 || active[builder.function] || call.Ellipsis.IsValid() {
+		return false, false
+	}
+	parameter := sqlParameter(builder.function, index, e.info)
+	if parameter == nil {
+		return false, false
+	}
+	active[builder.function] = true
+	defer delete(active, builder.function)
+	consumed = true
+	ast.PreorderStack(builder.function.Body, nil, func(node ast.Node, stack []ast.Node) bool {
+		if !consumed {
+			return false
+		}
+		if branch, ok := node.(*ast.BranchStmt); ok && branch.Tok == token.GOTO {
+			consumed = false
+			return false
+		}
+		identifier, ok := node.(*ast.Ident)
+		if !ok || e.info.Uses[identifier] != parameter {
+			return true
+		}
+		for _, ancestor := range stack {
+			switch ancestor.(type) {
+			case *ast.FuncLit, *ast.DeferStmt, *ast.GoStmt:
+				consumed = false
+				return false
+			}
+		}
+		switch parent := stack[len(stack)-1].(type) {
+		case *ast.CallExpr:
+			switch {
+			case parent.Fun == ast.Expr(identifier):
+			case sqlBuiltin(e.info, parent, "append"):
+				stored := len(stack) > 1 && parent.Args[0] != ast.Expr(identifier) && !parent.Ellipsis.IsValid() &&
+					sqlOwnAppend(stack[len(stack)-2], parent) && e.sqlStore(parent.Args[0])
+				retained, consumed = retained || stored, stored
+			default:
+				forwardRetained, forwarded := e.sqlCallbackConsumer(parent, slices.Index(parent.Args, ast.Expr(identifier)), active)
+				retained, consumed = retained || forwardRetained, forwarded
+			}
+		case *ast.AssignStmt:
+			position := slices.Index(parent.Rhs, ast.Expr(identifier))
+			stored := parent.Tok == token.ASSIGN && len(parent.Lhs) == len(parent.Rhs) && position >= 0 && e.sqlStore(parent.Lhs[position])
+			retained, consumed = retained || stored, stored
+		default:
+			consumed = false
+		}
+		return false
+	})
+	return retained, consumed
+}
+
+// sqlStore reports whether a callback stored in expression stays where source code names it: a
+// field of a typed record or a package variable.
+func (e *sqlStringEvaluator) sqlStore(expression ast.Expr) bool {
+	switch expression := ast.Unparen(expression).(type) {
+	case *ast.SelectorExpr:
+		if selection := e.info.Selections[expression]; selection != nil {
+			return selection.Kind() == types.FieldVal
+		}
+		variable, ok := e.info.Uses[expression.Sel].(*types.Var)
+		return ok && variable.Pkg() != nil && variable.Parent() == variable.Pkg().Scope()
+	case *ast.Ident:
+		variable, ok := e.info.Uses[expression].(*types.Var)
+		return ok && variable.Pkg() != nil && variable.Parent() == variable.Pkg().Scope()
+	}
+	return false
+}
+
+// sqlBound marks a value a call binds stable when nothing that can run after the call, in this body
+// or in the callers that bound it here, can change the memory it shares. A local record passed by
+// address binds as that record.
+func (e *sqlStringEvaluator) sqlBound(body *ast.BlockStmt, call *ast.CallExpr, operand ast.Expr, value sqlFlowValue, pkg string, values map[string]sqlFlowValue) sqlFlowValue {
+	expression := ast.Unparen(operand)
+	if address, ok := expression.(*ast.UnaryExpr); ok && address.Op == token.AND {
+		if identifier, ok := ast.Unparen(address.X).(*ast.Ident); ok {
+			if record := e.evaluate(identifier, pkg, values); record.fields != nil {
+				value, expression = record, identifier
+			}
+		}
+	}
+	incoming := value.stable
+	value.stable = false
+	if !sqlSharesReference(e.info.TypeOf(expression)) {
+		return value
+	}
+	identifier, ok := expression.(*ast.Ident)
+	if !ok {
+		value.stable = e.sqlFresh(expression, nil)
+		return value
+	}
+	variable, ok := e.info.ObjectOf(identifier).(*types.Var)
+	if !ok {
+		return value
+	}
+	_, pointer := variable.Type().Underlying().(*types.Pointer)
+	local := body.Lbrace <= variable.Pos() && variable.Pos() < body.Rbrace
+	parameter := variable.Pos() < body.Lbrace && variable.Parent() != nil && variable.Parent().End() == body.End()
+	if !(local && !pointer || parameter && incoming) {
+		return value
+	}
+	key := sqlOwnedKey{at: call, variable: variable}
+	stable, done := e.owned[key]
+	if !done {
+		stable, _ = e.sqlLocationKept(body, variable, sqlKeepOwner, call, nil)
+		if e.owned == nil {
+			e.owned = map[sqlOwnedKey]bool{}
+		}
+		e.owned[key] = stable
+	}
+	value.stable = stable
+	return value
 }
 
 func isFlowTrackedType(t types.Type) bool {
@@ -2013,6 +3086,7 @@ func (key *sqlFlowKeyWriter) value(value *sqlFlowValue) {
 		key.number(int64(value.callable.body.Pos()))
 	}
 	key.flag(value.forwarded)
+	key.flag(value.stable)
 	key.list(value.choices)
 	key.list(value.tuple)
 	key.text(value.consumer)
@@ -2255,6 +3329,9 @@ func invalidateSQLAddresses(node ast.Node, values map[string]sqlFlowValue) {
 			return false
 		}
 		if address, ok := node.(*ast.UnaryExpr); ok && address.Op == token.AND {
+			if _, borrowed := values[sqlFlowBorrowKey(address)]; borrowed {
+				return true
+			}
 			if name, ok := ast.Unparen(address.X).(*ast.Ident); ok {
 				if _, tracked := values[name.Name]; tracked {
 					values[name.Name] = sqlFlowValue{err: fmt.Errorf("SQL value %s escapes by address", name.Name)}
@@ -2305,6 +3382,82 @@ func sqlFlow(
 		return -1
 	}
 
+	bind := func(values map[string]sqlFlowValue) {
+		if context.callee == nil {
+			context.bindings = append(context.bindings, SQLInputs{values: values})
+			return
+		}
+		call := context.capture.(*ast.CallExpr)
+		var parameters []*ast.Ident
+		variadic := false
+		if params := context.callee.Type.Params; params != nil {
+			for index, field := range params.List {
+				if _, ellipsis := field.Type.(*ast.Ellipsis); ellipsis && index == len(params.List)-1 {
+					variadic = true
+				}
+				if len(field.Names) == 0 {
+					parameters = append(parameters, nil)
+					continue
+				}
+				parameters = append(parameters, field.Names...)
+			}
+		}
+		spread := false
+		if info != nil && len(call.Args) == 1 {
+			_, spread = info.TypeOf(call.Args[0]).(*types.Tuple)
+		}
+		for _, arguments := range evaluator.expressionList(call.Args, pkg, values) {
+			bound := make(map[string]sqlFlowValue, len(parameters)+1)
+			arity := unresolvedSQLCallArity(call, info, arguments)
+			if arity {
+				arityErr := fmt.Errorf("unresolved caller SQL argument arity")
+				if len(arguments) == 1 && arguments[0].err != nil {
+					arityErr = arguments[0].err
+				}
+				arguments = make([]sqlFlowValue, len(parameters))
+				for index := range arguments {
+					arguments[index].err = arityErr
+				}
+			} else if variadic && len(parameters) > 0 && !call.Ellipsis.IsValid() && len(arguments) >= len(parameters)-1 {
+				start := len(parameters) - 1
+				tail := slices.Clone(arguments[start:])
+				arguments = append(slices.Clone(arguments[:start]), sqlFlowValue{sequence: true, length: len(tail), elements: tail})
+			}
+			for index, parameter := range parameters {
+				if parameter == nil || parameter.Name == "_" {
+					continue
+				}
+				value := sqlFlowValue{err: fmt.Errorf("missing caller SQL argument %s", parameter.Name)}
+				if index < len(arguments) {
+					value = arguments[index]
+				}
+				if info != nil && !arity && !spread && index < len(call.Args) && (!variadic || index < len(parameters)-1) {
+					value = evaluator.sqlBound(body, call, call.Args[index], value, pkg, values)
+				}
+				if info != nil {
+					value.object = info.Defs[parameter]
+				}
+				bound[parameter.Name] = value
+			}
+			if receiver := context.callee.Recv; receiver != nil && len(receiver.List) == 1 && len(receiver.List[0].Names) == 1 {
+				if method, ok := call.Fun.(*ast.SelectorExpr); ok {
+					value := evaluate(method.X, pkg, values)
+					if info != nil {
+						value = evaluator.sqlBound(body, call, method.X, value, pkg, values)
+					}
+					name := receiver.List[0].Names[0]
+					if info != nil {
+						value.object = info.Defs[name]
+					}
+					bound[name.Name] = value
+				}
+			}
+			context.bindings = append(context.bindings, SQLInputs{values: bound})
+		}
+	}
+	// A second binding would read the continuation, including the target's own escape.
+	entered := false
+
 	var walkExpr func(ast.Node, sqlFlowState, bool)
 	walkExpr = func(node ast.Node, state sqlFlowState, standalone bool) {
 		if context != nil && context.capture == nil {
@@ -2313,34 +3466,13 @@ func sqlFlow(
 		if context != nil {
 			ast.Inspect(node, func(node ast.Node) bool {
 				if node == context.capture {
-					if context.callee == nil {
-						context.bindings = append(context.bindings, SQLInputs{values: maps.Clone(state.values)})
+					if entered {
 						return false
 					}
-					call := context.capture.(*ast.CallExpr)
-					var parameters []*ast.Ident
-					for _, field := range context.callee.Type.Params.List {
-						parameters = append(parameters, field.Names...)
-					}
-					for _, arguments := range evaluator.expressionList(call.Args, pkg, state.values) {
-						bound := make(map[string]sqlFlowValue, len(parameters)+1)
-						for index, parameter := range parameters {
-							value := sqlFlowValue{err: fmt.Errorf("missing caller SQL argument %s", parameter.Name)}
-							if index < len(arguments) {
-								value = arguments[index]
-							}
-							value.object = info.Defs[parameter]
-							bound[parameter.Name] = value
-						}
-						if receiver := context.callee.Recv; receiver != nil && len(receiver.List) == 1 && len(receiver.List[0].Names) == 1 {
-							if method, ok := call.Fun.(*ast.SelectorExpr); ok {
-								value := evaluate(method.X, pkg, state.values)
-								name := receiver.List[0].Names[0]
-								value.object = info.Defs[name]
-								bound[name.Name] = value
-							}
-						}
-						context.bindings = append(context.bindings, SQLInputs{values: bound})
+					if context.callee == nil {
+						bind(maps.Clone(state.values))
+					} else {
+						bind(state.values)
 					}
 					return false
 				}
@@ -2439,6 +3571,19 @@ func sqlFlow(
 		})
 	}
 
+	prepareStatement := func(node ast.Node, states []sqlFlowState) ([]sqlFlowState, bool) {
+		if context == nil || context.capture == nil {
+			return evaluator.prepare(node, pkg, states, true), false
+		}
+		evaluator.entry, evaluator.entries, evaluator.scope = context.capture, nil, body
+		states = evaluator.prepare(node, pkg, states, true)
+		entries := evaluator.entries
+		evaluator.entry, evaluator.entries, evaluator.scope = nil, nil, nil
+		for _, entry := range entries {
+			bind(entry.values)
+		}
+		return states, len(entries) > 0
+	}
 	var statement func(ast.Stmt, sqlFlowState) []sqlFlowState
 	var block func([]ast.Stmt, []sqlFlowState) []sqlFlowState
 	block = func(statements []ast.Stmt, states []sqlFlowState) []sqlFlowState {
@@ -2463,23 +3608,28 @@ func sqlFlow(
 	var applyStatement func(ast.Stmt, sqlFlowState) []sqlFlowState
 	statement = func(next ast.Stmt, state sqlFlowState) []sqlFlowState {
 		states := []sqlFlowState{state}
+		bound := false
 		switch next := next.(type) {
 		case *ast.AssignStmt:
 			for _, expression := range next.Rhs {
-				states = evaluator.prepare(expression, pkg, states, true)
+				var reached bool
+				states, reached = prepareStatement(expression, states)
+				bound = bound || reached
 			}
 		case *ast.ReturnStmt:
-			states = evaluator.prepare(next, pkg, states, true)
+			states, bound = prepareStatement(next, states)
 		case *ast.ExprStmt:
-			states = evaluator.prepare(next.X, pkg, states, true)
+			states, bound = prepareStatement(next.X, states)
 		case *ast.BlockStmt, *ast.IfStmt, *ast.SwitchStmt, *ast.DeclStmt, *ast.RangeStmt:
 		default:
 			states = evaluator.prepare(next, pkg, states, false)
 		}
 		var advanced []sqlFlowState
+		entered = bound
 		for _, state := range states {
 			advanced = append(advanced, applyStatement(next, state)...)
 		}
+		entered = false
 		return dedupFlowStates(advanced)
 	}
 	unsupported := func(next ast.Stmt, state sqlFlowState) []sqlFlowState {
@@ -2720,13 +3870,15 @@ func sqlFlow(
 			if next.Init != nil {
 				states = statement(next.Init, state)
 			}
-			states = evaluator.prepare(next.Cond, pkg, states, true)
+			states, bound := prepareStatement(next.Cond, states)
 			var branches []sqlFlowState
 			for _, state := range states {
 				if state.ended {
 					continue
 				}
+				entered = bound
 				walkExpr(next.Cond, state, false)
+				entered = false
 				condition := evaluate(next.Cond, pkg, state.values).truth
 				if condition >= 0 {
 					branch := sqlFlowState{values: maps.Clone(state.values)}

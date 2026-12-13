@@ -330,12 +330,12 @@ func sweepOrphans(ctx context.Context, pool Pool) (int, error) {
 // read answers no row of a retired document, so it is answered false and nothing is written, as
 // for a source gone.
 func replaceInTx(ctx context.Context, pool Pool, fromKind, fromID string, origins text.Origins) (bool, error) {
+	if fromKind == "artifact" {
+		return replaceArtifactInTx(ctx, pool, fromID, origins)
+	}
 	read, err := sourceRead(fromKind, fromID)
 	if err != nil {
 		return false, err
-	}
-	if fromKind == "artifact" {
-		read = unretiredDocumentRead
 	}
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -348,6 +348,36 @@ func replaceInTx(ctx context.Context, pool Pool, fromKind, fromID string, origin
 	if err != nil || !found {
 		return false, err
 	}
+	return replaceReadInTx(ctx, tx, fromKind, fromID, body, author, origins)
+}
+
+// Every artifact row has an owner (its issue or itself), so fail closed instead of sharing the
+// direct-message nil-owner fallback in readSourceUnderOwner.
+func replaceArtifactInTx(ctx context.Context, pool Pool, fromID string, origins text.Origins) (bool, error) {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+	owner, found, err := sourceOwner(ctx, tx, "artifact", fromID)
+	if err != nil || !found {
+		return false, err
+	}
+	if owner == nil {
+		return false, fmt.Errorf("read artifact %s under its owner: document has no owner", fromID)
+	}
+	var body string
+	var author []byte
+	if err := store.LockOwnerAndRead(ctx, tx, *owner, unretiredDocumentRead, []any{fromID}, &body, &author, new(time.Time)); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		return false, fmt.Errorf("read artifact %s under its owner: %w", fromID, err)
+	}
+	return replaceReadInTx(ctx, tx, "artifact", fromID, body, author, origins)
+}
+
+func replaceReadInTx(ctx context.Context, tx pgx.Tx, fromKind, fromID, body string, author []byte, origins text.Origins) (bool, error) {
 	writer, err := writerOf(author)
 	if err != nil {
 		return false, fmt.Errorf("read the author of %s %s: %w", fromKind, fromID, err)
@@ -614,10 +644,8 @@ type Owed struct {
 	EnqueuedAt time.Time
 }
 
-// reindexable reports whether the row names a text ReindexOwed can read and index: a comment,
-// an ask or an issue message, the three kinds sourceText reads as one source's own text.
-func (owed Owed) reindexable() bool {
-	switch ItemKind(owed.Kind) {
+func reindexableKind(kind string) bool {
+	switch ItemKind(kind) {
 	case ItemComment, ItemAsk, ItemMessage:
 		return true
 	}
@@ -800,7 +828,7 @@ func QueueSettleOwed(b *store.WriteBatch, source Owed) {
 // source that is gone has its edges deleted with its owed row, and its blocks and an ask's
 // parts are indexed with its text (planReindex).
 func ReindexOwed(ctx context.Context, pool Pool, source Owed, origins text.Origins) (bool, error) {
-	if !source.reindexable() {
+	if !reindexableKind(source.Kind) {
 		return false, fmt.Errorf("re-index %s %s: a %s row of %s names no text of its own",
 			source.Kind, source.ID, source.Kind, source.Queue.table)
 	}
@@ -968,6 +996,9 @@ func (p reindexPlan) queue(b *store.WriteBatch) {
 // takes in a later tick. One that loses its `#id` between them is left alone by the locked read,
 // which is what the write that removed it already indexed.
 func ReindexScopeSource(ctx context.Context, pool Pool, kind, id string, origins text.Origins) (bool, error) {
+	if !reindexableKind(kind) {
+		return false, fmt.Errorf("re-index %s %s against the questions of its document: a %s row names no item text of its own", kind, id, kind)
+	}
 	unlocked, _, found, err := SourceText(ctx, pool, kind, id)
 	if err != nil || !found || !HoldsQuestionCandidate(unlocked, origins) {
 		return false, err

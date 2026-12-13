@@ -394,6 +394,12 @@ type StringBuilder struct {
 	resolve     func(...string) string
 }
 
+// sqlDeclarationKey files a declaration that builds no string apart from every builder key, so only
+// a flow interpreting a call's effects reads it.
+func sqlDeclarationKey(key string) string {
+	return "\x00declaration:" + key
+}
+
 func pureStringBody(body *ast.BlockStmt) bool {
 	pure := true
 	ast.Inspect(body, func(node ast.Node) bool {
@@ -742,12 +748,15 @@ func StringBuilders(sources []Source, typed ...*types.Info) map[string]StringBui
 				}
 			}
 			fn, ok := declared.(*ast.FuncDecl)
-			if !ok || fn.Body == nil || fn.Type.Results == nil && !localSQLMethod(fn) {
+			if !ok || fn.Body == nil {
 				continue
 			}
+			// A function that returns nothing builds no string. Its declaration is kept apart from the
+			// builders, so a flow can read a call's effects from it but never call it as one.
+			void := fn.Type.Results == nil && !localSQLMethod(fn)
 			builder := StringBuilder{body: fn.Body, pkg: source.File.Name.Name, function: fn}
 			supported := pureStringBody(fn.Body)
-			if queryArgsMethod(fn, builder.pkg) || localSQLMethod(fn) {
+			if !void && (queryArgsMethod(fn, builder.pkg) || localSQLMethod(fn)) {
 				builder.mutable = fn
 				supported = true
 			}
@@ -773,9 +782,7 @@ func StringBuilders(sources []Source, typed ...*types.Info) map[string]StringBui
 				}
 			}
 			builder.unsupported = !supported
-			if len(builder.results) == 0 && builder.mutable == nil {
-				continue
-			}
+			void = void || len(builder.results) == 0 && builder.mutable == nil
 			key := builder.pkg + "." + fn.Name.Name
 			if fn.Recv != nil {
 				if len(fn.Recv.List) != 1 || len(fn.Recv.List[0].Names) != 1 {
@@ -792,6 +799,10 @@ func StringBuilders(sources []Source, typed ...*types.Info) map[string]StringBui
 				}
 				builder.receiver = receiver.Names[0].Name
 				key = builder.pkg + "." + name.Name + "." + fn.Name.Name
+			}
+			if void {
+				builder.body = nil
+				key = sqlDeclarationKey(key)
 			}
 			if _, exists := builders[key]; exists {
 				ambiguous[key] = true
