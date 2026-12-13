@@ -1155,6 +1155,7 @@ func (r *Registry) RoleClaim(ctx context.Context, role string) (RoleClaim, error
 // fromLeader is set. Both paths retain a delete marker's revision for the conditional write,
 // while the claim itself reports revision zero for an unheld role.
 func (r *Registry) roleClaimToWrite(ctx context.Context, role string, fromLeader bool) (RoleClaim, uint64, error) {
+	ctx = context.Background()
 	roles := r.roles()
 	if fromLeader {
 		leader, answered, err := bus.BoundedOn(ctx, roles, func() (bus.LeaderEntry, error) {
