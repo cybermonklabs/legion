@@ -893,6 +893,7 @@ go_test(
         "agent_activity_test.go",
         "agent_artifacts_list_test.go",
         "agent_artifacts_test.go",
+        "agent_conversation_root_test.go",
         "agent_create_recipient_test.go",
         "agent_create_v2_test.go",
         "agent_dismissed_root_race_test.go",
