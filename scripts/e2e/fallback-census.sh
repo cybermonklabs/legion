@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs INFRA-9065's c-exclusive-by-type census at a commit and judges it:
-#   fallback-census.sh --ref H --out DIR [--exclude TEST,...] [--timeout 150m] [--deadline 12000]
-#     [--step-bytes 48000]
+#   fallback-census.sh --ref H --mode pre-r6|kept-fact --out DIR [--exclude TEST,...] [--timeout 150m]
+#     [--deadline 12000] [--step-bytes 48000]
 # It lists every test of ./internal/daemon, ./internal/workflow, ./internal/admit and ./internal/api
 # of packages/daemon at H (go test -list, in a temporary worktree of H), and runs each package
 # whole with go test -count=1 in build Jobs of scripts/e2e/daemon-go-job.sh, each with its own
@@ -19,27 +19,31 @@
 # through it (internal/daemon/natsseed_test.go) fail there. The census is then not of the whole
 # package, so the RESULT line names each test left out, and DIR's excluded.tsv lists them.
 #
-# DIR receives tests/<package>.txt (the tests run), excluded.tsv, jobs/<package>-<n>/ and
-# jobs/<package>-<n>.log (each Job's output and log), results.tsv and census.tsv (what the judge
-# read), and judge.txt (its table and verdict). It prints the judge's output, then
+# DIR receives tests/<package>.txt (the tests run), excluded.tsv, migrations.txt (the migration files
+# at H, from which the judge detects whether H runs R6's kept facts, and fails where that disagrees
+# with --mode, which the caller names: pre-r6 for a head without them, kept-fact for one with them),
+# jobs/<package>-<n>/ and jobs/<package>-<n>.log (each Job's output and log), results.tsv and
+# census.tsv (what the judge read), and judge.txt (its mode, table and verdict). It prints the
+# judge's output, then
 # `RESULT c-exclusive-by-type <pass|fail|unknown> <verdict>` and `VERDICT <pass|fail|unknown>`, and
 # exits 0 only for a pass. Needs what daemon-go-job.sh needs (git with origin/main, jq, python3,
 # kubectl, gcloud, LEGION_BUILD_JOB_SETTINGS, OMP_SESSION_ID), and the go of packages/daemon/go.mod
 # to list tests.
 set -euo pipefail
-ref='' out='' timeout=150m deadline=12000 step_bytes=48000
+ref='' out='' mode='' timeout=150m deadline=12000 step_bytes=48000
 excludes=()
 refuse() { echo "fallback-census: $*" >&2; exit 2; }
 while [ "$#" -gt 0 ]; do
   [ "$#" -ge 2 ] || refuse "$1 needs a value"
   case "$1" in
-    --ref) ref=$2 ;; --out) out=$2 ;; --timeout) timeout=$2 ;; --deadline) deadline=$2 ;; --step-bytes) step_bytes=$2 ;;
+    --ref) ref=$2 ;; --out) out=$2 ;; --mode) mode=$2 ;; --timeout) timeout=$2 ;; --deadline) deadline=$2 ;; --step-bytes) step_bytes=$2 ;;
     --exclude) IFS=, read -r -a names <<< "$2"; excludes+=("${names[@]}") ;;
     *) refuse "unknown flag: $1" ;;
   esac
   shift 2
 done
 [ -n "$ref" ] && [ -n "$out" ] || refuse '--ref and --out are required'
+case "$mode" in pre-r6|kept-fact) ;; *) refuse '--mode must be pre-r6 or kept-fact' ;; esac
 [[ $step_bytes =~ ^[1-9][0-9]*$ ]] && [ "$step_bytes" -le 100000 ] || refuse '--step-bytes must be a whole number up to 100000'
 for name in "${excludes[@]}"; do [[ $name =~ ^Test[A-Za-z0-9_]*$ ]] || refuse "--exclude takes test names: $name"; done
 here=$(cd "$(dirname "$0")" && pwd)
@@ -158,7 +162,10 @@ for i in "${!parts[@]}"; do
   done
 done
 
-bash "$here/fallback-census-judge.sh" --results "$out/results.tsv" < "$out/census.tsv" > "$out/judge.txt" || true
+git -C "$root" ls-tree --name-only "$ref" packages/daemon/internal/store/migrations/ | awk -F / '{ print $NF }' > "$out/migrations.txt"
+[ -s "$out/migrations.txt" ] || unknown "read no migration file at $ref"
+bash "$here/fallback-census-judge.sh" --mode "$mode" --migrations "$out/migrations.txt" --results "$out/results.tsv" \
+  < "$out/census.tsv" > "$out/judge.txt" || true
 cat "$out/judge.txt"
 verdict=$(tail -n 1 "$out/judge.txt")
 case "$verdict" in
