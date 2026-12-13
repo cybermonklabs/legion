@@ -501,6 +501,7 @@ route_body() {
       "POST /api/v1/projects/{key}/artifacts/{slug}/versions")
       jq -cn --argjson a "$a" '{summary: "Named by the walk."} + $a'
       ;;
+    "POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert") jq -cn --argjson a "$a" '{prevented_by: []} + $a' ;;
     "PUT /api/v1/me/documents/{id}/read") printf '{"version": 1}' ;;
     *) return 1 ;;
   esac
@@ -922,7 +923,8 @@ The layout holds.
 :::
 '
   request person POST "/api/v1/issues/$key/results" "$(jq -cn --arg r "$image_ref" \
-    '{check: "k1", verdict: "pass", commit: "0123456789abcdef0123456789abcdef01234567", screenshots: [$r]}')"
+    '{check: "k1", verdict: "pass", commit: "0123456789abcdef0123456789abcdef01234567", screenshots: [$r],
+      negative_control: "Draw the layout broken again and the check fails."}')"
   want_status 201 "$row" "record a result whose screenshot is the image"
   result="$(jq -er '.result.id' "$work/body")" || fail "$row" "record a result whose screenshot is the image" "$(body)"
   pass "$row" "recorded the result $result"
