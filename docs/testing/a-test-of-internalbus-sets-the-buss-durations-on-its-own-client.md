@@ -15,12 +15,16 @@ It witnesses every required grace timer at the fake's current time plus `ConnLoc
 A stored-publish row that drives its acknowledgement deadline before its read grace uses separate fakes for those clocks.
 A test that releases a held read and needs its answer keeps the clock held until the read answers.
 
-`WithClock` also runs `firstStreamSubjectsRead`, the initial two-second subjects read of a client that owns no stream.
-This covers the foreground constructor and the background hook (`readDeployedSubjectsUntilRead`), whose context still cancels the read.
-`clock.WithShownTimeout` gives a custom clock's context an SDK-visible deadline, preventing nats.go's real `MaxWait` fallback.
-An omitted or explicit `clock.Real()` keeps the native path without an extra timer.
-`WithRequestWait` does not change this initial bound.
-Later periodic, direct and judgement reads keep their existing bounds.
+`WithClock` also runs `firstStreamSubjectsRead`, the initial two-second subjects read of a client that owns no stream, and the later judgement request made by `startRereadLocked`.
+Both use `readDeployedSubjectsOnClock`; constructor reads include the foreground constructor and the background hook (`readDeployedSubjectsUntilRead`), whose context still cancels the read.
+The judgement's request timeout is `subjectsRereadWait()`, armed only after the worker's `conn.Status()` connection-lock wait returns.
+Its join-age timestamp stays before goroutine launch and that lock wait; the request timeout and start, end and gap timestamps use the same captured client clock.
+The shared judgement read keeps its allocated sequence and is independent of its callers' cancellation.
+`clock.WithShownTimeout` gives a custom clock's context an SDK-visible deadline through `requestsUnder`, preventing nats.go's real `MaxWait` fallback without a conflicting per-call `MaxWait`.
+The child is canceled when the read returns.
+An omitted or explicit `clock.Real()` keeps the native path without an extra context or timer.
+`WithRequestWait` changes the judgement's request timeout and publish join-age threshold, not the independent initial two-second bound.
+Periodic and direct reads keep their existing clocks and bounds.
 
 `WithClock` also runs the fresh session-consumer create's remaining reservation budget.
 `newFreshSessions` takes that client clock once for both `consumernames.Config.Now` and `CreateTimeout`, using `clock.WithShownTimeout` for a non-real clock.
@@ -33,9 +37,16 @@ An unset or explicit `clock.Real()` keeps `time.Now` and native `context.WithTim
 `TestAPublishJudgesItsTransportOnAFreshReadOfTheSubjects` gives its client a stationary `movedAtTheGiveUp(t, clocktest.New(time.Now()))` through `WithClock` before construction.
 It still requires the constructor's snapshot before publishing.
 `TestASubjectsReadThatStartsAfterTheKeptOneReplacesIt` and `TestAnEnsureKeepsItsSubjectsOverAReadAnsweredBeforeItsUpdate` each supply their own stationary clock in the same way.
-Their initial reads use `readInitialDeployedSubjects`, without another readiness wait or clock movement.
+Their initial reads use `readDeployedSubjectsOnClock`, without another readiness wait or clock movement.
 `freshSubjectsClient` applies `answered` defaults before caller options, with no default client clock.
 `TestAPublishsTransportDoesNotWaitOnAnUnansweredSubjectsRead` keeps its omitted request wait, real client clock and `firstStreamSubjectsRead` bound.
+
+`TestASubjectsReadBegunUnderTheConnectionLockLandsForThePublishThatJoinsIt` supplies its own stationary client clock before construction through `freshSubjectsClientVia`, without `answered` or a request-wait override.
+`ConnectLettingRetries` guards custom-clock construction without moving that clock; this row also gives its client `WithConnectTimeout(UntilGiveUp(t))` and `WithWriteDeadline(UntilGiveUp(t))` before construction.
+Before moving join age through the unchanged two-second threshold, the row follows the initiating judgement's goroutine descendants until one waits for nats.go's connection lock.
+This witnesses either the worker's `Status` wait or the downstream request's lock wait, so it does not require the ordering it tests.
+The joining caller uses `clock.WithShownTimeout` on the same fake for its existing `publishBound`, and the fake stays held while the lock is released and the joined read answers.
+The correctly ordered request gets its full request budget after the lock wait.
 
 `WithClock` also runs the 250 ms gap between judgements' rereads of the deployed stream's subjects (`streamSubjectsRereadGap`).
 The reread's start and end timestamps and both transport-age checks use that same clock.

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
@@ -35,7 +36,7 @@ func freshSubjectsClient(t *testing.T, options ...ConnectOption) (*Client, nats.
 // instead, uri itself or a relay to it, with options in place of answered: a row whose read of the
 // subjects is to go unanswered passes no request wait (WithRequestWait), so the read keeps the
 // bus's own bound (subjectsRereadWait, firstStreamSubjectsRead for a client that set no request
-// wait).
+// wait). A custom client clock stays held while ConnectLettingRetries guards construction.
 func freshSubjectsClientVia(t *testing.T, uri, dial string, options ...ConnectOption) (*Client, nats.JetStreamContext) {
 	t.Helper()
 	js := rawJetStream(t, uri)
@@ -45,7 +46,7 @@ func freshSubjectsClientVia(t *testing.T, uri, dial string, options ...ConnectOp
 	if _, err := js.AddStream(&current); err != nil {
 		t.Fatalf("create the stream: %v", err)
 	}
-	client, err := Connect([]string{dial}, append([]ConnectOption{WithStreamSubjectsRefresh(time.Hour)}, options...)...)
+	client, err := ConnectLettingRetries(t, Connect, []string{dial}, append([]ConnectOption{WithStreamSubjectsRefresh(time.Hour)}, options...)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -536,8 +537,7 @@ func TestAPublishsTransportDoesNotWaitOnAnUnansweredSubjectsRead(t *testing.T) {
 // starts, so it lands once the lock is let go, and a publish's transport that joined it takes
 // JetStream on what it read (startRereadLocked, rereadForTransport).
 func TestASubjectsReadBegunUnderTheConnectionLockLandsForThePublishThatJoinsIt(t *testing.T) {
-	// Not parallel: the read the publishes join must be answered within firstStreamSubjectsRead
-	// (2 s) on the wall clock once the row lets nats.go's connection lock go.
+	t.Parallel()
 	const (
 		topic      = newerTopic
 		uncaptured = "notifications.nostream.held"
@@ -548,7 +548,8 @@ func TestASubjectsReadBegunUnderTheConnectionLockLandsForThePublishThatJoinsIt(t
 	}
 	uri := testnats.URL(t)
 	hold := testnats.StartHandshakeHold(t, uri)
-	client, js := freshSubjectsClientVia(t, uri, hold.URL())
+	fake := movedAtTheGiveUp(t, clocktest.New(time.Time{}))
+	client, js := freshSubjectsClientVia(t, uri, hold.URL(), WithClock(fake), WithConnectTimeout(UntilGiveUp(t)), WithWriteDeadline(UntilGiveUp(t)))
 	reads := streamInfoReads(t, client, uri)
 	addNewerSubject(t, js)
 	atConnect := client.deployedSubjects.Load()
@@ -580,19 +581,52 @@ func TestASubjectsReadBegunUnderTheConnectionLockLandsForThePublishThatJoinsIt(t
 	}
 	ctx := testwait.Context(t)
 	judged := make(chan bool, 1)
-	go func() { judged <- client.AskDeployedSubjects().Uncaptured(ctx, uncaptured) }()
+	ids := make(chan uint64, 1)
+	go func() {
+		ids <- goroutinetest.ID()
+		judged <- client.AskDeployedSubjects().Uncaptured(ctx, uncaptured)
+	}()
+	judging := testwait.Receive(t, "the judgement to start", ids)
 	held := testwait.Until(t, "the judgement's read of the stream's subjects to start", func() (reread, bool) {
 		read := inFlight()
 		return read, read.reading != nil
 	})
-	testwait.Until(t, "the read to outlast firstStreamSubjectsRead, past which a publish's transport joins it", func() (time.Duration, bool) {
-		age := time.Since(held.started)
-		return age, age >= firstStreamSubjectsRead
+	testwait.Until(t, "the judgement's worker or its request to wait for nats.go's connection lock", func() (string, bool) {
+		traces := goroutinetest.Traces()
+		family := map[uint64]bool{judging: true}
+		last := "no trace of the judgement's worker"
+		for grew := true; grew; {
+			grew = false
+			for _, trace := range traces {
+				var id, parent uint64
+				var function string
+				_, creator, found := strings.Cut(trace, "\ncreated by ")
+				if !found {
+					continue
+				}
+				if _, err := fmt.Sscanf(trace, "goroutine %d [", &id); err != nil {
+					continue
+				}
+				if _, err := fmt.Sscanf(creator, "%s in goroutine %d\n", &function, &parent); err != nil {
+					continue
+				}
+				if family[id] || !family[parent] {
+					continue
+				}
+				family[id], grew = true, true
+				last = trace
+				if _, waiting := waitsForConnLock(traces, id); waiting {
+					return trace, true
+				}
+			}
+		}
+		return last, false
 	})
+	fake.Set(held.started.Add(firstStreamSubjectsRead))
 	ending, end := context.WithCancel(ctx)
 	defer end()
 	ended := parkedInJoin(t, "the transport of the publish whose context ends", func() bool { return client.PublishTakesJetStream(ending, topic) })
-	bounded, cancel := context.WithTimeout(ctx, publishBound)
+	bounded, cancel := clock.WithShownTimeout(fake, ctx, publishBound)
 	defer cancel()
 	joined := parkedInJoin(t, "the transport of the publish that waits", func() bool { return client.PublishTakesJetStream(bounded, topic) })
 

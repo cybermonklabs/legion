@@ -3,6 +3,7 @@ body: |-
   Bus connection-state and payload-limit reads use their client's `WithClock` for the connection-lock grace.
   Judgements of deployed stream subjects also use that clock for the reread gap and its timestamps.
   Defaults remain 100 ms and 250 ms on the real clock.
+  Initial subjects reads and later judgement requests use the same client clock, with the judgement's request budget beginning after its connection-lock wait.
   Fresh session-consumer creates use the same client clock for reservation age and the create context's remaining budget, while preserving parent cancellation and a reported deadline.
   An omitted create-context factory keeps the native real-clock behavior and existing reservation lifetime.
   Tests can set `WithDrainTimeout` on a client's first and replacement connections, or on `Dial`'s connection, without changing the bus's outer drain deadline.

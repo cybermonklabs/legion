@@ -530,8 +530,9 @@ func WithStartClock(c clock.Clock) ConnectOption {
 // the re-read of a connection a send waits for (reconnectRecheck); the ConnLockWait grace for a
 // connection-state read whose context ends (readWithin); the gap between judgements' rereads of
 // the deployed subjects and their timestamps and transport-age checks; the initial two-second read
-// of those subjects by a client that owns no stream (readInitialDeployedSubjects); Drain's deadline
-// and its deliveries' share of it; the period of each connection's life check (lifeCheckEvery);
+// of those subjects by a client that owns no stream and each judgement's request after its
+// connection-lock wait (readDeployedSubjectsOnClock); Drain's deadline and its deliveries' share
+// of it; the period of each connection's life check (lifeCheckEvery);
 // renewal of a service credential's token by its keeper (natscred.WithClock); and, with
 // WithConnectInBackground, the second between two reads of the first connection's refusals of the
 // credential (reportRefusalsUntilConnected), in the constructor's client and in Dial. The wait
@@ -1425,7 +1426,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		c.AddReconnectHook(c.ensureStreamOn)
 		c.startKeeper(stream, opts.keptBuckets, opts.keepInterval)
 	} else {
-		readable = c.readInitialDeployedSubjects(context.Background(), nc)
+		readable = c.readDeployedSubjectsOnClock(context.Background(), nc, c.ownClock(), firstStreamSubjectsRead, c.subjectsReadSeq.Add(1))
 	}
 	if readable {
 		go c.followDeployedSubjects(opts.streamSubjectsRefresh)
@@ -1520,8 +1521,8 @@ const streamSubjectsRefresh = 60 * time.Second
 // read in a hook of its first connection, and its publishes do not wait for it.
 // For a client that set no request wait (WithRequestWait), it also supplies the judgement's request
 // timeout after the connection-lock wait and the publish join-age threshold (subjectsRereadWait).
-// The initial read uses a custom WithClock through readInitialDeployedSubjects. An omitted or real
-// clock keeps nats.go's native wait. WithRequestWait does not change this initial bound.
+// Initial and judgement reads use a custom WithClock through readDeployedSubjectsOnClock.
+// An omitted or real clock keeps nats.go's native wait. WithRequestWait does not change the initial bound.
 const firstStreamSubjectsRead = 2 * time.Second
 
 // streamSubjectsRead bounds each read of the deployed stream's subjects followDeployedSubjects
@@ -1633,18 +1634,17 @@ func (c *Client) untilStopped() (context.Context, context.CancelFunc) {
 	return ctx, cancel
 }
 
-// readInitialDeployedSubjects reads the initial subjects for a client that owns no stream.
-// A custom WithClock bounds it by firstStreamSubjectsRead through a deadline nats.go can read,
-// so the SDK adds no real MaxWait timer. The real-clock path keeps the native bound alone.
-// The caller's context still ends the read when a background connection run ends.
-func (c *Client) readInitialDeployedSubjects(ctx context.Context, conn *nats.Conn) bool {
-	clk := c.ownClock()
+// readDeployedSubjectsOnClock bounds an initial or judgement read numbered started by timeout on clk.
+// A shown deadline prevents nats.go from adding a real MaxWait timer to a custom clock.
+// The real-clock path keeps the native bound alone. ctx still ends a background constructor read;
+// a shared judgement read uses context.Background so its callers' cancellation cannot end it.
+func (c *Client) readDeployedSubjectsOnClock(ctx context.Context, conn *nats.Conn, clk clock.Clock, timeout time.Duration, started uint64) bool {
 	if clk == clock.Real() {
-		return c.readDeployedSubjects(ctx, conn, firstStreamSubjectsRead)
+		return c.readDeployedSubjectsAs(ctx, conn, timeout, started)
 	}
-	ctx, cancel := clock.WithShownTimeout(clk, ctx, firstStreamSubjectsRead)
+	ctx, cancel := clock.WithShownTimeout(clk, ctx, timeout)
 	defer cancel()
-	return c.readDeployedSubjects(ctx, conn, firstStreamSubjectsRead)
+	return c.readDeployedSubjectsAs(ctx, conn, timeout, started)
 }
 
 // readDeployedSubjects reads the deployed stream's subjects on conn within timeout and within ctx,
@@ -1719,7 +1719,7 @@ func (c *Client) keepSubjects(started uint64, subjects []string) {
 // decides by what it holds, as at connect, and followDeployedSubjects reads again.
 func (c *Client) readDeployedSubjectsUntilRead(ctx context.Context, conn *nats.Conn) error {
 	if c.deployedSubjects.Load() == nil && !c.subjectsRefused.Load() {
-		c.readInitialDeployedSubjects(ctx, conn)
+		c.readDeployedSubjectsOnClock(ctx, conn, c.ownClock(), firstStreamSubjectsRead, c.subjectsReadSeq.Add(1))
 	}
 	return nil
 }
@@ -3544,6 +3544,8 @@ func (c *Client) subjectsReadSince(ctx context.Context, asked uint64) *subjectsR
 // A publish's transport uses that time to decide whether to join it (rereadForTransport).
 // nats.go starts its request timer before the request waits for the connection lock.
 // The subjectsRereadWait request timeout excludes the preceding connection-lock wait.
+// A custom client clock runs that timeout on the same clock as the start and end timestamps;
+// an omitted or real clock keeps nats.go's native request bound.
 // An unanswered reconnect handshake can hold the lock. The status read waits out only a hold already
 // in progress. It does not wait for a successful connection: a failed reconnect attempt leaves
 // conn reconnecting, so the request can still fail. A reconnect after the status read can also
@@ -3556,7 +3558,7 @@ func (c *Client) startRereadLocked(conn *nats.Conn) (chan struct{}, uint64) {
 	c.subjectsRereading, c.subjectsRereadSeq, c.subjectsRereadStarted = reading, seq, clk.Now()
 	go func() {
 		conn.Status()
-		c.readDeployedSubjectsAs(context.Background(), conn, c.subjectsRereadWait(), seq)
+		c.readDeployedSubjectsOnClock(context.Background(), conn, clk, c.subjectsRereadWait(), seq)
 		c.subjectsRereadMu.Lock()
 		c.subjectsRereading = nil
 		c.subjectsRereadAt = clk.Now()
