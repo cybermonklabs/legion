@@ -2,6 +2,7 @@ package writerhold
 
 import (
 	"context"
+	"fmt"
 	"slices"
 
 	"github.com/nats-io/nats.go"
@@ -41,7 +42,9 @@ type ArchiveState struct {
 // restore answered (Restored), whose last sequence must be the archive's, and the verification of
 // the stream's records against the archive (Verify). Replaced is never more than Writes. A write
 // whose answer was lost counts when the command read its own record or revision back: the command
-// states it here, and the postcheck does not guess.
+// states it here, and the postcheck does not guess. A kept destination of a declared consumer
+// source also stores the source's copies: the postcheck counts those itself (copies), from the
+// drain proof's baseline that step 1's reading carries, and no command states them.
 //
 // A restored stream takes no write: its records are verified one for one against its archive, and
 // a write after the restore is a record the archive lacks. Verify is the verifier the command began
@@ -56,6 +59,9 @@ type Change struct {
 	Archive  ArchiveState
 	Restored ArchiveState
 	Verify   func(context.Context) (streamset.Info, error)
+	// copies is the postcheck's own count of the verified source copies a kept destination
+	// stores after step 1 (countSourceCopies), which compare adds to Writes.
+	copies uint64
 }
 
 // Postcheck is the postcheck of a held command, per stream incarnation and per operation, on nc,
@@ -65,9 +71,9 @@ type Change struct {
 // (heldStreamNames), and compares each with step1, the readings taken before the command's change
 // (a held command's own, RunHeld's), through changes, the command's account of each stream it
 // changed (a stream changes does not name was kept with no write):
-//   - a kept stream keeps its `created`, its `last_seq` is step 1's plus the command's writes,
-//     and when the command wrote to it, its message count is step 1's plus those writes less the
-//     ones that replaced a key (Replaced);
+//   - a kept stream keeps its `created`, its `last_seq` is step 1's plus the command's writes
+//     and independently verified source copies; when either is positive, its message count is
+//     step 1's plus those writes and copies less the writes that replaced a key (Replaced);
 //   - a recreated stream has a `created` other than step 1's, and its `last_seq` is exactly the
 //     command's writes;
 //   - a restored stream's `created` is not compared, since no version keeps it the same way:
@@ -84,9 +90,14 @@ type Change struct {
 // Each present stream passes serverWriters again, with only the declared mailbox republish and
 // consumer source admitted, and then the writer census runs again over the account, read again
 // while its answer is not whole (wholeCensusIn). Both routes must still pass their disjointness
-// checks. Sequence and count accounting makes no allowance for an unaccounted source copy. Any other
-// difference stops the command naming the stream. The readings, in protectedStreamNames' order
-// and then in step 1's order for the streams outside it, are returned.
+// checks. A kept destination whose step-1 reading carries the drain proof's baseline
+// (readBeforeChange) must still name the baseline's epoch, and its origin, read once with the
+// source's admission, must still be the baseline's incarnation; only then, and only when its
+// `last_seq` exceeds step 1's plus the command's writes, does the postcheck read its records
+// above step 1's and count the verified source copies (countSourceCopies). A reading with no
+// baseline, the preflight's, gives no copy an account. Any other difference stops the command
+// naming the stream. The readings, in protectedStreamNames' order and then in step 1's order
+// for the streams outside it, are returned.
 func Postcheck(ctx context.Context, nc *nats.Conn, step1 []StreamReading, changes map[string]Change) ([]StreamReading, error) {
 	recorded := make(map[string]StreamReading, len(step1))
 	names := protectedStreamNames(ctx)
@@ -152,10 +163,33 @@ func Postcheck(ctx context.Context, nc *nats.Conn, step1 []StreamReading, change
 			}
 			return nil, refusef(StepPostcheck, "%s is absent after the command, which states it %s it with %d writes", name, change.Kind, change.Writes)
 		}
-		if err := serverWriters(ctx, nc, StepPostcheck, info); err != nil {
+		var baseline *sourceBaseline
+		var row streamset.Stream
+		if change.Kind == ChangeKept && was.source != nil {
+			baseline = was.source
+			row, _ = streamset.Find(streamDeclarations(ctx), name)
+			if row.Source == nil {
+				return nil, refusef(StepPostcheck, "%s carries the drain proof's baseline, and its row declares no consumer source", name)
+			}
+			epoch, findings := row.Source.JudgeSources(info.ConfigSources)
+			if epoch != baseline.epoch {
+				return nil, refusef(StepPostcheck, "%s's source from %s: the source's epoch is %d, and the drain proof before the change proved epoch %d",
+					name, row.Source.Origin, epoch, baseline.epoch)
+			}
+			if len(findings) != 0 {
+				return nil, refusef(StepPostcheck, "%s's source from %s no longer has the declared route of the drain proof's epoch %d", name, row.Source.Origin, baseline.epoch)
+			}
+		}
+		if err := serverWriters(ctx, nc, StepPostcheck, info, baseline); err != nil {
 			return nil, err
 		}
 		now := readingOf(info)
+		if baseline != nil && now.Created.Equal(was.Created) && now.LastSeq > was.LastSeq+change.Writes {
+			var err error
+			if change.copies, err = countSourceCopies(ctx, nc, row, baseline, now.LastSeq); err != nil {
+				return nil, err
+			}
+		}
 		if err := compare(name, was, now, change); err != nil {
 			return nil, err
 		}
@@ -168,7 +202,8 @@ func Postcheck(ctx context.Context, nc *nats.Conn, step1 []StreamReading, change
 	return readings, nil
 }
 
-// compare checks the command's sequence/write account. A restored stream's created is not
+// compare checks the command's sequence/write account, with the postcheck's own count of a kept
+// source destination's verified copies (Change.copies). A restored stream's created is not
 // compared with step 1: V2 restore sets a new one and V1 restore keeps the archive's. Its now is
 // its verification's closing reading; both that reading and the restore answer must keep the
 // archive's last sequence. Verification compares the records themselves.
@@ -181,12 +216,17 @@ func compare(name string, was, now StreamReading, change Change) error {
 		if !now.Created.Equal(was.Created) {
 			return refusef(StepPostcheck, "%s's created moved from %s to %s, and the command states it neither recreated nor restored it", name, was.Created, now.Created)
 		}
-		if now.LastSeq != was.LastSeq+change.Writes {
-			return refusef(StepPostcheck, "%s's last_seq is %d, and step 1's %d plus the command's %d writes is %d", name, now.LastSeq, was.LastSeq, change.Writes, was.LastSeq+change.Writes)
+		writes := change.Writes + change.copies
+		copies := ""
+		if change.copies > 0 && (now.LastSeq != was.LastSeq+writes || now.Messages != was.Messages+writes-change.Replaced) {
+			copies = fmt.Sprintf(" plus the postcheck's %d verified source copies", change.copies)
 		}
-		if change.Writes > 0 && now.Messages != was.Messages+change.Writes-change.Replaced {
-			return refusef(StepPostcheck, "%s holds %d messages, and step 1's %d plus the command's %d writes less its %d replaced keys is %d",
-				name, now.Messages, was.Messages, change.Writes, change.Replaced, was.Messages+change.Writes-change.Replaced)
+		if now.LastSeq != was.LastSeq+writes {
+			return refusef(StepPostcheck, "%s's last_seq is %d, and step 1's %d plus the command's %d writes%s is %d", name, now.LastSeq, was.LastSeq, change.Writes, copies, was.LastSeq+writes)
+		}
+		if writes > 0 && now.Messages != was.Messages+writes-change.Replaced {
+			return refusef(StepPostcheck, "%s holds %d messages, and step 1's %d plus the command's %d writes%s less its %d replaced keys is %d",
+				name, now.Messages, was.Messages, change.Writes, copies, change.Replaced, was.Messages+writes-change.Replaced)
 		}
 	case ChangeRecreated:
 		if !was.Absent && now.Created.Equal(was.Created) {

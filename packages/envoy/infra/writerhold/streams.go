@@ -60,6 +60,8 @@ type StreamReading struct {
 	Created  time.Time `json:"created"`
 	LastSeq  uint64    `json:"last_seq"`
 	Messages uint64    `json:"messages"`
+	// source is the held command's bound drain proof, absent from preflight and JSON readings.
+	source *sourceBaseline
 }
 
 // ReadProtectedStreams is the preflight's stream reads (step 1), on nc, the operator's
@@ -129,7 +131,7 @@ func readStreams(ctx context.Context, nc *nats.Conn, names, expectedAbsent []str
 			readings = append(readings, StreamReading{Name: name, Absent: true})
 			continue
 		}
-		if err := serverWriters(ctx, nc, StepPreflight, info); err != nil {
+		if err := serverWriters(ctx, nc, StepPreflight, info, nil); err != nil {
 			return nil, err
 		}
 		readings = append(readings, readingOf(info))
@@ -157,8 +159,9 @@ var classifyServerWrites = streamset.ServerWrites
 // transforms its subjects, allows message schedules or stores subject delete markers. The
 // preflight and the postcheck run it. A seal and an enabled message TTL without a declaration are
 // refused too. Only the exactly declared mailbox republish and consumer source are left out;
-// sourceAdmission reads the origin and its epoch consumer without changing either.
-func serverWriters(ctx context.Context, nc *nats.Conn, step string, info streamset.Info) error {
+// sourceAdmission reads the origin and its epoch consumer without changing either. baseline is
+// a kept destination's drain proof, nil otherwise; admission's origin read also checks its identity.
+func serverWriters(ctx context.Context, nc *nats.Conn, step string, info streamset.Info, baseline *sourceBaseline) error {
 	if err := mailboxSettings(ctx, step, info); err != nil {
 		return err
 	}
@@ -174,7 +177,7 @@ func serverWriters(ctx context.Context, nc *nats.Conn, step string, info streams
 		writes = slices.DeleteFunc(writes, func(write streamset.ServerWrite) bool { return write.Setting == streamset.SettingRePublish })
 	}
 	if declared.Source != nil && len(info.Config.Sources) > 0 {
-		admitted, err := sourceAdmission(ctx, nc, step, declared, info)
+		admitted, err := sourceAdmission(ctx, nc, step, declared, info, baseline)
 		if err != nil {
 			return err
 		}

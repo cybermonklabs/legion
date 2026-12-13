@@ -272,7 +272,7 @@ Every other stream keeps its existing repair and refusal rules.
 
 An operator's mailbox write can emit a live frame during a hold.
 Disjointness prevents that frame becoming a second stored write; it does not promise silence on the live subjects.
-Kept streams gain no expiry tolerance or new scan: their identity, sequence and written-message accounting stays exact.
+Kept streams gain no expiry tolerance: their identity, sequence and written-message accounting stays exact, and only a declared consumer source's verified copies (below) add to a kept destination's writes.
 Restored streams keep the existing archive verifier and its terminal failure rules.
 
 `TestMailboxRepublishHoldContract` runs in `writerhold_test` linked to nats-server 2.15.3 and in `run_2151_race.sh` linked to 2.15.1.
@@ -308,12 +308,32 @@ A lag reading or a last copied sequence alone cannot conceal a missing earlier c
 Closing reads require the origin's identity and state, and the destination's leader, incarnation, state and source epoch, to stay unchanged.
 An unproved boundary stops the command before its callback, and an unreadable answer stops it UNKNOWN.
 The proof changes no consumer or stream.
+Its baseline is the epoch, the origin's `envoy_stream_id`, creation time and last sequence, and its own reading of the destination.
+`readBeforeChange` then requires step 1's reading of the destination to hold the proof's creation time, `last_seq` and message count; any other is an unproved boundary before the callback, since a copy may have landed between the two readings.
+That step-1 reading carries the baseline to the postcheck.
+The preflight's reading carries none, and from it the postcheck counts no copy.
 
 `TestMailboxRepublishHoldContract` exercises the same path with `testnats.SourceRows`, a stamped test origin and fixture-only read permissions.
 No production row or grant declares this source here.
-A production row needs the origin's identity and the operator's reads: both streams' info, the origin's consumer list and epoch consumer info, and `STREAM.MSG.GET` on both streams for the drain proof.
+A production row needs the origin's identity and the operator's reads: both streams' info, the origin's consumer list and epoch consumer info, and `STREAM.MSG.GET` on both streams for the drain proof and the postcheck's copy count.
 The prepare phase also needs the complete stream inventory and source admission reads.
-The existing postcheck keeps exact sequence and count accounting: a source copy stored during the change is still an unaccounted write unless the command accounts for it.
+
+The postcheck of a kept destination whose step-1 reading carries a baseline first requires its source to still name the baseline's epoch.
+The origin's `STREAM.INFO`, which the source's admission reads, must still show the baseline's `envoy_stream_id` and creation time; that one reading serves both checks.
+Another epoch, another origin incarnation or a destination with no source is refused, whether or not a new record arrived.
+Only when the destination's `last_seq` exceeds step 1's plus the command's writes does the postcheck read each destination record above step 1's `last_seq` through its own reading's, with `STREAM.MSG.GET` and `next_by_subj`, which the stream's leader answers; otherwise it sends no further request.
+A record with no `Nats-Stream-Source` is no copy: only the command's own account can explain it.
+A record with one counts once, by its own destination sequence, even when another copy names the same origin sequence.
+Its header must name the declared origin with the baseline epoch's consumer, a positive origin sequence, the exact filters and transforms, an original subject that the first declared transform taking it maps to the record's subject, and the baseline origin's identity.
+The origin must still store a record at that sequence on that subject, with the copy's payload and other headers.
+Any other record that carries the header is refused.
+The kept checks become `last_seq` equal to step 1's plus the command's writes plus the verified copies, and, when either is positive, the message count step 1's plus both less the replaced keys.
+No count comes from the sequence difference, lag or the source's last copied sequence, and no other tolerance is added.
+
+This rule proves that the server stored each counted copy on the declared route at the proved epoch from the proved origin incarnation, and counts it.
+It compares a copy with the origin record only because that same incarnation still stores it.
+For a copy of an earlier origin incarnation it would prove no byte equality, so such a copy is not counted.
+This adds no epoch-transition, origin-restore, restored-destination mutation or loss-mark replacement account, and no prior-epoch completion proof; those routes get no exception to the existing refusal rules.
 
 ### Every exit after an intent writes its stop
 

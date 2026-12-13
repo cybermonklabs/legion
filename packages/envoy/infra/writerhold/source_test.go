@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
@@ -106,7 +107,7 @@ func sourceHoldExact(t *testing.T) {
 	held := h.hub.operator(t, natsgrant.OperatorPhaseHeld)
 	_, err = TakeCensus(h.ctx, held, presentStreams(before), nil)
 	require.NoError(t, err, "the census refused the declared source")
-	_, err = readBeforeChange(h.ctx, held, protectedStreamNames(h.ctx), nil)
+	before, err = readBeforeChange(h.ctx, held, protectedStreamNames(h.ctx), nil)
 	require.NoError(t, err, "the leader did not prove the filtered boundary drained")
 	_, err = Postcheck(h.ctx, held, before, nil)
 	require.NoError(t, err, "the postcheck refused the declared source")
@@ -361,19 +362,175 @@ func sourceHoldDrainFailure(t *testing.T, fault string) {
 	requireRefusal(t, err, StepPreflight, testnats.SourceDestination, want)
 }
 
-// sourceHoldUnaccountedCopy: a record put to the origin during a held change, which the command
-// states as its one write to the origin, is copied into the destination, and the postcheck, whose
-// accounting has no allowance for a source's copy, refuses the destination's moved last_seq.
-func sourceHoldUnaccountedCopy(t *testing.T) {
+// sourceHoldCopies makes a head write and a sync write during the held change. With the drain
+// baseline, both physical copies are counted; the preflight's reading alone authorizes neither.
+func sourceHoldCopies(t *testing.T, baseline bool) {
 	h := newSourceHold(t)
-	before, err := readBeforeChange(h.ctx, h.admin, protectedStreamNames(h.ctx), nil)
+	prepare := h.hub.operator(t, natsgrant.OperatorPhasePrepare)
+	before, err := ReadProtectedStreams(h.ctx, prepare, nil)
 	require.NoError(t, err)
-	_, err = h.js.Publish("$KV."+testnats.SourceOriginBucket+".h.during.change", []byte("unaccounted copy"))
-	require.NoError(t, err)
-	testwait.Eventually(t, "the source copy made during the held change to land", func() bool {
+	held := h.hub.operator(t, natsgrant.OperatorPhaseHeld)
+	if baseline {
+		before, err = readBeforeChange(h.ctx, held, protectedStreamNames(h.ctx), nil)
+		require.NoError(t, err)
+	}
+	h.writeDuringChange(t)
+	_, err = Postcheck(h.ctx, held, before, sourceHoldWrites())
+	if baseline {
+		require.NoError(t, err, "the postcheck did not account for the head and sync copies")
+	} else {
+		requireRefusal(t, err, StepPostcheck, testnats.SourceDestination, "last_seq", "command's 0 writes")
+	}
+}
+
+// writeDuringChange makes two origin writes after step 1, each with a header the copy must keep,
+// and waits for both copies: a new head key and the fixture's sync key again. No later write
+// replaces either new origin record, so the postcheck can still read the record each copy names.
+func (h *sourceHold) writeDuringChange(t *testing.T) {
+	t.Helper()
+	for _, key := range []string{"h.during.change", "h.sync"} {
+		message := nats.NewMsg("$KV." + testnats.SourceOriginBucket + "." + key)
+		message.Header.Set("Test-Copied-Header", key)
+		message.Data = []byte("held change: " + key)
+		_, err := h.js.PublishMsg(message)
+		require.NoError(t, err)
+	}
+	testwait.Eventually(t, "the held change's head and sync copies to land", func() bool {
 		info, err := h.js.StreamInfo(testnats.SourceDestination)
-		return err == nil && info.State.Msgs == 3
+		return err == nil && info.State.LastSeq == 4 && info.State.Msgs == 4
 	})
-	_, err = Postcheck(h.ctx, h.admin, before, map[string]Change{testnats.SourceOrigin: {Kind: ChangeKept, Writes: 1}})
-	requireRefusal(t, err, StepPostcheck, testnats.SourceDestination, "last_seq", "command's 0 writes")
+}
+
+// sourceHoldWrites is the command's independent account of writeDuringChange: two writes to the
+// origin, one replacing the existing sync key, and no claimed destination write.
+func sourceHoldWrites() map[string]Change {
+	return map[string]Change{testnats.SourceOrigin: {Kind: ChangeKept, Writes: 2, Replaced: 1}}
+}
+
+// sourceHoldCopyFailure edits only a destination record's real STREAM.MSG.GET answer during
+// Postcheck, after an unchanged forwarded run has accounted for both copies. The epoch,
+// incarnation, payload and original-subject faults retain an otherwise real source header;
+// the headerless record must remain an unexplained write, not acquire a copy allowance.
+func sourceHoldCopyFailure(t *testing.T, fault string) {
+	h := newSourceHold(t)
+	var enabled atomic.Bool
+	conn := h.forward(t, func(subject string, answer map[string]json.RawMessage) {
+		if !enabled.Load() || subject != "$JS.API.STREAM.MSG.GET."+testnats.SourceDestination || answer["message"] == nil {
+			return
+		}
+		var record sourceMessage
+		require.NoError(t, json.Unmarshal(answer["message"], &record))
+		if record.Seq != 3 {
+			return
+		}
+		switch fault {
+		case "wrong epoch":
+			record.Header = sourceHoldProvenance(t, record.Header, func(fields []string) {
+				fields[0] = testnats.SourceOrigin + ":C=" + sourceHash(h.source.ConsumerName(2))
+			})
+		case "wrong incarnation":
+			record.Header = sourceHoldProvenance(t, record.Header, func(fields []string) { fields[5] = sourceHash("another incarnation") })
+		case "different payload":
+			record.Data = []byte("not the origin record")
+		case "unmapped original subject":
+			record.Header = sourceHoldProvenance(t, record.Header, func(fields []string) {
+				fields[4] = "$KV." + testnats.SourceOriginBucket + ".h.other.subject"
+			})
+		case "no source header":
+			record.Header = nil
+		}
+		answer["message"] = sourceHoldJSON(t, record)
+	})
+	before, err := readBeforeChange(h.ctx, conn, protectedStreamNames(h.ctx), nil)
+	require.NoError(t, err)
+	h.writeDuringChange(t)
+	_, err = Postcheck(h.ctx, conn, before, sourceHoldWrites())
+	require.NoError(t, err, "control: the unchanged forwarded records must account for both copies")
+	enabled.Store(true)
+	_, err = Postcheck(h.ctx, conn, before, sourceHoldWrites())
+	want := map[string]string{
+		"wrong epoch":               "not epoch 1's declared route",
+		"wrong incarnation":         "origin incarnation",
+		"different payload":         "payload or copied headers",
+		"unmapped original subject": "do not map",
+		"no source header":          "last_seq",
+	}[fault]
+	requireRefusal(t, err, StepPostcheck, testnats.SourceDestination, want)
+}
+
+// sourceHoldEpochSwitch moves the deployed source to epoch two, starting after the origin's
+// last record, between step 1 and Postcheck. With no write or new copy to change either stream's
+// counters, only the bound epoch check detects the switch.
+func sourceHoldEpochSwitch(t *testing.T) {
+	h := newSourceHold(t)
+	held := h.hub.operator(t, natsgrant.OperatorPhaseHeld)
+	before, err := readBeforeChange(h.ctx, held, protectedStreamNames(h.ctx), nil)
+	require.NoError(t, err)
+	_, err = Postcheck(h.ctx, held, before, nil)
+	require.NoError(t, err, "control: the unchanged epoch passes")
+	h.makeEpoch(t, 2, 4)
+	h.setSources(t, []topology.WireSource{h.source.Source(2)})
+	_, err = Postcheck(h.ctx, held, before, nil)
+	requireRefusal(t, err, StepPostcheck, testnats.SourceDestination, "epoch is 2", "proved epoch 1")
+}
+
+// sourceHoldOriginChanged changes only the origin's envoy_stream_id in Postcheck's forwarded
+// STREAM.INFO answers, with no new record. Its counters stay unchanged, but its identity no
+// longer matches the drain proof; the destination's admission must use that same origin read.
+func sourceHoldOriginChanged(t *testing.T) {
+	h := newSourceHold(t)
+	var enabled atomic.Bool
+	conn := h.forward(t, func(subject string, answer map[string]json.RawMessage) {
+		if !enabled.Load() || subject != "$JS.API.STREAM.INFO."+testnats.SourceOrigin {
+			return
+		}
+		var config map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(answer["config"], &config))
+		var metadata map[string]string
+		require.NoError(t, json.Unmarshal(config["metadata"], &metadata))
+		metadata[topology.StreamIDMetadataKey] = "different-origin-incarnation"
+		config["metadata"] = sourceHoldJSON(t, metadata)
+		answer["config"] = sourceHoldJSON(t, config)
+	})
+	before, err := readBeforeChange(h.ctx, conn, protectedStreamNames(h.ctx), nil)
+	require.NoError(t, err)
+	_, err = Postcheck(h.ctx, conn, before, nil)
+	require.NoError(t, err, "control: the unchanged origin passes")
+	enabled.Store(true)
+	_, err = Postcheck(h.ctx, conn, before, nil)
+	requireRefusal(t, err, StepPostcheck, testnats.SourceDestination, "different-origin-incarnation", "test-origin-incarnation")
+}
+
+// sourceHoldUnboundReading changes one field of only the first destination STREAM.INFO answer,
+// readStreams' step-1 reading. The subsequent drain proof sees the real state throughout, so its
+// passing boundary cannot authorize that different reading. Removing the binding makes this
+// refusal row fail, even though the drain proof itself still passes.
+func sourceHoldUnboundReading(t *testing.T, field string) {
+	h := newSourceHold(t)
+	var enabled atomic.Bool
+	var reads atomic.Uint32
+	conn := h.forward(t, func(subject string, answer map[string]json.RawMessage) {
+		if !enabled.Load() || subject != "$JS.API.STREAM.INFO."+testnats.SourceDestination || reads.Add(1) != 1 {
+			return
+		}
+		if field == "created" {
+			var created time.Time
+			require.NoError(t, json.Unmarshal(answer["created"], &created))
+			answer["created"] = sourceHoldJSON(t, created.Add(time.Second))
+			return
+		}
+		var state nats.StreamState
+		require.NoError(t, json.Unmarshal(answer["state"], &state))
+		if field == "last_seq" {
+			state.LastSeq--
+		} else {
+			state.Msgs--
+		}
+		answer["state"] = sourceHoldJSON(t, state)
+	})
+	_, err := readBeforeChange(h.ctx, conn, protectedStreamNames(h.ctx), nil)
+	require.NoError(t, err, "control: unchanged step 1 and drain proof readings bind")
+	enabled.Store(true)
+	_, err = readBeforeChange(h.ctx, conn, protectedStreamNames(h.ctx), nil)
+	requireRefusal(t, err, StepPreflight, testnats.SourceDestination, "unproved boundary", "step 1")
 }

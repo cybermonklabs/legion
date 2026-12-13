@@ -6665,6 +6665,7 @@ operator connects with that inbox prefix, which sits under the one reply root `_
   Payload rights require a separate origin-bucket marker, `topology.Store.HeldSourceRestore`.
   Declaration validation requires exactly one declared destination stream with the exact transforms from `$KV.<bucket>.h.*.*` to `<prefix>.{{wildcard(1)}}.{{wildcard(2)}}` and `$KV.<bucket>.h.sync` to `<prefix>.sync`, with a literal destination prefix inside that stream's subjects.
   Only a valid marked pair gives `held` the two exact `$JS.API.STREAM.MSG.GET.<stream>` calls and publishes to exactly `$KV.<bucket>.h.*.*` and `$KV.<bucket>.h.sync`, never arbitrary source filters.
+  The source's drain proof and the postcheck's kept-route copy accounting use these same two message-read calls ([source accounting](writerhold/README.md#a-rows-exact-consumer-source)).
   An unmarked consumer source keeps its consumer calls but adds no payload reads or publishes.
   No production row is marked; prepare and released gain none of these restore rights, and subscriptions and DELETE denies stay unchanged.
   The generated-phase prepare → Set → held reconnect, census and restart → RunHeld restore and postcheck proof remains outstanding; an already-held fixture does not prove that route.
