@@ -1,0 +1,2 @@
+# command: 'getconf' 'CLK_TCK'
+100

@@ -68,6 +68,26 @@ func (m *measurement) measure(ctx context.Context, name string) (any, error) {
 		return buildkitRecord(string(output))
 	case "SKOPEO":
 		return m.optionalProgram(ctx, "skopeo")
+	case "GH":
+		return m.optionalProgram(ctx, "gh")
+	case "PYTHON":
+		return m.language(ctx, "python3")
+	case "LIBPQ":
+		return m.libpq(ctx)
+	case "PERL":
+		return m.language(ctx, "perl")
+	case "OPENSSL":
+		return m.optionalProgram(ctx, "openssl")
+	case "NAMESPACES":
+		return m.namespaces(ctx)
+	case "KERNEL":
+		return m.kernel(ctx)
+	case "BUSYBOX":
+		return m.optionalProgram(ctx, "busybox")
+	case "DISPATCH_WEB_DIST":
+		// CI moves the dashboard artifact to this path of the checkout before
+		// the browser suite serves it; the command runs from that checkout.
+		return m.tree(m.absolute("packages/dispatch/web/dist"))
 	case "LOCALE":
 		return m.locale(ctx)
 	case "PULUMI":

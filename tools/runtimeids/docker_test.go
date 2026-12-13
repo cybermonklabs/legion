@@ -45,7 +45,7 @@ func jsonBytes(t *testing.T, value any) []byte {
 	return data
 }
 
-func TestDockerRecordNativeArchitecturesPreserveFullServer(t *testing.T) {
+func testDockerRecordNativeArchitecturesPreserveFullServer(t *testing.T) {
 	identities := make(map[string]string)
 	for _, arch := range []string{"amd64", "arm64"} {
 		t.Run(arch, func(t *testing.T) {

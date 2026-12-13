@@ -20,6 +20,7 @@ type measurement struct {
 	buffer         []byte
 	zshShare       string
 	localeArchive  string
+	procSys        string
 	dockerInfoJSON []byte
 }
 
@@ -32,6 +33,7 @@ func newMeasurement() (*measurement, error) {
 		cwd: cwd, env: os.Environ(), digests: make(map[string]string),
 		zshShare:      "/usr/share/zsh",
 		localeArchive: "/usr/lib/locale/locale-archive",
+		procSys:       "/proc/sys",
 	}, nil
 }
 

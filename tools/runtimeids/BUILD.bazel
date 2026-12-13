@@ -7,6 +7,7 @@ go_library(
         "host.go",
         "identities.go",
         "main.go",
+        "runtime.go",
     ],
     importpath = "github.com/sjawhar/legion/tools/runtimeids",
     visibility = ["//visibility:private"],
@@ -27,6 +28,7 @@ go_test(
         "host_test.go",
         "main_test.go",
         "producer_test.go",
+        "runtime_test.go",
         "user_test.go",
     ],
     data = glob(["testdata/**"]),  # keep

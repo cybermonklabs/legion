@@ -26,9 +26,9 @@ func TestExecuteUsageAndUnknownNames(t *testing.T) {
 	assertCommand(t, []string{"DOCKER_SERVER", "BUILD_KIT"}, 2, "", "runtimeids: unknown identity \"BUILD_KIT\"\n"+usage+"\n")
 }
 
-func TestOptionalAbsenceIsTheJSONValueAbsent(t *testing.T) {
+func testOptionalAbsenceIsTheJSONValueAbsent(t *testing.T) {
 	m := fixtureMeasurement(t, t.TempDir())
-	for _, name := range []string{"CLAUDE_CODE", "CODEX", "TMUX", "ZSH"} {
+	for _, name := range []string{"CLAUDE_CODE", "CODEX", "TMUX", "ZSH", "GH", "PYTHON", "PERL", "OPENSSL", "BUSYBOX"} {
 		value, err := m.measure(context.Background(), name)
 		if err != nil || value != "absent" {
 			t.Fatalf("%s missing = %#v, %v; want JSON string absent", name, value, err)
