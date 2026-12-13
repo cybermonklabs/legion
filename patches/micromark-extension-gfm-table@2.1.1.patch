@@ -75,52 +75,34 @@ index 983d0556e2713dc92982faa6a09b1093ef4d02db..0da29799150b81a3d7181db962a92413
  
  // /**
 diff --git a/dev/lib/syntax.js b/dev/lib/syntax.js
-index 71693081622ef30d536e339eb11147488b067fdd..5511a43de7e862b1912920e99b6b9386c5b14a0e 100644
+index 71693081622ef30d536e339eb11147488b067fdd..40238e3a55f1942ed55513e01f61a92e51e18f2c 100644
 --- a/dev/lib/syntax.js
 +++ b/dev/lib/syntax.js
-@@ -46,6 +46,11 @@ function tokenizeTable(effects, ok, nok) {
-   let sizeB = 0
-   /** @type {boolean | undefined} */
-   let seen
-+  // The cell dividers of the body row being read, and whether it opens with one: its cells, as
-+  // `resolveTable` makes them, are at least the dividers past a leading one.
-+  let rowDividers = 0
-+  /** @type {boolean | undefined} */
-+  let rowOpensWithDivider
+@@ -491,7 +491,14 @@ function tokenizeTable(effects, ok, nok) {
  
-   return start
- 
-@@ -533,6 +538,8 @@ function tokenizeTable(effects, ok, nok) {
-     // but in `micromark-js` that is done for us, so if we’re here, we’re
-     // never at whitespace.
-     effects.enter('tableRow')
-+    rowDividers = 0
-+    rowOpensWithDivider = code === codes.verticalBar
-     return bodyRowBreak(code)
-   }
- 
-@@ -552,6 +559,7 @@ function tokenizeTable(effects, ok, nok) {
-    */
-   function bodyRowBreak(code) {
-     if (code === codes.verticalBar) {
-+      rowDividers++
-       effects.enter('tableCellDivider')
-       effects.consume(code)
-       effects.exit('tableCellDivider')
-@@ -559,7 +567,16 @@ function tokenizeTable(effects, ok, nok) {
+       // Note: in markdown-rs`, a reset is needed here.
+       effects.exit('tableDelimiterRow')
+-      effects.exit('tableHead')
++      const head = effects.exit('tableHead')
++      // A parser that counts the elements it makes while it reads (the hook `elementCount`,
++      // which only the document service's strict read sets) charges each row at the delimiter
++      // row's width once the table ends, so it learns where the head starts and that width.
++      const counters = self.parser.constructs.elementCount
++      if (counters && counters.null) {
++        for (const count of counters.null) count('tableHead', head.start.offset, size)
++      }
+       // To do: in `markdown-rs`, resolvers need to be registered manually.
+       // effects.register_resolver(ResolveName::GfmTable)
+       return ok(code)
+@@ -559,7 +566,11 @@ function tokenizeTable(effects, ok, nok) {
      }
  
      if (code === codes.eof || markdownLineEnding(code)) {
 -      effects.exit('tableRow')
 +      const row = effects.exit('tableRow')
-+      // A parser that counts the elements it makes while it reads (the hook `elementCount`,
-+      // which only the document service's strict read sets) counts each body row with its cells.
 +      const counters = self.parser.constructs.elementCount
 +      if (counters && counters.null) {
-+        const cells = Math.max(0, rowDividers - (rowOpensWithDivider ? 1 : 0))
-+        for (const count of counters.null) {
-+          count('tableRow', row.start.offset, cells)
-+        }
++        for (const count of counters.null) count('tableRow', row.start.offset, 0)
 +      }
        return ok(code)
      }
@@ -200,51 +182,34 @@ index ecc8bce784d29a48e0869be1c4a2dd5ccf1d3d01..86d9b8d513649490163721c0896f568e
  
  // /**
 diff --git a/lib/syntax.js b/lib/syntax.js
-index 00b45b02adb80dd2daf12a4a5dbf78ee80e0e83a..550a36ead14e024df0d6bc515a406a2b8defaf72 100644
+index 00b45b02adb80dd2daf12a4a5dbf78ee80e0e83a..1a348d006ba9cfd63d637992c7f2af4439592836 100644
 --- a/lib/syntax.js
 +++ b/lib/syntax.js
-@@ -44,6 +44,11 @@ function tokenizeTable(effects, ok, nok) {
-   let sizeB = 0;
-   /** @type {boolean | undefined} */
-   let seen;
-+  // The cell dividers of the body row being read, and whether it opens with one: its cells, as
-+  // `resolveTable` makes them, are at least the dividers past a leading one.
-+  let rowDividers = 0;
-+  /** @type {boolean | undefined} */
-+  let rowOpensWithDivider;
-   return start;
+@@ -441,7 +441,14 @@ function tokenizeTable(effects, ok, nok) {
  
-   /**
-@@ -482,6 +487,8 @@ function tokenizeTable(effects, ok, nok) {
-     // but in `micromark-js` that is done for us, so if we’re here, we’re
-     // never at whitespace.
-     effects.enter('tableRow');
-+    rowDividers = 0;
-+    rowOpensWithDivider = code === 124;
-     return bodyRowBreak(code);
-   }
- 
-@@ -501,13 +508,23 @@ function tokenizeTable(effects, ok, nok) {
-    */
-   function bodyRowBreak(code) {
-     if (code === 124) {
-+      rowDividers++;
-       effects.enter('tableCellDivider');
-       effects.consume(code);
-       effects.exit('tableCellDivider');
+       // Note: in markdown-rs`, a reset is needed here.
+       effects.exit('tableDelimiterRow');
+-      effects.exit('tableHead');
++      const head = effects.exit('tableHead');
++      // A parser that counts the elements it makes while it reads (the hook `elementCount`,
++      // which only the document service's strict read sets) charges each row at the delimiter
++      // row's width once the table ends, so it learns where the head starts and that width.
++      const counters = self.parser.constructs.elementCount;
++      if (counters && counters.null) {
++        for (const count of counters.null) count('tableHead', head.start.offset, size);
++      }
+       // To do: in `markdown-rs`, resolvers need to be registered manually.
+       // effects.register_resolver(ResolveName::GfmTable)
+       return ok(code);
+@@ -507,7 +514,11 @@ function tokenizeTable(effects, ok, nok) {
        return bodyRowBreak;
      }
      if (code === null || markdownLineEnding(code)) {
 -      effects.exit('tableRow');
 +      const row = effects.exit('tableRow');
-+      // A parser that counts the elements it makes while it reads (the hook `elementCount`,
-+      // which only the document service's strict read sets) counts each body row with its cells.
 +      const counters = self.parser.constructs.elementCount;
 +      if (counters && counters.null) {
-+        const cells = Math.max(0, rowDividers - (rowOpensWithDivider ? 1 : 0));
-+        for (const count of counters.null) {
-+          count('tableRow', row.start.offset, cells);
-+        }
++        for (const count of counters.null) count('tableRow', row.start.offset, 0);
 +      }
        return ok(code);
      }
