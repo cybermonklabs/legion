@@ -9,11 +9,13 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
 	"golang.org/x/oauth2"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -305,11 +307,15 @@ func (r *router) authGitHubCallback(w http.ResponseWriter, req *http.Request) {
 // While a release rolls out, an older build that has no completion route answers the POST with
 // writeNoRoute's 404, before any handler runs. The page cannot be reloaded for another try, since
 // the fragment is gone, so the script sends that same POST again as every page request does
-// (cmd/dispatch/README.md, "Two builds at once", Routes): after 1, 2 and 4 seconds, each jittered
-// by a quarter, and then says a release is in progress in the words of the contracts'
-// NO_ROUTE_ROLLING_RELEASE_MESSAGE. Every other answer ends the page's attempt; one that says the
-// link may have been recorded (GITHUB_LINK_OUTCOME_UNKNOWN) is shown as itself, not as a refusal.
-const githubLinkRelayScript = `(function () {
+// (cmd/dispatch/README.md, "Two builds at once", Routes): after each of the contracts' waits
+// (contracts.NoRouteRetryDelaysMS), each jittered by a quarter, and then says a release is in
+// progress in the contracts' words (contracts.NoRouteRollingReleaseMessage). Every other answer
+// ends the page's attempt; one that says the link may have been recorded
+// (GITHUB_LINK_OUTCOME_UNKNOWN) is shown as itself, not as a refusal.
+//
+// The start, the callback and the relay document itself are navigations, which get no such retry
+// during the release that adds GitHub linking (the package documentation's relay route).
+var githubLinkRelayScript = `(function () {
   var fragment = new URLSearchParams(location.hash.slice(1));
   history.replaceState(null, "", location.pathname);
   var body = new URLSearchParams();
@@ -317,7 +323,7 @@ const githubLinkRelayScript = `(function () {
   body.set("state", fragment.get("state") || "");
   var status = document.getElementById("status");
   var again = document.getElementById("again");
-  var waits = [1000, 2000, 4000];
+  var waits = ` + scriptInts(contracts.NoRouteRetryDelaysMS) + `;
   function refused(reason) {
     status.textContent = "GitHub was not linked: " + reason;
     again.hidden = false;
@@ -336,7 +342,7 @@ const githubLinkRelayScript = `(function () {
           } else if (response.status !== 404 || answer.code !== "NOT_FOUND" || answer.error !== "no route for POST ` + githubLinkCompletePath + `") {
             refused(answer.error || "the server answered " + response.status);
           } else if (attempt === waits.length) {
-            refused("The Dispatch process that answered does not offer this action yet, because a new release of Dispatch is in progress. Try again in one minute.");
+            refused(` + strconv.Quote(contracts.NoRouteRollingReleaseMessage) + `);
           } else {
             setTimeout(function () { complete(attempt + 1); }, waits[attempt] * (0.75 + Math.random() * 0.5));
           }
@@ -347,7 +353,7 @@ const githubLinkRelayScript = `(function () {
 })();`
 
 // githubLinkRelayPage is the relay document authGitHubRelay answers.
-const githubLinkRelayPage = `<!doctype html>
+var githubLinkRelayPage = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"><title>Dispatch: linking GitHub</title></head>
 <body style="font-family:system-ui,sans-serif;max-width:40rem;margin:4rem auto;padding:0 1rem">
 <h1>Linking your GitHub account</h1>
@@ -360,6 +366,15 @@ const githubLinkRelayPage = `<!doctype html>
 // githubLinkRelayPolicy is the relay document's report-only policy, which names its script's hash
 // (pageReportPolicy).
 var githubLinkRelayPolicy = pageReportPolicy(inlineScriptSources([]byte(githubLinkRelayPage)))
+
+// scriptInts is values as a JavaScript array literal.
+func scriptInts(values []int) string {
+	words := make([]string, len(values))
+	for i, value := range values {
+		words[i] = strconv.Itoa(value)
+	}
+	return "[" + strings.Join(words, ", ") + "]"
+}
 
 // authGitHubRelay answers the relay document the callback sends the browser to, at the origin the
 // link started at (githubLinkRelayScript), with the page headers every page carries

@@ -12,6 +12,7 @@
  *  flow cookie, the PKCE verifier, the same verified person and session generation before the
  *  code is exchanged (e2e/github-account.ts, `settleCallback`). */
 import { randomBytes } from "node:crypto";
+import { NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts/dispatch-api-constants";
 import type { BrowserContext, Cookie, Page } from "@playwright/test";
 
 import { createProject, mintAgentToken, putProjectDefaultRepository } from "./api";
@@ -719,11 +720,8 @@ const olderBuildCompletion = {
   status: 404,
 };
 
-/** What the relay page says when every attempt met a build without the completion route: the
- *  contracts' NO_ROUTE_ROLLING_RELEASE_MESSAGE. */
-const rollingReleaseRefusal =
-  "GitHub was not linked: The Dispatch process that answered does not offer this action yet, " +
-  "because a new release of Dispatch is in progress. Try again in one minute.";
+/** What the relay page says when every attempt met a build without the completion route. */
+const rollingReleaseRefusal = `GitHub was not linked: ${NO_ROUTE_ROLLING_RELEASE_MESSAGE}`;
 
 /** Answers the first `refusals` completion POSTs `page` sends with `answer`, and lets each later one
  *  reach Dispatch. Answers the relay page's address as it sent each POST, and the route's removal. */
@@ -799,6 +797,7 @@ test("the relay says a release is in progress after its last wait", async ({ pag
     rollingReleaseRefusal,
     { timeout: 15_000 }
   );
+  // No wait is left after the fourth answer, so a fifth POST would leave at once: none may follow.
   await page.waitForTimeout(pastTheFirstWait);
   expect(posted.length, "completion POSTs: the first and one after each of three waits").toBe(4);
   expect(page.url(), "the relay's address").not.toContain("code=");
@@ -826,6 +825,7 @@ test("the relay shows a completion whose outcome is unknown as possibly linked",
     unknown
   );
   await expect(page.getByRole("link", { name: "Back to Settings" })).toBeVisible();
+  // A retry would leave the page within 1.25 s of the answer, so none may follow this wait.
   await page.waitForTimeout(pastTheFirstWait);
   expect(posted.length, "completion POSTs").toBe(1);
 });
@@ -856,6 +856,7 @@ test("the relay sends no completion again after any other refusal", async ({ pag
         await expect(page.locator("#status"), `${what}: the relay's refusal`).toHaveText(
           `GitHub was not linked: ${error}`
         );
+        // A retry would leave the page within 1.25 s of the refusal, so none may follow this wait.
         await page.waitForTimeout(pastTheFirstWait);
         expect(posted.length, `${what}: completion POSTs`).toBe(1);
         expect(
@@ -886,6 +887,7 @@ test("the relay sends no completion again after any other refusal", async ({ pag
         await settleCallback(page, () => page.goto(held)),
         "Alice's flow completed by Bob"
       );
+      // A retry would leave the page within 1.25 s of Dispatch's refusal, so none may follow this wait.
       await page.waitForTimeout(pastTheFirstWait);
       expect(posts, "completion POSTs after Dispatch's refusal").toBe(1);
     } finally {

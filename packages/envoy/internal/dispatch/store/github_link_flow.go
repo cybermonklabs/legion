@@ -166,9 +166,9 @@ func (s *GitHubConnections) CompleteLink(ctx context.Context, claim GitHubLinkCl
 		return ErrGitHubLinkEnded
 	}
 	if err := tx.Commit(ctx); err != nil {
-		stands, settled := s.completionStands(ctx, claim, access)
-		if !settled {
-			return fmt.Errorf("%w: commit the GitHub link completion: %w", ErrGitHubLinkOutcomeUnknown, err)
+		stands, readErr := s.completionStands(ctx, claim, access)
+		if readErr != nil {
+			return fmt.Errorf("%w: commit the GitHub link completion: %w; read its outcome: %w", ErrGitHubLinkOutcomeUnknown, err, readErr)
 		}
 		if !stands {
 			return fmt.Errorf("commit the GitHub link completion: %w", err)
@@ -185,26 +185,26 @@ func (s *GitHubConnections) CompleteLink(ctx context.Context, claim GitHubLinkCl
 // that row's lock until it commits or aborts, and a COMMIT whose answer was lost can still be
 // committing, so the read waits on that lock: only once the transaction has ended does the
 // connection row tell its outcome. An unlink or relink after the commit leaves another row, which
-// is no write of this completion's. settled is false where the database could not be read within
+// is no write of this completion's. The error is the database's where it could not be read within
 // ctx.
-func (s *GitHubConnections) completionStands(ctx context.Context, claim GitHubLinkClaim, access string) (stands, settled bool) {
+func (s *GitHubConnections) completionStands(ctx context.Context, claim GitHubLinkClaim, access string) (bool, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return false, false
+		return false, fmt.Errorf("begin: %w", err)
 	}
 	defer tx.Rollback(ctx)
 	if _, err := tx.Exec(ctx, `select 1 from github_pending_links where nonce = $1 and issuer = $2 and subject = $3 for update`,
 		claim.Nonce, claim.Principal.Issuer, claim.Principal.Subject); err != nil {
-		return false, false
+		return false, fmt.Errorf("wait for the completion's transaction: %w", err)
 	}
 	var held int
 	err = tx.QueryRow(ctx, `select count(*) from github_connections
 		where issuer = $1 and subject = $2 and state = 'connected' and access_token = $3 and connection_generation = $4`,
 		claim.Principal.Issuer, claim.Principal.Subject, access, claim.ConnectionGeneration+1).Scan(&held)
 	if err != nil {
-		return false, false
+		return false, fmt.Errorf("read the principal's connection: %w", err)
 	}
-	return held == 1, true
+	return held == 1, nil
 }
 
 // expiresAfter is lifetime after from, or nil, which the database keeps as no expiry, for a

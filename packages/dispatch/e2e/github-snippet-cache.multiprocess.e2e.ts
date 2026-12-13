@@ -1987,6 +1987,7 @@ test("a link mounted after a targeted invalidation reads again and keeps its fre
       const marked = ["held 13", "held 14", "held 15"];
       const fetched = Promise.withResolvers<unknown>();
       const gate = Promise.withResolvers<void>();
+      const heldServed = Promise.withResolvers<void>();
       let first = true;
       const sourceRoute = (url: URL) =>
         url.pathname.endsWith(`/repositories/${source.repo}/snippet`);
@@ -2004,7 +2005,11 @@ test("a link mounted after a targeted invalidation reads again and keeps its fre
           ...answer,
           snippet: answer.snippet && { ...answer.snippet, lines: marked },
         });
-        await route.fulfill({ body, response });
+        try {
+          await route.fulfill({ body, response });
+        } finally {
+          heldServed.resolve();
+        }
       };
       await page.route(sourceRoute, hold);
       const asked = snippetRequests(page, source.repo);
@@ -2066,7 +2071,9 @@ test("a link mounted after a targeted invalidation reads again and keeps its fre
           "a figure of the held answer's lines at any moment"
         ).toBe(false);
       } finally {
+        // The held read is answered before its route goes, so no handler is left mid-answer.
         gate.resolve();
+        if (!first) await heldServed.promise;
         await page.unroute(sourceRoute, hold);
       }
       await expectForwardedThrough(source.repo, version, asked.length);

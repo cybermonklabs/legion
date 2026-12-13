@@ -2502,9 +2502,6 @@ So for each surface the two builds share, this is what build N+1 may change whil
   The page (`web/src/api/client.ts`) and the `dispatch` command (`packages/envoy-client/src/dispatch-http.ts`) send that request again, with the same body, after 1, 2 and 4 seconds, each wait jittered by a quarter:
   no handler ran, and the next attempt can reach the other build.
   After the last attempt they say that the action is not offered yet because a release is in progress.
-  The GitHub link's relay page (`githubLinkRelayScript`, `internal/dispatch/routes/github_link.go`) sends its completion POST again the same way, since it has removed the code from its address and a reload cannot repeat that POST.
-  The link's other steps, its start, the callback and the relay page itself, are navigations, which nothing sends again.
-  So while the release that adds GitHub linking rolls out, a step that reaches a process of the earlier build is answered `404` and the person starts the link again from Settings: that release's exception to the rule above.
   A route is removed only in the release after the one that stops calling it, so no page or command still serving calls a route that is gone.
 
 - **Query values and opaque tokens** (a cursor, a `kind`, an enum value in a query): reader-first.
@@ -2998,8 +2995,6 @@ A process that finds it held tries again
   HTTP attempts remain counts; answered REST requests are `rest_requests`, including 304 and `/rate_limit`, not charged REST points; GraphQL prices are the explicit received integer `data.rateLimit.cost`, including zero.
   These units and each caller's and installation's totals stay separate.
   A GraphQL price is retained before pacing or an early error return, even when a reset change conflicts with the legacy own-call accumulator.
-  Each attempt names the credential it was sent with: an installation token, the App JWT (`app`), a linked reader's user access token (`user`), an unregistered bearer (`unknown`) or none.
-  The GitHub client registers a reader's user access token by its SHA-256 before each call it makes with it, so a `user` call is that person's GitHub spending: it names no installation, and the reader charges it to no installation's budget.
   Build and invoke the one shared reader from its pinned checkout root:
 
   ```sh

@@ -232,7 +232,13 @@
 // fragment and removes the fragment from the address and the history entry. It then posts both
 // with fetch to POST /auth/github/complete at the same origin, so the browser sends the page's
 // Origin and no Referer. A completed link returns the browser to /settings. A refusal stays on the
-// page and shows the reason.
+// page and shows the reason. An older build's 404 NOT_FOUND "no route for POST
+// /auth/github/complete" is no refusal: the script sends the POST again after each of the
+// contracts' no-route waits, then says a release is in progress.
+//
+// The start, the callback and this document are navigations, which nothing sends again. While
+// the release that adds GitHub linking rolls out, a step that reaches a process of the earlier
+// build is answered 404, and the person starts the link again from Settings.
 //
 // The document carries the headers of every HTML page, with its script's hash in the report-only
 // policy, and Cache-Control: no-store and Referrer-Policy: no-referrer.

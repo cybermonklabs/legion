@@ -11,11 +11,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/oauth2"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/commitfault"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -99,9 +101,20 @@ type linkCompletionRig struct {
 
 func newLinkCompletionRig(t *testing.T, github *linkGitHub) linkCompletionRig {
 	t.Helper()
+	return newLinkCompletionRigOn(t, github, nil)
+}
+
+// newLinkCompletionRigOn is newLinkCompletionRig with the server's pool configured by wire, where
+// it is not nil; the rig's own connections read the database past it.
+func newLinkCompletionRigOn(t *testing.T, github *linkGitHub, wire func(*pgxpool.Config)) linkCompletionRig {
+	t.Helper()
 	server := httptest.NewServer(github)
 	t.Cleanup(server.Close)
 	database := storetest.Open(t)
+	served := database
+	if wire != nil {
+		served = storetest.Reopened(t, database, wire)
+	}
 	sessions := &memorySessionStore{generations: map[string]int64{linkEmail: linkGeneration}}
 	ctx, err := BuildAppContext(withDocuments(t, AppContextOptions{
 		SigningKey: testSigningKey,
@@ -113,7 +126,7 @@ func newLinkCompletionRig(t *testing.T, github *linkGitHub) linkCompletionRig {
 		ServedOrigins: []string{linkServedOrigin},
 		GitHubLink:    GitHubLink{ClientID: linkClientID, ClientSecret: linkClientSecret, WebOrigin: server.URL, CallbackURL: linkCallback},
 		GitHubAPIBase: server.URL,
-		Store:         database,
+		Store:         served,
 		Lifetime:      t.Context(),
 	}))
 	if err != nil {
@@ -357,5 +370,35 @@ func TestAnUnlinkDefeatsACompletionWhoseCodeExchangeIsHeld(t *testing.T) {
 	revocations := github.seen(http.MethodDelete, "/applications/"+linkClientID+"/token")
 	if len(revocations) != 1 || !strings.Contains(revocations[0].body, linkGitHubAccess) {
 		t.Errorf("revocations: %+v, want the one exchanged token", revocations)
+	}
+}
+
+// A completion whose COMMIT Postgres committed and whose answer was lost, after which the database
+// cannot be reached, cannot learn whether its connection was written: it answers 500
+// GITHUB_LINK_OUTCOME_UNKNOWN and revokes nothing at GitHub, so the token the committed connection
+// holds stays live. The database is cut at once, while GitHub can still be reached, so a
+// completion that revoked would be seen doing it.
+func TestACompletionWhoseOutcomeIsUnknownRevokesNothing(t *testing.T) {
+	t.Parallel()
+	fault := commitfault.New()
+	github := &linkGitHub{}
+	rig := newLinkCompletionRigOn(t, github, func(config *pgxpool.Config) {
+		config.ConnConfig.DialFunc = fault.Wrap(config.ConnConfig.DialFunc)
+	})
+	flow := rig.startAt(t, linkOrigin, rig.cookies)
+	fault.Arm(commitfault.Cut, "insert into github_connections")
+	completed := rig.complete(linkOrigin, append([]*http.Cookie{flow.cookie}, rig.cookies...), "the-code", flow.state)
+	if completed.Code != http.StatusInternalServerError || errorCodeOf(t, completed) != codeGitHubLinkOutcomeUnknown {
+		t.Fatalf("a completion whose outcome is unknown: %d %s, want 500 %s", completed.Code, completed.Body.String(), codeGitHubLinkOutcomeUnknown)
+	}
+	if revocations := github.seen(http.MethodDelete, "/applications/"+linkClientID+"/token"); len(revocations) != 0 {
+		t.Fatalf("revocations of a token the connection may hold: %+v", revocations)
+	}
+	connection, err := rig.connections.Get(t.Context(), linkPrincipal)
+	if err != nil || connection.State != "connected" {
+		t.Fatalf("the account the lost COMMIT linked: %+v, %v", connection, err)
+	}
+	if token, err := rig.connections.AccessToken(t.Context(), connection); err != nil || token != linkGitHubAccess {
+		t.Fatalf("the connection's token: %q, %v, want the exchanged one", token, err)
 	}
 }
