@@ -805,9 +805,13 @@ class JobNetwork:
                          "-w", "2", "-t", "filter", *arguments])
 
     def configuration(self):
-        return {family: {"available": True, "configuration_sha256": probe.hashed(firewall_configuration(
-            self.run(["/usr/sbin/iptables-save" if family == 4 else "/usr/sbin/ip6tables-save"])))}
-                for family in (4, 6)}
+        result = {}
+        for family in (4, 6):
+            lines = firewall_configuration(
+                self.run(["/usr/sbin/iptables-save" if family == 4 else "/usr/sbin/ip6tables-save"]))
+            result[family] = {"available": True, "configuration_sha256": probe.hashed(lines),
+                              "structure": firewall_structure(lines)}
+        return result
 
     def close(self):
         descriptor, self.fd = self.fd, None
@@ -824,6 +828,203 @@ def firewall_configuration(text):
             line = re.sub(r" \[[0-9]+:[0-9]+\]$", " [0:0]", line)
         lines.append(line)
     return lines
+
+
+FIREWALL_TABLES = frozenset(("filter", "nat", "mangle", "raw", "security"))
+FIREWALL_CHAINS = frozenset(("PREROUTING", "INPUT", "FORWARD", "OUTPUT", "POSTROUTING"))
+FIREWALL_POLICIES = frozenset(("ACCEPT", "DROP", "-"))
+MAX_FIREWALL_TABLES = 16
+MAX_FIREWALL_CHAINS = 64
+
+
+def firewall_structure(lines):
+    tables, current, unparsed_lines = {}, None, 0
+    for line in lines:
+        if not line:
+            continue
+        if line.startswith("*"):
+            name = line[1:].strip()
+            known = name in FIREWALL_TABLES
+            key = name if known else "other:" + probe.hashed(name)
+            current = tables.setdefault(key, {"table": name if known else None, "table_sha256": probe.hashed(name),
+                                              "chains": {}, "commit_count": 0, "unparsed_lines": 0})
+            continue
+        if current is None:
+            unparsed_lines += 1
+            continue
+        if line == "COMMIT":
+            current["commit_count"] += 1
+            current = None
+            continue
+        if line.startswith(":"):
+            fields = line[1:].split()
+            if len(fields) >= 2:
+                chain_name, policy = fields[0], fields[1]
+                is_builtin = chain_name in FIREWALL_CHAINS and policy != "-"
+                chain_key = "builtin:" + chain_name if is_builtin else "user:" + probe.hashed(chain_name)
+                entry = current["chains"].setdefault(chain_key, {
+                    "kind": "builtin" if is_builtin else "user",
+                    "name": chain_name if is_builtin else None,
+                    "name_sha256": probe.hashed(chain_name),
+                    "policy": None, "policy_sha256": None, "rules": []})
+                entry["policy"] = policy if policy in FIREWALL_POLICIES else None
+                entry["policy_sha256"] = probe.hashed(policy)
+            else:
+                current["unparsed_lines"] += 1
+            continue
+        if line.startswith("-A "):
+            parts = line.split(None, 2)
+            if len(parts) >= 2:
+                chain_name = parts[1]
+                builtin_key = "builtin:" + chain_name
+                user_key = "user:" + probe.hashed(chain_name)
+                if builtin_key in current["chains"]:
+                    chain_key, is_builtin = builtin_key, True
+                elif user_key in current["chains"]:
+                    chain_key, is_builtin = user_key, False
+                elif chain_name in FIREWALL_CHAINS:
+                    chain_key, is_builtin = builtin_key, True
+                else:
+                    chain_key, is_builtin = user_key, False
+                entry = current["chains"].setdefault(chain_key, {
+                    "kind": "builtin" if is_builtin else "user",
+                    "name": chain_name if is_builtin else None,
+                    "name_sha256": probe.hashed(chain_name),
+                    "policy": None, "policy_sha256": None, "rules": []})
+                entry["rules"].append(line)
+            else:
+                current["unparsed_lines"] += 1
+            continue
+        current["unparsed_lines"] += 1
+    projected = {}
+    for key in sorted(tables)[:MAX_FIREWALL_TABLES]:
+        table = tables[key]
+        chains = {}
+        for chain_key in sorted(table["chains"])[:MAX_FIREWALL_CHAINS]:
+            row = table["chains"][chain_key]
+            chains[chain_key] = {
+                "kind": row["kind"], "name": row["name"], "name_sha256": row["name_sha256"],
+                "policy": row["policy"], "policy_sha256": row["policy_sha256"],
+                "rule_count": len(row["rules"]), "rules_sha256": probe.hashed(row["rules"])}
+        projected[key] = {
+            "table": table["table"], "table_sha256": table["table_sha256"],
+            "commit_count": table["commit_count"], "unparsed_lines": table["unparsed_lines"],
+            "chain_count": len(table["chains"]), "chains_truncated": len(table["chains"]) > MAX_FIREWALL_CHAINS,
+            "chains": chains}
+    return {"table_count": len(tables), "tables_truncated": len(tables) > MAX_FIREWALL_TABLES,
+            "unparsed_lines": unparsed_lines, "tables": projected}
+
+
+def firewall_diff(before, after):
+    result = {}
+    for family in (4, 6):
+        left = before.get(family, before.get(str(family))) if isinstance(before, dict) else None
+        right = after.get(family, after.get(str(family))) if isinstance(after, dict) else None
+        if (not isinstance(left, dict) or not isinstance(right, dict)
+                or left.get("available") is not True or right.get("available") is not True
+                or not isinstance(left.get("structure"), dict) or not isinstance(right.get("structure"), dict)):
+            result[family] = {"available": False}
+            continue
+        left_structure, right_structure = left["structure"], right["structure"]
+        left_tables, right_tables = left_structure["tables"], right_structure["tables"]
+        tables_before, tables_after = sorted(left_tables), sorted(right_tables)
+        added_tables = sorted(set(tables_after) - set(tables_before))
+        removed_tables = sorted(set(tables_before) - set(tables_after))
+        tables = {}
+        any_policy_changed = False
+        any_rules_changed = False
+        any_user_chain_added_or_removed = False
+        has_added_chain = False
+        all_added_empty_builtin_accept = True
+        any_removed_or_changed_chain = False
+        any_commit_or_unparsed_changed = (
+            left_structure["unparsed_lines"] != 0 or right_structure["unparsed_lines"] != 0
+            or left_structure["tables_truncated"] or right_structure["tables_truncated"])
+        for tkey in sorted(set(tables_before) | set(tables_after)):
+            lt, rt = left_tables.get(tkey), right_tables.get(tkey)
+            if lt is not None and (lt["unparsed_lines"] != 0 or lt["chains_truncated"]):
+                any_commit_or_unparsed_changed = True
+            if rt is not None and (rt["unparsed_lines"] != 0 or rt["chains_truncated"]):
+                any_commit_or_unparsed_changed = True
+            if lt is not None and rt is not None and lt["commit_count"] != rt["commit_count"]:
+                any_commit_or_unparsed_changed = True
+            if lt is None and rt is not None and rt["commit_count"] != 1:
+                any_commit_or_unparsed_changed = True
+            l_chains = lt["chains"] if lt is not None else {}
+            r_chains = rt["chains"] if rt is not None else {}
+            added_chains = sorted(set(r_chains) - set(l_chains))
+            removed_chains = sorted(set(l_chains) - set(r_chains))
+            changed_chains = []
+            chains = {}
+            for ckey in sorted(set(l_chains) | set(r_chains)):
+                lc, rc = l_chains.get(ckey), r_chains.get(ckey)
+                if lc is None:
+                    status = "added"
+                    policy_changed = False
+                    rules_changed = rc["rule_count"] > 0
+                    has_added_chain = True
+                    if rc["kind"] == "user":
+                        any_user_chain_added_or_removed = True
+                    if not (rc["kind"] == "builtin" and rc["policy"] == "ACCEPT" and rc["rule_count"] == 0):
+                        all_added_empty_builtin_accept = False
+                elif rc is None:
+                    status = "removed"
+                    policy_changed = False
+                    rules_changed = lc["rule_count"] > 0
+                    any_removed_or_changed_chain = True
+                    if lc["kind"] == "user":
+                        any_user_chain_added_or_removed = True
+                elif lc == rc:
+                    status = "unchanged"
+                    policy_changed = False
+                    rules_changed = False
+                else:
+                    status = "changed"
+                    policy_changed = lc["policy_sha256"] != rc["policy_sha256"]
+                    rules_changed = lc["rules_sha256"] != rc["rules_sha256"] or lc["rule_count"] != rc["rule_count"]
+                    changed_chains.append(ckey)
+                    any_removed_or_changed_chain = True
+                if policy_changed:
+                    any_policy_changed = True
+                if rules_changed:
+                    any_rules_changed = True
+                active = rc if rc is not None else lc
+                chains[ckey] = {
+                    "status": status, "kind": active["kind"], "name": active["name"],
+                    "name_sha256": active["name_sha256"],
+                    "before_policy": lc["policy"] if lc is not None else None,
+                    "after_policy": rc["policy"] if rc is not None else None,
+                    "before_policy_sha256": lc["policy_sha256"] if lc is not None else None,
+                    "after_policy_sha256": rc["policy_sha256"] if rc is not None else None,
+                    "before_rule_count": lc["rule_count"] if lc is not None else 0,
+                    "after_rule_count": rc["rule_count"] if rc is not None else 0,
+                    "rule_count_delta": (rc["rule_count"] if rc is not None else 0) - (lc["rule_count"] if lc is not None else 0),
+                    "before_rules_sha256": lc["rules_sha256"] if lc is not None else None,
+                    "after_rules_sha256": rc["rules_sha256"] if rc is not None else None,
+                    "policy_changed": policy_changed, "rules_changed": rules_changed}
+            source = rt if rt is not None else lt
+            tables[tkey] = {
+                "status": "added" if lt is None else "removed" if rt is None else "unchanged" if lt == rt else "changed",
+                "table": source["table"], "table_sha256": source["table_sha256"],
+                "before_rule_count": sum(row["rule_count"] for row in l_chains.values()),
+                "after_rule_count": sum(row["rule_count"] for row in r_chains.values()),
+                "added_chains": added_chains, "removed_chains": removed_chains,
+                "changed_chains": changed_chains, "chains": chains}
+        only_empty = bool(
+            not removed_tables and not any_removed_or_changed_chain and not any_commit_or_unparsed_changed
+            and (added_tables or has_added_chain) and all_added_empty_builtin_accept
+            and all(tables[tkey]["table"] in FIREWALL_TABLES for tkey in added_tables))
+        result[family] = {
+            "available": True,
+            "configuration_equal": left.get("configuration_sha256") == right.get("configuration_sha256"),
+            "structure_equal": left_structure == right_structure,
+            "tables_before": tables_before, "tables_after": tables_after,
+            "added_tables": added_tables, "removed_tables": removed_tables,
+            "any_policy_changed": any_policy_changed, "any_rules_changed": any_rules_changed,
+            "any_user_chain_added_or_removed": any_user_chain_added_or_removed,
+            "only_empty_builtin_accept_added": only_empty,
+            "tables": tables}
+    return result
 
 
 def dns_counter_window(before, after):
@@ -1422,6 +1623,12 @@ def service(started, sources):
                     "job-firewall-after", "job-firewall", job_network.configuration)
                 facts["job_firewall_configuration_unchanged"] = same_forward_configuration(
                     facts.get("job_firewall_before", {}), facts["job_firewall_after"])
+                try:
+                    facts["job_firewall_diff"] = diagnostic.run(
+                        "job-firewall-diff", "job-firewall", firewall_diff,
+                        facts.get("job_firewall_before", {}), facts["job_firewall_after"])
+                except Exception as error:
+                    facts["job_firewall_diff_failure"] = diagnostic.describe(error)
             except Exception as error:
                 facts["job_firewall_after_failure"] = diagnostic.describe(error)
             finally:

@@ -1189,5 +1189,177 @@ class DNSLookupLifecycleControls(unittest.TestCase):
                     self.assertEqual(closed.exception.errno, errno.EBADF)
 
 
+class JobFirewallDiffControls(unittest.TestCase):
+    NAT_BASELINE = (
+        "# Generated at before\n"
+        "*nat\n"
+        ":PREROUTING ACCEPT [0:0]\n"
+        ":INPUT ACCEPT [0:0]\n"
+        ":OUTPUT ACCEPT [2:120]\n"
+        ":POSTROUTING ACCEPT [2:120]\n"
+        ":DOCKER_OUTPUT - [0:0]\n"
+        "-A OUTPUT -d 127.0.0.11/32 -j DOCKER_OUTPUT\n"
+        "-A DOCKER_OUTPUT -d 127.0.0.11/32 -p udp --dport 53 -j DNAT --to-destination 127.0.0.11:41023\n"
+        "COMMIT\n"
+    )
+    EMPTY_FILTER = (
+        "*filter\n"
+        ":INPUT ACCEPT [0:0]\n"
+        ":FORWARD ACCEPT [0:0]\n"
+        ":OUTPUT ACCEPT [0:0]\n"
+        "COMMIT\n"
+    )
+
+    def snapshot(self, ipv4, ipv6=""):
+        identity, expected = tiny.process_identity(os.getpid()), tiny.namespace("self")
+        network = tiny.JobNetwork(os.getpid(), identity, expected)
+        self.addCleanup(network.close)
+        outputs = {"/usr/sbin/iptables-save": ipv4, "/usr/sbin/ip6tables-save": ipv6}
+        with mock.patch.object(network, "run", side_effect=lambda arguments: outputs[arguments[0]]):
+            return network.configuration()
+
+    def test_equal_configurations_report_unchanged_structure_and_exact_equality(self):
+        before = self.snapshot(self.NAT_BASELINE)
+        after = self.snapshot(self.NAT_BASELINE.replace("before", "after").replace("[2:120]", "[9:540]"))
+        self.assertTrue(tiny.same_forward_configuration(before, after))
+        diff = tiny.firewall_diff(before, after)
+        self.assertTrue(diff[4]["available"] and diff[6]["available"])
+        self.assertTrue(diff[4]["configuration_equal"] and diff[4]["structure_equal"])
+        self.assertEqual(diff[4]["tables_before"], ["nat"])
+        self.assertEqual(diff[4]["tables_after"], ["nat"])
+        self.assertEqual(diff[4]["added_tables"], [])
+        self.assertEqual(diff[4]["removed_tables"], [])
+        self.assertFalse(diff[4]["any_policy_changed"])
+        self.assertFalse(diff[4]["any_rules_changed"])
+        self.assertFalse(diff[4]["any_user_chain_added_or_removed"])
+        self.assertFalse(diff[4]["only_empty_builtin_accept_added"])
+        self.assertEqual(diff[4]["tables"]["nat"]["status"], "unchanged")
+        self.assertEqual(diff[4]["tables"]["nat"]["before_rule_count"], 2)
+        self.assertEqual(diff[4]["tables"]["nat"]["after_rule_count"], 2)
+        self.assertTrue(diff[6]["configuration_equal"] and diff[6]["structure_equal"])
+        self.assertEqual(diff[6]["tables_before"], [])
+        self.assertEqual(diff[6]["tables_after"], [])
+
+    def test_materialized_empty_filter_table_is_classified_without_relaxing_equality(self):
+        for label, baseline, after_text, expected_before in (
+                ("empty-baseline", "", self.EMPTY_FILTER, []),
+                ("nat-baseline", self.NAT_BASELINE, self.NAT_BASELINE + self.EMPTY_FILTER, ["nat"])):
+            with self.subTest(label=label):
+                before = self.snapshot(baseline)
+                after = self.snapshot(after_text)
+                self.assertFalse(tiny.same_forward_configuration(before, after))
+                diff = tiny.firewall_diff(before, after)
+                row = diff[4]
+                self.assertFalse(row["configuration_equal"])
+                self.assertFalse(row["structure_equal"])
+                self.assertEqual(row["tables_before"], expected_before)
+                self.assertEqual(row["tables_after"], sorted([*expected_before, "filter"]))
+                self.assertEqual(row["added_tables"], ["filter"])
+                self.assertEqual(row["removed_tables"], [])
+                self.assertFalse(row["any_policy_changed"])
+                self.assertFalse(row["any_rules_changed"])
+                self.assertFalse(row["any_user_chain_added_or_removed"])
+                self.assertTrue(row["only_empty_builtin_accept_added"])
+                added = row["tables"]["filter"]
+                self.assertEqual(added["status"], "added")
+                self.assertEqual(added["before_rule_count"], 0)
+                self.assertEqual(added["after_rule_count"], 0)
+                self.assertEqual(added["added_chains"], ["builtin:FORWARD", "builtin:INPUT", "builtin:OUTPUT"])
+                for name in ("INPUT", "FORWARD", "OUTPUT"):
+                    chain = added["chains"]["builtin:" + name]
+                    self.assertEqual(chain["kind"], "builtin")
+                    self.assertEqual(chain["name"], name)
+                    self.assertIsNone(chain["before_policy"])
+                    self.assertEqual(chain["after_policy"], "ACCEPT")
+                    self.assertEqual(chain["after_rule_count"], 0)
+                    self.assertEqual(chain["after_rules_sha256"], tiny.probe.hashed([]))
+                if expected_before:
+                    self.assertEqual(row["tables"]["nat"]["status"], "unchanged")
+
+    def test_policy_change_and_non_accept_materialized_chain_fail_empty_materialization_check(self):
+        before = self.snapshot(self.EMPTY_FILTER)
+        after = self.snapshot(self.EMPTY_FILTER.replace(":OUTPUT ACCEPT", ":OUTPUT DROP"))
+        self.assertFalse(tiny.same_forward_configuration(before, after))
+        diff = tiny.firewall_diff(before, after)[4]
+        self.assertTrue(diff["any_policy_changed"])
+        self.assertFalse(diff["any_rules_changed"])
+        self.assertFalse(diff["only_empty_builtin_accept_added"])
+        self.assertEqual(diff["tables"]["filter"]["changed_chains"], ["builtin:OUTPUT"])
+        output = diff["tables"]["filter"]["chains"]["builtin:OUTPUT"]
+        self.assertEqual(output["before_policy"], "ACCEPT")
+        self.assertEqual(output["after_policy"], "DROP")
+        self.assertTrue(output["policy_changed"])
+        self.assertFalse(output["rules_changed"])
+        materialized_drop = tiny.firewall_diff(
+            self.snapshot(""), self.snapshot(self.EMPTY_FILTER.replace(":OUTPUT ACCEPT", ":OUTPUT DROP")))[4]
+        self.assertFalse(materialized_drop["only_empty_builtin_accept_added"])
+
+    def test_surviving_rule_user_chain_or_mutated_rule_hash_is_flagged(self):
+        surviving_rule = self.EMPTY_FILTER.replace(
+            "COMMIT\n", "-A OUTPUT -m comment --comment bcd:1111 -j BCD4_1111\nCOMMIT\n")
+        diff = tiny.firewall_diff(self.snapshot(self.NAT_BASELINE), self.snapshot(self.NAT_BASELINE + surviving_rule))[4]
+        self.assertTrue(diff["any_rules_changed"])
+        self.assertFalse(diff["only_empty_builtin_accept_added"])
+        output = diff["tables"]["filter"]["chains"]["builtin:OUTPUT"]
+        self.assertEqual(output["after_rule_count"], 1)
+        self.assertEqual(output["rule_count_delta"], 1)
+        self.assertTrue(output["rules_changed"])
+        self.assertNotEqual(output["after_rules_sha256"], tiny.probe.hashed([]))
+
+        surviving_chain = self.EMPTY_FILTER.replace("COMMIT\n", ":BCD4_surviving - [0:0]\nCOMMIT\n")
+        chain_diff = tiny.firewall_diff(self.snapshot(""), self.snapshot(surviving_chain))[4]
+        self.assertTrue(chain_diff["any_user_chain_added_or_removed"])
+        self.assertFalse(chain_diff["only_empty_builtin_accept_added"])
+        user_key = "user:" + tiny.probe.hashed("BCD4_surviving")
+        self.assertIn(user_key, chain_diff["tables"]["filter"]["added_chains"])
+        self.assertEqual(chain_diff["tables"]["filter"]["chains"][user_key]["kind"], "user")
+        self.assertIsNone(chain_diff["tables"]["filter"]["chains"][user_key]["name"])
+        self.assertEqual(chain_diff["tables"]["filter"]["chains"][user_key]["after_policy"], "-")
+
+        mutated_nat = self.NAT_BASELINE.replace("127.0.0.11:41023", "127.0.0.11:41024")
+        nat_diff = tiny.firewall_diff(self.snapshot(self.NAT_BASELINE), self.snapshot(mutated_nat))[4]
+        self.assertTrue(nat_diff["any_rules_changed"])
+        self.assertFalse(nat_diff["only_empty_builtin_accept_added"])
+        docker_key = "user:" + tiny.probe.hashed("DOCKER_OUTPUT")
+        docker_chain = nat_diff["tables"]["nat"]["chains"][docker_key]
+        self.assertEqual(docker_chain["rule_count_delta"], 0)
+        self.assertTrue(docker_chain["rules_changed"])
+        self.assertNotEqual(docker_chain["before_rules_sha256"], docker_chain["after_rules_sha256"])
+
+    def test_structural_diff_hides_private_values_bounds_size_and_handles_missing_snapshots(self):
+        private = (
+            "*private_table\n"
+            ":INPUT PRIVATE_POL [0:0]\n"
+            ":PRIVATE_CHAIN_99 - [0:0]\n"
+            "-A PRIVATE_CHAIN_99 -i veth-private99 -d 192.0.2.77/32 -m comment --comment private-secret -j DROP\n"
+            "COMMIT\n"
+        )
+        private6 = (
+            "*filter\n"
+            ":BCD6_deadbeef - [0:0]\n"
+            "-A BCD6_deadbeef -d 2001:db8::99/128 -j REJECT\n"
+            "COMMIT\n"
+        )
+        before = self.snapshot(self.NAT_BASELINE)
+        after = self.snapshot(self.NAT_BASELINE + private, private6)
+        diff = tiny.firewall_diff(before, after)
+        encoded = json.dumps({"before": before, "after": after, "diff": diff})
+        for secret in ("127.0.0.11", "41023", "DOCKER_OUTPUT", "private_table", "PRIVATE_POL",
+                       "PRIVATE_CHAIN_99", "veth-private99", "192.0.2.77", "private-secret",
+                       "BCD6_deadbeef", "2001:db8::99"):
+            self.assertNotIn(secret, encoded)
+        self.assertFalse(diff[4]["only_empty_builtin_accept_added"])
+        self.assertEqual(tiny.firewall_diff({}, after), {4: {"available": False}, 6: {"available": False}})
+
+        many_tables = "".join(f"*custom_{index}\n:INPUT ACCEPT [0:0]\nCOMMIT\n" for index in range(20))
+        many_chains = "*filter\n" + "".join(f":USER_{index} - [0:0]\n" for index in range(70)) + "COMMIT\n"
+        bounded = self.snapshot(many_tables, many_chains)
+        self.assertTrue(bounded[4]["structure"]["tables_truncated"])
+        self.assertEqual(len(bounded[4]["structure"]["tables"]), tiny.MAX_FIREWALL_TABLES)
+        self.assertTrue(bounded[6]["structure"]["tables"]["filter"]["chains_truncated"])
+        self.assertEqual(len(bounded[6]["structure"]["tables"]["filter"]["chains"]), tiny.MAX_FIREWALL_CHAINS)
+        self.assertFalse(tiny.firewall_diff(self.snapshot("", ""), bounded)[6]["only_empty_builtin_accept_added"])
+
+
 if __name__ == "__main__":
     unittest.main()
