@@ -256,7 +256,10 @@ func stopLegion(cmd *exec.Cmd, exited <-chan struct{}) {
 // standinOMP is the `omp` an archived executable's tmux runtime launches under home: the
 // repository's OMP stand-in (built at standin), declaring contract, the daemon API contract of
 // the executable, behind the installed plugin manifests and loaded-extension markers the boot's
-// probe checks. It answers the wrapper's path and the stand-in's stderr log beside it.
+// probe checks. Its help lists --resume-in-cwd alone, the one flag the boot gate reads from it
+// (checkPaneResumeInCWD): the stand-in honours it as written, since it ignores the flag, never
+// leaves its launch directory and takes only the session id from --resume's file. It answers the
+// wrapper's path and the stand-in's stderr log beside it.
 func standinOMP(t *testing.T, home, contract, standin string) (string, string) {
 	t.Helper()
 	// The boot probe checks installed plugin package manifests and the loaded-extension markers.
@@ -277,6 +280,10 @@ func standinOMP(t *testing.T, home, contract, standin string) (string, string) {
 	if err := testexec.WriteFile(wrapper, []byte(`#!/bin/sh
 if [ "$1" = models ]; then
   printf '%s\n' LEGION_PLUGIN_LOADED=yes "LEGION_PLUGIN_LOADED_FROM=file://$HOME/.omp/plugins/node_modules/@sjawhar/pi-legion/dist/legion.js" LEGION_PLUGIN_ENVOY_INTERFACE=1 LEGION_ENVOY_INTERFACE=1 "LEGION_ENVOY_LOADED_FROM=file://$HOME/.omp/plugins/node_modules/@sjawhar/pi-envoy/dist/envoy.js" LEGION_PROMPT_AGENTS=resolved LEGION_AGENT_MODELS=resolved LEGION_PROMPT_SKILLS=resolved >&2
+  exit 0
+fi
+if [ "$1" = --help ]; then
+  printf '%s\n' 'Flags:' '      --resume-in-cwd       Resume in the current working directory'
   exit 0
 fi
 export LEGION_STANDIN_PLUGIN_CONTRACT=`+contract+`
