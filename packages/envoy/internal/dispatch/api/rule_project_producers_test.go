@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -66,6 +67,9 @@ func seedRuleProjectRealProducers(t *testing.T, world *driveWorld) []ruleProject
 	awaitSettledDocuments(t, world.raw)
 	world.as(t, ruleProjectProducerPerson, http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, http.StatusOK)
 	awaitSettledDocuments(t, world.raw)
+	if err := embedqueue.Cover(t.Context(), embedqueue.Deps{Store: world.raw, Embedder: &fakeEmbedder{}}); err != nil {
+		t.Fatalf("run the embedding coverage producer: %v", err)
+	}
 	fillCoverageCounts(t, world.raw)
 	drainSearchItems(t, t.Context(), world.raw)
 	if err := world.waitReadWork(t.Context()); err != nil {
@@ -271,7 +275,8 @@ func init() {
 			tables[table] = producer
 		}
 	}
-	add("POST /api/v1/issues -> createIssueFrom/QueueNewArtifact and document/index triggers", "artifacts", "artifact_versions", "doc_updates", "document_blocks", "document_block_versions", "document_block_texts", "document_indexed_versions", "document_search", "block_refs", "embedding_issue_sources", "embeddings", "question_document_revisions", "question_owner_revisions", "question_version_revisions", "search_coverage_issues", "search_term_queue")
+	add("POST /api/v1/issues -> createIssueFrom/QueueNewArtifact and document/index triggers", "artifacts", "artifact_versions", "doc_updates", "document_blocks", "document_block_versions", "document_block_texts", "document_indexed_versions", "document_search", "block_refs", "embeddings", "question_document_revisions", "question_owner_revisions", "question_version_revisions", "search_coverage_issues", "search_term_queue")
+	add("embedqueue.Cover -> coverPass -> recordSources -> recordIssueSources (embedqueue/coverage.go), after document settlement (system store)", "embedding_issue_sources")
 	add("POST and PATCH issue comments -> writeComment/editCommentAs -> item index/history/watermark triggers; PUT comment followers", "comments", "comment_blocks", "comment_block_state", "comment_block_texts", "comment_block_refs", "comment_watermarks", "post_body_history", "comment_thread_follows")
 	add("POST and PATCH issue messages -> createStoredMessage/editMessageAs -> item index and pending delivery", "messages", "message_blocks", "message_block_state", "message_block_refs", "message_deliveries")
 	add("POST issue asks, PUT ask followers/snooze, POST definitions/rewrites", "asks", "ask_blocks", "ask_block_state", "ask_block_texts", "ask_block_refs", "ask_followers", "user_ask_snooze", "definitions", "ask_rewrites")

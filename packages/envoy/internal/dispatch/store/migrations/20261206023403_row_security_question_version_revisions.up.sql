@@ -26,8 +26,8 @@
 -- migrations, the system pool, the functions below and the release before this one, which run as
 -- the owner, read and write every row as before, and every other role (the read login) passes the
 -- first arm. A policy names no role, so it is made before dispatch_app exists
--- (20261211150005_dispatch_app_role, the last migration of this release, makes it, and its grant
--- covers this table). store.RowSecurityClasses names the table's class and reason,
+-- (20261211150005_dispatch_app_role makes it, and its grant covers this table).
+-- The catalog check holds its grants. store.RowSecurityClasses names the table's class and reason,
 -- store.TestEveryTableIsClassedForRowSecurity holds it to the catalog, and store's
 -- TestARestrictedViewerReadsNoQuestionMapRevisionItDoesNotSee reads it as a viewer who does not
 -- see every project.
@@ -58,7 +58,7 @@
 -- question_owner_bump with its own row's issue keys alone, so the role migration grants
 -- dispatch_app EXECUTE on that bump, which runs as its owner. store's
 -- TestEveryTriggerAndFunctionDeclaresHowItRunsUnderTheRequestRole holds how each runs, store's
--- TestEveryOwnerRunFunctionThatPublicMayCallWritesNoTable holds the revoke, and store's
+-- TestTheRequestRoleHoldsExactlyTheGrantsOfEachClass holds the revoke, and store's
 -- TestARequestWriteBumpsTheQuestionMapRevisionsOfRowsItDoesNotSee writes, as the request role, a
 -- row of each trigger's table.
 --

@@ -390,54 +390,13 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 		}
 	})
 
-	// Every relation but main's search coverage tables, which the next row holds to no privilege.
-	t.Run("request_role_reads_and_writes_every_table", func(t *testing.T) {
+	t.Run("request_role_may_use_schema_public", func(t *testing.T) {
 		var usage bool
 		if err := f.system.Pool.QueryRow(ctx, `select has_schema_privilege($1, 'public', 'USAGE')`, requestRole).Scan(&usage); err != nil {
 			t.Fatalf("read %s's privileges on schema public: %v", requestRole, err)
 		}
 		if !usage {
 			t.Errorf("%s holds no USAGE on schema public", requestRole)
-		}
-		rows, err := f.system.Pool.Query(ctx, `
-			select c.relname::text, c.relkind::text,
-				case when c.relkind = 'S' then has_sequence_privilege($1, c.oid, 'USAGE') else has_table_privilege($1, c.oid, 'SELECT') end,
-				case when c.relkind = 'S' then has_sequence_privilege($1, c.oid, 'SELECT') else has_table_privilege($1, c.oid, 'INSERT') end,
-				case when c.relkind = 'S' then has_sequence_privilege($1, c.oid, 'UPDATE') else has_table_privilege($1, c.oid, 'UPDATE') end,
-				c.relkind = 'S' or has_table_privilege($1, c.oid, 'DELETE')
-			from pg_class c
-			where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p', 'S')
-			order by 1`, requestRole)
-		if err != nil {
-			t.Fatalf("read %s's privileges: %v", requestRole, err)
-		}
-		var lacking []string
-		tables := 0
-		for rows.Next() {
-			var name, kind string
-			var first, second, third, fourth bool
-			if err := rows.Scan(&name, &kind, &first, &second, &third, &fourth); err != nil {
-				t.Fatalf("read %s's privileges: %v", requestRole, err)
-			}
-			if slices.Contains(deploymentWideCoverageTables, name) || slices.Contains(deploymentWideCoverageSequences, name) {
-				continue
-			}
-			if kind != "S" {
-				tables++
-			}
-			if !first || !second || !third || !fourth {
-				lacking = append(lacking, name)
-			}
-		}
-		if err := rows.Err(); err != nil {
-			t.Fatalf("read %s's privileges: %v", requestRole, err)
-		}
-		if tables == 0 {
-			t.Fatal("schema public holds no table")
-		}
-		if len(lacking) > 0 {
-			t.Errorf("%s lacks a privilege (select, insert, update and delete of a table; usage, select and update of a sequence) on %d relations of schema public: %s",
-				requestRole, len(lacking), strings.Join(lacking, ", "))
 		}
 	})
 
@@ -449,17 +408,6 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 	t.Run("the_deployment_wide_coverage_tables_refuse_the_request_role", func(t *testing.T) {
 		request := f.requestPool(t)
 		for _, table := range deploymentWideCoverageTables {
-			var granted bool
-			if err := f.system.Pool.QueryRow(ctx, `
-				select has_table_privilege($1, $2, 'SELECT') or has_table_privilege($1, $2, 'INSERT')
-					or has_table_privilege($1, $2, 'UPDATE') or has_table_privilege($1, $2, 'DELETE')
-					or has_table_privilege($1, $2, 'TRUNCATE') or has_table_privilege($1, $2, 'REFERENCES')
-					or has_table_privilege($1, $2, 'TRIGGER')`, requestRole, "public."+table).Scan(&granted); err != nil {
-				t.Fatalf("read %s's privileges on %s: %v", requestRole, table, err)
-			}
-			if granted {
-				t.Errorf("%s holds a privilege on %s, want none: it holds rows of every project", requestRole, table)
-			}
 			refused := func(what string, err error) {
 				t.Helper()
 				var pgErr *pgconn.PgError
@@ -479,40 +427,6 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 			} else if pgErr := (*pgconn.PgError)(nil); !errors.As(err, &pgErr) || pgErr.Code != "42501" {
 				t.Errorf("%s's use of %s answered %v, want 42501 (permission denied)", requestRole, sequence, err)
 			}
-			var sequenceGranted bool
-			if err := f.system.Pool.QueryRow(ctx, `
-				select has_sequence_privilege($1, $2, 'USAGE') or has_sequence_privilege($1, $2, 'SELECT') or has_sequence_privilege($1, $2, 'UPDATE')`,
-				requestRole, "public."+sequence).Scan(&sequenceGranted); err != nil {
-				t.Fatalf("read %s's privileges on %s: %v", requestRole, sequence, err)
-			}
-			if sequenceGranted {
-				t.Errorf("%s holds a privilege on %s, an identity sequence of a table of class X, want none", requestRole, sequence)
-			}
-		}
-	})
-
-	t.Run("a_table_made_after_the_role_takes_its_grants", func(t *testing.T) {
-		if _, err := f.system.Pool.Exec(ctx, `create table rls_later_table (id bigserial primary key, note text)`); err != nil {
-			t.Fatalf("make a table after the migrations: %v", err)
-		}
-		t.Cleanup(func() {
-			if _, err := f.system.Pool.Exec(context.Background(), `drop table rls_later_table`); err != nil {
-				t.Errorf("drop rls_later_table: %v", err)
-			}
-		})
-		var tableGranted, sequenceGranted bool
-		if err := f.system.Pool.QueryRow(ctx, `
-			select has_table_privilege($1, 'public.rls_later_table', 'SELECT') and has_table_privilege($1, 'public.rls_later_table', 'INSERT')
-					and has_table_privilege($1, 'public.rls_later_table', 'UPDATE') and has_table_privilege($1, 'public.rls_later_table', 'DELETE'),
-				has_sequence_privilege($1, pg_get_serial_sequence('public.rls_later_table', 'id'), 'USAGE')
-					and has_sequence_privilege($1, pg_get_serial_sequence('public.rls_later_table', 'id'), 'SELECT')
-					and has_sequence_privilege($1, pg_get_serial_sequence('public.rls_later_table', 'id'), 'UPDATE')`,
-			requestRole).Scan(&tableGranted, &sequenceGranted); err != nil {
-			t.Fatalf("read %s's privileges on a later table: %v", requestRole, err)
-		}
-		if !tableGranted || !sequenceGranted {
-			t.Errorf("a table the migrating login makes later grants %s its rows %t and its sequence %t: the default privileges must grant both (alter default privileges in schema public)",
-				requestRole, tableGranted, sequenceGranted)
 		}
 	})
 

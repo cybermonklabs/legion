@@ -252,7 +252,7 @@ func TestACopyReadInOneFormWaitsForTheViewToTellItsProject(t *testing.T) {
 			t.Fatalf("the wake of %s travelled on %v while the view cannot tell %s, want it held", role, subjectsOfMsgs(heard), unsureProject)
 		}
 		answerAgain(t, rig, release, projectPublic)
-		requireWakeStoredOnce(t, rig, before, "the wake of a role of "+unsureProject+" once the view answers", `"kind":"role_message","role":"`+role+`"`, bus.LegionWakeTopic)
+		requireWakeStoredOnce(t, rig, before, "the wake of a role of "+unsureProject+" once the view answers", `"kind":"role_message","role":"`+role+`"`, bus.LegionWakeTopic, "notifications.legion.unsure.wake")
 	})
 
 	t.Run("sweep_wake", func(t *testing.T) {
@@ -263,7 +263,7 @@ func TestACopyReadInOneFormWaitsForTheViewToTellItsProject(t *testing.T) {
 		answer := rig.post(t, rig.token(unsureSender, unsureMember, unsureProject), "/v1/messages/publish",
 			publishFields(unsureSender, contracts.RoleTopicPrefix+role, "a role message of "+unsureProject+" nobody holds"))
 		requireStatus(t, answer, http.StatusAccepted, "a message to "+role+", which no session holds")
-		requireWakeStoredOnce(t, rig, start, "the route's wake of "+role, payload, bus.LegionWakeTopic)
+		requireWakeStoredOnce(t, rig, start, "the route's wake of "+role, payload, bus.LegionWakeTopic, "notifications.legion.unsure.wake")
 		awaitKeptHandoversIdle(t, rig.deps.delivery, role)
 
 		release := rig.failClosed(t)
@@ -278,7 +278,7 @@ func TestACopyReadInOneFormWaitsForTheViewToTellItsProject(t *testing.T) {
 		}
 		answerAgain(t, rig, release, projectPublic)
 		raiseKeptRoleWake(ctx, rig.harness.config, role, waiting)
-		requireWakeStoredOnce(t, rig, before, "the sweep's wake of a role of "+unsureProject+" once the view answers", payload, bus.LegionWakeTopic)
+		requireWakeStoredOnce(t, rig, before, "the sweep's wake of a role of "+unsureProject+" once the view answers", payload, bus.LegionWakeTopic, "notifications.legion.unsure.wake")
 	})
 
 	t.Run("delivery_exception", func(t *testing.T) {

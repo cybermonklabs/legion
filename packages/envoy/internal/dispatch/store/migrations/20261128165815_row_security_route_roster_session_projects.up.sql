@@ -11,8 +11,8 @@
 -- forced, so the migrations, the system pool and the release before this one, which run as the
 -- owner, read and write every row as before, and every other role (the read login) passes the
 -- first arm. Each arm reads only the settings and is read once per statement. A policy names no
--- role, so it is made before dispatch_app exists (20261211150005_dispatch_app_role, the last
--- migration of this release, makes it). store.RowSecurityClasses names the table's class and
+-- role, so it is made before dispatch_app exists (20261211150005_dispatch_app_role makes it).
+-- The catalog check holds its grants. store.RowSecurityClasses names the table's class and
 -- reason, and store.TestEveryTableIsClassedForRowSecurity holds it to the catalog.
 --
 -- ENABLE ROW LEVEL SECURITY and CREATE POLICY change the catalog alone: each takes ACCESS

@@ -1173,6 +1173,7 @@ func (c *sqlCaptureQueryer) SendBatch(_ context.Context, batch *pgx.Batch) pgx.B
 type sqlCaptureBatchResults struct{}
 
 func (sqlCaptureBatchResults) Close() error             { return errCapturedSQL }
+func (sqlCaptureBatchResults) Tx() pgx.Tx               { return nil }
 func (sqlCaptureBatchResults) Query() (pgx.Rows, error) { return nil, errCapturedSQL }
 func (sqlCaptureBatchResults) QueryRow() pgx.Row        { return sqlCaptureRow{err: errCapturedSQL} }
 func (sqlCaptureBatchResults) Exec() (pgconn.CommandTag, error) {
@@ -1620,20 +1621,28 @@ func compiledSearchCandidates(t *testing.T) (keyword, meaning, bm25 []requestCop
 		}
 	}
 	versions := store.TextVersions{Cut: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+	indexes := store.SearchIndexes()
 	for mask := range searchStatementsByKinds {
 		kinds := searchKinds(mask)
-		texts := kinds.statements()
-		add(0, &keyword, texts.keyword, texts.keywordSeveral, texts.keywordUntil, texts.keywordSeveralUntil)
-		add(1, &meaning, texts.meaningEvery, texts.meaningScoped, texts.meaningJoined,
-			texts.meaningSeveral, texts.meaningSeveralJoined, texts.meaningJoinedUntil, texts.meaningSeveralJoinedUntil)
-		add(2, &bm25, texts.bm25Read, texts.bm25ReadSeveral, texts.bm25ReadUntil, texts.bm25ReadSeveralUntil)
+		missing := store.SearchIndexSet(1<<len(indexes) - 1)
+		for step := 0; step <= len(indexes); step++ {
+			var texts searchStatements
+			texts.build(kinds, missing)
+			add(0, &keyword, texts.keyword, texts.keywordSeveral, texts.keywordUntil, texts.keywordSeveralUntil)
+			add(1, &meaning, texts.meaningEvery, texts.meaningScoped, texts.meaningJoined,
+				texts.meaningSeveral, texts.meaningSeveralJoined, texts.meaningJoinedUntil, texts.meaningSeveralJoinedUntil)
+			add(2, &bm25, texts.bm25Read, texts.bm25ReadSeveral, texts.bm25ReadUntil, texts.bm25ReadSeveralUntil)
+			if step < len(indexes) {
+				missing &^= store.SearchIndexSet(1) << step
+			}
+		}
 		for _, ranksFirst := range []bool{false, true} {
 			add(0, &keyword, searchAsOfQuery(versions, ranksFirst, kinds))
 			add(1, &meaning, searchAsOfMeaningQuery(versions, ranksFirst, kinds), searchAsOfMeaningScopedQuery(versions, ranksFirst, kinds))
 		}
 	}
-	t.Logf("assembled compiled search alternatives across %d source kind masks: keyword=%d meaning=%d bm25=%d",
-		len(searchStatementsByKinds), len(keyword), len(meaning), len(bm25))
+	t.Logf("assembled compiled search alternatives across %d source kind masks and %d index-build states: keyword=%d meaning=%d bm25=%d",
+		len(searchStatementsByKinds), len(indexes)+1, len(keyword), len(meaning), len(bm25))
 	return keyword, meaning, bm25
 }
 

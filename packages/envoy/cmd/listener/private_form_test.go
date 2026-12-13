@@ -100,8 +100,8 @@ const (
 //     <target>, with project PUB and with no project field on notifications.agent.<target>;
 //   - send_from_token_held_to_project: a send from a token held to PRIV alone, naming no project,
 //     is stored in PRIV's form; one from a token listing PRIV and PUB is not;
-//   - role_wake: the wake of a role of PRIV is stored on private.PRIV.notifications.legion.wake, an
-//     agent wake on notifications.legion.wake;
+//   - role_wake: both copies of a PRIV role wake take PRIV's private form; an agent
+//     wake whose registry entry names no project stays on the shared public subject;
 //   - kept_copy: a message to a role of PRIV with no holder is kept on private.PRIV.notifications.
 //     envoy.kept.role.<role> under bus.KeptMsgID of that subject, drained to a new holder in PRIV's
 //     form, its cursor written there and read back, a second compare-and-swap of the same cursor
@@ -344,7 +344,7 @@ func TestPrivateProjectPublishesOnPrivatePrefixWithNoModeFlag(t *testing.T) {
 		before := rig.lastSeq(t)
 		kept := rig.post(t, senderToken, "/v1/messages/publish", publishFields(privateFormSender, contracts.RoleTopicPrefix+privateFormWakeRole, "a role message of PRIV nobody holds"))
 		requireStatus(t, kept, http.StatusAccepted, "a role message to "+privateFormWakeRole+", which no session holds")
-		requireWakeStoredOnce(t, rig, before, "the wake of a role of PRIV", `"kind":"role_message","role":"`+privateFormWakeRole+`"`, contracts.PrivateSubject(privateFormPrivate, bus.LegionWakeTopic))
+		requireWakeStoredOnce(t, rig, before, "the wake of a role of PRIV", `"kind":"role_message","role":"`+privateFormWakeRole+`"`, contracts.PrivateSubject(privateFormPrivate, bus.LegionWakeTopic), "private.PRIV.notifications.legion.priv.wake")
 
 		before = rig.lastSeq(t)
 		gone := rig.post(t, senderToken, "/v1/messages/send", sendFields(privateFormSender, privateFormGone, "a send naming PRIV to a session with no record", privateFormPrivate))

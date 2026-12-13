@@ -15,8 +15,8 @@
 -- mark and state filters and ordering. Hidden rows therefore stay hidden. Like the existing
 -- anchored-comments lookup it is SQL, stable, parallel safe, rows 10, with search_path pinned
 -- and its table schema-qualified. PUBLIC keeps EXECUTE by store's reviewedPublicCalls rule:
--- this is read-only and answers nothing the read login cannot itself read. The final role
--- migration grants dispatch_app EXECUTE explicitly too.
+-- this is read-only and answers nothing the read login cannot itself read. The role
+-- migration grants dispatch_app EXECUTE explicitly too. The catalog check holds its grants.
 --
 -- Only the catalog is changed: applying this migration reads or rewrites no table row, takes
 -- no lock above ACCESS SHARE on an existing table. It expands the

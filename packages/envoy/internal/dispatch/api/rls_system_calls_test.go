@@ -98,10 +98,11 @@ var apiOwnWork = map[string]apiWorkSite{
 	"delivery_live_hub.go newDeliveryHub System#1":                    {apiSystemWork, "the delivery hub's Listener dial"},
 	"test_hooks_fanout.go testHookFanout.dial System#1":               {apiSystemWork, "the test hooks' Listener dial"},
 	"search.go server.search System#1":                                {apiSystemWork, "the keyword table's reach at a search's cut (TextVersionsAt): the fill's row, the newest event and the open transactions, the deployment's machinery and no content of the caller's, which the request role reads under the caller's viewer and so computes no reach while the newest event is hidden from it"},
-	"search_bm25.go server.searchIndexesReady System#1":               {apiSystemWork, "the search indexes' deployment-wide readiness, from pg_index and pg_class only; no item, id or rank is read"},
+	"search_bm25.go server.searchIndexesMissing System#1":             {apiSystemWork, "which of the search indexes are missing deployment-wide, from pg_index and pg_class only; no item, id or rank is read"},
 	"search_bm25.go server.searchItemsReady System#1":                 {apiSystemWork, "the search items fill's singleton done flag (store.SearchItemsFillDone), as deployment bookkeeping; no item, id or rank is read"},
 	"search_bm25.go server.drainSearchItemsBeforeSearch System#1":     {apiSystemWork, "where no worker runs, the worker's own queue drain updates search_items from the complete current database on the system store and returns only the number drained, never item ids, text or ranks; the subsequent BM25 read and page remain request-role work"},
 	"search_coverage.go server.searchCoverage System#1":               {apiSystemWork, "the single complete-universe admission boolean (searchCoverageReaderSQL, access.EveryProjectClause), bound to the actual caller's viewer on the request context: row security must not hide a project the caller cannot read from this test; it reads no coverage counts or item content, which remain on the request store under that viewer"},
+	"merge_bot.go server.mergeBotReader System#1":                     {apiSystemWork, "the complete-reader admission boolean, bound to the resolved viewer on the system store so row security cannot hide an unreadable project; the repository gate and report reads remain request-role work"},
 	"priority_queries.go server.priorityMembersFilled System#1":       {apiSystemWork, "the priorities read's check of the fill of priority_members (store.PriorityMembersFillDone): the deployment's machinery and no content of the caller's, read as the server's own work on the system store"},
 	"priority_queries.go server.priorityMembersFieldsFilled System#1": {apiSystemWork, "the stored-fields fill's progress, read only on the system store. The progress table is class X and the request role has no grant"},
 	"priority_queries.go server.priorityMembersOrderFilled System#1":  {apiSystemWork, "a priority page's check of the fill of the order priority_members stores (store.PriorityMembersOrderFillDone): the deployment's machinery and no content of the caller's, read as the server's own work on the system store, as priorityMembersFieldsFilled reads its own"},
@@ -252,8 +253,8 @@ var apiOwnWork = map[string]apiWorkSite{
 	"test_hooks_fanout.go testHookFanout.acknowledge lifetime#1":                    {apiSystemWork, whyTestHooks},
 	"test_hooks_fanout.go testHookFanout.dial context.Background#1":                 {apiSystemWork, "the close of the test hooks' listening connection: " + whyTestHooks},
 	"test_hooks_fanout.go testHookFanout.heard lifetime#1":                          {apiSystemWork, whyTestHooks},
-	"text_trees.go displayTreeReader.storeOf ForConcurrentWorker#1":                 {apiRequestWork, "the store of a display tree (text_trees, class N), detached from the read: " + whyRequestCopy},
-	"text_trees.go displayTreeReader.storeOf Go#1":                                  {apiRequestWork, "a display tree store on its own hold mark over the detached request's context and viewer"},
+	"text_trees.go server.storeTreesDetached ForConcurrentWorker#1":                 {apiRequestWork, "the store of a display tree (text_trees, class N), detached from its read or committed write: " + whyRequestCopy},
+	"text_trees.go server.storeTreesDetached Go#1":                                  {apiRequestWork, "a display tree store on its own hold mark over the detached caller's context and viewer, or the server's marked lifetime for system work"},
 
 	// The system-work marks: each context the server marks as its own work.
 	"server.go register WithSystemWork#1":                                       {apiSystemWork, "the server's lifetime, so every context taken from it is system work (plan D3)"},

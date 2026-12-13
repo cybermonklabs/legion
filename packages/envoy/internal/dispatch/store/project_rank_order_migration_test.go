@@ -13,7 +13,8 @@ import (
 // (rankOrderVersion), and the carry into it of what a database that ran that version's first text
 // holds in projects.rank_order (rankOrderCarryVersion). Three more run only once that table exists:
 // its owner lookup (rankOrderLookupVersion), its row security (rankOrderPolicyVersion) and the
-// final role migration, which grants the lookup's direct call (rankOrderRoleVersion).
+// role migration, which grants the lookup's direct call (rankOrderRoleVersion). The catalog
+// check holds those grants after every migration.
 const (
 	rankOrderVersion       = 20261201141645
 	rankOrderCarryVersion  = 20261206233626
@@ -24,7 +25,7 @@ const (
 
 // rankOrderFiles and rankOrderCarryFiles are the forward migration files of the two, as the
 // embedded set names them. rankOrderPolicyFiles enables row security on project_rank_orders and
-// makes its policy, so it runs only once that table exists. The lookup and the final role
+// makes its policy, so it runs only once that table exists. The lookup and the role
 // migration that grants its direct call must wait for that table too.
 var (
 	rankOrderFiles       = []string{"migrations/20261201141645_project_rank_order.up.sql"}
@@ -57,7 +58,7 @@ const rankOrderFirstText = "-- 20261201141645_project_rank_order.up.sql — the 
 // holds it, having never run that version though it ran versions after it, or the first text
 // (first true, rankOrderFirstText), as a database that ran the column holds it. Neither of those
 // databases has project_rank_orders, so the set leaves out the table's row security migration
-// (rankOrderPolicyFiles), its owner lookup (rankOrderLookupFiles) and the final role migration
+// (rankOrderPolicyFiles), its owner lookup (rankOrderLookupFiles) and the role migration
 // that grants the lookup (rankOrderRoleFiles) too. The pre-Migrate setup below uses the owner
 // store alone, so it needs none of those request grants. Migrate then applies them after the
 // table's create. A test writes the rows that release wrote, then calls Migrate, as the next

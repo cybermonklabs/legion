@@ -384,6 +384,10 @@ type row interface { Scan(...any) }
 type queryer interface { QueryRow(ctx any, sql string, args ...any) row }
 var q queryer
 func run(sql string) { q.QueryRow(nil, sql).Scan() }
+func runWithOwnSQL(sql string) {
+	q.QueryRow(nil, sql).Scan()
+	q.QueryRow(nil, "select inherited from priority_members").Scan()
+}
 func callerClean(lock bool) {
 	var locking string
 	if lock {
@@ -393,6 +397,16 @@ func callerClean(lock bool) {
 }
 func callerForbidden() { run("select inherited from priority_members") }
 func callerDynamic(sql string) { run(sql) }
+func callerChain(sql string) { callerDynamic(sql) }
+func callerMixed(sql string) {
+	q.QueryRow(nil, sql).Scan()
+	run(sql)
+}
+func callerBranch(sql string, clean bool) {
+	if clean { run("select issue_key from priority_members") } else { run(sql) }
+}
+func runtimeSQL() string { panic("runtime") }
+func callerRuntime() { run(runtimeSQL()) }
 func splice(where string) { q.QueryRow(nil, "select issue_key from priority_members where " + where).Scan() }
 `,
 	})
@@ -408,8 +422,10 @@ func splice(where string) { q.QueryRow(nil, "select issue_key from priority_memb
 	}
 	builders := StringBuilders(sources)
 	forwarders, forwardedParams := SQLForwardingExecutors(sources, info)
-	if _, ok := forwarders["reader.run"]; !ok {
-		t.Fatalf("forwarders missing reader.run: %v", forwarders)
+	for _, name := range []string{"run", "runWithOwnSQL", "callerDynamic", "callerChain", "callerMixed", "callerBranch"} {
+		if index, ok := forwarders["reader."+name]; !ok || index != 0 {
+			t.Fatalf("forwarders missing SQL parameter of reader.%s: %v", name, forwarders)
+		}
 	}
 	if _, ok := forwarders["reader.splice"]; ok {
 		t.Fatalf("non-passthrough splice falsely marked as forwarder: %v", forwarders)
@@ -438,18 +454,51 @@ func splice(where string) { q.QueryRow(nil, "select issue_key from priority_memb
 					t.Errorf("callerClean copy reads = %v, %v", problems, err)
 				}
 			}
-		case "callerForbidden":
+		case "callerForbidden", "runWithOwnSQL":
 			if len(candidates) != 1 || candidates[0].Err != nil {
-				t.Fatalf("callerForbidden candidates = %+v", candidates)
+				t.Fatalf("%s candidates = %+v", fn.Name, candidates)
 			}
 			problems, err := CopyReads(candidates[0].SQL, map[string]bool{"priority_members": true}, nil, false)
 			if err != nil || len(problems) == 0 {
-				t.Errorf("callerForbidden missed inherited read: %v, %v", problems, err)
+				t.Errorf("%s missed inherited read: %v, %v", fn.Name, problems, err)
 			}
-		case "callerDynamic", "splice":
+		case "callerDynamic", "callerChain", "callerMixed", "callerRuntime", "splice":
 			if len(candidates) != 1 || candidates[0].Err == nil {
 				t.Errorf("%s must fail assembly: %+v", fn.Name, candidates)
 			}
+		case "callerBranch":
+			if len(candidates) != 2 {
+				t.Fatalf("callerBranch candidates = %+v, want one candidate per branch", candidates)
+			}
+			resolved, unresolved := 0, 0
+			for _, candidate := range candidates {
+				if candidate.Err != nil {
+					unresolved++
+				} else if candidate.SQL == "select issue_key from priority_members" {
+					resolved++
+				} else {
+					t.Errorf("callerBranch fabricated SQL: %+v", candidate)
+				}
+				if candidate.Call == nil || candidate.Arg == nil {
+					t.Errorf("callerBranch lost its executable callsite: %+v", candidate)
+				}
+			}
+			if resolved != 1 || unresolved != 1 {
+				t.Errorf("callerBranch resolved=%d, unresolved=%d; want one of each", resolved, unresolved)
+			}
+		}
+		if fn.Name.Name != "run" && fn.Name.Name != "callerDynamic" {
+			continue
+		}
+		for _, sql := range []string{"select issue_key from priority_members", "select inherited from priority_members"} {
+			bound := SQLCandidatesWithFlow(fn.Body, "reader", nil, builders, info, forwarders, forwardedParams[fn.Body], map[string]string{"sql": sql})
+			if len(bound) != 1 || bound[0].Err != nil || bound[0].SQL != sql || bound[0].Call == nil || bound[0].Arg == nil {
+				t.Errorf("%s lost its bound caller SQL %q: %+v", fn.Name, sql, bound)
+			}
+		}
+		invalid := SQLCandidatesWithFlow(fn.Body, "reader", nil, builders, info, forwarders, forwardedParams[fn.Body], map[string]string{"missing": "select issue_key from priority_members"})
+		if len(invalid) != 1 || invalid[0].Err == nil {
+			t.Errorf("%s accepted a missing initial SQL parameter: %+v", fn.Name, invalid)
 		}
 	}
 }

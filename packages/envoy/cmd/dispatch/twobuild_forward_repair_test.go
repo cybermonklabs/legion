@@ -30,6 +30,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	cipherconfig "github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	identityboot "github.com/sjawhar/envoy/internal/cipher/identity/boot"
@@ -41,7 +42,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/privatebucket"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const forwardRepairAccount = "system:serviceaccount:example-ns:example-dispatch"
@@ -130,7 +133,14 @@ func startForwardRepairCallout(t *testing.T, binary, services string) *forwardRe
 	// schema is migrated by the test: the actual binaries migrate their own empty databases.
 	databaseURL := storetest.Empty(t)
 	keys := testnats.NewCalloutKeys(t)
-	server, hub := testnats.StartWithCalloutServer(t, keys)
+	// The broker admits no client of the test's own, so the provisioning step's stand-in is a
+	// static user holding a listener's grant, the grant a deployed listener makes the stream under.
+	provisionerSeed, provisionerKey := testnats.User(t)
+	provisioner := natsgrant.Listener("forward-repair-provisioner")
+	server, hub := testnats.StartWithCalloutServer(t, keys, testnats.StaticUser{
+		NKey: provisionerKey, Publish: provisioner.Publish, Subscribe: provisioner.Subscribe,
+	})
+	bustest.ProvisionStream(t, []string{hub}, testnatsstream.Settings{Environment: testnats.SeedOnly(provisionerSeed)})
 	issuer := oidctest.New(t)
 	signer := issuer.PublishKey(t, "signing-key")
 	home := t.TempDir()
@@ -614,8 +624,10 @@ func TestForwardRepairTransitionThroughBrokerCallout(t *testing.T) {
 	databaseURL := storetest.Empty(t)
 	start := func(build forwardRepairBuild) *dispatchProcess {
 		t.Helper()
+		// The rig provisioned the stream as its own static user: the harness's provision connects
+		// with no credential, which the broker refuses.
 		process := startDispatchProcessWith(t, databaseURL, dispatchOptions{
-			NATSURL: rig.hub, SigningKey: multiprocessSigningKey, Binary: build.binary, WebDist: build.web,
+			NATSURL: rig.hub, SkipProvision: true, SigningKey: multiprocessSigningKey, Binary: build.binary, WebDist: build.web,
 			Env: map[string]string{"NATS_SERVICE_TOKEN_FILE": tokenFile},
 		})
 		process.waitHealthy(t)

@@ -328,11 +328,169 @@ func TestEveryTableIsClassedForRowSecurity(t *testing.T) {
 	}
 }
 
+// reviewedUnownedSequences ties a standalone ordering sequence to the table whose work it
+// numbers. Its privileges follow that table's class, without inventing catalog ownership.
+var reviewedUnownedSequences = map[string]struct{ table, reason string }{
+	"merge_window_queue_requests":        {"pull_request_window_facts", "its next value is the table's queue_request ordering token, so an older queue read cannot clear a newer move"},
+	"pull_request_link_read_generations": {"pull_request_link_reads", "its next value is the table's generation, so an old head read cannot end newer owed work"},
+	"merge_window_judgements":            {"merge_bot_judgements", "the evaluator allocates a judgement on its lease connection; the bot's system-only marker accepts it, and the request role holds no sequence privilege"},
+}
+
+// TestTheRequestRoleHoldsExactlyTheGrantsOfEachClass compares the fully migrated catalog with
+// the table classes and reviewed function inventories, including default grants on a later
+// table and its sequence. Requests must hold every privilege their class needs and no privilege
+// that bypasses its boundary; PUBLIC must not gain an owner-run call the review forbids.
+func TestTheRequestRoleHoldsExactlyTheGrantsOfEachClass(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, latestVersion)
+	// The migrating login creates later objects under the role migration's default privileges.
+	// Give this table a local class so those defaults meet the same comparison as migrated ones.
+	if _, err := store.Pool.Exec(ctx, `create table public.rls_later_table (id bigserial primary key, note text)`); err != nil {
+		t.Fatalf("make a table after the migrations: %v", err)
+	}
+	classes := maps.Clone(RowSecurityClasses)
+	classes["rls_later_table"] = RowSecurityTable{RowSecurityNone, reasonMachinery}
+	rows, err := store.Pool.Query(ctx, `
+		select c.relname::text, c.relkind::text,
+			coalesce(own.relnamespace::regnamespace::text, ''), coalesce(own.relname::text, ''),
+			array(select privilege
+				from unnest(case when c.relkind = 'S' then array['USAGE', 'SELECT', 'UPDATE']
+					else array['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'] end)
+					with ordinality as privileges(privilege, position)
+				where case when c.relkind = 'S' then has_sequence_privilege($1, c.oid, privilege)
+					else has_table_privilege($1, c.oid, privilege) end
+				order by position)
+		from pg_class c
+		left join pg_depend d on c.relkind = 'S' and d.classid = 'pg_class'::regclass
+			and d.objid = c.oid and d.objsubid = 0 and d.refclassid = 'pg_class'::regclass
+			and d.refobjsubid > 0 and d.deptype in ('a', 'i')
+		left join pg_class own on own.oid = d.refobjid and own.relkind in ('r', 'p')
+		where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p', 'S')
+		order by c.relname`, requestRole)
+	if err != nil {
+		t.Fatalf("read %s's table and sequence privileges: %v", requestRole, err)
+	}
+	var differences []string
+	tableGrants := []string{"SELECT", "INSERT", "UPDATE", "DELETE"}
+	sequenceGrants := []string{"USAGE", "SELECT", "UPDATE"}
+	tables := 0
+	for rows.Next() {
+		var name, kind, ownerSchema, ownerTable string
+		var held []string
+		if err := rows.Scan(&name, &kind, &ownerSchema, &ownerTable, &held); err != nil {
+			t.Fatalf("read a table or sequence's privileges: %v", err)
+		}
+		label, className := "table public."+name, name
+		want := tableGrants
+		if kind == "S" {
+			label = "sequence public." + name
+			switch {
+			case ownerSchema == "public" && ownerTable != "":
+				label += " (owned by public." + ownerTable + ")"
+				className = ownerTable
+			case ownerTable == "":
+				reviewed, ok := reviewedUnownedSequences[name]
+				if !ok || strings.TrimSpace(reviewed.reason) == "" {
+					differences = append(differences, fmt.Sprintf("%s: %s holds %v; want an owning table or an explicit reviewed using table and reason in reviewedUnownedSequences", label, requestRole, held))
+					continue
+				}
+				label += " (used by public." + reviewed.table + ")"
+				className = reviewed.table
+			default:
+				differences = append(differences, fmt.Sprintf("%s: %s holds %v; owning table %s.%s has no class in RowSecurityClasses", label, requestRole, held, ownerSchema, ownerTable))
+				continue
+			}
+			want = sequenceGrants
+		} else if name != "rls_later_table" {
+			tables++
+		}
+		classed, ok := classes[className]
+		if !ok {
+			differences = append(differences, fmt.Sprintf("%s: %s holds %v; want a class in RowSecurityClasses for %s", label, requestRole, held, className))
+			continue
+		}
+		if classed.Class == RowSecurityNoPrivilege {
+			want = nil
+		}
+		if !slices.Equal(held, want) {
+			differences = append(differences, fmt.Sprintf("%s: %s holds %v; class %s gives %v", label, requestRole, held, classed.Class, want))
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read %s's table and sequence privileges: %v", requestRole, err)
+	}
+	if tables == 0 {
+		t.Fatal("the migrated database holds no table of schema public, so this test compares no table")
+	}
+
+	rows, err = store.Pool.Query(ctx, `
+		select p.proname::text, p.oid::regprocedure::text,
+			p.prorettype = 'trigger'::regtype, p.prosecdef, p.provolatile = 'v',
+			has_function_privilege($1, p.oid, 'EXECUTE'),
+			has_function_privilege('public', p.oid, 'EXECUTE')
+		from pg_proc p
+		where p.pronamespace = 'public'::regnamespace and p.prokind in ('f', 'p')
+			and not exists (select from pg_depend d
+				where d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e')
+		order by 2`, requestRole)
+	if err != nil {
+		t.Fatalf("read function EXECUTE privileges: %v", err)
+	}
+	functions := 0
+	publicCalls := map[string]bool{}
+	for rows.Next() {
+		var name, signature string
+		var trigger, owner, volatile, requestExecute, publicExecute bool
+		if err := rows.Scan(&name, &signature, &trigger, &owner, &volatile, &requestExecute, &publicExecute); err != nil {
+			t.Fatalf("read a function's EXECUTE privileges: %v", err)
+		}
+		functions++
+		reviewed, ok := reviewedFunctionSecurity[name]
+		if !ok {
+			differences = append(differences, fmt.Sprintf("function %s: %s holds EXECUTE=%t, PUBLIC holds EXECUTE=%t; want an entry in reviewedFunctionSecurity", signature, requestRole, requestExecute, publicExecute))
+			continue
+		}
+		_, publicCall := reviewedPublicCalls[name]
+		if publicCall {
+			publicCalls[name] = true
+			if !owner || trigger || volatile {
+				differences = append(differences, fmt.Sprintf("function %s: owner-run=%t, trigger=%t, volatile=%t; reviewedPublicCalls requires a non-trigger owner-run read-only function", signature, owner, trigger, volatile))
+			}
+		}
+		wantPublic := !reviewed.ownerOnly && (!reviewed.definer || trigger || publicCall)
+		wantRequest := !reviewed.ownerOnly && (wantPublic || reviewed.requestCall)
+		if requestExecute != wantRequest {
+			differences = append(differences, fmt.Sprintf("function %s: %s holds EXECUTE=%t; reviewedFunctionSecurity and reviewedPublicCalls give EXECUTE=%t", signature, requestRole, requestExecute, wantRequest))
+		}
+		if publicExecute != wantPublic {
+			differences = append(differences, fmt.Sprintf("function %s: PUBLIC holds EXECUTE=%t; reviewedFunctionSecurity and reviewedPublicCalls give EXECUTE=%t", signature, publicExecute, wantPublic))
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read function EXECUTE privileges: %v", err)
+	}
+	if functions == 0 {
+		t.Fatal("the migrated database holds no application function of schema public, so this test compares no function")
+	}
+	for _, name := range slices.Sorted(maps.Keys(reviewedPublicCalls)) {
+		if !publicCalls[name] {
+			differences = append(differences, fmt.Sprintf("function %s: absent from the migrated function catalog; reviewedPublicCalls requires its public read-only call", name))
+		}
+	}
+	if len(differences) > 0 {
+		t.Errorf("the migrated catalog's grants differ from their classes or inventories:\n  %s", strings.Join(differences, "\n  "))
+	}
+}
+
 // functionSecurity is how a function of schema public runs under the request role: as its owner
 // (security definer, with the reason it must see what the caller cannot), or as its invoker.
+// requestCall admits an owner-run call withheld from PUBLIC; ownerOnly withholds both grants.
 type functionSecurity struct {
-	definer bool
-	reason  string
+	definer     bool
+	reason      string
+	requestCall bool
+	ownerOnly   bool
 }
 
 // invoker is a function that runs as its caller: its reads and writes meet the caller's row
@@ -341,6 +499,12 @@ var invoker = functionSecurity{}
 
 // definer is a function that runs as its owner, for reason, with search_path pinned.
 func definer(reason string) functionSecurity { return functionSecurity{definer: true, reason: reason} }
+
+// requestDefiner reviews an owner-run call that dispatch_app needs even though PUBLIC may not
+// call it: an invoker trigger's helper, or a direct request lookup.
+func requestDefiner(reason string) functionSecurity {
+	return functionSecurity{definer: true, reason: reason, requestCall: true}
+}
 
 // reviewedOwnerRunSettings pins owner-run functions to the catalog and application schema,
 // so a request's search_path cannot substitute a table or function of another schema.
@@ -351,10 +515,10 @@ var reviewedOwnerRunSettings = []string{"search_path=pg_catalog, public"}
 // what the caller cannot, or invoker. A function a migration adds fails
 // TestEveryTriggerAndFunctionDeclaresHowItRunsUnderTheRequestRole until it is reviewed here.
 var reviewedFunctionSecurity = map[string]functionSecurity{
-	"dispatch_bm25_sql":          invoker,
+	"dispatch_bm25_sql":          {ownerOnly: true, reason: "the typed SQL renderer is called only by the owner-run BM25 readers and owner plan tests; neither dispatch_app nor PUBLIC may call it"},
 	"dispatch_bm25_candidates":   definer("the present search's BM25 body/title/newest discovery and cached-text/name rescoring read owner-only search_items; the typed owner-only renderer applies the existing item-policy functions and graph author reservation before every depth/few-name limit, and returns only list, kind, id, rank and written_at, the cached timestamp main uses for document metadata and tie order; request statements re-read original items by primary key"),
-	"dispatch_bm25_matches":      definer("the present search's capped total reads owner-only search_items through search_items_search; the same typed renderer applies existing item-policy functions, live-owner filters and graph author reservation before the count limit, and returns only matching kind/id keys, never text, name or written_at"),
-	"dispatch_bm25_item_matches": definer("the present search's meaning-condition and unmatched-fused probes read owner-only search_items by its kind/id primary key, apply the existing item-policy function and return keys alone, never text, name or written_at; their caller already reads those items under row security"),
+	"dispatch_bm25_matches":      definer("the present search's capped total reads owner-only search_items through search_items_search, and reads none while that index is missing; the same typed renderer applies existing item-policy functions, live-owner filters and graph author reservation before the count limit, and returns only matching kind/id keys, never text, name or written_at"),
+	"dispatch_bm25_item_matches": definer("the present search's meaning-condition and unmatched-fused probes, and its count of the fused hits while search_items_search is missing, read owner-only search_items by its kind/id primary key, apply the existing item-policy function and return keys alone, never text, name or written_at; their caller already reads those items under row security"),
 	// A send's claim needs deployment facts, not the sender's or recipient's filtered rows.
 	"dispatch_delivery_frame_limits": definer("each API delivery try reads whether any project is private and any project or limited member can require a frame mask, beside its existing claim statement; the sender's viewer may see neither, so both probes run as the owner, write nothing and return an explicit read failure for the sender's existing retry"),
 
@@ -392,13 +556,15 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	// main's relays of refs_forms_owed into refs_store_forms_owed (20261206140100) and
 	// refs_result_forms_owed (20261211023100) read only the deleted sources and write those class N
 	// queues, as the decisions relay does.
-	"refs_store_forms_relay":              invoker,
-	"refs_result_forms_relay":             invoker,
-	"dispatch_pull_request_heads_in_repo": definer("ReadWindow's open heads by lower(repo), through the expression index: returns only primary keys passing the head's policy, for the request-role read to probe"),
-	"dispatch_document_version_event":     definer("decisionread's event of a visible document version, found through the JSON expression index as owner; checks the document policy and returns an event id alone"),
-	"dispatch_post_created_event":         definer("keyed post recovery's audience: reads only the named post's creation events through the JSON expression indexes, applies the existing event rule to each candidate, and returns one id alone, which the request re-reads by primary key under row security"),
-	"dispatch_decision_actor_relations":   definer("only the newest standing decided_by/authored_by actor kind/id of a source passing its project/party policy and canonical author reservation under the authenticated request viewer; reads no target-node detail"),
-	"dispatch_graph_author":               invoker,
+	"refs_store_forms_relay":                 invoker,
+	"refs_result_forms_relay":                invoker,
+	"dispatch_pull_request_heads_in_repo":    definer("ReadWindow's open heads by lower(repo), through the expression index: returns only primary keys passing the head's policy, for the request-role read to probe"),
+	"dispatch_merge_bot_queue_head_reads":    definer("queue-entry history reads JSON containment through its GIN index as owner, applies the existing repository policy, and returns only primary keys re-read under row security"),
+	"dispatch_merge_bot_queue_unnamed_reads": definer("queue-entry uncertainty reads the partial unnamed-history index as owner, applies the existing repository policy, and returns only primary keys re-read under row security"),
+	"dispatch_document_version_event":        definer("decisionread's event of a visible document version, found through the JSON expression index as owner; checks the document policy and returns an event id alone"),
+	"dispatch_post_created_event":            definer("keyed post recovery's audience: reads only the named post's creation events through the JSON expression indexes, applies the existing event rule to each candidate, and returns one id alone, which the request re-reads by primary key under row security"),
+	"dispatch_decision_actor_relations":      definer("only the newest standing decided_by/authored_by actor kind/id of a source passing its project/party policy and canonical author reservation under the authenticated request viewer; reads no target-node detail"),
+	"dispatch_graph_author":                  invoker,
 	// Main's mirror of issue_role_holders by session (20261203183106) writes the session set's row
 	// of the row its invoker wrote, under issue_role_session_holders' policy, which is that row's
 	// rule (20261206113005).
@@ -418,7 +584,7 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"record_project_made_private":           definer("the trigger of a switch to private: it writes session_reached_projects for every session whose listener list names the project, rows of sessions the writer does not see"),
 	"sync_route_roster_session_projects":    definer("route_roster's trigger: it rewrites the projection of every session's listed projects and records reached projects, rows of sessions the writer does not see"),
 	"projects_session_projects_swept":       definer("projects' trigger (projects_session_projects_swept): it sweeps the session_projects pairs of every session for the project, rows of sessions the writer does not see"),
-	"user_threads_record":                   definer("the user_threads bump (0095_user_threads.up.sql:73-77): a reply moves replied_at on every other participant's row of the thread, rows of other logins"),
+	"user_threads_record":                   requestDefiner("the user_threads bump (0095_user_threads.up.sql:73-77): a reply moves replied_at on every other participant's row of the thread, rows of other logins"),
 	"events_session_title":                  definer("events' constraint trigger, deferred to the commit (20261117100015, replaced by 20261202060310, 20261203094538, 20261203200909, 20261206010101 and 20261206095646): it upserts the session_titles row of the session the event's actor names, with the title that actor's origin carries, a row no viewer but the session's own passes while a project is private (dispatch_session_visible), so a write of a session that a shared-token request names in its body could not commit; it writes that one row, the session's own record of its own write, reads no other and returns nothing, and session_titles' policy judges every read as before; first it takes priority_members_lock_shared, as the issue-field triggers take it, so it holds no session's title row while it waits for that lock (store.sessionTitleFunctionBody); then it asks store.ClaimedSessionHiddenSQL of the event's actor, reading the fill's marker (session_projects_filled), that session's session_projects pairs and its listener record (route_roster_session_projects), which the caller need not see, and writes nothing for a claimed session that the session rule hides from the request's viewer by a tie to a project that viewer does not see, or while that tie cannot be known, whose title is a row the request may not move (TestTheSessionTitleTriggerIsTheBodyGoRenders)"),
 	"dispatch_node_visible":                 definer("graph_nodes' policy, and graph_tuples' through dispatch_tuple_end_visible: a node's rule by its kind reads its item's node, a recorded result's own issue and check issue from check_results by uuid, a role's held_by tuples and a session's pairs, so no policy reads graph_tuples, graph_nodes or check_results under row security and none recurses"),
 	"dispatch_tuple_end_visible":            definer("graph_tuples' policy: it reads the node an end of the tuple names as the owner, then judges it by dispatch_node_visible"),
@@ -536,7 +702,7 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"dispatch_project_last_seq_at":          definer("the projects shadow's last_seq: it is given the key of a project the caller read under row security and a cut, and answers the newest seq of that project's own events at the cut"),
 	"dispatch_project_default_assignee_at":  definer("the projects shadow's default assignee: it is given the key of a project the caller read under row security and a cut, and answers that project's newest default assignee at the cut and whether a later one exists (events_project_setting)"),
 	"dispatch_project_settings_at":          definer("the projects shadow's gated steps, default repository and proven sessions, and the project_rank_orders shadow's rows and rank_order: it is given the key of a project the caller read under row security and two times, and answers that project's newest project.created or project.updated payloads at the cut and whether a later one exists (events_project_setting)"),
-	"dispatch_project_rank_order":           definer("the project_rank_orders shadow's present-row fallback: it is given the bare text key of a project the caller read under row security and reads only that project's setting through project_rank_orders_pkey; it applies the setting's own project rule, including the caller-role and all-public fast paths, since projects' own_project policy can pass a newly created project before the viewer lists it; PUBLIC cannot execute it, and dispatch_app needs its direct shadow call"),
+	"dispatch_project_rank_order":           requestDefiner("the project_rank_orders shadow's present-row fallback: it is given the bare text key of a project the caller read under row security and reads only that project's setting through project_rank_orders_pkey; it applies the setting's own project rule, including the caller-role and all-public fast paths, since projects' own_project policy can pass a newly created project before the viewer lists it; PUBLIC cannot execute it, and dispatch_app needs its direct shadow call"),
 	"dispatch_ask_state_at":                 definer("the asks shadow and the statements of an ask's wording and anchor at a cut: it is given the id of an ask the caller read under row security and a cut, and answers that ask's newest state event at the cut (events_ask_state)"),
 	"dispatch_ask_state_after":              definer("the statements of an ask's wording and anchor at a cut: it is given the id of an ask the caller read under row security and a cut, and answers that ask's first state event after the cut (events_ask_state)"),
 	"dispatch_ask_handed_back_at":           definer("the asks shadow's handed_back_reply_id: it is given the id of an ask the caller read under row security and a cut, and answers the id of that ask's newest hand-back at the cut (events_ask_state)"),
@@ -563,7 +729,7 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	// The search coverage counts' functions (20261124011834, replaced by 20261128230939).
 	// The refresh and the three that write delta rows run inside a request's write
 	// and write deployment-wide rows of every project, so they run as their owner.
-	"search_coverage_issue_refresh":    definer("an issue's coverage state is computed from every input of the issue (its title, its primary document's latest version, its embeddings row and recorded source) and written to search_coverage_issues whatever the writer sees: it runs inside a request's write of any of those inputs, as dispatch_app"),
+	"search_coverage_issue_refresh":    requestDefiner("an issue's coverage state is computed from every input of the issue (its title, its primary document's latest version, its embeddings row and recorded source) and written to search_coverage_issues whatever the writer sees: it runs inside a request's write of any of those inputs, as dispatch_app"),
 	"search_coverage_issue_classes":    definer("search_coverage_issues' trigger: it writes the old and the new class of an issue as delta rows of search_coverage_project_deltas under the issue's project, rows of a deployment-wide count whatever the writer's viewer passes"),
 	"search_coverage_count_embeddings": definer("embeddings' statement triggers: they write the window classes a statement moved as delta rows under each row's project, '' for a row of no project, which a limited member's viewer does not pass, and refresh the issues the statement's rows name"),
 	"search_coverage_count_rows":       definer("the statement triggers of components, artifact_versions, check_results and handoffs: they write delta rows under each row's project, read from its document or its issue as the owner, '' for a conversation's file, which a limited member's viewer does not pass"),
@@ -628,7 +794,7 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"comments_search_term_queue":              invoker,
 	"comments_watermark":                      invoker,
 	"comments_written_version":                invoker,
-	"delivery_change_log":                     definer("each Delivery table's trigger calls it to write the change log's row of the write that fired it, which it writes as the owner (20261202234015) and alone: a session group's and the delivery settings' row names no repository, which delivery_changes' policy passes only to an open viewer, so a limited member's own write of either failed the policy's WITH CHECK; it reads no row and returns none"),
+	"delivery_change_log":                     requestDefiner("each Delivery table's trigger calls it to write the change log's row of the write that fired it, which it writes as the owner (20261202234015) and alone: a session group's and the delivery settings' row names no repository, which delivery_changes' policy passes only to an open viewer, so a limited member's own write of either failed the policy's WITH CHECK; it reads no row and returns none"),
 	"delivery_pull_requests_changed":          invoker,
 	"delivery_run_jobs_changed":               invoker,
 	"delivery_runs_changed":                   invoker,
@@ -753,7 +919,7 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	// The lock helpers write no table. The two invoker trigger functions only call the owner-run recompute.
 	"issues_priority_members_recompute":          invoker,
 	"priority_members_lock":                      invoker,
-	"priority_members_recompute":                 definer("the deferred issue and priority-tuple triggers and membership fill call it. It reads every issue and tuple, including hidden ancestors, writes membership with all current-base fields and chain copies, and appends its root debt in the same transaction; it returns void"),
+	"priority_members_recompute":                 requestDefiner("the deferred issue and priority-tuple triggers and membership fill call it. It reads every issue and tuple, including hidden ancestors, writes membership with all current-base fields and chain copies, and appends its root debt in the same transaction; it returns void"),
 	"priority_tuples_priority_members_recompute": invoker,
 	"priority_members_mark_exclusive":            invoker, // It only marks the transaction's advisory lock mode with set_config.
 	"priority_members_lock_shared":               invoker, // It only takes the advisory transaction lock, shared or exclusive.
@@ -798,8 +964,8 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"rule_project_registration":                        definer("server_processes' trigger for an earlier registration: it takes the gate exclusively under a 5 second lock_timeout and stamps the owner-only rule_project_earlier_mark and rule_project_reading; it returns the row unchanged"),
 	"rule_project_last_deregistration":                 definer("server_processes' deletion trigger: it counts live copied-project writers and, when none remains, takes the gate exclusively and turns writing and reading off in the owner-only switch tables"),
 	"dispatch_rule_project_reading":                    definer("the lookups and copy readers read the owner-only reading switch through it; it returns only that boolean"),
-	"dispatch_rule_project_writing":                    definer("the copy writers read the owner-only writing switch through it; it tries the gate shared and locks the mark for key share or for share, returns only that boolean and writes no table"),
-	"dispatch_rule_project_lock_interval":              definer("scoped graph_nodes insertions lock hidden dependent block rows and upgrade existing incoming rows in (lower, upper] order under P13; it returns constant true, never a hidden key, count or existence bit, and writes no table"),
+	"dispatch_rule_project_writing":                    requestDefiner("the copy writers read the owner-only writing switch through it; it tries the gate shared and locks the mark for key share or for share, returns only that boolean and writes no table"),
+	"dispatch_rule_project_lock_interval":              requestDefiner("scoped graph_nodes insertions lock hidden dependent block rows and upgrade existing incoming rows in (lower, upper] order under P13; it returns constant true, never a hidden key, count or existence bit, and writes no table"),
 	"dispatch_viewer_project_keys":                     definer("it returns only the viewer's project keys and, for an open viewer, every public project's key, reading projects as owner to avoid policy recursion"),
 	"dispatch_viewer_projects":                         definer("each copied-project policy reads it once per scan: it returns dispatch_viewer_project_keys while reading is on, and null otherwise"),
 	"dispatch_rule_project_refuse":                     invoker,
@@ -949,7 +1115,7 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	// writer's row security, and the graph trigger functions read the rows that name the keys a write
 	// moves under it too.
 	"question_document_bump":               definer("the question map's trigger functions call it for each document a write names, a request's write among them, and as its invoker it read no row of a document the writer does not see, so it summed that key's rows as none and wrote a revision below the one it replaced, or its insert met the policy's WITH CHECK; it reads and writes only the rows of the document it is given, as the owner, at most 17 of each (20261206023403), and returns nothing"),
-	"question_owner_bump":                  definer("the question map's trigger functions call it for each owner, an issue or a document no issue owns, a write names, a request's write among them, and as its invoker it read no row of an owner the writer does not see, so it summed that key's rows as none and wrote a revision below the one it replaced, or its insert met the policy's WITH CHECK; it reads and writes only the rows of the owner it is given, as the owner, at most 17 of each (20261206023403), and returns nothing"),
+	"question_owner_bump":                  requestDefiner("the question map's trigger functions call it for each owner, an issue or a document no issue owns, a write names, a request's write among them, and as its invoker it read no row of an owner the writer does not see, so it summed that key's rows as none and wrote a revision below the one it replaced, or its insert met the policy's WITH CHECK; it reads and writes only the rows of the owner it is given, as the owner, at most 17 of each (20261206023403), and returns nothing"),
 	"question_project_bump":                definer("the triggers of projects and project_access call it for each project a write names, a request's write among them, and as its invoker it read no row of a project the writer does not see, such as one whose access list the write takes the writer off, so it summed that key's rows as none and wrote a revision below the one it replaced, or its insert met the policy's WITH CHECK; it reads and writes only the rows of the project it is given, as the owner, at most 17 of each (20261206023403), and returns nothing"),
 	"question_version_bump":                definer("the trigger of artifact_versions calls it for each version slot a write leaves or takes, a request's write among them, and as its invoker it read no row of a document the writer does not see, so it summed that key's rows as none and wrote a stamp below the one it replaced, or its insert met the policy's WITH CHECK; it reads and writes only the rows of the version it is given, as the owner, at most 17 of each (20261206023403), and returns nothing"),
 	"artifact_versions_question_revisions": definer("artifact_versions' two triggers (artifact_versions_question_revisions_written, artifact_versions_question_revisions_changed): it calls question_document_bump and question_version_bump with the old and new row's own artifact_id and number, a row the writer was allowed to write, and reads no table itself, so the bumps it calls write as the owner; it returns nothing"),
@@ -1092,7 +1258,7 @@ func readsOnly(answers string) string {
 // every role may call such a function as its owner, the read login among them, which holds SELECT
 // alone. Each function here keeps that grant for two reasons:
 //   - It writes no table. It is not volatile (each is stable), which
-//     TestEveryOwnerRunFunctionThatPublicMayCallWritesNoTable holds, so Postgres runs its
+//     TestTheRequestRoleHoldsExactlyTheGrantsOfEachClass holds, so Postgres runs its
 //     statements read-only, and it calls no function that writes.
 //   - It answers nothing the read login cannot read itself. A policy's first arm passes every role
 //     but dispatch_app (dispatch_request_role, 20261128165628_row_security_functions;
@@ -1181,10 +1347,12 @@ var reviewedPublicCalls = map[string]string{
 
 	"dispatch_document_anchor_target_asks": readsOnly("the ids of asks whose anchor targets a document, regardless of their block document"),
 
-	"dispatch_pull_request_heads_in_repo": readsOnly("primary keys of open heads of a repository, each passing its head's issue-or-repository rule"),
-	"dispatch_document_version_event":     readsOnly("the id of the event of a visible document version, with its document's policy checked"),
-	"dispatch_post_created_event":         readsOnly("one creation-event id of a named post, only where the existing event policy passes it"),
-	"dispatch_decision_actor_relations":   readsOnly("opaque actor relation ids of a visible source node, never a session's title or other detail"),
+	"dispatch_pull_request_heads_in_repo":    readsOnly("primary keys of open heads of a repository, each passing its head's issue-or-repository rule"),
+	"dispatch_merge_bot_queue_head_reads":    readsOnly("primary keys of queue-history rows containing a head, each passing the repository rule"),
+	"dispatch_merge_bot_queue_unnamed_reads": readsOnly("primary keys of queue-history rows with unnamed entries, each passing the repository rule"),
+	"dispatch_document_version_event":        readsOnly("the id of the event of a visible document version, with its document's policy checked"),
+	"dispatch_post_created_event":            readsOnly("one creation-event id of a named post, only where the existing event policy passes it"),
+	"dispatch_decision_actor_relations":      readsOnly("opaque actor relation ids of a visible source node, never a session's title or other detail"),
 	// The lookups of main's reads through deploys_repository_deployed, events_issue_parent and
 	// events_issue_blocked_by (20261206113007, 20261206113010).
 	"dispatch_repository_first_deploy": readsOnly("the first deployed_at of a repository's deploys"),
@@ -1253,71 +1421,6 @@ var reviewedPublicCalls = map[string]string{
 	"dispatch_artifact_last_seq_at":           readsOnly("the newest seq of a document's own events at a cut"),
 	"dispatch_artifact_first_retirement":      readsOnly("the role recorded by a document's first retirement event on its owner"),
 	"dispatch_artifact_retirement_at":         readsOnly("the time and payload of a document's newest retirement event at a cut on its owner"),
-}
-
-// TestEveryOwnerRunFunctionThatPublicMayCallWritesNoTable: every
-// function of schema public a freshly migrated database holds (pg_proc, no extension's member)
-// that runs as its owner (prosecdef), is no trigger function and that PUBLIC may call
-// (has_function_privilege) is on reviewedPublicCalls and is not volatile, so Postgres runs its
-// statements read-only; and every name on that list is such a function. So a role that holds
-// SELECT alone, as the read login does, writes no table through a function that runs as its
-// owner, and one that writes a table is refused by name until the role migration takes PUBLIC's
-// EXECUTE from it.
-func TestEveryOwnerRunFunctionThatPublicMayCallWritesNoTable(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store := openMigratedTestStore(t, latestVersion)
-	rows, err := store.Pool.Query(ctx, `
-		select p.proname::text, p.oid::regprocedure::text, p.provolatile = 'v'
-		from pg_proc p
-		where p.pronamespace = 'public'::regnamespace and p.prokind in ('f', 'p') and p.prosecdef
-			and p.prorettype <> 'trigger'::regtype
-			and has_function_privilege('public', p.oid, 'EXECUTE')
-			and not exists (select from pg_depend d
-				where d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e')
-		order by 2`)
-	if err != nil {
-		t.Fatalf("read the owner-run functions of schema public that PUBLIC may call: %v", err)
-	}
-	callable := map[string]bool{}
-	var unreviewed, volatile []string
-	for rows.Next() {
-		var name, signature string
-		var isVolatile bool
-		if err := rows.Scan(&name, &signature, &isVolatile); err != nil {
-			t.Fatalf("read an owner-run function of schema public that PUBLIC may call: %v", err)
-		}
-		callable[name] = true
-		switch _, reviewed := reviewedPublicCalls[name]; {
-		case !reviewed:
-			unreviewed = append(unreviewed, signature)
-		case isVolatile:
-			volatile = append(volatile, signature)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read the owner-run functions of schema public that PUBLIC may call: %v", err)
-	}
-	if len(callable) == 0 {
-		t.Fatal("the migrated database holds no owner-run function of schema public that PUBLIC may call, so this test compares nothing")
-	}
-	var stale []string
-	for _, name := range slices.Sorted(maps.Keys(reviewedPublicCalls)) {
-		if !callable[name] {
-			stale = append(stale, name)
-		}
-	}
-	if len(unreviewed) > 0 {
-		t.Errorf("%d functions of schema public run as their owner, are no trigger function, and PUBLIC may call them, but are not on reviewedPublicCalls: a role that holds SELECT alone, as the read login does, calls each as its owner. Where one writes a table, the role migration revokes EXECUTE on it from PUBLIC; else it is reviewed there with what it answers:\n  %s",
-			len(unreviewed), strings.Join(unreviewed, "\n  "))
-	}
-	if len(volatile) > 0 {
-		t.Errorf("%d functions on reviewedPublicCalls are volatile, so Postgres does not run their statements read-only and the review cannot hold that they write no table: make each stable, or revoke EXECUTE on it from PUBLIC in the role migration:\n  %s",
-			len(volatile), strings.Join(volatile, "\n  "))
-	}
-	if len(stale) > 0 {
-		t.Errorf("reviewedPublicCalls names %d functions that the migrated database does not hold as an owner-run function that PUBLIC may call: %s", len(stale), strings.Join(stale, ", "))
-	}
 }
 
 // TestTheConversationRulesFailClosedAndFoldTheStoredLogin: dispatch_party_visible
@@ -1394,15 +1497,14 @@ func TestTheConversationRulesFailClosedAndFoldTheStoredLogin(t *testing.T) {
 	})
 }
 
-// The request role receives only the reviewed candidate interface, not its renderer or the
-// cached searchable columns. written_at is the cached document timestamp, not a live substitute.
+// The reviewed candidate interface exposes no cached searchable columns. written_at is the
+// cached document timestamp, not a live substitute; the catalog grant check keeps the renderer private.
 func TestBM25CandidateInterfaceKeepsTheProjectionPrivate(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	database := openMigratedTestStore(t, latestVersion)
-	const inputs = "(text,text[],text,text,text,timestamptz,timestamptz,jsonb,text,text[],integer,integer)"
+	const inputs = "(text,text[],text,text,text,timestamptz,timestamptz,jsonb,text,text[],integer,integer,text[])"
 	const candidate = "public.dispatch_bm25_candidates" + inputs
-	const renderer = "public.dispatch_bm25_sql(text,text[],text,text,text,timestamptz,timestamptz,jsonb,text,text[],integer,integer,boolean)"
 	var names []string
 	var stable, definer bool
 	if err := database.Pool.QueryRow(ctx, `
@@ -1413,17 +1515,5 @@ func TestBM25CandidateInterfaceKeepsTheProjectionPrivate(t *testing.T) {
 	if want := []string{"list", "kind", "id", "rank", "written_at"}; !slices.Equal(names, want) || !stable || !definer {
 		t.Errorf("candidate outputs %v, stable=%t, definer=%t; want only %v from a stable owner read",
 			names, stable, definer, want)
-	}
-	var tableRead, rendererCall, candidateCall bool
-	if err := database.Pool.QueryRow(ctx, `
-		select has_table_privilege('dispatch_app', 'public.search_items', 'SELECT'),
-		       has_function_privilege('dispatch_app', $1, 'EXECUTE'),
-		       has_function_privilege('dispatch_app', $2, 'EXECUTE')`,
-		renderer, candidate).Scan(&tableRead, &rendererCall, &candidateCall); err != nil {
-		t.Fatal(err)
-	}
-	if tableRead || rendererCall || !candidateCall {
-		t.Errorf("request grants: table read=%t, renderer call=%t, candidate call=%t; want false, false, true",
-			tableRead, rendererCall, candidateCall)
 	}
 }

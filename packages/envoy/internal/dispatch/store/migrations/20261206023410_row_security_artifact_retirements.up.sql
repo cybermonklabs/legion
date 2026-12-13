@@ -9,7 +9,8 @@
 -- lock_timeout and tried again as every lock wait is, and no row is read or rewritten while
 -- they apply. The table has a migration of its own because each of these migrations takes at
 -- most one lock of SHARE or stronger: the migration holds no
--- table while it waits for another. The role migration still sorts last and grants this table.
+-- table while it waits for another. The role migration grants this table;
+-- the catalog check holds its grants.
 -- An image rollback needs no schema rollback.
 alter table public.artifact_retirements enable row level security;
 create policy viewer on public.artifact_retirements for all to public

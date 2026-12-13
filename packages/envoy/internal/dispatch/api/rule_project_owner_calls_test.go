@@ -49,8 +49,8 @@ func ruleProjectOwnerCases() []ruleProjectOwnerCase {
 		{name: "dispatch_pull_request_heads_merged_from", statement: `select repo,number from dispatch_pull_request_heads_merged_from('acme/fixture','feature')`, prepare: []string{`update pull_request_heads set head_ref='feature',state='merged',merged_at=now()`}},
 		{name: "dispatch_issue_links_at_url", statement: `select url from dispatch_issue_links_at_url(array['https://example.com/fixture'])`},
 		{name: "dispatch_decision_actor_relations", statement: `select kind,id from dispatch_decision_actor_relations('ask',$1,'authored_by')`, args: []any{copiedFixtureAsk}},
-		{name: "dispatch_bm25_candidates", statement: `select list,kind,id,rank,written_at from dispatch_bm25_candidates('fixture','{}','','','','-infinity','infinity','{}','fixture',array['issue','document','comment','ask','message'],20,100)`},
-		{name: "dispatch_bm25_matches", statement: `select kind,id from dispatch_bm25_matches('fixture','{}','','','','-infinity','infinity','{}','fixture',array['issue','document','comment','ask','message'],20,100)`},
+		{name: "dispatch_bm25_candidates", statement: `select list,kind,id,rank,written_at from dispatch_bm25_candidates('fixture','{}','','','','-infinity','infinity','{}','fixture',array['issue','document','comment','ask','message'],20,100,array[]::text[])`},
+		{name: "dispatch_bm25_matches", statement: `select kind,id from dispatch_bm25_matches('fixture','{}','','','','-infinity','infinity','{}','fixture',array['issue','document','comment','ask','message'],20,100,array[]::text[])`},
 		{name: "dispatch_bm25_item_matches", statement: `select kind,id from dispatch_bm25_item_matches('document',$1,'fixture','',true)`, args: []any{copiedFixtureArtifact}},
 		{name: "dispatch_bm25_item_matches_for_projects", statement: `select kind,id from dispatch_bm25_item_matches_for_projects('document',$1,'fixture','',true,(select public.dispatch_viewer_projects()))`, baseStatement: `select kind,id from dispatch_bm25_item_matches('document',$1,'fixture','',true)`, args: []any{copiedFixtureArtifact}},
 	}

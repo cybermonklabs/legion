@@ -1234,7 +1234,8 @@ func sqlFlow(
 				if index := dispatchIndex(call); index >= 0 {
 					arg := call.Args[index]
 					forwarded := false
-					if ident, ok := ast.Unparen(arg).(*ast.Ident); ok && state.values[ident.Name].forwarded {
+					// Transitive forwarder discovery must not erase an unresolved caller argument.
+					if ident, ok := ast.Unparen(arg).(*ast.Ident); ok && state.values[ident.Name].forwarded && sqlArgument(call, info) == index {
 						forwarded = true
 					}
 					if !forwarded {

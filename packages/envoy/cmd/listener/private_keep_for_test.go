@@ -149,7 +149,7 @@ func TestAKeepTimeAskedForAPrivateProjectsRoleStaysInThePrivateForm(t *testing.T
 		t.Fatalf("kept_until = %d, want %d (the copy's store time plus three hours)", first.KeptUntil, want)
 	}
 	requireNothingPublic(t, rig, before, "the copy kept for three hours", first.EventID)
-	requireWakeStoredOnce(t, rig, before, "the route's wake of "+role, wakePayload, privateWake)
+	requireWakeStoredOnce(t, rig, before, "the route's wake of "+role, wakePayload, privateWake, "private.PRIV.notifications.legion.priv.wake")
 
 	lanes, err := keptRoleLanes(ctx, cfg(), role)
 	if want := []keptLane{{role: role}, lane}; err != nil || !slices.Equal(lanes, want) {

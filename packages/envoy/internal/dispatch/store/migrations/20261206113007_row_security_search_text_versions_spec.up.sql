@@ -19,8 +19,8 @@
 -- lock_timeout and tried again as every lock wait is, and no row is read or rewritten while these
 -- catalog changes apply. The table has a migration of its own because each of these migrations
 -- takes at most one lock of SHARE or stronger: the migration
--- holds no table while it waits for another. The role migration still sorts last and grants this
--- table. An image rollback needs no schema rollback.
+-- holds no table while it waits for another. The role migration grants this
+-- table; the catalog check holds its grants. An image rollback needs no schema rollback.
 alter table public.search_text_versions_spec enable row level security;
 create policy viewer on public.search_text_versions_spec for all to public
     using ((select not dispatch_request_role())

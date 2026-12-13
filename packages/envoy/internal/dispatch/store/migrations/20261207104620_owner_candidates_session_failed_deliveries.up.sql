@@ -34,13 +34,13 @@
 -- naming its table by its schema. Each calls a rule, so neither is parallel safe. Each is declared
 -- at rows 10: a session reports few failed deliveries in a window.
 -- store.TestEveryTriggerAndFunctionDeclaresHowItRunsUnderTheRequestRole holds how each runs, and
--- store.TestEveryOwnerRunFunctionThatPublicMayCallWritesNoTable that each writes no table.
+-- store.TestTheRequestRoleHoldsExactlyTheGrantsOfEachClass that each writes no table.
 -- api.TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole holds each to its index, and
 -- sessionanswers.TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex holds the read at
 -- the present to one scan of the session's window.
 --
 -- This makes functions. It neither reads, rewrites nor refuses any row.
--- It names no role, so it comes before 20261211150005_dispatch_app_role, which stays last. The
+-- It names no role, so it comes before 20261211150005_dispatch_app_role. The catalog check holds its grants. The
 -- release before this one names neither function, and rollback is an image rollback alone.
 
 -- The failed message deliveries the session reported since a time, each event passing events'

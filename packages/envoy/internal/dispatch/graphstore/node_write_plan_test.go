@@ -206,9 +206,11 @@ func TestScopedNodeInsertPlansStreamEveryIntervalAndProbeDependentOwners(t *test
 		intervalBlockNode("comment_block", owner, "middle"),
 		intervalBlockNode("message_block", owner, "tail"),
 	}, nil, "the plan's dependent block rows")
+	// Rows outside the dependent kinds leave a broad kind scan with only the three targets.
+	// Distinct unrelated owners make the owner index's equality lookup selective.
 	if _, err := database.Pool.Exec(ctx, `
 		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-		select 'block', 'PLAN/unrelated#' || n, 'block', 'project', 'live', now(), '{"kind":"user","id":"alice"}'::jsonb, 0
+		select 'comment_block', 'comment/interval-plan-unrelated-' || n || '#block', 'block', 'project', 'live', now(), '{"kind":"user","id":"alice"}'::jsonb, 0
 		from generate_series(1, 2000) n;
 		analyze graph_nodes
 	`); err != nil {

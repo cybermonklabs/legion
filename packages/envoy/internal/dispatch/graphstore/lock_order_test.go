@@ -100,6 +100,9 @@ func TestEveryStoreWriteTakesOneLockOrder(t *testing.T) {
 	t.Run("each writer writes its nodes before it appends a tuple", func(t *testing.T) {
 		requireTheNodesBeforeTheTuples(t, ctx, fixture)
 	})
+	t.Run("the append hold detects a tuple written before its node", func(t *testing.T) {
+		requireAnEarlyTupleAppendIsDetected(t, ctx, fixture)
+	})
 	t.Run("the foreign key check takes no row lock", func(t *testing.T) {
 		requireTheForeignKeyTakesNoRowLock(t, ctx, fixture)
 	})
@@ -346,8 +349,8 @@ func waitForTheHolderItWaitsOn(
 // and reads the statement the writer's own backend is stopped on. A write stopped at step k has
 // run every step before it and none after it, so the statement names where in the order the
 // write is: holding the issue stops it at the owner, holding the project stops it at the event,
-// holding the node's row stops it at the node, holding a tuple of its own repeat key stops it at
-// the tuple append and so before the projection row, and holding the comment stops it at the
+// holding the node's row stops it at the node, holding the next tuple sequence key stops it at the
+// tuple append and so before the projection row, and holding the comment stops it at the
 // projection row. Each step also names the statements of the steps after it, which the stopped
 // backend may not be running, and the tables those steps write, which the stopped backend may
 // not have touched yet: Postgres keeps every table lock a transaction takes until it ends, so a
@@ -472,24 +475,62 @@ func requireEachStepIsWaitedAt(t *testing.T, ctx context.Context, f *lockOrderFi
 	}
 }
 
-// holdTheTupleAppend makes the write's tuple append wait on holder. Appending a tuple locks no
-// row of another table, so the one thing an append can wait on is a tuple of its own repeat key
-// (graph_tuples_once) that another transaction inserted and has not yet committed: `on conflict
-// do nothing` cannot tell whether the two conflict until that transaction ends. The key holds
-// the event, so the holder first fixes the id the write's event takes - it draws one id from
-// events' sequence, and the write's Append draws the next - and then inserts, under that id, the
-// tuple storeWrite states for nodeProjected. A wrong id is no conflict and the write runs
-// through unblocked, which requireQueued fails.
+// A repeat-key tuple naming the node would make its scope lookup lock that node before the
+// writer reaches its append. An explicit next seq instead blocks only the real INSERT:
+// copy-only repairs see no committed row at that key and do not advance the sequence.
 func holdTheTupleAppend(t *testing.T, ctx context.Context, holder pgx.Tx) {
 	t.Helper()
-	var drawn int64
-	if err := holder.QueryRow(ctx, `select nextval(pg_get_serial_sequence('events', 'id'))`).Scan(&drawn); err != nil {
-		t.Fatalf("fix the id of the write's event: %v", err)
+	var next int64
+	if err := holder.QueryRow(ctx, `
+		select coalesce(pg_sequence_last_value(pg_get_serial_sequence('graph_tuples', 'seq')::regclass), 0) + 1
+	`).Scan(&next); err != nil {
+		t.Fatalf("read the next seq of graph_tuples: %v", err)
 	}
-	insertTupleRow(t, ctx, holder, Tuple{
-		FromKind: nodeProjected.Kind, FromID: nodeProjected.ID, Kind: "part_of", ToKind: "issue", ToID: lockOrderIssue,
-		At: time.Now(), Who: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: drawn + 1, Asserted: true,
-	})
+	if _, err := holder.Exec(ctx, `
+		insert into graph_tuples (seq, from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		values ($1, 'held', 'held', 'held', 'held', 'held', $2, '{"kind":"user","id":"alice"}'::jsonb, 0, true)
+	`, next, time.Now().UTC()); err != nil {
+		t.Fatalf("hold the next seq %d of graph_tuples: %v", next, err)
+	}
+}
+
+func requireAnEarlyTupleAppendIsDetected(t *testing.T, ctx context.Context, f *lockOrderFixture) {
+	t.Helper()
+	node := lockOrderNode("block", "GRAPH/plan#early-tuple-control")
+	nodeHolder, releaseNode := beginHolder(t, ctx, f.database)
+	insertNodeRow(t, ctx, nodeHolder, node)
+	tupleHolder, releaseTuple := beginHolder(t, ctx, f.database)
+	holdTheTupleAppend(t, ctx, tupleHolder)
+
+	conn, err := f.database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a connection for the early append: %v", err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		defer conn.Release()
+		done <- pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+			if err := Write(ctx, tx, nil, []Tuple{{
+				FromKind: node.Kind, FromID: node.ID, Kind: AttributeState, ToKind: KindValue, ToID: StateLive,
+				At: node.MadeAt, Who: node.MadeBy, SourceEvent: NoEvent, Asserted: true,
+			}}); err != nil {
+				return err
+			}
+			return Write(ctx, tx, []Node{node}, nil)
+		})
+	}()
+	behindNode, behindTuple := waitForTheHolderItWaitsOn(t, ctx, nodeHolder, tupleHolder, conn, done, "the early tuple append")
+	if behindNode || !behindTuple {
+		t.Fatalf("the early tuple append waits on its node holder (%t) rather than its append holder (%t)", behindNode, behindTuple)
+	}
+	running := strings.TrimSpace(runningStatement(t, ctx, f.database, conn.Conn().PgConn().PID()))
+	if !strings.HasPrefix(running, "insert into graph_tuples (") {
+		t.Errorf("the early tuple append waits on %q, want an insert into graph_tuples", running)
+	}
+	releaseTuple()
+	requireQueued(t, nodeHolder, conn, done, "the early append followed by its node write")
+	releaseNode()
+	requireCommitted(t, done, "the early append control")
 }
 
 // --- the nodes before the tuples -----------------------------------------------------------

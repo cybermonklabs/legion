@@ -1428,7 +1428,45 @@ var indexDisposition = map[string]indexUse{
 	"priority_nodes_issue":           {group: "H", systemOnly: "read by no statement: workflowstore's TestTheTablesAreThePriorityShape requires priority_nodes to hold each index workflow_nodes holds, its whole definition with the table's prefix taken out, so it is workflow_nodes_issue's twin, and priority_nodes' copy is always empty"},
 	"graph_tuples_from_block_owner":  {group: "H", systemOnly: "read only by graphstore's owner-run tuple repair after a write that fills a node's project, which finds the tuples from a block of the filled item by its owner address"},
 	"graph_tuples_to_block_owner":    {group: "H", systemOnly: "read only by graphstore's owner-run tuple repair after a write that fills a node's project, which finds the tuples to a block of the filled item by its owner address"},
-	"graph_nodes_rule_project_owner": {group: "H", systemOnly: "read only by graphstore's owner-run item-block node repair after a write that fills an owner node's project or party source, which finds the item-block graph_nodes by their owner address"},
+	"graph_nodes_rule_project_owner": {group: "H", systemOnly: "owner-run interval locking and item-block repair find dependent nodes by the scoped owner's address without exposing those keys"},
+	"merge_bot_queue_reads_groups": {group: "H", readers: []indexReader{
+		{at: "mergebot/mergebotstore/queue_entry_start.go Store.QueueEntryStart, first presence", form: indexFormOwnerCandidates,
+			explain: mergeBotQueueIndexExplain("dispatch_merge_bot_queue_head_reads")},
+		{at: "mergebot/mergebotstore/queue_entry_start.go Store.QueueEntryStart, predecessor presence", form: indexFormOwnerCandidates,
+			explain: mergeBotQueueIndexExplain("dispatch_merge_bot_queue_head_reads")},
+	}},
+	"merge_bot_queue_reads_unnamed": {group: "H", readers: []indexReader{
+		{at: "mergebot/mergebotstore/queue_entry_start.go Store.QueueEntryStart, ambiguity", form: indexFormOwnerCandidates,
+			explain: mergeBotQueueIndexExplain("dispatch_merge_bot_queue_unnamed_reads")},
+	}},
+}
+
+// The history has one rare matching head and one unnamed read among complete reads.
+// The lookup must use its original JSON index as owner, and the outer request-role
+// read must re-read each returned primary key under the repository policy.
+func mergeBotQueueIndexExplain(function string) *indexExplain {
+	arguments := []any{"acme/widgets"}
+	parameters := "$1"
+	if function == "dispatch_merge_bot_queue_head_reads" {
+		arguments = append(arguments, 1000, "head1000")
+		parameters += ", $2, $3"
+	}
+	return &indexExplain{
+		viewer: groupCViewer,
+		fixture: []string{
+			`insert into merge_bot_queue_reads (repo, read_at, groups)
+			 select 'acme/widgets', '2026-12-07'::timestamptz + n * interval '1 second',
+			    jsonb_build_array(jsonb_build_object('entries', jsonb_build_array(
+			        case when n = 1001 then '{}'::jsonb else
+			            jsonb_build_object('number', n, 'head', 'head' || n::text) end)))
+			 from generate_series(1, 2000) n`,
+		},
+		statement: "select q.read_at from public." + function + "(" + parameters + `) found
+			join merge_bot_queue_reads q on q.repo = found.repo and q.read_at = found.read_at`,
+		arguments:          arguments,
+		candidates:         function,
+		candidateArguments: arguments,
+	}
 }
 
 // The fixture of group G: groupCRows stored pull request heads, each of a repository of its own
@@ -2404,7 +2442,7 @@ func requirePriorityFieldsReadsKeepTheirIndexes(t *testing.T, database *indexRea
 // transaction appends through s.deps.Events.Append and reads thread logins through
 // events.ThreadLogins) and asks (api's ask followers read through asks.Followers on
 // s.deps.Store.Pool). itemblocks, which the handlers call too, holds no SQL.
-var requestSQLPackages = []string{"api", "refs", "delivery", "legion", "sessionanswers", "asof", "graphstore", "access", "embedqueue", "decisionread", "docs", "events", "asks"}
+var requestSQLPackages = []string{"api", "refs", "delivery", "legion", "sessionanswers", "asof", "graphstore", "access", "embedqueue", "decisionread", "docs", "events", "asks", "mergebot/mergebotstore"}
 
 // productionCollation is the collation of production's Dispatch database, which a pattern
 // condition's index use depends on: datcollate en_US.UTF8 under the libc provider, read from
@@ -2671,6 +2709,70 @@ func TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 	t.Run("docs_index_reads_without_their_owner_lookup_fail_their_checks", func(t *testing.T) {
 		requireDocsIndexControlsFail(t, database)
 	})
+}
+
+// The bm25 read and the keyword statement of the present read around each set of missing search
+// indexes main's tests exercise, each index missing alone and every prefix of the build order
+// (store.SearchIndexes, the order a deploy gets them back in), as dispatch_app under a viewer on
+// the request store, on a database whose catalog holds exactly that set missing. Each answers:
+// pg_textsearch refuses a statement whose planner reads by a bm25 index other than the one it
+// names (SQLSTATE 42809), and a scan naming a missing index fails. The statements the owner
+// renderer writes for the read and for its count name none of the missing indexes. A reader who
+// reads every row and a restricted one each search, since only the first takes the score scan over
+// every kind. The fully built set is the read TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole
+// holds to its indexes.
+func TestEachReadAroundMissingSearchIndexesRunsUnderTheRequestRoleNamingNoMissingIndex(t *testing.T) {
+	t.Parallel()
+	w := newSearchIndexWorld(t, "RIDXQ")
+	ctx := context.Background()
+	indexes := store.SearchIndexes()
+	every := store.SearchIndexSet(1)<<len(indexes) - 1
+	var sets []store.SearchIndexSet
+	for at := range indexes {
+		sets = append(sets, store.SearchIndexSet(1)<<at)
+	}
+	for step := range len(indexes) + 1 {
+		sets = append(sets, every&^(store.SearchIndexSet(1)<<step-1))
+	}
+	comments, ok := parseSearchKinds([]string{"comment"})
+	if !ok {
+		t.Fatal("comment kind is not accepted")
+	}
+	viewers := []model.Viewer{everyProjectViewer, {Person: "alice", Restricted: true, Sees: []string{w.project}}}
+	for _, missing := range sets {
+		for _, index := range indexes {
+			if !missing.Has(index.Name) {
+				buildSearchIndex(t, w.database, index)
+				continue
+			}
+			if _, err := w.database.Pool.Exec(ctx, "drop index if exists "+index.Name); err != nil {
+				t.Fatalf("drop %s: %v", index.Name, err)
+			}
+		}
+		if read, err := w.database.MissingSearchIndexes(ctx); err != nil || read != missing {
+			t.Fatalf("the catalog reads %v missing, %v; want %v", read.Names(), err, missing.Names())
+		}
+		for _, viewer := range viewers {
+			for _, q := range []string{"orrery", "the -ferry"} {
+				for _, kinds := range []searchKinds{0, comments} {
+					parameters := searchParameters{text: q, kinds: kinds, project: w.project, limit: searchDefaultLimit,
+						who: model.Actor{Kind: "user", ID: "alice"}, viewer: viewer, missingIndexes: missing}
+					name := fmt.Sprintf("missing %v, q=%q, kinds %d, restricted %t", missing.Names(), q, kinds, viewer.Restricted)
+					for _, countOnly := range []bool{false, true} {
+						rendered := bm25RenderedSQL(t, ctx, w.database, parameters, countOnly)
+						for _, absent := range missing.Names() {
+							if regexp.MustCompile(`\b` + regexp.QuoteMeta(absent) + `\b`).MatchString(rendered) {
+								t.Errorf("%s: the renderer's statement (count %t) names %s, which is missing:\n%s", name, countOnly, absent, rendered)
+							}
+						}
+					}
+					if _, err := w.served.runKeywordSearch(store.WithViewer(ctx, viewer), parameters, searchStatementBound); err != nil {
+						t.Errorf("%s: the read and its statement as dispatch_app answered %v; want an answer", name, err)
+					}
+				}
+			}
+		}
+	}
 }
 
 // requireGraphEdgeLinksReadsKeyed holds each reader of graph_edge_links and the typed arms (groups

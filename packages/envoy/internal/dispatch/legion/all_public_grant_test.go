@@ -22,6 +22,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -34,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/privatebucket"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // allPublicMachineID is the machine id of the Dispatch user of the all-public hub.
@@ -194,8 +196,9 @@ type allPublicHub struct {
 
 // startAllPublicHub starts a nats-server with JetStream whose users are Dispatch's nkey user and
 // reconcileUser, each holding mainsDispatchGrant, and an operator's with every subject, which
-// publishes as the listeners do and reads the hub's durables (allPublicHubConfig); seeds PUB, a
-// public project whose Legion setting names a daemon at state sequence 10; makes a logger over one
+// provisions the stream (bustest.ProvisionStream), since Dispatch owns none, publishes as the
+// listeners do and reads the hub's durables (allPublicHubConfig); seeds PUB, a public project
+// whose Legion setting names a daemon at state sequence 10; makes a logger over one
 // buffer the default logger and the intake's, so the lines of the delivery intakes and of the held
 // durables, which take the default logger as they are built, are read with the intake's own; and
 // starts the delivery intakes and the Legion state intake on clients of Dispatch's nkey user, as
@@ -219,7 +222,9 @@ func startAllPublicHub(t *testing.T) *allPublicHub {
 	reconcileURL.User = url.UserPassword(reconcileUser, reconcileUser)
 
 	database := storetest.Open(t)
-	publisher, err := bus.ConnectOwningStream([]string{uri}, bus.WithEnvironment(testnats.SeedOnly(operatorSeed)))
+	operator := testnats.SeedOnly(operatorSeed)
+	bustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{Environment: operator})
+	publisher, err := bus.Connect([]string{uri}, bus.WithEnvironment(operator))
 	if err != nil {
 		t.Fatalf("connect the operator: %v", err)
 	}

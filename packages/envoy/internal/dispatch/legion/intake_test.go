@@ -19,6 +19,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -29,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // intakeRig is one test's intake: its database, the NATS client that publishes as the daemon's
@@ -50,8 +52,9 @@ type intakeRig struct {
 	publisher *bus.Client
 	leases    Leases
 	// connect opens each NATS client an intake the rig starts takes, one per durable, under the
-	// name StartIntake gives it: a client of the test's own NATS account that owns the stream, as
-	// the publisher is, unless a test of another server names its own (startAllPublicHub).
+	// name StartIntake gives it: a client of the test's own NATS account that, like the publisher,
+	// owns no stream, the rig having provisioned the stream before either connects
+	// (bustest.ProvisionStream), unless a test of another server names its own (startAllPublicHub).
 	connect func(name string) (*bus.Client, error)
 	// wake is the settings wake of every intake the rig starts (Intake.settingsWake). A test
 	// signals it through wakeUp, which counts the wake so that quiet waits for the intake to have
@@ -431,7 +434,9 @@ func newIntakeRig(t *testing.T) *intakeRig {
 	logs := &logtest.Buffer{}
 	logger := slog.New(slog.NewJSONHandler(signalledLog{logs: logs, changes: changes}, nil))
 	database := storetest.Open(t)
-	publisher, err := bus.ConnectOwningStream([]string{testnats.URL(t)})
+	urls := []string{testnats.URL(t)}
+	bustest.ProvisionStream(t, urls, testnatsstream.Settings{})
+	publisher, err := bus.Connect(urls)
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}
@@ -449,7 +454,7 @@ func newIntakeRig(t *testing.T) *intakeRig {
 		clock: newIntakeClock(changes), logs: logs, logger: logger, changes: changes, run: rigRun,
 		backs: map[*parkedHandBack]struct{}{},
 	}
-	rig.connect = func(string) (*bus.Client, error) { return bus.ConnectOwningStream([]string{testnats.URL(t)}) }
+	rig.connect = func(string) (*bus.Client, error) { return bus.Connect([]string{testnats.URL(t)}) }
 	return rig
 }
 
