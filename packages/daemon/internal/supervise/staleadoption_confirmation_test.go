@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -1119,6 +1120,226 @@ func TestAStaleAdoptionUnderATurnThatConfirmedTheTaskStillTellsWhyTheProcessEnde
 				h.must(StreamTurnStart{Claim: testToken})
 				h.wantLeftEdits(row.named, got.DeliveryID, "once the turn of the next prompt that runs confirmed it")
 			})
+		}
+	})
+}
+
+// microsecondConfirmationStore reads the task's and handshake's confirmations at PostgreSQL's
+// timestamptz precision, rather than the nanoseconds memory held before the refused write.
+type microsecondConfirmationStore struct{ *refusingStore }
+
+func (s microsecondConfirmationStore) ReadClaim(ctx context.Context, token claim.Token) (Claim, bool, error) {
+	c, found, err := s.refusingStore.ReadClaim(ctx, token)
+	c.Handshake.ConfirmedAt = c.Handshake.ConfirmedAt.Truncate(time.Microsecond)
+	if c.Pending != nil {
+		c.Pending.ConfirmedAt = c.Pending.ConfirmedAt.Truncate(time.Microsecond)
+	}
+	return c, found, err
+}
+
+// refuseAnotherReady is refuseAReady after an earlier refused write's read: the store refuses the
+// claim write of the agent's repeated ready in its turn, and the read after that refusal lands
+// once more.
+func refuseAnotherReady(h *harness, s *refusingStore) {
+	h.t.Helper()
+	reads := len(h.records.of(RereadLine))
+	s.refuseCalls("PutClaim")
+	err := h.m.Handle(h.ctx, RequestReady{Claim: h.token, Generation: h.generation(), Session: session})
+	s.refuseWhere(nil)
+	if !errors.Is(err, s.err) {
+		h.t.Fatalf("fixture: the repeated ready answered %v, want the store's refusal of its claim write", err)
+	}
+	if got := len(h.records.of(RereadLine)); got != reads+1 {
+		h.t.Fatalf("fixture: the read after the repeated ready's refusal was logged %d times in all, want %d", got, reads+1)
+	}
+}
+
+// A leftEdits rewrite whose combined write of the claim and the task the store refuses leaves the
+// task under its source id beside the commits it still owes. Only the confirmation that stood when
+// that rewrite ran is taken back under a new id, since no prompt that confirmed it carried the
+// sentence the rewrite added. A confirmation made later under the source id waits for its own
+// prompt's result:
+//
+//   - a later send's turn across a restart: the next send under the source id carries the
+//     stale-edits sentence and is acknowledged; the daemon restarts before the turn's confirmation
+//     is written, the restart question confirms the task, and its turn's result settles it.
+//   - a refused repeated-ready write in that turn: the same, with a refused claim write of the
+//     agent's repeated ready during the turn, whose read builds the doubt again.
+//   - the confirmation the refused rewrite invalidated: a foreign turn confirms the task while the
+//     adoption is held, with no earlier prompt outstanding, and the rewrite's write is refused;
+//     the read gives that confirmation at microsecond precision. At the foreign turn's end the
+//     same task goes out under a new id, carrying both sentences.
+func TestARefusedLeftEditsRewriteTakesBackOnlyTheConfirmationItInvalidated(t *testing.T) {
+	const task = "implement the plan"
+	identity := func(h *harness) {
+		h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) {
+			return runtime.GitIdentity{Name: "legion-implementer[bot]", Email: "7+legion-implementer[bot]@users.noreply.github.com"}, nil
+		}
+	}
+	// acknowledgedAcrossARestart refuses the rewrite of the first send, lets the read's window
+	// end, sends the task again under its source id, and restarts the daemon after that prompt's
+	// acknowledgement and before any confirmation; the restart question finds the agent
+	// streaming. It answers the source id.
+	acknowledgedAcrossARestart := func(t *testing.T, h *harness, s *refusingStore) string {
+		t.Helper()
+		h.reach(StateReady)
+		s.refuseWhere(func(method string, c Claim) bool {
+			return method == "PutClaimAndDelivery" && c.LeftEdits.Tells()
+		})
+		h.rt.AnswerAdoptWorkingCopy(runtime.Adoption{EditsCommits: []string{staleEditsCommit}})
+		mark := s.mark()
+		h.must(RequestDeliver{Claim: h.token, Task: task, Phase: phase.Implementing})
+		s.wantOneRefusalLast(t, mark, "PutClaimAndDelivery")
+		s.refuseWhere(nil)
+		h.wantPrompts(0)
+		id := h.pending().ID
+		h.rt.AnswerAdoptWorkingCopy(runtime.Adoption{})
+		h.advance(testProbe)
+		if row := h.store.load(h.token); row.Pending == nil || row.Pending.ID != id || !row.LeftEdits.Tells() || row.LeftEdits.Delivery != id {
+			t.Fatalf("fixture: the recovery stored the task %+v and the edits %+v, want the untold commit beside %s", row.Pending, row.LeftEdits, id)
+		}
+		h.observe(runtime.Alive)
+		want := task + "\n\n" + staleEditsSentence([]string{staleEditsCommit})
+		if sent := h.wantPrompts(1)[0]; sent.DeliveryID != id || sent.Message != want {
+			t.Fatalf("fixture: the next send is %+v, want %s carrying %q", sent, id, want)
+		}
+		if stored, ok := h.store.delivery(h.token); !ok || stored.ID != id || stored.DeliveredAt.IsZero() || !stored.ConfirmedAt.IsZero() {
+			t.Fatalf("fixture: before the restart the store holds %+v (held %t), want %s acknowledged and unconfirmed", stored, ok, id)
+		}
+		restartWithNoShim(h)
+		theAgentsWord(h, id)
+		h.wantLeftEdits([]string{staleEditsCommit}, "", "after the restart question, which carried no sentence")
+		return id
+	}
+	// servedByItsOwnResult ends the turn with no result and holds the task, in memory and in the
+	// store, unretired with no prompt sent; then the prompt's own result retires it once.
+	servedByItsOwnResult := func(t *testing.T, h *harness, id string) {
+		t.Helper()
+		if err := h.handleQuiet(StreamTurnEnd{Claim: h.token}); err != nil {
+			t.Fatalf("agent_end: %v", err)
+		}
+		wantStillInDoubt(h, id, "agent_end")
+		h.wantPrompts(1)
+		if err := h.handleQuiet(StreamPromptResult{Claim: h.token, DeliveryID: id, AgentInvoked: true}); err != nil {
+			t.Fatalf("the prompt's result: %v", err)
+		}
+		if p := h.claim().Pending; p != nil {
+			t.Fatalf("the result naming %s left the claim holding %+v, want the task retired", id, p)
+		}
+		h.advance(pastARestartsBound)
+		wantRetiredOnce(h, id, 1)
+		if retired := strings.Count(strings.Join(h.store.deliveryLog(), "\n"), "retire "+id); retired != 1 {
+			t.Fatalf("the store retired %s %d times, want once", id, retired)
+		}
+	}
+
+	t.Run("a later send's turn across a restart is served by its own result", func(t *testing.T) {
+		h, s := refusingHarness(t, queuedClaim(), identity)
+		id := acknowledgedAcrossARestart(t, h, s)
+		servedByItsOwnResult(t, h, id)
+	})
+
+	t.Run("a refused repeated-ready write in that turn takes nothing back", func(t *testing.T) {
+		h, s := refusingHarness(t, queuedClaim(), identity)
+		id := acknowledgedAcrossARestart(t, h, s)
+		refuseAnotherReady(h, s)
+		if stored := wantStoredConfirmed(h, id); stored.Ran {
+			t.Fatalf("the rebuilt task %+v records a result, want none", stored)
+		}
+		h.wantLeftEdits([]string{staleEditsCommit}, "", "after the refused repeated ready")
+		h.advance(testProbe)
+		servedByItsOwnResult(t, h, id)
+	})
+
+	t.Run("the confirmation the refused rewrite invalidated is taken back under a new id", func(t *testing.T) {
+		c := queuedClaim()
+		c.Generation = 1
+		c.Handshake = EntryHandshake{Entry: 2, Generation: 5}
+		c.EndedWork = EndedWork{At: epoch, Cause: endDisplaced, Generation: 1, Turn: true,
+			Background: true, Kinds: []string{"subagent"}, Reported: true}
+		var gated *gatedAdoption
+		h, s := refusingHarness(t, c, identity, func(h *harness) {
+			gated = &gatedAdoption{Runtime: h.rt, entered: make(chan string, 1), release: make(chan struct{}, 1)}
+			h.deps.Runtime = gated
+			h.deps.Store = microsecondConfirmationStore{h.deps.Store.(*refusingStore)}
+		})
+		h.reach(StateRegistered)
+		h.must(RequestDeliver{Claim: testToken, Task: task, Phase: phase.Implementing, Entry: 2, Generation: 5})
+		// The first send's adoption records staleEditsCommit and its prompt is lost, so the record
+		// stays untold and no prompt of the task is outstanding.
+		h.rt.AnswerAdoptWorkingCopy(runtime.Adoption{EditsCommits: []string{staleEditsCommit}})
+		h.conn.FailPrompt(errBoom)
+		if err := h.m.Handle(h.ctx, RequestReady{Claim: testToken, Generation: h.generation(), Session: session}); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "the first send's adoption", gated.entered)
+		gated.release <- struct{}{}
+		h.m.Wait()
+		h.conn.FailPrompt(nil)
+		h.wantLeftEdits([]string{staleEditsCommit}, "", "once the first send's prompt was lost")
+		// The sweep's send adopts, held by the gate, and its adoption names laterEditsCommit; a
+		// foreign turn starts and confirms the task, telling both records by the source id.
+		h.rt.AnswerAdoptWorkingCopy(runtime.Adoption{EditsCommits: []string{laterEditsCommit}})
+		if err := h.m.Handle(h.ctx, RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Alive, At: h.clock.Now()}}); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "the second send's adoption", gated.entered)
+		source := h.pending().ID
+		h.clock.Advance(123 * time.Nanosecond)
+		if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: testToken}); err != nil {
+			t.Fatal(err)
+		}
+		confirmed := wantStoredConfirmed(h, source).ConfirmedAt
+		h.wantLeftEdits([]string{staleEditsCommit}, source, "once the foreign turn confirmed the task")
+		h.wantEndedTold(true, source, "once the foreign turn confirmed the task")
+		if h.claim().Handshake.ConfirmedAt.IsZero() {
+			t.Fatal("fixture: the foreign turn did not confirm the handshake")
+		}
+
+		sent, mark := len(h.prompts()), s.mark()
+		s.refuseWhere(func(_ string, cl Claim) bool { return slices.Contains(cl.LeftEdits.Commits, laterEditsCommit) })
+		gated.release <- struct{}{}
+		h.m.Wait()
+		s.wantOneRefusalLast(t, mark, "PutClaimAndDelivery")
+		s.refuseWhere(nil)
+		h.rt.AnswerAdoptWorkingCopy(runtime.Adoption{})
+		if got := h.pending().ConfirmedAt; got.Equal(confirmed) || !got.Equal(confirmed.Truncate(time.Microsecond)) {
+			t.Fatalf("fixture: the read gave the confirmation %s of %s, want its fractional microseconds removed", got, confirmed)
+		}
+		h.advance(testProbe) // the window after the refusal ends, and the carried write lands
+		both := []string{staleEditsCommit, laterEditsCommit}
+		h.wantLeftEdits(both, "", "after the recovery")
+		go func() {
+			for {
+				select {
+				case <-h.ctx.Done():
+					return
+				case <-gated.entered:
+					gated.release <- struct{}{}
+				}
+			}
+		}()
+
+		if err := h.handleQuiet(StreamTurnEnd{Claim: testToken}); err != nil {
+			t.Fatalf("the foreign turn's end: %v", err)
+		}
+		p := h.pending()
+		stored, ok := h.store.delivery(testToken)
+		if p.ID == source || !ok || stored.ID != p.ID {
+			t.Fatalf("after the foreign turn's end the claim holds %s and the store %+v (held %t), want both on one id other than %s", p.ID, stored, ok, source)
+		}
+		if !p.ConfirmedAt.IsZero() || !stored.ConfirmedAt.IsZero() || !h.claim().Handshake.ConfirmedAt.IsZero() || !h.store.load(testToken).Handshake.ConfirmedAt.IsZero() {
+			t.Fatalf("after the take-back the task is confirmed at %s (stored %s) and the handshake at %s, want both cleared",
+				p.ConfirmedAt, stored.ConfirmedAt, h.claim().Handshake.ConfirmedAt)
+		}
+		h.wantLeftEdits(both, "", "after the take-back")
+		h.wantEndedTold(false, "", "after the take-back")
+		if deliveryRetired(h, source) {
+			t.Fatalf("the store retired %s as served (delivery writes %v), want it taken back", source, h.store.deliveryLog())
+		}
+		want := relaunchSentence(h.claim().EndedWork, true) + "\n\n" + task + "\n\n" + staleEditsSentence(both)
+		if prompts := h.prompts()[sent:]; len(prompts) != 1 || prompts[0].DeliveryID != p.ID || prompts[0].Message != want || p.Task != task {
+			t.Fatalf("after the foreign turn's end the agent was sent %+v for the task %q, want one prompt of %q under %s:\n%q", prompts, p.Task, task, p.ID, want)
 		}
 	})
 }

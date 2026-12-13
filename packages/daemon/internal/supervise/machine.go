@@ -2410,8 +2410,9 @@ type Machine struct {
 	// with the pending id and reads ranTask, which ends it at the task's successful result
 	// (restoredDoubtStands). Every change of the confirmation this machine makes clears it
 	// (clearRestoredDoubt); a take-back that keeps the confirmation for a prompt still outstanding
-	// moves it to the new id with the confirmation (takeBackPending). It is memory only, and each
-	// build from the store reads it again off the row.
+	// moves it to the new id with the confirmation (takeBackPending). It is memory only. A build
+	// reads the doubt off the row, keeping a refused leftEdits rewrite's invalidatedAt only where
+	// the row still holds that exact confirmation; a daemon restart has no such provenance.
 	restoredDoubt restoredDoubt
 	// carryPending is whether the next claim write must carry the pending delivery in the same
 	// transaction (carriesPending): set by carryTakeBack and cleared once a write of both lands
@@ -2897,6 +2898,19 @@ type restoredDoubt struct {
 	delivery string
 	event    string
 	due      time.Time
+	// invalidatedAt is the ConfirmedAt, at PostgreSQL's microsecond precision, of the
+	// confirmation that stood when a leftEdits rewrite ran, where the store refused the rewrite's
+	// write (leftEdits). Only that confirmation is taken back at its turn's end without waiting
+	// for a result (settle). A take-back, a new confirmation, an id change, a retirement or a
+	// result ends it.
+	invalidatedAt time.Time
+}
+
+// invalidated is whether p still holds, under the same id, the exact confirmation that stood when
+// the refused leftEdits rewrite ran. Both times use the precision a read of the stored row keeps.
+func (d restoredDoubt) invalidated(p *Delivery) bool {
+	return !d.invalidatedAt.IsZero() && p != nil && p.ID == d.delivery &&
+		d.invalidatedAt.Equal(p.ConfirmedAt.Truncate(time.Microsecond))
 }
 
 // The events that leave a confirmation in doubt with nothing of the machine's own to settle it
@@ -2971,10 +2985,19 @@ func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 // a row holds there is not in doubt (its turn is that prompt's, and the let-go's recordEnd already
 // gave back what it told), and outside ready, idle and working nothing waits for a result
 // (resultPending is false), so settle retires it.
+//
+// The read after a refused write also keeps one fact of memory's doubt: the confirmation that
+// stood when a refused leftEdits rewrite ran (restoredDoubt.invalidatedAt). It keeps that
+// only while the row holds that same confirmation under the same id and no clean result of the
+// task came. A daemon start has no such memory, so its doubt waits for the task's result.
 func (m *Machine) build(c Claim, event string) {
 	m.claim, m.rowState, m.sessionFrom = copyClaim(c), c.State, c.Generation
 	m.registeredPods = m.registeredPods.join(bootRegisteredPods(c))
 	m.timers, m.stale = map[TimerKind]armed{}, map[string]bool{}
+	invalidated := m.restoredDoubt
+	if m.ranTask == invalidated.delivery {
+		invalidated = restoredDoubt{}
+	}
 	if m.send != nil {
 		m.send.carried = sentences{}
 	}
@@ -3002,6 +3025,9 @@ func (m *Machine) build(c Claim, event string) {
 		switch c.State {
 		case StateReady, StateIdle, StateWorking:
 			m.doubtConfirmation(p.ID, event)
+			if event == doubtEventRefusedWrite && invalidated.invalidated(p) {
+				m.restoredDoubt.invalidatedAt = invalidated.invalidatedAt
+			}
 		}
 	}
 	switch c.State {

@@ -3162,8 +3162,12 @@ func (m *Machine) leftEdits(ctx context.Context, send *sending, commits []string
 	moves := m.send == send && p != nil && p.ID == was && send.generation == m.claim.Generation
 	var id string
 	var cleared bool
+	// The confirmation that stood when this rewrite ran, whether the rewrite clears it or keeps it
+	// for an earlier prompt: a refused write records it as provenance under the old id.
+	var invalidatedAt time.Time
 	if moves {
 		id = rotateTaskID(was)
+		invalidatedAt = p.ConfirmedAt.Truncate(time.Microsecond)
 		if !m.awaitsResult() && m.confirmationInDoubt() {
 			cleared, _ = m.takeBackConfirmation(p)
 			m.moveTelling(was, "")
@@ -3205,6 +3209,9 @@ func (m *Machine) leftEdits(ctx context.Context, send *sending, commits []string
 	}
 	if err := m.writeClaimAndPending(ctx); err != nil {
 		if m.refusal != nil {
+			if !invalidatedAt.IsZero() {
+				m.restoredDoubt = restoredDoubt{delivery: was, invalidatedAt: invalidatedAt}
+			}
 			m.refusal.adoptionErr = adoptionErr
 			return Delivery{}, "", leftEditsEnded
 		}
@@ -3621,6 +3628,12 @@ func (m *Machine) confirmByQuestion(ctx context.Context, news []byte, carried se
 // fails retires nothing and fails the decision, and the next decision reads the fence again.
 func (m *Machine) settle(ctx context.Context) error {
 	p := m.claim.Pending
+	// The provenance of a refused leftEdits rewrite (restoredDoubt.invalidatedAt) lasts only
+	// while the pending task holds that confirmation under that id with no result of it come: a
+	// retirement, an id change, a new confirmation or a result ends it here.
+	if !m.restoredDoubtStands() || !m.restoredDoubt.invalidated(p) {
+		m.restoredDoubt.invalidatedAt = time.Time{}
+	}
 	if p == nil {
 		return nil
 	}
@@ -3634,12 +3647,13 @@ func (m *Machine) settle(ctx context.Context) error {
 			}
 		}
 	}
-	// A refused leftEdits rewrite can leave the adoption's old id beside its carried commits.
-	// A completed rewrite rotates that id, so no prompt of this id carried the new sentence.
-	// Once the turn is over and no send or prompt is outstanding, take the task back under a
-	// new id: a result of its older text cannot tell the record the rewrite still owes.
+	// Take back only the confirmation that stood when the refused leftEdits rewrite ran: that
+	// confirmation could not have read the sentence the rewrite added. The pending id and exact
+	// confirmation must still match its memory-only provenance. A later confirmation under the
+	// same id, or one found after a restart, waits for its own result.
 	if (m.claim.State == StateReady || m.claim.State == StateIdle) && m.send == nil && !m.awaitsResult() &&
-		m.restoredDoubtStands() && m.claim.LeftEdits.Tells() && m.claim.LeftEdits.Delivery == p.ID {
+		!m.restoredDoubt.invalidatedAt.IsZero() &&
+		m.claim.LeftEdits.Tells() && m.claim.LeftEdits.Delivery == p.ID {
 		return m.takeBackPending(ctx, taskRead)
 	}
 	turnOver := !p.ConfirmedAt.IsZero() && m.claim.State != StateWorking && !m.resultPending()
@@ -4282,7 +4296,9 @@ func (m *Machine) turnNews() []byte {
 // A confirmation taken back ends its doubt (takeBackConfirmation, Machine.restoredDoubt). One kept
 // for an outstanding prompt keeps the doubt a build from the store or a restart's question left on
 // it, moved to the new id once the write lands, as its telling is: what settles it is still that
-// prompt's result or the task's own, and a doubt left on the old id would read as none.
+// prompt's result or the task's own, and a doubt left on the old id would read as none. The
+// provenance of a refused leftEdits rewrite (restoredDoubt.invalidatedAt) names the old id, so it
+// does not move.
 func (m *Machine) takeBackPending(ctx context.Context, read bool) error {
 	m.disarm(TimerTurn)
 	m.waitAnswer = keptAnswer{}
@@ -4328,7 +4344,7 @@ func (m *Machine) takeBackPending(ctx context.Context, read bool) error {
 		return err
 	}
 	if kept && m.restoredDoubt.delivery == p.ID {
-		m.restoredDoubt.delivery = id
+		m.restoredDoubt.delivery, m.restoredDoubt.invalidatedAt = id, time.Time{}
 	}
 	p.ID = id
 	return nil

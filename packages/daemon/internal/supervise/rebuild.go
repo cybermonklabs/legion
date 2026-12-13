@@ -424,6 +424,10 @@ func (m *Machine) giveBackHeld() {
 //
 // Kept in part:
 //
+//   - restoredDoubt.invalidatedAt: the confirmation that stood when a leftEdits rewrite ran,
+//     where the store refused the rewrite's write. build keeps it only while the row still holds
+//     that confirmation under the same id, since no row records it and a daemon start has none;
+//     the turn's end takes that confirmation back (settle).
 //   - registeredPods: the row's joined with memory's, since the pods an agent registered in are
 //     none of the row's (build).
 //   - previous, stopUnconfirmed: a process this daemon let go still runs in this runtime, which a
