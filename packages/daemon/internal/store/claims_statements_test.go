@@ -487,6 +487,10 @@ func fixtureRows(t *testing.T) []planRow {
 			_, err := f.st.LiveClaimsTx(ctx, tx, "legion")
 			return err
 		})),
+		one("internal/store Store.StandingMessageMarks 1", liveOf(planLive), func(ctx context.Context, f *planFixture) error {
+			_, err := f.st.StandingMessageMarks(ctx, "legion")
+			return err
+		}),
 		one("internal/store Store.MergedHeads 1", byIssue(5), func(ctx context.Context, f *planFixture) error {
 			_, err := f.st.MergedHeads(ctx, "legion", planIssue)
 			return err

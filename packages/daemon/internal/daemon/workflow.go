@@ -1499,6 +1499,9 @@ func (w *workflowRuntime) stepAgent(ctx context.Context, tx pgx.Tx, token claim.
 	if r == nil || r.supervisor == nil {
 		return workflow.StepAgent{}
 	}
+	if !r.supervisor.installed() {
+		return w.storedStepAgent(ctx, tx, r.supervisor, token)
+	}
 	machine, ok := r.supervisor.supervisedMachine(token)
 	if !ok {
 		return workflow.StepAgent{}
@@ -1513,6 +1516,37 @@ func (w *workflowRuntime) stepAgent(ctx context.Context, tx pgx.Tx, token claim.
 		session = ""
 	}
 	return workflow.StepAgent{Session: w.agentText(token, "session", session), Model: w.agentText(token, "model", model)}
+}
+
+// storedStepAgent is stepAgent while intake runs before the boot has built the machines: what a
+// restored machine names before its agent answers, the stored claim's session where the claim
+// holds it and no model, since LastAnswer is memory a new machine holds empty. It reads the claim
+// in the fact's transaction under a savepoint, so a failed read leaves that transaction usable and
+// names no session.
+func (w *workflowRuntime) storedStepAgent(ctx context.Context, tx pgx.Tx, sup *supervisor, token claim.Token) workflow.StepAgent {
+	if tx == nil {
+		return workflow.StepAgent{}
+	}
+	stored, found, err := func() (supervise.Claim, bool, error) {
+		sp, err := tx.Begin(ctx)
+		if err != nil {
+			return supervise.Claim{}, false, err
+		}
+		defer sp.Rollback(ctx)
+		stored, found, err := sup.store.ClaimOfProjectTx(ctx, sp, sup.project, token)
+		if err != nil {
+			return supervise.Claim{}, false, err
+		}
+		return stored, found, sp.Commit(ctx)
+	}()
+	if err != nil {
+		w.log.Warn("legion step record names no session: the read of its stored claim failed", "claim", string(token), "error", err)
+		return workflow.StepAgent{}
+	}
+	if !found || stored.Session == "" || !w.sessionHeld(ctx, tx, stored) {
+		return workflow.StepAgent{}
+	}
+	return workflow.StepAgent{Session: w.agentText(token, "session", stored.Session)}
 }
 
 // errTotalsBound is the cause that ends a fact's reads of its agents' totals at streamDrainBound
@@ -2681,8 +2715,8 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 		// replaces the copy's only where an older reading wrote it or none did
 		// (record.Store.PutDispatchIssue), so a listing no newer than an event already applied
 		// changes nothing that event wrote. At the boot that refills, intake waits for this listing
-		// and the roots' catch-up, and the API waits for the settle (run), so only this listing
-		// fills the rows the refill emptied.
+		// and the roots' catch-up, and the API waits for the worker image's verdict and the settle
+		// (run), so only this listing fills the rows the refill emptied.
 		if err := blockers.Reconcile(ctx, tx, w.records, w.dispatchProject, scope); err != nil {
 			return err
 		}
@@ -3016,11 +3050,11 @@ func (w *workflowRuntime) openRuns(ctx context.Context, issues []string) (map[st
 
 // messageMarked is workflow.Config.MessageMarked: the claim token's machine is told the mark a
 // listener's report left on it in the store, so that a wake of the claim waiting in the pacing's
-// second queue moves to the message queue (supervise.MessageMarked). It reaches the supervisor
-// attach stored, and nothing before attach: a report applied before then is one the boot's own
-// read of the claim finds marked.
+// second queue moves to the message queue (supervise.MessageMarked). Before attach or before the
+// boot installs the machines, the stored mark is the only copy needed: supervision.restore reads
+// every standing mark after it sets installed.
 func (w *workflowRuntime) messageMarked(token claim.Token, mark time.Time) {
-	if r := w.outboxWake.Load(); r != nil {
+	if r := w.outboxWake.Load(); r != nil && r.supervisor.installed() {
 		r.supervisor.post(token, supervise.MessageMarked{Claim: token, At: mark})
 	}
 }
@@ -3126,8 +3160,8 @@ func (w *workflowRuntime) attachIdleRelease(supervision *supervision) {
 // hundreds of facts takes as long as they take, and the boot never exits on their count; a
 // Postgres that never answers, or a live fact that holds the pool's turn on one, still ends the
 // boot within one fact's allowance for the turn, its wait for a connection, its write bound and its
-// commit's settle (replayBounds), and the daemon's stop ends the replay. supervision.start runs it
-// before any hello is admitted.
+// commit's settle (replayBounds), and the daemon's stop ends the replay. supervision.settle runs
+// it after the worker image's verdict and the claims' restore, before any hello is admitted.
 //
 // Each write bound counts from the moment its transaction holds a connection of the pool, and the
 // wait for that connection has replayAcquire of its own (store.BoundTransactions). A bound counted
@@ -3517,8 +3551,9 @@ func (h droppingHandlers) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-// runIntake keeps facts current beside the boot's settle. Their queued effects wait for run's
-// outbox, and any MessageMarked post reaches an already-restored machine. A failed intake or
+// runIntake keeps facts current from before the worker image's verdict through the boot's settle.
+// Their queued effects wait for run's outbox; a MessageMarked post waits for installed machines,
+// and the stored mark covers the time before (supervision.restore). A failed intake or
 // supervision fact stops the daemon rather than leave its API serving stale state.
 func (w *workflowRuntime) runIntake(ctx context.Context) error {
 	group, running := errgroup.WithContext(ctx)

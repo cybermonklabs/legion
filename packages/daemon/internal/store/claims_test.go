@@ -2441,6 +2441,48 @@ func TestAMessageMarkOutlivesMachineWritesButStandsOnlyUntilTheNextTurn(t *testi
 	read(time.Time{}, false)
 }
 
+func TestStandingMessageMarksReadsOnlyTheProjectsUnspentMarks(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := t.Context()
+	at := time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC)
+	first := tmuxClaim("legion-LEGION-208-implementer")
+	second := tmuxClaim("legion-LEGION-209-implementer")
+	spent := tmuxClaim("legion-LEGION-210-implementer")
+	retired := tmuxClaim("legion-LEGION-211-implementer")
+	other := tmuxClaim("other-OTHER-1-implementer")
+	other.Project = "other"
+	for _, c := range []supervise.Claim{first, second, spent, retired, other} {
+		if err := st.PutClaim(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := MarkClaimMessage(ctx, st.Pool(), c.Token, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	spent.LastTurnStart = at
+	retired.State = supervise.StateRetired
+	for _, c := range []supervise.Claim{spent, retired} {
+		if err := st.PutClaim(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := MarkClaimMessage(ctx, st.Pool(), first.Token, at.Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	marks, err := st.StandingMessageMarks(ctx, "legion")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(marks) != 2 || marks[0].Claim != first.Token || !marks[0].At.Equal(at.Add(-time.Minute)) ||
+		marks[1].Claim != second.Token || !marks[1].At.Equal(at) {
+		t.Fatalf("standing marks = %+v, want %s at %s and %s at %s", marks, first.Token, at.Add(-time.Minute), second.Token, at)
+	}
+	if marks, err := st.StandingMessageMarks(ctx, "absent"); err != nil || len(marks) != 0 {
+		t.Fatalf("an absent project's marks = %+v, %v, want none", marks, err)
+	}
+}
+
 // The claim store keeps when a claim's start began (claims.starting_since), and the slots
 // reading's own read reads it (record.Store.HolderClaims, record.HolderClaim.StartingSince). The
 // write that moves the claim into a state of a start that has not reached its agent's ready

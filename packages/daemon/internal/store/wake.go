@@ -154,6 +154,32 @@ func MarkClaimMessageTx(ctx context.Context, tx pgx.Tx, token claim.Token, at ti
 	return orZero(mark), nil
 }
 
+// StandingMessageMarks is each live claim of project whose message mark stands (as
+// MarkClaimMessageTx keeps it: later than the claim's last turn start), as the MessageMarked its
+// machine takes, in token order. The boot reads it once it has built the machines: they were built
+// from claims read before intake could store a mark, and a machine's own write of its claim never
+// carries the mark (PutClaim).
+func (s *Store) StandingMessageMarks(ctx context.Context, project string) ([]supervise.MessageMarked, error) {
+	return ReadOnly(ctx, s.pool, "read the standing message marks of project "+project, func(ctx context.Context, tx pgx.Tx) ([]supervise.MessageMarked, error) {
+		rows, err := tx.Query(ctx, `select token, message_mark_at from claims
+			where project = $1 and not retired and message_mark_at > coalesce(last_turn_start, '-infinity')
+			order by token`, project)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		var marks []supervise.MessageMarked
+		for rows.Next() {
+			var mark supervise.MessageMarked
+			if err := rows.Scan(&mark.Claim, &mark.At); err != nil {
+				return nil, err
+			}
+			marks = append(marks, mark)
+		}
+		return marks, rows.Err()
+	})
+}
+
 // MarkClaimSignOff is markClaimSignOffTx in a transaction of its own: the write the outbox makes
 // before it runs a start row that carries the mark of the owner's sign-off
 // (record.SuperviseRequest.AfterSignOff).

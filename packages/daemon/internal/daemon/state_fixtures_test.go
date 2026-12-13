@@ -210,9 +210,9 @@ type composition struct {
 	// secretsIssued is whether the daemon's broker login holds a credential (plan.secretsLogin,
 	// issuedSecretsLogin); false is a deployment that enrolls no pod, whose daemon holds no login.
 	secretsIssued bool
-	// probed and image are what the worker image's probe reported (supervision.probed and
-	// imageReport): whether it passed, the model-fallback mark it read, and how many of its
-	// attempts waited on the pool's capacity, with the scheduler's reason.
+	// probed and image are the worker image's observation (supervision.observation): whether its
+	// probe passed, the model-fallback mark it read, and how many of its attempts waited on the
+	// pool's capacity, with the scheduler's reason.
 	probed bool
 	image  bootprobe.ImageReport
 	// caches are the runtime's repository caches as their last health read found them
@@ -266,7 +266,7 @@ func (s *seeding) served(c composition) []byte {
 		machines = supervisorOf(s.t, claims...)
 	}
 	supervising := newSupervision(cfg, log, p, nil, machines, claims, reports)
-	supervising.imageReport, supervising.probed = c.image, c.probed
+	supervising.observation.Store(&probeObservation{report: c.image, passed: c.probed})
 	if c.caches != nil {
 		supervising.cacheStatuses = func() []sandbox.CacheStatus { return c.caches }
 	}

@@ -37,17 +37,22 @@ type supervisor struct {
 	project  string
 	stateDir string
 	log      *slog.Logger
-	// restored keeps hellos behind every boot replay, even while durable intake applies facts
-	// beside the settle. A relaunch cannot wait for its worker before this closes: the worker's
+	// restored keeps hellos behind every boot replay, while durable intake, which starts before the
+	// worker image's verdict, applies facts beside the settle. A restored claim's boot and
+	// registration watches wait for it too (restorePending), so no claim is charged for a hello
+	// the daemon held. A relaunch cannot wait for its worker before this closes: the worker's
 	// hello would wait for that relaunch itself (supervision.settle).
 	restored chan struct{}
+	// uninstalled is set by the boot's openSupervision until restore has built every claim's
+	// machine (installed). Until then a fact's step end reads the stored claim, and its message
+	// mark waits in the store for the boot's read of standing marks (supervision.restore).
+	uninstalled atomic.Bool
 	// durableState is the one callback every machine of this supervisor reports its durable
 	// transitions to (supervise.Machine.OnDurableState): ready, working and failed.
 	durableState func(supervise.Claim, supervise.ClaimState)
 	// beforeDecision is overrides.beforeDecision, run on a claim's feed before its machine decides
 	// each event (add); nil runs nothing. It is set before the first machine is added.
-	beforeDecision     func(claim.Token, supervise.Event)
-	beforeRestoreMarks func(context.Context)
+	beforeDecision func(claim.Token, supervise.Event)
 
 	mu      sync.RWMutex
 	stopped bool
@@ -373,10 +378,24 @@ func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]c
 		s.add(c.Token, m)
 		s.mu.Unlock()
 	}
-	if s.beforeRestoreMarks != nil {
-		s.beforeRestoreMarks(ctx)
-	}
+	s.uninstalled.Store(false)
 	return unfinished, nil
+}
+
+// installed is whether restore has built every claim's machine, or this supervisor was never
+// waiting for a boot's restore.
+func (s *supervisor) installed() bool {
+	return !s.uninstalled.Load()
+}
+
+// restorePending is supervise.Deps.RestorePending: whether hellos still wait for restored.
+func (s *supervisor) restorePending() bool {
+	select {
+	case <-s.restored:
+		return false
+	default:
+		return true
+	}
 }
 
 // add supervises m, starting the goroutine that feeds it. The caller holds mu.

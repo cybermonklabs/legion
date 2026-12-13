@@ -80,6 +80,7 @@ internal/store Store.PutClaimStep 1 same token
 internal/store Store.ReadClaim 1 same token
 internal/store Store.RecordClaimsTx 1 changed live
 internal/store Store.ReleasedOwnersWithNoBackstop 1 changed live
+internal/store Store.StandingMessageMarks 1 changed live
 internal/store Store.StoredClaimMayRun 1 same token
 internal/store Store.StoredClaimMayRunIn 1 same token
 internal/store Store.TakeDeliveryWake 1 same token

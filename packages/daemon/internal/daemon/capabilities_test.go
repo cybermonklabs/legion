@@ -108,7 +108,7 @@ func TestReportCapabilitiesLogsAtBootAndOnChangeAlone(t *testing.T) {
 		t.Fatalf("an unchanged set logged again (%d warnings):\n%s", warnings(), logged.String())
 	}
 
-	s.imageReport.ModelFallback = "on"
+	s.observation.Store(&probeObservation{report: bootprobe.ImageReport{ModelFallback: "on"}})
 	if got, want := s.reportCapabilities(), []string{"secrets", "resource-limits"}; !slices.Equal(got, want) {
 		t.Fatalf("reportCapabilities after the read = %v, want %v", got, want)
 	}
@@ -132,9 +132,10 @@ func TestReportCapabilitiesCarriesTheProbesCapacityWaits(t *testing.T) {
 		Capabilities: config.Capabilities{Decided: decided},
 	}
 	var logged bytes.Buffer
-	s := &supervision{cfg: cfg, log: slog.New(slog.NewTextHandler(&logged, nil)), probed: true,
-		imageReport: bootprobe.ImageReport{ModelFallback: "on", CapacityWaits: 2, CapacityReason: reason},
+	s := &supervision{cfg: cfg, log: slog.New(slog.NewTextHandler(&logged, nil)),
 		refreshGate: supervise.NewRefreshGate(0)}
+	s.observation.Store(&probeObservation{passed: true,
+		report: bootprobe.ImageReport{ModelFallback: "on", CapacityWaits: 2, CapacityReason: reason}})
 
 	if got, want := s.reportCapabilities(), []string{"pool-capacity"}; !slices.Equal(got, want) {
 		t.Fatalf("reportCapabilities = %v, want %v", got, want)
@@ -148,7 +149,7 @@ func TestReportCapabilitiesCarriesTheProbesCapacityWaits(t *testing.T) {
 		t.Fatalf("reportCapabilities with the row decided = %v, want none open", got)
 	}
 
-	s.imageReport.CapacityWaits, s.imageReport.CapacityReason = 0, ""
+	s.observation.Store(&probeObservation{passed: true, report: bootprobe.ImageReport{ModelFallback: "on"}})
 	if got := states(s.deployment().Report())[capabilities.PoolCapacity]; got.Status != capabilities.StatusPresent || got.Detail != "the image probe pod scheduled at its first attempt" {
 		t.Fatalf("pool-capacity with no wait = %s (%s), want present", got.Status, got.Detail)
 	}
@@ -180,9 +181,9 @@ func TestTheCapabilityReportReadsTheCachesHealth(t *testing.T) {
 	}
 	var statuses []sandbox.CacheStatus
 	var logged bytes.Buffer
-	s := &supervision{cfg: cfg, log: slog.New(slog.NewTextHandler(&logged, nil)), probed: true,
-		imageReport: bootprobe.ImageReport{ModelFallback: "on"}, refreshGate: supervise.NewRefreshGate(0),
+	s := &supervision{cfg: cfg, log: slog.New(slog.NewTextHandler(&logged, nil)), refreshGate: supervise.NewRefreshGate(0),
 		cacheStatuses: func() []sandbox.CacheStatus { return statuses }}
+	s.observation.Store(&probeObservation{passed: true, report: bootprobe.ImageReport{ModelFallback: "on"}})
 	const opened = "capability repository-cache-room is open: "
 
 	statuses = []sandbox.CacheStatus{gadgets, widgets(repocache.Health{AvailableBytes: &roomy})}

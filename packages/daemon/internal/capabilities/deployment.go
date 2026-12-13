@@ -368,6 +368,8 @@ func (d Deployment) measure(name Name) (bool, Source, string) {
 		switch {
 		case tmux:
 			return true, SourceConfiguration, "the tmux runtime runs no probe pod"
+		case !d.Probed:
+			return false, SourceBoot, "not read: no probe has reported yet"
 		case d.ProbeCapacityWaits == 0:
 			return true, SourceBoot, "the image probe pod scheduled at its first attempt"
 		default:

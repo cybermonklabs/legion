@@ -287,6 +287,9 @@ type overrides struct {
 	// probe stands in for the worker image probe when runtime is replaced under kubernetes: nil is
 	// none. With the Agent Sandbox runtime, the probe is always the real one.
 	probe func(ctx context.Context, rt runtime.Runtime) (bootprobe.ImageReport, error)
+	// restoreBeforeVerdict moves claims' restore ahead of the probe join for boundary controls.
+	// Reconciliation, hellos and normal relaunches keep their gates.
+	restoreBeforeVerdict bool
 	// storeOpenRetry is the policy of the boot's attempts to open the store; nil is the production
 	// storeOpenRetry. A test of the ten attempts shortens the waits between them, so it waits out
 	// milliseconds rather than 95 s.
@@ -953,49 +956,51 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	if plan.launchRounds != nil {
 		plan.launchRounds.bind(s.roundPodEndsAtLaunch, s.recordLaunchTakes, s.tellLaunchTook)
 	}
+	// The probe's verdict gates supervision, not intake: its policy can wait out a cold node and an
+	// image pull for minutes, and the wake consumer must keep up meanwhile. So the probe runs on a
+	// goroutine of its own beside the rename, the steps before intake and intake itself, and
+	// whichever of them fails first ends the others with its cause (preVerdict). No effect leaves
+	// the database before the join: no machine exists until supervision's start, which runs after
+	// it, and the outbox runs only once the daemon serves.
+	preVerdict, endPreVerdict := context.WithCancelCause(ctx)
+	defer endPreVerdict(nil)
+	probeDone := make(chan struct{})
+	var imageReport bootprobe.ImageReport
 	if plan.probe != nil {
-		report, err := plan.probe(ctx, s.runtime)
-		if err != nil {
-			s.stop()
-			listener.Close()
-			workflow.stop()
-			st.Close()
-			if ctx.Err() != nil {
-				log.Info("legion daemon stopped before its worker image passed its probe", "project", cfg.Project)
-				return nil
+		go func() {
+			defer close(probeDone)
+			var err error
+			if imageReport, err = plan.probe(preVerdict, s.runtime); err != nil {
+				endPreVerdict(err)
 			}
-			return err
+		}()
+	} else {
+		close(probeDone)
+		if plan.modelFallback != nil {
+			// The tmux counterpart of the probe's model-fallback mark, read from the host's Oh My Pi
+			// under the gate's environment now that the gate has passed. Under a pane user it runs
+			// as that user under commandTimeout (and the run op's bound), and a pane that stops its
+			// helper or hangs Oh My Pi can spend longer than bootTimeout before the read warns and
+			// returns, so the steps after it get a fresh boot budget of their own.
+			s.observation.Store(&probeObservation{report: bootprobe.ImageReport{ModelFallback: plan.modelFallback(ctx)}})
+			var cancelAfterModelFallback context.CancelFunc
+			boot, cancelAfterModelFallback = bootBudget(ctx)
+			defer cancelAfterModelFallback()
 		}
-		s.imageReport, s.probed = report, true
-		// The probe waits out a cold node and an image pull, which the boot budget does not bound,
-		// as it does not bound the plugin gate: the work after the probe has a budget of its own.
-		var cancelAfterProbe context.CancelFunc
-		boot, cancelAfterProbe = bootBudget(ctx)
-		defer cancelAfterProbe()
-	} else if plan.modelFallback != nil {
-		// The tmux counterpart of the probe's model-fallback mark, read from the host's Oh My Pi
-		// under the gate's environment now that the gate has passed. Under a pane user it runs as
-		// that user under commandTimeout (and the run op's bound), and a pane that stops its
-		// helper or hangs Oh My Pi can spend longer than bootTimeout before the read warns and
-		// returns, so the steps after it get a fresh boot budget of their own, as the probe
-		// branch makes above.
-		s.imageReport.ModelFallback = plan.modelFallback(ctx)
-		var cancelAfterModelFallback context.CancelFunc
-		boot, cancelAfterModelFallback = bootBudget(ctx)
-		defer cancelAfterModelFallback()
 	}
-	// The deployment's capability report: a gap is logged here, shown in
-	// `legion state` and named to the controller on every tick, and never refused.
-	s.reportCapabilities()
+	// The deployment's capability report is logged once the observation it reads is published: a
+	// gap is logged, shown in `legion state` and named to the controller on every tick, and never
+	// refused.
+	if plan.probe == nil {
+		s.reportCapabilities()
+	}
 	if workflow != nil {
-		workflow.admission.ReportCapabilities(s.reportCapabilities)
-		// This release's one-time rename pass (renameAtBoot), after
-		// supervision opened and the worker image passed its probe, so the runtime answers which
-		// issues' pods it holds, and before the consumers open, so no fact and no launch reads a
-		// record while the pass writes it. Each write is bounded by its own budget, and nothing the
-		// pass meets stops the boot. It runs on ctx: a stop ends the pass, and the boot stops at its
-		// next step.
-		workflow.renameAtBoot(store.WithTransactionTracking(ctx), s.runtime)
+		// This release's one-time rename pass (renameAtBoot), after supervision opened, so the
+		// runtime answers which issues' pods it holds, and before the consumers open, so no fact and
+		// no launch reads a record while the pass writes it. Each write is bounded by its own budget,
+		// and nothing the pass meets stops the boot. It runs on preVerdict: a stop or the probe's
+		// refusal ends the pass, and the boot stops at its next step.
+		workflow.renameAtBoot(store.WithTransactionTracking(preVerdict), s.runtime)
 		// The durable consumers exist before the listing is read: a consumer created now delivers
 		// only what is published after it, so everything earlier is the listing's, and what the
 		// listing misses (a move published while it is read) the consumer delivers. Both wait out
@@ -1017,9 +1022,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.nats.log(log)
 		// The open of the uncounted runs, the repair of the open production checks, the three
 		// probes and the cutover repair after them run one after another on this goroutine, so they
-		// share one hold mark (a sequential flow); whether the daemon is stopping is still read from
-		// ctx.
-		probing := store.WithTransactionTracking(ctx)
+		// share one hold mark (a sequential flow); a stop or the image probe's refusal ends them
+		// through preVerdict.
+		probing := store.WithTransactionTracking(preVerdict)
 		// The runs no start of this release counted, which an earlier release began, get their
 		// open row first (openUncountedRuns): before the listing's reconcile, the boot's first
 		// admission pass, and before any fact, so the settle of each fact ends such a run as an
@@ -1081,6 +1086,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			cancelRepair()
 		}
 		if err != nil {
+			endPreVerdict(err)
+			<-probeDone
+			err = context.Cause(preVerdict)
 			s.stop()
 			listener.Close()
 			workflow.stop()
@@ -1092,18 +1100,56 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			return err
 		}
 		log.Info("legion workflow boot stage", "stage", "admission")
+		workflow.admission.ReportCapabilities(s.reportCapabilities)
 		workflow.attach(s)
 		if o.supervising != nil {
 			o.supervising(s.supervisor, func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error) {
 				return intake.ApplyFact(ctx, workflow.pool, source, eventID, fact, workflow.handlers...)
 			})
 		}
-		// Both waited out whatever they waited out on ctx, which the boot budget does not bound:
-		// what follows gets a budget of its own, as the App mint and the image probe's callers
-		// already do, for supervision's start (starting).
-		var cancelAfterReady context.CancelFunc
-		boot, cancelAfterReady = bootBudget(ctx)
-		defer cancelAfterReady()
+	}
+	var intakeRun *workflowIntake
+	if workflow != nil {
+		intakeRun = startWorkflowIntake(preVerdict, workflow, log, endPreVerdict)
+	}
+	// Only a boundary control sets this: it builds the machines before the verdict, with their
+	// watches held, so the control can show that each later gate still holds its effect.
+	var restoredEarly *restoration
+	if o.restoreBeforeVerdict {
+		restoring, cancelRestore := bootBudget(preVerdict)
+		restored, err := s.restore(restoring)
+		cancelRestore()
+		if err != nil {
+			endPreVerdict(err)
+		} else {
+			restoredEarly = &restored
+		}
+	}
+	<-probeDone
+	if preVerdict.Err() != nil {
+		intakeRun.join()
+		s.stop()
+		listener.Close()
+		workflow.stop()
+		st.Close()
+		if ctx.Err() != nil {
+			log.Info("legion daemon stopped before its worker image passed its probe", "project", cfg.Project)
+			return nil
+		}
+		return context.Cause(preVerdict)
+	}
+	if plan.probe != nil {
+		s.observation.Store(&probeObservation{report: imageReport, passed: true})
+	}
+	// The probe and the steps before intake waited out whatever they waited out on ctx, which the
+	// boot budget does not bound: supervision's start gets a budget of its own (starting).
+	if workflow != nil || plan.probe != nil {
+		var cancelAfterVerdict context.CancelFunc
+		boot, cancelAfterVerdict = bootBudget(ctx)
+		defer cancelAfterVerdict()
+	}
+	if plan.probe != nil {
+		s.reportCapabilities()
 	}
 
 	// The daemon is ready: startedAt is that moment, which the state serves as `daemon.startedAt`
@@ -1148,7 +1194,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	// end it on the number of facts no daemon applied. All three are boot steps run one after
 	// another on start's goroutine after the claims' restore, so they share one hold mark (a
 	// sequential flow).
-	var intakeRun *workflowIntake
 	var settle func() error
 	if workflow != nil {
 		settle = func() error {
@@ -1174,11 +1219,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 	}
 	go func() {
-		restored, err := s.start(starting)
+		restored, err := s.start(starting, restoredEarly)
 		if err == nil {
-			if workflow != nil {
-				intakeRun = startWorkflowIntake(ctx, workflow, log)
-			}
 			err = s.settle(restored, settle)
 		}
 		if intakeRun != nil && ctx.Err() == nil && intakeRun.ctx.Err() != nil {
@@ -1187,7 +1229,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		switch {
 		case ctx.Err() != nil:
 			// The signal came while the daemon booted, and cut its own steps short or would have: the
-			// daemon is stopping, not failing to start, and it never started.
+			// daemon is stopping, not failing to start, and it never started. The settle runs on
+			// intake's context, which the signal ends directly, so this goroutine can reach the halt
+			// before the signal's own halt (halting); either says why the daemon stops.
+			s.halt(context.Cause(ctx))
 			log.Info("legion daemon stopped its boot short", "project", cfg.Project, "boot", bootID, "error", err)
 			err = nil
 			listener.Close()
@@ -1250,7 +1295,7 @@ type workflowIntake struct {
 	err  error
 }
 
-func startWorkflowIntake(ctx context.Context, workflow *workflowRuntime, log *slog.Logger) *workflowIntake {
+func startWorkflowIntake(ctx context.Context, workflow *workflowRuntime, log *slog.Logger, fail context.CancelCauseFunc) *workflowIntake {
 	intakeCtx, stopIntake := context.WithCancelCause(ctx)
 	intakeDone := make(chan struct{})
 	r := &workflowIntake{ctx: intakeCtx, stop: stopIntake, done: intakeDone}
@@ -1259,6 +1304,7 @@ func startWorkflowIntake(ctx context.Context, workflow *workflowRuntime, log *sl
 		r.err = workflow.runIntake(intakeCtx)
 		if r.err != nil {
 			stopIntake(r.err)
+			fail(r.err)
 		}
 		close(intakeDone)
 	}()
@@ -2941,6 +2987,14 @@ func refuseWhatThePaneUserDoesNotOwn(stateDir string, pane *paneuser.Deployment,
 	return nil
 }
 
+// probeObservation is the one publication of what boot learned from the worker image: the passed
+// probe's report under kubernetes, or the model-fallback mark under tmux. passed is false for the
+// tmux mark, whose image rows no probe checks.
+type probeObservation struct {
+	report bootprobe.ImageReport
+	passed bool
+}
+
 // supervision is everything that runs a claim: the worker stream, the runtime, and the machines,
 // with the goroutines that feed them.
 type supervision struct {
@@ -2980,12 +3034,10 @@ type supervision struct {
 	// flag before it restores any claim, and asks the stop of every claim it finds live while the
 	// project is paused (start).
 	pauses *projectPause
-	// imageReport is what the worker image's passed probe reported: of the image, from its OK line,
-	// and of the pool, the attempts that waited on its capacity (bootprobe.ImageReport); under
-	// tmux, the model-fallback mark alone, read by plan.modelFallback. probed is whether the probe
-	// passed (kubernetes), so the image rows of the capability report read present.
-	imageReport bootprobe.ImageReport
-	probed      bool
+	// observation is published once by the boot goroutine, after a passed probe joins under
+	// kubernetes and before intake under tmux. Admission's tick may read the report concurrently
+	// while the probe is pending, so nil means no probe has reported.
+	observation atomic.Pointer[probeObservation]
 	// cacheStatuses is the runtime's repository caches, each with its last health read, which the
 	// tick's capability report reads their room from (caches) and the state route reads once a
 	// request (source.caches): repositoryCachesOf(runtime), nil under any runtime but the Sandbox
@@ -3306,7 +3358,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	tokens := api.NewBootTokens(st)
 	sup := newSupervisor(supervising, st, p.project, cfg.StateDir, log)
 	sup.beforeDecision = p.beforeDecision
-	sup.beforeRestoreMarks = p.beforeRestoreMarks
+	sup.uninstalled.Store(true)
 	listener, err := stream.Listen(draining, p.stream,
 		sup.helloResolver(tokens, cfg.WorkerRPCTimeout), stream.Options{RPCTimeout: cfg.WorkerRPCTimeout, Log: log, Listen: p.streamListen, Modes: p.paneModes})
 	if err != nil {
@@ -3401,6 +3453,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 			Rate:     cfg.WorkerWakesPerMinute,
 			Burst:    cfg.WorkerWakeBurst,
 		},
+		RestorePending:     sup.restorePending,
 		RefreshGate:        refreshGate,
 		PodStarts:          podStarts(cfg, p.clock),
 		PluginContract:     api.DaemonAPIVersion(),
@@ -3693,38 +3746,28 @@ func (s sessionStop) send(session string, goneAt time.Time) {
 	s.log.Info("the Envoy session of a role whose process is gone was stopped", "session", session)
 }
 
-// start restores claims under the boot budget, before intake can post to their machines.
-// Session holds and the project's pause must precede restore because restored timers can act
-// immediately. The orphan reconciliation shares this budget but does not make a failed listing
-// proof that an uncertain launch's process is absent; settle keeps that relaunch held.
+// start restores claims under the boot budget, after the worker image's verdict, unless a boundary
+// control restored them already (restoreBeforeVerdict). The orphan reconciliation shares this
+// budget but does not make a failed listing proof that an uncertain launch's process is absent;
+// settle keeps that relaunch held.
 //
 // Hellos remain behind supervisor.restored until settle finishes the workflow's replays. A
 // reconnecting shim's writes and terminal facts would otherwise compete with those replays before
 // the boot has recovered the durable record.
-func (s *supervision) start(boot context.Context) (restoredClaims, error) {
-	var open store.Pause
-	paused := false
-	if s.pauses != nil {
+func (s *supervision) start(boot context.Context, early *restoration) (restoredClaims, error) {
+	var r restoration
+	if early != nil {
+		r = *early
+	} else {
 		var err error
-		if open, paused, err = s.pauses.service.Load(boot); err != nil {
-			return restoredClaims{}, fmt.Errorf("read whether the project is paused: %w", err)
-		}
-		// Before any claim is restored, so the machines that park a launch again stop its
-		// resume's clock after this has started it (projectPause.startStoppedResumeClocks).
-		if err := s.pauses.startStoppedResumeClocks(boot); err != nil {
+		if r, err = s.restore(boot); err != nil {
 			return restoredClaims{}, err
 		}
 	}
-	if err := s.holdRecordedSessions(boot); err != nil {
-		return restoredClaims{}, err
-	}
-	unfinished, err := s.supervisor.restore(boot, s.claims)
-	if err != nil {
-		return restoredClaims{}, err
-	}
-	if paused {
-		if err := s.pauses.askBootStops(boot, open); err != nil {
-			return restoredClaims{}, fmt.Errorf("ask the stops of pause %d: %w", open.ID, err)
+	unfinished := r.unfinished
+	if r.paused {
+		if err := s.pauses.askBootStops(boot, r.pause); err != nil {
+			return restoredClaims{}, fmt.Errorf("ask the stops of pause %d: %w", r.pause.ID, err)
 		}
 	}
 	if s.cfg.ControllerLaunch != config.ControllerLaunchDaemon {
@@ -3747,6 +3790,66 @@ func (s *supervision) start(boot context.Context) (restoredClaims, error) {
 	return restoredClaims{unfinished: unfinished, reconciled: reconciled}, nil
 }
 
+// restoration is what the restore half of the boot leaves for the rest of start: the project's
+// open pause, whether it is paused, and the claims whose launch the last daemon never finished.
+type restoration struct {
+	pause      store.Pause
+	paused     bool
+	unfinished []claim.Token
+}
+
+// restore loads the pause and holds the recorded sessions before it builds a machine for every
+// claim, since a restored machine's timers can act at once: they must read the pause's flag and
+// find each recorded session held (supervisor.restore).
+func (s *supervision) restore(boot context.Context) (restoration, error) {
+	var r restoration
+	if s.pauses != nil {
+		var err error
+		if r.pause, r.paused, err = s.pauses.service.Load(boot); err != nil {
+			return restoration{}, fmt.Errorf("read whether the project is paused: %w", err)
+		}
+		// Before any claim is restored, so the machines that park a launch again stop its
+		// resume's clock after this has started it (projectPause.startStoppedResumeClocks).
+		if err := s.pauses.startStoppedResumeClocks(boot); err != nil {
+			return restoration{}, err
+		}
+	}
+	if err := s.holdRecordedSessions(boot); err != nil {
+		return restoration{}, err
+	}
+	var err error
+	if r.unfinished, err = s.supervisor.restore(boot, s.claims); err != nil {
+		return restoration{}, err
+	}
+	if s.plan.beforeRestoreMarks != nil {
+		s.plan.beforeRestoreMarks(boot)
+	}
+	// The machines were built from claims read before intake started, and a fact can have stored
+	// a message mark since. Every mark committed before installed was set is in this read; a later
+	// one posts to an installed machine, and markMessage keeps the earlier of two. Each is handled
+	// before restore returns, so no relaunch is placed ahead of it.
+	marks, err := s.supervisor.store.StandingMessageMarks(boot, s.supervisor.project)
+	if err != nil {
+		return restoration{}, err
+	}
+	handled := make([]chan struct{}, 0, len(marks))
+	for _, mark := range marks {
+		if s.supervisor.post(mark.Claim, mark) {
+			done := make(chan struct{})
+			s.supervisor.drained(mark.Claim, done)
+			handled = append(handled, done)
+		}
+	}
+	for _, done := range handled {
+		select {
+		case <-done:
+		case <-boot.Done():
+			return restoration{}, context.Cause(boot)
+		}
+	}
+	return r, nil
+}
+
 type restoredClaims struct {
 	unfinished []claim.Token
 	reconciled bool
@@ -3761,6 +3864,12 @@ func (s *supervision) settle(r restoredClaims, settle func() error) error {
 		}
 	}
 	close(s.supervisor.restored)
+	// A restored claim's boot and registration watches start at the hello gate, so each gets its
+	// full bound from the moment its hello can be admitted (restorePending).
+	s.supervisor.everyMember(func(token claim.Token, _ *member) bool {
+		s.supervisor.post(token, supervise.RestoreReleased{Claim: token})
+		return true
+	})
 
 	observations, err := s.runtime.Observe(s.supervisor.ctx)
 	if err != nil {
