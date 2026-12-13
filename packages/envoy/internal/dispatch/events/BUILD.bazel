@@ -8,7 +8,6 @@ go_library(
         "horizon_sharing.go",
         "identity.go",
         "observer.go",
-        "owner_rows.go",
         "reset.go",
         "stream.go",
         "thread_logins.go",
