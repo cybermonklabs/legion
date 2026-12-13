@@ -4201,7 +4201,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// this row, before it creates, retrees or hands anything to a claim: a launch into that pod
 		// would replace it with the issue's disk, and only the pod's update round or its release may.
 		// The shared rule resolved the claim and its slot above; a second agent's slot
-		// (`implementer-2`) need not be the role of its step.
+		// (`implementer-2`) need not be the role of its step. A role of the plan needs that slot
+		// alone, since it has no deployment-owned resources (roleWaitsForItsPod).
 		if err := r.roleWaitsForItsPod(ctx, row, issue, targetSlot, payload.Role); err != nil {
 			return err
 		}
@@ -6812,6 +6813,17 @@ func (r *outbox) designGateStandsInDispatch(ctx context.Context, issue record.Is
 // with no pods answers nothing, and the start goes on as before. The pod's other roles keep
 // working in it: the slot or role added is drift of the kind runtime.DriftRoles, which drains.
 //
+// A plan role takes no deployment overlays keyed by its name, so a start judges only its
+// effective slot. New starts use its own or numbered own-role claim (record.PlanStep.RunsAsAgent);
+// legacy/injected aliases also judge the slot they actually name. The plan is read
+// (planRoleReader.of) only where slot and role differ. runtime.JudgedRole is shared with the
+// pod-update walk (podPlanRoles.judged, startPodLack) and Sandbox launches into kept pods. A read
+// that fails decides nothing: a start whose row waits on its pod (record.OutboxRow.AwaitsPodSince)
+// answers the wait its last try left, in that try's text and as runtime.ErrAwaitsPodUpdate
+// (heldPodWait), so the row's retry keeps its wait and its date (retryAt), by which the walk lists
+// it (pods.StartWaitsForPodSQL), and its next try reads the plan again; a start that does not wait
+// yet fails with the read's error.
+//
 // Whether the walk owns the issue's pod is one answer, walkOwnsPod, which the walk switches on
 // (reconcileIssuePodUpdate). Where the walk owns the pod, the walk decides what becomes of the
 // wait, by its own clock and rules, and tells the controller what holds its round back where
@@ -6840,10 +6852,25 @@ func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, i
 	if !ok {
 		return nil
 	}
-	pod, lack := podRoles.PodLacks(issue.Key, slot, role)
+	judged := role
+	if runtime.OtherSlot(slot, role) {
+		_, defined, err := planRoleOnPool(r.pool).of(ctx, issue.Key, role)
+		if err != nil {
+			err = fmt.Errorf("start %s of %s: read whether its plan defines the role %s: %w", role, issue.Key, role, err)
+			if row.AwaitsPodSince == nil {
+				return err
+			}
+			r.log.Warn("outbox start that waits for its pod could not read whether its plan defines the role of its step; it keeps its wait, and its next try reads the plan again",
+				"row", row.ID, "issue", issue.Key, "role", role, "slot", slot, "error", err)
+			return wait.Errorf("%w", heldPodWait(row.LastError))
+		}
+		judged = runtime.JudgedRole(defined, slot, role)
+	}
+	pod, lack := podRoles.PodLacks(issue.Key, slot, judged)
 	if !lack.Any() {
 		return nil
 	}
+	lack = runtime.JudgedLack(lack, judged, role)
 	made := podMade(lack, slot, role)
 	told := row.AwaitsPodSince != nil && strings.HasPrefix(row.LastError, startWaitToldPrefix)
 	if !told {
@@ -6863,6 +6890,15 @@ func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, i
 	}
 	return wait.Errorf("%s%s of %s, in the pod %s built %s: %w", prefix, role, issue.Key, pod, made, runtime.ErrAwaitsPodUpdate)
 }
+
+// heldPodWait is the wait for its pod a start's last try left (record.OutboxRow.LastError), which
+// a try that cannot judge the pod answers again (roleWaitsForItsPod): its text is that wait's, and
+// it is runtime.ErrAwaitsPodUpdate, so the row's retry keeps the wait (retryAt).
+type heldPodWait string
+
+func (w heldPodWait) Error() string { return string(w) }
+
+func (heldPodWait) Unwrap() error { return runtime.ErrAwaitsPodUpdate }
 
 // podMade is how a wait on an issue's pod says the pod was made, from what runtime.PodLacks found
 // it was built without (lack): "without " its names where the pod lacks the slot of the claim's
