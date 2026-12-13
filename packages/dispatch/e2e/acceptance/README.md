@@ -607,9 +607,12 @@ those assignments in the proxy's request and socket records.
 
 The same file also runs the candidate page against the frozen base server. Its page stays on A.
 With the API on A, it opens an older Agent conversation, marks its replies read, and sees A's
-session window leave out the root. It holds the first read by `root` until the API moves to B,
-then rotates the live socket onto B. Each row runs one change on a conversation still outside the
-window: a withdrawal, a registry rename, or a reply.
+session window leave out the root. A read mark refreshes the Inbox rows, not the cached session
+window, so the writer adds one unrelated conversation on A to make that window read again.
+That addition is not a reply to the selected root and cannot bring it back into the window.
+The spec holds the resulting first read by `root` until the API moves to B, then rotates the
+live socket onto B. Each row runs one change on a conversation still outside the window:
+a withdrawal, a registry rename, or a reply.
 For each change it reads the protected refresh's answer and confirms through
 `/_proxy/requests` that B gave it. B's window omits the root after a withdrawal and a rename, so
 the pane must show `NO_ROUTE_ROLLING_RELEASE_MESSAGE`, with no cached or empty conversation.

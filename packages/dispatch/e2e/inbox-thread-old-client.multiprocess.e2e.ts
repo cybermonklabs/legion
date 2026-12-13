@@ -198,7 +198,7 @@ for (const change of ["withdrawal", "registry rename", "reply"] as const) {
       expect((await agentRootWindow(thread.id, "a")).position).toBeGreaterThanOrEqual(50);
       const page = await context.newPage();
       const openMarks = await watchCompletedOpens(page);
-      const heldRoot = Promise.withResolvers<void>();
+      let heldRoot = false;
       let hold = true;
       const messagePath = `/api/v1/agents/${THREAD_SESSION.session_id}/messages`;
       const isRootRead = (url: URL) =>
@@ -208,7 +208,7 @@ for (const change of ["withdrawal", "registry rename", "reply"] as const) {
       await page.route(isRootRead, async (route) => {
         if (hold) {
           hold = false;
-          heldRoot.resolve();
+          heldRoot = true;
           await releaseRoot.promise;
           await route.continue({
             headers: { ...route.request().headers(), [processPinHeader]: upstream },
@@ -242,7 +242,26 @@ for (const change of ["withdrawal", "registry rename", "reply"] as const) {
         thread.members.slice(6).sort()
       );
       await expect.poll(async () => (await agentRootWindow(thread.id, "a")).position).toBe(-1);
-      await heldRoot.promise;
+      // A read mark refreshes the Inbox rows, not the cached session window. An unrelated new
+      // conversation makes that window read again without bringing this root back into it.
+      const unrelated = await writer.request.post(
+        `/api/v1/agents/${THREAD_SESSION.session_id}/messages`,
+        {
+          headers: { Origin: new URL(baseUrl).origin, "Idempotency-Key": randomUUID() },
+          data: {
+            body: "A newer unrelated conversation refreshes the session window.",
+            delivery: "aside",
+          },
+        }
+      );
+      expect(unrelated.status()).toBe(201);
+      await expect
+        .poll(() => heldRoot, {
+          timeout: 15_000,
+          message:
+            "the unrelated conversation refreshes the session window and starts the root read",
+        })
+        .toBe(true);
       await expect.poll(openMarks).toBeGreaterThan(0);
       const beforeMarks = await openMarks();
       const firstOld = page.waitForResponse((response) => isRootRead(new URL(response.url())));
