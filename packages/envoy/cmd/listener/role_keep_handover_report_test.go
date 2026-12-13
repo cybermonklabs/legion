@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -50,6 +51,12 @@ func connectionFailure(message string) bool {
 // reconnectingForward is a forward the bus refused because the connection was reconnecting, with
 // the error the bus answers one with (bus.Reconnecting).
 func reconnectingForward(int) error { return bus.Reconnecting(natsgo.ErrConnectionReconnecting) }
+
+// disconnectedPublish is the error the bus gives a publish to subject that NATS disconnected during
+// (bus's confirmedAcross).
+func disconnectedPublish(subject string) error {
+	return fmt.Errorf("bus: %w: NATS disconnected during the publish to %q", bus.ErrPublishUnconfirmed, subject)
+}
 
 // pausedForward is a forward stand-in whose first forward is made and then held: it says so on made
 // and returns once the row lets it go, so the row can take the connection down before the walk
@@ -443,7 +450,10 @@ func TestAHandoverReportsAnActiveWalkFailureAtShutdown(t *testing.T) {
 			name       string
 			err        error
 			connection bool
-			cancelled  bool
+			// quiet is a failure the shutdown made itself (shutdownOwnFailure), and claimWriteHeld a
+			// walk whose claim write the relay holds until the shutdown cancels it, which no forward
+			// stand-in can do: the real forward takes no context.
+			quiet, claimWriteHeld bool
 			// unconfirmed is a walk that leaves the copy forward-unconfirmed: its own forward's send
 			// went unanswered (bus.ErrUnacknowledged), so the stream may hold it, or it took over
 			// a forward claim (forwardClaimed) and its forward failed.
@@ -454,7 +464,9 @@ func TestAHandoverReportsAnActiveWalkFailureAtShutdown(t *testing.T) {
 			{name: "other_failure", err: errors.New("forward service refused this message")},
 			{name: "reconnecting", err: bus.ErrReconnecting, connection: true},
 			{name: "request_lost", err: bus.ErrRequestLostWithConnection, connection: true},
-			{name: "cancelled", err: context.Canceled, cancelled: true},
+			{name: "cancelled", claimWriteHeld: true, quiet: true},
+			{name: "publish_unconfirmed", err: disconnectedPublish("envoy.agent.ses_kept-report-active-walk"), quiet: true},
+			{name: "publish_unconfirmed_while_reconnecting", err: errors.Join(bus.ErrReconnecting, disconnectedPublish("envoy.agent.ses_kept-report-active-walk")), connection: true},
 			{name: "reconnecting_with_cancellation", err: errors.Join(bus.ErrReconnecting, context.Canceled), connection: true},
 			{name: "grant_refused_with_cancellation", err: errors.Join(bus.ErrPublishDenied, context.Canceled)},
 			{name: "grant_refused_with_reconnect", err: errors.Join(bus.ErrPublishDenied, bus.ErrReconnecting)},
@@ -464,17 +476,29 @@ func TestAHandoverReportsAnActiveWalkFailureAtShutdown(t *testing.T) {
 			t.Run(start.name+"/"+row.name, func(t *testing.T) {
 				t.Parallel()
 				held := newPausedForward(t)
-				rig := newReportRig(t, "kept-report-active-walk", func(attempt int) error {
+				forward := func(attempt int) error {
 					held.forward(attempt)
 					return row.err
-				})
+				}
+				if row.claimWriteHeld {
+					forward = nil
+				}
+				rig := newReportRig(t, "kept-report-active-walk", forward)
 				if row.forwardClaimed {
 					rig.leaveForwardClaim(t)
 				}
+				if row.claimWriteHeld {
+					rig.relay.arm("PUB "+bus.KeptRoleCursorSubject(rig.role)+" ", 1)
+				}
 				ended, shutdown := start.run(t, rig)
-				testwait.Receive(t, "the handover's forward to start before shutdown", held.made)
-				shutdown()
-				held.letGo()
+				if row.claimWriteHeld {
+					testwait.Receive(t, "the relay to hold the walk's claim write", rig.relay.swallowed)
+					shutdown()
+				} else {
+					testwait.Receive(t, "the handover's forward to start before shutdown", held.made)
+					shutdown()
+					held.letGo()
+				}
 				testwait.Receive(t, "the handover to report the active walk and return", ended)
 
 				switch {
@@ -484,8 +508,8 @@ func TestAHandoverReportsAnActiveWalkFailureAtShutdown(t *testing.T) {
 					rig.requireNoErrorLine(t, "the independent connection failure of the active walk at shutdown")
 					rig.requireShutdownLine(t, walkLine)
 				default:
-					if row.cancelled {
-						rig.requireNoErrorLine(t, "the active walk cancelled by shutdown")
+					if row.quiet {
+						rig.requireNoErrorLine(t, "the active walk the shutdown ended on its own failure")
 					} else {
 						rig.requireErrorLine(t, reportedError{carries: row.err.Error()})
 					}
@@ -557,12 +581,21 @@ func TestAHandoverRetryRetainsItsReadFailureAtBothShutdownExits(t *testing.T) {
 			name       string
 			err        error
 			connection bool
-			cancelled  bool
+			// quiet is a failure the shutdown made itself (shutdownOwnFailure).
+			quiet bool
 		}{
 			{name: "reconnecting", err: bus.ErrReconnecting, connection: true},
 			{name: "request_lost", err: bus.ErrRequestLostWithConnection, connection: true},
+			// A read the shutdown cancels while it waits for the reconnect returns both errors
+			// (bus.reconnectWaitEnded), so the cancellation alone does not quiet it.
+			{name: "reconnect_wait_cancelled", err: fmt.Errorf("bus: %w: %w", bus.ErrReconnecting, context.Canceled), connection: true},
+			{name: "request_lost_with_cancellation", err: errors.Join(bus.ErrRequestLostWithConnection, context.Canceled), connection: true},
+			// A stored request whose publish NATS disconnected during returns that error alone once
+			// its context has ended, with no cancellation in it (bus.Client.requestConfirmed).
+			{name: "publish_unconfirmed", err: disconnectedPublish("$JS.API.STREAM.MSG.GET." + bus.Stream), quiet: true},
+			{name: "publish_unconfirmed_while_reconnecting", err: errors.Join(bus.ErrReconnecting, disconnectedPublish("$JS.API.STREAM.MSG.GET."+bus.Stream)), connection: true},
 			{name: "other_failure", err: errors.New("the kept lane read returned an invalid answer")},
-			{name: "cancelled", err: context.Canceled, cancelled: true},
+			{name: "cancelled", err: context.Canceled, quiet: true},
 		} {
 			t.Run(boundary+"/"+row.name, func(t *testing.T) {
 				t.Parallel()
@@ -582,6 +615,7 @@ func TestAHandoverRetryRetainsItsReadFailureAtBothShutdownExits(t *testing.T) {
 				if duringClaimRead {
 					testwait.Receive(t, "retry's detached claim read to reach the relay before shutdown", rig.relay.swallowed)
 					shutdown()
+					rig.clk.AwaitArmedAt(t, "the bound of retry's detached claim read", rig.clk.Now().Add(listenerClaimReadTimeout))
 					rig.clk.Advance(listenerClaimReadTimeout)
 				}
 				if again := testwait.Receive(t, "retry to return after shutdown without scheduling another pass", retried); again {
@@ -600,8 +634,8 @@ func TestAHandoverRetryRetainsItsReadFailureAtBothShutdownExits(t *testing.T) {
 					rig.requireNoErrorLine(t, "the independent connection failure retained by retry at shutdown")
 					rig.requireShutdownLine(t, laneReadLine)
 				default:
-					if row.cancelled {
-						rig.requireNoErrorLine(t, "the read cancelled by shutdown")
+					if row.quiet {
+						rig.requireNoErrorLine(t, "the read the shutdown ended on its own failure")
 					} else {
 						rig.requireErrorLine(t, reportedError{carries: row.err.Error()})
 					}

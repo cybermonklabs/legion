@@ -290,11 +290,11 @@ func (e *keptRoleDrainError) Unwrap() []error {
 // listener's shutdown, which cancels ctx, is asked before the read and after it.
 //
 // The one failure carried out of nothing is a read's, or a walk's that forwarded nothing it did
-// not confirm, that this handover's own cancellation ended: the listener's shutdown cancels its
-// handovers (roleKeepGuards.end, sweepKeptRoleLanes), where an Error line would raise one on every
-// deploy. A deadline is not a shutdown, and this window usually ends inside a read, whose failure
-// it carries out as any other pass does. A failure that the shutdown finds standing, in a pause
-// or in a later read, is carried out, and its report decides its level (reportKeptRoleDrain).
+// not confirm, that the shutdown made itself (shutdownOwnFailure): the listener's shutdown cancels
+// its handovers (roleKeepGuards.end, sweepKeptRoleLanes), where an Error line would raise one on
+// every deploy. A deadline is not a shutdown, and this window usually ends inside a read, whose
+// failure it carries out as any other pass does. A failure that the shutdown finds standing, in a
+// pause or in a later read, is carried out, and its report decides its level (reportKeptRoleDrain).
 //
 // The handover reports only a failure that still stands at its end: the error of its last walk,
 // the walk with no holder included, or, while that walk has not failed, that of the read it was
@@ -346,6 +346,16 @@ func (s *keptLaneHandover) waitOut() {
 // handoverShutDown reports whether the listener's shutdown, and not a deadline, ended ctx.
 func handoverShutDown(ctx context.Context) bool { return errors.Is(ctx.Err(), context.Canceled) }
 
+// shutdownOwnFailure reports whether err, the failure of a read or walk that the listener's
+// shutdown ended, is the shutdown's own and no fault: its cancellation, or a publish it left
+// unconfirmed (bus.ErrPublishUnconfirmed, which a stored request returns without the cancellation
+// once its context has ended, so a shutdown after a reconnect has no other word in it). A failure
+// its connection caused (unanswered) or the grant refused is not, whatever else it holds.
+func shutdownOwnFailure(err error) bool {
+	return (errors.Is(err, context.Canceled) || errors.Is(err, bus.ErrPublishUnconfirmed)) &&
+		!unanswered(err) && !errors.Is(err, bus.ErrPublishDenied)
+}
+
 // retry is what a pass does with a read that failed - it did not answer, or answered something
 // that does not decode: it writes a line for that read and reports whether this handover reads
 // again, which the rule above decides. Where it does not read again because no claim record
@@ -366,14 +376,14 @@ func (s *keptLaneHandover) retry(ctx context.Context, line string, bound time.Du
 		return false
 	}
 	if handoverShutDown(ctx) {
-		if !errors.Is(cause, context.Canceled) || unanswered(cause) {
+		if !shutdownOwnFailure(cause) {
 			s.readErr, s.read = cause, line
 		}
 		return false
 	}
 	claimed, claimErr := readRoleClaimHolder(context.WithoutCancel(ctx), *s.cfg, role)
 	if handoverShutDown(ctx) {
-		if !errors.Is(cause, context.Canceled) || unanswered(cause) {
+		if !shutdownOwnFailure(cause) {
 			s.readErr, s.read = cause, line
 		}
 		return false
@@ -434,11 +444,11 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 	result, err := walkKeptRole(ctx, *cfg, s.lane, holder, entry, head, s.now)
 	s.err, s.unconfirmed = err, result.unconfirmed
 	s.outcome.waiting = result.waiting
-	// A walk the listener's shutdown cancelled is as quiet as a read it cancelled (retry),
-	// unless it left a copy it forwarded or sent the dead letter of unconfirmed, which the
+	// A walk the listener's shutdown ended on its own failure is as quiet as a read it ended
+	// (retry), unless it left a copy it forwarded or sent the dead letter of unconfirmed, which the
 	// next walk forwards or sends again.
 	if err != nil && !result.unconfirmed && handoverShutDown(ctx) {
-		if errors.Is(err, context.Canceled) && !unanswered(err) && !errors.Is(err, bus.ErrPublishDenied) {
+		if shutdownOwnFailure(err) {
 			s.err = nil
 		}
 		return true
