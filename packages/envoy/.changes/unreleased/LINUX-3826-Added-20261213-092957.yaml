@@ -4,9 +4,12 @@ body: |-
     ProseMirror node, with server-owned attributes such as `invalid`, its text-served ask,
     the document's content version and the page's document-socket admission. It opens no room
     or socket and grants no later write: a socket opened after the read is admitted afresh.
-    Admission distinguishes writable and read-only pages from a refused document, such as a
-    retired one, whose node remains readable. The query carries the page's `schema_version`
-    and `schema_creatable`, read by the same schema admission rule the socket uses.
+    Admission is a tagged union: writable and read-only answers carry only `state`; a retired
+    document answers `refused`, `DOCUMENT_RETIRED` and `otherwise`, while its node stays readable.
+    `otherwise` is writable or read-only by the same issue, fleet, page and document rule with
+    retirement lifted; its absence is unknown, not a permission. The room still refuses retirement.
+    The query carries the page's `schema_version` and `schema_creatable`, read by the same schema
+    admission rule the socket uses.
 time: 2026-12-13T09:29:57Z
 custom:
     Issue: LINUX-3826

@@ -13,11 +13,10 @@ import (
 
 // BlockReadiness answers model.BlockReadiness for block blockID of document artifactID from one
 // tree, so the node, the content version and the document's since cannot come from two states.
-// The node keeps `invalid`, which the text routes take off. The admission follows the socket's
-// reads in the socket's order (issue, retirement, document, fleet) and its one rule
-// (admitsWriting), and the page's query is read by the socket's parser (schemaPageOf), so the two
-// cannot disagree; a retired document is refused there before any admission, so here too. It opens
-// no room, offers no preload and admits no socket. A document the socket refuses for its content
+// The node keeps `invalid`, which the text routes take off. The admission uses the socket's
+// parser (schemaPageOf) and rule (admitsWriting), including when retirement refuses the room,
+// so independent question actions can still apply the non-retirement restrictions. It opens no
+// room, offers no preload and admits no socket. A document the socket refuses for its content
 // (ErrDocOutsideSchema, ErrDocNewerContent) has no node to answer, so that is the error.
 func (s *Service) BlockReadiness(ctx context.Context, artifactID, blockID, schemaVersion string, schemaCreatable *string) (model.BlockReadiness, error) {
 	issue, err := s.readIssue(ctx, s.queryFrom(ctx), artifactID)
@@ -59,10 +58,6 @@ func (s *Service) BlockReadiness(ctx context.Context, artifactID, blockID, schem
 			}
 		}
 	}
-	if retired {
-		answer.Admission = model.BlockAdmission{State: model.AdmissionRefused, Code: documentRetiredCode}
-		return answer, nil
-	}
 	fleet, err := readSchemaFleet(ctx, s.queryFrom(ctx))
 	if err != nil {
 		return model.BlockReadiness{}, err
@@ -83,6 +78,11 @@ func (s *Service) BlockReadiness(ctx context.Context, artifactID, blockID, schem
 	answer.Admission.State = model.AdmissionReadOnly
 	if admitsWriting(open, fleet, schemaPageOf(page), pmdoc.DocumentSince(tree)) {
 		answer.Admission.State = model.AdmissionWritable
+	}
+	if retired {
+		answer.Admission = model.BlockAdmission{
+			State: model.AdmissionRefused, Code: documentRetiredCode, Otherwise: answer.Admission.State,
+		}
 	}
 	return answer, nil
 }
