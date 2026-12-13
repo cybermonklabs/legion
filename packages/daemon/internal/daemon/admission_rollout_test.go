@@ -56,7 +56,7 @@ func TestAnOldAndANewDaemonOverOneDispatch(t *testing.T) {
 		}
 	}
 	version := rankRun(t, t.TempDir(), old, "version")
-	if !strings.Contains(version, "v27.13.0 commit dd7630fbbc8c59d733e148e7311245b8006c0087") {
+	if !strings.Contains(version, "v28.0.0 commit 49c6a355c8d3758573cd917e23fd7599fdb0198b") {
 		t.Fatalf("rollout requires the actual previous release, got %s", version)
 	}
 	contracts := strings.Fields(rankRun(t, t.TempDir(), old, "version", "--contracts"))
