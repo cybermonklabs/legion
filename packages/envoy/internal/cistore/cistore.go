@@ -1597,8 +1597,7 @@ func casBackoff(attempt int) time.Duration {
 // casState is casRecord on the handle the cache's watcher reads (kvwatch.Watcher.Handle), with
 // the record it wrote put into the cache. A written record reaches the cache only while the
 // bucket the write went to is the one the watcher reads: a revision of a bucket since recreated
-// would fence out the new bucket's, which number from 1 again. Its write is the handle's Update,
-// which takes no context, as listener transitions have always written.
+// would fence out the new bucket's, which number from 1 again.
 func (s *Store) casState(key string, apply func(st *State) (ok bool, err error)) (State, bool, error) {
 	kv, epoch := s.watcher.Handle()
 	state, revision, ok, err := s.casRecord(context.Background(), kv, key, kv.Update, func(st *State) (bool, error) {

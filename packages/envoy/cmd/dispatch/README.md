@@ -1253,7 +1253,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   Only HTTP 200 with the same number, `state` `open` and the same `head.sha` permits a guarded clear of that stop (`cistore.Writer.ClearVerifyStop`).
   The stored row only selects the head to read; it establishes no currentness.
   The clear compares the stream, generation, all three stop fields and that exact KV revision, with no claim and no settlement, and clears only `verify_stopped`, `verify_stops` and `verify_retry_at`.
-  It writes one revision-checked `Update`, with no retry onto a newer revision.
+  It writes one revision-checked `UpdateWithin`, with no retry onto a newer revision.
   A changed bucket stream, a record deleted and created again, or any other write to the record since `ReadHead` read it refuses the clear.
   If its record still carries nothing, the next pass reads the head again with none of the unrecorded heads' waits.
   Any other clear error, such as a NATS timeout, keeps the existing unrecorded-head wait.
@@ -1261,9 +1261,9 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   The listener must then claim, ask and pass `ClaimStillHeld` before publication; a clear grants no publication.
   One take-up can therefore restore an unchanged head with no webhook or snapshot change.
   A TTL-old stop, whose `verify_retry_at` is zero, stays stopped until expiry if Dispatch never takes its head up.
-  Named residual: `ClearVerifyStop` writes one revision-checked `Update`, `RetireVerify` writes through `casRecord`, and `MarkVerified` through `Store.update`, all checking the stream before a compare-and-swap on the revision alone, since JetStream's write checks only the key's last revision and not the stream's incarnation.
+  Named residual: `ClearVerifyStop` writes one revision-checked `UpdateWithin`, `RetireVerify` writes through `casRecord`, and `MarkVerified` through `Store.update`, all checking the stream before a compare-and-swap on the revision alone, since JetStream's write checks only the key's last revision and not the stream's incarnation.
   A bucket deleted and made again inside one such write, with the key in the new bucket at the old record's revision, takes that write; a KV revision is the stream's sequence, so the new bucket must already hold that many messages within that write.
-  No test holds that this window is closed, and a probe that makes the bucket again inside the clear's write shows the write landing; only a stream field that every listener writes would close it.
+  No test holds that this window is closed; only a stream field that every listener writes would close it.
   The pass logs each successful clear at INFO, `ci reconcile reactivated a stopped head`, with `repository`, `pr`, `sha`, `generation`, `stream`, `pull_read_at`, `pull_status`, `pull_number`, `pull_state` and `pull_head_sha`.
 
 - **A head the pass reads again.**

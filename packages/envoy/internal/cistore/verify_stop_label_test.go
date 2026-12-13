@@ -91,15 +91,16 @@ func TestCarriesHeadLabelsItsStopWithTheStreamReadBeforeTheLeaderRead(t *testing
 	if err != nil || stream.Created.UnixNano() == oldStream {
 		t.Fatalf("the schedule did not establish a new stream: %+v, %v", stream, err)
 	}
-	if readErr == nil && carriage.Stopped {
-		cleared, err := h.writer.ClearVerifyStop(t.Context(), verifyHead, carriage.Stop, carriage.Stream)
-		if cleared {
-			t.Fatalf("the stop read before the recreation cleared the new stream's stop: stream %d (old %d, new %d), stop %+v",
-				carriage.Stream, oldStream, stream.Created.UnixNano(), carriage.Stop)
-		}
-		if err != nil && !errors.Is(err, errStreamChanged) {
-			t.Fatalf("the clear failed with %v, want a refusal", err)
-		}
+	if readErr != nil || !carriage.Stopped {
+		t.Fatalf("CarriesHead answered %+v, %v, want a stopped carriage and no error: the case tested no clear", carriage, readErr)
+	}
+	cleared, err := h.writer.ClearVerifyStop(t.Context(), verifyHead, carriage.Stop, carriage.Stream)
+	if cleared {
+		t.Fatalf("the stop read before the recreation cleared the new stream's stop: stream %d (old %d, new %d), stop %+v",
+			carriage.Stream, oldStream, stream.Created.UnixNano(), carriage.Stop)
+	}
+	if err != nil && !errors.Is(err, errStreamChanged) {
+		t.Fatalf("the clear failed with %v, want a refusal", err)
 	}
 	after, revision, held := heldRecord(t, h.s)
 	if !held || revision != madeRevision || !reflect.DeepEqual(after, stopped) {
