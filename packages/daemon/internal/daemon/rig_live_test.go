@@ -290,12 +290,14 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	writeRoleOverlay(t, overlay, r.model)
 
 	r.relay = newRigRelay(t)
-	local := newLocalRuntime(t, r.cfg.StateDir, r.legion, omp, r.home, r.profile)
-	local.daemonURL, local.envoyURL, local.natsURLs = r.cfg.DaemonURL, r.front.url, r.cfg.NatsURLs
+	// Pane clients must stop before either proxy closes; cleanups run in reverse registration order.
+	daemonURL := r.cfg.DaemonURL
 	if opts.daemonFront {
-		r.daemonFront = newRigDaemonFront(t, r.cfg.DaemonURL)
-		local.daemonURL = r.daemonFront.url
+		r.daemonFront = newRigDaemonFront(t, daemonURL)
+		daemonURL = r.daemonFront.url
 	}
+	local := newLocalRuntime(t, r.cfg.StateDir, r.legion, omp, r.home, r.profile)
+	local.daemonURL, local.envoyURL, local.natsURLs = daemonURL, r.front.url, r.cfg.NatsURLs
 	local.observeEvery = opts.observeEvery
 	if r.scratch != nil {
 		// Panes reach the rig's own Dispatch where the rig runs one, as a pod's roles reach the

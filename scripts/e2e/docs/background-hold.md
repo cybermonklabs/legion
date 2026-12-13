@@ -24,6 +24,8 @@ State and record are read through [`background-hold-client.ts`](../background-ho
 
 The proof's boundary: the daemon is `run`, the function `legion start` calls, inside the driver's process, and the rig's runtime adopts no working copy (`localRuntime.AdoptWorkingCopy` is nothing to do).
 So the proof reads the hold, the holder's message and the clear's decision, and claims nothing about jj's adoption of the working copy an issue's roles share.
+The notice driver exercises changed work kinds, not replacement of the holding claim or session.
+The unrelated-report row observes no decision log or task send; it does not independently count scheduled events.
 
 Its inputs are `live-rig-smoke.sh`'s, with `BACKGROUND_HOLD_EVIDENCE_DIR` for the evidence directory, and no model key: every pane takes the stand-in, and [`lib/live-rig.sh`](./lib/live-rig.md#liblive-rigsh) refuses a stand-in run that names a key.
 It needs `git`, `jj` 0.38 or later, `awk`, `tar`, `python3` and `bun` (after `bun install --frozen-lockfile` at the checkout's root) beside `go`; no cluster, no container and no tmux.
@@ -92,5 +94,6 @@ Each window, from the clearing report to what the step reads, holds no turn's st
 
 The rig seams these drivers add, each an option that leaves the rig as it was where a proof sets none: the scripted stand-in (`rigOptions.scripted`), the daemon's front (`rigOptions.daemonFront`, `rigDaemonFront`), the runtime's observation period with its counts of observations and probes (`rigOptions.observeEvery`, `localRuntime.observations`), a seed of several roles of one issue (`rigSeed.others`) with a phase task queued after the boot (`rig.queuePhaseTask`), and the relay's record of each turn's start and end and of each prompt's delivery.
 `BACKGROUND_HOLD_EVIDENCE_DIR` keeps one directory for each run, `hold-named` to `clear-resends-control`, each with what [`lib/live-rig.sh`](./lib/live-rig.md#liblive-rigsh) lists, the tree's fetch and install logs, and `run.log`, its whole output.
+An active-connection wait in `proof.log` after the final step is a fixture teardown defect, even when the assertions pass: pane clients must stop before their API proxy closes.
 `holder-told`'s directory holds `stored-background-hold-message.json`, the listener's stored bytes of the first hold message; the committed copy, `packages/daemon/internal/daemon/testdata/rig/stored-background-hold-message.json`, is what `TestTheHoldMessageReaderFindsTheBodyInTheListenersStoredMessage` holds `roleMessageIn` to.
 No secret, registration answer or session credential is printed or kept: the front prints a registration as its claim and generation alone.
