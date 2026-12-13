@@ -917,7 +917,7 @@ for (const mode of [SHARED_UNDO, LOCAL_UNDO]) {
             }
           };
           assertBoundary();
-          expect(alice.state.storedMarks).toEqual([strong]);
+          expect(alice.state.storedMarks?.map((mark) => mark.toJSON())).toEqual([strong.toJSON()]);
           expect(alice.state.doc.firstChild!.child(1).textContent).toBe("OtherF");
           expect(alice.state.doc.firstChild!.child(2).textContent).toBe(
             intervening ? "LaterG" : "Later"
@@ -1270,7 +1270,7 @@ for (const mode of [SHARED_UNDO, LOCAL_UNDO]) {
           };
           settled("OtherF");
           expect(alice.state.selection.from).toBe(htmlAt(alice.state.doc).pos);
-          expect(alice.state.storedMarks).toEqual([strong]);
+          expect(alice.state.storedMarks?.map((mark) => mark.toJSON())).toEqual([strong.toJSON()]);
           if (mode.undo === "local") {
             // Main's whole-document redraw of the peer edit leaves the older local events
             // unreachable; what the cancellation left is a no-op at most.
@@ -1951,7 +1951,7 @@ for (const mode of [SHARED_UNDO, LOCAL_UNDO]) {
     });
   }
 
-  test(`composition lifecycle: a truly empty composition adds no paragraph, spacing or Undo (${mode.undo})`, async () => {
+  test(`composition lifecycle: controlled empty events before text add no paragraph, spacing or Undo (${mode.undo})`, async () => {
     const engine = await createHeadlessProof();
     await withTwoEditors(
       COMPOSITION_SEED,
@@ -1967,6 +1967,16 @@ for (const mode of [SHARED_UNDO, LOCAL_UNDO]) {
         alice.focus();
         alice.dom.dispatchEvent(new window.CompositionEvent("compositionstart", { bubbles: true }));
         expect(aliceHandle.whenCompositionEnds()).toBeDefined();
+        alice.dom.dispatchEvent(
+          new window.InputEvent("beforeinput", {
+            bubbles: true,
+            cancelable: true,
+            inputType: "insertCompositionText",
+            data: "",
+            isComposing: true,
+          })
+        );
+        expect(alice.state.doc).toBe(before);
         expect(aliceHandle.whenEmptyPreparationEnds()).toBeUndefined();
         await finishComposition(aliceHandle);
         sync();
@@ -2428,6 +2438,49 @@ for (const mode of [SHARED_UNDO, LOCAL_UNDO]) {
     );
   });
 
+  for (const initial of ["unset", "empty", "strong"] as const) {
+    for (const ending of ["compositionend", "settle-now"] as const) {
+      test(`composition lifecycle: an unused preparation restores raw stored formatting (${mode.undo}, ${initial}, ${ending})`, async () => {
+        await withMarksEditor(
+          COMPOSITION_SEED,
+          async ({ handle, view }) => {
+            const before = view.state.doc;
+            const original = htmlAt(before);
+            select(view, original.pos);
+            const strong = view.state.schema.marks.strong!.create({ marker: "*" });
+            view.dispatch(
+              view.state.tr.setStoredMarks(
+                initial === "unset" ? null : initial === "empty" ? [] : [strong]
+              )
+            );
+            theReaderComposes(view);
+            expect(handle.whenEmptyPreparationEnds()).toBeDefined();
+            expect(view.state.selection.$from.parent.content.size).toBe(0);
+            if (ending === "compositionend") await finishComposition(handle);
+            else handle.settleCompositionNow();
+            expect(handle.whenCompositionEnds()).toBeUndefined();
+            expect(handle.whenEmptyPreparationEnds()).toBeUndefined();
+            expect(view.state.doc.toJSON()).toEqual(before.toJSON());
+            expect(view.state.selection.from).toBe(original.pos);
+            expect(view.state.selection.$from.parentOffset).toBe(0);
+            expect(
+              view.state.storedMarks === null
+                ? null
+                : view.state.storedMarks.map((mark) => mark.toJSON())
+            ).toEqual(
+              initial === "unset"
+                ? null
+                : initial === "empty"
+                  ? []
+                  : [{ type: "strong", attrs: { marker: "*" } }]
+            );
+          },
+          { undo: mode.undo, proofMarks: true }
+        );
+      });
+    }
+  }
+
   for (const context of ["ordinary", "prepared HTML"] as const) {
     for (const ending of ["compositionend", "settle-now"] as const) {
       test(`composition lifecycle: ${context} composition keeps authorship on following inserted text (${mode.undo}, ${ending})`, async () => {
@@ -2472,6 +2525,83 @@ for (const mode of [SHARED_UNDO, LOCAL_UNDO]) {
               ? view.state.doc.firstChild!.firstChild!.firstChild!
               : view.state.doc.firstChild!;
             expect(paragraph.textContent).toBe("Zed!");
+            expect(paragraph.childCount).toBe(1);
+            expect(paragraph.firstChild!.marks.map((mark) => mark.toJSON())).toEqual(marks);
+            if (original) {
+              const list = view.state.doc.firstChild!;
+              const item = list.firstChild!;
+              expect(list.attrs).toEqual(before.firstChild!.attrs);
+              expect(item.attrs).toEqual({
+                ...before.firstChild!.firstChild!.attrs,
+                spread: true,
+              });
+              expect(item.childCount).toBe(2);
+              expect(item.child(1).toJSON()).toEqual(original.paragraph.toJSON());
+              expect(list.children.slice(1).map((node) => node.toJSON())).toEqual(
+                before.firstChild!.children.slice(1).map((node) => node.toJSON())
+              );
+            }
+            expect(
+              yXmlFragmentToProseMirrorRootNode(
+                ydoc.getXmlFragment("prosemirror"),
+                view.state.schema
+              ).toJSON()
+            ).toEqual(view.state.doc.toJSON());
+          },
+          { undo: mode.undo, proofMarks: true }
+        );
+      });
+
+      test(`composition lifecycle: ${context} empty composition keeps native stored authorship on following inserted text (${mode.undo}, ${ending})`, async () => {
+        await withMarksEditor(
+          context === "ordinary" ? "" : COMPOSITION_SEED,
+          async ({ handle, view, ydoc }) => {
+            const before = view.state.doc;
+            const original = context === "prepared HTML" ? htmlAt(before) : undefined;
+            if (original) select(view, original.pos);
+            const strong = view.state.schema.marks.strong!.create({ marker: "*" });
+            const marks = [
+              { type: "strong", attrs: { marker: "*" } },
+              { type: "proofAuthored", attrs: { by: "human:alice", id: null } },
+            ];
+            view.dispatch(view.state.tr.setStoredMarks([strong]));
+            theReaderComposes(view);
+            const pending = handle.whenCompositionEnds();
+            expect(pending).toBeDefined();
+            if (original) expect(handle.whenEmptyPreparationEnds()).toBeDefined();
+            else expect(handle.whenEmptyPreparationEnds()).toBeUndefined();
+            typeText(view, "Zed");
+            expect(handle.whenEmptyPreparationEnds()).toBeUndefined();
+            expect(
+              view.state.selection.$from.parent.firstChild!.marks.map((mark) => mark.toJSON())
+            ).toEqual(marks);
+            compositionWords(view, "");
+            expect(view.state.selection.$from.parent.content.size).toBe(0);
+            expect(view.state.selection.$from.parentOffset).toBe(0);
+            expect(view.state.storedMarks?.map((mark) => mark.toJSON())).toEqual(marks);
+            if (original) expect(handle.whenEmptyPreparationEnds()).toBeDefined();
+            else expect(handle.whenEmptyPreparationEnds()).toBeUndefined();
+            if (ending === "compositionend") await finishComposition(handle);
+            else handle.settleCompositionNow();
+            await pending;
+            expect(handle.whenCompositionEnds()).toBeUndefined();
+            expect(handle.whenEmptyPreparationEnds()).toBeUndefined();
+            expect(view.composing).toBe(false);
+            expect(view.state.doc.toJSON()).toEqual(before.toJSON());
+            expect(view.state.selection.from).toBe(original?.pos ?? 1);
+            expect(view.state.selection.$from.parentOffset).toBe(0);
+            expect(view.state.storedMarks?.map((mark) => mark.toJSON())).toEqual(marks);
+            expect(
+              (view.state.storedMarks ?? view.state.selection.$from.marks()).map((mark) =>
+                mark.toJSON()
+              )
+            ).toEqual(marks);
+
+            view.dispatch(view.state.tr.insertText("!"));
+            const paragraph = original
+              ? view.state.doc.firstChild!.firstChild!.firstChild!
+              : view.state.doc.firstChild!;
+            expect(paragraph.textContent).toBe("!");
             expect(paragraph.childCount).toBe(1);
             expect(paragraph.firstChild!.marks.map((mark) => mark.toJSON())).toEqual(marks);
             if (original) {

@@ -49,6 +49,8 @@ interface HtmlOccurrenceEvidence {
 interface PreparationIdentity {
   readonly id: string;
   readonly source: Node;
+  readonly storedMarks: readonly Mark[] | null;
+  inputChanged: boolean;
   element?: Y.XmlElement;
   current?: { readonly doc: Node; readonly pos: number };
 }
@@ -366,6 +368,7 @@ export function flowHtmlCompositionPlugin(context: HtmlReadingContext): Plugin<C
       if (!current || current.phase === "settling" || !view || view.isDestroyed) return;
       current.phase = "settling";
       finishPendingCompositionInput(view);
+      const storedMarks = view.state.storedMarks;
       const witness = current.preparation;
       const preparation = witness && preparationOf(view.state.doc, witness);
       if (witness) {
@@ -392,7 +395,11 @@ export function flowHtmlCompositionPlugin(context: HtmlReadingContext): Plugin<C
       current.empty = undefined;
       host.session = undefined;
       const tr = closeHistory(view.state.tr);
-      if (preparation?.node.content.size === 0) tr.setStoredMarks(current.marks);
+      if (witness && preparation?.node.content.size === 0) {
+        tr.setStoredMarks(
+          witness.preparation.inputChanged ? storedMarks : witness.preparation.storedMarks
+        );
+      }
       view.dispatch(tr);
       separateUndoStep(view);
       current.resolve();
@@ -601,6 +608,17 @@ export function flowHtmlCompositionPlugin(context: HtmlReadingContext): Plugin<C
           for (const witness of witnesses) {
             mapPreparation(tr, before, witness, preparations.has(witness), view);
           }
+        const active = host.session?.preparation;
+        if (active && root.getMeta(compositionKey) !== active) {
+          const preparation = preparationOf(after.doc, active);
+          if (
+            preparation &&
+            (preparation.node.content.size > 0 ||
+              (tr.storedMarksSet && after.selection.$from.parent === preparation.node))
+          ) {
+            active.preparation.inputChanged = true;
+          }
+        }
         return {
           links: captureHistoryEvents(tr, before, after, events, previous.links),
           events,
@@ -691,7 +709,13 @@ export function flowHtmlCompositionPlugin(context: HtmlReadingContext): Plugin<C
               reading: classification.evidence,
               fact: factAt(editor.state, selection.from),
             },
-            preparation: { id, source: paragraph, current: { doc: tr.doc, pos: paragraphPos } },
+            preparation: {
+              id,
+              source: paragraph,
+              storedMarks: editor.state.storedMarks,
+              inputChanged: false,
+              current: { doc: tr.doc, pos: paragraphPos },
+            },
             separator,
             dependency: { needed: false },
           };
