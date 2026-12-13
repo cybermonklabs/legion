@@ -4,7 +4,8 @@
 -- claims_issue_lifecycle indexes live and retired claims by issue; its hyphen predicate keeps it
 -- out of live-claim reads that need the project-keyed index.
 -- Each create index blocks writes to its table while it builds, in this migration's transaction
--- under the daemon's migration lock, inside the boot's budget (internal/daemon's bootTimeout).
+-- under the daemon's migration lock, within the migration step's own bound (internal/daemon's
+-- migrationTimeout), not the boot's budget (bootTimeout).
 -- Each is `if not exists`, so an operator may build both beforehand with `create index
 -- concurrently` and the same definition, and the boot then skips each one that exists. An index
 -- that a failed concurrent build left invalid (pg_index.indisvalid false) still exists by its name,
