@@ -10,6 +10,8 @@
 # must pass: census-placement
 --- a/packages/envoy/internal/cipher/store/migrations/20261208034000_database_rights.up.sql
 +++ b/packages/envoy/internal/cipher/store/migrations/20261208034000_database_rights.up.sql
-@@ -1,2 +1,1 @@
+@@ -1,4 +1,3 @@
 --- replaces: 20261208034000_database_rights.up.sql sha256:a874aa41e0556f770d2e2abc71a29d5e9454bf8a79d2813005977d7685c7a62a
+ -- replaces: 20261208034000_database_rights.up.sql sha256:6e4a39e6c4ea68cbf3d454f67a72cb5e46ecd226b4d38510f27d2e55a539cf64
+ -- replaces: 20261208034000_database_rights.up.sql sha256:74b5f2119ffda652617beed719b5d95df5df49cec7bf1821af82046637a733d8
  -- Generated from roles_policy.json by roles_generate.py. Do not edit this snapshot.

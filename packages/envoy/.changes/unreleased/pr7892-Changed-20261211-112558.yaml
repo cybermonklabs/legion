@@ -27,6 +27,8 @@ body: |-
     migration-only SECURITY INVOKER helpers grant no serving or PUBLIC EXECUTE.
     Partial or mixed forms fail the prepared opening and locked census. The
     conversion remains a test fixture; this release partitions no production table.
+    Database-role proof builds refuse fuzzy control patches and keep patch backups
+    out of embedded migration sets.
 time: 2026-12-11T11:25:58Z
 custom:
     Issue: pr7892

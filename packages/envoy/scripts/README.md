@@ -1,5 +1,10 @@
 # Envoy diagnostic scripts
 
+## database-roles-check.sh
+
+Builds and runs the database-role process proofs, with a `bootstrap` mode that needs no released-image input.
+Control patches require exact context and create no backup files: `all:migrations` would embed those backups and the loader would refuse them before the intended fault runs.
+
 ## prepare-cipher-roles-fixture.sh
 
 Prepares an existing compatible Cipher schema on an isolated disposable PostgreSQL 18 server.

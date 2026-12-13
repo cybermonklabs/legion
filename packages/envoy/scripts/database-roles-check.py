@@ -455,7 +455,9 @@ def build(args):
         directory = args.out / "controls" / label
         tree = directory / "source"
         shutil.copytree(source, tree, symlinks=True)
-        command(["patch", "-p1", "--batch", "--forward", "-i", patch], tree)
+        # all:migrations embeds patch backups too; they would invalidate the set
+        # before its causal mutation runs. Stale context must fail the build.
+        command(["patch", "-p1", "--batch", "--forward", "--no-backup-if-mismatch", "--fuzz=0", "-i", patch], tree)
         target_sources.append((label, tree, directory))
         manifest["controls"].append({"label": label, **declared, "patch_sha256": sha(patch)})
     for label, tree, directory in target_sources:
