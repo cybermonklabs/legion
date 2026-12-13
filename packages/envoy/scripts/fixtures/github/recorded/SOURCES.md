@@ -17,6 +17,11 @@ All 26 source URLs were fetched with `curl -fsSL` on 2026-12-11, between 07:44:2
 On 2026-12-11 the committed files were made again from those same downloaded bodies, each still matching its raw SHA256 below, by the scrub command whose SHA256 is `863d7ad374ea897d63f5633510579be74b54c9ede3f0bbb6227d85ec55cf9a10`, under jq 1.7.
 On 2026-12-11, between 19:26:26Z and 19:26:30Z, all 26 source URLs were fetched again with `curl -fsSL`, each matching its raw SHA256 below, and the scrub command whose SHA256 is `dba0b2edd5290ab70cc540c3dd3a519a3ae6678a559c1f4a0771bd4889f6181b` wrote each committed file again byte for byte, under jq 1.7.
 On 2026-12-12, between 00:43:44Z and 00:43:49Z, all 26 source URLs were fetched again with `curl -fsSL`, each matching its raw SHA256 below, and the scrub command whose SHA256 is `f2294c727bc01d5144e685ca6aed04fdea403a45f7b6220a1021b472accd52ff` wrote each committed file again byte for byte, under jq 1.7.
+On 2026-12-12, between 03:21:36Z and 03:21:40Z, all 26 source URLs were fetched again with `curl -fsSL`, each matching its raw SHA256 below, and the scrub command whose SHA256 is `f7bc3aba5caa433880c1b2ed0f0e7d1f77d29daa3f095202f32e47042e8e405a` wrote each committed file again byte for byte, under jq 1.7.
+On 2026-12-12, between 06:30:24Z and 06:30:28Z, all 26 source URLs were fetched again with `curl -fsSL`, each matching its raw SHA256 below, and the scrub command whose SHA256 is `9ee5e007166cb56ab68cdef2c248659fac37ddee6bb02de5a82ade644d1a7587`, running the generator's scan of the same commit on each body it would write, wrote each committed file again byte for byte, under jq 1.7.
+On 2026-12-12, between 08:09:36Z and 08:09:41Z, all 26 source URLs were fetched again with `curl -fsSL`, each matching its raw SHA256 below, and the scrub command whose SHA256 is `e71aa3ae4f0f3b3cf1f6d55e352df74bd5004a2c7e7af5568da1eef923510145`, running the generator's scan of the same commit, which reads a host written in Unicode, wrote each committed file again byte for byte, under jq 1.7.
+On 2026-12-12, between 13:12:24Z and 13:12:29Z, all 26 source URLs were fetched again with `curl -fsSL`, each matching its raw SHA256 below, and the scrub command whose SHA256 is `aad91e2f4e7f3cd58171dea2f7426e6f24dfc398a3ac5320f7e61a69ed776227`, which ends a URL's authority where the generator's scan does and keeps an email whole in a query key, wrote each committed file again byte for byte, under jq 1.7.
+On 2026-12-12, between 13:59:37Z and 13:59:42Z, all 26 source URLs were fetched again with `curl -fsSL`, each matching its raw SHA256 below, and the scrub command whose SHA256 is `58a02b0bad80875f3d35d28a4253928b472764350d3399506bde14cac31f34d4`, whose header says that the generator's scan reads a URL's path, query and fragment as text, wrote each committed file again byte for byte, under jq 1.7.
 Every invocation exited 0 with empty standard error.
 
 For each entry, fetch its source URL to `raw.json`, then run from the repository root:
@@ -25,6 +30,8 @@ For each entry, fetch its source URL to `raw.json`, then run from the repository
 packages/envoy/scripts/scrub-github-fixture raw.json > scrubbed.json
 ```
 
+The scrub runs the corpus generator's scan on each body it would write, so it needs Go, or a built generator that `WEBHOOK_CORPUS` names (`packages/envoy/scripts/README.md`).
+
 The raw SHA256 is of the downloaded body, before parsing or scrubbing.
 The committed SHA256 is of the complete scrubbed file, including its final newline.
 Compare `raw.json` and `scrubbed.json` with that entry's raw and committed hashes, respectively.
@@ -32,7 +39,7 @@ Compare `raw.json` and `scrubbed.json` with that entry's raw and committed hashe
 ## Redaction rules
 
 - Each `login` and `username` becomes `scrubbed-login-<n>`, with a `[bot]` suffix kept.
-  Occurrences of that login as a word in another string, in any letter case, take the same replacement, including before a clone URL's `.git`.
+  Occurrences of that login as a word in another string, in any letter case, take the same replacement, including before a clone URL's `.git`, but not in a URL's scheme or authority, as the `git@` user of a git address or in GitHub's fragment prefixes `#issuecomment-`, `#discussion_r` and `#pullrequestreview-`.
 - Each URL's and git address's host becomes `example.invalid`, with its scheme and port kept.
   Ids in the user, path and query follow the id rules below.
 - Each email becomes `<scrubbed login>@example.invalid`.
