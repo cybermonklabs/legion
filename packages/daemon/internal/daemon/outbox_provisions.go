@@ -3,8 +3,6 @@ package daemon
 import (
 	"context"
 	"sync"
-
-	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // provisionConcurrency is how many workspace checkouts the outbox's provisions run at once
@@ -28,14 +26,15 @@ const provisionConcurrency = 16
 // checked out provision it once, and a removal never runs under its issue's provision. Each
 // repository's shared clone has one store lock (stores, by clone directory), which
 // workspace.Provision holds for every command on the clone but the checkout, and workspace.Remove
-// for every step but the delete of the workspace's files; it takes the clone's lock across
-// processes too (workspace.CloneLock), which a pane's shim holds while it adds a task's working
-// copy to the same clone. A provision takes its issue's turn, then its store lock, and lets the
-// lock go before it waits for a checkout place; a removal takes its issue's turn, then its store
-// lock. Nothing that holds a place waits on a store lock or a turn, and nothing that holds a store
-// lock waits on a turn or a place, so no two wait on each other. A shim holds the clone's lock for
-// the commands that add one working copy and waits on nothing of the daemon's while it does. The
-// zero value is ready to use.
+// for every step but the delete of the workspace's files. With no pane user it takes the clone's
+// lock across processes too (workspace.CloneLock), which a pane's shim holds while it adds a
+// task's working copy to the same clone; under a pane user the helper takes that lock in its
+// place (workspaceActs.CloneLockAcross). A provision takes its issue's turn, then its store lock,
+// and lets the lock go before it waits for a checkout place; a removal takes its issue's turn,
+// then its store lock. Nothing that holds a place waits on a store lock or a turn, and nothing that
+// holds a store lock waits on a turn or a place, so no two wait on each other. A shim holds the
+// clone's lock for the commands that add one working copy and waits on nothing of the daemon's
+// while it does. The zero value is ready to use.
 type provisionLocks struct {
 	mu     sync.Mutex
 	slots  chan struct{}
@@ -124,10 +123,13 @@ func (k *keyedLocks) takeAcross(key string, across func(key string) sync.Locker)
 }
 
 // cloneLocks is the store lock of each shared clone, by its directory: a keyedLock whose lock
-// across processes is the clone's (workspace.CloneLock). The zero value is ready to use.
+// across processes is the one the acts have the daemon take (workspaceActs.CloneLockAcross),
+// the clone's own with no pane user and none under one. The zero value is ready to use.
 type cloneLocks struct{ keyedLocks }
 
-// take is clone's store lock, not locked, and the release that ends this use of it.
-func (c *cloneLocks) take(clone string) (*keyedLock, func()) {
-	return c.takeAcross(clone, func(clone string) sync.Locker { return workspace.CloneLock(clone) })
+// take is clone's store lock, not locked, and the release that ends this use of it. across is
+// the acts' CloneLockAcross, which makes the clone's lock across processes when the clone's entry
+// is made.
+func (c *cloneLocks) take(clone string, across func(clone string) sync.Locker) (*keyedLock, func()) {
+	return c.takeAcross(clone, across)
 }
