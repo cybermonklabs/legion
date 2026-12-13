@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -47,8 +48,9 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// TestMain runs the package's tests through cmdtest, which makes the directory the probe's binary
-// is built into (probeTestBinary) and removes it once the tests end.
+// TestMain runs the package's tests through cmdtest, which makes the directory the probe's and the
+// listener's binaries are built into (probeTestBinary, listenertest.Binary) and removes it once the
+// tests end.
 func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 
 type workloadTestRig struct {
@@ -2586,19 +2588,28 @@ func TestThePhaseWindowIsItsSchedulesWindow(t *testing.T) {
 	}
 }
 
-// TestTheEdgeListenerServesTheWorkloadProject holds the workload's edge setup to a project the
-// real listener configuration accepts, whose generation grant permits only that project's role
-// publishes and whose broker stand-in resolves it to the workload's repository.
+// TestTheEdgeListenerServesTheWorkloadProject starts the run's first listener and then its edge
+// from this checkout's listener build as a run starts them (startProgram), each until its /readyz
+// answers 200: the first makes the buckets the edge's grant cannot create, as a run's shared
+// listeners do, and the edge passes its start rule with the environment the run gives it. It holds
+// the workload's edge setup to a project the real listener configuration accepts, whose generation
+// grant permits only that project's role publishes and whose broker stand-in resolves it to the
+// workload's repository.
 func TestTheEdgeListenerServesTheWorkloadProject(t *testing.T) {
 	// Not parallel: t.Setenv applies the edge process's environment to the real config loader.
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
 	run := newWorkloadTestRun(ctx, t, nil)
-	stub := run.rig.listener(t)
+	host, ports, err := testport.LoopbackPorts(2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run.effective.Run.Programs[0].Generations[0].Address = net.JoinHostPort(host, strconv.Itoa(ports[0]))
+	shared := run.effective.Run.Programs[0]
 	edgeProgram := RunProgram{
 		Program: "listener", MachineID: "machine-edge", Edge: true,
 		Generations: []RunGeneration{{
-			InstanceID: "edge-0", Address: strings.TrimPrefix(stub.URL, "http://"),
+			InstanceID: "edge-0", Address: net.JoinHostPort(host, strconv.Itoa(ports[1])),
 			InboxPrefix: natsgrant.EdgeInboxPrefix("machine-edge-g0"), NATSUser: "listener-edge-0",
 		}},
 	}
@@ -2607,14 +2618,17 @@ func TestTheEdgeListenerServesTheWorkloadProject(t *testing.T) {
 		Run: run.effective, WorkDir: t.TempDir(),
 		Recorder: startedRecorder(t, run.store, "load-edge-project", "pod-1", time.Now().UTC(), ExecutorLoad),
 	}, run.options)
-	w.secret, w.apiToken = authTestPassword, "load-edge-api-token"
+	w.secret, w.apiToken, w.webhookSecret = authTestPassword, "load-edge-api-token", "load-edge-webhook-secret"
 	w.opts.HTTP = http.DefaultClient
+	// The real listeners take a run's ready bound (buildLoadWorkload's default), not the stubs'.
+	w.opts.ReadyTimeout = 90 * time.Second
+	binary := listenertest.Binary(t, listenertest.Build{})
 	var command *exec.Cmd
 	w.opts.Command = func(_ context.Context, _ string, _ ...string) *exec.Cmd {
-		command = exec.Command("sleep", "60")
+		command = exec.Command(binary)
 		return command
 	}
-	_, err := w.prepareCluster(ctx)
+	_, err = w.prepareCluster(ctx)
 	if w.conn != nil {
 		t.Cleanup(w.conn.Close)
 	}
@@ -2627,14 +2641,24 @@ func TestTheEdgeListenerServesTheWorkloadProject(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = server.Close() })
 	generation := edgeProgram.Generations[0]
-	t.Cleanup(func() {
-		if child := w.children[generation.InstanceID]; child != nil {
-			_ = child.Signal(os.Kill)
-			testwait.Receive(t, "the edge setup child to end", child.Done())
+	for _, started := range []struct {
+		program    RunProgram
+		generation RunGeneration
+	}{{shared, shared.Generations[0]}, {edgeProgram, generation}} {
+		instance := started.generation.InstanceID
+		t.Cleanup(func() {
+			if child := w.children[instance]; child != nil {
+				_ = child.Signal(os.Kill)
+				testwait.Receive(t, "listener "+instance+" to end", child.Done())
+			}
+		})
+		if _, err := w.startProgram(ctx, started.program, started.generation); err != nil {
+			var output []byte
+			if child := w.children[instance]; child != nil {
+				output, _ = child.Snapshot(ctx, run.store)
+			}
+			t.Fatalf("start listener %s: %v\n%s", instance, err, output)
 		}
-	})
-	if _, err := w.startProgram(ctx, edgeProgram, generation); err != nil {
-		t.Fatal(err)
 	}
 	for _, entry := range command.Env {
 		key, value, _ := strings.Cut(entry, "=")

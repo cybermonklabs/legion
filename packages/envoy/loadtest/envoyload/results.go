@@ -422,7 +422,7 @@ type LoadOutcome struct {
 	WorkloadCutAt    time.Time
 	CutShort         bool
 	Failures         []FailureRecord
-	ShutdownEvidence func(context.Context, []ProcessOutput, *ExecutionRecord) []FailureRecord
+	ShutdownEvidence func(context.Context, []ProcessOutput, *ExecutionRecord, *LoadSections) []FailureRecord
 }
 
 // LoadWorkload runs the phases of a load run under the recorder: it starts each program it
@@ -698,8 +698,8 @@ func (r *AttemptRecorder) WriteFailedBuild(ctx context.Context, builds []BuildRe
 // is the start of FinalizeAndPublish where zero. CutShort marks an attempt its deadline reserve
 // cut; Failed an execution that failed before it ran its work. Failures are the executor's own
 // reasons the attempt is not complete. ShutdownEvidence runs once every child's output is final,
-// before the finalizers: it completes the execution record and returns its own failures. The
-// record's comparison object is a finalizer's (FinalizerResult.Comparison).
+// before the finalizers: it completes the execution and load records and returns its own failures.
+// The record's comparison object is a finalizer's (FinalizerResult.Comparison).
 type FinalizeConfig struct {
 	Bound            time.Duration
 	WorkloadCutAt    time.Time
@@ -708,7 +708,7 @@ type FinalizeConfig struct {
 	Failures         []FailureRecord
 	LoadOffered      bool
 	Load             *LoadSections
-	ShutdownEvidence func(ctx context.Context, outputs []ProcessOutput, execution *ExecutionRecord) []FailureRecord
+	ShutdownEvidence func(ctx context.Context, outputs []ProcessOutput, execution *ExecutionRecord, load *LoadSections) []FailureRecord
 }
 
 // FinalizeAndPublish ends the attempt inside one bound and writes its one end record. It sends
@@ -724,12 +724,11 @@ func (r *AttemptRecorder) FinalizeAndPublish(ctx context.Context, cfg FinalizeCo
 	if err := r.claimEnd(); err != nil {
 		return EndRecord{}, ObjectRef{}, err
 	}
-	load := cfg.Load.clone()
 	cut := cmp.Or(cfg.WorkloadCutAt, time.Now()).UTC()
 	r.mu.Lock()
 	children := slices.Clone(r.children)
 	in := FinalizationInput{RunID: r.RunID, PodUID: r.PodUID, Builds: slices.Clone(r.builds), EventParts: slices.Clone(r.eventParts), Store: r.Store,
-		WorkloadCutAt: cut, Load: load}
+		WorkloadCutAt: cut}
 	execution := r.Execution
 	r.mu.Unlock()
 
@@ -775,10 +774,11 @@ func (r *AttemptRecorder) FinalizeAndPublish(ctx context.Context, cfg FinalizeCo
 	step("finalize_output")
 
 	if cfg.ShutdownEvidence != nil {
-		failures = append(failures, cfg.ShutdownEvidence(finCtx, in.Outputs, &execution)...)
+		failures = append(failures, cfg.ShutdownEvidence(finCtx, in.Outputs, &execution, cfg.Load)...)
 		step("shutdown_evidence")
 	}
 	in.Execution = execution
+	in.Load = cfg.Load.clone()
 
 	admitted := len(failures) == 0 && !timedOut && finCtx.Err() == nil && !cfg.Failed
 	verdicts := runFinalizers(finCtx, r.Finalizers, admitted, &in)
@@ -1079,7 +1079,7 @@ func (r *AttemptRecorder) RunExternalTest(ctx context.Context, cfg ExternalTestC
 			Bound:    cfg.Bound,
 			Failed:   true,
 			Failures: failures,
-			ShutdownEvidence: func(_ context.Context, _ []ProcessOutput, x *ExecutionRecord) []FailureRecord {
+			ShutdownEvidence: func(_ context.Context, _ []ProcessOutput, x *ExecutionRecord, _ *LoadSections) []FailureRecord {
 				x.Binaries = binaries
 				return nil
 			},
@@ -1109,7 +1109,7 @@ func (r *AttemptRecorder) RunExternalTest(ctx context.Context, cfg ExternalTestC
 		failures = append(failures, FailureRecord{Kind: "external_test_timeout", Detail: fmt.Sprintf("the command ran past its max_duration of %gs", spec.MaxDurationS), At: new(cut)})
 	}
 
-	evidence := func(ectx context.Context, outputs []ProcessOutput, x *ExecutionRecord) []FailureRecord {
+	evidence := func(ectx context.Context, outputs []ProcessOutput, x *ExecutionRecord, _ *LoadSections) []FailureRecord {
 		x.InstanceID = new(instance)
 		x.Binaries = binaries
 		exit := ChildExit{TimedOut: timedOut}

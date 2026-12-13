@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync"
 	"testing"
 
@@ -46,7 +47,7 @@ func TestEveryCallSendsTheBearerOnlyWhenThereIsOne(t *testing.T) {
 		if err := client.SetRole(ctx, "ses_a", "team.lead", "ses_a-instance"); err != nil {
 			t.Fatalf("set role: %v", err)
 		}
-		if err := client.DeleteSession(ctx, "ses_a", "ses_a-instance"); err != nil {
+		if _, err := client.DeleteSession(ctx, "ses_a", "ses_a-instance"); err != nil {
 			t.Fatalf("delete session: %v", err)
 		}
 		if _, _, err := client.Sessions(ctx); err != nil {
@@ -62,6 +63,73 @@ func TestEveryCallSendsTheBearerOnlyWhenThereIsOne(t *testing.T) {
 			t.Errorf("%s got Authorization %q, want none with no token and %q with one", route, got, "Bearer stack-token")
 		}
 	}
+}
+
+// A session's delete answers the outcome the listener names: removed, kept with its reason, or no
+// outcome where a 200 carries none or no body a reader can decode; a refusal is the call's error
+// and no answer. The request names the session in its path and its client instance in the query.
+func TestADeleteAnswersTheOutcomeTheListenerNames(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		status  int
+		body    string
+		answer  bool
+		deleted *bool
+		reason  string
+	}{
+		{name: "deleted", status: http.StatusOK, body: `{"deleted":true}`, answer: true, deleted: new(true)},
+		{name: "kept", status: http.StatusOK, body: `{"deleted":false,"reason":"the registration belongs to another client instance"}`, answer: true,
+			deleted: new(false), reason: "the registration belongs to another client instance"},
+		{name: "no outcome named", status: http.StatusOK, body: `{}`, answer: true},
+		{name: "no body", status: http.StatusOK},
+		{name: "refused", status: http.StatusServiceUnavailable, body: `{"error":"draining"}`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var mu sync.Mutex
+			var requests []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				requests = append(requests, r.Method+" "+r.URL.EscapedPath()+"?"+r.URL.RawQuery)
+				mu.Unlock()
+				w.WriteHeader(row.status)
+				_, _ = io.WriteString(w, row.body)
+			}))
+			t.Cleanup(server.Close)
+			client := &Client{URL: server.URL, HTTP: server.Client()}
+			answer, err := client.DeleteSession(t.Context(), "ses_a/b", "ses_a-instance")
+			var refusal *Refusal
+			switch {
+			case row.status != http.StatusOK && (!errors.As(err, &refusal) || refusal.Status != row.status || answer != nil):
+				t.Errorf("the refused delete answered %+v with error %v, want no answer and a %d refusal", answer, err, row.status)
+			case row.status == http.StatusOK && err != nil:
+				t.Errorf("the delete failed: %v", err)
+			case row.status == http.StatusOK && (answer != nil) != row.answer:
+				t.Errorf("the delete answered %+v, want an answer %t", answer, row.answer)
+			case answer != nil && (!equalOutcome(answer.Deleted, row.deleted) || answer.Reason != row.reason):
+				t.Errorf("the delete answered deleted %v and reason %q, want %v and %q", outcomeText(answer.Deleted), answer.Reason, outcomeText(row.deleted), row.reason)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if want := []string{"DELETE /v1/sessions/ses_a%2Fb?client_instance_id=ses_a-instance"}; !slices.Equal(requests, want) {
+				t.Errorf("the listener took %q, want %q", requests, want)
+			}
+		})
+	}
+}
+
+// equalOutcome is whether two delete outcomes are both unknown or both the same.
+func equalOutcome(a, b *bool) bool {
+	return (a == nil) == (b == nil) && (a == nil || *a == *b)
+}
+
+// outcomeText is a delete outcome written out, nil as unknown.
+func outcomeText(deleted *bool) string {
+	if deleted == nil {
+		return "unknown"
+	}
+	return fmt.Sprint(*deleted)
 }
 
 // A /metrics read answers the listener's whole text exposition as it came, and an answer outside
