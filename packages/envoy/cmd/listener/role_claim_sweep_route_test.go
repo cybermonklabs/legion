@@ -164,7 +164,8 @@ func (kv *sweepRouteRoleKV) callsOn(key string) (gets, deletes int) {
 // already reaches the registry's role handle; the seeding below runs through the handle taken
 // here, before the counting one is installed, so no fixture write is counted as a request's. The
 // leader reads the counting handle answers go to the bucket stream's leader through the handle it
-// replaces, which keeps the bucket's jetstream handle for every scan.
+// replaces. Its jetstream twin counts the deletes a release sends under its caller's context
+// (watchHandleFor), and every scan still reads the bucket's own jetstream handle.
 func delayRoleBucketCalls(t *testing.T, registry *store.Registry) *sweepRouteRoleKV {
 	t.Helper()
 	handle := &sweepRouteRoleKV{gets: map[string]int{}, deletes: map[string]int{}}
@@ -173,7 +174,7 @@ func delayRoleBucketCalls(t *testing.T, registry *store.Registry) *sweepRouteRol
 		base = old
 		handle.KeyValue = old.Legacy()
 		handle.leader = old.GetFromLeader
-		return bus.NewKeyValue(handle, old.WatchHandle(), old.Streams())
+		return bus.NewKeyValue(handle, watchHandleFor(handle, old.WatchHandle()), old.Streams())
 	})
 	t.Cleanup(func() { swapRegistryRoleHandle(t, registry, func(bus.KeyValue) bus.KeyValue { return base }) })
 	return handle
