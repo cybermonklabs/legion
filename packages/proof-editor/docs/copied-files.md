@@ -229,18 +229,17 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     `src/dispatch-action-bar.ts`'s `getAnchorBox` measures each end of the selection through `coordsOutsideFolds` from `./outliner-folds` in place of `view.coordsAtPos`, so an end a fold hides is measured at its fold and the read lays out none of what the fold hides, and `src/tests/dispatch-action-bar-position.test.ts`'s view doubles declare the `domAtPos` that function reads.
 
 68. `src/lib.ts` installs `sublistOnMarkerLineSchema` from `./empty-list-paragraph` right after the block-id plugins, and `src/lib-headless.ts` gets it right after the block-id schemas through `createProofSchema` (`./proof-schema.ts`).
-    `sublistOnMarkerLineSchema` keeps block ids and writes a list item that opens with an empty paragraph and holds a heading or a sublist next without that paragraph, so the heading or the sublist's first line goes on the item's marker line.
-    It does so for a heading of any level, and for a sublist only where that line can interrupt a paragraph: the sublist is a bullet list or an ordered list starting at 1, and the first line of its first item holds more than list markers.
+    `sublistOnMarkerLineSchema` keeps block ids and omits an empty first paragraph before any block other than another paragraph or a sublist, so that block's first line goes on the item's marker line.
+    It does so for a sublist only where that line can interrupt a paragraph: the sublist is a bullet list or an ordered list starting at 1, and the first line of its first item holds more than list markers.
     It writes a task that holds another block after a first paragraph written as nothing as a plain item, whatever that block is, which the rules here then take as any other item: a task's box cannot stand before a line break, and no Markdown reads an empty task back as a task.
     It writes every other task as the preset writes it.
-    It also writes a spread first sub-item that stands right after a paragraph of words and holds an empty paragraph and then a block other than a paragraph or a list, without that paragraph, so the block's first line goes on the sub-item's marker line and stays right after the words.
     It writes the first item of a list that stands right after a table in a tight list item, where that item opens with an empty paragraph and then another block, without that paragraph too (`opensListRightAfterTable`), so that no marker stands alone on the line right after the table's last row, which a server build before the one engine would take as a row of the table.
     `src/lib-headless.ts` gives its markdown writer that module's `nonInterruptingSublistJoin` as a `join` rule beside its `handlers`, in `serializeProcessor`'s remark-stringify options, and the live editor writes through that writer (85).
     It changes the lines between a list item's blocks in five places.
     It writes no blank line after an item's empty first paragraph, before any block: that paragraph is written as nothing, the marker stands alone on its line, and CommonMark lets an item begin with at most one blank line, so a blank line there would end the item at its marker and every later block would read back outside it.
     It writes one blank line between a quote or a list that ends in a paragraph holding text and a block that cannot open on the line after it, and between two quotes, so that block does not read back as a lazy line of that paragraph or as more of the quote.
     It writes no blank line between a list that ends in an empty item, written as its marker alone, and the next block of the item that holds the list: goldmark, whose block parser the server builds before the one engine read with, ends the item at a blank line after an empty item inside it, so such a build refuses that Markdown, while on the next line every block opens as the item's next block, since the list ends in no paragraph.
-    It writes one blank line between a table and a block whose first line would read as one more row of it: a paragraph, another table, a heading written setext, an ordered list starting at a number other than 1, and a list whose first item holds only an empty paragraph.
+    It writes one blank line between a table and a block whose first line would read as one more row of it: a paragraph, another table, a heading written setext, or an ordered list starting at a number other than 1.
     It writes one blank line after a list item's paragraph that holds text, when the block right after that paragraph is a list that cannot interrupt it: an ordered list starting at a number other than 1, or a list whose first item still opens with an empty paragraph followed by nothing or by any block (an item that `sublistOnMarkerLineSchema` writes on its marker's line reaches remark without that paragraph).
     The blank line makes the sublist read back as a list and not as more of the paragraph.
     `src/written-values.ts` registers `quoted-list-spacing.ts` on that same serializer.
@@ -249,6 +248,8 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     The directive handler writes the blank line that spreads a list item above the closing fence of the one typed block the item writes, and writes a typed block holding only an empty paragraph in a list item with no blank line, which would spread the item; `./written-footnotes` opens a footnote definition that is a spread item's only block on the line after its label, for the same reason.
     The footnote handler moves its position tracker to that later line before writing the content, so the blocks' reported spans locate their output there.
     `./written-values` also holds the `list` handler: an ordered list whose start no marker carries is written from 1, and a list whose numbers would pass nine digits repeats its start on every item.
+    The list handler writes bullets with `-`, except a bare marker after a table preceded by words uses `*` to avoid a setext underline; it restores the enclosing writer's options afterwards.
+    `src/tests/block-schema.test.ts` compares the transcript and ask's option lists with that spelling and checks the ask's question and options on read-back.
 
 69. `src/lib.ts` installs `codeHighlightingPlugin` from `./code-highlighting-plugin`, passes the host's optional `highlightCode`, and re-exports only the `CodeHighlighter` and `CodeToken` types from `./code-highlighting`.
     It colours code with view decorations, without changing document nodes.
@@ -336,6 +337,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     `src/lib-headless.ts` accepts `blockId: null`, which skips `withBlockIds`, so a parsed block keeps only the id its Markdown names.
     It takes `wrapSpec`, composed after `withCountedRunner` on the specs `createProofSchema` builds, and `wrapHandlers`, applied to its Markdown writer's handler map.
     The wrappers of legion's own `src/engine-host.ts` record which mdast node each parsed block came from and where each written block's output stands, without changing the parser, serializer or bytes they write.
+    Its schema's `viewDoc` callback holds the document only during `serializeMarkdown`, cleared in `finally`, so a reused writer retains no completed document during its next parse or read-back.
 
 87. An autolink's address, through legion's own `./autolink-address`.
     `src/lib-headless.ts` imports `autolinkHandlers` from `./autolink-address` and spreads what it answers for the engine's own syntax reader in `serializeProcessor`'s remark-stringify `handlers` right after `hardBreakHandlers` (74), as its `link` handler; the live editor writes through that writer (85).
@@ -386,9 +388,16 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     Calls without `displayMisplaced`, including browser live and read-only imports, keep their raw reading.
 
 95. Plain text holding a web address or an email stays plain, through legion's own `./plain-addresses`.
-    `src/lib-headless.ts`'s `serializeProcessor` uses the module's `remarkPlainAddresses` last, right after `remarkWholeCharacterReferences` (84), with a comment naming the module, and the live editor writes through that writer (85).
+    `src/lib-headless.ts`'s `serializeProcessor` uses the module's `remarkPlainAddresses` last, right after `remarkImageAlts` (96), with a comment naming the module, and the live editor writes through that writer (85).
     Where a paragraph, heading or table cell holds plain text a GFM literal autolink could read, it reads the whole writing back through the engine's own syntax reader, and writes an empty link (`./empty-links`, which kind 83's mark handlers write too) inside each literal the textblock does not hold as a link, which the document drops.
     `./without-empty-texts` exports `textblocksOf` and `withReplaced` for it.
+
+96. An image's alt text, through legion's own `./image-alt`.
+    `src/lib-headless.ts` imports `imageAltWriter` from `./image-alt`, builds it for the engine's own syntax reader, spreads its `handlers` in `serializeProcessor`'s remark-stringify `handlers` right after `autolinkHandlers` (87), as its `image` handler, and uses its `remarkImageAlts` right after `remarkWholeCharacterReferences` (84), each with a comment naming the module; the live editor writes through that writer (85).
+    Upstream's image handler writes each image; the label of an alt takes only the escapes of `]`, a carriage return, a table cell's `|` and `~`, the spelling the server builds before the one engine wrote, where the whole writing, read back, holds what the writing with upstream's escapes holds, node for node.
+    Elsewhere the image is written as upstream writes it: where the plain writing reads otherwise, each image whose reading and holders read the same in both keeps its plain alt, once that writing reads the same too; where a changed label splits or joins its siblings, siblings matching from either end of that run still keep theirs.
+    Each call of the compiler the pass wraps reads at most three whole writings and compiles at most five, whatever the number of images; `remarkPlainAddresses` (95) can call it three times in one write.
+    Where the escaped writing passes the write's ceiling, the pass writes the plain proposal under that ceiling and the escaped reference under `referenceTrial` (`./writing-ceiling`), and refuses only where the writing it keeps passes the ceiling.
 
 ## The two micromark copies
 

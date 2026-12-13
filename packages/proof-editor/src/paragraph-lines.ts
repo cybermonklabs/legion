@@ -277,38 +277,45 @@ function typedOpeningReason(text: string, from: number, end: number): string | u
   return `${JSON.stringify(written)} continues a paragraph, so it is the paragraph's text rather than a typed block: a typed block opens on a line of its own, indented less than four columns past the lines around it; put it in code to write it as text`;
 }
 
-/** Go's refusals of a line's text past the whitespace it opens with, one for each reading that
- *  judges a line's text alone, each giving undefined where Go reads the text as the paragraph's. */
-interface LineJudges {
-  /** The block parser's (`unsupportedDirectiveParser`), asked at the paragraph's count of typed
-   *  blocks: it refuses a typed block's opening inside `maxDirectiveNesting` of them. */
-  readonly blockParser: (line: string) => string | undefined;
-  /** The browser's (`browserLineReason`), which reads a typed block's opening as text at any
-   *  nesting. */
-  readonly browser: (line: string) => string | undefined;
+/** The block parser's refusal of a line's text (`unsupportedDirectiveParser`), asked at the
+ *  paragraph's count of typed blocks, `directives`: it refuses a typed block's opening inside
+ *  `maxDirectiveNesting` of them. `TYPED_OPENING_THEN_BLANKS` opens with three colons, so a line
+ *  that does not can match it nowhere. */
+function blockParserReason(
+  line: string,
+  lineReason: (line: string, directives: number) => string | undefined,
+  directives: number
+): string | undefined {
+  return lineReason(
+    line.startsWith(":::") ? line.replace(TYPED_OPENING_THEN_BLANKS, "$1") : line,
+    directives
+  );
 }
 
 /** Go's judge of a paragraph's first line, which starts at `offset` in `text`, the LF view's text,
  *  where the paragraph's text starts: past its containers' prefixes and its indentation. The
  *  paragraph ends at `paragraphEnd`. It gives the reason Go refuses the line, or undefined where Go
  *  reads it as the paragraph's text. Go reads a first line two ways, in this order. Its block
- *  parser (`unsupportedDirectiveParser`, `judges.blockParser`) reads the line to its LF, trailing
- *  whitespace included, since a line it refuses opens a block of its own before a paragraph can; a
- *  first line stands less than four columns in, or it would be indented code, so that parser
- *  always reads it. Then the browser reading (`browserLineReason`, `judges.browser`) reads the
- *  line past the whitespace it opens with, to its end in the paragraph. The paragraph's typed
- *  opening is not read: on a first line, such an opening is the typed block itself. */
+ *  parser (`blockParserReason`) reads the line to its LF, trailing whitespace included, since a
+ *  line it refuses opens a block of its own before a paragraph can; a first line stands less than
+ *  four columns in, or it would be indented code, so that parser always reads it. Then the browser
+ *  reading (`browserLineReason`, `lineReason` at no typed block, since the browser's parser reads a
+ *  typed block's opening as text at any nesting) reads the line past the whitespace it opens with,
+ *  to its end in the paragraph. The paragraph's typed opening is not read: on a first line, such an
+ *  opening is the typed block itself. */
 function firstLineReason(
   text: string,
   offset: number,
   paragraphEnd: number,
-  judges: LineJudges
+  lineReason: (line: string, directives: number) => string | undefined,
+  directives: number
 ): string | undefined {
   const lineFeed = lineEnd(text, offset);
   return (
-    judges.blockParser(text.slice(offset, lineFeed)) ??
-    judges.browser(
-      text.slice(offset, paragraphLineEnd(text, offset, lineFeed, paragraphEnd)).trimStart()
+    blockParserReason(text.slice(offset, lineFeed), lineReason, directives) ??
+    lineReason(
+      text.slice(offset, paragraphLineEnd(text, offset, lineFeed, paragraphEnd)).trimStart(),
+      0
     )
   );
 }
@@ -317,16 +324,17 @@ function firstLineReason(
  *  which ends at `paragraphEnd` in `text`, the LF view's text. It takes a later line's start
  *  offset in `text` and gives the reason Go refuses that line, or undefined where Go reads it as
  *  the paragraph's text. The three readings come in Go's order. The block parser's
- *  (`unsupportedDirectiveParser`, `judges.blockParser`) comes first, since a line it refuses is a
- *  block of its own in Go: the line past its containers' prefixes and its indentation, to its LF.
- *  Then the paragraph's typed opening (`paragraphDirectiveReason`), from the same start, and then
- *  the browser's (`browserLineReason`, `judges.browser`), from the line's start; both read to the
+ *  (`blockParserReason`) comes first, since a line it refuses is a block of its own in Go: the
+ *  line past its containers' prefixes and its indentation, to its LF. Then the paragraph's typed
+ *  opening (`paragraphDirectiveReason`), from the same start, and then the browser's
+ *  (`browserLineReason`, `lineReason` at no typed block), from the line's start; both read to the
  *  line's end in the paragraph. */
 function laterLineJudge(
   text: string,
   containers: readonly Container[],
   paragraphEnd: number,
-  judges: LineJudges
+  lineReason: (line: string, directives: number) => string | undefined,
+  directives: number
 ): (line: number) => string | undefined {
   return (line) => {
     const lineFeed = lineEnd(text, line);
@@ -334,13 +342,13 @@ function laterLineJudge(
     const indent = pastIndent(text, cursor);
     // Four or more columns in, the line is indented code to the block parser, which leaves it.
     if (indent.column - cursor.column < 4) {
-      const reason = judges.blockParser(text.slice(indent.offset, lineFeed));
+      const reason = blockParserReason(text.slice(indent.offset, lineFeed), lineReason, directives);
       if (reason !== undefined) return reason;
     }
     const end = paragraphLineEnd(text, indent.offset, lineFeed, paragraphEnd);
     return (
       typedOpeningReason(text, indent.offset, end) ??
-      judges.browser(text.slice(line, end).trimStart())
+      lineReason(text.slice(line, end).trimStart(), 0)
     );
   };
 }
@@ -389,16 +397,6 @@ function paragraphLineReader(
     const { ancestors, opensWithCheckbox, directives } = paragraph;
     const start = source.at(paragraph.start);
     const paragraphEnd = source.at(paragraph.end);
-    const judges: LineJudges = {
-      // `TYPED_OPENING_THEN_BLANKS` opens with three colons, so a line that does not can match it
-      // nowhere.
-      blockParser: (line) =>
-        lineReason(
-          line.startsWith(":::") ? line.replace(TYPED_OPENING_THEN_BLANKS, "$1") : line,
-          directives
-        ),
-      browser: (line) => lineReason(line, 0),
-    };
     // A task item's first paragraph starts on the line under its checkbox exactly when an LF
     // stands right before its start. The task-list extension (mdast-util-gfm-task-list-item)
     // moves the paragraph's start past one source character of its first text, so a start just
@@ -409,25 +407,29 @@ function paragraphLineReader(
     // checkbox, so it is skipped.
     const underCheckbox = opensWithCheckbox && text[start - 1] === "\n";
     let laterLine: ((line: number) => string | undefined) | undefined;
-    let lineOffset = start;
-    for (const [index, line] of text.slice(start, paragraphEnd).split("\n").entries()) {
-      const offset = lineOffset;
-      lineOffset += line.length + 1;
+    // A paragraph can end before its physical line's LF, so keep iteration inside its source span.
+    const paragraphText = text.slice(start, paragraphEnd);
+    let lineOffset = 0;
+    for (let index = 0; ; index++) {
+      const offset = start + lineOffset;
       let reason: string | undefined;
       if (index > 0 || underCheckbox) {
         laterLine ??= laterLineJudge(
           text,
           containersOf(source, built, ancestors),
           paragraphEnd,
-          judges
+          lineReason,
+          directives
         );
         reason = laterLine(offset);
       } else if (!opensWithCheckbox) {
-        reason = firstLineReason(text, offset, paragraphEnd, judges);
+        reason = firstLineReason(text, offset, paragraphEnd, lineReason, directives);
       }
       if (reason !== undefined && counts(reason)) return { offset, reason };
+      const nextLine = paragraphText.indexOf("\n", lineOffset);
+      if (nextLine === -1) return undefined;
+      lineOffset = nextLine + 1;
     }
-    return undefined;
   };
 }
 

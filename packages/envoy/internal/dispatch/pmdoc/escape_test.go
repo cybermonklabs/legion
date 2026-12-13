@@ -456,7 +456,7 @@ func TestRenderKeepsImageAltText(t *testing.T) {
 			{Type: "text", Text: " after"},
 		}}}}
 	}
-	for _, alt := range []string{"a[b", "[a]", "a\\", "a\\[b", "*a*", "`a`", "a&amp;b", "<b>", "a[b](u)", `a&amp;b [x]\y  z.png`} {
+	for _, alt := range []string{"a[b", "[a]", "a\\", "a\\[b", "*a*", "`a`", "a&amp;b", "<b>", "a[b](u)", `a&amp;b [x]\y  z.png`, "a*b", "**a*_", "*a**_", "_**a*", "_*a**", "x<y>&z_1.png"} {
 		t.Run(alt, func(t *testing.T) {
 			markdown := mustRender(t, image(alt))
 			back, err := Parse(markdown)
@@ -503,16 +503,41 @@ func TestRenderKeepsImageAltText(t *testing.T) {
 	}
 	for alt, want := range map[string]string{
 		"a]b":                       "![a\\]b](https://x.test/i.png) after\n",
-		"a*b":                       "![a\\*b](https://x.test/i.png) after\n",
+		"x<y>&z_1.png":              "![x<y>&z_1.png](https://x.test/i.png) after\n",
 		"Screenshot 2024-01-01.png": "![Screenshot 2024-01-01.png](https://x.test/i.png) after\n",
 		"~b~~":                      "![\\~b\\~\\~](https://x.test/i.png) after\n",
-		"**a*_":                     "![\\*\\*a\\*\\_](https://x.test/i.png) after\n",
-		"*a**_":                     "![\\*a\\*\\*\\_](https://x.test/i.png) after\n",
-		"_**a*":                     "![\\_\\*\\*a\\*](https://x.test/i.png) after\n",
-		"_*a**":                     "![\\_\\*a\\*\\*](https://x.test/i.png) after\n",
 	} {
 		if got := mustRender(t, image(alt)); got != want {
 			t.Fatalf("Render(alt %q) = %q, want %q", alt, got, want)
+		}
+	}
+}
+
+// An alt holding the start of an HTML tag reads back alone, but the text after the image can
+// complete the tag across the image's `](u)`: the alt keeps its escape there, and an image after
+// the completed tag, which reads back plain on its own, keeps its plain alt.
+func TestRenderKeepsImageAltTextWithLaterHTMLClose(t *testing.T) {
+	t.Parallel()
+	image := func(src, alt string) *Node {
+		return &Node{Type: "image", Attrs: Attrs{Core: ImageAttrs{Src: Some(src), Alt: Some(alt), Title: Null[string]()}}}
+	}
+	for _, row := range []struct {
+		children []*Node
+		want     string
+	}{
+		{[]*Node{image("u", `<span a="`), {Type: "text", Text: `"> after`}}, "![\\<span a=\"](u)\"> after\n"},
+		{[]*Node{image("v", `<span a="`), {Type: "text", Text: `"> and `}, image("u", "x<y>&z_1.png")}, "![\\<span a=\"](v)\"> and ![x<y>&z_1.png](u)\n"},
+	} {
+		doc := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: row.children}}}
+		if got := mustRender(t, doc); got != row.want {
+			t.Fatalf("Render() = %q, want %q", got, row.want)
+		}
+		back, err := Parse(row.want)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := mustRender(t, back); got != row.want {
+			t.Fatalf("Render(Parse(%q)) = %q", row.want, got)
 		}
 	}
 }
@@ -639,7 +664,7 @@ func TestRenderLeavesABlockFinalBackslashAlone(t *testing.T) {
 					Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: `C:\`}}}},
 				}},
 			}}},
-			want: "* C:\\\\\n",
+			want: "- C:\\\\\n",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -899,9 +924,9 @@ func TestRenderEscapesASetextUnderlineAfterAHardBreak(t *testing.T) {
 	}{
 		{name: "a paragraph", blocks: []*Node{paragraph()}, want: "Title\\\n\\==\n"},
 		{name: "a quote", blocks: []*Node{quote(paragraph())}, want: "> Title\\\n> \\==\n"},
-		{name: "a list item", blocks: []*Node{item(paragraph())}, want: "* Title\\\n  \\==\n"},
-		{name: "a quote in a list item", blocks: []*Node{item(quote(paragraph()))}, want: "* > Title\\\n  > \\==\n"},
-		{name: "a list item in a quote", blocks: []*Node{quote(item(paragraph()))}, want: "> * Title\\\n>   \\==\n"},
+		{name: "a list item", blocks: []*Node{item(paragraph())}, want: "- Title\\\n  \\==\n"},
+		{name: "a quote in a list item", blocks: []*Node{item(quote(paragraph()))}, want: "- > Title\\\n  > \\==\n"},
+		{name: "a list item in a quote", blocks: []*Node{quote(item(paragraph()))}, want: "> - Title\\\n>   \\==\n"},
 		{name: "a footnote definition", blocks: []*Node{reference, definition(paragraph())}, want: "x[^n]\n\n[^n]: Title\\\n    \\==\n"},
 		{name: "a quote in a footnote definition", blocks: []*Node{reference, definition(quote(paragraph()))}, want: "x[^n]\n\n[^n]: > Title\\\n    > \\==\n"},
 	} {
@@ -975,28 +1000,28 @@ func TestRenderKeepsStoredMarkdownThatReadsBack(t *testing.T) {
 		"***\\\nnext\n":                "\\*\\*\\*\\\nnext\n",
 		"___\\\nnext\n":                "\\_\\_\\_\\\nnext\n",
 		"<div\\\nnext\n":               "\\<div\\\nnext\n",
-		"- Step one\n\n  ---\n- --dry-run skips the push\n":                                                                      "* Step one\n\n  ***\n* \\--dry-run skips the push\n",
+		"- Step one\n\n  ---\n- --dry-run skips the push\n":                                                                      "- Step one\n\n  ***\n- \\--dry-run skips the push\n",
 		"1. Step one\n\n   ---\n2. -1 means unlimited\n":                                                                         "1. Step one\n\n   ***\n2. -1 means unlimited\n",
-		"> - a\n>\n>   ---\n> - -b\n":                                                                                            "> * a\n>\n>   ***\n> * -b\n",
-		"- a\\\n  <br>\n- <- x\n":                                                                                                "* a\\\n  <br>\n* <- x\n",
+		"> - a\n>\n>   ---\n> - -b\n":                                                                                            "> - a\n>\n>   ***\n> - -b\n",
+		"- a\\\n  <br>\n- <- x\n":                                                                                                "- a\\\n  <br>\n- <- x\n",
 		":::callout{#c1 kind=\"note\" title=\"T\"}\n> :::\n:::\n":                                                                ":::callout{#c1 kind=\"note\" title=\"T\"}\n> \\:::\n:::\n",
-		"::::callout{#c1 kind=\"note\" title=\"T\"}\n- a\\\n  :::\n\n```\n:::\n```\n::::\n":                                      "::::callout{#c1 kind=\"note\" title=\"T\"}\n* a\\\n  \\:::\n\n```\n:::\n```\n::::\n",
+		"::::callout{#c1 kind=\"note\" title=\"T\"}\n- a\\\n  :::\n\n```\n:::\n```\n::::\n":                                      "::::callout{#c1 kind=\"note\" title=\"T\"}\n- a\\\n  \\:::\n\n```\n:::\n```\n::::\n",
 		"::::callout{#c1 kind=\"note\" title=\"T\"}\n1. a\\\n   :::\n\n```\n:::\n```\n::::\n":                                    "::::callout{#c1 kind=\"note\" title=\"T\"}\n1. a\\\n   \\:::\n\n```\n:::\n```\n::::\n",
-		":::callout{#c1 kind=\"note\" title=\"T\"}\n- :::\n:::\n":                                                                ":::callout{#c1 kind=\"note\" title=\"T\"}\n* \\:::\n:::\n",
-		":::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich?\n\n- first\n- :::\n:::\n":                         ":::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich?\n\n* first\n* \\:::\n:::\n",
+		":::callout{#c1 kind=\"note\" title=\"T\"}\n- :::\n:::\n":                                                                ":::callout{#c1 kind=\"note\" title=\"T\"}\n- \\:::\n:::\n",
+		":::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich?\n\n- first\n- :::\n:::\n":                         ":::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich?\n\n- first\n- \\:::\n:::\n",
 		":::callout{#c1 kind=\"note\" title=\"T\"}\n1. :::\n:::\n":                                                               ":::callout{#c1 kind=\"note\" title=\"T\"}\n1. \\:::\n:::\n",
-		"- [ ] ::1 answers on port 80\n":                                                                                         "* [ ] \\::1 answers on port 80\n",
-		"- [x] ---\n":                                                                                                            "* [x] \\---\n",
-		"- [ ] ~~~ tildes\n":                                                                                                     "* [ ] \\~\\~\\~ tildes\n",
-		"- > :::callout{#e kind=\"note\" title=\"T\"}\n  > \n  > :::\n":                                                          "* > :::callout{#e kind=\"note\" title=\"T\"}\n  >\n  > :::\n",
-		":::callout{#t1 kind=\"note\" title=\"T\"}\n- ```\n  \n  ```\n:::\n":                                                     ":::callout{#t1 kind=\"note\" title=\"T\"}\n* ```\n  ```\n:::\n",
+		"- [ ] ::1 answers on port 80\n":                                                                                         "- [ ] \\::1 answers on port 80\n",
+		"- [x] ---\n":                                                                                                            "- [x] \\---\n",
+		"- [ ] ~~~ tildes\n":                                                                                                     "- [ ] \\~\\~\\~ tildes\n",
+		"- > :::callout{#e kind=\"note\" title=\"T\"}\n  > \n  > :::\n":                                                          "- > :::callout{#e kind=\"note\" title=\"T\"}\n  >\n  > :::\n",
+		":::callout{#t1 kind=\"note\" title=\"T\"}\n- ```\n  \n  ```\n:::\n":                                                     ":::callout{#t1 kind=\"note\" title=\"T\"}\n- ```\n  ```\n:::\n",
 		"x[^f1]\n\n[^f1]: > ```\n    > \n    > ```\n":                                                                            "x[^f1]\n\n[^f1]: > ```\n    > ```\n",
-		"x[^f2]\n\n[^f2]: > - a\n    >\n    >   ```\n    >   \n    >   ```\n":                                                    "x[^f2]\n\n[^f2]: > * a\n    >\n    >   ```\n    >   ```\n",
-		"- :::callout{#t1 kind=\"note\" title=\"T\"}\n  > ```\n  > \n  > ```\n  :::\n":                                           "* :::callout{#t1 kind=\"note\" title=\"T\"}\n  > ```\n  > ```\n  :::\n",
-		"- a\n\n  :::callout{#t1 kind=\"note\" title=\"T\"}\n  ```\n  \n  ```\n  :::\n":                                          "* a\n\n  :::callout{#t1 kind=\"note\" title=\"T\"}\n  ```\n  ```\n  :::\n",
+		"x[^f2]\n\n[^f2]: > - a\n    >\n    >   ```\n    >   \n    >   ```\n":                                                    "x[^f2]\n\n[^f2]: > - a\n    >\n    >   ```\n    >   ```\n",
+		"- :::callout{#t1 kind=\"note\" title=\"T\"}\n  > ```\n  > \n  > ```\n  :::\n":                                           "- :::callout{#t1 kind=\"note\" title=\"T\"}\n  > ```\n  > ```\n  :::\n",
+		"- a\n\n  :::callout{#t1 kind=\"note\" title=\"T\"}\n  ```\n  \n  ```\n  :::\n":                                          "- a\n\n  :::callout{#t1 kind=\"note\" title=\"T\"}\n  ```\n  ```\n  :::\n",
 		"1. a\n\n   :::callout{#t1 kind=\"note\" title=\"T\"}\n   ```\n   \n   ```\n   :::\n2. b\n":                              "1. a\n\n   :::callout{#t1 kind=\"note\" title=\"T\"}\n   ```\n   ```\n   :::\n2. b\n",
-		"> - a\n>   - b\n>\n>   - c\n> - z\n":                                                                                    "> * a\n>   * b\n>\n>   * c\n> * z\n",
-		"ref[^n] here.\n\n[^n]: :::callout{#c kind=\"note\" title=\"\"}\n    - a\n\n      > q\n\n    > q\n    :::\n\n    tail\n": "ref[^n] here.\n\n[^n]: :::callout{#c kind=\"note\" title=\"\"}\n    * a\n\n      > q\n\n    > q\n    :::\n\n    tail\n",
+		"> - a\n>   - b\n>\n>   - c\n> - z\n":                                                                                    "> - a\n>   - b\n>\n>   - c\n> - z\n",
+		"ref[^n] here.\n\n[^n]: :::callout{#c kind=\"note\" title=\"\"}\n    - a\n\n      > q\n\n    > q\n    :::\n\n    tail\n": "ref[^n] here.\n\n[^n]: :::callout{#c kind=\"note\" title=\"\"}\n    - a\n\n      > q\n\n    > q\n    :::\n\n    tail\n",
 		"Write to [a@b.test](mailto:a@b.test).\n":                                                                                "Write to <a@b.test>.\n",
 	}
 	for _, markdown := range []string{

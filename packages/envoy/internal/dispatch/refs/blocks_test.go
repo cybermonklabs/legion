@@ -584,7 +584,7 @@ func TestAListWrittenWithTheOtherMarkerKeepsItsChangedVersion(t *testing.T) {
 	t.Parallel()
 	// Blocks 3 and 9 are the second list of each pair, with the marker this build writes each
 	// with; block 12 is the reworded paragraph.
-	checkKeptAcrossRenderers(t, "other-marker-md", otherMarkerDocument, otherMarkerDocumentBlocks, map[int]string{3: "- ", 9: "1) "}, 12)
+	checkKeptAcrossRenderers(t, "other-marker-md", otherMarkerDocument, otherMarkerDocumentBlocks, map[int]string{3: "* ", 9: "1) "}, 12)
 }
 
 // typedDocument is version 1 of a document as another renderer version stored it, the text
@@ -760,7 +760,7 @@ func TestAListInsideAListItemTakesTheNewVersionThoughItsTextReadsAloneAsBefore(t
 	t.Parallel()
 	tx := windowFixture(t)
 	artifact, _ := createReferenceArtifact(t, tx, "WIND-1", "WIND", "nested-md")
-	const versionOne, versionTwo = "- a\n  - b\n    - c\n", "* a\n  * b\n  * c\n"
+	const versionOne, versionTwo = "- a\n  - b\n    - c\n", "- a\n  - b\n  - c\n"
 	tree, stored := indexOtherRendererVersionOne(t, tx, artifact, versionOne, []struct{ nodeType, text string }{
 		{"bullet_list", "- a\n  - b\n    - c"},
 		{"paragraph", "a"},
@@ -780,8 +780,8 @@ func TestAListInsideAListItemTakesTheNewVersionThoughItsTextReadsAloneAsBefore(t
 	markdown, blocks := renderedBlocks(t, tree)
 	// The two slices read alone as one tree, which is why a block inside a list item is no
 	// candidate (aloneCandidates).
-	if markdown != versionTwo || len(blocks) < 3 || blocks[2].ID != inner || markdown[blocks[2].From:blocks[2].To] != "* b\n  * c" {
-		t.Fatalf("version 2 = %q with blocks %+v; the test needs %q with list %s written %q", markdown, blocks, versionTwo, inner, "* b\n  * c")
+	if markdown != versionTwo || len(blocks) < 3 || blocks[2].ID != inner || markdown[blocks[2].From:blocks[2].To] != "- b\n  - c" {
+		t.Fatalf("version 2 = %q with blocks %+v; the test needs %q with list %s written %q", markdown, blocks, versionTwo, inner, "- b\n  - c")
 	}
 	body := markdown[blocks[2].From:blocks[2].To]
 	versionTwoAt, _ := indexVersionTwo(t, tx, artifact, markdown, blocks)
@@ -799,18 +799,18 @@ func TestAListInsideAListItemTakesTheNewVersionThoughItsTextReadsAloneAsBefore(t
 // A block that stands at the top level now but stood inside a container at its changed version
 // was recorded with that container's prefix on its later lines. Version 1, which another renderer
 // version stored, holds the list X inside item a, its items b and c beside each other, recorded
-// as `* b\n  * c`; version 2 holds X alone at the top level with the same bytes, `* b\n  * c`, c
+// as `- b\n  - c`; version 2 holds X alone at the top level with the same bytes, `- b\n  - c`, c
 // under b. The bytes did not change and the tree did, as each version's parse reads it in place,
 // so X takes version 2, and its text is recorded at version 2.
 func TestABlockThatStoodInsideAListItemTakesTheNewVersionAtTheTopLevel(t *testing.T) {
 	t.Parallel()
 	tx := windowFixture(t)
 	artifact, _ := createReferenceArtifact(t, tx, "WIND-1", "WIND", "lifted-md")
-	const versionOne, versionTwo = "- a\n  * b\n  * c\n", "* b\n  * c\n"
+	const versionOne, versionTwo = "- a\n  - b\n  - c\n", "- b\n  - c\n"
 	tree, stored := indexOtherRendererVersionOne(t, tx, artifact, versionOne, []struct{ nodeType, text string }{
-		{"bullet_list", "- a\n  * b\n  * c"},
+		{"bullet_list", "- a\n  - b\n  - c"},
 		{"paragraph", "a"},
-		{"bullet_list", "* b\n  * c"},
+		{"bullet_list", "- b\n  - c"},
 		{"paragraph", "b"},
 		{"paragraph", "c"},
 	})
@@ -882,10 +882,10 @@ func TestEqualBlockBytesAreComparedInTheirDocumentContext(t *testing.T) {
 		},
 		{
 			name:   "repeated slices in different containers are told apart by their parents",
-			before: "- a\n  * b\n  * c\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\n* b\n  * c\n:::\n",
+			before: "- a\n  - b\n  - c\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\n- b\n  - c\n:::\n",
 			cuts: []cut{
-				{"bullet_list", "- a\n  * b\n  * c"}, {"paragraph", "a"}, {"bullet_list", "* b\n  * c"}, {"paragraph", "b"}, {"paragraph", "c"},
-				{"callout", ":::callout{#c1 kind=\"note\" title=\"T\"}\n* b\n  * c\n:::"}, {"bullet_list", "* b\n  * c"}, {"paragraph", "b"}, {"bullet_list", "* c"}, {"paragraph", "c"},
+				{"bullet_list", "- a\n  - b\n  - c"}, {"paragraph", "a"}, {"bullet_list", "- b\n  - c"}, {"paragraph", "b"}, {"paragraph", "c"},
+				{"callout", ":::callout{#c1 kind=\"note\" title=\"T\"}\n- b\n  - c\n:::"}, {"bullet_list", "- b\n  - c"}, {"paragraph", "b"}, {"bullet_list", "- c"}, {"paragraph", "c"},
 			},
 			block: 6,
 			move: func(tree *pmdoc.Node) *pmdoc.Node {
@@ -896,15 +896,15 @@ func TestEqualBlockBytesAreComparedInTheirDocumentContext(t *testing.T) {
 		},
 		{
 			name:   "a row without a node keeps the byte rule",
-			before: "- a\n  * b\n  * c\n",
-			cuts:   []cut{{"bullet_list", "- a\n  * b\n  * c"}, {"paragraph", "a"}, {"bullet_list", "* b\n  * c"}, {"paragraph", "b"}, {"paragraph", "c"}},
+			before: "- a\n  - b\n  - c\n",
+			cuts:   []cut{{"bullet_list", "- a\n  - b\n  - c"}, {"paragraph", "a"}, {"bullet_list", "- b\n  - c"}, {"paragraph", "b"}, {"paragraph", "c"}},
 			block:  2, move: liftAndNest, unnamed: true,
 		},
 		{
 			name:   "the child's parent keeps its id while its own container changes",
-			before: "- a\n\n  :::callout{#c1 kind=\"note\" title=\"T\"}\n  * b\n  * c\n  :::\n",
-			cuts: []cut{{"bullet_list", "- a\n\n  :::callout{#c1 kind=\"note\" title=\"T\"}\n  * b\n  * c\n  :::"}, {"paragraph", "a"},
-				{"callout", ":::callout{#c1 kind=\"note\" title=\"T\"}\n  * b\n  * c\n  :::"}, {"bullet_list", "* b\n  * c"}, {"paragraph", "b"}, {"paragraph", "c"}},
+			before: "- a\n\n  :::callout{#c1 kind=\"note\" title=\"T\"}\n  - b\n  - c\n  :::\n",
+			cuts: []cut{{"bullet_list", "- a\n\n  :::callout{#c1 kind=\"note\" title=\"T\"}\n  - b\n  - c\n  :::"}, {"paragraph", "a"},
+				{"callout", ":::callout{#c1 kind=\"note\" title=\"T\"}\n  - b\n  - c\n  :::"}, {"bullet_list", "- b\n  - c"}, {"paragraph", "b"}, {"paragraph", "c"}},
 			block: 3, changed: true,
 			move: func(tree *pmdoc.Node) *pmdoc.Node {
 				callout := tree.Children[0].Children[0].Children[1]
@@ -972,9 +972,9 @@ func TestEqualBlockBytesAreComparedInTheirDocumentContext(t *testing.T) {
 // reworded paragraph reads otherwise and takes the new version.
 func TestABlockRespelledByAnotherWriterKeepsItsVersion(t *testing.T) {
 	t.Parallel()
-	const thisBuild = "See [**RFC** \\[7231\\]](https://x.test) for details.\n\n| header |\n| ------ |\n| cell   |\n\n* a\n* b\n\nfirst\n\n***\n\nClosing paragraph.\n"
+	const thisBuild = "See [**RFC** \\[7231\\]](https://x.test) for details.\n\n| header |\n| ------ |\n| cell   |\n\n- a\n- b\n\nfirst\n\n***\n\nClosing paragraph.\n"
 	earlierSpelling := strings.NewReplacer("\\[7231\\]", "[7231]", "| ------ |", "| --- |", "| cell   |", "| cell |",
-		"* a\n* b", "- a\n- b", "***", "---", "Closing paragraph.", "Closing paragraph, reworded.")
+		"- a\n- b", "* a\n* b", "***", "---", "Closing paragraph.", "Closing paragraph, reworded.")
 	ctx := context.Background()
 	tx := windowFixture(t)
 	artifact, _ := createReferenceArtifact(t, tx, "WIND-1", "WIND", "respelled-later-md")
@@ -1050,9 +1050,9 @@ func TestAPassOverAnUnindexedVersionKeepsNoVersionByReading(t *testing.T) {
 	itemB.Text = "b"
 	cuts := make([]struct{ nodeType, text string }, len(blocks))
 	for index, block := range blocks {
-		cuts[index] = struct{ nodeType, text string }{block.Type, strings.ReplaceAll(markdown[block.From:block.To], "* ", "- ")}
+		cuts[index] = struct{ nodeType, text string }{block.Type, strings.ReplaceAll(markdown[block.From:block.To], "- ", "* ")}
 	}
-	restored := strings.ReplaceAll(markdown, "* ", "- ")
+	restored := strings.ReplaceAll(markdown, "- ", "* ")
 	restoredBlocks := respelledVersionBlocks(t, tree, restored, cuts)
 	at := versionOneAt.Add(2 * time.Hour)
 	insertRenderedVersion(t, tx, artifact, 3, restored, pmdoc.RendererVersion-1, at)

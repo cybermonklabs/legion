@@ -25,14 +25,14 @@ import (
 func TestTheProofWriterKeepsEveryListItemWhereTheTreeHasIt(t *testing.T) {
 	t.Parallel()
 	rows := []struct{ name, markdown, written string }{
-		{"an emptied sub-item holding a sublist, under an item with words, bullet", "- P\n  - - B\n", "* P\n  * * B\n"},
+		{"an emptied sub-item holding a sublist, under an item with words, bullet", "- P\n  - - B\n", "- P\n  - - B\n"},
 		{"an emptied sub-item holding a sublist, under an item with words, ordered", "1. P\n   1. 1. B\n", "1. P\n   1. 1. B\n"},
-		{"an emptied sub-item holding a sublist, under an item with words, task", "- [ ] P\n  - - B\n", "* [ ] P\n  * * B\n"},
-		{"an emptied sub-item holding a sublist, under an item with words, quoted", "> - P\n>   - - B\n", "> * P\n>   * * B\n"},
-		{"an emptied sub-item holding a sublist, under an empty item, bullet", "- A\n- - - B\n", "* A\n* * * B\n"},
+		{"an emptied sub-item holding a sublist, under an item with words, task", "- [ ] P\n  - - B\n", "- [ ] P\n  - - B\n"},
+		{"an emptied sub-item holding a sublist, under an item with words, quoted", "> - P\n>   - - B\n", "> - P\n>   - - B\n"},
+		{"an emptied sub-item holding a sublist, under an empty item, bullet", "- A\n- - - B\n", "- A\n- - - B\n"},
 		{"an emptied sub-item holding a sublist, under an empty item, ordered", "1. A\n2. 1. 1. B\n", "1. A\n2. 1. 1. B\n"},
-		{"an emptied sub-item holding a sublist, under an empty item, task", "- [ ] A\n- - - B\n", "* [ ] A\n* * * B\n"},
-		{"an emptied sub-item holding a sublist, under an empty item, quoted", "> - A\n> - - - B\n", "> * A\n> * * * B\n"},
+		{"an emptied sub-item holding a sublist, under an empty item, task", "- [ ] A\n- - - B\n", "- [ ] A\n- - - B\n"},
+		{"an emptied sub-item holding a sublist, under an empty item, quoted", "> - A\n> - - - B\n", "> - A\n> - - - B\n"},
 		{"empty item after an item with words, bullet", "- A\n-\n- C\n", ""},
 		{"empty item after an item with words, ordered", "1. A\n2.\n3. C\n", ""},
 		{"empty item after an item with words, task", "- [ ] A\n-\n- [ ] C\n", ""},

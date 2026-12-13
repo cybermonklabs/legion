@@ -79,7 +79,7 @@ func TestSettlementVersionsARepairTheRoomAlreadyHolds(t *testing.T) {
 	if versions := latestVersionNumber(t, service, artifactID); versions != versionsBefore+1 {
 		t.Fatalf("latest version = %d, want %d: the settlement wrote no version of the edited document", versions, versionsBefore+1)
 	}
-	want := ":::ask{#ask-block urgency=\"med\" multiple=\"false\"}\nShip it?\n\n* Yes: Monday.\n* No: Later.\n:::\n\nContext after.\n"
+	want := ":::ask{#ask-block urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Monday.\n- No: Later.\n:::\n\nContext after.\n"
 	markdown, offsets := renderedRoom(t, service, artifactID)
 	if markdown != want {
 		t.Fatalf("the room renders %q, want %q", markdown, want)

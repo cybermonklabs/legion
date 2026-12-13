@@ -1459,8 +1459,8 @@ test("a priority's own page writes its title and description and lists only its 
     // once the store holds the last words typed; the page loaded again draws the text from the
     // store, and what is read back is the store's, not the editor's.
     const described =
-      "# Why\n\n* Every machine runs the daemon\n* Nothing waits on the old build\n" +
-      "* The **roll-back** is written down\n";
+      "# Why\n\n- Every machine runs the daemon\n- Nothing waits on the old build\n" +
+      "- The **roll-back** is written down\n";
     const stored = async () =>
       (await listPriorities()).priorities?.find((one) => one.id === seed.ids[0]);
     await expect.poll(async () => (await stored())?.description ?? "").toContain("written down");

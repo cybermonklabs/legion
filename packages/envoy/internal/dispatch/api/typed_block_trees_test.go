@@ -437,14 +437,13 @@ func (row blockInContainers) stored() string {
 }
 
 // listOf is the items of a bullet list of row, one for each of names, each holding words, and the
-// list written with no prefix as the writer spells it: each item on a line of its own, after its
-// marker `* `.
+// list written with no prefix as the writer spells it: each item on a line of its own.
 func listOf(words, row string, names ...string) (items []string, bare string) {
 	items = make([]string, len(names))
 	for index, name := range names {
 		items[index] = "The " + words + " item " + name + " of " + row + "."
 	}
-	return items, "* " + strings.Join(items, "\n* ")
+	return items, "- " + strings.Join(items, "\n- ")
 }
 
 // listInAListItem is the row named name of a list nested in a list item: an outer item holding

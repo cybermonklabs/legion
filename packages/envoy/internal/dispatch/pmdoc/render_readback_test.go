@@ -513,15 +513,15 @@ func TestALinkReadFromABareAddressAfterPunctuationIsWrittenBack(t *testing.T) {
 	writtenRows := []struct{ markdown, written string }{
 		// A continuation line of a task item, and a later paragraph of one, start a block, where
 		// the engine opens an HTML block as at any other.
-		{"- [ ] a\\\n  \\<!-- todo later\n", "* [ ] a\\\n  \\<!-- todo later\n"},
-		{"- [ ] a\n\n  \\<div class=x\n", "* [ ] a\n\n  \\<div class=x\n"},
+		{"- [ ] a\\\n  \\<!-- todo later\n", "- [ ] a\\\n  \\<!-- todo later\n"},
+		{"- [ ] a\n\n  \\<div class=x\n", "- [ ] a\n\n  \\<div class=x\n"},
 		// Text right after a task item's checkbox is read inside the item's paragraph, and the
 		// engine writes its `<` escaped, which reads back as the same text.
-		{"- [ ] <!-- todo later\n", "* [ ] \\<!-- todo later\n"},
-		{"- [ ] <div class=x\n", "* [ ] \\<div class=x\n"},
-		{"- [x] <!doctype html\n", "* [x] \\<!doctype html\n"},
+		{"- [ ] <!-- todo later\n", "- [ ] \\<!-- todo later\n"},
+		{"- [ ] <div class=x\n", "- [ ] \\<div class=x\n"},
+		{"- [x] <!doctype html\n", "- [x] \\<!doctype html\n"},
 		{"1. [ ] <script x\n", "1. [ ] \\<script x\n"},
-		{"> - [ ] </div\n", "> * [ ] \\</div\n"},
+		{"> - [ ] </div\n", "> - [ ] \\</div\n"},
 	}
 	for _, row := range writtenRows {
 		markdowns = append(markdowns, row.markdown)

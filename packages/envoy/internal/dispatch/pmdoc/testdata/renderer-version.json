@@ -1,5 +1,10 @@
 {
   "renderer_version": 12,
-  "renderings_sha256": "b92d7148bcac81fc5b04a9b51555094c68877591a0757bab5e092a08aa9fbcb4",
-  "tokens_sha256": "ee3002e4f7547329f1ed11840d5dd42547e47a718e4809dea6e35cda7754bd07"
+<<<<<<<
+  "renderings_sha256": "b458916b451d25e02dba9a274ae6375c7d1b60deab5b989aa775b7f90389121d",
+  "tokens_sha256": "675aa80b0b103d4c30f90041489f19270abee8884d9e22ae80b8d4ebbe2b2c21"
+=======
+  "renderings_sha256": "5a07f54a49c6499e3b46a2b23dc42895e2eb08840c97ae26b11909c9672a9ca7",
+  "tokens_sha256": "7b1affd392923ba0d799dc5a29a84319910048f5c5876ef205959e42f4b5a015"
+>>>>>>>
 }

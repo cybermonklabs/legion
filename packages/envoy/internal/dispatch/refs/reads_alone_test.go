@@ -20,14 +20,13 @@ func twoBuildTexts() map[string]string {
 		{"See [**RFC** [7231]](https://x.test) for details.\n", "See [**RFC** \\[7231\\]](https://x.test) for details.\n"},
 		{"Plain &#126;a&#126;&#126; text.\n", "Plain \\~a\\~\\~ text.\n"},
 		{"| header |\n| --- |\n| cell |\n", "| header |\n| ------ |\n| cell   |\n"},
-		{"- a\n- b\n", "* a\n* b\n"},
 		{"first\n\n---\n", "first\n\n***\n"},
 		{"x[^f1]\n\n[^f1]: > ```\n    > \n    > ```\n", "x[^f1]\n\n[^f1]: > ```\n    > ```\n"},
 		{":::callout{#c kind=\"note\" title=\"\"}\ntext\n:::\n", ":::callout{#c kind=\"note\" title}\ntext\n:::\n"},
 		{"Write to [a@b.test](mailto:a@b.test).\n", "Write to <a@b.test>.\n"},
 		{"see https://example.com/docs\n", "see <https://example.com/docs>\n"},
 		{"> ```\n> a\n> \n> b\n> ```\n", "> ```\n> a\n>\n> b\n> ```\n"},
-		{"* [x] P\n\n  more\n  * [x] C\n  * [ ] D\n* [ ] S\n", "* [x] P\n\n  more\n\n  * [x] C\n  * [ ] D\n* [ ] S\n"},
+		{"* [x] P\n\n  more\n  * [x] C\n  * [ ] D\n* [ ] S\n", "- [x] P\n\n  more\n\n  - [x] C\n  - [ ] D\n- [ ] S\n"},
 		{"see [https://x.y/a\\<b](https://x.y/a<b)\n", "see [https://x.y/a\\<b](https://x.y/a\\<b)\n"},
 	}
 	texts := map[string]string{

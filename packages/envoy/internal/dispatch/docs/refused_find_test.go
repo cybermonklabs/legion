@@ -212,12 +212,12 @@ func refusedFindCases() []refusedFindCase {
 			shape: "a list item its marker selects", name: "part of its link spelled with another URL", markdown: list, op: "delete", find: "- [one](https://b.example/2)",
 			refusal: `find "- [one](https://b.example/2)" selects a list item, which the delete removes whole with the link "one two", ` +
 				`and find spells that link with another URL or title than the one it has; write the link as it is in find ("- [one](https://a.example/1)")`,
-			leaves: "* second\n",
+			leaves: "- second\n",
 		},
 		{
 			shape: "a list item its marker selects", name: "its whole link spelled with another URL", markdown: list, op: "delete", find: "- [one two](https://b.example/2)",
 			refusal: `find "- [one two](https://b.example/2)" ` + another + `write the link as it is in find ("- [one two](https://a.example/1)")`,
-			leaves:  "* second\n",
+			leaves:  "- second\n",
 		},
 		{
 			// A paragraph before the list holds the link too, which a find with no marker
@@ -225,7 +225,7 @@ func refusedFindCases() []refusedFindCase {
 			shape: "a list item its marker selects", name: "its whole link spelled with another URL, after a paragraph holding that link",
 			markdown: "I wrote [one two](https://a.example/1).\n\n" + list, op: "delete", find: "- [one two](https://b.example/2)",
 			refusal: `find "- [one two](https://b.example/2)" ` + another + `write the link as it is in find ("- [one two](https://a.example/1)")`,
-			leaves:  "I wrote [one two](https://a.example/1).\n\n* second\n",
+			leaves:  "I wrote [one two](https://a.example/1).\n\n- second\n",
 		},
 		{
 			// Both items hold the link, and the find's occurrence selects the second; the find
@@ -234,18 +234,18 @@ func refusedFindCases() []refusedFindCase {
 			markdown: "- [one two](https://a.example/1) and more\n- [one two](https://a.example/1) and less\n",
 			op:       "delete", find: "- [one two](https://b.example/2)", occurrence: occurrence(1),
 			refusal: `find "- [one two](https://b.example/2)" ` + another + `write the link as it is in find ("- [one two](https://a.example/1)") with occurrence 1`,
-			leaves:  "* [one two](https://a.example/1) and more\n",
+			leaves:  "- [one two](https://a.example/1) and more\n",
 		},
 		{
 			// A replace writes over what its find matched alone, whatever selected it, so part of
 			// the link spelled otherwise is taken as it is with no marker.
 			shape: "a list item its marker selects", name: "part of its link spelled with another URL", markdown: list, op: "replace", find: "- [one](https://b.example/2)",
-			takes: "* NEW[ two](https://a.example/1) and more\n* second\n",
+			takes: "- NEW[ two](https://a.example/1) and more\n- second\n",
 		},
 		{
 			shape: "a list item its marker selects", name: "its whole link spelled with another URL", markdown: list, op: "replace", find: "- [one two](https://b.example/2)",
 			refusal: `find "- [one two](https://b.example/2)" ` + another + `write the link as it is in find ("- [one two](https://a.example/1)")` + replaces,
-			leaves:  "* NEW and more\n* second\n",
+			leaves:  "- NEW and more\n- second\n",
 		},
 		{
 			// The delete of a paragraph's whole text removes the paragraph, and no text but what
@@ -267,7 +267,7 @@ func refusedFindCases() []refusedFindCase {
 			refusal: `find "[one](https://b.example/2)" covers part of the link "one ", whose rest is whitespace beside find that a with of blocks drops, ` +
 				`so the replace removes the link whole, and find spells that link with another URL or title than the one it has; ` +
 				`write the link as it is in find ("[one](https://a.example/1)")` + replaces,
-			leaves: "I wrote\n\n* x\n* y\n\ntoday.\n",
+			leaves: "I wrote\n\n- x\n- y\n\ntoday.\n",
 		},
 		{
 			// The finder matches the find's text without the space it ends on.
@@ -276,7 +276,7 @@ func refusedFindCases() []refusedFindCase {
 			refusal: `find "[one ](https://b.example/2)" covers part of the link "one ", whose rest is whitespace beside find that a with of blocks drops, ` +
 				`so the replace removes the link whole, and find spells that link with another URL or title than the one it has; ` +
 				`write the link as it is in find ("[one](https://a.example/1)")` + replaces,
-			leaves: "I wrote\n\n* x\n* y\n\ntoday.\n",
+			leaves: "I wrote\n\n- x\n- y\n\ntoday.\n",
 		},
 		{
 			// A with of one paragraph is written over the find alone, which leaves the link its
@@ -292,7 +292,7 @@ func refusedFindCases() []refusedFindCase {
 			refusal: `find "[one](https://b.example/2)" covers part of the link " one", whose rest is whitespace beside find that a with of blocks drops, ` +
 				`so the replace removes the link whole, and find spells that link with another URL or title than the one it has; ` +
 				`write the link as it is in find ("[one](https://a.example/1)")` + replaces,
-			leaves: "I wrote\n\n* x\n* y\n\ntoday.\n",
+			leaves: "I wrote\n\n- x\n- y\n\ntoday.\n",
 		},
 		{
 			shape: "a link's edge", name: "the whole link and text before it", markdown: "Sami wrote [this](https://example.com/Sami) today.\n",
@@ -487,7 +487,7 @@ func refusedFindCases() []refusedFindCase {
 		},
 		{
 			shape: "a bold span, spelled inside it", name: "between two spaces, with blocks of a list", markdown: "See **Sami said bold** now.\n",
-			op: "replace", find: "**said**", with: "- a\n- b", takes: "See **Sami**\n\n* a\n* b\n\n**bold** now.\n",
+			op: "replace", find: "**said**", with: "- a\n- b", takes: "See **Sami**\n\n- a\n- b\n\n**bold** now.\n",
 		},
 		{
 			shape: "a bold span, spelled inside it", name: "at its start, before a space", markdown: "See **Sami said bold** now.\n", op: "replace", find: "**Sami**", with: "X",
@@ -861,11 +861,11 @@ func cutLinkWrittenAsItsTextCases() []cutLinkWrittenAsItsTextCase {
 			// find named keeps the marker and selects the same item.
 			name: "inside a bare URL in a list item its marker selects", markdown: "- https://a.example/docs/1 and more\n- second\n",
 			op: "replace", find: "- https://a.example/docs", with: "https://a.example/docs/2", link: "https://a.example/docs/1",
-			named: "- https://a.example/docs/1", whole: "https://a.example/docs/2", leaves: "* <https://a.example/docs/2> and more\n* second\n",
+			named: "- https://a.example/docs/1", whole: "https://a.example/docs/2", leaves: "- <https://a.example/docs/2> and more\n- second\n",
 		},
 		{
 			name: "in a list item its marker selects", markdown: "- See https://a.example/docs/1 now\n- second\n",
-			op: "delete", find: "- See https://a.example", takes: "* second\n",
+			op: "delete", find: "- See https://a.example", takes: "- second\n",
 		},
 		{
 			// The italic span is the first span the find crosses; the find written as the text it

@@ -3,7 +3,7 @@ Body text.
 :::
 
 :::callout{#c9 kind="note" title}
-A title left empty, as the browser editor writes it.
+A bare attribute has an empty value.
 :::
 
 :::callout{#c10 kind="note" title="T"}

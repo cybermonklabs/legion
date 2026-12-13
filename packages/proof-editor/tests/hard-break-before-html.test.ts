@@ -17,7 +17,7 @@
  * the engine, type 1 to those builds, whose goldmark takes `/>` after a raw name) it is the tree
  * with `<i>a</i>` with its first HTML node's value replaced and the nodes after it removed. Each
  * writer must write exactly the markdown of its row, the two the same bytes, and the headless
- * engine must read that back as the tree. A bullet list writes back with remark's `*`.
+ * engine must read that back as the tree.
  *
  * Then the paragraph of the text `x`, a hard break and `<meta\ta="b">` or `<div>`, each of them
  * under one mark: emphasis, strong, strikethrough or a link. Only a person's mark command puts a
@@ -131,10 +131,10 @@ const rows: readonly (readonly [after: string, where: keyof typeof containers, w
     ["<meta>", "at the top level", "x\\\n    <meta>\n"],
     ["<META>", "at the top level", "x\\\n    <META>\n"],
     ['<meta name="a">', "at the top level", 'x\\\n    <meta name="a">\n'],
-    ["<i>a</i>", "in a bullet list item", "* x\\\n  <i>a</i>\n"],
-    ["<!-- c -->", "in a bullet list item", "* x\\\n      <!-- c -->\n"],
-    ["<div>", "in a bullet list item", "* x\\\n      <div>\n"],
-    ["<meta>", "in a bullet list item", "* x\\\n      <meta>\n"],
+    ["<i>a</i>", "in a bullet list item", "- x\\\n  <i>a</i>\n"],
+    ["<!-- c -->", "in a bullet list item", "- x\\\n      <!-- c -->\n"],
+    ["<div>", "in a bullet list item", "- x\\\n      <div>\n"],
+    ["<meta>", "in a bullet list item", "- x\\\n      <meta>\n"],
     ["<i>a</i>", "in a quote", "> x\\\n> <i>a</i>\n"],
     ["<!-- c -->", "in a quote", "> x\\\n>     <!-- c -->\n"],
     ["<div>", "in a quote", "> x\\\n>     <div>\n"],
@@ -148,10 +148,10 @@ const rows: readonly (readonly [after: string, where: keyof typeof containers, w
     ["<style/>", "at the top level", "x\\\n    <style/>\n"],
     ["<textarea/>", "at the top level", "x\\\n    <textarea/>\n"],
     ["<SCRIPT/>", "at the top level", "x\\\n    <SCRIPT/>\n"],
-    ["<script/>", "in a bullet list item", "* x\\\n      <script/>\n"],
-    ["<pre/>", "in a bullet list item", "* x\\\n      <pre/>\n"],
-    ["<style/>", "in a bullet list item", "* x\\\n      <style/>\n"],
-    ["<textarea/>", "in a bullet list item", "* x\\\n      <textarea/>\n"],
+    ["<script/>", "in a bullet list item", "- x\\\n      <script/>\n"],
+    ["<pre/>", "in a bullet list item", "- x\\\n      <pre/>\n"],
+    ["<style/>", "in a bullet list item", "- x\\\n      <style/>\n"],
+    ["<textarea/>", "in a bullet list item", "- x\\\n      <textarea/>\n"],
     ["<script/>", "in a quote", "> x\\\n>     <script/>\n"],
     ["<pre/>", "in a quote", "> x\\\n>     <pre/>\n"],
     ["<style/>", "in a quote", "> x\\\n>     <style/>\n"],
@@ -273,12 +273,12 @@ function rowTree(
 }
 
 /** `markdown`, a writing at the top level, as both writers write it where its paragraph stands:
- *  remark's bullet list puts `* ` before the first line and two spaces before each later one, a
+ *  a bullet list puts `- ` before the first line and two spaces before each later one, a
  *  quote `> ` before every line. */
 function writtenIn(where: keyof typeof containers, markdown: string): string {
   const lines = markdown.slice(0, -1).split("\n");
   if (where === "in a bullet list item") {
-    return `${lines.map((line, index) => (index === 0 ? "* " : "  ") + line).join("\n")}\n`;
+    return `${lines.map((line, index) => (index === 0 ? "- " : "  ") + line).join("\n")}\n`;
   }
   if (where === "in a quote") return `${lines.map((line) => `> ${line}`).join("\n")}\n`;
   return markdown;
@@ -1452,7 +1452,7 @@ for (const markdown of ["*Use **Ctrl** **C** to copy*\n", "*`a` `b`*\n", "~~`a` 
 const taskRows = [
   ["alone", "", ""],
   ["before a code block", "  ```\n  c\n  ```\n", "  ```\n  c\n  ```\n"],
-  ["before a sublist", "  - k\n", "  * k\n"],
+  ["before a sublist", "  - k\n", "  - k\n"],
 ] as const;
 for (const [what, text, reference, tasks] of [
   ["a space", " ", "&#x20;", taskRows],
@@ -1474,7 +1474,7 @@ for (const [what, text, reference, tasks] of [
           );
           typeText(view, text);
           const tree = view.state.doc.toJSON() as DocumentJSON;
-          const written = `* [ ] ${reference}\n${writtenSuffix}`;
+          const written = `- [ ] ${reference}\n${writtenSuffix}`;
           expect(handle.getMarkdown()).toBe(written);
           expect(engine.serializeMarkdown(documentFromJSON(engine.schema, tree))).toBe(written);
           expect(withoutBlockIds(engine.parseMarkdown(written).toJSON() as DocumentJSON)).toEqual(
