@@ -54,7 +54,8 @@ type ghRelayCache struct {
 	// Tests advance the completed store's deadline only after it finds a held lock.
 	finalizeContext func(context.Context, time.Duration) (context.Context, context.CancelFunc)
 	// load's open of an entry, ghOpenPrivate. Tests act between its answer and load's use of it.
-	openEntry func(dir, name string, uid int) (*os.File, os.FileInfo, error)
+	openEntry  func(dir, name string, uid int) (*os.File, os.FileInfo, error)
+	diagnostic func(operation string, err error)
 	// Pending publications belong to this call, not the shared on-disk cache.
 	mu      sync.Mutex
 	pending map[string]*ghCachePublication
@@ -173,6 +174,9 @@ type ghCacheRead struct {
 }
 
 func (r *ghCacheRead) failed(err error) {
+	if err != nil && r.cache.diagnostic != nil {
+		r.cache.diagnostic("cache error for "+r.name, err)
+	}
 	if err != nil && r.onError != nil {
 		r.onError()
 	}
@@ -521,6 +525,9 @@ func (c *ghRelayCache) total() (int64, bool, error) {
 		return 0, false, nil
 	}
 	if err != nil {
+		if c.diagnostic != nil {
+			c.diagnostic("open .size", err)
+		}
 		return 0, false, errGhCachePrivate
 	}
 	defer file.Close()
@@ -530,6 +537,9 @@ func (c *ghRelayCache) total() (int64, bool, error) {
 	}
 	total, err := strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64)
 	if err != nil || total < 0 {
+		if c.diagnostic != nil {
+			c.diagnostic("parse .size "+strconv.Quote(string(data)), errGhCachePrivate)
+		}
 		return 0, false, errGhCachePrivate
 	}
 	// A reservation left by an interrupted store can exceed the bound. Rescan it.
@@ -538,7 +548,9 @@ func (c *ghRelayCache) total() (int64, bool, error) {
 
 func (c *ghRelayCache) store(ctx context.Context, name string, data []byte) error {
 	var sizeError error
+	operation := "take .lock"
 	err := ghWithDirLock(ctx, c.dir, c.uid, func() error {
+		operation = "check store context"
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -548,12 +560,18 @@ func (c *ghRelayCache) store(ctx context.Context, name string, data []byte) erro
 		// marker, so the next store reclaims its temporaries and recounts under .lock.
 		// Hits and clean stores need no extra directory scan.
 		dirtyPath := filepath.Join(c.dir, ".writing")
+		operation = "stat .writing"
 		_, dirtyErr := os.Lstat(dirtyPath)
 		if dirtyErr == nil {
+			operation = "open .writing"
 			dirty, _, err := ghOpenPrivate(c.dir, ".writing", c.uid)
 			if err != nil {
+				if c.diagnostic != nil {
+					c.diagnostic(operation, err)
+				}
 				return errGhCachePrivate
 			}
+			operation = "close .writing"
 			if err := dirty.Close(); err != nil {
 				return err
 			}
@@ -563,22 +581,26 @@ func (c *ghRelayCache) store(ctx context.Context, name string, data []byte) erro
 		}
 		if !known {
 			var err error
+			operation = "recover total and trim"
 			total, err = c.trim()
 			if err != nil {
 				return err
 			}
 		}
 		if os.IsNotExist(dirtyErr) {
+			operation = "create .writing"
 			dirty, err := os.OpenFile(dirtyPath, os.O_CREATE|os.O_EXCL|os.O_RDONLY, 0o600)
 			if err != nil {
 				return err
 			}
+			operation = "close new .writing"
 			if err := dirty.Close(); err != nil {
 				return err
 			}
 		}
 		var oldSize int64
 		path := filepath.Join(c.dir, name)
+		operation = "stat destination entry"
 		if info, err := os.Lstat(path); err == nil {
 			if !info.Mode().IsRegular() || !ghPrivate(info, c.uid) {
 				return errGhCachePrivate
@@ -592,19 +614,23 @@ func (c *ghRelayCache) store(ctx context.Context, name string, data []byte) erro
 		// Record the upper bound before the rename: an interrupted store must leave
 		// .size high, never low. A later scan corrects failed writes and trimmer deletions.
 		sizePath := filepath.Join(c.dir, ".size")
+		operation = "reserve .size"
 		if err := ghReplaceFile(sizePath, ".size-", []byte(strconv.FormatInt(reserved, 10))); err != nil {
 			return err
 		}
+		operation = "publish entry"
 		if err := ghReplaceFile(path, ".entry-", data); err != nil {
 			return err
 		}
 		now := c.now()
+		operation = "set entry time"
 		if err := os.Chtimes(path, now, now); err != nil {
 			_ = os.Remove(path)
 			return err
 		}
 		if total > c.totalBound {
 			var err error
+			operation = "trim total"
 			total, err = c.trim()
 			if err != nil {
 				_ = os.Remove(path)
@@ -612,12 +638,22 @@ func (c *ghRelayCache) store(ctx context.Context, name string, data []byte) erro
 			}
 		}
 		if total != reserved {
+			operation = "publish final .size"
 			if err := ghReplaceFile(sizePath, ".size-", []byte(strconv.FormatInt(total, 10))); err != nil {
 				return err
 			}
 		}
+		operation = "remove .writing"
 		return os.Remove(dirtyPath)
 	})
+	if c.diagnostic != nil {
+		if err != nil {
+			c.diagnostic(operation, err)
+		}
+		if sizeError != nil {
+			c.diagnostic("read .size", sizeError)
+		}
+	}
 	return errors.Join(err, sizeError)
 }
 
