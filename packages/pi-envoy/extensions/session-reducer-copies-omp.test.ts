@@ -81,7 +81,8 @@ const HOST_ERRORS_SHOWN = 20;
 /**
  * The error records the child host logged under its own home (`<home>/.omp/logs`). When a probe
  * writes no report, they are the only trace of why it never ran, and the case's cleanup deletes
- * that home unless OMP_TEST_EVIDENCE_DIR keeps it (`ompRoot`), as CI does not.
+ * that home unless OMP_TEST_EVIDENCE_DIR keeps it (`ompRoot`), as CI does not. It never throws: a
+ * log it cannot read is named as unavailable, so the case's own failure stays the one reported.
  */
 async function hostErrors(home: string): Promise<string> {
   const logs = path.join(home, ".omp", "logs");
@@ -89,12 +90,22 @@ async function hostErrors(home: string): Promise<string> {
   try {
     files = (await readdir(logs)).sort();
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    return `The child host wrote no log directory at ${logs}.`;
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return `The child host wrote no log directory at ${logs}.`;
+    }
+    return `The child host's log directory ${logs} is unavailable: ${String(error)}`;
   }
   const records: string[] = [];
+  const unavailable: string[] = [];
   for (const file of files) {
-    for (const line of (await readFile(path.join(logs, file), "utf8")).split("\n")) {
+    let text: string;
+    try {
+      text = await readFile(path.join(logs, file), "utf8");
+    } catch (error) {
+      unavailable.push(`The child host's log ${file} is unavailable: ${String(error)}`);
+      continue;
+    }
+    for (const line of text.split("\n")) {
       let record: unknown;
       try {
         record = JSON.parse(line);
@@ -109,13 +120,15 @@ async function hostErrors(home: string): Promise<string> {
       if (isError) records.push(line);
     }
   }
-  if (records.length === 0) return `The child host logged no error under ${logs}.`;
   const shown = records.slice(0, HOST_ERRORS_SHOWN);
   const rest = records.length - shown.length;
   return [
-    `The child host's error records under ${logs}:`,
+    records.length === 0
+      ? `The child host logged no error under ${logs}.`
+      : `The child host's error records under ${logs}:`,
     ...shown,
     ...(rest > 0 ? [`(${rest} more not shown)`] : []),
+    ...unavailable,
   ].join("\n");
 }
 
