@@ -33,6 +33,8 @@ go_library(
         "block_index.go",
         "block_index_roll.go",
         "block_spans_copy.go",
+        "block_spans_copy_nohooks.go",
+        "block_spans_copy_testhooks.go",
         "ci_check.go",
         "closed_version_blocks.go",
         "compaction.go",

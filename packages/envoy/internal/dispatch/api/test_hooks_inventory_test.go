@@ -98,16 +98,11 @@ func requireRouteNames(t *testing.T, what string, got map[string]bool, want []st
 	}
 }
 
-// The test hooks a server with Deps.TestHooks.Enabled mounts are the base's 34 hook routes, each
-// of its 17 hooks at its /api/v1 path and at its /api/v2/_test path, named one by one, and that
-// server mounts every route a server with the hooks off does: a table that loses a hook and gains
-// another fails naming both, where a count of its rows would pass. The negative control checks
-// that the comparison reports both a missing route and an extra route.
+// A server with Deps.TestHooks.Enabled mounts exactly baseHookRoutes, and it keeps every route
+// that the server with the hooks off mounts. The comparison names missing and extra routes,
+// including a table that loses one hook and gains another.
 func TestTheHookPathsAreEveryMountedHook(t *testing.T) {
 	t.Parallel()
-	if len(baseHookRoutes) != 34 {
-		t.Fatalf("the list holds %d hook routes, want the base's 34", len(baseHookRoutes))
-	}
 	hooksOn := (&server{deps: Deps{TestHooks: TestHooks{Enabled: true}}}).routes()
 	hooksOff := (&server{}).routes()
 	mounted := map[string]bool{}

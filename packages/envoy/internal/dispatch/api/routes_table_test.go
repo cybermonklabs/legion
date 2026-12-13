@@ -913,10 +913,12 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 		"GET /api/v1/signins",
 		"POST /api/v1/signins/{id}/revoke",
 		"GET /api/v1/credentials/capabilities",
-		"POST /api/v1/agents/{session_id}/stream/_test/publish",
 		// The scope edit is the one route that was no row at all before INFRA-1017: it is the
 		// person's own, as the mint and the revoke beside it are.
 		"PATCH /api/v1/me/agent-tokens/{id}",
+	}
+	if slices.Contains(strings.Fields(buildTags), "testhooks") {
+		browserOnly = append(browserOnly, "POST /api/v1/agents/{session_id}/stream/_test/publish")
 	}
 	for _, name := range browserOnly {
 		route, declared := declaredRoute(name)

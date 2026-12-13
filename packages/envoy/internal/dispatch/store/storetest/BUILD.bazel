@@ -29,6 +29,7 @@ go_library(
         "table_items.go",
         "traced.go",
         "tx_observe.go",
+        "tx_observe_nohooks.go",
         "version_form.go",
         "xidwindow.go",
         "xidwindow_gaps.go",
