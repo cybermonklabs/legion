@@ -401,6 +401,14 @@ func TestFailedTargetsReadsTheRecordedStagingDrill(t *testing.T) {
 
 func TestExecutedTargetsReadsTheRecordedStagingDrill(t *testing.T) {
 	reads := recordedDrillReads(t)
+	raw, err := os.ReadFile(filepath.Join("testdata", "drill", "executed.zip"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawSpawns, err := recordedExecutedSpawnCount(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
 	targets, err := reads.ExecutedTargets(t.Context(), repo, 100)
 	if err != nil || len(targets) == 0 {
 		t.Fatalf("executed targets = %+v, %v", targets, err)
@@ -417,8 +425,8 @@ func TestExecutedTargetsReadsTheRecordedStagingDrill(t *testing.T) {
 			}
 		}
 	}
-	if spawns == 0 {
-		t.Fatal("recorded drill has no execution spawns")
+	if spawns < rawSpawns {
+		t.Fatalf("replay returned %d spawns, recorded archive held %d", spawns, rawSpawns)
 	}
 }
 
@@ -449,5 +457,72 @@ func TestRecordedDrillReplayUsesArtifactRedirects(t *testing.T) {
 	targets, err := reads.ExecutedTargets(t.Context(), repo, 100)
 	if err != nil || len(targets) != 2 || len(targets[0].Spawns) != 1 || len(targets[1].Spawns) != 1 {
 		t.Fatalf("executed-target replay = %+v, %v", targets, err)
+	}
+}
+
+func recordedExecutedSpawnCount(data []byte) (int, error) {
+	archive, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		return 0, err
+	}
+	if len(archive.File) != 1 || archive.File[0].Name != mergebot.ExecutedTargetsName {
+		return 0, fmt.Errorf("recorded executed archive must contain only %s", mergebot.ExecutedTargetsName)
+	}
+	reader, err := archive.File[0].Open()
+	if err != nil {
+		return 0, err
+	}
+	defer reader.Close()
+	var payload struct {
+		Version  int  `json:"version"`
+		Complete bool `json:"complete"`
+		Targets  []struct {
+			Spawns []struct {
+				Key      string `json:"key"`
+				CacheHit *bool  `json:"cache_hit"`
+			} `json:"spawns"`
+		} `json:"targets"`
+	}
+	if err := json.NewDecoder(reader).Decode(&payload); err != nil {
+		return 0, err
+	}
+	if payload.Version != 1 || !payload.Complete {
+		return 0, fmt.Errorf("recorded executed evidence is incomplete")
+	}
+	count := 0
+	for _, target := range payload.Targets {
+		for _, spawn := range target.Spawns {
+			if len(spawn.Key) != 64 || spawn.Key != strings.ToLower(spawn.Key) || spawn.CacheHit == nil {
+				return 0, fmt.Errorf("recorded spawn lacks a 64-hex key or cache_hit")
+			}
+			if _, err := hex.DecodeString(spawn.Key); err != nil {
+				return 0, fmt.Errorf("recorded spawn key is not hex: %w", err)
+			}
+			count++
+		}
+	}
+	if count == 0 {
+		return 0, fmt.Errorf("recorded drill has no execution spawns")
+	}
+	return count, nil
+}
+
+func TestRecordedExecutedSpawnsRequireCacheHitAndKey(t *testing.T) {
+	for _, tc := range []struct {
+		name, spawn string
+		ok          bool
+	}{
+		{"explicit miss", `{"key":"` + strings.Repeat("a", 64) + `","cache_hit":false}`, true},
+		{"explicit hit", `{"key":"` + strings.Repeat("b", 64) + `","cache_hit":true}`, true},
+		{"missing cache hit", `{"key":"` + strings.Repeat("a", 64) + `"}`, false},
+		{"invalid key", `{"key":"bad","cache_hit":false}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := stagingZip(t, "executed-targets.json", []byte(`{"version":1,"complete":true,"targets":[{"spawns":[`+tc.spawn+`]}]}`))
+			count, err := recordedExecutedSpawnCount(data)
+			if tc.ok && (err != nil || count != 1) || !tc.ok && err == nil {
+				t.Fatalf("count=%d err=%v; want valid=%t", count, err, tc.ok)
+			}
+		})
 	}
 }
