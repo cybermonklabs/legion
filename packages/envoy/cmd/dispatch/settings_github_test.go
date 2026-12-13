@@ -6,7 +6,6 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/base64"
-	"encoding/json"
 	"encoding/pem"
 	"log/slog"
 	"net/http"
@@ -132,13 +131,21 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			if boot := resolveWith(t, map[string]string{"DISPATCH_REVIEWER_APP_ID": value}); boot.VerdictAppID != value {
 				t.Errorf("legacy %q: VerdictAppID = %q, want an unmatched value", value, boot.VerdictAppID)
 			}
-			var warning struct {
-				Level   string `json:"level"`
-				Message string `json:"msg"`
-				Value   string `json:"value"`
+			// Other records can reach the process-default handler, so identify this diagnostic
+			// before checking its level or value.
+			warnings := 0
+			for _, warning := range logtest.JSONLines(t, logged.String()[start:]) {
+				message, _ := warning["msg"].(string)
+				if !strings.Contains(message, "DISPATCH_REVIEWER_APP_ID") {
+					continue
+				}
+				warnings++
+				if warning["level"] != "WARN" || warning["value"] != value {
+					t.Errorf("invalid legacy value %q: warning = %v", value, warning)
+				}
 			}
-			if err := json.Unmarshal([]byte(logged.String()[start:]), &warning); err != nil || warning.Level != "WARN" || warning.Value != value || !strings.Contains(warning.Message, "DISPATCH_REVIEWER_APP_ID") {
-				t.Errorf("invalid legacy value %q: warning = %+v, decode error = %v", value, warning, err)
+			if warnings != 1 {
+				t.Errorf("invalid legacy value %q: logged %d reviewer warnings, want one", value, warnings)
 			}
 		}
 		// The former setting supplies the same verdict App ID as the current setting.
