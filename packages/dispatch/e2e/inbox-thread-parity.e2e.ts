@@ -1,5 +1,7 @@
 /** @stack real scoped reads, reader authorization, stored delivery, live changes and visibility dwell need Dispatch and PostgreSQL rather than recorded answers. */
+import { randomUUID } from "node:crypto";
 import { setTimeout as pause } from "node:timers/promises";
+import type { LiveServerFrame } from "../web/src/api/types";
 import { DWELL_MS } from "../web/src/features/shell/useDwell";
 import type { Json, ParityRecord } from "./acceptance/inbox-thread-parity-compare";
 import { setLiveSessions } from "./agents";
@@ -13,6 +15,7 @@ import {
   editComment,
   editMessage,
   getComment,
+  getEventLog,
   listAgentMessages,
   listMyReplies,
   patchIssue,
@@ -285,7 +288,9 @@ for (const kind of [
         response.request().method() === "POST" &&
         /\/(comments|messages)$/.test(new URL(response.url()).pathname)
     );
-    await inboxPane(page).getByRole("button", { name: "Send", exact: true }).click();
+    await inboxPane(page)
+      .getByRole("button", { name: thread.storage === "ask" ? "Reply" : "Send", exact: true })
+      .click();
     const response = await answer;
     expect(response.ok()).toBe(true);
     await expectBody(page, sent);
@@ -444,7 +449,7 @@ for (const readerKind of ["issue-comment", "unanchored-document-comment"] as con
     const thread = seed.threads[readerKind];
     const blockReply = thread.blocks[0];
     const reserved = await sql(
-      `update graph_nodes set visibility = 'author', made_by = '{"kind":"user","id":"alice"}'::jsonb where kind = 'comment' and id = ${sqlLiteral(thread.id)} returning id`
+      `with reserved as (update graph_nodes set visibility = 'author', made_by = '{"kind":"user","id":"alice"}'::jsonb where kind = 'comment' and id = ${sqlLiteral(thread.id)} returning id) select id from reserved`
     );
     expect(reserved, "the reader-boundary fixture must reserve an existing parent node").toBe(
       thread.id
@@ -521,3 +526,131 @@ for (const readerKind of ["issue-comment", "unanchored-document-comment"] as con
     await writeParity(info, records);
   });
 }
+
+// SLOW(>=2s): the browser keeps a real agent thread open while normal interrupts commit withdrawals and publish their events.
+test("a stopped turn withdraws exactly its reported messages live; no-answer and non-stopped turns withdraw none", async ({
+  page,
+  context,
+}, info) => {
+  const seed = await seedThreadParity(context, baseUrl);
+  const thread = seed.threads.agent;
+  const reply = thread.blocks[0];
+  if (reply === undefined) throw new Error("the withdrawal fixture needs a delivered reply");
+  const ids = [reply, thread.id];
+  const wanted = ids.map((id) => seed.aliases[id]);
+  const live = new Map<string, { type: string; payload: Json }>();
+  page.on("websocket", (socket) => {
+    if (!isLiveSocketUrl(new URL(socket.url()))) return;
+    socket.on("framereceived", ({ payload }) => {
+      const frame = JSON.parse(payload.toString()) as LiveServerFrame;
+      if (frame.type === "event" && frame.event.type === "message.withdrawn") {
+        live.set(frame.id, { type: frame.event.type, payload: frame.event.payload as Json });
+      }
+    });
+  });
+  await holdReadMarks(page);
+  await page.goto("/?assignee=everyone");
+  await openParityThread(page, seed, thread);
+  await expandThread(page);
+  let reloads = 0;
+  page.on("framenavigated", (frame) => {
+    if (frame === page.mainFrame()) reloads += 1;
+  });
+  const stop = (turn: string) =>
+    context.request.post(`/api/v2/agents/${THREAD_SESSION.session_id}/interrupts`, {
+      headers: { Origin: new URL(baseUrl).origin, "Idempotency-Key": randomUUID() },
+      data: { turn_id: turn },
+    });
+  const answer = async (body: Json) => {
+    const response = await context.request.post(
+      `/api/v1/agents/${THREAD_SESSION.session_id}/stream/_test/publish?as=interrupt`,
+      {
+        headers: { Origin: new URL(baseUrl).origin, "Idempotency-Key": randomUUID() },
+        data: body,
+      }
+    );
+    expect(response.ok()).toBe(true);
+  };
+  const states = async () => {
+    const read = await focusedThread(thread);
+    if (!("message" in read)) throw new Error("the withdrawal fixture needs a message thread");
+    return [read.message, ...(read.replies ?? [])]
+      .map((message) => ({
+        id: seed.aliases[message.id] ?? message.id,
+        withdrawn: (message.deliveries ?? []).some(
+          (attempt) => attempt.session_id === THREAD_SESSION.session_id && attempt.withdrawn_at
+        ),
+      }))
+      .sort((left, right) => left.id.localeCompare(right.id));
+  };
+  const withdrawals = async () =>
+    (await getEventLog())
+      .filter((event) => event.type === "message.withdrawn")
+      .map((event) => ({ type: event.type, payload: event.payload }));
+  const before = await states();
+  expect(before.every((message) => !message.withdrawn)).toBe(true);
+  const absent = await stop("parity/no-answer");
+  expect(absent.status()).toBe(409);
+  const noAnswer = await absent.json();
+  expect(noAnswer).toMatchObject({ code: "AGENT_NO_ANSWER", cause: "no_responder" });
+  expect(await states()).toEqual(before);
+  expect(await withdrawals()).toEqual([]);
+  await answer({ v: 1, outcome: "nothing_to_stop" });
+  const nothing = await stop("parity/nothing-to-stop");
+  expect(nothing.status()).toBe(200);
+  expect(await nothing.json()).toMatchObject({
+    turn_id: "parity/nothing-to-stop",
+    outcome: "nothing_to_stop",
+  });
+  expect(await states()).toEqual(before);
+  expect(await withdrawals()).toEqual([]);
+  await expect(inboxPane(page).getByTestId("agent-reply-withdrawn")).toHaveCount(0);
+  await answer({ v: 1, outcome: "stopped", withdrawn: ids });
+  const stopped = await stop("parity/withdraw");
+  expect(stopped.status()).toBe(200);
+  expect(await stopped.json()).toMatchObject({
+    turn_id: "parity/withdraw",
+    outcome: "stopped",
+    withdrawn: ids,
+  });
+  const after = before.map((message) => ({
+    ...message,
+    withdrawn: wanted.includes(message.id),
+  }));
+  expect(await states()).toEqual(after);
+  const events = ids.map((message_id) => ({
+    type: "message.withdrawn",
+    payload: {
+      message_id,
+      attempt: 1,
+      session_id: THREAD_SESSION.session_id,
+      target: `session:${THREAD_SESSION.session_id}`,
+      turn_id: "parity/withdraw",
+    },
+  }));
+  expect(await withdrawals()).toEqual(events);
+  await expect.poll(() => [...live.values()]).toEqual(events);
+  for (const id of ids) {
+    await expect(
+      inboxPane(page)
+        .locator(`[data-inbox-thread-turn="${id}"]`)
+        .getByTestId("agent-reply-withdrawn")
+    ).toHaveText("A stop withdrew this message before it ran.");
+  }
+  await expect(inboxPane(page).getByTestId("agent-reply-withdrawn")).toHaveCount(ids.length);
+  expect(reloads).toBe(0);
+  await writeParity(info, [
+    {
+      key: "agent/withdrawal",
+      surface: await readThreadSurface(page),
+      evidence: {
+        noAnswer: { code: noAnswer.code, cause: noAnswer.cause },
+        nonStoppedUnchanged: true,
+        states: after,
+        events: normalizedJson(events, seed.aliases),
+        live: normalizedJson([...live.values()], seed.aliases),
+        reloads,
+      },
+    },
+  ]);
+});

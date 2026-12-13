@@ -77,9 +77,16 @@ export async function seedThreadParity(
     const issue = artifact === null && kind !== "agent" ? press.issue : null;
     aliases[id] = `${kind}/root`;
     const table = storage === "message" ? "messages" : "comments";
+    const parentColumn = storage === "message" ? "in_reply_to" : "reply_to";
     const prior = JSON.parse(
       await sql(
-        `select coalesce(jsonb_agg(id order by created_at, id), '[]') from ${table} where ${storage === "ask" ? "ask_id" : storage === "message" ? "in_reply_to" : "reply_to"} = ${sqlLiteral(id)}::uuid`
+        storage === "ask"
+          ? `select coalesce(jsonb_agg(id order by created_at, id), '[]') from comments where ask_id = ${sqlLiteral(id)}::uuid`
+          : `with recursive prior as (
+              select id, created_at from ${table} where ${parentColumn} = ${sqlLiteral(id)}::uuid
+              union all
+              select child.id, child.created_at from ${table} child join prior on child.${parentColumn} = prior.id
+            ) select coalesce(jsonb_agg(id order by created_at, id), '[]') from prior`
       )
     ) as string[];
     for (const [position, old] of prior.entries()) {
@@ -175,6 +182,10 @@ export async function seedThreadParity(
       `update user_threads set read_through = '2026-01-01T00:06:00Z', replied_at = '2026-01-01T00:10:00Z', last_reply_id = ${sqlLiteral(block.id)}::uuid where thread_id = ${sqlLiteral(id)}::uuid and login = 'alice'`
     );
     if (kind === "agent") {
+      await sql(
+        `delete from user_agent_read where login = 'alice' and session_id = ${sqlLiteral(THREAD_SESSION.session_id)}`,
+        `delete from user_agent_state where login = 'alice' and session_id = ${sqlLiteral(THREAD_SESSION.session_id)}`
+      );
       await sql(`insert into user_agent_reply_read (login, session_id, reply_id)
         select 'alice', ${sqlLiteral(THREAD_SESSION.session_id)}, id from messages where id in (${ids.slice(0, 6).map(sqlLiteral).join(",")}) on conflict do nothing`);
       await sql(`insert into user_agent_reply_read (login, session_id, reply_id)

@@ -472,8 +472,14 @@ field from the content responses the browser receives, not an invented visible q
 
 The agent conversation exercises a live session reply and separately probes the issue-only
 `PATCH` and `DELETE /api/v1/messages/{id}` routes with that reply's author. Their observed
-refusals must preserve both stored and drawn content. These two route probes make no claim
-that every agent correction or withdrawal path is unsupported.
+refusals must preserve both stored and drawn content.
+Its withdrawal row stops turns through `POST /api/v2/agents/{session_id}/interrupts`, with
+the session's answer set through the `as=interrupt` test-hook arm of
+`POST /api/v1/agents/{session_id}/stream/_test/publish`. Both checkouts must carry that arm.
+A stop with no responder and a `nothing_to_stop` answer must change no delivery and append no
+`message.withdrawn` event. A `stopped` answer must withdraw exactly its reported messages,
+append one event per message, deliver those events on the open page's live socket and mark
+each turn withdrawn without a reload.
 SQL deletion fixtures establish read parity, not live propagation.
 Run the document-stage check beside this driver for Verification v4's readiness, failed
 document/facts reads, missing blocks/anchors, placement and interaction continuity.

@@ -217,7 +217,7 @@ export async function readAskMenu(page: Page): Promise<Json[]> {
   const trigger = pane.locator("[data-ask-menu-button]").first();
   const state = await settledState("the selected question's action menu", [
     ["offered", trigger],
-    ["settled", pane.locator("[data-ask-record]").first()],
+    ["settled", pane.locator("[data-ask-record], [data-inbox-approval-question]").first()],
   ]);
   if (state === "settled") return [];
   await trigger.click();
