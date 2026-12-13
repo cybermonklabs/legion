@@ -119,7 +119,7 @@ func (b *bridge) reconciled(snapshot nativeSnapshot) {
 		b.log.Printf("read %d bytes of the native transcript in %v", snapshot.bytes, snapshot.took)
 		for _, text := range snapshot.skipped {
 			if text.rowAfter {
-				b.log.Printf("skipped %d bytes at offset %d of %s that are not a transcript row, and read the row after them on that line: a row appended to a fragment a killed process left", text.bytes, text.offset, text.path)
+				b.log.Printf("skipped %d bytes at offset %d of %s before the row that ends that line", text.bytes, text.offset, text.path)
 			} else {
 				b.log.Printf("skipped %d bytes at offset %d of %s: a complete line of the native transcript that is not a transcript row proves no write", text.bytes, text.offset, text.path)
 			}
@@ -828,11 +828,11 @@ type transcriptRow struct {
 }
 
 // parseLine parses line, one complete line of the transcript, as a row, and answers the row and
-// where in line it starts: 0 for a line that is one row. A process killed while it appended a row
-// leaves a fragment with no newline, and the next row appended to the file follows it on the same
-// line, so a line's row is the object that ends it: the suffix from the '{' that matches its last
-// '}' (rowStart), parsed once. A line with no such suffix, or whose suffix is not a transcript
-// row, answers no row, starting at its end.
+// where in line it starts: the offset of the row's '{', 0 for a line that begins with its row. A
+// process killed while it appended a row leaves a fragment with no newline, and the next row
+// appended to the file follows it on the same line, so a line's row is the object that ends it:
+// the suffix from the '{' that matches its last '}' (rowStart), parsed once. A line with no such
+// suffix, or whose suffix is not a transcript row, answers no row, starting at its end.
 func parseLine(line []byte) (transcriptRow, int) {
 	start, ok := rowStart(line)
 	var row transcriptRow
