@@ -34,9 +34,10 @@ At stage 1, each `pmdoc` entry point is answered by the engine read its caller m
 | `Render` and its variants | write, after stripping the marks `Render` does not write (Proof and Dispatch anchors) |
 
 The display rows are `DISPLAY_POLICIES` in `engine.ts`.
-`bash scripts/engine-parity/display-policies.test.sh --head <dir>` builds the head's Go dump and compares each mode's engine readings with the server's own `ReadForDisplay` readings.
+`bash scripts/engine-parity/display-policies.test.sh --head <dir>` builds the head's Go dump and compares each mode's host and headless readings independently with the server's own `ReadForDisplay` readings.
+It records the selected kind and build for each result, SHA-256 identities for the imported adapter and engine entry points, and the server dump binary's SHA-256.
 Its inputs reuse `pmdoc/testdata/display-reading-placement.json`, the block-cut and literal-tag fixtures, and soft-break, HTML and refused-directive controls.
-Removing `displayMisplaced` must change the quoted misplaced typed block's reading in every mode; reading Version with strict typed blocks must also change a reading and fail the comparison.
+For each kind, removing `displayMisplaced` must change the quoted misplaced typed block's reading in every mode; reading Version with strict typed blocks must also change a reading and fail the comparison.
 
 A read or a fact the engine does not give is counted as uncompared, with its reason, never as equal.
 Until the server's engine host (`packages/proof-editor/src/engine-host.ts`) is in the head, the engine is the headless entry point (`createHeadlessProof`), which gives no source facts, block offsets or layouts, reads no fragment without front matter and has no inline-only or typed-block-children read.

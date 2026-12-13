@@ -379,6 +379,10 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     An independently refused span is shown as its original literal lines. Neighbouring spans lose the link and footnote context outside their own source, as the established server display does.
     Its source-fact translation moves source positions only; fence widths, flags, compressed-run counts/steps/columns and value-lead columns keep their own units.
     The private compressed container record follows the native node's data through drawing, so those facts need not expand into one array entry per line and ancestor.
+    `src/display-read.ts` owns that span and literal-line recovery for both the host and headless callers.
+    With per-call `displayMisplaced`, `src/lib-headless.ts` catches the misplaced-block signal, rereads spans through its same raw parse and builds the recovered document with `documentFromJSON`.
+    Its `displayRecovery: false` assembly option leaves that signal to the host, whose existing source tracing and element budget call the same shared policy.
+    Calls without `displayMisplaced`, including browser live and read-only imports, keep their raw reading.
 
 95. Plain text holding a web address or an email stays plain, through legion's own `./plain-addresses`.
     `src/lib-headless.ts`'s `serializeProcessor` uses the module's `remarkPlainAddresses` last, right after `remarkWholeCharacterReferences` (84), with a comment naming the module, and the live editor writes through that writer (85).

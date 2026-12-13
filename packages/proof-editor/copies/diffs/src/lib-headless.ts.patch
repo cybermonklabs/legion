@@ -3,7 +3,7 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/lib-headless.ts
 +++ b/src/lib-headless.ts
-@@ -13,155 +13,416 @@
+@@ -13,155 +13,475 @@
   * `createProofEditor`'s own shape.
   */
  
@@ -38,6 +38,8 @@
 +import { autolinkHandlers } from "./autolink-address.js";
 +import type { BlockSchema, HostBlockRenderer } from "./block-schema.js";
 +import { dispatchMarkHandler } from "./dispatch-marks.js";
++import { readDisplaySpans } from "./display-read.js";
++import { type DocumentJSON, documentFromJSON } from "./document-json.js";
 +import { type BlockIdGenerator, mintBlockId, withBlockIds } from "./editor/schema/block-ids";
 +import { withoutLeafMarks } from "./editor/schema/leaf-marks";
 +import { nonInterruptingSublistJoin } from "./empty-list-paragraph.js";
@@ -49,6 +51,7 @@
 +import { proofMarkHandler } from "./proof-mark-writer.js";
 +import { createProofSchema, type MarkdownParsedSpec } from "./proof-schema.js";
 +import { applyParseRemarkPlugins, applySerializerRemarkPlugins } from "./remark-plugins.js";
++import { MisplacedDisplayBlock } from "./typed-block-drawing.js";
 +import { remarkWholeCharacterReferences } from "./whole-character-references.js";
 +import { remarkWithoutEmptyTexts } from "./without-empty-texts.js";
 +
@@ -179,6 +182,8 @@
 +  /** With no `serverChecks`, applies the document service's inline-nesting cap and bound alone
 +   *  (./server-checks.ts). The engine host's display reads set it (./engine-host.ts). */
 +  inlineBound?: boolean;
++  /** False leaves display recovery to a caller that tracks each span's native places and budget. */
++  displayRecovery?: false;
 +}
 +
 +/** The policies of one read: the soft-break one, the raw-HTML one, whether the typed-block step
@@ -353,6 +358,35 @@
 +    if (processor === undefined) {
 +      processor = buildProcessor(softBreaks, rawHtml, typedBlockStep, readOptions);
 +      processors.set(policy, processor);
++    }
++    return processor;
++  };
++
++  /** The syntax tree `processor` reads `markdown` into: what `ParserState` runs before it builds
++   *  a document, the source's file being its text, which the steps that read the source take
++   *  from it. */
++  const syntaxOf = (processor: ReturnType<typeof buildProcessor>, markdown: string): SyntaxTree =>
++    processor.runSync(processor.parse(markdown), markdown) as SyntaxTree;
++
++  /** The parsers built so far, one per set of policies, each over that set's processor with the
++   *  typed-block step. */
++  const parsers = new Map<ReadPolicy, (markdown: string) => ProseMirrorNode>();
++  const mint = options.blockId === undefined ? mintBlockId : options.blockId;
++  const parseMarkdown = (
++    markdown: string,
++    softBreaks: SoftBreaks | "inline" = "space",
++    rawHtml: RawHtml = "refuse",
++    mintIds = true,
++    readOptions: EngineReadOptions = {}
++  ): ProseMirrorNode => {
++    const policy = readPolicy(softBreaks, rawHtml, true, readOptions);
++    let parse = parsers.get(policy);
++    if (parse === undefined) {
++      parse = ParserState.create(
++        schema as never,
++        processorOf(softBreaks, rawHtml, true, readOptions) as never
++      ) as unknown as (markdown: string) => ProseMirrorNode;
++      parsers.set(policy, parse);
      }
 -  }
 -
@@ -382,35 +416,6 @@
 -    .use(remarkGfm)
 -    .use(remarkFrontmatter, ["yaml"])
 -    .use(remarkContainerDirectives)
-+    return processor;
-+  };
-+
-+  /** The syntax tree `processor` reads `markdown` into: what `ParserState` runs before it builds
-+   *  a document, the source's file being its text, which the steps that read the source take
-+   *  from it. */
-+  const syntaxOf = (processor: ReturnType<typeof buildProcessor>, markdown: string): SyntaxTree =>
-+    processor.runSync(processor.parse(markdown), markdown) as SyntaxTree;
-+
-+  /** The parsers built so far, one per set of policies, each over that set's processor with the
-+   *  typed-block step. */
-+  const parsers = new Map<ReadPolicy, (markdown: string) => ProseMirrorNode>();
-+  const mint = options.blockId === undefined ? mintBlockId : options.blockId;
-+  const parseMarkdown = (
-+    markdown: string,
-+    softBreaks: SoftBreaks | "inline" = "space",
-+    rawHtml: RawHtml = "refuse",
-+    mintIds = true,
-+    readOptions: EngineReadOptions = {}
-+  ): ProseMirrorNode => {
-+    const policy = readPolicy(softBreaks, rawHtml, true, readOptions);
-+    let parse = parsers.get(policy);
-+    if (parse === undefined) {
-+      parse = ParserState.create(
-+        schema as never,
-+        processorOf(softBreaks, rawHtml, true, readOptions) as never
-+      ) as unknown as (markdown: string) => ProseMirrorNode;
-+      parsers.set(policy, parse);
-+    }
 +    try {
 +      // Beside `withBlockIds`, never inside it: that walk returns its input unchanged when no
 +      // id was missing (see ./editor/schema/leaf-marks.ts).
@@ -422,6 +427,55 @@
 +      // it; the next parse of this policy builds a fresh one (about 0.03 ms).
 +      parsers.delete(policy);
 +      throw error;
++    }
++  };
++
++  const parseDisplayMarkdown: HeadlessProofEditor["parseMarkdown"] = (
++    markdown,
++    softBreaks = "space",
++    rawHtml = "refuse",
++    mintIds = true,
++    readOptions = {}
++  ) => {
++    try {
++      return parseMarkdown(markdown, softBreaks, rawHtml, mintIds, readOptions);
++    } catch (error) {
++      if (
++        readOptions.displayMisplaced !== true ||
++        options.displayRecovery === false ||
++        options.blockSchema === undefined ||
++        !(error instanceof MisplacedDisplayBlock)
++      ) {
++        throw error;
++      }
++      const answer = readDisplaySpans(
++        markdown,
++        {
++          ...readOptions,
++          softBreaks,
++          rawHtml,
++          mintIds,
++          typedBlocks:
++            options.typedBlocks === "live" ? "live" : options.readOnly ? "readOnly" : "strict",
++        },
++        false,
++        error,
++        (source) => {
++          try {
++            return {
++              doc: parseMarkdown(source, softBreaks, rawHtml, mintIds, readOptions).toJSON(),
++              blocks: [],
++            };
++          } catch (refusal) {
++            return {
++              refusal: { message: refusal instanceof Error ? refusal.message : String(refusal) },
++            };
++          }
++        },
++        options.blockSchema
++      );
++      if (!("doc" in answer)) throw new Error(JSON.stringify(answer));
++      return documentFromJSON(schema, answer.doc as DocumentJSON);
 +    }
 +  };
 +
@@ -500,7 +554,12 @@
 +  // A browser check reads which assembly the live editor's parse and write belong to
 +  // (./assembly-identity.ts).
 +  registerAssembly(serializeMarkdown, options);
-+  return { schema, parseMarkdown, parseSyntax, serializeMarkdown };
++  return {
++    schema,
++    parseMarkdown: options.displayRecovery === false ? parseMarkdown : parseDisplayMarkdown,
++    parseSyntax,
++    serializeMarkdown,
++  };
  }
  
  export {

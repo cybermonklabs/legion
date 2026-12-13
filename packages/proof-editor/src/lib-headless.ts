@@ -24,6 +24,8 @@ import { registerAssembly } from "./assembly-identity.js";
 import { autolinkHandlers } from "./autolink-address.js";
 import type { BlockSchema, HostBlockRenderer } from "./block-schema.js";
 import { dispatchMarkHandler } from "./dispatch-marks.js";
+import { readDisplaySpans } from "./display-read.js";
+import { type DocumentJSON, documentFromJSON } from "./document-json.js";
 import { type BlockIdGenerator, mintBlockId, withBlockIds } from "./editor/schema/block-ids";
 import { withoutLeafMarks } from "./editor/schema/leaf-marks";
 import { nonInterruptingSublistJoin } from "./empty-list-paragraph.js";
@@ -35,6 +37,7 @@ import { remarkPlainAddresses } from "./plain-addresses.js";
 import { proofMarkHandler } from "./proof-mark-writer.js";
 import { createProofSchema, type MarkdownParsedSpec } from "./proof-schema.js";
 import { applyParseRemarkPlugins, applySerializerRemarkPlugins } from "./remark-plugins.js";
+import { MisplacedDisplayBlock } from "./typed-block-drawing.js";
 import { remarkWholeCharacterReferences } from "./whole-character-references.js";
 import { remarkWithoutEmptyTexts } from "./without-empty-texts.js";
 
@@ -154,6 +157,8 @@ export interface HeadlessProofOptions {
   /** With no `serverChecks`, applies the document service's inline-nesting cap and bound alone
    *  (./server-checks.ts). The engine host's display reads set it (./engine-host.ts). */
   inlineBound?: boolean;
+  /** False leaves display recovery to a caller that tracks each span's native places and budget. */
+  displayRecovery?: false;
 }
 
 /** The policies of one read: the soft-break one, the raw-HTML one, whether the typed-block step
@@ -335,6 +340,55 @@ export async function createHeadlessProof(
     }
   };
 
+  const parseDisplayMarkdown: HeadlessProofEditor["parseMarkdown"] = (
+    markdown,
+    softBreaks = "space",
+    rawHtml = "refuse",
+    mintIds = true,
+    readOptions = {}
+  ) => {
+    try {
+      return parseMarkdown(markdown, softBreaks, rawHtml, mintIds, readOptions);
+    } catch (error) {
+      if (
+        readOptions.displayMisplaced !== true ||
+        options.displayRecovery === false ||
+        options.blockSchema === undefined ||
+        !(error instanceof MisplacedDisplayBlock)
+      ) {
+        throw error;
+      }
+      const answer = readDisplaySpans(
+        markdown,
+        {
+          ...readOptions,
+          softBreaks,
+          rawHtml,
+          mintIds,
+          typedBlocks:
+            options.typedBlocks === "live" ? "live" : options.readOnly ? "readOnly" : "strict",
+        },
+        false,
+        error,
+        (source) => {
+          try {
+            return {
+              doc: parseMarkdown(source, softBreaks, rawHtml, mintIds, readOptions).toJSON(),
+              blocks: [],
+            };
+          } catch (refusal) {
+            return {
+              refusal: { message: refusal instanceof Error ? refusal.message : String(refusal) },
+            };
+          }
+        },
+        options.blockSchema
+      );
+      if (!("doc" in answer)) throw new Error(JSON.stringify(answer));
+      return documentFromJSON(schema, answer.doc as DocumentJSON);
+    }
+  };
+
   const parseSyntax = (
     markdown: string,
     softBreaks: SoftBreaks | "inline" = "space",
@@ -401,7 +455,12 @@ export async function createHeadlessProof(
   // A browser check reads which assembly the live editor's parse and write belong to
   // (./assembly-identity.ts).
   registerAssembly(serializeMarkdown, options);
-  return { schema, parseMarkdown, parseSyntax, serializeMarkdown };
+  return {
+    schema,
+    parseMarkdown: options.displayRecovery === false ? parseMarkdown : parseDisplayMarkdown,
+    parseSyntax,
+    serializeMarkdown,
+  };
 }
 
 export {
