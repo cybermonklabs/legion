@@ -320,6 +320,7 @@ _SHARD_TOOLS = tool_attributes([
         directory = "packages/dispatch",
         env = _SHARD_TOOLS.env,
         tags = [
+            "browser",
             "cpu:4",
             "daily-compare",
             "external",
@@ -356,7 +357,10 @@ _SHARD_TOOLS = tool_attributes([
             "//.github/scripts:dispatch-browser-samples.sh",
         ],
         directory = "packages/dispatch",
-        tags = ["no-sandbox"],
+        tags = [
+            "browser",
+            "no-sandbox",
+        ],
     )
     for project in [
         "chromium-alone",
@@ -395,6 +399,7 @@ step_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )
 
@@ -428,6 +433,7 @@ step_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )
 
@@ -452,6 +458,7 @@ step_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )
 
@@ -474,6 +481,7 @@ step_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )
 
@@ -493,6 +501,7 @@ step_test(
         "exclusive",
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )
 
@@ -515,6 +524,7 @@ step_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )
 
