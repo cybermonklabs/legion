@@ -43,17 +43,17 @@ import (
 // took, and fails as any other move does. Another is a field of such a schema that names another
 // component where the fork point's named one, at any depth (the field itself, its items, a member
 // of a union), and the component it names keeps every field of the fork point's at the same shape
-// under the same rule and every member it required, or, for a component of no fields, its whole
-// shape (renamedComponents): a reader of the fork point's document reads every value it is sent,
-// and it is logged, naming each component and the one it stands for. The new component may lack
-// write_recipients where this build declares that member in place on the old one, a component a
-// write answers (declareInPlace): a write's handler sends it on its top-level answer alone, so no
-// answer that names the old component in a field carried it. The third is an answer the fork point
-// declared as JSON of no shape (an Opaque row, opaqueJSON) that this build's table now names a
-// shape for: a reader of the fork point's document read it as whatever JSON it was sent, so it
-// reads every answer of the shape now named, and it is logged, naming the operation and the shape
-// (compareAnswer). A request body the fork point took as JSON of no shape is held as before, since
-// a shape named on it refuses bodies the fork point took.
+// under the same rule, every member it required and its own keywords, such as its type, or, for a
+// component of no fields, its whole shape (renamedComponents): a reader of the fork point's
+// document reads every value it is sent, and it is logged, naming each component and the one it
+// stands for. The new component may lack write_recipients where this build declares that member in
+// place on the old one, a component a write answers (declareInPlace): a write's handler sends it on
+// its top-level answer alone, so no answer that names the old component in a field carried it. The
+// third is an answer the fork point declared as JSON of no shape (an Opaque row, opaqueJSON) that
+// this build's table now names a shape for: a reader of the fork point's document read it as
+// whatever JSON it was sent, so it reads every answer of the shape now named, and it is logged,
+// naming the operation and the shape (compareAnswer). A request body the fork point took as JSON of
+// no shape is held as before, since a shape named on it refuses bodies the fork point took.
 //
 // The test hooks have a document of their own, which only the testhooks build renders
 // (OpenAPITestHooksDocumentPath), and a fork point holds them in one of two shapes. An older fork
@@ -380,12 +380,13 @@ func TestAnEnumNarrowsAnAnsweredFieldAndFailsARequestedOne(t *testing.T) {
 // TestAComponentKeepingTheForkPointsIsLoggedInItsPlaceAndAnyOtherFails holds compareSchemas to its
 // allowance for a field that names another component, on documents written here. A field of a
 // schema no request takes may name, itself, as its items or as a member of a union, a component
-// that keeps every field and requirement of the fork point's, nested ones read the same way, and a
-// component of no fields that keeps its whole shape; each is logged, naming the component and the
-// one it stands for. A component that drops a field or a requirement, or moves a field's shape, or
-// one of no fields whose whole shape moved, fails; so does any such field of a schema a request
-// takes; and the new component may lack write_recipients only where a write answers the old one
-// (writeAnswers). It reads no history, so it runs wherever the tag is set.
+// that keeps every field, requirement and own keyword of the fork point's, nested ones read the
+// same way, and a component of no fields that keeps its whole shape; each is logged, naming the
+// component and the one it stands for. A component that drops a field or a requirement, or moves a
+// field's shape or its own type, or one of no fields whose whole shape moved, fails; so does any
+// such field of a schema a request takes; and the new component may lack write_recipients only
+// where a write answers the old one (writeAnswers). It reads no history, so it runs wherever the
+// tag is set.
 func TestAComponentKeepingTheForkPointsIsLoggedInItsPlaceAndAnyOtherFails(t *testing.T) {
 	t.Parallel()
 	ref := func(name string) map[string]any { return map[string]any{"$ref": openAPISchemaPrefix + name} }
@@ -485,6 +486,9 @@ func TestAComponentKeepingTheForkPointsIsLoggedInItsPlaceAndAnyOtherFails(t *tes
 		{"a component whose field's shape moved", func(schemas map[string]any) {
 			schemas["NodeRead"].(map[string]any)["properties"].(map[string]any)["label"] = map[string]any{"type": "integer"}
 		}, written, "Holder.node was "},
+		{"a component whose own type moved", func(schemas map[string]any) {
+			schemas["NodeRead"].(map[string]any)["type"] = []any{"object", "null"}
+		}, written, "Holder.node was "},
 		{"a nested component that drops a field", func(schemas map[string]any) {
 			delete(schemas["PinRead"].(map[string]any)["properties"].(map[string]any), "at")
 		}, written, "Holder.nodes was "},
@@ -538,7 +542,7 @@ func compareSchemas(t *testing.T, base, now servedDocument, requested, writeAnsw
 				}
 				if !requested[name] {
 					if renamed, kept := renamedComponents(t, base, now, writeAnswers, shape, current); kept {
-						narrowings = append(narrowings, fmt.Sprintf("%s.%s names %s now; each keeps every field and requirement of the component it stands for, and no request takes %s, so a reader of the fork point reads every value it is sent",
+						narrowings = append(narrowings, fmt.Sprintf("%s.%s names %s now; each keeps every field, requirement and own keyword of the component it stands for, and no request takes %s, so a reader of the fork point reads every value it is sent",
 							name, field, strings.Join(renamed, ", "), name))
 						continue
 					}
@@ -660,11 +664,11 @@ func (r *componentReader) same(was, is any) bool {
 }
 
 // keeps reports whether the component this build declares as to keeps the one the fork point
-// declared as from: every field of from at the same shape (same) and every member it required, or,
-// where from has no fields, its whole shape, as compareSchemas compares such a component. to may
-// lack write_recipients where this build declares it in place on from (writeAnswers): a write's
-// handler sends that member on its top-level answer alone, so no answer that names from in a field
-// carried it, and the write that answers from still sends it.
+// declared as from: every field of from at the same shape (same), every member it required and its
+// own keywords (ownKeywords), or, where from has no fields, its whole shape, as compareSchemas
+// compares such a component. to may lack write_recipients where this build declares it in place on
+// from (writeAnswers): a write's handler sends that member on its top-level answer alone, so no
+// answer that names from in a field carried it, and the write that answers from still sends it.
 func (r *componentReader) keeps(from, to string) bool {
 	pair := [2]string{from, to}
 	if r.reading[pair] {
@@ -677,7 +681,11 @@ func (r *componentReader) keeps(from, to string) bool {
 	}
 	r.reading[pair] = true
 	defer delete(r.reading, pair)
-	if len(declared.properties) == 0 && !r.sameShapes(declared.whole, held.whole) {
+	if len(declared.properties) == 0 {
+		if !r.sameShapes(declared.whole, held.whole) {
+			return false
+		}
+	} else if !r.sameShapes(r.ownKeywords(declared.whole), r.ownKeywords(held.whole)) {
 		return false
 	}
 	for field, shape := range declared.properties {
@@ -699,6 +707,23 @@ func (r *componentReader) keeps(from, to string) bool {
 	}
 	r.renamed[to+" for "+from] = true
 	return true
+}
+
+// ownKeywords is shape, a component's whole shape (schemaShape), without its fields and the members
+// it requires, which keeps holds one by one: what is left is the component's own keywords, such as
+// a type that a replacement widened to allow null.
+func (r *componentReader) ownKeywords(shape string) string {
+	var schema map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(shape), &schema); err != nil {
+		r.t.Fatalf("decode a component's shape: %v", err)
+	}
+	delete(schema, "properties")
+	delete(schema, "required")
+	own, err := json.Marshal(schema)
+	if err != nil {
+		r.t.Fatalf("encode a component's own keywords: %v", err)
+	}
+	return string(own)
 }
 
 // componentOf answers the component a schema names, where the schema is that reference alone.
