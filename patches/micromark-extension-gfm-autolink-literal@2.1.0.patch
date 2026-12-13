@@ -1,7 +1,16 @@
 diff --git a/dev/lib/syntax.js b/dev/lib/syntax.js
-index 904e27200ae4980183beda525d33feef70c2e7f7..c09227a240548a3740d9bcc044d3c93c4f4e9a98 100644
+index 904e272..55222f8 100644
 --- a/dev/lib/syntax.js
 +++ b/dev/lib/syntax.js
+@@ -36,7 +36,7 @@ const protocolAutolink = {
+ const emailAutolink = {
+   name: 'emailAutolink',
+   tokenize: tokenizeEmailAutolink,
+-  previous: previousEmail
++  previous: previousEmailAhead
+ }
+ 
+ /** @type {ConstructRecord} */
 @@ -502,6 +502,10 @@ function tokenizeWwwPrefix(effects, ok, nok) {
   * @type {Tokenizer}
   */
@@ -80,7 +89,47 @@ index 904e27200ae4980183beda525d33feef70c2e7f7..c09227a240548a3740d9bcc044d3c93c
      return nok(code)
    }
  
-@@ -946,15 +971,34 @@ function gfmAtext(code) {
+@@ -932,6 +957,39 @@ function previousEmail(code) {
+   return !(code === codes.slash || gfmAtext(code))
+ }
+ 
++/**
++ * `previousEmail`, and whether the address part ahead in the current string chunk reaches `@`.
++ * The attempt consumes atext and then needs `@`, so a word that stops at another character there
++ * fails it. Leaving that word to the data around it builds and unwinds no autolink tokens for it.
++ * A run that reaches the chunk's end is attempted, since the next chunk is read there.
++ *
++ * @this {TokenizeContext}
++ * @type {Previous}
++ */
++function previousEmailAhead(code) {
++  if (!previousEmail(code)) {
++    return false
++  }
++
++  const point = this.now()
++
++  if (point._bufferIndex < 0) {
++    return true
++  }
++
++  const rest = this.sliceStream({
++    start: point,
++    end: {...point, _index: point._index + 1, _bufferIndex: -1}
++  })[0]
++  let index = 0
++
++  while (index < rest.length && gfmAtext(rest.charCodeAt(index))) {
++    index++
++  }
++
++  return index === rest.length || rest.charCodeAt(index) === codes.atSign
++}
++
+ /**
+  * @param {Code} code
+  * @returns {boolean}
+@@ -946,15 +1004,34 @@ function gfmAtext(code) {
    )
  }
  
@@ -115,7 +164,7 @@ index 904e27200ae4980183beda525d33feef70c2e7f7..c09227a240548a3740d9bcc044d3c93c
      const token = events[index][1]
  
      if (
-@@ -973,10 +1017,29 @@ function previousUnbalanced(events) {
+@@ -973,10 +1050,29 @@ function previousUnbalanced(events) {
      }
    }
  
@@ -150,9 +199,18 @@ index 904e27200ae4980183beda525d33feef70c2e7f7..c09227a240548a3740d9bcc044d3c93c
  
    return result
 diff --git a/lib/syntax.js b/lib/syntax.js
-index dffbaf15146b34d3b3f634286629ccb148866f4c..db54156d726aeae5866f0100c2adc1729ca95d77 100644
+index dffbaf1..4afeb8e 100644
 --- a/lib/syntax.js
 +++ b/lib/syntax.js
+@@ -36,7 +36,7 @@ const protocolAutolink = {
+ const emailAutolink = {
+   name: 'emailAutolink',
+   tokenize: tokenizeEmailAutolink,
+-  previous: previousEmail
++  previous: previousEmailAhead
+ };
+ 
+ /** @type {ConstructRecord} */
 @@ -454,13 +454,17 @@ function tokenizeWwwPrefix(effects, ok, nok) {
   * @type {Tokenizer}
   */
@@ -228,7 +286,46 @@ index dffbaf15146b34d3b3f634286629ccb148866f4c..db54156d726aeae5866f0100c2adc172
      return nok(code);
    }
  
-@@ -824,14 +847,31 @@ function gfmAtext(code) {
+@@ -816,6 +839,38 @@ function previousEmail(code) {
+   return !(code === 47 || gfmAtext(code));
+ }
+ 
++/**
++ * `previousEmail`, and whether the address part ahead in the current string chunk reaches `@`.
++ * The attempt consumes atext and then needs `@`, so a word that stops at another character there
++ * fails it. Leaving that word to the data around it builds and unwinds no autolink tokens for it.
++ * A run that reaches the chunk's end is attempted, since the next chunk is read there.
++ *
++ * @this {TokenizeContext}
++ * @type {Previous}
++ */
++function previousEmailAhead(code) {
++  if (!previousEmail(code)) {
++    return false;
++  }
++  const point = this.now();
++  if (point._bufferIndex < 0) {
++    return true;
++  }
++  const rest = this.sliceStream({
++    start: point,
++    end: {
++      ...point,
++      _index: point._index + 1,
++      _bufferIndex: -1
++    }
++  })[0];
++  let index = 0;
++  while (index < rest.length && gfmAtext(rest.charCodeAt(index))) {
++    index++;
++  }
++  return index === rest.length || rest.charCodeAt(index) === 64;
++}
++
+ /**
+  * @param {Code} code
+  * @returns {boolean}
+@@ -824,14 +879,31 @@ function gfmAtext(code) {
    return code === 43 || code === 45 || code === 46 || code === 95 || asciiAlphanumeric(code);
  }
  
@@ -260,7 +357,7 @@ index dffbaf15146b34d3b3f634286629ccb148866f4c..db54156d726aeae5866f0100c2adc172
      const token = events[index][1];
      if ((token.type === 'labelLink' || token.type === 'labelImage') && !token._balanced) {
        result = true;
-@@ -845,10 +885,28 @@ function previousUnbalanced(events) {
+@@ -845,10 +917,28 @@ function previousUnbalanced(events) {
        break;
      }
    }

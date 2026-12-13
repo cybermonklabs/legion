@@ -123,6 +123,7 @@ const packages = [
       { file: "lib/html-text.js", marker: "unclosedFrom" },
       { file: "lib/autolink.js", marker: "inlineSourceFact" },
       { file: "lib/label-start-image.js", marker: "inlineSourceFact" },
+      { file: "lib/thematic-break.js", marker: "stopsInChunk" },
     ],
   },
   {
@@ -131,6 +132,7 @@ const packages = [
       { file: "lib/syntax.js", marker: "_gfmAutolinkTrailFailed" },
       { file: "lib/syntax.js", marker: "_gfmAutolinkDomainFailed" },
       { file: "lib/syntax.js", marker: "unbalancedWalks" },
+      { file: "lib/syntax.js", marker: "previousEmailAhead" },
     ],
   },
   {
