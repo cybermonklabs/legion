@@ -5469,15 +5469,12 @@ for (const [number, text, expected] of [
     [["Alpha", null, 1], ["", "Alpha", 2], ["kid", "", 3]],
   ]);
 }
-// Plan v165's group, last, right after plan v161's, so every earlier case id stays: reviewer
-// fixture v43's twelve N1 and N2 inputs, a closed family at whose exact offsets its fourteen rows
-// are the newline key. A missing cell, or a row's offset with no Enter case, fails the family gate.
-want("v165 the group is last, its cells in order, its case ids right after plan v161's", [
+want("v165 the group keeps its span after plan v161's and before the appended intent rows", [
   rawIntentPlans.map(({ spec }) => spec.id),
-  allPlans.slice(-rawIntentIds.length).map(({ spec }) => spec.id),
+  allPlans.slice(hChainStart + hChainIds.length, hChainStart + hChainIds.length + rawIntentIds.length).map(({ spec }) => spec.id),
   rawIntentCases.every((id, index) => id === (hChainCases.at(-1) ?? 0) + 1 + index),
-  rawIntentCases.at(-1),
-], [rawIntentIds, rawIntentIds, true, total - 1]);
+  allPlans[hChainStart + hChainIds.length + rawIntentIds.length]?.spec.id,
+], [rawIntentIds, rawIntentIds, true, "bullet/dimensions/newline-intent/f1-child"]);
 console.log(`v165 raw-intent group: case ids ${rawIntentCases[0]}–${rawIntentCases.at(-1)}, ${rawIntentCases.length} cases over ${rawIntentPlans.length} texts`);
 const bulNumId = rawIntent.cells.find(({ input }) => input === "bul-num")?.textId ?? "";
 const withoutExactCaret = set.plans.map((plan) =>
@@ -5509,30 +5506,23 @@ const rawItemDepths = (text: string): [string, number][] => {
   visit(parse(text), 0);
   return out;
 };
-// Each row is the model's own newline key at a generated case of its text: the exact text and
-// caret, the same plain text read back, no refusal, raw GFM's items right after the key, and, for
-// a row that has them, after Zed is typed at its caret. Steps 1 and 2 judge the new or emptied
-// item in raw GFM, at its own raw item's place or, where raw GFM reads none at the marker, in the
-// raw block that holds it; where an empty chain item that difference (2) reads holds its list,
-// step 2's blank line goes before that chain item's line (plan v166); the box's chain form comes
-// last.
 const rawIntentRows: Record<string, readonly [text: string, expect: string, expectCaret: number, items: readonly (readonly [string, number])[], typed: readonly (readonly [string, number])[] | null]> = {
-  "N1-num-end": ["1. A\n   1. \n   2. C", "1. A\n   1. \n   2. C\n\n   3. ", 27, [["A\n1.\n2. C", 1], ["", 2]], [["A\n1.\n2. C", 1], ["Zed", 2]]],
-  "N1-bul-num-end": ["- A\n  1. \n  2. C", "- A\n  1. \n  2. C\n\n  3. ", 23, [["A\n1.\n2. C", 1], ["", 2]], [["A\n1.\n2. C", 1], ["Zed", 2]]],
-  "N1-bul-num-start": ["- A\n  1. \n  2. C", "- A\n  1. \n\n  2. \n  3. C", 22, [["A\n1.", 1], ["", 2], ["C", 2]], null],
-  "N1-star-num-end": ["- A\n  *\n  2. C", "- A\n  *\n  2. C\n\n  3. ", 21, [["A\n*\n2. C", 1], ["", 2]], [["A\n*\n2. C", 1], ["Zed", 2]]],
-  "N1-chain-para-end": ["- A\n  - \n    C", "- A\n  - \n    C\n\n  - ", 20, [["", 1], ["", 2]], [["", 1], ["Zed", 2]]],
-  "N1-chain-para-star": ["- A\n  *\n    C", "- A\n  *\n    C\n\n  * ", 19, [["A\n*\nC", 1], ["", 2]], [["A\n*\nC", 1], ["Zed", 2]]],
-  "N1-num-end-quote": ["> 1. A\n>    1. \n>    2. C", "> 1. A\n>    1. \n>    2. C\n>\n>    3. ", 36, [["A\n1.\n2. C", 1], ["", 2]], [["A\n1.\n2. C", 1], ["Zed", 2]]],
-  "N1-dash-chain-end": ["- A\n  - -\n    2. C", "- A\n  - -\n    2. C\n\n    3. ", 27, [["A", 1], ["-\n2. C", 2], ["", 3]], [["A", 1], ["-\n2. C", 2], ["Zed", 3]]],
-  "N1-dash-chain-start": ["- A\n  - -\n    2. C", "- A\n  - -\n\n    2. \n    3. C", 26, [["A", 1], ["-", 2], ["", 3], ["C", 3]], null],
+  "N1-num-end": ["1. A\n   1. \n   2. C", "1. A\n\n   1. \n   2. C\n   3. ", 27, [["A", 1], ["", 2], ["C", 2], ["", 2]], [["A", 1], ["", 2], ["C", 2], ["Zed", 2]]],
+  "N1-bul-num-end": ["- A\n  1. \n  2. C", "- A\n\n  1. \n  2. C\n  3. ", 23, [["A", 1], ["", 2], ["C", 2], ["", 2]], [["A", 1], ["", 2], ["C", 2], ["Zed", 2]]],
+  "N1-bul-num-start": ["- A\n  1. \n  2. C", "- A\n\n  1. \n  2. \n  3. C", 22, [["A", 1], ["", 2], ["", 2], ["C", 2]], null],
+  "N1-star-num-end": ["- A\n  *\n  2. C", "- A\n\n  *\n  2. C\n  3. ", 21, [["A", 1], ["", 2], ["C", 2], ["", 2]], [["A", 1], ["", 2], ["C", 2], ["Zed", 2]]],
+  "N1-chain-para-end": ["- A\n  - \n    C", "- A\n\n  - \n    C\n  - ", 20, [["A", 1], ["C", 2], ["", 2]], [["A", 1], ["C", 2], ["Zed", 2]]],
+  "N1-chain-para-star": ["- A\n  *\n    C", "- A\n\n  *\n    C\n  * ", 19, [["A", 1], ["C", 2], ["", 2]], [["A", 1], ["C", 2], ["Zed", 2]]],
+  "N1-num-end-quote": ["> 1. A\n>    1. \n>    2. C", "> 1. A\n>\n>    1. \n>    2. C\n>    3. ", 36, [["A", 1], ["", 2], ["C", 2], ["", 2]], [["A", 1], ["", 2], ["C", 2], ["Zed", 2]]],
+  "N1-dash-chain-end": ["- A\n  - -\n    2. C", "- A\n\n  - -\n    2. C\n    3. ", 27, [["A", 1], ["", 2], ["", 3], ["C", 3], ["", 3]], [["A", 1], ["", 2], ["", 3], ["C", 3], ["Zed", 3]]],
+  "N1-dash-chain-start": ["- A\n  - -\n    2. C", "- A\n\n  - -\n    2. \n    3. C", 26, [["A", 1], ["", 2], ["", 3], ["", 3], ["C", 3]], null],
   "N2-num-start": ["1. A\n   1. \n      1. C", "1. A\n\n   1. \n      1. \n      2. C", 32, [["A", 1], ["", 2], ["", 3], ["C", 3]], null],
   "N2-star-start": ["* A\n  * \n    * C", "* A\n\n  * \n    * \n    * C", 23, [["A", 1], ["", 2], ["", 3], ["C", 3]], null],
   "N2-plus-start": ["+ A\n  + \n    + C", "+ A\n\n  + \n    + \n    + C", 23, [["A", 1], ["", 2], ["", 3], ["C", 3]], null],
   "N2-star-chain-dash": ["- A\n  *\n    - C", "- A\n\n  *\n    - \n    - C", 22, [["A", 1], ["", 2], ["", 3], ["C", 3]], null],
-  "N2-para-sublist": ["- A\n  - \n    B\n    - D", "- A\n  - \n    B\n\n    - \n    - D", 29, [["", 1], ["", 2], ["D", 2]], null],
+  "N2-para-sublist": ["- A\n  - \n    B\n    - D", "- A\n\n  - \n    B\n\n    - \n    - D", 30, [["A", 1], ["B", 2], ["", 3], ["D", 3]], null],
 };
-want("v165 every N1 and N2 row of reviewer fixture v43 has its model row", RAW_INTENT_ROWS.map(({ row }) => row).sort(), Object.keys(rawIntentRows).sort());
+want("v165 every N1 and N2 row of reviewer fixture v44 has its model row", RAW_INTENT_ROWS.map(({ row }) => row).sort(), Object.keys(rawIntentRows).sort());
 for (const { caret, input, row } of RAW_INTENT_ROWS) {
   const [text, expect, expectCaret, items, typed] = rawIntentRows[row];
   const { plan, spec } = v92Case(rawIntent.cells.find((cell) => cell.input === input)?.textId ?? "", "Enter", caret);
@@ -5568,4 +5558,62 @@ for (const caret of [10, 16, 17]) {
     [["a", 1], ["", 2], ["", 3], ["kid", 3]],
   ]);
 }
+for (const [marked, expected, position] of [
+  ["- One\n\n  Two‸", "- One\n\n  Two\n- ", 11],
+  ["- One\n\n  ‸Two", "- One\n\n- Two", 8],
+  ["1. One\n\n   ‸Two", "1. One\n\n2. Two", 8],
+] as const) {
+  const text = marked.replace("‸", "");
+  const caret = marked.indexOf("‸");
+  const items = itemPlaces(text, parse(text), isReference);
+  const place = { item: 0, name: `at-${caret}` as const };
+  await editor.open(text, ({ view }) => {
+    const own = editorItems(view.state.doc);
+    const at = editorPlaceOf(text, items, own, place, "Enter", "caret", true);
+    want(`later own paragraph ${JSON.stringify(marked)}: Enter reaches that paragraph`, at, position);
+    want(`later own paragraph ${JSON.stringify(marked)}: Tab mappings do not change`, [
+      editorPlaceOf(text, items, own, place, "Tab", "caret", true),
+      editorPlaceOf(text, items, own, place, "Shift-Tab", "caret", true),
+    ], [6, 6]);
+    want(`later own paragraph ${JSON.stringify(marked)}: missing editor paragraph is rejected`, (() => {
+      try {
+        editorPlaceOf(text, items, own.map((item) => ({ ...item, ownParagraphs: item.ownParagraphs.filter(({ block }) => block === 0) })), place, "Enter", "caret", true);
+        return false;
+      } catch (error) {
+        return error instanceof Error;
+      }
+    })(), true);
+    editor.select(view, at, at);
+    want(`later own paragraph ${JSON.stringify(marked)}: Enter is taken`, editor.pressKey(view, "Enter").defaultPrevented, true);
+    want(`later own paragraph ${JSON.stringify(marked)}: the live document has the intended items and blocks`, [
+      editorItems(view.state.doc).map(({ item }) => item),
+      editorBlocks(view.state.doc),
+    ], [read(expected), readBlocks(expected)]);
+  });
+}
+for (const text of ["- One\n\n  > Two", "- One\n\n  > Later\n  > Two"]) {
+  const items = itemPlaces(text, parse(text), isReference);
+  await editor.open(text, ({ view }) => {
+    want(`nested quote paragraph ${JSON.stringify(text)}: it is not the outer item's later own paragraph`,
+      editorPlaceOf(text, items, editorItems(view.state.doc), { item: 0, name: `at-${text.length}` }, "Enter", "caret", true), 6);
+  });
+}
+const thematicPlans = allPlans.filter(({ spec }) => spec.id.includes("/dimensions/thematic-marker/"));
+const thematicCases = thematicPlans.flatMap(({ specs }) => specs.map(({ id }) => id)).sort((a, b) => a - b);
+const intentLastCase = allPlans.filter(({ spec }) => spec.id.includes("/dimensions/newline-intent/"))
+  .reduce((last, plan) => plan.specs.reduce((last, { id }) => Math.max(last, id), last), 0);
+want("thematic marker variants append both phases after every earlier intent case", [
+  thematicPlans.map(({ spec }) => spec.id),
+  allPlans.slice(-4).map(({ spec }) => spec.id),
+  thematicCases.length > 0 && thematicCases.every((id, index) => id === intentLastCase + 1 + index),
+  Math.max(...thematicPlans.slice(0, 2).flatMap(({ specs }) => specs.map(({ id }) => id))) <
+    Math.min(...thematicPlans.slice(2).flatMap(({ specs }) => specs.map(({ id }) => id))),
+], [
+  ["bullet/dimensions/thematic-marker/dash-adjacent", "bullet/dimensions/thematic-marker/star-adjacent",
+    "bullet/dimensions/thematic-marker/dash-recursive", "bullet/dimensions/thematic-marker/star-recursive"],
+  ["bullet/dimensions/thematic-marker/dash-adjacent", "bullet/dimensions/thematic-marker/star-adjacent",
+    "bullet/dimensions/thematic-marker/dash-recursive", "bullet/dimensions/thematic-marker/star-recursive"],
+  true,
+  true,
+]);
 console.log(`${rows} fixtures passed (fixtures, not a Go run)`);

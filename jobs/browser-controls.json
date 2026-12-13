@@ -638,5 +638,185 @@
       "outline key response on alternating chains, baseline observation: 40 copies, Enter",
       "outline key response on alternating chains, baseline observation: 40 copies, Tab"
     ]
+  },
+  {
+    "label": "control-intent-f1-child",
+    "entry": "e2e/container-boundaries.e2e.ts::newline follows the agreed item intent: F1-child$",
+    "dist": "dist-pre-intent-contract",
+    "expect": 1
+  },
+  {
+    "label": "control-intent-f1-numbered",
+    "entry": "e2e/container-boundaries.e2e.ts::newline follows the agreed item intent: F1-numbered$",
+    "dist": "dist-pre-intent-contract",
+    "expect": 1
+  },
+  {
+    "label": "control-intent-f1-above-holder",
+    "entry": "e2e/container-boundaries.e2e.ts::newline follows the agreed item intent: F1-above-holder$",
+    "dist": "dist-pre-intent-contract",
+    "expect": 1
+  },
+  {
+    "label": "control-intent-f1-inside-holder",
+    "entry": "e2e/container-boundaries.e2e.ts::newline follows the agreed item intent: F1-inside-holder$",
+    "dist": "dist-pre-intent-contract",
+    "expect": 1
+  },
+  {
+    "label": "control-intent-f2-numbered",
+    "entry": "e2e/container-boundaries.e2e.ts::newline follows the agreed item intent: F2-numbered$",
+    "dist": "dist-pre-intent-contract",
+    "expect": 1
+  },
+  {
+    "label": "control-intent-f2-bullet",
+    "entry": "e2e/container-boundaries.e2e.ts::newline follows the agreed item intent: F2-bullet$",
+    "dist": "dist-pre-intent-contract",
+    "expect": 1
+  },
+  {
+    "label": "control-intent-f2-quote",
+    "entry": "e2e/container-boundaries.e2e.ts::newline follows the agreed item intent: F2-quote$",
+    "dist": "dist-pre-intent-contract",
+    "expect": 1
+  },
+  {
+    "label": "control-intent-f3-ordinary",
+    "entry": "e2e/container-boundaries.e2e.ts::newline follows the agreed item intent: F3-ordinary$",
+    "dist": "dist-pre-intent-contract",
+    "expect": 1
+  },
+  {
+    "label": "control-intent-f3-later-paragraph",
+    "entry": "e2e/container-boundaries.e2e.ts::newline follows the agreed item intent: F3-later-paragraph$",
+    "dist": "dist-pre-intent-contract",
+    "expect": 1
+  },
+  {
+    "label": "control-intent-f3-star-chain",
+    "entry": "e2e/container-boundaries.e2e.ts::newline follows the agreed item intent: F3-star-chain$",
+    "dist": "dist-pre-intent-contract",
+    "expect": 1
+  },
+  {
+    "label": "control-intent-f3-plus-chain",
+    "entry": "e2e/container-boundaries.e2e.ts::newline follows the agreed item intent: F3-plus-chain$",
+    "dist": "dist-pre-intent-contract",
+    "expect": 1
+  },
+  {
+    "label": "control-intent-f3-numbered-chain",
+    "entry": "e2e/container-boundaries.e2e.ts::newline follows the agreed item intent: F3-numbered-chain$",
+    "dist": "dist-pre-intent-contract",
+    "expect": 1
+  },
+  {
+    "label": "control-intent-f3-mixed-chain",
+    "entry": "e2e/container-boundaries.e2e.ts::newline follows the agreed item intent: F3-mixed-chain$",
+    "dist": "dist-pre-intent-contract",
+    "expect": 1
+  },
+  {
+    "label": "control-intent-f6-code",
+    "entry": "e2e/container-boundaries.e2e.ts::newline follows the agreed item intent: F6-code$",
+    "dist": "dist-pre-intent-contract",
+    "expect": 1
+  },
+  {
+    "label": "control-intent-o4-dash",
+    "entry": "e2e/container-boundaries.e2e.ts::newline follows the agreed item intent: O4-dash$",
+    "dist": "dist-pre-intent-contract",
+    "expect": 1
+  },
+  {
+    "label": "control-intent-o4-star",
+    "entry": "e2e/container-boundaries.e2e.ts::newline follows the agreed item intent: O4-star$",
+    "dist": "dist-pre-intent-contract",
+    "expect": 1
+  },
+  {
+    "label": "control-intent-o4-numbered",
+    "entry": "e2e/container-boundaries.e2e.ts::newline follows the agreed item intent: O4-numbered$",
+    "dist": "dist-pre-intent-contract",
+    "expect": 1
+  },
+  {
+    "label": "control-intent-f4-quote",
+    "entry": "e2e/container-boundaries.e2e.ts::newline follows the agreed item intent: F4-quote$",
+    "dist": "dist-pre-intent-contract",
+    "expect": 1
+  },
+  {
+    "label": "control-intent-f4-tab",
+    "entry": "e2e/container-boundaries.e2e.ts::newline follows the agreed item intent: F4-tab$",
+    "dist": "dist-pre-intent-contract",
+    "expect": 1
+  },
+  {
+    "label": "control-intent-f4-numbered",
+    "entry": "e2e/container-boundaries.e2e.ts::newline follows the agreed item intent: F4-numbered$",
+    "dist": "dist-pre-intent-contract",
+    "expect": 1
+  },
+  {
+    "label": "control-intent-o1-later-paragraph-end",
+    "entry": "e2e/container-boundaries.e2e.ts::newline follows the agreed item intent: O1-later-paragraph-end$",
+    "dist": "dist-pre-intent-contract",
+    "expect": 1
+  },
+  {
+    "label": "control-intent-o2-later-paragraph-start",
+    "entry": "e2e/container-boundaries.e2e.ts::newline follows the agreed item intent: O2-later-paragraph-start$",
+    "dist": "dist-pre-intent-contract",
+    "expect": 1
+  },
+  {
+    "label": "control-intent-o2-later-numbered-paragraph-start",
+    "entry": "e2e/container-boundaries.e2e.ts::newline follows the agreed item intent: O2-later-numbered-paragraph-start$",
+    "dist": "dist-pre-intent-contract",
+    "expect": 1
+  },
+  {
+    "label": "control-intent-adjacent-list-bullet",
+    "entry": "e2e/container-boundaries.e2e.ts::newline preserves adjacent list scopes when splitting a marker chain: bullet$",
+    "dist": "dist-pre-intent-contract",
+    "expect": 1
+  },
+  {
+    "label": "control-intent-adjacent-list-star",
+    "entry": "e2e/container-boundaries.e2e.ts::newline preserves adjacent list scopes when splitting a marker chain: star$",
+    "dist": "dist-pre-intent-contract",
+    "expect": 1
+  },
+  {
+    "label": "control-intent-adjacent-four-marker-list-bullet",
+    "entry": "e2e/container-boundaries.e2e.ts::newline preserves adjacent list scopes when splitting a four-marker chain: bullet$",
+    "dist": "dist-pre-intent-contract",
+    "expect": 1
+  },
+  {
+    "label": "control-intent-adjacent-four-marker-list-star",
+    "entry": "e2e/container-boundaries.e2e.ts::newline preserves adjacent list scopes when splitting a four-marker chain: star$",
+    "dist": "dist-pre-intent-contract",
+    "expect": 1
+  },
+  {
+    "label": "control-prior-absorption-star",
+    "entry": "e2e/container-boundaries.e2e.ts::newline preserves pre-existing absorbed child lines: star$",
+    "dist": "dist-prior-absorption",
+    "expect": 1
+  },
+  {
+    "label": "control-prior-absorption-numbered",
+    "entry": "e2e/container-boundaries.e2e.ts::newline preserves pre-existing absorbed child lines: numbered$",
+    "dist": "dist-prior-absorption",
+    "expect": 1
+  },
+  {
+    "label": "control-prior-absorption-heading",
+    "entry": "e2e/container-boundaries.e2e.ts::newline preserves pre-existing absorbed child lines: heading$",
+    "dist": "dist-prior-absorption",
+    "expect": 1
   }
 ]

@@ -2065,12 +2065,20 @@
     "key": "nl",
     "text": "1. A\n   1. \n   2. C",
     "caret": 19,
-    "expect": "1. A\n   1. \n   2. C\n\n   3. ",
+    "expect": "1. A\n\n   1. \n   2. C\n   3. ",
     "expectCaret": 27,
     "typedItems": [
       [
-        "A\n1.\n2. C",
+        "A",
         1
+      ],
+      [
+        "",
+        2
+      ],
+      [
+        "C",
+        2
       ],
       [
         "Zed",
@@ -2083,12 +2091,20 @@
     "key": "nl",
     "text": "- A\n  1. \n  2. C",
     "caret": 16,
-    "expect": "- A\n  1. \n  2. C\n\n  3. ",
+    "expect": "- A\n\n  1. \n  2. C\n  3. ",
     "expectCaret": 23,
     "typedItems": [
       [
-        "A\n1.\n2. C",
+        "A",
         1
+      ],
+      [
+        "",
+        2
+      ],
+      [
+        "C",
+        2
       ],
       [
         "Zed",
@@ -2101,7 +2117,7 @@
     "key": "nl",
     "text": "- A\n  1. \n  2. C",
     "caret": 15,
-    "expect": "- A\n  1. \n\n  2. \n  3. C",
+    "expect": "- A\n\n  1. \n  2. \n  3. C",
     "expectCaret": 22
   },
   {
@@ -2109,12 +2125,20 @@
     "key": "nl",
     "text": "- A\n  *\n  2. C",
     "caret": 14,
-    "expect": "- A\n  *\n  2. C\n\n  3. ",
+    "expect": "- A\n\n  *\n  2. C\n  3. ",
     "expectCaret": 21,
     "typedItems": [
       [
-        "A\n*\n2. C",
+        "A",
         1
+      ],
+      [
+        "",
+        2
+      ],
+      [
+        "C",
+        2
       ],
       [
         "Zed",
@@ -2127,12 +2151,16 @@
     "key": "nl",
     "text": "- A\n  - \n    C",
     "caret": 14,
-    "expect": "- A\n  - \n    C\n\n  - ",
+    "expect": "- A\n\n  - \n    C\n  - ",
     "expectCaret": 20,
     "typedItems": [
       [
-        "",
+        "A",
         1
+      ],
+      [
+        "C",
+        2
       ],
       [
         "Zed",
@@ -2145,12 +2173,16 @@
     "key": "nl",
     "text": "- A\n  *\n    C",
     "caret": 13,
-    "expect": "- A\n  *\n    C\n\n  * ",
+    "expect": "- A\n\n  *\n    C\n  * ",
     "expectCaret": 19,
     "typedItems": [
       [
-        "A\n*\nC",
+        "A",
         1
+      ],
+      [
+        "C",
+        2
       ],
       [
         "Zed",
@@ -2163,12 +2195,20 @@
     "key": "nl",
     "text": "> 1. A\n>    1. \n>    2. C",
     "caret": 25,
-    "expect": "> 1. A\n>    1. \n>    2. C\n>\n>    3. ",
+    "expect": "> 1. A\n>\n>    1. \n>    2. C\n>    3. ",
     "expectCaret": 36,
     "typedItems": [
       [
-        "A\n1.\n2. C",
+        "A",
         1
+      ],
+      [
+        "",
+        2
+      ],
+      [
+        "C",
+        2
       ],
       [
         "Zed",
@@ -2181,7 +2221,7 @@
     "key": "nl",
     "text": "- A\n  - -\n    2. C",
     "caret": 18,
-    "expect": "- A\n  - -\n    2. C\n\n    3. ",
+    "expect": "- A\n\n  - -\n    2. C\n    3. ",
     "expectCaret": 27,
     "typedItems": [
       [
@@ -2189,8 +2229,16 @@
         1
       ],
       [
-        "-\n2. C",
+        "",
         2
+      ],
+      [
+        "",
+        3
+      ],
+      [
+        "C",
+        3
       ],
       [
         "Zed",
@@ -2203,7 +2251,7 @@
     "key": "nl",
     "text": "- A\n  - -\n    2. C",
     "caret": 17,
-    "expect": "- A\n  - -\n\n    2. \n    3. C",
+    "expect": "- A\n\n  - -\n    2. \n    3. C",
     "expectCaret": 26
   },
   {
@@ -2243,7 +2291,7 @@
     "key": "nl",
     "text": "- A\n  - \n    B\n    - D",
     "caret": 21,
-    "expect": "- A\n  - \n    B\n\n    - \n    - D",
-    "expectCaret": 29
+    "expect": "- A\n\n  - \n    B\n\n    - \n    - D",
+    "expectCaret": 30
   }
 ]

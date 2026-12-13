@@ -258,6 +258,11 @@ const FAMILIES: readonly Family[] = [
     text: (units: number, salt: string) =>
       `- a\n${Array.from({ length: units }, () => `  - - \n    ${inner}\n  b`).join("\n")}\n- Last ${salt}`,
   })),
+  ...["- -", "1. 1."].map((inner) => ({
+    id: `quote-held-intervening-marker-content ${JSON.stringify(inner)}`,
+    text: (units: number, salt: string) =>
+      `- a\n${Array.from({ length: units }, () => `  - - \n    > ${inner}\n  b`).join("\n")}\n- Last ${salt}`,
+  })),
 ];
 
 /** Editor-derived choices apply only where the pinned references disagree; agreeing readings

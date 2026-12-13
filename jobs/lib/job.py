@@ -182,8 +182,8 @@ class Job:
             raise Failure('the checkout at ' + str(directory) + ' is ' + actual + ', not ' + commit)
         print('Verified exact commit ' + actual + ' at ' + str(directory), flush=True)
 
-    def file_at(self, step, commit, path):
-        """Step `step` fetches `commit` by its SHA from origin(); returns the bytes of its `path`."""
+    def _fetch_commit(self, step, commit):
+        """Step `step` fetches and verifies `commit` by its SHA; returns its bare store."""
         store = WORK / 'cache/commits.git'
         if not store.is_dir():
             git('init', '-q', '--bare', str(store), cwd=WORK)
@@ -191,17 +191,25 @@ class Job:
         self.run(step, ['git', '--git-dir', store, 'fetch', '-q', '--depth', '1', 'origin', commit], WORK)
         if git('--git-dir', str(store), 'rev-parse', '--verify', commit + '^{commit}', cwd=WORK) != commit:
             raise Failure('the fetched ' + commit + ' is another commit')
+        return store
+
+    def file_at(self, step, commit, path):
+        """Step `step` fetches `commit` by its SHA from origin(); returns the bytes of its `path`."""
+        store = self._fetch_commit(step, commit)
         return subprocess.run(['git', '--git-dir', str(store), 'show', commit + ':' + path], cwd=WORK, check=True,
                               capture_output=True).stdout
 
-    def files_at(self, step, commit, paths):
-        """Step `step` fetches `commit` once by its SHA; returns each of `paths` with its bytes there."""
-        first, *rest = paths
-        files = {first: self.file_at(step, commit, first)}
-        store = WORK / 'cache/commits.git'
-        for path in rest:
-            files[path] = subprocess.run(['git', '--git-dir', str(store), 'show', commit + ':' + path], cwd=WORK,
-                                         check=True, capture_output=True).stdout
+    def files_at(self, step, commit, directory):
+        """Step `step` fetches `commit` once; returns its paths and bytes under `directory`."""
+        store = self._fetch_commit(step, commit)
+        paths = subprocess.run(['git', '--git-dir', str(store), 'ls-tree', '-r', '-z', '--name-only', commit, '--', directory],
+                               cwd=WORK, check=True, capture_output=True).stdout.split(b'\0')
+        files = {}
+        for name in paths:
+            if name:
+                path = os.fsdecode(name)
+                files[path] = subprocess.run(['git', '--git-dir', str(store), 'show', commit + ':' + path], cwd=WORK,
+                                             check=True, capture_output=True).stdout
         return files
 
     def setup_env(self):

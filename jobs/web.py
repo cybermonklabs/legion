@@ -22,6 +22,7 @@ HELPER_FILES = [
     'textarea-list-tab-lift', 'textarea-list-typing', 'textarea-list-readback', 'list-item-writers', 'textarea-list-newline',
     'textarea-list-newline-empty', 'textarea-list-newline-sublist', 'textarea-list-newline-flow', 'textarea-list-newline-markers',
     'textarea-list-newline-marks', 'textarea-list-newline-blanks', 'textarea-list-newline-units', 'textarea-list-newline-kept-task',
+    'textarea-list-newline-intent',
     'textarea-list-source-reading',
 ]
 AGENT_VIEW_FILES = [

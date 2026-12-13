@@ -4,12 +4,14 @@
 At the checkout under test (/work/src, JOB_HEAD merged with JOB_MERGE_WITH where that is set):
 
 1. the install and Dispatch's contracts;
-2. sixteen control clients: nopaste and nodrop omit their respective input paths; blank and r14
+2. eighteen control clients: nopaste and nodrop omit their respective input paths; blank and r14
    use an earlier helper; marker-padding, new-item-marker, reader-boundaries, kept-task-state,
    pre-v90, v87-rule, pre-indented-code, pre-same-line-quote, pre-reader-operation,
-   pre-raw-baseline and pre-chain-lift use other helper modules;
-   overbroad-indented-code refuses an empty marker after code without reading it. Restore the
-   modules after each build, then build the checkout's own client and dispatch-e2e server;
+   pre-raw-baseline, pre-chain-lift and pre-intent-contract use complete historical helper sets;
+   overbroad-indented-code refuses an empty marker after code without reading it;
+   prior-absorption disables the current intent module's validated absorption predicate. Restore
+   helper bytes and file presence after each build, then build the checkout's own client and
+   dispatch-e2e server;
 3. a PostgreSQL of the run's own, its data and socket under $RUNNER_TEMP/pg, at 127.0.0.1:5433;
 4. the probe files of browser-probes/ copied into packages/dispatch/e2e/;
 5. each group of browser-groups.json and of browser-probe-groups.json (the tester's kept-task
@@ -54,8 +56,6 @@ CONTROL_ROWS = json.loads((HERE / 'browser-controls.json').read_text())
 HELPER = 'packages/dispatch/web/src/features/conversation/textarea-list-keys.ts'
 CONTROL_FILE = 'packages/dispatch/web/src/features/conversation/textarea-list-tab.ts'
 HELPER_DIR = 'packages/dispatch/web/src/features/conversation'
-# The application commit before the marker-padding fix: its textarea-list helper modules make the
-# marker-padding control client.
 MARKER_PADDING_CONTROL = '634779c1727272e71e6ad8b5a02d2ace7c88df21'
 CONTROL_CLIENTS = [
     ('nopaste', 'without', '  "insertFromPaste",\n  "insertFromPasteAsQuotation",\n'),
@@ -66,22 +66,29 @@ CONTROL_CLIENTS = [
     ('new-item-marker', 'helpers', 'aa58e87cdbede464772719b1f6bdccf4abcc6dda'),
     ('reader-boundaries', 'helpers', '6d686219bead33453530945ed76be5d76e3c0cca'),
     ('kept-task-state', 'helpers', '2aa6ba1b1fde735f976fa5e33136a8a43d04e726'),
-    # The head before spec v90's typed-word refusal: its newline key moves where typed words would
-    # change a later block.
     ('pre-v90', 'helpers', '18d74b3b32fbbb185761de95f6cf22b45928caa1'),
-    # The head with spec v87's rule, which lets typed words join no paragraph, so it refuses the
-    # newline key where a later paragraph becomes the new item's first.
     ('v87-rule', 'helpers', '163b964a324cea0e8d973e6c631b14ab6877e8ea'),
     ('pre-indented-code', 'helpers', '8c7ffe1002e448c3f0050447a8c52f8da7c16fad'),
     ('pre-same-line-quote', 'helpers', '807dc7b5de8a8a2c993a08cbf612975b9200be82'),
     ('pre-reader-operation', 'helpers', '85c61a7c9833495eb41e67d04e479c1321df1c30'),
     ('pre-raw-baseline', 'helpers', 'e8f39140b364326075a801a3c4406358cf9fbea8'),
     ('pre-chain-lift', 'helpers', '3b38c0733bad81450ac7569ea781d99db5e4c17a'),
-    ('overbroad-indented-code', 'replace', (
+    ('pre-intent-contract', 'helpers', 'f3a772b6c0cd2e134b48e6dfd58373627e10c05b'),
+    ('overbroad-indented-code', 'helpers-replace', (
+        '807dc7b5de8a8a2c993a08cbf612975b9200be82',
         'packages/dispatch/web/src/features/conversation/textarea-list-newline.ts',
-        '  const { at, found, token } = marker;\n',
-        '  const { at, found, token } = marker;\n'
-        '  if (found.lineOpensAfter?.type === "code") return { caret, end: caret, start: caret, text: "" };\n',
+        '    if (afterCode) {\n'
+        '      const written = `${text.slice(0, edit.start)}${edit.text}${text.slice(edit.end)}`;\n'
+        '      const at = head.at + blank.length;\n'
+        '      const left = caretLineItem(written, lineStart(written, at), at + head.token.length);\n'
+        '      if (left?.head.at !== at) return { caret, end: caret, start: caret, text: "" };\n'
+        '    }\n',
+        '    if (afterCode) return { caret, end: caret, start: caret, text: "" };\n',
+    )),
+    ('prior-absorption', 'replace', (
+        'packages/dispatch/web/src/features/conversation/textarea-list-newline-intent.ts',
+        '  return kept.words === `${own.words ?? ""}${wasWords.slice(wasOwnWords.length)}`;',
+        '  return false;',
     )),
 ]
 PG_BIN = Path('/usr/lib/postgresql/18/bin')
@@ -96,38 +103,57 @@ def rows_program():
     return module
 
 
-def helper_modules():
-    """The textarea-list helper's source modules in the checkout, its tests and fixtures left out."""
-    return sorted(path.relative_to(jobs.SRC).as_posix() for path in (jobs.SRC / HELPER_DIR).glob('textarea-list-*.ts')
-                  if not path.name.endswith(('.test.ts', '-fixture.ts')))
+def helper_modules(paths):
+    """Selects direct textarea-list source modules, leaving tests and fixtures out."""
+    return sorted(path for path in paths if Path(path).parent.as_posix() == HELPER_DIR
+                  and Path(path).match('textarea-list-*.ts') and not path.endswith(('.test.ts', '-fixture.ts')))
 
 
 def build_control_clients(job, dispatch):
-    modules = helper_modules()
-    originals = {path: (jobs.SRC / path).read_bytes() for path in modules}
+    modules = helper_modules(path.relative_to(jobs.SRC).as_posix() for path in (jobs.SRC / HELPER_DIR).iterdir())
     for name, how, what in CONTROL_CLIENTS:
+        full_helpers = how in ('helpers', 'helpers-replace')
         if how == 'commit':
             controls = {HELPER: job.file_at('fetch-control-' + name, what, CONTROL_FILE)}
-        elif how == 'helpers':
-            controls = job.files_at('fetch-control-' + name, what, modules)
+        elif full_helpers:
+            if how == 'helpers-replace':
+                commit, path, before, after = what
+            else:
+                commit = what
+            historical = job.files_at('fetch-control-' + name, commit, HELPER_DIR)
+            controls = {path: historical[path] for path in helper_modules(historical)}
+            if HELPER not in controls:
+                raise jobs.Failure('control client ' + name + ': its helper bundle has no ' + HELPER)
         elif how == 'replace':
             path, before, after = what
-            passage = before.encode()
-            if originals[path].count(passage) != 1:
-                raise jobs.Failure('control client ' + name + ': its passage is not in ' + path + ' exactly once')
-            controls = {path: originals[path].replace(passage, after.encode())}
+            controls = {path: (jobs.SRC / path).read_bytes()}
         else:
+            original = (jobs.SRC / HELPER).read_bytes()
             passage = what.encode()
-            if originals[HELPER].count(passage) != 1:
+            if original.count(passage) != 1:
                 raise jobs.Failure('control client ' + name + ': its passage is not in ' + HELPER + ' exactly once')
-            controls = {HELPER: originals[HELPER].replace(passage, b'')}
+            controls = {HELPER: original.replace(passage, b'')}
+        if how in ('replace', 'helpers-replace'):
+            passage = before.encode()
+            if path not in controls or controls[path].count(passage) != 1:
+                raise jobs.Failure('control client ' + name + ': its passage is not in ' + path + ' exactly once')
+            controls[path] = controls[path].replace(passage, after.encode())
+        affected = sorted(set(modules) | set(controls)) if full_helpers else controls
+        originals = {path: (jobs.SRC / path).read_bytes() if (jobs.SRC / path).exists() else None for path in affected}
         try:
+            if full_helpers:
+                for path in modules:
+                    if path not in controls:
+                        (jobs.SRC / path).unlink()
             for path, control in controls.items():
                 (jobs.SRC / path).write_bytes(control)
             job.run('web-build-' + name, ['bun', 'run', 'build:web'], dispatch)
         finally:
             for path, original in originals.items():
-                (jobs.SRC / path).write_bytes(original)
+                if original is None:
+                    (jobs.SRC / path).unlink(missing_ok=True)
+                else:
+                    (jobs.SRC / path).write_bytes(original)
         shutil.move(str(dispatch / 'web/dist'), str(dispatch / ('web/dist-' + name)))
     job.run('helper-restored', ['git', 'diff', '--exit-code', '--', *modules], jobs.SRC)
 

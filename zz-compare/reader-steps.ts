@@ -1,146 +1,477 @@
-// Plan v159: how often each step of the newline key's empty-marker reading decides, over every
-// Enter case of the generated set, at the textarea helpers of a checkout:
-//
-//   bun reader-steps.ts <root> [<out.json>]
-//
-// It copies the checkout's helper modules beside them, marks each return of `emptyMarkerEdit` in
-// the copy with its step, and presses Enter at each case's place there. Steps: 1, Dispatch's
-// readers read the marker as the intended item; 2, they read the blank-line form so; 3, the box's
-// reading of a chain of empty items under an item's words decides; 4, no edit where indented code
-// is still open; 5, no edit in any other case, which the architect decides, each named. Step 4 is
-// read in the copy from the box's reading of the text before the key (`afterIndentedCode`), never
-// from the edit the key makes. A return whose source text is not found exactly once stops the run:
-// the counts would be another code's.
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { offsetOf, planSet, itemPlaces } from "./cases.ts";
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import type * as TypeScript from "typescript";
+import type { FunctionDeclaration, Node, ReturnStatement, SourceFile } from "typescript";
+import { generateTexts, itemPlaces, offsetOf, pieceFamilyErrors, planSet } from "./cases.ts";
 
-const [rootArg, outArg] = process.argv.slice(2);
-if (rootArg === undefined) throw new Error("usage: bun reader-steps.ts <root> [<out.json>]");
-const root = resolve(rootArg);
-const features = `${root}/packages/dispatch/web/src/features`;
-const tests = `${root}/packages/dispatch/web/src/__tests__`;
-const parserPath = Bun.resolveSync("mdast-util-from-markdown", tests);
-const { fromMarkdown } = await import(parserPath);
-const { gfm } = await import(Bun.resolveSync("micromark-extension-gfm", tests));
-const { gfmFromMarkdown } = await import(Bun.resolveSync("mdast-util-gfm", tests));
-const { decodeNamedCharacterReference } = await import(Bun.resolveSync("decode-named-character-reference", dirname(parserPath)));
-const parse = (text: string) => fromMarkdown(text, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] });
+const USAGE = "usage: bun reader-steps.ts <root> [<out.json>] [--texts <regexp>]";
+const CONVERSATION = "packages/dispatch/web/src/features/conversation";
+const KEY = "textarea-list-newline.ts";
+const INTENT = "textarea-list-newline-intent.ts";
+const OBSERVER = "__readerCensus";
+const FORM_PATHS: Readonly<Record<string, string>> = {
+  "the plain form": "form1",
+  "a blank line before the empty marker's line": "form2",
+  "a blank line before the difference-(2) run": "form3",
+  "both blank lines": "form4",
+};
+const PATHS = ["form1", "form2", "form3", "form4", "X1", "X2", "X3", "X4", "browser-owned", "unlisted"] as const;
+type CensusPath = (typeof PATHS)[number];
+type Compiler = typeof TypeScript;
 
-const MARKS: [string, string][] = [
-  [
-    "  if (intendedItem(written, readerBlocks(written), at, token, original, original.parent)) {\n    return edit;\n  }\n",
-    "  if (intendedItem(written, readerBlocks(written), at, token, original, original.parent)) {\n    return step(1, edit);\n  }\n",
-  ],
-  ["      return {\n        caret: after(edit.caret),\n", "      return step(2, {\n        caret: after(edit.caret),\n"],
-  ["        text: joined.replacement,\n      };\n    }\n  }\n", "        text: joined.replacement,\n      });\n    }\n  }\n"],
-  ["  if (chainHolds(written, line, chained)) return edit;\n", "  if (chainHolds(written, line, chained)) return step(3, edit);\n"],
-  [
-    "    blockEnd(written, raw.found.item) === blockEnd(written, found.item)\n  ) {\n    return true;\n  }\n",
-    "    blockEnd(written, raw.found.item) === blockEnd(written, found.item)\n  ) {\n    return markReaderStep(1);\n  }\n",
-  ],
-  [
-    "  return chainHolds(written, line, found);\n",
-    "  return chainHolds(written, line, found) && markReaderStep(3);\n",
-  ],
-  [
-    "      return found.item.children[0]?.type !== \"list\" || readsLiftedItem(text, edit) ? edit : still;\n",
-    "      if (found.item.children[0]?.type !== \"list\") return edit;\n      return readsLiftedItem(text, edit) ? edit : step(afterIndentedCode(text, found) ? 4 : 5, still);\n",
-  ],
-  [
-    "  return { caret, end: caret, start: caret, text: \"\" };\n}\n\n/** What the newline key does",
-    "  return step(afterIndentedCode(text, found) ? 4 : 5, { caret, end: caret, start: caret, text: \"\" });\n}\n\n/** What the newline key does",
-  ],
-];
-// Appended to the copy, which already imports `boxBlocks` and the types. Step 4 asks whether the
-// block right before the first quote or list that the split item's line opens, among the blocks
-// that hold it, is indented code, in the box's reading of the text before the key. `openedAfter`
-// finds that block as the helper's `locate` walks the blocks, to the first item that starts on the
-// line: before the outermost quote that opens on the line, where one does, else before that
-// item's list, where the item is the list's first. Every later item on the line stands inside what
-// that item's line opens. Indented code and a fence are both mdast's `code`: micromark starts
-// `codeIndented` at its indent and `codeFenced` at its fence, after any indent, so the block's
-// first byte tells them apart.
-const STEPS = `
-const stepped: { step?: number } = {};
-function step(at: number, edit: NewlineEdit): NewlineEdit {
-  stepped.step = at;
-  return edit;
+class SetupError extends Error {}
+
+interface Args {
+  readonly root: string;
+  readonly out: string | undefined;
+  readonly texts: string | undefined;
 }
-function markReaderStep(at: number): true {
-  stepped.step = at;
+
+function parseArgs(argv: readonly string[]): Args {
+  const positional: string[] = [];
+  let texts: string | undefined;
+  for (let index = 0; index < argv.length; index++) {
+    const arg = argv[index];
+    if (arg === "--texts") {
+      if (texts !== undefined) throw new SetupError(`--texts is given twice; ${USAGE}`);
+      texts = argv[++index];
+      if (texts === undefined || texts.startsWith("--")) throw new SetupError(`--texts takes a regexp; ${USAGE}`);
+    } else if (arg.startsWith("--")) {
+      throw new SetupError(`unknown argument ${arg}; ${USAGE}`);
+    } else {
+      positional.push(arg);
+    }
+  }
+  if (positional.length < 1 || positional.length > 2) throw new SetupError(USAGE);
+  return { out: positional[1] === undefined ? undefined : resolve(positional[1]), root: resolve(positional[0]), texts };
+}
+
+function sha256(source: string): string {
+  return createHash("sha256").update(source).digest("hex");
+}
+
+interface ErrorReport {
+  readonly name: string;
+  readonly message: string;
+}
+
+function errorOf(error: unknown): ErrorReport {
+  return error instanceof Error ? { message: error.message, name: error.name } : { message: String(error), name: "ThrownValue" };
+}
+
+interface Patch {
+  readonly start: number;
+  readonly end: number;
+  readonly text: string;
+}
+
+class CopySource {
+  readonly file: SourceFile;
+  readonly patches: Patch[] = [];
+  readonly seams: { name: string; line: number; source: string }[] = [];
+
+  constructor(readonly ts: Compiler, readonly path: string, readonly source: string) {
+    this.file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  }
+
+  nodes(root: Node = this.file): Node[] {
+    const nodes: Node[] = [];
+    const visit = (node: Node) => {
+      nodes.push(node);
+      this.ts.forEachChild(node, visit);
+    };
+    visit(root);
+    return nodes;
+  }
+
+  one<T>(matches: readonly T[], name: string): T {
+    if (matches.length !== 1) throw new SetupError(`${this.path}: ${name} occurs ${matches.length} times, expected once`);
+    return matches[0];
+  }
+
+  ownReturns(root: Node): ReturnStatement[] {
+    const returns: ReturnStatement[] = [];
+    const visit = (node: Node) => {
+      if (node !== root && this.ts.isFunctionLike(node)) return;
+      if (this.ts.isReturnStatement(node)) returns.push(node);
+      this.ts.forEachChild(node, visit);
+    };
+    visit(root);
+    return returns;
+  }
+
+  fn(name: string, returns: number): FunctionDeclaration {
+    const fn = this.one(
+      this.file.statements.filter(
+        (node): node is FunctionDeclaration => this.ts.isFunctionDeclaration(node) && node.name?.text === name && node.body !== undefined
+      ),
+      name
+    );
+    const count = this.ownReturns(fn.body!).length;
+    if (count !== returns) throw new SetupError(`${this.path}: ${name} has ${count} returns, expected ${returns}`);
+    return fn;
+  }
+
+  signature(source: string): string {
+    const scanner = this.ts.createScanner(this.ts.ScriptTarget.Latest, true, this.ts.LanguageVariant.Standard, source);
+    const tokens: (readonly [number, string])[] = [];
+    for (let kind = scanner.scan(); kind !== this.ts.SyntaxKind.EndOfFileToken; kind = scanner.scan()) {
+      tokens.push([kind, scanner.getTokenText()]);
+    }
+    return JSON.stringify(tokens);
+  }
+
+  seam(fn: FunctionDeclaration, source: string, name: string): Node {
+    const expected = this.ts.createSourceFile("seam.ts", source, this.ts.ScriptTarget.Latest, true).statements[0];
+    const signature = this.signature(source);
+    const node = this.one(
+      this.nodes(fn.body).filter((each) => each.kind === expected.kind && this.signature(each.getText(this.file)) === signature),
+      `${fn.name?.text}: ${name}`
+    );
+    this.seams.push({ line: this.file.getLineAndCharacterOfPosition(node.getStart(this.file)).line + 1, name, source: node.getText(this.file) });
+    return node;
+  }
+
+  markReturn(node: Node, observation: string): void {
+    const returned = this.one(this.ownReturns(node), "the observed return");
+    const value = returned.expression;
+    if (value === undefined) throw new SetupError(`${this.path}: the observed return has no value`);
+    this.replace(value, `(${OBSERVER}.${observation}, ${value.getText(this.file)})`);
+  }
+
+  enter(fn: FunctionDeclaration, observation: string): void {
+    const at = fn.body!.getStart(this.file) + 1;
+    this.patches.push({ end: at, start: at, text: `\n${OBSERVER}.${observation};` });
+  }
+
+  replace(node: Node, text: string): void {
+    this.patches.push({ end: node.getEnd(), start: node.getStart(this.file), text });
+  }
+
+  written(observer: string | undefined): string {
+    let source = this.source;
+    let boundary = source.length;
+    for (const patch of [...this.patches].sort((a, b) => b.start - a.start)) {
+      if (patch.end > boundary) throw new SetupError(`${this.path}: overlapping instrumentation`);
+      source = source.slice(0, patch.start) + patch.text + source.slice(patch.end);
+      boundary = patch.start;
+    }
+    return observer === undefined ? source : `import * as ${OBSERVER} from ${JSON.stringify(observer)};\n${source}`;
+  }
+}
+
+function instrument(source: CopySource): boolean {
+  if (source.nodes().some((node) => source.ts.isIdentifier(node) && node.text === OBSERVER)) {
+    throw new SetupError(`${source.path}: the observer name is already used`);
+  }
+  if (basename(source.path) === KEY) {
+    const empty = source.fn("emptyItemPlan", 5);
+    source.markReturn(source.seam(empty, 'if (found.after.length > 0) return "unchanged";', "X2 parent blocks"), 'note("X2")');
+    source.markReturn(
+      source.seam(empty, 'if (parent === undefined || parent.indent === current.indent) return "unchanged";', "inherited unnamed guard"),
+      'note("unlisted", { guard: parent === undefined ? "unreadable parent marker" : "no-column-change lift" })'
+    );
+    const key = source.fn("listNewlineEdit", 3);
+    source.seam(key, "const plan = newlinePlan(text, caret);", "real planner");
+    source.markReturn(source.seam(key, "if (plan === undefined) return undefined;", "browser-owned"), 'note("browser-owned")');
+    source.seam(key, 'if (plan === "unchanged") return { caret, end: caret, start: caret, text: "" };', "unchanged output");
+    source.seam(key, "return checkedNewline(text, plan, caret);", "checked output");
+    return true;
+  }
+  if (basename(source.path) !== INTENT) return false;
+  const checked = source.fn("checkedNewline", 2);
+  source.seam(checked, "const { intent } = plan;", "before-derived intent");
+  source.enter(checked, "intent(plan.intent)");
+  const names = [checked, source.fn("blankForms", 2)].flatMap((fn) =>
+    source.nodes(fn.body).flatMap((node) =>
+      source.ts.isPropertyAssignment(node) && node.name.getText(source.file) === "name" && source.ts.isStringLiteral(node.initializer)
+        ? [node.initializer.text]
+        : []
+    )
+  );
+  if (JSON.stringify([...names].sort()) !== JSON.stringify(Object.keys(FORM_PATHS).sort())) {
+    throw new SetupError(`${source.path}: form names changed: ${JSON.stringify(names)}`);
+  }
+  source.markReturn(
+    source.seam(
+      checked,
+      `if (failure === undefined) {
+        const joined = joinEdits(text, edits[0].start, edits[edits.length - 1].end, edits);
+        return { caret: at, end: joined.end, start: joined.start, text: joined.replacement };
+      }`,
+      "first passing named form"
+    ),
+    "form(name, failed)"
+  );
+  source.seam(checked, `if (refusal(intent, failed, plain, first.raw, empty) !== undefined) {
+    return { caret, end: caret, start: caret, text: "" };
+  }`, "named refusal output");
+  const refusal = source.fn("refusal", 4);
+  for (const [guard, path] of [
+    ['if (failed.some(({ failure }) => failure.check === 4)) return "X3";', "X3"],
+    ['if (empty !== undefined && holdsCodeOpen(plain, raw, empty)) return "X4";', "X4"],
+    ['if (emptyOrBare && failed.every(({ failure }) => failure.later)) return "X1";', "X1"],
+  ]) {
+    source.markReturn(source.seam(refusal, guard, path), `note("${path}", failed)`);
+  }
+  source.seam(refusal, "return undefined;", "no named refusal");
+  const unlisted = source.fn("unlisted", 1);
+  source.seam(unlisted, "const report = JSON.stringify({ caret, failures, intent, text });", "unlisted failure payload");
+  source.enter(unlisted, 'note("unlisted", { intent, failures })');
   return true;
 }
-export function takeStep(): number | undefined {
-  const at = stepped.step;
-  stepped.step = undefined;
-  return at;
+
+interface Trace {
+  readonly intent?: unknown;
+  readonly events: readonly { readonly path: string; readonly details?: unknown }[];
 }
-function openedAfter(
-  nodes: readonly Block[],
-  line: number,
-  quoteOpensAfter?: Block
-): { readonly block: Block | undefined } | undefined {
-  for (const node of nodes) {
-    if (node.type === "blockquote") {
-      const opensHere = node.position?.start.line === line;
-      const opens = quoteOpensAfter ?? (opensHere ? nodes[nodes.indexOf(node) - 1] : undefined);
-      const nested = openedAfter(node.children, line, opens);
-      if (nested !== undefined) return nested;
-    }
-    if (node.type !== "list") continue;
-    for (const [index, item] of node.children.entries()) {
-      if (item.position?.start.line === line) {
-        const before = nodes[nodes.indexOf(node) - 1];
-        return { block: quoteOpensAfter ?? (index === 0 ? before : undefined) };
-      }
-      const nested = openedAfter(item.children, line);
-      if (nested !== undefined) return nested;
-    }
-  }
-  return undefined;
-}
-function afterIndentedCode(text: string, found: Located): boolean {
-  const line = found.item.position?.start.line;
-  const block = line === undefined ? undefined : openedAfter(boxBlocks(text), line)?.block;
-  const at = block?.type === "code" ? block.position?.start.offset : undefined;
-  return at !== undefined && (text[at] === " " || text[at] === "\\t");
+
+const OBSERVER_SOURCE = `
+let trace: { intent?: unknown; events: { path: string; details?: unknown }[] } = { events: [] };
+export function reset() { trace = { events: [] }; }
+export function take() { return trace; }
+export function intent(value: unknown) { trace.intent = value; }
+export function note(path: string, details?: unknown) { trace.events.push({ path, details }); }
+export function form(name: string, failed: unknown) {
+  const paths: Record<string, string> = ${JSON.stringify(FORM_PATHS)};
+  note(paths[name] ?? "unlisted", { failed, name });
 }
 `;
-const copy = mkdtempSync(join(features, "reader-steps-"));
-let counts: Record<string, number> = {};
-const fifth: { textId: string; caret: number; text: string }[] = [];
-try {
-  cpSync(`${features}/conversation`, copy, { recursive: true });
-  let source = readFileSync(`${copy}/textarea-list-newline.ts`, "utf8");
-  for (const [from, to] of MARKS) {
-    const found = source.split(from).length - 1;
-    if (found !== 1) throw new Error(`a step's source is found ${found} times: ${JSON.stringify(from.slice(0, 80))}`);
-    source = source.replace(from, to);
-  }
-  source += STEPS;
-  writeFileSync(`${copy}/textarea-list-newline.ts`, source);
-  const helper = await import(`${copy}/textarea-list-newline.ts`);
-  const set = planSet((text: string) => itemPlaces(text, parse(text), (name: string) => decodeNamedCharacterReference(name) !== false));
-  let enter = 0;
-  for (const plan of set.plans) {
-    for (const spec of plan.cases) {
-      if (spec.key !== "Enter") continue;
-      enter++;
-      const caret = offsetOf(plan.items, spec.from);
-      helper.takeStep();
-      helper.listNewlineEdit(plan.spec.text, caret);
-      const at = helper.takeStep();
-      const name = at === undefined ? "none" : String(at);
-      counts[name] = (counts[name] ?? 0) + 1;
-      if (at === 5) fifth.push({ caret, text: plan.spec.text, textId: plan.spec.id });
-    }
-  }
-  counts = { enter, ...counts };
-} finally {
-  rmSync(copy, { force: true, recursive: true });
+
+interface Edit {
+  readonly start: number;
+  readonly end: number;
+  readonly text: string;
+  readonly caret: number;
 }
-const result = { counts, fifth };
-if (outArg !== undefined) writeFileSync(outArg, `${JSON.stringify(result, null, 1)}\n`);
-console.log(`READER_STEPS ${JSON.stringify(counts)}`);
-for (const each of fifth) console.log(`READER_STEP_5 ${JSON.stringify(each)}`);
+type Key = (text: string, caret: number) => Edit | undefined;
+type Outcome =
+  | { readonly kind: "browser-owned"; readonly text: string; readonly caret: number }
+  | { readonly kind: "unchanged" | "edited"; readonly edit: Edit; readonly text: string; readonly caret: number }
+  | { readonly kind: "throw"; readonly error: ErrorReport };
+
+function invoke(key: Key, text: string, caret: number): Outcome {
+  try {
+    const result = key(text, caret);
+    if (result === undefined) return { caret: caret + 1, kind: "browser-owned", text: `${text.slice(0, caret)}\n${text.slice(caret)}` };
+    const edit = { caret: result.caret, end: result.end, start: result.start, text: result.text };
+    return {
+      caret: edit.caret,
+      edit,
+      kind: edit.start === edit.end && edit.text === "" && edit.caret === caret ? "unchanged" : "edited",
+      text: text.slice(0, edit.start) + edit.text + text.slice(edit.end),
+    };
+  } catch (error) {
+    return { error: errorOf(error), kind: "throw" };
+  }
+}
+
+async function census(args: Args) {
+  const filter = args.texts === undefined ? undefined : new RegExp(args.texts);
+  const temporary = process.env.TMPDIR;
+  if (temporary === undefined || !isAbsolute(temporary)) throw new SetupError("TMPDIR must name an absolute scratch directory");
+  const conversation = join(args.root, CONVERSATION);
+  const tests = join(args.root, "packages/dispatch/web/src/__tests__");
+  // The selected checkout, not the tools checkout, supplies the installed compiler and parsers.
+  const compilerPath = Bun.resolveSync("typescript", args.root);
+  const ts: Compiler = await import(compilerPath);
+  const parserPath = Bun.resolveSync("mdast-util-from-markdown", tests);
+  const { fromMarkdown } = await import(parserPath);
+  const gfmPath = Bun.resolveSync("micromark-extension-gfm", tests);
+  const gfmTreePath = Bun.resolveSync("mdast-util-gfm", tests);
+  const { gfm } = await import(gfmPath);
+  const { gfmFromMarkdown } = await import(gfmTreePath);
+  const characterPath = Bun.resolveSync("decode-named-character-reference", dirname(parserPath));
+  const { decodeNamedCharacterReference } = await import(characterPath);
+  const copy = mkdtempSync(join(temporary, "reader-steps-"));
+  const originals = new Map<string, string>();
+  const sources: { path: string; originalSha256: string; copySha256: string; seams: CopySource["seams"] }[] = [];
+  const dependencies = new Map<string, { path: string; sha256: string }>();
+  const observerPath = join(copy, "observer.ts");
+  try {
+    writeFileSync(observerPath, OBSERVER_SOURCE);
+    const copyModule = (path: string): string => {
+      const target = join(copy, basename(path));
+      if (originals.has(path)) return target;
+      if (dirname(path) !== conversation || !path.endsWith(".ts")) throw new SetupError(`a copied helper has an unsupported local dependency: ${path}`);
+      const text = readFileSync(path, "utf8");
+      originals.set(path, text);
+      const source = new CopySource(ts, path, text);
+      const observed = instrument(source);
+      for (const node of source.nodes()) {
+        if (
+          (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(node.expression) && node.expression.text === "require"))) ||
+          ts.isImportEqualsDeclaration(node) || ts.isMetaProperty(node)
+        ) throw new SetupError(`${path}: a non-static module reference cannot be copied faithfully`);
+        if (!ts.isImportDeclaration(node) && !ts.isExportDeclaration(node)) continue;
+        const specifier = node.moduleSpecifier;
+        if (specifier === undefined || !ts.isStringLiteral(specifier)) continue;
+        if ((ts.isImportDeclaration(node) && node.importClause?.isTypeOnly) || (ts.isExportDeclaration(node) && node.isTypeOnly)) continue;
+        const dependency = Bun.resolveSync(specifier.text, dirname(path));
+        const resolved = specifier.text.startsWith(".") ? copyModule(dependency) : dependency;
+        if (!specifier.text.startsWith(".") && !dependencies.has(dependency)) {
+          dependencies.set(dependency, { path: dependency, sha256: sha256(readFileSync(dependency, "utf8")) });
+        }
+        source.replace(specifier, JSON.stringify(resolved));
+      }
+      const written = source.written(observed ? observerPath : undefined);
+      writeFileSync(target, written);
+      sources.push({ copySha256: sha256(written), originalSha256: sha256(text), path, seams: source.seams });
+      return target;
+    };
+    const shadowPath = copyModule(join(conversation, KEY));
+    if (!originals.has(join(conversation, INTENT))) throw new SetupError("the copied key does not import the instrumented intent checker");
+    const changedSources = () => [...originals].filter(([path, text]) => readFileSync(path, "utf8") !== text).map(([path]) => path);
+    const beforeImport = changedSources();
+    if (beforeImport.length > 0) throw new SetupError(`helper source changed during copying: ${JSON.stringify(beforeImport)}`);
+    const real: { listNewlineEdit: Key } = await import(join(conversation, KEY));
+    const shadow: { listNewlineEdit: Key } = await import(shadowPath);
+    const observer: { reset(): void; take(): Trace } = await import(observerPath);
+    // Loading the real helper installs the checkout's parser nesting bound before case generation.
+    const generated = generateTexts();
+    const set = planSet((text) =>
+      itemPlaces(text, fromMarkdown(text, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] }), (name) => decodeNamedCharacterReference(name) !== false)
+    );
+    const selected = set.plans.filter(({ spec }) => filter === undefined || filter.test(spec.id));
+    if (selected.length === 0) throw new SetupError(`--texts matches no generated text: ${JSON.stringify(args.texts)}`);
+    const enterRows = (plans: typeof set.plans) =>
+      plans.reduce((count, plan) => count + plan.cases.filter((spec) => spec.key === "Enter").length, 0);
+    const expected = { enterRows: enterRows(selected), texts: selected.length };
+    if (expected.enterRows === 0) throw new SetupError("the selected texts have no generated Enter rows");
+    const coverageErrors = pieceFamilyErrors(set.plans);
+    if (generated.length !== set.plans.length || generated.some((spec, index) => JSON.stringify(spec) !== JSON.stringify(set.plans[index].spec))) {
+      coverageErrors.push("planSet does not retain every generated text, in order, with its original specification");
+    }
+    if (set.total !== set.plans.reduce((total, plan) => total + plan.cases.length, 0)) coverageErrors.push("planSet's total differs from its case rows");
+    const counts = Object.fromEntries(PATHS.map((path) => [path, 0])) as Record<CensusPath, number>;
+    const rows: { caseId: number; textId: string; caret: number | null; path: CensusPath }[] = [];
+    const unlisted: unknown[] = [];
+    const errors: unknown[] = [];
+    const shadowMismatches: unknown[] = [];
+    const processed = { enterRows: 0, realCalls: 0, shadowCalls: 0, texts: 0 };
+    const inputs = createHash("sha256");
+    for (const plan of selected) {
+      for (const spec of plan.cases) {
+        if (spec.key !== "Enter") continue;
+        const input = { caseId: spec.id, from: spec.from, scope: spec.scope, text: plan.spec.text, textId: plan.spec.id };
+        let caret: number;
+        try {
+          caret = offsetOf(plan.items, spec.from);
+        } catch (error) {
+          const failure = { ...input, caret: null, error: errorOf(error) };
+          errors.push(failure);
+          unlisted.push(failure);
+          rows.push({ caret: null, caseId: spec.id, path: "unlisted", textId: plan.spec.id });
+          counts.unlisted++;
+          processed.enterRows++;
+          continue;
+        }
+        inputs.update(JSON.stringify([spec.id, plan.spec.id, plan.spec.text, caret]) + "\n");
+        const actual = invoke(real.listNewlineEdit, plan.spec.text, caret);
+        processed.realCalls++;
+        observer.reset();
+        const copied = invoke(shadow.listNewlineEdit, plan.spec.text, caret);
+        processed.shadowCalls++;
+        const trace = observer.take();
+        const reasons: string[] = [];
+        const event = trace.events[0];
+        let path: CensusPath = "unlisted";
+        if (trace.events.length !== 1) reasons.push(`the copy recorded ${trace.events.length} terminal paths, expected one`);
+        else if (!PATHS.includes(event.path as CensusPath)) reasons.push(`unknown copied path ${JSON.stringify(event.path)}`);
+        else path = event.path as CensusPath;
+        const expectedKind = path.startsWith("form") ? "edited" : path === "browser-owned" ? "browser-owned" : "unchanged";
+        if (path === "unlisted") reasons.push("the copy reached an unlisted path");
+        else if (copied.kind !== expectedKind) reasons.push(`${path} returned ${copied.kind}, expected ${expectedKind}`);
+        const evidence = { ...input, actual, caret, copied, trace };
+        if (actual.kind === "throw" || copied.kind === "throw") {
+          errors.push(evidence);
+          reasons.push("the real key or copied key threw");
+        }
+        if (JSON.stringify(actual) !== JSON.stringify(copied)) shadowMismatches.push(evidence);
+        if (reasons.length > 0) {
+          path = "unlisted";
+          unlisted.push({ ...evidence, reasons });
+        }
+        rows.push({ caret, caseId: spec.id, path, textId: plan.spec.id });
+        counts[path]++;
+        processed.enterRows++;
+      }
+      processed.texts++;
+    }
+    if (processed.texts !== expected.texts || processed.enterRows !== expected.enterRows ||
+        processed.realCalls !== expected.enterRows || processed.shadowCalls !== expected.enterRows) {
+      coverageErrors.push("not every selected generated Enter was invoked on both keys");
+    }
+    const changed = changedSources();
+    if (changed.length > 0) coverageErrors.push(`helper source changed during the census: ${JSON.stringify(changed)}`);
+    const failures = [
+      ...(coverageErrors.length > 0 ? ["coverage"] : []),
+      ...(errors.length > 0 ? ["errors"] : []),
+      ...(unlisted.length > 0 ? ["unlisted"] : []),
+      ...(shadowMismatches.length > 0 ? ["shadow-mismatch"] : []),
+    ];
+    return {
+      counts: { enter: processed.enterRows, ...counts },
+      coverage: {
+        all: { enterRows: enterRows(set.plans), texts: generated.length },
+        errors: coverageErrors,
+        expected,
+        omitted: { enterRows: enterRows(set.plans) - expected.enterRows, texts: generated.length - expected.texts },
+        processed,
+        processedInputsSha256: inputs.digest("hex"),
+        unseenPaths: PATHS.filter((path) => path !== "unlisted" && counts[path] === 0),
+      },
+      errors,
+      failures,
+      filter: args.texts ?? null,
+      mode: filter === undefined ? "FULL" : "PARTIAL",
+      provenance: {
+        bun: Bun.version,
+        compiler: { path: compilerPath, version: ts.version },
+        dependencies: [...dependencies.values()],
+        generator: ["cases.ts", "items.ts"].map((name) => ({ path: join(import.meta.dir, name), sha256: sha256(readFileSync(join(import.meta.dir, name), "utf8")) })),
+        inputProtocol: "planSet/itemPlaces; every Enter, including duplicate offsets; offsetOf without remapping",
+        lockfile: { path: join(args.root, "bun.lock"), sha256: sha256(readFileSync(join(args.root, "bun.lock"), "utf8")) },
+        observerSha256: sha256(OBSERVER_SOURCE),
+        parser: { characters: characterPath, fromMarkdown: parserPath, gfm: gfmPath, gfmTree: gfmTreePath },
+        root: args.root,
+        sources,
+        tool: { path: import.meta.path, sha256: sha256(readFileSync(import.meta.path, "utf8")) },
+      },
+      rows,
+      schema: "newline-path-census-v177",
+      shadowMismatches,
+      texts: selected.map(({ spec }) => ({ text: spec.text, textId: spec.id })),
+      unlisted,
+      verdict: failures.length > 0 ? "FAIL" : filter === undefined ? "PASS" : "PARTIAL",
+    };
+  } finally {
+    rmSync(copy, { force: true, recursive: true });
+  }
+}
+
+let args: Args | undefined;
+try {
+  args = parseArgs(process.argv.slice(2));
+  const result = await census(args);
+  if (args.out !== undefined) writeFileSync(args.out, `${JSON.stringify(result, null, 1)}\n`);
+  console.log(`READER_STEPS ${JSON.stringify({
+    counts: result.counts,
+    coverage: result.coverage,
+    errors: result.errors.length,
+    failures: result.failures,
+    mode: result.mode,
+    shadowMismatches: result.shadowMismatches.length,
+    unlisted: result.unlisted.length,
+    verdict: result.verdict,
+  })}`);
+  for (const each of result.unlisted) console.log(`READER_UNLISTED ${JSON.stringify(each)}`);
+  for (const each of result.shadowMismatches) console.log(`READER_SHADOW_MISMATCH ${JSON.stringify(each)}`);
+  process.exitCode = result.verdict === "FAIL" ? 1 : result.verdict === "PARTIAL" ? 3 : 0;
+} catch (error) {
+  const result = { error: errorOf(error), mode: args?.texts === undefined ? "FULL" : "PARTIAL", verdict: "SETUP_ERROR" };
+  if (args?.out !== undefined) writeFileSync(args.out, `${JSON.stringify(result, null, 1)}\n`);
+  console.error(`READER_STEPS ${JSON.stringify(result)}`);
+  process.exitCode = 2;
+}

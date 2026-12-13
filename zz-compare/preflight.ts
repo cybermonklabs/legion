@@ -11,8 +11,8 @@ import { createHash } from "node:crypto";
 import { dirname, resolve } from "node:path";
 import { definitionsOf, linkSplitAlike, listBlocks, listItems, markdownLeaves, asTasks, blocksAsTasks } from "./items.ts";
 import { classify } from "./named.ts";
-import { itemPlaces, offsetOf, planSet, type ItemPlaces } from "./cases.ts";
-import { noOpOf, plainMoveAt, plainNewlineAt, readBackRefusalAt } from "./noop.ts";
+import { itemPlaces, offsetOf, pieceFamilyErrors, planSet, thematicMarkerTexts, type ItemPlaces } from "./cases.ts";
+import { independentTypingAt, newlineFormRefusalAt, newlineIntentAt, noOpOf, plainMoveAt, plainNewlineAt, readBackRefusalAt } from "./noop.ts";
 
 const [root, contractsFile, helpersArg] = process.argv.slice(2);
 if (root === undefined || contractsFile === undefined) throw new Error("usage: bun preflight.ts <root> <contracts.json> [<helpers dir>]");
@@ -27,7 +27,7 @@ const newline = await import(`${helpers}/textarea-list-newline.ts`);
 const tab = await import(`${helpers}/textarea-list-tab.ts`);
 const typing = await import(`${helpers}/textarea-list-typing.ts`);
 
-type Node = { type: string; value?: string; url?: string; children?: Node[] };
+type Node = { type: string; value?: string; url?: string; depth?: number; children?: Node[] };
 const parse = (text: string): Node => fromMarkdown(text, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] });
 const read = (text: string) => asTasks(listItems(text, parse(text) as never));
 const readBlocks = (text: string) => blocksAsTasks(listBlocks(text, parse(text) as never));
@@ -96,7 +96,7 @@ if (
   createHash("sha256").update(JSON.stringify(contractIds)).digest("hex") !==
   "93fa79402eeca15ea9402b4bc0c1bf42e6dc700f9cee2dae69f16fba0cd770ab"
 ) {
-  throw new Error("the contract file must contain the reviewed 240 v43 IDs in their reviewed order");
+  throw new Error("the contract file must contain the reviewed 240 v44 IDs in their reviewed order");
 }
 function judge(contract: Contract): string | undefined {
   const { key, text } = contract;
@@ -276,7 +276,7 @@ const named = (id: string, item: number, place: string) => {
   return { items, spec: { from: { item, name: place }, key: "Enter" as const, scope: place === "words-start" ? ("mid-line" as const) : ("caret" as const) }, text };
 };
 /** The model's move for a key it must take, or why it does not take it. */
-function modelMove(text: string, items: ItemPlaces[], spec: never): { text: string; caret: number } | string {
+function modelMove(text: string, items: readonly ItemPlaces[], spec: never): { text: string; caret: number } | string {
   const refusal = readBackRefusalAt(text, parse as never, items, spec);
   if (refusal !== undefined) return `refused ${JSON.stringify(refusal)}`;
   const kind = noOpOf(text, parse as never, items, spec, { before: [], after: [], taken: true } as never);
@@ -337,7 +337,7 @@ row(
     const { items, spec } = specAt(contract.text, contract.caret!);
     const move = modelMove(contract.text, items, spec as never);
     if (typeof move === "string") return [`${contract.id}: ${move}`];
-    const typed = `${move.text.slice(0, move.caret)}Zed${move.text.slice(move.caret)}`;
+    const typed = independentTypingAt(move.text, move.caret, "Zed", parse as never);
     return move.text === contract.expect && move.caret === contract.expectCaret &&
       JSON.stringify(itemDepths(typed)) === JSON.stringify(contract.typedItems)
       ? [] : [`${contract.id}: ${JSON.stringify({ move, typedItems: itemDepths(typed) })}`];
@@ -353,13 +353,13 @@ row(
     if (typeof move === "string") return [`${contract.id}: ${move}`];
     if (move.text !== contract.expect || move.caret !== contract.expectCaret)
       return [`${contract.id}: ${JSON.stringify(move)}`];
-    const typed = `${move.text.slice(0, move.caret)}Zed${move.text.slice(move.caret)}`;
+    const typed = independentTypingAt(move.text, move.caret, "Zed", parse as never);
     return contract.typedItems == null ||
       JSON.stringify(itemDepths(typed)) === JSON.stringify(contract.typedItems)
       ? [] : [`${contract.id}: typedItems ${JSON.stringify(itemDepths(typed))}`];
   })
 );
-const typedAt = (move: { text: string; caret: number }) => `${move.text.slice(0, move.caret)}Zed${move.text.slice(move.caret)}`;
+const typedAt = (move: { text: string; caret: number }) => independentTypingAt(move.text, move.caret, "Zed", parse as never);
 
 const e3: [string, string, number, string][] = [
   ["heading", "- Alpha # Bravo\n- Charlie", 7, "- Alpha\n-  \\# Bravo\n- Charlie"],
@@ -491,6 +491,480 @@ for (const [id, pattern] of [["G1", /^D-def-/], ["G2", /^Q-(nospace|space)-/], [
   const control = coverage(pattern, dropped);
   row(id, [...missing.map((each) => `missing ${each}`), ...(control.length === 0 ? ["the dropped-family control finds nothing missing"] : [])]);
 }
+
+const intentRows = [
+  ["F1-child", "- A\n  *\n    - ‸C\n      - D", "- A\n\n  *\n    - \n    - ‸C\n      - D", "O3", 3],
+  ["F1-numbered", "1. A\n   1. \n      1. ‸C\n         1. D", "1. A\n\n   1. \n      1. \n      2. ‸C\n         1. D", "O3", 3],
+  ["F1-above-holder", "- Z\n  - \n    1. A\n       1. \n          1. ‸C", "- Z\n  - \n    1. A\n\n       1. \n          1. \n          2. ‸C", "O3", 3],
+  ["F1-inside-holder", "1. A\n   1. \n      1. ‸C\n      2. D\n         1. ", "1. A\n\n   1. \n      1. \n      2. ‸C\n      2. D\n         1. ", "O3", 3],
+  ["F2-numbered-levels", "1. A\n   1.\n      1.\n         1. ‸C", "1. A\n\n   1.\n      1.\n         1. \n         2. ‸C", "O3", 3],
+  ["F2-bullet-levels", "- A\n  *\n    *\n      - ‸C", "- A\n\n  *\n    *\n      - \n      - ‸C", "O3", 3],
+  ["F2-star-quote", "- A\n  *\n    > - ‸C", "- A\n\n  *\n    > - \n    > - ‸C", "O3", 3],
+  ["F2-plus-quote", "+ A\n  +\n    > - ‸C", "+ A\n\n  +\n    > - \n    > - ‸C", "O3", 3],
+  ["F3-empty", "- Alpha\n\n  - ‸\n    - Bravo", "- Alpha\n\n  - \n  - ‸\n    - Bravo", "O3", 1],
+  ["F3-empty-paragraph", "- Alpha\n\n  - ‸\n    - Bravo\n\n    later", "- Alpha\n\n  - \n  - ‸\n    - Bravo\n\n    later", "O3", 1],
+  ["F3-star-run", "* Alpha\n  * \n    * ‸\n      * Bravo", "* Alpha\n\n  * \n    * \n    * ‸\n      * Bravo", "O3", 3],
+  ["F3-plus-run", "+ Alpha\n  + \n    + ‸\n      + Bravo", "+ Alpha\n\n  + \n    + \n    + ‸\n      + Bravo", "O3", 3],
+  ["F3-numbered-run", "1. Alpha\n   1. \n      1. ‸\n         1. Bravo", "1. Alpha\n\n   1. \n      1. \n      2. ‸\n         1. Bravo", "O3", 3],
+  ["F3-mixed-run", "- Alpha\n  *\n    - ‸\n      - Bravo", "- Alpha\n\n  *\n    - \n    - ‸\n      - Bravo", "O3", 3],
+  ["F3-lift-dashes", "- Alpha\n  - - ‸\n      - Bravo", "- Alpha\n\n  -\n  - ‸\n    - Bravo", "O4", 3],
+  ["F3-lift-stars", "* Alpha\n  * * ‸\n      * Bravo", "* Alpha\n\n  *\n  * ‸\n    * Bravo", "O4", 3],
+  ["F3-lift-numbers", "1. Alpha\n   1. 1. ‸\n         1. Bravo", "1. Alpha\n\n   1.\n   1. ‸\n      1. Bravo", "O4", 3],
+  ["F4-quoted", "> - b\n>   1. -‸", "> - b\n>\n>   1.\n>   - ‸", "O5", 3],
+  ["F4-tab", "- A\n\t1. -‸", "- A\n\n\t1.\n    - ‸", "O5", 3],
+  ["F4-numbered", "1. A\n   * \n      2. ‸", "1. A\n\n   * \n   2. ‸", "O5", 3],
+  ["F6-code", "- A\n  - -\n\n        code\n    - ‸C", "- A\n\n  - -\n\n        code\n    - \n    - ‸C", "O3", 3],
+  ["O1-later-paragraph", "- One\n\n  Two‸", "- One\n\n  Two\n- ‸", "O1", 1],
+  ["O2-later-paragraph", "- One\n\n  ‸Two", "- One\n\n- ‸Two", "O2", 1],
+  ["O2-later-numbered", "1. One\n\n   ‸Two", "1. One\n\n2. ‸Two", "O2", 1],
+  ["O3-nonlast-chain", "- Alpha\n  - ‸\n    - Bravo\n  - Tail", "- Alpha\n\n  - \n  - ‸\n    - Bravo\n  - Tail", "O3", 2],
+  ["O6-parent-line", "1. Parent\n   1. Before\n   2. ‸\n   3. Tail", "1. Parent\n   1. Before\n\n   ‸\n\n   3. Tail", "O6", 1],
+  ["O7-list-end", "- Alpha\n- ‸\n- Bravo", "- Alpha\n\n‸\n\n- Bravo", "O7", 1],
+  ["O5-heading-underline", "- Alpha\n  -\n    - ‸", "- Alpha\n\n  -\n  - ‸", "O5", 3],
+] as const;
+for (const family of ["F1", "F2", "F3", "F4", "F6", "O1", "O2", "O3", "O5", "O6", "O7"]) {
+  row(`${family}-intent`, intentRows.filter(([id]) => id.startsWith(`${family}-`)).flatMap(([id, before, after, operation, form]) => {
+    const text = before.replace("‸", "");
+    const caret = before.indexOf("‸");
+    const expected = { caret: after.indexOf("‸"), text: after.replace("‸", "") };
+    const { items, spec } = specAt(text, caret);
+    const move = modelMove(text, items, spec as never);
+    const decision = newlineIntentAt(text, parse as never, items, spec as never);
+    return typeof move !== "string" && move.text === expected.text && move.caret === expected.caret &&
+      decision?.operation === operation && decision.form === form
+      ? [] : [`${id}: ${JSON.stringify({ move, decision, expected })}`];
+  }));
+}
+row("G-intent", intentRows.slice(0, 25).flatMap(([id, before]) => {
+  const text = before.replace("‸", "");
+  const caret = before.indexOf("‸");
+  const covered = (plans: typeof planned) => plans.some((plan) => plan.spec.text === text &&
+    plan.cases.some((each) => each.key === "Enter" && offsetOf(plan.items, each.from) === caret));
+  return covered(planned) && !covered(planned.filter((plan) => plan.spec.text !== text)) ? [] : [id];
+}));
+row("O-paragraph-container", ["- One\n\n  > Two", "- One\n\n  > Later\n  > Two"].flatMap((text) => {
+  const { items, spec } = specAt(text, text.length);
+  return plainNewlineAt(text, parse as never, items, spec as never) === undefined ? [] : [text];
+}));
+row("T-kept-model", [
+  ["- [x]‸\n\n  more", "- [ ] \n- [x] ‸\n\n  more"],
+  ["‸- [ ] \n\n  more", "- [ ] \n- [ ] ‸\n\n  more"],
+  ["- A\n  - [x]‸\n\n    more", "- A\n  - [ ] \n  - [x] ‸\n\n    more"],
+  ["> - [x]‸\n>\n>   more", "> - [ ] \n> - [x] ‸\n>\n>   more"],
+  ["- [x]   ‸\n\n  more", "- [ ] \n- [x]   ‸\n\n  more"],
+].flatMap(([before, after]) => {
+  const text = before.replace("‸", "");
+  const { items, spec } = specAt(text, before.indexOf("‸"));
+  const move = modelMove(text, items, spec as never);
+  if (typeof move === "string") return [`${JSON.stringify(text)}: ${move}`];
+  const keptStart = move.text.lastIndexOf("\n", move.caret - 1) + 1;
+  const typedAbove = independentTypingAt(move.text, keptStart - 1, "Zed", parse as never);
+  const task = read(typedAbove).find(([word]) => word === "Zed");
+  return move.text === after.replace("‸", "") && move.caret === after.indexOf("‸") && task?.[3] === false
+    ? [] : [`${JSON.stringify(text)}: ${JSON.stringify({ move, typedAbove, task })}`];
+}));
+for (const [family, ids, reason] of [
+  ["X1-intent", ["V-bullet", "V-ord3", "V-ord3-sibling", "V-bullet-after-child", "W-lazy-sibling", "W-lazy-sibling-3", "W-lazy-code"], "outside-block-changed"],
+  ["X2-intent", ["P-lift-para-indented"], "outside-block-changed"],
+  ["X3-intent", ["P-lift-para", "B-blank-split-code", "X-heading", "X-code", "Y-heading", "Y-code"], "typed-word-changes-later-block"],
+  ["X4-intent", ["J-begin-in-item", "J-begin-top", "K-code-bullet", "Q-code-same-line"], "empty-item-read-as-words"],
+] as const) {
+  row(family, ids.flatMap((id) => {
+    const contract = contracts.find((each) => each.id === id)!;
+    const { items, spec } = specAt(contract.text, contract.caret!);
+    const refusal = readBackRefusalAt(contract.text, parse as never, items, spec as never);
+    return refusal?.reason === reason && refusal.unit !== "" && refusal.actual !== refusal.expected
+      ? [] : [`${id}: ${JSON.stringify(refusal)}`];
+  }));
+}
+const emptyDamage = "- Alpha\n- \n\n      code";
+const emptyDamageCase = specAt(emptyDamage, emptyDamage.indexOf("\n\n"));
+row("X1-empty-intent", readBackRefusalAt(emptyDamage, parse as never, emptyDamageCase.items, emptyDamageCase.spec as never)?.reason === "outside-block-changed" ? [] : [emptyDamage]);
+
+row("R7-model", contracts.filter(({ key }) => key === "nl").flatMap((contract) => {
+  try {
+    const { text, caret, expect } = contract;
+    const { items, spec } = specAt(text, caret!);
+    const refusal = readBackRefusalAt(text, parse as never, items, spec as never);
+    if (expect === text) {
+      const kind = noOpOf(text, parse as never, items, spec as never, { before: [], after: [], taken: true });
+      return kind === "read-back-refusal" && refusal !== undefined && refusal.unit !== "" && refusal.actual !== refusal.expected
+        ? [] : [`${contract.id}: missing no-change witness ${JSON.stringify({ kind, refusal })}`];
+    }
+    const move = modelMove(text, items, spec as never);
+    if (typeof move === "string") return [`${contract.id}: ${move}`];
+    if (expect.startsWith("kid stays")) {
+      const before = itemDepths(text).find(([word]) => word === "kid")?.[1];
+      const after = itemDepths(move.text).find(([word]) => word === "kid")?.[1];
+      return before !== undefined && after === before ? [] : [`${contract.id}: ${JSON.stringify({ before, after, move })}`];
+    }
+    if (expect.startsWith("no fenced code block")) {
+      return nodesOf(move.text, "code").length === 0 && nodesOf(move.text, "inlineCode").length === 2 &&
+        JSON.stringify(listTextWords(move.text)) === JSON.stringify(["a", "z"])
+        ? [] : [`${contract.id}: ${JSON.stringify(move)}`];
+    }
+    if (expect.startsWith("moves; reads expectItems")) {
+      const lineStart = text.lastIndexOf("\n", caret! - 1) + 1;
+      const expectedCaret = expect.includes("at the end of the text") ? move.text.length : move.text.lastIndexOf("b");
+      return JSON.stringify(itemDepths(move.text)) === JSON.stringify(contract.expectItems) &&
+        move.caret === expectedCaret && move.text.slice(0, lineStart) === text.slice(0, lineStart)
+        ? [] : [`${contract.id}: ${JSON.stringify({ move, items: itemDepths(move.text) })}`];
+    }
+    if (move.text !== expect || (contract.expectCaret != null && move.caret !== contract.expectCaret))
+      return [`${contract.id}: ${JSON.stringify(move)}`];
+    if (contract.typedItems != null) {
+      const typed = independentTypingAt(move.text, move.caret, "Zed", parse as never);
+      if (JSON.stringify(itemDepths(typed)) !== JSON.stringify(contract.typedItems))
+        return [`${contract.id}: typedItems ${JSON.stringify(itemDepths(typed))}`];
+    }
+    return [];
+  } catch (error) {
+    return [`${contract.id}: ${String(error)}`];
+  }
+}));
+row("S-structure-model", ([
+  ["-    a\n    b", 6, "-    a\n- \n  b"],
+  ["- a\n  b\n  - kid", 3, "- a\n- \n  b\n  - kid"],
+  ["-    a\n    b\n\n          code", 6, "-    a\n- \n  b\n\n       code"],
+  ["-    a\n    -", 6, "-    a\n- \n  \\-"],
+  ["-    a\n    2. kid", 6, "-    a\n- \n  2\\. kid"],
+  ["- a\n\n  b", 3, "- a\n- \n  b"],
+  ["- a\n  > b", 3, "- a\n- \n  > b"],
+  ["- a\n\n  > b", 3, "- a\n- \n  > b"],
+] as const).flatMap(([text, caret, expected]) => {
+  const { items, spec } = specAt(text, caret);
+  const structural = plainMoveAt(text, parse as never, items, spec as never);
+  const refusal = readBackRefusalAt(text, parse as never, items, spec as never);
+  return structural === expected && refusal === undefined ? [] : [JSON.stringify({ text, structural, expected, refusal })];
+}));
+row("P-lazy-model", ([
+  ["-    ab\n    - kid", 6, "-    a\n-    b\n    - kid"],
+  ["-    ab\n    > kid", 6, "-    a\n-    b\n    > kid"],
+  ["- a b\n===", 3, "- a\n-  b\n   \\==="],
+] as const).flatMap(([text, caret, expected]) => {
+  const { items, spec } = specAt(text, caret);
+  const move = modelMove(text, items, spec as never);
+  return typeof move !== "string" && move.text === expected ? [] : [JSON.stringify({ text, move, expected })];
+}));
+
+const listMembership = (text: string) => {
+  const groups: number[] = [];
+  let next = 0;
+  const visit = (node: Node) => {
+    if (node.type === "list") {
+      const group = next++;
+      for (const item of node.children ?? []) {
+        groups.push(group);
+        visit(item);
+      }
+    } else for (const child of node.children ?? []) visit(child);
+  };
+  visit(parse(text));
+  return groups;
+};
+const thematicRows = [
+  ["dash-swap", "- - - Bravo\n    - Charlie", "- - * \n    * ‸Bravo\n    * Charlie", false],
+  ["star-swap", "* * * Bravo\n    * Charlie", "* * - \n    - ‸Bravo\n    - Charlie", false],
+  ["dash-adjacent", "- - - Bravo\n    - Charlie\n    * Delta", "- - \n    - \n    - ‸Bravo\n    - Charlie\n    * Delta", true],
+  ["star-adjacent", "* * * Bravo\n    * Charlie\n    - Delta", "* * \n    * \n    * ‸Bravo\n    * Charlie\n    - Delta", true],
+] as const;
+row("B-list-model", thematicRows.flatMap(([id, text, marked, adjacent]) => {
+  try {
+    const { items, spec } = specAt(text, 6);
+    const move = modelMove(text, items, spec as never);
+    if (typeof move === "string") return [`${id}: ${move}`];
+    const decision = newlineIntentAt(text, parse as never, items, spec as never);
+    const expected = { caret: marked.indexOf("‸"), text: marked.replace("‸", "") };
+    const typed = independentTypingAt(move.text, move.caret, "Zed", parse as never);
+    const units = [["", null, 1], ["", "", 2], ["", "", 3], ["Bravo", "", 3], ["Charlie", "", 3], ...(adjacent ? [["Delta", "", 3]] : [])];
+    const typedUnits = [["", null, 1], ["", "", 2], ["", "", 3], ["ZedBravo", "", 3], ["Charlie", "", 3], ...(adjacent ? [["Delta", "", 3]] : [])];
+    const groups = adjacent ? [0, 1, 2, 2, 2, 3] : [0, 1, 2, 2, 2];
+    const actual = [move.text, move.caret, decision, read(move.text).map(([word, parent, depth]) => [word, parent, depth]), listMembership(move.text),
+      read(typed).map(([word, parent, depth]) => [word, parent, depth]), listMembership(typed)];
+    return JSON.stringify(actual) === JSON.stringify([expected.text, expected.caret, { form: 1, operation: "O3" }, units, groups, typedUnits, groups])
+      ? [] : [`${id}: ${JSON.stringify(actual)}`];
+  } catch (error) {
+    return [`${id}: ${String(error)}`];
+  }
+}));
+row("B-list-rejection", ([
+  ["- - - Bravo\n    - Charlie\n    * Delta", "- - * \n    * Bravo\n    - Charlie\n    * Delta"],
+  ["- - - Bravo\n    - Charlie\n    * Delta", "- - * \n    * Bravo\n    * Charlie\n    * Delta"],
+  ["* * * Bravo\n    * Charlie\n    - Delta", "* * - \n    - Bravo\n    * Charlie\n    - Delta"],
+  ["* * * Bravo\n    * Charlie\n    - Delta", "* * - \n    - Bravo\n    - Charlie\n    - Delta"],
+] as const).flatMap(([text, candidate]) => {
+  try {
+    const { items, spec } = specAt(text, 6);
+    const failure = newlineFormRefusalAt(text, parse as never, items, spec as never, {
+      caret: 13, left: { lifted: false, line: 0, marker: 4 }, madeLine: 0, madeMarker: 4,
+      markerLine: 0, oldLine: 1, oldMarker: 4, sources: [0, 0, 1, 2], text: candidate,
+    });
+    return failure?.reason === "moved-item-not-preserved" && failure.actual !== failure.expected &&
+      failure.actual?.startsWith('["list",') && failure.expected?.startsWith('["list",')
+      ? [] : [JSON.stringify({ text, candidate, failure })];
+  } catch (error) {
+    return [`${JSON.stringify(candidate)}: ${String(error)}`];
+  }
+}));
+row("B-recursive-model", ([
+  ["- - - - Bravo\n      - Charlie\n      * Delta", "- - \n    - \n      - \n      - ‸Bravo\n      - Charlie\n      * Delta"],
+  ["* * * * Bravo\n      * Charlie\n      - Delta", "* * \n    * \n      * \n      * ‸Bravo\n      * Charlie\n      - Delta"],
+] as const).flatMap(([text, marked]) => {
+  try {
+    const { items, spec } = specAt(text, 8);
+    const move = modelMove(text, items, spec as never);
+    if (typeof move === "string") return [`${JSON.stringify(text)}: ${move}`];
+    const decision = newlineIntentAt(text, parse as never, items, spec as never);
+    const typed = independentTypingAt(move.text, move.caret, "Zed", parse as never);
+    const groups = [0, 1, 2, 3, 3, 3, 4];
+    const units = [["", null, 1], ["", "", 2], ["", "", 3], ["", "", 4], ["Bravo", "", 4], ["Charlie", "", 4], ["Delta", "", 4]];
+    const typedUnits = [["", null, 1], ["", "", 2], ["", "", 3], ["", "", 4], ["ZedBravo", "", 4], ["Charlie", "", 4], ["Delta", "", 4]];
+    const actual = [move.text, move.caret, decision, move.text.endsWith(text.slice(text.indexOf("\n"))),
+      read(move.text).map(([word, parent, depth]) => [word, parent, depth]), listMembership(move.text),
+      read(typed).map(([word, parent, depth]) => [word, parent, depth]), listMembership(typed)];
+    return JSON.stringify(actual) === JSON.stringify([
+      marked.replace("‸", ""), 29, { form: 1, operation: "O3" }, true, units, groups, typedUnits, groups,
+    ]) ? [] : [JSON.stringify({ text, actual })];
+  } catch (error) {
+    return [`${JSON.stringify(text)}: ${String(error)}`];
+  }
+}));
+row("B-recursive-rejection", ([
+  ["- - - - Bravo\n      - Charlie\n      * Delta", "- - - \n      - \n      - Bravo\n      - Charlie\n      * Delta"],
+  ["* * * * Bravo\n      * Charlie\n      - Delta", "* * * \n      * \n      * Bravo\n      * Charlie\n      - Delta"],
+] as const).flatMap(([text, candidate]) => {
+  try {
+    const { items, spec } = specAt(text, 8);
+    const failure = newlineFormRefusalAt(text, parse as never, items, spec as never, {
+      caret: 24, left: { lifted: false, line: 1, marker: 6 }, madeLine: 1, madeMarker: 6,
+      markerLine: 1, oldLine: 2, oldMarker: 6, sources: [0, 0, 0, 1, 2], text: candidate,
+    });
+    return failure?.reason === "moved-item-not-preserved" && failure.actual !== failure.expected
+      ? [] : [JSON.stringify({ text, candidate, failure })];
+  } catch (error) {
+    return [`${JSON.stringify(candidate)}: ${String(error)}`];
+  }
+}));
+row("G-thematic", thematicMarkerTexts().flatMap(({ id, text, exactCarets }) => {
+  const caret = exactCarets?.[0];
+  if (caret === undefined) return [`missing exact caret: ${id}`];
+  const plan = planned.find(({ spec }) => spec.id === id);
+  if (plan === undefined) return [`missing ${id}`];
+  const missingText = pieceFamilyErrors(planned.filter(({ spec }) => spec.id !== id));
+  const missingCaret = pieceFamilyErrors(planned.map((each) => each !== plan ? each : {
+    ...each, cases: each.cases.filter((spec) => !(spec.key === "Enter" && offsetOf(each.items, spec.from) === caret)),
+  }));
+  return plan.spec.text === text && plan.cases.some((spec) => spec.key === "Enter" && offsetOf(plan.items, spec.from) === caret) &&
+    missingText.includes(`piece-family cell has 0 texts: ${id}`) &&
+    missingCaret.includes(`newline-intent text ${id} has no Enter at ${caret}`) ? [] : [id];
+}));
+row("D2-absorption-model", ([
+  ["- A\n  *\n    - C\n      - D", "- \n- ‸A\n  *\n    - C\n      - D", "A\n*"],
+  ["* Alpha\n  * \n    * \n      * Bravo", "* \n* ‸Alpha\n  * \n    * \n      * Bravo", "Alpha\n*\n*\n* Bravo"],
+] as const).flatMap(([text, marked, paragraph]) => {
+  try {
+    const { items, spec } = specAt(text, 0);
+    const move = modelMove(text, items, spec as never);
+    if (typeof move === "string") return [`${JSON.stringify(text)}: ${move}`];
+    const decision = newlineIntentAt(text, parse as never, items, spec as never);
+    const absorbed = [text, move.text].map((each) => nodesOf(each, "paragraph").map(words).find((value) => value.startsWith(paragraph.split("\n")[0])));
+    const actual = [move.text, move.caret, decision, absorbed];
+    return JSON.stringify(actual) === JSON.stringify([marked.replace("‸", ""), marked.indexOf("‸"), { form: 1, operation: "O3" }, [paragraph, paragraph]])
+      ? [] : [JSON.stringify({ text, actual })];
+  } catch (error) {
+    return [`${JSON.stringify(text)}: ${String(error)}`];
+  }
+}));
+row("D2-holder-model", ([
+  ["- Alpha\n  - \n    - Bravo", 19, "- Alpha\n\n  - \n    - \n    - ‸Bravo", "O3"],
+  ["- Alpha\n  - \n    - Bravo", 24, "- Alpha\n\n  - \n    - Bravo\n    - ‸", "O1"],
+] as const).flatMap(([text, caret, marked, operation]) => {
+  try {
+    const { items, spec } = specAt(text, caret);
+    const move = modelMove(text, items, spec as never);
+    if (typeof move === "string") return [`${JSON.stringify(text)} at ${caret}: ${move}`];
+    const decision = newlineIntentAt(text, parse as never, items, spec as never);
+    const actual = [move.text, move.caret, decision];
+    return JSON.stringify(actual) === JSON.stringify([marked.replace("‸", ""), marked.indexOf("‸"), { form: 3, operation }])
+      ? [] : [JSON.stringify({ text, caret, actual })];
+  } catch (error) {
+    return [`${JSON.stringify(text)} at ${caret}: ${String(error)}`];
+  }
+}));
+row("D2-absorption-rejection", ([
+  ["control", "- A\n  *\n    - C", 0, "- \n- A\n  *\n    - C", [0, 0, 1, 2], 0, 5, false, null],
+  ["new-absorption", "- A\n\n  *\n    - C", 0, "- \n- A\n  *\n    - C", [0, 0, 2, 3], 0, 5, true, "0:item:0"],
+  ["line-end-insertion", "- A\n  *\n    - C", 0, "- \n- A\n  * \n    - C", [0, 0, 1, 2], 0, 5, true, "0:item:0"],
+  ["eof-line-ending", "* Alpha\n  * \n    * \n      * Bravo", 0, "* \n* Alpha\n  * \n    * \n      * Bravo\n", [0, 0, 1, 2, 3, undefined], 0, 5, true, "0:item:0"],
+  ["footprint", "- A\n  *\n    - C", 0, "- \n- A\n  *\n      - C", [0, 0, 1, 2], 0, 5, true, "0:item:0"],
+  ["prefix-words", "- A\n  *\n    - C", 0, "- \n- Z\n  *\n    - C", [0, 0, 1, 2], 0, 5, true, null],
+  ["intended-holder", "- A\n  *\n    - C", 0, "- \n- A\n*\n    - C", [0, 0, 1, 2], 0, 5, true, null],
+  ["task-state", "- A\n  *\n    - C", 0, "- \n- [x] A\n  *\n    - C", [0, 0, 1, 2], 0, 9, true, null],
+  ["quote-owner", "- A\n  *\n    - C", 0, "> - \n> - A\n>   *\n>     - C", [0, 0, 1, 2], 2, 9, true, null],
+] as const).flatMap(([id, text, caret, candidate, sources, marker, after, fails, expectedUnit]) => {
+  try {
+    const { items, spec } = specAt(text, caret);
+    const failure = newlineFormRefusalAt(text, parse as never, items, spec as never, {
+      caret: after, left: { lifted: false, line: 0, marker }, madeLine: 0, madeMarker: marker,
+      markerLine: 0, oldLine: 1, oldMarker: marker, sources: [...sources], text: candidate,
+    });
+    const rejected = failure?.reason === "moved-item-not-preserved" && failure.unit !== "" && failure.actual !== failure.expected &&
+      (expectedUnit === null || failure.unit === expectedUnit);
+    return (fails ? rejected : failure === undefined) ? [] : [`${id}: ${JSON.stringify(failure)}`];
+  } catch (error) {
+    return [`${id}: ${String(error)}`];
+  }
+}));
+
+row("D2-setext-model", [0, 1].flatMap((caret) => {
+  const text = "- Alpha\n  *\n    - \n      - Bravo";
+  const expected = "- \n- Alpha\n  *\n    - \n      - Bravo";
+  try {
+    const { items, spec } = specAt(text, caret);
+    const move = modelMove(text, items, spec as never);
+    if (typeof move === "string") return [`${caret}: ${move}`];
+    const decision = newlineIntentAt(text, parse as never, items, spec as never);
+    const typed = independentTypingAt(move.text, move.caret, "Zed", parse as never);
+    const readings = [text, move.text, typed].map((each) => [
+      nodesOf(each, "heading").map((node) => [node.depth, words(node)]),
+      nodesOf(each, "code").map((node) => node.value),
+    ]);
+    const actual = [move.text, move.caret, decision, readings];
+    return JSON.stringify(actual) === JSON.stringify([
+      expected, 5, { form: 1, operation: "O3" },
+      [[[[2, "Alpha\n*"]], ["- Bravo"]], [[[2, "Alpha\n*"]], ["- Bravo"]], [[[2, "ZedAlpha\n*"]], ["- Bravo"]]],
+    ]) ? [] : [`${caret}: ${JSON.stringify(actual)}`];
+  } catch (error) {
+    return [`${caret}: ${String(error)}`];
+  }
+}));
+row("D2-setext-moved", (() => {
+  const text = "- Grove\n  *\n    - \n      - Leaf";
+  const plain = "- Gr\n- ove\n  *\n    - \n      - Leaf";
+  try {
+    const { items, spec } = specAt(text, 4);
+    const move = modelMove(text, items, spec as never);
+    if (typeof move === "string") return [move];
+    const decision = newlineIntentAt(text, parse as never, items, spec as never);
+    const failure = newlineFormRefusalAt(text, parse as never, items, spec as never, {
+      caret: 7, left: undefined, madeLine: 1, madeMarker: 0, markerLine: 1,
+      oldLine: 0, oldMarker: 0, sources: [0, 0, 1, 2, 3], text: plain,
+    });
+    const reading = [
+      nodesOf(plain, "heading").map((node) => [node.depth, words(node)]),
+      nodesOf(plain, "code").map((node) => node.value),
+    ];
+    return move.text === plain && move.caret === 7 &&
+      decision?.form === 1 && decision.operation === "O2" &&
+      JSON.stringify(reading) === JSON.stringify([[[2, "ove\n*"]], ["- Leaf"]]) &&
+      failure === undefined
+      ? [] : [JSON.stringify({ move, decision, reading, failure })];
+  } catch (error) {
+    return [String(error)];
+  }
+})());
+row("D2-direct-moved-model", ([
+  ["- AB\n  *\n    - C", 3, "- A\n- ‸B\n  *\n    - C"],
+  ["- Grove\n  *\n    - Leaf", 4, "- Gr\n- ‸ove\n  *\n    - Leaf"],
+  ["- Alpha\n  - Child\n    *\n      - \n        - X", 4, "- Al\n- ‸pha\n  - Child\n    *\n      - \n        - X"],
+  ["- Alpha\n  *\n    - C", 4, "- Al\n- ‸pha\n  *\n    - C"],
+  ["- Alpha\n  *\n    - \n      - Bravo", 4, "- Al\n- ‸pha\n  *\n    - \n      - Bravo"],
+] as const).flatMap(([text, caret, marked]) => {
+  try {
+    const { items, spec } = specAt(text, caret);
+    const move = modelMove(text, items, spec as never);
+    if (typeof move === "string") return [`${JSON.stringify(text)}: ${move}`];
+    const decision = newlineIntentAt(text, parse as never, items, spec as never);
+    const typed = independentTypingAt(move.text, move.caret, "Zed", parse as never);
+    return move.text === marked.replace("‸", "") && move.caret === marked.indexOf("‸") &&
+      decision?.operation === "O2" && decision.form === 1 && typed === marked.replace("‸", "Zed")
+      ? [] : [JSON.stringify({ text, caret, move, decision, typed })];
+  } catch (error) {
+    return [`${JSON.stringify(text)}: ${String(error)}`];
+  }
+}));
+row("D2-required-roots", ([
+  ["unrelated-owner", "- Alpha\n  -\n    - ", 18, {
+    caret: 16, left: { lifted: true, line: 2, marker: 2 }, madeLine: undefined, madeMarker: 0,
+    markerLine: 2, oldLine: 2, oldMarker: 2, sources: [0, 1, 2], text: "- Alpha\n  -\n  - ",
+  }, "1:item:0", null],
+  ["wrong-holder-nonempty", "- Alpha\n  - \n    - Bravo", 24, {
+    caret: 31, left: undefined, madeLine: 3, madeMarker: 4,
+    markerLine: 3, oldLine: 2, oldMarker: 4, sources: [0, 1, 2, 2], text: "- Alpha\n  - \n    - Bravo\n    - ",
+  }, "2:item:0", "Bravo"],
+  ["moved-marker-bytes", "- Grove\n  *\n    - Leaf", 4, {
+    caret: 7, left: undefined, madeLine: 1, madeMarker: 0,
+    markerLine: 1, oldLine: 0, oldMarker: 0, sources: [0, 0, 1, 2], text: "- Gr\n- ove\n  * \n    - Leaf",
+  }, "@new", "ove"],
+  ["new-moved-absorption", "- Grove\n\n  *\n    - Leaf", 4, {
+    caret: 7, left: undefined, madeLine: 1, madeMarker: 0,
+    markerLine: 1, oldLine: 0, oldMarker: 0, sources: [0, 0, 2, 3], text: "- Gr\n- ove\n  *\n    - Leaf",
+  }, "@new", "ove"],
+] as const).flatMap(([id, text, caret, candidate, unit, actualWord]) => {
+  try {
+    const { items, spec } = specAt(text, caret);
+    const failure = newlineFormRefusalAt(text, parse as never, items, spec as never, candidate);
+    return failure?.reason === "moved-item-not-preserved" && failure.unit === unit && failure.actual !== failure.expected &&
+      (actualWord === null ? failure.actual === null : failure.actual?.includes(actualWord))
+      ? [] : [`${id}: ${JSON.stringify(failure)}`];
+  } catch (error) {
+    return [`${id}: ${String(error)}`];
+  }
+}));
+row("D2-setext-rejection", ([
+  ["control", "- Alpha\n  *\n    - \n      - Bravo", "- \n- Alpha\n  *\n    - \n      - Bravo", [0, 0, 1, 2, 3], false, null],
+  ["underline-space", "- Alpha\n  *\n    - \n      - Bravo", "- \n- Alpha\n  *\n    -  \n      - Bravo", [0, 0, 1, 2, 3], true, "0:item:0"],
+  ["underline-eof-newline", "- Alpha\n  *\n    - ", "- \n- Alpha\n  *\n    - \n", [0, 0, 1, 2, undefined], true, "0:item:0"],
+  ["footprint-extended", "- Alpha\n  *\n    - \n      - Bravo", "- \n- Alpha\n  *\n    more\n    - \n      - Bravo", [0, 0, 1, undefined, 2, 3], true, null],
+  ["paragraph-to-heading", "- Alpha\n  *\n      - \n        - Bravo", "- \n- Alpha\n  *\n    - \n      - Bravo", [0, 0, 1, 2, 3], true, "0:item:0"],
+  ["heading-to-paragraph", "- Alpha\n  *\n    - \n      - Bravo", "- \n- Alpha\n  *\n      - \n        - Bravo", [0, 0, 1, 2, 3], true, "0:item:0"],
+] as const).flatMap(([id, text, candidate, sources, fails, expectedUnit]) => {
+  try {
+    const { items, spec } = specAt(text, 0);
+    const failure = newlineFormRefusalAt(text, parse as never, items, spec as never, {
+      caret: 5, left: { lifted: false, line: 0, marker: 0 }, madeLine: 0, madeMarker: 0,
+      markerLine: 0, oldLine: 1, oldMarker: 0, sources: [...sources], text: candidate,
+    });
+    const rejected = failure?.reason === "moved-item-not-preserved" && failure.actual !== failure.expected &&
+      (expectedUnit === null || failure.unit === expectedUnit);
+    return (fails ? rejected : failure === undefined) ? [] : [`${id}: ${JSON.stringify(failure)}`];
+  } catch (error) {
+    return [`${id}: ${String(error)}`];
+  }
+}));
+
+row("D2-original-spec-model", ([
+  ["mixed/dimensions/newline-intent/f1-above-holder", 0, [["line-end", 3]],
+    "- Z\n- ‸\n  - \n    1. A\n       1. \n          1. C", "O1", 1],
+  ["mixed/dimensions/newline-intent/f1-above-holder", 0, [["cont-1-start", 6], ["cont-1-end", 8]],
+    "- Z\n- ‸\n  1. A\n     1. \n        1. C", "O4", 1],
+  ["mixed/dimensions/newline-intent/f1-above-holder", 1, [["cont-1-start", 25], ["cont-1-end", 28]],
+    "- Z\n\n  - \n    1. A\n    1. ‸\n       1. C", "O4", 3],
+  ["numbered/dimensions/newline-intent/f1-inside-holder", 0, [["line-end", 4]],
+    "1. A\n2. ‸\n   1. \n      1. C\n      2. D\n         1. ", "O1", 1],
+  ["numbered/dimensions/newline-intent/f1-inside-holder", 0, [["cont-1-start", 8], ["cont-1-end", 11]],
+    "1. A\n1. ‸\n   1. C\n   2. D\n      1. ", "O4", 1],
+  ["numbered/dimensions/newline-intent/f1-inside-holder", 2, [["cont-1-start", 43], ["cont-1-end", 46]],
+    "1. A\n\n   1. \n      1. C\n      2. D\n      1. ‸", "O5", 3],
+] as const).flatMap(([id, item, places, marked, operation, form]) => {
+  const plan = planned.find(({ spec }) => spec.id === id);
+  if (plan === undefined) return [`missing ${id}`];
+  return places.flatMap(([name, caret]) => {
+    const spec = plan.cases.find((each) => each.key === "Enter" && each.from.item === item && each.from.name === name);
+    if (spec === undefined) return [`${id}: missing item ${item} ${name}`];
+    try {
+      const move = modelMove(plan.spec.text, plan.items, spec as never);
+      const decision = newlineIntentAt(plan.spec.text, parse as never, plan.items, spec);
+      return offsetOf(plan.items, spec.from) === caret &&
+        spec.scope === (name.endsWith("-start") ? "mid-line" : "caret") &&
+        typeof move !== "string" && move.text === marked.replace("‸", "") && move.caret === marked.indexOf("‸") &&
+        decision?.operation === operation && decision.form === form
+        ? [] : [`${id} item ${item} ${name}: ${JSON.stringify({ spec, move, decision })}`];
+    } catch (error) {
+      return [`${id} item ${item} ${name}: ${String(error)}`];
+    }
+  });
+}));
 
 console.log(`PREFLIGHT ${failures.length === 0 ? "hold" : `fail ${JSON.stringify(failures)}`}`);
 process.exit(failures.length === 0 ? 0 : 1);

@@ -66,7 +66,7 @@ Each step must exit 0; the first that does not ends the run.
 
 1. `install-head`, `contracts`: `bun install --frozen-lockfile`; `bun run build:contracts` in `packages/dispatch`.
 2. `lint`, `harness-metadata` (`e2e/__tests__/zero-wait-probes.test.ts` and `row-map.test.ts`), `typecheck`. Before typecheck, copy the tools' `container-boundaries.e2e.ts` into the checkout, so Dispatch's normal project build checks the added browser rows with their referenced programs.
-3. `helper-<file>`: `bun run test:web` on each of the 18 helper files under `web/src/features/conversation/`, one file a step, `textarea-list-newline-kept-task.test.ts` and the deterministic parser-count test `textarea-list-source-reading.test.ts` among them.
+3. `helper-<file>`: `bun run test:web` on each of the 19 helper files under `web/src/features/conversation/`, one file a step, `textarea-list-newline-kept-task.test.ts`, the central contract's `textarea-list-newline-intent.test.ts` and the deterministic parser-count test `textarea-list-source-reading.test.ts` among them.
 4. `agent-view-<file>`: the same on the five agent-view files.
 5. `merged-composer-<stem>`: the same on the three composer files `conversation/MentionComposer.test.tsx`, `issue-page/IssueComposer.test.tsx` and `issue-page/threads/MessageBox.test.tsx`, one file a step.
 6. `rows-driver-tests`: `scripts/e2e/lib/dispatch-browser-rows-job.test.ts` and `start-settings.test.ts`.
@@ -80,7 +80,7 @@ Each step must exit 0; the first that does not ends the run.
 Steps 1 to 4 end the run at the first failure; steps 5 and 6 run every row.
 
 1. `install-head`, `contracts`.
-2. Sixteen control clients, each `bun run build:web` with helper changes that are restored afterward, the build moved to `web/dist-<name>`:
+2. Eighteen control clients, each `bun run build:web` with helper changes that are restored afterward, the build moved to `web/dist-<name>`:
    - `nopaste`: without the two lines `"insertFromPaste",` and `"insertFromPasteAsQuotation",`;
    - `nodrop`: without the line that keeps a drop's data (`dropping = { data, value: field.value }`);
    - `blank`: replaced by `textarea-list-tab.ts` of `50d32843f4c13983c0836f815f4b9cf5de7b706f`;
@@ -96,9 +96,14 @@ Steps 1 to 4 end the run at the first failure; steps 5 and 6 run every row.
    - `pre-reader-operation`: all non-test `textarea-list-*.ts` helper modules from `85c61a7c9833495eb41e67d04e479c1321df1c30`, before the newline key read the whole candidate for an empty marker after a definition and kept the space after each quote.
    - `pre-raw-baseline`: all non-test `textarea-list-*.ts` helper modules from `e8f39140b364326075a801a3c4406358cf9fbea8`, whose newline check compares the raw reader's depth with the box reader's depth under a chain-held item.
    - `pre-chain-lift`: all non-test `textarea-list-*.ts` helper modules from `3b38c0733bad81450ac7569ea781d99db5e4c17a`, whose newline key refuses the empty chain-held ancestor instead of lifting it with its descendants.
-   - `overbroad-indented-code`: the tested helper with an empty marker refused wherever its line opens right after code, before Dispatch's readers are asked, even where they read the empty item as an item.
+   - `pre-intent-contract`: all non-test `textarea-list-*.ts` helper modules from `f3a772b6c0cd2e134b48e6dfd58373627e10c05b`, whose split, lift and later-paragraph paths fail the intent rows.
+   - `overbroad-indented-code`: all non-test `textarea-list-*.ts` helper modules from `807dc7b5de8a8a2c993a08cbf612975b9200be82`, with its indented-code read-back replaced by a refusal of every emptied first marker after parser-identified indented code, so Dispatch's reading is never asked.
+   - `prior-absorption`: the checkout's current helper modules, with only the validated prior-absorption acceptance disabled.
 
-   Each passage must be in the file exactly once; each control commit is fetched by its SHA (`fetch-control-<name>`).
+   Full-helper controls enumerate the helper filenames at their pinned commit, remove current-only modules for the build, and restore both original bytes and original absence afterward, including when staging or building fails.
+   Historical-only modules do not remain in the current client, and a missing historical dependency never falls back to a current implementation.
+   Each replacement passage must occur exactly once in its selected source: the pinned newline module for `overbroad-indented-code`, and the current intent checker for `prior-absorption`.
+   Each historical control commit is fetched by its SHA (`fetch-control-<name>`).
    Then `helper-restored` (`git diff --exit-code` of every helper module), `web-build` and `harness-server` (the dispatch-e2e server).
 3. `initdb`, `pg-start`: a PostgreSQL of the run's own at `127.0.0.1:5433`, its data and socket under `$RUNNER_TEMP/pg`, with `pg_textsearch` preloaded, from `/usr/lib/postgresql/18/bin`.
 4. The files of `browser-probes/` copied into `packages/dispatch/e2e/` (the run stops where one would replace a file of the checkout): `tester-r17-probe.e2e.ts`, last round's probes; `tester-kept-task-red.e2e.ts`, the tester's five kept-task cases, as they were written; `marker-padding.e2e.ts`, which drives Enter and Tab on marker lines whose padding or block indent holds tabs; `new-item-marker.e2e.ts`, which checks later blocks after padded markers and outer-quote padding; and `container-boundaries.e2e.ts`, which checks nested markers, literal quote tabs, Enter before a tab-padded empty sublist, and plain moves without added blank lines. Its Tab rows move an empty item before a fence, a quote, indented code, a heading, HTML, a table, a thematic break or a list from 2. Its Shift+Tab rows cover the five lift shapes and preserve tab bytes on nonempty adopted lines whose columns do not change, with and without an outer quote. Empty moved marker lines instead get one space, with empty nested descendants included; an unmoved tab ending at the content column keeps its bytes and its child when words follow. The HTML rows check the block's exact value and item owner after typing at a marker moved by Tab or Shift+Tab. The newline rows check outside-block refusals at the end of words and at a line end inside a continued paragraph, and their inside-block and no-later-block move controls.
@@ -165,6 +170,13 @@ Steps 1 to 4 end the run at the first failure; steps 5 and 6 run every row.
    `observe-alternating-key-response-3b38c073` selects only the two `outline key response on alternating chains, baseline observation: 40 copies, <key>` titles with `dist-pre-chain-lift` (`3b38c0733bad81450ac7569ea781d99db5e4c17a`), `expect` 0 and both titles frozen: the alternating rows' warm-up, fresh input, measurement and assertions, but no latency limit.
    One browser Job therefore records, on the same runner, the six topic readings of each of those two old clients, the two alternating readings of `3b38c073`, and the current client's six topic and two alternating readings, with a latency limit only on the current client's four readings at 40.
    Row labels and client bindings identify each log's head; no environment flag can disable the current client's 200 ms assertions.
+   The 27 `control-intent-*` rows use `dist-pre-intent-contract` and each select one exact title with an end-anchored grep.
+   Each must fail on an assertion, not a timeout or setup error.
+   The corresponding positive rows compare exact text and caret, focus, trusted keys, nested raw block ownership and values, typed `Zed`, and native Undo.
+   Two further boundary rows keep quoted and nested-item paragraphs separate from the outer item's split.
+   Four adjacent-list rows cover both bullet directions and three- and four-marker prefixes, keeping the existing lists separate, their later bytes unchanged and the returned caret before the split words.
+   Three absorbed-child rows split at the start of star, numbered and mixed-marker items whose unchanged descendant lines were already part of Dispatch's paragraph or setext heading; they keep that exact reading and descendant bytes, type at the returned caret and restore the original selection with native Undo.
+   The container group freezes 195 non-timing titles; its six topic timings, two alternating timings and eight old-client observations keep their existing identities and thresholds.
 
 Each row (`row-<label>`) is one spec file, with the grep after `::` in its entry, run by `bunx playwright test --workers=1 --retries=0 --reporter=line,json` on a database of its own.
 `row_verdict` of `scripts/e2e/lib/dispatch-browser-rows-job.py` in the tools checkout checks the exit and line report.
@@ -180,10 +192,10 @@ The run prints one `ROW <label> exit=… expect=… held=…` line per row and `
 Each step must answer as stated; the first that does not ends the run.
 
 1. `install-head`, `contracts`.
-2. `preflight`: `zz-compare/preflight.ts /work/src zz-compare/reviewer-contracts-v43.json` in `packages/proof-editor`, the bounded controls and all 240 reviewer contracts, their actual typed-item readings and independent model/coverage controls; exit 0.
+2. `preflight`: `zz-compare/preflight.ts /work/src zz-compare/reviewer-contracts-v44.json` in `packages/proof-editor`, the bounded controls and all 240 reviewer contracts, their actual typed-item readings and independent model/coverage controls; exit 0.
 3. `fetch-reader-sequential`, `fetch-reader-current`: exact source bytes at e8f39140 and 3b38c073. `reader-equivalence-control` runs `reader-equivalence.ts --control raw` on one real chain witness and must exit 1 with different expected/actual readings, not a setup error.
-4. `reader-equivalence`: all 51,864 audit entries, every generated text, eight known counterexamples and 60 supplemental outlines; exit 0. Agreeing pinned readers are both required; explicit editor evidence selects a reader only where the references disagree. Quality-review uses 3b38c073; seed-7 and quoted cascades K1–6 use e8f39140. Unresolved disagreement exits 2. Whole-text counts cover 30 families at 10/20/40, including both rejected prefixes, the quoted lazy tail, and intervening bullet or numbered marker-only lines between dependent chains. Choices, exceptions and growing work are recorded distinctly in `compare/reader-equivalence.json`.
-5. `reader-steps`: `zz-compare/reader-steps.ts /work/src /work/out/compare/reader-steps.json`, the five reader steps over every generated Enter case, each step-5 case named; exit 0.
+4. `reader-equivalence`: all 51,864 audit entries, every generated text, eight known counterexamples and 64 supplemental outlines; exit 0. Agreeing pinned readers are both required; explicit editor evidence selects a reader only where the references disagree. Quality-review uses 3b38c073; seed-7 and quoted cascades K1–6 use e8f39140. Unresolved disagreement exits 2. Whole-text counts cover 32 families at 10/20/40, including rejected prefixes, the quoted lazy tail, and intervening bullet or numbered marker-only lines both directly and through quotes inside dependent chains. Choices, exceptions and growing work are recorded distinctly in `compare/reader-equivalence.json`.
+5. `reader-steps`: `zz-compare/reader-steps.ts /work/src /work/out/compare/reader-steps.json`, every generated Enter at its exact offset. It counts the actual form 1–4, named refusal X1–X4 or browser-owned Enter from copied-helper instrumentation, and compares every copied output, text and caret with the real exported key. Any unlisted result, exception, coverage error or shadow mismatch fails; exit 0 requires the full set. `--texts <regexp>` is bounded feedback only and exits 3 on a clean partial run, never full qualification.
 6. `fixtures`: `bun $RUNNER_TEMP/tools/zz-compare/fixtures.ts /work/src` in `packages/proof-editor`, the tool's fixtures and classifier controls; exit 0.
 7. For each negative control below: `checkout-<stem>` (the control commit), `install-<stem>`, `<stem>-expected-failure` (`run-job.sh` on the control's texts with `SHARDS=1`, which must exit 1; its observed exit goes to `compare/<name>/run-job-exit`), and `<stem>-proof` (`lib/compare_proofs.py <name>`, which must find that exit, a failing gate and the failures the control is for).
 8. `compare`: `run-job.sh /work/src` with `SHARDS=<shards>`. Over the whole generated set it must exit 0 (`GATE: PASS`). With `--texts`, over those texts alone, it must exit 3 (`GATE: PARTIAL` with no failing case among them).

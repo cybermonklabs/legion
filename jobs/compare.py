@@ -10,7 +10,7 @@ the first step that does not answer as it must ends the run:
    negative control, which must exit 1 with a real reading difference;
 4. reader equivalence on the audit and generated texts, the known/current-reference cases and
    supplemental outlines, with positive non-growing whole-text read counts, which must exit 0;
-5. the count of plan v159's reader steps over every generated Enter case;
+5. the actual form/refusal census over every generated Enter, with copied-key output equality;
 6. the tool's fixtures and classifier controls (zz-compare/fixtures.ts), which must exit 0;
 7. each negative control: a checkout of the control commit, its install, the tool's run on the
    control's texts with SHARDS=1, which must exit 1 (its observed exit is kept in run-job-exit
@@ -59,7 +59,7 @@ def body(job):
     results.mkdir(parents=True, exist_ok=True)
     job.run('install-head', ['bun', 'install', '--frozen-lockfile'], src)
     job.run('contracts', ['bun', 'run', 'build:contracts'], src / 'packages/dispatch')
-    job.run('preflight', ['bun', TOOL / 'preflight.ts', src, TOOL / 'reviewer-contracts-v43.json'], src / 'packages/proof-editor')
+    job.run('preflight', ['bun', TOOL / 'preflight.ts', src, TOOL / 'reviewer-contracts-v44.json'], src / 'packages/proof-editor')
     references = jobs.WORK / 'tmp/reader-references'
     references.mkdir(parents=True, exist_ok=True)
     for name, commit in [

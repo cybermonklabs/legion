@@ -5,7 +5,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { type CaseSpec, editorPlace, type ItemPlaces, type Key, PLACEHOLDER, type Place, r7Offset } from "./cases.ts";
-import { type Block, type GfmItem, HARD_BREAK, htmlBlockValue, HTML_PARAGRAPH, type Leaf, serializeLeaves, tableWords, withBodyRow } from "./items.ts";
+import { type Block, type GfmItem, HARD_BREAK, htmlBlockValue, HTML_PARAGRAPH, inlineOffset, type Leaf, serializeLeaves, tableWords, withBodyRow } from "./items.ts";
 import type { TypingHelper, TypingPath } from "./typing.ts";
 
 // ProseMirror, as far as this tool reads and drives it.
@@ -201,6 +201,7 @@ export interface EditorItem {
    *  with another block; and that content's size. */
   readonly paragraphStart: number | undefined;
   readonly paragraphSize: number;
+  readonly ownParagraphs: readonly { readonly block: number; readonly start: number }[];
   /** Whether that paragraph holds HTML nodes alone (`htmlOnly`). */
   readonly htmlOnly: boolean;
   /** Where that paragraph is other inline nodes followed by unmarked HTML nodes to its end, the
@@ -255,12 +256,19 @@ export function editorItems(doc: PmNode): EditorItem[] {
         const paragraph = first?.type.name === "paragraph" ? first : null;
         const words = paragraph === null ? "" : serializeLeaves(editorLeaves(paragraph));
         const checked = child.attrs.checked;
+        const ownParagraphs: { block: number; start: number }[] = [];
+        let block = 0;
+        child.forEach((node, offset) => {
+          if (node.type.name === "paragraph") ownParagraphs.push({ block, start: at + offset + 2 });
+          block++;
+        });
         items.push({
           htmlOnly: paragraph !== null && htmlOnly(paragraph),
           htmlTail: paragraph === null ? undefined : htmlTail(paragraph),
           item: [words, parent, depth + 1, typeof checked === "boolean" ? checked : null],
           paragraphSize: paragraph?.content.size ?? 0,
           paragraphStart: paragraph === null ? undefined : at + 2,
+          ownParagraphs,
         });
         visit(child, at + 1, words, depth + 1);
       } else if (!child.isLeaf) visit(child, at + 1, parent, depth);
@@ -302,6 +310,14 @@ export function editorPlaceOf(
   }
   const item = (seed?.places ?? items)[index];
   const own = editor[index];
+  if (key === "Enter") {
+    const paragraph = item.ownParagraphs?.find((paragraph) => paragraph.from <= offset && offset <= paragraph.to);
+    if (paragraph !== undefined) {
+      const target = own.ownParagraphs.find((each) => each.block === paragraph.block);
+      if (target === undefined) throw new Error(`no editor paragraph ${paragraph.block} at ${JSON.stringify({ text, offset, item: index })}`);
+      return target.start + inlineOffset(paragraph.leaves, offset);
+    }
+  }
   const start = own.paragraphStart ?? 0;
   const at = editorPlace(item, start, offset, emptyTasks);
   return end && item.paragraphSize === 0 && own.paragraphStart !== undefined && at === start ? start + own.paragraphSize : at;

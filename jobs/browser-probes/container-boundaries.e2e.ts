@@ -764,30 +764,69 @@ function rawHeadings(text: string): string[] {
 
 type ItemDepths = readonly (readonly [string, number])[];
 
-interface RawContextRow {
+type RawBlock =
+  | readonly ["paragraph" | "code" | "html", string]
+  | readonly ["heading", number, string]
+  | readonly ["list", boolean, number | null, readonly RawBlock[]]
+  | readonly ["item", boolean | null, readonly RawBlock[]]
+  | readonly ["quote", readonly RawBlock[]];
+
+const paragraph = (words: string): RawBlock => ["paragraph", words];
+const item = (...blocks: RawBlock[]): RawBlock => ["item", null, blocks];
+const bullets = (...items: RawBlock[]): RawBlock => ["list", false, null, items];
+const numbers = (start: number, ...items: RawBlock[]): RawBlock => ["list", true, start, items];
+const quoted = (...blocks: RawBlock[]): RawBlock => ["quote", blocks];
+
+function rawBlocks(text: string): readonly RawBlock[] {
+  const visit = (node: MarkdownNode & { ordered?: boolean; start?: number | null; checked?: boolean | null; depth?: number }): RawBlock => {
+    switch (node.type) {
+      case "paragraph":
+      case "code":
+      case "html":
+        return [node.type, rawWords(node)];
+      case "heading":
+        if (node.depth === undefined) throw new Error("A raw heading has no level");
+        return ["heading", node.depth, rawWords(node)];
+      case "list":
+        if (node.ordered === undefined) throw new Error("A raw list has no kind");
+        return ["list", node.ordered, node.start ?? null, (node.children ?? []).map(visit)];
+      case "listItem":
+        return ["item", node.checked ?? null, (node.children ?? []).map(visit)];
+      case "blockquote":
+        return ["quote", (node.children ?? []).map(visit)];
+      default:
+        throw new Error(`Unmapped raw block: ${node.type}`);
+    }
+  };
+  return (gfmTree(text).children ?? []).map(visit);
+}
+
+type RawReading =
+  | { readonly items: ItemDepths; readonly blocks?: readonly RawBlock[] }
+  | { readonly items?: ItemDepths; readonly blocks: readonly RawBlock[] };
+
+type RawContextRow = RawReading & {
   readonly id: string;
   readonly before: string;
   readonly at: number;
   readonly after: string;
   readonly placed: number;
-  readonly items: ItemDepths;
-  /** Where `Zed` is typed after the key: `keys` are the real keys that take the caret there from
-   *  `placed`, and `items` is the reading the typed text must have. */
-  readonly typed: { readonly keys: readonly string[]; readonly at: number; readonly items: ItemDepths } | null;
-}
+  readonly headings?: readonly string[];
+  readonly unchangedSuffix?: string;
+  readonly typed: (RawReading & { readonly keys: readonly string[]; readonly at: number; readonly headings?: readonly string[] }) | null;
+};
 
-/** The newline key in the comment textarea where Dispatch's raw reader can read the box's chain of
- *  empty items as words, so the row requires that reader's exact items, the new empty item among
- *  them. A heading appearing or going would change a block outside the new item, so the headings
- *  must be those of `before`. */
+/** Difference-(2) ancestors can already read as headings before the key; only a row with an
+ *  authorized paragraph repair supplies a different expected heading reading. */
 async function newlineInRawContext(field: Locator, row: RawContextRow) {
-  const { id, before, at, after, placed, items, typed } = row;
+  const { id, before, at, after, placed, items, typed, unchangedSuffix } = row;
   const selection = () => field.evaluate((element: HTMLTextAreaElement) => [element.selectionStart, element.selectionEnd]);
   await field.fill(before);
   await caret(field, at);
   await expect(field).toHaveValue(before);
   await expect(field).toBeFocused();
   expect(await selection()).toEqual([at, at]);
+  if (unchangedSuffix !== undefined) expect(before.slice(-unchangedSuffix.length)).toBe(unchangedSuffix);
   const keydown = await field.evaluateHandle((element: HTMLTextAreaElement) => {
     const observation = { trusted: false };
     element.addEventListener("keydown", (event) => {
@@ -804,12 +843,14 @@ async function newlineInRawContext(field: Locator, row: RawContextRow) {
   const read = rawItemDepths(reading.actual);
   console.log("RAW_CONTEXT_NEWLINE " + JSON.stringify({ id, before, at, ...reading, items: read }));
   expect(reading.actual).toBe(after);
+  if (unchangedSuffix !== undefined) expect(reading.actual.slice(-unchangedSuffix.length)).toBe(unchangedSuffix);
   expect(reading.selection).toEqual([placed, placed]);
   expect(reading.focused).toBe(true);
   expect(await keydown.evaluate((observation) => observation.trusted)).toBe(true);
   await keydown.dispose();
-  expect(read).toEqual(items);
-  expect(rawHeadings(reading.actual)).toEqual(rawHeadings(before));
+  if (items !== undefined) expect(read).toEqual(items);
+  if (row.blocks !== undefined) expect(rawBlocks(reading.actual)).toEqual(row.blocks);
+  expect(rawHeadings(reading.actual)).toEqual(row.headings ?? rawHeadings(before));
   if (typed !== null) {
     for (const key of typed.keys) await field.press(key);
     expect(await selection()).toEqual([typed.at, typed.at]);
@@ -818,9 +859,12 @@ async function newlineInRawContext(field: Locator, row: RawContextRow) {
     const typedItems = rawItemDepths(text);
     console.log("RAW_CONTEXT_TYPED " + JSON.stringify({ id, keys: typed.keys, at: typed.at, typed: text, typedItems }));
     expect(text).toBe(after.slice(0, typed.at) + "Zed" + after.slice(typed.at));
+    if (unchangedSuffix !== undefined) expect(text.slice(-unchangedSuffix.length)).toBe(unchangedSuffix);
     await expect(field).toBeFocused();
     expect(await selection()).toEqual([typed.at + 3, typed.at + 3]);
-    expect(typedItems).toEqual(typed.items);
+    if (typed.items !== undefined) expect(typedItems).toEqual(typed.items);
+    if (typed.blocks !== undefined) expect(rawBlocks(text)).toEqual(typed.blocks);
+    expect(rawHeadings(text)).toEqual(typed.headings ?? row.headings ?? rawHeadings(before));
     // React's write of the controlled box's defaultValue ends each run of typing, so every typed
     // character is a native undo step of its own, before the Enter's one step.
     for (const left of ["Ze", "Z", ""]) {
@@ -833,22 +877,59 @@ async function newlineInRawContext(field: Locator, row: RawContextRow) {
   await expect(field).toBeFocused();
 }
 
-for (const [id, before, at, after, placed, items, typedItems] of [
-  ["N1-num-end", "1. A\n   1. \n   2. C", 19, "1. A\n   1. \n   2. C\n\n   3. ", 27, [["A\n1.\n2. C", 1], ["", 2]], [["A\n1.\n2. C", 1], ["Zed", 2]]],
-  ["N1-bul-num-end", "- A\n  1. \n  2. C", 16, "- A\n  1. \n  2. C\n\n  3. ", 23, [["A\n1.\n2. C", 1], ["", 2]], [["A\n1.\n2. C", 1], ["Zed", 2]]],
-  ["N1-bul-num-start", "- A\n  1. \n  2. C", 15, "- A\n  1. \n\n  2. \n  3. C", 22, [["A\n1.", 1], ["", 2], ["C", 2]], null],
-  ["N1-star-num-end", "- A\n  *\n  2. C", 14, "- A\n  *\n  2. C\n\n  3. ", 21, [["A\n*\n2. C", 1], ["", 2]], [["A\n*\n2. C", 1], ["Zed", 2]]],
-  ["N1-chain-para-end", "- A\n  - \n    C", 14, "- A\n  - \n    C\n\n  - ", 20, [["", 1], ["", 2]], [["", 1], ["Zed", 2]]],
-  ["N1-chain-para-star", "- A\n  *\n    C", 13, "- A\n  *\n    C\n\n  * ", 19, [["A\n*\nC", 1], ["", 2]], [["A\n*\nC", 1], ["Zed", 2]]],
-  ["N1-num-end-quote", "> 1. A\n>    1. \n>    2. C", 25, "> 1. A\n>    1. \n>    2. C\n>\n>    3. ", 36, [["A\n1.\n2. C", 1], ["", 2]], [["A\n1.\n2. C", 1], ["Zed", 2]]],
-  ["N1-dash-chain-end", "- A\n  - -\n    2. C", 18, "- A\n  - -\n    2. C\n\n    3. ", 27, [["A", 1], ["-\n2. C", 2], ["", 3]], [["A", 1], ["-\n2. C", 2], ["Zed", 3]]],
-  ["N1-dash-chain-start", "- A\n  - -\n    2. C", 17, "- A\n  - -\n\n    2. \n    3. C", 26, [["A", 1], ["-", 2], ["", 3], ["C", 3]], null],
-  ["N2-num-start", "1. A\n   1. \n      1. C", 21, "1. A\n\n   1. \n      1. \n      2. C", 32, [["A", 1], ["", 2], ["", 3], ["C", 3]], null],
-  ["N2-star-start", "* A\n  * \n    * C", 15, "* A\n\n  * \n    * \n    * C", 23, [["A", 1], ["", 2], ["", 3], ["C", 3]], null],
-  ["N2-plus-start", "+ A\n  + \n    + C", 15, "+ A\n\n  + \n    + \n    + C", 23, [["A", 1], ["", 2], ["", 3], ["C", 3]], null],
-  ["N2-star-chain-dash", "- A\n  *\n    - C", 14, "- A\n\n  *\n    - \n    - C", 22, [["A", 1], ["", 2], ["", 3], ["C", 3]], null],
-  ["N2-para-sublist", "- A\n  - \n    B\n    - D", 21, "- A\n  - \n    B\n\n    - \n    - D", 29, [["", 1], ["", 2], ["D", 2]], null],
-] as const) {
+interface RawExpectation {
+  readonly headings?: readonly string[];
+  readonly blocks?: readonly RawBlock[];
+  readonly typedBlocks?: readonly RawBlock[];
+}
+
+const rawContextRows: readonly (readonly [string, string, number, string, number, ItemDepths, ItemDepths | null, RawExpectation])[] = [
+  ["N1-num-end", "1. A\n   1. \n   2. C", 19, "1. A\n\n   1. \n   2. C\n   3. ", 27, [["A", 1], ["", 2], ["C", 2], ["", 2]], [["A", 1], ["", 2], ["C", 2], ["Zed", 2]], {
+    blocks: [numbers(1, item(paragraph("A"), numbers(1, item(), item(paragraph("C")), item())))],
+    typedBlocks: [numbers(1, item(paragraph("A"), numbers(1, item(), item(paragraph("C")), item(paragraph("Zed")))))],
+  }],
+  ["N1-bul-num-end", "- A\n  1. \n  2. C", 16, "- A\n\n  1. \n  2. C\n  3. ", 23, [["A", 1], ["", 2], ["C", 2], ["", 2]], [["A", 1], ["", 2], ["C", 2], ["Zed", 2]], {
+    blocks: [bullets(item(paragraph("A"), numbers(1, item(), item(paragraph("C")), item())))],
+    typedBlocks: [bullets(item(paragraph("A"), numbers(1, item(), item(paragraph("C")), item(paragraph("Zed")))))],
+  }],
+  ["N1-bul-num-start", "- A\n  1. \n  2. C", 15, "- A\n\n  1. \n  2. \n  3. C", 22, [["A", 1], ["", 2], ["", 2], ["C", 2]], null, {
+    blocks: [bullets(item(paragraph("A"), numbers(1, item(), item(), item(paragraph("C")))))],
+  }],
+  ["N1-star-num-end", "- A\n  *\n  2. C", 14, "- A\n\n  *\n  2. C\n  3. ", 21, [["A", 1], ["", 2], ["C", 2], ["", 2]], [["A", 1], ["", 2], ["C", 2], ["Zed", 2]], {
+    blocks: [bullets(item(paragraph("A"), bullets(item()), numbers(2, item(paragraph("C")), item())))],
+    typedBlocks: [bullets(item(paragraph("A"), bullets(item()), numbers(2, item(paragraph("C")), item(paragraph("Zed")))))],
+  }],
+  ["N1-chain-para-end", "- A\n  - \n    C", 14, "- A\n\n  - \n    C\n  - ", 20, [["A", 1], ["C", 2], ["", 2]], [["A", 1], ["C", 2], ["Zed", 2]], {
+    headings: [],
+    blocks: [bullets(item(paragraph("A"), bullets(item(paragraph("C")), item())))],
+    typedBlocks: [bullets(item(paragraph("A"), bullets(item(paragraph("C")), item(paragraph("Zed")))))],
+  }],
+  ["N1-chain-para-star", "- A\n  *\n    C", 13, "- A\n\n  *\n    C\n  * ", 19, [["A", 1], ["C", 2], ["", 2]], [["A", 1], ["C", 2], ["Zed", 2]], {
+    blocks: [bullets(item(paragraph("A"), bullets(item(paragraph("C")), item())))],
+    typedBlocks: [bullets(item(paragraph("A"), bullets(item(paragraph("C")), item(paragraph("Zed")))))],
+  }],
+  ["N1-num-end-quote", "> 1. A\n>    1. \n>    2. C", 25, "> 1. A\n>\n>    1. \n>    2. C\n>    3. ", 36, [["A", 1], ["", 2], ["C", 2], ["", 2]], [["A", 1], ["", 2], ["C", 2], ["Zed", 2]], {
+    blocks: [quoted(numbers(1, item(paragraph("A"), numbers(1, item(), item(paragraph("C")), item()))))],
+    typedBlocks: [quoted(numbers(1, item(paragraph("A"), numbers(1, item(), item(paragraph("C")), item(paragraph("Zed"))))))],
+  }],
+  ["N1-dash-chain-end", "- A\n  - -\n    2. C", 18, "- A\n\n  - -\n    2. C\n    3. ", 27, [["A", 1], ["", 2], ["", 3], ["C", 3], ["", 3]], [["A", 1], ["", 2], ["", 3], ["C", 3], ["Zed", 3]], {
+    blocks: [bullets(item(paragraph("A"), bullets(item(bullets(item()), numbers(2, item(paragraph("C")), item())))))],
+    typedBlocks: [bullets(item(paragraph("A"), bullets(item(bullets(item()), numbers(2, item(paragraph("C")), item(paragraph("Zed")))))))],
+  }],
+  ["N1-dash-chain-start", "- A\n  - -\n    2. C", 17, "- A\n\n  - -\n    2. \n    3. C", 26, [["A", 1], ["", 2], ["", 3], ["", 3], ["C", 3]], null, {
+    blocks: [bullets(item(paragraph("A"), bullets(item(bullets(item()), numbers(2, item(), item(paragraph("C")))))))],
+  }],
+  ["N2-num-start", "1. A\n   1. \n      1. C", 21, "1. A\n\n   1. \n      1. \n      2. C", 32, [["A", 1], ["", 2], ["", 3], ["C", 3]], null, {}],
+  ["N2-star-start", "* A\n  * \n    * C", 15, "* A\n\n  * \n    * \n    * C", 23, [["A", 1], ["", 2], ["", 3], ["C", 3]], null, {}],
+  ["N2-plus-start", "+ A\n  + \n    + C", 15, "+ A\n\n  + \n    + \n    + C", 23, [["A", 1], ["", 2], ["", 3], ["C", 3]], null, {}],
+  ["N2-star-chain-dash", "- A\n  *\n    - C", 14, "- A\n\n  *\n    - \n    - C", 22, [["A", 1], ["", 2], ["", 3], ["C", 3]], null, {}],
+  ["N2-para-sublist", "- A\n  - \n    B\n    - D", 21, "- A\n\n  - \n    B\n\n    - \n    - D", 30, [["A", 1], ["B", 2], ["", 3], ["D", 3]], null, {
+    headings: [],
+    blocks: [bullets(item(paragraph("A"), bullets(item(paragraph("B"), bullets(item(), item(paragraph("D")))))))],
+  }],
+];
+
+for (const [id, before, at, after, placed, items, typedItems, reading] of rawContextRows) {
   // SLOW(>=2s): Only the real textarea owns the trusted key, returned caret, typing and native undo steps.
   test(`newline keeps a new item in its raw context: ${id}`, async ({ page }) => {
     const world = await seedWritingBoxes();
@@ -860,7 +941,270 @@ for (const [id, before, at, after, placed, items, typedItems] of [
       after,
       placed,
       items,
-      typed: typedItems === null ? null : { keys: [], at: placed, items: typedItems },
+      blocks: reading.blocks,
+      headings: reading.headings,
+      typed: typedItems === null ? null : { keys: [], at: placed, items: typedItems, blocks: reading.typedBlocks },
+    });
+  });
+}
+
+const intentRows: readonly (readonly [id: string, before: string, after: string, blocks: readonly RawBlock[], typedBlocks: readonly RawBlock[], headings?: readonly string[]])[] = [
+  ["F1-child", "- A\n  *\n    - ‸C\n      - D", "- A\n\n  *\n    - \n    - ‸C\n      - D",
+    [bullets(item(paragraph("A"), bullets(item(bullets(item(), item(paragraph("C"), bullets(item(paragraph("D")))))))))],
+    [bullets(item(paragraph("A"), bullets(item(bullets(item(), item(paragraph("ZedC"), bullets(item(paragraph("D")))))))))],
+  ],
+  ["F1-numbered", "1. A\n   1. \n      1. ‸C\n         1. D", "1. A\n\n   1. \n      1. \n      2. ‸C\n         1. D",
+    [numbers(1, item(paragraph("A"), numbers(1, item(numbers(1, item(), item(paragraph("C"), numbers(1, item(paragraph("D")))))))))],
+    [numbers(1, item(paragraph("A"), numbers(1, item(numbers(1, item(), item(paragraph("ZedC"), numbers(1, item(paragraph("D")))))))))],
+  ],
+  ["F1-above-holder", "- Z\n  - \n    1. A\n       1. \n          1. ‸C", "- Z\n  - \n    1. A\n\n       1. \n          1. \n          2. ‸C",
+    [bullets(item(["heading", 2, "Z"], numbers(1, item(paragraph("A"), numbers(1, item(numbers(1, item(), item(paragraph("C")))))))))],
+    [bullets(item(["heading", 2, "Z"], numbers(1, item(paragraph("A"), numbers(1, item(numbers(1, item(), item(paragraph("ZedC")))))))))],
+  ],
+  ["F1-inside-holder", "1. A\n   1. \n      1. ‸C\n      2. D\n         1. ", "1. A\n\n   1. \n      1. \n      2. ‸C\n      2. D\n         1. ",
+    [numbers(1, item(paragraph("A"), numbers(1, item(numbers(1, item(), item(paragraph("C")), item(paragraph("D\n1.")))))))],
+    [numbers(1, item(paragraph("A"), numbers(1, item(numbers(1, item(), item(paragraph("ZedC")), item(paragraph("D\n1.")))))))],
+  ],
+  ["F2-numbered", "1. A\n   1.\n      1.\n         1. ‸C", "1. A\n\n   1.\n      1.\n         1. \n         2. ‸C",
+    [numbers(1, item(paragraph("A"), numbers(1, item(numbers(1, item(numbers(1, item(), item(paragraph("C")))))))))],
+    [numbers(1, item(paragraph("A"), numbers(1, item(numbers(1, item(numbers(1, item(), item(paragraph("ZedC")))))))))],
+  ],
+  ["F2-bullet", "- A\n  *\n    *\n      - ‸C", "- A\n\n  *\n    *\n      - \n      - ‸C",
+    [bullets(item(paragraph("A"), bullets(item(bullets(item(bullets(item(), item(paragraph("C")))))))))],
+    [bullets(item(paragraph("A"), bullets(item(bullets(item(bullets(item(), item(paragraph("ZedC")))))))))],
+  ],
+  ["F2-quote", "- A\n  *\n    > - ‸C", "- A\n\n  *\n    > - \n    > - ‸C",
+    [bullets(item(paragraph("A"), bullets(item(quoted(bullets(item(), item(paragraph("C"))))))))],
+    [bullets(item(paragraph("A"), bullets(item(quoted(bullets(item(), item(paragraph("ZedC"))))))))],
+  ],
+  ["F3-ordinary", "- Alpha\n\n  - ‸\n    - Bravo", "- Alpha\n\n  - \n  - ‸\n    - Bravo",
+    [bullets(item(paragraph("Alpha"), bullets(item(), item(bullets(item(paragraph("Bravo")))))))],
+    [bullets(item(paragraph("Alpha"), bullets(item(), item(paragraph("Zed"), bullets(item(paragraph("Bravo")))))))],
+  ],
+  ["F3-later-paragraph", "- Alpha\n\n  - ‸\n    - Bravo\n\n    later", "- Alpha\n\n  - \n  - ‸\n    - Bravo\n\n    later",
+    [bullets(item(paragraph("Alpha"), bullets(item(), item(bullets(item(paragraph("Bravo"))), paragraph("later")))))],
+    [bullets(item(paragraph("Alpha"), bullets(item(), item(paragraph("Zed"), bullets(item(paragraph("Bravo"))), paragraph("later")))))],
+  ],
+  ["F3-star-chain", "* Alpha\n  * \n    * ‸\n      * Bravo", "* Alpha\n\n  * \n    * \n    * ‸\n      * Bravo",
+    [bullets(item(paragraph("Alpha"), bullets(item(bullets(item(), item(bullets(item(paragraph("Bravo")))))))))],
+    [bullets(item(paragraph("Alpha"), bullets(item(bullets(item(), item(paragraph("Zed"), bullets(item(paragraph("Bravo")))))))))],
+  ],
+  ["F3-plus-chain", "+ Alpha\n  + \n    + ‸\n      + Bravo", "+ Alpha\n\n  + \n    + \n    + ‸\n      + Bravo",
+    [bullets(item(paragraph("Alpha"), bullets(item(bullets(item(), item(bullets(item(paragraph("Bravo")))))))))],
+    [bullets(item(paragraph("Alpha"), bullets(item(bullets(item(), item(paragraph("Zed"), bullets(item(paragraph("Bravo")))))))))],
+  ],
+  ["F3-numbered-chain", "1. Alpha\n   1. \n      1. ‸\n         1. Bravo", "1. Alpha\n\n   1. \n      1. \n      2. ‸\n         1. Bravo",
+    [numbers(1, item(paragraph("Alpha"), numbers(1, item(numbers(1, item(), item(numbers(1, item(paragraph("Bravo")))))))))],
+    [numbers(1, item(paragraph("Alpha"), numbers(1, item(numbers(1, item(), item(paragraph("Zed"), numbers(1, item(paragraph("Bravo")))))))))],
+  ],
+  ["F3-mixed-chain", "- Alpha\n  *\n    - ‸\n      - Bravo", "- Alpha\n\n  *\n    - \n    - ‸\n      - Bravo",
+    [bullets(item(paragraph("Alpha"), bullets(item(bullets(item(), item(bullets(item(paragraph("Bravo")))))))))],
+    [bullets(item(paragraph("Alpha"), bullets(item(bullets(item(), item(paragraph("Zed"), bullets(item(paragraph("Bravo")))))))))],
+    [],
+  ],
+  ["F6-code", "- A\n  - -\n\n        code\n    - ‸C", "- A\n\n  - -\n\n        code\n    - \n    - ‸C",
+    [bullets(item(paragraph("A"), bullets(item(bullets(item()), ["code", "code"], bullets(item(), item(paragraph("C")))))))],
+    [bullets(item(paragraph("A"), bullets(item(bullets(item()), ["code", "code"], bullets(item(), item(paragraph("ZedC")))))))],
+  ],
+  ["O4-dash", "- Alpha\n  - - ‸\n      - Bravo", "- Alpha\n\n  -\n  - ‸\n    - Bravo",
+    [bullets(item(paragraph("Alpha"), bullets(item(), item(bullets(item(paragraph("Bravo")))))))],
+    [bullets(item(paragraph("Alpha"), bullets(item(), item(paragraph("Zed"), bullets(item(paragraph("Bravo")))))))],
+  ],
+  ["O4-star", "* Alpha\n  * * ‸\n      * Bravo", "* Alpha\n\n  *\n  * ‸\n    * Bravo",
+    [bullets(item(paragraph("Alpha"), bullets(item(), item(bullets(item(paragraph("Bravo")))))))],
+    [bullets(item(paragraph("Alpha"), bullets(item(), item(paragraph("Zed"), bullets(item(paragraph("Bravo")))))))],
+  ],
+  ["O4-numbered", "1. Alpha\n   1. 1. ‸\n         1. Bravo", "1. Alpha\n\n   1.\n   1. ‸\n      1. Bravo",
+    [numbers(1, item(paragraph("Alpha"), numbers(1, item(), item(numbers(1, item(paragraph("Bravo")))))))],
+    [numbers(1, item(paragraph("Alpha"), numbers(1, item(), item(paragraph("Zed"), numbers(1, item(paragraph("Bravo")))))))],
+  ],
+  ["F4-quote", "> - b\n>   1. -‸", "> - b\n>\n>   1.\n>   - ‸",
+    [quoted(bullets(item(paragraph("b"), numbers(1, item()), bullets(item()))))],
+    [quoted(bullets(item(paragraph("b"), numbers(1, item()), bullets(item(paragraph("Zed"))))))],
+  ],
+  ["F4-tab", "- A\n\t1. -‸", "- A\n\n\t1.\n    - ‸",
+    [bullets(item(paragraph("A"), numbers(1, item()), bullets(item())))],
+    [bullets(item(paragraph("A"), numbers(1, item()), bullets(item(paragraph("Zed")))))],
+  ],
+  ["F4-numbered", "1. A\n   * \n      2. ‸", "1. A\n\n   * \n   2. ‸",
+    [numbers(1, item(paragraph("A"), bullets(item()), numbers(2, item())))],
+    [numbers(1, item(paragraph("A"), bullets(item()), numbers(2, item(paragraph("Zed")))))],
+  ],
+  ["O1-later-paragraph-end", "- One\n\n  Two‸", "- One\n\n  Two\n- ‸",
+    [bullets(item(paragraph("One"), paragraph("Two")), item())],
+    [bullets(item(paragraph("One"), paragraph("Two")), item(paragraph("Zed")))],
+  ],
+  ["O2-later-paragraph-start", "- One\n\n  ‸Two", "- One\n\n- ‸Two",
+    [bullets(item(paragraph("One")), item(paragraph("Two")))],
+    [bullets(item(paragraph("One")), item(paragraph("ZedTwo")))],
+  ],
+  ["O2-later-numbered-paragraph-start", "1. One\n\n   ‸Two", "1. One\n\n2. ‸Two",
+    [numbers(1, item(paragraph("One")), item(paragraph("Two")))],
+    [numbers(1, item(paragraph("One")), item(paragraph("ZedTwo")))],
+  ],
+];
+
+for (const [id, markedBefore, markedAfter, blocks, typedBlocks, headings] of intentRows) {
+  // SLOW(>=2s): The real textarea supplies trusted keys, returned focus/caret and native Undo.
+  test(`newline follows the agreed item intent: ${id}`, async ({ page }) => {
+    const world = await seedWritingBoxes();
+    const { field } = await openBox(page, world, "comment");
+    expect(markedBefore.split("‸")).toHaveLength(2);
+    expect(markedAfter.split("‸")).toHaveLength(2);
+    const placed = markedAfter.indexOf("‸");
+    await newlineInRawContext(field, {
+      id,
+      before: markedBefore.replace("‸", ""),
+      at: markedBefore.indexOf("‸"),
+      after: markedAfter.replace("‸", ""),
+      placed,
+      blocks,
+      headings,
+      typed: { keys: [], at: placed, blocks: typedBlocks },
+    });
+  });
+}
+
+for (const [kind, before, after, unchangedSuffix] of [
+  ["bullet", "- - - Bravo\n    - Charlie\n    * Delta", "- - \n    - \n    - Bravo\n    - Charlie\n    * Delta", "\n    - Charlie\n    * Delta"],
+  ["star", "* * * Bravo\n    * Charlie\n    - Delta", "* * \n    * \n    * Bravo\n    * Charlie\n    - Delta", "\n    * Charlie\n    - Delta"],
+] as const) {
+  // SLOW(>=2s): Only the real textarea supplies the trusted split, typed caret and native Undo.
+  test(`newline preserves adjacent list scopes when splitting a marker chain: ${kind}`, async ({ page }) => {
+    const world = await seedWritingBoxes();
+    const { field } = await openBox(page, world, "comment");
+    await newlineInRawContext(field, {
+      id: `adjacent-list-${kind}`,
+      before,
+      at: 6,
+      after,
+      placed: 18,
+      unchangedSuffix,
+      blocks: [
+        bullets(item(bullets(item(
+          bullets(item(), item(paragraph("Bravo")), item(paragraph("Charlie"))),
+          bullets(item(paragraph("Delta"))),
+        )))),
+      ],
+      typed: {
+        keys: [],
+        at: 18,
+        blocks: [
+          bullets(item(bullets(item(
+            bullets(item(), item(paragraph("ZedBravo")), item(paragraph("Charlie"))),
+            bullets(item(paragraph("Delta"))),
+          )))),
+        ],
+      },
+    });
+  });
+}
+
+for (const [kind, before, after, unchangedSuffix] of [
+  ["bullet", "- - - - Bravo\n      - Charlie\n      * Delta", "- - \n    - \n      - \n      - Bravo\n      - Charlie\n      * Delta", "\n      - Charlie\n      * Delta"],
+  ["star", "* * * * Bravo\n      * Charlie\n      - Delta", "* * \n    * \n      * \n      * Bravo\n      * Charlie\n      - Delta", "\n      * Charlie\n      - Delta"],
+] as const) {
+  // SLOW(>=2s): Only the real textarea supplies the trusted split, typed caret and native Undo.
+  test(`newline preserves adjacent list scopes when splitting a four-marker chain: ${kind}`, async ({ page }) => {
+    const world = await seedWritingBoxes();
+    const { field } = await openBox(page, world, "comment");
+    await newlineInRawContext(field, {
+      id: `adjacent-four-marker-list-${kind}`,
+      before,
+      at: 8,
+      after,
+      placed: 29,
+      unchangedSuffix,
+      blocks: [
+        bullets(item(bullets(item(bullets(item(
+          bullets(item(), item(paragraph("Bravo")), item(paragraph("Charlie"))),
+          bullets(item(paragraph("Delta"))),
+        )))))),
+      ],
+      typed: {
+        keys: [],
+        at: 29,
+        blocks: [
+          bullets(item(bullets(item(bullets(item(
+            bullets(item(), item(paragraph("ZedBravo")), item(paragraph("Charlie"))),
+            bullets(item(paragraph("Delta"))),
+          )))))),
+        ],
+      },
+    });
+  });
+}
+
+for (const [kind, before, after, placed, unchangedSuffix, beforeBlocks, blocks, typedBlocks, typedHeadings] of [
+  [
+    "star",
+    "* Alpha\n  * \n    * \n      * Bravo",
+    "* \n* Alpha\n  * \n    * \n      * Bravo",
+    5,
+    "\n  * \n    * \n      * Bravo",
+    [bullets(item(paragraph("Alpha\n*\n*\n* Bravo")))],
+    [bullets(item(), item(paragraph("Alpha\n*\n*\n* Bravo")))],
+    [bullets(item(), item(paragraph("ZedAlpha\n*\n*\n* Bravo")))],
+    undefined,
+  ],
+  [
+    "numbered",
+    "1. Alpha\n   1. \n      1. \n         1. Bravo",
+    "1. \n2. Alpha\n   1. \n      1. \n         1. Bravo",
+    7,
+    "\n   1. \n      1. \n         1. Bravo",
+    [numbers(1, item(paragraph("Alpha\n1.\n1.\n1. Bravo")))],
+    [numbers(1, item(), item(paragraph("Alpha\n1.\n1.\n1. Bravo")))],
+    [numbers(1, item(), item(paragraph("ZedAlpha\n1.\n1.\n1. Bravo")))],
+    undefined,
+  ],
+  [
+    "heading",
+    "- Alpha\n  *\n    - \n      - Bravo",
+    "- \n- Alpha\n  *\n    - \n      - Bravo",
+    5,
+    "\n  *\n    - \n      - Bravo",
+    [bullets(item(["heading", 2, "Alpha\n*"], ["code", "- Bravo"]))],
+    [bullets(item(), item(["heading", 2, "Alpha\n*"], ["code", "- Bravo"]))],
+    [bullets(item(), item(["heading", 2, "ZedAlpha\n*"], ["code", "- Bravo"]))],
+    ["ZedAlpha\n*"],
+  ],
+] as const) {
+  // SLOW(>=2s): The real textarea supplies the trusted key, typed ownership and native Undo caret.
+  test(`newline preserves pre-existing absorbed child lines: ${kind}`, async ({ page }) => {
+    const world = await seedWritingBoxes();
+    const { field } = await openBox(page, world, "comment");
+    expect(rawBlocks(before)).toEqual(beforeBlocks);
+    await newlineInRawContext(field, {
+      id: `prior-absorption-${kind}`,
+      before,
+      at: 0,
+      after,
+      placed,
+      unchangedSuffix,
+      blocks,
+      typed: { keys: [], at: placed, blocks: typedBlocks, headings: typedHeadings },
+    });
+    expect(await field.evaluate((element: HTMLTextAreaElement) => [element.selectionStart, element.selectionEnd])).toEqual([0, 0]);
+  });
+}
+
+for (const [id, before, after, blocks] of [
+  ["quote", "- One\n\n  > Two", "- One\n\n  > Two\n", [bullets(item(paragraph("One"), quoted(paragraph("Two"))))]],
+  ["nested item", "- One\n\n  - Two", "- One\n\n  - Two\n  - ", [bullets(item(paragraph("One"), bullets(item(paragraph("Two")), item())))]],
+] as const) {
+  // SLOW(>=2s): Container ownership must hold after a trusted key in the real comment textarea.
+  test(`newline keeps a contained paragraph out of the outer split: ${id}`, async ({ page }) => {
+    const world = await seedWritingBoxes();
+    const { field } = await openBox(page, world, "comment");
+    await newlineInRawContext(field, {
+      id,
+      before,
+      at: before.length,
+      after,
+      placed: after.length,
+      blocks,
+      typed: null,
     });
   });
 }

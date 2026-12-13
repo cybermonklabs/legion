@@ -25,6 +25,7 @@ export interface TextSpec {
    *  indent of a line that continues its words: each is pressed at that offset (`at-<offset>`) by
    *  each of its keys, Enter where it names none. */
   readonly carets?: readonly { readonly item: number; readonly offset: number; readonly keys?: readonly Key[] }[];
+  readonly exactCarets?: readonly number[];
 }
 
 /** One line of a text before it is written in a kind: an item at a depth (1 is top level), empty
@@ -581,7 +582,8 @@ export function pieceFamilyErrors(plans: readonly TextPlan[]): string[] {
   for (const input of RAW_INTENT_INPUTS)
     if (rawIntentCells.filter((cell) => cell.input === input).length !== 1)
       errors.push(`raw-intent cell ${input} is not one cell`);
-  const cells = [...pieceCells, ...emptyCells, ...afterCodeCells, ...definitionQuoteCells, ...hChainCells, ...rawIntentCells];
+  const intentTexts = [...newlineIntentTexts(), ...thematicMarkerTexts()];
+  const cells = [...pieceCells, ...emptyCells, ...afterCodeCells, ...definitionQuoteCells, ...hChainCells, ...rawIntentCells, ...intentTexts.map(({ id }) => ({ textId: id }))];
   const seen = new Set<string>();
   for (const { textId } of cells) {
     if (seen.has(textId)) errors.push(`piece-family cell repeated: ${textId}`);
@@ -603,6 +605,13 @@ export function pieceFamilyErrors(plans: readonly TextPlan[]): string[] {
     const plan = plans.find(({ spec }) => spec.id === textId);
     if (plan !== undefined && !plan.cases.some((each) => each.key === "Enter" && each.scope !== "selection" && offsetOf(plan.items, each.from) === caret))
       errors.push(`raw-intent row ${row} has no Enter at ${caret}: ${textId}`);
+  }
+  for (const { id, exactCarets } of intentTexts) {
+    const plan = plans.find(({ spec }) => spec.id === id);
+    if (plan === undefined) continue;
+    for (const caret of exactCarets ?? [])
+      if (!plan.cases.some((each) => each.key === "Enter" && offsetOf(plan.items, each.from) === caret))
+        errors.push(`newline-intent text ${id} has no Enter at ${caret}`);
   }
   return errors;
 }
@@ -980,6 +989,57 @@ export function rawIntentMatrix(): { readonly cells: RawIntentCell[]; readonly t
     texts.push({ ...(carets.length > 0 ? { carets } : {}), id: textId, kind, shape: "dimensions-raw-intent", text });
   }
   return { cells, texts };
+}
+
+export function newlineIntentTexts(): TextSpec[] {
+  return ([
+    ["f1-child", "bullet", "- A\n  *\n    - ‸C\n      - D"],
+    ["f1-numbered", "numbered", "1. A\n   1. \n      1. ‸C\n         1. D"],
+    ["f1-above-holder", "mixed", "- Z\n  - \n    1. A\n       1. \n          1. ‸C"],
+    ["f1-inside-holder", "numbered", "1. A\n   1. \n      1. ‸C\n      2. D\n         1. "],
+    ["f2-numbered-levels", "numbered", "1. A\n   1.\n      1.\n         1. ‸C"],
+    ["f2-bullet-levels", "bullet", "- A\n  *\n    *\n      - ‸C"],
+    ["f2-star-quote", "bullet", "- A\n  *\n    > - ‸C"],
+    ["f2-plus-quote", "bullet", "+ A\n  +\n    > - ‸C"],
+    ["f3-empty", "bullet", "- Alpha\n\n  - ‸\n    - Bravo"],
+    ["f3-empty-paragraph", "bullet", "- Alpha\n\n  - ‸\n    - Bravo\n\n    later"],
+    ["f3-star-run", "bullet", "* Alpha\n  * \n    * ‸\n      * Bravo"],
+    ["f3-plus-run", "bullet", "+ Alpha\n  + \n    + ‸\n      + Bravo"],
+    ["f3-numbered-run", "numbered", "1. Alpha\n   1. \n      1. ‸\n         1. Bravo"],
+    ["f3-mixed-run", "bullet", "- Alpha\n  *\n    - ‸\n      - Bravo"],
+    ["f3-lift-dashes", "bullet", "- Alpha\n  - - ‸\n      - Bravo"],
+    ["f3-lift-stars", "bullet", "* Alpha\n  * * ‸\n      * Bravo"],
+    ["f3-lift-numbers", "numbered", "1. Alpha\n   1. 1. ‸\n         1. Bravo"],
+    ["f4-quoted", "mixed", "> - b\n>   1. -‸"],
+    ["f4-tab", "mixed", "- A\n\t1. -‸"],
+    ["f4-numbered", "mixed", "1. A\n   * \n      2. ‸"],
+    ["f6-code", "bullet", "- A\n  - -\n\n        code\n    - ‸C"],
+    ["o1-later-paragraph", "bullet", "- One\n\n  Two‸"],
+    ["o2-later-paragraph", "bullet", "- One\n\n  ‸Two"],
+    ["o2-later-numbered", "numbered", "1. One\n\n   ‸Two"],
+    ["o3-nonlast-chain", "bullet", "- Alpha\n  - ‸\n    - Bravo\n  - Tail"],
+  ] as const).map(([name, kind, marked]) => ({
+    exactCarets: [marked.indexOf("‸")],
+    id: `${kind}/dimensions/newline-intent/${name}`,
+    kind,
+    shape: "dimensions-newline-intent",
+    text: marked.replace("‸", ""),
+  }));
+}
+
+export function thematicMarkerTexts(): TextSpec[] {
+  return ([
+    ["dash-adjacent", "- - - Bravo\n    - Charlie\n    * Delta", 6],
+    ["star-adjacent", "* * * Bravo\n    * Charlie\n    - Delta", 6],
+    ["dash-recursive", "- - - - Bravo\n      - Charlie\n      * Delta", 8],
+    ["star-recursive", "* * * * Bravo\n      * Charlie\n      - Delta", 8],
+  ] as const).map(([name, text, caret]) => ({
+    exactCarets: [caret],
+    id: `bullet/dimensions/thematic-marker/${name}`,
+    kind: "bullet" as const,
+    shape: "dimensions-thematic-marker",
+    text,
+  }));
 }
 
 /** Every text of the set, each with a stable id. */
@@ -1591,6 +1651,7 @@ export function generateTexts(): TextSpec[] {
   }
   // No spec v92 text is dropped as a repeat: checks outside this tool name each by its id.
   texts.push(...afterCodeMatrix().texts, ...specV92Texts(), ...sameLineQuoteTexts(), ...definitionQuoteMatrix().texts, ...hChainMatrix().texts, ...rawIntentMatrix().texts);
+  texts.push(...newlineIntentTexts(), ...thematicMarkerTexts());
   return texts;
 }
 
@@ -1637,6 +1698,13 @@ export interface ItemPlaces {
    *  of that line maps into (`editorPlace`), and the inline size they take in the editor. */
   readonly leaves: readonly SourceLeaf[];
   readonly paragraphSize: number;
+  readonly ownParagraphs?: readonly {
+    readonly block: number;
+    readonly from: number;
+    readonly to: number;
+    readonly leaves: readonly SourceLeaf[];
+    readonly units: readonly Unit[];
+  }[];
   /** An item whose first child is a list that starts on its own marker line (`- - Bravo`): that
    *  line's words and end are the inner item's, so this item's places are only its line start
    *  and inside its marker, and Enter at the line's end is the inner item's. */
@@ -1821,6 +1889,19 @@ function placesOf(text: string, item: MdNode, isReference: (name: string) => boo
     }
   }
   const paragraphSize = inlineSize(leaves);
+  const ownParagraphs = (item.children ?? []).flatMap((block, index) => {
+    if (block.type !== "paragraph" || index === 0) return [];
+    const start = block.position?.start.offset;
+    const end = block.position?.end?.offset;
+    if (start === undefined || end === undefined) return [];
+    return [{
+      block: index + Number(first?.type !== "paragraph"),
+      from: text.lastIndexOf("\n", start - 1) + 1,
+      leaves: markdownLeaves(text, block.children ?? [], new Map()),
+      to: end,
+      units: unitsOf(text, block.children ?? [], isReference),
+    }];
+  });
   return {
     box,
     contPlaces,
@@ -1835,6 +1916,7 @@ function placesOf(text: string, item: MdNode, isReference: (name: string) => boo
     sharesLine,
     units,
     wordsStart,
+    ownParagraphs,
   };
 }
 
@@ -1918,6 +2000,10 @@ export function casesFor(text: TextSpec, items: readonly ItemPlaces[], first: nu
   const add = (spec: Omit<CaseSpec, "id" | "textId">) =>
     cases.push({ id: first + cases.length, textId: text.id, ...spec });
   const construct = constructOf(text, items);
+  const exactCarets: NonNullable<TextSpec["carets"]>[number][] = [
+    ...(text.carets ?? []),
+    ...(text.exactCarets ?? []).map((offset) => ({ item: items.findLastIndex((item) => item.lineStart <= offset), offset })),
+  ];
   const placesOfItem = (item: number): PlaceName[] =>
     item === construct?.item ? columns(items[item]) : [...items[item].places.keys()];
   for (let item = 0; item < items.length; item++) {
@@ -1929,7 +2015,7 @@ export function casesFor(text: TextSpec, items: readonly ItemPlaces[], first: nu
         add({ from: { item, name }, key: "Enter", scope: "mid-line" });
     }
   }
-  for (const { item, offset, keys = ["Enter"] } of text.carets ?? []) {
+  for (const { item, offset, keys = ["Enter"] } of exactCarets) {
     if (keys.includes("Enter") && !cases.some((each) => each.key === "Enter" && offsetOf(items, each.from) === offset))
       add({ from: { item, name: `at-${offset}` }, key: "Enter", scope: offset === items[item].lineEnd ? "caret" : "mid-line" });
   }
@@ -1937,7 +2023,7 @@ export function casesFor(text: TextSpec, items: readonly ItemPlaces[], first: nu
     for (let item = 0; item < items.length; item++) {
       for (const name of placesOfItem(item)) add({ from: { item, name }, key, scope: "caret" });
     }
-    for (const { item, offset, keys } of text.carets ?? []) {
+    for (const { item, offset, keys } of exactCarets) {
       if (keys?.includes(key) && !cases.some((each) => each.key === key && each.scope === "caret" && offsetOf(items, each.from) === offset))
         add({ from: { item, name: `at-${offset}` }, key, scope: "caret" });
     }
@@ -2037,8 +2123,11 @@ export function planSet(placesOfText: (text: string) => ItemPlaces[]): {
   const definitionQuote = plans.findIndex(({ spec }) => spec.id.includes("/dimensions/definition-quote/"));
   const hChain = plans.findIndex(({ spec }) => spec.id.includes("/dimensions/h-chain/"));
   const rawIntent = plans.findIndex(({ spec }) => spec.id.includes("/dimensions/raw-intent/"));
-  if ([v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, v92, sameLineQuote, definitionQuote, hChain, rawIntent].includes(-1)) throw new Error("the first text of an appended group is missing");
-  const starts = [0, v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, v92, sameLineQuote, definitionQuote, hChain, rawIntent, plans.length];
+  const newlineIntent = plans.findIndex(({ spec }) => spec.id.includes("/dimensions/newline-intent/"));
+  const thematicMarker = plans.findIndex(({ spec }) => spec.id.includes("/dimensions/thematic-marker/"));
+  const recursiveThematicMarker = plans.findIndex(({ spec }) => spec.id === "bullet/dimensions/thematic-marker/dash-recursive");
+  if ([v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, v92, sameLineQuote, definitionQuote, hChain, rawIntent, newlineIntent, thematicMarker, recursiveThematicMarker].includes(-1)) throw new Error("the first text of an appended group is missing");
+  const starts = [0, v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, v92, sameLineQuote, definitionQuote, hChain, rawIntent, newlineIntent, thematicMarker, recursiveThematicMarker, plans.length];
   for (const group of starts.slice(1).map((end, index) => plans.slice(starts[index], end))) {
     for (const casesOf of phases) {
       for (const plan of group) {
@@ -2145,7 +2234,8 @@ export function r7Offset(
   const item = items[place.item];
   if (key === "Enter") {
     const newline = text.indexOf("\n", offset);
-    return unitEdge(text, item.units, offset, newline === -1 ? text.length : newline);
+    const paragraph = item.ownParagraphs?.find((paragraph) => paragraph.from <= offset && offset <= paragraph.to);
+    return unitEdge(text, paragraph?.units ?? item.units, offset, newline === -1 ? text.length : newline);
   }
   return scope === "selection" ? unitEdge(text, item.units, offset) : offset;
 }
