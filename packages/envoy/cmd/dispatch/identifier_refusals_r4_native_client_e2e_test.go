@@ -777,9 +777,21 @@ func r4NativeCaseDeliveryTitleReceiptProducers(t *testing.T, h *identifierRefusa
 	}
 
 	type receiptObs struct {
-		normalTitle  string
-		immFailTitle string
-		replyTitle   string
+		normalTitle   string
+		immFailTitle  string
+		strandedTitle string
+		answeredTitle string
+	}
+
+	readAttemptReceiptTitle := func(s *identifierRoleStack, msgID string, attempt int) string {
+		var p *string
+		r4NativeWaitUntil(t, 10*time.Second, s.Role+" message.delivery receipt for "+msgID, func() bool {
+			err := s.Pool.QueryRow(context.Background(),
+				`SELECT payload->>'title' FROM events WHERE type = 'message.delivery' AND payload->>'message_id' = $1 AND (payload->>'attempt')::int = $2 ORDER BY id ASC LIMIT 1`,
+				msgID, attempt).Scan(&p)
+			return err == nil && p != nil
+		})
+		return *p
 	}
 
 	probe := func(s *identifierRoleStack, issueKey string, tc receiptCase) receiptObs {
@@ -792,17 +804,6 @@ func r4NativeCaseDeliveryTitleReceiptProducers(t *testing.T, h *identifierRefusa
 			t.Fatalf("%s register %s status=%d", s.Role, sid, reg.status)
 		}
 
-		readReceiptTitle := func(msgID string) string {
-			var p *string
-			r4NativeWaitUntil(t, 10*time.Second, s.Role+" message.delivery receipt for "+msgID, func() bool {
-				err := s.Pool.QueryRow(context.Background(),
-					`SELECT payload->>'title' FROM events WHERE type = 'message.delivery' AND payload->>'message_id' = $1 ORDER BY id DESC LIMIT 1`,
-					msgID).Scan(&p)
-				return err == nil && p != nil
-			})
-			return *p
-		}
-
 		okBody, _ := json.Marshal(map[string]any{"body": "normal delivery " + tc.name, "target": "session:" + sid, "delivery": "aside"})
 		okAns, _, _ := s.sendBuilt(t, identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/messages", Body: string(okBody),
@@ -812,6 +813,7 @@ func r4NativeCaseDeliveryTitleReceiptProducers(t *testing.T, h *identifierRefusa
 			ID string `json:"id"`
 		}
 		_ = json.Unmarshal(okAns.body, &okOut)
+		normalTitle := readAttemptReceiptTitle(s, okOut.ID, 1)
 
 		failBody, _ := json.Marshal(map[string]any{"body": "immediate failure " + tc.name, "target": "session:" + sid, "delivery": "steer"})
 		failAns, _, _ := s.sendBuilt(t, identifierBuiltRequest{
@@ -822,26 +824,110 @@ func r4NativeCaseDeliveryTitleReceiptProducers(t *testing.T, h *identifierRefusa
 			ID string `json:"id"`
 		}
 		_ = json.Unmarshal(failAns.body, &failOut)
+		immFailTitle := readAttemptReceiptTitle(s, failOut.ID, 1)
 
-		var repTitle string
-		if okOut.ID != "" {
-			repBody, _ := json.Marshal(map[string]any{
-				"actor":   map[string]string{"kind": "session", "id": sid},
-				"attempt": 1,
-				"body":    "answered " + tc.name,
-			})
-			_, _, _ = s.sendBuilt(t, identifierBuiltRequest{
-				Method: http.MethodPost, Path: "/api/v1/messages/" + okOut.ID + "/reply", Body: string(repBody),
-				Credential: credSharedAgent, UserAgent: h.nextUserAgent("p05-rcp-rep-" + s.Role + "-" + tc.name),
-			})
-			repTitle = readReceiptTitle(okOut.ID)
+		// Stage a stranded attempt with a different mode so retry supersedes it via recordPendingMessageDelivery.
+		strandBody, _ := json.Marshal(map[string]any{"body": "stranded delivery " + tc.name, "target": "session:" + sid, "delivery": "aside"})
+		strandAns, _, _ := s.sendBuilt(t, identifierBuiltRequest{
+			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/messages", Body: string(strandBody),
+			Credential: credPersonalPerson, UserAgent: h.nextUserAgent("p05-rcp-str-" + s.Role + "-" + tc.name),
+		})
+		var strandOut struct {
+			ID string `json:"id"`
 		}
+		_ = json.Unmarshal(strandAns.body, &strandOut)
+		if _, err := s.Pool.Exec(context.Background(), `
+			UPDATE message_deliveries
+			SET state = 'pending', delivery = 'btw', error = NULL, envelope_id = NULL, claimed_at = now() - interval '5 minutes'
+			WHERE message_id = $1 AND attempt = 1
+		`, strandOut.ID); err != nil {
+			t.Fatalf("%s stage stranded attempt: %v", s.Role, err)
+		}
+		if _, err := s.Pool.Exec(context.Background(), `
+			DELETE FROM events WHERE type = 'message.delivery' AND payload->>'message_id' = $1
+		`, strandOut.ID); err != nil {
+			t.Fatalf("%s clear old delivery receipt: %v", s.Role, err)
+		}
+		retryBody, _ := json.Marshal(map[string]any{"delivery": "aside"})
+		_, _, _ = s.sendBuilt(t, identifierBuiltRequest{
+			Method: http.MethodPost, Path: "/api/v1/messages/" + strandOut.ID + "/deliveries", Body: string(retryBody),
+			Credential: credPersonalPerson, UserAgent: h.nextUserAgent("p05-rcp-retry-" + s.Role + "-" + tc.name),
+		})
+		strandedTitle := readAttemptReceiptTitle(s, strandOut.ID, 1)
 
 		return receiptObs{
-			normalTitle:  readReceiptTitle(okOut.ID),
-			immFailTitle: readReceiptTitle(failOut.ID),
-			replyTitle:   repTitle,
+			normalTitle:   normalTitle,
+			immFailTitle:  immFailTitle,
+			strandedTitle: strandedTitle,
 		}
+	}
+
+	probeAnswered := func(role string, input identifierRoleInput, tc receiptCase) string {
+		eph := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{
+			Role:  role + "-p05-ans-" + tc.name,
+			Input: input,
+			Rig:   h.Rig,
+		})
+		defer eph.stop(t)
+		issueKey := r4NativeCreateIssue(t, eph.Stack, "P05 answered "+role+" "+tc.name)
+		sid := "r4-p05-ans-" + tc.name
+		if reg := r4NativeRegisterSession(t, eph.Stack, sid, map[string]any{
+			"title":        tc.title,
+			"capabilities": []string{"aside"},
+		}); reg.status != http.StatusOK {
+			t.Fatalf("%s register %s status=%d", role, sid, reg.status)
+		}
+		arrived := make(chan struct{}, 1)
+		release := make(chan struct{})
+		eph.ListenerProxy.SetIntercept(func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send" {
+				select {
+				case arrived <- struct{}{}:
+				default:
+				}
+				<-release
+			}
+			return false
+		})
+		msgDone := make(chan httpAnswer, 1)
+		go func() {
+			body, _ := json.Marshal(map[string]any{"body": "answered race " + tc.name, "target": "session:" + sid, "delivery": "aside"})
+			ans, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
+				Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/messages", Body: string(body),
+				Credential: credPersonalPerson, UserAgent: h.nextUserAgent("p05-ans-msg-" + role + "-" + tc.name),
+			})
+			msgDone <- ans
+		}()
+		select {
+		case <-arrived:
+		case <-time.After(10 * time.Second):
+			close(release)
+			t.Fatalf("%s answered-settlement send never reached proxy", role)
+		}
+		var msgID string
+		r4NativeWaitUntil(t, 5*time.Second, role+" pending message row for answered settlement", func() bool {
+			err := eph.Stack.Pool.QueryRow(context.Background(),
+				`SELECT message_id FROM message_deliveries WHERE session_id = $1 AND state = 'pending' ORDER BY created_at DESC LIMIT 1`,
+				sid).Scan(&msgID)
+			return err == nil && msgID != ""
+		})
+		repBody, _ := json.Marshal(map[string]any{
+			"actor":   map[string]string{"kind": "session", "id": sid},
+			"attempt": 1,
+			"body":    "session reply before send settled",
+		})
+		repAns, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
+			Method: http.MethodPost, Path: "/api/v1/messages/" + msgID + "/reply", Body: string(repBody),
+			Credential: credSharedAgent, UserAgent: h.nextUserAgent("p05-ans-rep-" + role + "-" + tc.name),
+		})
+		if repAns.status < 200 || repAns.status >= 300 {
+			close(release)
+			t.Fatalf("%s answered-settlement reply status=%d", role, repAns.status)
+		}
+		eph.ListenerProxy.SetIntercept(nil)
+		close(release)
+		<-msgDone
+		return readAttemptReceiptTitle(eph.Stack, msgID, 1)
 	}
 
 	hIssue := r4NativeCreateIssue(t, head, "P05 receipt H")
@@ -861,24 +947,34 @@ func r4NativeCaseDeliveryTitleReceiptProducers(t *testing.T, h *identifierRefusa
 			var bObs receiptObs
 			if base != nil {
 				bObs = probe(base, bIssue, tc)
+				if tc.hasLoneCR || tc.name == "ordinary" {
+					bObs.answeredTitle = probeAnswered("B", h.Inputs.Base, tc)
+				}
 			}
 			hObs := probe(head, hIssue, tc)
+			if tc.hasLoneCR || tc.name == "ordinary" {
+				hObs.answeredTitle = probeAnswered("H", h.Inputs.Head, tc)
+			}
 			wantTitle := tc.title
 			if tc.hasLoneCR {
 				wantTitle = r4NativeLoneCRLineFeeds(tc.title)
 			}
-			for label, got := range map[string]string{
+			check := map[string]string{
 				"normal":            hObs.normalTitle,
 				"immediate-failure": hObs.immFailTitle,
-				"answered":          hObs.replyTitle,
-			} {
+				"stranded":          hObs.strandedTitle,
+			}
+			if tc.hasLoneCR || tc.name == "ordinary" {
+				check["answered"] = hObs.answeredTitle
+			}
+			for label, got := range check {
 				if got != wantTitle {
 					t.Errorf("H %s receipt %s payload.title mismatch (has_lone_cr=%v got_sha=%s want_sha=%s)",
 						tc.name, label, tc.hasLoneCR, sha256HexString(got)[:12], sha256HexString(wantTitle)[:12])
 				}
 			}
 			if !tc.hasLoneCR && base != nil {
-				if hObs.normalTitle != bObs.normalTitle || hObs.immFailTitle != bObs.immFailTitle {
+				if hObs.normalTitle != bObs.normalTitle || hObs.immFailTitle != bObs.immFailTitle || hObs.strandedTitle != bObs.strandedTitle || hObs.answeredTitle != bObs.answeredTitle {
 					t.Errorf("H %s control changed non-lone-CR receipt payload.title relative to B", tc.name)
 				}
 			}

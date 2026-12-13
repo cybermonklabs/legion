@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -569,9 +568,11 @@ func r4NativeStartEphemeralStack(t *testing.T, opts r4NativeEphemeralOpts) *r4Na
 		t.Fatalf("%s jetstream: %v", opts.Role, err)
 	}
 
+	var listenerNATSProxy *identifierNATSProxy
 	listenerNATS := opts.ListenerNATSURL
 	if listenerNATS == "" {
-		listenerNATS = directNATS
+		listenerNATSProxy = newIdentifierNATSProxy(t, directNATS)
+		listenerNATS = listenerNATSProxy.URL()
 	}
 	dispatchNATS := opts.DispatchNATSURL
 	if dispatchNATS == "" {
@@ -677,7 +678,9 @@ func r4NativeStartEphemeralStack(t *testing.T, opts r4NativeEphemeralOpts) *r4Na
 		Listener:    listener,
 		Probes: &identifierExternalProbes{
 			ListenerProxy:    listenerProxy,
+			ListenerNATS:     listenerNATSProxy,
 			Broker:           opts.Rig.broker,
+			BrokerFront:      opts.Rig.brokerFront,
 			GitHubURL:        ghURL,
 			GitHubRequests:   ghCount,
 			AgentStreamStops: new(atomic.Int64),
@@ -706,168 +709,4 @@ func r4NativeStartEphemeralStack(t *testing.T, opts r4NativeEphemeralOpts) *r4Na
 	}
 	t.Cleanup(func() { eph.stop(t) })
 	return eph
-}
-
-// r4NativeCountCutNATSProxy wraps a TCP NATS relay and cuts all client connections
-// right after matchCount client->server payloads containing matchPattern have passed.
-type r4NativeCountCutNATSProxy struct {
-	ln           net.Listener
-	target       string
-	mu           sync.Mutex
-	conns        map[net.Conn]struct{}
-	cut          bool
-	matchPattern []byte
-	afterCount   int
-	seenCount    int
-	fired        chan struct{}
-	closed       bool
-}
-
-func r4NativeStartCountCutNATSProxy(t *testing.T, targetURL string) *r4NativeCountCutNATSProxy {
-	t.Helper()
-	parsed, err := url.Parse(targetURL)
-	if err != nil || parsed.Host == "" {
-		t.Fatalf("parse NATS target %s: %v", targetURL, err)
-	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen count-cut NATS proxy: %v", err)
-	}
-	p := &r4NativeCountCutNATSProxy{
-		ln:     ln,
-		target: parsed.Host,
-		conns:  map[net.Conn]struct{}{},
-	}
-	go p.serve()
-	t.Cleanup(p.Close)
-	return p
-}
-
-func (p *r4NativeCountCutNATSProxy) URL() string {
-	return "nats://" + p.ln.Addr().String()
-}
-
-func (p *r4NativeCountCutNATSProxy) ArmCutAfterPayload(pattern string, afterCount int) <-chan struct{} {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	fired := make(chan struct{})
-	p.matchPattern = []byte(pattern)
-	p.afterCount = afterCount
-	p.seenCount = 0
-	p.fired = fired
-	p.cut = false
-	return fired
-}
-
-func (p *r4NativeCountCutNATSProxy) Restore() {
-	p.mu.Lock()
-	p.cut = false
-	p.matchPattern = nil
-	p.mu.Unlock()
-}
-
-func (p *r4NativeCountCutNATSProxy) Close() {
-	p.mu.Lock()
-	if p.closed {
-		p.mu.Unlock()
-		return
-	}
-	p.closed = true
-	p.cut = true
-	conns := make([]net.Conn, 0, len(p.conns))
-	for c := range p.conns {
-		conns = append(conns, c)
-	}
-	clear(p.conns)
-	p.mu.Unlock()
-	_ = p.ln.Close()
-	for _, c := range conns {
-		_ = c.Close()
-	}
-}
-
-func (p *r4NativeCountCutNATSProxy) cutNowLocked() {
-	p.cut = true
-	for c := range p.conns {
-		_ = c.Close()
-	}
-	clear(p.conns)
-	if p.fired != nil {
-		select {
-		case <-p.fired:
-		default:
-			close(p.fired)
-		}
-	}
-}
-
-func (p *r4NativeCountCutNATSProxy) serve() {
-	for {
-		client, err := p.ln.Accept()
-		if err != nil {
-			return
-		}
-		p.mu.Lock()
-		if p.cut || p.closed {
-			p.mu.Unlock()
-			_ = client.Close()
-			continue
-		}
-		p.mu.Unlock()
-
-		server, err := net.DialTimeout("tcp", p.target, 5*time.Second)
-		if err != nil {
-			_ = client.Close()
-			continue
-		}
-		p.mu.Lock()
-		if p.cut || p.closed {
-			p.mu.Unlock()
-			_ = client.Close()
-			_ = server.Close()
-			continue
-		}
-		p.conns[client] = struct{}{}
-		p.conns[server] = struct{}{}
-		p.mu.Unlock()
-
-		go p.relay(client, server, true)
-		go p.relay(server, client, false)
-	}
-}
-
-func (p *r4NativeCountCutNATSProxy) relay(src, dst net.Conn, clientToServer bool) {
-	defer func() {
-		p.mu.Lock()
-		delete(p.conns, src)
-		delete(p.conns, dst)
-		p.mu.Unlock()
-		_ = src.Close()
-		_ = dst.Close()
-	}()
-	buf := make([]byte, 32*1024)
-	for {
-		n, err := src.Read(buf)
-		if n > 0 {
-			chunk := buf[:n]
-			if _, werr := dst.Write(chunk); werr != nil {
-				return
-			}
-			if !clientToServer {
-				p.mu.Lock()
-				if len(p.matchPattern) > 0 && bytes.Contains(chunk, p.matchPattern) {
-					p.seenCount += bytes.Count(chunk, p.matchPattern)
-					if p.seenCount >= p.afterCount {
-						p.cutNowLocked()
-						p.mu.Unlock()
-						return
-					}
-				}
-				p.mu.Unlock()
-			}
-		}
-		if err != nil {
-			return
-		}
-	}
 }

@@ -994,7 +994,6 @@ func r4NativeCaseTargetReadMovedRoleSend(t *testing.T, h *identifierRefusalsHarn
 		leftTok  = "TRMVDAA"
 		rightTok = "TRMVDBB"
 		holderID = leftTok + "\r" + rightTok
-		roleName = "r4-d06-moved-role"
 	)
 	dispatchBearer := r4NativeDispatchBearer(t, h.Rig)
 
@@ -1003,42 +1002,56 @@ func r4NativeCaseTargetReadMovedRoleSend(t *testing.T, h *identifierRefusalsHarn
 		bustest.ProvisionStream(t, []string{directNATS}, testnatsstream.Settings{})
 		bustest.ProvisionURL(t, directNATS, 1)
 
-		countProxy := r4NativeStartCountCutNATSProxy(t, directNATS)
-		lst := startNativeListenerProcess(t, role+"-trmoved", input.ListenerBin, countProxy.URL(), h.Rig.issuerURL)
-		defer func() {
-			lst.Terminate(t)
-			lst.WaitExit(t, "stop target-read/moved-role-send listener "+role)
-		}()
-
 		eph := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{
-			Role:            role + "-d06-disp",
+			Role:            role + "-d06",
 			Input:           input,
 			Rig:             h.Rig,
 			NATSURL:         directNATS,
-			CustomEnvoyURL:  lst.url(""),
 			SkipSeedProject: true,
 		})
 		defer eph.stop(t)
 
-		// Also verify core ArmCutAfter deterministically fires on an HTTP listener proxy.
-		if h.Head != nil && h.Head.Probes != nil && h.Head.Probes.ListenerProxy != nil {
-			h.Head.Probes.ListenerProxy.ClearCut()
+		natsProxy := eph.Stack.Probes.ListenerNATS
+		if natsProxy == nil {
+			t.Fatalf("%s ephemeral stack missing Probes.ListenerNATS", role)
 		}
+		lst := eph.Stack.Listener
+		client := &http.Client{Timeout: 15 * time.Second}
 
 		var lastAns httpAnswer
 		for attempt := range 3 {
-			countProxy.Restore()
+			roleName := fmt.Sprintf("r4-d06-moved-role-%d", attempt)
+			natsProxy.Restore()
+			if attempt > 0 {
+				r4NativeWaitUntil(t, 10*time.Second, role+" listener NATS reconnected before retry", func() bool {
+					ans := r4NativeListenerCall(t, client, http.MethodGet, lst.url("/v1/roles/"+roleName), idRefListenerAPIToken, nil)
+					return ans.status == http.StatusNotFound || ans.status == http.StatusOK
+				})
+			}
 			r4NativePutKVJSON(t, eph.Stack.Probes.NATSJetStream, "envoy_roles", roleName, map[string]any{
 				"holder_session_id":   holderID,
 				"claimed_at":          time.Now().UnixMilli(),
 				"previous_session_id": "",
 			})
-			// Let the two role-claim answers cross before cutting the NATS connection ahead of RefreshFromLeader.
-			fired := countProxy.ArmCutAfterPayload(leftTok, 2)
-			client := &http.Client{Timeout: 15 * time.Second}
+
+			wantKey := "$KV.envoy_roles." + roleName
+			matchRoleClaimRead := func(subject string, payload []byte) bool {
+				if subject == "$JS.API.DIRECT.GET.KV_envoy_roles."+wantKey {
+					return true
+				}
+				if subject == "$JS.API.STREAM.MSG.GET.KV_envoy_roles" {
+					var req struct {
+						LastBySubj string `json:"last_by_subj"`
+					}
+					return json.Unmarshal(payload, &req) == nil && req.LastBySubj == wantKey
+				}
+				return false
+			}
+			// Cut after the two role-claim reads complete so RefreshFromLeader starts on a reconnecting connection.
+			fired := natsProxy.ArmCutAfter(matchRoleClaimRead, 2)
 			lastAns = r4NativeListenerCall(t, client, http.MethodPost, lst.url("/v1/messages/send"), dispatchBearer, map[string]any{
 				"source":         "dispatch",
-				"target_session": "r4-d06-old-target",
+				"target_session": fmt.Sprintf("r4-d06-old-target-%d", attempt),
 				"role":           roleName,
 				"message":        fmt.Sprintf("moved role send attempt %d", attempt),
 			})
@@ -1050,21 +1063,28 @@ func r4NativeCaseTargetReadMovedRoleSend(t *testing.T, h *identifierRefusalsHarn
 			default:
 			}
 		}
+		t.Fatalf("%s target-read/moved-role-send did not hit 503 after armed two-claim cut (last status=%d replied=%d)",
+			role, lastAns.status, len(natsProxy.RepliedSubjects()))
 		return lastAns, lst.Output.String()
 	}
 
+	var bErr string
 	if h.Inputs.Mode == idRefModeComplete {
 		bAns, _ := probe("B", h.Inputs.Base)
+		_, bErr = r4NativeJSONErrorField(t, bAns.body)
 		t.Logf("B target-read/moved-role-send status=%d", bAns.status)
 	}
 
 	hAns, hLogs := probe("H", h.Inputs.Head)
-	if hAns.status != http.StatusServiceUnavailable && hAns.status != http.StatusNotFound {
-		t.Fatalf("H target-read/moved-role-send status=%d, want 503 (or 404 fallback)", hAns.status)
+	if hAns.status != http.StatusServiceUnavailable {
+		t.Fatalf("H target-read/moved-role-send status=%d, want 503", hAns.status)
 	}
 	_, hErr := r4NativeJSONErrorField(t, hAns.body)
 	if !strings.Contains(hErr, r4NativeLoneCRWords) {
-		t.Errorf("H target-read/moved-role-send: RefreshFromLeader diagnostic did not replace lone-CR holder with LoneCRWords (status=%d)", hAns.status)
+		t.Errorf("H target-read/moved-role-send: RefreshFromLeader diagnostic did not replace lone-CR holder with LoneCRWords")
+	}
+	if bErr != "" && strings.ReplaceAll(bErr, holderID, r4NativeLoneCRWords) != hErr {
+		t.Errorf("H target-read/moved-role-send: error differs from B with only holder replaced")
 	}
 	r4NativeAssertNoLeakOnH(t, "r4/target-read/moved-role-send", hAns.body, hAns.header, strings.Split(hLogs, "\n"),
 		[]identifierSideTokenPair{{FieldID: "holder_session_id", Left: leftTok, Right: rightTok}}, nil)
