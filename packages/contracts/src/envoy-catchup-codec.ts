@@ -425,6 +425,12 @@ export interface CatchupBucketRecoveryRecord extends CatchupRecoveryRecord {
   readonly sync_completed: boolean;
 }
 
+export interface CatchupPredecessorProgress {
+  readonly mailbox_stream_id: string;
+  readonly progress: number;
+  readonly sent_through: number;
+}
+
 /** Each catch-up wire type by its name, which `decodeCatchup` and `encodeCatchup` take. */
 export interface CatchupWireTypes {
   CatchupTailRequest: CatchupTailRequest;
@@ -464,6 +470,7 @@ export interface CatchupWireTypes {
   CatchupOwnerRetirementRequest: CatchupOwnerRetirementRequest;
   CatchupRecoveryRecord: CatchupRecoveryRecord;
   CatchupBucketRecoveryRecord: CatchupBucketRecoveryRecord;
+  CatchupPredecessorProgress: CatchupPredecessorProgress;
 }
 
 /** The words of each closed list a field names. */
@@ -807,6 +814,12 @@ function recoveryRecordRule(what: string, out: Fields): void {
 const RULES: Record<string, (what: string, out: Fields) => void> = {
   CatchupRecoveryRecord: recoveryRecordRule,
   CatchupBucketRecoveryRecord: recoveryRecordRule,
+  CatchupPredecessorProgress(what, out) {
+    const value = out as Named<"progress" | "sent_through">;
+    if ((value.progress as number) > (value.sent_through as number)) {
+      fail(what, "progress is past sent_through");
+    }
+  },
   CatchupRefusal(what, out) {
     const code = (out as Named<"code">).code as CatchupRefusalCode;
     const retry = (CATCHUP_RETRY_REFUSALS as readonly string[]).includes(code);
