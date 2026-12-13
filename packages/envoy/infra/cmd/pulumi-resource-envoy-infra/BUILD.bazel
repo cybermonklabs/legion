@@ -47,9 +47,5 @@ go_binary(
     name = "pulumi-resource-envoy-infra-schema",
     testonly = True,
     embed = [":pulumi-resource-envoy-infra_lib"],
-    gc_linkopts = [
-        "-X",
-        "github.com/sjawhar/envoy/infra/provider.downloadURL=https://github.com/acme/widgets/releases/download/envoy-infra-v$${VERSION}",
-    ],
     x_defs = {"main.version": "1.2.3"},
 )
