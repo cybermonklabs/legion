@@ -26,46 +26,53 @@ func withSharedWrites(cache *sharedWriteCache, write func()) {
 	write()
 }
 
-// uploadRenders is what an upload's parse renders of markdown for its read-back, and what its
-// store renders of the tree it takes (docs' asUploaded) with its offsets and layout.
-type uploadRenders struct {
-	readBack, stored string
-	offsets          []BlockOffset
-	layout           *Layout
+// takenRender is what an upload's store renders of the tree it takes: its markdown, offsets and
+// layout.
+type takenRender struct {
+	markdown string
+	offsets  []BlockOffset
+	layout   *Layout
 }
 
-func renderUpload(t *testing.T, markdown string) uploadRenders {
+func renderTaken(t *testing.T, taken *Node) takenRender {
 	t.Helper()
-	doc, read, err := ParseWritten(markdown, nil)
-	if err != nil {
-		t.Fatalf("parse the upload: %v", err)
-	}
-	taken := StripAnchorMarks(doc)
-	StripServerOwnedAttrs(taken)
-	stored, offsets, layout, err := RenderWithLayout(taken)
+	markdown, offsets, layout, err := RenderWithLayout(taken)
 	if err != nil {
 		t.Fatalf("render the taken tree: %v", err)
 	}
-	return uploadRenders{readBack: read.Markdown, stored: stored, offsets: offsets, layout: layout}
+	return takenRender{markdown: markdown, offsets: offsets, layout: layout}
 }
 
 // TestAnUploadsReadBackAndLayoutRenderShareOneSerializerWrite: the read-back's render of an
-// upload's parse and the store's render of the tree it takes send the serializer the same document,
-// so the second is answered from the first, with the same markdown, offsets and layout as when
-// each asks the engine.
+// upload's parse and the store's render of the tree it takes (docs' asUploaded) send the serializer
+// the same document, so the second is answered from the first. The same tree rendered with the
+// cache off answers the same markdown, offsets and layout, and takes nothing from the cache.
 func TestAnUploadsReadBackAndLayoutRenderShareOneSerializerWrite(t *testing.T) {
 	shared, alone := freshSharedWrites(), noSharedWrites()
-	var withCache, withoutCache uploadRenders
-	withSharedWrites(shared, func() { withCache = renderUpload(t, sharedWritesText) })
-	withSharedWrites(alone, func() { withoutCache = renderUpload(t, sharedWritesText) })
+	var (
+		read            WrittenReadBack
+		taken           *Node
+		cached, written takenRender
+	)
+	withSharedWrites(shared, func() {
+		doc, back, err := ParseWritten(sharedWritesText, nil)
+		if err != nil {
+			t.Fatalf("parse the upload: %v", err)
+		}
+		read = back
+		taken = StripAnchorMarks(doc)
+		StripServerOwnedAttrs(taken)
+		cached = renderTaken(t, taken)
+	})
+	withSharedWrites(alone, func() { written = renderTaken(t, taken) })
 	if shared.hits != 1 || alone.hits != 0 {
-		t.Errorf("the upload's renders took %d answers from the cache and %d with it off, want 1 and 0", shared.hits, alone.hits)
+		t.Errorf("the store's render took %d answers from the cache and %d with it off, want 1 and 0", shared.hits, alone.hits)
 	}
-	if withCache.stored != withCache.readBack {
-		t.Errorf("the stored render is %q, want the read-back's %q", withCache.stored, withCache.readBack)
+	if cached.markdown != read.Markdown {
+		t.Errorf("the stored render is %q, want the read-back's %q", cached.markdown, read.Markdown)
 	}
-	if !reflect.DeepEqual(withCache, withoutCache) {
-		t.Errorf("with the cache the renders are\n\t%+v\nwant those each engine write answers\n\t%+v", withCache, withoutCache)
+	if !reflect.DeepEqual(cached, written) {
+		t.Errorf("with the cache the store's render is\n\t%+v\nwant the one the engine writes\n\t%+v", cached, written)
 	}
 }
 
