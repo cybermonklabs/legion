@@ -400,6 +400,7 @@ async function runWorker(options: {
       ready.resolve()
       return new Response(null, { status: 204 })
     }
+    if (url.pathname === "/legion/v1/claims/context") return Response.json({ contexts: [] })
     if (url.pathname === "/legion/v1/claims/owed") return Response.json({ owes: true, work: WORK })
     if (url.pathname === "/legion/v1/claims/activity") return new Response(null, { status: 204 })
     if (url.pathname.startsWith("/legion/")) {

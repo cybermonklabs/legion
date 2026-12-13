@@ -22,6 +22,12 @@
             "command": "bun",
             "args": ["${CLAUDE_PLUGIN_ROOT}/dist/session-hook.js", "answers"],
             "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "bun",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/dist/session-hook.js", "session-context"],
+            "timeout": 5
           }
         ]
       }
@@ -51,6 +57,12 @@
             "type": "command",
             "command": "bun",
             "args": ["${CLAUDE_PLUGIN_ROOT}/dist/session-title-hook.js"],
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "bun",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/dist/session-hook.js", "session-context"],
             "timeout": 5
           }
         ]

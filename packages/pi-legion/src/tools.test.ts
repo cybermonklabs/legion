@@ -144,6 +144,10 @@ function recordingDaemon(options: {
       calls.push(["grant", input]);
       return { grantId: "grant-208", expiresAt: "2099-01-01T00:00:00Z" };
     },
+    context: async (input: object) => {
+      calls.push(["context", input]);
+      return options.answers?.context ?? { contexts: [] };
+    },
     state: async () => {
       calls.push(["state", undefined]);
       return options.state ?? { issues: {} };

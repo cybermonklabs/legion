@@ -386,6 +386,72 @@ test("owed posts the claim's question and reads the daemon's answer through its 
   expect(requests).toHaveLength(1);
 });
 
+test("context posts authenticated reads and saved IDs and retains nested row fields", async () => {
+  const answer = daemonFixture("wake-context.json");
+  const { fetch, requests } = daemon(() => Response.json(answer));
+  const client = createLegionDaemonClient("http://daemon.test", {
+    pluginContract: CONTRACT,
+    fetch,
+  });
+  const question = {
+    claimToken: "legion-legion-legion-208-reviewer",
+    sessionId: "ses_reviewer_208",
+    secret: CLAIM_SECRET,
+  };
+  await expect(client.context(question)).resolves.toEqual(answer as never);
+  const saved = { ...question, saved: ["2", "2", "9007199254740993"] };
+  await expect(client.context(saved)).resolves.toEqual(answer as never);
+  expect(requests).toEqual([
+    { method: "POST", url: "http://daemon.test/legion/v1/claims/context", body: question },
+    { method: "POST", url: "http://daemon.test/legion/v1/claims/context", body: saved },
+  ]);
+  for (const invalid of [{ secret: "" }, { saved: ["0"] }, { saved: ["01"] }]) {
+    await expect(client.context({ ...question, ...invalid })).rejects.toThrow();
+  }
+  expect(requests).toHaveLength(2);
+});
+
+test("context refuses malformed rows without quoting their content", async () => {
+  const question = { claimToken: "claim", sessionId: "session", secret: CLAIM_SECRET };
+  const row = { id: "2", content: "private context", wakeKind: "role_message", eventId: "event" };
+  for (const answer of [
+    {},
+    { contexts: null },
+    { contexts: [{ ...row, id: "01" }] },
+    { contexts: [without(row, "content")] },
+    { contexts: [{ ...row, content: "" }] },
+    { contexts: [{ ...row, wakeKind: 1 }] },
+    { contexts: [{ ...row, eventId: null }] },
+  ]) {
+    const client = createLegionDaemonClient("http://daemon.test", {
+      pluginContract: CONTRACT,
+      fetch: daemon(() => Response.json(answer)).fetch,
+    });
+    const refused = client.context(question);
+    await expect(refused).rejects.toBeInstanceOf(LegionDaemonContractError);
+    await refused.catch((error: Error) => expect(error.message).not.toContain(row.content));
+  }
+});
+
+test("context forwards its abort signal and keeps unsupported routes as refusals", async () => {
+  const stopping = new AbortController();
+  let signal: AbortSignal | null | undefined;
+  const client = createLegionDaemonClient("http://daemon.test", {
+    pluginContract: CONTRACT,
+    fetch: (async (_input, init) => {
+      signal = init?.signal;
+      return Response.json({ error: "no route" }, { status: 404 });
+    }) as typeof fetch,
+  });
+  await expect(
+    client.context(
+      { claimToken: "claim", sessionId: "session", secret: CLAIM_SECRET },
+      { signal: stopping.signal }
+    )
+  ).rejects.toBeInstanceOf(LegionDaemonApiError);
+  expect(signal).toBe(stopping.signal);
+});
+
 test("the release records are read by a POST carrying the claim's token and secret, and a list the daemon left out is refused", async () => {
   const records = {
     releases: [

@@ -109,33 +109,9 @@ func (r *mainPathRig) architectStartPending() (string, bool) {
 	return reason, pending
 }
 
-// A wake's task reaches the architect even when the resume of a person's answer raises its entry
-// while that task is still on its claim: a task of no entry is superseded by nothing
-// (supervise.Delivery.SupersededBy). Before dispatch://INFRA-2614 no held task was superseded,
-// and its R2 keeps that for every task the change does not name. These steps put the two on one
-// claim in the order the daemon gives them:
-//
-//  1. the root runs with a child in a phase; its architect takes the root's first task and hands
-//     a question to a person, and the child's phase keeps the root from waiting on them. The root
-//     is admitted and started by the daemon's own pass; the child is put in its phase directly;
-//  2. the claim is suspended as released. This step is a fixture (release): the role stop's
-//     suspend alone, with no idle pass, release mark, role-stop row or pod_releases row. The idle
-//     rule's one hold of a root's own, a root that waits on a person (IdleHoldAwaitingPerson),
-//     does not hold here, since the root does not wait yet;
-//  3. the child leaves the workflow, and that fact's pass puts the root in awaiting_person: the
-//     released claim holds no task and no start is queued, so its architect owes nothing;
-//  4. a message is published to the architect's role topic, and the listener's report wakes the
-//     released pod: the wake's start row carries the wake's task and no entry. With no
-//     pod_releases row, the wake's resume pairs with release 0;
-//  5. that row resumes the claim and queues the wake's task, and the relaunch is not ready yet;
-//  6. the person answers, and the pass resumes the root: it raises the architect's entry with the
-//     answer's task and queues that entry's start (workflow.Engine.ResumeAwaitedRoot);
-//  7. that start reaches the claim before the relaunched agent is ready.
-//
-// The wake's task is the relaunched agent's first prompt. The answer's task waits behind it, its
-// row left for the lane to run again, and is sent once the wake's turn is over. Read as superseded
-// by the entry's task, the wake's task was retired at the seventh step, never taken by a turn.
-func TestAWakesTaskIsSentBeforeTheAnswerThatRaisedTheArchitectsEntry(t *testing.T) {
+// A message explanation must not stand in front of the work a person's answer gives the
+// architect. The answer's entry remains the first active task after the ordinary message wake.
+func TestAMessageWakesContextLeavesTheArchitectsAnswerAsItsTask(t *testing.T) {
 	t.Parallel()
 	const child, ask = "LEGION-452", "ask-a"
 	r := newMainPathRig(t, true)
@@ -165,12 +141,10 @@ func TestAWakesTaskIsSentBeforeTheAnswerThatRaisedTheArchitectsEntry(t *testing.
 	wake := r.wakeByRoleMessage("role-message-1")
 	r.runStarts()
 	held := r.machine().Claim()
-	if held.Pending == nil || held.Pending.Task != wake || held.Pending.Entry != 0 || held.Pending.Generation != 1 ||
-		!held.Pending.ConfirmedAt.IsZero() || supervise.SaidReady(held.State) {
-		t.Fatalf("the architect after the wake's start = %s holding %#v, want the wake's task of no entry held by a claim not ready yet",
-			held.State, held.Pending)
+	contexts, err := store.ReadWakeContexts(r.ctx, r.pool, r.token)
+	if err != nil || len(contexts) != 1 || contexts[0].Content != wake || held.Pending != nil || supervise.SaidReady(held.State) {
+		t.Fatalf("wake = state %s pending %#v contexts %+v, %v; want only durable context before ready", held.State, held.Pending, contexts, err)
 	}
-	wakeID := held.Pending.ID
 	sent := len(r.prompts())
 
 	r.apply("ask-answered:"+ask, intake.DispatchAskClosed{Key: r.key, Ask: ask, Kind: record.AskQuestion, State: "answered",
@@ -182,25 +156,23 @@ func TestAWakesTaskIsSentBeforeTheAnswerThatRaisedTheArchitectsEntry(t *testing.
 		t.Fatalf("the architect's phases row after the answer names entry %d, want the 2 the resume raised", row.Entry)
 	}
 	r.runStarts()
-	if p := r.machine().Claim().Pending; p == nil || p.ID != wakeID {
-		t.Fatalf("the architect holds %#v after the resume's start, want the wake's task %s still pending", p, wakeID)
+	if p := r.machine().Claim().Pending; p == nil || p.Entry != 2 || p.Generation != 1 {
+		t.Fatalf("the architect holds %#v, want the answer's entry 2 task", p)
 	}
 
 	r.bringUp()
 	prompts := r.prompts()[sent:]
-	if len(prompts) != 1 || prompts[0].DeliveryID != wakeID || !strings.Contains(prompts[0].Message, wake) {
-		t.Fatalf("prompts once the relaunched architect came up = %+v, want the wake's task %s alone", prompts, wakeID)
-	}
-
-	r.takeTheTask()
-	r.runStarts()
 	resume := fmt.Sprintf("A person answered your ask %s on %s", ask, r.key)
-	prompts = r.prompts()[sent:]
-	if len(prompts) != 2 || !strings.Contains(prompts[1].Message, resume) {
-		t.Fatalf("prompts once the wake's turn ended and the resume's row ran again = %+v, want the resume's task after the wake's", prompts)
+	if len(prompts) != 1 || !strings.Contains(prompts[0].Message, resume) || strings.Contains(prompts[0].Message, wake) {
+		t.Fatalf("relaunched architect prompts = %+v, want only the answer's real task", prompts)
 	}
-	if p := r.machine().Claim().Pending; p == nil || p.Entry != 2 || p.Generation != 1 {
-		t.Fatalf("the architect holds %#v, want the resume's task of entry 2", p)
+	pending := r.machine().Claim()
+	if _, err := store.SaveWakeContexts(r.ctx, r.pool, r.token, []int64{contexts[0].ID}); err != nil {
+		t.Fatal(err)
+	}
+	after := r.machine().Claim()
+	if after.Pending == nil || after.Pending.ID != pending.Pending.ID || after.ServingEntry() != pending.ServingEntry() {
+		t.Fatalf("context acknowledgement consumed the answer's task: before=%+v after=%+v", pending, after)
 	}
 }
 

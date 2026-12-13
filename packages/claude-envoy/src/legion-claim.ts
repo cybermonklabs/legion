@@ -9,6 +9,7 @@ import { claimFirstTurnBoundMs } from "@legion/pi-shared/claim-first-turn-bound"
 import { createLegionDaemonClient, type LegionDaemonClient } from "@legion/pi-shared/daemon-client"
 import { bootLegionClaim, type LegionClaimBoot } from "@legion/pi-shared/legion-claim-core"
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops"
+import type { WakeContext } from "@legion/pi-shared/wake-context"
 import pkg from "../package.json" with { type: "json" }
 import { configuredValue, findClaudeTranscript } from "./claude-session"
 import type { ChannelSession } from "./envoy-channel-server"
@@ -233,6 +234,7 @@ export function startLegionClaim(deps: {
   readonly clientInstanceID: string
   readonly session: Pick<ChannelSession, "rememberRole" | "onRoleRegained">
   readonly signal: AbortSignal
+  readonly saveWakeContext?: (context: WakeContext) => Promise<void>
   /** Writes one line to the pane's log, the server's stderr. */
   readonly log: (line: string) => void
   /** Ends the pane's Claude Code, this server's parent, so the daemon launches the claim again. */
@@ -286,6 +288,7 @@ export function startLegionClaim(deps: {
       setCapability: (registered) => {
         capability = registered
       },
+      ...(deps.saveWakeContext === undefined ? {} : { saveWakeContext: deps.saveWakeContext }),
       claimRole: async (role, replaces) => {
         // Soft, so a role another live session holds is left with it, and naming this process,
         // so the listener records the claim as this process's: a second `claude` that resumed

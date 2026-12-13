@@ -125,6 +125,10 @@
       "types": "./src/workspace-recreated.ts",
       "bun": "./src/workspace-recreated.ts"
     },
+    "./wake-context": {
+      "types": "./src/wake-context.ts",
+      "bun": "./src/wake-context.ts"
+    },
     "./provider-refusal": {
       "types": "./src/provider-refusal.ts",
       "bun": "./src/provider-refusal.ts"

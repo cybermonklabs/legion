@@ -29,6 +29,7 @@ import {
   type ModEvent,
   type ModTurnReason,
   type ModUnreadMessage,
+  sessionContextText,
   type ModWithdrawal,
   unreadRowPrompt,
   WITHDRAWABLE_MESSAGE_LIMIT,
@@ -161,6 +162,10 @@ export interface MessageWriter {
   /** A request of the turn is going out: a row stored before this moment is in this request,
    *  and one stored after it is in none. */
   readonly stepRequested: () => void
+  readonly writeContext: (
+    engine: WriterHost,
+    args: ModCallArguments["session.context"],
+  ) => Promise<ModCallResults["session.context"]>
   readonly claimRow: (content: readonly ModContentBlock[]) => "message" | "pointer" | undefined
   readonly turn: () => string | undefined
   readonly idle: () => boolean
@@ -208,6 +213,10 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   /** The write running for each Envoy event id, so a copy of that event which arrives while the
    *  first is still running waits for it and then finds what it recorded (`writeOnce`). */
   const writing = new Map<string, Promise<void>>()
+  const contextWrites = new Map<string, {
+    readonly content: string
+    readonly result: Promise<ModCallResults["session.context"]>
+  }>()
 
   /** The key `$.store` holds one Envoy event's write under: this session's id with the event
    *  id. A `/clear` moves the id, and the conversation it moves to is one the card is not in,
@@ -581,6 +590,23 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
 
   return {
     writeMessage,
+    writeContext(engine, args) {
+      const key = `${options.sessionId() ?? ""}:${args.id}`
+      const before = contextWrites.get(key)
+      if (before !== undefined) {
+        if (before.content !== args.content) return Promise.reject(new Error("context id has different content"))
+        return before.result
+      }
+      const result = engine.append({
+        message: { type: "user", content: [{ type: "text", text: sessionContextText(args) }] },
+      }).then((answer) => {
+        if (answer.deny !== undefined) throw new Error(answer.deny)
+        return { uuid: answer.uuid }
+      })
+      contextWrites.set(key, { content: args.content, result })
+      void result.catch(() => { contextWrites.delete(key) })
+      return result
+    },
     writeOnce,
     turnStarted: (turnId: string): void => {
       turn = turnId

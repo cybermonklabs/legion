@@ -1102,6 +1102,7 @@ func (e *Engine) wakeReleased(ctx context.Context, tx pgx.Tx, issue *record.Issu
 		return false, fmt.Errorf("the woken claim %s of %s: %w", released.Token, issue.Key, err)
 	}
 	row.RetroRun, row.RetroWake = retroRun, retroWake
+	row.WakeContext = MessageWakeContext(row)
 	return true, e.enqueue(ctx, tx, issue.Key, row)
 }
 

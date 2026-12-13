@@ -156,6 +156,7 @@ import { z } from "zod"
 import { version as packageVersion } from "../package.json" with { type: "json" }
 import { claudeProjectDirectory, configuredValue, pluginDataDirectory } from "../src/claude-session"
 import { procStarted, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
+import { readSessionContextJournal } from "../src/session-context"
 import { recordChosenTitle } from "../src/session-state"
 import { shorterInterval } from "../src/shorter-interval"
 import { readTakenMessages } from "../src/taken-messages"
@@ -169,6 +170,7 @@ import {
   OPEN_ASKS_TIMEOUT_MS,
   OPEN_ASKS_TIMEOUT_VARIABLE,
 } from "./open-asks-bounds"
+import { sessionContextText } from "./mod-protocol"
 
 // Every line this hook writes, the context Claude Code hands the model on stdout included, passes
 // the scrub of the secrets it holds (`@legion/contracts/held-secrets`).
@@ -475,6 +477,29 @@ async function dispatchFirst(raw: unknown): Promise<void> {
       },
     }),
   )
+}
+
+function restoreSessionContext(raw: unknown): void {
+  const input = z.object({
+    session_id: z.string().min(1),
+    transcript_path: z.string().min(1),
+    hook_event_name: z.enum(["SessionStart", "UserPromptSubmit"]),
+  }).parse(raw)
+  let text: string
+  try {
+    text = readFileSync(input.transcript_path, "utf8")
+  } catch (error) {
+    if (hasErrnoCode(error, "ENOENT")) return
+    throw error
+  }
+  const { missing } = readSessionContextJournal(text, input.session_id)
+  if (missing.length === 0) return
+  process.stdout.write(JSON.stringify({
+    hookSpecificOutput: {
+      hookEventName: input.hook_event_name,
+      additionalContext: missing.map(sessionContextText).join("\n\n"),
+    },
+  }))
 }
 
 /** An `envoy:` line on stderr: what a hook says of a variable it refused. */
@@ -883,6 +908,7 @@ if (
   mode !== "open-asks" &&
   mode !== "dispatch-first" &&
   mode !== "answers" &&
+  mode !== "session-context" &&
   mode !== "stop-open-asks"
 ) {
   throw new Error(
@@ -891,7 +917,9 @@ if (
 }
 const text = await Bun.stdin.text()
 if (mode === "answers") await answers(text)
-if (mode === "dispatch-first") {
+if (mode === "session-context") {
+  restoreSessionContext(JSON.parse(text))
+} else if (mode === "dispatch-first") {
   await dispatchFirst(JSON.parse(text))
 } else {
   if (mode === "stop-open-asks") await stopOpenAsks(text)
