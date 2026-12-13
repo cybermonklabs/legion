@@ -465,9 +465,13 @@ func (in *Intake) streamFloor(ctx context.Context) *int64 {
 }
 
 // A snapshot authorizes missing intervals, not replacement of retained transitions. The cursor's
-// run identifies its own suffix even when the snapshot verifies a different run or store. The
-// stream end observed at the start bounds the scan; a later old-baseline message after a newer
-// snapshot-baseline message defers the cutover until a later snapshot can order both.
+// run identifies its own suffix even when the snapshot verifies a different run or store. Another
+// run of the cursor's store past the cursor's baseline is history too: each of its messages is
+// recorded where the stream holds it without moving the baseline counter, so the stream position
+// never passes a message the replay neither recorded nor left to its own delivery. The stream end
+// observed at the start bounds the scan. Nothing after a newer snapshot-baseline message is
+// recorded, and a later old-baseline message there defers the cutover until a later snapshot can
+// order both.
 func (in *Intake) replaySnapshot(ctx context.Context, owed owedRead, read *wholeRead) error {
 	if in.stored == nil {
 		return nil
@@ -515,6 +519,9 @@ func (in *Intake) replaySnapshot(ctx context.Context, owed owedRead, read *whole
 	}
 	pastLive := false
 	lastCursor := *current.lastSeq
+	// Past a stream position every message is stored after the baseline. A legacy scan reaches the
+	// baseline at the cursor run's own sequence; another run's message before it is the baseline's.
+	past := current.streamSeq != nil
 	progress := time.Now()
 	for next <= through {
 		if owed.message != nil && time.Since(progress) >= applyLastRetry {
@@ -550,14 +557,10 @@ func (in *Intake) replaySnapshot(ctx context.Context, owed owedRead, read *whole
 			}
 			anchored = true
 		}
-		if !ofCursor && !ofSnapshot {
-			if sameRun && current.streamSeq == nil {
-				continue
-			}
-			if current.holdsStore(message.StateID) {
-				// A third run in the cursor's store is outside both identified sequences.
-				return finish()
-			}
+		if ofCursor && message.Seq >= *current.lastSeq {
+			past = true
+		}
+		if !ofCursor && !ofSnapshot && (!past || !current.holdsStore(message.StateID)) {
 			continue
 		}
 		if ofSnapshot && message.Seq > *read.stateSeq {
@@ -606,17 +609,23 @@ func (in *Intake) replayOne(ctx context.Context, project string, read *wholeRead
 	take := func(message stateMessage, bytes int, held []part, subject string, sequence int64) error {
 		position := current
 		var keep *cursor
-		if !current.holdsStore(message.StateID) || (current.run != nil && *current.run != message.Run) {
-			if message.StateID != *read.stateID || (read.stateRun != nil && message.Run != *read.stateRun) {
-				return fmt.Errorf("no verified snapshot replay anchor for %s's retained run %s", project, message.Run)
-			}
+		snapshotRun := false
+		switch {
+		case current.holdsStore(message.StateID) && (current.run == nil || *current.run == message.Run):
+		case message.StateID == *read.stateID && (read.stateRun == nil || message.Run == *read.stateRun):
 			// Keep the old baseline until the snapshot commits, so a retry or take-over can still
 			// identify old-store messages interleaved with the verified snapshot's prefix.
-			keep = &current
+			keep, snapshotRun = &current, true
 			position.lastSeq, position.run, position.stateID = &replayed, &message.Run, &message.StateID
+		case current.holdsStore(message.StateID):
+			// Only the cursor's run and the snapshot's count the baseline sequence.
+			keep = &current
+			position.lastSeq, position.run = nil, &message.Run
+		default:
+			return fmt.Errorf("no verified snapshot replay anchor for %s's retained run %s", project, message.Run)
 		}
 		_, err := takeMessage(ctx, tx, project, message, bytes, position, held, subject, sequence, keep)
-		if err == nil && keep != nil && !message.More && message.Seq > replayed {
+		if err == nil && snapshotRun && !message.More && message.Seq > replayed {
 			replayed = message.Seq
 		}
 		return err
@@ -628,8 +637,9 @@ func (in *Intake) replayOne(ctx context.Context, project string, read *wholeRead
 	if len(held) > 0 {
 		last := held[len(held)-1]
 		ofCursor := current.holdsStore(last.stateID) && current.run != nil && last.run == *current.run
-		covered := ofCursor || (last.stateID == *read.stateID && last.lastSeq <= *read.stateSeq &&
-			(read.stateRun == nil || last.run == *read.stateRun))
+		ofSnapshot := last.stateID == *read.stateID && (read.stateRun == nil || last.run == *read.stateRun)
+		covered := ofCursor || (ofSnapshot && last.lastSeq <= *read.stateSeq) ||
+			(!ofSnapshot && current.run != nil && current.holdsStore(last.stateID))
 		if covered && (message == nil || (!message.continues(last) &&
 			(message.Run != last.run || message.StateID != last.stateID || message.Seq > last.lastSeq))) {
 			complete := stateMessage{Project: project, Run: last.run, StateID: last.stateID,

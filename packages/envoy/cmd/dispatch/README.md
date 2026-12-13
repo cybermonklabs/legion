@@ -3363,6 +3363,9 @@ This includes moves committed after the pre-read fill while the daemon fetched t
 When the snapshot changes the run or store, the cursor still identifies its own retained suffix, including counters above a restored snapshot's lower counter.
 The intake records that suffix and the verified snapshot's retained prefix in stored order before the snapshot's remaining observations.
 It keeps the old store/run baseline until the snapshot commits, so interleaved old-store messages remain identifiable through retries.
+Another run of the cursor's store that the stream holds after the cursor's baseline is history too: replay records each of its messages where the stream holds it, as its own change, without moving the baseline counter, since only the cursor's run and the snapshot's run count the baseline sequence.
+So a replay never sets the stream position past a stored message of the project's state lane that it neither recorded nor left for a later delivery: after a newer message of the snapshot's run or store it records nothing more, and the position stays before that message.
+A legacy cursor with no stream position takes another run's message before its own run reaches the cursor's sequence as part of its baseline.
 Replay ends at the stream sequence observed when it starts, so a continuously publishing lane cannot extend it forever.
 If a message of the new run or store above the snapshot is followed by another message of the old cursor's run or store, the snapshot's observations and baseline switch wait.
 The durable stream position stays before that newer message, and each replay transaction before it is kept.
