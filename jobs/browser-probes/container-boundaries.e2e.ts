@@ -202,6 +202,7 @@ for (const [id, before, at] of [
   ["Y-code", "-    a\n\n          code", 6],
   ["B-blank-split-code", "- a b\n\n      code", 3],
   ["E-end-code-moves", "-    a\n    b\n\n    code", 12],
+  ["P-lift-para", "- P\n  - B\n  -\npara", 13],
 ] as const) {
   // SLOW(>=2s): Presses the newline key in the real textarea, where words typed after a move would change a later block.
   test(`newline refuses where typed words would change a later block: ${id}`, async ({ page }) => {
@@ -220,7 +221,6 @@ for (const [id, before, at, after, placed] of [
   ["Y-code2", "-    a\n    b\n\n          code", 6, "-    a\n- \n  b\n\n       code", 9],
   ["Y-underline", "-    a\n    -", 6, "-    a\n- \n  \\-", 9],
   ["Y-ordered2", "-    a\n    2. kid", 6, "-    a\n- \n  2\\. kid", 9],
-  ["X-para-control", "- a\n\n  b", 3, "- a\n\n- \n  b", 7],
   ["Q-quote-control", "- a\n  > b", 3, "- a\n- \n  > b", 6],
   ["Q-quote-blank-control", "- a\n\n  > b", 3, "- a\n\n- \n  > b", 7],
 ] as const) {
@@ -236,6 +236,47 @@ for (const [id, before, at, after, placed] of [
     expect(await field.evaluate((element: HTMLTextAreaElement) => [element.selectionStart, element.selectionEnd])).toEqual([placed, placed]);
     await field.press("ControlOrMeta+z");
     await expect(field).toHaveValue(before);
+  });
+}
+
+/** Each list item's paragraphs, by their words, in document order. */
+function itemParagraphs(markdown: string): string[][] {
+  const items: string[][] = [];
+  const visit = (node: MarkdownNode) => {
+    if (node.type === "listItem") {
+      items.push(
+        (node.children ?? [])
+          .filter((child) => child.type === "paragraph")
+          .map((paragraph) => (paragraph.children ?? []).map((child) => child.value ?? "").join(""))
+      );
+    }
+    for (const child of node.children ?? []) visit(child);
+  };
+  visit(fromMarkdown(markdown) as MarkdownNode);
+  return items;
+}
+
+for (const [id, before, at, after, placed, typed, paragraphs] of [
+  ["X-para-control", "- a\n\n  b", 3, "- a\n\n- \n  b", 7, "- a\n\n- Zed\n  b", [["a"], ["Zed\nb"]]],
+  ["B-blank-split-more", "- a b\n\n  more", 3, "- a\n-  b\n\n   more", 6, "- a\n- Zed b\n\n   more", [["a"], ["Zed b", "more"]]],
+] as const) {
+  // SLOW(>=2s): Splits the real textarea, then types at the caret it leaves.
+  test(`newline moves and typed words join only the new item's own paragraph: ${id}`, async ({ page }) => {
+    const world = await seedWritingBoxes();
+    const { field } = await openBox(page, world, "comment");
+    await field.fill(before);
+    await caret(field, at);
+    await field.press("Enter");
+    await expect(field).toHaveValue(after);
+    await expect(field).toBeFocused();
+    expect(await field.evaluate((element: HTMLTextAreaElement) => [element.selectionStart, element.selectionEnd])).toEqual([placed, placed]);
+    await field.press("ControlOrMeta+z");
+    await expect(field).toHaveValue(before);
+    await field.press("Enter");
+    await expect(field).toHaveValue(after);
+    await page.keyboard.type("Zed");
+    await expect(field).toHaveValue(typed);
+    expect(itemParagraphs(await field.inputValue())).toEqual(paragraphs);
   });
 }
 

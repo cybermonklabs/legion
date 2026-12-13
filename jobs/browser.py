@@ -4,10 +4,10 @@
 At the checkout under test (/work/src, JOB_HEAD merged with JOB_MERGE_WITH where that is set):
 
 1. the install and Dispatch's contracts;
-2. eight control clients: nopaste and nodrop omit their respective input paths; blank and r14 use
-   an earlier helper; marker-padding, new-item-marker, reader-boundaries and kept-task-state use
-   pre-fix helper modules. Restore the modules after each build, then build the checkout's own
-   client and dispatch-e2e server;
+2. ten control clients: nopaste and nodrop omit their respective input paths; blank and r14 use
+   an earlier helper; marker-padding, new-item-marker, reader-boundaries, kept-task-state,
+   pre-v90 and v87-rule use other helper modules. Restore the modules after each build, then build
+   the checkout's own client and dispatch-e2e server;
 3. a PostgreSQL of the run's own, its data and socket under $RUNNER_TEMP/pg, at 127.0.0.1:5433;
 4. the probe files of browser-probes/ copied into packages/dispatch/e2e/;
 5. each group of browser-groups.json and of browser-probe-groups.json (the tester's kept-task
@@ -63,6 +63,12 @@ CONTROL_CLIENTS = [
     ('new-item-marker', 'helpers', 'aa58e87cdbede464772719b1f6bdccf4abcc6dda'),
     ('reader-boundaries', 'helpers', '6d686219bead33453530945ed76be5d76e3c0cca'),
     ('kept-task-state', 'helpers', '2aa6ba1b1fde735f976fa5e33136a8a43d04e726'),
+    # The head before spec v90's typed-word refusal: its newline key moves where typed words would
+    # change a later block.
+    ('pre-v90', 'helpers', '18d74b3b32fbbb185761de95f6cf22b45928caa1'),
+    # The head with spec v87's rule, which lets typed words join no paragraph, so it refuses the
+    # newline key where a later paragraph becomes the new item's first.
+    ('v87-rule', 'helpers', '163b964a324cea0e8d973e6c631b14ab6877e8ea'),
 ]
 PG_BIN = Path('/usr/lib/postgresql/18/bin')
 PG_URL = 'postgres://legion_test@127.0.0.1:5433/'

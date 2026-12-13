@@ -236,6 +236,30 @@
     "expect": 1
   },
   {
+    "label": "control-pre-v90-blank-code",
+    "entry": "e2e/container-boundaries.e2e.ts::newline refuses where typed words would change a later block: B-blank-split-code$",
+    "dist": "dist-pre-v90",
+    "expect": 1
+  },
+  {
+    "label": "control-pre-v90-end-code",
+    "entry": "e2e/container-boundaries.e2e.ts::newline refuses where typed words would change a later block: E-end-code-moves$",
+    "dist": "dist-pre-v90",
+    "expect": 1
+  },
+  {
+    "label": "control-pre-v90-lift-para",
+    "entry": "e2e/container-boundaries.e2e.ts::newline refuses where typed words would change a later block: P-lift-para$",
+    "dist": "dist-pre-v90",
+    "expect": 1
+  },
+  {
+    "label": "control-v87-rule-para",
+    "entry": "e2e/container-boundaries.e2e.ts::newline moves and typed words join only the new item's own paragraph: X-para-control$",
+    "dist": "dist-v87-rule",
+    "expect": 1
+  },
+  {
     "label": "control-empty-marker-shift-html",
     "entry": "e2e/container-boundaries.e2e.ts::empty marker padding keeps typed HTML: Shift\\+Tab$",
     "dist": "dist-new-item-marker",

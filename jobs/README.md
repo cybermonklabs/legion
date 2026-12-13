@@ -79,7 +79,7 @@ Each step must exit 0; the first that does not ends the run.
 Steps 1 to 4 end the run at the first failure; steps 5 and 6 run every row.
 
 1. `install-head`, `contracts`.
-2. Eight control clients, each `bun run build:web` with helper changes that are restored afterward, the build moved to `web/dist-<name>`:
+2. Ten control clients, each `bun run build:web` with helper changes that are restored afterward, the build moved to `web/dist-<name>`:
    - `nopaste`: without the two lines `"insertFromPaste",` and `"insertFromPasteAsQuotation",`;
    - `nodrop`: without the line that keeps a drop's data (`dropping = { data, value: field.value }`);
    - `blank`: replaced by `textarea-list-tab.ts` of `50d32843f4c13983c0836f815f4b9cf5de7b706f`;
@@ -88,6 +88,8 @@ Steps 1 to 4 end the run at the first failure; steps 5 and 6 run every row.
    - `new-item-marker`: all non-test `textarea-list-*.ts` helper modules from `aa58e87cdbede464772719b1f6bdccf4abcc6dda`, before single-space new markers and outer-quote padding normalization.
    - `reader-boundaries`: all non-test `textarea-list-*.ts` helper modules from `6d686219bead33453530945ed76be5d76e3c0cca`, before the split-column, inline-code boundary and empty-quote tab fixes.
    - `kept-task-state`: all non-test `textarea-list-*.ts` helper modules from `2aa6ba1b1fde735f976fa5e33136a8a43d04e726`, which writes a plain empty item where the editor holds an unchecked task above the kept box.
+   - `pre-v90`: all non-test `textarea-list-*.ts` helper modules from `18d74b3b32fbbb185761de95f6cf22b45928caa1`, before the newline key refused where typed words would change a later block.
+   - `v87-rule`: all non-test `textarea-list-*.ts` helper modules from `163b964a324cea0e8d973e6c631b14ab6877e8ea` (branch `legion/LINUX-2760.v87-control`), the head with spec v87's rule, under which typed words join no paragraph.
 
    Each passage must be in the file exactly once; each control commit is fetched by its SHA (`fetch-control-<name>`).
    Then `helper-restored` (`git diff --exit-code` of every helper module), `web-build` and `harness-server` (the dispatch-e2e server).
@@ -100,6 +102,8 @@ Steps 1 to 4 end the run at the first failure; steps 5 and 6 run every row.
    The reader-boundaries client must fail the split-owner (`P-code`) and inline-code (`I-code-blank`) rows, which the tested client's container-boundary group must pass. It already writes an empty quote line's tab as spaces, as spec v86 asks, so it is no control for that row.
    It must also fail Shift+Tab over a quote whose tab a boundary cuts before HTML, where it leaves the text unchanged, and pass Tab over a whole quote tab before HTML, which it already writes as the quote's space.
    The kept-task-state client must fail both task probes on their task-state assertions. The ten-flow probe compares the real editor document through its existing test handle, including item order, list kind, task state, every paragraph and every list or quote block. Unmapped blocks, inline atoms or marks fail rather than disappearing. The textarea recognizes only the literal empty-task spellings `[ ]` and `[x]`; uppercase, escaped, marked or code-only boxes bypass that mapping, and ordinary GFM tasks retain their checked state.
+   The pre-v90 client must fail the three refusal rows `B-blank-split-code`, `E-end-code-moves` and `P-lift-para` (`control-pre-v90-*`), which it fails by moving.
+   The v87-rule client must fail `X-para-control` (`control-v87-rule-para`), which it fails by refusing the move whose later paragraph becomes the new item's first.
 
 Each row (`row-<label>`) is one spec file, with the grep after `::` in its entry, run by `bunx playwright test --workers=1 --retries=0 --reporter=line,json` on a database of its own.
 `row_verdict` of `scripts/e2e/lib/dispatch-browser-rows-job.py` in the tools checkout checks the exit and line report.
