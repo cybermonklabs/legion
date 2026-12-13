@@ -87,7 +87,7 @@ function packageAt(name: string, from: string): string | undefined {
   }
 }
 
-export function dependencyTree(from: string): Record<string, Dependency> {
+export function dependencyTree(at: Tree): Record<string, Dependency> {
   const seen = new Map<string, Dependency>();
   const visit = (name: string, directory: string): Dependency => {
     const existing = seen.get(directory);
@@ -121,10 +121,8 @@ export function dependencyTree(from: string): Record<string, Dependency> {
     return node;
   };
   const roots: Record<string, Dependency> = {};
-  for (const name of ["remark-parse", "remark-gfm", ...packages.map((one) => one.name)]) {
-    const directory = packageAt(name, from);
-    if (!directory) throw new Error(`cannot resolve parity dependency ${name} from ${from}`);
-    roots[name] = visit(name, directory);
+  for (const [name, directory] of Object.entries(at)) {
+    roots[name] = visit(name, realpathSync(directory));
   }
   return roots;
 }

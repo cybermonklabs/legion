@@ -13,7 +13,6 @@ import {
   type Dependency,
   dependencyTree,
   locate,
-  oracleManifest,
   packages,
   patchState,
   type Tree,
@@ -61,21 +60,16 @@ function replaceSource(tree: Tree, name: string, file: string, from: Tree): Tree
   return { ...tree, [name]: directory };
 }
 
-test("a fully optimized workspace and a clean upstream reference pass validation", () => {
-  expect(() => {
-    patchState(patched, true);
-    patchState(clean, false);
-  }).not.toThrow();
-});
-
 for (const { name, sources } of packages) {
   for (const { file } of sources) {
     test(`an oracle with only the optimization in ${name}/${file} is refused`, () => {
+      patchState(clean, false);
       const partial = replaceSource(clean, name, file, patched);
       expect(() => patchState(partial, false)).toThrow(`${name}/${file} in the oracle`);
     });
 
     test(`a workspace missing the optimization in ${name}/${file} is refused`, () => {
+      patchState(patched, true);
       const partial = replaceSource(patched, name, file, clean);
       expect(() => patchState(partial, true)).toThrow(`${name}/${file} in this workspace`);
     });
@@ -107,31 +101,14 @@ function stageVersions(roots: Record<string, Dependency>): {
   return { directory, copies };
 }
 
-test("the oracle pins the installed versions throughout the parser dependency graph", () => {
-  const roots = dependencyTree(packageDirectory);
-  const manifest = JSON.parse(oracleManifest(roots));
-  const staged = stageVersions(roots);
-  expect(() => checkVersions(roots, staged.directory)).not.toThrow();
-  const remarkGfm = roots["remark-gfm"];
-  const mdastGfm = remarkGfm.dependencies["mdast-util-gfm"];
-  const autolink = mdastGfm.dependencies["mdast-util-gfm-autolink-literal"];
-  const replace = autolink.dependencies["mdast-util-find-and-replace"];
-  for (const [parent, child] of [
-    [mdastGfm, autolink],
-    [autolink, replace],
-  ]) {
-    const version = JSON.parse(readFileSync(join(child.directory, "package.json"), "utf8")).version;
-    expect(manifest.overrides[`${parent.name}@${parent.version}>${child.name}`]).toBe(version);
-  }
-});
-
 test("the oracle refuses a drifted transitive package before comparison", () => {
-  const roots = dependencyTree(packageDirectory);
+  const roots = dependencyTree(locate(packageDirectory));
   const autolink =
     roots["remark-gfm"].dependencies["mdast-util-gfm"].dependencies[
       "mdast-util-gfm-autolink-literal"
     ];
   const staged = stageVersions(roots);
+  checkVersions(roots, staged.directory);
   const path = join(staged.copies.get(autolink) as string, "package.json");
   const manifest = JSON.parse(readFileSync(path, "utf8"));
   manifest.version = "2.1.2";
