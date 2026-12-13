@@ -861,6 +861,7 @@ const OWN_READS: Record<PressKind, RegExp | undefined> = {
   "issue-comment": /\/api\/v1\/(issues\/[^/]+\/comments|comments\/[^/?]+)(\?|$)/,
   "issue-message": /\/api\/v1\/issues\/[^/]+\/messages(\/[^/?]+)?(\?|$)/,
   "open-ask": undefined,
+  "retired-decision": undefined,
   "spec-comment": /\/api\/v1\/(issues\/[^/]+\/comments|comments\/[^/?]+)(\?|$)/,
   "unanchored-document-comment": /\/api\/v1\/(artifacts\/[^/]+\/comments|comments\/[^/?]+)(\?|$)/,
 };

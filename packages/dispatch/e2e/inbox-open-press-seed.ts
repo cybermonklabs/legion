@@ -10,9 +10,9 @@
  * answered ask grow so; one comment thread and one conversation of alice's are as long as
  * production's longest. Every comment and message carries made-up words (`prose`), so that a list
  * compresses on the wire about as people's text does, and its size on the wire follows its size
- * decoded. The issue's spec, the project document and a decision document are long documents of
- * generated sections, since an anchored thread and a decision block open inside their document;
- * the second thread of each document is anchored near its end.
+ * decoded. The issue's spec, the project document and two decision documents, one later retired,
+ * are long documents of generated sections, since an anchored thread and a decision block open
+ * inside their document; the second thread of each document is anchored near its end.
  *
  * The kinds, each with two rows so that a context can press a second row of the same owner:
  * - `issue-comment`: a comment thread on the issue's Conversation;
@@ -26,6 +26,8 @@
  * - `open-ask`: an open question asked of alice, in no document;
  * - `approval`: an approval request of the issue's spec;
  * - `decision`: a decision block of a document on the issue;
+ * - `retired-decision`: an ordinary decision question in an issue document retired by the
+ *   server's pre-mortem conversion;
  * - `decision-reply`: the Reply row of a decision block alice answered, with the session's reply,
  *   which the pane draws through the block's document as the question row does.
  *
@@ -42,6 +44,7 @@ import { request } from "node:http";
 import { gunzipSync } from "node:zlib";
 import type { BrowserContext } from "@playwright/test";
 
+import { type Body, routeUrl } from "../web/src/api/paths";
 import { setLiveSessions } from "./agents";
 import {
   answerAsk,
@@ -160,6 +163,7 @@ export const PRESS_KINDS = [
   "open-ask",
   "approval",
   "decision",
+  "retired-decision",
   "decision-reply",
 ] as const;
 export type PressKind = (typeof PRESS_KINDS)[number];
@@ -175,6 +179,7 @@ export const COMMENT_KINDS: Readonly<Record<PressKind, boolean>> = {
   "issue-comment": true,
   "issue-message": false,
   "open-ask": false,
+  "retired-decision": false,
   "spec-comment": true,
   "unanchored-document-comment": true,
 };
@@ -421,6 +426,22 @@ async function awaitRows(ids: readonly string[]): Promise<void> {
   }
 }
 
+async function awaitDecisionAsks(blocks: readonly string[]): Promise<string[]> {
+  const deadline = Date.now() + 60_000;
+  for (;;) {
+    const rows = await getInbox();
+    const asks = blocks.flatMap((block) => {
+      const found = rows.find((row) => row.block_id === block);
+      return found === undefined ? [] : [found.id];
+    });
+    if (asks.length === blocks.length) return asks;
+    if (Date.now() > deadline) {
+      throw new Error(`the decision blocks ${blocks.join(", ")} opened no asks`);
+    }
+    await pause(500);
+  }
+}
+
 type CommentInput = {
   body: string;
   reply_to?: string;
@@ -455,7 +476,7 @@ async function agentThreadMembers(root: string): Promise<string[]> {
 
 const threadDrawn = (id: string) => `#inbox-pane [data-inbox-thread="${id}"]`;
 const askDrawn = (id: string) =>
-  `#inbox-pane :is([data-ask-card="${id}"], [data-ask-record="${id}"], [data-inbox-approval-question="${id}"])`;
+  `#inbox-pane :is([data-ask-card="${id}"], [data-ask-record="${id}"], [data-inbox-approval-question="${id}"], [data-inbox-decision-question="${id}"])`;
 
 export async function seedInboxOpenPress(
   context: BrowserContext,
@@ -702,22 +723,7 @@ export async function seedInboxOpenPress(
     ]),
     name: "press-decisions.md",
   });
-  const decisionAsks: string[] = [];
-  const deadline = Date.now() + 60_000;
-  while (decisionAsks.length < decisions.length) {
-    const rows = await getInbox();
-    decisionAsks.splice(
-      0,
-      decisionAsks.length,
-      ...decisions.flatMap((block) => {
-        const found = rows.find((row) => row.block_id === block);
-        return found === undefined ? [] : [found.id];
-      })
-    );
-    if (decisionAsks.length === decisions.length) break;
-    if (Date.now() > deadline) throw new Error("the decision blocks opened no asks");
-    await pause(500);
-  }
+  const decisionAsks = await awaitDecisionAsks(decisions);
   const answeredDecisions = decisionAsks.slice(2);
   for (const [index, id] of answeredDecisions.entries()) {
     await answerAsk(id, { expected_edited_at: null, selected: ["The short"] });
@@ -733,6 +739,64 @@ export async function seedInboxOpenPress(
     { drawn: askDrawn(approval), row: approval },
     { drawn: askDrawn(approval), row: approval },
   ];
+
+  // The asks open before the retirement, since the block index writes nothing for a retired
+  // document.
+  const retiredDecisions = ["press-retired-first", "press-retired-second"];
+  const retiredDocument = await createIssueArtifact(key, {
+    content: longDocument("Press retired decisions", "retired-decisions", shape.sections, [
+      "## Verdict",
+      "",
+      "Retained questions must open without a live document room.",
+      "",
+      "## Risk 0, a question left waiting on a refused room",
+      "",
+      "- **Early warning:** the selected question never completes.",
+      "- **Prevention:** resolve the question from authoritative document facts.",
+      "",
+      "## What a world-class implementation looks like",
+      "",
+      "The current question and its eligible actions remain available.",
+      "",
+      "## The smallest first slice that proves the model",
+      "",
+      "Open both questions after the server retires their document.",
+      "",
+      "## Questions retained after retirement",
+      "",
+      ...decisionBlock(nth(retiredDecisions, 0), "Which retained reading ships first?", [
+        "The list",
+        "The thread",
+      ]),
+      ...decisionBlock(nth(retiredDecisions, 1), "Which retained reading ships second?", [
+        "The list",
+        "The thread",
+      ]),
+    ]),
+    name: "press-retired-questions.md",
+  });
+  const retiredDecisionAsks = await awaitDecisionAsks(retiredDecisions);
+  const conversionRoute = "/api/v1/issues/{key}/artifacts/{slug}/premortem-convert";
+  const conversion: Body<typeof conversionRoute, "post"> = {
+    prevented_by: [
+      { checks: [], reason: "This seed opens the retained questions, not a check.", risk: 0 },
+    ],
+  };
+  const conversionPath = routeUrl(conversionRoute, { key, slug: retiredDocument.artifact.slug });
+  // The pre-mortem conversion is the one route that retires a document, and `e2e/api.ts` holds
+  // no wrapper of it.
+  const converted = await fetch(new URL(conversionPath, baseURL), {
+    body: JSON.stringify(conversion),
+    headers: {
+      "Content-Type": "application/json",
+      Cookie: cookie,
+      Origin: new URL(baseURL).origin,
+    },
+    method: "POST",
+  });
+  if (!converted.ok) {
+    throw new Error(`POST ${conversionPath} failed: ${converted.status} ${await converted.text()}`);
+  }
 
   // The decoy, written last.
   const decoyIssue = await createIssue({ project: PROJECT, title: "A small decoy" });
@@ -791,6 +855,12 @@ export async function seedInboxOpenPress(
     "issue-message": pair(messageThreads, replyRowId, threadDrawn, true),
     "open-ask": pair(
       openAsks.map((id) => [id]),
+      own,
+      askDrawn,
+      false
+    ),
+    "retired-decision": pair(
+      retiredDecisionAsks.map((id) => [id]),
       own,
       askDrawn,
       false

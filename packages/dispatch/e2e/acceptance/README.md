@@ -411,13 +411,16 @@ the unpaged `GET /api/v1/issues?advances=<id>&open=true`, with the fixture's hea
 stand-ins of `curl`, `gh`, `gcloud` and `sleep` that reach nothing past the host.
 
 `e2e/acceptance/inbox-open-press.sh` is the driver of the check `c-open`: it presses each kind of
-Inbox row (`e2e/inbox-open-press-seed.ts` lists the eleven: comment threads on an issue, anchored
+Inbox row (`e2e/inbox-open-press-seed.ts` lists the twelve: comment threads on an issue, anchored
 to its spec, anchored to a project document and on a project document with no anchor, an answered
 ask's thread, an issue message, an agent message, an open question, an approval request, a
-decision block and the Reply row of an answered decision block) over owners as large as
-production's largest, and judges the press by the page's
-own `dispatch.inbox.open` mark. It runs where Go, Bun, Playwright's Chromium and PostgreSQL 18 are
-installed, a build Job, never an issue pod, from `packages/dispatch`:
+decision block, the Reply row of an answered decision block and an ordinary decision question in
+a retired issue document) over owners as large as production's largest, and judges the press by
+the page's own `dispatch.inbox.open` mark. The `retired-decision` rows use the decision rows'
+selector; both seed sizes open their questions before converting their pre-mortem document
+through `POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert`, the server's retirement
+path. It runs where Go, Bun, Playwright's Chromium and PostgreSQL 18 are installed, a build Job,
+never an issue pod, from `packages/dispatch`:
 
 ```bash
 OUT=<directory> [MODE=gate|profile] [SAMPLES=20] [KINDS=<kind>,<kind>] \

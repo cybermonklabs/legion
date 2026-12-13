@@ -23,6 +23,10 @@ const rows = {
     drawn: '#inbox-pane [data-inbox-thread="issue-comment-row"]',
     row: "issue-comment-row",
   },
+  "retired-decision": {
+    drawn: '#inbox-pane [data-inbox-decision-question="retired-decision-row"]',
+    row: "retired-decision-row",
+  },
 } as const;
 type Kind = keyof typeof rows;
 
@@ -430,6 +434,30 @@ test("a run of a single case judges that case alone", () => {
   ]);
   expect(judgement.verdict).toBe("pass");
   expect(judgement.exitCode).toBe(0);
+});
+
+test("retired decision presses are included in percentile and native gates", () => {
+  const opens = caseOf("desktop", "retired-decision");
+  const passing = judge(opens);
+  expect(p90Gates(passing)).toEqual([
+    { kind: "retired-decision", layout: "desktop", p90: "pass", sequence: "first" },
+    { kind: "retired-decision", layout: "desktop", p90: "pass", sequence: "repeated" },
+  ]);
+  expect(passing.exitCode).toBe(0);
+
+  const late = judge(caseOf("desktop", "retired-decision", { first: Array(20).fill(250) }));
+  expect(failed(late)).toEqual([
+    { gate: "p90", kind: "retired-decision", layout: "desktop", sequence: "first" },
+  ]);
+  expect(late.exitCode).toBe(1);
+
+  const estimateOnly = judge(
+    replace(opens, open("desktop", "retired-decision", "repeated", 0, estimate(90)))
+  );
+  expect(failed(estimateOnly)).toEqual([
+    { gate: "native", kind: "retired-decision", layout: "desktop", sequence: "repeated" },
+  ]);
+  expect(estimateOnly.exitCode).toBe(1);
 });
 
 test("a case the run names with no presses decides no percentile gate", () => {
