@@ -59,10 +59,10 @@ func TestRenderBuiltTreeRefusesATreeNestedPastTheReadersBound(t *testing.T) {
 
 // A built tree whose markdown fits MaxDocumentBytes is written as Render writes it; one line more
 // and the render is refused with ErrRenderTooLarge. Render, which is unbounded, is the measure of
-// both. The render stops at the write that would pass the bound, so a tree whose markdown would be
-// about thirty times the bound allocates no more than a few times the bound: the markdown's buffer
-// doubles as it grows, and the code's text is copied once. Without the stop it allocates more than
-// fifty times the bound. The test is not parallel, so no other test allocates beside it.
+// both. The rendering stops at builtTreeCeiling, so a tree whose markdown would be about thirty
+// times MaxDocumentBytes allocates a bounded multiple of that ceiling: the markdown's buffer
+// doubles as it grows, and the code's text is copied once. The test is not parallel, so no other
+// test allocates beside it.
 func TestRenderBuiltTreeStopsAtTheDocumentBound(t *testing.T) {
 	measure := func(lines int) int {
 		t.Helper()
@@ -99,7 +99,7 @@ func TestRenderBuiltTreeStopsAtTheDocumentBound(t *testing.T) {
 	runtime.ReadMemStats(&before)
 	_, err = RenderBuiltTree(far)
 	runtime.ReadMemStats(&after)
-	allocated, most := after.TotalAlloc-before.TotalAlloc, uint64(8*MaxDocumentBytes)
+	allocated, most := after.TotalAlloc-before.TotalAlloc, uint64(4*builtTreeCeiling)
 	t.Logf("a tree whose markdown would be about %d MiB allocated %d bytes before the stop (%.1f times the bound)",
 		30*MaxDocumentBytes>>20, allocated, float64(allocated)/MaxDocumentBytes)
 	if !errors.Is(err, ErrRenderTooLarge) {
@@ -107,5 +107,70 @@ func TestRenderBuiltTreeStopsAtTheDocumentBound(t *testing.T) {
 	}
 	if allocated > most {
 		t.Fatalf("a tree whose markdown would be about %d MiB allocated %d bytes, want at most %d", 30*MaxDocumentBytes>>20, allocated, most)
+	}
+}
+
+// A rendering whose markdown fits MaxDocumentBytes is never refused by the stop, though the
+// renderer writes trial spellings of a run longer than the one it keeps. The test finds a
+// paragraph whose rendering a stop at its own final length refuses, which shows a trial spelling
+// passes the kept one, and puts it after a filler paragraph so the whole markdown is exactly
+// MaxDocumentBytes: a stop at MaxDocumentBytes refuses that tree, and RenderBuiltTree writes it as
+// Render does.
+func TestRenderBuiltTreeWritesATreeWhoseTrialSpellingPassesTheBound(t *testing.T) {
+	t.Parallel()
+	pieces := []string{"", "a", "?b?", " b", "b ", "*", "_", "~", "`", "<", "[", "]", "!", "#", "\\", "&", "a*b", "1."}
+	marks := []string{"strong", "emphasis", "strike_through", "inlineCode"}
+	var overshoots *Node
+search:
+	for _, mark := range marks {
+		for _, before := range pieces {
+			for _, marked := range pieces[1:] {
+				for _, after := range pieces {
+					var children []*Node
+					if before != "" {
+						children = append(children, &Node{Type: "text", Text: before})
+					}
+					children = append(children, &Node{Type: "text", Text: marked, Marks: []Mark{{Type: mark}}})
+					if after != "" {
+						children = append(children, &Node{Type: "text", Text: after})
+					}
+					paragraph := &Node{Type: "paragraph", Children: children}
+					doc := &Node{Type: "doc", Children: []*Node{paragraph}}
+					final, err := Render(doc)
+					if err != nil {
+						continue
+					}
+					if _, err := renderDocument(doc, maxSpanCells, true, false, len(final)); errors.Is(err, ErrRenderTooLarge) {
+						overshoots = paragraph
+						break search
+					}
+				}
+			}
+		}
+	}
+	if overshoots == nil {
+		t.Fatal("no paragraph searched writes a trial spelling longer than the one it keeps")
+	}
+	padded := func(filler int) *Node {
+		return &Node{Type: "doc", Children: []*Node{
+			{Type: "paragraph", Children: []*Node{{Type: "text", Text: strings.Repeat("a", filler)}}},
+			overshoots,
+		}}
+	}
+	one, err := Render(padded(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := padded(1 + MaxDocumentBytes - len(one))
+	want, err := Render(doc)
+	if err != nil || len(want) != MaxDocumentBytes {
+		t.Fatalf("the padded tree renders %d bytes (%v), want exactly %d", len(want), err, MaxDocumentBytes)
+	}
+	if _, err := renderDocument(doc, maxSpanCells, true, false, MaxDocumentBytes); !errors.Is(err, ErrRenderTooLarge) {
+		t.Fatalf("a stop at MaxDocumentBytes answered %v, want ErrRenderTooLarge: the tree shows no trial spelling past the bound", err)
+	}
+	written, err := RenderBuiltTree(doc)
+	if err != nil || written != want {
+		t.Fatalf("RenderBuiltTree of a tree whose markdown is exactly %d bytes = %d bytes, %v; want Render's markdown", MaxDocumentBytes, len(written), err)
 	}
 }
