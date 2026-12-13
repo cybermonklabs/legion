@@ -110,7 +110,12 @@ for (const undo of ["shared", "local"] as const) {
         expect(handle.whenEmptyPreparationEnds()).toBeUndefined();
         withDomGlobals(["getComputedStyle"], () => {
           globalThis.getComputedStyle = window.getComputedStyle.bind(window);
-          browserText(view, "Late");
+          const text = (view.nodeDOM(0) as HTMLElement).firstChild as Text;
+          // happy-dom fires selectionchange synchronously, which flushes the DOM observer, so
+          // the caret stays put and only settlement can read this text.
+          text.insertData(text.length, "Late");
+          expect(text.data).toBe("StartLate");
+          expect(view.state.doc.firstChild!.textContent).toBe("Start");
           handle.settleCompositionNow();
         });
         expect(view.state.doc.firstChild!.textContent).toBe("StartLate");
