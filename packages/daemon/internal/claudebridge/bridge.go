@@ -189,7 +189,12 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	// file Claude Code writes to and exec's Wait copies nothing.
 	b := &bridge{cfg: cfg, log: log.New(redact.Writer(logOut), "[claude-bridge] ", 0)}
 	b.frames = shimwire.NewWriter(&b.encoded)
-	b.reports = startTurnReports(cfg, b.log)
+	reportsCtx, stopReports := context.WithCancel(ctx)
+	b.reports = startTurnReports(reportsCtx, cfg, b.log)
+	defer func() {
+		stopReports()
+		b.reports.stop()
+	}()
 	// stop ends the outputs' writers and every reader's send, once Run returns. It does not
 	// interrupt a reader blocked on its pipe, and Run does not wait for those readers.
 	stop := make(chan struct{})
@@ -584,10 +589,11 @@ func (b *bridge) step(message string, blocks []json.RawMessage) {
 // fromClaude acts on one stream-json line of Claude Code's.
 func (b *bridge) fromClaude(line []byte) {
 	var head struct {
-		Type     string          `json:"type"`
-		Subtype  string          `json:"subtype"`
-		Message  json.RawMessage `json:"message"`
-		IsReplay bool            `json:"isReplay"`
+		Type      string          `json:"type"`
+		Subtype   string          `json:"subtype"`
+		Message   json.RawMessage `json:"message"`
+		IsReplay  bool            `json:"isReplay"`
+		SessionID string          `json:"session_id"`
 		// ParentToolUseID names the tool call an assistant line of a subagent serves; a line of
 		// the main conversation carries null ("Follow subagent messages" of Claude Code's headless
 		// docs). A subagent can run on a model of its own, so its lines name no model of the worker.
@@ -630,6 +636,9 @@ func (b *bridge) fromClaude(line []byte) {
 		}
 	case "system":
 		if head.Subtype == "init" {
+			if b.reports != nil && head.ParentToolUseID == "" && head.SessionID != "" {
+				b.reports.sessionID = head.SessionID
+			}
 			b.systemInit(head.Model)
 		}
 	case "command_lifecycle":

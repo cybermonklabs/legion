@@ -208,6 +208,12 @@
       "browser": "./src/daemon-api-records.ts",
       "default": "./dist/daemon-api-records.js"
     },
+    "./daemon-wait": {
+      "types": "./src/daemon-wait.ts",
+      "bun": "./src/daemon-wait.ts",
+      "browser": "./src/daemon-wait.ts",
+      "default": "./dist/daemon-wait.js"
+    },
     "./elapsed-text": {
       "types": "./src/elapsed-text.ts",
       "bun": "./src/elapsed-text.ts",

@@ -34,6 +34,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/apihealth"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
@@ -2885,6 +2886,8 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	supervising, cancel := context.WithCancel(context.Background())
 	draining, endDrain := context.WithCancel(context.Background())
 	tokens := api.NewBootTokens(st)
+	contactBoot := p.clock.Now()
+	contactHealth := apihealth.New(contactBoot)
 	sup := newSupervisor(supervising, st, p.project, cfg.StateDir, log)
 	sup.beforeDecision = p.beforeDecision
 	listener, err := stream.Listen(draining, p.stream,
@@ -2981,11 +2984,14 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 			Rate:     cfg.WorkerWakesPerMinute,
 			Burst:    cfg.WorkerWakeBurst,
 		},
-		RefreshGate:        refreshGate,
-		PodStarts:          podStarts(cfg, p.clock),
-		PluginContract:     api.DaemonAPIVersion(),
-		PluginRelaunchable: p.pluginRelaunchable,
-		NoPluginInstall:    func(c supervise.Claim) bool { return noPluginInstall(cfg, c) },
+		RefreshGate:              refreshGate,
+		PodStarts:                podStarts(cfg, p.clock),
+		PluginContract:           api.DaemonAPIVersion(),
+		PluginRelaunchable:       p.pluginRelaunchable,
+		ContactHealth:            contactHealth,
+		ContactReportingContract: api.ContactReportingContract(),
+		ContactBoot:              contactBoot,
+		NoPluginInstall:          func(c supervise.Claim) bool { return noPluginInstall(cfg, c) },
 	}
 	if pauses != nil {
 		sup.deps.Paused, sup.deps.PauseStopped, sup.deps.WakeLetOut, sup.deps.WakeQueued =
@@ -3035,7 +3041,8 @@ func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bo
 		runtimeName: cfg.Runtime.Name, plugins: p.plugins,
 		commitIssueTrailerRepos: cfg.Projects[cfg.Project].CommitIssueTrailerRepos, same: p.repositories.same,
 		backend: cfg.BackendFor, hostWorkspaces: hostWorkspaces, ensureWorkspace: p.ensureWorkspace,
-		prepareReview: p.prepareReview, reviewGit: reviewGit, reviewCommits: p.reviewCommits,
+		claudeMCPIdleBound: cfg.StallLadderFor,
+		prepareReview:      p.prepareReview, reviewGit: reviewGit, reviewCommits: p.reviewCommits,
 		roleFile: p.roleFile, controllerRoleFile: p.controllerRoleFile,
 		variants: variants, mergedHeads: mergedHeads,
 		gitBase: cfg.GitOrigin.Base,
@@ -3332,6 +3339,9 @@ func (s *supervision) start(boot context.Context, settle func() error) error {
 	if err := s.holdRecordedSessions(boot); err != nil {
 		return err
 	}
+	if s.supervisor.deps.ContactHealth != nil {
+		s.supervisor.deps.ContactBoot = s.plan.clock.Now()
+	}
 	unfinished, err := s.supervisor.restore(boot, s.claims)
 	if err != nil {
 		return err
@@ -3386,6 +3396,13 @@ func (s *supervision) start(boot context.Context, settle func() error) error {
 		// it takes a hold mark of its own.
 		s.reconcileOrphans(store.ForConcurrentWorker(s.supervisor.ctx))
 	}()
+	if s.supervisor.deps.ContactHealth != nil {
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			s.probeAPIHealth()
+		}()
+	}
 	s.endPluginRounds(s.claims)
 	// A claim whose record says its end is decided is relaunched for that end in the boot's pass
 	// over the unfinished launches, in their order (relaunchUnfinished), and that launch is on this

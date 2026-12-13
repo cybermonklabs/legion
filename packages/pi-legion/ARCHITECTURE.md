@@ -41,6 +41,16 @@ outside a Legion pane or the operator's controller its entry gives the session o
 - The `legion` tool is a role's only agent-facing route to the daemon, including the controller's grant-bearing actions.
   The entry answers only for a claimed role session or the claimed controller; task subagents hold neither and cannot use the tool (`extensions/legion.ts`).
 
+- Claim capability permits ordinary turn, reminder and watchdog handling before ready returns.
+  Only a returned `kind: "ready"` boot installs the resume reminder, capability/activity intervals, lease-marked contact schedule and active Legion tool.
+  Startup-handler expiry does not cancel boot; an exit-only Oh My Pi postmortem callback cancels the claim and stops its contact schedule at actual host shutdown, including RPC SIGTERM without `session_shutdown`.
+  Controller health, registration and supervised ready each wait in startup mode, and only supervised ready starts the controller's contact schedule.
+  The operator controller retains its registration authority without supervised-ready state or lease reporting.
+
+- Retried writes use the actual Oh My Pi tool-call id and the same attempt signal for grant and write.
+  Handoff report work receives cancellation without counting as daemon-wait time.
+  Turn outcomes, escalation and detached stopped-watch reports keep a finite one-hour daemon-wait budget.
+
 - The daemon-launched controller's role owns its configured Slack-channel interests, so they follow its claim across relaunches rather than depend on an `envoy_subscribe` call (`src/controller-session.ts`, `src/slack-channels.ts`).
 
 ## Component notes

@@ -38,7 +38,7 @@ func TestTheClaudeBridgesTurnReportClientRecordsATLSHandshakeTimeout(t *testing.
 	if err := os.WriteFile(tokenFile, []byte(bootToken+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	reports := startTurnReports(Config{DaemonURL: "https://" + host, BootTokenFile: tokenFile, Generation: 1}, log.New(io.Discard, "", 0))
+	reports := startTurnReports(testwait.Context(t), Config{DaemonURL: "https://" + host, BootTokenFile: tokenFile, Generation: 1}, log.New(io.Discard, "", 0))
 	if reports == nil {
 		t.Fatal("startTurnReports made no reporter for a pane that names a daemon, a boot token file and a generation")
 	}

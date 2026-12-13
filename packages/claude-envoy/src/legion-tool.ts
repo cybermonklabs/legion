@@ -1,5 +1,6 @@
+import { DAEMON_RESTART_BUDGET_MS } from "@legion/contracts/daemon-wait"
 import { messageFor } from "@legion/envoy-client/errors"
-import type { LegionDaemonClient } from "@legion/pi-shared/daemon-client"
+import type { DaemonRestartRetry, LegionDaemonClient } from "@legion/pi-shared/daemon-client"
 import type { HandoffReporter } from "@legion/pi-shared/handoff-record"
 import {
   type ClaimCapability,
@@ -61,6 +62,7 @@ export interface LegionToolRuntime {
   /** The head of `legion/<issue>@origin` a `ready_for_update` signal reports
    * (`findPushedBranchHead` with the pane's environment): `""` when the branch is not there. */
   readonly branchHead: () => Promise<string>
+  readonly restart?: Omit<DaemonRestartRetry, "signal" | "toolCallId">
 }
 
 /** Runs one call of the `legion` tool and answers its JSON result; a refusal throws its reason.
@@ -70,6 +72,7 @@ export async function executeLegionTool(
   runtime: LegionToolRuntime,
   input: unknown,
   signal?: AbortSignal,
+  toolCallId?: string,
 ): Promise<unknown> {
   const claim = runtime.claim()
   if (claim === undefined) {
@@ -84,7 +87,12 @@ export async function executeLegionTool(
       build: BUILD,
       handoffReport: runtime.handoffReport,
       branchHead: runtime.branchHead,
-      ...(signal === undefined ? {} : { restart: { signal } }),
+      restart: {
+        ...runtime.restart,
+        ...(signal === undefined ? {} : { signal }),
+        ...(toolCallId === undefined ? {} : { toolCallId }),
+        policy: { kind: "bounded", budgetMs: DAEMON_RESTART_BUDGET_MS },
+      },
     },
     input,
   )
@@ -117,8 +125,9 @@ export async function answerLegionTool(
   args: Record<string, unknown>,
   hooks: LegionToolHooks,
   signal?: AbortSignal,
+  toolCallId?: string,
 ): Promise<unknown> {
-  const answer = await executeLegionTool(runtime, args, signal)
+  const answer = await executeLegionTool(runtime, args, signal, toolCallId)
   if (args["op"] === "ready_for_update") {
     try {
       markUpdateAnswered(hooks.sessionStateDirectory())

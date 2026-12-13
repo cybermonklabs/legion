@@ -2,9 +2,7 @@ import { afterEach, expect, jest, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { sweepOnFakeClock } from "../test/sweep-on-fake-clock";
-// The `./stall-watchdog` import below is the whole of this file's merge-base check: on the
-// merge base there is no `./stall-watchdog`, so every test here fails to resolve rather than
-// passing vacuously.
+import { daemonWaitBegan } from "./daemon-wait";
 import { DEFAULT_STALL_LIMITS, defaultCallBoundMs, type StallLimits } from "./stall-limits";
 import {
   callOverdue,
@@ -202,6 +200,44 @@ function running(
   watchdog.callRequested({ toolName, toolCallId, input });
   watchdog.executionStarted({ toolName, toolCallId, args: input });
 }
+
+test("R1 watchdog removes only the matching call's daemon wait, not its local work", async () => {
+  const r = rig({ limits: { callBoundMs: 100, stepMs: 50 } });
+  const id = crypto.randomUUID();
+  const other = crypto.randomUUID();
+  running(r.watchdog, "legion", {}, id);
+  running(r.watchdog, "eval", {}, other);
+  const wait = daemonWaitBegan(id, r.now());
+  r.tick(200);
+  await r.watchdog.sweep();
+  expect(r.endedCalls).toEqual([other]);
+  wait.paused(r.now());
+  r.tick(101);
+  await r.watchdog.sweep();
+  expect(r.endedCalls).toContain(id);
+  wait.ended(r.now());
+});
+
+test("R1 watchdog clips daemon waits to the gap after its previous ladder step", async () => {
+  const r = rig({ limits: { callBoundMs: 100, stepMs: 50 } });
+  const id = crypto.randomUUID();
+  running(r.watchdog, "legion", {}, id);
+  r.tick(101);
+  await r.watchdog.sweep();
+  expect(r.endedCalls).toEqual([id]);
+  r.tick(10);
+  const wait = daemonWaitBegan(id, r.now());
+  r.tick(200);
+  await r.watchdog.sweep();
+  expect(r.aborts).toEqual([]);
+  wait.ended(r.now());
+  r.tick(39);
+  await r.watchdog.sweep();
+  expect(r.aborts).toEqual([]);
+  r.tick(1);
+  await r.watchdog.sweep();
+  expect(r.aborts).toEqual([r.now()]);
+});
 
 // ---------------------------------------------------------------------------------------------
 // R2: what is recorded, when its clock starts, and what closes it.

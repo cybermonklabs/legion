@@ -162,7 +162,8 @@ type specs struct {
 	plugins *runtime.PluginInstall
 	// backend is the backend a role runs on (config.Config.BackendFor); nil runs every role on Oh
 	// My Pi.
-	backend func(claim.Role) runtime.Backend
+	backend            func(claim.Role) runtime.Backend
+	claudeMCPIdleBound func(claim.Role) time.Duration
 	// hostWorkspaces is the runtime leaving each claim's workspace to the daemon's own host
 	// (runtime.Runtime.ProvisionsWorkspaces false: tmux). ensureWorkspace then provisions an
 	// issue's workspace a launch finds missing, not checked out, or still carrying a checkout
@@ -258,6 +259,9 @@ func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnS
 		spec.Prompt.RolePromptPaths = append(spec.Prompt.RolePromptPaths, part)
 	}
 	spec.Plugins = s.stalePluginInstall(c, spec.Backend)
+	if spec.Backend == runtime.BackendClaude && s.claudeMCPIdleBound != nil {
+		spec.ClaudeMCPIdleBound = s.claudeMCPIdleBound(c.Role)
+	}
 	return spec, nil
 }
 

@@ -1,6 +1,7 @@
 import type { LegionStallStoppedRequest } from "@legion/contracts/legion-api";
 import { messageFor } from "@legion/envoy-client/errors";
 import type { z } from "zod";
+import { daemonWaitMs as recordedDaemonWaitMs } from "./daemon-wait";
 import type {
   ToolCallEvent,
   ToolExecutionEndEvent,
@@ -308,6 +309,7 @@ export interface StallWatchdogLog {
 export interface StallWatchdogDeps {
   /** The clock every measurement here is taken from. */
   readonly now: () => number;
+  readonly daemonWaitMs?: (toolCallId: string, from: number, to: number) => number;
   readonly limits: StallLimits;
   /** The host's `ctx.isIdle()`: no step runs while it reports the session idle. A host that does
    * not answer is read as not idle, which is what a session running a stuck call is. */
@@ -385,10 +387,11 @@ export function effectiveDeadlineMs(
 export function callOverdue(
   call: StallCall,
   now: number,
-  limits: StallLimits
+  limits: StallLimits,
+  waitedMs = 0
 ): StallOverdue | undefined {
   if (call.startedAt === undefined) return undefined;
-  const openMs = now - call.startedAt;
+  const openMs = Math.max(0, now - call.startedAt - waitedMs);
   if (call.deadlineMs !== undefined) {
     const allowed = call.deadlineMs + limits.callGraceMs;
     const rule: StallRule = {
@@ -536,6 +539,9 @@ export function createStallWatchdog(deps: StallWatchdogDeps): StallWatchdog {
    * switch cannot be reached around, and a worker that records nothing ends nothing however long
    * a call runs. */
   const watching = deps.limits.callBoundMs !== 0;
+  const daemonWaitMs = deps.daemonWaitMs ?? recordedDaemonWaitMs;
+  const waited = (call: StallCall, now: number): number =>
+    call.startedAt === undefined ? 0 : daemonWaitMs(call.toolCallId, call.startedAt, now);
 
   function close(toolCallId: string, why: string): void {
     if (!calls.delete(toolCallId)) return;
@@ -711,7 +717,7 @@ export function createStallWatchdog(deps: StallWatchdogDeps): StallWatchdog {
   async function advance(toolCallId: string, now: number): Promise<void> {
     const open = calls.get(toolCallId);
     if (open === undefined) return;
-    const overdue = callOverdue(open, now, deps.limits);
+    const overdue = callOverdue(open, now, deps.limits, waited(open, now));
     if (overdue === undefined) return;
 
     let call = open;
@@ -719,7 +725,10 @@ export function createStallWatchdog(deps: StallWatchdogDeps): StallWatchdog {
       call = await tell(call, overdue);
       if (!calls.has(toolCallId)) return;
       calls.set(toolCallId, call);
-    } else if (call.steppedAt !== undefined && now - call.steppedAt < deps.limits.stepMs) {
+    } else if (
+      call.steppedAt !== undefined &&
+      now - call.steppedAt - daemonWaitMs(toolCallId, call.steppedAt, now) < deps.limits.stepMs
+    ) {
       return;
     }
 
@@ -782,7 +791,7 @@ export function createStallWatchdog(deps: StallWatchdogDeps): StallWatchdog {
       if (deps.isIdle()) return;
       const now = deps.now();
       const overdue = [...calls.values()]
-        .filter((call) => callOverdue(call, now, deps.limits) !== undefined)
+        .filter((call) => callOverdue(call, now, deps.limits, waited(call, now)) !== undefined)
         .map((call) => call.toolCallId);
       if (overdue.length === 0) return;
       sweeping = true;

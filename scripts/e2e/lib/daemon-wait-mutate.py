@@ -1,0 +1,409 @@
+#!/usr/bin/env python3
+import argparse
+import difflib
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+
+BASE = "398b70c60159342a5175dc81bf6a27d3dfde8aac"
+CONTACT = "packages/daemon/internal/supervise/contactlease.go"
+HEALTH = "packages/daemon/internal/apihealth/health.go"
+PLUGIN = "packages/pi-legion/extensions/legion.ts"
+OVERLAY = tuple("packages/daemon/internal/daemon/" + name for name in (
+    "w1_daemon_wait_live_test.go", "w1_core_evidence_live_test.go",
+    "rig_live_test.go", "rig_runtime_live_test.go", "localruntime_live_test.go",
+    "w1_contact_proxy_live_test.go",
+))
+MUTATIONS = (
+    "client-one-hour", "no-lease", "reready-resets-lease", "count-inside-episodes",
+    "no-boot-lease", "capped-credit", "nonrenewing-read", "every-owed-renews",
+    "turn-end-only",
+)
+
+
+def git(root, *args):
+    return subprocess.check_output(
+        ["git", "-C", str(root), *args],
+        env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+    )
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def record(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("x", encoding="utf-8") as output:
+        json.dump(value, output, indent=2, sort_keys=True)
+        output.write("\n")
+
+
+def replace(text, old, new, label):
+    count = text.count(old)
+    if count != 1:
+        raise ValueError(f"{label}: expected one exact source anchor, found {count}")
+    return text.replace(old, new, 1)
+
+
+def mutation_changes(root, name):
+    changes = {}
+
+    def change(file, old, new):
+        text = changes.get(file, (root / file).read_text(encoding="utf-8"))
+        changes[file] = replace(text, old, new, f"{name}: {file}")
+
+    if name == "client-one-hour":
+        change("packages/pi-shared/src/legion-claim-core.ts",
+               '    policy: { kind: "startup" },\n',
+               '    policy: { kind: "bounded", budgetMs: 3_600_000 },\n')
+    elif name == "no-lease":
+        old = '''func (m *Machine) startContactLease(origin time.Time, action string) {
+\tif !m.contactEligible() || !SaidReady(m.claim.State) || m.claim.Locator == nil || m.contactStopped() || m.ctx.Err() != nil {
+\t\treturn
+\t}
+\tm.beginContactWindow(TimerContactLease, origin, daemonwait.ContactLease, false)
+\tw := m.contact.lease
+\tif !m.launchMet() {
+\t\tm.armAt(TimerContactLease, w.origin.Add(w.allowance), "")
+\t}
+\tm.log.Info(ContactLeaseLine, "action", action, "session", m.claim.Session, "generation", w.generation,
+\t\t"incarnation", w.incarnation, "window", w.sequence, "origin", w.origin, "due", w.origin.Add(w.allowance), "at", m.deps.Clock.Now())
+\tm.pruneContact()
+}
+'''
+        change(CONTACT, old, '''func (m *Machine) startContactLease(origin time.Time, action string) {
+\treturn
+}
+''')
+    elif name == "reready-resets-lease":
+        old = '''func reready(m *Machine, ctx context.Context, _ Event) error {
+\tif m.held != nil {
+\t\treturn m.suspendHeld(ctx)
+\t}
+\treturn finishReady(m, ctx)
+}
+'''
+        change("packages/daemon/internal/supervise/table.go", old,
+               old.replace('\treturn finishReady(m, ctx)',
+                           '\tm.startContactLease(m.deps.Clock.Now(), "ready")\n\treturn finishReady(m, ctx)'))
+    elif name == "count-inside-episodes":
+        old = '''\t\tif credit > w.credit {
+\t\t\tw.credit = credit
+\t\t}
+'''
+        change(CONTACT, old, '''\t\tif kind != TimerContactLease && credit > w.credit {
+\t\t\tw.credit = credit
+\t\t}
+''')
+        change(CONTACT, '\tif snapshot.State == apihealth.Open {\n',
+               '\tif kind != TimerContactLease && snapshot.State == apihealth.Open {\n')
+        change(CONTACT, '\tif snapshot.State == apihealth.Pending {\n',
+               '\tif kind != TimerContactLease && snapshot.State == apihealth.Pending {\n')
+    elif name == "no-boot-lease":
+        old = '''\t\t} else if event == doubtEventRestart {
+\t\t\torigin := m.deps.ContactBoot
+\t\t\tif origin.IsZero() {
+\t\t\t\torigin = m.deps.Clock.Now()
+\t\t\t}
+\t\t\tm.startContactLease(origin, "boot")
+'''
+        change(CONTACT, old, "")
+        old = '''\t\tif w := m.contact.lease; w.sequence == 0 {
+\t\t\torigin := m.claim.LastReady
+\t\t\tif m.deps.ContactBoot.After(origin) {
+\t\t\t\torigin = m.deps.ContactBoot
+\t\t\t}
+\t\t\tif origin.IsZero() {
+\t\t\t\torigin = m.deps.Clock.Now()
+\t\t\t}
+\t\t\tm.startContactLease(origin, "restored")
+\t\t} else if _, armed := m.timers[TimerContactLease]; !armed {
+\t\t\tm.armAt(TimerContactLease, w.origin.Add(w.allowance+w.credit), "")
+\t\t}
+'''
+        change(CONTACT, old, '''\t\tif w := m.contact.lease; w.sequence != 0 {
+\t\t\tif _, armed := m.timers[TimerContactLease]; !armed {
+\t\t\t\tm.armAt(TimerContactLease, w.origin.Add(w.allowance+w.credit), "")
+\t\t\t}
+\t\t}
+''')
+    elif name == "capped-credit":
+        old = '''\t\t\ttotal += clipped(closed.start, end, since, until)
+'''
+        change(HEALTH, old, '''\t\t\tif cap := closed.start.Add(daemonwait.RestartBudget); end.After(cap) {
+\t\t\t\tend = cap
+\t\t\t}
+\t\t\ttotal += clipped(closed.start, end, since, until)
+''')
+        change(HEALTH, '\t\t\ttotal += clipped(h.episode.Start, until, since, until)\n',
+               '''\t\t\tend := until
+\t\t\tif cap := h.episode.Start.Add(daemonwait.RestartBudget); end.After(cap) {
+\t\t\t\tend = cap
+\t\t\t}
+\t\t\ttotal += clipped(h.episode.Start, end, since, until)
+''')
+        change(CONTACT, '\tif snapshot.State == apihealth.Open {\n',
+               '\tif snapshot.State == apihealth.Open && now.Before(snapshot.Episode.Start.Add(daemonwait.RestartBudget)) {\n')
+    elif name == "nonrenewing-read":
+        change(CONTACT, '''\tif secret && input.Lease && m.contactEligible() && SaidReady(m.claim.State) {
+\t\tm.startContactLease(now, "renew")
+\t}
+''', "")
+    elif name == "every-owed-renews":
+        change("packages/daemon/internal/api/owed.go",
+               '\tobserveHTTPContact(m, c, req.SessionID, c.Generation, req.Lease)\n',
+               '\tobserveHTTPContact(m, c, req.SessionID, c.Generation, true)\n')
+    elif name == "turn-end-only":
+        old = '''      contactSchedule?.stop();
+      contactSchedule =
+        capabilityClaim === undefined
+          ? undefined
+          : startClaimContact({
+              client: roleDaemon(),
+              identity: {
+                claimToken: capabilityClaim.claimToken,
+                sessionId: capabilityClaim.sessionID,
+                secret: capabilityClaim.secret,
+              },
+              signal: claimSession.signal,
+            });
+'''
+        change(PLUGIN, old, "")
+        change(PLUGIN,
+               'import { type ClaimContactSchedule, startClaimContact } from "@legion/pi-shared/claim-contact";\n',
+               "")
+        change(PLUGIN, '''    contactSchedule?.stop();
+    contactSchedule = undefined;
+''', "")
+        old = '''  let contactSchedule: ClaimContactSchedule | undefined;
+'''
+        change(PLUGIN, old, '''
+  pi.on("agent_end", async (_event, context) => {
+    if (!readySetup || subagentEvent(context) || claimSession.signal.aborted) return;
+    const claim = claimSession.capability(context.sessionManager.getSessionId());
+    if (claim === undefined) return;
+    try {
+      await roleDaemon().owed(
+        { claimToken: claim.claimToken, sessionId: claim.sessionID, secret: claim.secret, lease: true },
+        { signal: AbortSignal.any([claimSession.signal, AbortSignal.timeout(5_000)]) }
+      );
+    } catch {
+      return;
+    }
+  });
+''')
+    else:
+        raise ValueError(f"unknown mutation: {name}")
+    return changes
+
+
+def apply_mutation(root, name, manifest, witness_root=None):
+    scratch_destination(root)
+    changes = mutation_changes(root, name)
+    files = []
+    patches = []
+    for file, text in sorted(changes.items()):
+        path = root / file
+        before = path.read_bytes()
+        after = text.encode("utf-8")
+        if before == after:
+            raise ValueError(f"{name}: {file}: mutation changed no bytes")
+        patch = "".join(difflib.unified_diff(
+            before.decode("utf-8").splitlines(keepends=True), text.splitlines(keepends=True),
+            fromfile="a/" + file, tofile="b/" + file,
+        ))
+        files.append({"path": file, "before_sha256": sha(before), "after_sha256": sha(after)})
+        patches.append(patch)
+    stage = json.loads((root.parent / (root.name + "-source.json")).read_text(encoding="utf-8"))
+    witness = None
+    if name == "turn-end-only":
+        if witness_root is None or witness_root == root:
+            raise ValueError("turn-end-only requires a separate unmutated witness root")
+        scratch_destination(witness_root)
+        witness_source = json.loads((witness_root.parent / (witness_root.name + "-source.json")).read_text(encoding="utf-8"))
+        if stage != witness_source or git(root, "rev-parse", "HEAD") != git(witness_root, "rev-parse", "HEAD"):
+            raise ValueError("mutant and witness must have identical unmutated source inventories and heads")
+        witness = {"root": str(witness_root), "head": witness_source["head"],
+                   "working_tree_sha256": witness_source["working_tree_sha256"]}
+    for file, text in changes.items():
+        (root / file).write_text(text, encoding="utf-8")
+    record(manifest, {"base_head": git(root, "rev-parse", "HEAD").decode().strip(),
+                      "mutation": name, "files": files, "unified_diff": "".join(patches),
+                      "source": stage, "witness": witness})
+
+
+def module_links(source, destination, source_root, destination_root):
+    destination.mkdir(parents=True, exist_ok=True)
+    for entry in sorted(source.iterdir()):
+        target = destination / entry.name
+        if entry.name.startswith("@") and entry.is_dir() and not entry.is_symlink():
+            module_links(entry, target, source_root, destination_root)
+            continue
+        resolved = entry.resolve()
+        try:
+            relative = resolved.relative_to(source_root)
+        except ValueError:
+            relative = None
+        if relative is not None and relative.parts[0] == "packages" and "node_modules" not in relative.parts:
+            resolved = destination_root / relative
+        target.symlink_to(resolved, target_is_directory=entry.is_dir())
+
+
+def scratch_destination(destination):
+    temporary = os.environ.get("TMPDIR") or os.environ.get("RUNNER_TEMP")
+    if not temporary:
+        raise ValueError("set TMPDIR or RUNNER_TEMP before staging a checkout")
+    scratch = Path(temporary).resolve()
+    if os.environ.get("GITHUB_ACTIONS") != "true" and (
+        scratch == Path("/tmp") or Path("/tmp") in scratch.parents
+        or scratch == Path.home() or Path.home() in scratch.parents
+    ):
+        raise ValueError("scratch must be outside /tmp and HOME")
+    if scratch not in destination.parents:
+        raise ValueError(f"staging destination must be below {scratch}")
+
+
+def stage_checkout(source, destination, excluded=None):
+    scratch_destination(destination)
+    if source == destination or source in destination.parents:
+        raise ValueError("staging destination must be outside the source checkout")
+    if destination.exists():
+        raise ValueError(f"staging destination already exists: {destination}")
+    head = git(source, "rev-parse", "HEAD").decode().strip()
+    git(source, "clone", "--quiet", "--shared", "--no-checkout", str(source), str(destination))
+    git(destination, "checkout", "--quiet", "--detach", head)
+    paths = sorted(set(git(source, "ls-files", "--cached", "--others", "--exclude-standard", "-z").split(b"\0")) - {b""})
+    inventory = []
+    for encoded in paths:
+        relative = Path(os.fsdecode(encoded))
+        origin, target = source / relative, destination / relative
+        if excluded is not None and (origin == excluded or excluded in origin.parents):
+            continue
+        if not origin.exists() and not origin.is_symlink():
+            if target.exists() or target.is_symlink():
+                target.unlink()
+            inventory.append({"path": str(relative), "deleted": True})
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.is_symlink():
+            target.unlink()
+        if origin.is_symlink():
+            target.unlink(missing_ok=True)
+            link = os.readlink(origin)
+            target.symlink_to(link)
+            inventory.append({"path": str(relative), "symlink": link})
+        else:
+            shutil.copy2(origin, target)
+            inventory.append({"path": str(relative), "sha256": sha(target.read_bytes()),
+                              "mode": target.stat().st_mode & 0o777})
+    for modules in [source / "node_modules", *sorted((source / "packages").glob("*/node_modules"))]:
+        if modules.is_dir():
+            module_links(modules, destination / modules.relative_to(source), source, destination)
+    record(destination.parent / (destination.name + "-source.json"), {
+        "head": head, "files": inventory,
+        "working_tree_sha256": sha(json.dumps(inventory, sort_keys=True).encode("utf-8")),
+    })
+
+
+def overlay_changes(source):
+    changes = {file: (source / file).read_text(encoding="utf-8") for file in OVERLAY}
+    rig = "packages/daemon/internal/daemon/rig_live_test.go"
+    changes[rig] = replace(changes[rig],
+        '\tlocal.claudeMCPIdleBoundFor = func(role claim.Role) time.Duration { return r.cfg.StallLadderFor(role) }\n',
+        "", rig)
+    runtime = "packages/daemon/internal/daemon/localruntime_live_test.go"
+    text = changes[runtime]
+    for anchor in (
+        '\t"github.com/sjawhar/legion/daemon/internal/claudelaunch"\n',
+        '\tclaudeMCPIdleBoundFor func(claim.Role) time.Duration\n',
+        '''\tif r.claudeMCPIdleBoundFor != nil {
+\t\tspec.ClaudeMCPIdleBound = r.claudeMCPIdleBoundFor(spec.Role)
+\t}
+''',
+        '''\tif runtime.Of(spec.Backend) == runtime.BackendClaude {
+\t\tidle := claudelaunch.IdleTimeout(spec.ClaudeMCPIdleBound)
+\t\tenvironment := cmd.Env[:0]
+\t\tfor _, pair := range cmd.Env {
+\t\t\tname, value, _ := strings.Cut(pair, "=")
+\t\t\tif name == claudelaunch.IdleTimeoutVariable {
+\t\t\t\tidle = claudelaunch.IdleTimeout(spec.ClaudeMCPIdleBound, idle, value)
+\t\t\t} else {
+\t\t\t\tenvironment = append(environment, pair)
+\t\t\t}
+\t\t}
+\t\tcmd.Env = append(environment, claudelaunch.IdleTimeoutVariable+"="+idle)
+\t}
+''',
+    ):
+        text = replace(text, anchor, "", runtime)
+    changes[runtime] = text
+    return changes
+
+
+def apply_overlay(source, destination, manifest):
+    scratch_destination(destination)
+    if git(destination, "rev-parse", "HEAD").decode().strip() != BASE:
+        raise ValueError(f"overlay destination must be frozen base {BASE}")
+    changes = overlay_changes(source)
+    files = []
+    patches = []
+    for file, text in changes.items():
+        target = destination / file
+        before = target.read_bytes() if target.exists() else b""
+        original = (source / file).read_bytes()
+        after = text.encode("utf-8")
+        files.append({"path": file, "source_sha256": sha(original),
+                      "base_sha256": sha(before) if target.exists() else None,
+                      "overlay_sha256": sha(after)})
+        patches.append("".join(difflib.unified_diff(
+            before.decode("utf-8").splitlines(keepends=True), text.splitlines(keepends=True),
+            fromfile=("a/" + file) if target.exists() else "/dev/null", tofile="b/" + file,
+        )))
+    for file, text in changes.items():
+        target = destination / file
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+    record(manifest, {"base_head": BASE, "source_head": git(source, "rev-parse", "HEAD").decode().strip(),
+                      "files": files, "unified_diff": "".join(patches)})
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    commands = parser.add_subparsers(dest="command", required=True)
+    stage = commands.add_parser("stage")
+    stage.add_argument("source", type=Path)
+    stage.add_argument("destination", type=Path)
+    stage.add_argument("--exclude", type=Path)
+    mutate = commands.add_parser("mutate")
+    mutate.add_argument("root", type=Path)
+    mutate.add_argument("name", choices=MUTATIONS)
+    mutate.add_argument("manifest", type=Path)
+    mutate.add_argument("--witness-root", type=Path)
+    overlay = commands.add_parser("overlay")
+    overlay.add_argument("source", type=Path)
+    overlay.add_argument("destination", type=Path)
+    overlay.add_argument("manifest", type=Path)
+    args = parser.parse_args()
+    try:
+        if args.command == "stage":
+            stage_checkout(args.source.resolve(), args.destination.resolve(),
+                           args.exclude.resolve() if args.exclude else None)
+        elif args.command == "mutate":
+            apply_mutation(args.root.resolve(), args.name, args.manifest.resolve(),
+                           args.witness_root.resolve() if args.witness_root else None)
+        else:
+            apply_overlay(args.source.resolve(), args.destination.resolve(), args.manifest.resolve())
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        print(f"daemon-wait-mutate: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

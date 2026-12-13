@@ -16,6 +16,7 @@ import {
   type DaemonRestartRetry,
   LegionDaemonApiError,
   type LegionDaemonClient,
+  type OutsideTheDaemon,
   retryWhileDaemonRestarts,
 } from "./daemon-client";
 import type { HandoffReporter } from "./handoff-record";
@@ -578,14 +579,18 @@ export interface PhaseOpRuntime {
  * claim's secret: every write of the `legion` tool posts a fresh one with its request. */
 export async function mintClaimGrant(
   daemon: LegionDaemonClient,
-  claim: ClaimCapability
+  claim: ClaimCapability,
+  signal?: AbortSignal
 ): Promise<string> {
-  const { grantId } = await daemon.grant({
-    sessionId: claim.sessionID,
-    secret: claim.secret,
-    tree: claim.tree,
-    issue: claim.issue,
-  });
+  const { grantId } = await daemon.grant(
+    {
+      sessionId: claim.sessionID,
+      secret: claim.secret,
+      tree: claim.tree,
+      issue: claim.issue,
+    },
+    signal === undefined ? undefined : { signal }
+  );
   return grantId;
 }
 
@@ -593,8 +598,12 @@ export async function mintClaimGrant(
  * about two kilobytes where the whole-project body answers megabytes. The words for an issue
  * the daemon records nothing of are the ones `read_record` answered while it read the project.
  * Every other refusal of the route throws as it came. */
-async function recordFrom(daemon: LegionDaemonClient, issue: string): Promise<LegionIssue> {
-  const record = await daemon.record(issue);
+async function recordFrom(
+  daemon: LegionDaemonClient,
+  issue: string,
+  signal?: AbortSignal
+): Promise<LegionIssue> {
+  const record = await daemon.record(issue, signal === undefined ? undefined : { signal });
   if (record === undefined) throw new Error(`The daemon has no record for ${issue}`);
   return record;
 }
@@ -758,8 +767,15 @@ export async function executePhaseOp(
       // refusal is passed on, marked as possibly following an applied attempt.
       return retryWhileDaemonRestarts(
         "handoff_complete",
-        () => completeHandoff(runtime, args, rating),
-        runtime.restart
+        (signal, outside) => completeHandoff(runtime, args, rating, signal, outside),
+        {
+          ...runtime.restart,
+          identity: {
+            claimToken: claim.claimToken,
+            sessionId: claim.sessionID,
+            generation: claim.generation,
+          },
+        }
       );
     }
     case "request_backward_move": {
@@ -1008,7 +1024,9 @@ interface PlanRatingGiven {
 async function completeHandoff(
   runtime: PhaseOpRuntime,
   args: Extract<z.infer<typeof PhaseOpArguments>, { op: "handoff_complete" }>,
-  rating: PlanRatingGiven | undefined
+  rating: PlanRatingGiven | undefined,
+  signal: AbortSignal,
+  outside: OutsideTheDaemon
 ): Promise<Readonly<Record<string, unknown>>> {
   const { daemon, claim } = runtime;
   // Only the explicit field selects a look report. No record read chooses the call or adds a
@@ -1031,15 +1049,18 @@ async function completeHandoff(
         "handoff_complete names wake_at and no look follows a pass or fail; send it again without a time"
       );
     }
-    return daemon.handoffComplete({
-      grantId: await mintClaimGrant(daemon, claim),
-      summary: args.summary,
-      verdict: args.verdict,
-      checkOpenedAt: args.check_opened_at,
-      ...(args.look_id === undefined ? {} : { lookId: args.look_id }),
-      ...(args.wake_at === undefined ? {} : { wakeAt: args.wake_at }),
-      ...rating,
-    });
+    return daemon.handoffComplete(
+      {
+        grantId: await mintClaimGrant(daemon, claim, signal),
+        summary: args.summary,
+        verdict: args.verdict,
+        checkOpenedAt: args.check_opened_at,
+        ...(args.look_id === undefined ? {} : { lookId: args.look_id }),
+        ...(args.wake_at === undefined ? {} : { wakeAt: args.wake_at }),
+        ...rating,
+      },
+      { signal }
+    );
   }
   if (args.verdict === "pending") {
     throw new Error(
@@ -1053,7 +1074,7 @@ async function completeHandoff(
       `handoff_complete's wake_at reports a production check. ${LOOK_REPORT_RULE} A step's completion carries no wake.`
     );
   }
-  const record = await recordFrom(daemon, claim.issue);
+  const record = await recordFrom(daemon, claim.issue, signal);
   // A completion carrying a rating of the plan and no verdict is the report of a retro Legion runs
   // as a task of no phase: on a done issue, the retro after the close, and, from the implementer
   // while the issue stands in merging or is held from it, the retro beside the merge, which goes on
@@ -1067,21 +1088,28 @@ async function completeHandoff(
     (record.phase === "held" && record.heldFrom === "merging" && record.holdReason !== "children");
   const reportsRetro = record.phase === "done" || (atMerge && claim.role === "implementer");
   if (reportsRetro && rating !== undefined && args.verdict === undefined) {
-    return daemon.handoffComplete({
-      grantId: await mintClaimGrant(daemon, claim),
-      summary: args.summary,
-      verdict: "",
-      ...rating,
-    });
+    return daemon.handoffComplete(
+      {
+        grantId: await mintClaimGrant(daemon, claim, signal),
+        summary: args.summary,
+        verdict: "",
+        ...rating,
+      },
+      { signal }
+    );
   }
-  // The record and the commit are found before the grant is minted.
-  const report = await runtime.handoffReport(record.phase, claim.role, record.pullRequest);
-  return daemon.handoffComplete({
-    grantId: await mintClaimGrant(daemon, claim),
-    summary: args.summary,
-    verdict: args.verdict ?? "",
-    ...report,
-    ...rating,
-    ...(args.return_to === undefined ? {} : { returnTo: args.return_to }),
-  });
+  const report = await outside(() =>
+    runtime.handoffReport(record.phase, claim.role, record.pullRequest, { signal })
+  );
+  return daemon.handoffComplete(
+    {
+      grantId: await mintClaimGrant(daemon, claim, signal),
+      summary: args.summary,
+      verdict: args.verdict ?? "",
+      ...report,
+      ...rating,
+      ...(args.return_to === undefined ? {} : { returnTo: args.return_to }),
+    },
+    { signal }
+  );
 }

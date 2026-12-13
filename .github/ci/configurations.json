@@ -229,6 +229,7 @@
             "-//packages/daemon/internal/shimwire:all",
             "-//packages/daemon/internal/launcher:launcher_test",
             "-//packages/daemon/internal/textcheck:all",
+            "-//packages/daemon/internal/supervise:supervise_contact_race_test",
             "-//packages/daemon/internal/supervise:supervise_table_pins_test",
             "-//packages/daemon/internal/api:api_census_test",
             "-//packages/daemon/internal/api:api_merge_order_test",
@@ -281,10 +282,12 @@
           "from": "daemon-go/race",
           "patterns": [
             "//packages/daemon/internal/admit:admit_operation_race_test",
+            "//packages/daemon/internal/apihealth:apihealth_test",
             "//packages/daemon/internal/intake:intake_test",
             "//packages/daemon/internal/launcher:launcher_test",
             "//packages/daemon/internal/sessionproxy:sessionproxy_test",
-            "//packages/daemon/internal/shimwire:shimwire_test"
+            "//packages/daemon/internal/shimwire:shimwire_test",
+            "//packages/daemon/internal/supervise:supervise_contact_race_test"
           ]
         }
       ]

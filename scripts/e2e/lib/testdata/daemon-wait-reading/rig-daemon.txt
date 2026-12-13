@@ -1,0 +1,8 @@
+time=2026-12-12T23:05:36.927Z level=INFO msg="legion daemon started" project=ACME runtime=tmux claims=1 boot=1
+time=2026-12-12T23:05:36.997Z level=INFO msg="supervise: launched" claim=legion-acme-acme-1-tester generation=2 incarnation=100:200 resumed=false resumedBy=none
+time=2026-12-12T23:05:41.744Z level=INFO msg="api: claim registered" claim=legion-acme-acme-1-tester generation=2 session=sample-session pluginContract=338
+time=2026-12-12T23:06:54.145Z level=INFO msg="legion daemon stopped" project=ACME boot=1
+time=2026-12-12T23:06:56.245Z level=INFO msg="legion daemon started" project=ACME runtime=tmux claims=2 boot=2
+time=2026-12-12T23:17:34.706Z level=WARN msg="supervise: process died" claim=legion-acme-acme-1-tester incarnation=100:200 observed=gone chargedBefore=false
+time=2026-12-12T23:17:34.717Z level=INFO msg="supervise: waiting before the next launch" claim=legion-acme-acme-1-tester after=1.990297824s launchFailures=1
+time=2026-12-12T23:17:44.779Z level=INFO msg="legion daemon stopped" project=ACME boot=2

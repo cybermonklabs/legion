@@ -19,6 +19,7 @@ This package has no `AGENTS.md`.
 - The rules that decide what an event does to the durable record are pure functions (`internal/classify`).
 
 - One state machine per role claim (`internal/supervise`) is the only place where the runtime's process facts, the worker stream's agent facts, the machine's own timers and the API's requests meet.
+  Authenticated HTTP contact takes that machine's lock through a memory-only entrypoint, without the repair, durable writes or publication of an event decision.
 
 - The daemon's Postgres tables are its alone: it reads no other component's tables, and no other component reads these (`internal/store`).
 
@@ -38,6 +39,8 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 
 - Supervision: `supervise`, one state machine per role claim; `runtime`, the boundary to what runs an agent, with `runtime/tmux` and `runtime/sandbox`; `stream`, the daemon's end of the worker stream; `shim`, `legion worker-shim`; `shimwire`, the wire between a shim and the daemon; `workspace`, the issue's Jujutsu working copy; `credential`, the short-lived grants a worker's commands redeem; `claim`, the vocabulary of a role claim.
 
+- Contact health: `apihealth`, one boot-scoped shared-outage detector and retained interval union; `supervise/contactlease.go`, each launch's registration and contract-gated contact-lease windows; `daemon/apihealth.go`, the advertised-project health probe while startup windows are pending; `daemonwait`, durations generated from `packages/contracts/src/daemon-wait.ts`.
+
 - Clients of other components: `dispatch`, the Dispatch client; `notify`, the Envoy listener client; `githubrest`, GitHub's REST API under an installation token; `appauth`, which mints installation tokens for Legion's two GitHub Apps.
 
 - Prompts: `prompts`, which composes the role instructions; `promptrefs`, which reads what the prompts name that Oh My Pi resolves only when a worker runs.
@@ -49,6 +52,16 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 - `internal/stateevent` is below every package that writes a state event: the tests of `internal/record` import `internal/store`, so `internal/store` cannot import `internal/record`, and the shape both use is written once in `internal/stateevent`.
 
 - `internal/supervise` reads no configuration and knows neither the worker stream nor any runtime's implementation: its limits and timeouts are constructor parameters, its connections are `runtime.Conns` and its runtime is `runtime.Runtime`.
+
+- Contact observation and expiry acquire the machine lock before the shared `apihealth` lock.
+  The detector receives immutable claim and current pod identities, explicit times and retention handles; it calls no machine and imports no runtime, API, configuration or store.
+  Only assembly performs network probes.
+  Only a validated marked owed read renews a running lease; first ready and real boot start it.
+  No contact read changes ready, activity, tool-step or idle-release timestamps.
+  A real daemon boot starts fresh windows; a same-process refused-write rebuild preserves their origin, credit and logical identity.
+  A lapse must stop the process before the existing death, held-suspension, budget and lifecycle decisions run.
+  `Machine.ContactWindows` reconciles actual overlap for evidence reads after another machine's recovery, without a durable decision or timer rearm.
+  Its effective due and its separately reported armed timer time are different observations.
 
 - `internal/runtime` carries process facts only: a runtime spawns, stops and observes processes.
   What the agent in a process does is the worker stream's to report.

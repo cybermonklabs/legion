@@ -32,6 +32,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/capabilities",
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/daemonwait",
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/leakguard",
@@ -124,6 +125,7 @@ go_test(
     deps = [
         "//packages/daemon/internal/capabilities",
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/daemonwait",
         "//packages/daemon/internal/envlisting",
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",

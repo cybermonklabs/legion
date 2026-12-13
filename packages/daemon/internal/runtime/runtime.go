@@ -1166,10 +1166,12 @@ type SpawnSpec struct {
 	Variants          []Variant
 	IssueTrailer      string
 	Backend           Backend
-	ReviewHead        string
-	ReviewBase        string
-	Model             string
-	MergedHeads       []string
+	// The config boundary resolves this once; runtimes do not duplicate the stall ladder.
+	ClaudeMCPIdleBound time.Duration
+	ReviewHead         string
+	ReviewBase         string
+	Model              string
+	MergedHeads        []string
 }
 
 // OhMyPiDefaultModel is `@default`, Oh My Pi's own name for its `default` model role: the model an

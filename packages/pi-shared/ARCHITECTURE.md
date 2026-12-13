@@ -22,9 +22,18 @@ claude-envoy's bundles inline it too.
 
 - `src/daemon-client.ts` owns the plugin's reader of the daemon's answers.
   It reads every response through `@legion/contracts/legion-api` schemas; the Go daemon owns the answer shape.
+  At-most-once calls have a bounded retry; claim startup retries until the host stops.
+  Each attempt, including response-body reads, is bounded separately and passes cancellation to every request.
+
+- `src/daemon-wait.ts` records daemon time by the host's real tool-call id.
+  Local handoff reads and jj work pause that accounting; the stall watchdog subtracts only the matching call's interval union from call and ladder-step clocks.
 
 - `src/legion-claim-core.ts` registers the session with the daemon and claims the Envoy role using the daemon-minted token.
   `src/claim-first-turn-bound.ts` bounds that deferred claim: the session's first turn or 30 seconds by default, whichever comes first.
+  Its result distinguishes successful ready from a stopped boot; capability alone is not successful ready.
+
+- `src/claim-contact.ts` schedules lease-marked `claims/owed` reads every 30 seconds with one request in flight and a 5-second timeout.
+  Hosts start it only after a supervised claim or controller ready has returned and stop it on shutdown or replacement.
 
 - `src/jj-attribution.ts` adds the session and role commit trailers through the pane's jj overlay, with the deployment's `Dispatch:` trailer where configured; roles do not write those trailers themselves.
 

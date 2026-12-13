@@ -219,6 +219,7 @@ func (m *Machine) makeStop(ctx context.Context, s processStop) error {
 	if err != nil {
 		return err
 	}
+	m.noteContactStop(s.loc)
 	if s.session != "" {
 		m.sessionGoneOf(ctx, s.session, s.sessionFile)
 	}

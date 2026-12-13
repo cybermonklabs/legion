@@ -9,6 +9,7 @@ At run time it depends on `zod` and `uuid`, and it imports no other workspace pa
 
 - The Envoy envelope and subjects, the limits both languages enforce, the Dispatch specs the `dispatch` command is built from and the typed-block schema (`schemas/block-schema.schema.json`) are written here.
   `scripts/gen-go.ts` writes their Go into `packages/envoy/listenerwire`, `packages/envoy/internal/contracts` and `packages/envoy/internal/dispatch/pmdoc`, and the constants of Dispatch's keyed-write layer into `packages/daemon/internal/dispatch/keyed_generated.go`.
+  It also writes `src/daemon-wait.ts`'s retry and claim-contact durations into `packages/daemon/internal/daemonwait/generated.go`.
 
 - Dispatch's HTTP API is written in Go, in the Dispatch server's route table.
   `go run ./cmd/dispatch openapi` in `packages/envoy` reflects that table into the committed `schemas/dispatch-openapi/` (`/api/v1`) and `schemas/dispatch-openapi-v2/` (`/api/v2`) trees.
@@ -25,6 +26,9 @@ At run time it depends on `zod` and `uuid`, and it imports no other workspace pa
 
 - `src/legion-api.ts` mirrors the daemon's Go wire shapes by hand.
   Import it as `@legion/contracts/legion-api`, never from the barrel, so a bundle that does not speak to the daemon does not carry it.
+
+- `src/daemon-wait.ts` defines the retry budget, attempt limit and claim-contact durations.
+  TypeScript callers import `@legion/contracts/daemon-wait`; daemon callers import the generated `internal/daemonwait` package.
 
 - Each Dispatch spec's fields are built through `zodSchemaApi(hostZod)`, and a call is validated with `dispatchToolSchema(spec, zodSchemaApi(hostZod))`:
   the host's Zod can be Oh My Pi's `pi.zod` facade, which differs from zod v4.

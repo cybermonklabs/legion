@@ -386,11 +386,15 @@ func (h *harness) fireNow(kind TimerKind) error {
 	h.m.mu.Lock()
 	a, armed := h.m.timers[kind]
 	generation := h.m.claim.Generation
+	if kind == TimerRegistration || kind == TimerContactLease {
+		h.clock.setNow(a.due)
+	}
 	h.m.mu.Unlock()
 	if !armed {
 		h.t.Fatalf("control: no %s timer is armed", kind)
 	}
-	return h.handle(Timer{Claim: h.token, Kind: kind, Generation: generation, Seq: a.seq, DeliveryID: a.deliveryID})
+	return h.handle(Timer{Claim: h.token, Kind: kind, Generation: generation, Seq: a.seq, DeliveryID: a.deliveryID,
+		Incarnation: a.incarnation, Window: a.window})
 }
 
 func TestADaemonDecisionWhoseRecordIsRefusedActsOnNothing(t *testing.T) {

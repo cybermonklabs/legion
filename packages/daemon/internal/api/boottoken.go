@@ -19,9 +19,12 @@ type BootTokenStore interface {
 // launch's generation. Stale is a token whose claim has launched again since, so the pane holding
 // it answers for a generation the claim has left.
 type BootToken struct {
-	Claim      claim.Token
-	Generation uint64
-	Stale      bool
+	Claim       claim.Token
+	Generation  uint64
+	Stale       bool
+	hash        []byte
+	incarnation string
+	session     string
 }
 
 // BootTokens resolves the boot token a pane presents — the shim's hello on every connection, the
@@ -53,7 +56,11 @@ func (b *BootTokens) Resolve(ctx context.Context, token string) (BootToken, bool
 		return BootToken{}, false, err
 	}
 	if ok {
-		return BootToken{Claim: c.Token, Generation: c.Generation}, true, nil
+		launch := BootToken{Claim: c.Token, Generation: c.Generation, hash: hash, session: c.Session}
+		if c.Locator != nil {
+			launch.incarnation = c.Locator.Incarnation
+		}
+		return launch, true, nil
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()

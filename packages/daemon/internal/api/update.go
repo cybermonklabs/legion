@@ -33,11 +33,12 @@ func (s *server) readyForUpdate(w http.ResponseWriter, r *http.Request) {
 	) || !s.requireGeneration(w, r, req.Generation) {
 		return
 	}
-	m, _, ok := s.authenticated(req.ClaimToken, req.Secret)
+	m, authenticated, ok := s.authenticated(req.ClaimToken, req.Secret)
 	if !ok {
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
 		return
 	}
+	observeHTTPContact(m, authenticated, req.SessionID, req.Generation, false)
 	ctx, decided := s.decision(r, req.ClaimToken)
 	defer decided()
 	err := m.Handle(ctx, supervise.PodUpdateSignalled{

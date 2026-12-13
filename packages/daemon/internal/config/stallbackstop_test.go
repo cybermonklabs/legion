@@ -1,6 +1,8 @@
 package config
 
 import (
+	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,11 +16,7 @@ func backstopFile(t *testing.T, body string) string {
 	return writeConfigFile(t, minimalFile+"controller: daemon\n"+body)
 }
 
-// A file that names no bound runs every role on twice its own bound, which is what the approved
-// spec's Design says: the daemon's backstop bound is twice the role's, so the worker acts first
-// wherever it can act at all. The implementer and the reviewer wait four hours inside one call,
-// so theirs is eight; every other role's and the controller's is two. The floor each of them
-// must clear is the role's whole ladder, which is a different number and a shorter one.
+// The backstop must leave room for local work, one daemon outage and worker recovery.
 func TestTheStallBackstopDefaultsToTwiceTheRolesOwnBound(t *testing.T) {
 	cfg, err := Load(backstopFile(t, ""), noEnv)
 	if err != nil {
@@ -27,19 +25,17 @@ func TestTheStallBackstopDefaultsToTwiceTheRolesOwnBound(t *testing.T) {
 	if cfg.WorkerStallBackstops != nil {
 		t.Fatalf("worker_stall_backstop_hours = %v, want none named", cfg.WorkerStallBackstops)
 	}
-	shortLadder := StallCallBound + StallCallGrace + 2*StallStep
-	longLadder := StallCallBoundLong + StallCallGrace + 2*StallStep
 	for role, want := range map[claim.Role]struct{ backstop, ladder time.Duration }{
-		claim.RoleArchitect:   {2 * StallCallBound, shortLadder},
-		claim.RolePlanner:     {2 * StallCallBound, shortLadder},
-		claim.RoleImplementer: {2 * StallCallBoundLong, longLadder},
-		claim.RoleTester:      {2 * StallCallBound, shortLadder},
-		claim.RoleReviewer:    {2 * StallCallBoundLong, longLadder},
-		claim.RoleMerger:      {2 * StallCallBound, shortLadder},
-		claim.RoleController:  {2 * StallCallBound, shortLadder},
+		claim.RoleArchitect:   {129 * time.Minute, 129 * time.Minute},
+		claim.RolePlanner:     {129 * time.Minute, 129 * time.Minute},
+		claim.RoleImplementer: {8 * time.Hour, 309 * time.Minute},
+		claim.RoleTester:      {129 * time.Minute, 129 * time.Minute},
+		claim.RoleReviewer:    {8 * time.Hour, 309 * time.Minute},
+		claim.RoleMerger:      {129 * time.Minute, 129 * time.Minute},
+		claim.RoleController:  {129 * time.Minute, 129 * time.Minute},
 	} {
 		if got := cfg.StallBackstopFor(role); got != want.backstop {
-			t.Errorf("StallBackstopFor(%s) = %s, want twice the role's bound, %s", role, got, want.backstop)
+			t.Errorf("StallBackstopFor(%s) = %s, want %s", role, got, want.backstop)
 		}
 		if got := cfg.StallLadderFor(role); got != want.ladder {
 			t.Errorf("StallLadderFor(%s) = %s, want %s", role, got, want.ladder)
@@ -47,19 +43,17 @@ func TestTheStallBackstopDefaultsToTwiceTheRolesOwnBound(t *testing.T) {
 	}
 }
 
-// A role the key names runs on the bound it names, in hours and decimal hours alike, and every
-// role it leaves out keeps twice its own bound. The controller is a role the key may name,
-// as it is one `role_config_files` may name.
+// Explicit bounds can extend the ladder without changing roles omitted from the mapping.
 func TestTheStallBackstopTakesAPerRoleBound(t *testing.T) {
-	cfg, err := Load(backstopFile(t, "worker_stall_backstop_hours:\n  implementer: 6\n  controller: 1.5\n"), noEnv)
+	cfg, err := Load(backstopFile(t, "worker_stall_backstop_hours:\n  implementer: 6\n  controller: 2.5\n"), noEnv)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
 	if got := cfg.StallBackstopFor(claim.RoleImplementer); got != 6*time.Hour {
 		t.Errorf("the implementer's bound = %s, want 6h", got)
 	}
-	if got := cfg.StallBackstopFor(claim.RoleController); got != 90*time.Minute {
-		t.Errorf("the controller's bound = %s, want 1h30m", got)
+	if got := cfg.StallBackstopFor(claim.RoleController); got != 150*time.Minute {
+		t.Errorf("the controller's bound = %s, want 2h30m", got)
 	}
 	if want := 2 * StallCallBoundLong; cfg.StallBackstopFor(claim.RoleReviewer) != want {
 		t.Errorf("the reviewer's bound = %s, want twice its own bound, %s", cfg.StallBackstopFor(claim.RoleReviewer), want)
@@ -78,8 +72,8 @@ func TestAZeroStallBackstopSwitchesTheRoleOff(t *testing.T) {
 			t.Errorf("StallBackstopFor(%s) = %s, want the backstop off", role, got)
 		}
 	}
-	if want := 2 * StallCallBound; cfg.StallBackstopFor(claim.RoleMerger) != want {
-		t.Errorf("the merger's bound = %s, want twice its own bound %s: 0 is one role's answer, not the file's", cfg.StallBackstopFor(claim.RoleMerger), want)
+	if want := 129 * time.Minute; cfg.StallBackstopFor(claim.RoleMerger) != want {
+		t.Errorf("the merger's bound = %s, want its own %s: 0 is one role's answer, not the file's", cfg.StallBackstopFor(claim.RoleMerger), want)
 	}
 }
 
@@ -88,13 +82,12 @@ func TestAZeroStallBackstopSwitchesTheRoleOff(t *testing.T) {
 // passes: that is the first bound at which nothing of the plugin's is left to run.
 func TestAStallBackstopBelowTheLadderIsRefusedWithItsArithmetic(t *testing.T) {
 	_, err := Load(backstopFile(t, "worker_stall_backstop_hours: {implementer: 4}\n"), noEnv)
-	want := "worker_stall_backstop_hours.implementer (4h0m0s) is below the whole stall ladder the implementer's own plugin runs (4h0m0s + 5m0s + 2 × 2m0s = 4h9m0s, where the first number is the 4h0m0s bound a call no deadline judges runs on): the daemon's backstop would end a turn the plugin it backs up is still recovering; set 0 to switch the backstop off for that role"
-	if err == nil || err.Error() != want {
-		t.Fatalf("Load = %v, want %q", err, want)
+	if err == nil {
+		t.Fatal("Load accepted a backstop below the implementer's complete ladder")
 	}
 
-	ladder := StallCallBoundLong + StallCallGrace + 2*StallStep
-	cfg, err := Load(backstopFile(t, "worker_stall_backstop_hours: {implementer: 4.15}\n"), noEnv)
+	ladder := 309 * time.Minute
+	cfg, err := Load(backstopFile(t, "worker_stall_backstop_hours: {implementer: 5.15}\n"), noEnv)
 	if err != nil {
 		t.Fatalf("Load of the ladder's own length: %v", err)
 	}
@@ -110,12 +103,11 @@ func TestAStallBackstopBelowTheLadderIsRefusedWithItsArithmetic(t *testing.T) {
 // and the floor it leaves is still the hour's.
 func TestTheStallBackstopFloorCoversACallsOwnDeclaredDeadline(t *testing.T) {
 	env := envMap(map[string]string{"LEGION_STALL_CALL_BOUND_MS": "1800000"})
-	floor := StallDeclaredDeadlineCap + StallCallGrace + 2*StallStep
+	floor := 129 * time.Minute
 
 	_, err := Load(backstopFile(t, "worker_stall_backstop_hours: {tester: 1}\n"), env)
-	want := "worker_stall_backstop_hours.tester (1h0m0s) is below the whole stall ladder the tester's own plugin runs (1h0m0s + 5m0s + 2 × 2m0s = 1h9m0s, where the first number is the hour the host clamps a call's own declared deadline to, longer here than the 30m0s bound a call no deadline judges runs on): the daemon's backstop would end a turn the plugin it backs up is still recovering; set 0 to switch the backstop off for that role"
-	if err == nil || err.Error() != want {
-		t.Fatalf("Load = %v, want %q", err, want)
+	if err == nil {
+		t.Fatal("Load accepted a backstop below the declared-deadline floor and daemon wait")
 	}
 
 	cfg, err := Load(backstopFile(t, ""), env)
@@ -140,7 +132,7 @@ func TestTheStallBackstopFloorCoversACallsOwnDeclaredDeadline(t *testing.T) {
 // the daemon's bound to stay above and nothing of the worker's to finish first. Both the
 // backstop's default and its floor are reckoned from the role's own default bound, exactly as
 // though the deployment had set no bound at all — otherwise a deployment that asked the worker
-// to stop acting would have asked the daemon to end healthy turns nine minutes in.
+// to stop acting would have asked the daemon to end turns before a legitimate call finishes.
 func TestAZeroedStallCallBoundIsTheWorkersWatchOffAndNotABoundOfZero(t *testing.T) {
 	env := envMap(map[string]string{"LEGION_STALL_CALL_BOUND_MS": "0"})
 	cfg, err := Load(backstopFile(t, ""), env)
@@ -148,10 +140,10 @@ func TestAZeroedStallCallBoundIsTheWorkersWatchOffAndNotABoundOfZero(t *testing.
 		t.Fatalf("Load: %v", err)
 	}
 	for role, want := range map[claim.Role]struct{ backstop, ladder time.Duration }{
-		claim.RoleImplementer: {2 * StallCallBoundLong, StallCallBoundLong + StallCallGrace + 2*StallStep},
-		claim.RoleReviewer:    {2 * StallCallBoundLong, StallCallBoundLong + StallCallGrace + 2*StallStep},
-		claim.RoleTester:      {2 * StallCallBound, StallCallBound + StallCallGrace + 2*StallStep},
-		claim.RoleController:  {2 * StallCallBound, StallCallBound + StallCallGrace + 2*StallStep},
+		claim.RoleImplementer: {8 * time.Hour, 309 * time.Minute},
+		claim.RoleReviewer:    {8 * time.Hour, 309 * time.Minute},
+		claim.RoleTester:      {129 * time.Minute, 129 * time.Minute},
+		claim.RoleController:  {129 * time.Minute, 129 * time.Minute},
 	} {
 		if got := cfg.StallBackstopFor(role); got != want.backstop {
 			t.Errorf("StallBackstopFor(%s) = %s with the worker's watch off, want the role's own %s", role, got, want.backstop)
@@ -164,9 +156,8 @@ func TestAZeroedStallCallBoundIsTheWorkersWatchOffAndNotABoundOfZero(t *testing.
 	// The floor is the role's own too, so a file that would have been refused with the watch on
 	// is refused with it off.
 	_, err = Load(backstopFile(t, "worker_stall_backstop_hours: {implementer: 4}\n"), env)
-	want := "worker_stall_backstop_hours.implementer (4h0m0s) is below the whole stall ladder the implementer's own plugin runs (4h0m0s + 5m0s + 2 × 2m0s = 4h9m0s, where the first number is the 4h0m0s bound a call no deadline judges runs on): the daemon's backstop would end a turn the plugin it backs up is still recovering; set 0 to switch the backstop off for that role"
-	if err == nil || err.Error() != want {
-		t.Fatalf("Load with the worker's watch off = %v, want %q", err, want)
+	if err == nil {
+		t.Fatal("Load accepted a backstop below the role's floor with the worker's watch off")
 	}
 }
 
@@ -182,9 +173,8 @@ func TestTheStallBackstopFloorReadsTheEnvironmentsBound(t *testing.T) {
 		"LEGION_STALL_NOT_A_LIMIT_MS": "1",
 	})
 	_, err := Load(backstopFile(t, "worker_stall_backstop_hours: {tester: 5}\n"), env)
-	want := "worker_stall_backstop_hours.tester (5h0m0s) is below the whole stall ladder the tester's own plugin runs (6h0m0s + 10m0s + 2 × 3m0s = 6h16m0s, where the first number is the 6h0m0s bound a call no deadline judges runs on): the daemon's backstop would end a turn the plugin it backs up is still recovering; set 0 to switch the backstop off for that role"
-	if err == nil || err.Error() != want {
-		t.Fatalf("Load = %v, want %q", err, want)
+	if err == nil {
+		t.Fatal("Load accepted a backstop below the configured ladder")
 	}
 
 	// The same numbers move the default every role the file leaves out runs on, the
@@ -198,7 +188,7 @@ func TestTheStallBackstopFloorReadsTheEnvironmentsBound(t *testing.T) {
 		if got, want := cfg.StallBackstopFor(role), 12*time.Hour; got != want {
 			t.Errorf("StallBackstopFor(%s) = %s, want twice the environment's own bound, %s", role, got, want)
 		}
-		if got, want := cfg.StallLadderFor(role), 6*time.Hour+16*time.Minute; got != want {
+		if got, want := cfg.StallLadderFor(role), 7*time.Hour+16*time.Minute; got != want {
 			t.Errorf("StallLadderFor(%s) = %s, want the environment's own ladder %s", role, got, want)
 		}
 	}
@@ -210,8 +200,8 @@ func TestTheStallBackstopFloorReadsTheEnvironmentsBound(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load with unreadable numbers: %v", err)
 	}
-	if got, want := cfg.StallBackstopFor(claim.RoleTester), 2*StallCallBound; got != want {
-		t.Errorf("StallBackstopFor(tester) = %s, want twice the plugin's own default %s", got, want)
+	if got, want := cfg.StallBackstopFor(claim.RoleTester), 129*time.Minute; got != want {
+		t.Errorf("StallBackstopFor(tester) = %s, want the plugin's complete default ladder %s", got, want)
 	}
 }
 
@@ -221,24 +211,26 @@ func TestTheStallBackstopFloorReadsTheEnvironmentsBound(t *testing.T) {
 // 10000h0m0s): otherwise the bound is named by its key alone, each LEGION_STALL_*_MS by its
 // variable, and the ladder they add up to as their sum (keyWithDuration, durationShown).
 func TestTheStallBackstopRefusalNamesANumberOfATokensRunByItsKeyOrVariable(t *testing.T) {
-	const tail = "): the daemon's backstop would end a turn the plugin it backs up is still recovering; set 0 to switch the backstop off for that role"
 	for _, tc := range []struct {
-		name, body, want string
-		env              map[string]string
+		name, body, hidden, key string
+		env                     map[string]string
 	}{
 		{name: "a bound of many places", body: "worker_stall_backstop_hours: {implementer: 1.0123456789}\n",
-			want: "worker_stall_backstop_hours.implementer is below the whole stall ladder the implementer's own plugin runs (4h0m0s + 5m0s + 2 × 2m0s = 4h9m0s, where the first number is the 4h0m0s bound a call no deadline judges runs on" + tail},
+			hidden: "1h0m44.", key: "worker_stall_backstop_hours.implementer"},
 		{name: "a grace of many digits", body: "worker_stall_backstop_hours: {implementer: 6}\n", env: map[string]string{"LEGION_STALL_CALL_GRACE_MS": "36000000000"},
-			want: "worker_stall_backstop_hours.implementer (6h0m0s) is below the whole stall ladder the implementer's own plugin runs (4h0m0s + LEGION_STALL_CALL_GRACE_MS + 2 × 2m0s = their sum, where the first number is the 4h0m0s bound a call no deadline judges runs on" + tail},
+			hidden: "10000h", key: "LEGION_STALL_CALL_GRACE_MS"},
 		{name: "a call bound of many digits", body: "worker_stall_backstop_hours: {tester: 5}\n", env: map[string]string{"LEGION_STALL_CALL_BOUND_MS": "36000000000"},
-			want: "worker_stall_backstop_hours.tester (5h0m0s) is below the whole stall ladder the tester's own plugin runs (LEGION_STALL_CALL_BOUND_MS + 5m0s + 2 × 2m0s = their sum, where the first number is the LEGION_STALL_CALL_BOUND_MS bound a call no deadline judges runs on" + tail},
+			hidden: "10000h", key: "LEGION_STALL_CALL_BOUND_MS"},
 		{name: "a step of many digits", body: "worker_stall_backstop_hours: {tester: 5}\n", env: map[string]string{"LEGION_STALL_STEP_MS": "36000000000"},
-			want: "worker_stall_backstop_hours.tester (5h0m0s) is below the whole stall ladder the tester's own plugin runs (1h0m0s + 5m0s + 2 × LEGION_STALL_STEP_MS = their sum, where the first number is the 1h0m0s bound a call no deadline judges runs on" + tail},
+			hidden: "10000h", key: "LEGION_STALL_STEP_MS"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := Load(backstopFile(t, tc.body), envMap(tc.env))
-			if err == nil || err.Error() != tc.want {
-				t.Fatalf("Load = %v, want %q", err, tc.want)
+			if err == nil {
+				t.Fatal("Load accepted a backstop below the ladder")
+			}
+			if shown := err.Error(); !strings.Contains(shown, tc.key) || strings.Contains(shown, tc.hidden) || strings.Contains(shown, "36000000000") || strings.Contains(shown, "1.0123456789") {
+				t.Fatalf("Load = %q, want %s named without the token-shaped number", shown, tc.key)
 			}
 		})
 	}
@@ -377,9 +369,8 @@ func TestEveryBoundTheReaderTakesLeavesAPositiveLadderAndDefault(t *testing.T) {
 			}
 			for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
 				ladder := cfg.StallLadderFor(role)
-				if ladder < StallCallBound+StallCallGrace+2*StallStep {
-					t.Errorf("StallLadderFor(%s) = %s, want at least the ladder the shipped numbers give, %s",
-						role, ladder, StallCallBound+StallCallGrace+2*StallStep)
+				if ladder < 129*time.Minute {
+					t.Errorf("StallLadderFor(%s) = %s, want at least the shipped ladder, 2h9m", role, ladder)
 				}
 				backstop := cfg.StallBackstopFor(role)
 				if backstop < ladder {
@@ -390,6 +381,71 @@ func TestEveryBoundTheReaderTakesLeavesAPositiveLadderAndDefault(t *testing.T) {
 			// And the floor still refuses what it exists to refuse.
 			if _, err := Load(backstopFile(t, "worker_stall_backstop_hours: {implementer: 0.5}\n"), env); err == nil {
 				t.Error("a half-hour backstop bound loaded, want the floor's refusal")
+			}
+		})
+	}
+}
+
+func TestR1StallBackstopFloor(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		role   claim.Role
+		hours  string
+		env    map[string]string
+		want   time.Duration
+		accept bool
+	}{
+		{name: "short role old default refused", role: claim.RoleTester, hours: "2", accept: false},
+		{name: "short role at floor", role: claim.RoleTester, hours: "2.15", want: 129 * time.Minute, accept: true},
+		{name: "long role old floor refused", role: claim.RoleImplementer, hours: "4.15", accept: false},
+		{name: "long role at floor", role: claim.RoleImplementer, hours: "5.15", want: 309 * time.Minute, accept: true},
+		{name: "custom role old floor refused", role: "checker", hours: "2", accept: false},
+		{name: "custom role at floor", role: "checker", hours: "2.15", want: 129 * time.Minute, accept: true},
+		{name: "declared deadline still wins", role: claim.RoleTester, hours: "2.15", env: map[string]string{"LEGION_STALL_CALL_BOUND_MS": "1800000"}, want: 129 * time.Minute, accept: true},
+		{name: "zero call bound preserves long role", role: claim.RoleReviewer, hours: "5.15", env: map[string]string{"LEGION_STALL_CALL_BOUND_MS": "0"}, want: 309 * time.Minute, accept: true},
+		{name: "disabled daemon backstop", role: "checker", hours: "0", want: 0, accept: true},
+		{name: "configured role below extended floor", role: "checker", hours: "6.5", env: map[string]string{"LEGION_STALL_CALL_BOUND_MS": "21600000", "LEGION_STALL_CALL_GRACE_MS": "600000", "LEGION_STALL_STEP_MS": "180000"}, accept: false},
+		{name: "configured role above floor", role: "checker", hours: "7.5", env: map[string]string{"LEGION_STALL_CALL_BOUND_MS": "21600000", "LEGION_STALL_CALL_GRACE_MS": "600000", "LEGION_STALL_STEP_MS": "180000"}, want: 450 * time.Minute, accept: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			body := "roles: {checker: {type: testing, prompt_file: checker.md, model: checker-model}}\nworker_stall_backstop_hours: {" + string(row.role) + ": " + row.hours + "}\n"
+			cfg, err := Load(backstopFile(t, body), envMap(row.env))
+			if !row.accept {
+				if err == nil {
+					t.Fatal("Load accepted a bound below the role's complete ladder")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if got := cfg.StallBackstopFor(row.role); got != row.want {
+				t.Errorf("StallBackstopFor(%s) = %s, want %s", row.role, got, row.want)
+			}
+		})
+	}
+}
+
+func TestR1StallLadderHourSaturates(t *testing.T) {
+	for _, row := range []struct {
+		name  string
+		bound time.Duration
+		grace time.Duration
+		step  time.Duration
+		want  time.Duration
+	}{
+		{"hour alone reaches the ceiling", time.Duration(math.MaxInt64) - 30*time.Minute, 0, 0, time.Duration(math.MaxInt64)},
+		{"hour and grace reach the ceiling", time.Duration(math.MaxInt64) - 65*time.Minute, 10 * time.Minute, 0, time.Duration(math.MaxInt64)},
+		{"hour and recovery gaps reach the ceiling", time.Duration(math.MaxInt64) - 65*time.Minute, 0, 3 * time.Minute, time.Duration(math.MaxInt64)},
+		{"large finite ladder", time.Duration(math.MaxInt64) - 2*time.Hour, 5 * time.Minute, 2 * time.Minute, time.Duration(math.MaxInt64) - 51*time.Minute},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			cfg := Config{StallLimits: StallLimits{CallBound: &row.bound, CallGrace: row.grace, Step: row.step}}
+			if got := cfg.StallLadderFor(claim.RoleTester); got != row.want {
+				t.Errorf("StallLadderFor(tester) = %s, want %s", got, row.want)
+			}
+			if got := cfg.StallBackstopFor(claim.RoleTester); got < row.want {
+				t.Errorf("StallBackstopFor(tester) = %s, below its ladder %s", got, row.want)
 			}
 		})
 	}

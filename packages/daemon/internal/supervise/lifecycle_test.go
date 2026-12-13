@@ -172,7 +172,7 @@ func TestARetirementWhoseRelaunchTheTreeLifecycleRefusesLeavesNoLiveClaimWithout
 		{
 			name:   "the registration deadline",
 			reach:  func(h *harness) { h.reach(StateRegistered) },
-			retire: func(h *harness) { h.advance(deadline) },
+			retire: func(h *harness) { h.advance(postHelloDeadline) },
 			state:  StateRegistered, kept: Budgets{}, retired: Budgets{},
 		},
 		{
@@ -296,7 +296,7 @@ func TestARegistrationDeadlineTheTreeLifecycleRefusesIsTriedAgainAtTheProbeInter
 	h := lifecycleHarness(t, store, queuedClaim())
 	h.reach(StateRegistered)
 	store.reserved = true
-	h.advance(deadline)
+	h.advance(postHelloDeadline)
 	h.wantCalls("Suspend", 0)
 	h.wantState(StateRegistered)
 
@@ -328,7 +328,7 @@ func TestARetirementWhoseRelaunchTheStoreDoesNotCheckKeepsItsTaskAndRelaunchesAt
 				h.reach(StateRegistered)
 				h.must(RequestDeliver{Claim: h.token, Task: "the task", Phase: phase.Implementing})
 			},
-			retire: func(h *harness) { h.advance(deadline) },
+			retire: func(h *harness) { h.advance(postHelloDeadline) },
 			left:   Budgets{}, relaunched: Budgets{LaunchFailures: 1},
 		},
 		{
@@ -411,7 +411,7 @@ func TestASuspensionOfARelaunchWaitingForTheStoreSuspendsTheClaimAtItsRetry(t *t
 	h.reach(StateRegistered)
 	h.must(RequestDeliver{Claim: h.token, Task: "the task", Phase: phase.Implementing})
 	h.m.deps.Runtime = &unansweredSuspend{Runtime: h.rt, store: store, checks: 1}
-	h.advance(deadline)
+	h.advance(postHelloDeadline)
 	h.wantState(StateLaunching)
 
 	if err := h.handleWithoutPanic(RequestSuspend{Claim: h.token, Reason: "drain", By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
@@ -440,7 +440,7 @@ func TestADaemonSuspensionOfARelaunchWaitingForTheStoreRetiresThePhasesTask(t *t
 	h.reach(StateRegistered)
 	h.must(RequestDeliver{Claim: h.token, Task: "the task", Phase: phase.Implementing})
 	h.m.deps.Runtime = &unansweredSuspend{Runtime: h.rt, store: store, checks: 1}
-	h.advance(deadline)
+	h.advance(postHelloDeadline)
 	h.wantState(StateLaunching)
 
 	if err := h.handleWithoutPanic(RequestSuspend{Claim: h.token, Reason: "the issue left the workflow", By: SuspendedByDaemon}); !errors.Is(err, ErrSuspendHeld) {
@@ -475,7 +475,7 @@ func TestARetirementWhoseRelaunchTheStoreDoesNotWriteKeepsItsTaskAndRelaunchesAt
 	// The stop lands, and from then on the store takes no claim write.
 	h.m.deps.Runtime = &failingWritesSuspend{Runtime: h.rt, store: h.store}
 
-	h.advance(deadline)
+	h.advance(postHelloDeadline)
 
 	c := h.claim()
 	if c.State != StateLaunching || c.Locator != nil {
@@ -530,7 +530,7 @@ func TestWhatLetsAWaitingRelaunchsClaimGoDropsTheRelaunchWithItsTimer(t *testing
 	h := lifecycleHarness(t, store, queuedClaim())
 	h.reach(StateRegistered)
 	h.m.deps.Runtime = &unansweredSuspend{Runtime: h.rt, store: store, checks: 1}
-	h.advance(deadline)
+	h.advance(postHelloDeadline)
 	if _, ok := h.m.timers[TimerRelaunch]; !ok || h.m.relaunch == nil {
 		t.Fatalf("the unchecked relaunch armed %v with relaunch %t, want its retry waiting", h.m.timers, h.m.relaunch != nil)
 	}

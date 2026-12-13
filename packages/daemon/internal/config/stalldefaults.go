@@ -9,8 +9,8 @@ import (
 // The defaults a worker's own stall watch runs on, as its plugin holds them
 // (`packages/pi-shared/src/stall-limits.ts`, DEFAULT_STALL_LIMITS and defaultCallBoundMs). The
 // daemon holds this copy because its own backstop bound must stay above the whole ladder a
-// working plugin runs — the role's bound, plus the grace, plus two step gaps — and it can only
-// refuse a `legion.yaml` that sets a bound below that if it knows those numbers.
+// working plugin runs. It must leave room for the role's bound, the daemon wait, the grace and two
+// step gaps before it can end a turn.
 //
 // The two copies cannot drift in silence: TestStallDefaultsGolden writes them to
 // `packages/contracts/fixtures/daemon-api/stall-defaults.json`, and

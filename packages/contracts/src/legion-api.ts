@@ -2494,11 +2494,14 @@ export type LegionActivityRequestBody = z.output<typeof LegionActivityRequest>;
  * hold, a wrong secret and a session the claim does not record are each refused 403 with
  * `Invalid session secret`, with one exception: a claim the daemon holds failed, asked from the
  * session the claim records (from any session when it records none), is answered 200 with
- * `owes` false whatever the secret, since a failed claim holds no secret any more. */
+ * `owes` false whatever the secret, since a failed claim holds no secret any more.
+ * The post-boot contact schedule sets optional `lease: true` (entry 20261212234621).
+ * Omission and false do not renew a lease, and no owed read changes activity. */
 export const LegionOwedRequest = z.strictObject({
   claimToken: nonEmptyString,
   sessionId: nonEmptyString,
   secret: nonEmptyString,
+  lease: z.boolean().optional(),
 });
 
 export type LegionOwedRequestBody = z.output<typeof LegionOwedRequest>;
@@ -2715,15 +2718,8 @@ export const LegionControllerCredentialResponse = z.object({
   installed: z.array(nonEmptyString),
 });
 
-/** Claim routes refuse with only a sentence; credential and workflow routes add a stable code.
- * One object with an optional `code`, not a union of a sentence-only shape and a coded one: now
- * that the answer side ignores unknown keys, a union matches its first member and drops `code`,
- * which the daemon client's refusal names and its record read decides by (`RECORD_NOT_FOUND`), so
- * a coded refusal must keep its code. A body in this shape, coded or not, is the daemon's own
- * answer: the restart retry of `packages/pi-shared/src/daemon-client.ts`
- * (`retryWhileDaemonRestarts`, by `daemonUnreachable`) waits out for up to ten minutes only an
- * outage (a 5xx, a 408 or a 429) whose body is not this shape, such as a proxy's page in front of
- * the daemon. */
+/** A single shape preserves a coded refusal when unknown answer keys are dropped.
+ * A sentence-only first union branch would accept the response and discard its code. */
 export const LegionErrorResponse = z.object({
   error: nonEmptyString,
   code: nonEmptyString.optional(),

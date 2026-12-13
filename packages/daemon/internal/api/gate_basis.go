@@ -334,8 +334,8 @@ func (s *server) registrationBasis(w http.ResponseWriter, r *http.Request, grant
 	// that latest version (R5 of dispatch://INFRA-6065), and an approved basis carries the review's
 	// own mark and approver.
 	session := ""
-	if machine, holds := s.claimHolds(grant); holds {
-		session = machine.Claim().Session
+	if _, authenticated, holds := s.claimHolds(grant); holds {
+		session = authenticated.Session
 	}
 	basis := &record.GateBasis{Issue: ancestor.Key, ArtifactID: basisID, Version: req.BasisVersion, Reason: req.Reason, Session: session}
 	switch {

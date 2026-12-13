@@ -8,7 +8,15 @@ import { daemonContract } from "@legion/contracts/daemon-contract";
 import { scrub } from "@legion/contracts/held-secrets";
 import type { LegionControllerRegistration, LegionGrant } from "@legion/contracts/legion-api";
 import { messageFor } from "@legion/envoy-client/errors";
-import { LegionDaemonApiError, type LegionDaemonClient } from "@legion/pi-shared/daemon-client";
+import { type ClaimContactSchedule, startClaimContact } from "@legion/pi-shared/claim-contact";
+import {
+  callReadyWithRetry,
+  type DaemonRestartRetry,
+  LegionDaemonApiError,
+  type LegionDaemonClient,
+  retryWhileDaemonRestarts,
+} from "@legion/pi-shared/daemon-client";
+import type { DaemonWaitIdentity } from "@legion/pi-shared/daemon-wait";
 import {
   claimRoleAgainOnBusy,
   claimStandsWithoutHandover,
@@ -32,6 +40,7 @@ import { logger } from "@oh-my-pi/pi-utils";
 import pkg from "../package.json";
 import {
   classifySession,
+  launchWaitIdentity,
   requiredControllerCapability,
   requiredEnvironment,
   requiredSecret,
@@ -54,9 +63,14 @@ interface ClaimProgress {
   registered: boolean;
 }
 
-/** Who started a claim: the controller's own claim at `session_start` or after a session change
- * (`daemon`), or a command a person typed (`typed`). It decides how long a `503` is waited out. */
 type ClaimStarter = "daemon" | "typed";
+
+export interface SupervisedControllerReady {
+  readonly sessionID: string;
+  readonly claimToken: string;
+  readonly secret: string;
+  readonly generation: number;
+}
 
 export interface ControllerSession {
   readonly claim: (context: CommandContext | SessionContext) => Promise<void>;
@@ -65,6 +79,7 @@ export interface ControllerSession {
   readonly reclaimAfterSessionChange: (context: SessionContext) => Promise<void>;
   readonly startCommand: (context: CommandContext) => Promise<void>;
   readonly isClaimedSession: (sessionID: string) => boolean;
+  readonly supervisedReady: (sessionID: string) => SupervisedControllerReady | undefined;
   readonly mintGrant: (sessionID: string) => Promise<LegionGrant>;
   /** The session's stop has begun (`legion.ts` calls it at `session_shutdown`), R24 of
    * dispatch://INFRA-3589: the claim's signal aborts, so a role claim the listener answered 503
@@ -100,6 +115,7 @@ function operatorLaunchedController(env: NodeJS.ProcessEnv): boolean {
 export function createControllerSession(
   deps: HostStopExit & {
     readonly daemon: () => LegionDaemonClient;
+    readonly restart?: DaemonRestartRetry;
     readonly persistedTranscript: PersistedTranscript;
     readonly pi: PiApi;
     /** Takes the registration of the controller the daemon launched, whose `repositorySkills`
@@ -116,6 +132,8 @@ export function createControllerSession(
   let controllerSessionID: string | undefined;
   let controllerCapability: string | undefined;
   let mintControllerGrant: (() => Promise<LegionGrant>) | undefined;
+  let ready: SupervisedControllerReady | undefined;
+  let contactSchedule: ClaimContactSchedule | undefined;
   // Whether this process has ever sent LEGION_CONTROLLER_START_MESSAGE.
   let startMessageSent = false;
   // Whether the claim that made the last registration went on to hold the role and its topics: a
@@ -152,6 +170,25 @@ export function createControllerSession(
   // Aborts as the session's stop begins (`stop`): the role claim's signal, and what tells a claim
   // the stop overtook to end quietly (`claimOnce`).
   const stopped = new AbortController();
+  let removeHostStop: (() => void) | undefined;
+  const stopContact = (): void => {
+    contactSchedule?.stop();
+    contactSchedule = undefined;
+  };
+  const stop = (): void => {
+    stopped.abort();
+    ready = undefined;
+    stopContact();
+    removeHostStop?.();
+    removeHostStop = undefined;
+  };
+  const startup = (identity?: DaemonWaitIdentity): DaemonRestartRetry => ({
+    ...deps.restart,
+    ...(identity === undefined ? {} : { identity }),
+    policy: { kind: "startup" },
+    signal: stopped.signal,
+    toolCallId: undefined,
+  });
 
   const serialised = (task: () => Promise<void>): Promise<void> => {
     claimsQueued += 1;
@@ -294,6 +331,12 @@ export function createControllerSession(
     progress: ClaimProgress,
     startedBy: ClaimStarter
   ): Promise<void> => {
+    if (stopped.signal.aborted) return;
+    if (removeHostStop === undefined) {
+      const remove = deps.onHostStop?.(stop);
+      if (stopped.signal.aborted) remove?.();
+      else removeHostStop = remove;
+    }
     const supervised = daemonLaunchedController(process.env);
     if (!supervised) {
       // The session the claim reads first, which a refusal before the send leaves unmarked.
@@ -310,6 +353,11 @@ export function createControllerSession(
         // cleared mark let take an idle turn would run ahead of it.
         if (!startMessageSent && claimsQueued <= 1) clearStartupTurn(claimed);
         throw error;
+      } finally {
+        if (!claimComplete) {
+          removeHostStop?.();
+          removeHostStop = undefined;
+        }
       }
       return;
     }
@@ -323,6 +371,11 @@ export function createControllerSession(
         `[legion] the daemon-launched controller's claim failed; exiting so the daemon launches it again: ${messageFor(error)}`
       );
       await exitAfterHostStop(deps, 1);
+    } finally {
+      if (!claimComplete) {
+        removeHostStop?.();
+        removeHostStop = undefined;
+      }
     }
   };
 
@@ -358,34 +411,42 @@ export function createControllerSession(
     // them; any other ignores whatever LEGION_SLACK_CHANNELS it inherited.
     const slackChannels = supervised ? daemonControllerSlackChannels(process.env) : [];
     const client = daemon();
+    const launchIdentity = supervised ? launchWaitIdentity(process.env, sessionID) : undefined;
     // The health route, which answers the project in one word: the boot check read the whole
     // project body for it before (dispatch://INFRA-2694).
-    const served = await client.health();
+    const served = await retryWhileDaemonRestarts(
+      "controller health",
+      (signal) => client.health({ signal }),
+      startup(launchIdentity)
+    );
     const servedRole = controllerToken(legionProjectToken(served.project, "the daemon's project"));
     if (controllerToken(project) !== servedRole) {
       throw new Error(
         `LEGION_PROJECT ${project} names controller role ${controllerToken(project)}, but the daemon at ${requiredEnvironment(process.env, "LEGION_DAEMON_URL")} serves project ${served.project}, whose controller role is ${servedRole}`
       );
     }
-    const registration = await client
-      .registerController({
-        bootToken: capability,
-        sessionId: sessionID,
-        ompSessionFile: sessionFile,
-        agentId,
-        pluginContract: PLUGIN_CONTRACT,
-      })
-      .catch((error: unknown) => {
-        // A refusal that arrives after the session's stop began writes no line: the stop overtook
-        // this claim, and such a claim says nothing (`claimOnce`).
-        if (error instanceof LegionDaemonApiError && !stopped.signal.aborted) {
-          // The daemon's detail is its own text, and it can echo the boot token it was sent.
-          logger.error(
-            `[legion] claims/register for the controller failed (${error.status}): ${scrub(error.detail)}`
-          );
-        }
-        throw error;
-      });
+    const registration = await retryWhileDaemonRestarts(
+      "controller claims/register",
+      (signal) =>
+        client.registerController(
+          {
+            bootToken: capability,
+            sessionId: sessionID,
+            ompSessionFile: sessionFile,
+            agentId,
+            pluginContract: PLUGIN_CONTRACT,
+          },
+          { signal }
+        ),
+      startup(launchIdentity)
+    ).catch((error: unknown) => {
+      if (error instanceof LegionDaemonApiError && !stopped.signal.aborted) {
+        logger.error(
+          `[legion] claims/register for the controller failed (${error.status}): ${scrub(error.detail)}`
+        );
+      }
+      throw error;
+    });
     if (controllerToken(project) !== registration.claimToken) {
       throw new Error(
         `LEGION_PROJECT ${project} names controller role ${controllerToken(project)}, but the daemon registered this controller as ${registration.claimToken}`
@@ -395,6 +456,8 @@ export function createControllerSession(
     // `legion` tool answers for this session with it from here on, before the start message below
     // starts a turn that calls the tool, and whether or not the role claim after it succeeds.
     claimComplete = false;
+    ready = undefined;
+    stopContact();
     const mint = (): Promise<LegionGrant> =>
       client.controllerGrant({ sessionId: sessionID, secret: registration.secret });
     mintControllerGrant = mint;
@@ -499,7 +562,7 @@ export function createControllerSession(
     // (`claimRefusedForStop`): that stop is this claim's too, so the claim ends quietly
     // (`claimOnce`). In RPC mode a SIGTERM stops Envoy's session with no `session_shutdown`.
     const heardStop = (error: unknown): never => {
-      if (claimRefusedForStop(error)) stopped.abort();
+      if (claimRefusedForStop(error)) stop();
       throw error;
     };
     try {
@@ -565,6 +628,7 @@ export function createControllerSession(
       claimWidget.clear();
       claimWidget = undefined;
     }
+    stopped.signal.throwIfAborted();
     await subscribeLegionNotice(
       sessionID,
       legionControllerNoticeSubject(project),
@@ -586,11 +650,46 @@ export function createControllerSession(
       // The daemon delivers its start prompt at this ready, so the start is sent from here on.
       markStartupTurnSent(sessionID);
       startTurnSession = sessionID;
-      await client.ready({
+      await retryWhileDaemonRestarts(
+        "controller claims/ready",
+        (signal) =>
+          callReadyWithRetry(
+            "controller claims/ready",
+            () =>
+              client.ready(
+                {
+                  claimToken: registration.claimToken,
+                  sessionId: sessionID,
+                  secret: registration.secret,
+                  generation: registration.generation,
+                },
+                { signal }
+              ),
+            { signal, log: (line) => logger.warn(`[legion] ${line}`) },
+            deps.restart?.sleep
+          ),
+        startup({
+          claimToken: registration.claimToken,
+          sessionId: sessionID,
+          generation: registration.generation,
+        })
+      );
+      stopped.signal.throwIfAborted();
+      ready = {
+        sessionID,
         claimToken: registration.claimToken,
-        sessionId: sessionID,
         secret: registration.secret,
         generation: registration.generation,
+      };
+      stopContact();
+      contactSchedule = startClaimContact({
+        client,
+        identity: {
+          claimToken: registration.claimToken,
+          sessionId: sessionID,
+          secret: registration.secret,
+        },
+        signal: stopped.signal,
       });
     }
     claimComplete = true;
@@ -854,7 +953,8 @@ export function createControllerSession(
     reclaimAfterSessionChange,
     startCommand,
     isClaimedSession,
+    supervisedReady: (sessionID) => (ready?.sessionID === sessionID ? ready : undefined),
     mintGrant,
-    stop: () => stopped.abort(),
+    stop,
   };
 }

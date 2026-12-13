@@ -1102,6 +1102,15 @@ state file, one per session,
 and it outlives every launch of the claim. A fresh launch passes `--session-id <new id>` and seeds the transcript.
 A relaunch passes `--resume <id>`, read from the transcript the claim registered, so a killed pane comes back as the same Claude Code session.
 The bridge holds prompts and deliveries on resume until Claude Code answers `initialize` or the 30-second wait expires.
+
+Every tmux and Kubernetes launch carries `LEGION_CLAIM_TOKEN` from its canonical launch claim beside `LEGION_GENERATION`.
+This is a public claim name, not the boot token or registration secret; the bridge reads it without reconstructing an identity from the current role.
+Legacy or manual bridge launches can omit it.
+For Claude Code, both runtimes set only `CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT` from the role's resolved stall ladder.
+On the shipped settings this is 7740000 ms for a short role and 18540000 ms for an implementer or reviewer: local call bound, 60-minute daemon wait, 5-minute grace and two 2-minute recovery gaps.
+A larger explicit idle setting survives; a shorter or invalid setting is raised after operator and per-launch environment values are combined.
+`MCP_TOOL_TIMEOUT` is unchanged and Claude Code still gives that overall timeout precedence.
+
 A role moved to Claude Code since its session was
 recorded is refused rather than resumed, naming the Oh My Pi session file. A role moved back to Oh
 My Pi gets its recorded Claude Code transcript passed to `omp --resume`, as every recorded session
@@ -1206,7 +1215,7 @@ provider_keys:
 ```
 
 - **`pane_env`** refuses `PATH` (the runtime composes it), every name the runtime sets on a pane
-  (its own `LEGION_*` names, including `LEGION_GH_SESSION_REST_BUDGET`, the XDG directories, the gh variables, `PI_CONFIG_FILES`,
+  (its own `LEGION_*` names, including `LEGION_CLAIM_TOKEN` and `LEGION_GH_SESSION_REST_BUDGET`, the XDG directories, the gh variables, `PI_CONFIG_FILES`,
   `LEGION_CONTROLLER`, `LEGION_SLACK_CHANNELS`), the variables it sets on every Claude Code pane
   (`CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_DISABLE_CRON`), the one it sets to `1` on every pane that
   resumes a recorded Oh My Pi session (`OMP_SESSION_EXCLUSIVE`, which holds that Oh My Pi to the
@@ -1222,8 +1231,10 @@ provider_keys:
   with a password in it (`scheme://user:password@…`). A value on tmux's command line is readable by
   every process of the host, so a secret reaches a pane as a file. The loader refuses these at load
   and the runtime again at boot, naming the variable and never its value. A launch whose own
-  variable or secret pointer collides with a `pane_env` name is refused.
-  `OTEL_RESOURCE_ATTRIBUTES` is the one composed name `pane_env` accepts: the runtime composes
+  variable or secret pointer collides with a `pane_env` name is refused, except for a Claude
+  launch's `CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT`: that value is composed from both sources and the
+  resolved ladder, preserving the largest.
+  `OTEL_RESOURCE_ATTRIBUTES` is composed on every pane. The runtime composes
   `PI_CONFIG_FILES` from `pi_config_files` and so refuses that name in the list above, while the
   attributes are the operator's to begin and the runtime's to finish.
   The operator sets the attributes this deployment's spend is billed
