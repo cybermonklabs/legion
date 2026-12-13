@@ -6,6 +6,7 @@ go_library(
         "buckets.go",
         "callout.go",
         "callout_image.go",
+        "campaign.go",
         "cluster.go",
         "cluster_reload.go",
         "connections.go",

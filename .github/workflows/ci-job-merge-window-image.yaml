@@ -5,15 +5,13 @@ name: CI jobs merge-window-image and intake-images
 # file named for it run while the others are skipped. Each caller keeps `needs: changes` and the
 # whole `if:` that decides whether its jobs run, so the `if:` here only picks whose they are. The
 # two share a file because ci.yaml already calls as many reusable workflows as
-# .github/scripts/check-workflow-files.sh allows it
-# (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
+# .github/scripts/check-workflow-files.sh allows it.
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap.
 # On pull requests, a workflow edit requests its configured populations whole before measured
 # placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
 # An edit of ci.yaml requests every eligible configured population before that placement.
 # Merge groups request the full required eligible population; native fallbacks run whole.
-# (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 #
 # Each job builds an Envoy image the release publishes (release-envoy-listener.yaml) from the
 # checkout through its Bazel image target, into the runner's Docker, and pushes nothing.
@@ -65,11 +63,9 @@ jobs:
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
-          job: merge-window-image
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
-      # why: .github/ci-notes/ci.md#the-merge-window-workers-image-is-built-on-every-change-to-what-it-builds-from
       # The image target is the build of packages/envoy/docker/merge-window.Dockerfile from the
       # checkout (its command is `docker buildx build --load --provenance=false`, tagged
       # MERGE_WINDOW_IMAGE), with every file it copies in its data; the job publishes nothing.
@@ -106,7 +102,7 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: intake-images
-      # why: .github/ci-notes/ci.md#the-intake-processors-image
+      # why: .github/ci-notes/ci-job-merge-window-image.md#the-intake-processors-image
       # The target checks the normal image before adding the canonical Bazel receiver to a
       # disposable image. bazel-test keeps both checker logs, the altered file list and exits.
       - name: Check the processor image and actual-receiver image control
@@ -137,7 +133,7 @@ jobs:
     steps:
       - *checkout
       - *intake_setup_bazel
-      # why: .github/ci-notes/ci.md#the-intake-processors-image
+      # why: .github/ci-notes/ci-job-merge-window-image.md#the-intake-processors-image
       # The target checks the normal image before adding the canonical Bazel receiver to a
       # disposable image. bazel-test keeps both checker logs, the altered file list and exits.
       - name: Check the processor image and actual-receiver image control
@@ -165,7 +161,7 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: intake-images
-      # why: .github/ci-notes/ci.md#the-intake-receivers-image
+      # why: .github/ci-notes/ci-job-merge-window-image.md#the-intake-receivers-image
       # The target checks the normal image before adding the canonical Bazel listener to a
       # disposable image. bazel-test keeps both checker logs, the altered file list and exits.
       - name: Check the receiver image and actual-listener image control
@@ -199,7 +195,7 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: intake-images
-      # why: .github/ci-notes/ci.md#the-intake-receivers-image
+      # why: .github/ci-notes/ci-job-merge-window-image.md#the-intake-receivers-image
       # The target checks the normal image before adding the canonical Bazel listener to a
       # disposable image. bazel-test keeps both checker logs, the altered file list and exits.
       - name: Check the receiver image and actual-listener image control

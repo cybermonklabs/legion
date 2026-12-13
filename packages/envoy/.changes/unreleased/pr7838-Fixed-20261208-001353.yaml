@@ -5,8 +5,8 @@ body: |-
   to the heads of closed pull requests. Four things change.
   The merge window creates a new `merge-window` check run only when a head's conclusion changes,
   its posted run is not confirmed, or it has no posted run. A change of the title alone, as when a
-  holder joins or leaves a hold, patches the posted run, and each create logs
-  `dispatch: merge window: create a check run` with its reason.
+  holder joins or leaves a hold, patches the posted run, and each acknowledged create logs
+  `dispatch: merge window: create a check run` with its reason before recording the verdict row.
   The listener counts a check run as the merge window's own when its name is `merge-window` and
   the App named in the new setting `ENVOY_MERGE_WINDOW_APP_ID` posted it. Such a run takes no
   claim away from a head that waits on its verify answer and starts no new verify request.
