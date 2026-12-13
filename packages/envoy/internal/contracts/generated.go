@@ -236,6 +236,12 @@ const SearchDegradedEmbedderUnavailable = "embedder_unavailable"
 // SearchDegradedMeaningTimeout marks keyword results after the meaning statement timed out.
 const SearchDegradedMeaningTimeout = "meaning_timeout"
 
+// SearchDegradedIndexesBuilding marks the answer of a search of the present that ran while a
+// search index it reads was missing or still being built: it answered from the indexes that were
+// built (the api package's searchIndexesMissing); runSearch marks the answer. An answer already
+// marked for its meaning half keeps that mark. Generated from SEARCH_DEGRADED_INDEXES_BUILDING.
+const SearchDegradedIndexesBuilding = "indexes_building"
+
 // SearchOperatorPhrase, SearchOperatorOr and SearchOperatorExclude are the operator forms
 // GET /api/v1/search reads in a person's words and names in its answer's query.operators: a
 // quoted phrase, the OR between two words, and a -word it leaves out. Generated from
@@ -515,12 +521,14 @@ var DispatchEventTypes = []string{
 var DispatchSignInScopes = []string{
 	"person",
 	"p0",
+	"issue-create",
 }
 
 // DispatchExplicitOnlyScopes are granted only when the mint explicitly names them.
 var DispatchExplicitOnlyScopes = []string{
 	"p0",
 	"settings",
+	"issue-create",
 }
 
 // BrokerRequestReasonMax is the most characters, counted as Unicode code points, the reason of a
@@ -893,10 +901,11 @@ const SessionLiveWindow = 300000 * time.Millisecond
 const SessionClaimStale = 300000 * time.Millisecond
 
 // ListenerCallTimeout is how long one attempt of an envoy-client call waits for the listener,
-// ListenerCallRetryDelay the pause before the next attempt, and ListenerCallAttempts how many
-// attempts one call makes. Together they are a whole call's budget, which the heartbeat interval
+// ListenerCallRetryDelay the longest wait before the next attempt, which the client draws
+// uniformly from half of it to all of it, and ListenerCallAttempts how many attempts one call
+// makes. Together they give the most a whole call takes, its budget, which the heartbeat interval
 // is set to leave room for. Generated from LISTENER_CALL_TIMEOUT_MS, LISTENER_CALL_RETRY_DELAY_MS
-// and LISTENER_CALL_ATTEMPTS in packages/contracts so the client's cost and every check of that
+// and LISTENER_CALL_ATTEMPTS in packages/contracts so the client's timing and every check of that
 // budget are computed from one set of numbers.
 const ListenerCallTimeout = 5000 * time.Millisecond
 const ListenerCallRetryDelay = 250 * time.Millisecond

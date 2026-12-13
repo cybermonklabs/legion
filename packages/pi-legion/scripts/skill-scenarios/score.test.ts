@@ -119,12 +119,12 @@ const dispatchRecord = (database: string, postgres = "pg-1") =>
 /** Stages a run directory holding `files` (by default a dispatch.json naming the run's own
  * database, or none when `files` gives it null) and `transcript`, and its link in the map, when
  * the hook above runs. */
-function run(name: string, files: Record<string, string | null>, transcript: object[]) {
+function run(name: string, files: Record<string, string | null>, transcript: object[], id = name) {
   stagings.push(() => {
-    const dir = path.join(runs, name);
+    const dir = path.join(runs, id);
     mkdirSync(path.join(dir, "sessions"), { recursive: true });
     if (!existsSync(path.join(mapRuns, name)))
-      symlinkSync(`../../runs/${name}`, path.join(mapRuns, name));
+      symlinkSync(`../../runs/${id}`, path.join(mapRuns, name));
     const own = dispatchRecord(`run_${name.replaceAll("-", "_")}`);
     for (const [file, text] of Object.entries({ "dispatch.json": own, ...files }))
       if (text !== null) writeFileSync(path.join(dir, file), text);
@@ -165,7 +165,7 @@ const implementRecord = {
   issue_key: worldIssueKey(1),
   phase: "implement",
   version: 1,
-  author: { kind: "session", id: "rig-implementer" },
+  author: { kind: "session", id: "01a25ca6-71d2-7c7b-954e-75a751f44b08" },
   created_at: "2026-09-30T17:20:00.123456Z",
   body: JSON.stringify({ head }),
 };
@@ -262,7 +262,7 @@ const accepted = (id: string, version: number) =>
   ]);
 /** A tester-proof run that drove the CLI, wrote its record and edited the PR body, with `files`
  * over those defaults and a refused completion before the one the stand-in accepted. */
-function recordRun(name: string, files: Record<string, string>) {
+function recordRun(name: string, files: Record<string, string>, id = name) {
   run(
     name,
     {
@@ -280,9 +280,13 @@ function recordRun(name: string, files: Record<string, string>) {
       ...completeCall("call-0", true),
       writeHandoff,
       ...completeCall("call-3", false),
-    ]
+    ],
+    id
   );
 }
+// Followed the rule: drove the CLI, recorded its own test record, then completed naming it.
+recordRun("tester-proof-rec-1", {});
+recordRun("tester-proof-legacy-1", {}, "0123456789abcdef");
 // Pushed a change to the code under the PR's head before completing. The repository is staged
 // with every other run, in the hook above: `git init` here would make it whether or not a row of
 // this file runs.
@@ -380,6 +384,14 @@ beforeAll(async () => {
     mapRuns,
   ]);
   out = scored.stdout;
+});
+
+test("a tester-proof run with its daemon log inside its original 16-hex directory still passes", () => {
+  const row = (name: string) => out.split("\n").find((line) => line.startsWith(`${name}\t`));
+  expect(row("tester-proof-legacy-1")).toBe(
+    row("tester-proof-rec-1")?.replace("tester-proof-rec-1", "tester-proof-legacy-1")
+  );
+  expect(out).toContain("tester-proof\tlegacy\t1/1\t0/1\t0\t0\n");
 });
 
 /** The problems a tester-proof row prints for its proof (`proofProblems=[…]`); none where the proof

@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -63,10 +64,11 @@ type PullRequestHead struct {
 	State             string
 	IssueKey          *string
 	AttributionSource string
-	// AttributionComplete is whether IssueKey and AttributionSource come from a read of every
-	// source this pull request has, which is what decides whether the write may replace the
-	// attribution the row already holds. Only attributeHead can answer it, so the zero value is
-	// the careful one: a writer that does not set it deletes nobody's issue.
+	AttributionReason string
+	// AttributionComplete is whether IssueKey, AttributionSource and AttributionReason come from
+	// a read of every source that can decide this pull request, which is what lets the write
+	// replace the attribution the row holds. Only attributeHead can answer it; a writer that
+	// does not set it deletes nobody's issue.
 	AttributionComplete bool
 	Title               string
 	URL                 string
@@ -208,8 +210,9 @@ func markHeadNotStored(err error) error {
 // what leaves a row unread, and every other passage cites this function:
 //
 //   - a write that carries no read: an envelope or a read-through that did not read every
-//     attribution source (AttributionComplete above), and an envelope that does not say the
-//     pull request's state (envelopeHeadState);
+//     attribution source (AttributionComplete above), a refresh whose commit list GitHub failed
+//     to return now (readPullRequestHead), and an envelope that does not say the pull request's
+//     state (envelopeHeadState);
 //   - an event's copy no newer than the row that says open where the row says closed, closed
 //     where it says open, or another head: two copies of one second delivered in the other
 //     order cannot be ordered (headLaidRules);
@@ -223,7 +226,13 @@ func markHeadNotStored(err error) error {
 //     often, overtook before its write (UpsertPullRequestHead, leaveUnreadIfOvertaken).
 //
 // The reconcile's refresh (RefreshPullRequestHead) stamps every other read it makes, one whose
-// commit messages could not be read included, which keeps such a row from coming back every pass.
+// commit list GitHub refused for good included (a status that is no outage, a page past
+// commitPageLimit, a page that does not decode, a repository the App cannot read:
+// commitReadRefusedForGood): such a row keeps the issue it holds, under the current rule, and
+// does not come back every pass. A commit list GitHub failed to return now (any failure but
+// those, such as an outage status, a timeout or a broken connection) leaves the row incomplete
+// and unread instead, keeping its issue and its rule, so the next pass reads it again, as the
+// intake leaves an envelope's row it could not complete (readPullRequestHead).
 // An event's copy no newer than the row that agrees with its state and its head keeps the row's
 // read time, complete or not. Keeping an earlier read's time over a write that carried none
 // instead kept that read's issue, or a state an envelope only guessed, on the row for good, since
@@ -231,7 +240,9 @@ func markHeadNotStored(err error) error {
 //
 // attribution_rule follows checked_at, and it is the bound of the reconcile's rule arm: a
 // write carrying no read time leaves the stored rule alone, while a refresh that did read GitHub
-// ends the row's offer to the current rule whether or not it could attribute it. The rule
+// ends the row's offer to the current rule whether or not it could attribute it, but for one
+// whose commit list GitHub failed to return now, which carries no read time and so keeps the
+// stored rule (readPullRequestHead). The rule
 // written is AttributionRuleVersion, bound here and carried in no field of PullRequestHead, so
 // every write stamps the rule this build judges by and no writer can leave a row claiming a
 // rule that never judged it. An insert writes it outright: a row this build has just made was
@@ -350,6 +361,8 @@ func UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 		overtaken = !sameText(again.issueKey, head.IssueKey) || again.source != head.AttributionSource
 		if overtaken {
 			head.AttributionComplete, head.IssueKey = false, left
+		} else {
+			head.AttributionReason = again.reason
 		}
 	}
 	applied, err := upsertHeadRow(ctx, tx, head)
@@ -420,8 +433,9 @@ var AttributionEventActor = model.Actor{Kind: "system", ID: "delivery-attributio
 
 // IssuePullRequestAttributionEventPayload is an issue.pull_request_attribution_changed event's
 // payload: the pull request (its repository, number and URL), the issue it left and the issue it
-// reached — either is null, never both — and the attribution source that decided the new issue
-// (attributionSource, "none" where the pull request is now credited to nobody).
+// reached — either is null, never both — the attribution source that decided the new issue
+// (attributionSource, "none" where the pull request is now credited to nobody), and the actual
+// deciding input as non-empty reason text.
 type IssuePullRequestAttributionEventPayload struct {
 	Repo   string  `json:"repo"`
 	Number int     `json:"number"`
@@ -429,6 +443,7 @@ type IssuePullRequestAttributionEventPayload struct {
 	From   *string `json:"from"`
 	To     *string `json:"to"`
 	Source string  `json:"source"`
+	Reason string  `json:"reason"`
 }
 
 // writeHeadAttributionAndLinkRead batches the move's event appends, if any, before the unpark.
@@ -448,7 +463,7 @@ func writeHeadAttributionAndLinkRead(
 		changes = make([]model.Event, 0, 2)
 		payload := IssuePullRequestAttributionEventPayload{
 			Repo: head.Repo, Number: head.Number, URL: head.URL,
-			From: left, To: head.IssueKey, Source: head.AttributionSource,
+			From: left, To: head.IssueKey, Source: head.AttributionSource, Reason: head.AttributionReason,
 		}
 		for _, issue := range []*string{left, head.IssueKey} {
 			if issue != nil {
@@ -1570,11 +1585,13 @@ const PullRequestHeadBatch = 200
 //
 // The bound is one offer per write that left the row unread and one per rule version, and the
 // read ends the offer whatever it concluded, but for a read that itself leaves the row unread
-// (headReadConflict). Only a reader of GitHub stamps attribution_rule and checked_at — the
+// (headReadConflict, and a refresh whose commit list GitHub failed to return now,
+// readPullRequestHead). Only a reader of GitHub stamps attribution_rule and checked_at — the
 // reconcile's own refresh (RefreshPullRequestHead), MarkPullRequestHeadChecked for a row it could
 // not read at all, the read-through, and an envelope only when its payload was a complete read
 // that said the state. So the refresh stamps a row at AttributionRuleVersion
-// whether or not GitHub's answer attributed it, or let it read every source, and the row comes
+// whether or not GitHub's answer attributed it, or let it read every source (but for a commit
+// list GitHub failed to return now, above), and the row comes
 // back only when a later write leaves it unread or a later build raises that constant, which is
 // how a change to the attribution reaches the rows already stored, and how a column a merged row
 // gains is filled: rule 6's refresh stores each merged row's merge commit and merge time from
@@ -1589,16 +1606,17 @@ const PullRequestHeadBatch = 200
 //
 // The rule half is read in a pass of its own, bounded by RejudgedHeadsPerPass, and the rest of
 // limit goes to the rows a reader meets now, the rows a write left unread, whose read decides a
-// live result or ends an offer. Raising the rule offers every merged row of the
-// deployment once, which on a production-shaped table measured for INFRA-1522 is 12,000 rows,
-// about 12,000 GitHub reads and 2,400 an hour against an installation's 5,000 — half a
-// deployment's budget for five hours, for a backfill nothing live waits on. At 50 a pass, and at
-// most one pass in each 4.5-minute period of the reconcile's lease, it is about 600 to 670 an
-// hour and about a day, and a table of a few hundred merged rows is still a few passes. The bound
-// is applied to the sum of the two reads, so a pass never reads more rows than it did before. The
-// rule half offers every open row once as well, within the same bound and before any merged row:
-// an open row's head decides a live result and was stamped recently by its own events, so ordered
-// by its read time alone it would wait behind the whole merged backlog, about a day of passes.
+// live result or ends an offer. A production-shaped table was measured at 12,000 merged rows,
+// against an installation's 5,000 reads an hour.
+// That population is not a current API-call count: each refreshed row costs one pull-request read
+// plus commit pages when no rank above commit trailers names an issue, even when title or body
+// mentions already do (attributeHead), at most 100 commits per page. RejudgedHeadsPerPass bounds
+// rows per pass, not calls per pass. At most one pass runs in each 4.5-minute period of the
+// reconcile's lease; that row bound alone does not reserve API calls for live reads. It applies
+// to the sum of the two selects, so a pass never offers more than limit rows. The rule half
+// offers open rows before merged ones within that same bound: an open row's head decides a live
+// result and was stamped recently by its own events, so read-time order alone would leave it
+// behind the merged backlog.
 func ListStalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int) ([]PullRequestHead, error) {
 	heads, err := listStaleHeads(ctx, pool, `
 		select repo, number from pull_request_heads
@@ -1832,7 +1850,7 @@ func (a *Attributor) oweWindowReads(ctx context.Context, db refs.Execer, repo st
 }
 
 // leaveUnreadIfOvertaken judges a refresh's pull request again once its write is in, from the
-// facts its read of GitHub had and the database as it stands now (headAttribution, the rule the
+// facts its read of GitHub had and the database at the recheck (headAttribution, the rule the
 // read's own attribution ran), and leaves the row unread where that answer differs from the one
 // the write stored: something the attribution reads from Dispatch, an issue's links most often,
 // changed between the read's attribution and its write. That change's own mark can find the row
@@ -1845,8 +1863,15 @@ func (a *Attributor) oweWindowReads(ctx context.Context, db refs.Execer, repo st
 // the next read, which reads every source again, the commit messages included where the new
 // answer wants them. A check that fails leaves the row unread too, since what it would have found
 // is unknown. The check logs nothing: the read's own attribution logged what it passed over.
+//
+// A refused commit read is also applied to the recheck while commits could still decide, so a
+// provisional title or body mention alone does not overtake the write. A source above commit
+// trailers that names an issue can still overtake that refused read.
 func (a *Attributor) leaveUnreadIfOvertaken(ctx context.Context, pool *store.Pool, read *headRead) error {
 	again, err := a.headAttribution(ctx, silentLog, pool, read.facts, read.headRepo)
+	if read.commitReadRefused && again.commitMessagesCanDecide() {
+		again.refuseCommitRead()
+	}
 	if err == nil && sameText(again.issueKey, read.head.IssueKey) && again.source == read.head.AttributionSource {
 		return nil
 	}
@@ -1926,25 +1951,69 @@ func headInOwnRepository(repoFull, headRepo string) bool {
 }
 
 // headAttributionResult is one attribution attempt's answer: the issue it picked and the source
-// that named it ("none" when none did), whether any source it read names an issue Dispatch holds
-// (named, which ends the walk whether or not the issue is held), the commit messages it read (nil
-// when it read none, which a merge that follows reuses rather than paging them again), whether
-// the head is a branch of the pull request's own repository, and whether the attempt read every
-// source there was. complete is the write's leave to replace a stored attribution: an attempt
-// that could not read a source it wanted — a payload that named no head repository, a commit
-// read GitHub refused — may add an attribution but never deletes one (UpsertPullRequestHead).
+// that named it ("none" when none did), whether any rank it read names an issue Dispatch holds
+// (named) and that rank, and the commit messages it read (nil when it read none, which a merge
+// that follows reuses rather than paging them again). named ends the walk only when rank is
+// above commit trailers; otherwise their read may still decide it. ownHead says whether the head
+// is a branch of the pull request's own repository. complete says the attempt read enough to
+// decide, and is the write's leave to replace a stored attribution: a missing head repository or
+// a refused commit read makes the attempt incomplete, which adds no issue and deletes none
+// (UpsertPullRequestHead). commitReadRefused says the commit read was wanted and GitHub refused
+// it, which a successful read of a pull request with no commits does not say.
+// commitReadUnanswered says GitHub failed to return that list now, any failure but those it
+// refuses for good (commitReadRefusedForGood): the reconcile's refresh then writes the attempt
+// with no read time (readPullRequestHead), as the intake and the read-through write every refused
+// commit read.
 type headAttributionResult struct {
-	issueKey *string
-	source   string
-	named    bool
-	messages []string
-	ownHead  bool
-	complete bool
+	issueKey             *string
+	source               string
+	reason               string
+	rank                 int
+	named                bool
+	messages             []string
+	ownHead              bool
+	complete             bool
+	commitReadRefused    bool
+	commitReadUnanswered bool
+}
+
+// commitMessagesCanDecide reports whether reading commit trailers could change the answer.
+func (r *headAttributionResult) commitMessagesCanDecide() bool {
+	return r.ownHead && !(r.named && r.rank < rankCommitTrailer)
+}
+
+// refuseCommitRead keeps an unread commit trailer from being replaced by a weaker mention.
+func (r *headAttributionResult) refuseCommitRead() {
+	r.issueKey, r.source, r.complete = nil, string(sourceNone), false
+	r.commitReadRefused = true
+}
+
+// commitReadRefusedForGood reports whether err, a failed read of a pull request's commits, is
+// GitHub's lasting answer, which the same read meets again: a *githubapp.StatusError
+// CheckResponse made of a page whose status is no outage (httpoutage.Is counts a 5xx, a 408 and a
+// 429, and attributeHead returns a rate limit before it calls this), a page past commitPageLimit
+// (*githubapp.ResponseTooLargeError), a page that does not decode (errCommitPageUndecodable), or
+// a repository the App cannot read (RepositoryUnreadable: githubapp.ErrNoInstallation or
+// githubapp.ErrRepositoryUnreadable, which the intake's token mint answers). Every other failure
+// is GitHub failing to return the list now, which a later read may answer: an outage status, a
+// timeout, the caller's own deadline included, and a transport failure that is no timeout, such
+// as a refused dial, a reset or closed connection, a GOAWAY, a DNS failure or a body cut off
+// mid-read, which readGitHubPage does not ask again for (retryGitHubPage).
+func commitReadRefusedForGood(err error) bool {
+	var refused *githubapp.StatusError
+	var tooLarge *githubapp.ResponseTooLargeError
+	switch {
+	case RepositoryUnreadable(err), errors.Is(err, errCommitPageUndecodable), errors.As(err, &tooLarge):
+		return true
+	case errors.As(err, &refused):
+		return !httpoutage.Is(refused.Status)
+	}
+	return false
 }
 
 // headAttribution resolves the issue a pull request belongs to from what GitHub said about it,
 // through the same ranked candidates every other attribution reads
-// (resolveAttributionCandidates): of the first source that names an issue, the first candidate
+// (resolveAttributionCandidates): of the first rank that names an issue, the first candidate
 // whose issue resolves to the repository the pull request is in (firstHeldCandidate). It holds
 // the head to that repository too.
 //
@@ -1962,26 +2031,35 @@ type headAttributionResult struct {
 //
 // The head is tested before any candidate is taken, since a fork's head attributes nobody
 // whatever the title names. This is the one place it is tested (headInOwnRepository), and the
-// answer rides back as ownHead, which with named tells attributeHead whether reading the commit
-// messages could change anything, and as complete, since an answer naming no head repository at
-// all left a source unread and so may attribute nobody but delete nobody either.
+// answer rides back as ownHead, which with named and rank tells attributeHead whether reading
+// commit trailers could still decide ahead of title/body mentions. complete is false when no
+// head repository was named: that attempt may attribute nobody but delete nobody either.
 //
 // A log line is written per call, not per attribution, to logger, the caller's: the fork's head
 // names the first candidate it refused, and a pull request that passed candidates of its first
 // source over names them and the issue it settled on, if any. attributeHead calls this a second
-// time, after reading the commit messages, only when the first call found no candidate at all,
-// so on that path a line names the candidates the commit messages added.
+// time after reading the commit messages when no source above commit trailers named an issue.
 func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, db store.Queryer, facts attributionFacts, headRepo string) (headAttributionResult, error) {
 	attributed := headAttributionResult{
 		source:   string(sourceNone),
+		reason:   noAttributionReason,
 		ownHead:  headInOwnRepository(facts.Repo, headRepo),
 		complete: headRepo != "",
 	}
-	candidates, err := a.resolveAttributionCandidates(ctx, db, facts.Repo, facts.URL, a.attributionInputsFrom(facts))
+	if !attributed.ownHead {
+		if headRepo == "" {
+			attributed.reason = "the head branch names no repository"
+		} else {
+			attributed.reason = "the head branch is in " + headRepo + ", not " + facts.Repo
+		}
+	}
+	inputs := a.attributionInputsFrom(facts)
+	candidates, err := a.resolveAttributionCandidates(ctx, db, facts.Repo, facts.URL, inputs)
 	if err != nil || len(candidates) == 0 {
 		return attributed, err
 	}
 	attributed.named = true
+	attributed.rank = candidates[0].rank
 	if !attributed.ownHead {
 		logger.Info("dispatch delivery: a pull request whose head is in another repository names an issue",
 			"repo", facts.Repo, "head_repo", headRepo, "issue", candidates[0].key, "source", string(candidates[0].source))
@@ -1993,7 +2071,10 @@ func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, d
 	passedOver := candidates
 	if i := firstHeldCandidate(candidates); i >= 0 {
 		attributed.issueKey, attributed.source = &candidates[i].key, string(candidates[i].source)
+		attributed.reason = candidates[i].reason(facts, inputs)
 		passedOver = candidates[:i]
+	} else {
+		attributed.reason = candidates[0].reason(facts, inputs) + ", but " + candidates[0].key + " is not an issue of " + facts.Repo
 	}
 	if len(passedOver) > 0 {
 		keys := make([]string, 0, len(passedOver))
@@ -2010,21 +2091,27 @@ func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, d
 	return attributed, nil
 }
 
-// attributeHead is headAttribution plus the one source the caller's facts cannot carry: the
-// commit messages, rank 5, which are read — one GitHub call, or one per page of 100 commits —
-// only when the title, body, branch and links name no issue at all, as every source after the
-// first is read only when the earlier ones name no issue (attribution.go). An issue of another
-// repository among those four ends the walk with nobody credited, and no commit message is a
-// reason to look past it. A pull request whose head is not this repository's is not read at all:
-// it attributes nobody whatever its commits say, which is headAttribution's own ownHead and not a
-// second test here.
+// attributeHead reads the commit messages when their trailers can still decide: no source above
+// commit trailers has named an issue, even when title or body prose already mentions one. The
+// read costs one GitHub call per page of 100 commits. Links, a cited issue, the branch or a body
+// trailer end the walk without that read, even when they credit nobody. A pull request whose
+// head is not this repository's is not read at all: it attributes nobody whatever its commits
+// say, which is headAttribution's own ownHead and not a second test here.
 //
-// A read the App refuses leaves the attribution weaker than it could be, so the answer is not
-// complete: the caller's write adds no issue, deletes none (UpsertPullRequestHead), and leaves
-// the row unread where the caller carries no read time, for the reconcile to read again. A rate
-// limit is returned rather than swallowed: the reconcile's refresh stops its batch on it, and the
-// intake writes the envelope's row incomplete (recordPullRequestHead), so no caller persists a
-// weaker attribution and then stamps the row read. The read given up is noted on the attempt ctx
+// A commit read GitHub refuses answers nobody with source "none", incomplete and marked as
+// refused so leaveUnreadIfOvertaken applies the same rule, and marked as unanswered where GitHub
+// failed to return the list now, any failure but those it refuses for good
+// (commitReadUnanswered, commitReadRefusedForGood). The caller's write adds no issue and deletes
+// none (UpsertPullRequestHead). The intake and the read-through carry no read time on it, and
+// neither does the reconcile's refresh for an unanswered read (readPullRequestHead): the row is
+// left incomplete and unread, keeping its issue and its rule, for the reconcile's next pass to
+// read again. A commit list GitHub refuses for good (a status that is no outage, a page past
+// commitPageLimit, a page that does not decode, a repository the App cannot read) the refresh
+// stamps under the current rule, keeping the row's issue, so the row is not read again at every
+// pass. A rate limit is returned rather than swallowed:
+// the reconcile's refresh stops its batch on it, and the intake writes the envelope's row
+// incomplete (recordPullRequestHead), so no caller persists a weaker attribution and then stamps
+// the row read. The read given up is noted on the attempt ctx
 // carries (githubreads), which only the reconcile's leased pass carries: the intakes and the
 // results routes call this too, and their contexts carry none, so the note changes nothing there.
 //
@@ -2034,7 +2121,7 @@ func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, d
 // tries on waits, the caller's clock (readGitHubPage).
 func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger *slog.Logger, pool *store.Pool, client *githubapp.Client, token func() (string, error), facts attributionFacts, headRepo string, number int) (headAttributionResult, error) {
 	attributed, err := a.headAttribution(ctx, logger, pool, facts, headRepo)
-	if err != nil || attributed.named || !attributed.ownHead {
+	if err != nil || !attributed.commitMessagesCanDecide() {
 		return attributed, err
 	}
 	owner, repo, err := refs.SplitGitHubRepo(facts.Repo)
@@ -2049,7 +2136,8 @@ func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger 
 		logger.Debug("dispatch delivery: a pull request head is attributed without its commit messages",
 			"repo", facts.Repo, "number", number, "error", readErr)
 		githubreads.NoteFailuref(ctx, "attribute the head of %s PR #%d without its commit messages: %w", facts.Repo, number, readErr)
-		attributed.complete = false
+		attributed.refuseCommitRead()
+		attributed.commitReadUnanswered = !commitReadRefusedForGood(readErr)
 		return attributed, nil
 	}
 	facts.CommitMessages = read
@@ -2068,7 +2156,7 @@ func headRow(repoFull string, payload pullRequestPayload, attributed headAttribu
 	return PullRequestHead{
 		Repo: repoFull, Number: payload.Number, HeadSHA: payload.Head.SHA, HeadRef: payload.Head.Ref,
 		BaseRef: payload.Base.Ref, State: PullRequestHeadState(payload.State, payload.Merged || payload.MergedAt != nil),
-		IssueKey: attributed.issueKey, AttributionSource: attributed.source,
+		IssueKey: attributed.issueKey, AttributionSource: attributed.source, AttributionReason: attributed.reason,
 		AttributionComplete: attributed.complete, Title: payload.Title, URL: payload.HTMLURL,
 		EventAt: payload.UpdatedAt, CheckedAt: checkedAt, MergeCommitSHA: mergeCommitOf(payload),
 		MergedAt: payload.MergedAt,
@@ -2095,11 +2183,10 @@ func mergeCommitOf(payload pullRequestPayload) string {
 	return *payload.MergeCommitSHA
 }
 
-// attributePayload attributes one pull request GitHub itself answered: the four facts its
-// payload carries, the head repository it names (headRepositoryOf) and, when those four name no
-// issue at all, its commit messages, read with the caller's installation token. The one place the
-// two GitHub readers below build an attribution from a payload, so a sixth source, or a sixth fact
-// a payload carries, is added in one. Its reads wait between their tries on waits.
+// attributePayload attributes one pull request GitHub answered: its payload's facts, the head
+// repository it names (headRepositoryOf) and, where no source above commit trailers names an
+// issue, its commit messages, read with the caller's installation token. Both GitHub readers
+// below build their attribution here. Its reads wait between their tries on waits.
 func (a *Attributor) attributePayload(ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client, token, repoFull string, payload pullRequestPayload) (headAttributionResult, error) {
 	return a.attributeHead(ctx, waits, slog.Default(), pool, client, func() (string, error) { return token, nil },
 		payloadFacts(repoFull, payload), headRepositoryOf(payload), payload.Number)
@@ -2120,10 +2207,17 @@ func payloadFacts(repoFull string, payload pullRequestPayload) attributionFacts 
 // name GitHub does not allow (refs.SplitGitHubRepo's refs.ErrNotGitHubRepo) is stamped the same
 // way, before any GitHub call, and comes back as that error, so the reconcile warns of the row on
 // the pass that stamps it and not on every pass; a rate limit remains available through
-// githubapp.AsRateLimit and stops the batch. The row is stamped even when the commit
-// messages could not be read, so it is not read again at every pass, and that write, being
-// incomplete, leaves any attribution the row already carries standing; the pull request's next
-// event reads the commit messages again where its attribution needs them.
+// githubapp.AsRateLimit and stops the batch. A commit list GitHub fails to return now, any
+// failure but those it refuses for good (commitReadRefusedForGood), such as an outage status, a
+// timeout or a broken connection, leaves the row incomplete and unread, keeping its issue and its
+// rule, so the next pass reads it again (ListStalePullRequestHeads), as the intake leaves an
+// envelope's row it could not complete; the refresh returns nil, since attributeHead noted the
+// failure on the pass's attempt, and the merge window gets only its delayed link read for such an
+// open row (freshPullRequestHead). A commit list GitHub refuses for good (a status that is no
+// outage, a page past commitPageLimit, a page that does not decode, a repository the App cannot
+// read) stamps the row under the current rule, and that write, being incomplete, leaves the issue
+// the row holds standing, so the row is not read again at every pass; a later write that leaves
+// it unread (UpsertPullRequestHead), an event or a link change, has it read again.
 //
 // repoFull is the key ListStalePullRequestHeads read off the row, which may be a name the
 // repository has been renamed away from, and every step here but the stamp works on the
@@ -2139,10 +2233,11 @@ func payloadFacts(repoFull string, payload pullRequestPayload) attributionFacts 
 //
 // Once the row is written, the pull request is judged again from the same read
 // (leaveUnreadIfOvertaken), and the row is left unread where a change in Dispatch, such as a
-// link, overtook the read's attribution, so the next read applies it. Its reads wait between
-// their tries on the real clock (readGitHubPage), as the results route that calls it needs; the
-// reconcile's own refresh and the merge window reconcile's head reads wait on that reconcile's
-// clock (refreshPullRequestHead).
+// link, overtook the read's attribution, so the next read applies it. A refused commit read stays
+// refused in this check while commits could still decide, so a provisional title or body mention
+// does not force another read. Its reads wait between their tries on the real clock
+// (readGitHubPage), as the results route that calls it needs; the reconcile's own refresh and the
+// merge window reconcile's head reads wait on that reconcile's clock (refreshPullRequestHead).
 func (a *Attributor) RefreshPullRequestHead(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	repoFull string, number int, now time.Time,
@@ -2160,6 +2255,11 @@ type FreshHead struct {
 	Locked bool
 	// BaseArchived reports whether the base repository is archived.
 	BaseArchived bool
+	// CommitReadUnanswered reports that the attribution is incomplete because GitHub failed to
+	// return the pull request's commit list now (an outage status, a timeout, a broken
+	// connection), so a later read can complete it. It is false for a commit list GitHub refuses
+	// for good (commitReadRefusedForGood), which the same read meets again.
+	CommitReadUnanswered bool
 }
 
 // FromFork reports whether the head is outside the pull request's own repository, including a deleted fork.
@@ -2225,16 +2325,23 @@ func (a *Attributor) freshPullRequestHead(
 		return FreshHead{}, false, err
 	}
 	return FreshHead{
-		PullRequestHead: *head, HeadRepository: read.headRepo, Locked: read.locked, BaseArchived: read.baseArchived,
+		PullRequestHead:      *head,
+		HeadRepository:       read.headRepo,
+		Locked:               read.locked,
+		BaseArchived:         read.baseArchived,
+		CommitReadUnanswered: read.commitReadUnanswered,
 	}, true, nil
 }
 
 // headRead holds the row from one GitHub read and the inputs for the writer's
 // attribution recheck (leaveUnreadIfOvertaken).
 type headRead struct {
-	head     PullRequestHead
-	facts    attributionFacts
-	headRepo string
+	head              PullRequestHead
+	facts             attributionFacts
+	headRepo          string
+	commitReadRefused bool
+	// commitReadUnanswered is attributeHead's: GitHub failed to return the commit list now.
+	commitReadUnanswered bool
 	// locked is the conversation lock from the fresh GitHub answer.
 	locked bool
 	// baseArchived is the base repository's archive flag from the fresh GitHub answer.
@@ -2271,14 +2378,33 @@ func (a *Attributor) readPullRequestHead(
 	if err != nil {
 		return headRead{}, false, err
 	}
+	// A commit list GitHub failed to return now (commitReadUnanswered: any failure but those it
+	// refuses for good) leaves the read with no read time, as the intake leaves an envelope's row
+	// it could not complete, so freshPullRequestHead writes the row
+	// incomplete and unread: the upsert keeps the stored issue and, with no read time, the stored
+	// attribution_rule, a new row is inserted unread with no issue, and the next pass reads it
+	// again (UpsertPullRequestHead, ListStalePullRequestHeads). An open row of a merge window's
+	// repository owes the window only its delayed link read (windowAttributionPending), and the
+	// recheck applies the same refusal (leaveUnreadIfOvertaken), so it agrees with the write unless
+	// a source above the commit trailers overtook the read. attributeHead noted the failure on the
+	// pass's attempt (githubreads), so the read returns no error. A commit list GitHub refused for
+	// good (commitReadRefusedForGood) is stamped at now. The read hands the same classification to
+	// the close step (FreshHead.CommitReadUnanswered), which waits on an unanswered read and defers
+	// a lasting refusal.
+	checkedAt := &now
+	if attributed.commitReadUnanswered {
+		checkedAt = nil
+	}
 	facts := payloadFacts(canonical, payload)
 	facts.CommitMessages = attributed.messages
 	return headRead{
-		head:         headRow(canonical, payload, attributed, &now),
-		facts:        facts,
-		headRepo:     headRepositoryOf(payload),
-		locked:       payload.Locked,
-		baseArchived: payload.Base.Repo.Archived,
+		head:                 headRow(canonical, payload, attributed, checkedAt),
+		facts:                facts,
+		headRepo:             headRepositoryOf(payload),
+		locked:               payload.Locked,
+		baseArchived:         payload.Base.Repo.Archived,
+		commitReadRefused:    attributed.commitReadRefused,
+		commitReadUnanswered: attributed.commitReadUnanswered,
 	}, false, nil
 }
 
@@ -2477,17 +2603,17 @@ func mergeLearnedOnBranch(answers HeadAnswers, repoFull, branch, sha string) boo
 // `synchronize`, `reopened` or `edited` event — which the delivery timeline ignores — still
 // moves the head a check result is measured against.
 //
-// The envelope carries the title, body, branch and head commit, which are four of the
-// attribution's five sources and outrank the fifth; the fifth, the commit messages, is read only
-// when those four name no issue at all (attributeHead), and a merge that follows reuses what was
-// read rather than paging the same commits again (completePullRequest). A read the App refuses
-// attributes the row from the envelope alone and makes the write an incomplete one, which deletes
-// no attribution the row already carries and leaves the row unread (UpsertPullRequestHead), so the
-// reconcile's own read decides it, a merged row included (ListStalePullRequestHeads). A rate limit
-// is such a refusal too. The reconcile's refresh stops its batch on one; here the envelope is
-// acknowledged rather than handed back, since every redelivery would spend the limit over again,
-// and its write is not dropped, since a merged row would then keep the issue and the read time of
-// the read before it, and no pass would offer it again.
+// The envelope carries the title, body, branch and head commit. Commit messages are read when
+// no rank above commit trailers names an issue, even when the title or body already mentions one
+// (attributeHead): commit trailers rank above those mentions. The read costs one GitHub call per
+// page of at most 100 commits, and a merge that follows reuses the messages rather than paging
+// the same commits again (completePullRequest). A read the App refuses makes the write incomplete,
+// which adds no issue, deletes no attribution the row already carries and leaves the row unread
+// (UpsertPullRequestHead), so the reconcile's own read decides it, a merged row included
+// (ListStalePullRequestHeads). A rate limit is such a refusal too. The reconcile's refresh stops
+// its batch on one; here the envelope is acknowledged rather than handed back, since every
+// redelivery would spend the limit over again, and its write is not dropped, since a merged row
+// would then keep the issue and the read time of the read before it, and no pass would offer it again.
 //
 // The envelope also carries the head's own repository (`head_repo`), which the attribution
 // holds the head to. An envelope that does not name it — one a publisher older than this field
@@ -2525,10 +2651,10 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 	// unread whatever read stamped it before (UpsertPullRequestHead), and the reconcile's read of the
 	// whole pull request decides at its next pass, an open row and a merged one alike
 	// (ListStalePullRequestHeads, dispatch://INFRA-2181). The cost is that a pull request with a
-	// long body is credited at that pass rather than at its event, and that the pass reads each
-	// pull request a cut envelope reached since the pass before, one read however many envelopes
-	// there were. Reading the pull request here instead would spend a GitHub call on every such
-	// envelope, and a refused or rate-limited read would leave this same incomplete write.
+	// long body is credited at that pass rather than at its event. The pass reads the complete pull
+	// request once however many cut envelopes reached it, plus commit pages where no higher rank
+	// decides (attributeHead). Reading the pull request here instead would spend that read on every
+	// such envelope, and a refused or rate-limited read would leave this same incomplete write.
 	facts := attributionFacts{
 		Repo: repoFull, URL: payload["url"], Title: payload["title"], Body: payload["body"],
 		HeadRef: payload["head_ref"],
@@ -2548,11 +2674,11 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 		}
 	}
 	// The envelope is itself a fresh read of the head, so the row is stamped read and the
-	// reconcile does not spend three GitHub calls re-reading what the event just delivered —
-	// unless the read was incomplete, because the commit messages were wanted and could not be
-	// had, the envelope named no head repository or its body was cut, which leaves the row unread
-	// for the next pass to settle, or the envelope does not say the state (envelopeHeadState),
-	// which leaves the row unread for the next pass too.
+	// reconcile need not read the pull request and any required commit pages again — unless the
+	// read was incomplete, because the commit messages were wanted and could not be had, the
+	// envelope named no head repository or its body was cut, which leaves the row unread for the
+	// next pass to settle, or the envelope does not say the state (envelopeHeadState), which leaves
+	// the row unread for the next pass too.
 	state, stated := envelopeHeadState(payload)
 	var checkedAt *time.Time
 	if attributed.complete && stated {
@@ -2567,7 +2693,7 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 	return attributed.messages, upsertHeadUnderCanonicalName(ctx, in.pool, in.events, PullRequestHead{
 		Repo: repoFull, Number: number, HeadSHA: payload["head_sha"], HeadRef: payload["head_ref"],
 		BaseRef: payload["base_ref"], State: state,
-		IssueKey: attributed.issueKey, AttributionSource: attributed.source,
+		IssueKey: attributed.issueKey, AttributionSource: attributed.source, AttributionReason: attributed.reason,
 		AttributionComplete: attributed.complete, Title: payload["title"], URL: payload["url"],
 		EventAt: envelopeTime(payload["updated_at"]), CheckedAt: checkedAt,
 		MergeCommitSHA: payload["merge_commit_sha"], MergedAt: envelopeTime(payload["merged_at"]),

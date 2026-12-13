@@ -10,6 +10,7 @@
           "approve",
           "p0",
           "settings",
+          "issue-create",
           "read"
         ],
         "type": "string"

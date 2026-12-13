@@ -51,24 +51,27 @@ import { outage } from "./http-status";
  *  `settings` permits writing Dispatch settings. Readers accept it on a Dispatch sign-in's token
  *  before the sign-in can grant it.
  *  `issue-create` permits issue creation when `DISPATCH_ISSUE_CREATE_SCOPE` is on; `person` also
- *  permits it, and every existing access, P0 and parent rule still applies. Readers accept it
- *  before sign-in and token APIs can grant it.
- *  A browser sign-in holds them all. A personal token holds `p0` or `settings` only where its
- *  maker explicitly gives it (`DISPATCH_EXPLICIT_ONLY_SCOPES`). A credential holding `approve`
- *  holds `person` too. Of the broker-issued tokens, only a Dispatch sign-in's holds `p0`, where
- *  its person ticked it (`DISPATCH_SIGN_IN_SCOPES`), and none holds `settings`. A confirmed box
- *  sign-in's token holds `approve` but creates and approves no credential. The approve-only token
- *  calls the approve list's routes and caller-introspection routes. The broker's proxy spends it
- *  and never gives it to the box. No shared or service-account token holds `p0`. */
+ *  permits it, and every existing access, P0 and parent rule still applies.
+ *  A browser sign-in holds them all. A personal token holds `p0`, `settings` or `issue-create`
+ *  only where its maker explicitly gives it (`DISPATCH_EXPLICIT_ONLY_SCOPES`), and may hold any
+ *  of them alone: no mint gives them by default. A credential holding `approve` holds `person`
+ *  too. Of the broker-issued tokens, only a Dispatch sign-in's holds `p0` or `issue-create`, where
+ *  its person approved it (`DISPATCH_SIGN_IN_SCOPES`), and none holds `settings`. The consent page
+ *  starts `p0` unticked. A confirmed box sign-in's token holds `approve` but creates and approves
+ *  no credential. The approve-only token calls the approve list's routes and caller-introspection
+ *  routes. The broker's proxy spends it and never gives it to the box.
+ *  No shared or service-account token holds `p0`. */
 export const DISPATCH_SCOPES = ["person", "approve", "p0", "settings", "issue-create"] as const;
 
-/** Scopes a token or sign-in receives only when its maker explicitly selects them. */
+/** Scopes a personal token receives only when its maker explicitly selects them: a mint that
+ *  names no scopes gives none of them. */
 export const DISPATCH_EXPLICIT_ONLY_SCOPES = [
   "p0",
   "settings",
+  "issue-create",
 ] as const satisfies readonly DispatchScope[];
 
-/** Whether a scope must be selected explicitly when it is granted. */
+/** Whether a scope must be selected explicitly when it is granted to a personal token. */
 export function isExplicitOnlyScope(
   scope: string
 ): scope is (typeof DISPATCH_EXPLICIT_ONLY_SCOPES)[number] {
@@ -77,27 +80,40 @@ export function isExplicitOnlyScope(
 
 /** The scopes of `DISPATCH_SCOPES` a person may approve for a Dispatch sign-in (a device login
  *  its person approves for Dispatch alone), in the order a page lists them: `person`, which lets
- *  the sign-in act as its person on the routes a person's own credential reaches, and `p0`, which
- *  lets it make work P0 as `DISPATCH_SCOPES` says: set P0, or move, clear or file work under a P0
- *  issue. The consent page starts `p0` unticked, so the sign-in holds it only where its person
- *  ticks it. `approve` is never among them, since it settles what only the person settles. The
- *  broker (`oauthwire.ConsentableScopes`), the clients and the machine-login page each read this
- *  writer list; `scripts/gen-go.ts` emits it as `contracts.DispatchSignInScopes`. Token readers
- *  also retain `issue-create` and `settings`, so they can deploy before a flow that grants them. */
-export const DISPATCH_SIGN_IN_SCOPES = ["person", "p0"] as const satisfies readonly DispatchScope[];
+ *  the sign-in act as its person on the routes a person's own credential reaches; `p0`, which
+ *  lets it make work P0 as `DISPATCH_SCOPES` says; and `issue-create`, which lets it create issues
+ *  within its existing project access when `DISPATCH_ISSUE_CREATE_SCOPE` is on. Either narrow
+ *  scope may be requested without `person`. The consent page starts `p0` unticked, so the
+ *  sign-in holds it only where its person ticks it. `approve` is never among them, since it
+ *  settles what only the person settles. The broker (`oauthwire.ConsentableScopes`), the clients
+ *  and the machine-login page each read this list; `scripts/gen-go.ts` emits it as
+ *  `contracts.DispatchSignInScopes`. Token readers also retain `settings`, so they can deploy
+ *  before a flow that grants it. */
+export const DISPATCH_SIGN_IN_SCOPES = [
+  "person",
+  "p0",
+  "issue-create",
+] as const satisfies readonly DispatchScope[];
 export type DispatchSignInScope = (typeof DISPATCH_SIGN_IN_SCOPES)[number];
 
-/** The scope words the personal token APIs accept: `person`, `approve`, `p0`, `settings` and
- *  `read`. Readers also accept stored `issue-create`, before these APIs can grant it. A token that
- *  holds `read` is read-only (`DISPATCH_READ_ONLY_TOKEN`): a personal token holds it alone or
- *  beside `person`, never beside `approve`, `p0` or `settings`. A mint gives neither `p0` nor
- *  `settings` by default. `read` is a mark on the token and not a scope a credential acts under,
+/** The scope words the personal token APIs accept: `person`, `approve`, `p0`, `settings`,
+ *  `issue-create` and `read`. A token that holds `read` is read-only (`DISPATCH_READ_ONLY_TOKEN`):
+ *  a personal token holds it alone or beside `person`, never beside `approve`, `p0`, `settings` or
+ *  `issue-create`. Default mints omit `p0`, `settings` and `issue-create`, leaving `person` and
+ *  `approve` for a browser. `read` is a mark on the token and not a scope a credential acts under,
  *  so no act records it.
  *  `GET /api/v1/whoami` also names `legion-status` for a Legion daemon's own
- *  broker token, which holds it alone (`WhoamiResponse`): it is that token's leave to write a
- *  Legion issue's status where Dispatch runs with `DISPATCH_LEGION_STATUS_SCOPE` on, so no act
- *  records it either, and no personal token can hold it. */
-export const DISPATCH_TOKEN_SCOPES = ["person", "approve", "p0", "settings", "read"] as const;
+ *  broker token, which holds it alone (`WhoamiResponse`): it proves that token for the daemon's
+ *  step records, its plans and its role-holder publications, so no act records it either, and
+ *  no personal token can hold it. */
+export const DISPATCH_TOKEN_SCOPES = [
+  "person",
+  "approve",
+  "p0",
+  "settings",
+  "issue-create",
+  "read",
+] as const;
 
 /**
  * How long an issue claim is held for a holder the Envoy registry calls `unresponsive`: a
@@ -691,6 +707,13 @@ export const SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE = "embedder_unavailable";
 
 /** `SearchResponse.degraded` when the meaning statement timed out and keyword search found hits. */
 export const SEARCH_DEGRADED_MEANING_TIMEOUT = "meaning_timeout";
+
+/** `SearchResponse.degraded` when a search of the present ran while one or more of the search
+ *  indexes it reads was missing or still being built, as after a deploy that adds or changes
+ *  one: the search answered from the indexes that were built, so its keyword half may lack the
+ *  items of a kind whose own index was missing, the title list, the exact count or the ranking
+ *  across kinds. An answer already marked for its meaning half keeps that mark. */
+export const SEARCH_DEGRADED_INDEXES_BUILDING = "indexes_building";
 
 /** The operator forms `GET /api/v1/search` reads in the words a person wrote: a `"phrase"` in
  *  quotes, the `OR` between two words, and a `-word` the search leaves out. Each is generated

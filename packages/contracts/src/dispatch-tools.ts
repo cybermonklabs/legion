@@ -543,14 +543,11 @@ export const ISSUE_UPDATE_PATCH_FIELDS = [
 ] as const;
 
 const ISSUE_UPDATE_OPTIONS_RULE =
-  "include_children, unlink_children and include_parent go with status, with reason when the status is done, with expected_sequence when it is not, and with no other field. include_children does not go with unlink_children, or with status done.";
+  "include_children, unlink_children and include_parent go with status, with reason when the status is done, with expected_sequence when it is not, and with no other field. include_children does not go with unlink_children.";
 const ISSUE_UPDATE_RULE = `${ISSUE_UPDATE_FIELDS_RULE} ${ISSUE_UPDATE_DONE_RULE}; ${ISSUE_UPDATE_REASON_RULE}; ${ISSUE_UPDATE_FENCE_RULE}; ${ISSUE_UPDATE_LABELS_RULE}. ${ISSUE_UPDATE_REMOVE_LINK_RULE}. ${ISSUE_UPDATE_OPTIONS_RULE}`;
 
 /** The refusal of the parts of the options' rule `input` breaks, or undefined when it keeps it or
- *  sets no option to true. An option set to false asks for nothing, so the rule does not read it.
- *  include_children with done closes the open issues under the issue, which Dispatch takes only
- *  from a person signed in at a browser: a call of this tool presents a token, so it is refused
- *  here, before its reason is posted. */
+ *  sets no option to true. An option set to false asks for nothing, so the rule does not read it. */
 function issueStatusOptionsProblem(input: Readonly<Record<string, unknown>>): string | undefined {
   const options = issueStatusOptionsOf(input);
   const optionInput = input as {
@@ -565,10 +562,6 @@ function issueStatusOptionsProblem(input: Readonly<Record<string, unknown>>): st
     [
       !(optionInput.include_children === true && optionInput.unlink_children === true),
       "include_children does not go with unlink_children. The open children move with the issue or leave it, so name one of the two.",
-    ],
-    [
-      !(optionInput.include_children === true && optionInput.status === "done"),
-      "include_children does not go with status done. Only a person who is signed in at a browser can close the open issues under an issue together with it, and this call presents a token. That person does it on the issue's page in Dispatch: Close issue, then Move them with it.",
     ],
     [
       typeof optionInput.status === "string",
@@ -852,13 +845,23 @@ const BODY_BLOCK_RULE =
   "message: ask the question in the issue's own document, as an ask block there, or open an " +
   "ask with `dispatch ask`.";
 
-/** How dispatch_resolve_comment, dispatch_edit_comment, dispatch_delete_comment,
- *  dispatch_follow, dispatch_unfollow and dispatch_followers each name the comment they act on,
- *  written once so the six say it the same way. */
+/** How dispatch_resolve_comment, dispatch_reopen_comment, dispatch_accept_suggestion,
+ *  dispatch_reject_suggestion, dispatch_edit_comment, dispatch_delete_comment, dispatch_follow,
+ *  dispatch_unfollow and dispatch_followers each name the comment they act on, written once so the
+ *  nine say it the same way. */
 const COMMENT_ARGUMENT =
   "Comment id (uuid), or a dispatch://KEY/comment/<id> or " +
   "dispatch://PROJECT/artifact/<slug>/comment/<id> reference; a reference accepts an " +
   "8+ character id prefix that is unique on its owner.";
+
+/** Who may decide a suggestion and what refuses the decision, which dispatch_accept_suggestion
+ *  and dispatch_reject_suggestion each say, written once so the two say it the same way. */
+const SUGGESTION_DECISION_RULE =
+  "Any session or human may decide any suggestion on an open issue or project document, once: " +
+  "a suggestion already accepted or rejected is refused 409 ALREADY_ACTIONED, a comment that is " +
+  "no suggestion 400 INVALID_SUGGESTION, a deleted suggestion 409 POST_DELETED, one whose quoted " +
+  "text the document no longer holds 409 ANCHOR_ORPHANED (close its thread with dispatch " +
+  "resolve-comment), and one on a closed issue 409 ISSUE_CLOSED.";
 
 const FOLLOW_TARGET_RULE =
   "Name exactly one of ask and comment: ask for an ask, comment for a comment thread.";
@@ -1082,6 +1085,18 @@ function deployRepoProblem(value: unknown): string | undefined {
   return typeof input["repo"] !== "string" || !DEPLOY_REPO.test(input["repo"])
     ? "repo must be owner/repo"
     : undefined;
+}
+
+const MERGE_BOT_DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+/** What is wrong with `dispatch merge-bot-shadow`'s repo and day, or undefined where both hold. */
+function mergeBotDayProblem(value: unknown): string | undefined {
+  const repo = deployRepoProblem(value);
+  if (repo !== undefined) return repo;
+  const day = (value as Record<string, unknown>)["day"];
+  return typeof day === "string" && MERGE_BOT_DAY.test(day)
+    ? undefined
+    : "day must be a UTC date, YYYY-MM-DD";
 }
 
 function deployProblem(value: unknown): string | undefined {
@@ -1617,13 +1632,7 @@ export const dispatchToolSpecs = [
       `${ISSUE_STATUSES.join(", ")}; outside Legion, move it yourself as the work advances; inside ` +
       "Legion the daemon moves it. labels_add adds labels and keeps every label the issue holds; " +
       "labels replaces the whole set, so a label it does not name is removed, and the two never " +
-      "go together. On a Legion issue, where Dispatch runs with " +
-      "DISPATCH_LEGION_STATUS_SCOPE on, it refuses a status write, the removal of the legion label, " +
-      "and a move out from under every labelled issue (403 LEGION_STATUS_SCOPE_REQUIRED) unless the " +
-      "credential holds the person or legion-status scope. The one exception is an architect of an " +
-      "issue above, once its claim is ready: its own broker token writes the status done, backlog, " +
-      "icebox or triage (not done with include_children, and with neither unlink_children nor " +
-      "include_parent). A non-empty external_links is " +
+      "go together. A non-empty external_links is " +
       "merged into the issue's existing links by URL, so linking the pull request you just opened " +
       "keeps every earlier link; an empty external_links removes every link instead. " +
       "remove_external_link removes one linked URL, matched exactly, and keeps every other link, " +
@@ -1648,9 +1657,8 @@ export const dispatchToolSpecs = [
       "PARENT_STATUS_CONFLICT, which names each issue that holds it. include_children, " +
       "unlink_children and include_parent tell Dispatch what to do with those issues. Each goes " +
       "with status alone, with reason when the status is done, and with expected_sequence when " +
-      "it is not. include_children does not go " +
-      "with done: only a person signed in at a browser closes the open issues under an issue " +
-      "together with it, on the issue's page. " +
+      "it is not, and include_children does not go with unlink_children. With status done, " +
+      "include_children closes the open issues under the issue together with it. " +
       "A closed issue still takes messages and comments, though not asks or artifacts; of this " +
       "tool's fields it takes only a board move " +
       "(before, after), components, " +
@@ -1680,7 +1688,7 @@ export const dispatchToolSpecs = [
       include_children: z
         .boolean()
         .describe(
-          "With status, also write that status on each open issue under this issue, at any depth, whose status is in another group. Not with status done, which this tool refuses before anything is sent: only a person who is signed in at a browser can close the open issues under an issue together with it, on the issue's page in Dispatch (Close issue, then Move them with it)."
+          "With status, also write that status on each open issue under this issue, at any depth, whose status is in another group: with status done, it closes them together with this issue. Not with unlink_children."
         )
         .optional(),
       unlink_children: z
@@ -1848,13 +1856,8 @@ export const dispatchToolSpecs = [
       "the issue and decide again. A claim whose session is no longer running may be " +
       "taken: the takeover is recorded on the issue and the session that lost it is told. A claim is not the " +
       "issue's status — claiming moves nothing, and the result names who moves the status: you, with " +
-      "dispatch issue-update, or Legion's daemon on an issue it runs. On such an issue, where " +
-      "Dispatch runs with DISPATCH_LEGION_STATUS_SCOPE on, it refuses a status write from a " +
-      "credential that holds neither the person nor the legion-status scope " +
-      "(403 LEGION_STATUS_SCOPE_REQUIRED), but an architect of an issue above writes done, backlog, " +
-      "icebox or triage with its own broker token once its claim is ready. Otherwise the daemon " +
-      "undoes a status that anyone else " +
-      "writes. A claim is released by its holder or any human, and by " +
+      "dispatch issue-update, or Legion's daemon on an issue it runs, which undoes a status that " +
+      "anyone else writes there. A claim is released by its holder or any human, and by " +
       "any agent once the holder's session is no longer running. " +
       ISSUE_REFERENCE,
     arguments: (z) => ({
@@ -2132,9 +2135,22 @@ export const dispatchToolSpecs = [
     description:
       "Resolve a review comment thread once it has been addressed - typically your own comment " +
       "after the document was fixed. Any session or human may resolve any open comment on an " +
-      "open issue or project document. To reopen a resolved comment, the credential must hold " +
-      "the person scope: a browser sign-in, or a personal token that holds it. " +
+      "open issue or project document; dispatch reopen-comment reopens a resolved thread. " +
       "Not for asks: use dispatch resolve-ask.",
+    arguments: (z) => ({
+      comment: z.string().describe(COMMENT_ARGUMENT),
+    }),
+    strict: true,
+  },
+  {
+    name: "dispatch_reopen_comment",
+    example: { comment: "01234567-0000-4000-8000-000000000001" },
+    description:
+      "Reopen a resolved comment thread, so it reads as open again, as this session's write. Any " +
+      "session or human may reopen any resolved thread on an open issue or project document; a " +
+      "thread of a closed issue is refused 409 ISSUE_CLOSED. Name the thread's first comment: a " +
+      "reply, or a comment in an ask's thread, is refused 400 INVALID_COMMENT. " +
+      "dispatch resolve-comment resolves the thread again.",
     arguments: (z) => ({
       comment: z.string().describe(COMMENT_ARGUMENT),
     }),
@@ -2312,6 +2328,32 @@ export const dispatchToolSpecs = [
         .optional(),
     }),
     validation: documentOwnerValidation(true, true),
+  },
+  {
+    name: "dispatch_accept_suggestion",
+    example: { comment: "01234567-0000-4000-8000-000000000001" },
+    description:
+      "Accept a suggestion made with dispatch suggest: Dispatch writes its replacement in place " +
+      "of the quoted text, as a new version of the document named after the suggestion, and " +
+      `resolves its thread, as this session's write. ${SUGGESTION_DECISION_RULE} The result ` +
+      "says so when a change made at the same time has already taken the accepted text out of " +
+      "the live document.",
+    arguments: (z) => ({
+      comment: z.string().describe(COMMENT_ARGUMENT),
+    }),
+    strict: true,
+  },
+  {
+    name: "dispatch_reject_suggestion",
+    example: { comment: "01234567-0000-4000-8000-000000000001" },
+    description:
+      "Reject a suggestion made with dispatch suggest: Dispatch takes it out of the document, " +
+      "which keeps the text the suggestion would have replaced, and resolves its thread, as this " +
+      `session's write. ${SUGGESTION_DECISION_RULE}`,
+    arguments: (z) => ({
+      comment: z.string().describe(COMMENT_ARGUMENT),
+    }),
+    strict: true,
   },
   {
     name: "dispatch_edit_comment",
@@ -3080,14 +3122,49 @@ export const dispatchToolSpecs = [
     },
   },
   {
+    name: "dispatch_merge_bot_shadow",
+    example: { repo: "cybermonklabs/legion", day: "2026-12-07" },
+    description:
+      "Print the merge bot's print-only day of a repository beside GitHub's merge-group runs " +
+      "(GET /api/v2/merge-bot/shadow). Each recorded group shows its ordered members, their ranks " +
+      "and the fixed maximum size N for that pass from DISPATCH_MERGE_BOT_GROUP_SIZES. " +
+      "Each omitted pull request has a reason code. Merge-group runs appear oldest first, " +
+      "with their conclusions, members, each member's outcome and the bot's group beside them. " +
+      "Membership is unknown when no queue read holds the merge group. Each failed run's cause " +
+      "comes from the recorded cause for that run, attempt and merge-group commit, not from " +
+      "member outcomes. Missing or unknown causes stay unknown. The comparison gives a bot " +
+      "verdict only when the proposed group exactly matches the run's ordered members and heads. " +
+      "Otherwise its verdict is not_tested. The report lists any CI runs the bot started " +
+      "and each reason the day fails as a print-only day. These reasons are no group, no run, " +
+      "no known membership, a CI run the bot started, or a day not over. With no such reason, " +
+      "it says the day stands. Any comparison coverage diagnostics follow in a separate Diagnostics " +
+      "section: groups_not_tested and no_known_cause. These diagnostics never fail the day. " +
+      "--json prints the complete wire answer.",
+    arguments: (z) => ({
+      repo: z.string().describe("The repository, owner/name, such as cybermonklabs/legion."),
+      day: z.string().describe("The UTC day to read, YYYY-MM-DD."),
+      json: z.boolean().describe("Print the complete wire answer as JSON.").optional(),
+    }),
+    validation: {
+      check: (value) => mergeBotDayProblem(value) === undefined,
+      message: "repo must be owner/repo and day a UTC date, YYYY-MM-DD",
+      refusal: (value) =>
+        mergeBotDayProblem(value) ?? "repo must be owner/repo and day a UTC date, YYYY-MM-DD",
+    },
+    strict: true,
+  },
+  {
     name: "dispatch_results",
     example: { issue: "DSP-1" },
     description:
       "Print each check of an issue's Verification document with every result recorded against " +
       "it, newest first. " +
       "Each check prints what Dispatch compared its results with. A before_merge check is " +
-      "compared with every open pull request head, or the final head of the last to merge when " +
-      "none is open. An after_merge result counts only at a commit that holds the work's merge " +
+      "compared with the head of every open or merged pull request of the issue, of the " +
+      "repository its ci_repo names alone where it names one. If any such pull request is open, a " +
+      "pass must stand at every open head; with none open, only at the final head of the pull " +
+      "request that merged last. " +
+      "An after_merge result counts only at a commit that holds the work's merge " +
       "on the compared branch. A default_branch check names the default branch alone. " +
       "With no known merge, an after_merge check compares with nothing and says so. " +
       "A read that failed is not known, never a pass or a fail. The newest branch result decides " +
@@ -3258,6 +3335,34 @@ export const dispatchToolSpecs = [
       message: `${ARTIFACT_OWNER_AND_SOURCE_RULE} ${ARTIFACT_CONTENT_NAME_RULE}`,
       refusal: (value) => artifactProblem(value) ?? ARTIFACT_OWNER_AND_SOURCE_RULE,
     },
+  },
+  {
+    name: "dispatch_artifact_rename",
+    example: { issue: "DSP-1", artifact: "plan.md", name: "Rollout plan.md" },
+    description:
+      "Correct the name of an issue's or a project's document, the title a reader sees, and " +
+      "nothing else: its slug, the dispatch:// reference it gives and the part it plays (an " +
+      "issue's plan or Verification document) do not move, so every reference to it still " +
+      "reads it. The rename is this session's write. Dispatch refuses a name another document " +
+      "of the owner holds, as its name or as the slug it gives (409 ARTIFACT_NAME_TAKEN); a " +
+      "name whose slug is that of an issue's plan or Verification document, on a document that " +
+      "is not that one (400 ARTIFACT_ROLE_NAME); a name whose slug is a decisions document's, " +
+      "on an issue's document that is not one (409 DECISIONS_ARE_NODES: a decision is a " +
+      "`decision` block in the spec); the " +
+      "issue's spec, whose name does not change (400 ARTIFACT_PRIMARY); an uploaded file or " +
+      "picture (400 ARTIFACT_KIND_MISMATCH); a name that is blank or too long (400 " +
+      "INVALID_ARTIFACT); and a document of a closed issue (409 ISSUE_CLOSED). To change a " +
+      `document's text, use dispatch doc-edit. ${OWNER_REFERENCE}`,
+    arguments: (z) => ({
+      issue: z.string().describe(ISSUE_REFERENCE).optional(),
+      project: z.string().describe("Project key owning the document.").optional(),
+      artifact: z.string().describe("The document to rename: its artifact id, slug, or filename."),
+      name: z
+        .string({ min: 1 })
+        .describe("The document's new name; its slug and its dispatch:// reference stay."),
+    }),
+    validation: documentOwnerValidation(true),
+    strict: true,
   },
   {
     name: "dispatch_read",
@@ -3495,8 +3600,9 @@ export const dispatchToolSpecs = [
       "delivery-rank-order takes priority_first or board_rank_alone; unset restores the database default. " +
       "new-issue takes a JSON object with string label and session; unset restores the environment defaults. " +
       "Enable proven-sessions only after the project's daemon " +
-      "and pods use their own tokens: enabling it earlier blocks architect and role-holder writes " +
-      "using the shared token and records results made with that token without a role.",
+      "and pods use their own tokens: enabling it earlier blocks role-holder publications using " +
+      "the shared token, stops an architect on that token from filing a child with no priority " +
+      "under a P0 parent, and records results made with that token without a role.",
     arguments: (z) => ({
       action: z.enum(["list", "get", "set", "unset"]).describe("Action to take."),
       setting: z.string().describe("Setting name.").optional(),

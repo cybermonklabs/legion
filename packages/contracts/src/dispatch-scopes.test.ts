@@ -27,7 +27,8 @@ test("ActorActSchema reads an act that records issue-create without person", () 
 });
 
 test("only explicitly granted scopes are classified as explicit-only", () => {
-  for (const scope of ["p0", "settings"]) expect(isExplicitOnlyScope(scope)).toBe(true);
-  for (const scope of ["person", "approve", "read", "issue-create", "unknown"])
+  for (const scope of ["p0", "settings", "issue-create"])
+    expect(isExplicitOnlyScope(scope)).toBe(true);
+  for (const scope of ["person", "approve", "read", "unknown"])
     expect(isExplicitOnlyScope(scope)).toBe(false);
 });

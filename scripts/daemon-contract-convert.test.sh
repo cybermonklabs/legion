@@ -266,7 +266,7 @@ refused() {
 export GIT_AUTHOR_NAME=convert-test GIT_AUTHOR_EMAIL=convert-test@localhost
 export GIT_COMMITTER_NAME=convert-test GIT_COMMITTER_EMAIL=convert-test@localhost
 # The contract check runs here with its base, DAEMON_API_CONTRACT_BASE, which it refuses beside the
-# no-base fact (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against).
+# no-base fact.
 unset CI_COMPARISON_KIND
 
 api=packages/daemon/internal/api

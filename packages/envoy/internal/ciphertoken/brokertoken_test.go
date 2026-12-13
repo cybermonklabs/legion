@@ -318,7 +318,7 @@ func TestATokenThatIsNoSessionsCredentialIsRefused(t *testing.T) {
 }
 
 // TestAConsentedTokenCarriesOnlyReaderSupportedScopes holds the consented project-scope word to
-// the reader-supported shape, including issue-create and settings before a writer can grant them.
+// the reader-supported shape, including issue-create, and settings before a writer can grant it.
 // Changing the consented arm to accept a missing person, a missing sign-in, read, a cut, an
 // unsupported word or a word named twice makes one of the refusal rows pass. The unsupported word
 // is legion-status, not approve: approveShapeOf refuses any answer holding approve before the

@@ -6,7 +6,8 @@
           "person",
           "approve",
           "p0",
-          "settings"
+          "settings",
+          "issue-create"
         ],
         "type": "string"
       },

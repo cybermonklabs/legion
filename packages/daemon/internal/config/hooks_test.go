@@ -92,11 +92,12 @@ func aHook(mappings string) string { return minimalFile + "hooks: [" + mappings 
 
 // A task in another order than today's moves back by its own order, so a hook's `moves` names a
 // move between any two different workflow phases: testing-reviewing, the move back of a task whose
-// review comes before its test, loads, and a phase paired with itself is refused, since it is no
-// move, by its place in the list, as every word that is no move is. The twin: a move back of
-// today's line still loads.
+// review comes before its test, loads. A step of a role the deployment defines runs as step, so a
+// move into or out of step loads, and so does step-step, the move back from one such step to
+// another; any other phase paired with itself is refused, since it is no move, by its place in the
+// list, as every word that is no move is. The twin: a move back of today's line still loads.
 func TestAHookNamesAMoveOfAnyOrder(t *testing.T) {
-	for _, move := range []string{"testing-reviewing", "reviewing-implementing"} {
+	for _, move := range []string{"testing-reviewing", "reviewing-implementing", "step-implementing", "implementing-step", "step-step"} {
 		cfg, err := Load(writeConfigFile(t, aHook("{name: stuck, on: work_back, every: 1, moves: ["+move+"], roles: [tester], prompt: Words.}")), noEnv)
 		if err != nil {
 			t.Fatalf("Load(moves: [%s]): %v", move, err)
@@ -106,52 +107,44 @@ func TestAHookNamesAMoveOfAnyOrder(t *testing.T) {
 		}
 	}
 	_, err := Load(writeConfigFile(t, aHook("{name: stuck, on: work_back, every: 1, moves: [testing-testing], roles: [tester], prompt: Words.}")), noEnv)
-	want := `hooks[0].moves entry 1 is no move the daemon counts: a move is written "<from>-<to>", two different workflow phases`
+	want := `hooks[0].moves entry 1 is no move the daemon counts: a move is written "<from>-<to>", two workflow phases, which differ but in step-step`
 	if err == nil || err.Error() != want {
 		t.Fatalf("Load(moves: [testing-testing]) error = %v, want %q", err, want)
 	}
 }
 
 // A hook that names a move no task's line makes back would never fire, so the loader refuses it,
-// naming the move and why: each step phase to retro or to merging, and retro to merging, since the
-// retro and the merge end every line; implementing to testing, reviewing or accepting, since every
-// tester, reviewer and acceptance step comes after the implementer's; and the 15 pairs of step,
-// step-step among them, since no task this release takes holds a step of a role the deployment
-// defines. These 29 and the reason each refusal names are written out here, not read from the code
-// under test. The twin: each of the other 28 pairs of MovePairs loads, a move back of today's line
-// and one of another order alike.
+// naming the move and why: each step phase, step among them, to retro or to merging, and retro to
+// merging, since the retro and the merge end every line; and implementing to testing, reviewing or
+// accepting, since every tester, reviewer and acceptance step comes after the implementer's. These
+// 16 and the reason each refusal names are written out here, not read from the code under test.
+// The twin: each of the other 41 pairs of MovePairs loads, a move back of today's line, one of
+// another order and one of a step of a role the deployment defines alike.
 func TestAHookNamingAMoveNoLineMakesBackIsRefused(t *testing.T) {
 	noLine := []string{
 		"planning-retro", "implementing-retro", "testing-retro", "reviewing-retro", "accepting-retro",
 		"planning-merging", "implementing-merging", "testing-merging", "reviewing-merging", "accepting-merging",
 		"retro-merging", "implementing-testing", "implementing-reviewing", "implementing-accepting",
-	}
-	ofStep := []string{
-		"step-planning", "step-implementing", "step-testing", "step-reviewing", "step-accepting", "step-retro", "step-merging",
-		"planning-step", "implementing-step", "testing-step", "reviewing-step", "accepting-step", "retro-step", "merging-step",
-		"step-step",
+		"step-retro", "step-merging",
 	}
 	loaded := 0
 	for _, move := range phase.MovePairs() {
 		_, err := Load(writeConfigFile(t, aHook("{name: stuck, on: work_back, every: 1, moves: ["+move+"], roles: [tester], prompt: Words.}")), noEnv)
-		why := "retro and merging end every line, and every tester, reviewer and acceptance step comes after the implementer's"
-		switch {
-		case slices.Contains(ofStep, move):
-			why = "step is the phase a role the deployment defines runs as, and no task of this release holds a step of such a role"
-		case !slices.Contains(noLine, move):
+		if !slices.Contains(noLine, move) {
 			if err != nil {
 				t.Errorf("Load(moves: [%s]): %v, want the move back loaded", move, err)
 			}
 			loaded++
 			continue
 		}
+		why := "retro and merging end every line, and every tester, reviewer and acceptance step comes after the implementer's"
 		want := fmt.Sprintf(`hooks[0].moves names %q, which no task's line makes as a move back, so the hook would never fire: %s`, move, why)
 		if err == nil || err.Error() != want {
 			t.Errorf("Load(moves: [%s]) error = %v, want %q", move, err, want)
 		}
 	}
-	if loaded != 28 {
-		t.Errorf("%d pairs were read as moves back, want 28", loaded)
+	if loaded != 41 {
+		t.Errorf("%d pairs were read as moves back, want 41", loaded)
 	}
 }
 

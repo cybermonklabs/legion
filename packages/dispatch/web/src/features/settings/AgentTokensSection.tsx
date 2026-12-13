@@ -52,6 +52,7 @@ import {
   APPROVE,
   CHANGE_SETTINGS,
   type DispatchScopeChoice,
+  ISSUE_CREATE,
   READ_ONLY,
   SET_P0,
 } from "./dispatch-scope-choices";
@@ -96,6 +97,7 @@ const WRITING_SCOPES: readonly DispatchScopeChoice<WritingTokenScope>[] = [
   APPROVE,
   SET_P0,
   CHANGE_SETTINGS,
+  ISSUE_CREATE,
 ];
 /** Every word the mint form offers, in the order it shows them (`DISPATCH_TOKEN_SCOPES`). */
 const MINT_SCOPES: readonly DispatchScopeChoice<DispatchTokenScope>[] = [
@@ -119,16 +121,13 @@ function heldScopes(scopes: readonly string[] | null): DispatchTokenScope[] {
 }
 
 /** The whole set after one box is ticked or cleared: the words `offered` draws, in its order, and
- *  after them each word of `held` it does not draw, kept as it is. A row draws Set P0 only once
- *  Dispatch says the person at the browser holds `p0`, so a change made on a row before then
- *  still sends the `p0` its token holds, and no change drops it in silence. No token holds
- *  `approve` without `person`, so ticking Approve ticks Act as you and clearing Act as you clears
- *  Approve, and leaves Set P0, which needs no other scope; and no token holds `read` beside
- *  `approve`, `p0` or `settings`, since approving, setting P0 and changing settings are writes,
- *  so ticking Read only clears all three and ticking any of them clears Read only. The server
- *  refuses every such pair (400 TOKEN_SCOPES_INPUT), and a form that offered one would be a refusal
- *  waiting to happen. No box is ever disabled for these rules: each press is taken, and the other
- *  boxes follow it. */
+ *  after them each word of `held` it does not draw, kept as it is. Until whoami names an
+ *  explicit-only scope (`p0`, `settings` or `issue-create`), a row hides that box but keeps the
+ *  scope when another box changes. Ticking Approve ticks Act as you; clearing Act as you clears
+ *  Approve but leaves the independent Set P0, Change settings and Create issues scopes. Read only
+ *  excludes Approve, Set P0, Change settings and Create issues in both directions. The server
+ *  refuses every such pair (400 TOKEN_SCOPES_INPUT). No box is disabled for these rules: each
+ *  press is taken, and the others follow it. */
 function scopesAfterChoice<Id extends DispatchTokenScope>(
   offered: readonly DispatchScopeChoice<Id>[],
   held: readonly Id[],
@@ -142,11 +141,12 @@ function scopesAfterChoice<Id extends DispatchTokenScope>(
       next.add("person");
       next.delete("read");
     }
-    if (scope === "p0" || scope === "settings") next.delete("read");
+    if (scope === "p0" || scope === "settings" || scope === "issue-create") next.delete("read");
     if (scope === "read") {
       next.delete("approve");
       next.delete("p0");
       next.delete("settings");
+      next.delete("issue-create");
     }
   } else {
     next.delete(scope);
@@ -241,6 +241,8 @@ export function AgentTokensSection(): ReactNode {
   const [rereadAt, setRereadAt] = useState<number | undefined>(undefined);
   const { copy, reset: resetCopyStatus, status: copyStatus } = useCopyFeedback();
   const tokens = useQuery({ queryKey: agentTokensQueryKey, queryFn: () => api.listAgentTokens() });
+  // New scope boxes appear only after whoami names their scopes. A pending or failed read
+  // leaves them hidden without preventing the existing token controls from working.
   const callerScopes = useQuery({
     queryKey: whoAmIScopesQueryKey,
     queryFn: () => api.whoAmIScopes(),
@@ -497,8 +499,10 @@ export function AgentTokensSection(): ReactNode {
             Whatever you approve, the session writes in Dispatch and works on Envoy as its own
             session within your projects; {ACT_AS_YOU.label} adds acting as you. To let it make work
             P0 too, setting P0 or moving, clearing or filing work under a P0 issue, run it with{" "}
-            <code>--scope person,p0</code> and tick {SET_P0.label} when you approve it. To ask for
-            no scope, run it with <code>--scope none</code>.
+            <code>--scope person,p0</code> and tick {SET_P0.label} when you approve it. For issue
+            creation without acting as you on other routes, run it with{" "}
+            <code>--scope issue-create</code>. To ask for no scope, run it with{" "}
+            <code>--scope none</code>.
           </p>
         </div>
       ) : null}

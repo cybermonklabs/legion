@@ -231,7 +231,7 @@ func TestPushStepSkipsADeletion(t *testing.T) {
 // wrote them, so the command handed the leak check every line it read, and the step starts no
 // program: the recorder's programs, with their arguments, equal those of the same push with the
 // step taken out of the hook, which is the same push with Q off the trusted list, so that the
-// hook's command execs no step for it.
+// hook's command runs no step for it.
 func TestPushStepRunsNothingWhenTheLeakCheckRefuses(t *testing.T) {
 	t.Parallel()
 	kit := harnessKit(t)
