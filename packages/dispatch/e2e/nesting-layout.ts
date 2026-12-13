@@ -377,6 +377,12 @@ function nodeText(node: DocumentJSON): string {
   return node.type === "text" ? (node.text ?? "") : (node.content ?? []).map(nodeText).join("");
 }
 
+/** A node's kind, a heading's with its level. The server's tree leaves out a level of 1, the
+ *  schema's default, which the editor's own tree writes. */
+function kindOf(node: DocumentJSON): string {
+  return node.type === "heading" ? `heading ${String(node.attrs?.level ?? 1)}` : node.type;
+}
+
 function shapeOfBlocks(blocks: readonly TextBlock[], structure: readonly string[]): DocumentShape {
   let deepest = 0;
   for (const block of blocks) deepest = Math.max(deepest, block.level);
@@ -393,8 +399,7 @@ export function shapeOf(tree: DocumentJSON): DocumentShape {
   const walk = (node: DocumentJSON, path: readonly string[], level: number): void => {
     for (const child of node.content ?? []) {
       if (TEXT_BLOCKS[child.type] === true) {
-        const kind =
-          child.type === "heading" ? `heading ${String(child.attrs?.level)}` : child.type;
+        const kind = kindOf(child);
         structure.push(kind);
         blocks.push({ level, path: [...path, kind].join(">"), text: nodeText(child) });
       } else if (child.type !== "text") {
@@ -1336,8 +1341,9 @@ export function boxDifferences(head: readonly BlockBox[], base: readonly BlockBo
 export function treeSignature(tree: DocumentJSON): string[] {
   const out: string[] = [];
   const walk = (node: DocumentJSON, depth: number): void => {
-    const kind = node.type === "heading" ? `heading ${String(node.attrs?.level)}` : node.type;
-    out.push(node.type === "text" ? `${depth} text ${node.text ?? ""}` : `${depth} ${kind}`);
+    out.push(
+      node.type === "text" ? `${depth} text ${node.text ?? ""}` : `${depth} ${kindOf(node)}`
+    );
     for (const child of node.content ?? []) walk(child, depth + 1);
   };
   walk(tree, 0);

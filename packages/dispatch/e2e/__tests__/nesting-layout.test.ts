@@ -52,6 +52,16 @@ test("a heading at another level parts the shapes and the tree signatures", () =
   expect(treeSignature(first)).not.toEqual(treeSignature(second));
 });
 
+test("a heading the server stores without its default level is the editor's level-1 heading", () => {
+  const stored: DocumentJSON = {
+    content: [{ content: [{ text: "title", type: "text" }], type: "heading" }],
+    type: "doc",
+  };
+  expect(shapeDifferences("stored", shapeOf(heading(1)), shapeOf(stored))).toEqual([]);
+  expect(treeSignature(stored)).toEqual(treeSignature(heading(1)));
+  expect(treeSignature(stored)).not.toEqual(treeSignature(heading(2)));
+});
+
 test("two sibling items merged into one part the shapes by their structure alone", () => {
   expect(shapeOf(merged).blocks).toEqual(shapeOf(siblings).blocks);
   expect(shapeDifferences("drawn", shapeOf(siblings), shapeOf(merged))).not.toEqual([]);
