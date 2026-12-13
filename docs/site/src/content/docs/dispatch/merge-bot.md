@@ -115,6 +115,14 @@ commit and ordered member numbers and heads match. Unknown membership, missing e
 or an untested proposal does not imply agreement. The report separates the conditions that stop
 a completed day from standing from diagnostics about groups not tested or causes not known.
 
+The command bar reads these reports through `dispatch_read_merge_bot_groups` and
+`dispatch_merge_bot_shadow`, using the run's caller and checking its grant again for each call.
+It preserves the routes' JSON answers and private-project visibility.
+The CLI's `dispatch merge-bot-shadow --repo acme/widgets --day 2026-12-01` still prints the text
+report; `--json` prints the complete wire answer.
+The command bar always reads the wire answer, so that CLI rendering flag changes neither its
+request nor its answer.
+
 Both routes are read-only with respect to GitHub. The generated
 [HTTP API reference](/legion/dispatch/reference/api/) gives their parameters, answers and refusal
 codes.

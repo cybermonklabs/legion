@@ -6,7 +6,7 @@ package contracts
 import "encoding/json"
 
 var tool_dispatch_suggest = dispatchToolEntry{
-	next: &tool_dispatch_edit_comment,
+	next: &tool_dispatch_accept_suggestion,
 	tool: DispatchTool{
 		Name:        "dispatch_suggest",
 		Description: "Propose an exact replacement for quoted document text. Do not use it for general feedback; use dispatch comment instead. Each block (a paragraph, list, quote, table or code block) holds at most 32000 characters and a body at most 32768 blocks; Dispatch refuses a longer one and names it, and `dispatch limits` prints the bounds. A body holding an ask block (`:::ask`) is refused however short it is, since nobody can answer a question put in a comment or a message: ask the question in the issue's own document, as an ask block there, or open an ask with `dispatch ask`. Exactly one of issue and project is required. An issue is a native KEY or external owner/repo#n reference; a project is a project key such as CORE and addresses an unlinked project document named by artifact.",

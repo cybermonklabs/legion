@@ -6,7 +6,7 @@ package contracts
 import "encoding/json"
 
 var tool_dispatch_reply_comment_delivery = dispatchToolEntry{
-	next: &tool_dispatch_accept_suggestion,
+	next: &tool_dispatch_list_document_events,
 	tool: DispatchTool{
 		Name:        "dispatch_reply_comment_delivery",
 		Description: "Answer, as this session, a comment that mentioned it: the reply to the delivery attempt that reached it, with body, or why the session could not answer, with error; exactly one of the two. target names the mention it answers exactly as the comment stores it and dispatch read-comment's deliveries name it: session:<session id> or role:<role name>; it is required when the comment mentions more than one. Only an agent session's own token may reply. A reply sent is not undone.",

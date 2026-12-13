@@ -1,6 +1,7 @@
 import { TradeRetryingError } from "@legion/cipher-client/token-errors";
 import type {
   AcceptedMessageDelivery,
+  AcceptSuggestionResponse,
   Actor,
   ActorInput,
   Advised,
@@ -153,7 +154,7 @@ import {
   sleep,
   TEXT_REFUSAL_HEADER,
 } from "@legion/contracts";
-import type { MergeBotShadowV2 } from "@legion/contracts/dispatch-api-v2";
+import type { CommentBodyV2, MergeBotShadowV2 } from "@legion/contracts/dispatch-api-v2";
 import { holdUrlUserinfo } from "@legion/contracts/held-secrets";
 import {
   isAttachment,
@@ -210,6 +211,19 @@ export interface ArtifactFileVersion {
 export type RouteAnswer =
   | { readonly payload: unknown }
   | { readonly body: Uint8Array; readonly type: string | undefined };
+
+/** A bound route's JSON answer and its response ETag, kept outside that JSON. */
+export interface BoundRouteAnswer<T = unknown> {
+  readonly answer: T;
+  readonly etag: string | undefined;
+}
+
+/** The body and carried block positions shared by both comment-edit routes. */
+interface CommentBodyEdit {
+  readonly body: string;
+  readonly actor: Actor;
+  readonly blocks?: readonly { readonly id: string; readonly from: number }[];
+}
 
 /** The members of Dispatch's refusal beside its code and its message that `DispatchServiceError`
  *  keeps: one list, which the refusal reader (`DispatchRefusal`) and the error's own details
@@ -730,6 +744,12 @@ export interface DocumentRead extends AsOfRead {
 /** A read that learns any cut its answer names (`Dispatch-As-Of`) and any fields it left out, and
  *  never sends an `as_of` of its own (`readRoute`, whose URL is `path` alone). */
 export type CutlessRead = Omit<AsOfRead, "asOf"> & { readonly asOf?: never };
+
+/** What a list of an owner's documents asks beside its cut: `includeDeleted` lists each deleted
+ *  document too, with its mark (`include_deleted=true`), which a default list leaves out. */
+export interface ArtifactListOptions {
+  readonly includeDeleted?: boolean;
+}
 
 /**
  * A read of the present that learns the cut its answer was given at: undefined for an answer of
@@ -1727,6 +1747,8 @@ interface WriteOptions {
   readonly via?: ProxyTransport | undefined;
   /** A synchronous check before the first request of an acceptance. */
   readonly beforeFirstSend?: (() => void) | undefined;
+  /** The validated answer's headers, for a caller that keeps response metadata. */
+  readonly answered?: ((response: Response) => void) | undefined;
 }
 
 /**
@@ -2159,11 +2181,16 @@ export class DispatchClient {
 
   /** `GET /api/v1/issues/{key}/artifacts`: every document and file the issue holds, each with
    *  its versions, which is what `dispatch artifact` reads to refuse a name the issue already
-   *  holds. */
-  async listIssueArtifacts(issue: string, read: AsOfRead = {}): Promise<Artifact[]> {
+   *  holds. A deleted document is left out, unless `includeDeleted` asks for it
+   *  (`include_deleted=true`): it is then listed with its mark, `deleted_at` and `deleted_by`. */
+  async listIssueArtifacts(
+    issue: string,
+    read: AsOfRead = {},
+    { includeDeleted = false }: ArtifactListOptions = {}
+  ): Promise<Artifact[]> {
     return this.#read(
       ["api", "v1", "issues", await this.#resolveIssue(issue, read), "artifacts"],
-      undefined,
+      includeDeleted ? { include_deleted: "true" } : undefined,
       read
     );
   }
@@ -2219,14 +2246,21 @@ export class DispatchClient {
     return answer.markdown;
   }
 
+  /** `GET /api/v1/projects/{key}/artifacts`: the project's documents and files, its own alone
+   *  where `unlinked`. A deleted document is left out, unless `includeDeleted` asks for it, as
+   *  `listIssueArtifacts` lists one. */
   async listProjectArtifacts(
     project: string,
     unlinked = false,
-    read: AsOfRead = {}
+    read: AsOfRead = {},
+    { includeDeleted = false }: ArtifactListOptions = {}
   ): Promise<Artifact[]> {
     return this.#read(
       ["api", "v1", "projects", project, "artifacts"],
-      unlinked ? { unlinked: "true" } : undefined,
+      {
+        ...(unlinked ? { unlinked: "true" } : {}),
+        ...(includeDeleted ? { include_deleted: "true" } : {}),
+      },
       read
     );
   }
@@ -2376,12 +2410,8 @@ export class DispatchClient {
    *  running session, or any human, holds it; 409 CLAIM_CONTENDED when the holder changed twice
    *  while the request ran, so nothing was applied. The answer's `legion_managed_status` says
    *  whether the Legion daemon owns this issue's status — true when the issue carries the
-   *  `legion` label in any case or sits under one of its own project that does. On such an
-   *  issue, where Dispatch runs with `DISPATCH_LEGION_STATUS_SCOPE` on, it refuses a status
-   *  write from a credential that holds neither the `person` nor the `legion-status` scope
-   *  (403 `LEGION_STATUS_SCOPE_REQUIRED`), but for `done`, `backlog`, `icebox` or `triage` from
-   *  an architect of an issue above with its own broker token. Otherwise the daemon undoes a
-   *  status anyone else writes. */
+   *  `legion` label in any case or sits under one of its own project that does. The daemon
+   *  then undoes a status anyone else writes. */
   async claimIssue(
     issue: string,
     input: { readonly actor?: Actor } = {}
@@ -2560,31 +2590,39 @@ export class DispatchClient {
    *  row that names no member (`WRITE_ROWS.callRoute`), since its caller prints the answer as it
    *  came; a bound POST that stores nothing (`BOUND_POSTS_STORING_NOTHING`) is read into the row
    *  of a route that stores nothing and asked once more under a new key where Dispatch kept no
-   *  copy of its answer (`#writingNothing`). Answers the route's JSON body. */
-  async callRoute(
+   *  copy of its answer (`#writingNothing`). Keeps the response ETag outside the JSON body. */
+  async callRoute<T = unknown>(
     route: Pick<DispatchToolRoute, "method" | "path">,
     path: readonly string[],
     options: { readonly body?: unknown; readonly query?: object } = {}
-  ): Promise<unknown> {
+  ): Promise<BoundRouteAnswer<T>> {
     const { method } = route;
+    let etag: string | undefined;
+    const answered = (response: Response) => {
+      etag = response.headers.get("ETag") ?? undefined;
+    };
+    let answer: T;
     if (method === "POST" && BOUND_POSTS_STORING_NOTHING[route.path] === true) {
       const row = WRITE_ROWS.callRouteStoringNothing;
-      return this.#writingNothing(path, row, options.body, options.query);
-    }
-    if (method === "POST" || method === "PATCH") {
-      return this.#write(method, path, WRITE_ROWS.callRoute, options.body, {
+      answer = await this.#writingNothing<T>(path, row, options.body, options.query, answered);
+    } else if (method === "POST" || method === "PATCH") {
+      answer = await this.#write<T>(method, path, WRITE_ROWS.callRoute, options.body, {
         query: options.query,
+        answered,
       });
+    } else {
+      answer = await this.#json<T>(
+        method,
+        path,
+        options.body,
+        options.query,
+        undefined,
+        {},
+        method === "GET" ? undefined : { Prefer: WRITE_RECIPIENTS_PREFERENCE },
+        answered
+      );
     }
-    return this.#json(
-      method,
-      path,
-      options.body,
-      options.query,
-      undefined,
-      {},
-      method === "GET" ? undefined : { Prefer: WRITE_RECIPIENTS_PREFERENCE }
-    );
+    return { answer, etag };
   }
 
   /** `GET <path>`, for `dispatch api`: one read of a route no method here names. `path` begins
@@ -3384,6 +3422,34 @@ export class DispatchClient {
     return this.#read(["api", "v1", "artifacts", id], undefined, read);
   }
 
+  /** `DELETE /api/v1/artifacts/{id}`: marks a document of an issue or a project deleted, as
+   *  `actor`. Dispatch keeps its rows and answers 204 with no body, or the write's recipients where
+   *  it answers them, and a second delete answers the same and changes nothing, so the mark is read
+   *  from `listIssueArtifacts` or `listProjectArtifacts` with `includeDeleted`. */
+  async deleteArtifact(id: string, actor: Actor): Promise<undefined | WriteValue<null>> {
+    const answer = await this.#json<"" | WriteValue<null>>(
+      "DELETE",
+      ["api", "v1", "artifacts", id],
+      { actor },
+      undefined,
+      undefined,
+      {},
+      { Prefer: WRITE_RECIPIENTS_PREFERENCE }
+    );
+    return answer === "" ? undefined : answer;
+  }
+
+  /** `POST /api/v1/artifacts/{id}/restores`: clears a deleted document's mark, as `actor`, and
+   *  answers the document as the restore left it; a live document is answered as it is. */
+  async restoreArtifact(id: string, actor: Actor): Promise<WithWriteRecipients<Artifact>> {
+    return this.#write(
+      "POST",
+      ["api", "v1", "artifacts", id, "restores"],
+      WRITE_ROWS.restoreArtifact,
+      { actor }
+    );
+  }
+
   /** The live document's text (`#liveText`), or with `version` that version as Dispatch's JSON of
    *  a document version, whose "" is a document's text. A version Dispatch serves as a stored
    *  file's bytes, as it serves each version a document keeps from the file it was before a
@@ -3540,6 +3606,15 @@ export class DispatchClient {
     );
   }
 
+  /** `PATCH /api/v1/artifacts/{id}`: corrects a document's name as `actor`. Its slug, its
+   *  reference and the part it plays stay, and the answer is the document as it now is. */
+  async renameArtifact(
+    id: string,
+    input: { readonly name: string; readonly actor: Actor }
+  ): Promise<WithWriteRecipients<Artifact>> {
+    return this.#write("PATCH", ["api", "v1", "artifacts", id], WRITE_ROWS.renameArtifact, input);
+  }
+
   async getArtifactEvents(
     id: string,
     after = 0,
@@ -3673,14 +3748,67 @@ export class DispatchClient {
     );
   }
 
-  /** `PATCH /api/v1/comments/{id}`: the author replaces the comment's body whole. A Dispatch of
-   *  this release keeps the body it replaces, which `commentHistory` reads. On an older build a
-   *  person's own credential can edit that person's own comment here too, and that build keeps
-   *  nothing of the body it replaces (`throughPostCorrections`). */
+  /** `POST /api/v1/comments/{id}/reopen`: reopens a resolved thread root as `actor`. */
+  async reopenComment(id: string, actor: Actor): Promise<WithWriteRecipients<Comment>> {
+    return this.#write("POST", ["api", "v1", "comments", id, "reopen"], WRITE_ROWS.reopenComment, {
+      actor,
+    });
+  }
+
+  /** `POST /api/v1/comments/{id}/accept`: accepts a suggestion as `actor`, which writes its
+   *  replacement into the document as a new version. The answer's `lost` says whether the live
+   *  document already lacks the accepted text, null where Dispatch could not tell. */
+  async acceptSuggestion(
+    id: string,
+    actor: Actor
+  ): Promise<WithWriteRecipients<AcceptSuggestionResponse>> {
+    return this.#write(
+      "POST",
+      ["api", "v1", "comments", id, "accept"],
+      WRITE_ROWS.acceptSuggestion,
+      { actor }
+    );
+  }
+
+  /** `POST /api/v1/comments/{id}/reject`: rejects a suggestion as `actor`, which takes it out of
+   *  the document. */
+  async rejectSuggestion(id: string, actor: Actor): Promise<WithWriteRecipients<Comment>> {
+    return this.#write(
+      "POST",
+      ["api", "v1", "comments", id, "reject"],
+      WRITE_ROWS.rejectSuggestion,
+      { actor }
+    );
+  }
+
+  /** Replaces a comment's body as its author. Without `etag`, PATCH carries `base_revision` for
+   *  block identities but does not guard the stored body. With `etag`, PUT sends If-Match and
+   *  takes the blocks' revision from that tag. Its answer is the body singleton, not a comment.
+   *  A server without the PUT route refuses the edit; no PATCH replaces it. */
   async editComment(
     id: string,
-    input: { readonly body: string; readonly actor: Actor }
-  ): Promise<WithWriteRecipients<Comment>> {
+    input: CommentBodyEdit & { readonly etag: string; readonly base_revision?: never }
+  ): Promise<WithWriteRecipients<CommentBodyV2>>;
+  async editComment(
+    id: string,
+    input: CommentBodyEdit & { readonly base_revision?: number; readonly etag?: never }
+  ): Promise<WithWriteRecipients<Comment>>;
+  async editComment(
+    id: string,
+    input: CommentBodyEdit & { readonly base_revision?: number; readonly etag?: string }
+  ): Promise<WithWriteRecipients<Comment> | WithWriteRecipients<CommentBodyV2>> {
+    if (input.etag !== undefined) {
+      const { body, actor, blocks } = input;
+      return this.#json<WithWriteRecipients<CommentBodyV2>>(
+        "PUT",
+        ["api", "v2", "comments", id, "body"],
+        { body, actor, blocks },
+        undefined,
+        undefined,
+        {},
+        { "If-Match": input.etag }
+      );
+    }
     return this.#write("PATCH", ["api", "v1", "comments", id], WRITE_ROWS.editComment, input);
   }
 
@@ -4086,10 +4214,9 @@ export class DispatchClient {
       options.via,
       options.beforeFirstSend
     );
-    return {
-      status: answer.response.status,
-      payload: this.#writePayload<T>(method, url, answer, write),
-    };
+    const payload = this.#writePayload<T>(method, url, answer, write);
+    options.answered?.(answer.response);
+    return { status: answer.response.status, payload };
   }
 
   /** `#writeAnswer`'s payload alone. */
@@ -4166,8 +4293,8 @@ export class DispatchClient {
    *  signal (`#send`). `read` is a read's cut, which a read of a route that answers `as_of` sends
    *  (`#read`): `as_of` goes where it names a cut, and the answer is read as the answer at that
    *  cut (`#answerAtCut`), and a read of one document is told whether it is retired
-   *  (`DocumentRead`). `headers` are a read's own request headers, which it sends beside the
-   *  credential's (`#liveText`'s `Dispatch-Asks`). */
+   *  (`DocumentRead`). `headers` are the request's own headers, sent beside the credential's.
+   *  `answered` receives the response only after its answer passes these checks. */
   async #json<T>(
     method: ReadMethod,
     path: readonly string[],
@@ -4175,7 +4302,8 @@ export class DispatchClient {
     query?: object,
     signal?: AbortSignal,
     read: DocumentRead = {},
-    headers?: Readonly<Record<string, string>>
+    headers?: Readonly<Record<string, string>>,
+    answered?: (response: Response) => void
   ): Promise<T> {
     const url = this.#url(path, query, read.asOf);
     const writes = method === "PUT" || method === "DELETE";
@@ -4191,9 +4319,11 @@ export class DispatchClient {
         headers,
         writes
       );
-      return this.#answerAtCut(url, response, read, () =>
+      const answer = await this.#answerAtCut(url, response, read, () =>
         this.#response<T>(method, url, response, writes)
       );
+      answered?.(response);
+      return answer;
     }, signal);
   }
 
@@ -4390,11 +4520,12 @@ export class DispatchClient {
     path: readonly string[],
     row: WriteRow,
     body: unknown,
-    query?: object
+    query?: object,
+    answered?: (response: Response) => void
   ): Promise<T> {
     for (let keys = 1; ; keys++) {
       try {
-        return await this.#write<T>("POST", path, row, body, { query });
+        return await this.#write<T>("POST", path, row, body, { query, answered });
       } catch (error) {
         if (!(error instanceof DispatchAnswerNotKeptError) || keys === 2) throw error;
       }

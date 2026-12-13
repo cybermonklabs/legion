@@ -410,8 +410,9 @@ roles: {checker: {type: testing, prompt_file: checker.md}}
 	rt := newComposingRuntime(t)
 	logs := &testlog.Buffer{}
 	log := slog.New(slog.NewJSONHandler(logs, nil))
-	o := fakeRuntime(rt, &built{})
-	o.environ = []string{}
+	// A tmux boot requires a launcher-first PATH (bootEnviron). Keep TestMain's explicit gh
+	// alongside it.
+	o := bootEnviron(cfg, fakeRuntime(rt, &built{}))
 	p, err := prepare(cfg, log, o)
 	if err != nil {
 		t.Fatalf("prepare: %v", err)
@@ -425,7 +426,7 @@ roles: {checker: {type: testing, prompt_file: checker.md}}
 		}
 	}
 
-	s := launchSpecs(cfg, &p, log, false, nil, nil)
+	s := launchSpecs(cfg, &p, log, false, nil, nil, nil)
 	part := func(name string) string { return filepath.Join(cfg.StateDir, "prompts", "roles", name) }
 	launch := func(s specs, issue string, role claim.Role, wantPaths []string) string {
 		t.Helper()

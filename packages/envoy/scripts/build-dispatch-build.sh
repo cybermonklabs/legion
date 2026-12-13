@@ -11,9 +11,9 @@
 # runs the commit's own build-dispatch-cli.sh. `go build` runs with `GOTOOLCHAIN=auto`, so a
 # commit that needs another Go toolchain gets it.
 #
-#   packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --out <dir>
-#   packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --web-only [--repo <git-dir>] --out <dir>
-#   packages/envoy/scripts/build-dispatch-build.sh --previous-release --out <dir>
+#   packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --out <dir> [--receipt <file>]
+#   packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --web-only [--repo <git-dir>] --out <dir> [--receipt <file>]
+#   packages/envoy/scripts/build-dispatch-build.sh --previous-release --out <dir> [--receipt <file>]
 #   packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --resolve
 #   packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve
 #
@@ -39,6 +39,22 @@
 #   text/testdata/                    the commit's reference-form fixtures
 #   COMMIT                            the full sha, written last for the requested build mode
 #
+# Its last lines, the receipt, say that <dir> holds the build. The first says that it built it, or
+# that <dir> already held it. Each after it is sha256sum's line, `<sha-256 in hex>  <path from
+# <dir>>`, for one part a later test reads, in this order: envoy-dispatch, dispatch.js,
+# web/index.html, and the entry chunk web/assets/<name>.js, the one
+# `<script type="module" crossorigin src="/assets/<name>.js"></script>` web/index.html names. So a
+# caller that reads only the receipt can compare those parts with another digest of them. A
+# --web-only request lists only web/index.html and the entry chunk, also when <dir> holds a full
+# build. A web/index.html that names no entry chunk, or more than one, fails the run without a
+# receipt. --receipt <file> first copies every immediate regular web/assets/*.js file, including
+# empty files, into a new <file>.scripts/ directory under the same base names. Nested scripts and
+# non-.js assets are excluded. A .js symlink or other non-regular member, or an entry outside that
+# immediate population, fails without a receipt. An existing snapshot or a failed copy also fails.
+# It then writes these receipt lines, each with its newline, to exactly <file> before printing
+# them, and fails if it cannot write them. It creates no parent directory. Without --receipt it
+# writes neither a receipt file nor a snapshot. --resolve rejects --receipt.
+#
 # Full builds refuse a commit that is not an ancestor of HEAD, and a commit older than the release
 # legion-envoy-v30.11.0, the oldest build either two-build test can run as the earlier side. That
 # release carries migration 0117, from which two builds share one database, and migration
@@ -49,7 +65,7 @@
 set -euo pipefail
 
 usage() {
-  printf 'usage: %s (--commit <sha|tag> | --previous-release) (--out <dir> | --resolve)\n       %s --commit <sha|tag> --web-only [--repo <git-dir>] --out <dir>\n' "$0" "$0" >&2
+  printf 'usage: %s (--commit <sha|tag> | --previous-release) (--out <dir> [--receipt <file>] | --resolve)\n       %s --commit <sha|tag> --web-only [--repo <git-dir>] --out <dir> [--receipt <file>]\n' "$0" "$0" >&2
   exit 2
 }
 
@@ -62,12 +78,57 @@ note() {
   printf 'build-dispatch-build: %s\n' "$*" >&2
 }
 
+# entry_chunk sets entry to the path from <dir> of the web app's entry chunk, found with the pattern
+# entryChunkIn (packages/dispatch/e2e/harness-processes.ts) reads the same page with. It counts the
+# matches, where entryChunkIn takes the first, so a page that names two fails here.
+entry_chunk() {
+  local -r page=$out/web/index.html
+  local -r pattern='<script type="module" crossorigin src="(/assets/[^"]+\.js)"></script>'
+  local html chunks=()
+  html=$(<"$page")
+  while [[ "$html" =~ $pattern ]]; do
+    chunks+=("${BASH_REMATCH[1]}")
+    html=${html#*"${BASH_REMATCH[0]}"}
+  done
+  ((${#chunks[@]} > 0)) ||
+    fail "$page names no entry chunk, no <script type=\"module\" crossorigin src=\"/assets/<name>.js\"></script>."
+  ((${#chunks[@]} == 1)) || fail "$page names ${#chunks[@]} entry chunks (${chunks[*]}), not one."
+  entry=web${chunks[0]}
+  [[ -f "$out/$entry" ]] || fail "$page names the entry chunk ${chunks[0]}, which is not a file of $out/web."
+}
+
+# Write the receipt before printing it, so a failed write prints no success receipt.
+receipt() {
+  local parts=() digests lines entry script
+  [[ -n "$web_only" ]] || parts=(envoy-dispatch dispatch.js)
+  entry_chunk
+  parts+=(web/index.html "$entry")
+  digests=$(cd -- "$out" && sha256sum -- "${parts[@]}") || fail "sha256sum could not read the parts of the build in $out."
+  printf -v lines 'build-dispatch-build: %s\n%s\n' "$1" "$digests"
+  if [[ -n "$receipt" ]]; then
+    (
+      shopt -s nullglob dotglob
+      [[ "${entry#web/assets/}" != */* ]] ||
+        fail "$out/web/index.html names $entry, which is not an immediate file of $out/web/assets."
+      mkdir -- "$receipt.scripts" || fail "could not create the JavaScript snapshot $receipt.scripts."
+      for script in "$out/web/assets/"*.js; do
+        [[ -f "$script" && ! -L "$script" ]] || fail "$script is not a regular JavaScript file."
+        cp -- "$script" "$receipt.scripts/${script##*/}" ||
+          fail "could not copy $script into the JavaScript snapshot $receipt.scripts."
+      done
+    ) || fail "could not write the receipt to $receipt."
+    printf '%s' "$lines" >"$receipt" || fail "could not write the receipt to $receipt."
+  fi
+  printf '%s' "$lines" >&2
+}
+
 commit=
 previous_release=
 resolve=
 web_only=
 repo=
 out=
+receipt=
 while (($# > 0)); do
   case "$1" in
   --commit)
@@ -97,6 +158,12 @@ while (($# > 0)); do
     out=$2
     shift 2
     ;;
+  --receipt)
+    (($# >= 2)) || usage
+    [[ -n "$2" ]] || usage
+    receipt=$2
+    shift 2
+    ;;
   *) usage ;;
   esac
 done
@@ -104,11 +171,12 @@ done
 [[ -n "$commit" && -z "$previous_release" || -z "$commit" && -n "$previous_release" ]] || usage
 [[ -z "$previous_release" || -z "$repo" ]] || usage
 [[ -z "$resolve" || -z "$web_only" ]] || usage
+[[ -z "$resolve" || -z "$receipt" ]] || usage
 [[ -z "$repo" || -n "$web_only" ]] || usage
 
 required=(git)
 if [[ -z "$resolve" ]]; then
-  required+=(tar bun)
+  required+=(tar bun sha256sum)
   [[ -n "$web_only" ]] || required+=(go)
 fi
 for command in "${required[@]}"; do
@@ -160,7 +228,7 @@ if [[ -f "$out/COMMIT" && "$(<"$out/COMMIT")" == "$sha" &&
     [[ -x "$out/envoy-dispatch" && -f "$out/dispatch.js" &&
       -d "$out/pmdoc/testdata/corpus" && -f "$out/pmdoc/schema/blocks.json" &&
       -d "$out/text/testdata" ]]; }; then
-  note "$out already holds the build of $sha. It stays as it is."
+  receipt "$out already holds the build of $sha. It stays as it is."
   exit 0
 fi
 [[ -z "$(ls -A -- "$out")" ]] ||
@@ -207,4 +275,4 @@ fi
 rm -rf -- "$src" || fail "could not remove $src, the archive the parts of $sha were built in."
 
 printf '%s\n' "$sha" >"$out/COMMIT"
-note "built $commit ($sha) in $out"
+receipt "built $commit ($sha) in $out"

@@ -5,11 +5,26 @@
       "additionalProperties": {},
       "type": "object"
     },
+    "description": {
+      "type": "string"
+    },
+    "headers": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "type": "object"
+    },
     "method": {
       "type": "string"
     },
     "pattern": {
       "type": "string"
+    },
+    "when_argument": {
+      "type": "string"
+    },
+    "when_present": {
+      "type": "boolean"
     }
   },
   "required": [

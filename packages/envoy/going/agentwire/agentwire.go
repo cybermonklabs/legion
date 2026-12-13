@@ -609,7 +609,7 @@ type CallRequest struct {
 }
 
 // CallAnswer is what a call answered: the status, at most CallBodyLimit bytes of the body and
-// whether the rest was cut, its content type, and whether it was answered from the record of a
+// whether the rest was cut, its content type and ETag, and whether it was answered from the record of a
 // request an earlier try of the same key landed rather than sent again (Replayed). A replayed
 // answer whose route recorded none carries status 0 and no body: the request landed, and what its
 // route answered was not kept.
@@ -618,6 +618,7 @@ type CallAnswer struct {
 	Body        []byte `json:"body"`
 	Cut         bool   `json:"cut"`
 	ContentType string `json:"content_type,omitempty"`
+	ETag        string `json:"etag,omitempty"`
 	Replayed    bool   `json:"replayed"`
 }
 

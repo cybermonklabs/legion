@@ -42,5 +42,9 @@ var _ = declareRow(func(s *server) routeRow {
 			valuePastBoundRefusal, bodyDecisionBlockRefusal, postDeletedRefusal, commentBodyMovedRefusal,
 			documentPastSizeBoundRefusal,
 		),
+		// The bar's edit meets this route's need through its in-process PATCH, and its /api/v2
+		// catalogue sends a call naming etag here, with the tag as If-Match.
+		GoingExcluded: new(goingExcludedThrough("dispatch_edit_comment", goingCommentBodyPutReason)),
+		GoingHeaders:  map[string]string{"If-Match": "etag"},
 	}
 })

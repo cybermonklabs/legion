@@ -10,12 +10,10 @@ package api
 // TestEveryPersonRouteHasATool holds the three to the route table: every route a person's
 // credential passes is a row of a tool or an excluded route.
 //
-// The bar's reach is the /api/v1 table: every row a tool names here or binds in its spec is a
-// /api/v1 route, and the catalogue a run performs is built at /api/v1 (server.going). Every
-// /api/v2 route - a row's /api/v2 mount, a test hook's /api/v2/_test path, GET /api/v2 - is
-// outside it by that one rule, and goingExcludedRoutes names none: GET /api/v2/going-actions
-// serves the /api/v2 catalogue (goingToolRoutesV2) to clients, which move to /api/v2, and the bar
-// calls none of its rows.
+// The write catalogue a run performs stays at /api/v1 (server.going). Reads use the version
+// their tool names, including /api/v2-only reads. The route inventory follows the route table's
+// successors for equivalent mounts, so an existing /api/v1 tool covers its /api/v2 successor,
+// while a distinct /api/v2 route needs its own tool or an explicit exclusion.
 //
 // A tool whose spec binds its routes (contracts.DispatchTool.Routes) names no rows here: its rows
 // are its bindings, each translated by goingTranslateBound, so the binding is written once, in the
@@ -1010,17 +1008,38 @@ var goingWriteTools = map[string]goingWriteTool{
 	},
 	// A thread the run reopened is resolved again by its undo, while it is still open.
 	"dispatch_reopen_comment": {
-		Observe: goingObserver.commentResolvedBy, Undo: goingUndoReverse, UndoRoutes: []string{goingCommentResolve},
+		Routes: []goingToolRoute{{
+			Method: http.MethodPost, Pattern: "/api/v1/comments/{id}/reopen",
+			Path:       map[string]string{"id": "comment"},
+			Translate:  goingTranslateCommentID,
+			UndoRoutes: []string{goingCommentResolve},
+		}},
+		Observe: goingObserver.commentResolvedBy, Undo: goingUndoReverse,
 		Class: goingClassField, Event: "comment.reopened",
 	},
 	// An accepted suggestion's change is the document's next version, which no route takes back
 	// out, and a rejection reaches the suggestion's writer when it is made.
-	"dispatch_accept_suggestion": {Undo: goingUndoNotUndone, Class: goingClassSuggestion, Event: "suggestion.accepted"},
-	"dispatch_reject_suggestion": {Undo: goingUndoNotUndone, Class: goingClassSuggestion, Event: "suggestion.rejected"},
-	// A document's name before the rename is not read, and no route brings back a removed
-	// document or takes a version back out.
+	"dispatch_accept_suggestion": {
+		Routes: []goingToolRoute{{
+			Method: http.MethodPost, Pattern: "/api/v1/comments/{id}/accept",
+			Path:      map[string]string{"id": "comment"},
+			Translate: goingTranslateCommentID,
+		}},
+		Undo: goingUndoNotUndone, Class: goingClassSuggestion, Event: "suggestion.accepted",
+	},
+	"dispatch_reject_suggestion": {
+		Routes: []goingToolRoute{{
+			Method: http.MethodPost, Pattern: "/api/v1/comments/{id}/reject",
+			Path:      map[string]string{"id": "comment"},
+			Translate: goingTranslateCommentID,
+		}},
+		Undo: goingUndoNotUndone, Class: goingClassSuggestion, Event: "suggestion.rejected",
+	},
+	// Rename and version writes keep no safe reverse. Delete and restore can settle edits
+	// and change ask state, so they are separate approved actions rather than each other's Undo.
 	"dispatch_rename_document":  {Undo: goingUndoNotUndone, Class: goingClassField, Event: "artifact.renamed"},
 	"dispatch_remove_document":  {Undo: goingUndoNotUndone, Class: goingClassText, Event: "artifact.removed"},
+	"dispatch_restore_document": {Undo: goingUndoNotUndone, Class: goingClassText, Event: "artifact.restored"},
 	"dispatch_rebuild_document": {Undo: goingUndoNotUndone, Class: goingClassText, Event: "artifact.version"},
 	"dispatch_name_version":     {Undo: goingUndoNotUndone, Class: goingClassField, Event: "artifact.version"},
 	// A review is the person's own word, which answers the approval request and reaches whoever
@@ -1142,6 +1161,11 @@ var goingReadTools = map[string]goingReadTool{
 	"dispatch_deploys": {Routes: []goingToolRoute{
 		{Method: http.MethodGet, Pattern: "/api/v1/deploys", Path: map[string]string{}},
 	}},
+	// The CLI's json flag selects its renderer, not the route's query. The bar always reads the
+	// unchanged wire answer (goingTranslateMergeBotShadow).
+	"dispatch_merge_bot_shadow": {Routes: []goingToolRoute{
+		{Method: http.MethodGet, Pattern: "/api/v2/merge-bot/shadow", Path: map[string]string{}, Translate: goingTranslateMergeBotShadow},
+	}},
 	// A search's words are the route's q (goingTranslateSearch).
 	"dispatch_search": {Routes: []goingToolRoute{
 		{Method: http.MethodGet, Pattern: "/api/v1/search", Path: map[string]string{}, Translate: goingTranslateSearch},
@@ -1199,6 +1223,22 @@ var goingReadTools = map[string]goingReadTool{
 	"dispatch_check_result":                      {},
 	"dispatch_check_app_installation":            {},
 	"dispatch_read_merge_window_tail":            {},
+	"dispatch_read_merge_bot_groups":             {},
+	"dispatch_read_openapi":                      {},
+	"dispatch_list_document_versions":            {},
+	"dispatch_read_comment_body":                 {},
+	"dispatch_read_role_holder_sessions":         {},
+	"dispatch_list_issue_steps":                  {},
+	"dispatch_read_legion_admission_blocks":      {},
+	"dispatch_list_lens_kinds":                   {},
+	"dispatch_list_project_issues":               {},
+	"dispatch_read_forward_merge":                {},
+	"dispatch_read_source_map":                   {},
+	"dispatch_read_event_pages":                  {},
+	"dispatch_read_agent_states":                 {},
+	"dispatch_read_session_ask_counts":           {},
+	"dispatch_read_asks_waiting_count":           {},
+	"dispatch_read_project_asks_waiting_count":   {},
 	"dispatch_read_delivery_rank":                {},
 	"dispatch_list_architecture_sources":         {},
 	"dispatch_list_project_architecture_sources": {},
@@ -1320,8 +1360,7 @@ const (
 	// refused, and so is a person's token, whether it proves its own session, names its own or
 	// names the daemon's; a bearer that proves no session, acts for no person and names the
 	// daemon's in its body, such as the shared token, is taken for the daemon (daemonWrite,
-	// isIssueDaemon), except on the role-holder publication with Deps.LegionStatusScope on, which
-	// passes only a credential that holds legion-status.
+	// isIssueDaemon).
 	goingExcludedDaemon
 	// goingExcludedDaemonUngated is the kind of PUT /api/v1/issues/{key}/design-gates and PUT
 	// /api/v1/projects/{key}/gated-steps, the two publications R12 names beside the role-holder
@@ -1387,8 +1426,13 @@ func (exclusion goingExclusion) String() string {
 // option reaches (expandStatusOptions), each with its own landing and its own Undo.
 const goingExcludedStatusChange = "a status change with an option: the bar reaches its outcome through one update row for each issue it reaches"
 
-// goingExcludedRoutes is every route a person's credential may call that no tool calls, by
-// "<METHOD> <pattern>", each with its reason.
+// goingCommentBodyPutReason is why PUT /api/v2/comments/{id}/body needs no tool of its own
+// (routeRow.GoingExcluded): what dispatch_edit_comment meets of its need, and what it leaves out.
+const goingCommentBodyPutReason = "the same author-only body replacement through editCommentAs and correctionActor: carried block ids, and with etag the PUT's precondition, the body and block index read under the comment's lock and held to that ETag (409 PRECONDITION_FAILED with nothing written where another save or a block index moved it), the blocks' base revision taken from that read, and a body equal to the stored one writing nothing; the bar's edit carries etag on its in-process PATCH condition, never a header or member another build ignores, and keeps the PATCH's answer with the replaced body, which Undo writes back. Left out: the PUT's answer, the written body under its new ETag, which a later edit takes from another dispatch_read_comment_body"
+
+// goingExcludedRoutes is every route of a route file a person's credential may call that no tool
+// calls, by "<METHOD> <pattern>", each with its reason. An /api/v2 row states its own in its file
+// (routeRow.GoingExcluded).
 var goingExcludedRoutes = map[string]goingExclusion{
 	"GET /api/v1/credential-requests":                               {kind: goingExcludedCredential},
 	"POST /api/v1/credential-requests/{id}/approve":                 {kind: goingExcludedCredential},
@@ -1440,6 +1484,7 @@ var goingExcludedRoutes = map[string]goingExclusion{
 	"POST /api/v1/projects/{key}/results":                           {kind: goingExcludedNoPerson},
 	"POST /api/v1/issues/{key}/status-change":                       goingExcludedThrough(goingIssueUpdateTool, goingExcludedStatusChange),
 	"POST /api/v1/issues/{key}/status-writes":                       goingExcludedThrough(goingIssueUpdateTool, "the PATCH's status write marked with a UUID its caller reads back from the event: the bar writes the same status through its update row, whose landing records the write as the run's"),
+	"POST /api/v1/issues/{key}/_test/ask-repair":                    {kind: goingExcludedTestHook},
 	"POST /api/v1/live/_test/disconnect":                            {kind: goingExcludedTestHook},
 	"POST /api/v1/live/_test/rotate":                                {kind: goingExcludedTestHook},
 	"POST /api/v1/artifacts/_test/quiesce":                          {kind: goingExcludedTestHook},

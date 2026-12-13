@@ -85,6 +85,11 @@ type goingCondition struct {
 	// post must hold, or the edit is refused, 409 COMMENT_CHANGED or MESSAGE_CHANGED. While nil it
 	// is left out of the request's digest (goingSend.digest), as ExpectOpen is.
 	ExpectBody *string `json:",omitempty"`
+	// CommentBodyETag is a forward comment edit's: the ETag its body read answered. The edit
+	// checks the body and its block index under the comment's owner lock, as the body PUT does,
+	// or refuses it 409 PRECONDITION_FAILED. It is an in-process condition, not a PATCH field or
+	// a header a network PATCH reads. While nil it is left out of the request's digest.
+	CommentBodyETag *string `json:",omitempty"`
 	// ExpectProvenSessions is PUT's and DELETE /api/v1/projects/{key}/proven-sessions's: what the
 	// project's setting must be and the last event it was left at, or the write is refused, 409
 	// PROJECT_CHANGED. While nil it is left out of the request's digest (goingSend.digest), as

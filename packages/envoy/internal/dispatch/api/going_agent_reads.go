@@ -54,10 +54,10 @@ var goingGitHubReadable = regexp.MustCompile(`^(?:pulls/[0-9]+(?:/(?:reviews|fil
 
 // githubRead reads a repository through the server's GitHub App: the path must be one the bar
 // answers from (goingGitHubReadable), and the repository the default repository of a project
-// (projects.default_repo), under its new name where a rename pair renames it away, and one such
-// project one the run's person can read, as the route table answers the person's own read of the
-// project's architecture sources, a small read any credential of the project may make, which the
-// project scope check judges. Dispatch finds no project from a repository in any other way. The
+// (projects.default_repo), and one such project one the run's person can read, as the route table
+// answers the person's own read of the project's architecture sources, a small read any
+// credential of the project may make, which the project scope check judges. Dispatch finds no
+// project from a repository in any other way. The
 // read is GET of the path under the repository's API path, with an installation token of the App,
 // its body cut at agentwire.CallBodyLimit.
 func (a *AgentListener) githubRead(ctx context.Context, request agentwire.CallRequest, doer goingInProcess) (agentwire.CallAnswer, *agentwire.Error) {
@@ -69,7 +69,7 @@ func (a *AgentListener) githubRead(ctx context.Context, request agentwire.CallRe
 	if refusal != nil {
 		return agentwire.CallAnswer{}, refusal
 	}
-	repo := a.s.deps.Renames.Canonical(refs.ExternalRepo(owner, name))
+	repo := refs.ExternalRepo(owner, name)
 	rows, err := a.s.deps.Store.Pool.Query(ctx, `select key from projects where default_repo = $1 order by key`, repo)
 	if err != nil {
 		return agentwire.CallAnswer{}, goingAgentFailed(agentwire.CallCall, err)

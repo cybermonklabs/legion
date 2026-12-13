@@ -52,7 +52,9 @@ import { outage } from "./http-status";
  *  A browser sign-in holds them all. A personal token holds `p0` or `issue-create` only where its
  *  maker gave it, and may hold either alone: no mint gives either scope by default. A credential
  *  holding `approve` holds `person` too. Of the broker-issued tokens, only a Dispatch sign-in's
- *  holds `p0` or `issue-create`, where its person approved it (`DISPATCH_SIGN_IN_SCOPES`). The
+ *  holds `p0`, where its person approved it (`DISPATCH_SIGN_IN_SCOPES`). A Dispatch sign-in's holds
+ *  `issue-create` where its person approved it too, and so does a project controller's own token
+ *  whose account entry the broker's `BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS` marks. The
  *  consent page starts `p0` unticked. A confirmed box sign-in's token holds `approve` but creates and
  *  approves no credential. The approve-only token calls the approve list's routes and
  *  caller-introspection routes. The broker's proxy spends it and never gives it to the box.
@@ -82,9 +84,9 @@ export type DispatchSignInScope = (typeof DISPATCH_SIGN_IN_SCOPES)[number];
  *  Default mints omit both `p0` and `issue-create`, leaving `person` and `approve` for a browser.
  *  `read` is a mark on the token and not a scope a credential acts under, so no act records it.
  *  `GET /api/v1/whoami` also names `legion-status` for a Legion daemon's own
- *  broker token, which holds it alone (`WhoamiResponse`): it is that token's leave to write a
- *  Legion issue's status where Dispatch runs with `DISPATCH_LEGION_STATUS_SCOPE` on, so no act
- *  records it either, and no personal token can hold it. */
+ *  broker token, which holds it alone (`WhoamiResponse`): it proves that token for the daemon's
+ *  step records, its plans and its role-holder publications, so no act records it either, and
+ *  no personal token can hold it. */
 export const DISPATCH_TOKEN_SCOPES = ["person", "approve", "p0", "issue-create", "read"] as const;
 
 /**
@@ -415,16 +417,6 @@ export const KNOWN_SESSIONS_MAX = 100;
 export const REFERENCE_TARGETS_MAX = 256;
 
 /**
- * The most handoff ids one `GET /api/v1/issues/{key}/handoffs/bodies` names in `ids`; past it the
- * server answers `400 INVALID_QUERY`. It is the most entries the issue page's history asks for
- * in one request: the entries within one screen of the view on its first load, and the next ones
- * as the reader scrolls. Generated into Go as `contracts.HandoffBodiesMaxIDs`, which the route
- * enforces, and the page's loader reads it, so the server's refusal and the page's batches are
- * one number.
- */
-export const HANDOFF_BODIES_MAX_IDS = 20;
-
-/**
  * The request header that names one write's intent: the same on every retry of that write, and
  * different for every new press. Dispatch accepts it, optionally, on every `POST` and `PATCH`
  * route (`PUT` and `DELETE` are idempotent already): a repeat with the same key and the same
@@ -678,6 +670,13 @@ export const SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE = "embedder_unavailable";
 
 /** `SearchResponse.degraded` when the meaning statement timed out and keyword search found hits. */
 export const SEARCH_DEGRADED_MEANING_TIMEOUT = "meaning_timeout";
+
+/** `SearchResponse.degraded` when a search of the present ran while one or more of the search
+ *  indexes it reads was missing or still being built, as after a deploy that adds or changes
+ *  one: the search answered from the indexes that were built, so its keyword half may lack the
+ *  items of a kind whose own index was missing, the title list, the exact count or the ranking
+ *  across kinds. An answer already marked for its meaning half keeps that mark. */
+export const SEARCH_DEGRADED_INDEXES_BUILDING = "indexes_building";
 
 /** The operator forms `GET /api/v1/search` reads in the words a person wrote: a `"phrase"` in
  *  quotes, the `OR` between two words, and a `-word` the search leaves out. Each is generated

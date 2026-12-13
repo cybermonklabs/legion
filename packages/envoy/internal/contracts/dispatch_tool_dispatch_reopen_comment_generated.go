@@ -6,17 +6,14 @@ package contracts
 import "encoding/json"
 
 var tool_dispatch_reopen_comment = dispatchToolEntry{
-	next: &tool_dispatch_redeliver_comment,
+	next: &tool_dispatch_follow,
 	tool: DispatchTool{
 		Name:        "dispatch_reopen_comment",
-		Description: "Reopen a resolved comment thread, named by its root comment (a reply, or a comment under an ask, is refused), so it shows as open again. Undo resolves it again.",
+		Description: "Reopen a resolved comment thread, so it reads as open again, as this session's write. Any session or human may reopen any resolved thread on an open issue or project document; a thread of a closed issue is refused 409 ISSUE_CLOSED. Name the thread's first comment: a reply, or a comment in an ask's thread, is refused 400 INVALID_COMMENT. dispatch resolve-comment resolves the thread again. Undo resolves it again.",
 		Arguments: []ToolField{
-			{Name: "comment", Kind: ToolFieldString, Required: true, Description: "The comment's id, or a unique prefix of it of 8 characters or more."},
+			{Name: "comment", Kind: ToolFieldString, Required: true, Description: "Comment id (uuid), or a dispatch://KEY/comment/<id> or dispatch://PROJECT/artifact/<slug>/comment/<id> reference; a reference accepts an 8+ character id prefix that is unique on its owner."},
 		},
-		Example: json.RawMessage("{\"comment\":\"0190c7d2-1111-7222-8333-444444444444\"}"),
-		Routes: []ToolRoute{
-			{Method: "POST", Pattern: "/api/v1/comments/{id}/reopen", Path: map[string]string{"id": "comment"}},
-		},
-		Label: ToolLabel{Kind: "write", Verb: "reopen", Present: "Reopening the comment {comment}", Past: "Reopened the comment {comment}"},
+		Example: json.RawMessage("{\"comment\":\"01234567-0000-4000-8000-000000000001\"}"),
+		Label:   ToolLabel{Kind: "write", Verb: "reopen", Present: "Reopening the comment {comment}", Past: "Reopened the comment {comment}"},
 	},
 }

@@ -6,7 +6,7 @@ package contracts
 import "encoding/json"
 
 var tool_dispatch_accept_message_delivery = dispatchToolEntry{
-	next: &tool_dispatch_list_my_answers,
+	next: &tool_dispatch_read_session_ask_counts,
 	tool: DispatchTool{
 		Name:        "dispatch_accept_message_delivery",
 		Description: "Record that this session took one delivery attempt of a message as its person's own turn. Dispatch accepts only the latest attempt, never accepted and not failed, of a direct message to this session (on no issue and from no broadcast) that a person wrote themselves and sent as an aside or a steer, where that person asked for the attempt within the last minute; any other attempt is refused (409). Only the session the attempt reached may accept it. It is not undone.",

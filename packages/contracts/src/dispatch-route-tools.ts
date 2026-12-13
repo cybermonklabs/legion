@@ -4,6 +4,7 @@ import {
   ISSUE_TITLE_MAX,
   KNOWN_SESSIONS_MAX,
   MAX_BROADCAST_RECIPIENTS,
+  MAX_ISSUE_PAGE_LIMIT,
   REFERENCE_TARGETS_MAX,
 } from "./dispatch-api-constants";
 import {
@@ -11,6 +12,7 @@ import {
   DEFINE_SELECTION_MAX,
   DEFINE_SELECTIONS_MAX,
 } from "./dispatch-api-limits";
+import { MAX_REFERENCE_TARGET_BYTES } from "./dispatch-text-rules";
 import type { DispatchToolRoute, DispatchToolSpec } from "./dispatch-tools";
 import { goTrimSpace } from "./go-blank";
 import type { SchemaApi, SchemaNode } from "./tool-schema";
@@ -451,6 +453,342 @@ export const dispatchRouteToolSpecs = [
     routes: get("/api/v1/merge-window/repos/{owner}/{name}/tail", {
       params: { owner: "owner", name: "repo" },
     }),
+  },
+  {
+    name: "dispatch_read_merge_bot_groups",
+    label: {
+      kind: "read",
+      verb: "read",
+      present: "Reading the merge bot's groups for {repo} on {day}",
+      past: "Read the merge bot's groups for {repo} on {day}",
+    },
+    example: { repo: "acme/infra", day: "2026-12-07" },
+    description:
+      "Read the groups the merge bot recorded for a repository on a UTC day, oldest first, with their ordered members, delivery ranks, fixed maximum size and omitted pull requests. Private issue details are shown only where the caller may see the issue's project. This reads stored records and makes no GitHub request.",
+    arguments: (z) => ({
+      repo: z.string().describe("The repository, owner/name, such as acme/infra."),
+      day: z.string().describe("The UTC day to read, YYYY-MM-DD."),
+    }),
+    strict: true,
+    routes: get("/api/v2/merge-bot/groups", { query: ["repo", "day"] }),
+  },
+  {
+    name: "dispatch_read_openapi",
+    label: {
+      kind: "read",
+      verb: "read",
+      present: "Reading Dispatch's OpenAPI document",
+      past: "Read Dispatch's OpenAPI document",
+    },
+    example: {},
+    description:
+      "Read the OpenAPI 3.1 document of the server's mounted /api/v2 routes, including each route's arguments, response shape and refusals. This public read changes nothing.",
+    arguments: () => ({}),
+    strict: true,
+    routes: get("/api/v2/openapi"),
+  },
+  {
+    name: "dispatch_list_document_versions",
+    label: {
+      kind: "read",
+      verb: "list",
+      present: "Listing the versions of {document}",
+      past: "Listed the versions of {document}",
+      count: "version",
+    },
+    example: { document: "0190c7d2-1111-7222-8333-444444444444" },
+    description:
+      "Page an artifact's stored versions without their Markdown. File and picture versions include the version token a replacement upload uses. The answer is {items, total, limit, offset}.",
+    arguments: (z) => ({
+      document: z.string().describe(DOCUMENT_ID),
+      sort: z
+        .enum(["number", "-number"])
+        .describe("Version number ascending (the default) or descending.")
+        .optional(),
+      limit: z
+        .number({ int: true, min: 1, max: 200 })
+        .describe("Versions per page; 50 when omitted.")
+        .optional(),
+      offset: z.number({ int: true, min: 0 }).describe("Versions to skip.").optional(),
+    }),
+    narrows: { limit: "page", offset: "page" },
+    strict: true,
+    routes: get("/api/v2/artifacts/{id}/versions", {
+      params: { id: "document" },
+      query: ["sort", "limit", "offset"],
+    }),
+  },
+  {
+    name: "dispatch_read_comment_body",
+    label: {
+      kind: "read",
+      verb: "read",
+      present: "Reading the body of the comment {comment}",
+      past: "Read the body of the comment {comment}",
+    },
+    example: { comment: "0190c7d2-1111-7222-8333-444444444444" },
+    description:
+      "Read a comment's body and its block index in one snapshot: id, body, indexed and blocks with ids, UTF-16 offsets and text. " +
+      'The ETag of that snapshot follows the JSON on a line "ETag: <tag>": dispatch edit-comment --etag <tag> writes only while the comment still answers it. ' +
+      `Deleted comments answer an empty body. ${AS_DATA}`,
+    arguments: (z) => ({ comment: z.string().describe(COMMENT_ID) }),
+    strict: true,
+    routes: get("/api/v2/comments/{id}/body", { params: { id: "comment" } }),
+    printsETag: true,
+  },
+  {
+    name: "dispatch_read_role_holder_sessions",
+    label: {
+      kind: "read",
+      verb: "read",
+      present: "Reading every Legion role-holder session of {issue}",
+      past: "Read every Legion role-holder session of {issue}",
+    },
+    example: { issue: "DSP-1" },
+    description:
+      "Read every session the Legion daemon published as holding a role of an issue, including multiple sessions of one role. Each entry includes role, session, claim, works_step and recorded_at, ordered by role then session. Unlike the one-session-per-role fold, no holder is folded away.",
+    arguments: (z) => ({ issue: z.string().describe(ISSUE_KEY) }),
+    strict: true,
+    routes: get("/api/v2/issues/{key}/role-holder-session-set", { params: { key: "issue" } }),
+  },
+  {
+    name: "dispatch_list_issue_steps",
+    label: {
+      kind: "read",
+      verb: "list",
+      present: "Listing the workflow step runs of {issue}",
+      past: "Listed the workflow step runs of {issue}",
+      count: "run",
+    },
+    example: { issue: "DSP-1" },
+    description:
+      "Page the workflow step runs the Legion daemon recorded for an issue, task by task: the newest plan's tasks first, then other tasks with runs, each task's runs in execution order. Closed issues are readable too. The answer is {items, total, limit, offset}.",
+    arguments: (z) => ({
+      issue: z.string().describe(ISSUE_KEY),
+      limit: z
+        .number({ int: true, min: 1, max: 200 })
+        .describe("Runs per page; 50 when omitted.")
+        .optional(),
+      offset: z.number({ int: true, min: 0 }).describe("Runs to skip.").optional(),
+    }),
+    narrows: { limit: "page", offset: "page" },
+    strict: true,
+    routes: get("/api/v2/issues/{key}/steps", {
+      params: { key: "issue" },
+      query: ["limit", "offset"],
+    }),
+  },
+  {
+    name: "dispatch_read_legion_admission_blocks",
+    label: {
+      kind: "read",
+      verb: "read",
+      present: "Reading Legion's recorded admission blocks",
+      past: "Read Legion's recorded admission blocks",
+    },
+    example: {},
+    description: `Read every project with a Legion daemon setting, by project key, with its newest stored admission block and observation time, both null where none is stored. A project-scoped credential is refused 403 PROJECT_SCOPE. This reads Dispatch's records and calls no daemon. ${AS_DATA}`,
+    arguments: () => ({}),
+    strict: true,
+    routes: get("/api/v2/legion/admission-blocks"),
+  },
+  {
+    name: "dispatch_list_lens_kinds",
+    label: {
+      kind: "read",
+      verb: "list",
+      present: "Listing the kinds of reasoning lens",
+      past: "Listed the kinds of reasoning lens",
+      count: "kind",
+    },
+    example: {},
+    description: `Read the lens catalogue from the store: each kind's id, ref, words and sources. With no limit it reads the whole catalogue; limit and offset select a page. The answer is {items, total, limit, offset}. ${AS_DATA}`,
+    arguments: (z) => ({
+      limit: z
+        .number({ int: true, min: 1 })
+        .describe("Kinds per page; all kinds when omitted.")
+        .optional(),
+      offset: z.number({ int: true, min: 0 }).describe("Kinds to skip.").optional(),
+    }),
+    narrows: { limit: "page", offset: "page" },
+    strict: true,
+    routes: get("/api/v2/lens-kinds", { query: ["limit", "offset"] }),
+  },
+  {
+    name: "dispatch_list_project_issues",
+    label: {
+      kind: "read",
+      verb: "list",
+      present: "Listing the issues of {project}",
+      past: "Listed the issues of {project}",
+      count: "issue",
+    },
+    example: { project: "DSP" },
+    description: `Page one project's issues through its own collection, in lifecycle and board order, with their progress, open-ask counts and route state. A missing project is 404 PROJECT_NOT_FOUND. pinned needs the person scope. The answer is {items, total, limit, offset}. ${AS_DATA}`,
+    arguments: (z) => ({
+      project: z.string().describe(PROJECT_KEY),
+      status: z.array(z.string()).describe("Keep any of these lifecycle statuses.").optional(),
+      parent: z.string().describe("Keep the direct children of this issue key.").optional(),
+      label: z.array(z.string()).describe("Keep issues carrying every label named.").optional(),
+      priority: z
+        .array(z.enum(["0", "1", "2", "3", "none"]))
+        .describe("Keep any of these resolved priorities; none keeps no resolved priority.")
+        .optional(),
+      advances: z
+        .array(z.string())
+        .describe("Keep issues advancing any of these priorities.")
+        .optional(),
+      own: z
+        .boolean()
+        .describe(
+          "With advances, keep issues that name a matching priority themselves that no issue above them carries."
+        )
+        .optional(),
+      route_status: z
+        .enum(["live", "holder_unresponsive", "no_holder", "unknown"])
+        .describe("Keep open issues whose route has this state.")
+        .optional(),
+      open: z.boolean().describe("Keep open issues.").optional(),
+      moved: z
+        .boolean()
+        .describe("Include moved_at and moved_by for backlog and icebox issues.")
+        .optional(),
+      pinned: z
+        .boolean()
+        .describe("Keep issues the caller pinned; needs the person scope.")
+        .optional(),
+      updated_from: z.string().describe(`Include updates from this instant. ${RFC3339}`).optional(),
+      updated_to: z
+        .string()
+        .describe(`Exclude updates at or after this instant. ${RFC3339}`)
+        .optional(),
+      closed_from: z.string().describe(`Include closes from this instant. ${RFC3339}`).optional(),
+      closed_to: z
+        .string()
+        .describe(`Exclude closes at or after this instant. ${RFC3339}`)
+        .optional(),
+      limit: z
+        .number({ int: true, min: 1, max: MAX_ISSUE_PAGE_LIMIT })
+        .describe("Issues per page; 50 when omitted.")
+        .optional(),
+      offset: z.number({ int: true, min: 0 }).describe("Issues to skip.").optional(),
+    }),
+    narrows: {
+      status: "filter",
+      parent: "filter",
+      label: "filter",
+      priority: "filter",
+      advances: "filter",
+      route_status: "filter",
+      updated_from: "filter",
+      updated_to: "filter",
+      closed_from: "filter",
+      closed_to: "filter",
+      limit: "page",
+      offset: "page",
+    },
+    strict: true,
+    routes: get("/api/v2/projects/{key}/issues", {
+      params: { key: "project" },
+      query: [
+        "status",
+        "parent",
+        "label",
+        "priority",
+        "advances",
+        "own",
+        "route_status",
+        "open",
+        "moved",
+        "pinned",
+        "updated_from",
+        "updated_to",
+        "closed_from",
+        "closed_to",
+        "limit",
+        "offset",
+      ],
+    }),
+  },
+  {
+    name: "dispatch_read_forward_merge",
+    label: {
+      kind: "read",
+      verb: "read",
+      present: "Reading the forward-merge proof of {owner}/{repo}",
+      past: "Read the forward-merge proof of {owner}/{repo}",
+    },
+    example: {
+      owner: "acme",
+      repo: "infra",
+      base: "main",
+      from: "1111111111111111111111111111111111111111",
+      to: "2222222222222222222222222222222222222222",
+    },
+    description:
+      "Read whether the change from one commit to another consists only of forward merges against a base branch, including the complete conflicting-merge inventory. Dispatch resolves the base through its GitHub App and asks the conflict worker once. read=false with reason means the read failed, not a negative proof. This changes no approval or workflow state.",
+    arguments: (z) => ({
+      owner: z.string().describe(REPOSITORY_OWNER),
+      repo: z.string().describe(REPOSITORY_NAME),
+      base: z.string().describe("The base branch, resolved once for this read."),
+      from: z.string().describe("The approved starting commit, a full lowercase 40-hex SHA."),
+      to: z.string().describe("The new ending commit, a full lowercase 40-hex SHA."),
+    }),
+    strict: true,
+    routes: get("/api/v2/repositories/{owner}/{repo}/forward-merge", {
+      params: { owner: "owner", repo: "repo" },
+      query: ["base", "from", "to"],
+    }),
+  },
+  {
+    name: "dispatch_read_source_map",
+    label: {
+      kind: "read",
+      verb: "read",
+      present: "Reading the dashboard source map {chunk}",
+      past: "Read the dashboard source map {chunk}",
+    },
+    example: { chunk: "index-example.js.map" },
+    description:
+      "Read the stored JSON source map of a published dashboard chunk, including its repository-relative source paths but no source text. The chunk is its .js file name with .map added. A missing map is 404 SOURCE_MAP_NOT_FOUND and a busy reader is 503 SOURCE_MAPS_BUSY. This reads the published build record, not a local file.",
+    arguments: (z) => ({
+      chunk: z
+        .string()
+        .describe(
+          "The chunk's map file name, such as index-example.js.map; letters, digits, dots, underscores and hyphens, ending .js.map."
+        ),
+    }),
+    strict: true,
+    routes: get("/api/v2/source-maps/{file}", { params: { file: "chunk" } }),
+  },
+  {
+    name: "dispatch_read_event_pages",
+    label: {
+      kind: "read",
+      verb: "read",
+      present: "Reading the newest events of several issues",
+      past: "Read the newest events of several issues",
+    },
+    example: { issue: ["DSP-1"] },
+    description: `Read one page of events for each of several issues at once, in the order the issues are named: each page holds the issue's events newest first, each with only its seq, type, created_at and actor, as GET /api/v2/issues/{key}/events would answer them with sort=-seq. Name 1 to 50 distinct issue keys. issue_before continues one issue's page below a seq it already read, written <key>:<seq>, once per named issue at most. events_limit bounds each page, 200 when omitted. A page shorter than events_limit is that issue's last. An issue that does not exist gets an empty page with the error ISSUE_NOT_FOUND and leaves the other pages as they are. The answer is {pages, events_limit}, each page {issue_key, events, error}, and holds no payload. Too many, repeated or empty keys, or a cursor naming an issue the call does not name, is 400 INVALID_QUERY; a malformed cursor is 400 POSITION_INVALID. ${AS_DATA}`,
+    arguments: (z) => ({
+      issue: z
+        .array(z.string())
+        .describe(`The issues to read, 1 to 50 distinct keys. ${ISSUE_KEY}`),
+      issue_before: z
+        .array(z.string())
+        .describe(
+          "Continue a page: <key>:<seq> keeps that issue's events below seq. At most one per named issue."
+        )
+        .optional(),
+      events_limit: z
+        .number({ int: true, min: 1, max: 200 })
+        .describe("Events per issue's page; 200 when omitted.")
+        .optional(),
+    }),
+    narrows: { issue_before: "page", events_limit: "page" },
+    strict: true,
+    routes: get("/api/v2/events/pages", { query: ["issue", "issue_before", "events_limit"] }),
   },
   {
     name: "dispatch_read_delivery_rank",
@@ -1696,6 +2034,65 @@ export const dispatchRouteToolSpecs = [
     }),
   },
   {
+    name: "dispatch_read_session_ask_counts",
+    label: {
+      kind: "read",
+      verb: "read",
+      present: "Reading open-ask counts by agent session",
+      past: "Read open-ask counts by agent session",
+      count: "session",
+    },
+    example: {},
+    description:
+      "Read open-ask counts grouped by the session that wrote each ask, for the person you act for. " +
+      "The answer is {sessions}, ordered by session id. " +
+      "Each entry gives the session's id, how many of its asks wait on you, how many wait on that session's reply, and the distinct keys of its asks' issues in ascending order. " +
+      "The count of asks that wait on the session's reply includes asks whatever person they wait on and whatever the caller snoozed. " +
+      "Only sessions that wrote at least one ask the Inbox lists have an entry. " +
+      "The count of asks that wait on you uses dispatch read-asks-waiting-count's rule. " +
+      "An ask on a project document adds no issue key. Asks that people wrote add no entry. The answer contains no ask rows or text.",
+    arguments: () => ({}),
+    strict: true,
+    routes: get("/api/v1/me/asks/by-session"),
+  },
+  {
+    name: "dispatch_read_asks_waiting_count",
+    label: {
+      kind: "read",
+      verb: "read",
+      present: "Reading the number of asks waiting on you",
+      past: "Read the number of asks waiting on you",
+    },
+    example: {},
+    description:
+      "Read {count}, the number of open asks waiting on the person you act for. " +
+      "Count only asks the Inbox lists on open issues or project documents, with waiting_on human and no snooze after the server's current time. " +
+      "The responsible person is the ask's handoff recipient, otherwise its issue's assignee, otherwise its project's default assignee. " +
+      "That person must be the person you act for. The answer contains no ask rows. " +
+      "This count excludes credential requests awaiting a decision and unread threads, which the Inbox adds separately. " +
+      "A snooze that expires changes the count at the next read.",
+    arguments: () => ({}),
+    strict: true,
+    routes: get("/api/v1/me/asks/waiting-count"),
+  },
+  {
+    name: "dispatch_read_project_asks_waiting_count",
+    label: {
+      kind: "read",
+      verb: "read",
+      present: "Reading the number of {project}'s asks waiting on you",
+      past: "Read the number of {project}'s asks waiting on you",
+    },
+    example: { project: "DSP" },
+    description:
+      "Read {count}, the number of one project's open asks waiting on the person you act for. " +
+      "Use dispatch read-asks-waiting-count's rule, limited to asks on that project's open issues or project documents. " +
+      "The answer contains no ask rows. A missing project returns 404 PROJECT_NOT_FOUND.",
+    arguments: (z) => ({ project: z.string().describe(PROJECT_KEY) }),
+    strict: true,
+    routes: get("/api/v1/projects/{key}/asks/waiting-count", { params: { key: "project" } }),
+  },
+  {
     name: "dispatch_list_my_answers",
     label: {
       kind: "read",
@@ -2097,6 +2494,52 @@ export const dispatchRouteToolSpecs = [
     routes: get("/api/v1/agents/known", { query: ["id"] }),
   },
   {
+    name: "dispatch_read_agent_states",
+    label: {
+      kind: "read",
+      verb: "read",
+      present: "Reading the states of named agent sessions and role holders",
+      past: "Read the states of named agent sessions and role holders",
+      count: "session",
+    },
+    example: { id: ["session-0123456789abcdef"] },
+    description:
+      "Read the listener states of sessions named by id and sessions holding roles named by role, each session once, ordered by session_id. " +
+      "The stored listener list is at most five seconds old. " +
+      "Each item holds session_id, title, dir, machine_id, host, roles, capabilities, state (live or unresponsive), and last_seen. " +
+      "host defaults to machine_id when the listener names no host. " +
+      "last_seen is null for a live session and the listener's epoch milliseconds for an unresponsive session. " +
+      "A named id absent from that list has no item: its session is not running. " +
+      `Name 1 to ${KNOWN_SESSIONS_MAX} id and role values combined, including duplicates. ` +
+      "A request without id or role values returns 400 INVALID_QUERY. " +
+      `Requests above that combined bound or with empty values or values longer than ${MAX_REFERENCE_TARGET_BYTES} bytes also return 400 INVALID_QUERY. ` +
+      `limit defaults to ${KNOWN_SESSIONS_MAX}, so one page holds all matches. ` +
+      "The answer is {items, total, limit, offset}, where total counts matching sessions. " +
+      "Dispatch returns 503 ENVOY_UNAVAILABLE without a configured listener, 503 ENVOY_REFILLING with Retry-After during refill, and 503 until the listener answers.",
+    arguments: (z) => ({
+      id: z
+        .array(z.string({ min: 1 }), { max: KNOWN_SESSIONS_MAX })
+        .describe(
+          `Session ids to read, each sent as its own id parameter. id and role together name 1 to ${KNOWN_SESSIONS_MAX} values.`
+        )
+        .optional(),
+      role: z
+        .array(z.string({ min: 1 }), { max: KNOWN_SESSIONS_MAX })
+        .describe(
+          `Read the sessions holding these roles, each sent as its own role parameter. id and role together name 1 to ${KNOWN_SESSIONS_MAX} values.`
+        )
+        .optional(),
+      limit: z
+        .number({ int: true, min: 1, max: KNOWN_SESSIONS_MAX })
+        .describe(`Sessions per page. ${KNOWN_SESSIONS_MAX} when omitted.`)
+        .optional(),
+      offset: z.number({ int: true, min: 0 }).describe("Matching sessions to skip.").optional(),
+    }),
+    narrows: { id: "filter", role: "filter", limit: "page", offset: "page" },
+    strict: true,
+    routes: get("/api/v1/agents/states", { query: ["id", "role", "limit", "offset"] }),
+  },
+  {
     name: "dispatch_broadcast",
     label: {
       kind: "write",
@@ -2260,21 +2703,6 @@ export const dispatchRouteToolSpecs = [
     routes: get("/api/v1/comments/{id}/blocks", { params: { id: "comment" } }),
   },
   {
-    name: "dispatch_reopen_comment",
-    label: {
-      kind: "write",
-      verb: "reopen",
-      present: "Reopening the comment {comment}",
-      past: "Reopened the comment {comment}",
-    },
-    example: { comment: "0190c7d2-1111-7222-8333-444444444444" },
-    description:
-      "Reopen a resolved comment thread, named by its root comment (a reply, or a comment under an ask, is refused), so it shows as open again. Undo resolves it again.",
-    arguments: (z) => ({ comment: z.string().describe(COMMENT_ID) }),
-    strict: true,
-    routes: send("POST", "/api/v1/comments/{id}/reopen", { params: { id: "comment" }, body: [] }),
-  },
-  {
     name: "dispatch_redeliver_comment",
     label: {
       kind: "write",
@@ -2353,36 +2781,6 @@ export const dispatchRouteToolSpecs = [
       params: { id: "comment" },
       body: ["attempt", "body", "error", "reply_to_block", "target"],
     }),
-  },
-  {
-    name: "dispatch_accept_suggestion",
-    label: {
-      kind: "write",
-      verb: "accept",
-      present: "Accepting the suggestion {comment}",
-      past: "Accepted the suggestion {comment}",
-    },
-    example: { comment: "0190c7d2-1111-7222-8333-444444444444" },
-    description:
-      "Accept a suggestion: its change is written into the document as its next version and the suggestion is resolved. Undo does not take the change back out.",
-    arguments: (z) => ({ comment: z.string().describe("The suggestion's comment id.") }),
-    strict: true,
-    routes: send("POST", "/api/v1/comments/{id}/accept", { params: { id: "comment" }, body: [] }),
-  },
-  {
-    name: "dispatch_reject_suggestion",
-    label: {
-      kind: "write",
-      verb: "reject",
-      present: "Rejecting the suggestion {comment}",
-      past: "Rejected the suggestion {comment}",
-    },
-    example: { comment: "0190c7d2-1111-7222-8333-444444444444" },
-    description:
-      "Reject a suggestion: the document stays as it is and the suggestion is resolved. Its writer is told at once, so it is not undone.",
-    arguments: (z) => ({ comment: z.string().describe("The suggestion's comment id.") }),
-    strict: true,
-    routes: send("POST", "/api/v1/comments/{id}/reject", { params: { id: "comment" }, body: [] }),
   },
   {
     name: "dispatch_list_document_events",
@@ -2557,10 +2955,44 @@ export const dispatchRouteToolSpecs = [
     },
     example: { document: "0190c7d2-1111-7222-8333-444444444444" },
     description:
-      "Remove a document of an issue that is still untouched: made by typing a title and never written in, with nothing in Dispatch pointing at it. Dispatch refuses any other document (409 ARTIFACT_NOT_UNTOUCHED) and a project's document (400 ARTIFACT_PROJECT_DOCUMENT). Use it only when a person asks to delete that document. Undo does not bring it back.",
+      "Soft-delete a document of an issue or project, on an open or closed issue, written in or not. " +
+      "Dispatch preserves its contents and history, including every version, comment, ask, review, check result and link. " +
+      "The delete withdraws its open block asks and approval requests, and leaves answered asks answered. " +
+      "A deleted document is absent from ordinary lists and search. " +
+      "Most reads and writes return 410 ARTIFACT_DELETED, naming who deleted it and when. " +
+      "Its events, comments, asks, reviews, check results and references remain readable. A second delete changes nothing. " +
+      "Dispatch refuses primary and role documents with 409 ARTIFACT_NOT_DELETABLE, and files, pictures and agent conversation files with 400 ARTIFACT_KIND_MISMATCH. " +
+      "Use it only when a person asks to delete that document. The bar's Undo does not restore it. " +
+      "Restore it explicitly with dispatch restore-document.",
     arguments: (z) => ({ document: z.string().describe(DOCUMENT_ID) }),
     strict: true,
     routes: send("DELETE", "/api/v1/artifacts/{id}", { params: { id: "document" }, body: [] }),
+  },
+  {
+    name: "dispatch_restore_document",
+    label: {
+      kind: "write",
+      verb: "restore",
+      present: "Restoring the document {document}",
+      past: "Restored the document {document}",
+    },
+    example: { document: "0190c7d2-1111-7222-8333-444444444444" },
+    description:
+      "Restore a soft-deleted document of an issue or project, on an open or closed issue. " +
+      "The document reads again with all its contents, versions, comments, asks, reviews, check results and links. " +
+      "Asks withdrawn by the delete open again on an open issue or a project document. " +
+      "On a closed issue, they remain withdrawn until the issue reopens. " +
+      "Dispatch runs the settlement owed at deletion, restoring edits typed before deletion that no settlement saved. " +
+      "The answer is the document, and Dispatch records artifact.restored in the issue's history or the project document's events. " +
+      "Restoring a live document returns it without changes or a new event. " +
+      "Files, pictures and agent conversation files return 400 ARTIFACT_KIND_MISMATCH. " +
+      "This is the explicit action that reverses dispatch remove-document.",
+    arguments: (z) => ({ document: z.string().describe(DOCUMENT_ID) }),
+    strict: true,
+    routes: send("POST", "/api/v1/artifacts/{id}/restores", {
+      params: { id: "document" },
+      body: [],
+    }),
   },
   {
     name: "dispatch_rebuild_document",
