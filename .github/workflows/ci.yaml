@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       browser-container-probe:
-        description: Observe the existing non-root browser job container without tests or restrictions.
+        description: Run the admitted scratch tiny browser controller without native preparation or tests.
         type: boolean
         default: false
       migration-base:

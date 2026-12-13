@@ -1392,7 +1392,11 @@ exports_files(
 )
 
 exports_files(
-    ["browser_container_probe.py"],
+    [
+        "browser-controller-tiny.sh",
+        "browser_container_probe.py",
+        "browser_controller_tiny.py",
+    ],
     visibility = ["//.github/ci/jobs:__pkg__"],
 )
 
@@ -1406,6 +1410,21 @@ harness_test(
     data = [
         "browser_container_probe.py",
         "browser_container_probe_test.py",
+        "//:.github/workflows/dispatch-browser.yaml",
+    ],
+)
+
+harness_test(
+    name = "browser_controller_tiny_test",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "browser_controller_tiny_test",
+    ],
+    data = [
+        "browser_container_probe.py",
+        "browser_controller_tiny.py",
+        "browser_controller_tiny_test.py",
         "//:.github/workflows/dispatch-browser.yaml",
     ],
 )
