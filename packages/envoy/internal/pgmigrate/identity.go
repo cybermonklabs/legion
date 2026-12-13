@@ -694,11 +694,6 @@ func SkipSuperseded(ctx context.Context, q versionTable, table string, migration
 	if !superseded {
 		return Skip{}, false, nil
 	}
-	recorded := migration.RecordedIdentity()
-	if _, err := q.Exec(ctx, "insert into "+pgx.Identifier{table}.Sanitize()+" (version, name, checksum, "+SupersededByColumn+") values ($1::bigint, $2, $3, $4::bigint)",
-		pgx.QueryExecModeExec, migration.Version, recorded.Name, recorded.Checksum, by.Version); err != nil {
-		return Skip{}, false, fmt.Errorf("record migration %s as skipped, since %s supersedes it: %w", migration.Name, by.Name, err)
-	}
 	return Skip{Migration: migration, By: by}, true, nil
 }
 
