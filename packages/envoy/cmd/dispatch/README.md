@@ -2633,6 +2633,12 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Decision reads, task counts, source ranges, spec extraction and version comparisons use the stamp fetched beside the same version's Markdown.
   Live coverage, results, footnotes and display trees use the grammar returned by the same render or cached read.
   Fresh request input keeps the creation gate.
+  A display read of a first line, an excerpt or a search window keeps a formula only where the cut holds its complete block.
+  An unclosed dollar block is read in the ordinary Markdown grammar, and an unclosed `math` fence is read as code, so the cut draws no empty or partial formula.
+  The parser's closing-fence verdict decides this without changing the stored text; complete formulas elsewhere in the cut keep their source and math nodes.
+  A search window cannot pair the closer of one formula with the opener of another: its formula ranges must match whole formulas in the source, or the window widens to the containing blocks.
+  The search headline still reads at most 4,000 characters, but a math-grammar hit keeps its whole source for those boundary checks.
+  A base-grammar hit, or text holding neither dollars nor a possible math-language fence, keeps the bounded source.
 
 - **Stored documents: the document socket, and ygo's encoding.**
   A page's document socket is writable by the whole fleet's numbers (`internal/dispatch/docs/socket_admission.go`, `authorize`):

@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
+import { READING_MATH_TEXT } from "../../__tests__/reading-math";
 import { api } from "../../api/client";
 import type {
   Artifact,
@@ -882,3 +883,53 @@ test("an issue with no Verification document shows the command that makes one", 
   // Nothing is read for an issue that has no such document.
   expect(getIssueResults).not.toHaveBeenCalled();
 });
+
+for (const [row, testId, field] of [
+  ["check-text", "verification-check", "text"],
+  ["check-negative-control", "verification-check-negative-control", "negative_control"],
+  ["check-result-observed", "verification-result-observed", "observed"],
+  ["check-result-negative-control", "verification-result-negative-control", "negative_control"],
+  ["check-retraction-reason", "verification-result-retraction", "reason"],
+] as const) {
+  test(`${row}: the field keeps all three math forms as written characters`, async () => {
+    const recorded = result(
+      row === "check-retraction-reason"
+        ? {
+            retracted: {
+              actor: { id: "alice", kind: "user" },
+              created_at: "2026-10-21T10:00:00Z",
+              reason: READING_MATH_TEXT,
+            },
+          }
+        : row.startsWith("check-result-")
+          ? { [field]: READING_MATH_TEXT }
+          : {}
+    );
+    const drawn = check(
+      "c-math",
+      [recorded],
+      row === "check-text" || row === "check-negative-control"
+        ? { [field]: READING_MATH_TEXT }
+        : {}
+    );
+    const { getIssueResults, view } = renderTab(verification, [drawn]);
+    restore = () => {
+      view.unmount();
+      getIssueResults.mockRestore();
+    };
+    const host = await screen.findByTestId(testId);
+    const text =
+      row === "check-text" ? host.querySelector(":scope > div > span.min-w-0") : host;
+    if (row === "check-retraction-reason") {
+      expect(
+        [...host.childNodes]
+          .filter((node) => node.nodeType === Node.TEXT_NODE)
+          .map((node) => node.textContent)
+          .join("")
+      ).toBe(`Retracted: ${READING_MATH_TEXT} `);
+    } else {
+      expect(text?.textContent).toBe(READING_MATH_TEXT);
+    }
+    expect(host.querySelector("[data-math]")).toBeNull();
+  });
+}

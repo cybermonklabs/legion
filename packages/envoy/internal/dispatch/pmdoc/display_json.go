@@ -209,7 +209,7 @@ func DisplaySnippetJSON(markdown, start, stop string, mode DisplayMode, grammar 
 	if markdown == "" {
 		return nil
 	}
-	tree := grammar.ReadForDisplay(markdown, mode)
+	tree := grammar.Cut().ReadForDisplay(markdown, mode)
 	highlightSnippet(tree, start, stop, false)
 	encoded, err := json.Marshal(tree.toDisplayJSON())
 	if err != nil {

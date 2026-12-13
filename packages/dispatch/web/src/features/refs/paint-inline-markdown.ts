@@ -13,7 +13,8 @@ function unmarkedText(node: ProseMirrorNode): string | undefined {
 }
 
 /** Both compact readers keep every block's marks. Code remains literal, never linkifiable.
- * A display formula draws inline, in the run of words around it.
+ * A display formula is drawn in display mode and laid in the run of words around it
+ * (`inlineDisplayFormula`).
  * Coalesce plain runs so a long list does not create thousands of nodes for a short preview. */
 export const paintInlineMarkdown: PaintMarkdown = (element, parsed, serializer) => {
   element.replaceChildren();

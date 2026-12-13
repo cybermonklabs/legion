@@ -154,6 +154,23 @@ export const DISPATCH_READING_FORMS = [
 
 export type DispatchReadingForm = (typeof DISPATCH_READING_FORMS)[number];
 
+/**
+ * The three math forms a stored text can hold, each of which a rendered surface draws as a KaTeX
+ * formula on a Dispatch that creates math, and the reading list's walk checks beside the forms
+ * above: an inline formula between dollars, a display formula between `$$` lines, and a fenced
+ * `math` block. The two block forms take lines of their own, so a surface whose text the server
+ * cuts to one line - a thread's subject, a person page's line - shows neither, and says so in
+ * `cannotCarry`. Every other surface carries all three: a snippet, an excerpt or a head cut
+ * longer than a line holds whole block forms, and a CSS clamp of the drawn lines cuts no text.
+ */
+export const DISPATCH_READING_MATH_FORMS = [
+  "inline-formula",
+  "display-formula",
+  "math-fence",
+] as const;
+
+export type DispatchReadingMathForm = (typeof DISPATCH_READING_MATH_FORMS)[number];
+
 export interface DispatchReadingSurfaceRow {
   readonly surface: DispatchReadingSurface;
   /** The source files that draw it, from the repository root. A rendered surface is found in
@@ -175,9 +192,10 @@ export interface DispatchReadingSurfaceRow {
   /** Why the surface is excluded: why it does not render through the one renderer, or why its
    *  text is no record. Only a row with `record` or `rendered` false carries one. */
   readonly reason?: string;
-  /** The forms of `DISPATCH_READING_FORMS` this surface cannot carry, and why. A rendered
-   *  surface whose text is no record names the question id here, and so does one whose record
-   *  belongs to no document. The row's browser driver reads this, so the text it stores holds
+  /** The forms of `DISPATCH_READING_FORMS` and `DISPATCH_READING_MATH_FORMS` this surface cannot
+   *  carry, and why. A rendered surface whose text is no record names the question id here, and
+   *  so does one whose record belongs to no document; one that shows one line of its record names
+   *  the two block math forms. The row's browser driver reads this, so the text it stores holds
    *  every other form and the surface is held to each of them (`e2e/reading-rows.ts`). */
   readonly cannotCarry?: DispatchReadingUncarried;
   /** The test that proves a row the walk does not drive reads its text as the row says: a row
@@ -212,13 +230,20 @@ export interface DispatchReadingArm {
 }
 
 export interface DispatchReadingUncarried {
-  readonly forms: readonly DispatchReadingForm[];
+  readonly forms: readonly (DispatchReadingForm | DispatchReadingMathForm)[];
   readonly why: string;
 }
 
 const NO_QUESTION_ID: DispatchReadingUncarried = {
   forms: ["question-id"],
   why: "The text is no record, so the renderer is given no `source` for it and a `#id` in it names nothing.",
+};
+
+/** What a surface that shows its record's first line, as the server cuts it, cannot carry: the
+ *  two block math forms, whose lines no first line holds. */
+const FIRST_LINE_CUT: DispatchReadingUncarried = {
+  forms: ["display-formula", "math-fence"],
+  why: "The surface shows the record's first line as the server cuts it (`refs.FirstLine`, `refs.FirstLineWithin`, `refs/heads.go`): one line, which holds no display formula or fenced math block. The text's inline formula is on that line, and the two block forms are held on every surface that shows more than one line of a record.",
 };
 
 /** What a message sent to one session on no issue cannot carry: it is a record, but of no
@@ -851,6 +876,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     surface: "inbox-thread-turn",
   },
   {
+    cannotCarry: FIRST_LINE_CUT,
     files: ["packages/dispatch/web/src/features/inbox/ThreadPane.tsx"],
     reach: "/replies, a thread's subject line",
     record: true,
@@ -860,6 +886,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
   // A thread row's title. The row's checkbox and its Dismiss name the row by the same subject,
   // in an `aria-label` that holds no markup, so they draw its plain-text projection.
   {
+    cannotCarry: FIRST_LINE_CUT,
     files: [
       "packages/dispatch/web/src/features/inbox/ThreadTitle.tsx",
       "packages/dispatch/web/src/features/inbox/Inbox.tsx",
@@ -1213,6 +1240,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
   // A person's page: each node they wrote or that reached them, by the first line of its text,
   // which the person nodes read cuts and sends with its tree (`title_tree`).
   {
+    cannotCarry: FIRST_LINE_CUT,
     files: ["packages/dispatch/web/src/features/people/PersonPage.tsx"],
     proof: [
       {

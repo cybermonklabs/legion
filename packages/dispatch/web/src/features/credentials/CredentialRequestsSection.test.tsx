@@ -7,6 +7,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { READING_MATH_LINE } from "../../__tests__/reading-math";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError, REQUEST_DEADLINE_MS } from "../../api/client";
@@ -619,5 +620,26 @@ test("reads the agents list once for the whole list, not once per pending row", 
   } finally {
     jest.useRealTimers();
     listAgents.mockRestore();
+  }
+});
+
+test("credential-request-reason: a pending sign-in keeps inline math as characters", () => {
+  const view = renderSection({
+    requests: [
+      pendingSecretRow({
+        dispatch_scopes: ["person"],
+        identifiers: ["workstation.example.com"],
+        kind: "launcher_credential",
+        reason: READING_MATH_LINE,
+      }),
+    ],
+    status: "listed",
+  });
+  try {
+    const shown = screen.getByText(READING_MATH_LINE);
+    expect(shown.textContent).toBe(READING_MATH_LINE);
+    expect(view.container.querySelector("[data-math]")).toBeNull();
+  } finally {
+    view.unmount();
   }
 });

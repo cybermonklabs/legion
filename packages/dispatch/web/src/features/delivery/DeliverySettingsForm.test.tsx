@@ -9,6 +9,7 @@ import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { seedDeliveryReads } from "../../__tests__/live-socket-harness";
+import { READING_MATH_TEXT } from "../../__tests__/reading-math";
 import { boxTakes, serverTakes } from "../../__tests__/repository-rows";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -1063,3 +1064,24 @@ test("a save of another tab's that the read brings fills the fields the reader d
     putDeliverySettings.mockRestore();
   }
 });
+
+for (const [row, label] of [
+  ["delivery-production-jobs", "Production jobs"],
+  ["delivery-population-authors", "Population authors"],
+  ["delivery-excluded-repos", "Excluded repositories"],
+] as const) {
+  test(`${row}: the list field keeps all three formula forms as characters`, async () => {
+    const text = READING_MATH_TEXT;
+    const getSettings = spyOn(api, "getDeliverySettings").mockResolvedValue(record);
+    try {
+      renderForm();
+      await screen.findByDisplayValue("acme/widgets");
+      await replace(userEvent.setup(), label, text);
+      expect(field(label).value).toBe(text);
+      expect(field(label).closest("form")?.querySelector("[data-math]")).toBeNull();
+    } finally {
+      cleanup();
+      getSettings.mockRestore();
+    }
+  });
+}

@@ -376,7 +376,7 @@ func newReplyBlockRead(block *model.ReplyBlock, reader *displayTreeReader) *repl
 	if itemBodyBlock(owner) {
 		excerpt = pmdoc.PieceMarkdown(excerpt)
 	}
-	reader.textIn(texttrees.ModeOfKind(string(owner)), &read.TextTree, excerpt)
+	reader.textInGrammar(texttrees.ModeOfKind(string(owner)), &read.TextTree, excerpt, pmdoc.DisplayGrammarNow().Cut())
 	return read
 }
 

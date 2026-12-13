@@ -15,6 +15,12 @@ import { MemoryRouter } from "react-router-dom";
 
 import { countEngineParses, displayTree } from "../../../__tests__/display-trees";
 import { installIntersectionObserver } from "../../../__tests__/intersection-observer";
+import {
+  READING_MATH_LINE,
+  READING_MATH_TEXT,
+  READING_MATH_TEXT_TREE,
+  READING_MATH_TREE,
+} from "../../../__tests__/reading-math";
 import { api } from "../../../api/client";
 import { issueCoverageQuery, issueResultsQuery } from "../../../api/queries";
 import type { Actor, CheckBlock, IssueCheckResults, IssueCoverage } from "../../../api/types";
@@ -2498,6 +2504,47 @@ test("a check under two statements names the other by its words with no mark of 
   } finally {
     summary.mockRestore();
     view.unmount();
+  }
+});
+
+// An "Also under" name is the other statement's first block, which holds the inline formula;
+// the display formula and the fence are blocks after it, so the name holds neither.
+test("node-row-chip: Also under names the other statement by its first block's inline source", () => {
+  const served = passing("c-one");
+  for (const [tree, expected] of [
+    [READING_MATH_TREE, "Compare x^2 first."],
+    [READING_MATH_TEXT_TREE, READING_MATH_LINE],
+  ] as const) {
+    const first = statementNode("r1", "The page draws it.");
+    const plain = { ...first, tree: displayTree(first.text) };
+    const other = { ...statementNode("r2", READING_MATH_TEXT), tree };
+    const reads = blockReads(issueDetails(), [plain, other]);
+    const { chipOf } = treeContext(reads);
+    const view = drawBody(
+      [
+        {
+          ...plain,
+          children: [
+            {
+              ...checkNode(served),
+              alsoUnder: [chipOf(other.reference ?? "")],
+            },
+          ],
+        },
+        { ...other, children: [checkNode(served)] },
+      ],
+      [served],
+      { published: publishedStatements([plain, other], reads) }
+    );
+    try {
+      const trail = view.container.querySelector(
+        `[data-verification-card][data-node-id="${plain.id}"] [data-verification-check] [data-node-trail]`
+      );
+      expect(trail?.textContent).toBe(`${CONTROL_LABELS.also_under} ${expected}`);
+      expect(trail?.querySelector("[data-math]")).toBeNull();
+    } finally {
+      view.unmount();
+    }
   }
 });
 

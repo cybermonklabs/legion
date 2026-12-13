@@ -18,6 +18,7 @@ import { nodeRow, openIssue, READER, rowWords } from "./issue-page-g";
 import { daemonOf, historyItem, historyPanel } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import {
+  expectReadsMath,
   expectReadsReferences,
   formReadings,
   READING_LEAD,
@@ -249,9 +250,7 @@ test("issue-decision: a decision's paragraph draws every form of a stored refere
   const card = page.getByRole("region", { name: "Your decisions" }).locator("[data-decision]");
   await expect(card.getByRole("heading", { name: DECISION })).toBeVisible();
 
-  // The card draws its heading through the renderer as well, as one line; its paragraphs are
-  // its one block body, which is where the stored text is.
-  await expectReadsReferences(card.locator(`div${RENDERED_BODY}`), world, "link");
+  await expectReadsReferences(card, world, "link");
 });
 
 // SLOW(>=2s): seeds the reading world and the reader's comment, then one cold load of the new
@@ -322,6 +321,7 @@ async function expectRowReadsForms(scope: Locator, world: ReadingWorld): Promise
     }
   }
   await expect(scope).not.toContainText("dispatch://");
+  await expectReadsMath(scope, world);
 }
 
 // SLOW(>=2s): seeds the reading world and a Legion daemon's message, then loads the new issue

@@ -1171,3 +1171,77 @@ func TestFindQuoteReadsNoTablePaddingInAQuote(t *testing.T) {
 		}
 	}
 }
+
+func TestAnchorQuote(t *testing.T) {
+	firstLine, _, _ := strings.Cut(fixtureNamed(t, "math-reading-walk").Markdown, "\n")
+	for _, row := range []struct {
+		name       string
+		nativeMath bool
+		want       string
+	}{
+		{"anchor-quote: a native formula contributes its source without dollars", true, "Compare x^2 first."},
+		{"anchor-quote: a literal text node keeps the dollars in its quote", false, firstLine},
+	} {
+		for _, build := range mathBuilds {
+			t.Run(row.name+" on the "+build.name, func(t *testing.T) {
+				doc := crdt.New()
+				fragment := doc.GetXmlFragment("prosemirror")
+				onMathBuild(row.nativeMath, func() {
+					tree, err := ParseForWrite(firstLine+"\n", nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if holdsMath(tree) != row.nativeMath {
+						t.Fatalf("stored math = %t, want %t", holdsMath(tree), row.nativeMath)
+					}
+					doc.Transact(func(txn *crdt.Transaction) {
+						err = Update(txn, fragment, tree)
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+				})
+				onMathBuild(build.creating, func() {
+					span := Range{From: 1, To: 21}
+					var err error
+					doc.Transact(func(txn *crdt.Transaction) {
+						err = MarkRange(txn, fragment, span, Mark{
+							Type: "proofComment",
+							Attrs: MarkAttrs{Core: RecordMarkAttrs{
+								ID: Some("math-quote"), By: Some("user:alice"),
+							}},
+						})
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					marked, err := Read(fragment)
+					if err != nil {
+						t.Fatal(err)
+					}
+					got, quote, found := FindMark(marked, "proofComment", "math-quote")
+					if !found || got != span || quote != row.want {
+						t.Fatalf("FindMark = %v %q %t, want %v %q true", got, quote, found, span, row.want)
+					}
+					quotes := []string{row.want}
+					if row.nativeMath {
+						quotes = append(quotes, "Compare  x^2  first.")
+					}
+					for _, selected := range quotes {
+						resolved, err := FindQuote(marked, selected, nil, nil)
+						if err != nil || resolved != span {
+							t.Fatalf("FindQuote(%q) = %v, %v; want %v, nil", selected, resolved, err, span)
+						}
+						resolved, err = NewQuoteFinder(marked).FindPlain(selected, nil)
+						if err != nil || resolved != span {
+							t.Fatalf("FindPlain(%q) = %v, %v; want %v, nil", selected, resolved, err, span)
+						}
+					}
+					if _, _, found := FindMark(marked, "proofComment", "absent"); found {
+						t.Fatal("an absent mark has a quote")
+					}
+				})
+			})
+		}
+	}
+}

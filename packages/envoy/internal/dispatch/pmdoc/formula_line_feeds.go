@@ -148,6 +148,9 @@ func (reader markdownReader) formulaBodies(markdown, normalized string, readFron
 		for child := parent.FirstChild(); child != nil; child = child.NextSibling() {
 			switch block := child.(type) {
 			case *mathBlock:
+				if reader.cut && !block.closed {
+					continue
+				}
 				lines := block.Lines()
 				for index := range lines.Len() {
 					line := lines.At(index)
@@ -155,6 +158,9 @@ func (reader markdownReader) formulaBodies(markdown, normalized string, readFron
 				}
 			case *ast.FencedCodeBlock:
 				if formula, _ := block.Attribute(mathFenceAttr); formula != true {
+					continue
+				}
+				if _, closed := block.Attribute(fenceClosedAttr); reader.cut && !closed {
 					continue
 				}
 				fencedCodeTextPieces(block, source, &pieces)
@@ -184,7 +190,7 @@ func (reader markdownReader) formulaBodies(markdown, normalized string, readFron
 // answer's - is stored so, so its display read gives each formula the source it was sent with. A
 // read that panics is ErrPanic, which the write refuses as it refuses any other.
 func (g DisplayGrammar) LineFeeds(text string) (string, error) {
-	return displayReader.withMath(g.math, g.keepMathCode).lineFeeds(text, true, dropLeadingMark)
+	return g.reader().lineFeeds(text, true, dropLeadingMark)
 }
 
 // LoneCRLineFeeds is text as g's display read reads its lone carriage returns: LoneCRLineFeeds of
@@ -200,7 +206,7 @@ func (g DisplayGrammar) LoneCRLineFeeds(text string) (string, error) {
 		return text, nil
 	}
 	written := []byte(text)
-	wrote, err := displayReader.withMath(g.math, g.keepMathCode).loneCRsAsLineFeeds(text, written, true, dropLeadingMark)
+	wrote, err := g.reader().loneCRsAsLineFeeds(text, written, true, dropLeadingMark)
 	if err != nil {
 		return "", err
 	}

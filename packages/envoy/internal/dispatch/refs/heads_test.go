@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -231,6 +232,158 @@ func TestEveryHeadCutOfDispatchTextIsListed(t *testing.T) {
 	for site := range exempt {
 		if !found[site] {
 			t.Errorf("%s is listed but makes no plain cut any more: take it off the list", site)
+		}
+	}
+}
+
+func TestMathReadingHeadsKeepOnlyWholeBlockFormulas(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	defer pmdoc.CreateStagedForTest()()
+	raw, err := os.ReadFile("../pmdoc/testdata/corpus/math-reading-walk.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	whole := string(raw)
+	blocks := strings.Split(strings.TrimSuffix(whole, "\n"), "\n\n")
+	if len(blocks) != 4 {
+		t.Fatalf("math reading corpus has %d blocks, want four", len(blocks))
+	}
+	line := blocks[0]
+	inlineSource := line[strings.IndexByte(line, '$')+1 : strings.LastIndexByte(line, '$')]
+	for _, head := range []struct {
+		row   string
+		bound int
+		line  bool
+		cut   func(string) string
+	}{
+		{"inbox-thread-title", firstLineRunes, true, func(body string) string { line, _ := FirstLine(body, text.Origins{}); return line }},
+		{"my-reply-subject", firstLineRunes, true, func(body string) string { line, _ := FirstLine(body, text.Origins{}); return line }},
+		{"person-node-title", 240, true, func(body string) string { line, _ := FirstLineWithin(body, text.Origins{}, 240); return line }},
+		{"item-match-first-line", firstLineRunes, true, func(body string) string { return firstLineOfPiece(body, text.Origins{}) }},
+		{"referenced-by-excerpt", excerptRunes, false, func(body string) string { return itemExcerpt(body, text.Origins{}) }},
+		{"referenced-by-excerpt", BlockExcerptRunes, false, func(body string) string { return BlockExcerpt(body, text.Origins{}) }},
+		{"referenced-by-excerpt", BlockExcerptRunes, false, func(body string) string { return findingExcerpt(body, text.Origins{}) }},
+	} {
+		for _, form := range []struct{ name, markdown, typ string }{
+			{"display", blocks[1], "paragraph"},
+			{"equation", blocks[2], "paragraph"},
+			{"fence", blocks[3], "code_block"},
+		} {
+			lines := strings.Split(form.markdown, "\n")
+			source := lines[1]
+			for _, complete := range []bool{false, true} {
+				if head.line && complete {
+					continue
+				}
+				body := form.markdown
+				if !head.line {
+					keep := len(lines[0]) + 1 + len(source)/2
+					body = strings.Repeat("z", head.bound-keep-2) + "\n\n" + form.markdown
+				}
+				if complete {
+					body = form.markdown + "\n\n" + strings.Repeat("z", head.bound)
+				}
+				t.Run(fmt.Sprintf("%s: %d-rune %s cut keeps whole=%t", head.row, head.bound, form.name, complete), func(t *testing.T) {
+					cut := head.cut(body)
+					base := pmdoc.DisplayRenderingGrammar(false).ReadForDisplay(cut, pmdoc.DisplayBody)
+					created := pmdoc.DisplayGrammarNow().Cut().ReadForDisplay(cut, pmdoc.DisplayBody)
+					var formulas []string
+					pmdoc.Walk(created, func(node *pmdoc.Node) bool {
+						if node.Type == "math_block" || node.Type == "math_inline" {
+							formulas = append(formulas, pmdoc.MathSource(node))
+						}
+						return true
+					})
+					if complete {
+						if !slices.Equal(formulas, []string{source}) || base.Children[0].Type != form.typ {
+							t.Fatalf("whole cut %q has formulas %q and ordinary first block %s", cut, formulas, base.Children[0].Type)
+						}
+					} else if !created.Equal(base) || len(formulas) != 0 || base.Children[len(base.Children)-1].Type != form.typ {
+						got, _ := created.JSON()
+						want, _ := base.JSON()
+						t.Fatalf("open cut %q = %s, want ordinary %s without formulas", cut, got, want)
+					}
+				})
+			}
+		}
+		t.Run(head.row+": an intact inline formula survives its line cut", func(t *testing.T) {
+			cut := head.cut(whole)
+			tree := pmdoc.DisplayGrammarNow().Cut().ReadForDisplay(cut, pmdoc.DisplayBody)
+			var inline int
+			pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+				if node.Type == "math_inline" && pmdoc.MathSource(node) == inlineSource {
+					inline++
+				}
+				return true
+			})
+			if inline != 1 {
+				t.Fatalf("cut %q holds %d intact inline formulas, want one", cut, inline)
+			}
+		})
+	}
+}
+
+func TestMathDocumentAndCommentExcerptsKeepTheirOwnBounds(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	defer pmdoc.CreateStagedForTest()()
+	raw, err := os.ReadFile("../pmdoc/testdata/corpus/math-reading-walk.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocks := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n\n")
+	if len(blocks) != 4 {
+		t.Fatalf("math reading corpus has %d blocks, want four", len(blocks))
+	}
+	for _, block := range blocks[1:] {
+		source := strings.Split(block, "\n")[1]
+		doc, err := pmdoc.Parse(block)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rendered, err := pmdoc.Render(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, host := range []struct {
+			name     string
+			bound    int
+			document bool
+		}{{"citing comment", excerptRunes, false}, {"document block backlink", BlockExcerptRunes, true}} {
+			for _, complete := range []bool{false, true} {
+				t.Run(fmt.Sprintf("referenced-by-excerpt: %s %d-rune whole=%t source=%s", host.name, host.bound, complete, source), func(t *testing.T) {
+					keep := strings.Index(rendered, source) + len(source)/2
+					body := strings.Repeat("z", host.bound-keep-2) + "\n\n" + rendered
+					if complete {
+						body = rendered + "\n\n" + strings.Repeat("z", host.bound)
+					}
+					node := resolvedNode{GraphNode: model.GraphNode{Kind: "comment"}, text: body}
+					if host.document {
+						node = resolvedNode{GraphNode: model.GraphNode{Kind: "block", BlockID: "b1"}, text: BlockExcerpt(body, text.Origins{}), textMath: true}
+					}
+					excerpt := excerptOf(node, text.Origins{})
+					want := string([]rune(body)[:host.bound])
+					if excerpt == nil || excerpt.Text != want || excerpt.TextMath != host.document || (excerpt.BlockID == "b1") != host.document {
+						t.Fatalf("excerpt = %+v, want %d-rune document=%t cut %q", excerpt, host.bound, host.document, want)
+					}
+					grammar := pmdoc.DisplayGrammarNow()
+					if host.document {
+						grammar = pmdoc.DisplayRenderingGrammar(excerpt.TextMath)
+					}
+					tree := grammar.Cut().ReadForDisplay(excerpt.Text, pmdoc.DisplayLatest)
+					base := pmdoc.DisplayRenderingGrammar(false).ReadForDisplay(excerpt.Text, pmdoc.DisplayLatest)
+					var formulas []string
+					pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+						if node.Type == "math_block" || node.Type == "math_inline" {
+							formulas = append(formulas, pmdoc.MathSource(node))
+						}
+						return true
+					})
+					if complete && !slices.Equal(formulas, []string{source}) || !complete && (!tree.Equal(base) || len(formulas) != 0) {
+						got, _ := tree.JSON()
+						t.Fatalf("excerpt draws %q: %s, whole=%t", formulas, got, complete)
+					}
+				})
+			}
 		}
 	}
 }

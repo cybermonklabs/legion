@@ -3,6 +3,12 @@ import { QueryClient } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
+import {
+  READING_MATH_LINE,
+  READING_MATH_TEXT,
+  READING_MATH_TEXT_TREE,
+  READING_MATH_TREE,
+} from "../../../__tests__/reading-math";
 import { api } from "../../../api/client";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import type { PublishedReferences } from "../../refs/reference-names";
@@ -100,6 +106,22 @@ test("a row's first line reads a reference in its root's words as its target's n
     );
   } finally {
     references.mockRestore();
+  }
+});
+
+// A row's first line is its root's first block, which holds the inline formula; the display
+// formula and the fence are blocks after it, so the line holds neither.
+test("node-row-first-line: a thread row's first line holds the inline source and none of the later blocks", async () => {
+  const base = record("b5979723");
+  for (const [tree, expected] of [
+    [READING_MATH_TREE, "Compare x^2 first."],
+    [READING_MATH_TEXT_TREE, READING_MATH_LINE],
+  ] as const) {
+    const shown = {
+      ...base,
+      root: { ...base.root, body: READING_MATH_TEXT, body_tree: tree },
+    } as ThreadRecord;
+    expect(await firstLineOf(shown)).toBe(expected);
   }
 });
 

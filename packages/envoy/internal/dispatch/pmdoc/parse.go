@@ -34,6 +34,7 @@ type markdownReader struct {
 	stored       bool
 	math         mathReading
 	keepMathCode bool
+	cut          bool
 }
 
 // mathReading is how a markdownReader reads a formula between dollars and a dollar fence. The zero

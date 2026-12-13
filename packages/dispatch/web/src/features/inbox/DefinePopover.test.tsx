@@ -5,6 +5,7 @@ import { StrictMode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { onFakeClock, settle, tick } from "../../__tests__/fake-clock";
+import { READING_MATH_TEXT } from "../../__tests__/reading-math";
 import { ApiError, api } from "../../api/client";
 import type { Definition } from "../../api/types";
 import { NoTooltips } from "../issue-page/NoTooltips";
@@ -362,4 +363,23 @@ test("an unanswered Define shows its timeout reason in the popover at 145 second
       view.unmount();
     }
   });
+});
+
+test("define-agent-answer: an answered definition keeps all three formula forms as characters", async () => {
+  const answer = READING_MATH_TEXT;
+  restores.push(
+    spyOn(api, "defineWords").mockResolvedValue({
+      ...definitionOf("lease", "A bounded claim."),
+      agent: { answer, session: "defining-session", state: "answered" },
+    })
+  );
+  const view = renderPopover();
+  try {
+    await screen.findByText("A bounded claim.");
+    const agent = view.baseElement.querySelector('[data-define-agent="answered"]');
+    expect(agent?.querySelector("p:last-child")?.textContent).toBe(answer);
+    expect(agent?.querySelector("[data-math]")).toBeNull();
+  } finally {
+    view.unmount();
+  }
 });

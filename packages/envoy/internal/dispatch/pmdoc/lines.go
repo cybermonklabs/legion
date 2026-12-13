@@ -72,8 +72,20 @@ func (reader markdownReader) parse(source []byte, unclosedFrontmatter bool, budg
 // refuses it. A display reader's parse is marked as one (displayParseKey), since a block nested
 // past a bound is no refusal there (nestingRefusal).
 func (reader markdownReader) read(source []byte, unclosedFrontmatter bool, budget *WriteBudget, server int) (ast.Node, *parseCount, parser.Context, error) {
+	var before WriteBudget
+	if reader.cut {
+		before = *budget
+	}
 	pc, count := reader.readContext(unclosedFrontmatter, budget, server)
 	root, err := parseSource(reader.md.Parser(), source, pc)
+	if err == nil && reader.cut && readsMath(pc) {
+		if ranges := unclosedMathRanges(root, source); len(ranges) > 0 {
+			*budget = before
+			pc, count = reader.readContext(unclosedFrontmatter, budget, server)
+			pc.Set(mathTextRangesKey, ranges)
+			root, err = parseSource(reader.md.Parser(), source, pc)
+		}
+	}
 	return root, count, pc, err
 }
 
@@ -355,6 +367,7 @@ type fenceClosure struct{ parser.BlockParser }
 
 var (
 	fenceClosedAttr = []byte("pmdoc-fence-closed")
+	fenceEndAttr    = []byte("pmdoc-fence-end")
 	// fenceEndsEmptyAttr marks a fenced code block whose last line is the document's, with no line
 	// feed, holding nothing past the fence's indentation. The line stays among the code's lines, as
 	// goldmark appends it, so the counters of blank lines read it as the reader before PR #2481
@@ -370,10 +383,11 @@ var (
 // tabIndented has already measured with a tab in the indentation taken as the columns it spans.
 func (p fenceClosure) Open(parent ast.Node, reader gmtext.Reader, pc parser.Context) (ast.Node, parser.State) {
 	indent := pc.BlockOffset()
+	formulaAllowed := mathAllowedAt(reader, pc)
 	node, state := p.BlockParser.Open(parent, reader, pc)
 	if node != nil {
 		node.SetAttribute(fenceIndentAttr, indent)
-		if readsMath(pc) && pc.Get(keepMathCodeKey) != true {
+		if formulaAllowed && pc.Get(keepMathCodeKey) != true {
 			if fence, ok := node.(*ast.FencedCodeBlock); ok && string(fence.Language(reader.Source())) == "math" {
 				node.SetAttribute(mathFenceAttr, true)
 				reader.(*lastLineColumns).splitNext = true
@@ -389,6 +403,7 @@ func (p fenceClosure) Continue(node ast.Node, reader gmtext.Reader, pc parser.Co
 	state := p.BlockParser.Continue(node, reader, pc)
 	if state == parser.Close {
 		node.SetAttribute(fenceClosedAttr, true)
+		node.SetAttribute(fenceEndAttr, formulaFenceEnd(reader.Source(), segment.Stop))
 		return state
 	}
 	formula, _ := node.Attribute(mathFenceAttr)

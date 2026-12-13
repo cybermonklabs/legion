@@ -29,6 +29,7 @@ import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { listOf, panelOf, pickNamed, rows, textBoxes } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
 import { createQueryClient } from "../../__tests__/proof-document";
+import { READING_MATH_LINE } from "../../__tests__/reading-math";
 import { coverageRow, drawRequirement } from "../../__tests__/requirement-blocks";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -4462,5 +4463,21 @@ test("a tab's place is read down the column that scrolls the page, and put back 
     } else {
       Object.defineProperty(window, "scrollY", scrollY);
     }
+  }
+});
+
+test("issue-page-title: the browser title keeps the issue title's math as characters", async () => {
+  document.title = "Before opening the issue";
+  const restore = stubIssuePage({ ...issue, title: READING_MATH_LINE });
+  const view = renderIssuePage("/issues/CORE-1/conversation");
+  try {
+    await screen.findByRole("heading", { name: READING_MATH_LINE });
+    expect(document.head.querySelector("title")?.textContent).toBe(
+      `CORE-1 · ${READING_MATH_LINE} · Dispatch`
+    );
+    expect(document.head.querySelector("title [data-math]")).toBeNull();
+  } finally {
+    view.unmount();
+    restore();
   }
 });

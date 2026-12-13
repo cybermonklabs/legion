@@ -24,6 +24,9 @@ import { answerAsk, createAsk, createComment } from "./api";
 import { inboxPane, selectRow } from "./inbox-pane";
 import { replyRowId } from "./inbox-threads";
 import {
+  blockOpeningRecords,
+  type CutReading,
+  expectCutReads,
   expectReadsReferences,
   firstLineForms,
   READING_SESSION_ID,
@@ -146,13 +149,21 @@ test("my-reply-subject: a Reply thread's subject line draws every form of a stor
   const world = await seedReadingWorld();
   // Alice's root and the session's reply under it make the thread a Reply row of hers, and its
   // subject line is the root's first line as the server cuts it: one thread for each group of
-  // forms a first line holds whole (`firstLineForms`).
+  // forms a first line holds whole (`firstLineForms`), and one for each root whose first line
+  // opens a block form (`blockOpeningRecords`).
   const groups = firstLineForms(world);
+  const thread = async (body: string): Promise<string> => {
+    const root = await createComment(world.host.key, { body });
+    await createComment(world.host.key, { body: "On it.", reply_to: root.id }, asReadingSession);
+    return root.id;
+  };
   const roots: string[] = [];
   for (const forms of groups) {
-    const root = await createComment(world.host.key, { body: readingText(world, forms) });
-    await createComment(world.host.key, { body: "On it.", reply_to: root.id }, asReadingSession);
-    roots.push(root.id);
+    roots.push(await thread(readingText(world, forms)));
+  }
+  const opening: { root: string; cut: CutReading }[] = [];
+  for (const { text, cut } of blockOpeningRecords(world)) {
+    opening.push({ cut, root: await thread(text) });
   }
 
   // `/replies` lands on the Inbox's Comment and Message rows. The address is read parameter by
@@ -167,5 +178,13 @@ test("my-reply-subject: a Reply thread's subject line draws every form of a stor
     await selectRow(page, replyRowId(roots[index] ?? ""));
     const subject = inboxPane(page).locator("[data-inbox-thread-subject]");
     await expectReadsReferences(subject, world, "link", forms);
+  }
+  for (const [index, { root, cut }] of opening.entries()) {
+    await selectRow(page, replyRowId(root));
+    await expectCutReads(
+      inboxPane(page).locator("[data-inbox-thread-subject]"),
+      `the subject line of block-opening root ${index + 1}`,
+      cut
+    );
   }
 });

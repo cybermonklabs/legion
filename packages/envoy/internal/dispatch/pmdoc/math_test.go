@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -1255,5 +1256,118 @@ func TestMathEmptyInlineCanonicalizesStorage(t *testing.T) {
 	paragraph = fragment.Children()[0].(*crdt.YXmlElement)
 	if len(paragraph.Children()) != 1 {
 		t.Fatal("a tree write retained the erased formula instead of one rich-text run")
+	}
+}
+
+func mathReadingCorpus(t *testing.T) (string, []string) {
+	t.Helper()
+	raw, err := os.ReadFile("testdata/corpus/math-reading-walk.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	whole := string(raw)
+	blocks := strings.Split(strings.TrimSuffix(whole, "\n"), "\n\n")
+	if len(blocks) != 4 {
+		t.Fatalf("math reading corpus has %d blocks, want four", len(blocks))
+	}
+	return whole, blocks
+}
+
+func TestMathCutsReadOpenBlocksInTheBaseGrammar(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	defer CreateStagedForTest()()
+	_, blocks := mathReadingCorpus(t)
+	display, equation, fence := blocks[1], blocks[2], blocks[3]
+	displaySource, equationSource, fenceSource := strings.Split(display, "\n")[1], strings.Split(equation, "\n")[1], strings.Split(fence, "\n")[1]
+	displayAt, equationAt, fenceAt := strings.IndexByte(display, '\n')+1, strings.IndexByte(equation, '\n')+1, strings.IndexByte(fence, '\n')+1
+	for _, row := range []struct {
+		name, markdown, firstType string
+	}{
+		{"inbox-thread-title: a display opener alone is text", display[:displayAt-1], "paragraph"},
+		{"inbox-thread-title: an equation opener alone is text", equation[:equationAt-1], "paragraph"},
+		{"inbox-thread-title: a math fence opener alone is empty code", fence[:fenceAt-1], "code_block"},
+		{"referenced-by-excerpt: a cut through display source is ordinary markdown", display[:displayAt+len(displaySource)/2], "paragraph"},
+		{"referenced-by-excerpt: a cut through equation source is ordinary markdown", equation[:equationAt+len(equationSource)/2], "paragraph"},
+		{"referenced-by-excerpt: a cut through fenced source is code", fence[:fenceAt+len(fenceSource)/2], "code_block"},
+		{"search-result: a window starting in display source leaves its closer as text", display[displayAt:], "paragraph"},
+		{"search-result: a window starting in equation source leaves its closer as text", equation[equationAt:], "paragraph"},
+		{"search-result: a window starting in fenced source leaves its closer as empty code", fence[fenceAt:], "paragraph"},
+		{"referenced-by-excerpt: dollars inside an open display source stay ordinary text", display[:displayAt] + blocks[0][strings.IndexByte(blocks[0], '$'):strings.LastIndexByte(blocks[0], '$')+1], "paragraph"},
+		{"referenced-by-excerpt: dollars inside an open equation source stay ordinary text", equation[:equationAt] + blocks[0][strings.IndexByte(blocks[0], '$'):strings.LastIndexByte(blocks[0], '$')+1], "paragraph"},
+		{"referenced-by-excerpt: a container can end a formula before the text ends", "> " + strings.ReplaceAll(display[:displayAt+len(displaySource)/2], "\n", "\n> ") + "\n\nAfter.", "blockquote"},
+		{"referenced-by-excerpt: a container can end an equation before the text ends", "> " + strings.ReplaceAll(equation[:equationAt+len(equationSource)/2], "\n", "\n> ") + "\n\nAfter.", "blockquote"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			for _, mode := range []DisplayMode{DisplayLatest, DisplayBody, DisplayVersion} {
+				for _, ending := range []string{"\n", "\r\n", "\r"} {
+					markdown := strings.ReplaceAll(row.markdown, "\n", ending)
+					base := DisplayRenderingGrammar(false).ReadForDisplay(markdown, mode)
+					got := DisplayGrammarNow().Cut().ReadForDisplay(markdown, mode)
+					if !got.Equal(base) || base.Children[0].Type != row.firstType || holdsMath(got) {
+						actual, _ := got.JSON()
+						want, _ := base.JSON()
+						t.Fatalf("cut %q tree = %s, want ordinary tree %s beginning with %s", markdown, actual, want, row.firstType)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestMathCutsKeepWholeFormulasBesideAnOpenBlock(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	defer CreateStagedForTest()()
+	whole, blocks := mathReadingCorpus(t)
+	line := blocks[0]
+	inline := line[strings.IndexByte(line, '$')+1 : strings.LastIndexByte(line, '$')]
+	displayLines, equationLines, fenceLines := strings.Split(blocks[1], "\n"), strings.Split(blocks[2], "\n"), strings.Split(blocks[3], "\n")
+	endings := []string{""}
+	for _, block := range blocks[1:] {
+		lines := strings.Split(block, "\n")
+		endings = append(endings, lines[0], block[:strings.IndexByte(block, '\n')+1+len(lines[1])/2])
+	}
+	for index, ending := range endings {
+		t.Run(fmt.Sprintf("referenced-by-excerpt: whole formulas survive before cut %d", index), func(t *testing.T) {
+			tree := DisplayGrammarNow().Cut().ReadForDisplay(whole+"\n"+ending, DisplayBody)
+			var formulas []string
+			Walk(tree, func(node *Node) bool {
+				if node.Type == "math_inline" || node.Type == "math_block" {
+					formulas = append(formulas, node.Type+" "+MathSource(node))
+				}
+				return true
+			})
+			want := []string{"math_inline " + inline, "math_block " + displayLines[1], "math_block " + equationLines[1], "math_block " + fenceLines[1]}
+			if !slices.Equal(formulas, want) {
+				got, _ := tree.JSON()
+				t.Fatalf("formulas = %q, want %q: %s", formulas, want, got)
+			}
+		})
+	}
+}
+
+func TestMathRenderingCutsKeepTheirStoredGrammar(t *testing.T) {
+	t.Parallel()
+	_, blocks := mathReadingCorpus(t)
+	displayAt, equationAt, fenceAt := strings.IndexByte(blocks[1], '\n')+1, strings.IndexByte(blocks[2], '\n')+1, strings.IndexByte(blocks[3], '\n')+1
+	for _, row := range []struct {
+		name, markdown, typ string
+		math                bool
+	}{
+		{"open display", blocks[1][:displayAt+3], "paragraph", true},
+		{"whole display", blocks[1], "math_block", true},
+		{"base display", blocks[1], "paragraph", false},
+		{"open equation", blocks[2][:equationAt+3], "paragraph", true},
+		{"whole equation", blocks[2], "math_block", true},
+		{"base equation", blocks[2], "paragraph", false},
+		{"whole math-language code", blocks[3], "code_block", true},
+		{"open math-language code", blocks[3][:fenceAt+3], "code_block", true},
+	} {
+		t.Run("referenced-by-excerpt: rendering "+row.name, func(t *testing.T) {
+			tree := DisplayRenderingGrammar(row.math).Cut().ReadForDisplay(row.markdown, DisplayVersion)
+			if len(tree.Children) != 1 || tree.Children[0].Type != row.typ {
+				got, _ := tree.JSON()
+				t.Fatalf("stamped cut = %s, want one %s", got, row.typ)
+			}
+		})
 	}
 }

@@ -2,6 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import { render, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import { READING_MATH_TEXT } from "../../__tests__/reading-math";
 import { ChangeView } from "./ChangeView";
 import * as changeSet from "./change-set";
 
@@ -238,5 +239,24 @@ test("opening a fold diffs no changed block the view already diffed", async () =
   } finally {
     changedWords.mockRestore();
     view.unmount();
+  }
+});
+
+test("change-view-diff: both versions keep every formula's stored markdown as characters", () => {
+  for (const [before, after] of [
+    [READING_MATH_TEXT, ""],
+    ["", READING_MATH_TEXT],
+    [READING_MATH_TEXT, READING_MATH_TEXT],
+  ] as const) {
+    const view = render(<ChangeView after={after} before={before} />);
+    try {
+      const sources = [...view.container.querySelectorAll("pre[data-change]")].map(
+        (block) => block.textContent
+      );
+      expect(sources).toEqual(READING_MATH_TEXT.replace(/\n$/, "").split("\n\n"));
+      expect(view.container.querySelector("[data-math]")).toBeNull();
+    } finally {
+      view.unmount();
+    }
   }
 });

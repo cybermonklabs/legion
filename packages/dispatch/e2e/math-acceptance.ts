@@ -49,6 +49,10 @@
  * with both formulas as math nodes in the editor. A word changed beside each formula saves,
  * and `dispatch doc-read` reads the changed words and each formula byte for byte.
  * The head's actual saved version is stamped 100 and rebuilds again with both formulas intact.
+ * In the ordinary dashboard's editor it then changes one formula's source, saves and reopens the
+ * document, and `dispatch doc-read` reads the changed source and the other formula byte for byte;
+ * a later rebuild of that saved version holds both formulas, the changed source among them
+ * (`e2e/math-source-rebuild.e2e.ts`).
  * Replacing the last formula beside literal `$x$` with literal `$y$` stores a new version whose
  * rebuild holds no formula. Versions stamped 4, 5 or 99 rebuild dollars as text, while 100 and a
  * future math-grammar stamp preserve formulas.
@@ -111,7 +115,7 @@ import { dropDatabase, sqlAt } from "./psql";
 
 const mode = process.argv[2] ?? "";
 const specs: Record<string, string[]> = {
-  ordinary: ["math-unchanged.e2e.ts", "math-rebuild.e2e.ts"],
+  ordinary: ["math-unchanged.e2e.ts", "math-rebuild.e2e.ts", "math-source-rebuild.e2e.ts"],
   source: [
     "math-reference-link.e2e.ts",
     "math-source.e2e.ts",
@@ -120,9 +124,12 @@ const specs: Record<string, string[]> = {
   ],
   staged: ["math-render.e2e.ts", "math-load.e2e.ts", "math-box.e2e.ts"],
 };
-/** The specs the merge base's variant skips: the rebuild of math is this change's alone, with no
- *  base reading of it to compare. */
-const headOnly: Record<string, true> = { "math-rebuild.e2e.ts": true };
+/** The specs the merge base's variant skips: the rebuild of math and the edit of a stored
+ *  formula's source are this change's alone, with no base reading of them to compare. */
+const headOnly: Record<string, true> = {
+  "math-rebuild.e2e.ts": true,
+  "math-source-rebuild.e2e.ts": true,
+};
 if (specs[mode] === undefined)
   throw new Error("usage: bun e2e/math-acceptance.ts ordinary|source|staged");
 const server = process.env.LEGION_TEST_PG_DSN;

@@ -35,6 +35,11 @@
 // so two of one type may cover one character: each is stored under its own
 // Y.Text attribute key (markAttributeKey) and found by its type and id.
 //
+// Reply quotes first match the document's position-separated text exactly, preserving existing
+// matches and occurrence numbers. A visible-text quote can also omit a formula-token separator
+// where it duplicates whitespace already held beside the formula. This second reading is built
+// only after an exact miss; it changes no authored whitespace or quote matching outside replies.
+//
 // pmdoc imports no Postgres or HTTP package, and of ygo it imports only its crdt package, not
 // its server.
 //

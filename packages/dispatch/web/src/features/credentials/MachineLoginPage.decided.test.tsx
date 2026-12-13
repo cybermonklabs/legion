@@ -4,6 +4,7 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
+import { READING_MATH_LINE } from "../../__tests__/reading-math";
 import { api } from "../../api/client";
 import type { RecordResponse } from "../../api/types";
 import { MachineLoginPage } from "./MachineLoginPage";
@@ -206,6 +207,39 @@ for (const [state, message] of [
       cleanup();
       lookup.mockRestore();
       getMachineLogins.mockRestore();
+    }
+  });
+}
+
+for (const alreadyApproved of [true, false]) {
+  test(`credential-request-reason: the ${alreadyApproved ? "looked-up" : "new"} sign-in decision keeps inline math as characters`, async () => {
+    const lookup = spyOn(api, "lookupMachineCredential").mockResolvedValue({
+      ...machineRecord(
+        alreadyApproved
+          ? { at: "2026-09-27T00:05:00Z", credential_id: "cred-9", event: "approved" }
+          : null
+      ),
+      dispatch_scopes: ["person"],
+      reason: READING_MATH_LINE,
+    });
+    const logins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+    const approve = spyOn(api, "approveCredentialRecord").mockResolvedValue({
+      credential_id: "cred-9",
+      state: "approved",
+    });
+    try {
+      await lookUp();
+      if (!alreadyApproved) {
+        await userEvent.setup().click(screen.getByRole("button", { name: "Approve" }));
+      }
+      const line = await screen.findByText(/^Approved\./);
+      expect(line.textContent?.match(/\((.*)\)/)?.[1]).toBe(READING_MATH_LINE);
+      expect(line.querySelector("[data-math]")).toBeNull();
+    } finally {
+      cleanup();
+      lookup.mockRestore();
+      logins.mockRestore();
+      approve.mockRestore();
     }
   });
 }

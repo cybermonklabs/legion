@@ -182,10 +182,11 @@ type QuoteFinder struct {
 	doc *Node
 	// valid says the document was validated before the finder was made (ValidDocument.QuoteFinder),
 	// so the first match of a quote flattens its text without validating it again.
-	valid    bool
-	prepared bool
-	err      error
-	text     flattenedText
+	valid       bool
+	prepared    bool
+	err         error
+	text        flattenedText
+	visibleText flattenedText
 	// inOneTextblock says the finder resolves a document edit's quotes (ValidDocument.EditQuoteFinder),
 	// where only a match inside one textblock is a match (cascade), and textblocks is the content
 	// range of each textblock of the document, in document order, which such a finder reads each
@@ -291,16 +292,30 @@ func (f *QuoteFinder) FindWritten(quote string, occurrence *int) (Range, error) 
 }
 
 // FindPlain finds quote in the document's plain text exactly, as a reply's quote of a block names
-// it: the characters of the text runs joined, so markdown in the quote, a leading `#` and a run of
-// white space the text does not hold are the characters they are, and never Find's markdown,
-// heading or normalized match. Matches overlap (findAll), and occurrence counts them from 0 as
-// Find's does; a miss or an occurrence past the last match is *ErrQuoteNotFound, and several
-// matches with no occurrence *ErrTargetAmbiguous.
+// it: markdown in the quote and a leading `#` are the characters they are, never Find's markdown
+// or heading match. Existing exact matches and their occurrence numbers take precedence. A quote
+// selected from rendered text also matches where formula-boundary separators duplicate whitespace
+// already held beside the formula; authored whitespace is never normalized. Matches overlap
+// (findAll), and occurrence counts them from 0 as Find's does; a miss or an occurrence past the
+// last match is *ErrQuoteNotFound, and several matches with no occurrence *ErrTargetAmbiguous.
 func (f *QuoteFinder) FindPlain(quote string, occurrence *int) (Range, error) {
 	if err := f.prepare(); err != nil {
 		return Range{}, err
 	}
-	match, err := f.choose(quote, exactQuoteMatches(f.text, quote), occurrence, nil)
+	matches := exactQuoteMatches(f.text, quote)
+	if len(matches) != 0 || !f.text.redundantFormulaGaps {
+		match, err := f.choose(quote, matches, occurrence, nil)
+		if err != nil {
+			return Range{}, err
+		}
+		return match.Range, nil
+	}
+	if f.visibleText.forms == nil {
+		f.visibleText = buildFlattenedText(f.doc, false, true)
+	}
+	visible := *f
+	visible.text = f.visibleText
+	match, err := visible.choose(quote, exactQuoteMatches(visible.text, quote), occurrence, nil)
 	if err != nil {
 		return Range{}, err
 	}
@@ -497,7 +512,7 @@ func (f *QuoteFinder) prepare() error {
 			f.err = f.doc.Validate()
 		}
 		if f.err == nil {
-			f.text = buildFlattenedText(f.doc, false)
+			f.text = buildFlattenedText(f.doc, false, false)
 		}
 	}
 	return f.err
@@ -674,8 +689,9 @@ type flattenedText struct {
 	// links is the link each run of linked units is under, in unit order, for a quote read as
 	// markdown alone (renderedMarkdownQuote): what a quote spells a link with is its markup, its
 	// URL and its title (Spelling), and a document's link carries its own on its mark.
-	links []linkedUnits
-	forms *textForms
+	links                []linkedUnits
+	forms                *textForms
+	redundantFormulaGaps bool
 }
 
 // linkedUnits is a run of a flattened text's units, from from up to to, under link.
@@ -783,7 +799,9 @@ func flattenedTextSize(doc *Node) (units, bytes int) {
 // the formula's marks: a quote that spells a link or a bold span around a formula spells it over
 // the formula's units too, as over the text beside it, and the document's units carry the same
 // markup.
-func buildFlattenedText(doc *Node, links bool) flattenedText {
+// visibleMath omits formula-token separators duplicated by neighbouring whitespace, so a reply's
+// rendered-text quote can match without changing older quotes' exact matches or occurrences.
+func buildFlattenedText(doc *Node, links, visibleMath bool) flattenedText {
 	units, bytes := flattenedTextSize(doc)
 	var out strings.Builder
 	out.Grow(bytes)
@@ -791,6 +809,8 @@ func buildFlattenedText(doc *Node, links bool) flattenedText {
 	marks := make([]inlineMarkup, 0, units)
 	var linked []linkedUnits
 	lastEnd := -1
+	previousText := ""
+	redundantFormulaGaps := false
 	// lastFormula is the formula whose source the last run written was, nil where that run was a
 	// text.
 	var lastFormula *Node
@@ -815,11 +835,27 @@ func buildFlattenedText(doc *Node, links bool) flattenedText {
 			if gapFormula != nil {
 				gap = nodeInlineMarkup(gapFormula)
 			}
-			out.WriteByte(' ')
-			positions = append(positions, lastEnd)
-			marks = append(marks, gap)
-			if links && gap&inlineMarkupLink != 0 {
-				linked = append(linked, linkedUnits{from: len(positions) - 1, to: len(positions), link: linkOf(gapFormula.Marks)})
+			formulaTokens := 0
+			if lastFormula != nil {
+				formulaTokens++
+			}
+			if formula {
+				formulaTokens++
+			}
+			redundant := false
+			if formulaTokens > 0 && lastEnd+formulaTokens == pos {
+				before, _ := utf8.DecodeLastRuneInString(previousText)
+				after, _ := utf8.DecodeRuneInString(text)
+				redundant = unicode.IsSpace(before) || unicode.IsSpace(after)
+			}
+			redundantFormulaGaps = redundantFormulaGaps || redundant
+			if !visibleMath || !redundant {
+				out.WriteByte(' ')
+				positions = append(positions, lastEnd)
+				marks = append(marks, gap)
+				if links && gap&inlineMarkupLink != 0 {
+					linked = append(linked, linkedUnits{from: len(positions) - 1, to: len(positions), link: linkOf(gapFormula.Marks)})
+				}
 			}
 		}
 		markup := nodeInlineMarkup(node)
@@ -842,12 +878,16 @@ func buildFlattenedText(doc *Node, links bool) flattenedText {
 			linked = append(linked, linkedUnits{from: from, to: len(positions), link: linkOf(node.Marks)})
 		}
 		lastEnd, lastFormula = end, nil
+		previousText = text
 		if formula {
 			lastFormula = node
 		}
 		return true
 	})
-	return flattenedText{value: out.String(), positions: positions, marks: marks, links: linked, forms: &textForms{}}
+	return flattenedText{
+		value: out.String(), positions: positions, marks: marks, links: linked,
+		forms: &textForms{}, redundantFormulaGaps: redundantFormulaGaps,
+	}
 }
 
 // linkOf is the URL and the title of the link among marks, and none where none is a link.
@@ -1047,7 +1087,7 @@ func renderedMarkdownQuote(quote string) (flattenedText, bool) {
 	if err != nil {
 		return flattenedText{}, false
 	}
-	rendered := buildFlattenedText(parsed, true)
+	rendered := buildFlattenedText(parsed, true, false)
 	if rendered.value == quote || !hasInlineMarkup(rendered.marks) {
 		return flattenedText{}, false
 	}

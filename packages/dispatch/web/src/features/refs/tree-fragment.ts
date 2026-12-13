@@ -164,8 +164,15 @@ export function textHead(text: string, max: number): string {
 }
 
 /** One node cut to what is left of the budget: a text node whole where it fits and cut by
- *  `textHead` otherwise, a node with children keeping the children that fit. */
+ *  `textHead` otherwise, a formula whole where its source fits and dropped otherwise, and a node
+ *  with children keeping the children that fit. A dropped formula ends the head as a cut text
+ *  does, so no words after it are kept without it. */
 function cutNode(node: DisplayTree, left: number): CutNode {
+  // A partial source can be invalid or name a different formula, so the cut cannot enter it.
+  if (node.type === "math_inline" || node.type === "math_block") {
+    const length = textLength(node, left + 1);
+    return length <= left ? { left: left - length, node } : { left: 0 };
+  }
   const text = textOf(node);
   if (text !== undefined) {
     if (text.length <= left) {
@@ -193,12 +200,12 @@ function cutNode(node: DisplayTree, left: number): CutNode {
   return { left: remaining, node: { ...node, content: kept } };
 }
 
-/** `node` with the ellipsis written onto the last text it holds, or `undefined` where it holds
- *  none: a cut that left one picture or one empty block takes no ellipsis, since there is
- *  nothing for it to follow. */
+/** `node` with the ellipsis written onto the last text it holds outside a formula, or
+ *  `undefined` where it holds none: a cut that left one picture, one empty block or only
+ *  formulas takes no ellipsis, since there is nothing it can follow. */
 function closedWithEllipsis(node: DisplayTree): DisplayTree | undefined {
   const children = childrenOf(node);
-  if (children === undefined) {
+  if (children === undefined || node.type === "math_inline" || node.type === "math_block") {
     return undefined;
   }
   for (let at = children.length - 1; at >= 0; at -= 1) {
@@ -216,10 +223,11 @@ function closedWithEllipsis(node: DisplayTree): DisplayTree | undefined {
 
 /**
  * The start of the stored text `tree` was read from, for a place that shows only its start: the
- * tree itself when it holds at most `max` characters of text (UTF-16 units), and otherwise the
- * nodes that fit, the last of them cut at its last whitespace and closed with an ellipsis.
- * Every mark, every attribute and every block the cut keeps is the server's own, so the head
- * draws exactly as the start of the whole text draws.
+ * tree itself when it holds at most `max` characters of text (UTF-16 units), a formula counting
+ * the characters of its source, and otherwise the nodes that fit, the last text among them cut
+ * at its last whitespace, a formula kept whole or dropped, and the last text outside a formula
+ * closed with an ellipsis. Every mark, every attribute and every block the cut keeps is the
+ * server's own, so the head draws exactly as the start of the whole text draws.
  */
 export function treeHead(tree: DisplayTree, max: number): DisplayTree {
   if (textLength(tree, max + 1) <= max) {

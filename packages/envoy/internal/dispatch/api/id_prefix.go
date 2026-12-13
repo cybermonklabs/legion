@@ -50,9 +50,9 @@ func writeAmbiguousID(w http.ResponseWriter, r *http.Request, ambiguous *refs.Er
 			case "artifact":
 				// A document's first line is its file's name, drawn as the characters it is.
 			case "block":
-				reader.textInGrammar(mode, &candidate.FirstLineTree, line, pmdoc.DisplayRenderingGrammar(candidate.FirstLineMath))
+				reader.textInGrammar(mode, &candidate.FirstLineTree, line, pmdoc.DisplayRenderingGrammar(candidate.FirstLineMath).Cut())
 			default:
-				reader.textIn(mode, &candidate.FirstLineTree, line)
+				reader.textInGrammar(mode, &candidate.FirstLineTree, line, pmdoc.DisplayGrammarNow().Cut())
 			}
 		}
 	})

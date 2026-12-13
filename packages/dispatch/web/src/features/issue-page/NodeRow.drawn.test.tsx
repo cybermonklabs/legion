@@ -15,6 +15,12 @@ import { MemoryRouter, useLocation, useNavigationType } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
+import {
+  READING_MATH_LINE,
+  READING_MATH_TEXT,
+  READING_MATH_TEXT_TREE,
+  READING_MATH_TREE,
+} from "../../__tests__/reading-math";
 import { api } from "../../api/client";
 import type {
   Actor,
@@ -1004,6 +1010,55 @@ test("a folded branch's line reads a reference as its target's name, and as its 
   }
 });
 
+test("node-row-first-line: a folded line holds the inline source and none of the later blocks", async () => {
+  for (const [tree, expected] of [
+    [READING_MATH_TREE, "Compare x^2 first."],
+    [READING_MATH_TEXT_TREE, READING_MATH_LINE],
+  ] as const) {
+    const view = renderRow(
+      node({ held: 1, id: "comment-1", text: READING_MATH_TEXT, tree, type: "comment" }),
+      { body: false, expanded: false, folded: 1 }
+    );
+    try {
+      await waitFor(() =>
+        expect(view.container.querySelector("[data-node-first-line]")?.textContent).toBe(expected)
+      );
+      expect(view.container.querySelector("[data-node-first-line] [data-math]")).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  }
+});
+
+test("node-row-chip: a block chip holds its first paragraph's inline source without the later blocks", async () => {
+  for (const [tree, expected] of [
+    [READING_MATH_TREE, "Needs Compare x^2 first."],
+    [READING_MATH_TEXT_TREE, `Needs ${READING_MATH_LINE}`],
+  ] as const) {
+    const chips: NodeChip[] = [
+      {
+        answered: true,
+        gone: false,
+        label: "Needs",
+        reading: { tree },
+        ref: "dispatch://CORE-1/artifact/plan-md#b-t1",
+      },
+    ];
+    const view = renderRow(
+      node({ chips, id: "plan-md#b-t2", text: "Draw the rows.", type: "plan_task" }),
+      { body: false, published: publishedChips(chips) }
+    );
+    try {
+      await waitFor(() =>
+        expect(view.container.querySelector("[data-node-chip]")?.textContent).toBe(expected)
+      );
+      expect(view.container.querySelector("[data-node-chip] [data-math]")).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  }
+});
+
 // R1 over issue page decision 350: a folded branch's one line is cut by R1's first-line rule
 // over the words the projection draws, so a name that lands after the line was first drawn cuts
 // it again. A first sentence that fits the line with its address as written runs past R1's limit
@@ -1517,6 +1572,39 @@ test("a parent line is its parent's projected first line, a reference in it read
     ).toBe(NODE_TYPE_NAMES.ask);
   } finally {
     empty.unmount();
+  }
+});
+
+test("node-row-parent-line: a parent's first paragraph holds the inline source and excludes later blocks", async () => {
+  for (const [tree, expected] of [
+    [READING_MATH_TREE, "Compare x^2 first."],
+    [READING_MATH_TEXT_TREE, READING_MATH_LINE],
+  ] as const) {
+    const view = renderRow(
+      node({
+        id: "plan-md#b-t1",
+        parentLine: {
+          id: "spec#b-r1",
+          reference: "dispatch://CORE-1/spec#b-r1",
+          text: READING_MATH_TEXT,
+          tree,
+          type: "requirement",
+        },
+        text: "Draw the rows.",
+        type: "plan_task",
+      }),
+      { body: false }
+    );
+    try {
+      await waitFor(() =>
+        expect(view.container.querySelector("[data-node-parent-line] a")?.textContent).toBe(
+          expected
+        )
+      );
+      expect(view.container.querySelector("[data-node-parent-line] [data-math]")).toBeNull();
+    } finally {
+      view.unmount();
+    }
   }
 });
 

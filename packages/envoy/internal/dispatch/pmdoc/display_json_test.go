@@ -526,3 +526,106 @@ func TestDisplayCacheSeparatesInputAndStoredRenderingGrammars(t *testing.T) {
 		}()
 	}
 }
+
+func TestMathSnippetTreesReadOpenBlocksAsOrdinaryMarkdown(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	defer CreateStagedForTest()()
+	_, blocks := mathReadingCorpus(t)
+	displayAt, fenceAt := strings.IndexByte(blocks[1], '\n')+1, strings.IndexByte(blocks[2], '\n')+1
+	for _, row := range []struct{ name, cut string }{
+		{"display opener", blocks[1][:displayAt-1]},
+		{"math fence opener", blocks[2][:fenceAt-1]},
+		{"display source", blocks[1][:displayAt+3]},
+		{"fence source", blocks[2][:fenceAt+3]},
+		{"window starts in display", blocks[1][displayAt:]},
+		{"window starts in fence", blocks[2][fenceAt:]},
+	} {
+		t.Run("search-result: "+row.name, func(t *testing.T) {
+			ordinary := DisplaySnippetJSON(row.cut, snippetStart, snippetStop, DisplayBody, DisplayRenderingGrammar(false))
+			created := DisplaySnippetJSON(row.cut, snippetStart, snippetStop, DisplayBody, DisplayGrammarNow())
+			if !bytes.Equal(created, ordinary) {
+				t.Fatalf("cut %q = %s, want ordinary tree %s", row.cut, created, ordinary)
+			}
+		})
+	}
+}
+
+func TestMathSearchWindowsKeepOnlyWholeSourceFormulas(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	defer CreateStagedForTest()()
+	type node struct {
+		Type    string  `json:"type"`
+		Text    string  `json:"text"`
+		Content []*node `json:"content"`
+	}
+	words := "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty anchor "
+	_, blocks := mathReadingCorpus(t)
+	displayAt, fenceAt := strings.IndexByte(blocks[1], '\n')+1, strings.IndexByte(blocks[2], '\n')+1
+	displaySource, fenceSource := strings.Split(blocks[1], "\n")[1], strings.Split(blocks[2], "\n")[1]
+	for _, row := range []struct {
+		name, source, window string
+		want                 []string
+	}{
+		{"window ends in display source", words + "\n\n" + blocks[1] + "\n\nAfter.", words + "\n\n" + blocks[1][:displayAt+3], nil},
+		{"window ends in fenced source", words + "\n\n" + blocks[2] + "\n\nAfter.", words + "\n\n" + blocks[2][:fenceAt+3], []string{fenceSource}},
+		{"whole display before the cut", blocks[1] + "\n\n" + words + strings.Repeat(" tail", 30), blocks[1] + "\n\n" + words, []string{displaySource}},
+		{"window starts in display source", blocks[1] + "\n\n" + words + strings.Repeat(" tail", 30), blocks[1][displayAt:] + "\n\n" + words, nil},
+		{"window starts in fenced source", blocks[2] + "\n\n" + words + strings.Repeat(" tail", 30), blocks[2][fenceAt:] + "\n\n" + words, []string{fenceSource}},
+		{"window cannot read inline dollars from inside display source", "$$\n\\text{Compare $x^2$}\n$$\n\n" + words + strings.Repeat(" tail", 30), "\\text{Compare $x^2$}\n$$\n\n" + words, []string{`\text{Compare $x^2$}`}},
+		{"two cut boundaries cannot pair the first closer with the second opener", blocks[1] + "\n\n" + words + "\n\n" + blocks[1], blocks[1][displayAt:] + "\n\n" + words + "\n\n" + blocks[1][:displayAt+3], []string{displaySource, displaySource}},
+	} {
+		t.Run("search-result: "+row.name, func(t *testing.T) {
+			headline := strings.Replace(row.window, "anchor", snippetStart+"anchor"+snippetStop, 1)
+			snippet := SearchSnippet(headline, row.source, snippetStart, snippetStop, DisplayBody, DisplayGrammarNow())
+			raw := DisplaySnippetJSON(snippet, snippetStart, snippetStop, DisplayBody, DisplayGrammarNow())
+			var tree node
+			if err := json.Unmarshal(raw, &tree); err != nil {
+				t.Fatal(err)
+			}
+			var sources []string
+			var visit func(*node)
+			visit = func(current *node) {
+				if current.Type == "math_block" || current.Type == "math_inline" {
+					var source strings.Builder
+					for _, child := range current.Content {
+						source.WriteString(child.Text)
+					}
+					sources = append(sources, source.String())
+					return
+				}
+				for _, child := range current.Content {
+					visit(child)
+				}
+			}
+			visit(&tree)
+			if !slices.Equal(sources, row.want) {
+				t.Fatalf("snippet %q draws %q, want %q: %s", snippet, sources, row.want, raw)
+			}
+			ordinary := DisplaySnippetJSON(snippet, snippetStart, snippetStop, DisplayBody, DisplayRenderingGrammar(false))
+			t.Logf("source=%q\nheadline=%q\nsnippet=%q\ncreated_tree=%s\nordinary_tree=%s", row.source, headline, snippet, raw, ordinary)
+			if bytes.Contains(ordinary, []byte(`"type":"math_`)) {
+				t.Fatalf("ordinary snippet draws math: %s", ordinary)
+			}
+			if !bytes.Contains(raw, []byte(`"type":"searchHighlight"`)) {
+				t.Fatalf("snippet lost the query's match: %s", raw)
+			}
+		})
+	}
+}
+
+func TestMathSearchRunStopsAfterACompleteFormula(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	defer CreateStagedForTest()()
+	_, blocks := mathReadingCorpus(t)
+	words := "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty anchor "
+	fence := blocks[2]
+	source := words + "\n\n" + fence + "\n\nAfter."
+	headline := strings.Replace(words, "anchor", snippetStart+"anchor"+snippetStop, 1) + "\n\n" + fence[:strings.IndexByte(fence, '\n')+4]
+	t.Run("search-result: a complete fence at the end of a containing-block run needs no following line feed", func(t *testing.T) {
+		got := SearchSnippet(headline, source, snippetStart, snippetStop, DisplayBody, DisplayGrammarNow())
+		want := strings.Replace(words, "anchor", snippetStart+"anchor"+snippetStop, 1) + "\n\n" + fence
+		if got != want {
+			t.Fatalf("containing-block run = %q, want %q without the unrelated paragraph", got, want)
+		}
+	})
+}

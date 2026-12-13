@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
 
+import { READING_MATH_TEXT_TREE, READING_MATH_TREE } from "../../__tests__/reading-math";
 import type { DisplayTree } from "../../api/types";
 import { nameOf } from "../issue-page/projection-fixture";
 import { warmMarkdownRenderer } from "./markdown-engine";
-import { firstWordedBlock, wordsOf } from "./tree-fragment";
+import { firstWordedBlock, treeHead, wordsOf } from "./tree-fragment";
 
 /** One run of text, with the marks it is drawn in. */
 function run(text: string, marks: readonly string[] = []): DisplayTree {
@@ -100,4 +101,94 @@ test("a chip naming a block that opens with a list reads the first item alone", 
       ref: "dispatch://CORE-1/artifact/plan-md#b-t1",
     })
   ).toBe("Keep the old page");
+});
+
+// The head's budget counts a formula as its source's characters. In the stored math reading the
+// paragraph's lead text takes characters 1 to 8, its inline formula 9 to 11 and its last text
+// 12 to 18; the display formula takes 19 to 29, the equation 30 to 62 and the fence 63 to 70.
+const MATH_PARAGRAPH = READING_MATH_TREE.content[0];
+const [MATH_LEAD, MATH_INLINE, MATH_TRAIL] = MATH_PARAGRAPH.content;
+const [, MATH_DISPLAY, MATH_EQUATION, MATH_FENCE] = READING_MATH_TREE.content;
+
+const MATH_PARAGRAPH_CLOSED = {
+  ...MATH_PARAGRAPH,
+  content: [MATH_LEAD, MATH_INLINE, { ...MATH_TRAIL, text: " first.…" }],
+};
+
+test("search-ask-status: a head ending inside an inline formula drops the whole formula", () => {
+  const ordinaryParagraph = READING_MATH_TEXT_TREE.content[0];
+
+  expect(treeHead(READING_MATH_TREE, 10)).toEqual({
+    ...READING_MATH_TREE,
+    content: [{ ...MATH_PARAGRAPH, content: [{ ...MATH_LEAD, text: "Compare …" }] }],
+  });
+  expect(treeHead(READING_MATH_TEXT_TREE, 10)).toEqual({
+    ...READING_MATH_TEXT_TREE,
+    content: [
+      { ...ordinaryParagraph, content: [{ ...ordinaryParagraph.content[0], text: "Compare…" }] },
+    ],
+  });
+});
+
+test("search-ask-status: a head ending inside a display formula drops the whole formula", () => {
+  expect(treeHead(READING_MATH_TREE, 28)).toEqual({
+    ...READING_MATH_TREE,
+    content: [MATH_PARAGRAPH_CLOSED],
+  });
+});
+
+test("search-ask-status: a head ending inside an equation formula drops the whole formula", () => {
+  expect(treeHead(READING_MATH_TREE, 61)).toEqual({
+    ...READING_MATH_TREE,
+    content: [MATH_PARAGRAPH_CLOSED, MATH_DISPLAY],
+  });
+});
+
+test("search-ask-status: a head ending inside a fenced formula drops the whole formula", () => {
+  expect(treeHead(READING_MATH_TREE, 69)).toEqual({
+    ...READING_MATH_TREE,
+    content: [MATH_PARAGRAPH_CLOSED, MATH_DISPLAY, MATH_EQUATION],
+  });
+});
+
+test("search-ask-status: a formula the head ends on takes no ellipsis", () => {
+  expect(treeHead(READING_MATH_TREE, 29)).toEqual({
+    ...READING_MATH_TREE,
+    content: [MATH_PARAGRAPH_CLOSED, MATH_DISPLAY],
+  });
+
+  expect(treeHead(READING_MATH_TREE, 62)).toEqual({
+    ...READING_MATH_TREE,
+    content: [MATH_PARAGRAPH_CLOSED, MATH_DISPLAY, MATH_EQUATION],
+  });
+  const inlineOnly = { ...MATH_PARAGRAPH, content: [MATH_INLINE] };
+  const inlineBeforeMore = {
+    ...READING_MATH_TREE,
+    content: [{ ...MATH_PARAGRAPH, content: [MATH_INLINE, MATH_TRAIL] }],
+  };
+  expect(treeHead(inlineBeforeMore, 3)).toEqual({
+    ...READING_MATH_TREE,
+    content: [inlineOnly],
+  });
+  for (const [formula, neighbour, length] of [
+    [MATH_DISPLAY, MATH_EQUATION, 11],
+    [MATH_EQUATION, MATH_FENCE, 33],
+  ] as const) {
+    expect(treeHead({ ...READING_MATH_TREE, content: [formula, neighbour] }, length)).toEqual({
+      ...READING_MATH_TREE,
+      content: [formula],
+    });
+  }
+});
+
+test("search-ask-status: a formula that fits stays whole when the next formula does not fit", () => {
+  expect(treeHead(READING_MATH_TREE, 61)).toEqual({
+    ...READING_MATH_TREE,
+    content: [MATH_PARAGRAPH_CLOSED, MATH_DISPLAY],
+  });
+  expect(treeHead(READING_MATH_TREE, 69)).toEqual({
+    ...READING_MATH_TREE,
+    content: [MATH_PARAGRAPH_CLOSED, MATH_DISPLAY, MATH_EQUATION],
+  });
+  expect(treeHead(READING_MATH_TREE, 70)).toBe(READING_MATH_TREE);
 });

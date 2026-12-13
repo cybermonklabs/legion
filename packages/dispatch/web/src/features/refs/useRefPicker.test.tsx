@@ -7,6 +7,11 @@ import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
+import {
+  READING_MATH_TEXT,
+  READING_MATH_TEXT_TREE,
+  READING_MATH_TREE,
+} from "../../__tests__/reading-math";
 import { plannerAgent, searchResponse } from "../../__tests__/search-fixture";
 import { AGENT_LIST_REFILLING, ApiError, api } from "../../api/client";
 import type {
@@ -1553,6 +1558,52 @@ test("a block's row reads its excerpt as its plain words", async () => {
   await user.click(screen.getByRole("button", { name: "Blocks" }));
   await waitFor(() => expect(drawnRows()).toContain("Comment blocks: Ask the planner: @Planner"));
 });
+
+// The reading list's `ref-picker-row-label`: a hit's row and a block's row draw the projection of
+// the tree the server read their text into, so each formula of a stored tree reads as its source
+// among the words, and an ordinary server's tree reads its dollars and its fence's source as text.
+// A hit's label, which its row draws until the engine answers, is that tree's words already; a
+// block's is its excerpt as written, on one line.
+for (const [reading, tree, words] of [
+  [
+    "stored math",
+    READING_MATH_TREE,
+    "Compare x^2 first. \\frac{a}{b} \\begin{equation}x=y\\end{equation} \\sqrt{y}",
+  ],
+  [
+    "ordinary text",
+    READING_MATH_TEXT_TREE,
+    "Compare $x^2$ first. $$ \\frac{a}{b} $$ $$ \\begin{equation}x=y\\end{equation} $$ \\sqrt{y}",
+  ],
+] as const) {
+  test(`ref-picker-row-label: a hit's row and a block's row show each formula's source among their words, from a tree of ${reading}`, async () => {
+    const user = userEvent.setup();
+    const labels = new Map<string, string>();
+    const page = renderHost({
+      onRows: (rows) => {
+        for (const row of rows) labels.set(row.kind, row.label);
+      },
+      searchAnswer: async () => searchResponse([commentHit(1, READING_MATH_TEXT, tree)]),
+    });
+    const [edge] = blocks.edges ?? [];
+    if (edge === undefined) throw new Error("the fixture holds no block");
+    page.getReferences.mockResolvedValue({
+      ...blocks,
+      edges: [{ ...edge, excerpt: { text: READING_MATH_TEXT, text_tree: tree } }],
+    });
+    const comment = await field();
+    await user.click(comment);
+    await user.keyboard(`${BRACKETS}compare`);
+    await waitFor(() => expect(drawnRows()).toContain(`Comments: ${words}`));
+    expect(labels.get("comment")).toBe(words);
+    await user.click(screen.getByRole("button", { name: "Blocks" }));
+    await waitFor(() => expect(drawnRows()).toContain(`Comment blocks: ${words}`));
+    expect(labels.get("comment-block")).toBe(
+      "Compare $x^2$ first. $$ \\frac{a}{b} $$ $$ \\begin{equation}x=y\\end{equation} $$ ```math \\sqrt{y} ```"
+    );
+    expect(drawnRow("comment-block").querySelector("[data-math]")).toBeNull();
+  });
+}
 
 // A hit the server sent no tree for is drawn as its words written, cut to one line where no
 // reference crosses the cut: a cut that would land in a mention's link, in an address or in a

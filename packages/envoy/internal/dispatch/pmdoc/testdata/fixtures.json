@@ -67346,6 +67346,58 @@
     }
   },
   {
+    "name": "math-display-environment",
+    "markdown": "Compare the equation.\n\n$$\n\\begin{equation*}x=y\\end{equation*}\n$$\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Compare the equation."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$$ \\begin{equation*}x=y\\end{equation*} $$"
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AQgBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQEVQ29tcGFyZSB0aGUgZXF1YXRpb24uKAABAAdibG9ja0lkAXcIYi0wMDAwMDGHAQADCXBhcmFncmFwaAcAARgGBAABGSkkJCBcYmVnaW57ZXF1YXRpb24qfXg9eVxlbmR7ZXF1YXRpb24qfSAkJCgAARgHYmxvY2tJZAF3CGItMDAwMDAyAA==",
+    "rendered_by_milkdown": "Compare the equation.\n\n$$ \\begin{equation\\*}x=y\\end{equation\\*} $$\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Compare the equation."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$ \\begin{equation*}x=y\\end{equation*} $$"
+        }
+      ]
+    }
+  },
+  {
     "name": "math-dollar-tries",
     "markdown": "$a $b$\n\n$x$5 y$\n\n$\\text{if $x>0$}$\n\n$\\textbf{if $x>0$}$\n\n$\\text{a\\\\}$x$\n\n$\\text{a $b$} + 1$\n\n$\\text {if $x$}$\n\n$\\textrm{if $x$}$\n\n$a\\\\text{b$c$}$\n\n$\\text{\\}$x$}$\n\n$\\text{a{b}$c$}$\n\n$\\text{a$b}$\n\n$\\text{a $b$$\n\n$\\text{$x$}\n\n- $a $b$\n- $x$5 y$\n- $\\text{if $x>0$}$\n- $\\textbf{if $x>0$}$\n- $\\text{a\\\\}$x$\n- $\\text{a $b$} + 1$\n- $\\text {if $x$}$\n- $\\textrm{if $x$}$\n- $a\\\\text{b$c$}$\n- $\\text{\\}$x$}$\n- $\\text{a{b}$c$}$\n- $\\text{a$b}$\n- $\\text{a $b$$\n- $\\text{$x$}\n\n> $a $b$\n>\n> $x$5 y$\n>\n> $\\text{if $x>0$}$\n>\n> $\\textbf{if $x>0$}$\n>\n> $\\text{a\\\\}$x$\n>\n> $\\text{a $b$} + 1$\n>\n> $\\text {if $x$}$\n>\n> $\\textrm{if $x$}$\n>\n> $a\\\\text{b$c$}$\n>\n> $\\text{\\}$x$}$\n>\n> $\\text{a{b}$c$}$\n>\n> $\\text{a$b}$\n>\n> $\\text{a $b$$\n>\n> $\\text{$x$}\n\n| Dollar try |\n| --- |\n| $a $b$ |\n| $x$5 y$ |\n| $\\text{if $x>0$}$ |\n| $\\textbf{if $x>0$}$ |\n| $\\text{a\\\\}$x$ |\n| $\\text{a $b$} + 1$ |\n| $\\text {if $x$}$ |\n| $\\textrm{if $x$}$ |\n| $a\\\\text{b$c$}$ |\n| $\\text{\\}$x$}$ |\n| $\\text{a{b}$c$}$ |\n| $\\text{a$b}$ |\n| $\\text{a $b$$ |\n| $\\text{$x$} |\n",
     "pm_json": {
@@ -70428,6 +70480,89 @@
     }
   },
   {
+    "name": "math-reading-walk",
+    "markdown": "Compare $x^2$ first.\n\n$$\n\\frac{a}{b}\n$$\n\n$$\n\\begin{equation}x=y\\end{equation}\n$$\n\n```math\n\\sqrt{y}\n```\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Compare $x^2$ first."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$$ \\frac{a}{b} $$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000003"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$$ \\begin{equation}x=y\\end{equation} $$"
+            }
+          ]
+        },
+        {
+          "type": "code_block",
+          "attrs": {
+            "language": "math",
+            "blockId": "b-000004"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "\\sqrt{y}"
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AREBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQEUQ29tcGFyZSAkeF4yJCBmaXJzdC4oAAEAB2Jsb2NrSWQBdwhiLTAwMDAwMYcBAAMJcGFyYWdyYXBoBwABFwYEAAEYESQkIFxmcmFje2F9e2J9ICQkKAABFwdibG9ja0lkAXcIYi0wMDAwMDKHARcDCXBhcmFncmFwaAcAASsGBAABLCckJCBcYmVnaW57ZXF1YXRpb259eD15XGVuZHtlcXVhdGlvbn0gJCQoAAErB2Jsb2NrSWQBdwhiLTAwMDAwM4cBKwMKY29kZV9ibG9jawcAAVUGBAABVghcc3FydHt5fSgAAVUIbGFuZ3VhZ2UBdwRtYXRoKAABVQdibG9ja0lkAXcIYi0wMDAwMDQA",
+    "rendered_by_milkdown": "Compare $x^2$ first.\n\n$$ \\frac{a}{b} $$\n\n$$ \\begin{equation}x=y\\end{equation} $$\n\n```math\n\\sqrt{y}\n```\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Compare $x^2$ first."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$ \\frac{a}{b} $$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$ \\begin{equation}x=y\\end{equation} $$"
+        }
+      ]
+    }
+  },
+  {
     "name": "math-reference-lines",
     "markdown": "&#32;x\n$a$\n\nAT&amp;T\n$x$\n\n&#32;x\\\n$a$\n\n- AT&amp;T\n  $x$\n\n> &#32;x\n> $a$\n",
     "pm_json": {
@@ -70736,6 +70871,826 @@
           "strong": [],
           "struck": [],
           "text": "Math forms end."
+        }
+      ]
+    }
+  },
+  {
+    "name": "math-search-cut-display-end",
+    "markdown": "Before anchor\n\n$$\n\\text{filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler} \\frac{a}{b}\n$$\n\nAfter.\n\noutside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside\n\nCompare $x^2$ first.\n\n$$\n\\begin{equation}x=y\\end{equation}\n$$\n\n```math\n\\sqrt{y}\n```\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Before anchor"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$$ \\text{filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler} \\frac{a}{b} $$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000003"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "After."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000004"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000005"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Compare $x^2$ first."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000006"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$$ \\begin{equation}x=y\\end{equation} $$"
+            }
+          ]
+        },
+        {
+          "type": "code_block",
+          "attrs": {
+            "language": "math",
+            "blockId": "b-000007"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "\\sqrt{y}"
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AR0BAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQENQmVmb3JlIGFuY2hvcigAAQAHYmxvY2tJZAF3CGItMDAwMDAxhwEAAwlwYXJhZ3JhcGgHAAEQBgQAARHqASQkIFx0ZXh0e2ZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyfSBcZnJhY3thfXtifSAkJCgAARAHYmxvY2tJZAF3CGItMDAwMDAyhwEQAwlwYXJhZ3JhcGgHAAH9AQYEAAH+AQZBZnRlci4oAAH9AQdibG9ja0lkAXcIYi0wMDAwMDOHAf0BAwlwYXJhZ3JhcGgHAAGGAgYEAAGHAr8Cb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSgAAYYCB2Jsb2NrSWQBdwhiLTAwMDAwNIcBhgIDCXBhcmFncmFwaAcAAcgEBgQAAckEFENvbXBhcmUgJHheMiQgZmlyc3QuKAAByAQHYmxvY2tJZAF3CGItMDAwMDA1hwHIBAMJcGFyYWdyYXBoBwAB3wQGBAAB4AQnJCQgXGJlZ2lue2VxdWF0aW9ufXg9eVxlbmR7ZXF1YXRpb259ICQkKAAB3wQHYmxvY2tJZAF3CGItMDAwMDA2hwHfBAMKY29kZV9ibG9jawcAAYkFBgQAAYoFCFxzcXJ0e3l9KAABiQUIbGFuZ3VhZ2UBdwRtYXRoKAABiQUHYmxvY2tJZAF3CGItMDAwMDA3AA==",
+    "rendered_by_milkdown": "Before anchor\n\n$$ \\text{filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler} \\frac{a}{b} $$\n\nAfter.\n\noutside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside\n\nCompare $x^2$ first.\n\n$$ \\begin{equation}x=y\\end{equation} $$\n\n```math\n\\sqrt{y}\n```\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Before anchor"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$ \\text{filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler} \\frac{a}{b} $$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "After."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Compare $x^2$ first."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$ \\begin{equation}x=y\\end{equation} $$"
+        }
+      ]
+    }
+  },
+  {
+    "name": "math-search-cut-display-start",
+    "markdown": "Compare $x^2$ first.\n\n$$\n\\begin{equation}x=y\\end{equation}\n$$\n\n```math\n\\sqrt{y}\n```\n\noutside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside\n\n$$\n\\text{filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler} \\frac{a}{b}\n$$\n\nanchor tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Compare $x^2$ first."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$$ \\begin{equation}x=y\\end{equation} $$"
+            }
+          ]
+        },
+        {
+          "type": "code_block",
+          "attrs": {
+            "language": "math",
+            "blockId": "b-000003"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "\\sqrt{y}"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000004"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000005"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$$ \\text{filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler} \\frac{a}{b} $$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000006"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "anchor tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail"
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ARkBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQEUQ29tcGFyZSAkeF4yJCBmaXJzdC4oAAEAB2Jsb2NrSWQBdwhiLTAwMDAwMYcBAAMJcGFyYWdyYXBoBwABFwYEAAEYJyQkIFxiZWdpbntlcXVhdGlvbn14PXlcZW5ke2VxdWF0aW9ufSAkJCgAARcHYmxvY2tJZAF3CGItMDAwMDAyhwEXAwpjb2RlX2Jsb2NrBwABQQYEAAFCCFxzcXJ0e3l9KAABQQhsYW5ndWFnZQF3BG1hdGgoAAFBB2Jsb2NrSWQBdwhiLTAwMDAwM4cBQQMJcGFyYWdyYXBoBwABTQYEAAFOvwJvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlKAABTQdibG9ja0lkAXcIYi0wMDAwMDSHAU0DCXBhcmFncmFwaAcAAY8DBgQAAZAD6gEkJCBcdGV4dHtmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlcn0gXGZyYWN7YX17Yn0gJCQoAAGPAwdibG9ja0lkAXcIYi0wMDAwMDWHAY8DAwlwYXJhZ3JhcGgHAAH8BAYEAAH9BJwBYW5jaG9yIHRhaWwgdGFpbCB0YWlsIHRhaWwgdGFpbCB0YWlsIHRhaWwgdGFpbCB0YWlsIHRhaWwgdGFpbCB0YWlsIHRhaWwgdGFpbCB0YWlsIHRhaWwgdGFpbCB0YWlsIHRhaWwgdGFpbCB0YWlsIHRhaWwgdGFpbCB0YWlsIHRhaWwgdGFpbCB0YWlsIHRhaWwgdGFpbCB0YWlsKAAB/AQHYmxvY2tJZAF3CGItMDAwMDA2AA==",
+    "rendered_by_milkdown": "Compare $x^2$ first.\n\n$$ \\begin{equation}x=y\\end{equation} $$\n\n```math\n\\sqrt{y}\n```\n\noutside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside\n\n$$ \\text{filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler} \\frac{a}{b} $$\n\nanchor tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Compare $x^2$ first."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$ \\begin{equation}x=y\\end{equation} $$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$ \\text{filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler} \\frac{a}{b} $$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "anchor tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail"
+        }
+      ]
+    }
+  },
+  {
+    "name": "math-search-cut-fence-end",
+    "markdown": "Before anchor\n\n```math\n\\text{filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler} \\sqrt{y}\n```\n\nAfter.\n\noutside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside\n\nCompare $x^2$ first.\n\n$$\n\\frac{a}{b}\n$$\n\n$$\n\\begin{equation}x=y\\end{equation}\n$$\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Before anchor"
+            }
+          ]
+        },
+        {
+          "type": "code_block",
+          "attrs": {
+            "language": "math",
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "\\text{filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler} \\sqrt{y}"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000003"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "After."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000004"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000005"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Compare $x^2$ first."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000006"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$$ \\frac{a}{b} $$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000007"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$$ \\begin{equation}x=y\\end{equation} $$"
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AR0BAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQENQmVmb3JlIGFuY2hvcigAAQAHYmxvY2tJZAF3CGItMDAwMDAxhwEAAwpjb2RlX2Jsb2NrBwABEAYEAAER4QFcdGV4dHtmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlcn0gXHNxcnR7eX0oAAEQCGxhbmd1YWdlAXcEbWF0aCgAARAHYmxvY2tJZAF3CGItMDAwMDAyhwEQAwlwYXJhZ3JhcGgHAAH1AQYEAAH2AQZBZnRlci4oAAH1AQdibG9ja0lkAXcIYi0wMDAwMDOHAfUBAwlwYXJhZ3JhcGgHAAH+AQYEAAH/Ab8Cb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSgAAf4BB2Jsb2NrSWQBdwhiLTAwMDAwNIcB/gEDCXBhcmFncmFwaAcAAcAEBgQAAcEEFENvbXBhcmUgJHheMiQgZmlyc3QuKAABwAQHYmxvY2tJZAF3CGItMDAwMDA1hwHABAMJcGFyYWdyYXBoBwAB1wQGBAAB2AQRJCQgXGZyYWN7YX17Yn0gJCQoAAHXBAdibG9ja0lkAXcIYi0wMDAwMDaHAdcEAwlwYXJhZ3JhcGgHAAHrBAYEAAHsBCckJCBcYmVnaW57ZXF1YXRpb259eD15XGVuZHtlcXVhdGlvbn0gJCQoAAHrBAdibG9ja0lkAXcIYi0wMDAwMDcA",
+    "rendered_by_milkdown": "Before anchor\n\n```math\n\\text{filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler} \\sqrt{y}\n```\n\nAfter.\n\noutside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside\n\nCompare $x^2$ first.\n\n$$ \\frac{a}{b} $$\n\n$$ \\begin{equation}x=y\\end{equation} $$\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Before anchor"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "After."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Compare $x^2$ first."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$ \\frac{a}{b} $$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$ \\begin{equation}x=y\\end{equation} $$"
+        }
+      ]
+    }
+  },
+  {
+    "name": "math-search-cut-fence-start",
+    "markdown": "Compare $x^2$ first.\n\n$$\n\\frac{a}{b}\n$$\n\n$$\n\\begin{equation}x=y\\end{equation}\n$$\n\noutside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside\n\n```math\n\\text{filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler} \\sqrt{y}\n```\n\nanchor tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Compare $x^2$ first."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$$ \\frac{a}{b} $$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000003"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$$ \\begin{equation}x=y\\end{equation} $$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000004"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside"
+            }
+          ]
+        },
+        {
+          "type": "code_block",
+          "attrs": {
+            "language": "math",
+            "blockId": "b-000005"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "\\text{filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler} \\sqrt{y}"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000006"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "anchor tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail"
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ARkBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQEUQ29tcGFyZSAkeF4yJCBmaXJzdC4oAAEAB2Jsb2NrSWQBdwhiLTAwMDAwMYcBAAMJcGFyYWdyYXBoBwABFwYEAAEYESQkIFxmcmFje2F9e2J9ICQkKAABFwdibG9ja0lkAXcIYi0wMDAwMDKHARcDCXBhcmFncmFwaAcAASsGBAABLCckJCBcYmVnaW57ZXF1YXRpb259eD15XGVuZHtlcXVhdGlvbn0gJCQoAAErB2Jsb2NrSWQBdwhiLTAwMDAwM4cBKwMJcGFyYWdyYXBoBwABVQYEAAFWvwJvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlKAABVQdibG9ja0lkAXcIYi0wMDAwMDSHAVUDCmNvZGVfYmxvY2sHAAGXAwYEAAGYA+EBXHRleHR7ZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXJ9IFxzcXJ0e3l9KAABlwMIbGFuZ3VhZ2UBdwRtYXRoKAABlwMHYmxvY2tJZAF3CGItMDAwMDA1hwGXAwMJcGFyYWdyYXBoBwAB/AQGBAAB/QScAWFuY2hvciB0YWlsIHRhaWwgdGFpbCB0YWlsIHRhaWwgdGFpbCB0YWlsIHRhaWwgdGFpbCB0YWlsIHRhaWwgdGFpbCB0YWlsIHRhaWwgdGFpbCB0YWlsIHRhaWwgdGFpbCB0YWlsIHRhaWwgdGFpbCB0YWlsIHRhaWwgdGFpbCB0YWlsIHRhaWwgdGFpbCB0YWlsIHRhaWwgdGFpbCgAAfwEB2Jsb2NrSWQBdwhiLTAwMDAwNgA=",
+    "rendered_by_milkdown": "Compare $x^2$ first.\n\n$$ \\frac{a}{b} $$\n\n$$ \\begin{equation}x=y\\end{equation} $$\n\noutside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside\n\n```math\n\\text{filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler} \\sqrt{y}\n```\n\nanchor tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Compare $x^2$ first."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$ \\frac{a}{b} $$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$ \\begin{equation}x=y\\end{equation} $$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "anchor tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail"
+        }
+      ]
+    }
+  },
+  {
+    "name": "math-search-cut-inline-end",
+    "markdown": "Before anchor\n\nCompare $\\text{filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler} x^2$ first.\n\nAfter.\n\noutside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside\n\n$$\n\\frac{a}{b}\n$$\n\n$$\n\\begin{equation}x=y\\end{equation}\n$$\n\n```math\n\\sqrt{y}\n```\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Before anchor"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Compare $\\text{filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler} x^2$ first."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000003"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "After."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000004"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000005"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$$ \\frac{a}{b} $$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000006"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$$ \\begin{equation}x=y\\end{equation} $$"
+            }
+          ]
+        },
+        {
+          "type": "code_block",
+          "attrs": {
+            "language": "math",
+            "blockId": "b-000007"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "\\sqrt{y}"
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AR0BAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQENQmVmb3JlIGFuY2hvcigAAQAHYmxvY2tJZAF3CGItMDAwMDAxhwEAAwlwYXJhZ3JhcGgHAAEQBgQAARHtAUNvbXBhcmUgJFx0ZXh0e2ZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyfSB4XjIkIGZpcnN0LigAARAHYmxvY2tJZAF3CGItMDAwMDAyhwEQAwlwYXJhZ3JhcGgHAAGAAgYEAAGBAgZBZnRlci4oAAGAAgdibG9ja0lkAXcIYi0wMDAwMDOHAYACAwlwYXJhZ3JhcGgHAAGJAgYEAAGKAr8Cb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSgAAYkCB2Jsb2NrSWQBdwhiLTAwMDAwNIcBiQIDCXBhcmFncmFwaAcAAcsEBgQAAcwEESQkIFxmcmFje2F9e2J9ICQkKAABywQHYmxvY2tJZAF3CGItMDAwMDA1hwHLBAMJcGFyYWdyYXBoBwAB3wQGBAAB4AQnJCQgXGJlZ2lue2VxdWF0aW9ufXg9eVxlbmR7ZXF1YXRpb259ICQkKAAB3wQHYmxvY2tJZAF3CGItMDAwMDA2hwHfBAMKY29kZV9ibG9jawcAAYkFBgQAAYoFCFxzcXJ0e3l9KAABiQUIbGFuZ3VhZ2UBdwRtYXRoKAABiQUHYmxvY2tJZAF3CGItMDAwMDA3AA==",
+    "rendered_by_milkdown": "Before anchor\n\nCompare $\\text{filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler} x^2$ first.\n\nAfter.\n\noutside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside\n\n$$ \\frac{a}{b} $$\n\n$$ \\begin{equation}x=y\\end{equation} $$\n\n```math\n\\sqrt{y}\n```\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Before anchor"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Compare $\\text{filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler} x^2$ first."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "After."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$ \\frac{a}{b} $$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$ \\begin{equation}x=y\\end{equation} $$"
+        }
+      ]
+    }
+  },
+  {
+    "name": "math-search-cut-inline-start",
+    "markdown": "$$\n\\frac{a}{b}\n$$\n\n$$\n\\begin{equation}x=y\\end{equation}\n$$\n\n```math\n\\sqrt{y}\n```\n\noutside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside\n\nCompare $\\text{filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler} x^2$ first.\n\nanchor tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$$ \\frac{a}{b} $$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$$ \\begin{equation}x=y\\end{equation} $$"
+            }
+          ]
+        },
+        {
+          "type": "code_block",
+          "attrs": {
+            "language": "math",
+            "blockId": "b-000003"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "\\sqrt{y}"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000004"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000005"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Compare $\\text{filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler} x^2$ first."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000006"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "anchor tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail"
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ARkBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQERJCQgXGZyYWN7YX17Yn0gJCQoAAEAB2Jsb2NrSWQBdwhiLTAwMDAwMYcBAAMJcGFyYWdyYXBoBwABFAYEAAEVJyQkIFxiZWdpbntlcXVhdGlvbn14PXlcZW5ke2VxdWF0aW9ufSAkJCgAARQHYmxvY2tJZAF3CGItMDAwMDAyhwEUAwpjb2RlX2Jsb2NrBwABPgYEAAE/CFxzcXJ0e3l9KAABPghsYW5ndWFnZQF3BG1hdGgoAAE+B2Jsb2NrSWQBdwhiLTAwMDAwM4cBPgMJcGFyYWdyYXBoBwABSgYEAAFLvwJvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlIG91dHNpZGUgb3V0c2lkZSBvdXRzaWRlKAABSgdibG9ja0lkAXcIYi0wMDAwMDSHAUoDCXBhcmFncmFwaAcAAYwDBgQAAY0D7QFDb21wYXJlICRcdGV4dHtmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlciBmaWxsZXIgZmlsbGVyIGZpbGxlcn0geF4yJCBmaXJzdC4oAAGMAwdibG9ja0lkAXcIYi0wMDAwMDWHAYwDAwlwYXJhZ3JhcGgHAAH8BAYEAAH9BJwBYW5jaG9yIHRhaWwgdGFpbCB0YWlsIHRhaWwgdGFpbCB0YWlsIHRhaWwgdGFpbCB0YWlsIHRhaWwgdGFpbCB0YWlsIHRhaWwgdGFpbCB0YWlsIHRhaWwgdGFpbCB0YWlsIHRhaWwgdGFpbCB0YWlsIHRhaWwgdGFpbCB0YWlsIHRhaWwgdGFpbCB0YWlsIHRhaWwgdGFpbCB0YWlsKAAB/AQHYmxvY2tJZAF3CGItMDAwMDA2AA==",
+    "rendered_by_milkdown": "$$ \\frac{a}{b} $$\n\n$$ \\begin{equation}x=y\\end{equation} $$\n\n```math\n\\sqrt{y}\n```\n\noutside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside\n\nCompare $\\text{filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler} x^2$ first.\n\nanchor tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$ \\frac{a}{b} $$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$ \\begin{equation}x=y\\end{equation} $$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside outside"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Compare $\\text{filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler filler} x^2$ first."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "anchor tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail"
+        }
+      ]
+    }
+  },
+  {
+    "name": "math-source-rebuild",
+    "markdown": "Compare $x^2$ first.\n\n$$\n\\frac{a}{b}\n$$\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Compare $x^2$ first."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$$ \\frac{a}{b} $$"
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AQgBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQEUQ29tcGFyZSAkeF4yJCBmaXJzdC4oAAEAB2Jsb2NrSWQBdwhiLTAwMDAwMYcBAAMJcGFyYWdyYXBoBwABFwYEAAEYESQkIFxmcmFje2F9e2J9ICQkKAABFwdibG9ja0lkAXcIYi0wMDAwMDIA",
+    "rendered_by_milkdown": "Compare $x^2$ first.\n\n$$ \\frac{a}{b} $$\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Compare $x^2$ first."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$ \\frac{a}{b} $$"
         }
       ]
     }

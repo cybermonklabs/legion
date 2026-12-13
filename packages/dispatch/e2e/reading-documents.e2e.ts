@@ -135,7 +135,7 @@ test("margin-decision-passage: a margin decision card's passage draws every form
   const { artifact } = await createIssueArtifact(
     world.host.key,
     {
-      content: `${readingQuestionBlock()}\n\n:::decision{#d-read shaped="dispatch://${world.host.key}/spec#b-${shaped}"}\n### ${DECISION}\n\n${readingText(world)} Shapes dispatch://${world.host.key}/spec#b-${shaped}.\n:::\n`,
+      content: `${readingQuestionBlock()}\n\n:::decision{#d-read shaped="dispatch://${world.host.key}/spec#b-${shaped}"}\n### ${DECISION}\n\n${readingText(world)}\n\nShapes dispatch://${world.host.key}/spec#b-${shaped}.\n:::\n`,
       name: "choices.md",
     },
     readingAgent

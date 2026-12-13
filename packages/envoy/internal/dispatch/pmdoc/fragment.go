@@ -201,6 +201,7 @@ var searchSnippetLink = regexp.MustCompile(`\[[^\[\]\n]*\]\(` + notSpaceOrParen 
 // takes a byte of one, as it does where a comment holds a copy of the words after it, that is no
 // place ts_headline read it at, and the headline is found in the text ts_headline writes then too.
 func SearchSnippet(headline, source, start, stop string, mode DisplayMode, grammar DisplayGrammar) string {
+	grammar = grammar.Cut()
 	return searchSnippet(headline, source, start, stop, func(markdown string) displayPlaces {
 		return readDisplayPlaces(markdown, mode, grammar, start, stop)
 	})
@@ -247,7 +248,7 @@ func searchSnippet(headline, source, start, stop string, read func(markdown stri
 		if balanced == headline || marksFewer(balanced, headline, start, stop) {
 			return headline
 		}
-		if drawn := read(balanced); drawn.drawsCode() || drawn.marks < marks {
+		if drawn := read(balanced); drawn.drawsVerbatim() || drawn.marks < marks {
 			if held := read(headline); drawn.marks < held.marks || held.drawsOutside(drawn, kept, takenFrom(kept, len(headline))) {
 				return headline
 			}
@@ -310,6 +311,13 @@ func searchSnippet(headline, source, start, stop string, read func(markdown stri
 			pieces = composedPieces(kept, pieces)
 		}
 	}
+	if len(taken) > 0 && (strings.Contains(source, "$") || mayHoldMathFence(source)) {
+		readWhole()
+		if held.cutsMath(taken) {
+			answer, pieces = source[from:at]+headline+source[end:to], setBack.pieces(nil, 0, from, to)
+			taken = nil
+		}
+	}
 	// An answer cut from past the source's first byte is a piece of the source, read and answered
 	// as one (pieceSpelled), after the balancer, which reads the cut as it stands.
 	answer, pieces = pieceSpelled(answer, pieces)
@@ -318,7 +326,7 @@ func searchSnippet(headline, source, start, stop string, read func(markdown stri
 	// and the run, where the answer draws code where the source draws none or marks fewer matches
 	// than the source.
 	drawn := read(answer)
-	if !drawn.drawsCode() && drawn.marks >= marks {
+	if !drawn.drawsVerbatim() && drawn.marks >= marks {
 		return answer
 	}
 	readWhole()

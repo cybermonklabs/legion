@@ -18,6 +18,13 @@
  * as it did before the formula had a box of its own; one pixel of it is padding inside the clip,
  * for the same anti-aliased edge. A preview the editor hides (`hidden`) keeps that attribute's
  * `display: none`, which a `display` here would override.
+ *
+ * A display formula that a compact paint lays in a line of words (`data-math-display` on an
+ * inline shell) is drawn in display mode, since KaTeX draws a display-only environment such as
+ * `equation` in no other, and is laid out as an inline formula: KaTeX's display box, its block
+ * and its 1em margins give way to the line, its pieces clip and break as an inline formula's do,
+ * and an equation number follows the formula a quad after it, as TeX sets one beside its
+ * equation, where KaTeX would stand it at the far end of a box as wide as the column.
  */
 [data-math="inline"] > [data-math-preview] .base {
   position: relative;
@@ -27,6 +34,25 @@
   text-overflow: ellipsis;
   padding: 1px;
   margin: -1px;
+}
+
+[data-math="inline"] > [data-math-preview] > .katex-display {
+  display: inline;
+  margin: 0;
+}
+
+[data-math="inline"] > [data-math-preview] > .katex-display > .katex {
+  display: inline;
+  white-space: inherit;
+}
+
+[data-math="inline"] > [data-math-preview] > .katex-display > .katex > .katex-html {
+  display: inline;
+}
+
+[data-math="inline"] > [data-math-preview] > .katex-display > .katex > .katex-html > .tag {
+  position: static;
+  margin-inline-start: 1em;
 }
 
 [data-math="block"] > [data-math-preview]:not([hidden]) {

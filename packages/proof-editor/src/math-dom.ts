@@ -43,7 +43,9 @@ export function drawMath(root: HTMLElement): () => void {
     const source = shell.querySelector<HTMLElement>("[data-math-source]");
     if (!source) continue;
     const text = source.textContent ?? "";
-    const display = shell.dataset.math === "block";
+    // A display formula a compact paint lays in a line keeps its display mode: KaTeX draws a
+    // display-only environment, such as `equation`, in no other.
+    const display = shell.dataset.math === "block" || shell.hasAttribute("data-math-display");
     const previous = drawings.get(shell);
     if (previous?.settled && previous.source === text && previous.display === display) continue;
     const drawing = { source: text, display, settled: false };
@@ -68,6 +70,9 @@ export function drawMath(root: HTMLElement): () => void {
         }
       })
     );
+    // Laid in a line, a display drawing is cut piece by piece as an inline formula is
+    // (`./math-katex.css`), so its preview holds the whole source as its title, as one's does.
+    if (shell.dataset.math === "inline" && display) preview.title = text;
   }
   return () => {
     for (const stop of cancel) stop();

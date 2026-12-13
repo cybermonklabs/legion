@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,7 +23,8 @@ var kindMathBlock = ast.NewNodeKind("MathBlock")
 
 type mathInline struct {
 	ast.BaseInline
-	value string
+	value    string
+	from, to int
 }
 
 func (n *mathInline) Kind() ast.NodeKind            { return kindMathInline }
@@ -31,6 +33,7 @@ func (n *mathInline) Dump(source []byte, level int) { ast.DumpHelper(n, source, 
 type mathBlock struct {
 	ast.BaseBlock
 	fence, indent int
+	end           int
 	// closed is whether a closing fence closed the block, as fenceClosedAttr records it of a code
 	// fence: one no fence closed takes every line after it while its containers go on.
 	closed bool
@@ -40,11 +43,80 @@ func (n *mathBlock) Kind() ast.NodeKind            { return kindMathBlock }
 func (n *mathBlock) Dump(source []byte, level int) { ast.DumpHelper(n, source, level, nil, nil) }
 func (n *mathBlock) IsRaw() bool                   { return true }
 
+// formulaFenceEnd leaves a closing line's ending outside the formula's range:
+// a fence at EOF holds the same formula as one followed by another block.
+func formulaFenceEnd(source []byte, end int) int {
+	if end > 0 {
+		if ending := lineEndingStart(source, end); ending >= 0 {
+			return ending
+		}
+	}
+	return end
+}
+
 type mathInlineParser struct{}
 
 var readMathKey = parser.NewContextKey()
 var keepMathCodeKey = parser.NewContextKey()
 var dollarLineKey = parser.NewContextKey()
+var mathTextRangesKey = parser.NewContextKey()
+
+// mathAllowedAt keeps the base reading throughout a block a cut left open,
+// including dollars in its source that would otherwise become inline formulas.
+func mathAllowedAt(reader gmtext.Reader, pc parser.Context) bool {
+	if !readsMath(pc) {
+		return false
+	}
+	ranges, _ := pc.Get(mathTextRangesKey).([]textRange)
+	if len(ranges) == 0 {
+		return true
+	}
+	_, position := reader.Position()
+	at, _ := slices.BinarySearchFunc(ranges, position.Start, func(span textRange, at int) int {
+		if span.stop <= at {
+			return -1
+		}
+		return 1
+	})
+	return at == len(ranges) || position.Start < ranges[at].start
+}
+
+// unclosedMathRanges uses the parser's closing-fence verdict, not a second
+// delimiter scan: a container can end a formula before the text itself ends.
+func unclosedMathRanges(root ast.Node, source []byte) []textRange {
+	var ranges []textRange
+	_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
+		if !entering {
+			return ast.WalkContinue, nil
+		}
+		end := 0
+		switch block := node.(type) {
+		case *mathBlock:
+			if !block.closed {
+				end = block.end
+			}
+		case *ast.FencedCodeBlock:
+			formula, _ := block.Attribute(mathFenceAttr)
+			_, closed := block.Attribute(fenceClosedAttr)
+			if formula == true && !closed {
+				end = max(0, block.Pos())
+				for end < len(source) && source[end] != '\r' && source[end] != '\n' {
+					end++
+				}
+				if lines := block.Lines(); lines.Len() > 0 {
+					end = max(end, lines.At(lines.Len()-1).Stop)
+				}
+			}
+		}
+		if end > 0 {
+			start := max(0, node.Pos())
+			start = bytes.LastIndexByte(source[:start], '\n') + 1
+			ranges = append(ranges, textRange{start, end})
+		}
+		return ast.WalkContinue, nil
+	})
+	return ranges
+}
 
 // dollarLine is what the tries of one piece of a physical line share. A piece runs from its first
 // try's opener to the line's first CR after it, or to the line's end (to): goldmark ends a
@@ -293,7 +365,7 @@ func (mathInlineParser) Trigger() []byte { return []byte{'$'} }
 // closing dollar of a formula opens as any other does: `$x$$y$` is the formulas `x` and `y`. No
 // formula crosses a line ending, a CR among them, as the browser's reader reads one.
 func (mathInlineParser) Parse(parent ast.Node, reader gmtext.Reader, pc parser.Context) ast.Node {
-	if !readsMath(pc) {
+	if !mathAllowedAt(reader, pc) {
 		return nil
 	}
 	line, segment := reader.PeekLine()
@@ -324,7 +396,7 @@ func (mathInlineParser) Parse(parent ast.Node, reader gmtext.Reader, pc parser.C
 	// cut, which can end the line before, is given back before the formula follows it.
 	settleCut(pc, parent)
 	reader.Advance(end + 1)
-	return &mathInline{value: string(line[1:end])}
+	return &mathInline{value: string(line[1:end]), from: segment.Start, to: segment.Start + end + 1}
 }
 
 // followsFormula reports whether the last node goldmark's inline loop gave parent is a formula, so
@@ -418,10 +490,10 @@ type mathBlockParser struct{}
 
 func (mathBlockParser) Trigger() []byte { return []byte{'$'} }
 func (mathBlockParser) Open(_ ast.Node, reader gmtext.Reader, pc parser.Context) (ast.Node, parser.State) {
-	if !readsMath(pc) {
+	if !mathAllowedAt(reader, pc) {
 		return nil, parser.NoChildren
 	}
-	line, _ := reader.PeekLine()
+	line, segment := reader.PeekLine()
 	indent, offset := util.IndentWidth(line, reader.LineOffset())
 	fence := bytes.Trim(line[offset:], " \t\n")
 	if indent >= 4 || len(fence) < 2 || bytes.Count(fence, []byte("$")) != len(fence) {
@@ -431,15 +503,17 @@ func (mathBlockParser) Open(_ ast.Node, reader gmtext.Reader, pc parser.Context)
 	// Each line the formula holds ends at a CR no line feed follows, as micromark ends it, so the
 	// containers around the formula take their prefix after it too (lastLineColumns).
 	reader.(*lastLineColumns).splitNext = true
-	return &mathBlock{fence: len(fence), indent: indent}, parser.NoChildren
+	return &mathBlock{fence: len(fence), indent: indent, end: segment.Stop}, parser.NoChildren
 }
 func (mathBlockParser) Continue(node ast.Node, reader gmtext.Reader, _ parser.Context) parser.State {
 	line, segment := reader.PeekLine()
 	indent, offset := util.IndentWidth(line, reader.LineOffset())
 	fence := bytes.Trim(line[offset:], " \t\r\n")
 	block := node.(*mathBlock)
+	block.end = segment.Stop
 	if indent < 4 && len(fence) >= block.fence && bytes.Count(fence, []byte("$")) == len(fence) {
 		block.closed = true
+		block.end = formulaFenceEnd(reader.Source(), segment.Stop)
 		reader.AdvanceToEOL()
 		return parser.Close
 	}

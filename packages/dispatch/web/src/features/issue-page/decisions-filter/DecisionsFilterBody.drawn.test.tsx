@@ -7,6 +7,12 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { displayTree } from "../../../__tests__/display-trees";
 import { nextFrame } from "../../../__tests__/frames";
+import {
+  READING_MATH_LINE,
+  READING_MATH_TEXT,
+  READING_MATH_TEXT_TREE,
+  READING_MATH_TREE,
+} from "../../../__tests__/reading-math";
 import { answerIssueComments } from "../../../__tests__/send-answers";
 import { ApiError, api } from "../../../api/client";
 import type {
@@ -1689,6 +1695,31 @@ test("an entry's parent line reads a reference in its parent's words by its targ
   }
 });
 
+// An entry's parent line is its parent's first line, which holds the inline formula; the display
+// formula and the fence are blocks after it, so the line holds neither.
+test("node-row-parent-line: an entry's parent line holds the inline source and none of the later blocks", async () => {
+  await warmMarkdownRenderer();
+  for (const [tree, expected] of [
+    [READING_MATH_TREE, "Compare x^2 first."],
+    [READING_MATH_TEXT_TREE, READING_MATH_LINE],
+  ] as const) {
+    const view = renderBody({
+      children: [
+        statement("s1"),
+        openAsk("q2", true, { children: [decisionNode("under")], text: READING_MATH_TEXT, tree }),
+      ],
+      made: [decision("under", { links: [shaped(specRef("s1"))] })],
+    });
+    const parent = () => rowOf(view, D("under")).querySelector("[data-node-parent-line]");
+    try {
+      await waitFor(() => expect(parent()?.lastElementChild?.textContent).toBe(expected));
+      expect(parent()?.querySelector("[data-math]")).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  }
+});
+
 // R5 (c), ruling 5: a decision's row draws no author in its margin, so its focused body says
 // the model holds none, in the page's own words; an agent's margin names it by its role's word
 // alone, so its focused body gives the session's whole title.
@@ -1767,6 +1798,31 @@ test("each statement on the informs line is named within 32 characters", () => {
   expect(words(rowOf(short, D("first")).querySelector("[data-decision-statement] a"))).toBe(
     "Rows stand alone."
   );
+});
+
+// A statement on the informs line is named by its first block, which holds the inline formula;
+// the display formula and the fence are blocks after it, so the name holds neither.
+test("node-row-chip: a statement on the informs line is named by its first block's inline source", () => {
+  for (const [tree, expected] of [
+    [READING_MATH_TREE, "Compare x^2 first."],
+    [READING_MATH_TEXT_TREE, READING_MATH_LINE],
+  ] as const) {
+    const view = renderBody({
+      children: [
+        statement("s1", { text: READING_MATH_TEXT, tree }),
+        statement("s2"),
+        decisionNode("first"),
+      ],
+      made: [decision("first", { links: [shaped(specRef("s1")), shaped(specRef("s2"))] })],
+    });
+    try {
+      const informs = rowOf(view, D("first")).querySelector("[data-decision-informs]");
+      expect(informs?.querySelector("a")?.textContent).toBe(expected);
+      expect(informs?.querySelector("[data-math]")).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  }
 });
 
 // R8 over an entry's words: the body hands its rows what the page publishes of its batched names

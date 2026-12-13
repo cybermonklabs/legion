@@ -95,8 +95,9 @@ func registerBlockTree(trees *displayTreeReader, mode pmdoc.DisplayMode, field *
 	if source.piece {
 		markdown = pmdoc.PieceMarkdown(markdown)
 	}
+	grammar := source.read.Grammar().Cut()
 	if len(source.labels) == 0 {
-		trees.textInGrammar(mode, field, markdown, source.read.Grammar())
+		trees.textInGrammar(mode, field, markdown, grammar)
 		return
 	}
 	trees.intoGrammar(mode, func(tree json.RawMessage) {
@@ -104,8 +105,8 @@ func registerBlockTree(trees *displayTreeReader, mode pmdoc.DisplayMode, field *
 			*field = displaymodel.DisplayTree(shown)
 			return
 		}
-		*field = displaymodel.DisplayTree(builtDisplayTree(pmdoc.TextSum(markdown), markdown, mode, source.read.Grammar()))
-	}, pmdoc.WithStandInDefinitions(markdown, source.labels, source.read.ReadsMath()), source.read.Grammar())
+		*field = displaymodel.DisplayTree(builtDisplayTree(pmdoc.TextSum(markdown), markdown, mode, grammar))
+	}, pmdoc.WithStandInDefinitions(markdown, source.labels, source.read.ReadsMath()), grammar)
 }
 
 // withoutStandInDefinitions is tree, the display tree of a block's content read with count

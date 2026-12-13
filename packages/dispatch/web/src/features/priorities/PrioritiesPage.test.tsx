@@ -26,6 +26,11 @@ import { controlBar, layOutBar } from "../../__tests__/chips-line";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
 import { precedes } from "../../__tests__/document-order";
 import { onFakeClock, settle } from "../../__tests__/fake-clock";
+import {
+  READING_MATH_TEXT,
+  READING_MATH_TEXT_TREE,
+  READING_MATH_TREE,
+} from "../../__tests__/reading-math";
 import { recordedEditors, writeAtEnd } from "../../__tests__/recorded-editors";
 import {
   answerPriorityPatches,
@@ -1424,6 +1429,54 @@ test("a closed row draws its description's excerpt from the tree the priorities 
   expect(
     await within(row).findByText("The opening line, from the tree. The rest of it.")
   ).toBeDefined();
+  expect(parses.count()).toBe(0);
+});
+
+// The reading list's `priority-description`, its closed row's part: the excerpt is the
+// description's projection on one line, so each formula of a stored tree reads as its source
+// among the words, the display formula and the fence after the line, within the excerpt's 400
+// characters, and an ordinary server's tree reads its dollars and its fence's source as text.
+// Nothing of the description is drawn until the projection answers, and the page parses nothing.
+test("priority-description: a closed row's excerpt shows each stored formula's source among its words, and nothing until the projection answers", async () => {
+  const parses = countEngineParses();
+  restores.push(parses.restore);
+  const view = page(
+    body({
+      priorities: [
+        priority("math-stored", {
+          description: READING_MATH_TEXT,
+          description_tree: READING_MATH_TREE,
+          rank: "a",
+          title: "Math stored",
+        }),
+        priority("math-as-text", {
+          description: READING_MATH_TEXT,
+          description_tree: READING_MATH_TEXT_TREE,
+          rank: "b",
+          title: "Math as text",
+        }),
+      ],
+    })
+  );
+  // In the commit that draws the read's rows, before their effects: the row's title, and nothing
+  // of its description.
+  const loading: number[] = [];
+  view.beforeEffects(() =>
+    loading.push(
+      screen.queryAllByText("Math stored").length,
+      screen.queryAllByText(/Compare/).length
+    )
+  );
+  const stored = await screen.findByRole("row", { name: "#1 Math stored" });
+  const words = "Compare x^2 first. \\frac{a}{b} \\begin{equation}x=y\\end{equation} \\sqrt{y}";
+  expect(await within(stored).findByText(words)).toHaveAttribute("title", words);
+  const asText = screen.getByRole("row", { name: "#2 Math as text" });
+  expect(
+    await within(asText).findByText(
+      "Compare $x^2$ first. $$ \\frac{a}{b} $$ $$ \\begin{equation}x=y\\end{equation} $$ \\sqrt{y}"
+    )
+  ).toBeDefined();
+  expect(loading).toEqual([1, 0]);
   expect(parses.count()).toBe(0);
 });
 

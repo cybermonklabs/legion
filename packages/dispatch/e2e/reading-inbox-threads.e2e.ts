@@ -11,6 +11,9 @@ import {
 import { askCard, inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { replyRowId } from "./inbox-threads";
 import {
+  blockOpeningRecords,
+  type CutReading,
+  expectCutReads,
   expectReadsReferences,
   firstLineForms,
   READING_SESSION_ID,
@@ -149,12 +152,20 @@ test("inbox-thread-title: a thread row's title draws every form of a stored refe
   const world = await seedReadingWorld();
   // The title is the first line of the thread root's own text, as the server cuts it, so the
   // stored text is the reader's root: one thread for each group of forms a first line holds
-  // whole (`firstLineForms`).
+  // whole (`firstLineForms`), and one for each root whose first line opens a block form
+  // (`blockOpeningRecords`).
   const groups = firstLineForms(world);
   const roots: string[] = [];
   for (const forms of groups) {
     const text = readingText(world, forms);
     roots.push((await seedHostThread(world, text, "It warms before the drain.")).root);
+  }
+  const opening: { root: string; cut: CutReading }[] = [];
+  for (const { text, cut } of blockOpeningRecords(world)) {
+    opening.push({
+      cut,
+      root: (await seedHostThread(world, text, "It warms before the drain.")).root,
+    });
   }
 
   await page.goto("/");
@@ -164,5 +175,12 @@ test("inbox-thread-title: a thread row's title draws every form of a stored refe
     const title = inboxRow(page, replyRowId(roots[index] ?? "")).locator("a[data-inbox-owner]");
     await expect(title).toHaveCount(1);
     await expectReadsReferences(title, world, "inert", forms);
+  }
+  for (const [index, { root, cut }] of opening.entries()) {
+    await expectCutReads(
+      inboxRow(page, replyRowId(root)).locator("a[data-inbox-owner]"),
+      `the title of block-opening root ${index + 1}`,
+      cut
+    );
   }
 });

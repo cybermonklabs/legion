@@ -1,10 +1,16 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -127,5 +133,276 @@ func TestSearchScanReadsTheSnippetOutOfTheTextTheHeadlineWasCutFrom(t *testing.T
 	}
 	if !strings.Contains(string(result.SnippetTree), `"inlineCode"`) {
 		t.Errorf("the snippet tree holds no code span: %s", result.SnippetTree)
+	}
+}
+
+func TestMathSearchSourceWindowsKeepTheirOriginalBlockContext(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	database := storetest.Open(t)
+	_, blocks := apiMathReadingCorpus(t)
+	for _, build := range []struct {
+		name     string
+		creating bool
+	}{{"ordinary", false}, {"creating", true}} {
+		func() {
+			if build.creating {
+				defer pmdoc.CreateStagedForTest()()
+			}
+			for _, form := range []struct {
+				name  string
+				block int
+			}{{"display", 1}, {"fence", len(blocks) - 1}} {
+				lines := strings.Split(blocks[form.block], "\n")
+				var other []string
+				for index, block := range blocks {
+					if index != form.block {
+						other = append(other, block)
+					}
+				}
+				source := lines[0] + "\n" + strings.Repeat("a ", 3000) + lines[1] + "\n" + lines[2] + "\n\n" + strings.Join(other, "\n\n")
+				window := source[1500:5500]
+				mathStamp, baseStamp := pmdoc.MathRendererVersion, pmdoc.RendererVersion
+				for _, row := range []struct {
+					name, kind string
+					stamp      *int
+					whole      bool
+				}{
+					{"authored", "comment", nil, build.creating},
+					{"math-stamped", "document", &mathStamp, true},
+					{"base-stamped", "document", &baseStamp, false},
+				} {
+					t.Run("search-result: SQL source window "+build.name+" "+form.name+" "+row.name, func(t *testing.T) {
+						statement := `select ` + searchSnippetSourceSQL() + `
+from (select $1::text as text, $2::integer as stamp) txt
+cross join (select $3::text as text) src
+cross join (select $4::text as kind) r`
+						var got string
+						if err := database.Pool.QueryRow(context.Background(), statement, source, row.stamp, window, row.kind).Scan(&got); err != nil {
+							t.Fatal(err)
+						}
+						want := window
+						if row.whole {
+							want = source
+						}
+						if got != want {
+							t.Fatalf("source window has %d bytes, want %d with whole=%t", len(got), len(want), row.whole)
+						}
+					})
+				}
+			}
+		}()
+	}
+}
+
+func compactCutShows(t *testing.T, tree json.RawMessage) string {
+	t.Helper()
+	var root footnotedTreeNode
+	if err := json.Unmarshal(tree, &root); err != nil {
+		t.Fatal(err)
+	}
+	var text strings.Builder
+	var inline func(footnotedTreeNode)
+	inline = func(node footnotedTreeNode) {
+		switch node.Type {
+		case "math_inline", "math_block", "svg":
+			return
+		case "hard_break":
+			text.WriteByte(' ')
+			return
+		}
+		text.WriteString(node.Text)
+		for _, child := range node.Content {
+			inline(child)
+		}
+	}
+	var block func(footnotedTreeNode)
+	block = func(node footnotedTreeNode) {
+		switch node.Type {
+		case "math_inline", "math_block", "svg":
+			return
+		case "paragraph", "heading", "code_block":
+			if len(node.Content) > 0 {
+				text.WriteByte(' ')
+				for _, child := range node.Content {
+					inline(child)
+				}
+			}
+			return
+		}
+		for _, child := range node.Content {
+			block(child)
+		}
+	}
+	block(root)
+	return strings.Join(strings.Fields(text.String()), " ")
+}
+
+func TestMathSearchHeadlineBoundariesKeepWholeFormulas(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	database := storetest.Open(t)
+	_, blocks := apiMathReadingCorpus(t)
+	sourceOf := func(index int) string {
+		if index == 0 {
+			line := blocks[0]
+			return line[strings.IndexByte(line, '$')+1 : strings.LastIndexByte(line, '$')]
+		}
+		return strings.Split(blocks[index], "\n")[1]
+	}
+	filler := strings.TrimSpace(strings.Repeat("filler ", 30))
+	var evidence []map[string]any
+	for _, record := range []struct {
+		name, file, form string
+		block            int
+		ending           bool
+	}{
+		{"display ends", "display-end", "display-formula", 1, true},
+		{"display starts", "display-start", "display-formula", 1, false},
+		{"fence ends", "fence-end", "math-fence", len(blocks) - 1, true},
+		{"fence starts", "fence-start", "math-fence", len(blocks) - 1, false},
+		{"inline ends", "inline-end", "inline-formula", 0, true},
+		{"inline starts", "inline-start", "inline-formula", 0, false},
+	} {
+		t.Run("search-result: SQL headline cuts "+record.name, func(t *testing.T) {
+			raw, err := os.ReadFile("../pmdoc/testdata/corpus/math-search-cut-" + record.file + ".md")
+			if err != nil {
+				t.Fatal(err)
+			}
+			source := strings.TrimSuffix(string(raw), "\n")
+			formulaSource := `\text{` + filler + `} ` + sourceOf(record.block)
+			sourceAt := strings.Index(source, formulaSource)
+			if sourceAt < 0 {
+				t.Fatalf("record holds no target source %q", formulaSource)
+			}
+			var headline string
+			if err := database.Pool.QueryRow(context.Background(),
+				`select ts_headline('english', search_text($1), websearch_to_tsquery('english', $2), $3)`,
+				source, "anchor", headlineOptionsFor(markStart, markEnd)).Scan(&headline); err != nil {
+				t.Fatal(err)
+			}
+			plain := strings.NewReplacer(markStart, "", markEnd, "").Replace(headline)
+			from := strings.Index(source, plain)
+			to := from + len(plain)
+			inside := func(at int) bool { return sourceAt < at && at < sourceAt+len(formulaSource) }
+			if from < 0 || record.ending && !inside(to) || !record.ending && !inside(from) {
+				t.Fatalf("headline [%d,%d) does not cut inside formula source [%d,%d): %q", from, to, sourceAt, sourceAt+len(formulaSource), headline)
+			}
+			if pmdoc.WritesMath(nil) {
+				t.Fatal("ordinary measurement requires math creation to be disabled")
+			}
+			ordinaryGrammar := pmdoc.DisplayGrammarNow()
+			ordinarySnippet := pmdoc.SearchSnippet(headline, source, markStart, markEnd, pmdoc.DisplayBody, ordinaryGrammar)
+			ordinaryTree := pmdoc.DisplaySnippetJSON(ordinarySnippet, markStart, markEnd, pmdoc.DisplayBody, ordinaryGrammar)
+			var snippet string
+			var tree json.RawMessage
+			func() {
+				defer pmdoc.CreateStagedForTest()()
+				held := mathCutTreeSources(t, displaymodel.DisplayTree(pmdoc.DisplayJSON(source, pmdoc.DisplayBody)))
+				for index := range blocks {
+					expected := sourceOf(index)
+					if index == record.block {
+						expected = formulaSource
+					}
+					if !slices.Contains(held, expected) {
+						t.Fatalf("record formulas %q omit corpus source %q", held, expected)
+					}
+				}
+				grammar := pmdoc.DisplayGrammarNow()
+				snippet = pmdoc.SearchSnippet(headline, source, markStart, markEnd, pmdoc.DisplayBody, grammar)
+				tree = pmdoc.DisplaySnippetJSON(snippet, markStart, markEnd, pmdoc.DisplayBody, grammar)
+			}()
+			sources := mathCutTreeSources(t, displaymodel.DisplayTree(tree))
+			want := []string{}
+			intact := []string{}
+			if record.form == "math-fence" {
+				want = []string{formulaSource}
+				intact = []string{record.form}
+			} else if !bytes.Equal(tree, ordinaryTree) {
+				t.Fatalf("cut tree = %s, want ordinary tree %s", tree, ordinaryTree)
+			}
+			if !slices.Equal(sources, want) {
+				t.Fatalf("snippet formulas = %q, want %q", sources, want)
+			}
+			shows, ordinary := compactCutShows(t, tree), compactCutShows(t, ordinaryTree)
+			t.Logf("query=anchor\nsource=%q\nheadline=%q\ncreating_snippet=%q\nordinary_snippet=%q\nshows=%q\nordinary=%q\ncreated_tree=%s\nordinary_tree=%s",
+				source, headline, snippet, ordinarySnippet, shows, ordinary, tree, ordinaryTree)
+			entry := map[string]any{
+				"name": record.name, "source": source, "query": "anchor", "actual_headline": headline,
+				"actual_snippet": snippet, "created_tree": tree, "ordinary_snippet": ordinarySnippet,
+				"ordinary_tree": ordinaryTree, "intact": intact, "intact_math_sources": want,
+				"shows": shows, "ordinary": ordinary,
+			}
+			if len(want) > 0 {
+				entry["sources"] = map[string][]string{record.form: want}
+			}
+			evidence = append(evidence, entry)
+		})
+	}
+	if output := os.Getenv("DISPATCH_TEST_MATH_BOUNDARIES"); output != "" && !t.Failed() {
+		encoded, err := json.MarshalIndent(evidence, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(output, encoded, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestMathSearchRouteKeepsSQLWindowContext(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	_, blocks := apiMathReadingCorpus(t)
+	line := blocks[0]
+	inline := line[strings.IndexByte(line, '$') : strings.LastIndexByte(line, '$')+1]
+	fences := strings.Split(blocks[1], "\n")
+	formula := `\text{` + strings.Repeat("padding ", 400) + "anchor " + inline + " " + strings.Repeat("padding ", 400) + "}"
+	body := blocks[0] + "\n\n" + fences[0] + "\n" + formula + "\n" + fences[2] + "\n\n" + strings.Join(blocks[2:], "\n\n")
+	for _, build := range []struct {
+		name     string
+		creating bool
+	}{{"ordinary", false}, {"creating", true}} {
+		func() {
+			if build.creating {
+				defer pmdoc.CreateStagedForTest()()
+			}
+			t.Run("search-result: SQL window cuts both sides inside a formula on "+build.name, func(t *testing.T) {
+				handler := newTestHandler(t)
+				issue := createInteractionIssue(t, handler, "MATHCTX", "Math source context", "A spec.")
+				comment := createThreadComment(t, handler, issue.Key, map[string]any{"body": body}, "alice")
+				answer := treesRequest(t, handler, "/api/v1/search?q=anchor&kind=comment", true)
+				response := decodeBody[displaymodel.SearchResponse](t, answer)
+				for _, hit := range response.Results {
+					if hit.Kind != "comment" || hit.ID != comment.ID {
+						continue
+					}
+					t.Logf("query=anchor\nsource=%q\nsnippet=%q\ntree=%s", body, hit.Snippet, hit.SnippetTree)
+					var root footnotedTreeNode
+					if err := json.Unmarshal(hit.SnippetTree, &root); err != nil {
+						t.Fatal(err)
+					}
+					var sources []string
+					var visit func(footnotedTreeNode)
+					visit = func(node footnotedTreeNode) {
+						if node.Type == "math_inline" || node.Type == "math_block" {
+							var source strings.Builder
+							for _, child := range node.Content {
+								source.WriteString(child.Text)
+							}
+							sources = append(sources, node.Type+" "+source.String())
+							return
+						}
+						for _, child := range node.Content {
+							visit(child)
+						}
+					}
+					visit(root)
+					want := []string{"math_block " + formula}
+					if build.creating && !slices.Equal(sources, want) || !build.creating && len(sources) != 0 {
+						t.Fatalf("creating=%t: snippet formulas = %q", build.creating, sources)
+					}
+					return
+				}
+				t.Fatalf("search found no comment %s: %s", comment.ID, answer.Body.String())
+			})
+		}()
 	}
 }

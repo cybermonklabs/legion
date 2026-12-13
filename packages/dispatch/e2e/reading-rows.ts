@@ -1,10 +1,13 @@
 import {
   DISPATCH_READING_FORMS,
+  DISPATCH_READING_MATH_FORMS,
   DISPATCH_READING_SURFACES,
   type DispatchReadingForm,
+  type DispatchReadingMathForm,
 } from "@legion/contracts";
 import { expect, type Locator, test } from "@playwright/test";
 
+import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import type { Issue } from "../web/src/api/types";
 import { type FakeSession, setLiveSessions } from "./agents";
 import {
@@ -109,6 +112,10 @@ export interface ReadingWorld {
   readonly shortened: string;
   /** The forms the driven row's surface carries, in the order the text writes them. */
   readonly forms: readonly DispatchReadingForm[];
+  /** The math forms the driven row's surface carries. The text writes all three whatever the
+   *  surface carries, so a surface that shows one line of it is held to showing nothing of the
+   *  ones it cannot carry (`expectReadsMath`). */
+  readonly math: readonly DispatchReadingMathForm[];
 }
 
 /** The four keys the world makes, in the order it makes them; the seeding refuses any other. */
@@ -141,7 +148,7 @@ async function settledQuestion(artifactId: string): Promise<string> {
  *  says it cannot (`cannotCarry`), or, for a driver of one of the row's arms, the ones that arm
  *  says it cannot. The row and the arm are the ones the running driver's title names before its
  *  colon (`<surface>:` or `<surface>/<arm>:`), which is the tie the gate holds every driver to. */
-function carriedForms(): DispatchReadingForm[] {
+function carriedForms(): Pick<ReadingWorld, "forms" | "math"> {
   const { title } = test.info();
   const [, surface, armId] = /^([a-z0-9-]+)(?:\/([a-z0-9-]+))?:/u.exec(title) ?? [];
   const row = DISPATCH_READING_SURFACES.find((one) => one.surface === surface);
@@ -151,8 +158,11 @@ function carriedForms(): DispatchReadingForm[] {
       `setup: "${title}" names no row of DISPATCH_READING_SURFACES, or no arm of one, before its colon`
     );
   }
-  const uncarried = (arm ?? row).cannotCarry?.forms ?? [];
-  return DISPATCH_READING_FORMS.filter((form) => !uncarried.includes(form));
+  const uncarried: readonly string[] = (arm ?? row).cannotCarry?.forms ?? [];
+  return {
+    forms: DISPATCH_READING_FORMS.filter((form) => !uncarried.includes(form)),
+    math: DISPATCH_READING_MATH_FORMS.filter((form) => !uncarried.includes(form)),
+  };
 }
 
 /**
@@ -162,7 +172,7 @@ function carriedForms(): DispatchReadingForm[] {
  * reads the text seeds it first.
  */
 export async function seedReadingWorld(): Promise<ReadingWorld> {
-  const forms = carriedForms();
+  const carried = carriedForms();
   await createProject({ key: "CORE", name: "Core" });
   await setLiveSessions([readingSession]);
   const host = await createIssue({
@@ -179,8 +189,8 @@ export async function seedReadingWorld(): Promise<ReadingWorld> {
   }
   const comment = await createComment(keyed.key, { body: READING_COMMENT });
   return {
+    ...carried,
     addressed,
-    forms,
     host,
     keyed,
     linked,
@@ -308,19 +318,93 @@ export function formReadings(
   return forms.map((form) => formReading(world, form));
 }
 
-/** The text every driver stores: each form the driven row's surface carries, the party picked
- *  as the picker writes one, `[@<name>](<address>)`, under the name it held when it was picked
- *  (`READING_SESSION_PICKED_NAME`). One line, so a surface that shows a line of a record shows it
- *  whole, and few enough words that a search hit's snippet is the whole text
- *  (`pmdoc.SearchSnippetWords`). `forms` names fewer for a surface that shows a head too short
- *  to hold them all (`firstLineForms`). */
+/** The corpus entry whose blocks are the walk's math: a line holding an inline formula, a display
+ *  formula, a display formula holding an `equation` environment, which KaTeX takes only in display
+ *  mode, and a fenced `math` block (`pmdoc/testdata/corpus/math-reading-walk.md`), as a writer
+ *  stores it, without the final line feed the file ends with. */
+export const READING_MATH_TEXT = fixture("math-reading-walk").markdown.trimEnd();
+
+const walkBlocks = READING_MATH_TEXT.split("\n\n");
+if (walkBlocks.length !== 4) {
+  throw new Error(`math-reading-walk holds ${walkBlocks.length} blocks, not the walk's four`);
+}
+const [MATH_LINE, DISPLAY_FORMULA, EQUATION_FORMULA, MATH_FENCE] = walkBlocks as [
+  string,
+  string,
+  string,
+  string,
+];
+
+/** The text's block forms, each in a paragraph of its own: everything after its first line. */
+const MATH_BLOCKS = [DISPLAY_FORMULA, EQUATION_FORMULA, MATH_FENCE].join("\n\n");
+
+/** The entry's first block, the line a one-line field holds: prose and the inline formula. */
+export const READING_MATH_LINE = MATH_LINE;
+
+/** The sources each math form writes in the text, in its order, each of which no other text of
+ *  the world holds, so a surface's formula is found by its source. The display form writes two
+ *  formulas: `\frac{a}{b}`, then the `equation` environment. */
+export const READING_MATH_SOURCES: Readonly<Record<DispatchReadingMathForm, readonly string[]>> = {
+  "display-formula": [DISPLAY_FORMULA, EQUATION_FORMULA].map((block) => block.split("\n")[1] ?? ""),
+  "inline-formula": [/\$([^$]+)\$/u.exec(MATH_LINE)?.[1] ?? ""],
+  "math-fence": [MATH_FENCE.split("\n")[1] ?? ""],
+};
+
+const [INLINE_SOURCE = ""] = READING_MATH_SOURCES["inline-formula"];
+
+/** The text's line of forms: the lead word, the inline formula, then each form the driven row's
+ *  surface carries, the party picked as the picker writes one, `[@<name>](<address>)`, under the
+ *  name it held when it was picked (`READING_SESSION_PICKED_NAME`). The inline formula comes
+ *  first, so every cut of the line that keeps a form keeps it. */
+function readingLine(world: ReadingWorld, forms: readonly DispatchReadingForm[]): string {
+  const written = formReadings(world, forms).map((reading) => reading.written);
+  return `${READING_LEAD} ${[`$${INLINE_SOURCE}$`, ...written].join(", ")}.`;
+}
+
+/** The text every driver stores: its line of forms (`readingLine`), then both display formulas
+ *  and a fenced `math` block, each in a paragraph of its own. A first-line cut retains the inline
+ *  formula and excludes every later block form. `forms` names fewer for a surface whose cut
+ *  cannot hold every reference (`firstLineForms`). */
 export function readingText(
   world: ReadingWorld,
   forms: readonly DispatchReadingForm[] = world.forms
 ): string {
-  return `${READING_LEAD} ${formReadings(world, forms)
-    .map((reading) => reading.written)
-    .join(", ")}.`;
+  return [readingLine(world, forms), MATH_BLOCKS].join("\n\n");
+}
+
+/** `readingText(world, forms)` as one block quote: a document block that cites what its forms
+ *  name and holds every math form, so its backlink's excerpt is that one block's stored
+ *  excerpt (`refs.BlockExcerpt`) rather than a comment's head. */
+export function quotedReadingText(world: ReadingWorld, forms: readonly DispatchReadingForm[]): string {
+  return readingText(world, forms)
+    .split("\n")
+    .map((line) => (line === "" ? ">" : `> ${line}`))
+    .join("\n");
+}
+
+/** One record whose cut starts or ends inside a math form, and what a host showing the cut shows. */
+export interface CutRecord {
+  readonly text: string;
+  readonly cut: CutReading;
+}
+
+/** Records whose first line opens a block form, each holding every form: that block, the other
+ *  block forms, then the line holding the inline formula. A host that shows a record's first
+ *  line, as the server cuts it, receives the opener alone, which the server reads as the base
+ *  grammar does (`$$` as text, ```` ```math ```` as an empty code block), so no formula and none
+ *  of a formula's source shows, on either Dispatch. */
+export function blockOpeningRecords(world: ReadingWorld): readonly CutRecord[] {
+  const line = readingLine(world, []);
+  return [
+    {
+      cut: { intact: [], ordinary: "$$", shows: "$$" },
+      text: `${MATH_BLOCKS}\n\n${line}`,
+    },
+    {
+      cut: { intact: [], ordinary: "", shows: "" },
+      text: `${MATH_FENCE}\n\n${DISPLAY_FORMULA}\n\n${EQUATION_FORMULA}\n\n${line}`,
+    },
+  ];
 }
 
 /** How many characters the server keeps of a record's first line, where a surface shows that
@@ -332,22 +416,100 @@ const FIRST_LINE_CHARACTERS = 160;
  *  head the server cut of a record's first line. The cut leaves out whole a reference it would
  *  cross, and no one line of that length holds every form, so such a surface is held to
  *  every form over as many records as it takes. */
-export function firstLineForms(world: ReadingWorld): DispatchReadingForm[][] {
+export function firstLineForms(
+  world: ReadingWorld,
+  max = FIRST_LINE_CHARACTERS
+): DispatchReadingForm[][] {
+  return formGroups(world, (forms) => [...readingLine(world, forms)].length <= max);
+}
+
+/** The forms the driven row's surface carries, in as few groups as each make a text `fits`
+ *  takes, every group holding `always` beside its own: what a driver writes one record apiece for
+ *  where its surface shows a cut too short for a text of every form. */
+export function formGroups(
+  world: ReadingWorld,
+  fits: (forms: readonly DispatchReadingForm[]) => boolean,
+  always: readonly DispatchReadingForm[] = []
+): DispatchReadingForm[][] {
   const groups: DispatchReadingForm[][] = [];
-  for (const form of world.forms) {
+  for (const form of world.forms.filter((one) => !always.includes(one))) {
     const last = groups.at(-1);
-    const fits = (forms: readonly DispatchReadingForm[]) =>
-      [...readingText(world, forms)].length <= FIRST_LINE_CHARACTERS;
     if (last !== undefined && fits([...last, form])) {
       last.push(form);
       continue;
     }
-    if (!fits([form])) {
-      throw new Error(`setup: the ${form} form alone is longer than a first line`);
+    if (!fits([...always, form])) {
+      throw new Error(`setup: no record the cut holds whole takes the ${form} form`);
     }
-    groups.push([form]);
+    groups.push([...always, form]);
   }
   return groups;
+}
+
+/** How many characters of a block form's source the head of a block-cut record keeps. */
+const KEPT_OF_SOURCE = 3;
+
+/**
+ * Two records whose head cut to `runes` runes, as `refs.itemExcerpt` cuts it, ends inside a block
+ * form: one inside the first display formula's source, one inside the fenced block's source, each
+ * keeping its first `KEPT_OF_SOURCE` characters. Each opens with `opener` - the address a backlink
+ * needs - and a word of `letter` sized to put the cut there, so the two are told apart by that
+ * word, and holds every form, its inline formula in a last paragraph past the cut. The open
+ * block reads as the base grammar reads it, so the display formula's start shows as its text and
+ * the fence's as code; display formulas the head holds whole stay formulas.
+ */
+export function blockCutRecords(
+  opener: string,
+  shown: string,
+  runes: number
+): readonly CutRecord[] {
+  const [display = "", equation = ""] = READING_MATH_SOURCES["display-formula"];
+  const [fence = ""] = READING_MATH_SOURCES["math-fence"];
+  const cuts = [
+    { before: "$$\n", kept: display.slice(0, KEPT_OF_SOURCE), letter: "d" },
+    {
+      before: `${DISPLAY_FORMULA}\n\n${EQUATION_FORMULA}\n\n\`\`\`math\n`,
+      kept: fence.slice(0, KEPT_OF_SOURCE),
+      letter: "f",
+    },
+  ];
+  return cuts.map(({ before, kept, letter }) => {
+    const word = letter.repeat(runes - KEPT_OF_SOURCE - [...`${opener} .\n\n${before}`].length);
+    const lead = `${shown} ${word}.`;
+    const intact: DispatchReadingMathForm[] = letter === "f" ? ["display-formula"] : [];
+    return {
+      cut: {
+        intact,
+        ordinary:
+          letter === "f"
+            ? `${lead} $$ ${display} $$ $$ ${equation} $$ ${kept}`
+            : `${lead} $$ ${kept}`,
+        shows: `${lead} ${letter === "f" ? "" : "$$ "}${kept}`,
+      },
+      text: `${opener} ${word}.\n\n${MATH_BLOCKS}\n\n${MATH_LINE}`,
+    };
+  });
+}
+
+/**
+ * A record whose head cut to `characters` characters of its drawn text, as `treeHead` cuts a
+ * stored tree, falls inside its inline formula: the lead word and a word of `w` fill all but one
+ * character before the formula, so the cut leaves room for one character of its source, and every
+ * block form follows past the cut. A cut keeps a formula whole or drops it, so on a Dispatch that
+ * creates math the head ends at the text before the formula and draws none of it; on one that
+ * creates none the formula is text, and the head ends at that text's last space within the bound.
+ */
+export function inlineCutRecord(characters: number): CutRecord {
+  const before = characters - 1;
+  const word = "w".repeat(before - READING_LEAD.length - 2);
+  return {
+    cut: {
+      intact: [],
+      ordinary: `${READING_LEAD} ${word}…`,
+      shows: `${READING_LEAD} ${word} …`,
+    },
+    text: `${READING_LEAD} ${word} $${INLINE_SOURCE}$ first.\n\n${MATH_BLOCKS}`,
+  };
 }
 
 /**
@@ -365,7 +527,8 @@ export type ReadingShape = "link" | "inert" | "written";
  * the text wrote for it - but a worded link, which reads as its issue's status mark and the words
  * its author wrote; and none is left as the characters written: no `dispatch://`, no origin of this
  * dashboard, no `#id`, no id prefix. `link` makes each a link that opens its node, `inert` none.
- * `written`: the text as stored.
+ * Each math form the surface carries draws as R3 says (`expectReadsMath`). `written`: the text as
+ * stored.
  */
 export async function expectReadsReferences(
   scope: Locator,
@@ -374,10 +537,152 @@ export async function expectReadsReferences(
   forms: readonly DispatchReadingForm[] = world.forms
 ): Promise<void> {
   if (shape === "written") {
-    await expect(scope).toContainText(readingText(world, forms));
+    const text = readingText(world, forms);
+    await expect(scope).toContainText(text);
+    expect(await scope.textContent(), "the text shows byte for byte as written").toContain(text);
+    await expect(
+      scope.locator("[data-math]"),
+      "no formula is drawn from the characters"
+    ).toHaveCount(0);
     return;
   }
   await expectReadsForms(scope, formReadings(world, forms), shape);
+  await expectReadsMath(scope, world);
+}
+
+/** Whether the Dispatch the walk runs against creates math: the server and the dashboard were
+ *  started and built with `DISPATCH_TEST_CREATE_STAGED=1`, as every math row of the e2e suite
+ *  reads it. */
+const CREATES_MATH = process.env.DISPATCH_TEST_CREATE_STAGED === "1";
+
+/** A formula that reports an error: its shell settled in error, or an error element holding the
+ *  error's text. The documents' editor keeps an empty error element in every formula it draws
+ *  (`proof-editor/src/math-view.ts`), so an empty one is no error. */
+const FORMULA_ERROR = '[data-math-state="error"], [data-math-error]:not(:empty)';
+
+/** One formula `scope` holds: the source its shell carries, whether it settled and how, and
+ *  whether KaTeX drew it. */
+interface DrawnFormula {
+  readonly source: string;
+  readonly state: string | undefined;
+  readonly katex: boolean;
+}
+
+/**
+ * Holds `scope` to what R3 says a surface shows of the text's math. On a Dispatch that creates
+ * math, each formula of each math form `world` carries is one formula drawn by KaTeX and settled
+ * with no error, found by its source, and no other formula is drawn; a block form the surface
+ * cannot carry, as one that shows one line of its record, leaves nothing: no formula, no error, no
+ * `$$`, no fence and none of its source. On a Dispatch that creates none - the walk's own negative
+ * control - no formula is drawn, and the inline formula shows as the dollars and source the text
+ * wrote.
+ */
+export async function expectReadsMath(
+  scope: Locator,
+  world: Pick<ReadingWorld, "math">
+): Promise<void> {
+  const inline = `$${INLINE_SOURCE}$`;
+  if (!CREATES_MATH) {
+    await expect(
+      scope.locator("[data-math]"),
+      "a Dispatch that creates no math draws no formula"
+    ).toHaveCount(0);
+    await expect(scope, "the inline formula shows as the text wrote it").toContainText(inline);
+    return;
+  }
+  const expected = drawnSources(world.math);
+  await expect
+    .poll(() => drawnFormulas(scope), {
+      message: "each math form the surface carries draws as one KaTeX formula, and no other",
+    })
+    .toEqual(expected);
+  await expect(scope.locator(FORMULA_ERROR), "no formula reports an error").toHaveCount(0);
+  await expect(scope, "the inline formula is no longer the dollars written").not.toContainText(
+    inline
+  );
+  for (const form of DISPATCH_READING_MATH_FORMS.filter((one) => !world.math.includes(one))) {
+    for (const source of READING_MATH_SOURCES[form]) {
+      await expect(
+        scope,
+        `nothing of the ${form} the surface cannot carry shows`
+      ).not.toContainText(source);
+    }
+  }
+  if (!world.math.includes("display-formula")) {
+    await expect(scope, "no `$$` of a display formula is left").not.toContainText("$$");
+  }
+  if (!world.math.includes("math-fence")) {
+    await expect(scope, "no fence of a math block is left").not.toContainText("```");
+  }
+}
+
+/** The formulas `forms` draw, each ready and drawn by KaTeX, in the order of their sources. */
+function drawnSources(
+  forms: readonly DispatchReadingMathForm[],
+  sources: Readonly<Partial<Record<DispatchReadingMathForm, readonly string[]>>> = {}
+): DrawnFormula[] {
+  return forms
+    .flatMap((form) => sources[form] ?? READING_MATH_SOURCES[form])
+    .map((source) => ({ katex: true, source, state: "ready" }))
+    .sort((one, other) => one.source.localeCompare(other.source));
+}
+
+/** Each formula `scope` holds, in the order of their sources. */
+async function drawnFormulas(scope: Locator): Promise<DrawnFormula[]> {
+  const drawn = await scope.locator("[data-math]").evaluateAll((shells) =>
+    shells.map((shell) => ({
+      katex: shell.querySelector(".katex") !== null,
+      source: shell.querySelector("[data-math-source]")?.textContent ?? "",
+      state: (shell as HTMLElement).dataset.mathState,
+    }))
+  );
+  return drawn.sort((one, other) => one.source.localeCompare(other.source));
+}
+
+/** What a host shows of a record whose cut starts or ends inside a block form: the math forms the
+ *  cut keeps whole, and the text the host shows outside them, whitespace collapsed, on a Dispatch
+ *  that creates math (`shows`) and on one that creates none (`ordinary`). */
+export interface CutReading {
+  readonly intact: readonly DispatchReadingMathForm[];
+  readonly sources?: Readonly<Partial<Record<DispatchReadingMathForm, readonly string[]>>>;
+  readonly shows: string;
+  readonly ordinary: string;
+}
+
+/**
+ * Holds `scope`, one host showing such a cut, to what the architect's conditions for a cut say.
+ * On a Dispatch that creates math, each form `cut` keeps whole is one formula drawn by KaTeX and
+ * ready, found by its source, and no other formula is drawn - none empty, none from part of a
+ * source. On a Dispatch that creates none, no formula is drawn. On both, no formula reports an
+ * error and the text outside the formulas is the one `cut` names. What the host shows is
+ * attached to the row's result, so the evidence names it.
+ */
+export async function expectCutReads(scope: Locator, what: string, cut: CutReading): Promise<void> {
+  await expect(scope).toHaveCount(1);
+  if (!CREATES_MATH) {
+    await expect(scope.locator("[data-math]"), `${what}: no formula is drawn`).toHaveCount(0);
+  } else {
+    const expected = drawnSources(cut.intact, cut.sources);
+    await expect
+      .poll(() => drawnFormulas(scope), {
+        message: `${what}: each form the cut keeps whole draws as one KaTeX formula, and no other`,
+      })
+      .toEqual(expected);
+  }
+  await expect(scope.locator(FORMULA_ERROR), `${what}: no formula reports an error`).toHaveCount(0);
+  // A status glyph is a picture with a title of its own, not text the record holds.
+  const outside = await scope.evaluate((element) => {
+    const copy = element.cloneNode(true) as HTMLElement;
+    for (const drawn of copy.querySelectorAll("[data-math], svg")) drawn.remove();
+    return (copy.textContent ?? "").replace(/\s+/gu, " ").trim();
+  });
+  expect(outside, `${what}: the text the host shows outside its formulas`).toBe(
+    CREATES_MATH ? cut.shows : cut.ordinary
+  );
+  await test.info().attach(`${what}: what the host shows`, {
+    body: await scope.innerText(),
+    contentType: "text/plain",
+  });
 }
 
 /** Holds `scope` to each of `readings`, for a host of `shape`: the check `expectReadsReferences`

@@ -22,6 +22,12 @@ import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pickNamed } from "../../__tests__/list-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import {
+  READING_MATH_LINE,
+  READING_MATH_TEXT,
+  READING_MATH_TEXT_TREE,
+  READING_MATH_TREE,
+} from "../../__tests__/reading-math";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -7859,6 +7865,28 @@ test("a pin's line reads an issue reference as its key alone", async () => {
   } finally {
     unmount();
     restore();
+  }
+});
+
+test("issue-pin: a pin holds its first paragraph's inline source and no later blocks", async () => {
+  await warmMarkdownRenderer();
+  const id = "7a1c3e5f-9b2d-4e6a-8c0f-1d3b5a7c9e20";
+  for (const [tree, expected] of [
+    [READING_MATH_TREE, "Compare x^2 first."],
+    [READING_MATH_TEXT_TREE, READING_MATH_LINE],
+  ] as const) {
+    const { getMyState, pinReads, restore } = stubIssueApi();
+    getMyState.mockResolvedValue(pinnedState(conversationItemId("comment", id)));
+    pinReads.comments.mockResolvedValue([commentOf(id, READING_MATH_TEXT, tree)]);
+    const { unmount } = renderDetails();
+    try {
+      const pins = await screen.findByRole("region", { name: CONTROL_LABELS.pinned });
+      await waitFor(() => expect(within(pins).getByRole("link").textContent).toBe(expected));
+      expect(pins.querySelector("[data-math]")).toBeNull();
+    } finally {
+      unmount();
+      restore();
+    }
   }
 });
 

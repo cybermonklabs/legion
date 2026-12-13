@@ -500,10 +500,11 @@ function answerDecision(
   // reads a comment's. A link the person wrote reads as its words and a mark as nothing, so the
   // quote is their words and none of the markdown they were stored in. Each reference is named
   // after the sentence is cut, so a name that opens with a label ("R2.") ends none of it. The
-  // answer holds its stored text's reading, so a redraw reads it again from memory rather than
-  // from a second parse.
+  // words come from the server's reading where the read sent one, since only that reading knows
+  // whether the server stored `$...$` as a formula; the page's parse of the stored text stands in
+  // only without it, and the answer holds that reading so a redraw parses nothing again.
   const references = referenceStandIns(lineNames);
-  const words = firstBlockWordsRaw(storedReading(answer.text, answer));
+  const words = firstBlockWordsRaw(answer.textTree ?? storedReading(answer.text, answer));
   const written = firstSentenceOf(references.standIn(words));
   // An option's label is a plain line too, so each reference it cites is named as the quote
   // names one, wherever the options are drawn: the quote, the cell's line of what was chosen,

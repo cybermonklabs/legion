@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, waitFor, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -8,18 +8,24 @@ import { MemoryRouter } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
 import {
+  READING_MATH_TEXT,
+  READING_MATH_TEXT_TREE,
+  READING_MATH_TREE,
+} from "../../__tests__/reading-math";
+import {
   answerAskAnswers,
   answerAskDeclines,
   answerIssueComments,
 } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
-import type { AskRead, AskWithTrees, IssueReferenceSummary } from "../../api/types";
+import type { AskRead, AskWithTrees, DisplayTree, IssueReferenceSummary } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { writesOf } from "../writes/write-store";
 import { AskCard } from "./AskCard";
 import { AskReplyComposer } from "./AskThread";
 import type { OwnedAsk } from "./ask-name";
+import { useQuestionLabel } from "./question-label";
 
 /**
  * The label of every write on an ask - the line the Writes indicator reads - holds the question's
@@ -213,5 +219,134 @@ test("a decline's label reads the question's plain-text projection", async () =>
   } finally {
     view.unmount();
     writesOf(client).clear();
+  }
+});
+
+/** The reading text of the shared math fixture, each formula a node of the stored tree the server
+ *  sends where it stores math, and text in the tree an ordinary server sends: with the label
+ *  each tree's projection gives, the whole question, uncut. */
+const MATH_LABELS = [
+  [
+    READING_MATH_TREE,
+    "Compare x^2 first. \\frac{a}{b} \\begin{equation}x=y\\end{equation} \\sqrt{y}",
+  ],
+  [
+    READING_MATH_TEXT_TREE,
+    "Compare $x^2$ first. $$ \\frac{a}{b} $$ $$ \\begin{equation}x=y\\end{equation} $$ \\sqrt{y}",
+  ],
+] as const;
+
+/** An open question whose words are `question`, the math fixture's text unless given, read into
+ *  `tree`. */
+function mathAsk(
+  tree: DisplayTree,
+  question = READING_MATH_TEXT
+): OwnedAsk & Pick<AskWithTrees, "question_tree"> {
+  return { ...openAsk({ question }), question_tree: tree };
+}
+
+// An answer's label is the question's projection whole: each formula of the stored tree reads as
+// its source among the words, both display formulas and the fence after the line, none of it cut
+// and no dollar or fence left. Over an ordinary server's tree the same text is characters, and
+// the label holds them as that tree reads.
+test("write-label: an answer's label holds each stored formula's source among the question's words, uncut", async () => {
+  for (const [tree, words] of MATH_LABELS) {
+    const user = userEvent.setup();
+    const ask = mathAsk(tree);
+    answerAskAnswers().mockImplementation(neverAnswered);
+    const { client, view } = draw(<AskCard ask={ask} initialThread={thread(ask)} />);
+    const card = within(view.container);
+    try {
+      await user.click(card.getByLabelText("Your answer"));
+      await user.paste("Ship it on Friday.");
+      await user.click(card.getByRole("button", { name: "Answer" }));
+      expect(await labelOut(client)).toBe(`Answer to “${words}”`);
+    } finally {
+      view.unmount();
+      writesOf(client).clear();
+    }
+  }
+});
+
+// Rewrite names its write by the same projection of the question the card's form reads
+// (`useAskAnswerForm`'s `questionLabel`), so a stored formula reads there as its source too.
+test("write-label: a Rewrite's label holds each stored formula's source among the question's words, uncut", async () => {
+  for (const [tree, words] of MATH_LABELS) {
+    const user = userEvent.setup();
+    const ask = mathAsk(tree);
+    const rewriteAsk = spyOn(api, "rewriteAsk").mockImplementation(neverAnswered);
+    const { client, view } = draw(<AskCard ask={ask} initialThread={thread(ask)} />);
+    const card = within(view.container);
+    try {
+      await user.click(await card.findByRole("button", { name: "More actions" }));
+      await user.click(await within(document.body).findByRole("menuitem", { name: "Rewrite" }));
+      expect(await labelOut(client)).toBe(`Rewrite of “${words}”`);
+    } finally {
+      view.unmount();
+      writesOf(client).clear();
+      rewriteAsk.mockRestore();
+    }
+  }
+});
+
+/** The line `useQuestionLabel` gives a write on `mathAsk(tree, question)`, drawn, and noted at
+ *  each render in `lines`. */
+function QuestionLine({
+  lines,
+  question,
+  tree,
+}: {
+  lines: string[];
+  question?: string;
+  tree: DisplayTree;
+}): ReactNode {
+  const { line, reads } = useQuestionLabel(mathAsk(tree, question));
+  const drawn = line();
+  lines.push(drawn);
+  return (
+    <>
+      {reads}
+      <output data-testid="question-line">{drawn}</output>
+    </>
+  );
+}
+
+// Until the reader's engine has answered, a label names the question by its own characters,
+// dollars and fences included, since nothing else gives its words; then by the projection.
+test("write-label: a label names the question as written until the engine answers, then its projection", async () => {
+  for (const [tree, words] of MATH_LABELS) {
+    const lines: string[] = [];
+    const { view } = draw(<QuestionLine lines={lines} tree={tree} />);
+    try {
+      await waitFor(() => expect(screen.getByTestId("question-line").textContent).toBe(words));
+      expect(lines[0]).toBe(READING_MATH_TEXT);
+    } finally {
+      view.unmount();
+    }
+  }
+});
+
+// A label is the question's projection uncut, whatever its length: a question that runs on for
+// 500 characters after its four formulas is named by all of it, the formulas' sources first.
+test("write-label: a label holds the whole projection, words past 400 characters after the four formulas included", async () => {
+  const tail = "z".repeat(500);
+  const tree: DisplayTree = {
+    ...READING_MATH_TREE,
+    content: [
+      ...READING_MATH_TREE.content,
+      { content: [{ text: tail, type: "text" }], type: "paragraph" },
+    ],
+  };
+  const { view } = draw(
+    <QuestionLine lines={[]} question={`${READING_MATH_TEXT}\n\n${tail}`} tree={tree} />
+  );
+  try {
+    await waitFor(() =>
+      expect(screen.getByTestId("question-line").textContent).toBe(
+        `Compare x^2 first. \\frac{a}{b} \\begin{equation}x=y\\end{equation} \\sqrt{y} ${tail}`
+      )
+    );
+  } finally {
+    view.unmount();
   }
 });

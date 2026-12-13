@@ -37,6 +37,12 @@ import { displayTree } from "../../__tests__/display-trees";
 import { jump, realClock } from "../../__tests__/fake-clock";
 import { COMPOSING, KEY_CODE_229 } from "../../__tests__/input-method-keys";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import {
+  READING_MATH_LINE,
+  READING_MATH_TEXT,
+  READING_MATH_TEXT_TREE,
+  READING_MATH_TREE,
+} from "../../__tests__/reading-math";
 import { answerIssueComments } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
@@ -9370,6 +9376,45 @@ test("a crumb reads a reference in its node's line as its target's name, and as 
   } finally {
     getReferences.mockRestore();
     view.unmount();
+  }
+});
+
+test("outline-crumb: a zoom crumb holds the first paragraph's inline source and no later blocks", async () => {
+  setViewport(1000);
+  for (const [tree, expected] of [
+    [READING_MATH_TREE, "Compare x^2 first."],
+    [READING_MATH_TEXT_TREE, READING_MATH_LINE],
+  ] as const) {
+    const root = node({
+      children: [
+        node({
+          children: [node({ id: "comment-2", text: "Under it.", type: "comment" })],
+          held: 1,
+          id: "comment-1",
+          text: READING_MATH_TEXT,
+          tree,
+          type: "comment",
+        }),
+      ],
+      id: KEY,
+      type: "issue",
+    });
+    const user = userEvent.setup();
+    const view = renderTree(root);
+    try {
+      await waitFor(() => expect(focusedRow(view.container)).toBe("comment-1"));
+      await user.keyboard(".");
+      await waitFor(() => expect(rowsFor(view.container, "comment-2")).toHaveLength(1));
+      await user.keyboard("j");
+      await waitFor(() => expect(focusedRow(view.container)).toBe("comment-2"));
+      await user.keyboard(".");
+      await waitFor(() =>
+        expect(view.container.querySelector('[data-crumb="comment-1"]')?.textContent).toBe(expected)
+      );
+      expect(view.container.querySelector('[data-crumb="comment-1"] [data-math]')).toBeNull();
+    } finally {
+      view.unmount();
+    }
   }
 });
 

@@ -272,7 +272,7 @@ func (r *displayTreeReader) firstLineIn(mode pmdoc.DisplayMode, field *displaymo
 	if piece {
 		line = pmdoc.PieceMarkdown(line)
 	}
-	r.textIn(mode, field, line)
+	r.textInGrammar(mode, field, line, pmdoc.DisplayGrammarNow().Cut())
 }
 
 // textOf is text for a text a row may not hold at all.

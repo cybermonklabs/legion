@@ -140,9 +140,12 @@ The alone job's unit is its four projects' targets, which hold the same data, so
 
 The reference rows are a second selection of the pull-request lane's shard legs: the `chromium`
 project over every row of the eleven spec files the reference framework's Verification document
-names and the nine of the reading list's walk, with main's parse-count walk beside them, so a pull
-request that changes the reference framework gets those rows from CI at its head rather than from
-a run by hand.
+names, the nine of the reading list's walk and the math-only surfaces outside that walk
+(`e2e/math-reading-surfaces.e2e.ts`), with main's parse-count walk beside them, so a pull request
+that changes the reference framework gets those rows from CI at its head rather than from a run
+by hand.
+A spec whose row waits on the server for minutes, such as a rebuild that waits for a document's
+room to close, stays in the full lane: the reference step has 3 minutes.
 They run only where the pull-request lane runs; the full lane's held shards do not replace them on a pull request.
 They gate nothing.
 The selection's spec files are written in one place, the `references)` arm of

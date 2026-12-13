@@ -162,10 +162,10 @@ case "$lane" in
     lane_files=""
     ;;
   references)
-    # The eleven spec files the reference framework's Verification document names, the
-    # nine of the reading list's walk (e2e/reading-rows.ts), and main's parse-count walk,
-    # which holds every page those rows draw to no parse of a stored text on the page's
-    # own thread, and the one place they are written: dispatch-browser.yaml's shard job runs
+    # The reference framework's specs, the reading list's walk, its math-only surfaces outside
+    # that walk, and main's parse-count walk, which holds every page those rows draw to no parse of
+    # a stored text on the page's own thread. This is the one place they are written:
+    # dispatch-browser.yaml's shard job runs
     # them after the pull-request rows, on the legs of a pull request whose run does not run the
     # full lane, whose `chromium` project holds every one of them, so that document's
     # checks read CI at the head rather than a run of an hour and a half by hand. Every
@@ -186,7 +186,7 @@ case "$lane" in
     e2e/reading-agents.e2e.ts e2e/reading-answers.e2e.ts e2e/reading-broadcasts.e2e.ts
     e2e/reading-conversation.e2e.ts e2e/reading-documents.e2e.ts e2e/reading-inbox-asks.e2e.ts
     e2e/reading-inbox-threads.e2e.ts e2e/reading-pages.e2e.ts e2e/reading-references.e2e.ts
-    e2e/parse-count.e2e.ts"
+    e2e/parse-count.e2e.ts e2e/math-reading-surfaces.e2e.ts"
     ;;
   *)
     echo "::error::lane must be pull-request, full or references, not '$lane'"

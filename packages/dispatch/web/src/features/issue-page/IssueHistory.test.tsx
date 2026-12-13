@@ -31,6 +31,12 @@ import {
 } from "../../__tests__/intersection-observer";
 import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import {
+  READING_MATH_LINE,
+  READING_MATH_TEXT,
+  READING_MATH_TEXT_TREE,
+  READING_MATH_TREE,
+} from "../../__tests__/reading-math";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
@@ -4425,6 +4431,47 @@ test("a block's line in the history reads a reference to an issue as its key", a
     unmount?.();
     listIssueAsks.mockRestore();
     restoreReads();
+  }
+});
+
+test("issue-page-history-block: a repaired block's line holds its inline source and no later blocks", async () => {
+  await warmMarkdownRenderer();
+  const block = "01f349b4-2a84-4ebb-81be-91fa2f4e2300";
+  const askId = "7a1c3e5f-9b2d-4e6a-8c0f-1d3b5a7c9e20";
+  for (const [tree, expected] of [
+    [READING_MATH_TREE, "Compare x^2 first."],
+    [READING_MATH_TEXT_TREE, READING_MATH_LINE],
+  ] as const) {
+    const { restore } = stubHistoryReads([
+      {
+        ...claim(1),
+        payload: { block_id: block, disturbed_by: { id: "alice", kind: "user" }, version: 3 },
+        type: "block.repaired",
+      } as DispatchEvent,
+    ]);
+    const asks = spyOn(api, "listIssueAsks").mockResolvedValue([
+      {
+        block_id: block,
+        id: askId,
+        kind: "question",
+        question: READING_MATH_TEXT,
+        question_tree: tree,
+      } as unknown as IssueAskRow,
+    ]);
+    const view = drawHistory(undefined);
+    try {
+      const path = buildIssuePath({ id: askId, key: KEY, kind: "ask" });
+      await waitFor(() =>
+        expect(document.querySelector(`[data-event-seq] a[href="${path}"]`)?.textContent).toBe(
+          expected
+        )
+      );
+      expect(document.querySelector(`[data-event-seq] a[href="${path}"] [data-math]`)).toBeNull();
+    } finally {
+      view.unmount();
+      asks.mockRestore();
+      restore();
+    }
   }
 });
 

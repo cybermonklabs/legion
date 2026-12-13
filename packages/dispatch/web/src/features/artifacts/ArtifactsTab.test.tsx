@@ -5,11 +5,19 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
+import { BeforeEffectsOfRead, stepBeforeEffects } from "../../__tests__/before-effects";
 import { controlBar } from "../../__tests__/chips-line";
 import { displayTree } from "../../__tests__/display-trees";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import {
+  READING_MATH_LINE,
+  READING_MATH_LINE_TREE,
+  READING_MATH_TEXT,
+  READING_MATH_TEXT_TREE,
+  READING_MATH_TREE,
+} from "../../__tests__/reading-math";
 import { expectSameElements } from "../../__tests__/same-elements";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
@@ -1080,6 +1088,183 @@ test("a references row named by a document's name draws it as the characters it 
   });
   try {
     expect(await screen.findByRole("link", { hidden: true, name: documentName })).toBeDefined();
+  } finally {
+    view.unmount();
+    listArtifacts.mockRestore();
+    getIssueReferences.mockRestore();
+  }
+});
+
+/** A comment of OPS-1 whose text is the math fixture's, named in the issue's references by that
+ *  text, which fits the cut the server makes of a record's name whole, with `tree` as the name's
+ *  tree. */
+function mathCommentLink(id: string, tree: DisplayTree): ReferenceLink {
+  return {
+    kinds: ["mentions"],
+    name: READING_MATH_TEXT,
+    name_tree: tree,
+    node: graphNode({
+      id,
+      issue_key: "OPS-1",
+      kind: "comment",
+      project: "OPS",
+      ref: `dispatch://OPS-1/comment/${id}`,
+    }),
+    via: { id: "comment-1", kind: "comment" },
+  };
+}
+
+// The reading list's `artifacts-reference-name`: a comment's name is drawn as its projection, so
+// each formula of a stored tree reads as its source among the words, the display formula and the
+// fence included, and an ordinary server's tree reads its dollars and its fence's source as text.
+// The row draws no words until the projection answers: in the commit that draws the read's rows,
+// before their effects, each name is empty, never the name's source.
+test("artifacts-reference-name: a record's name shows each stored formula's source among its words, and no words until the projection answers", async () => {
+  const stored = "ffffffff-0000-4000-8000-000000000011";
+  const ordinary = "ffffffff-0000-4000-8000-000000000012";
+  const references = Promise.withResolvers<IssueReferencesAnswer>();
+  const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([artifact]);
+  const getIssueReferences = spyOn(api, "getIssueReferences").mockReturnValue(references.promise);
+  const { beforeEffects, step } = stepBeforeEffects();
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <MemoryRouter initialEntries={[buildIssuePath({ key: "CORE-1", kind: "artifacts" })]}>
+      <QueryClientProvider client={queryClient}>
+        <ArtifactsTab isClosed={false} />
+        <BeforeEffectsOfRead
+          read={{
+            queryFn: () => api.getIssueReferences("CORE-1"),
+            queryKey: ["issue", "CORE-1", "references"],
+          }}
+          step={step}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const nameOf = (id: string) =>
+    view.container.querySelector(`a[href="/issues/OPS-1/comments/${id}"]`)?.textContent ?? null;
+  try {
+    await screen.findByTestId("artifact-diagram-png");
+    const loading: (string | null)[] = [];
+    beforeEffects(() => loading.push(nameOf(stored), nameOf(ordinary)));
+    await act(async () => {
+      references.resolve({
+        ...noReferences,
+        links: [
+          mathCommentLink(stored, READING_MATH_TREE),
+          mathCommentLink(ordinary, READING_MATH_TEXT_TREE),
+        ],
+      });
+    });
+    await waitFor(() =>
+      expect(nameOf(stored)).toBe(
+        "Compare x^2 first. \\frac{a}{b} \\begin{equation}x=y\\end{equation} \\sqrt{y}"
+      )
+    );
+    expect(nameOf(ordinary)).toBe(
+      "Compare $x^2$ first. $$ \\frac{a}{b} $$ $$ \\begin{equation}x=y\\end{equation} $$ \\sqrt{y}"
+    );
+    expect(loading).toEqual(["", ""]);
+  } finally {
+    view.unmount();
+    queryClient.clear();
+    listArtifacts.mockRestore();
+    getIssueReferences.mockRestore();
+  }
+});
+
+// A document's name, an issue's title and a component's are one line their writer typed, which
+// the row draws as the characters it is whatever tree the server sent of it: a name holding an
+// inline formula keeps its dollars, on any Dispatch.
+test("artifacts-reference-name: a document's, an issue's and a component's name keep an inline formula's dollars as written", async () => {
+  const named = (node: ReferenceLink["node"]): ReferenceLink => ({
+    kinds: ["mentions"],
+    name: READING_MATH_LINE,
+    name_tree: READING_MATH_LINE_TREE,
+    node,
+    via: { id: "comment-1", kind: "comment" },
+  });
+  const { getIssueReferences, listArtifacts, view } = renderTab([artifact], {
+    ...noReferences,
+    links: [
+      named(
+        graphNode({
+          id: "ops-math",
+          kind: "artifact",
+          project: "OPS",
+          ref: "dispatch://OPS/artifact/math-md",
+        })
+      ),
+      named(
+        graphNode({
+          id: "CORE-9",
+          issue_key: "CORE-9",
+          kind: "issue",
+          project: "CORE",
+          ref: "dispatch://CORE-9",
+        })
+      ),
+      named(
+        graphNode({
+          id: "relay",
+          kind: "component",
+          project: "CORE",
+          ref: "dispatch://CORE/component/relay",
+        })
+      ),
+    ],
+  });
+  try {
+    const links = await screen.findAllByRole("link", { hidden: true, name: READING_MATH_LINE });
+    expect(links.map((link) => link.textContent)).toEqual([
+      "Compare $x^2$ first.",
+      "Compare $x^2$ first.",
+      "Compare $x^2$ first.",
+    ]);
+  } finally {
+    view.unmount();
+    listArtifacts.mockRestore();
+    getIssueReferences.mockRestore();
+  }
+});
+
+// A deleted comment's row is named by the deleted line (`DeletedBody`: who deleted it, and when)
+// and never by the words the read gave: a name that held the math fixture's text, with the stored
+// tree of it, shows none of its words, no formula's source, no dollar and no fence.
+test("artifacts-reference-name: a deleted comment's row draws the deleted line and nothing of the formulas its name held", async () => {
+  const comment = "aaaaaaaa-0000-4000-8000-000000000013";
+  const deletedAt = "2026-10-20T11:00:00Z";
+  const { drawnRow, getIssueReferences, listArtifacts, view } = renderReferenceRow("links", {
+    ...mathCommentLink(comment, READING_MATH_TREE),
+    node: graphNode({
+      deleted_at: deletedAt,
+      deleted_by: { id: "alice", kind: "user" },
+      id: comment,
+      issue_key: "OPS-1",
+      kind: "comment",
+      project: "OPS",
+      ref: `dispatch://OPS-1/comment/${comment}`,
+    }),
+  });
+  try {
+    const row = await drawnRow();
+    const link = within(row).getByRole("link", { hidden: true });
+    expect(link).toHaveAttribute("href", `/issues/OPS-1/comments/${comment}`);
+    const line = link.querySelector("[data-post-deleted]");
+    expect(line?.textContent).toMatch(/^Deleted by alice · /);
+    expect(line?.querySelector("time")).toHaveAttribute("datetime", deletedAt);
+    expect(link.textContent).toBe(line?.textContent ?? null);
+    for (const shown of [
+      "Compare",
+      "x^2",
+      "\\frac{a}{b}",
+      "\\begin{equation}x=y\\end{equation}",
+      "\\sqrt{y}",
+      "$",
+      "```",
+    ]) {
+      expect(row.textContent).not.toContain(shown);
+    }
   } finally {
     view.unmount();
     listArtifacts.mockRestore();

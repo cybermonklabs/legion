@@ -11,6 +11,7 @@ import {
   type IntersectionControl,
   installIntersectionObserver,
 } from "../../__tests__/intersection-observer";
+import { READING_MATH_TEXT } from "../../__tests__/reading-math";
 import { api } from "../../api/client";
 import type { DisplayTree, HandoffBodies, HandoffSummary, IssueDetails } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -684,4 +685,22 @@ test("layout eligibility sends the waiting ids together, preserves a non-square 
       box.remove();
     }
   });
+});
+
+test("issue-page-history-handoff-data: strings in lists and keyed values keep all three formula forms as characters", async () => {
+  const text = READING_MATH_TEXT;
+  const drawn = await drawBody({ findings: [text, { formula: text }] });
+  try {
+    const value = fieldValue(drawn.fields, "findings");
+    const entries = value.querySelectorAll("ol > li");
+    expect(entries).toHaveLength(2);
+    expect(entries[0]?.textContent).toBe(text);
+    const keyed = entries[1]?.querySelector('[data-handoff-key="formula"]');
+    expect(keyed?.querySelector("dt")?.textContent).toBe("Formula");
+    expect(keyed?.querySelector("dd")?.textContent).toBe(text);
+    expect(value.querySelector("pre")).toBeNull();
+    expect(value.querySelector("[data-math]")).toBeNull();
+  } finally {
+    drawn.unmount();
+  }
 });

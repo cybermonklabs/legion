@@ -2,8 +2,14 @@ import { afterEach, beforeAll, expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
+import { BeforeEffects, stepBeforeEffects } from "../../__tests__/before-effects";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
 import { answerQuestionOf, NAMED_QUESTION } from "../../__tests__/question-answers";
+import {
+  READING_MATH_LINE,
+  READING_MATH_LINE_TEXT_TREE,
+  READING_MATH_LINE_TREE,
+} from "../../__tests__/reading-math";
 import type { IDCandidate } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ItemMatchList } from "./ItemMatchList";
@@ -118,6 +124,81 @@ test("a document match's first line is its file's name, drawn as its characters"
     expect(await screen.findByRole("link", { name: "*draft*.md" })).toBeDefined();
     expect(parses.count()).toBe(0);
   } finally {
+    parses.restore();
+  }
+});
+
+/** A comment of CORE-1 whose text is the math fixture's: the server cuts its first line, which
+ *  holds the inline formula and neither block form. */
+const mathMatch: IDCandidate = {
+  first_line: READING_MATH_LINE,
+  id: "c0ffee00-0000-4000-8000-000000000004",
+  issue_key: "CORE-1",
+  kind: "comment",
+  ref: "dispatch://CORE-1/comment/c0ffee00-0000-4000-8000-000000000004",
+};
+
+/** The list of `candidate` alone, with `mounted` run in the commit that mounts it, once its DOM
+ *  is in place and before the projection's answer is drawn. */
+function drawMatch(candidate: IDCandidate, mounted: () => void = () => {}) {
+  const { beforeEffects, step } = stepBeforeEffects();
+  beforeEffects(mounted);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <ItemMatchList
+          candidates={[candidate]}
+          route={{ id: "c0ffee00", key: "CORE-1", kind: "comment" }}
+        />
+        <BeforeEffects step={step} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+}
+
+// A record's first line is drawn from the tree the server cut and read it into: the inline
+// formula of a stored tree reads as its source among the words, with no dollars. Over an ordinary
+// server's tree the dollars are text, and the link reads them. Until the engine answers, the link
+// carries the line as written, and nothing on the page parses it.
+test("item-match-first-line: a record's first line shows the stored formula's source among its words, and the line as written until the engine answers", async () => {
+  for (const [tree, words] of [
+    [READING_MATH_LINE_TREE, "Compare x^2 first."],
+    [READING_MATH_LINE_TEXT_TREE, "Compare $x^2$ first."],
+  ] as const) {
+    const parses = countEngineParses();
+    const drawn: (string | null)[] = [];
+    const view = drawMatch({ ...mathMatch, first_line_tree: tree }, () => {
+      const link = document.querySelector(`a[href="/issues/CORE-1/comments/${mathMatch.id}"]`);
+      drawn.push(link?.textContent ?? null);
+    });
+    try {
+      const link = await screen.findByRole("link", { name: words });
+      expect(link.textContent).toBe(words);
+      expect(drawn).toEqual([READING_MATH_LINE]);
+      expect(parses.count()).toBe(0);
+    } finally {
+      view.unmount();
+      parses.restore();
+    }
+  }
+});
+
+// A document's first line is its file's name, which has no tree: it is drawn as the characters
+// it is, so a name holding an inline formula keeps its dollars, on any Dispatch.
+test("item-match-first-line: a document match's file name keeps an inline formula's dollars as written", async () => {
+  const parses = countEngineParses();
+  const view = drawMatch({
+    ...mathMatch,
+    kind: "artifact",
+    ref: "dispatch://CORE-1/artifact/math-md",
+  });
+  try {
+    const link = await screen.findByRole("link", { name: READING_MATH_LINE });
+    expect(link.textContent).toBe("Compare $x^2$ first.");
+    expect(parses.count()).toBe(0);
+  } finally {
+    view.unmount();
     parses.restore();
   }
 });

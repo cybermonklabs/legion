@@ -22,13 +22,19 @@
  * card and the hover card read their target as the server stores it, and the palette's hits are the
  * server's ranking and its ts_headline snippet
  */
-import { answerAsk, createAsk, createComment, createMessage } from "./api";
+import { answerAsk, createAsk, createComment, createIssueArtifact, createMessage } from "./api";
 import { openIssueDetails } from "./issue-details";
 import { modKey } from "./keyboard-palette";
 import {
+  blockCutRecords,
+  expectCutReads,
   expectReadsForms,
+  expectReadsMath,
   expectReadsReferences,
+  formGroups,
   formReadings,
+  inlineCutRecord,
+  quotedReadingText,
   READING_LEAD,
   type ReadingWorld,
   readingText,
@@ -36,22 +42,19 @@ import {
 } from "./reading-rows";
 import { conversationTurn, RENDERED_BODY, referenceAgent } from "./reference-surfaces";
 import { searchable } from "./search";
+import { SEARCH_CUT_RECORDS } from "./search-cut-records";
 import { expect, type Locator, type Page, test } from "./test";
 
-/** Opens the search palette with Ctrl+K, as a reader does on any route, searches for the word
- *  every reading text opens with, and answers the palette. No title of the world holds that
- *  word, so the hits are the records holding the text and no issue besides. The text is no
- *  more than nine words, and an ask is searched by its question and then its answer, eighteen:
- *  either is inside the 24 words of the headline's window, so a hit's snippet is its whole text
- *  (`pmdoc.SearchSnippet`) whichever of its words matched. */
-async function searchPalette(page: Page): Promise<Locator> {
+/** Opens search by its keyboard shortcut. The default lead matches reading records,
+ *  not any title in the seeded world. */
+async function searchPalette(page: Page, query = READING_LEAD): Promise<Locator> {
   await page.goto("/");
   await expect(page.getByRole("button", { name: /^search/i })).toBeVisible();
   await page.locator("body").focus();
   await page.keyboard.press(`${await modKey(page)}+k`);
   const dialog = page.getByRole("dialog", { name: "Search" });
   await expect(dialog).toBeVisible();
-  await page.getByRole("combobox", { name: "Search" }).fill(READING_LEAD);
+  await page.getByRole("combobox", { name: "Search" }).fill(query);
   return dialog;
 }
 
@@ -98,6 +101,14 @@ test("body-reference-cards: a body of nothing but references draws each form inl
   for (const { written } of forms) {
     alone.push((await createMessage(world.host.key, { body: written }, referenceAgent)).id);
   }
+  // A card draws its target's text (`Unfurl.tsx`), so a body of one reference to a message whose
+  // text holds the reading math draws that math in its card.
+  const target = await createMessage(world.host.key, { body: readingText(world) }, referenceAgent);
+  const referring = await createMessage(
+    world.host.key,
+    { body: `dispatch://${world.host.key}/message/${target.id}` },
+    referenceAgent
+  );
 
   await page.goto(`/issues/${world.host.key}/conversation`);
   // A body of one reference draws its one card after it, a link to its node reading as the
@@ -112,6 +123,10 @@ test("body-reference-cards: a body of nothing but references draws each form inl
     await expect(card.locator("span").first()).toHaveText(name);
     await expect(region).not.toContainText("dispatch://");
   }
+  await expectReadsMath(
+    conversationTurn(page, "message", referring.id).getByRole("region", { name: "References" }),
+    world
+  );
 
   // The body of every form is a record a reader reads, so each reference is a link drawn
   // inline, and none is left as written. A body of two or more references draws no card, so it
@@ -169,32 +184,69 @@ test("reference-hover-card-ask: the hover card over a reference to an ask draws 
   await expectReadsReferences(card, world, "inert");
 });
 
-// SLOW(>=2s): the reading world, an ask answered by alice, and the palette's search answered by
-// Postgres's headline.
-test("search-ask-status: an ask hit draws every form of its stored question's and answer's references as names that link nothing", async ({
+/** How many words a hit's snippet holds whole (`pmdoc.SearchSnippetWords`). */
+const SNIPPET_WORDS = 24;
+
+/** How many characters of an ask's latest answer its hit shows (`ANSWER_PREVIEW_CHARS`). */
+const ANSWER_CHARACTERS = 280;
+
+/** The question each ask of the ask-hit row puts, which holds no reference and no formula. */
+const ASK_HIT_QUESTION = "Which goes first?";
+
+// SLOW(>=2s): the reading world, an ask answered by alice for each group of forms, and the
+// palette's search answered by Postgres's headline.
+test("search-ask-status: an ask hit's snippet and answer draw every form of a stored reference as names that link nothing", async ({
   page,
 }) => {
   const world = await seedReadingWorld();
-  const ask = await createAsk(world.host.key, { question: readingText(world) }, referenceAgent);
-  const answered = await answerAsk(ask.id, {
-    expected_edited_at: null,
-    selected: [],
-    text: readingText(world),
+  // An ask is searched by its question and then its answer, and its hit draws two texts of them:
+  // the snippet of that pair, a window of words, and under its status line the start of the
+  // latest answer (`AskHitStatus`). Each ask's answer is one group of forms whose text both hold
+  // whole: few enough words beside the question for the window, few enough characters for the
+  // answer's start.
+  const groups = formGroups(world, (forms) => {
+    const answer = readingText(world, forms);
+    const words = `${ASK_HIT_QUESTION} ${answer}`.split(/\s+/u).length;
+    return words <= SNIPPET_WORDS && answer.length <= ANSWER_CHARACTERS;
   });
-  expect(answered.answer).not.toBeNull();
-  // The palette finds the ask by the lead word, so it is searchable before the palette searches.
-  await searchable(READING_LEAD, "ask", ask.id);
+  const asks: string[] = [];
+  for (const forms of groups) {
+    const ask = await createAsk(world.host.key, { question: ASK_HIT_QUESTION }, referenceAgent);
+    const answered = await answerAsk(ask.id, {
+      expected_edited_at: null,
+      selected: [],
+      text: readingText(world, forms),
+    });
+    expect(answered.answer).not.toBeNull();
+    // The palette finds the ask by the lead word of its answer, so it is searchable before the
+    // palette searches.
+    await searchable(READING_LEAD, "ask", ask.id);
+    asks.push(ask.id);
+  }
+  // One more ask whose answer's start is cut inside its inline formula (`inlineCutRecord`).
+  const inlineCut = inlineCutRecord(ANSWER_CHARACTERS);
+  const cutAsk = await createAsk(world.host.key, { question: ASK_HIT_QUESTION }, referenceAgent);
+  await answerAsk(cutAsk.id, { expected_edited_at: null, selected: [], text: inlineCut.text });
+  await searchable(READING_LEAD, "ask", cutAsk.id);
 
   const dialog = await searchPalette(page);
-  const hit = dialog.locator(`#search-option-ask-${ask.id}`);
-  await expect(hit).toContainText("Answered");
-  // The hit's two rendered texts: its snippet, which is the question and then the answer the ask
-  // is searched by, and the start of the latest answer under its status line (`AskHitStatus`).
-  // The row is one button, a `control` host, so neither links anything.
-  const previews = hit.locator("[data-markdown-preview]");
-  await expect(previews).toHaveCount(2);
-  await expectReadsReferences(previews.nth(0), world, "inert");
-  await expectReadsReferences(previews.nth(1), world, "inert");
+  for (const [index, forms] of groups.entries()) {
+    const hit = dialog.locator(`#search-option-ask-${asks[index] ?? ""}`);
+    await expect(hit).toContainText("Answered");
+    // The row is one button, a `control` host, so neither text links anything.
+    const previews = hit.locator("[data-markdown-preview]");
+    await expect(previews).toHaveCount(2);
+    await expectReadsReferences(previews.nth(0), world, "inert", forms);
+    await expectReadsReferences(previews.nth(1), world, "inert", forms);
+  }
+  // The answer's start, the hit's second text, is the cut; its snippet is the search-result row's.
+  const cutPreviews = dialog.locator(`#search-option-ask-${cutAsk.id} [data-markdown-preview]`);
+  await expect(cutPreviews).toHaveCount(2);
+  await expectCutReads(
+    cutPreviews.nth(1),
+    "the answer's start cut inside its inline formula",
+    inlineCut.cut
+  );
 });
 
 // SLOW(>=2s): the reading world, an ask answered by alice with one of its options, and the
@@ -224,8 +276,8 @@ test("search-ask-chosen-options: an ask hit's chosen option draws every form of 
   await expectReadsReferences(hit.locator(RENDERED_BODY), world, "inert");
 });
 
-// SLOW(>=2s): the reading world, a comment, and the palette's search answered by Postgres's
-// headline.
+// SLOW(>=2s): the reading world, the whole-record comment and six cut records, and the
+// palette's searches answered by Postgres's headline.
 test("search-result: a result row's snippet draws every form of a stored reference as a name that links nothing", async ({
   page,
 }) => {
@@ -240,17 +292,52 @@ test("search-result: a result row's snippet draws every form of a stored referen
   await expect(hit).toBeVisible();
   // The row is one button, a `control` host, so the snippet links nothing.
   await expectReadsReferences(hit.locator("[data-markdown-preview]"), world, "inert");
+
+  for (const [name, record] of SEARCH_CUT_RECORDS) {
+    const cutComment = await createComment(world.host.key, { body: record.text }, referenceAgent);
+    await searchable("anchor", "comment", cutComment.id);
+    const cutDialog = await searchPalette(page, "anchor");
+    await expectCutReads(
+      cutDialog.locator(`#search-option-comment-${cutComment.id} [data-markdown-preview]`),
+      `search-result: ${name}`,
+      record.cut
+    );
+  }
 });
 
-// SLOW(>=2s): the reading world, a comment, and the cited issue's page drawn with its header's
-// backlink panel open.
+/** How many runes of a citing item's text its excerpt keeps (`refs/heads.go`'s `excerptRunes`). */
+const EXCERPT_RUNES = 240;
+
+// SLOW(>=2s): the reading world, a comment for each group of forms and two cut inside a block
+// form, and the cited issue's page drawn with its header's backlink panel open.
 test("referenced-by-excerpt: a backlink's excerpt draws every form of a stored reference through the renderer", async ({
   page,
 }) => {
   const world = await seedReadingWorld();
-  // The comment cites the issue its text names by address, so it is one of that issue's
-  // backlinks, and the panel lists it by the head of its own body.
-  await createComment(world.host.key, { body: readingText(world) }, referenceAgent);
+  // Each comment cites the issue its text names by address, so it is one of that issue's
+  // backlinks, and the panel lists it by the first 240 runes of its body: one comment for each
+  // group of forms whose whole text that head holds, and two whose head ends inside a block form.
+  const groups = formGroups(
+    world,
+    (forms) => [...readingText(world, forms)].length <= EXCERPT_RUNES,
+    ["address"]
+  );
+  for (const forms of groups) {
+    await createComment(world.host.key, { body: readingText(world, forms) }, referenceAgent);
+  }
+  const cuts = blockCutRecords(
+    `dispatch://${world.addressed.key}`,
+    world.addressed.key,
+    EXCERPT_RUNES
+  );
+  for (const { text } of cuts) {
+    await createComment(world.host.key, { body: text }, referenceAgent);
+  }
+  await createIssueArtifact(
+    world.host.key,
+    { content: quotedReadingText(world, ["address"]), name: "quoted-reading.md" },
+    referenceAgent
+  );
 
   await page.goto(`/issues/${world.addressed.key}`);
   // What references the issue is a row of the header's Details (dispatch://INFRA-5200).
@@ -259,8 +346,31 @@ test("referenced-by-excerpt: a backlink's excerpt draws every form of a stored r
   await header.getByRole("button", { name: /^Referenced by/ }).click();
   const panel = header.getByRole("region", { name: "Referenced by" });
   await expect(panel).toContainText(`Comment · ${world.host.key}`);
-  // The one excerpt the renderer draws here: the issue's other backlink is its own spec
-  // document, which is listed by its name, a line of text. A head short enough to show whole is
-  // a body and a longer one a clamped preview, and both are the renderer's.
-  await expectReadsReferences(panel.locator(".dispatch-markdown"), world, "link");
+  // The excerpts the renderer draws here: the issue's other backlink is its own spec document,
+  // which is listed by its name, a line of text.
+  const excerpts = panel.locator(".dispatch-markdown");
+  await expect(excerpts).toHaveCount(groups.length + cuts.length + 1);
+  for (const forms of groups) {
+    // Every group holds the address, so a group's excerpt is found by a link of its own.
+    const own = formReadings(world, forms).find(({ form }) => form !== "address");
+    if (own === undefined) throw new Error("a fitting excerpt group has no reference of its own");
+    const excerpt = excerpts.filter({
+      has: page.getByRole("link", { exact: true, name: own.label ?? own.reads }),
+    });
+    await expectReadsReferences(excerpt, world, "link", forms);
+  }
+  // The document's quote is one block that cites the issue, so its row's excerpt is the block's
+  // own stored excerpt, read in its version's grammar, beside the comments' heads.
+  await expectReadsReferences(excerpts.filter({ has: page.locator("blockquote") }), world, "link", [
+    "address",
+  ]);
+  for (const [index, { cut, text }] of cuts.entries()) {
+    const word = /\s(\w+)\./u.exec(text)?.[1];
+    if (word === undefined) throw new Error("a block-cut record has no identifying word");
+    await expectCutReads(
+      excerpts.filter({ hasText: word }),
+      `the excerpt cut inside ${index === 0 ? "the display formula" : "the fenced block"}`,
+      cut
+    );
+  }
 });

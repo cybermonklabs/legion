@@ -11,6 +11,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pickNamed } from "../../__tests__/list-picks";
+import { READING_MATH_LINE } from "../../__tests__/reading-math";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
@@ -567,5 +568,33 @@ test("the header's Name version takes the focus back from its dialog cancelled w
     queryClient.clear();
     createArtifactVersion.mockRestore();
     for (const mock of mocks) mock.mockRestore();
+  }
+});
+
+test("document-page-title: the browser title keeps the document name's math as characters", async () => {
+  document.title = "Before opening the document";
+  const named = { ...artifact, name: READING_MATH_LINE };
+  const reads = [
+    spyOn(api, "getProjectArtifact").mockResolvedValue(named),
+    spyOn(api, "getArtifact").mockResolvedValue(named),
+    spyOn(api, "getArtifactSubscribers").mockResolvedValue([]),
+    spyOn(api, "getArtifactText").mockResolvedValue({
+      markdown: "Document body.",
+      token: "sha256:document-body",
+      unsettled: false,
+      version: 1,
+    }),
+  ];
+  const { queryClient, view } = renderDocumentPage();
+  try {
+    await screen.findByTestId("artifact-header");
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(document.head.querySelector("title")?.textContent).toBe(
+      `${READING_MATH_LINE} · CORE · Dispatch`
+    );
+    expect(document.head.querySelector("title [data-math]")).toBeNull();
+  } finally {
+    view.unmount();
+    for (const read of reads) read.mockRestore();
   }
 });

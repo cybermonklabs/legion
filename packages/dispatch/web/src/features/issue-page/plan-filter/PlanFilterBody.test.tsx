@@ -7,6 +7,12 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { displayTree } from "../../../__tests__/display-trees";
 import { nextFrame } from "../../../__tests__/frames";
+import {
+  READING_MATH_LINE,
+  READING_MATH_TEXT,
+  READING_MATH_TEXT_TREE,
+  READING_MATH_TREE,
+} from "../../../__tests__/reading-math";
 import { api } from "../../../api/client";
 import {
   artifactBlocksQuery,
@@ -614,6 +620,24 @@ test("a step's line reads a reference by its target's name, as the task's folded
   }
 });
 
+test("plan-task-line: a chart task holds its first paragraph's inline source and no later blocks", async () => {
+  setViewport(1440);
+  for (const [tree, expected] of [
+    [READING_MATH_TREE, "Compare x^2 first."],
+    [READING_MATH_TEXT_TREE, READING_MATH_LINE],
+  ] as const) {
+    const view = renderBody(issue([{ ...task("t1"), text: READING_MATH_TEXT, tree }]));
+    try {
+      await waitFor(() =>
+        expect(rowOf(view, "t1").querySelector("[data-node-words]")?.textContent).toBe(expected)
+      );
+      expect(rowOf(view, "t1").querySelector("[data-node-words] [data-math]")).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  }
+});
+
 // A task's serves chips can repeat: two chips of one task can carry the same words, or the same
 // reference, since the server refuses a pointer named twice only by its raw value. The row draws
 // each of them, and React is never handed two chips under one key, which would drop or reorder
@@ -974,6 +998,31 @@ test("a step's needs and serves chips name each block by its first worded block,
     });
   } finally {
     view.unmount();
+  }
+});
+
+test("node-row-chip: chart needs and serves use the first paragraph's inline source without the later blocks", async () => {
+  setViewport(1440);
+  for (const [tree, expected] of [
+    [READING_MATH_TREE, "Compare x^2 first."],
+    [READING_MATH_TEXT_TREE, READING_MATH_LINE],
+  ] as const) {
+    const parentLine: ParentLine = { ...serves("r1", READING_MATH_TEXT), tree };
+    const root = issue([
+      { ...task("t1"), text: READING_MATH_TEXT, tree },
+      task("t2", { needs: ["t1"], parentLine }),
+    ]);
+    const view = renderBody(root);
+    try {
+      await waitFor(() => {
+        expect(rowOf(view, "t2").querySelector("[data-plan-need]")?.textContent).toBe(expected);
+        expect(rowOf(view, "t2").querySelector("[data-plan-serve]")?.textContent).toBe(expected);
+      });
+      expect(rowOf(view, "t2").querySelector("[data-plan-need] [data-math]")).toBeNull();
+      expect(rowOf(view, "t2").querySelector("[data-plan-serve] [data-math]")).toBeNull();
+    } finally {
+      view.unmount();
+    }
   }
 });
 

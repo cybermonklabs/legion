@@ -521,20 +521,19 @@ var searchPresentTexts = `  -- A document hit's latest version: its markdown and
 
 // searchHeadlineSelectSQL and searchSentinelLateralSQL give each hit of the page the pair of
 // private-use characters its headline is cut and read with, selected beside the headline and
-// src.text for scanSearchRows: the first of eight pairs, U+E000 and U+E001 to U+E00E and U+E00F,
-// of which src.text, the text ts_headline reads, holds neither character (is_free), so no
-// character of that text is read as a match. Where src.text holds a character of every pair, or
-// is null, the pair is the first and is_free is false, and scanSearchRows reads the headline
-// alone. The last column is the stamp of a document hit's text (txt.stamp), null for every other
-// hit.
+// snippet_source.text for scanSearchRows: the first of eight pairs, U+E000 and U+E001 to
+// U+E00E and U+E00F, of which the source holds neither character (is_free), so no character
+// of that text is read as a match. Where it holds a character of every pair, or is null,
+// the pair is the first and is_free is false, and scanSearchRows reads the headline alone.
+// The last column is the stamp of a document hit's text, null for every other hit.
 const (
 	searchHeadlineSelectSQL = `ts_headline('english', src.text, q.tsq,
          'StartSel=' || sel.start_sel || ', StopSel=' || sel.stop_sel || ', ' || $5) as headline,
-       src.text, sel.start_sel, sel.stop_sel, sel.is_free, txt.stamp`
+       snippet_source.text, sel.start_sel, sel.stop_sel, sel.is_free, txt.stamp`
 	searchSentinelLateralSQL = `  -- The pair of private-use characters the headline is cut and read with (searchHeadlineSelectSQL).
   left join lateral (
     select p.start_sel, p.stop_sel,
-           coalesce(strpos(src.text, p.start_sel) = 0 and strpos(src.text, p.stop_sel) = 0, false) as is_free
+           coalesce(strpos(snippet_source.text, p.start_sel) = 0 and strpos(snippet_source.text, p.stop_sel) = 0, false) as is_free
       from (values (1, U&'\E000', U&'\E001'), (2, U&'\E002', U&'\E003'), (3, U&'\E004', U&'\E005'),
                    (4, U&'\E006', U&'\E007'), (5, U&'\E008', U&'\E009'), (6, U&'\E00A', U&'\E00B'),
                    (7, U&'\E00C', U&'\E00D'), (8, U&'\E00E', U&'\E00F')) as p(ord, start_sel, stop_sel)
@@ -543,6 +542,16 @@ const (
   ) sel on true
 `
 )
+
+// searchSnippetSourceSQL keeps the whole text where its grammar may read math:
+// the bounded headline source can start inside a formula and lose its opener.
+// Text that cannot hold math keeps the bounded source and its bounded display read.
+func searchSnippetSourceSQL() string {
+	return fmt.Sprintf(`case when (case when r.kind = 'document'
+           then coalesce(txt.stamp >= %d, false) else %t end)
+         and (strpos(txt.text, '$') > 0 or strpos(txt.text, 'math') > 0)
+       then search_text(txt.text) else src.text end`, pmdoc.MathRendererVersion, pmdoc.WritesMath(nil))
+}
 
 // searchPageAndTailReading is searchPageAndTailSQL with texts, the lateral join that gives each
 // hit of the page the text its snippet is cut from (txt.text): searchPresentTexts, or at a cut
@@ -573,15 +582,14 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
        %[6]s, t.capped
   from totals t cross join q
   left join (page r left join artifacts ar on ar.id = r.artifact_id) on true
-%[2]s  -- The window of the text the headline is cut from: the 4000 characters from 1500 before the
-  -- query's first term, or the text's head. It is selected beside the headline as well, so the
-  -- scan has the very text ts_headline read and can set the headline back into it
-  -- (pmdoc.SearchSnippet).
+%[2]s  -- The bounded text ts_headline reads; the display read also needs the whole source
+  -- where a formula could cross either boundary of that window.
   left join lateral (
     select search_text(case when q.term <> '' and strpos(lower(txt.text), lower(q.term)) > 0
              then substr(txt.text, greatest(1, strpos(lower(txt.text), lower(q.term)) - 1500), 4000)
              else left(txt.text, 4000) end) as text
   ) src on true
+  left join lateral (select %[8]s as text) snippet_source on true
 %[7]s  -- The block of r.covers that matched, if the row carries a window. Each covered block's own
   -- text comes from the table its indexer writes it to: a document's, a comment's and an ask's
   -- block texts are kept per version or revision, the latest being the current text. A message
@@ -611,7 +619,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
      limit 1
   ) hit on true
  order by r.score desc, case when r.own_lead then r.id end, r.updated_at desc, r.id
-`, legsSource, texts, visibleBlock, page, shown, searchHeadlineSelectSQL, searchSentinelLateralSQL)
+`, legsSource, texts, visibleBlock, page, shown, searchHeadlineSelectSQL, searchSentinelLateralSQL, searchSnippetSourceSQL())
 }
 
 // searchQueryBody scores every kind of content on one list, so a page holds the query's best matches
@@ -966,7 +974,7 @@ type searchStatements struct {
 	bm25ReadNames bool
 }
 
-var searchStatementsByKinds [int(searchNoKind) + 1]searchStatements
+var searchStatementsByKinds [int(searchNoKind) + 1][2]searchStatements
 
 // statements answers the texts this set runs, building them on the first ask. The set that
 // leaves nothing out builds the keyword statement, the three meaning texts and their several and
@@ -977,7 +985,11 @@ var searchStatementsByKinds [int(searchNoKind) + 1]searchStatements
 // keyword candidates from the bm25 read (bm25Read and its forms, readBM25). A search at a cut runs
 // statements of its own (search_as_of.go).
 func (k searchKinds) statements() *searchStatements {
-	pair := &searchStatementsByKinds[k]
+	grammar := 0
+	if pmdoc.WritesMath(nil) {
+		grammar = 1
+	}
+	pair := &searchStatementsByKinds[k][grammar]
 	pair.once.Do(func() { pair.build(k, 0) })
 	return pair
 }
@@ -991,6 +1003,7 @@ var searchStatementsAround sync.Map
 type searchStatementsAroundKey struct {
 	kinds   searchKinds
 	missing store.SearchIndexSet
+	math    bool
 }
 
 // statementsAround answers the texts this set runs while the search indexes missing are not
@@ -1001,7 +1014,7 @@ func (k searchKinds) statementsAround(missing store.SearchIndexSet) *searchState
 	if missing == 0 {
 		return k.statements()
 	}
-	key := searchStatementsAroundKey{kinds: k, missing: missing}
+	key := searchStatementsAroundKey{kinds: k, missing: missing, math: pmdoc.WritesMath(nil)}
 	if built, ok := searchStatementsAround.Load(key); ok {
 		return built.(*searchStatements)
 	}

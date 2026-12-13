@@ -13,6 +13,12 @@ import { settle } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { answerQuestionOf, NAMED_QUESTION } from "../../__tests__/question-answers";
+import {
+  READING_MATH_LINE,
+  READING_MATH_TEXT,
+  READING_MATH_TEXT_TREE,
+  READING_MATH_TREE,
+} from "../../__tests__/reading-math";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssueComments } from "../../__tests__/send-answers";
@@ -635,6 +641,62 @@ test("before the engine answers, the card is named after its heading as written"
   );
   expect(html).toContain('aria-label="Decision: Store notices in a table."');
   expect(html).toContain(">Store notices in a table.</a>");
+});
+
+test("decision-heading-words: a card and heading link hold the first block's inline source without later blocks", async () => {
+  for (const [tree, expected, before] of [
+    [READING_MATH_TREE, "Compare x^2 first.", "Compare  x^2  first."],
+    [READING_MATH_TEXT_TREE, READING_MATH_LINE, READING_MATH_LINE],
+  ] as const) {
+    const held = item({ text: READING_MATH_TEXT });
+    const stored: DecisionMarginItem = {
+      ...held,
+      decision: { ...held.decision, text_tree: tree },
+    };
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const pending = document.createElement("div");
+    pending.innerHTML = renderToString(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <DecisionCard
+            isClosed={false}
+            issueKey="CORE-1"
+            item={stored}
+            onSelect={() => {}}
+            selected={false}
+            statementExcerpt={NO_EXCERPT}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    expect(pending.querySelector("article")?.getAttribute("aria-label")).toBe(
+      `Decision: ${before}`
+    );
+    const view = render(
+      <MemoryRouter>
+        <DecisionCard
+          isClosed={false}
+          issueKey="CORE-1"
+          item={stored}
+          onSelect={() => {}}
+          selected={false}
+          statementExcerpt={NO_EXCERPT}
+        />
+      </MemoryRouter>
+    );
+    try {
+      const card = await within(view.container).findByRole("article", {
+        name: `Decision: ${expected}`,
+      });
+      const link = await within(card).findByRole("link", { name: expected });
+      expect(card.getAttribute("aria-label")).toBe(`Decision: ${expected}`);
+      expect(link.textContent).toBe(expected);
+      expect(link.querySelector("[data-math]")).toBeNull();
+    } finally {
+      view.unmount();
+      client.clear();
+    }
+  }
 });
 
 test("selecting a decision card selects its margin item", async () => {

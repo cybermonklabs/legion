@@ -126,8 +126,10 @@ export type PaintMarkdown = (
 ) => void;
 
 /** A display formula in a line of inline content, as a paint of one line writes it: the
- *  children of the serializer's `math_block` shell in a `span` marked as an inline formula, which
- *  `drawMath` draws inline. */
+ *  children of the serializer's `math_block` shell in a `span` placed as an inline formula and
+ *  marked `data-math-display`, which `drawMath` draws in KaTeX's display mode, since KaTeX draws
+ *  a display-only environment such as `equation` in no other. `@legion/proof-editor`'s
+ *  `math-katex.css` lays that drawing in the line. */
 export function inlineDisplayFormula(
   node: ProseMirrorNode,
   serializer: DOMSerializer
@@ -135,6 +137,7 @@ export function inlineDisplayFormula(
   const block = serializer.serializeNode(node);
   const inline = document.createElement("span");
   inline.dataset.math = "inline";
+  inline.dataset.mathDisplay = "";
   inline.append(...Array.from(block.childNodes));
   return inline;
 }

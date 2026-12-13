@@ -14,10 +14,15 @@ import {
   renderProofDocument,
 } from "../../__tests__/proof-document";
 import { answerQuestionOf, NAMED_QUESTION } from "../../__tests__/question-answers";
+import {
+  READING_MATH_TEXT,
+  READING_MATH_TEXT_TREE,
+  READING_MATH_TREE,
+} from "../../__tests__/reading-math";
 import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import type { Artifact, Ask, IssueAskRow } from "../../api/types";
-import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -575,6 +580,55 @@ test("the open-decision link reads its question's plain-text projection", async 
     expect(link).toHaveAttribute("title", "Ship CORE-2 now?");
   } finally {
     view.unmount();
+  }
+});
+
+// The open-decision link and its title are uncut, so they hold every formula of the question: the
+// inline one in its line, then both display formulas and the fence. While the projection has not
+// answered, both hold the question as written, less the control characters the bar drops from
+// every question, which in this text are its line breaks.
+test("document-open-decision: the link and title hold all four formula sources and the written question before projection", async () => {
+  const engine = loadedEngine();
+  if (engine === undefined) throw new Error("the Markdown engine did not load");
+  const ordinary =
+    "Compare $x^2$ first. $$ \\frac{a}{b} $$ $$ \\begin{equation}x=y\\end{equation} $$ \\sqrt{y}";
+  const written = READING_MATH_TEXT.replaceAll("\n", "");
+  for (const [tree, expected] of [
+    [
+      READING_MATH_TREE,
+      "Compare x^2 first. \\frac{a}{b} \\begin{equation}x=y\\end{equation} \\sqrt{y}",
+    ],
+    [READING_MATH_TEXT_TREE, ordinary],
+  ] as const) {
+    const decision: Ask = { ...blockAsk, question: READING_MATH_TEXT, question_tree: tree };
+    const queryClient = createQueryClient();
+    queryClient.setQueryData(["asks", "CORE-1"], [decision]);
+    issueAskRows = [{ ...decision, last_reply: null }];
+    const pending: { text: string; title: string | null }[] = [];
+    const ownDraw = engine.draw;
+    const draw = spyOn(engine, "draw").mockImplementation((...args) => {
+      const link = document.querySelector('nav[aria-label="Open decisions"] a');
+      if (link !== null) {
+        pending.push({ text: link.textContent ?? "", title: link.getAttribute("title") });
+      }
+      return ownDraw.apply(engine, args);
+    });
+    let unmount: (() => void) | undefined;
+    try {
+      const { editors, sync, view } = renderProofDocument({ queryClient });
+      unmount = () => view.unmount();
+      await sync();
+      await waitFor(() => expect(editors).toHaveLength(1));
+      const nav = await within(view.container).findByRole("navigation", { name: "Open decisions" });
+      const link = await within(nav).findByRole("link", { name: expected });
+      expect(link.textContent).toBe(expected);
+      expect(link).toHaveAttribute("title", expected);
+      expect(pending).toContainEqual({ text: written, title: written });
+      expect(link.querySelector("[data-math]")).toBeNull();
+    } finally {
+      unmount?.();
+      draw.mockRestore();
+    }
   }
 });
 

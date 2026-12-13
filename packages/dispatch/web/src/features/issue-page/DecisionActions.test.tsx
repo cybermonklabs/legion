@@ -7,6 +7,12 @@ import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
 import { realClock } from "../../__tests__/fake-clock";
+import {
+  READING_MATH_LINE,
+  READING_MATH_TEXT,
+  READING_MATH_TEXT_TREE,
+  READING_MATH_TREE,
+} from "../../__tests__/reading-math";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerIssueComments } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -19,6 +25,7 @@ import type {
   Decision,
   DecisionEntry,
   DecisionKeep,
+  DisplayTree,
   IssueDecisions,
 } from "../../api/types";
 import {
@@ -39,7 +46,7 @@ import {
 } from "../../theme/shell-classes";
 import { DecisionCard } from "../margin/DecisionCard";
 import type { DecisionMarginItem } from "../margin/useMarginItems";
-import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
@@ -793,6 +800,51 @@ test("the Change quotes its block's plain-text projection and anchors to the doc
     decisions.mockRestore();
     documentText.mockRestore();
     createComment.mockRestore();
+  }
+});
+
+// The Change quotes the decision's first block below its heading, which holds the inline formula;
+// the display formula and the fence are blocks after it. Until the projection answers, the quote
+// is that block's words as the document holds them, which hold a formula's source.
+test("decision-change-quote: a Change quotes the first block's inline source without the later blocks", async () => {
+  const engine = loadedEngine();
+  if (engine === undefined) throw new Error("the Markdown engine did not load");
+  const text = decisionText("d1", READING_MATH_TEXT);
+  const parsed = displayTree(text);
+  const block = (parsed?.content as DisplayTree[] | undefined)?.[0];
+  if (parsed === undefined || block?.type !== "decision") {
+    throw new Error("the engine read the decision's text as no decision block");
+  }
+  for (const [tree, expected, before] of [
+    [READING_MATH_TREE, "Compare x^2 first.", "Compare  x^2  first."],
+    [READING_MATH_TEXT_TREE, READING_MATH_LINE, READING_MATH_LINE],
+  ] as const) {
+    // The server's reading of the decision: its one `decision` block, holding the reading of the
+    // text the Dispatch stores.
+    const stored: Decision = {
+      ...decision,
+      text,
+      text_tree: { ...parsed, content: [{ ...block, content: tree.content }] },
+    };
+    const pending: string[] = [];
+    const ownDraw = engine.draw;
+    const draw = spyOn(engine, "draw").mockImplementation((...args) => {
+      const quote = document.querySelector('[data-testid="decision-quote"]');
+      if (quote !== null) pending.push(quote.textContent ?? "");
+      return ownDraw.apply(engine, args);
+    });
+    let unmount: (() => void) | undefined;
+    try {
+      const user = userEvent.setup();
+      unmount = renderActions(readOf([stored]), text).unmount;
+      await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.change_decision }));
+      await waitFor(() => expect(screen.getByTestId("decision-quote").textContent).toBe(expected));
+      expect(pending).toContain(before);
+      expect(screen.getByTestId("decision-quote").querySelector("[data-math]")).toBeNull();
+    } finally {
+      unmount?.();
+      draw.mockRestore();
+    }
   }
 });
 

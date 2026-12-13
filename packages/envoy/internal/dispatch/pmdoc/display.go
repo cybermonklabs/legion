@@ -52,6 +52,7 @@ const (
 type DisplayGrammar struct {
 	math         bool
 	keepMathCode bool
+	cut          bool
 }
 
 // DisplayGrammarNow reads text with no stamp (a comment, a message, a request's text) in this
@@ -65,6 +66,19 @@ func DisplayGrammarNow() DisplayGrammar {
 // of a stored version's stamp, or the render's own grammar (WritesMath, Layout.WritesMath).
 func DisplayRenderingGrammar(math bool) DisplayGrammar {
 	return DisplayGrammar{math: math, keepMathCode: math}
+}
+
+// Cut reads a head or a window of a stored text without treating a block the cut
+// leaves open as a complete formula. Whole formulas keep this grammar's reading.
+func (g DisplayGrammar) Cut() DisplayGrammar {
+	g.cut = g.math
+	return g
+}
+
+func (g DisplayGrammar) reader() markdownReader {
+	reader := displayReader.withMath(g.math, g.keepMathCode)
+	reader.cut = g.cut
+	return reader
 }
 
 // RenderingRead is how a text is read back. Rendered is whether the text is a rendering, a server
@@ -131,6 +145,9 @@ func (g DisplayGrammar) fenceFormula() bool {
 // neither g nor this build's grammar for unstamped text reads a math-language fence as a formula.
 func (g DisplayGrammar) CanStore(markdown string) bool {
 	now := DisplayGrammarNow()
+	if g.cut {
+		return false
+	}
 	if !ReadsAlikeInEitherGrammar(markdown) {
 		return g == now && !g.math
 	}
@@ -270,7 +287,7 @@ func displayModeSteps(doc *Node, mode DisplayMode) *Node {
 // shown, so that read is of the trees ReadForDisplay draws.
 func readForDisplay(markdown string, mode DisplayMode, grammar DisplayGrammar, visit displayVisitor) (doc *Node, lineFed string) {
 	unmarked, _ := text.WithoutLeadingMark(markdown)
-	lineFed, err := displayReader.withMath(grammar.math, grammar.keepMathCode).lineFeeds(unmarked, true, keepLeadingMark)
+	lineFed, err := grammar.reader().lineFeeds(unmarked, true, keepLeadingMark)
 	if err != nil {
 		visit.literal()
 		return literalDocument(nulAsReplacement(unmarked)), ""
@@ -361,7 +378,7 @@ func displayDocument(markdown string, mode DisplayMode, grammar DisplayGrammar, 
 }
 
 func displayRoot(body []byte, unclosedFrontmatter bool, budget *WriteBudget, grammar DisplayGrammar) (ast.Node, parser.Context, error) {
-	root, count, context, err := displayReader.withMath(grammar.math, grammar.keepMathCode).read(body, unclosedFrontmatter, budget, 0)
+	root, count, context, err := grammar.reader().read(body, unclosedFrontmatter, budget, 0)
 	if err != nil {
 		return nil, nil, err
 	}
