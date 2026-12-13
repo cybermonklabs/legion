@@ -1,0 +1,51 @@
+name: Scratch capture
+on:
+  push:
+    branches: [scratch/capture]
+jobs:
+  scratch-capture:
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      GOMAXPROCS: "2"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: tools/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - uses: ./.github/actions/setup-bun
+      - uses: ./.github/actions/setup-bazel
+        with:
+          restore-cache: 'false'
+          restore-disk-cache: 'false'
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          cleanup: false
+          driver-opts: |
+            provenance-add-gha=false
+            image=ghcr.io/cybermonklabs/legion/ci@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+            memory=2g
+            cpu-period=100000
+            cpu-quota=200000
+      - name: Inspect the approved baseline declarations
+        run: |
+          mkdir -p "$RUNNER_TEMP/capture"
+          git rev-parse HEAD HEAD^ > "$RUNNER_TEMP/capture/revisions.txt"
+          python3 .github/scratch/infra8857/one-row.py --targets .github/scratch/infra8857/targets-v3.json --out "$RUNNER_TEMP/capture"
+      - name: Keep the capture
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: capture-amd64
+          path: ${{ runner.temp }}/capture
+          if-no-files-found: error
+          include-hidden-files: true
+          retention-days: 7

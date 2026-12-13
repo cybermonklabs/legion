@@ -1,0 +1,157 @@
+{
+  "about": "INFRA-7803 targets of the sandbox child, taken from dispatch://INFRA-7803/artifact/external-ownership-b7563a82-json@v1 (static reading of main b7563a82). Version 2 adds the 2 group-v targets of version 2 of that record (set 401c644a). Version 3 adds //packages/claude-envoy:bun_test_alone, the other half of bun_test, which version 3 of that record gives this child.",
+  "targets": [
+    {
+      "label": "//.github/scripts:actionlint",
+      "macro": "step_test",
+      "cause": "f",
+      "fix_group": "v",
+      "route": "ci-filters",
+      "evidence": ".github/scripts/BUILD.bazel:1174-1194 docker run of the pinned actionlint image; INFRA-8066 spec:34 keeps actionlint"
+    },
+    {
+      "label": "//.github/scripts:disk_watch_test",
+      "macro": "harness_test",
+      "cause": "f",
+      "fix_group": "v",
+      "route": "test",
+      "evidence": ".github/scripts/BUILD.bazel:897-905 user, mount and PID namespaces and tmpfs (unshare, setpriv)"
+    },
+    {
+      "label": "//.github/scripts:dispatch_browser_run_reads_test",
+      "macro": "harness_test",
+      "cause": "f",
+      "fix_group": "v",
+      "route": "test",
+      "evidence": ".github/scripts/BUILD.bazel:62-76 strace (ptrace), kills its grandparent through /proc/$PPID/stat, real-clock waits"
+    },
+    {
+      "label": "//.github/scripts:gh_read_test",
+      "macro": "harness_test",
+      "cause": "f",
+      "fix_group": "v",
+      "route": "test",
+      "evidence": ".github/scripts/BUILD.bazel:42-56 tags exclusive,no-sandbox; judges real-clock waits in 5-10 s windows. gh-read.sh stays while a kept script reads it (INFRA-7804 spec:208)"
+    },
+    {
+      "label": "//packages/claude-envoy:bun_test",
+      "macro": "bun_test",
+      "cause": "f",
+      "fix_group": "v",
+      "route": "claude-envoy",
+      "evidence": "packages/claude-envoy/BUILD.bazel:93-115 NATS image under the runner's Docker, store hard links, pinned Claude Code, zsh"
+    },
+    {
+      "label": "//packages/claude-envoy:bun_test_alone",
+      "macro": "bun_test",
+      "cause": "f",
+      "fix_group": "v",
+      "route": "claude-envoy",
+      "evidence": "packages/claude-envoy/BUILD.bazel:160-172 at main b1706c03: tags cpu:4,no-sandbox,requires-network; split from bun_test by https://github.com/cybermonklabs/legion/pull/9146 (merge c4f1d0b37e); runs the five _ALONE files (lines 104-110): the pinned Claude Code, the pinned Codex and the NATS image under the runner's Docker, reads bun_test already had"
+    },
+    {
+      "label": "//packages/claude-envoy:bun_test_build_inputs",
+      "macro": "bun_test",
+      "cause": "f",
+      "fix_group": "v",
+      "route": "tooling-checks",
+      "evidence": "packages/claude-envoy/BUILD.bazel:117-133 the store's hard links need its filesystem and mount"
+    },
+    {
+      "label": "//packages/daemon:worker_image",
+      "macro": "step_test",
+      "cause": "f",
+      "fix_group": "v",
+      "route": "worker-image",
+      "evidence": "packages/daemon/BUILD.bazel:24-76 docker buildx build; LEGION_CONTRACT_ORDER from git history through --test_env"
+    },
+    {
+      "label": "//packages/dispatch:e2e_visual",
+      "macro": "step_test",
+      "cause": "c",
+      "fix_group": "v",
+      "route": "dispatch-browser visual",
+      "evidence": "packages/dispatch/BUILD.bazel:439-455 Playwright in the pinned container (e2e/visual-run.sh)"
+    },
+    {
+      "label": "//packages/envoy/deploy/scripts:autodeploy_test",
+      "macro": "harness_test",
+      "cause": "f",
+      "fix_group": "v",
+      "route": "envoy-go-checks",
+      "evidence": "packages/envoy/deploy/scripts/BUILD.bazel:23-46 runs the Compose 2.12.2 image through the runner's Docker"
+    },
+    {
+      "label": "//packages/envoy/deploy/scripts:up_dispatch_test",
+      "macro": "harness_test",
+      "cause": "f",
+      "fix_group": "v",
+      "route": "envoy-go-checks",
+      "evidence": "packages/envoy/deploy/scripts/BUILD.bazel:48-62 the runner's docker compose resolves the compose file"
+    },
+    {
+      "label": "//packages/envoy/infra/host/heldportwrapper:heldport_image",
+      "macro": "step_test",
+      "cause": "f",
+      "fix_group": "v",
+      "route": "envoy-smoke",
+      "evidence": "packages/envoy/infra/host/heldportwrapper/BUILD.bazel:61-89 docker buildx on the smoke image"
+    },
+    {
+      "label": "//packages/envoy/infra/host:host_test",
+      "macro": "go_test",
+      "cause": "c",
+      "fix_group": "v",
+      "route": "envoy-smoke/pulumi-host",
+      "evidence": "packages/envoy/infra/host/BUILD.bazel:23-44 comment :40 host go, Docker and Pulumi; INFRA-8065 R3 keeps it no-sandbox (image subject)"
+    },
+    {
+      "label": "//packages/envoy/internal/smoke:smoke_test",
+      "macro": "go_test",
+      "cause": "c",
+      "fix_group": "v",
+      "route": "envoy-smoke",
+      "evidence": "packages/envoy/internal/smoke/BUILD.bazel:4-23 tags :20 testcheckout; ci-job-envoy-smoke.yaml:56; excluded from #8580 legs[5] (:134); INFRA-8065 R3 keeps Docker no-sandbox (image subject)"
+    },
+    {
+      "label": "//packages/envoy/internal/topology/realhub:realhub_test",
+      "macro": "go_test",
+      "cause": "f",
+      "fix_group": "v",
+      "route": "ran in main full run 48807916877 (2.5 test-min)",
+      "evidence": "packages/envoy/internal/topology/realhub/BUILD.bazel:15-56 at main 401c644a: tags exclusive,no-sandbox,requires-network; three servers and calloutd use loopback ports outside the sandbox, and its admission timing is measured alone on the real clock. No job service."
+    },
+    {
+      "label": "//packages/envoy:merge_window_image",
+      "macro": "step_test",
+      "cause": "f",
+      "fix_group": "v",
+      "route": "merge-window-image",
+      "evidence": "packages/envoy/BUILD.bazel:878-906 docker buildx into the runner's Docker"
+    },
+    {
+      "label": "//packages/envoy:smoke_image",
+      "macro": "step_test",
+      "cause": "f",
+      "fix_group": "v",
+      "route": "envoy-smoke",
+      "evidence": "packages/envoy/BUILD.bazel:917-956 docker build of the listener image"
+    },
+    {
+      "label": "//scripts/e2e/lib:bun_test",
+      "macro": "bun_test",
+      "cause": "f",
+      "fix_group": "v",
+      "route": "test",
+      "evidence": "scripts/e2e/lib/BUILD.bazel:3-58 sudo mount and PID namespaces; host go install of shfmt (also i)"
+    },
+    {
+      "label": "//tools/quality/internal/tools:tools_test",
+      "macro": "go_test",
+      "cause": "f",
+      "fix_group": "v",
+      "route": "ran in main full run 48807916877 (0.2 test-min)",
+      "evidence": "tools/quality/internal/tools/BUILD.bazel:31-84 at main 401c644a: tags no-sandbox,requires-network; TestDockerCancellationRemovesOnlyItsOwnedContainer starts containers through the runner's Docker. No job service."
+    }
+  ]
+}
