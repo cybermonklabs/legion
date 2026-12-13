@@ -1,0 +1,120 @@
+import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import type { DocumentJSON } from "../src/document-json.js";
+import { documentFromJSON } from "../src/document-json.js";
+import { createEngineHost } from "../src/engine-host.js";
+import { createHeadlessProof } from "../src/lib-headless.js";
+import { serverBlockSchema } from "./block-schema-fixture.js";
+
+const fixtures: {
+  readonly display: readonly {
+    readonly name: string;
+    readonly markdown: readonly string[];
+    readonly latest: DocumentJSON;
+    readonly version: DocumentJSON;
+    readonly body: DocumentJSON;
+  }[];
+  readonly live: readonly {
+    readonly name: string;
+    readonly markdown: string;
+    readonly tree: DocumentJSON;
+  }[];
+} = JSON.parse(
+  readFileSync(
+    new URL(
+      "../../envoy/internal/dispatch/pmdoc/testdata/display-html-provenance.json",
+      import.meta.url
+    ),
+    "utf8"
+  )
+);
+
+test("display keeps the stored HTML atoms and their container trees", async () => {
+  const host = createEngineHost(serverBlockSchema);
+  await host.ready;
+  const engine = await createHeadlessProof({ blockSchema: serverBlockSchema, blockId: null });
+  expect(fixtures.display).toHaveLength(32);
+  for (const row of fixtures.display) {
+    for (const markdown of row.markdown) {
+      for (const [mode, typedBlocks, rawHtml] of [
+        ["latest", "readOnly", "refuse"],
+        ["version", "live", "refuse"],
+        ["body", "readOnly", "text"],
+      ] as const) {
+        const answer = host.call({
+          op: "read",
+          markdown,
+          policy: { softBreaks: "space", rawHtml, typedBlocks, mintIds: false },
+        });
+        if (!("doc" in answer)) throw new Error(JSON.stringify(answer));
+        const actual = documentFromJSON(engine.schema, answer.doc as DocumentJSON).toJSON();
+        const expected = documentFromJSON(engine.schema, row[mode]).toJSON();
+        expect({ name: row.name, markdown, mode, tree: actual }).toEqual({
+          name: row.name,
+          markdown,
+          mode,
+          tree: expected,
+        });
+      }
+    }
+  }
+});
+
+test("live loads keep the browser reading of every original HTML and span input", async () => {
+  const engine = await createHeadlessProof({
+    blockSchema: serverBlockSchema,
+    blockId: null,
+    typedBlocks: "live",
+  });
+  expect(fixtures.live).toHaveLength(37);
+  for (const row of fixtures.live) {
+    expect({ name: row.name, tree: engine.parseMarkdown(row.markdown).toJSON() }).toEqual({
+      name: row.name,
+      tree: documentFromJSON(engine.schema, row.tree).toJSON(),
+    });
+  }
+});
+
+test("display still reads inline anchors as marks and strict reads still refuse block HTML", async () => {
+  const host = createEngineHost(serverBlockSchema);
+  await host.ready;
+  for (const [attribute, kind, mark] of [
+    ["data-proof", "comment", "proofComment"],
+    ["data-proof", "suggestion", "proofSuggestion"],
+    ["data-dispatch", "ask", "dispatchAsk"],
+  ] as const) {
+    const answer = host.call({
+      op: "read",
+      markdown: `Before <span ${attribute}="${kind}" data-id="a" data-by="ai:x">words</span> after\n`,
+      policy: {
+        softBreaks: "space",
+        rawHtml: "refuse",
+        typedBlocks: "readOnly",
+        mintIds: false,
+      },
+    });
+    if (!("doc" in answer)) throw new Error(JSON.stringify(answer));
+    expect(answer.doc).toMatchObject({
+      content: [
+        {
+          content: [
+            { text: "Before " },
+            { text: "words", marks: [{ type: mark }] },
+            { text: " after" },
+          ],
+        },
+      ],
+    });
+  }
+  const refused = host.call({
+    op: "read",
+    markdown: "* <pre>\n* next\n",
+    policy: {
+      softBreaks: "space",
+      rawHtml: "refuse",
+      typedBlocks: "strict",
+      mintIds: false,
+    },
+  });
+  expect(refused).toMatchObject({ refusal: { kind: "blockHtml" } });
+});
