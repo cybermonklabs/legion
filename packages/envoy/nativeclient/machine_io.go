@@ -66,6 +66,14 @@ type CatchupAnswer struct {
 	Answer  listenerwire.CatchupCatchupAnswer
 }
 
+// InheritedAnswer is the answer to a SendInherited request, which comes after the read's last
+// frame.
+type InheritedAnswer struct {
+	Now     time.Time
+	Context string
+	Answer  listenerwire.CatchupInheritedAnswer
+}
+
 // RegistrationAnswer is the answer to a SendRegistration request.
 type RegistrationAnswer struct {
 	Now     time.Time
@@ -228,6 +236,7 @@ func (in Disconnected) contextID() string        { return in.Context }
 func (in LiveMessage) contextID() string         { return in.Context }
 func (in TailAnswer) contextID() string          { return in.Context }
 func (in CatchupAnswer) contextID() string       { return in.Context }
+func (in InheritedAnswer) contextID() string     { return in.Context }
 func (in RegistrationAnswer) contextID() string  { return in.Context }
 func (in RequestFailed) contextID() string       { return in.Context }
 func (in HostAnswer) contextID() string          { return in.Context }
@@ -252,6 +261,7 @@ func (in Disconnected) when() time.Time        { return in.Now }
 func (in LiveMessage) when() time.Time         { return in.Now }
 func (in TailAnswer) when() time.Time          { return in.Now }
 func (in CatchupAnswer) when() time.Time       { return in.Now }
+func (in InheritedAnswer) when() time.Time     { return in.Now }
 func (in RegistrationAnswer) when() time.Time  { return in.Now }
 func (in RequestFailed) when() time.Time       { return in.Now }
 func (in HostAnswer) when() time.Time          { return in.Now }
@@ -299,6 +309,15 @@ type SendTail struct {
 type SendCatchup struct {
 	Context string
 	Request listenerwire.CatchupCatchupRequest
+}
+
+// SendInherited sends an inherited read of the predecessors' mail,
+// envoy.catchup.v1.inherited.session.<sid>.<ctx>: its request id, the progress made since the last
+// report an answer took, and the predecessor it goes on from. Its frames come on the context's live
+// subject, and its answer as InheritedAnswer.
+type SendInherited struct {
+	Context string
+	Request listenerwire.CatchupInheritedRequest
 }
 
 // SendRoleCatchup sends an ordered read of one held role mailbox,
@@ -459,6 +478,7 @@ type Count struct {
 
 func (SendTail) effect()         {}
 func (SendCatchup) effect()      {}
+func (SendInherited) effect()    {}
 func (SendRoleCatchup) effect()  {}
 func (SendRegistration) effect() {}
 func (SendDeadLetter) effect()   {}
@@ -646,6 +666,9 @@ const (
 	TimerRetirement TimerKind = "retirement"
 	// TimerChange is the deadline or retry of a context's first pending follow or unfollow.
 	TimerChange TimerKind = "change"
+	// TimerInherited is the deadline of an inherited read's answer (Periods.CatchupAnswer), or the
+	// retry of a refused or failed one.
+	TimerInherited TimerKind = "inherited"
 )
 
 // Timer is one timer of one context, and of one of its role mailboxes when Mailbox names it.

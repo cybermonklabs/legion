@@ -767,6 +767,8 @@ func (s *Session) apply(e Effect) {
 		s.requestOn(e.Context, e)
 	case SendCatchup:
 		s.requestOn(e.Context, e)
+	case SendInherited:
+		s.requestOn(e.Context, e)
 	case SendRegistration:
 		s.requestOn(e.Context, e)
 	case SendDeadLetter:

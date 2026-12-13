@@ -23,8 +23,8 @@ func (m *Machine) sendTail(c *contextState, now time.Time, purpose tailPurpose) 
 		c.tail = nil
 		return
 	}
-	c.tail = &tailRequest{id: m.newRequestID(), sentAt: c.arrivals, purpose: purpose, pending: true, recheck: c.recheckOwed, admissions: c.admissions}
-	m.emit(SendTail{Context: c.id, Request: listenerwire.CatchupTailRequest{RequestID: c.tail.id}})
+	c.tail = &tailRequest{id: m.newRequestID(), sentAt: c.arrivals, purpose: purpose, pending: true, recheck: c.recheckOwed, admissions: c.admissions, progress: slices.Clone(c.inherited.progress)}
+	m.emit(SendTail{Context: c.id, Request: listenerwire.CatchupTailRequest{RequestID: c.tail.id, Progress: tailProgress(c.tail.progress)}})
 	m.arm(c, TimerTail, now.Add(m.periods.CatchupAnswer))
 }
 
@@ -53,6 +53,10 @@ func (m *Machine) tailAnswer(c *contextState, now time.Time, ans listenerwire.Ca
 	r := ans.Result
 	m.seeServiceTime(c, r.TailAt)
 	m.decide(c, r.MailboxStreamID, t.sentAt, restored)
+	m.reported(c, t.progress)
+	if r.PredecessorMail {
+		c.inherited.wanted = true
+	}
 	if t.purpose == tailConnect {
 		// Live role frames go to the connected subscription only, so each held role mailbox reads
 		// what it missed.
@@ -124,7 +128,7 @@ func (m *Machine) startRead(c *contextState) {
 // no such copy. A new attempt after a lost frame or answer reports its gap again; one attempt
 // reports it once.
 func (m *Machine) sendRead(c *contextState, now time.Time) {
-	if !c.reading || c.attempt != nil || c.readHold || !c.subscribed || !c.registered || !c.ready() || c.tail != nil || c.predecessor != nil {
+	if !c.reading || c.attempt != nil || c.inherited.wanted || c.inherited.attempt != nil || c.readHold || !c.subscribed || !c.registered || !c.ready() || c.tail != nil || c.predecessor != nil {
 		return
 	}
 	if !c.idle() || len(c.notices) > 0 {
@@ -404,6 +408,7 @@ func (m *Machine) contextGone(c *contextState, now time.Time, ref *listenerwire.
 	c.attempt = nil
 	c.readHold = false
 	m.disarm(c, TimerCatchup)
+	m.endInherited(c)
 	m.startRead(c)
 	m.register(c, now)
 }
@@ -426,6 +431,10 @@ func (m *Machine) requestFailed(c *contextState, now time.Time, verb listenerwir
 		}
 		if mb := c.roleReadOf(id); mb != nil {
 			m.roleReadFailed(c, mb, retryAt)
+			return
+		}
+	case listenerwire.CatchupVerbInherited:
+		if m.inheritedFailed(c, id, retryAt) {
 			return
 		}
 	case listenerwire.CatchupVerbRegister:

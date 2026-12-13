@@ -32,6 +32,7 @@ type requestKind int
 const (
 	requestTail requestKind = iota
 	requestCatchup
+	requestInherited
 	requestRegister
 	requestDeadLetter
 	requestRetire
@@ -93,6 +94,8 @@ func (s *Session) request(c *contextLink, e Effect) {
 		catchup(requestTail, listenerwire.CatchupVerbTail, e.Request.RequestID, func() ([]byte, error) { return listenerwire.EncodeCatchup(e.Request) })
 	case SendCatchup:
 		catchup(requestCatchup, listenerwire.CatchupVerbCatchup, e.Request.RequestID, func() ([]byte, error) { return listenerwire.EncodeCatchup(e.Request) })
+	case SendInherited:
+		catchup(requestInherited, listenerwire.CatchupVerbInherited, e.Request.Request, func() ([]byte, error) { return native.EncodeInheritedReadRequest(e.Request) })
 	case SendRegistration:
 		catchup(requestRegister, listenerwire.CatchupVerbRegister, e.Request.RequestID, func() ([]byte, error) { return listenerwire.EncodeCatchup(e.Request) })
 	case SendDeadLetter:
@@ -231,6 +234,12 @@ func (s *Session) answer(c *contextLink, p *pendingRequest, data []byte) (Input,
 			err = named(a.RequestID)
 		}
 		return CatchupAnswer{Now: now, Context: c.id, Answer: a}, err
+	case requestInherited:
+		a, err := listenerwire.DecodeCatchup[listenerwire.CatchupInheritedAnswer](data)
+		if err == nil {
+			err = named(a.RequestID)
+		}
+		return InheritedAnswer{Now: now, Context: c.id, Answer: a}, err
 	case requestRegister:
 		a, err := listenerwire.DecodeCatchup[listenerwire.CatchupRegisterAnswer](data)
 		if err == nil {

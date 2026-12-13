@@ -3,7 +3,6 @@ package nativeclient
 import (
 	"errors"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire"
@@ -56,6 +55,8 @@ func (m *Machine) disconnect(c *contextState) {
 	c.buf, c.frames, c.bytes = nil, 0, 0
 	c.attempt = nil
 	c.reading, c.readHold = false, false
+	m.endInherited(c)
+	c.inherited.hold = false
 	c.formatWaiting = false
 	c.gapDue, c.gapReported, c.gapQueued = false, false, false
 	if c.reg != nil {
@@ -101,9 +102,7 @@ func (m *Machine) take(c *contextState, header map[string][]string, data []byte)
 		m.takeRole(c, f, data, size)
 		return
 	}
-	// A session mailbox the context may read is its own or another of its session, which a
-	// replacement context's merged view reads.
-	if sid, _, _ := strings.Cut(strings.TrimPrefix(f.Subject, native.SessionMailboxPrefix), "."); sid != m.session {
+	if !native.AcceptFrameMailbox(f, native.FrameAcceptanceContext{Session: m.session}) && !c.inheritedFrame(&f) {
 		m.count(c, CountWrongMailbox, f.Subject)
 		return
 	}
@@ -235,6 +234,7 @@ func (m *Machine) overflow(c *contextState) {
 			m.closeAttempt(c)
 		}
 	}
+	m.endInherited(c)
 	m.startRead(c)
 }
 
@@ -261,6 +261,23 @@ func (m *Machine) route(c *contextState, now time.Time) {
 		}
 		if !c.ready() {
 			return
+		}
+		if c.inheritedFrame(&e.frame) {
+			// A predecessor's mailbox is accepted only for what the answer says the read covered.
+			if c.inherited.attempt.result == nil {
+				i++
+				continue
+			}
+			if m.chainInherited(c, e) {
+				i++
+				continue
+			}
+			if c.inherited.attempt == nil {
+				// The break ended the attempt, and its frames with it.
+				return
+			}
+			c.remove(i)
+			continue
 		}
 		switch {
 		case e.replay:
@@ -333,6 +350,9 @@ func (m *Machine) decide(c *contextState, id string, sentAt uint64, restored *ui
 		// The read in progress counts in the replaced stream's sequences, so it ends here; its
 		// accepted frames were of that stream, and the loop above settled them. So does a dead
 		// letter's refused copy: the restarted view meets it again under the new identity.
+		m.endInherited(c)
+		c.inherited.progress = nil
+		c.inherited.from = ""
 		if c.attempt != nil {
 			c.attempt = nil
 			c.readHold = false

@@ -222,6 +222,7 @@ type contextState struct {
 	gapReported bool
 	gapQueued   bool
 	attempt     *attempt
+	inherited inheritedState
 	// readHold is a read that waits for its retry timer after a refusal.
 	readHold bool
 
@@ -310,6 +311,7 @@ type tailRequest struct {
 	recheck bool
 	// admissions is the context's admissions when the request went.
 	admissions uint64
+	progress native.ProgressReport
 }
 
 // registration is one registration of a context: its change id, "" until its first attempt draws
@@ -343,6 +345,7 @@ const (
 	entryLive
 	// entryReplay is an operator replay's copy that waits for the host, apart from any read.
 	entryReplay
+	entryInherited
 )
 
 // entry is one buffered frame, or a gap a read's answer named (frame zero, gap set) among a read's
@@ -602,6 +605,8 @@ func (m *Machine) Step(in Input) []Effect {
 		m.tailAnswer(c, now, in.Answer, in.RestoredThrough)
 	case CatchupAnswer:
 		m.catchupAnswer(c, now, in.Answer)
+	case InheritedAnswer:
+		m.inheritedAnswer(c, now, in.Answer)
 	case RegistrationAnswer:
 		m.registrationAnswer(c, now, in.Answer)
 	case DeadLetterAnswer:
@@ -788,6 +793,8 @@ func (m *Machine) timerFired(c *contextState, now time.Time, t Timer) {
 			m.closeAttempt(c)
 		}
 		c.readHold = false
+	case TimerInherited:
+		m.inheritedTimer(c)
 	case TimerRegistration:
 		if c.reg != nil {
 			m.register(c, now)

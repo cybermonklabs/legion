@@ -26,12 +26,14 @@ func (m *Machine) pump(c *contextState, now time.Time) {
 	if !c.leaving() {
 		for {
 			m.route(c, now)
+			m.validateInherited(c)
 			if !m.next(c, now) {
 				break
 			}
 		}
 		m.pumpRoles(c, now)
 		if !c.formatWaiting {
+			m.sendInherited(c, now)
 			m.sendRead(c, now)
 		}
 		m.sendChange(c, now)
@@ -74,6 +76,9 @@ func (m *Machine) next(c *contextState, now time.Time) bool {
 	}
 	if j := c.first(entryReplay); j >= 0 {
 		m.replay(c, j)
+		return true
+	}
+	if m.nextInherited(c) {
 		return true
 	}
 	if !c.reading {
@@ -188,6 +193,9 @@ func (m *Machine) handle(c *contextState, e *entry) {
 			MailboxSeq:      e.frame.Sequence,
 		}, &e.frame)
 	default:
+		if m.passInherited(c, &e.frame) {
+			return
+		}
 		m.pass(c, &e.frame)
 		m.queueWrite(c, native.OutcomeAccounted)
 	}
@@ -306,6 +314,9 @@ func (m *Machine) hostAnswer(c *contextState, now time.Time, ticket uint64, outc
 	case it.copy != nil && it.copy.Replay != "":
 		// A replay's copy moves no position and writes nothing.
 	case it.copy != nil:
+		if m.passInherited(c, it.frame) {
+			return
+		}
 		m.advance(c, it.frame)
 		if outcome == HostAlreadyApplied {
 			c.pos.Repeats++
@@ -314,6 +325,9 @@ func (m *Machine) hostAnswer(c *contextState, now time.Time, ticket uint64, outc
 		}
 		m.queueWrite(c, native.OutcomeHandled)
 	case it.frame != nil:
+		if m.passInherited(c, it.frame) {
+			return
+		}
 		m.advance(c, it.frame)
 		m.queueWrite(c, native.OutcomeGap)
 	case it.gap.Kind == native.GapKindStreamReplaced:
