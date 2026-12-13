@@ -399,7 +399,7 @@ To run the first fill:
 
 1. Read `select done, paused, requires_backup, backup_ref, kind, id from meaning_vectors_fill;`.
 2. Take a backup after the deployment, and note its identifier and time.
-   Before resuming the production fill, confirm the server log shows INFRA-8789's maintenance
+   Before resuming the production fill, confirm the server log shows the shared index-maintenance
    pass line with a gauge reading.
 3. Record the backup and start the fill in one statement:
    `update meaning_vectors_fill set backup_ref = '<backup identifier and time>', paused = false;`.
