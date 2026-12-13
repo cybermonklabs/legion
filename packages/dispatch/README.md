@@ -953,8 +953,11 @@ Native element paints and actual bound runs supply judged times.
 Bounds rank above native durations, never as a measured 15,000 ms paint.
 Frame-bound opens have unknown result times.
 Only `element_timing: "unsupported"` establishes an unsupported-browser estimate.
-Supported, absent, invalid and unknown support records classify a missing observation instead.
-The report counts these classes separately with RUM's available browser/version and support data, whose absence cannot establish the browser share.
+For frame-bound opens, supported, absent, invalid and unknown support records classify a missing observation instead.
+The report counts these classes separately using the mark's page-measured support and RUM's available browser/version fields.
+Those browser/version fields describe Dispatch's forwarding client, not the person's browser.
+They cannot identify the person's platform or establish browser shares, even when present.
+Support is measured on the page independently of entry success; absent or invalid support remains unknown and does not invalidate an otherwise valid native time.
 An estimate or browser measurement limitation is never an external latency cause.
 `request_start_ms` and `estimate_ms` have separate diagnostic rows and decide nothing.
 An element-sourced mark supplies no draw-estimate width.

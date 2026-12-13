@@ -232,6 +232,46 @@ test("support is independent of observation and unsupported estimates retain ava
   });
 });
 
+test("forwarder metadata does not replace page support or invalidate native timing without support data", () => {
+  const marks = Array.from({ length: 22 }, (_, i) => {
+    const support = i < 20 ? undefined : i === 20 ? "supported" : "unsupported";
+    const event = markEnvelope(
+      `forwarded-${i}`,
+      window.from + 1000 + i,
+      "dispatch.inbox.open",
+      "/",
+      login,
+      {
+        duration_ms: 100,
+        press_to_mark_ms: 100,
+        render_source: i < 20 ? "element" : "frame_bound",
+        ...(support === undefined ? {} : { element_timing: support, render_bound_ms: 16 }),
+      }
+    );
+    Object.assign(event.attributes.attributes, {
+      browser: { name: "Go-http-client", version: "2.0" },
+    });
+    return required(projectMark(event, scope));
+  });
+  const summary = makeReport(input(marks));
+  const result = required(summary.inboxOpen);
+  expect(result.cohorts.configured).toMatchObject({
+    native: 20,
+    missing: 1,
+    unsupported: 1,
+    unknownTime: 2,
+    judged: 20,
+    measuredP90: 100,
+    verdict: "pass",
+  });
+  expect(result.events.slice(0, 20).every((event) => event.observation === "native")).toBe(true);
+  expect(marks.slice(0, 20).every((mark) => mark.elementTiming === "unknown")).toBe(true);
+  const markdown = renderReport(summary, [], []);
+  expect(markdown).toContain("Inbox forwarding client Go-http-client 2.0");
+  expect(markdown).toContain("cannot identify a person's browser or platform");
+  checkRecord(markdown);
+});
+
 test("unsupported estimates alone can change the p90 verdict and never pass by removal", () => {
   expect(
     judged([

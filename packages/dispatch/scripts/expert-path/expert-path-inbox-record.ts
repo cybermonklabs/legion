@@ -86,7 +86,7 @@ export function renderInboxReport(report: InboxReport, md: (text: string) => str
     ),
     ...report.browsers.map(
       (browser) =>
-        `Inbox browser ${md(browser.browser)}, platform support ${browser.support}: ${browser.count} opens.`
+        `Inbox forwarding client ${md(browser.browser)}, page-measured Element Timing support ${browser.support}: ${browser.count} opens.`
     ),
     ...repair.bounds.map(
       (bound) =>
@@ -96,7 +96,7 @@ export function renderInboxReport(report: InboxReport, md: (text: string) => str
       (cause) =>
         `Inbox external alternative, ${md(cause.cohort)}: ${md(cause.cause)}; owner ${md(cause.owner)}; why this tree cannot change it: ${md(cause.whyUnchangeable)}. [Latency evidence](<${cause.evidence}>). [Ownership and unchangeability evidence](<${cause.unchangeableEvidence}>). This is an alternative for that cohort's numeric miss, not a met target.`
     ),
-    "Native paints and actual bounds are judged. Missing observations and valid unsupported-browser estimates have unknown result time. Unknown eligibility and timing are assigned jointly, once per event. The two p90 assignments bracket the 200 ms pass/fail decision, not the numerical extrema of every optional subset. Fewer than 20 judged events or no native draw leaves the result pending. Browser metadata is RUM's reported browser/version, not independent proof of platform capability; absent metadata and production telemetry loss cannot establish the browser share. Measurement limitations are never external latency causes. Press-to-request-start and frame-estimate diagnostics decide nothing. Unjoined whole-press timing stays counted, with no invented server sample. Other expert-path steps retain their own rules; they are not this production verdict.",
+    "Native paints and actual bounds are judged. Missing observations and valid unsupported-browser estimates have unknown result time. Unknown eligibility and timing are assigned jointly, once per event. The two p90 assignments bracket the 200 ms pass/fail decision, not the numerical extrema of every optional subset. Fewer than 20 judged events or no native draw leaves the result pending. RUM browser/version fields describe the forwarding client; they cannot identify a person's browser or platform or establish browser shares. The page's support field is independent of whether this open supplied a paint; absent or invalid support is unknown, not loss of a valid native time. Measurement limitations are never external latency causes. Press-to-request-start and frame-estimate diagnostics decide nothing. Unjoined whole-press timing stays counted, with no invented server sample. Other expert-path steps retain their own rules; they are not this production verdict.",
     "",
     FENCE,
     JSON.stringify({ repair, window, events: report.events }),
