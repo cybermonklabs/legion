@@ -26,7 +26,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"that names no version of it, 404 ARTIFACT_NOT_FOUND. A doc version with a retained size, " +
 			"NULL or text/markdown MIME, and no Markdown, bytes or hash is 409 DOCUMENT_BODY_ABSENT. " +
 			"File-era, unknown and hash-bearing rows keep their file-store refusals, including 503 FILE_STORE_UNCONFIGURED with no store. " +
-			"These refusals precede If-None-Match and never return 304.",
+			"DOCUMENT_BODY_ABSENT precedes If-None-Match. With test hooks enabled and no file store, a file version " +
+			"without bytes is also refused before If-None-Match. Otherwise a matching file ETag returns 304 before " +
+			"the store is asked; an unmatched read keeps its file-store refusal.",
 		Handler:  s.getArtifactVersionV2,
 		Resource: "versions", Kind: kindBytes, Key: "{number}",
 		Query: artifactVersionV2Query{},

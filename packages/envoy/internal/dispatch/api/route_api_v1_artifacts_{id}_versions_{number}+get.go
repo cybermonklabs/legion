@@ -16,7 +16,9 @@ var _ = declareRoute(routeDecl{
 		"configured bucket the v1 route gives 503 FILE_STORE_UNAVAILABLE for a file-era version with a " +
 		"retained hash, including one of a converted document. A doc version with a retained size, " +
 		"NULL or text/markdown MIME, and no Markdown, bytes or hash gives 409 DOCUMENT_BODY_ABSENT. " +
-		"This applies to numbered reads and downloads alike.\n\n" +
+		"This applies to numbered reads and downloads alike. The v1 route does not read If-None-Match. " +
+		"With test hooks enabled and no bucket, the shared file reader refuses a byte-less row before " +
+		"conditional handling.\n\n" +
 		"File and image versions use Content-Disposition: attachment with the artifact's stored name. For an " +
 		"older version, Dispatch adds -v<number> before the last extension, as in report-v2.pdf. If the name " +
 		"has no period after its first character, Dispatch adds the suffix at the end, as in Makefile-v1 or " +

@@ -194,10 +194,10 @@ const (
 // /api/v1's answers do not change. On /api/v2 it is the entity-tag of the stored hash, filename and
 // the answer's type (versionETag), or of the hash of the row's own bytes where the row records
 // none, and a reader whose If-None-Match names it is answered 304 before the store is asked for
-// the object (versionNotModified). A row already known to be byte-less with no usable store is
-// refused before that conditional read; a present zero-length bytea is still served.
+// the object (versionNotModified). With test hooks and no store, a row without bytes is refused
+// first so a fixture cannot make a conditional read hide an omitted body.
 func (s *server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifactID, filename string, number int, download bool, content []byte, contentType, sha *string, size *int64) {
-	if content == nil && (s.deps.Files == nil || sha == nil) {
+	if content == nil && s.deps.TestHooksEnabled && s.deps.Files == nil {
 		refusal := s.bytelessVersionRefusal(artifactID, number, sha)
 		writeError(w, r, refusal.code, refusal.message)
 		return
@@ -231,6 +231,11 @@ func (s *server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifa
 	if content != nil {
 		headers(int64(len(content)))
 		_, _ = w.Write(content)
+		return
+	}
+	if s.deps.Files == nil || sha == nil {
+		refusal := s.bytelessVersionRefusal(artifactID, number, sha)
+		writeError(w, r, refusal.code, refusal.message)
 		return
 	}
 	object, err := s.deps.Files.Get(r.Context(), *sha)

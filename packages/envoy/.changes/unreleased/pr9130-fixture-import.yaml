@@ -7,8 +7,9 @@ body: |-
   downloads return the same refusal for a version with a retained size, NULL or text/markdown MIME,
   and no Markdown, bytes or hash. Source MIME stays unchanged, including NULL. Hash-bearing and
   file-era versions retain their file-store refusals. Document sockets refuse admission with HTTP
-  409 before upgrading. Metadata and recorded-empty bodies remain readable. A byte-less file with
-  no configured store is refused before conditional handling, even with a matching If-None-Match.
+  409 before upgrading. Metadata and recorded-empty bodies remain readable. With test hooks enabled
+  and no configured store, a byte-less file is refused before conditional handling, even with a
+  matching If-None-Match. Servers without test hooks keep their existing conditional-file answers.
   A fixture issue-create hook creates an empty primary scaffold with its mapped UUID and source
   provenance at its first graph node insertion; the existing artifact importer then replaces only
   its pristine version history. The issue retains the caller's attribution and ordinary creation

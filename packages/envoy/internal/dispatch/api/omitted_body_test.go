@@ -134,7 +134,7 @@ func TestOmittedBodyNoStoreConditionalFileReadDoesNotReturn304(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			handler, database, _ := newTestServer(t, testServerOptions{})
+			handler, database, _ := newTestServer(t, testServerOptions{testHooks: true})
 			issue := fileIssue(t, handler)
 			response := multipartRequest(t, handler, "/api/v1/issues/"+issue+"/artifacts", map[string]string{"name": "notes.bin"},
 				"notes.bin", "application/octet-stream", content, "alice")
@@ -160,6 +160,55 @@ func TestOmittedBodyNoStoreConditionalFileReadDoesNotReturn304(t *testing.T) {
 					}
 					requireHeaders(t, "the refused file read", refused.Header(), map[string]string{"ETag": "", "Cache-Control": "", "Content-Disposition": ""})
 				}
+			}
+		})
+	}
+}
+
+// Controls: remove the test-hooks condition from the early refusal, or remove the late refusal;
+// ordinary matching reads then return 503, or an unmatched read reaches a nil file store.
+func TestNoStoreConditionalFileReadsWithoutTestHooksKeepOrdinaryResponses(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	issue := fileIssue(t, handler)
+	response := multipartRequest(t, handler, "/api/v1/issues/"+issue+"/artifacts", map[string]string{"name": "notes.bin"},
+		"notes.bin", "application/octet-stream", []byte("file bytes"), "alice")
+	if response.Code != http.StatusCreated {
+		t.Fatalf("upload row-backed bytes: %d %s", response.Code, response.Body.String())
+	}
+	artifactID := decodeBody[uploaded](t, response).Artifact.ID
+	path := "/api/v2/artifacts/" + artifactID + "/versions/1"
+	served := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+	if served.Code != http.StatusOK || served.Header().Get("ETag") == "" {
+		t.Fatalf("read the present bytes: %d headers=%v, want 200 and their ETag", served.Code, served.Header())
+	}
+	tag := served.Header().Get("ETag")
+	seedExec(t, database, "the same file metadata without its bytes", `update artifact_versions set content = null where artifact_id = $1`, artifactID)
+	for _, read := range []struct {
+		name, tag string
+		status    int
+	}{
+		{"matching tag", tag, http.StatusNotModified},
+		{"wildcard", "*", http.StatusNotModified},
+		{"non-matching tag", `"different"`, http.StatusServiceUnavailable},
+		{"no tag", "", http.StatusServiceUnavailable},
+	} {
+		t.Run(read.name, func(t *testing.T) {
+			request := newDispatchRequest(t, http.MethodGet, path, nil, "alice")
+			request.Header.Set("If-None-Match", read.tag)
+			answer := httptest.NewRecorder()
+			handler.ServeHTTP(answer, request)
+			if answer.Code != read.status {
+				t.Fatalf("read byte-less file without test hooks (If-None-Match %q): %d %s, want %d",
+					read.tag, answer.Code, answer.Body.String(), read.status)
+			}
+			if read.status == http.StatusNotModified {
+				requireHeaders(t, "the conditional file read", answer.Header(), map[string]string{"ETag": tag, "Cache-Control": versionCacheControl})
+			} else {
+				if code := responseCode(t, answer); code != apicode.FileStoreUnconfigured.Name() {
+					t.Errorf("read byte-less file without a store: %s, want FILE_STORE_UNCONFIGURED", code)
+				}
+				requireHeaders(t, "the refused file read", answer.Header(), map[string]string{"ETag": "", "Cache-Control": "", "Content-Disposition": ""})
 			}
 		})
 	}
