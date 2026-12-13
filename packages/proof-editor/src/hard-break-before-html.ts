@@ -23,8 +23,12 @@
  * paragraph's content, four in all, where it would change the paragraph. The engine keeps one of
  * those spaces inside the HTML value, which the next write counts toward the four, so repeated
  * saves keep the bytes. A line no text keeps in the paragraph is written as the value holds it.
- * Which HTML stands on such a line is read from the tree's nodes as the writing starts
- * (`rootHandler`). Any other inline HTML is written as the default handler writes it.
+ * Where the HTML's second line is a table's delimiter row whose cells match the line above as
+ * written, the `|` of each text on that line is escaped instead, where that leaves the line one
+ * the delimiter row matches no longer, so the row stands bare and reads back as the value holds it
+ * (`escapeHeadRowPipes`). Which HTML stands on such a line is read from the tree's nodes as the
+ * writing starts (`rootHandler`). Any other inline HTML is written as the default handler writes
+ * it.
  *
  * A heading of level 1 or 2 that holds a break is written setext, its lines as a paragraph's, so
  * the rules above hold in it as in a paragraph. In a heading of level 3 to 6 and in a table cell,
@@ -107,22 +111,100 @@ function breaksLineBeforeHtml(parent: Parent, index: number, state: State, info:
   );
 }
 
-/** remark-stringify `break` handler: the default, and before inline HTML (`breaksLineBeforeHtml`)
- *  without its line ending, which it leaves to the HTML. Before any other inline HTML, in a heading
- *  of level 3 to 6 or a table cell, it writes the default. */
-function breakBeforeHtmlHandler(
-  node: Break,
-  parent: Parent | undefined,
+/** `written`, a text's writing, with a backslash before each `|` that no odd run of backslashes
+ *  escapes already. */
+function escapePipes(written: string): string {
+  return written.replace(/(\\*)\|/g, (match, slashes: string) =>
+    slashes.length % 2 === 0 ? `${slashes}\\|` : match
+  );
+}
+
+/** The text nodes each writer state writes with their `|` escaped (`escapeHeadRowPipes`), and the
+ *  hard breaks it has judged so: a writing of the siblings around a break writes it again. */
+const escapedPipes = new WeakMap<State, { texts: Set<Phrasing>; judged: Set<Phrasing> }>();
+
+/** Each text node at any depth under `nodes` that holds a `|`. */
+function textsWithPipes(nodes: readonly Phrasing[]): Phrasing[] {
+  return nodes.flatMap((node) => {
+    if (node.type === "text") return node.value.includes("|") ? [node] : [];
+    return "children" in node ? textsWithPipes(node.children as readonly Phrasing[]) : [];
+  });
+}
+
+/**
+ * Decides, at the hard break at `index` of `parent`, whether the texts on the line it opens are
+ * written with their `|` escaped: where inline HTML after them on that line (`breakLineHtml`)
+ * holds a line feed and its second line, without its leading whitespace, would make a table of
+ * that line as written (`changesParagraph`), and the line with those pipes escaped holds cells the
+ * delimiter row matches no longer. The HTML's handler then reads that line as written escaped and
+ * leaves the row bare. A `|` in code or in the HTML takes no escape, so where only such pipes
+ * divide the line's cells the texts stay as they are and the row goes four columns in.
+ */
+function escapeHeadRowPipes(
+  readSyntax: ReadSyntax,
+  parent: Parent,
+  index: number,
   state: State,
   info: Info
-): string {
-  const written = defaultHandlers.break(node, parent, state, info);
-  if (parent === undefined) return written;
-  const index = indexIn(parent, node, state);
-  return breaksLineBeforeHtml(parent, index, state, info) ? written.slice(0, -1) : written;
+): void {
+  const escaping = escapedPipes.get(state);
+  const node = parent.children[index];
+  if (escaping === undefined || node === undefined || escaping.judged.has(node)) return;
+  escaping.judged.add(node);
+  const lineHtml = breakLineHtml.get(state);
+  let end = index + 1;
+  for (; end < parent.children.length; end++) {
+    const child = parent.children[end];
+    if (child === undefined || (child.type === "html" && lineHtml?.has(child) === true)) break;
+    if (writesLineEnding(child, parent, state, info)) return;
+  }
+  const html = parent.children[end];
+  if (html?.type !== "html" || end === index + 1) return;
+  const [first = "", second] = defaultHandlers.html(html).split("\n");
+  const texts = textsWithPipes(parent.children.slice(index + 1, end));
+  if (second === undefined || texts.length === 0) return;
+  const quoted = state.stack.includes("blockquote");
+  // The HTML's handler writes a line as the value holds it, or three columns further in where
+  // spaces lead it, without asking whether it changes the paragraph.
+  const bare = second.replace(/^[\t ]+/, "");
+  const ownSpaces = bare !== second && /^ +$/.test(second.slice(0, second.length - bare.length));
+  const held = bare === "" || TYPED_OPENING.test(bare) || (!quoted && refusedAsDirective(bare));
+  if (held || ownSpaces) return;
+  const siblings = { ...parent, children: parent.children.slice(index + 1, end) } as Parent;
+  const lineAbove = (): string => {
+    const written = state.containerPhrasing(siblings, {
+      ...info,
+      before: "\n",
+      after: first.charAt(0),
+    });
+    return (
+      written.slice(Math.max(written.lastIndexOf("\n"), written.lastIndexOf("\r")) + 1) + first
+    );
+  };
+  if (!changesParagraph(readSyntax, bare, lineAbove(), quoted)) return;
+  for (const text of texts) escaping.texts.add(text);
+  if (changesParagraph(readSyntax, bare, lineAbove(), quoted)) {
+    for (const text of texts) escaping.texts.delete(text);
+  }
 }
-// A peek reads the first character alone, which is the default's.
-breakBeforeHtmlHandler.peek = defaultHandlers.break;
+
+/** remark-stringify `break` handler: the default, and before inline HTML (`breaksLineBeforeHtml`)
+ *  without its line ending, which it leaves to the HTML. Before any other inline HTML, in a heading
+ *  of level 3 to 6 or a table cell, it writes the default. A break written with its line ending
+ *  first decides whether the texts on the line it opens escape their pipes (`escapeHeadRowPipes`).
+ */
+function breakBeforeHtmlHandler(readSyntax: ReadSyntax) {
+  const handler = (node: Break, parent: Parent | undefined, state: State, info: Info): string => {
+    const written = defaultHandlers.break(node, parent, state, info);
+    if (parent === undefined) return written;
+    const index = indexIn(parent, node, state);
+    if (written.endsWith("\n")) escapeHeadRowPipes(readSyntax, parent, index, state, info);
+    return breaksLineBeforeHtml(parent, index, state, info) ? written.slice(0, -1) : written;
+  };
+  // A peek reads the first character alone, which is the default's.
+  handler.peek = defaultHandlers.break;
+  return handler;
+}
 
 /** An mdast node, as `htmlOnBreakLines` reads it: a heading's `depth` is its level. */
 interface TreeNode {
@@ -169,10 +251,22 @@ function htmlOnBreakLines(root: TreeNode): ReadonlySet<TreeNode> {
 const breakLineHtml = new WeakMap<State, ReadonlySet<TreeNode>>();
 
 /** remark-stringify `root` handler: the default, after it reads which html nodes of the tree stand
- *  on the line a hard break opens (`breakLineHtml`). */
+ *  on the line a hard break opens (`breakLineHtml`), with the text handler in force writing the
+ *  texts `escapeHeadRowPipes` names with their pipes escaped. */
 function rootHandler(node: Root, parent: Parent | undefined, state: State, info: Info): string {
   breakLineHtml.set(state, htmlOnBreakLines(node));
-  return defaultHandlers.root(node, parent, state, info);
+  const escaping = { texts: new Set<Phrasing>(), judged: new Set<Phrasing>() };
+  escapedPipes.set(state, escaping);
+  const text = state.handlers.text;
+  state.handlers.text = (child, childParent, childState, childInfo) => {
+    const written = text(child, childParent, childState, childInfo);
+    return escaping.texts.has(child) ? escapePipes(written) : written;
+  };
+  try {
+    return defaultHandlers.root(node, parent, state, info);
+  } finally {
+    state.handlers.text = text;
+  }
 }
 
 /** Whether `node`, a child of `parent`, writes a line ending: a hard break the default writes with
@@ -333,12 +427,12 @@ function htmlAfterBreakHandler(readSyntax: ReadSyntax) {
 
 /** The `break` and `html` handlers of a markdown writer, which work only together: before inline
  *  HTML the break leaves its line ending for the HTML to write. The `root` handler finds the HTML
- *  on the lines hard breaks open. The `html` handler asks `readSyntax`, its engine's own reader,
- *  whether a line of HTML would change its paragraph. */
+ *  on the lines hard breaks open. The `break` and `html` handlers ask `readSyntax`, its engine's
+ *  own reader, whether a line of HTML would change its paragraph. */
 export function hardBreakHandlers(readSyntax: ReadSyntax) {
   return {
     root: rootHandler,
-    break: breakBeforeHtmlHandler,
+    break: breakBeforeHtmlHandler(readSyntax),
     html: htmlAfterBreakHandler(readSyntax),
   };
 }

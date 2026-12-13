@@ -9,7 +9,8 @@
  * (./table-continuation.ts). The items of a list in a quote or a footnote definition are spaced
  * as the reader counts blank lines there (./quoted-list-spacing.ts). A line ending in inline code
  * stays one before a tag that opens no block (./code-span-lines.ts). An ordered list's numbers are
- * written as markers can carry them (`list`).
+ * written as markers can carry them (`list`). A colon before a letter in a link's or an image's
+ * destination or title is written as it is (`DESTINATIONS`).
  */
 import { directiveToMarkdown } from "mdast-util-directive";
 import { defaultHandlers, type Handle, type Options } from "mdast-util-to-markdown";
@@ -25,15 +26,25 @@ import {
   quotedListSpacingJoin,
 } from "./quoted-list-spacing.js";
 import { tableContinuationJoin } from "./table-continuation.js";
-import { writtenFootnoteHandlers } from "./written-footnotes.js";
+import { tightItemDefinitionJoin, writtenFootnoteHandlers } from "./written-footnotes.js";
 
 const directive = directiveToMarkdown().handlers?.containerDirective;
 if (directive === undefined) throw new Error("the directive extension has no container writer");
 
-/** A line the reader takes for a closing fence: up to three spaces, a run of colons, and only
- *  spaces or tabs after it. */
-const CLOSING_LINE = /^ {0,3}(:{3,})[\t ]*$/gm;
+/** A line holding only spaces or tabs, three or more colons, and trailing spaces or tabs: a
+ *  closing fence wherever its leading whitespace advances at most three columns from the block's
+ *  content column (`indentWidth`). */
+const CLOSING_LINE = /^([\t ]*)(:{3,})[\t ]*$/gm;
 
+/** Display width of `prefix` (spaces and tabs) starting at 0-based `column`: each tab advances to
+ *  the next multiple of four, as CommonMark and micromark measure a container's prefix. */
+function indentWidth(prefix: string, column: number): number {
+  let at = column;
+  for (let index = 0; index < prefix.length; index++) {
+    at += prefix.charCodeAt(index) === 9 ? 4 - (at % 4) : 1;
+  }
+  return at - column;
+}
 // The shortcut alphabet of the directive handler: every other value needs its quoted form.
 const SHORTCUT = /^[^\t\n\r "#'.<=>`}]+$/;
 // A typed block's id takes the shortcut only when it is not empty and holds none of these, nor
@@ -95,8 +106,11 @@ const containerDirective: Handle = (node, parent, state, info) => {
   let body = bare || end < 0 || fenceAt <= end ? "" : value.slice(end + 1, fenceAt);
   body += endingQuotedListBlanks(node, state, true);
   if (!empty && onlyBlock && !state.stack.includes("footnoteDefinition")) body += "\n";
+  const column = info.lineShift;
   let size = written.length;
-  for (const [, run] of body.matchAll(CLOSING_LINE)) size = Math.max(size, run.length + 1);
+  for (const [, indent = "", run = ""] of body.matchAll(CLOSING_LINE)) {
+    if (indentWidth(indent, column) <= 3) size = Math.max(size, run.length + 1);
+  }
   const fence = ":".repeat(size);
   const head = `${fence}${opening.slice(written.length)}${parts.length === 0 ? "" : `{${parts.join(" ")}}`}`;
   return end < 0 ? head : `${head}\n${body}${bare || fenceAt <= end ? "" : "\n"}${fence}`;
@@ -133,7 +147,7 @@ const extension: Options = {
     ...codeSpanHandlers,
     ...quotedListSpacingHandlers,
   },
-  join: [tableContinuationJoin, quotedListSpacingJoin],
+  join: [tableContinuationJoin, tightItemDefinitionJoin, quotedListSpacingJoin],
   unsafe: [
     // A `<` in a destination written raw is escaped: a leading one would open an angle-bracket
     // destination, and the escape of any other reads back as the same character.
@@ -150,9 +164,29 @@ const extension: Options = {
   ],
 };
 
-/** Registers value rules on the same serializer whose handlers write blocks and inline content. */
+/** Where the writer writes a link's or an image's destination or title. mdast-util-directive
+ *  escapes a colon before a letter wherever phrasing is written, for the text directive it would
+ *  open, so `mailto:a@b.test` was written `mailto\:a@b.test`; no text directive opens in a
+ *  destination or a title, so the colon is written as it is there. */
+const DESTINATIONS = [
+  "destinationLiteral",
+  "destinationRaw",
+  "titleQuote",
+  "titleApostrophe",
+] as const;
+
+/** Registers value rules on the same serializer whose handlers write blocks and inline content.
+ *  It runs after `remarkContainerDirectives` (./remark-plugins.ts), whose writer's colon escape it
+ *  keeps out of `DESTINATIONS`. */
 export function remarkWrittenValues(this: Processor): void {
   const data = this.data();
   if (!data.toMarkdownExtensions) data.toMarkdownExtensions = [];
+  for (const registered of data.toMarkdownExtensions) {
+    for (const pattern of registered.unsafe ?? []) {
+      if (pattern.character === ":" && pattern.after === "[A-Za-z]") {
+        pattern.notInConstruct = [...[pattern.notInConstruct ?? []].flat(), ...DESTINATIONS];
+      }
+    }
+  }
   data.toMarkdownExtensions.push(extension);
 }

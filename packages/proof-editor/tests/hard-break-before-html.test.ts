@@ -30,13 +30,14 @@
  * second line is a table's delimiter row, after text under emphasis, strong, strikethrough, a link
  * or inline code, after a pipe written as it is or opening the line, inside one of those marks
  * after other text, and inside one of them over `x` and the hard break, at the top level, in a
- * bullet list item and in a quote. Each writer must write exactly the markdown of its row, the
- * delimiter row four columns in where it would make a table of the line above as written, and the
- * headless engine must read that back as the tree with that line's one space and the marks off its
- * leaves; it must read the server's earlier writing of the rows under a mark on text, which wrote
- * each later line bare, back exactly. And inline HTML holding a line feed on a line no hard break
- * node opens, after text, after a soft line break and after a line feed in text, which each writer
- * must write as it is.
+ * bullet list item and in a quote. Each writer must write exactly the markdown of its row: where
+ * the delimiter row would make a table of the line above as written, the pipes of that line's text
+ * escaped, so the row stands bare, and where the writer is not shown that line, the row four
+ * columns in. The headless engine must read that back as the tree with the marks off its leaves,
+ * the row four columns in with one of its spaces; it must read the server's earlier writing of the
+ * rows under a mark on text, which wrote each later line bare, back exactly. And inline HTML
+ * holding a line feed on a line no hard break node opens, after text, after a soft line break and
+ * after a line feed in text, which each writer must write as it is.
  *
  * Then a heading of level 1 and one of level 2, each holding the text `x`, a hard break and
  * `<div>`, `<meta\ta="b">` or HTML whose second line is `- y`: remark writes such a heading setext,
@@ -315,15 +316,15 @@ const htmlNode = (value: string, mark?: DocumentMarkJSON): DocumentJSON =>
 /**
  * Each row: its name, the paragraph's content, what both writers write at the top level, and the
  * HTML value the engine reads that back with. Each holds the text `x`, a hard break and, on the
- * line it opens, inline HTML whose second line is a table's delimiter row, which goes four columns
- * in where it would make a table of the line above as written, the text and the marks before the
- * HTML included: under emphasis, strong, strikethrough, a link or inline code that stands before
- * the HTML, and after a pipe that stands as it is or opens the line. Both writers escape a pipe
- * opening the line, and a pipe opening a head row divides no cells either way. Where a mark holds
- * the HTML after other text on its line, the writers are not shown that line, so the delimiter row
- * right after the value's first line goes four columns in whatever stands before the HTML. And
- * where a mark holds the text `x`, the hard break and the HTML, the HTML's first line ends a head
- * row of two cells.
+ * line it opens, inline HTML whose second line is a table's delimiter row, judged after the line
+ * above as written, the text and the marks before the HTML included: under emphasis, strong,
+ * strikethrough, a link or inline code that stands before the HTML, and after a pipe that stands
+ * as it is or opens the line. Where the line holds two cells, as the row does, the writers escape
+ * each pipe of its text, so it holds one and the row stands bare; a pipe opening the line is
+ * escaped either way, and divides no cells. Where a mark holds the HTML after other text on its
+ * line, the writers are not shown that line, so the delimiter row right after the value's first
+ * line goes four columns in whatever stands before the HTML. And where a mark holds the text `x`,
+ * the hard break and the HTML, the HTML's first line ends a head row of two cells.
  */
 const markRows: (readonly [
   name: string,
@@ -336,8 +337,8 @@ for (const [mark, a] of marks) {
     [
       `after ${mark.type} on a head row of two cells`,
       [textNode("x"), breakNode, textNode("a", mark), textNode(" | b "), htmlNode(delimiterHtml)],
-      `x\\\n${a} | b <span a="b\n    |-|-|\nc">\n`,
-      '<span a="b\n |-|-|\nc">',
+      `x\\\n${a} \\| b <span a="b\n|-|-|\nc">\n`,
+      delimiterHtml,
     ],
     [
       `after ${mark.type} on a head row of one cell`,
@@ -351,8 +352,8 @@ markRows.push(
   [
     "after a pipe written as it is",
     [textNode("x"), breakNode, textNode("a | b "), htmlNode(delimiterHtml)],
-    'x\\\na | b <span a="b\n    |-|-|\nc">\n',
-    '<span a="b\n |-|-|\nc">',
+    'x\\\na \\| b <span a="b\n|-|-|\nc">\n',
+    delimiterHtml,
   ],
   [
     "after a pipe opening the line, on a head row of one cell",
@@ -363,8 +364,8 @@ markRows.push(
   [
     "after a pipe opening the line, on a head row of two cells",
     [textNode("x"), breakNode, textNode("| a | b "), htmlNode(delimiterHtml)],
-    'x\\\n\\| a | b <span a="b\n    |-|-|\nc">\n',
-    '<span a="b\n |-|-|\nc">',
+    'x\\\n\\| a \\| b <span a="b\n|-|-|\nc">\n',
+    delimiterHtml,
   ]
 );
 for (const [mark, a] of marks.filter(([mark]) => mark.type !== "inlineCode")) {

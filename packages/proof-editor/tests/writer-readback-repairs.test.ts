@@ -370,3 +370,28 @@ test("a later HTML line after a hard break keeps its own leading spaces", () => 
     roundTrip(markdown);
   }
 });
+
+test("a marked email link writes its mailto destination without escaping the colon", () => {
+  const markdown = "Mail *a@b.test* end\n";
+  const written = write(read(markdown));
+  expect(written).toBe("Mail [*a@b.test*](mailto:a@b.test) end\n");
+  roundTrip(markdown);
+});
+
+test("a tight list item holding a footnote definition with a sublist stays tight", () => {
+  const tree = roundTrip("x[^n]\n\n- [^n]: a\n      - b\n");
+  const item = tree.content?.[1]?.content?.[0];
+  expect(item?.type).toBe("list_item");
+  expect(item?.attrs?.spread).toBe(false);
+});
+
+test("a typed block's fence outgrows a tab-indented colon line past its container's column", () => {
+  for (const markdown of [
+    'Intro.\n\n* item\n  ::::callout{#c1 kind="note" title}\n  ```\n  a\n  \t:::\n  b\n  ```\n  ::::\n\nAfter.\n',
+    'Intro.\n\n* item\n  ::::callout{#c1 kind="note" title}\n  ```\n  a\n   \t:::\n  b\n  ```\n  ::::\n\nAfter.\n',
+    'Intro.\n\n1. item\n   ::::callout{#c1 kind="note" title}\n   ```\n   a\n   \t:::\n   b\n   ```\n   ::::\n\nAfter.\n',
+    'Intro.\n\n> ::::callout{#c1 kind="note" title}\n> ```\n> a\n> \t:::\n> b\n> ```\n> ::::\n\nAfter.\n',
+  ]) {
+    roundTrip(markdown);
+  }
+});
