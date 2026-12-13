@@ -426,23 +426,25 @@ func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, n
 	// The unique open-hold index orders issues within a project. Keyset probes keep
 	// PostgreSQL from scanning other projects' open holds when its estimates are wrong.
 	// An ended hold older than since is needed only when its own pause has a late or owed resume.
+	// ofIssues follows each `where h.project = $1`: internal/textcheck's
+	// TestTheClaimsMatcherNamesEachStatementAsItIsSent sends the issue-set form built that way.
 	candidates := `with recursive standing_holds as (
 		(select h.issue, h.id from project_pause_pod_holds h
-			where h.project = $1 and h.ended_at is null` + ofIssues + ` order by h.issue limit 1)
+			where h.project = $1` + ofIssues + ` and h.ended_at is null order by h.issue limit 1)
 		union all
 		select next.issue, next.id from standing_holds previous
 			cross join lateral (select h.issue, h.id from project_pause_pod_holds h
-				where h.project = $1 and h.ended_at is null and h.issue > previous.issue` + ofIssues + `
+				where h.project = $1` + ofIssues + ` and h.ended_at is null and h.issue > previous.issue
 				order by h.issue limit 1) next
 	), candidate_holds as materialized (
 		select id from standing_holds
 		union
 		select h.id from project_pause_pod_holds h
-			where h.project = $1 and h.ended_at > $2` + ofIssues + `
+			where h.project = $1` + ofIssues + ` and h.ended_at > $2
 		union
 		select h.id from pod_resumes r
 			join project_pause_pod_holds h on h.pause_id = r.pause_id and h.issue = r.issue
-			where h.project = $1 and r.project = lower($1) and r.pause_id is not null and h.ended_at <= $2` + ofIssues + `
+			where h.project = $1` + ofIssues + ` and r.project = lower($1) and r.pause_id is not null and h.ended_at <= $2
 			and (r.clock_at > $2 or
 				(r.queued and r.first_turn_at is null and r.closed_at is null and $3::timestamptz > $2) or
 				(r.first_turn_at is null and r.closed_at is null and r.pod_ready_at is null))
