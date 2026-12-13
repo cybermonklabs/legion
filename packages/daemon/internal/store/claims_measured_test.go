@@ -528,7 +528,7 @@ const measuredRelationSQL = `with relations as (
 	select io.schemaname::text as schema, io.relname::text as name, io.relid as table_oid,
 		io.relname::text as table_name, false as is_index,
 		coalesce(io.heap_blks_hit, 0) + coalesce(io.heap_blks_read, 0) as blocks,
-		s.seq_tup_read as returned, s.idx_tup_fetch as fetched
+		s.seq_tup_read as returned, coalesce(s.idx_tup_fetch, 0) as fetched
 	from pg_statio_all_tables io join pg_stat_all_tables s using (relid)
 	union all
 	select io.schemaname::text, io.indexrelname::text, io.relid, io.relname::text, true,
