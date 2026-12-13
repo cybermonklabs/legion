@@ -2032,6 +2032,24 @@ func mathAttentionUnmarkedRows() []mathWrittenTreeRow {
 			"$x$\n\n"+strong(".")+emphasis("\uFDD0\u0085")+strong(".")+"\n",
 		),
 		mathKeptTreeRow(
+			"a separator component before an exclamation and strikethrough",
+			afterFormula(text(".", "strong"), text("\uFDD0\u0085", "emphasis"), text(".", "strong"), text(" q!"), text("r", "strike_through")),
+			"$x$\n\n"+strong(".")+emphasis("\uFDD0\u0085")+strong(".")+" q!~~r~~\n",
+		),
+		mathKeptTreeRow(
+			"a separator component before an exclamation and inline code",
+			afterFormula(text(".", "strong"), text("\uFDD0\u0085", "emphasis"), text(".", "strong"), text(" q!"), text("r", "inlineCode")),
+			"$x$\n\n"+strong(".")+emphasis("\uFDD0\u0085")+strong(".")+" q!`r`\n",
+		),
+		mathKeptTreeRow(
+			"a separator component before an exclamation and a link",
+			afterFormula(text(".", "strong"), text("\uFDD0\u0085", "emphasis"), text(".", "strong"), text(" q!"), &Node{
+				Type: "text", Text: "r",
+				Marks: []Mark{{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("/target")}}}},
+			}),
+			"$x$\n\n"+strong(".")+emphasis("\uFDD0\u0085")+strong(".")+" q\\![r](/target)\n",
+		),
+		mathKeptTreeRow(
 			"a longer noncharacter emphasis span before a strong C1 control",
 			afterFormula(text(".", "strong"), text("\uFDD0a", "emphasis"), text("\u0085", "strong")),
 			"$x$\n\n"+strong(".")+emphasis("\uFDD0a")+strong("\u0085")+"\n",

@@ -667,6 +667,20 @@ func opensLabel(marks, following []Mark, after *Node) bool {
 	return shared == len(marks) && shared < len(following) && following[shared].Type == "link"
 }
 
+// separatorAfter reports whether the first syntax written after a text, its innermost closing
+// mark or else its first opening one, is a separator's `[`: only a strong or emphasis delimiter
+// takes one, and none inside a link label (writeAttentionDelimiter).
+func separatorAfter(next, following []Mark, common int) bool {
+	marks, index := following, common
+	if common < len(next) {
+		marks, index = next, len(next)-1
+	}
+	if index >= len(marks) || containsMark(marks, "link") {
+		return false
+	}
+	return marks[index].Type == "strong" || marks[index].Type == "emphasis"
+}
+
 // wwwMayFollow reports whether the markdown written so far ends where the browser editor's engine,
 // and Go with it, reads a www URL from bare text: at a line's head or after whitespace,
 // punctuation or a symbol, where its tokenizer begins one (literalURLFollows) or its transform finds
@@ -1102,7 +1116,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				label:          label,
 				followed:       index+1 < len(nodes) || len(next) > 0,
 				beforeLabel: index+1 < len(nodes) && opensLabel(next, following, nodes[index+1]) ||
-					spelling.separateAttention && (len(next) != followingCommon || len(following) != followingCommon),
+					spelling.separateAttention && separatorAfter(next, following, followingCommon),
 				afterFormula: r.math && index > 0 && nodes[index-1].Type == "math_inline",
 				heading:      context.boundaries.heading,
 				paragraph:    context.paragraph,
