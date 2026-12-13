@@ -252,18 +252,21 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 						}
 					}
 				}
-				input.Fields = got
 				if partial {
+					// Nothing compares a field D4 leaves unpinned, so a recapture keeps it as recorded.
+					for field, recorded := range input.Fields {
+						if attributeFieldUnpinned(input.attributeEncodingRef, field) {
+							got[field] = recorded
+						}
+					}
 					input.CapturedAt = base
 					input.Reason = reason
 				}
+				input.Fields = got
 				return
 			}
 			for _, field := range slices.Sorted(maps.Keys(input.Fields)) {
-				// D4 bounds full JSON for the int64 spans at 2^53 and 2^53+1 and the 1.5 colspan.
-				// Keep comparing their number, token and equality without pinning the source form.
-				if input.Source == "in-memory-ygo" && field == "full_json" &&
-					slices.Contains([]string{"colspan-2^53", "colspan-2^53+1", "colspan-fraction"}, input.Name) {
+				if attributeFieldUnpinned(input.attributeEncodingRef, field) {
 					continue
 				}
 				actual, ok := got[field]
@@ -329,6 +332,14 @@ func attributeRecordedBytes(want, actual string) bool {
 		return attributeEncodingSHA256([]byte(actual)) == digest
 	}
 	return actual == want
+}
+
+// attributeFieldUnpinned reports whether D4 leaves field of row unpinned: the full JSON of the int64
+// spans at 2^53 and 2^53+1 and of the 1.5 colspan. Their number, token and equality are still
+// compared, without pinning the source form.
+func attributeFieldUnpinned(row attributeEncodingRef, field string) bool {
+	return row.Source == "in-memory-ygo" && field == "full_json" &&
+		slices.Contains([]string{"colspan-2^53", "colspan-2^53+1", "colspan-fraction"}, row.Name)
 }
 
 func attributeMarkdownReadback(markdown string, tree *Node, source, prefix string) error {
@@ -466,7 +477,8 @@ func readSpellingLedgerGate(t *testing.T, path string) map[spellingGateKey]spell
 // markdown spelling the spelling ledger approves: each differing field must be a markdown field
 // with a ledger row whose old bytes are the base's, whose new bytes are this build's, whose class
 // the recapture's reason names, and whose main reading of the base's bytes equals the engine's of
-// this build's; every other field must be the base's.
+// this build's; every other field must be the base's, apart from one D4 leaves unpinned
+// (attributeFieldUnpinned), which the recapture keeps as recorded.
 func verifySpellingRecapture(t *testing.T, input *attributeEncodingInput, got map[string]string, gate map[spellingGateKey]spellingGateRow, reason string) {
 	t.Helper()
 	same := func(want, actual string) bool {
@@ -482,7 +494,7 @@ func verifySpellingRecapture(t *testing.T, input *attributeEncodingInput, got ma
 	}
 	for _, field := range slices.Sorted(maps.Keys(got)) {
 		want, ok := input.Fields[field]
-		if ok && same(want, got[field]) {
+		if ok && same(want, got[field]) || attributeFieldUnpinned(input.attributeEncodingRef, field) {
 			continue
 		}
 		if field != "markdown" && !strings.HasSuffix(field, ".markdown") {
