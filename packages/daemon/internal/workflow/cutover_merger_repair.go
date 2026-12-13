@@ -19,15 +19,17 @@ import (
 // says in plain words that the cutover left the merger stopped and owed the merger its merging
 // task. It says the daemon queued that task, not that it gave it: the start takes the slot mark
 // the slot rule gives `merging` (StartOrOwe), which is none, since merging is past the issue's
-// review (record.KeepsSlot), so admission holds nothing of it; but the daemon's outbox holds it
-// while the tree's design gate is closed (the outbox's mergerWaitsForTheDesignGate), so the boot
-// may give the merger nothing yet.
+// review (record.KeepsSlot), so admission holds nothing of it. The daemon's outbox holds it while
+// the news of the approved design the merger is owed is not recorded, and, for a merger that does
+// not serve the merging entry its phases row names, while the tree's design gate is closed (the
+// outbox's designGateHoldsStart), so the boot may give the merger nothing yet. The upgrade put
+// each such merger at entry 1, given and served, so a new version of the spec waiting for a person
+// holds none of them.
 const cutoverMergerTold = "The cutover from a Legion build with the phase `awaiting_merge` left the merger of this issue stopped. " +
 	"The idle release stopped the pod of the merger while the issue waited for its merge. " +
 	"Nothing would start the merger again. " +
 	"The cutover owed the merger its merging task. " +
-	"At its boot, the daemon queued that task. " +
-	"The merger starts when the design gate of its tree allows it."
+	"At its boot, the daemon queued that task."
 
 // cutoverMergerRepair is the boot's one-time repair of the mergers the `awaiting_merge` cutover
 // left stopped (intake.CutoverMergerRepair, dispatch://INFRA-3274/spec R2). A build with that

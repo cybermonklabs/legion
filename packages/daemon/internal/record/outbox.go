@@ -3147,10 +3147,13 @@ func (p MergeQueueRead) RepoOf(issueRepo string) string { return repoOrIssues(p.
 // The row is held as an architect's notice is held, not ended as a hook prompt nobody holds is:
 // it wakes a released merger and waits until the merger's session holds its role, since
 // a merger whose pod was released would otherwise never learn that its pull request is out of the
-// queue. While the root's design gate is closed, or while the merger is owed news of the approved
-// design whose change set is not recorded yet, it neither wakes nor tells a released merger, which
-// could enqueue the pull request again against the gate or before it reads what changed, and it
-// waits as the merger's start waits; a merger whose session holds its role is told at once. The
+// queue. A released merger assigned to the issue's current merging entry is woken while a new
+// version of the spec waits for a person: it is work already under way. While the merger is owed
+// news of the approved design whose change set is not recorded yet, it neither wakes nor tells a
+// released merger, which could enqueue the pull request again before it reads what changed; and
+// while the root's design gate is closed it neither wakes nor tells a released merger that is not
+// assigned, which could enqueue the pull request again against the gate. Either way it waits as
+// the merger's start waits; a merger whose session holds its role is told at once. The
 // row ends undelivered when the issue has left merging at Head (its phase is not merging, it is
 // out of the workflow, its tree lingers, or its pull request is not open at Head), and when the
 // merger's claim is failed or retired. A merger with no claim yet is no end: the row waits for it.

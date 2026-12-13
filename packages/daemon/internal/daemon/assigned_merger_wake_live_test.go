@@ -105,10 +105,9 @@ func TestAssignedMergerWakeLive(t *testing.T) {
 		idleRigHead(settled.key), settled.key)
 
 	removalText := fmt.Sprintf("pull request %s#%d", liveRepo, idleRigPullNumber(removal.key))
-	testwait.WithinPolling(t, testwait.Bounded(t, assignedWakeLimit, time.Second), idleRigPoll,
-		"the removal to reach "+removal.key+"'s resumed merger session while the design gate is closed", func() bool {
-			return idleRigCount(rig.agents.messages(removal.key, string(removal.role))[before[removal.key]:], removalText) > 0
-		})
+	assignedWakeAwait(t, rig, "the removal to reach "+removal.key+"'s resumed merger session while the design gate is closed", removal.key, func() bool {
+		return idleRigCount(rig.agents.messages(removal.key, string(removal.role))[before[removal.key]:], removalText) > 0
+	})
 	if got := rig.agents.messages(removal.key, string(removal.role))[before[removal.key]:]; idleRigCount(got, removalText) != 1 ||
 		idleRigCount(got, "names no reason") != 1 {
 		t.Fatalf("%s's resumed merger session received %v, want the removal of %s once", removal.key, idleRigTexts(got), removalText)
@@ -117,10 +116,9 @@ func TestAssignedMergerWakeLive(t *testing.T) {
 	assignedWakeStillClosed(t, rig, removal.tree, removal, settled)
 
 	settlementText := "The wake is a CI settlement on your pull request's head: " + idleRigHead(settled.key)[:12] + " passed every check"
-	testwait.WithinPolling(t, testwait.Bounded(t, assignedWakeLimit, time.Second), idleRigPoll,
-		"the settlement to reach "+settled.key+"'s resumed merger session while the design gate is closed", func() bool {
-			return idleRigCount(rig.agents.prompts(settled.key, string(settled.role))[before[settled.key]:], settlementText) > 0
-		})
+	assignedWakeAwait(t, rig, "the settlement to reach "+settled.key+"'s resumed merger session while the design gate is closed", settled.key, func() bool {
+		return idleRigCount(rig.agents.prompts(settled.key, string(settled.role))[before[settled.key]:], settlementText) > 0
+	})
 	if got := rig.agents.prompts(settled.key, string(settled.role))[before[settled.key]:]; idleRigCount(got, settlementText) != 1 {
 		t.Fatalf("%s's resumed merger session was given %v, want the settlement's task once", settled.key, idleRigTexts(got))
 	}
@@ -129,14 +127,13 @@ func TestAssignedMergerWakeLive(t *testing.T) {
 
 	for _, unstarted := range []assignedWakeUnstarted{firstPhase, mergerStart} {
 		var last string
-		testwait.WithinPolling(t, testwait.Bounded(t, assignedWakeLimit, time.Second), idleRigPoll,
-			"the executor to record the design-gate wait of "+unstarted.what, func() bool {
-				if err := rig.pool.QueryRow(context.Background(), `select coalesce(max(last_error), '') from outbox where issue = $1 and kind = $2`,
-					unstarted.key, string(record.OutboxKindSupervise)).Scan(&last); err != nil {
-					t.Fatalf("read the start of %s: %v", unstarted.what, err)
-				}
-				return strings.Contains(last, "design gate")
-			})
+		assignedWakeAwait(t, rig, "the executor to record the design-gate wait of "+unstarted.what, unstarted.key, func() bool {
+			if err := rig.pool.QueryRow(context.Background(), `select coalesce(max(last_error), '') from outbox where issue = $1 and kind = $2`,
+				unstarted.key, string(record.OutboxKindSupervise)).Scan(&last); err != nil {
+				t.Fatalf("read the start of %s: %v", unstarted.what, err)
+			}
+			return strings.Contains(last, "design gate")
+		})
 		t.Logf("wait: %s: %s", unstarted.what, last)
 		for _, listed := range rig.api.claims() {
 			if listed.Token == unstarted.token {
@@ -149,6 +146,31 @@ func TestAssignedMergerWakeLive(t *testing.T) {
 		t.Logf("assertion: %s recorded its design-gate wait and launched nothing", unstarted.what)
 	}
 	assignedWakeStillClosed(t, rig, removal.tree, removal, settled)
+}
+
+// assignedWakeAwait waits for condition within assignedWakeLimit, asking it at the rig's pace, and
+// fails naming what it waited for and every outbox row of issue as the wait left it: its kind, its
+// tries and what it last waited on, which says what held a message or a start that never came.
+func assignedWakeAwait(t *testing.T, rig *idleWakeRig, what, issue string, condition func() bool) {
+	t.Helper()
+	if testwait.Holds(testwait.Bounded(t, assignedWakeLimit, time.Second), idleRigPoll, condition) {
+		return
+	}
+	rows, err := rig.pool.Query(context.Background(), `select kind, attempts, last_error from outbox where issue = $1 order by id`, issue)
+	if err != nil {
+		t.Fatalf("timed out waiting for %s, and read none of the outbox rows of %s: %v", what, issue, err)
+	}
+	defer rows.Close()
+	var held []string
+	for rows.Next() {
+		var kind, last string
+		var attempts int
+		if err := rows.Scan(&kind, &attempts, &last); err != nil {
+			t.Fatalf("timed out waiting for %s, and read none of the outbox rows of %s: %v", what, issue, err)
+		}
+		held = append(held, fmt.Sprintf("%s after %d tries: %q", kind, attempts, last))
+	}
+	t.Fatalf("timed out waiting for %s; the outbox rows of %s: %v", what, issue, held)
 }
 
 // assignedWakeGitHub is GitHub's REST API as the live driver's daemon reads it: repositoriesGitHub's

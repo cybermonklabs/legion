@@ -842,10 +842,11 @@ func TestEveryRoleMessageKindWaitsForARoleOfThePod(t *testing.T) {
 // A start queued for news of the approved design alone (record.SuperviseRequest.News) holds no
 // pod and cancels no release (idleWaitingRow). It reaches only a claim already given its phase,
 // and a claim an idle release suspended is one: the start resumes it, so the role comes back with
-// its news. It can also wait for a long time: a merger's waits for the whole time its tree's design
-// gate stays closed. So a pod whose only queued row for a role is such a start reads nothing
-// waiting, and such a start queued after the release was marked does not cancel it at its
-// boundary. A start that carries a task of the phase still does both.
+// its news. It can also wait for a long time: one of a merger that is not assigned to its issue's
+// current merging entry waits for the whole time its tree's design gate stays closed. So a pod
+// whose only queued row for a role is such a start reads nothing waiting, and such a start queued
+// after the release was marked does not cancel it at its boundary. A start that carries a task of
+// the phase still does both.
 func TestAStartQueuedForNewsAloneHoldsNoPodAndCancelsNoRelease(t *testing.T) {
 	t.Parallel()
 	const newsOnly = `{"op":"start","tree":"LEGION-208","role":"architect","generation":1,"news":true}`

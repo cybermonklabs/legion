@@ -81,15 +81,11 @@ const cutoverOldContract = 68
 const cutoverStoredSeq = 5
 
 // cutoverWait bounds each wait of this test on the daemon's own work after its boot: a launch, a
-// registration, an outbox row's tries, an idle pass, the record of a design's news. The longest of
-// those is a merger's start that a closed design gate held: once the gate opens the test makes the
-// row due, and the row's backoff timer or the outbox's sweep, every outboxLease (30 seconds), runs
-// it. A try of that row that read the gate closed just before the test opened it can still record
-// its retry after the test made the row due, which puts the row back on its backoff, up to the
-// outbox's 64 seconds (record.RetryBackoff), so the bound stays above that. It is the bound a
-// fault is reported at, so a slow machine is no failure, and a start that never comes fails here
-// rather than at the package's deadline. cutoverPoll is how often a wait asks: most questions are a
-// read of the daemon's claims over its API or of its database.
+// registration, an outbox row's tries, an idle pass. The longest of those is an outbox row that
+// waits on its backoff, up to the outbox's 64 seconds (record.RetryBackoff), so the bound stays
+// above that. It is the bound a fault is reported at, so a slow machine is no failure, and a start
+// that never comes fails here rather than at the package's deadline. cutoverPoll is how often a
+// wait asks: most questions are a read of the daemon's claims over its API or of its database.
 const (
 	cutoverWait = 90 * time.Second
 	cutoverPoll = 100 * time.Millisecond
@@ -99,14 +95,6 @@ const (
 // production minute): the idle release of the second half is read from the claim rows the test
 // back-dates (releaseAgain), so the tick buys nothing but the wait for it.
 const cutoverIdleTick = 250 * time.Millisecond
-
-// cutoverEntrySweep is how often this test's daemon runs its entry sweep (overrides.entrySweep,
-// the production minute). The test opens E's design gate by writing the gate's row, where a
-// person's approval arrives as a fact that queues the reconcile of the news it carries; with no
-// such fact the reconcile is queued by the sweep's backstop (queueOwedDesignNews), and E's merger
-// start waits for that news to be recorded (mergerWaitsForTheDesignGate). At the production minute
-// that wait was most of this test's time.
-const cutoverEntrySweep = time.Second
 
 // TestTheCutoverStartsTheMergersTheOldBuildLeftStopped holds that the first boot of this release on
 // a record legion-v19.57.3 left gives a merging task to each merger nothing else would start
@@ -146,7 +134,8 @@ const cutoverEntrySweep = time.Second
 //   - G: an open pull request, and a merger the idle release suspended with no backstop row, its
 //     implementer, tester and reviewer released too. Only the repair starts it.
 //   - E: like G, with the root's design gate closed by a newer version of the spec than the one
-//     approved. The repair owes its start, and the gate holds the start as it holds any merger's.
+//     approved. The repair owes its start, and its merger, at work on its merging entry (entry 1,
+//     given and served, as the upgrade's fill left it), is not held by that gate.
 //   - D: a merged pull request, and a merger released as G's is, but D is a root with one open
 //     child in `implementing`, which holds the slot that release kept for an issue at work and has
 //     no claim and no queued start, so the merge does not close D: a merger with nothing left to
@@ -206,11 +195,11 @@ const cutoverEntrySweep = time.Second
 //     start workflow.StartOrOwe writes in a transaction the test rolls back. The repair uses
 //     record.SlotRule.KeepsSlotAt through StartOrOwe, not a rule of its own. G, E and the
 //     control issue have no live binding, so their merging starts carry no slot mark.
-//   - E's merger is not started while its gate is closed, and gets exactly one merging task once
-//     the test opens the gate. The opening approves version 2 of the spec over the version 1 the
-//     upgrade recorded the merger's phase as having taken (20261119203047_design_news), so the
-//     merger also gets the news of that version once (dispatch://INFRA-175), and its start waits
-//     until what changed is recorded (mergerWaitsForTheDesignGate).
+//   - E's merger is resumed while its gate stays closed, and gets exactly one task, the merging
+//     task, as G's does: a merger assigned to its merging entry is work already under way, which a
+//     new version of the spec waiting for a person does not hold (the outbox's mergerAssigned).
+//     The upgrade recorded its phase as having taken version 1 (20261119203047_design_news), the
+//     version approved, so it is owed no news.
 //   - A's merger is relaunched and gets exactly one task, the merging task; G's merger claim is
 //     resumed and gets exactly one task, the same merging task. That is the architect's case,
 //     decision D8 of the plan: no start the boot makes gives either a second merging task. The
@@ -297,24 +286,39 @@ func cutoverBootsTwice(t *testing.T) {
 	// passes over it. It keeps its READY head, and S gets no cutover message.
 	rig.keptItsReady(t, rig.s, "S's merger: the start the old record queued for it already covers it (StartFor)")
 
-	// A and G: each merger the boot starts is started, and gets one merging task, whatever else of
-	// the boot ran. Nothing but the repair starts G's merger, so a boot with no repair fails here.
+	// A, G and E: each merger the boot starts is started, and gets one merging task, whatever else
+	// of the boot ran. Nothing but the repair starts G's and E's mergers, so a boot with no repair
+	// fails here. E's tree's closed design gate does not hold E's merger, which is assigned to its
+	// merging entry.
 	rig.connect(t, rig.a)
 	// A's merging task reaches the claim once the relaunch delivery's prompt has had its result and
 	// the delivery is retired, so the claim holds nothing then and the merging task goes out alone.
 	rig.relaunchRetired(t, rig.a)
 	rig.merging.release()
-	rig.connect(t, rig.g)
-	if resumed := rig.launches(rig.g.merger, 0); len(resumed) != 1 || resumed[0].Method != "Resume" {
-		t.Fatalf("G's merger was launched by %v, want one Resume: the start resumes the claim the release kept", cutoverMethods(resumed))
+	for _, issue := range []cutoverIssue{rig.g, rig.e} {
+		rig.connect(t, issue)
+		if resumed := rig.launches(issue.merger, 0); len(resumed) != 1 || resumed[0].Method != "Resume" {
+			t.Fatalf("%s's merger was launched by %v, want one Resume: the start resumes the claim the release kept", issue.key, cutoverMethods(resumed))
+		}
 	}
 	rig.await(t, "the boot's own fact (DaemonBooted), with its resume by rule and admission's pass, to be applied", func() bool {
 		return rig.bootsApplied(t) == 1
 	})
-	rig.settled(t, rig.a)
-	rig.settled(t, rig.g)
-	rig.toldOnce(t, rig.a)
-	rig.toldOnce(t, rig.g)
+	for _, issue := range []cutoverIssue{rig.a, rig.g, rig.e} {
+		rig.settled(t, issue)
+		rig.toldOnce(t, issue)
+	}
+	var gates map[record.DesignStep]record.DesignGate
+	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		gates, err = rig.records.GatesOf(ctx, tx, rig.e.key)
+		return err
+	}); err != nil {
+		t.Fatalf("read the design gate of %s: %v", rig.e.key, err)
+	}
+	if spec := gates[record.DesignStepSpec]; record.GateOpen(spec) || spec.LatestVersion != 2 {
+		t.Fatalf("E's spec gate is %+v once its merger was given its task, want version 2 still waiting for a person", spec)
+	}
 	// S: the start the old record queued starts S's merger, and its task is the one task the
 	// merger gets: no start of the boot gives it a second.
 	rig.connect(t, rig.s)
@@ -342,30 +346,6 @@ func cutoverBootsTwice(t *testing.T) {
 		}
 	}
 
-	// E: the gate holds the start the repair owed, and the start goes on once the gate opens and
-	// what changed in the version it approved is recorded.
-	rig.await(t, "E's merger start held by its tree's closed design gate", func() bool {
-		return strings.Contains(rig.startWaits(t, rig.e.key), "design gate")
-	})
-	if launched := rig.launches(rig.e.merger, 0); len(launched) != 0 {
-		t.Fatalf("E's merger was launched by %v while its tree's design gate was closed, want no start", cutoverMethods(launched))
-	}
-	approved := 2
-	rig.board.approve("spec-"+rig.e.key, approved, 2)
-	putOutboxGate(t, rig.pool, rig.records, record.DesignGate{Issue: rig.e.key, Step: record.DesignStepSpec, ArtifactID: "spec-" + rig.e.key,
-		LatestVersion: 2, ApprovedVersion: &approved, EverOpened: true})
-	// The held start waits on its row's backoff, up to the outbox's 64 seconds
-	// (record.RetryBackoff). Made due here, behind the daemon, it runs when its lane wakes: at the
-	// backoff timer the lane armed for the old due time, or at the outbox's next sweep. It then waits
-	// for the news of version 2 to be recorded, which the entry sweep's backstop queues
-	// (cutoverEntrySweep).
-	if _, err := rig.pool.Exec(ctx, "update outbox set next_at = now() where issue = $1 and kind = 'supervise'", rig.e.key); err != nil {
-		t.Fatalf("let the backoff of E's merger start go: %v", err)
-	}
-	rig.connect(t, rig.e)
-	rig.settled(t, rig.e)
-	rig.toldOnceWithNews(t, rig.e, 2)
-
 	// D's merger, every role of G and E but the merger, and T's tester: nothing starts them.
 	rig.notStarted(t, rig.d.merger, "D's merger has nothing to do: its pull request merged")
 	claims := rig.daemon.claims()
@@ -386,11 +366,10 @@ func cutoverBootsTwice(t *testing.T) {
 	rig.releaseAgain(t, rig.g)
 	rig.matchesTheSelection(t, rig.g)
 	// The whole first boot gave each merger one task: the release that stopped G's merger, and
-	// everything this daemon did after the counts above, gave none. E's merger was told the news
-	// of the version its opening approved besides, once.
+	// everything this daemon did after the counts above, gave none.
 	rig.toldOnce(t, rig.a)
 	rig.toldOnce(t, rig.g)
-	rig.toldOnceWithNews(t, rig.e, 2)
+	rig.toldOnce(t, rig.e)
 	rig.toldTheQueuedTask(t, rig.s)
 	rig.keptItsReady(t, rig.s, "S's merger: the start the old record queued for it already covers it (StartFor)")
 	rig.daemon.stop()
@@ -608,8 +587,7 @@ func newCutoverRig(t *testing.T) *cutoverRig {
 	rig.child = cfg.Project + "-11"
 	rig.board.place(rig.child, workflow.PhaseStatus(phase.Implementing), rig.d.key, false)
 	// Dispatch shows E's spec as its closed gate records it, the approval at 1 and version 2
-	// latest: the boot's gate seed of that closed step reads it and changes nothing, and the read
-	// before E's merger starts finds it standing once the test approves version 2 (below).
+	// latest: the boot's gate seed of that closed step reads it and changes nothing.
 	rig.board.approve("spec-"+rig.e.key, 1, 2)
 	rig.seed(t)
 	if _, err := st.Migrate(ctx); err != nil {
@@ -658,7 +636,6 @@ func newCutoverRig(t *testing.T) *cutoverRig {
 	rig.o.workflowTokens = &workflowTokenRecorder{}
 	rig.o.githubAPI = rig.github(t)
 	rig.o.idleTick = cutoverIdleTick
-	rig.o.entrySweep = cutoverEntrySweep
 	relaunchable := true
 	rig.o.pluginRelaunchable = &relaunchable
 	rig.merging = &cutoverStartHold{issue: rig.a.key, released: make(chan struct{})}
@@ -1047,34 +1024,6 @@ func (r *cutoverRig) toldOnce(t *testing.T, issue cutoverIssue) {
 	}
 }
 
-// toldOnceWithNews holds that issue's merger was given exactly two tasks over its whole life in
-// this test, in either order: its merging task once, as toldOnce reads it, and once the news of
-// the approved design its phase is owed, which names the command that reads version of the
-// issue's spec. The start the repair owed hands the merger work it was already on, so it carries
-// no news (record.SuperviseRequest.Entry); the reconcile's news-only start
-// (record.SuperviseRequest.News) is what tells it, and the two run in whichever order the
-// outbox's backoff gives them. The daemon's own delivery of a relaunch's record is no task and is
-// not counted (cutoverAgent.told); a news-only start that takes its place carries the record's
-// sentence in front of the news, and is counted as the news.
-func (r *cutoverRig) toldOnceWithNews(t *testing.T, issue cutoverIssue, version int) {
-	t.Helper()
-	task := resumeTaskOf(t, r.pool, r.engine, issue.key)
-	read := fmt.Sprintf("dispatch doc-read --issue %s --artifact spec-%s --version %d", issue.key, issue.key, version)
-	told := r.tasks(issue.merger)
-	merging, news := 0, 0
-	for _, given := range told {
-		switch {
-		case given == task:
-			merging++
-		case strings.Contains(given, read):
-			news++
-		}
-	}
-	if len(told) != 2 || merging != 1 || news != 1 {
-		t.Fatalf("%s's merger was given the tasks %q, want its merging task %q once and once the news that names %q", issue.key, told, task, read)
-	}
-}
-
 // toldTheQueuedTask holds that issue's merger was given exactly one task over its whole life in
 // this test, and that it is the task of the start the old record queued for it
 // (cutoverSlotRepairTask).
@@ -1122,17 +1071,6 @@ func (r *cutoverRig) startsQueued(t *testing.T, issue string, role claim.Role) i
 		t.Fatalf("count the starts of %s's %s: %v", issue, role, err)
 	}
 	return queued
-}
-
-// startWaits is what issue's queued merger start last waited on, "" for none.
-func (r *cutoverRig) startWaits(t *testing.T, issue string) string {
-	t.Helper()
-	var waits string
-	if err := r.pool.QueryRow(context.Background(), `select coalesce(max(last_error), '') from outbox where issue = $1 and kind = $2
-		and payload->>'op' = 'start' and payload->>'role' = $3`, issue, string(record.OutboxKindSupervise), string(claim.RoleMerger)).Scan(&waits); err != nil {
-		t.Fatalf("read the wait of %s's merger start: %v", issue, err)
-	}
-	return waits
 }
 
 // bootsApplied is how many boots' own facts (intake.DaemonBooted, applied as the daemon's

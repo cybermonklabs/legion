@@ -264,8 +264,9 @@ func (r *startsRig) heldWake(role claim.Role) error {
 }
 
 // Before each start the design gate holds, the daemon reads Dispatch for each document the tree is
-// gated on (R4 of dispatch://INFRA-6065): a member's first phase, the root's or a child's, a
-// merger's start, and a held message that would wake a released merger (deliverHeld). The record
+// gated on (R4 of dispatch://INFRA-6065): a member's first phase, the root's or a child's, and the
+// start of a merger and a held message that would wake a released merger, where the merger serves
+// no merging entry its phases row names (no row and no served entry here: deliverHeld). The record
 // is read first: a gate it holds closed holds the start with no read, and a read never opens it.
 // Where the record shows the gate open, the start acts only once Dispatch shows each approval
 // standing (dispatch.Approval.Stands); otherwise it waits and queues one gate seed of the step,

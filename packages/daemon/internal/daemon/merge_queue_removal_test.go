@@ -143,11 +143,13 @@ const dequeueRetry = 20 * time.Millisecond
 //     the claim, waits. The test applies that retry as the API applies it, and the issue's closed
 //     design gate holds the start (the outbox's mergerWaitsForTheDesignGate), so the claim is
 //     still failed when the row reads it.
-//  9. The design gate closed and the merger's pod released: a merger the gate holds may not know
+//  9. The design gate closed and the merger's pod released, the merger assigned to no merging
+//     entry (it has no phases row, so it serves none): a merger that is not assigned may not know
 //     the gate closed, and woken by the message it could enqueue the pull request again against
 //     the gate. The row neither wakes it nor publishes while the gate is closed, and once the test
 //     opens the gate, with what changed in the version it approves recorded, the merger is woken
-//     and told once.
+//     and told once. An assigned merger is woken under a closed gate
+//     (TestAssignedMergerDeliveryWhileGateClosed).
 //  10. The issue's tree lingers: its root has closed, and a linger leaves every member where it
 //     stood, so the issue still stands in merging, but the close suspended the tree's merger, and
 //     the workflow no longer works the phase. An issue that is its own root leaves merging when that
