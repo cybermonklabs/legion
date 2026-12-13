@@ -972,7 +972,8 @@ The path is absolute because Bazel resolves a relative `--downloader_config` aga
 
 When a change makes the graph select another version of `rules_jvm_external` and GitHub refuses that version's URL too, add the two rules for that URL beside the 6.3 rules, and neither move nor replace the 6.3 rules.
 `bazel-shards plan` hashes a commit of `main` as the base with the head's setup, so while `main`'s graph selects 6.3 the base still fetches the 6.3 archive, and a head without the 6.3 rules sends that fetch back to GitHub and fails its own `changes` job.
-Remove the 6.3 rules once `main`'s graph no longer selects 6.3, or once GitHub serves the 6.3 URL again.
+Remove the 6.3 rules once `main`'s graph no longer selects 6.3.
+GitHub refuses the 6.3 URL often but not every time, so a fetch that GitHub serves does not show that the refusals ended.
 
 `.github/actions/setup-bazel/downloader-config.test.sh`, a harness of the `test` job after its `setup-bazel` step, holds the routing and the integrity above with the pinned Bazel.
 `home-rc.sh` writes a fixture home, and Bazel fetches the modules of a fixture registry that names its archives by `http` URLs, so each URL and each rewrite of it reaches a stand-in proxy (`http_proxy`) that plays `mirror.bazel.build` and `github.com`.

@@ -227,13 +227,6 @@ func readFile(path string) (string, bool) {
 }
 
 func TestTheJobsDownloaderConfigInBothWorkspaces(t *testing.T) {
-	bazel, err := exec.LookPath("bazel")
-	if err != nil {
-		if os.Getenv("CI") != "" {
-			t.Fatalf("no bazel on PATH: a CI job runs this harness after setup-bazel: %v", err)
-		}
-		t.Skipf("no bazel on PATH: %v", err)
-	}
 	versionFile := os.Getenv("BAZEL_VERSION_FILE")
 	pinned, err := os.ReadFile(versionFile)
 	if err != nil {
@@ -242,7 +235,7 @@ func TestTheJobsDownloaderConfigInBothWorkspaces(t *testing.T) {
 	version := strings.TrimSpace(string(pinned))
 	work := t.TempDir()
 
-	f := &fixture{bazel: bazel, home: filepath.Join(work, "home"), registry: "file://" + filepath.Join(work, "registry")}
+	f := &fixture{home: filepath.Join(work, "home"), registry: "file://" + filepath.Join(work, "registry")}
 	runnerTemp := filepath.Join(work, "runner-temp")
 	for _, dir := range []string{f.home, runnerTemp} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -261,12 +254,30 @@ func TestTheJobsDownloaderConfigInBothWorkspaces(t *testing.T) {
 	if want := filepath.Join(runnerTemp, "bazel-downloader.cfg"); f.config != want {
 		t.Fatalf("home-rc.sh printed %q, want %q", f.config, want)
 	}
+	// The relative directory exists, so only the absolute-path rule can refuse it.
 	relative := exec.Command("bash", os.Getenv("HOME_RC_SCRIPT"))
-	relative.Env = append(os.Environ(), "HOME="+t.TempDir(), "RUNNER_TEMP=runner-temp")
+	relativeHome := t.TempDir()
+	relative.Env = append(os.Environ(), "HOME="+relativeHome, "RUNNER_TEMP=runner-temp")
 	relative.Dir = t.TempDir()
+	if err := os.Mkdir(filepath.Join(relative.Dir, "runner-temp"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if out, err := relative.CombinedOutput(); err == nil {
 		t.Errorf("home-rc.sh accepted a relative RUNNER_TEMP:\n%s", out)
 	}
+	if _, written := readFile(filepath.Join(relativeHome, ".bazelrc")); written {
+		t.Errorf("home-rc.sh wrote ~/.bazelrc for a relative RUNNER_TEMP")
+	}
+
+	// The writer's checks above need no Bazel; the fetches below do.
+	bazel, err := exec.LookPath("bazel")
+	if err != nil {
+		if os.Getenv("CI") != "" {
+			t.Fatalf("no bazel on PATH: a CI job runs this harness after setup-bazel: %v", err)
+		}
+		t.Skipf("no bazel on PATH: %v", err)
+	}
+	f.bazel = bazel
 
 	good := makeArchive(t, "rules_jvm_external-6.3", "the archive the registry's integrity names\n")
 	other := makeArchive(t, "rules_jvm_external-6.3", "other bytes under the same name\n")
@@ -372,9 +383,14 @@ bazel_dep(name = "fixture_unrelated", version = "1.0")
 
 	for _, workspace := range []struct{ name, dir string }{{"the head checkout", head}, {"the detached base worktree", worktree}} {
 		t.Run(workspace.name, func(t *testing.T) {
-			out, err := f.run(workspace.dir, "--version")
-			if err != nil || strings.TrimSpace(out) != "bazel "+version {
-				t.Fatalf("bazel --version in %s: %v\n%s\nwant bazel %s, the repository's pin", workspace.dir, err, out, version)
+			// Bazelisk writes its own progress, a download among it, to stderr.
+			versionCmd := exec.Command(f.bazel, "--version")
+			versionCmd.Dir, versionCmd.Env = workspace.dir, f.env()
+			var versionErr bytes.Buffer
+			versionCmd.Stderr = &versionErr
+			out, err := versionCmd.Output()
+			if err != nil || strings.TrimSpace(string(out)) != "bazel "+version {
+				t.Fatalf("bazel --version in %s: %v\n%s%s\nwant bazel %s, the repository's pin", workspace.dir, err, out, versionErr.String(), version)
 			}
 			for i, c := range cases {
 				t.Run(c.name, func(t *testing.T) {
