@@ -24,8 +24,12 @@ import type { MdastNode } from "./typed-block-drawing.js";
  * `<b>` as one quoted paragraph holding `a ` and the inline HTML. Here the block exited the
  * containers behind the lazy line, and milkdown, which has no node for a block of HTML there,
  * dropped the block with its container and the container's text, so a reader saw neither the quote
- * nor the word `a`. The copy's one changed line is what makes the two readers agree; every other
- * kind of HTML block, and a kind-7 block that opens a paragraph of its own, reads as before.
+ * nor the word `a`. The copy's changed line in `tagName` is what makes the two readers agree. Its
+ * other change, one line removed and three added with their comment (`./html-flow` says which),
+ * keeps a `/` after the first character of an unquoted attribute value in that value, as
+ * CommonMark 0.31.2 reads it, so a tag such as `<img src=img/a.png>` alone on its line opens a
+ * kind-7 block; every other kind of HTML block, and every other kind-7 block that opens a
+ * paragraph of its own, reads as before.
  */
 export const strictHtmlFlowSyntax: Extension = {
   flow: { [codes.lessThan]: htmlFlowStrict },

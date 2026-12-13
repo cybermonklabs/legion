@@ -471,7 +471,7 @@ index ac7df7d79141514367f4b124db8f3076cebcd43d..c9f3f04f0447cdec6e48f93b3daf2ffd
      }
  
 diff --git a/dev/lib/html-text.js b/dev/lib/html-text.js
-index 386199fd79f026cae0c05ea860be519a47dc6960..28f276a28aa0afc78d499e3e66cf3b42c07bfd14 100644
+index 386199fd79f026cae0c05ea860be519a47dc6960..d42c82cf2fe1ced8771713567fc3c6fcfdc4aabd 100644
 --- a/dev/lib/html-text.js
 +++ b/dev/lib/html-text.js
 @@ -19,6 +19,15 @@ import {
@@ -599,7 +599,22 @@ index 386199fd79f026cae0c05ea860be519a47dc6960..28f276a28aa0afc78d499e3e66cf3b42
      }
  
      if (code === codes.questionMark) {
-@@ -706,6 +747,59 @@ function tokenizeHtmlText(effects, ok, nok) {
+@@ -650,11 +691,9 @@ function tokenizeHtmlText(effects, ok, nok) {
+       return nok(code)
+     }
+ 
+-    if (
+-      code === codes.slash ||
+-      code === codes.greaterThan ||
+-      markdownLineEndingOrSpace(code)
+-    ) {
++    // CommonMark 0.31.2 ends an unquoted value only at whitespace, `"`, `'`, `=`, `<`, `>` or
++    // `` ` ``, so a `/` after its first character stays in the value.
++    if (code === codes.greaterThan || markdownLineEndingOrSpace(code)) {
+       return tagOpenBetween(code)
+     }
+ 
+@@ -706,6 +745,59 @@ function tokenizeHtmlText(effects, ok, nok) {
      return nok(code)
    }
  
@@ -1558,7 +1573,7 @@ index 530ade444940b25445aa831a8161a7d5ae6cb079..e7d0aa62ca9fef45e2c0210b5d90aa73
      }
      return nok(code);
 diff --git a/lib/html-text.js b/lib/html-text.js
-index a455bb09227fc88e0e72932bdd1a3daa00885910..19debe74e135a93d1f26db5e7e77a8cbdbfdadd3 100644
+index a455bb09227fc88e0e72932bdd1a3daa00885910..59803668f0a47c0baf452fb8876bdf6a188942ce 100644
 --- a/lib/html-text.js
 +++ b/lib/html-text.js
 @@ -16,6 +16,15 @@ export const htmlText = {
@@ -1684,7 +1699,18 @@ index a455bb09227fc88e0e72932bdd1a3daa00885910..19debe74e135a93d1f26db5e7e77a8cb
      }
      if (code === 63) {
        effects.consume(code);
-@@ -615,6 +654,50 @@ function tokenizeHtmlText(effects, ok, nok) {
+@@ -570,7 +609,9 @@ function tokenizeHtmlText(effects, ok, nok) {
+     if (code === null || code === 34 || code === 39 || code === 60 || code === 61 || code === 96) {
+       return nok(code);
+     }
+-    if (code === 47 || code === 62 || markdownLineEndingOrSpace(code)) {
++    // CommonMark 0.31.2 ends an unquoted value only at whitespace, `"`, `'`, `=`, `<`, `>` or
++    // `` ` ``, so a `/` after its first character stays in the value.
++    if (code === 62 || markdownLineEndingOrSpace(code)) {
+       return tagOpenBetween(code);
+     }
+     effects.consume(code);
+@@ -615,6 +656,50 @@ function tokenizeHtmlText(effects, ok, nok) {
      return nok(code);
    }
  
