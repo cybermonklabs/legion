@@ -219,6 +219,25 @@ check "the first-rollout cleanup exits 0" "$(is "$status" 0)"
 check "the first-rollout cleanup deletes its own older and other-ref entries alone (601, 602)" \
   "$(is "$deleted" "601 602")"
 
+echo "case: build mode: the fixed rollback entry survives a newer previous release's cleanup"
+rollback_keep="dispatch-previous-build-Linux-X64-$HASH_NEW-$OLD"
+caches_rollback=$(cat <<JSON
+[
+  {"id": 800, "key": "$PREVIOUS_KEEP", "ref": "refs/heads/main"},
+  {"id": 801, "key": "$rollback_keep", "ref": "refs/heads/main"},
+  {"id": 802, "key": "$rollback_keep", "ref": "refs/pull/1/merge"},
+  {"id": 803, "key": "dispatch-previous-build-Linux-X64-$HASH_OLD-$OLD", "ref": "refs/heads/main"},
+  {"id": 804, "key": "dispatch-previous-build-Linux-X64-$HASH_OLD-$NEW", "ref": "refs/heads/main"},
+  {"id": 805, "key": "$FIRST_ROLLOUT_KEEP", "ref": "refs/heads/main"}
+]
+JSON
+)
+KEEP=$PREVIOUS_KEEP ROLLBACK_KEEP=$rollback_keep REF=refs/heads/main SHA=$SHA \
+  run_superseded "$caches_rollback" "" build
+check "exits 0" "$(is "$status" 0)"
+check "keeps main's rollback entry and deletes its other-ref and older-script entries (802, 803, 804)" \
+  "$(is "$deleted" "802 803 804")"
+
 echo "case: build mode: an unknown family is refused and nothing is deleted"
 unknown="dispatch-other-build-Linux-X64-$HASH_NEW-$NEW"
 KEEP=$unknown REF=refs/heads/main SHA=$SHA run_superseded \
