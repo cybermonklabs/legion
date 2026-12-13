@@ -13780,6 +13780,33 @@ test("a block an address names beside the document it opens draws no line in the
   }
 });
 
+test("an item beside its document leaves the outline's opening focus alone", async () => {
+  setViewport(1440);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const body = renderAddressedBody(
+    `${buildIssuePath({ key: KEY, kind: "artifact", slug: "notes" })}?mark=approval-1`,
+    TWO_THREADS
+  );
+  try {
+    const { container } = body.view;
+    container.tabIndex = -1;
+    act(() => container.focus());
+    await nextFrame();
+    await nextFrame();
+    expect(rowsFor(container, "head-a")).toHaveLength(1);
+    expect(
+      document.activeElement,
+      "the document item's address opened the outline on an unrelated row"
+    ).toBe(container);
+    body.redraw();
+    await nextFrame();
+    expect(document.activeElement).toBe(container);
+  } finally {
+    body.view.unmount();
+    names.mockRestore();
+  }
+});
+
 // The line of an item whose read failed is busy while the read the old page's landing answers
 // from runs again, read under that read's own key (`landingReadKey`): the graph read that
 // resolves an id written short, and an ask's or a message's own read, as a comment's is above.

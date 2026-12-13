@@ -197,6 +197,7 @@ export function BodySlot({
             isClosed={isClosed}
             {...(ancestor === undefined ? {} : { landingReport: KEY_REPORTS.agents_thread })}
             onEditing={onEditing}
+            opensDocumentItem={address.documentItem !== undefined}
             point={point}
             published={published}
             readsHeld={readsHeld}

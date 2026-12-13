@@ -3566,6 +3566,7 @@ test("a priority pick that takes the row under the reader's hand out of the prio
     // Each row is alone in its band.
     expect(headings()).toEqual(["P1 (1)", "P2 (1)"]);
     expect(rowIds()).toEqual(["ask-p1", "ask-p2"]);
+    await openCard(user, "ask-p1");
     const row = rowOf("ask-p1");
     // user-event's hover sends a fixed mouse sequence; the row's hold reads this pointerover alone.
     fireEvent.pointerOver(row);
@@ -3632,7 +3633,10 @@ test("the reader's own change of the assignee filter takes the row under their h
     fireEvent.pointerOver(shortRow("ask-mine"));
     // The reader goes back to the Unassigned list, the pointer still on their own row.
     fireEvent.click(screen.getByRole("button", { name: "History back" }));
-    await waitFor(() => expect(address()).toBe(unassigned));
+    // The reading column writes the row it opens into the address.
+    await waitFor(() =>
+      expect(address()).toBe(`/?item=ask-orphan&${unassigned.slice("/?".length)}`)
+    );
     expect(rowIds()).toEqual(["ask-orphan"]);
     expect(headings()).toEqual(["No priority (1)"]);
   } finally {
@@ -5118,6 +5122,7 @@ test("a hand-on Retry that lands takes its row out of the reader's list, though 
     // Both rows share one band.
     expect(headings()).toEqual(["No priority (2)"]);
     expect(rowIds()).toEqual(["ask-mine", "ask-other"]);
+    await openCard(user, "ask-mine");
     await handOnFromMenu(user, rowOf("ask-mine"), "bob");
     await waitFor(() =>
       expect(handAskTo).toHaveBeenCalledWith("ask-mine", { asked_of: "bob" }, keyedAttempt)
@@ -5200,7 +5205,7 @@ test.each([
           save.resolve(narrowIssueOf(orphan, "alice"));
           await save.promise;
         },
-        press: () => user.click(screen.getByRole("button", { name: "Assign CORE-3 to me" })),
+        press: () => user.click(screen.getByRole("button", { name: "Assign to me" })),
         read: {
           ...orphan,
           issue: { assignee: "alice", key: "CORE-3", title: "Nobody's issue" },
@@ -5235,6 +5240,7 @@ test.each([
       // Both rows share one band.
       expect(headings()).toEqual(["No priority (2)"]);
       expect(rowIds()).toEqual(["ask-orphan", "ask-other"]);
+      await openCard(user, "ask-orphan");
 
       const first = takes[refused];
       await first.press();

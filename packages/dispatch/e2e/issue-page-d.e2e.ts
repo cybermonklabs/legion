@@ -1445,6 +1445,7 @@ test("an approval's real Search fallback at 390 px leaves Details shut without a
         .getByRole("option")
         .evaluateAll((options) => options.map((element) => element.id));
       const target = optionIds.indexOf(optionId);
+      // Read Search's current highlight to navigate from its selection; each Arrow step asserts its result.
       const start = optionIds.indexOf((await search.getAttribute("aria-activedescendant")) ?? "");
       expect(target, "the approval is not among the drawn Search options").toBeGreaterThan(-1);
       expect(start, "Search highlights no drawn option").toBeGreaterThan(-1);

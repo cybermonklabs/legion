@@ -130,6 +130,7 @@ export function IssueTree({
   isClosed,
   landingReport,
   onEditing,
+  opensDocumentItem = false,
   point,
   published,
   readsHeld = true,
@@ -188,6 +189,9 @@ export function IssueTree({
    *  editor rather than leaving the row with nothing to put a caret in, and hands that editor to
    *  the row; `undefined` whenever the reader is editing nothing. */
   onEditing: OnEditing;
+  /** Whether the address names an item beside a document (`IssueAddress.documentItem`): the
+   *  item lands in that document, so the outline's ordinary opening would focus an unrelated row. */
+  opensDocumentItem?: boolean;
   /** The ids from the issue down to the conversation's current point (`current-point.ts`'s
    *  `useCurrentPoint`, R12), read from the whole tree rather than from the view, so a filter
    *  does not move it. Undefined draws no mark. */
@@ -918,7 +922,7 @@ export function IssueTree({
   useEffect(() => {
     const held = opening.current;
     if (held.done) return;
-    if (!rootRow || targetId !== undefined) {
+    if (!rootRow || targetId !== undefined || opensDocumentItem) {
       held.done = true;
       return;
     }
@@ -1077,7 +1081,18 @@ export function IssueTree({
       openingRow.current = undefined;
     });
     held.next = { frame, row };
-  }, [addressActs, goToNode, readsSettled, retryLine, root, rootRow, rows, targetId, unfoldTo]);
+  }, [
+    addressActs,
+    goToNode,
+    opensDocumentItem,
+    readsSettled,
+    retryLine,
+    root,
+    rootRow,
+    rows,
+    targetId,
+    unfoldTo,
+  ]);
 
   // A read can answer without the node whose row holds the focus - a comment deleted - and the
   // row then leaves the tree with the focus, which the browser drops to the page's body. Whether
