@@ -1,5 +1,6 @@
 /** @stack real `sql`-forged id twins and the server's short-id resolution */
 import {
+  blockMarkdown,
   createArtifactAsk,
   createComment,
   createProjectDocument,
@@ -62,7 +63,7 @@ async function blockBelowTheFold(world: ReferenceWorld): Promise<string> {
   const { markdown } = await getArtifactText(world.host.primary_artifact_id);
   const blocks = await getArtifactBlocks(world.host.primary_artifact_id);
   const filler = blocks.filter((block) =>
-    markdown.slice(block.from, block.to).startsWith("Filler paragraph ")
+    blockMarkdown(markdown, block).startsWith("Filler paragraph ")
   );
   const last = filler.at(-1);
   if (last === undefined) {

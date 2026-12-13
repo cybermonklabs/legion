@@ -44,6 +44,21 @@ describe("blockQuestionMarkdown", () => {
       blockQuestionMarkdown(markdown, blocks, "cold-start")
     );
   });
+
+  test("leaves out the quote prefix of each line where the block stands in a quote", () => {
+    const lines = markdown.split("\n");
+    const quoted = [
+      ...lines.slice(0, 2),
+      ...lines.slice(2, 10).map((line) => (line === "" ? ">" : `> ${line}`)),
+      ...lines.slice(10),
+    ].join("\n");
+    const start = quoted.indexOf(":::ask");
+    const end = quoted.lastIndexOf(":::") + 3;
+    expect(quoted.slice(start, end).split("\n").at(-1)).toBe("> :::");
+    expect(
+      blockQuestionMarkdown(quoted, [{ ...blocks[0], from: start, to: end }], "cold-start")
+    ).toBe(blockQuestionMarkdown(markdown, blocks, "cold-start"));
+  });
 });
 
 describe("blockQuestionTree", () => {

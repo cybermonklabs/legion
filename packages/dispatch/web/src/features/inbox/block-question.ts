@@ -17,7 +17,15 @@ export function blockQuestionMarkdown(
   const block = blocks.find((candidate) => candidate.id === blockId && candidate.type === "ask");
   if (block === undefined) return undefined;
   const lines = blockMarkdown(new TextEncoder().encode(markdown), block).split("\n");
-  const body = lines.slice(1);
+  // A block in a container (a quote, a list item) is cut from after its first line's prefix, and
+  // each later line still carries that prefix, as its closing fence shows (`> :::`).
+  const closing = lines.at(-1) ?? "";
+  const prefix = closing.endsWith(":::") ? closing.slice(0, -3) : "";
+  const body = lines
+    .slice(1)
+    .map((line) =>
+      line.startsWith(prefix) ? line.slice(prefix.length) : line === prefix.trimEnd() ? "" : line
+    );
   const end = body.findIndex((line) => line.startsWith("- ") || line.startsWith(":::"));
   const question = (end < 0 ? body : body.slice(0, end)).join("\n").trim();
   return question === "" ? undefined : question;

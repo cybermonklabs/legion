@@ -3,6 +3,7 @@
 import { statusText } from "../web/src/features/project/board-model";
 import { plannerSession, reviewerSession, setLiveSessions } from "./agents";
 import {
+  blockMarkdown,
   createAgentMessage,
   createComment,
   createIssue,
@@ -252,7 +253,7 @@ test("a document's address written with its current name, which is not its slug,
   const address = `dispatch://${target.key}/artifact/${renamed}`;
   const { markdown } = await getArtifactText(uploaded.artifact.id);
   const line = (await getArtifactBlocks(uploaded.artifact.id)).find((block) =>
-    markdown.slice(block.from, block.to).startsWith("The cache warms first.")
+    blockMarkdown(markdown, block).startsWith("The cache warms first.")
   );
   if (line === undefined) {
     throw new Error("setup: the document holds no block for its first line");
