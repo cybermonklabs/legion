@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -472,6 +473,90 @@ func TestARegisteredClaimIsWatchedAgainAfterARestart(t *testing.T) {
 	}
 	h.wantBudgets(Budgets{LaunchFailures: 1})
 	h.wantState(StateLaunching)
+}
+
+// A claim restored while the daemon still holds every hello back (Deps.RestorePending) is not
+// watched: no hello could reach it, so the wait is the daemon's, and no boot probe, deadline or
+// charge comes of it, however long it lasts. The release (RestoreReleased) starts the boot interval
+// and the registration deadline at their full bounds. A hello decided at the release's moment or
+// after it leaves one deadline, at least the release plus the bound, over the restored process.
+func TestARestoredClaimIsWatchedFromTheHelloGateNotFromItsRestore(t *testing.T) {
+	for _, state := range []ClaimState{StateLaunching, StateShimConnected, StateRegistered} {
+		for _, hello := range []string{"none", "before release", "after release"} {
+			t.Run(string(state)+"/"+hello, func(t *testing.T) {
+				h := newHarness(t)
+				h.rt.ProvisionGrace = testBoot
+				h.reach(state)
+				alive, generation := h.locator(), h.generation()
+				var pending atomic.Bool
+				pending.Store(true)
+				h.deps.RestorePending = pending.Load
+				h.restart()
+
+				h.advance(10 * (deadline + testBoot))
+				h.wantCalls("Probe", 0)
+				h.wantCalls("Suspend", 0)
+				h.wantCalls("Spawn", 1)
+				h.wantCalls("Resume", 0)
+				h.wantBudgets(Budgets{})
+				h.wantState(state)
+				if due := h.m.View().RegistrationDue; !due.IsZero() {
+					t.Fatalf("registration deadline %s began while the hello gate was held", due)
+				}
+
+				pending.Store(false)
+				released := h.clock.Now()
+				if hello == "before release" {
+					h.connect()
+				}
+				h.must(RestoreReleased{Claim: h.token})
+				wantDue := released.Add(deadline)
+				if state == StateLaunching && hello == "none" {
+					wantDue = wantDue.Add(testBoot)
+				}
+				if hello == "after release" {
+					h.advance(testBoot / 2)
+					h.connect()
+					if state == StateLaunching {
+						wantDue = h.clock.Now().Add(deadline)
+					}
+				}
+				if due := h.m.View().RegistrationDue; !due.Equal(wantDue) || due.Before(released.Add(deadline)) {
+					t.Fatalf("registration deadline = %s, want %s, at least the hello gate's %s plus %s",
+						due, wantDue, released, deadline)
+				}
+
+				h.advance(released.Add(testBoot).Sub(h.clock.Now()) - time.Nanosecond)
+				h.wantCalls("Probe", 0)
+				h.advance(time.Nanosecond)
+				probes := 0
+				if state != StateRegistered {
+					probes = 1
+				}
+				h.wantCalls("Probe", probes)
+				h.must(RestoreReleased{Claim: h.token})
+				if due := h.m.View().RegistrationDue; !due.Equal(wantDue) {
+					t.Fatalf("a repeated release moved the deadline to %s, want %s", due, wantDue)
+				}
+
+				h.advance(wantDue.Sub(h.clock.Now()) - time.Nanosecond)
+				h.wantCalls("Suspend", 0)
+				h.wantBudgets(Budgets{})
+				if got := h.generation(); got != generation || h.locator() != alive {
+					t.Fatalf("the hello and release replaced generation %d's process: generation %d, locator %+v",
+						generation, got, h.locator())
+				}
+				h.advance(time.Nanosecond)
+				if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != alive {
+					t.Fatalf("suspended %+v, want the restored process %+v", suspend.Locator, alive)
+				}
+				h.wantBudgets(Budgets{LaunchFailures: 1})
+				if got := h.generation(); got != generation+1 {
+					t.Fatalf("deadline left generation %d, want one relaunch at %d", got, generation+1)
+				}
+			})
+		}
+	}
 }
 
 // The same session registering again is issued a new secret and leaves the deadline where its first
