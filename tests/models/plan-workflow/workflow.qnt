@@ -1438,7 +1438,9 @@ module workflow {
     val first = implPos(w, firstOf(w, t))
     w.fix.get(t).st != "ended" and (not(openFix(w, t)) or failed == Set() or
       (first >= 0 and failed.forall(s => localReturn(w, s) == first))) and
-      rule(w, "default-common-head", not(defaultBarrier(w, t)) or failed != Set() or
+      // A drained fix's settle returns or stops t, so a report it holds at the head before the fix starts no next
+      // group; requiring a common head there would leave the drain with no act.
+      rule(w, "default-common-head", not(defaultBarrier(w, t)) or failed != Set() or w.fix.get(t).st == "drain" or
         w.probe.get(t) != Set() or current(w, t).forall(s => w.rep.get(s).rd == readHead(w, t)))
   }
 
@@ -1465,6 +1467,10 @@ module workflow {
   // including a group whose failures an open fix takes.
   // A fix's own failed verdict, which the rule fix-failure keeps (R7a's first way: "That step is the fix").
   pure def fixFailed(w: WorkflowState, f: Fix): bool = f.failed and not(rule(w, "fix-failure", false))
+  // R7, R7a's first way: a failed fix whose report names no step leaves no earlier step to return to, with or
+  // without new commits, so the task stops once no other step runs: in `afterFix` where its group reported, and in
+  // the settle of the drained fix where it did not.
+  pure def fixStops(w: WorkflowState, f: Fix): bool = fixFailed(w, f) and f.ret < 0
   pure def groupReturn(before: WorkflowState, t: int, returned: Set[int]): int = {
     val failed = failedIn(before, t).filter(s => not(before.rep.get(s).toFix))
     val f = before.fix.get(t)
@@ -1473,6 +1479,7 @@ module workflow {
     val named = earliest(failed.map(s => localReturn(before, s)).union(addIf(drained and (f.pushed or f.gotRep), resume))
       .union(addIf(drained, f.held)).union(addIf(drained and fixFailed(before, f), f.ret)))
     if (failed != Set() and openFix(before, t)) -1
+    else if (drained and fixStops(before, f)) -1
     else if (named >= 0 or failed != Set() or externalFailures(before, t).intersect(returned) != Set()) named
     else replayOnward(before, t)
   }
@@ -1493,7 +1500,7 @@ module workflow {
     val unhandled = failed.exists(s => {
       val r = before.rep.get(s)
       localReturn(before, s) == -1 and (r.failed == Set() or r.failed.contains(t))
-    }) or (drained and fixFailed(before, f) and f.ret < 0)
+    }) or (drained and fixStops(before, f))
     val waiting = externalFailures(before, t).intersect(returned)
     if (failed != Set() and openFix(before, t)) {
       after.with("fix", after.fix.setBy(t, f => f.with("gotRep", true)))
@@ -1969,8 +1976,7 @@ module workflow {
     val locals = failures.map(s => localReturn(w, s))
     val dest = earliest(locals.union(addIf(f.pushed or f.gotRep, after)).union(Set(f.held))
       .union(addIf(failedFix, f.ret)))
-    val cannotReturn = failures.exists(s => localReturn(w, s) < 0 and w.rep.get(s).failed == Set()) or
-      (failedFix and f.ret < 0)
+    val cannotReturn = failures.exists(s => localReturn(w, s) < 0 and w.rep.get(s).failed == Set()) or fixStops(w, f)
     val fixRead = f.from.union(addIf(f.pushed, commitAt(w, first, w.writes.get(first))))
     val resumed = w.with("fix", w.fix.set(t, noFix))
       .with("repairing", if (first == lastOf(w, t)) w.repairing.exclude(Set(t)) else w.repairing)

@@ -665,7 +665,7 @@ Of the first table below, the rows `new-work-request`, `defect-returned`, `defec
 | --- | --- | --- |
 | `session-resubstitute` | `lostSessionReviewGetsIndependentAgentTest` | completion / resubstitute-current |
 | `ci-two-checks` | `twoChecksFixedByOneCommitTest`, `noCommitRerunKeepsChecksApartTest`, `ownerReturnBesideUntoldFailureTest` | oneFixPerHead, measureDecreases / fix-delivers |
-| `fix-failure` | `failedFixReturnsToNamedStepTest` | returnAccounting / fix-failure |
+| `fix-failure` | `failedFixReturnsToNamedStepTest`, `failedPushedFixDrainedStopsTest`, `failedPushedFixAfterGroupStopsTest`, `failedFixNoCommitDrainedStopsTest` | returnAccounting / fix-failure |
 | `returns-counted` | `joinedReturnCountsOnceTest` | returnAccounting / return-counts, returns-never-stop |
 | `evidence-lifecycle` | `failedCheckAfterMergeRunsNextChangeTest`, `nextChangeEndsWhenItsCauseIsGoneTest`, `invalidatedPassHoldsCloseTest`, `failedProductionLookStartsNextChangeTest`, `failedResultAfterCloseTellsControllerTest` | verificationLifecycle / check-failure-next, evidence-invalidates, production-look, post-close-notifies, next-change-work, next-change-done |
 | `new-work-request` | `newWorkRequestRunsOneNextChangeTest` | verificationLifecycle / next-change-work |
@@ -1191,8 +1191,8 @@ The rows below keep their exact text and mapping at root v50: `R6.L63.S1`–`R6.
 | `R7a.L79.S4` — It then acts in the first of these three ways that applies. | fixEligible / startFix / runFix / afterFix | onlyAllowedStarts, oneFixPerHead, fixAlone | fix-eligible, fix-once, fix-only-push, fix-drained | Stated |
 | `R7a.L81.S1` — A step failed, and the fix did not get its report. | failFix / afterFixOutcome / groupReturn / earliest | onlyAllowedStarts, returnAccounting | fix-drained, fix-failure | Ordinary unhandled failures and the fix's own verdict enter first-way settlement. |
 | `R7a.L81.S2` — That step is the fix, a step whose report names a step other than the fix's, or a step that failed after the fix ended. | failFix / fixFailed / afterFixOutcome | returnAccounting | fix-failure | `failedFixReturnsToNamedStepTest` supplies the fix's failed verdict and destination. |
-| `R7a.L81.S3` — Legion returns the task as R7 says, to the earliest step that these reports send it to. | afterFixOutcome / groupReturn / earliest / countReturns | onlyAllowedStarts, returnAccounting | fix-failure, return-destination | The return combines ordinary, held and failed-fix destinations. |
-| `R7a.L81.S4` — Where the fix made new commits, Legion returns the task to the earlier of that step and the step after the fix. | afterFixOutcome / groupReturn / earliest | onlyAllowedStarts, returnAccounting | fix-failure, fix-drained | A pushed fix also contributes its successor position to the earliest destination. |
+| `R7a.L81.S3` — Legion returns the task as R7 says, to the earliest step that these reports send it to. | afterFixOutcome / groupReturn / fixStops / earliest / countReturns | onlyAllowedStarts, returnAccounting | fix-failure, return-destination | The return combines ordinary, held and failed-fix destinations; a failed fix that names no step stops the task in both orders (`fixStops`, #drained-fix-failure-completion-finding). |
+| `R7a.L81.S4` — Where the fix made new commits, Legion returns the task to the earlier of that step and the step after the fix. | afterFixOutcome / groupReturn / earliest | onlyAllowedStarts, returnAccounting | fix-failure, fix-drained | A pushed fix also contributes its successor position to the earliest destination; with no named step there is no earlier step to compare, so a failed fix that names none stops the task. |
 | `R7a.L81.S5` — The task of that step holds the report of each step that ended. | External mechanism | — | — | External: report content in next launch. [v-fix] |
 | `R7a.L83.S1` — The fix made new commits, or it got the report of a failed step. | fixEligible / startFix / runFix / afterFix | onlyAllowedStarts, oneFixPerHead, fixAlone | fix-eligible, fix-once, fix-only-push, fix-drained | Stated |
 | `R7a.L83.S2` — The steps after the step of the fix run again in order, at the head of the task. | fixEligible / startFix / runFix / afterFix | onlyAllowedStarts, oneFixPerHead, fixAlone | fix-eligible, fix-once, fix-only-push, fix-drained | Stated |
@@ -2510,6 +2510,23 @@ The correction audits new Wait-to-Run consumption, including a sub-owner start w
 The last test actually starts consumer 2 before child view 0 is ready under the reused `start-needs` fault and requires `onlyAllowedStarts`, `childWaitsAndReadiness` and `startOrder` to break.
 All existing dynamic-default, worker-preservation and legacy-wait controls remain unchanged and must still break their named property.
 These are source/expected outcomes, not local passing checks.
+
+### Drained fix-failure Completion finding
+
+The own-setup diagnostic Job `j30` held setup `fix-failure` alone at `a558b2f5`, with no planted fault, and TLC broke `completion` at depth 18 after 171 s.
+The setup is the default plan's one task (planner, implementer, tester and reviewer joined, the owner's acceptance) with `k` 1 and one CI failure of check 0.
+Its 18-state trace has these 17 acts: task 0 starts, the planner and the implementer each report and settle, the implementer writing commit 11; check 0 fails at head 11; a fix starts and runs; the tester passes at 11; the fix fails, pushes commit 12 and names no step; `afterFix` drains it, because the reviewer has not reported; the reviewer passes, reading 11; check 0 passes at 11 and 12.
+No act was then enabled and no one was told.
+`settle` needed both reports at the task's head, 11 and 12 (`default-common-head` in `acceptableSettlement`), and `confirm` needs no fix, while the drained fix waited for a settle to clear it.
+The settle of the drained fix would also have returned the task to the step after the fix, where `afterFix` stops it when the group reported first.
+
+The model now reads R7a's first way "as R7 says": a failed fix that names no step leaves no earlier step to return to, with or without new commits, so the task stops with its owner told once no other step runs, in both orders (`fixStops`).
+That reading is the root architect's (dispatch://INFRA-3570/comment/e5739f1d-7666-436b-9812-5787bff6287f).
+A drained fix is exempt from `default-common-head`, since its settle returns or stops the task and starts no next group.
+`failedPushedFixDrainedStopsTest` in `v44_test.qnt` replays the 17 acts and ends in that stop, `failedPushedFixAfterGroupStopsTest` holds the order where the group reports first, and `failedFixNoCommitDrainedStopsTest` the drained fix with no new commit.
+The first breaks `completion` on the model before the change.
+The report and the decision are dispatch://INFRA-6542/comment/0b906cba-fa3c-4a29-acee-a9dafeee61ba and dispatch://INFRA-6542/comment/9a891b65-4205-4065-86ee-6cd1ea6bb6a6.
+The family module binds no CI failure, so no family state holds a fix; only setups with a CI failure reach this path.
 
 
 

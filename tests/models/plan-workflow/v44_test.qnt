@@ -462,6 +462,25 @@ module v44_test {
     .then(fixFail::group(0, 4, false)).then(fixFail::finish(0)).then(fixFail::close)
     .expect(fixFail::state.closed.contains(0) and fixFail::safe)
 
+  // R7, R7a: the fix fails and names no step, so no earlier step can take the work and the task stops with its owner
+  // told, with or without new commits and whichever of the fix and the group ends first. Drained: CI fails at head 11,
+  // the tester passes at 11, the fix fails after pushing 12 while the reviewer has not reported, and the reviewer then
+  // passes at 11 (README.md, "Drained fix-failure Completion finding").
+  action fixFailedDrained(push) = fixFail::init.then(fixFail::start(0)).then(fixFail::group(0, 0, false))
+    .then(fixFail::group(0, 1, true)).then(fixFail::ciResult(0, "fail")).then(fixFail::startFix(0))
+    .then(fixFail::runFix(0)).then(fixFail::report(2, false)).then(fixFail::failFix(0, push, -1))
+    .then(fixFail::afterFix(0)).then(fixFail::report(3, false))
+  val fixFailStopped = fixFail::phaseOf(0) == "stopped" and fixFail::state.notices.contains((0, "no-return")) and
+    fixFail::state.pos.get(0) == 2 and fixFail::state.returns.get(0) == 0 and fixFail::safe
+  run failedPushedFixDrainedStopsTest = fixFailedDrained(true).then(fixFail::ciResult(0, "pass"))
+    .expect(fixFail::state.fix.get(0).st == "drain" and fixFail::canSettle(0) and fixFail::safe)
+    .then(fixFail::settle(0)).expect(fixFailStopped)
+  run failedPushedFixAfterGroupStopsTest = fixFail::init.then(fixFail::start(0)).then(fixFail::group(0, 0, false))
+    .then(fixFail::group(0, 1, true)).then(fixFail::ciResult(0, "fail")).then(fixFail::startFix(0))
+    .then(fixFail::runFix(0)).then(fixFail::report(2, false)).then(fixFail::report(3, false))
+    .then(fixFail::failFix(0, true, -1)).then(fixFail::afterFix(0)).expect(fixFailStopped)
+  run failedFixNoCommitDrainedStopsTest = fixFailedDrained(false).then(fixFail::settle(0)).expect(fixFailStopped)
+
   // R13, R22, R23 and the Design: after task 0 merged, the agreed check fails and the production look ends with no
   // observation. Legion tells the owner at once and again at its periodic turn. Once the merger ended, the next change
   // runs the owner's task 1 through the ordinary scheduler, with no return of task 0, and the issue closes when the
