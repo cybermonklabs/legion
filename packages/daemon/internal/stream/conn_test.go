@@ -483,8 +483,8 @@ func TestTurnStartCarriesTheDeliveryIDOnlyWhenTheFrameDid(t *testing.T) {
 
 // Oh My Pi's prompt_result names the `prompt` command's own request id, the send's id, which names
 // its delivery (runtime.SendDelivery): that is how the event names the delivery an agent_end never
-// could. A result for a request no prompt of this daemon's sent names no delivery and is dropped,
-// as every other line the daemon does not supervise on is.
+// could, and the send whose frame the agent ran. A result for a request no prompt of this daemon's
+// sent names no delivery and is dropped, as every other line the daemon does not supervise on is.
 func TestAPromptResultNamesTheDeliveryItsRequestIDCarries(t *testing.T) {
 	h := startListener(t, harnessOptions{})
 	p := h.connect(testToken)
@@ -501,10 +501,10 @@ func TestAPromptResultNamesTheDeliveryItsRequestIDCarries(t *testing.T) {
 	p.send(shimwire.PromptResult{ID: frame.ID, AgentInvoked: false, Error: &shimwire.PromptError{Message: "no model"}})
 	want := []Event{
 		TurnEnd{Claim: testClaim},
-		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", AgentInvoked: true, Status: "completed"},
-		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", AgentInvoked: true, Status: "aborted"},
-		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", AgentInvoked: true},
-		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", Error: "no model", Outcome: runtime.OutcomeNoTurnRun},
+		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", SendID: frame.ID, AgentInvoked: true, Status: "completed"},
+		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", SendID: frame.ID, AgentInvoked: true, Status: "aborted"},
+		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", SendID: frame.ID, AgentInvoked: true},
+		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", SendID: frame.ID, Error: "no model", Outcome: runtime.OutcomeNoTurnRun},
 	}
 	for _, want := range want {
 		if got := h.next(); got != want {
@@ -535,7 +535,7 @@ func TestATurnThatEndedInAProviderErrorStillReportsItsResult(t *testing.T) {
 		"\"sessionSettled\":true}\n")
 	for _, want := range []Event{
 		TurnEnd{Claim: testClaim},
-		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", AgentInvoked: true, Status: "error", Error: "429 Too Many Requests",
+		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", SendID: first.ID, AgentInvoked: true, Status: "error", Error: "429 Too Many Requests",
 			Retryable: true, HTTPStatus: 429, Provider: "anthropic", Model: "claude-opus-4-5"},
 	} {
 		if got := h.next(); got != want {
@@ -572,7 +572,7 @@ func TestAPromptResultCarriesItsCodeToTheSupervisor(t *testing.T) {
 		`"error":{"message":"503 cyber_policy: synthetic refusal text","provider":"openai","model":"gpt-5.5","retryable":false,"code":"cyber_policy","httpStatus":503}}` + "\n")
 	for _, want := range []Event{
 		TurnEnd{Claim: testClaim},
-		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", AgentInvoked: true, Status: "error", Error: "503 cyber_policy: synthetic refusal text",
+		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", SendID: first.ID, AgentInvoked: true, Status: "error", Error: "503 cyber_policy: synthetic refusal text",
 			HTTPStatus: 503, Provider: "openai", Model: "gpt-5.5", Code: "cyber_policy"},
 	} {
 		if got := h.next(); got != want {

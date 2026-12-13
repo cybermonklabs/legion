@@ -152,28 +152,33 @@ func (m *Machine) recordPromptResult(ctx context.Context, prompt WorkerEvent, er
 	m.recordWorkerEvent(ctx, result)
 }
 
-// recordPromptConfirmed records that the daemon learned from the worker's result that a send of
-// delivery whose wait ran out was taken after all (promptResulted's confirmation from the result).
-// It names the newest such send of the delivery the lane holds: the worker runs one frame of a
-// delivery, the shim answering every later send of it from its record, so the frame that ran is
-// the last one the daemon wrote and had no answer for. A delivery with no such send of this
-// machine's records nothing: the send that ran was an earlier daemon's, whose lane holds it.
-func (m *Machine) recordPromptConfirmed(ctx context.Context, deliveryID string) {
-	if m.deps.WorkerEvent == nil || m.claim.Issue == "" || deliveryID == "" {
+// recordPromptConfirmed records that the daemon learned from the worker's result that a send whose
+// wait ran out was taken after all (promptResulted's confirmation from the result). It names the
+// send the result's request id names, never a guess from the delivery: the shim forwards one send
+// of a delivery and holds every later one while the first is unanswered, so the send that ran need
+// not be the newest. A send this machine recorded is confirmed only where its wait ran out and the
+// lane holds no refusal of it; one this machine never made, an earlier daemon's, is confirmed as it
+// is named, since that daemon's lane holds its prompt and its result.
+func (m *Machine) recordPromptConfirmed(ctx context.Context, deliveryID, sendID string) {
+	if m.deps.WorkerEvent == nil || m.claim.Issue == "" || sendID == "" {
 		return
 	}
-	at := -1
-	for i, s := range m.sends {
-		if runtime.SendDelivery(s.id) == deliveryID && s.timedOut && !s.confirmed && !s.refused {
-			at = i
+	send := recordedSend{id: sendID, session: m.claim.Session}
+	if at := m.sendAt(sendID); at >= 0 {
+		send = m.sends[at]
+		if !send.timedOut || send.confirmed || send.refused {
+			return
 		}
 	}
-	if at < 0 {
+	if send.session == "" {
 		return
 	}
-	m.sends[at].confirmed = true
-	m.recordWorkerEvent(ctx, WorkerEvent{Kind: WorkerEventPromptConfirmed, Issue: m.claim.Issue,
-		Role: string(m.claim.Role), Session: m.sends[at].session, Delivery: deliveryID, Send: m.sends[at].id})
+	event := WorkerEvent{Kind: WorkerEventPromptConfirmed, Issue: m.claim.Issue, Role: string(m.claim.Role),
+		Session: send.session, Delivery: cmp.Or(deliveryID, runtime.SendDelivery(sendID)), Send: sendID}
+	if m.recordWorkerEvent(ctx, event) {
+		send.confirmed = true
+		m.rememberSend(send)
+	}
 }
 
 // recordPromptRefused records the worker refusing a send, under the id of the send the refusal
@@ -182,11 +187,12 @@ func (m *Machine) recordPromptConfirmed(ctx context.Context, deliveryID string) 
 // connection made, which the shim replays from its backlog.
 //
 // A send this machine made and the worker acknowledged is refused after it accepted it, which is
-// prompt_refused. A replayed refusal of a send this machine saw answered with anything but an
-// acknowledgement records nothing: that send was never accepted, and the refusal is the copy of the
-// one answer the shim gives every send of a delivery it ran once. A refusal of a send this machine
-// never made, an earlier daemon's whose prompt that daemon recorded on this lane, is that send's
-// result, `refused`: this machine never saw it accepted, so it cannot say the worker took it
+// prompt_refused, and so is a send whose wait ran out, which no answer reached: the refusal is its
+// answer, the shim's replay of it included. A replayed refusal of a send this machine saw answered
+// with anything else records nothing: that send was never accepted, and the refusal is the copy of
+// the one answer the shim fans out to every send of a delivery it held. A refusal of a send this
+// machine never made, an earlier daemon's whose prompt that daemon recorded on this lane, is that
+// send's result, `refused`: this machine never saw it accepted, so it cannot say the worker took it
 // first. A second refusal of one send records nothing, and the send is marked refused only once
 // its write lands, so a write the store refused is made again by the next refusal of it.
 func (m *Machine) recordPromptRefused(ctx context.Context, r StreamLateRefusal) {
@@ -197,7 +203,7 @@ func (m *Machine) recordPromptRefused(ctx context.Context, r StreamLateRefusal) 
 	if at := m.sendAt(r.SendID); at >= 0 {
 		send, known = m.sends[at], true
 	}
-	if send.refused || (r.Replayed && send.answered && !send.accepted) || send.session == "" {
+	if send.refused || (r.Replayed && send.answered && !send.accepted && !send.timedOut) || send.session == "" {
 		return
 	}
 	event := WorkerEvent{Kind: WorkerEventPromptRefused, Issue: m.claim.Issue, Role: string(m.claim.Role),
@@ -206,22 +212,22 @@ func (m *Machine) recordPromptRefused(ctx context.Context, r StreamLateRefusal) 
 	if !known {
 		event.Kind, event.Reason, event.Outcome = WorkerEventPromptResult, "", "refused"
 	}
-	if err := m.writeWorkerEvent(ctx, event); err != nil {
-		m.log.Error("supervise: recording a worker event", "kind", event.Kind, "session", event.Session,
-			"delivery", event.Delivery, "error", err)
-		return
+	if m.recordWorkerEvent(ctx, event) {
+		send.refused = true
+		m.rememberSend(send)
 	}
-	send.refused = true
-	m.rememberSend(send)
 }
 
 // recordWorkerEvent queues a worker event whose loss leaves the lane short of one fact and
-// changes nothing the machine does, so a failed write is logged and nothing else.
-func (m *Machine) recordWorkerEvent(ctx context.Context, event WorkerEvent) {
+// changes nothing the machine does, so a failed write is logged and nothing else. It reports
+// whether the write landed, so a caller marks a fact recorded only then.
+func (m *Machine) recordWorkerEvent(ctx context.Context, event WorkerEvent) bool {
 	if err := m.writeWorkerEvent(ctx, event); err != nil {
 		m.log.Error("supervise: recording a worker event", "kind", event.Kind, "session", event.Session,
 			"delivery", event.Delivery, "error", err)
+		return false
 	}
+	return true
 }
 
 // writeWorkerEvent queues event under the bound of one store call of a decision (bounded): a

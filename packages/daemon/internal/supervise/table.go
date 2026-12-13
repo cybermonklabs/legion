@@ -112,6 +112,9 @@ type StreamAnswered struct {
 // (providerErrored, classifyProviderError); Retryable and the provider are logged, and the model
 // is named in the notice at providerErrorRunTold.
 //
+// SendID is the request id the result names, the send whose frame the agent ran (stream.PromptResult):
+// the worker lane confirms exactly that send (recordPromptConfirmed).
+//
 // Outcome is what the stream minted for a prompt that ran no turn (stream.PromptResult):
 // runtime.OutcomeAgentBusy where the result's code said the agent is in a turn of its own, else
 // runtime.OutcomeNoTurnRun. A result whose prompt ran a turn carries none: whether that turn ended
@@ -119,6 +122,7 @@ type StreamAnswered struct {
 type StreamPromptResult struct {
 	Claim        claim.Token
 	DeliveryID   string
+	SendID       string
 	AgentInvoked bool
 	Status       string
 	Error        string
@@ -3222,12 +3226,9 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 	}
 	if p := m.claim.Pending; p.ConfirmedAt.IsZero() {
 		// No turn was ever matched to this prompt — each one the claim saw was taken for another's
-		// — and yet Oh My Pi ran one for it: the agent did read the task. The worker lane records
-		// which send it ran, where the daemon's record of that send ends in its wait running out
-		// (recordPromptConfirmed).
+		// — and yet Oh My Pi ran one for it: the agent did read the task.
 		m.log.Info("supervise: the task's prompt ran a turn the daemon never matched to it; confirming it from the result",
 			"delivery", r.DeliveryID)
-		m.recordPromptConfirmed(ctx, r.DeliveryID)
 		if !acknowledged {
 			ran = p.Carried
 		}

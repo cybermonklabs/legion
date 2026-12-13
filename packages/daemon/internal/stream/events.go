@@ -84,7 +84,9 @@ type ToolStep struct {
 // own.
 //
 // DeliveryID is the delivery the prompt's request id names (runtime.SendDelivery), so a result read on
-// a connection that did not send the prompt still names its delivery. AgentInvoked is false for a
+// a connection that did not send the prompt still names its delivery, and SendID is that request id
+// itself, the send whose frame the agent ran (runtime.Send): the shim forwards one send of a delivery
+// and holds the others, so only this id names the one that ran. AgentInvoked is false for a
 // prompt that ran no turn at all. Error is OMP's reason when the work ended in one: the message
 // of the frame's error object (shimwire.PromptError), which is what the daemon's own log records.
 //
@@ -102,6 +104,7 @@ type ToolStep struct {
 type PromptResult struct {
 	Claim        claim.Token
 	DeliveryID   string
+	SendID       string
 	AgentInvoked bool
 	Status       string
 	Error        string

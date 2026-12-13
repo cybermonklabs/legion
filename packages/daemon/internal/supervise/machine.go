@@ -3118,11 +3118,18 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	if token := claimOf(ev); token != m.claim.Token {
 		return fmt.Errorf("supervise: %T for claim %s reached the machine of %s", ev, token, m.claim.Token)
 	}
-	// A refusal is a fact of the worker lane whatever this decision makes of it, so it is recorded
-	// under its send before any step can end the decision: a read owed, a refused repair, a failed
-	// settle, or the fence (recordPromptRefused).
-	if refusal, ok := ev.(StreamLateRefusal); ok {
-		m.recordPromptRefused(ctx, refusal)
+	// A refusal, and a result naming the send whose turn the agent ran, are facts of the worker lane
+	// whatever this decision makes of them, so they are recorded under their send before any step
+	// can end the decision: a read owed, a refused repair, a failed settle, or the fence
+	// (recordPromptRefused, recordPromptConfirmed). A result confirms its send even where a turn
+	// already confirmed the task, since only the result names which send ran.
+	switch fact := ev.(type) {
+	case StreamLateRefusal:
+		m.recordPromptRefused(ctx, fact)
+	case StreamPromptResult:
+		if fact.AgentInvoked {
+			m.recordPromptConfirmed(ctx, fact.DeliveryID, fact.SendID)
+		}
 	}
 	// While the read of the claim's row after a refused claim write is owed, nothing is decided over
 	// the memory that decision left: not the repair, not the settle, no row. A request is answered
