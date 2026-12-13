@@ -135,10 +135,9 @@ func migratedStore(t *testing.T) *Store {
 }
 
 // takeExclusiveForTest takes the project barrier exclusive in tx, as a write the store runs under
-// treelock.Exclusive does, so the store's writes wait for tx.
+// treelock.Exclusive does, so the store's writes wait for tx (treelock.HoldExclusiveForTests).
 func takeExclusiveForTest(ctx context.Context, tx pgx.Tx) error {
-	_, err := tx.Exec(ctx, `select legion_take_exclusive($1)`, testProject)
-	return err
+	return treelock.HoldExclusiveForTests(ctx, tx, testProject)
 }
 
 // heldForTest is ctx carrying a held record of testProject, for a test that calls a function

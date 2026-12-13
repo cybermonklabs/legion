@@ -3260,7 +3260,15 @@ tells nothing: that completion decides the issue.
   ```sql
   select a.pid, l.granted,
          case l.objsubid when 2 then 'barrier' else 'shared key' end as lock,
-         pg_blocking_pids(a.pid) as blocked_by, a.application_name, a.xact_start, a.query
+         pg_blocking_pids(a.pid) as blocked_by,
+         (select string_agg(distinct split_part(h.application_name, ' ', 2), ', ')
+            from pg_locks b
+            join pg_stat_activity h
+              on h.application_name like 'legion % boot %'
+             and (hashtext(split_part(h.application_name, ' ', 2))::bigint & 4294967295)::oid = b.objid
+           where b.pid = a.pid and b.locktype = 'advisory'
+             and b.classid = 1208004 and b.objsubid = 2) as project,
+         a.client_addr, a.xact_start, a.query
     from pg_locks l
     join pg_stat_activity a on a.pid = l.pid
    where l.locktype = 'advisory'
@@ -3274,9 +3282,18 @@ tells nothing: that completion decides the issue.
   ```
 
   The rows with `granted` true are the holders, the rest are waiting, and `blocked_by` names the
-  process each waits behind: a holder of the shared key that is not one of this project's
-  barrier rows is another project's write, and its `query` and `application_name` say which
-  daemon it is. `xact_start` says how long each has held. The next delivery of the same event
+  process each waits behind. `project` is the project whose barrier the process holds or waits
+  for: the `objid` of its barrier row is that project's `hashtext`, which the query compares with
+  the hash of the project each daemon's hold session names in its `application_name`,
+  `legion <project> boot <id> pid <pid> host <host>`. The daemon's pool connections set no
+  `application_name`, and a write's `query` is only its last statement
+  (`select legion_take_exclusive($1)` while it waits), so neither says whose write it is. A holder
+  of the shared key whose `project` is not `<project>` is another project's write. An empty
+  `project` means no hold session on the database names that project. Then read the process's
+  barrier row, `select objid from pg_locks where pid = <pid> and classid = 1208004 and
+  objsubid = 2`, and compare it with `select (hashtext('<a project>')::bigint & 4294967295)::oid`
+  for each project you suspect, or compare the process's `client_addr` with each hold session's.
+  `xact_start` says how long each has held. The next delivery of the same event
   takes the same path and is cut the same way, until the daemon gives the event up at its bound
   ([A message the intake gave up](#a-message-the-intake-gave-up)).
 
