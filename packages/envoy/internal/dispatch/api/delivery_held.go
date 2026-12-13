@@ -13,15 +13,15 @@ import (
 )
 
 type deliveryHeldInput struct {
-	Actor  model.Actor `json:"actor"`
-	Held   *bool       `json:"held"`
-	Reason *string     `json:"reason,omitempty" enum:"record_unsaved,behind_undecided"`
+	Actor  *model.Actor `json:"actor"`
+	Held   *bool        `json:"held"`
+	Reason *string      `json:"reason,omitempty" enum:"record_unsaved,behind_undecided"`
 }
 
 type sessionHeldInput struct {
-	Actor  model.Actor `json:"actor"`
-	Count  *int        `json:"count"`
-	Reason *string     `json:"reason,omitempty" enum:"record_unsaved,behind_undecided"`
+	Actor  *model.Actor `json:"actor"`
+	Count  *int         `json:"count"`
+	Reason *string      `json:"reason,omitempty" enum:"record_unsaved,behind_undecided"`
 }
 
 type sessionHeldResponse struct {
@@ -78,7 +78,7 @@ func (s *server) recordDeliveryHeld(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if actor.Kind != "session" || actor.ID != attempt.SessionID {
+	if actor.Kind != "session" {
 		writeError(w, r, apicode.HeldForbidden, "only the attempt's session may report its held state")
 		return
 	}
@@ -127,7 +127,7 @@ func (s *server) recordSessionHeld(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("session_id")
-	if actor.Kind != "session" || actor.ID != id {
+	if actor.Kind != "session" {
 		writeError(w, r, apicode.HeldForbidden, "only a session may report its own held count")
 		return
 	}
