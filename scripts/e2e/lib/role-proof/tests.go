@@ -53,6 +53,7 @@ type goDir struct {
 	embedded      map[string][]string
 	underTest     string
 	facts         map[*goFunc]*facts
+	bubbleParams  map[bubbleKey][]int
 	problems      []string
 }
 
@@ -273,6 +274,7 @@ type testEntry struct {
 	Helpers        []string `json:"helpers"`
 	RealNATS       []string `json:"real_nats"`
 	Socket         []string `json:"socket"`
+	SynctestSocket []string `json:"synctest_socket"`
 	Synctest       []string `json:"synctest"`
 	ClocktestFake  []string `json:"clocktest_fake"`
 }
@@ -360,6 +362,7 @@ func (r *runner) testInventory(changes []change) []testEntry {
 					LogicPackage:   logic,
 					BoundaryImport: boundary,
 					Helpers:        sortedKeys(found.helpers),
+					SynctestSocket: sortedKeys(found.bubbleSocket),
 					RealNATS:       sortedKeys(found.nats),
 					Socket:         sortedKeys(found.socket),
 					Synctest:       sortedKeys(found.synctest),
@@ -372,8 +375,8 @@ func (r *runner) testInventory(changes []change) []testEntry {
 				case logic && len(entry.RealNATS) > 0:
 					r.finding("boundary", "%s: a test of the logic package %s reaches real NATS: %s", where, dir, strings.Join(entry.RealNATS, "; "))
 				}
-				if len(entry.Synctest) > 0 && len(entry.Socket) > 0 {
-					r.finding("clock", "%s: runs under testing/synctest (%s) and reaches a socket (%s); a socket deadline test uses clocktest.Fake", where, strings.Join(entry.Synctest, "; "), strings.Join(entry.Socket, "; "))
+				if len(entry.SynctestSocket) > 0 {
+					r.finding("clock", "%s: runs under testing/synctest (%s) and reaches a socket (%s); a socket deadline test uses clocktest.Fake", where, strings.Join(entry.Synctest, "; "), strings.Join(entry.SynctestSocket, "; "))
 				}
 				entries = append(entries, entry)
 			}

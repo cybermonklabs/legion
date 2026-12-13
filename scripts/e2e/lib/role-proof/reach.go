@@ -16,7 +16,7 @@ import (
 // reached is what a test reaches: the helpers of its own directory, the changed functions among
 // them, and the evidence of each boundary.
 type reached struct {
-	helpers, touched, nats, socket, synctest, clock map[string]bool
+	helpers, touched, nats, socket, synctest, clock, bubbleSocket map[string]bool
 }
 
 // facts is what one function's own body reaches: the functions and methods of its directory it
@@ -25,10 +25,12 @@ type reached struct {
 type facts struct {
 	callees                       []*goFunc
 	nats, socket, synctest, clock map[string]bool
+	bubbleSocket                  map[string]bool
+	bubblesRead                   bool
 }
 
 func newFacts() *facts {
-	return &facts{nats: map[string]bool{}, socket: map[string]bool{}, synctest: map[string]bool{}, clock: map[string]bool{}}
+	return &facts{nats: map[string]bool{}, socket: map[string]bool{}, synctest: map[string]bool{}, clock: map[string]bool{}, bubbleSocket: map[string]bool{}}
 }
 
 // clientKinds are the composite literal types whose values open a socket through a method.
@@ -48,13 +50,18 @@ var clientKinds = map[[2]string][]string{
 // method of the directory alone carries that name. A call into another package of the repository
 // counts by what that function's own body calls, one package deep.
 func (r *runner) reachOf(d *goDir, test *goFunc, changed map[string]string) reached {
-	found := reached{helpers: map[string]bool{}, touched: map[string]bool{}, nats: map[string]bool{}, socket: map[string]bool{}, synctest: map[string]bool{}, clock: map[string]bool{}}
+	found := reached{helpers: map[string]bool{}, touched: map[string]bool{}, nats: map[string]bool{}, socket: map[string]bool{}, synctest: map[string]bool{}, clock: map[string]bool{}, bubbleSocket: map[string]bool{}}
 	seen := map[*goFunc]bool{test: true}
 	queue := []*goFunc{test}
 	for len(queue) > 0 {
 		fn := queue[0]
 		queue = queue[1:]
 		own := r.factsOf(d, fn, fn == test)
+		if !own.bubblesRead {
+			maps.Copy(own.bubbleSocket, r.socketsInBubbles(d, fn, true))
+			own.bubblesRead = true
+		}
+		maps.Copy(found.bubbleSocket, own.bubbleSocket)
 		maps.Copy(found.nats, own.nats)
 		maps.Copy(found.socket, own.socket)
 		maps.Copy(found.synctest, own.synctest)
@@ -231,14 +238,7 @@ func (t *typing) exprType(expr ast.Expr) string {
 	return ""
 }
 
-// scanFunc records the boundary evidence of one function's body and gives add each function and
-// method of its directory it reaches. With hop set, a call into another package of the repository
-// is read one package deep.
-func (r *runner) scanFunc(d *goDir, fn *goFunc, in string, found *facts, add func(*goFunc), hop bool) {
-	body := fn.decl.Body
-	if body == nil {
-		return
-	}
+func (r *runner) funcTyping(d *goDir, fn *goFunc) (*typing, map[string][]string) {
 	f := fn.file
 	types := &typing{d: d, f: f, vars: map[string]string{}}
 	if fn.decl.Recv != nil {
@@ -247,7 +247,7 @@ func (r *runner) scanFunc(d *goDir, fn *goFunc, in string, found *facts, add fun
 	types.bindFields(fn.decl.Type.Params)
 	types.bindFields(fn.decl.Type.Results)
 	clients := map[string][]string{}
-	ast.Inspect(body, func(n ast.Node) bool {
+	ast.Inspect(fn.decl.Body, func(n ast.Node) bool {
 		switch s := n.(type) {
 		case *ast.FuncLit:
 			types.bindFields(s.Type.Params)
@@ -295,6 +295,23 @@ func (r *runner) scanFunc(d *goDir, fn *goFunc, in string, found *facts, add fun
 		}
 		return true
 	})
+	return types, clients
+}
+
+// scanFunc records the boundary evidence of one function's body and gives add each function and
+// method of its directory it reaches. With hop set, a call into another package of the repository
+// is read one package deep.
+func (r *runner) scanFunc(d *goDir, fn *goFunc, in string, found *facts, add func(*goFunc), hop bool) {
+	if fn.decl.Body != nil {
+		r.scanNode(d, fn, fn.decl.Body, in, found, add, hop)
+	}
+}
+
+// A callback keeps its enclosing function's variable types, but none of the socket work that
+// prepared those values before the callback ran belongs to its bubble.
+func (r *runner) scanNode(d *goDir, fn *goFunc, body ast.Node, in string, found *facts, add func(*goFunc), hop bool) {
+	f := fn.file
+	types, clients := r.funcTyping(d, fn)
 	at := func(node ast.Node) string {
 		return fmt.Sprintf("%s:%d", f.path, d.fset.Position(node.Pos()).Line)
 	}
@@ -342,7 +359,7 @@ func (r *runner) scanFunc(d *goDir, fn *goFunc, in string, found *facts, add fun
 							}
 						case hop:
 							callee := r.hopFacts(dir, name)
-							for _, pair := range []struct{ from, to map[string]bool }{{callee.nats, found.nats}, {callee.socket, found.socket}, {callee.synctest, found.synctest}, {callee.clock, found.clock}} {
+							for _, pair := range []struct{ from, to map[string]bool }{{callee.nats, found.nats}, {callee.socket, found.socket}, {callee.synctest, found.synctest}, {callee.clock, found.clock}, {callee.bubbleSocket, found.bubbleSocket}} {
 								for evidence := range pair.from {
 									pair.to[label+" -> "+evidence] = true
 								}
@@ -414,6 +431,8 @@ func (r *runner) hopFacts(dir, name string) *facts {
 			continue
 		}
 		if fn := target.funcs[f.pkg][name]; fn != nil && !fn.file.test {
+			maps.Copy(own.bubbleSocket, r.socketsInBubbles(target, fn, false))
+			own.bubblesRead = true
 			r.scanFunc(target, fn, "", own, nil, false)
 			break
 		}
@@ -443,4 +462,184 @@ func (r *runner) clientMethods(f *goFile, expr ast.Expr) []string {
 		return nil
 	}
 	return clientKinds[[2]string{f.imports[pkg.Name], sel.Sel.Name}]
+}
+
+type bubbleKey struct {
+	fn  *goFunc
+	hop bool
+}
+
+func (r *runner) calledFunc(d *goDir, fn *goFunc, types *typing, expr ast.Expr, hop bool) (*goDir, *goFunc) {
+	switch x := expr.(type) {
+	case *ast.Ident:
+		if _, bound := types.vars[x.Name]; !bound {
+			return d, d.funcs[fn.file.pkg][x.Name]
+		}
+	case *ast.SelectorExpr:
+		if pkg, ok := x.X.(*ast.Ident); ok {
+			if importPath, imported := fn.file.imports[pkg.Name]; imported {
+				if _, bound := types.vars[pkg.Name]; !bound {
+					if dir, local := r.dirOfImport(importPath); local {
+						if dir == d.dir {
+							return d, d.funcs[d.underTest][x.Sel.Name]
+						}
+						if hop {
+							target := r.loadDir(dir)
+							return target, target.funcs[target.underTest][x.Sel.Name]
+						}
+					}
+					return nil, nil
+				}
+			}
+		}
+		receiver := types.exprType(x.X)
+		if method := d.methodOf(receiver, x.Sel.Name, 0); method != nil {
+			return d, method
+		}
+		if receiver == "" && len(d.methods[x.Sel.Name]) == 1 {
+			return d, d.methods[x.Sel.Name][0]
+		}
+	}
+	return nil, nil
+}
+
+func (r *runner) bubbleArguments(d *goDir, fn *goFunc, types *typing, call *ast.CallExpr, hop bool, visiting map[bubbleKey]bool) ([]int, bool) {
+	if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
+		if pkg, ok := sel.X.(*ast.Ident); ok && fn.file.imports[pkg.Name] == "testing/synctest" {
+			if _, bound := types.vars[pkg.Name]; !bound {
+				switch sel.Sel.Name {
+				case "Test":
+					return []int{1}, true
+				case "Run":
+					return []int{0}, true
+				}
+			}
+		}
+	}
+	target, callee := r.calledFunc(d, fn, types, call.Fun, hop)
+	if callee == nil {
+		return nil, true
+	}
+	return r.bubbleParameters(target, callee, hop && target == d, visiting)
+}
+
+// Only parameters forwarded into the bubble count. A wrapper can also take a setup callback
+// that it runs on the caller's clock before synctest.Test starts.
+func (r *runner) bubbleParameters(d *goDir, fn *goFunc, hop bool, visiting map[bubbleKey]bool) ([]int, bool) {
+	key := bubbleKey{fn, hop}
+	if args, ok := d.bubbleParams[key]; ok {
+		return args, true
+	}
+	if visiting[key] {
+		return nil, false
+	}
+	parameters := map[string]int{}
+	index := 0
+	if fn.decl.Type.Params != nil {
+		for _, field := range fn.decl.Type.Params.List {
+			_, callable := field.Type.(*ast.FuncType)
+			for _, name := range field.Names {
+				if callable {
+					parameters[name.Name] = index
+				}
+				index++
+			}
+		}
+	}
+	var args []int
+	complete := true
+	if len(parameters) > 0 {
+		visiting[key] = true
+		types, _ := r.funcTyping(d, fn)
+		found := map[int]bool{}
+		ast.Inspect(fn.decl.Body, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			positions, ready := r.bubbleArguments(d, fn, types, call, hop, visiting)
+			complete = complete && ready
+			for _, position := range positions {
+				if position >= len(call.Args) {
+					continue
+				}
+				callback := ast.Unparen(call.Args[position])
+				switch callback.(type) {
+				case *ast.FuncLit, *ast.Ident:
+				default:
+					continue
+				}
+				ast.Inspect(callback, func(n ast.Node) bool {
+					if id, ok := n.(*ast.Ident); ok {
+						if parameter, ok := parameters[id.Name]; ok {
+							found[parameter] = true
+						}
+					}
+					return true
+				})
+			}
+			return true
+		})
+		delete(visiting, key)
+		args = slices.Sorted(maps.Keys(found))
+	}
+	if complete {
+		if d.bubbleParams == nil {
+			d.bubbleParams = map[bubbleKey][]int{}
+		}
+		d.bubbleParams[key] = args
+	}
+	return args, complete
+}
+
+func (r *runner) socketsInBubbles(d *goDir, fn *goFunc, hop bool) map[string]bool {
+	found := map[string]bool{}
+	types, _ := r.funcTyping(d, fn)
+	ast.Inspect(fn.decl.Body, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		positions, _ := r.bubbleArguments(d, fn, types, call, hop, map[bubbleKey]bool{})
+		for _, position := range positions {
+			if position >= len(call.Args) {
+				continue
+			}
+			own := newFacts()
+			seen := map[*goFunc]bool{}
+			var queue []*goFunc
+			add := func(callee *goFunc) {
+				if callee != nil && !seen[callee] {
+					seen[callee] = true
+					queue = append(queue, callee)
+				}
+			}
+			in := " in " + fn.key
+			if isTest(fn.decl) {
+				in = ""
+			}
+			callback := ast.Unparen(call.Args[position])
+			if literal, ok := callback.(*ast.FuncLit); ok {
+				r.scanNode(d, fn, literal.Body, in, own, add, hop)
+				maps.Copy(found, own.socket)
+			} else if target, callee := r.calledFunc(d, fn, types, callback, hop); callee != nil {
+				if target == d {
+					add(callee)
+				} else {
+					maps.Copy(found, r.hopFacts(target.dir, callee.key).socket)
+				}
+			}
+			for len(queue) > 0 {
+				callee := queue[0]
+				queue = queue[1:]
+				evidence := r.factsOf(d, callee, false)
+				maps.Copy(found, evidence.socket)
+				for _, next := range evidence.callees {
+					add(next)
+				}
+			}
+		}
+		return true
+	})
+	return found
 }
