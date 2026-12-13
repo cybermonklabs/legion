@@ -965,6 +965,7 @@ go_test(
         "trees_resting_test.go",
         "trees_rig_test.go",
         "trees_scope_guard_test.go",
+        "trees_session_wake_test.go",
         "trees_test.go",
         "trees_unclassified_test.go",
         "two_repositories_close_test.go",
