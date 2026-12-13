@@ -54,9 +54,10 @@ import { CellSelection, cellAround, tableEditingKey } from "@milkdown/kit/prose/
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { prosemirrorToYXmlFragment, undo, yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import * as Y from "yjs";
-import { type DocumentJSON, documentFromJSON } from "../src/document-json";
+import { type DocumentJSON, type DocumentMarkJSON, documentFromJSON } from "../src/document-json";
 import { type DocumentReading, readDocument } from "../src/document-reading";
 import { blockIdsPluginKey } from "../src/editor/schema/block-ids-plugin";
+import { createEngineHost } from "../src/engine-host";
 import { BLOCK_ID_ATTR, createHeadlessProof, withBlockIds } from "../src/lib-headless.js";
 import { withNullAlignmentsAsNone } from "../src/table-cell-alignment";
 import { DOCUMENT_LOAD_META } from "../src/table-editing";
@@ -1418,6 +1419,356 @@ test("a U+0020 at a mark's edge stays inside the mark in getMarkdown and in the 
           `${JSON.stringify(live)} reads back as the runs and marks it was written from`
         ).toEqual(held);
       }
+    },
+    { blockSchema: serverBlockSchema }
+  );
+});
+
+type MarkRange = readonly [type: string, from: number, to: number];
+interface NestedEdgeSpaceParagraph {
+  readonly name: string;
+  readonly content: readonly DocumentJSON[];
+  readonly ranges: readonly MarkRange[];
+}
+
+const NESTED_EDGE_SPACE_PARAGRAPHS: NestedEdgeSpaceParagraph[] = [];
+for (const emphasis of ["*", "_"]) {
+  const italic = { type: "emphasis", attrs: { marker: emphasis } };
+  for (const strong of ["*", "_"]) {
+    const bold = { type: "strong", attrs: { marker: strong } };
+    const rows: NestedEdgeSpaceParagraph[] = [
+      {
+        name: `leading strong space, emphasis ${emphasis}, strong ${strong}`,
+        content: [
+          { type: "text", text: "y" },
+          { type: "text", text: "x", marks: [italic] },
+          { type: "text", text: " Zed", marks: [italic, bold] },
+        ],
+        ranges: [
+          ["emphasis", 1, 6],
+          ["strong", 2, 6],
+        ],
+      },
+      {
+        name: `trailing strong space at emphasis start, emphasis ${emphasis}, strong ${strong}`,
+        content: [
+          { type: "text", text: "Zed ", marks: [italic, bold] },
+          { type: "text", text: "x", marks: [italic] },
+          { type: "text", text: "y" },
+        ],
+        ranges: [
+          ["emphasis", 0, 5],
+          ["strong", 0, 4],
+        ],
+      },
+      {
+        name: `trailing strong space at emphasis end, emphasis ${emphasis}, strong ${strong}`,
+        content: [
+          { type: "text", text: "x", marks: [italic] },
+          { type: "text", text: "Zed ", marks: [italic, bold] },
+          { type: "text", text: "y" },
+        ],
+        ranges: [
+          ["emphasis", 0, 5],
+          ["strong", 1, 5],
+        ],
+      },
+    ];
+    for (const row of rows) {
+      for (const [name, marks] of [
+        ["unwrapped", []],
+        ["enclosing strikethrough", [{ type: "strike_through" }]],
+        [
+          "enclosing link",
+          [{ type: "link", attrs: { href: "https://example.com", title: "Nested" } }],
+        ],
+        [
+          "enclosing record span",
+          [{ type: "proofComment", attrs: { id: "nested-comment", by: "human:alice" } }],
+        ],
+      ] satisfies (readonly [string, readonly DocumentMarkJSON[]])[]) {
+        NESTED_EDGE_SPACE_PARAGRAPHS.push({
+          name: `${row.name}, ${name}`,
+          content: row.content.map((node) => ({
+            ...node,
+            marks: [...marks, ...(node.marks ?? [])],
+          })),
+          ranges: [...row.ranges, ...marks.map((mark): MarkRange => [mark.type, 0, 6])].sort(),
+        });
+      }
+    }
+  }
+  NESTED_EDGE_SPACE_PARAGRAPHS.push({
+    name: `link splits an emphasis ${emphasis} before its space`,
+    content: [
+      {
+        type: "text",
+        text: "x",
+        marks: [{ type: "link", attrs: { href: "https://example.com", title: "Nested" } }, italic],
+      },
+      { type: "text", text: " Zed", marks: [italic] },
+    ],
+    ranges: [
+      ["emphasis", 0, 5],
+      ["link", 0, 1],
+    ],
+  });
+}
+
+function markRangesOf(doc: ProseMirrorNode): readonly MarkRange[] {
+  const ranges: [string, number, number][] = [];
+  let from = 0;
+  doc.descendants((node) => {
+    if (!node.isText) return;
+    const to = from + (node.text?.length ?? 0);
+    for (const mark of node.marks) {
+      const previous = ranges.find(([type, , end]) => type === mark.type.name && end === from);
+      if (previous) previous[2] = to;
+      else ranges.push([mark.type.name, from, to]);
+    }
+    from = to;
+  });
+  return ranges.sort();
+}
+
+// The writer chooses delimiter spelling; link and record attributes must still survive unchanged.
+function markEdgeTree(doc: ProseMirrorNode): DocumentJSON {
+  const normalize = (node: DocumentJSON): DocumentJSON => {
+    const attrs = { ...node.attrs };
+    delete attrs[BLOCK_ID_ATTR];
+    return {
+      ...node,
+      attrs,
+      marks: node.marks?.map((mark) =>
+        mark.type === "strong" || mark.type === "emphasis"
+          ? { ...mark, attrs: { ...mark.attrs, marker: "*" } }
+          : mark
+      ),
+      content: node.content?.map(normalize),
+    };
+  };
+  return normalize(doc.toJSON() as DocumentJSON);
+}
+
+test("nested U+0020 boundaries keep every enclosing mark in getMarkdown and the headless writer", async () => {
+  const engine = await createHeadlessProof({ blockSchema: serverBlockSchema, blockId: null });
+  const host = createEngineHost(serverBlockSchema);
+  await host.ready;
+  const policy = {
+    softBreaks: "space",
+    rawHtml: "refuse",
+    typedBlocks: "strict",
+    mintIds: false,
+  } as const;
+  await withMarksEditor(
+    "",
+    ({ handle, view }) => {
+      for (const row of NESTED_EDGE_SPACE_PARAGRAPHS) {
+        const tree: DocumentJSON = {
+          type: "doc",
+          content: [{ type: "paragraph", content: row.content }],
+        };
+        const input = documentFromJSON(engine.schema, tree);
+        const expected = markEdgeTree(input);
+        handle.setDocumentJSON(tree);
+        expect(markEdgeTree(view.state.doc), row.name).toEqual(expected);
+        const live = handle.getMarkdown();
+        const headless = engine.serializeMarkdown(input);
+        expect(headless, row.name).toBe(live);
+        for (const [writer, markdown] of [
+          ["getMarkdown", live],
+          ["headless", headless],
+        ]) {
+          const label = `${row.name}, ${writer}: ${JSON.stringify(markdown)}`;
+          const back = engine.parseMarkdown(markdown);
+          expect(markEdgeTree(back), label).toEqual(expected);
+          expect(markRangesOf(back), label).toEqual(row.ranges);
+          const strict = host.call({ op: "read", markdown, policy });
+          if (!("doc" in strict)) throw new Error(`${label}: ${JSON.stringify(strict)}`);
+          const strictBack = documentFromJSON(engine.schema, strict.doc as DocumentJSON);
+          expect(markEdgeTree(strictBack), label).toEqual(expected);
+          expect(markRangesOf(strictBack), label).toEqual(row.ranges);
+        }
+      }
+      const first = NESTED_EDGE_SPACE_PARAGRAPHS[0];
+      const original = documentFromJSON(engine.schema, {
+        type: "doc",
+        content: [{ type: "paragraph", content: first.content }],
+      });
+      for (const markdown of ["y*&#x78;**&#x20;Zed***\n", "y*x **Zed***\n"]) {
+        const lost = engine.parseMarkdown(markdown);
+        expect(() => expect(markEdgeTree(lost)).toEqual(markEdgeTree(original))).toThrow();
+        expect(() => expect(markRangesOf(lost)).toEqual(first.ranges)).toThrow();
+      }
+    },
+    { blockSchema: serverBlockSchema }
+  );
+});
+
+// The untyped paragraph's runtime blockId is absent from Markdown; every inline node, mark type
+// and mark attribute (including delimiter marker) is held exact without normalization.
+function exactParagraphContent(doc: ProseMirrorNode): readonly DocumentJSON[] {
+  const paragraph = (doc.toJSON() as DocumentJSON).content?.[0];
+  if (doc.childCount !== 1 || paragraph?.type !== "paragraph") {
+    throw new Error(`expected one paragraph, got ${paragraph?.type}`);
+  }
+  return paragraph.content ?? [];
+}
+
+test("trailing strong space inside strikethrough keeps strike over the space in getMarkdown and the headless writer", async () => {
+  const engine = await createHeadlessProof({ blockSchema: serverBlockSchema, blockId: null });
+  const host = createEngineHost(serverBlockSchema);
+  await host.ready;
+  const policy = {
+    softBreaks: "space",
+    rawHtml: "refuse",
+    typedBlocks: "strict",
+    mintIds: false,
+  } as const;
+  const tree: DocumentJSON = {
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        content: [
+          {
+            type: "text",
+            text: "Zed ",
+            marks: [{ type: "strong", attrs: { marker: "*" } }, { type: "strike_through" }],
+          },
+          { type: "text", text: "x", marks: [{ type: "strike_through" }] },
+          { type: "text", text: "y" },
+        ],
+      },
+    ],
+  };
+  const expectedRanges: readonly MarkRange[] = [
+    ["strike_through", 0, 5],
+    ["strong", 0, 4],
+  ];
+  const input = documentFromJSON(engine.schema, tree);
+  const expectedContent = exactParagraphContent(input);
+  await withMarksEditor(
+    "",
+    ({ handle, view }) => {
+      handle.setDocumentJSON(tree);
+      expect(exactParagraphContent(view.state.doc)).toEqual(expectedContent);
+      const live = handle.getMarkdown();
+      const headless = engine.serializeMarkdown(input);
+      expect(headless).toBe(live);
+      for (const [writer, markdown] of [
+        ["getMarkdown", live],
+        ["headless", headless],
+      ]) {
+        const label = `${writer}: ${JSON.stringify(markdown)}`;
+        const back = engine.parseMarkdown(markdown);
+        expect(exactParagraphContent(back), label).toEqual(expectedContent);
+        expect(markRangesOf(back), label).toEqual(expectedRanges);
+        const strict = host.call({ op: "read", markdown, policy });
+        if (!("doc" in strict)) throw new Error(`${label}: ${JSON.stringify(strict)}`);
+        const strictBack = documentFromJSON(engine.schema, strict.doc as DocumentJSON);
+        expect(exactParagraphContent(strictBack), label).toEqual(expectedContent);
+        expect(markRangesOf(strictBack), label).toEqual(expectedRanges);
+      }
+      const lost = engine.parseMarkdown("**~~Zed~~&#x20;**~~x~~y\n");
+      expect(() => expect(exactParagraphContent(lost)).toEqual(expectedContent)).toThrow();
+      expect(() => expect(markRangesOf(lost)).toEqual(expectedRanges)).toThrow();
+    },
+    { blockSchema: serverBlockSchema }
+  );
+});
+
+function exactTwoParagraphItemContents(doc: ProseMirrorNode): readonly (readonly DocumentJSON[])[] {
+  const list = doc.firstChild;
+  const item = list?.firstChild;
+  const words = item?.firstChild;
+  const html = item?.lastChild;
+  if (
+    doc.childCount !== 1 ||
+    list?.type.name !== "bullet_list" ||
+    list.childCount !== 1 ||
+    item?.type.name !== "list_item" ||
+    item.childCount !== 2 ||
+    words?.type.name !== "paragraph" ||
+    html?.type.name !== "paragraph"
+  ) {
+    throw new Error("expected one bullet item containing exactly two paragraphs");
+  }
+  return [words.content.toJSON() as DocumentJSON[], html.content.toJSON() as DocumentJSON[]];
+}
+
+test("adjacent strong and emphasis spaces keep their marks in getMarkdown and the headless writer", async () => {
+  const engine = await createHeadlessProof({ blockSchema: serverBlockSchema, blockId: null });
+  const tree: DocumentJSON = {
+    type: "doc",
+    content: [
+      {
+        type: "bullet_list",
+        attrs: { spread: false, blockId: "5cba12f9-a59e-496b-8e43-369f5224816c" },
+        content: [
+          {
+            type: "list_item",
+            attrs: {
+              label: "•",
+              listType: "bullet",
+              spread: false,
+              checked: null,
+              blockId: "b033fa19-9091-4cc4-bb8a-5027e08cf418",
+            },
+            content: [
+              {
+                type: "paragraph",
+                attrs: { blockId: "d026f8fd-008a-4ad6-aa6e-17188e7e0a9a" },
+                content: [
+                  {
+                    type: "text",
+                    text: " A",
+                    marks: [{ type: "strong", attrs: { marker: "*" } }],
+                  },
+                  {
+                    type: "text",
+                    text: " B",
+                    marks: [{ type: "emphasis", attrs: { marker: "*" } }],
+                  },
+                ],
+              },
+              {
+                type: "paragraph",
+                attrs: { blockId: "ab957f8f-3e5e-41f7-b582-956aef2ec66a" },
+                content: [{ type: "html", attrs: { value: "<pre>\ncode\n</pre>", blockId: null } }],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+  const expectedRanges: readonly MarkRange[] = [
+    ["emphasis", 2, 4],
+    ["strong", 0, 2],
+  ];
+  const input = documentFromJSON(engine.schema, tree);
+  const expectedContents = exactTwoParagraphItemContents(input);
+  await withMarksEditor(
+    "",
+    ({ handle, view }) => {
+      handle.setDocumentJSON(tree);
+      expect(exactTwoParagraphItemContents(view.state.doc)).toEqual(expectedContents);
+      const live = handle.getMarkdown();
+      const headless = engine.serializeMarkdown(input);
+      expect(headless).toBe(live);
+      for (const [writer, markdown] of [
+        ["getMarkdown", live],
+        ["headless", headless],
+      ]) {
+        const label = `${writer}: ${JSON.stringify(markdown)}`;
+        const back = engine.parseMarkdown(markdown);
+        expect(exactTwoParagraphItemContents(back), label).toEqual(expectedContents);
+        expect(markRangesOf(back), label).toEqual(expectedRanges);
+      }
+      const lost = engine.parseMarkdown("* &#x20;**A** *B*\n\n  <pre>\n  code\n  </pre>\n");
+      expect(() => expect(exactTwoParagraphItemContents(lost)).toEqual(expectedContents)).toThrow();
+      expect(() => expect(markRangesOf(lost)).toEqual(expectedRanges)).toThrow();
     },
     { blockSchema: serverBlockSchema }
   );
