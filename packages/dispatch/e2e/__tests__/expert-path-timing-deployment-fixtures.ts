@@ -62,6 +62,7 @@ export function deploymentExamples(
 
 export async function postRollFixture(
   directory: string,
+  stubs: string,
   merged: readonly string[],
   examples = deploymentExamples(),
   gitFailure = 1
@@ -71,8 +72,8 @@ export async function postRollFixture(
     resource: { labels: { pod_name: pod } },
   }));
   const logFile = join(directory, "post.jsonl");
-  const preload = join(directory, "source-fixtures.js");
-  const git = join(directory, "git");
+  const preload = join(stubs, "source-fixtures.js");
+  const git = join(stubs, "git");
   await Promise.all([
     Bun.write(logFile, requests.map((entry) => JSON.stringify(entry)).join("\n")),
     Bun.write(
@@ -118,7 +119,7 @@ process.exit(${JSON.stringify(merged)}.includes(server) ? 0 : ${gitFailure});
     logFile,
   ];
   const env = {
-    PATH: directory,
+    PATH: stubs,
     DATADOG_DISPATCH_RUM_READ: "fixture-rum",
     DISPATCH_TOKEN: "fixture-journal",
   };

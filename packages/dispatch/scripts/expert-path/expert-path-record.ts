@@ -612,6 +612,7 @@ export function deploymentLines(
       : [
           "",
           "Listener image metadata is provenance only. Listener lines contribute times, never a listener build's attribution.",
+          "The telemetry merges 7aaa708c and 6fcb516f do not change listener code.",
           ...listenerImages.map(
             ({ image, commit, proof }) =>
               `- Listener image ${md(image)}, commit ${commit}. [Listener provenance](<${proof}>).`
