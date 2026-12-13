@@ -40,9 +40,11 @@ export const FEATURE_COLORS = {
   "success-strong": pair(P.EMERALD_600, P.EMERALD_400),
   "diff-added": pair(P.EMERALD_100, P.EMERALD_900),
   "diff-added-ink": pair(P.EMERALD_950, P.EMERALD_100),
+  "status-connected": THEME_COLORS["surface-hover"],
   "chart-empty": pair(P.SLATE_300, P.SLATE_600),
   "chart-target": pair(P.SLATE_500, P.SLATE_300),
   "reference-line": pair(P.SKY_300),
+  "rail-needs-you": pair(THEME_COLORS.attention.dark),
   "selection-bar": pair(P.NEUTRAL_900),
   "selection-bar-ink": pair(P.NEUTRAL_100),
   "selection-bar-key-ink": pair(P.NEUTRAL_300),
@@ -237,7 +239,7 @@ registerText("awaiting approval pill", BADGE_HIGH_TEXT, SURFACE);
 registerText("changes-requested approval pill", DANGER_TEXT, SURFACE);
 registerText("stale approval pill", BADGE_HIGH_TEXT, SURFACE);
 
-export const STATUS_CONNECTED_BG = THEME_COLORS["status-connected"];
+export const STATUS_CONNECTED_BG = FEATURE_COLORS["status-connected"];
 export const STATUS_CONNECTED_TEXT = THEME_COLORS["callout-success-body"];
 export const STATUS_CONNECTING_BG = THEME_COLORS["badge-warning"];
 export const STATUS_CONNECTING_TEXT = THEME_COLORS["warning-ink"];
@@ -260,7 +262,7 @@ export const connectionDotFailed = "bg-dot-danger";
 
 /** The Inbox's count on the navigation rail (`railNeedsYouBadgeBg` and `railNeedsYouBadgeText` of
  *  `shell-classes.ts`), which stays dark in both schemes as the rest of the rail does. */
-registerText("rail needs-you badge text", THEME_COLORS.rail, THEME_COLORS["rail-needs-you"]);
+registerText("rail needs-you badge text", THEME_COLORS.rail, FEATURE_COLORS["rail-needs-you"]);
 
 /** Ask cards use a left border for urgency, keeping the distinction visible without spending
  * space in the card's content flow. */

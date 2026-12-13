@@ -124,7 +124,6 @@ export const THEME_COLORS = {
   "callout-success": SHEET_COLORS.surface.pair,
   "callout-success-line": SHEET_COLORS.success.pair,
   "callout-success-body": SHEET_COLORS.success.pair,
-  "status-connected": SHEET_COLORS["surface-hover"].pair,
   "dot-success": SHEET_COLORS.success.pair,
   "on-accent": SHEET_COLORS["on-primary"].pair,
   "primary-hover": SHEET_COLORS.primary.pair,
@@ -141,7 +140,6 @@ export const THEME_COLORS = {
   "rail-accent-hover": pair(P.SHEET_ACCENT_DARK),
   "rail-danger": pair(P.SHEET_DANGER_DARK),
   "rail-badge": pair(P.SHEET_ACCENT_DARK),
-  "rail-needs-you": pair(P.SHEET_ATTENTION_DARK),
   "split-button-rule": pair(P.SHEET_TEXT_DARK),
 } as const satisfies Readonly<Record<string, ColorPair>>;
 

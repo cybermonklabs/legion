@@ -139,6 +139,21 @@ export const consumerFaults: readonly Fault[] = [
     },
   },
   {
+    name: "missing-palette-import",
+    check: "module-graphs",
+    diagnostic:
+      /module-graph: the source maps of .* hold no .*packages\/design\/src\/theme\/palette\.ts/,
+    plant(root, run) {
+      amend(root, source("families.tsx"), (text) =>
+        text.replace('import * as palette from "@legion/design/theme/palette";\n', "")
+      );
+      amend(root, source("families.tsx"), (text) =>
+        text.replace(/\n *<section aria-label="Shared palette"[\s\S]*?<\/section>/, "")
+      );
+      buildConsumer(root, run);
+    },
+  },
+  {
     name: "raw-consumer-colour",
     check: "raw-colours",
     diagnostic: /raw-colours:.*raw-fault.tsx:.*bg-white/s,

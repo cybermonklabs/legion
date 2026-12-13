@@ -168,7 +168,7 @@ export async function createTextCheck(app: DesignApp) {
       const colors = TOKEN_COLORS[name];
       if (colors === undefined) {
         throw new Error(
-          `"${token}" of the theme's class string "${value}" names no token of THEME_COLORS or PAGE_COLORS, so no contrast check can read its colour`
+          `"${token}" of the theme's class string "${value}" names no token of THEME_COLORS or of another *_COLORS table of the app's class modules, so no contrast check can read its colour`
         );
       }
       if (colour.chain === "" && alpha === undefined) {

@@ -94,7 +94,6 @@ const LEGACY_ROLES = {
   "callout-success": "surface",
   "callout-success-line": "success",
   "callout-success-body": "success",
-  "status-connected": "surface-hover",
   "dot-success": "success",
   "on-accent": "on-primary",
   "primary-hover": "primary",
@@ -114,7 +113,6 @@ const FIXED_ROLES = {
   "rail-accent-hover": "sheet-accent-dark",
   "rail-danger": "sheet-danger-dark",
   "rail-badge": "sheet-accent-dark",
-  "rail-needs-you": "sheet-attention-dark",
   "split-button-rule": "sheet-text-dark",
 } as const;
 
@@ -626,7 +624,7 @@ describe("the colour tokens of the web app's classes", () => {
   });
 
   test("every THEME_COLORS token matches styles.css light and dark declarations", () => {
-    expect(THEME_TOKENS).toHaveLength(84);
+    expect(THEME_TOKENS).toHaveLength(82);
     const problems: string[] = [];
     for (const row of THEME_TOKENS) {
       const [token, light, dark = light] = row;
@@ -708,7 +706,7 @@ describe("the colour tokens of the web app's classes", () => {
       for (const token of reading.tokens) tokens.add(token);
       if (reading.unresolved.length > 0) {
         problems.push(
-          `${path}: ${reading.unresolved.join(", ")} name no THEME_COLORS, PAGE_COLORS or THEME_TINTS token`
+          `${path}: ${reading.unresolved.join(", ")} name no THEME_COLORS or THEME_TINTS token`
         );
       }
       const base = BASE_COLOUR_ENTRIES[path]?.map((entry) =>

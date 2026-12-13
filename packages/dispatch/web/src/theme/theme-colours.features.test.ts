@@ -78,9 +78,11 @@ const THEME_TOKENS: readonly TokenRow[] = [
   ["success-strong", "emerald-600", "emerald-400"],
   ["diff-added", "emerald-100", "emerald-900"],
   ["diff-added-ink", "emerald-950", "emerald-100"],
+  ["status-connected", "emerald-100", "emerald-950"],
   ["chart-empty", "slate-300", "slate-600"],
   ["chart-target", "slate-500", "slate-300"],
   ["reference-line", "sky-300"],
+  ["rail-needs-you", "amber-500"],
   ["selection-bar", "neutral-900"],
   ["selection-bar-ink", "neutral-100"],
   ["selection-bar-key-ink", "neutral-300"],
@@ -99,8 +101,12 @@ const THEME_TOKENS: readonly TokenRow[] = [
 /** All shared roles remain in the build, including roles that no class names yet. */
 const STATIC_THEME_TOKENS: ReadonlySet<string> = new Set(Object.keys(classes.THEME_COLORS));
 
-/** Each exported `ColorPair` constant of `classes.ts` and the class-role token it renders: 5 read
- *  from `FEATURE_COLORS`, 15 read from the package's `THEME_COLORS`, and the 4 aliases
+/** This app's own class-role tokens no class string names, which `styles.css` declares in its own
+ *  `@theme static`: a `ColorPair` constant that only a contrast check of `classes.ts` reads. */
+const FEATURE_STATIC_THEME_TOKENS: ReadonlySet<string> = new Set(["status-connected"]);
+
+/** Each exported `ColorPair` constant of `classes.ts` and the class-role token it renders: 6 read
+ *  from `FEATURE_COLORS`, 14 read from the package's `THEME_COLORS`, and the 4 aliases
  *  `PROGRESS_TRACK`, `PROGRESS_FILL`, `STATUS_OFFLINE_BG` and `STATUS_OFFLINE_TEXT` of the
  *  package's own constants. */
 const COLOR_PAIR_TOKENS: Readonly<Record<string, string>> = {
@@ -815,7 +821,9 @@ const swatchTokenProblems = swatchTokenProblemsIn(TOKEN_DECLARATIONS, [
 
 /** The block `styles.css` declares the class-role token `token`'s light value in. */
 function themeBlockOf(token: string): LightBlock {
-  return STATIC_THEME_TOKENS.has(token) ? "@theme static" : "@theme";
+  return STATIC_THEME_TOKENS.has(token) || FEATURE_STATIC_THEME_TOKENS.has(token)
+    ? "@theme static"
+    : "@theme";
 }
 
 /** Read sheet aliases as well as Dispatch's direct Tailwind swatches in both schemes. */
@@ -905,8 +913,8 @@ describe("the colour tokens of the web app's classes", () => {
   });
 
   test("every THEME_COLORS token matches styles.css light and dark declarations", () => {
-    expect(THEME_TOKENS.filter(([, , dark]) => dark !== undefined)).toHaveLength(12);
-    expect(THEME_TOKENS).toHaveLength(26);
+    expect(THEME_TOKENS.filter(([, , dark]) => dark !== undefined)).toHaveLength(13);
+    expect(THEME_TOKENS).toHaveLength(28);
     const problems: string[] = [];
     for (const row of THEME_TOKENS) {
       const [token, light, dark = light] = row;

@@ -76,7 +76,6 @@
   --color-callout-success: var(--color-surface);
   --color-callout-success-line: var(--color-success);
   --color-callout-success-body: var(--color-success);
-  --color-status-connected: var(--color-surface-hover);
   --color-dot-success: var(--color-success);
   --color-on-accent: var(--color-on-primary);
   --color-primary-hover: var(--color-primary);
@@ -95,7 +94,6 @@
   --color-rail-accent-hover: #51a2ff; /* sheet-accent-dark */
   --color-rail-danger: #ff6467; /* sheet-danger-dark */
   --color-rail-badge: #51a2ff; /* sheet-accent-dark */
-  --color-rail-needs-you: #ffb86a; /* sheet-attention-dark */
   --color-split-button-rule: #f1f5f9; /* sheet-text-dark */
   --color-root-ink: var(--color-text);
   --color-root-canvas: var(--color-bg);

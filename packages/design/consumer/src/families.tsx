@@ -20,6 +20,7 @@ import { SelectionBar } from "@legion/design/components/SelectionBar";
 import { Tabs } from "@legion/design/components/Tabs";
 import { useTableLayout } from "@legion/design/components/table-layout";
 import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
+import * as palette from "@legion/design/theme/palette";
 import type {
   ColumnDef,
   ColumnFiltersState,
@@ -421,6 +422,16 @@ export function Showcase() {
             <Component />
           </section>
         ))}
+        <section aria-label="Shared palette" className="min-w-0 space-y-3">
+          <h2 className="text-lg font-semibold">palette</h2>
+          {/* The swatch names, read from the palette entry at run time and shown as text: the
+              page draws no colour of its own, only the controls' recipes. */}
+          <ul aria-label="Swatch names" className="flex flex-wrap gap-x-3 gap-y-1">
+            {Object.values(palette).map((swatch) => (
+              <li key={swatch.name}>{swatch.name}</li>
+            ))}
+          </ul>
+        </section>
       </main>
     </Providers>
   );

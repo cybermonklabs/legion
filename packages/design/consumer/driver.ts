@@ -34,6 +34,7 @@ import { consumerFaults, runFaults } from "./faults";
 const checkout = resolve(import.meta.dir, "../../..");
 const consumer = import.meta.dir;
 const dispatch = join(checkout, "packages/dispatch");
+const sharedPalette = join(checkout, "packages/design/src/theme/palette.ts");
 const productPath =
   /(?:^|\/)(?:packages\/(?:dispatch|envoy|contracts|proof-editor|cipher-client|envoy-client)|cipher)(?:\/|$)/;
 
@@ -63,7 +64,9 @@ function files(root: string): string[] {
   });
 }
 
-/** Source maps retain Vite's resolved physical dependency paths, including duplicate installs. */
+/** Source maps retain Vite's resolved physical dependency paths, including duplicate installs.
+ *  The independent build must hold the palette's module: the controls reach only the class
+ *  recipes, whose swatches the build drops, so only the consumer's own palette import keeps it. */
 export function moduleGraph(built: string, independent: boolean): void {
   const maps = files(built).filter((file) => file.endsWith(".js.map"));
   requireThat(maps.length > 0, `module-graph: ${built} has no JavaScript source maps`);
@@ -74,12 +77,14 @@ export function moduleGraph(built: string, independent: boolean): void {
     "react/jsx-runtime": new Set<string>(),
   };
   let sources = 0;
+  let holdsPalette = false;
   for (const map of maps) {
     const data: { sourceRoot?: string; sources: string[] } = JSON.parse(readFileSync(map, "utf8"));
     for (const source of data.sources) {
       // Dispatch rebases maps to the checkout before moving them to source-maps/.
       const file = resolve(independent ? dirname(map) : checkout, data.sourceRoot ?? "", source);
       sources++;
+      if (file === sharedPalette) holdsPalette = true;
       if (independent)
         requireThat(
           !productPath.test(file),
@@ -109,6 +114,13 @@ export function moduleGraph(built: string, independent: boolean): void {
       `single-react: ${name} resolves to ${resolved.size} roots in ${built}: ${[...resolved].join(", ")}`
     );
     console.log(`single-react: ${built} ${name}: ${[...resolved][0]}`);
+  }
+  if (independent) {
+    requireThat(
+      holdsPalette,
+      `module-graph: the source maps of ${built} hold no ${sharedPalette}, the module of @legion/design/theme/palette`
+    );
+    console.log(`module-graph: ${built} holds the shared palette ${sharedPalette}`);
   }
   console.log(
     `module-graph: ${maps.length} maps; ${sources} sources; ${groups.size} dependency roots in ${built}`
