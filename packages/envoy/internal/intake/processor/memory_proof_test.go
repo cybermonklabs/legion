@@ -3122,6 +3122,44 @@ func (c *memoryProofComponent) churn(ctx context.Context, rounds int, base strin
 	return read, nil
 }
 
+// memoryProofAdminElementBound is the longest JSON element json.Marshal writes for a held.Record
+// the held bucket accepts, as the admin listing marshals each record it lists. The bucket stores a
+// record's gob encoding, of at most stores.LargestMessage bytes, and gob writes each byte of each
+// string and of the body once beside its length, so a record holds at most that many string and
+// body bytes. A string byte writes at most six JSON bytes (\u003c for <, > and & under
+// json.Marshal's HTML escaping, \u00XX for another control byte, \ufffd for an invalid UTF-8
+// byte), and a body byte 4/3 base64 bytes. What a record writes whatever those bytes are, its
+// field names, quotes and zero values, is the zero record's JSON; each of its two integers and
+// two times can write more than its zero value does, up to the widest int64 and the widest
+// RFC 3339 time with nanoseconds and an offset.
+func memoryProofAdminElementBound(t testing.TB) uint64 {
+	t.Helper()
+	length := func(v any) uint64 {
+		data, err := json.Marshal(v)
+		require.NoError(t, err)
+		return uint64(len(data))
+	}
+	widestTime := time.Date(9999, 12, 31, 23, 59, 59, 999999999, time.FixedZone("", -(23*3600+59*60)))
+	numbers := 2 * (length(int64(-1<<63)) - length(0))
+	times := 2 * (length(widestTime) - length(time.Time{}))
+	return 6*stores.LargestMessage + length(held.Record{}) + numbers + times
+}
+
+// memoryProofAdminMarshalPeak is what one json.Marshal of an element of at most element bytes
+// holds at once (encoding/json's Marshal, bytes.Buffer's grow and growSlice, the runtime's
+// growslice). While a string or the body is appended, the encoder's buffer, below element bytes
+// whenever it must grow, can sit beside the escaped value's own slice where it outgrew the
+// buffer's spare capacity (append grows a slice above 256 bytes by a quarter plus 192 bytes, so
+// at most 5/4 of the element) and the buffer it then grows into (twice the old capacity at most,
+// so below twice the element): 17/4 of the element. Marshal then copies the bytes into its
+// returned slice beside the final buffer, below three elements, and keeps that buffer in its pool
+// for the next call. An allocation above 32 KiB is rounded up to an 8 KiB page, one page for each
+// of the two new slices.
+func memoryProofAdminMarshalPeak(element uint64) uint64 {
+	const page = 8 << 10
+	return (17*element+3)/4 + 2*page + 256
+}
+
 func memoryProofAccount(t *testing.T, fills []memoryProofReading, decode map[string]uint64, observed memoryProofReading) {
 	t.Helper()
 	inline, object := held.MinimumEncodedRecordBytes()
@@ -3177,21 +3215,22 @@ func memoryProofAccount(t *testing.T, fills []memoryProofReading, decode map[str
 	pendingDrainReplies := uint64(64 << 10)
 	terms = append(terms, accountingTerm{"pending CI drain outstanding JetStream replies", "conservative 64 KiB bound for fetch control frames, publish ack, AckSync, consumer info and pending-body delete replies", pendingDrainReplies})
 	// Admin streaming walks through VisitStoredKeys (one 100,000-subject page at a time), reads
-	// one record from the leader (at most stores.LargestMessage = 1 MiB encoded in KV), and
-	// json.Marshals one JSON array element. An inline 512 KiB Body base64-encodes to 699,052 B
-	// while remaining non-body string metadata in a LargestMessage record (up to encoded -
-	// delivery.InlineLimit) can expand up to 6x under HTML/control escaping (\u003c). Because
-	// json.Marshal grows its internal bytes.Buffer by doubling (up to 2x output capacity) and
-	// copies into a returned []byte before releasing the encoder, charge 3x the worst-case JSON
-	// element length (buffer growth + returned slice) plus a 64 KiB HTTP writer/framing reserve.
-	const adminBase64Body = ((delivery.InlineLimit + 2) / 3) * 4
-	adminMaxJSONMeta := uint64(0)
-	if encoded > delivery.InlineLimit {
-		adminMaxJSONMeta = (encoded - delivery.InlineLimit) * 6
+	// one record from the leader and json.Marshals it as one array element of at most
+	// adminElement bytes (memoryProofAdminElementBound).
+	adminElement := memoryProofAdminElementBound(t)
+	adminStream := held.StoredKeyPageMemoryBound(100000) + ((encoded*4 + 2) / 3) + encoded + materialized + memoryProofAdminMarshalPeak(adminElement) + (64 << 10)
+	terms = append(terms, accountingTerm{"admin streamed held listing transient", "one 100,000-subject VisitStoredKeys page, one leader reply, one decoded/materialized record, one json.Marshal of the longest accepted record's element (17/4 of it plus two pages) and a 64 KiB HTTP writer reserve", adminStream})
+	// Each fill's Baseline is read after the warm the held calibration takes its baseline after
+	// (WarmClient, then two Warm reads of the whole bucket): the client's JetStream metadata, its
+	// request and response maps at the one request a warm read keeps in flight, the gob and
+	// encoding/json type caches, the descriptors of WarmClient's goroutines and the metrics
+	// registry. A warm read keeps one record at a time, so none of these grows with the
+	// population. The calibration's retained bytes exclude that baseline, so it is charged here.
+	var baselineHeap uint64
+	for _, read := range fills {
+		baselineHeap = max(baselineHeap, uint64(max(read.Baseline, 0)))
 	}
-	adminMaxJSONElement := uint64(adminBase64Body) + adminMaxJSONMeta + (64 << 10)
-	adminStream := held.StoredKeyPageMemoryBound(100000) + ((encoded*4 + 2) / 3) + encoded + materialized + 3*adminMaxJSONElement
-	terms = append(terms, accountingTerm{"admin streamed held listing transient", "one 100,000-subject VisitStoredKeys page, one leader reply, one decoded/materialized record and 3x worst-case JSON array element (base64 body + 6x escaped non-body metadata + 64 KiB framing) for json.Marshal doubling buffer and returned slice lifetimes", adminStream})
+	terms = append(terms, accountingTerm{"process heap at the warmed baseline", "largest measured fill Baseline after WarmClient and two full Warm reads: client metadata, request maps, gob and JSON type caches, goroutine descriptors, metrics registry", baselineHeap})
 	var heap uint64
 	for _, term := range terms {
 		heap += term.Bytes
@@ -3485,6 +3524,40 @@ func TestAMemoryProofReportStorageDoesNotAllocateWhileFilling(t *testing.T) {
 			require.Zero(t, allocations, "numeric timing/counter payloads and preallocated report arrays must not grow while measured")
 			runtime.KeepAlive(read)
 			runtime.KeepAlive(reports)
+		})
+	}
+}
+
+// The admin element bound covers the longest records the held bucket accepts: an inline and a
+// bodyless record whose sender's id, all '<', fills the stored value up to stores.LargestMessage.
+func TestAMemoryProofAdminElementBoundCoversTheLargestAcceptedRecords(t *testing.T) {
+	t.Parallel()
+	bound := memoryProofAdminElementBound(t)
+	for _, shape := range []struct {
+		name string
+		body []byte
+	}{
+		{"short inline", []byte(`{}`)},
+		{"bodyless", bytes.Repeat([]byte("x"), delivery.InlineLimit+1)},
+	} {
+		t.Run(shape.name, func(t *testing.T) {
+			t.Parallel()
+			one := len(memoryProofEncode(t, memoryProofRecord(delivery.GitHub, "<", "push", shape.body, memoryProofReceived)))
+			sender := strings.Repeat("<", stores.LargestMessage-one+1)
+			var r held.Record
+			var encoded int
+			for {
+				r = memoryProofRecord(delivery.GitHub, sender, "push", shape.body, memoryProofReceived)
+				encoded = len(memoryProofEncode(t, r))
+				if encoded <= stores.LargestMessage {
+					break
+				}
+				sender = sender[encoded-stores.LargestMessage:]
+			}
+			require.Greater(t, encoded, stores.LargestMessage-8, "the sender's id does not fill the stored value")
+			data, err := json.Marshal(r)
+			require.NoError(t, err)
+			require.LessOrEqual(t, uint64(len(data)), bound, "the record's JSON element is longer than the admin element bound")
 		})
 	}
 }
