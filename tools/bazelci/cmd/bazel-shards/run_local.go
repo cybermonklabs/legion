@@ -21,19 +21,18 @@ type localInvocation struct {
 
 // localInvocations extends the existing inventory projection, not the planner's authority.
 // Only an admitted entry with runnable labels asks for its workflow/setup/environment facts.
-func localInvocations(ctx context.Context, root string, p *shardPlan, e entry, runnerTemp, runtimeInputs string) ([]localInvocation, error) {
+func localInvocations(ctx context.Context, root string, p *shardPlan, e entry, runnerTemp string) ([]localInvocation, error) {
 	environment := map[string]string{}
 	for _, assignment := range commandEnvironment(p) {
 		name, value, _ := strings.Cut(assignment, "=")
 		environment[name] = value
 	}
 	request, err := json.Marshal(struct {
-		Plan          *shardPlan        `json:"plan"`
-		Entry         entry             `json:"entry"`
-		Environment   map[string]string `json:"environment"`
-		RunnerTemp    string            `json:"runner_temp"`
-		RuntimeInputs string            `json:"runtime_inputs"`
-	}{p, e, environment, runnerTemp, runtimeInputs})
+		Plan        *shardPlan        `json:"plan"`
+		Entry       entry             `json:"entry"`
+		Environment map[string]string `json:"environment"`
+		RunnerTemp  string            `json:"runner_temp"`
+	}{p, e, environment, runnerTemp})
 	if err != nil {
 		return nil, err
 	}

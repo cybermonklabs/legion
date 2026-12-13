@@ -810,13 +810,6 @@ class BrowserProducerAdmission(unittest.TestCase):
                 root = Path(temporary)
                 empty_path = root / "no-product-tools"
                 empty_path.mkdir()
-                runtime = root / "runtime-inputs"
-                runtime.write_text("""#!/bin/sh
-[ "$#" -eq 1 ] && [ "$1" = runner ] || exit 2
-printf '%s\\n' "$1" >> "$RUNTIME_CALLS"
-printf '%s\\n' LEGION_RUNNER_TOOLS=fixture-runner LEGION_SERVICE_IMAGES=fixture-empty-images LEGION_SERVICE_SETTINGS=fixture-empty-settings
-""")
-                runtime.chmod(0o755)
                 document, job, context = self.configured_executor(lane, name)
                 configuration = self.catalog[name]
                 caller, unit = configuration["pattern_sets"][0]["from"].split("/", 1)
@@ -829,8 +822,8 @@ printf '%s\\n' LEGION_RUNNER_TOOLS=fixture-runner LEGION_SERVICE_IMAGES=fixture-
                                 for owner, units in selected.items()})
                 plan = {"head": NEW_SHA, "ci_base_sha": OLD_SHA, "registry_mode": "head",
                         "outputs": outputs, "entries": [entry]}
-                environment = {"PATH": str(empty_path), "RUNTIME_CALLS": str(root / "runtime.calls")}
-                projection = InvocationProjection(REPO, plan, environment, str(root / "runner-temp"), str(runtime))
+                environment = {"PATH": str(empty_path)}
+                projection = InvocationProjection(REPO, plan, environment, str(root / "runner-temp"))
                 calls = projection.invocations(entry)
                 self.assertTrue(calls)
                 for call in calls:
@@ -839,11 +832,10 @@ printf '%s\\n' LEGION_RUNNER_TOOLS=fixture-runner LEGION_SERVICE_IMAGES=fixture-
                     self.assertFalse(call["cache_restore_paths"])
                     self.assertTrue(all(name not in call["env"] for name in
                                         ("LEGION_RUNNER_TOOLS", "LEGION_SERVICE_IMAGES", "LEGION_SERVICE_SETTINGS")))
-                self.assertFalse((root / "runtime.calls").exists())
                 broken = copy.deepcopy(document)
                 units = "fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]"
                 broken["jobs"][job]["if"] = f"inputs.ci-ok-changes == '' || {units}['embedder'] != null"
-                refused = InvocationProjection(REPO, plan, environment, str(root / "runner-temp"), str(runtime))
+                refused = InvocationProjection(REPO, plan, environment, str(root / "runner-temp"))
                 refused.documents[entry["workflow"]] = broken
                 errors = refused.invocations(entry)
                 self.assertTrue(errors)

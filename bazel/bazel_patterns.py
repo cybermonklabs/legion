@@ -603,8 +603,7 @@ if __name__ == "__main__":
             print(workflow_runtime_id(".", sys.argv[2]))
         elif sys.argv[1:] == ["invocation"]:
             request = json.load(sys.stdin)
-            projection = InvocationProjection(".", request["plan"], request["environment"],
-                                              request["runner_temp"], request.get("runtime_inputs", ""))
+            projection = InvocationProjection(".", request["plan"], request["environment"], request["runner_temp"])
             print(json.dumps(projection.invocations(request["entry"])))
         elif len(sys.argv) == 3 and sys.argv[1] == "checks":
             with open(sys.argv[2]) as handle:

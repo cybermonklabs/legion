@@ -33,7 +33,7 @@ func impactedTargets(root, bazel, scratch, base, head string, log io.Writer) (ma
 		return nil, fmt.Errorf("creating comparison worktree: %w", err)
 	}
 	defer func() {
-		// This run owns the base worktree and its otherwise orphaned per-path output base.
+		// The caller may route both checkouts through one owned output base.
 		clean := exec.Command(bazel, "clean", "--expunge")
 		clean.Dir = worktree
 		clean.Stdout, clean.Stderr = log, log

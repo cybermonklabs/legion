@@ -47,6 +47,7 @@ root = Path.cwd()
 mode = (root / 'case').read_text().strip()
 base = Path(flag('--output_base'))
 base.mkdir(parents=True, exist_ok=True)
+outputs = base/'execroot/fixture/bazel-out/k8-fastbuild/testlogs/checks/quality/test.outputs'
 assert startup.count('--batch') == 1 and sum(word.startswith('--output_base=') for word in startup) == 1
 assert '--nosystem_rc' in startup and '--nohome_rc' in startup
 assert all('/bounded' not in part for part in os.environ['PATH'].split(os.pathsep))
@@ -59,21 +60,36 @@ record = dict(command=command, argv=args, cwd=str(root), query=query, requested=
               head=subprocess.check_output(['git','rev-parse','HEAD'], text=True).strip(),
               source=(root/'source.txt').read_text().strip(), env={key:os.environ.get(key) for key in watched})
 record['rc'] = Path(flag('--bazelrc')).read_text() if flag('--bazelrc') else None
+record['read_only_outputs'] = outputs.is_dir() and outputs.stat().st_mode & 0o222 == 0
+if mode.startswith('runtime-cache'):
+    disk = Path(next(word.split('=',1)[1] for line in record['rc'].splitlines() for word in shlex.split(line)
+                     if word.startswith('--disk_cache=')))
+    disk_entry = disk/'cas/aa/synthetic-blob'
+    record['read_only_disk_entry'] = disk_entry.is_file() and disk_entry.stat().st_mode & 0o222 == 0
+    record['read_only_disk_directory'] = disk_entry.parent.is_dir() and disk_entry.parent.stat().st_mode & 0o222 == 0
 record['git_context'] = {name:os.environ.get(name) for name in ('GIT_DIR','GIT_WORK_TREE','GIT_INDEX_FILE',
     'GIT_OBJECT_DIRECTORY','GIT_ALTERNATE_OBJECT_DIRECTORIES','GIT_COMMON_DIR','GIT_PREFIX','GIT_CONFIG_PARAMETERS')}
 record['git_runtime'] = {name:os.environ.get(name) for name in ('GIT_CONFIG_COUNT','GIT_CONFIG_KEY_0','GIT_CONFIG_VALUE_0','GIT_TERMINAL_PROMPT')}
 cached_results = {}
 if command == 'test':
     if mode.startswith('runtime-cache'):
-        disk = next(word.split('=',1)[1] for line in record['rc'].splitlines() for word in shlex.split(line)
-                    if word.startswith('--disk_cache='))
-        for name, directory in (('disk-cache',Path(disk)),('output-base',base)):
+        for name, directory in (('disk-cache',disk),('output-base',base)):
             state = directory/'synthetic-result'
             cached_results[name] = state.read_text().strip() if state.exists() else None
             if not state.exists():
                 directory.mkdir(parents=True, exist_ok=True)
                 state.write_text('PASSED\n')
         record['cached_results'] = cached_results
+        if not disk_entry.exists():
+            disk_entry.parent.mkdir(parents=True, exist_ok=True)
+            disk_entry.write_text('native fixture cache entry\n')
+            disk_entry.chmod(0o444)
+            disk_entry.parent.chmod(0o555)
+        if not outputs.exists():
+            outputs.mkdir(parents=True)
+            (outputs/'sentinel').write_text('native fixture output\n')
+            (outputs/'sentinel').chmod(0o444)
+            outputs.chmod(0o555)
     if os.environ.get('PREPUSH_STANDIN_LOG'):
         log = Path(os.environ['PREPUSH_STANDIN_LOG'])
         (log/'sentinel').touch()
@@ -105,6 +121,10 @@ if command == 'test':
 with open(os.environ['PROBE_LOG'],'a') as out:
     out.write(json.dumps(record)+'\n')
 if command == 'clean':
+    if os.environ.get('PROBE_EXPUNGE_FAIL') == str(base) and record['head'] == os.environ.get('HEAD'):
+        sys.exit(9)
+    for directory, _, _ in os.walk(base):
+        Path(directory).chmod(0o755)
     shutil.rmtree(base)
     sys.exit(0)
 if command == 'query':
@@ -427,7 +447,9 @@ class ConsumerBoundary(unittest.TestCase):
         self.git('commit','-qm','projected runtime context')
         self.head=self.git('rev-parse','HEAD')
 
-    def reset_failure(self):
+    def reset_failure(self,store='output-base'):
+        if store=='output-base':
+            return dict(PROBE_EXPUNGE_FAIL=str(self.current/'cache/output-base'))
         root=self.current
         write(root,'fail-reset/sitecustomize.py',
               "import os,shutil\noriginal=shutil.rmtree\n"
@@ -436,7 +458,7 @@ class ConsumerBoundary(unittest.TestCase):
               "  raise OSError('fixture reset refused')\n"
               " return original(path,*args,**kwargs)\n"
               "shutil.rmtree=refuse\n")
-        return dict(PYTHONPATH=str(root/'fail-reset'),PROBE_RESET_FAIL=str(root/'cache/output-base'))
+        return dict(PYTHONPATH=str(root/'fail-reset'),PROBE_RESET_FAIL=str(root/'cache'/store))
 
     def test_isolation_and_exact_invocations(self):
         root = self.repo('pass')
@@ -460,7 +482,7 @@ class ConsumerBoundary(unittest.TestCase):
                             ('LEGION_RUNNER_TOOLS','LEGION_SERVICE_IMAGES','LEGION_SERVICE_SETTINGS')))
         self.assertTrue(all(row['head']==self.head and row['source']=='committed-head' and row['cwd']!=str(root)
                             for row in self.rows if row['command']!='clean'))
-        self.assertTrue(all(row['head']==self.base for row in self.rows if row['command']=='clean'))
+        self.assertEqual([row['head'] for row in self.rows if row['command']=='clean'],[self.base,self.head])
         self.assertTrue(all(all(value is None for value in row['git_context'].values()) for row in self.rows))
         self.assertTrue(all(row['git_runtime']==dict(GIT_CONFIG_COUNT='1',GIT_CONFIG_KEY_0='fixture.kept',
                             GIT_CONFIG_VALUE_0='kept',GIT_TERMINAL_PROMPT='0') for row in self.rows))
@@ -489,7 +511,6 @@ class ConsumerBoundary(unittest.TestCase):
         self.assertEqual((plan['head'],plan['ci_base_sha'],plan['event'],plan['registry_mode']),(self.head,self.base,'','head'))
         self.assertTrue(all((root/'evidence/groups'/str(number)/name).stat().st_size
                             for number in (1,2) for name in ('targets.txt','bep.json','profile.json.gz','execution-log.binpb.zst','verdict.json','argv')))
-        self.assertTrue(any(row['command']=='clean' for row in self.rows),'real planner never expunged its owned base worktree')
         self.assertEqual(len(self.git('worktree','list','--porcelain').split('worktree '))-1,1)
         self.assertFalse(list((root/'scratch-parent').iterdir()))
 
@@ -505,15 +526,42 @@ class ConsumerBoundary(unittest.TestCase):
                 self.env.update(initial)
                 for name in ('disk-cache','output-base'):
                     write(root,'cache/'+name+'/synthetic-result','FAILED\n')
+                disk_entry=root/'cache/disk-cache/cas/aa/synthetic-blob'
+                disk_entry.parent.mkdir(parents=True)
+                disk_entry.write_text('stale cache entry\n')
+                disk_entry.chmod(0o444)
+                disk_entry.parent.chmod(0o555)
+                outside=root/'caller-cache'
+                outside.mkdir()
+                (outside/'sentinel').write_text('unowned cache stays read-only\n')
+                (outside/'sentinel').chmod(0o444)
+                outside.chmod(0o555)
+                outside_state={path:(path.stat().st_dev,path.stat().st_ino,path.stat().st_mode)
+                               for path in (outside,outside/'sentinel')}
+                (root/'cache/disk-cache/unowned').symlink_to(outside,target_is_directory=True)
+                (root/'cache/disk-cache/unowned-file').symlink_to(outside/'sentinel')
+                outputs=root/'cache/output-base/execroot/fixture/bazel-out/k8-fastbuild/testlogs/checks/quality/test.outputs'
+                outputs.mkdir(parents=True)
+                (outputs/'sentinel').write_text('stale output\n')
+                (outputs/'sentinel').chmod(0o444)
+                outputs.chmod(0o555)
                 # No-base planning cannot expunge the output-base sentinel before the guard.
                 self.assertEqual(self.run_consumer(''),3,self.out)
                 self.assertEqual([row['requested'] for row in self.tests],[['//checks:quality'],['//later:quality']])
                 self.assertTrue(all(row['cached_results']=={'disk-cache':None,'output-base':None} for row in self.tests))
+                self.assertTrue(all(not row['read_only_outputs'] and not row['read_only_disk_entry']
+                                    and not row['read_only_disk_directory'] for row in self.tests))
                 self.assertEqual([{name:probe[name] for name in ('PATH','GIT_TEMPLATE_DIR')} for probe in self.probes],
                                  [{name:row['env'][name] for name in ('PATH','GIT_TEMPLATE_DIR')} for row in self.tests])
                 self.assertTrue(all(probe['locked'] for probe in self.probes))
                 self.assertTrue(all(row['env']['PATH']!=self.env['PATH'] for row in self.tests))
-                self.assertFalse(any(row['command']=='clean' for row in self.rows))
+                resets=[row for row in self.rows if row['command']=='clean']
+                self.assertEqual([row['head'] for row in resets],[self.head,self.head])
+                self.assertTrue(all(row['read_only_outputs'] and row['read_only_disk_entry']
+                                    and row['read_only_disk_directory'] for row in resets))
+                self.assertEqual((outside/'sentinel').read_text(),'unowned cache stays read-only\n')
+                self.assertEqual({path:(path.stat().st_dev,path.stat().st_ino,path.stat().st_mode)
+                                  for path in outside_state},outside_state)
                 self.assertEqual(len({word for row in self.rows for word in row['argv'] if word.startswith('--output_base=')}),1)
 
     def test_unchanged_runtime_identity_adds_no_result_store_reset(self):
@@ -540,10 +588,11 @@ class ConsumerBoundary(unittest.TestCase):
                 self.assertEqual(self.tests[0]['cached_results'],dict.fromkeys(stores,cached))
                 self.assertEqual(self.tests[1]['cached_results'],dict.fromkeys(stores,cached or 'PASSED'))
                 self.assertTrue(all(probe['locked'] for probe in self.probes))
-                self.assertFalse(any(row['command']=='clean' for row in self.rows))
+                self.assertEqual([row['head'] for row in self.rows if row['command']=='clean'],
+                                 [self.head] if cached is None else [])
                 rows.extend(self.rows)
         self.assertEqual(self.run_consumer(),1,self.out)
-        self.assertTrue(any(row['command']=='clean' for row in self.rows))
+        self.assertEqual([row['head'] for row in self.rows if row['command']=='clean'],[self.base])
         self.assertEqual(self.tests[0]['cached_results'],{'disk-cache':'FAILED','output-base':None})
         self.assertEqual(self.tests[1]['cached_results'],{'disk-cache':'FAILED','output-base':'PASSED'})
         rows.extend(self.rows)
@@ -579,6 +628,7 @@ class ConsumerBoundary(unittest.TestCase):
                 context.write_text(json.dumps(invalid))
                 self.assertEqual(self.run_consumer(''),3,self.out)
                 self.assertFalse(self.tests)
+                self.assertFalse((root/'cache/runner-inputs').exists())
                 context.write_text(json.dumps(response))
                 self.assertEqual(self.run_consumer(''),3,self.out)
                 self.assertEqual([row['requested'] for row in self.tests],[['//checks:quality'],['//later:quality']])
@@ -586,25 +636,31 @@ class ConsumerBoundary(unittest.TestCase):
                 self.assertEqual(self.tests[1]['cached_results'],dict.fromkeys(stores,'PASSED'))
 
     def test_runtime_reset_failure_cannot_start_native_work(self):
-        root=self.repo('runtime-cache-reset-failure')
-        context=root/'host-context.json'
-        response=json.loads((root/'runtime-context.json').read_text())
-        context.write_text(json.dumps(response))
-        self.env['PROBE_RUNTIME_CONTEXT']=str(context)
-        self.assertEqual(self.run_consumer(''),3,self.out)
-        stores=('disk-cache','output-base')
-        for name in stores:
-            write(root,'cache/'+name+'/synthetic-result','FAILED\n')
-        response['LEGION_RUNNER_TOOLS']='changed-runner'
-        context.write_text(json.dumps(response))
-        self.assertEqual(self.run_consumer('',**self.reset_failure()),3,self.out)
-        self.assertFalse(self.tests)
-        self.assertEqual(self.run_consumer(''),3,self.out)
-        self.assertEqual(self.tests[0]['cached_results'],dict.fromkeys(stores,None))
-        self.assertEqual(self.tests[1]['cached_results'],dict.fromkeys(stores,'PASSED'))
+        for store in ('output-base','disk-cache'):
+            with self.subTest(store=store):
+                root=self.repo('runtime-cache-reset-failure-'+store)
+                context=root/'host-context.json'
+                response=json.loads((root/'runtime-context.json').read_text())
+                context.write_text(json.dumps(response))
+                self.env['PROBE_RUNTIME_CONTEXT']=str(context)
+                self.assertEqual(self.run_consumer(''),3,self.out)
+                stores=('disk-cache','output-base')
+                for name in stores:
+                    write(root,'cache/'+name+'/synthetic-result','FAILED\n')
+                response['LEGION_RUNNER_TOOLS']='changed-runner'
+                context.write_text(json.dumps(response))
+                self.assertEqual(self.run_consumer(**self.reset_failure(store)),3,self.out)
+                self.assertFalse(self.tests)
+                self.assertFalse((root/'cache/runner-inputs').exists())
+                self.assertIn('prepush: group 1: INCOMPLETE',self.out)
+                self.assertNotIn('prepush: group 1: PASS',self.out)
+                self.assertNotIn('prepush: PASS',self.out)
+                self.assertEqual(self.run_consumer(''),3,self.out)
+                self.assertEqual(self.tests[0]['cached_results'],dict.fromkeys(stores,None))
+                self.assertEqual(self.tests[1]['cached_results'],dict.fromkeys(stores,'PASSED'))
 
     def test_runtime_guard_failure_preserves_earlier_native_failure(self):
-        for failure in ('probe','reset'):
+        for failure in ('probe','output-base','disk-cache'):
             with self.subTest(failure=failure):
                 root=self.repo('runtime-cache-prior-fail-'+failure)
                 first=self.runtime_context('first','runner-a')
@@ -616,7 +672,7 @@ class ConsumerBoundary(unittest.TestCase):
                 if failure=='probe':
                     (Path(later['GIT_TEMPLATE_DIR'])/'runtime-context.json').write_text('null')
                 self.project_runtime(first,later)
-                extra=self.reset_failure() if failure=='reset' else {}
+                extra={} if failure=='probe' else self.reset_failure(failure)
                 self.assertEqual(self.run_consumer('',**extra),1,self.out)
                 self.assertEqual([row['requested'] for row in self.tests],[['//checks:quality']])
                 records=[json.loads(line) for line in (root/'failures').read_text().splitlines()]
@@ -651,6 +707,30 @@ class ConsumerBoundary(unittest.TestCase):
         root=self.repo('cache-file')
         write(root,'cache','not a directory')
         self.assertEqual(self.run_consumer(),3,self.out); self.assertFalse(self.rows)
+        for name in ('cache','cache/disk-cache','cache/output-base'):
+            with self.subTest(symlink=name):
+                root=self.repo('symlink-'+name.replace('/','-'))
+                outside=root/'unowned'
+                outside.mkdir()
+                (outside/'sentinel').write_text('unowned tree stays unchanged\n')
+                (outside/'sentinel').chmod(0o444)
+                outside.chmod(0o555)
+                before={path:(path.stat().st_dev,path.stat().st_ino,path.stat().st_mode)
+                        for path in (outside,outside/'sentinel')}
+                target=root/name
+                if name!='cache':
+                    write(root,'cache/runner-inputs','previous-binding\n')
+                target.parent.mkdir(parents=True,exist_ok=True)
+                target.symlink_to(outside,target_is_directory=True)
+                self.assertEqual(self.run_consumer(),3,self.out)
+                self.assertFalse(self.rows)
+                self.assertFalse(self.probes)
+                self.assertEqual(list(outside.iterdir()),[outside/'sentinel'])
+                if name!='cache':
+                    self.assertFalse((root/'cache/runner-inputs').exists())
+                self.assertEqual((outside/'sentinel').read_text(),'unowned tree stays unchanged\n')
+                self.assertEqual({path:(path.stat().st_dev,path.stat().st_ino,path.stat().st_mode)
+                                  for path in before},before)
 
     def test_native_failure_and_failure_over_incomplete(self):
         for mode in ('failed-check','fail-then-incomplete','docker-fail'):
@@ -697,6 +777,9 @@ class ConsumerBoundary(unittest.TestCase):
                     self.assertIn('CI/builds work: //checks:quality',self.out)
                     self.assertNotIn('INCOMPLETE',self.out)
                     self.assertFalse(self.probes)
+                    self.assertFalse(any(row['command']=='build' and target in row['argv']
+                                         for row in self.rows for target in
+                                         ('//tools/bazelci/cmd/bazel-cache','//tools/bazelci/cmd/runtime-inputs')))
                 if mode=='quality-output': self.assertIn('steps.other.outputs.filter',self.out)
                 if mode=='docker': self.assertIn('needs Docker',self.out)
                 if mode=='plain-step':
@@ -809,7 +892,7 @@ class ConsumerBoundary(unittest.TestCase):
         plan=dict(head=self.head,ci_base_sha=self.base,registry_mode='head',entries=[entry],
             outputs=dict(text_checks='false',slow='false',bazel_units='{"lint":{"lint":[1]}}',planner_failed='false'))
         env=dict(self.env,PATH=str(bin)+os.pathsep+self.env['PATH'],BAZEL=str(root/'bounded/bazel'),RUNTIME_CALLS=str(root/'runtime-calls'))
-        calls=InvocationProjection(root,plan,env,str(root/'runner-temp'),str(runtime)).invocations(entry)
+        calls=InvocationProjection(root,plan,env,str(root/'runner-temp')).invocations(entry)
         self.assertEqual(len(calls),1,calls); self.assertNotIn('error',calls[0])
         started=calls[0]['env']
         self.assertEqual([started[name] for name in ('GOCACHE','GOMODCACHE','GOROOT')],['/export/cache','/export/mod','/export/root'])
@@ -819,7 +902,6 @@ class ConsumerBoundary(unittest.TestCase):
         self.assertEqual(started['CI_BASE_SHA'],self.base)
         for name in ('LEGION_RUNNER_TOOLS','LEGION_SERVICE_IMAGES','LEGION_SERVICE_SETTINGS'):
             self.assertNotIn(name,started)
-        self.assertFalse((root/'runtime-calls').exists())
         native_hash=subprocess.check_output(['bash','-c','sha256sum -- "$1" .github/ci-images.yaml .github/ci-tools.yaml | sha256sum','_',workflow],cwd=root,text=True).split()[0]
         self.assertEqual(started['LEGION_TEST_RUNTIME_ID'],native_hash)
         for values in ({'cache-bucket':'fixture-bucket','cache-region':'fixture-region','cache-role':'fixture-role'},
@@ -829,10 +911,9 @@ class ConsumerBoundary(unittest.TestCase):
             with self.subTest(cache_inputs=values):
                 setup['with']={'export-go-env':'true',**values}
                 (root/workflow).write_text(yaml.safe_dump(document,sort_keys=False))
-                projected=InvocationProjection(root,plan,env,str(root/'runner-temp'),str(runtime)).invocations(entry)
+                projected=InvocationProjection(root,plan,env,str(root/'runner-temp')).invocations(entry)
                 self.assertEqual(len(projected),1,projected)
                 self.assertNotIn('error',projected[0],projected)
-                self.assertFalse((root/'runtime-calls').exists())
                 self.assertEqual(projected[0]['env']['GOCACHE'],'/export/cache')
                 self.assertTrue(all(name not in projected[0]['env'] for name in
                                     ('LEGION_RUNNER_TOOLS','LEGION_SERVICE_IMAGES','LEGION_SERVICE_SETTINGS')))
@@ -841,10 +922,9 @@ class ConsumerBoundary(unittest.TestCase):
         check=document['jobs']['lint']['steps'][-1]
         check['env']['NEEDED_CACHE']='${{ steps.bazel-setup.outputs.remote-cache }}'
         (root/workflow).write_text(yaml.safe_dump(document,sort_keys=False))
-        required=InvocationProjection(root,plan,env,str(root/'runner-temp'),str(runtime)).invocations(entry)
+        required=InvocationProjection(root,plan,env,str(root/'runner-temp')).invocations(entry)
         self.assertEqual(len(required),1,required)
         self.assertIn('error',required[0],required)
-        self.assertFalse((root/'runtime-calls').exists())
         del check['env']['NEEDED_CACHE']
         (root/workflow).write_text(yaml.safe_dump(document,sort_keys=False))
         observed=InvocationProjection(root,plan,env,str(root/'runner-temp'),str(runtime))
@@ -863,7 +943,7 @@ class ConsumerBoundary(unittest.TestCase):
         self.assertEqual(exported['LEGION_RUNNER_TOOLS'],'known-runner')
         self.assertEqual((root/'runtime-calls').read_text().splitlines(),['runner'])
         go.write_text('#!/bin/sh\nexit 1\n')
-        calls=InvocationProjection(root,plan,env,str(root/'runner-temp'),str(runtime)).invocations(entry)
+        calls=InvocationProjection(root,plan,env,str(root/'runner-temp')).invocations(entry)
         self.assertIn('no host go answers here',calls[0]['error'])
         self.assertEqual((root/'runtime-calls').read_text().splitlines(),['runner'])
 
