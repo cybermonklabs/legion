@@ -14,9 +14,10 @@
 // (dispatch-blocks-glue.ts DOCS_NAMES), and declares each function this form and
 // dispatch-blocks-docs.go call, as they call it. The shared upload path follows ReplaceText
 // (docs/mutation.go): renderTree (docs/tree.go), parseWrittenReplacing (docs/tree.go),
-// refuseChangedAsks (docs/ask_blocks.go) with the written-ask glue's check and newAskMarkdown,
-// the layout glue's render (renderTreeWithLayout or renderTree, docs/tree.go), then refuseGrowth
-// (docs/growth.go) if the rendering changed. The refusal uses wrapUnlessTooLarge (docs/tree.go).
+// refuseChangedAsks (docs/ask_blocks.go) with the written-ask glue's check, as the ask-comparison
+// glue's form calls it, the layout glue's render (renderTreeWithLayout or renderTree,
+// docs/tree.go), then refuseGrowth (docs/growth.go) if the rendering changed. The refusal uses
+// wrapUnlessTooLarge (docs/tree.go).
 // The ask rules this form runs of a seed and of a replacement are the written-ask glue's
 // (skillScenariosSeedAsks, skillScenariosAskRefusalInstead), and a replacement's render the layout
 // glue's (skillScenariosReplaceRender), since a commit's docs package declares each in more than

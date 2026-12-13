@@ -29,7 +29,7 @@
 // SkillScenariosCapturedAsks calls, skillScenariosServedAskTree, which SkillScenariosServedBlocks
 // calls, and SkillScenariosSeparateAsks, whether the text routes answer that asks member.
 //
-// Four steps a commit's docs package declares in more than one way are each a glue of its own,
+// Five steps a commit's docs package declares in more than one way are each a glue of its own,
 // whose form dispatch-blocks.ts adds beside this file as the checkout's declarations choose
 // (dispatch-blocks-glue.ts). The written-ask glue holds the ask rules of a written text:
 // dispatch-blocks-docs-with-written-ask-reads.go (readWrittenAskBlockStrictly,
@@ -54,7 +54,11 @@
 // alone), or dispatch-blocks-docs-with-node-coverage.go (the older three-argument node-tree
 // call); each defines skillScenariosCoverage and skillScenariosUnguarded, which skillScenariosEdit
 // calls. Selecting the node-tree coverage call does not adapt the rest of this file to commits
-// without batchTree: Go's compiler still judges those other calls.
+// without batchTree: Go's compiler still judges those other calls. The ask-comparison glue holds
+// how ReplaceText finds which ask blocks an upload changed: dispatch-blocks-docs-with-ask-comparisons.go
+// (refuseChangedAsks with uploadAskComparisons) or dispatch-blocks-docs-with-ask-fingerprint.go
+// (refuseChangedAsks with newAskMarkdown's fingerprint); each defines skillScenariosRefuseChangedAsks,
+// which skillScenariosReplace calls.
 //
 // A node's block id is read and written through the block-id glue's form in the pmdoc package,
 // pmdoc.SkillScenariosBlockID, as the checkout's pmdoc package declares its attributes
@@ -143,7 +147,8 @@ func SkillScenariosBlocks(tree *pmdoc.Node) (string, []model.ArtifactBlock, erro
 // stores, or its refusal: ReplaceText's steps of the text (its parse over live, which carries the
 // id of each block live holds that the markdown leaves unchanged and refuses a block id named on
 // two blocks that live does not already name twice; its asks' content rule, as the written-ask
-// glue's form holds it, skillScenariosReplaceAskCheck; its render, the layout glue's form's
+// glue's form holds it, skillScenariosReplaceAskCheck, over the asks the ask-comparison glue's
+// form finds changed, skillScenariosRefuseChangedAsks; its render, the layout glue's form's
 // skillScenariosReplaceRender), and then, where the rendering changed, applyLiveOperation's checks
 // of the text the write leaves (refuseWrittenText). Its refusal is answered as ReplaceText answers
 // it (skillScenariosReplaceRefusal, the docs glue's form's).
@@ -164,7 +169,7 @@ func skillScenariosReplace(live *pmdoc.Node, markdown string) (*pmdoc.Node, stri
 	if err != nil {
 		return nil, "", err
 	}
-	if err := refuseChangedAsks(live, target, skillScenariosReplaceAskCheck, newAskMarkdown()); err != nil {
+	if err := skillScenariosRefuseChangedAsks(live, target, skillScenariosReplaceAskCheck); err != nil {
 		return nil, "", &ErrInvalidAskBlock{Reason: err}
 	}
 	canonical, err := skillScenariosReplaceRender(target)

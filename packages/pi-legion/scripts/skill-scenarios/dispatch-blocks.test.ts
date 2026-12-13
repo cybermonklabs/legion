@@ -29,6 +29,8 @@ import {
 } from "./dispatch-blocks";
 import { BUILD_ENVIRONMENT } from "./dispatch-blocks-environment";
 import {
+  ASK_COMPARISON_GLUE,
+  askComparisonGlue,
   BLANK_UPLOAD_GLUE,
   BLOCK_ID_GLUE,
   blankUploadGlue,
@@ -2164,4 +2166,91 @@ test("node-tree coverage is selected only for its exact declaration without an u
     )
   );
   expect(() => coverageGlue(module, commit)).toThrow(/no one form of its coverage glue matches/);
+});
+
+/** The docs package's refuseChangedAsks as each kind of commit declares it, answering the check's
+ *  refusal of the upload's tree with what it was handed to compare asks by. */
+const ASK_COMPARISON_DECLARATIONS = {
+  comparisons: [
+    "type askComparisons struct{ name string }",
+    "",
+    'var uploadAskComparisons = askComparisons{name: "uploadAskComparisons"}',
+    "",
+    "func refuseChangedAsks(before, after *pmdoc.Node, check func(*pmdoc.Node) error, compare askComparisons) error {",
+    '\treturn fmt.Errorf("%w by %s", check(after), compare.name)',
+    "}",
+  ],
+  fingerprint: [
+    'func newAskMarkdown() func(ask *pmdoc.Node) (string, error) { return func(ask *pmdoc.Node) (string, error) { return "newAskMarkdown " + ask.Type, nil } }',
+    "",
+    "func refuseChangedAsks(before, after *pmdoc.Node, check func(*pmdoc.Node) error, fingerprint func(*pmdoc.Node) (string, error)) error {",
+    "\tfingerprinted, _ := fingerprint(after)",
+    '\treturn fmt.Errorf("%w by %s", check(after), fingerprinted)',
+    "}",
+  ],
+  other: [
+    "func refuseChangedAsks(before, after *pmdoc.Node, check func(*pmdoc.Node) error) error { return check(after) }",
+  ],
+} as const;
+
+/** A planted module whose docs package declares refuseChangedAsks as `form` names
+ *  (ASK_COMPARISON_DECLARATIONS), beside a Probe that refuses an upload's ask through the
+ *  ask-comparison glue's form with a check that names the block it read. */
+function askComparisonModule(form: keyof typeof ASK_COMPARISON_DECLARATIONS): string {
+  return plantedModule({
+    "internal/dispatch/docs/ask_blocks.go": [
+      "package docs",
+      "",
+      `import (\n\t"fmt"\n\n\t"${DISPATCH}/pmdoc"\n)`,
+      "",
+      "var _ = fmt.Errorf",
+      "",
+      ...ASK_COMPARISON_DECLARATIONS[form],
+    ],
+    "internal/dispatch/docs/probe.go": [
+      "package docs",
+      "",
+      `import (\n\t"errors"\n\n\t"${DISPATCH}/pmdoc"\n)`,
+      "",
+      "func Probe() []string {",
+      '\tcheck := func(node *pmdoc.Node) error { return errors.New("check " + node.Type) }',
+      '\treturn []string{text(skillScenariosRefuseChangedAsks(&pmdoc.Node{Type: "doc"}, &pmdoc.Node{Type: "ask"}, check))}',
+      "}",
+      "",
+      ...ERROR_TEXT_HELPER,
+    ],
+  });
+}
+
+// This checkout's docs package takes the comparisons form; a commit that declares refuseChangedAsks
+// with one fingerprint, as main has from 00f15a2124 on, takes the form that hands it
+// newAskMarkdown's. Another signature is refused, and the comparisons form cannot build without
+// uploadAskComparisons.
+test("the ask-comparison glue selects buildable forms and refuses another signature", () => {
+  const commit = "8".repeat(40);
+  const { comparisons, fingerprint } = ASK_COMPARISON_GLUE.forms;
+  expect(askComparisonGlue(ENVOY_MODULE, commit)).toBe(comparisons.source);
+  const comparing = askComparisonModule("comparisons");
+  const fingerprinting = askComparisonModule("fingerprint");
+  expect([comparing, fingerprinting].map((module) => askComparisonGlue(module, commit))).toEqual([
+    comparisons.source,
+    fingerprint.source,
+  ]);
+  const other = askComparisonModule("other");
+  expect(() => askComparisonGlue(other, commit)).toThrow(
+    `dispatch-blocks.go does not build against ${other} at ${commit}: no one form of its ask-comparison glue matches what ${path.join(other, "internal", "dispatch", "docs")} declares of refuseChangedAsks, uploadAskComparisons: ${ASK_COMPARISON_DECLARATIONS.other[0]}`
+  );
+  const probe = (module: string, source: string) =>
+    runProbe(probedModule(module, [[ASK_COMPARISON_GLUE.placed, source]], "docs"));
+  for (const [module, answered] of [
+    [comparing, ["check ask by uploadAskComparisons"]],
+    [fingerprinting, ["check ask by newAskMarkdown ask"]],
+  ] as const) {
+    const called = probe(module, askComparisonGlue(module, commit));
+    expect(called.exitCode, called.stderr).toBe(0);
+    expect(JSON.parse(called.stdout)).toEqual(answered);
+  }
+  const mismatched = probe(askComparisonModule("fingerprint"), comparisons.source);
+  expect(mismatched.exitCode).not.toBe(0);
+  expect(mismatched.stderr).toContain("undefined: uploadAskComparisons");
 });

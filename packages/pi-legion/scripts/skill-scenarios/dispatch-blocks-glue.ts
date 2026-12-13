@@ -706,6 +706,39 @@ export const COVERAGE_GLUE = {
   refusal: namedRefusal("coverage glue"),
 } as const satisfies Glue;
 
+/** The ask-comparison glue, how a commit's docs package finds which ask blocks an upload changed
+ *  (refuseChangedAsks, which skillScenariosRefuseChangedAsks calls):
+ *  dispatch-blocks-docs-with-ask-comparisons.go, for a package whose refuseChangedAsks takes the
+ *  comparisons an upload makes as askComparisons and that declares them as uploadAskComparisons,
+ *  hands it those; dispatch-blocks-docs-with-ask-fingerprint.go, for one whose refuseChangedAsks
+ *  takes one fingerprint function, hands it newAskMarkdown's. */
+export const ASK_COMPARISON_GLUE = {
+  reads: "docs",
+  placed: "internal/dispatch/docs/skill_scenarios_ask_comparisons.go",
+  declarations: {
+    refuseChangedAsks: declaredFunction("refuseChangedAsks"),
+    uploadAskComparisons: linesOf(/^var uploadAskComparisons\b.*$/gm),
+  },
+  forms: {
+    comparisons: {
+      source: "dispatch-blocks-docs-with-ask-comparisons.go",
+      declares: {
+        refuseChangedAsks:
+          /^func refuseChangedAsks\(\w+, \w+ \*pmdoc\.Node, \w+ func\(\*pmdoc\.Node\) error, \w+ askComparisons\) error/,
+        uploadAskComparisons: /^var uploadAskComparisons = askComparisons\{/,
+      },
+    },
+    fingerprint: {
+      source: "dispatch-blocks-docs-with-ask-fingerprint.go",
+      declares: {
+        refuseChangedAsks:
+          /^func refuseChangedAsks\(\w+, \w+ \*pmdoc\.Node, \w+ func\(\*pmdoc\.Node\) error, \w+ func\(\*pmdoc\.Node\) \(string, error\)\) error/,
+      },
+    },
+  },
+  refusal: namedRefusal("ask-comparison glue"),
+} as const satisfies Glue;
+
 /** The source of a form of each declared glue. */
 type WrittenAskGlue = SourceOf<typeof WRITTEN_ASK_GLUE>;
 type LayoutGlue = SourceOf<typeof LAYOUT_GLUE>;
@@ -717,6 +750,7 @@ type BlankUploadGlue = SourceOf<typeof BLANK_UPLOAD_GLUE>;
 type DocumentTextGlue = SourceOf<typeof DOCUMENT_TEXT_GLUE>;
 type BlockIdGlue = SourceOf<typeof BLOCK_ID_GLUE>;
 type CoverageGlue = SourceOf<typeof COVERAGE_GLUE>;
+type AskComparisonGlue = SourceOf<typeof ASK_COMPARISON_GLUE>;
 
 /** The form of the written-ask glue (WRITTEN_ASK_GLUE) `module` at `commit` takes, whose docs
  *  package's code is `docs`. */
@@ -818,6 +852,16 @@ export function coverageGlue(
   return formSource(COVERAGE_GLUE, module, commit, docs);
 }
 
+/** The form of the ask-comparison glue (ASK_COMPARISON_GLUE) `module` at `commit` takes, whose
+ *  docs package's code is `docs`. */
+export function askComparisonGlue(
+  module: string,
+  commit: string,
+  docs: readonly GoCode[] = goSources(docsPackage(module))
+): AskComparisonGlue {
+  return formSource(ASK_COMPARISON_GLUE, module, commit, docs);
+}
+
 /** Every glue the one chooser holds (chosenForm), each of whose forms a build may add where its
  *  `placed` says. */
 const CHOSEN_GLUES: readonly Glue[] = [
@@ -834,6 +878,7 @@ const CHOSEN_GLUES: readonly Glue[] = [
   DOCUMENT_TEXT_GLUE,
   BLOCK_ID_GLUE,
   COVERAGE_GLUE,
+  ASK_COMPARISON_GLUE,
 ];
 
 /** The form of each of the parser's glues a checkout's declarations choose (selectParserBuild):
@@ -856,6 +901,7 @@ export type ParserBuildForms = {
   documentTextGlue: DocumentTextGlue;
   blockIdGlue: BlockIdGlue;
   coverageGlue: CoverageGlue;
+  askComparisonGlue: AskComparisonGlue;
 };
 
 /** What a build of the parser in one checkout takes (selectParserBuild): the form of each glue,
@@ -901,6 +947,7 @@ export function selectParserBuild(module: string, commit: string): ParserBuildSe
       documentTextGlue: documentTextGlue(module, commit, code.api),
       blockIdGlue: blockIdGlue(module, commit, code.pmdoc),
       coverageGlue: coverageGlue(module, commit, code.docs),
+      askComparisonGlue: askComparisonGlue(module, commit, code.docs),
     },
     declares,
   };
@@ -932,6 +979,7 @@ export function parserOverlay(module: string, forms: ParserBuildForms): Record<s
     placed(DOCUMENT_TEXT_GLUE.placed, forms.documentTextGlue),
     placed(BLOCK_ID_GLUE.placed, forms.blockIdGlue),
     placed(COVERAGE_GLUE.placed, forms.coverageGlue),
+    placed(ASK_COMPARISON_GLUE.placed, forms.askComparisonGlue),
   ]);
 }
 

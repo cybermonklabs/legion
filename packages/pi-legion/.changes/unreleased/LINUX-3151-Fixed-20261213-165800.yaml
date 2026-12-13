@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    The skill-scenario rig's Dispatch parser builds against a Dispatch whose upload compares an
+    ask by its tree, its fingerprints and its whole render (`refuseChangedAsks` taking
+    `askComparisons`), and still builds against every earlier commit, whose `refuseChangedAsks`
+    takes one fingerprint function: the rig takes the call each commit declares.
+time: 2026-12-13T16:58:00Z
+custom:
+    Issue: LINUX-3151
