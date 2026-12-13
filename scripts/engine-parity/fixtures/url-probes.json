@@ -1,0 +1,7315 @@
+[
+  {
+    "probe": 16,
+    "name": "top: autolink after words",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "see "
+            },
+            {
+              "type": "text",
+              "text": "https://x.y/a",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://x.y/a",
+                    "title": null
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["see <https://x.y/a>\n", "see https://x.y/a\n"]
+  },
+  {
+    "probe": 16,
+    "name": "quote: autolink after words",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "blockquote",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "see "
+                },
+                {
+                  "type": "text",
+                  "text": "https://x.y/a",
+                  "marks": [
+                    {
+                      "type": "link",
+                      "attrs": {
+                        "href": "https://x.y/a",
+                        "title": null
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["> see <https://x.y/a>\n", "> see https://x.y/a\n"]
+  },
+  {
+    "probe": 16,
+    "name": "list: autolink after words",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false,
+                "checked": null
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "see "
+                    },
+                    {
+                      "type": "text",
+                      "text": "https://x.y/a",
+                      "marks": [
+                        {
+                          "type": "link",
+                          "attrs": {
+                            "href": "https://x.y/a",
+                            "title": null
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["* see <https://x.y/a>\n", "- see https://x.y/a\n"]
+  },
+  {
+    "probe": 16,
+    "name": "h3: autolink after words",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "heading",
+          "attrs": {
+            "level": 3
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "see "
+            },
+            {
+              "type": "text",
+              "text": "https://x.y/a",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://x.y/a",
+                    "title": null
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["### see <https://x.y/a>\n", "### see https://x.y/a\n"]
+  },
+  {
+    "probe": 16,
+    "name": "table cell: autolink after words",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "table",
+          "content": [
+            {
+              "type": "table_header_row",
+              "content": [
+                {
+                  "type": "table_header",
+                  "attrs": {
+                    "alignment": null,
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "a"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "alignment": null,
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "see "
+                        },
+                        {
+                          "type": "text",
+                          "text": "https://x.y/a",
+                          "marks": [
+                            {
+                              "type": "link",
+                              "attrs": {
+                                "href": "https://x.y/a",
+                                "title": null
+                              }
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": [
+      "| a                   |\n| ------------------- |\n| see <https://x.y/a> |\n",
+      "| a |\n| --- |\n| see https://x.y/a |\n"
+    ]
+  },
+  {
+    "probe": 16,
+    "name": "top: autolink, bold space, x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "https://x.y/a",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://x.y/a",
+                    "title": null
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " ",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "x"
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["<https://x.y/a>**&#32;**&#120;\n", "<https://x.y/a>**** x\n"]
+  },
+  {
+    "probe": 16,
+    "name": "quote: autolink, bold space, x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "blockquote",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "https://x.y/a",
+                  "marks": [
+                    {
+                      "type": "link",
+                      "attrs": {
+                        "href": "https://x.y/a",
+                        "title": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": " ",
+                  "marks": [
+                    {
+                      "type": "strong",
+                      "attrs": {
+                        "marker": "*"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": "x"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["> <https://x.y/a>**&#32;**&#120;\n", "> <https://x.y/a>**** x\n"]
+  },
+  {
+    "probe": 16,
+    "name": "list: autolink, bold space, x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false,
+                "checked": null
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "https://x.y/a",
+                      "marks": [
+                        {
+                          "type": "link",
+                          "attrs": {
+                            "href": "https://x.y/a",
+                            "title": null
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": " ",
+                      "marks": [
+                        {
+                          "type": "strong",
+                          "attrs": {
+                            "marker": "*"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": "x"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["* <https://x.y/a>**** x\n", "- <https://x.y/a>**&#32;**&#120;\n"]
+  },
+  {
+    "probe": 16,
+    "name": "h3: autolink, bold space, x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "heading",
+          "attrs": {
+            "level": 3
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "https://x.y/a",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://x.y/a",
+                    "title": null
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " ",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "x"
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["### <https://x.y/a>**&#32;**&#120;\n", "### <https://x.y/a>**** x\n"]
+  },
+  {
+    "probe": 16,
+    "name": "table cell: autolink, bold space, x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "table",
+          "content": [
+            {
+              "type": "table_header_row",
+              "content": [
+                {
+                  "type": "table_header",
+                  "attrs": {
+                    "alignment": null,
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "a"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "alignment": null,
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "https://x.y/a",
+                          "marks": [
+                            {
+                              "type": "link",
+                              "attrs": {
+                                "href": "https://x.y/a",
+                                "title": null
+                              }
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "text": " ",
+                          "marks": [
+                            {
+                              "type": "strong",
+                              "attrs": {
+                                "marker": "*"
+                              }
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "text": "x"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": [
+      "| a                     |\n| --------------------- |\n| <https://x.y/a>**** x |\n",
+      "| a |\n| --- |\n| <https://x.y/a>**&#32;**&#120; |\n"
+    ]
+  },
+  {
+    "probe": 16,
+    "name": "top: italic x, bold space, autolink",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "x",
+              "marks": [
+                {
+                  "type": "emphasis",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " ",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "https://x.y/a",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://x.y/a",
+                    "title": null
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["*x***&#32;**https://x.y/a\n", "*x***** <https://x.y/a>\n"]
+  },
+  {
+    "probe": 16,
+    "name": "quote: italic x, bold space, autolink",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "blockquote",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "x",
+                  "marks": [
+                    {
+                      "type": "emphasis",
+                      "attrs": {
+                        "marker": "*"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": " ",
+                  "marks": [
+                    {
+                      "type": "strong",
+                      "attrs": {
+                        "marker": "*"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": "https://x.y/a",
+                  "marks": [
+                    {
+                      "type": "link",
+                      "attrs": {
+                        "href": "https://x.y/a",
+                        "title": null
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["> *x***&#32;**https://x.y/a\n", "> *x***** <https://x.y/a>\n"]
+  },
+  {
+    "probe": 16,
+    "name": "list: italic x, bold space, autolink",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false,
+                "checked": null
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "x",
+                      "marks": [
+                        {
+                          "type": "emphasis",
+                          "attrs": {
+                            "marker": "*"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": " ",
+                      "marks": [
+                        {
+                          "type": "strong",
+                          "attrs": {
+                            "marker": "*"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": "https://x.y/a",
+                      "marks": [
+                        {
+                          "type": "link",
+                          "attrs": {
+                            "href": "https://x.y/a",
+                            "title": null
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["* *x***** <https://x.y/a>\n", "- *x***&#32;**https://x.y/a\n"]
+  },
+  {
+    "probe": 16,
+    "name": "h3: italic x, bold space, autolink",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "heading",
+          "attrs": {
+            "level": 3
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "x",
+              "marks": [
+                {
+                  "type": "emphasis",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " ",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "https://x.y/a",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://x.y/a",
+                    "title": null
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["### *x***&#32;**https://x.y/a\n", "### *x***** <https://x.y/a>\n"]
+  },
+  {
+    "probe": 16,
+    "name": "table cell: italic x, bold space, autolink",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "table",
+          "content": [
+            {
+              "type": "table_header_row",
+              "content": [
+                {
+                  "type": "table_header",
+                  "attrs": {
+                    "alignment": null,
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "a"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "alignment": null,
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "x",
+                          "marks": [
+                            {
+                              "type": "emphasis",
+                              "attrs": {
+                                "marker": "*"
+                              }
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "text": " ",
+                          "marks": [
+                            {
+                              "type": "strong",
+                              "attrs": {
+                                "marker": "*"
+                              }
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "text": "https://x.y/a",
+                          "marks": [
+                            {
+                              "type": "link",
+                              "attrs": {
+                                "href": "https://x.y/a",
+                                "title": null
+                              }
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": [
+      "| a                       |\n| ----------------------- |\n| *x***** <https://x.y/a> |\n",
+      "| a |\n| --- |\n| *x***&#32;**https://x.y/a |\n"
+    ]
+  },
+  {
+    "probe": 16,
+    "name": "top: bold autolink, italic_ space, More",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "https://x.y/a",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://x.y/a",
+                    "title": null
+                  }
+                },
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " ",
+              "marks": [
+                {
+                  "type": "emphasis",
+                  "attrs": {
+                    "marker": "_"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "More"
+            }
+          ]
+        }
+      ]
+    },
+    "written": [
+      "**<https://x.y/a>***&#32;*&#77;ore\n",
+      "[**https://x.y/a**](https://x.y/a)** More\n",
+      "[**https://x.y/a**](https://x.y/a)__ More\n"
+    ]
+  },
+  {
+    "probe": 16,
+    "name": "quote: bold autolink, italic_ space, More",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "blockquote",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "https://x.y/a",
+                  "marks": [
+                    {
+                      "type": "link",
+                      "attrs": {
+                        "href": "https://x.y/a",
+                        "title": null
+                      }
+                    },
+                    {
+                      "type": "strong",
+                      "attrs": {
+                        "marker": "*"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": " ",
+                  "marks": [
+                    {
+                      "type": "emphasis",
+                      "attrs": {
+                        "marker": "_"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": "More"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": [
+      "> **<https://x.y/a>***&#32;*&#77;ore\n",
+      "> [**https://x.y/a**](https://x.y/a)** More\n",
+      "> [**https://x.y/a**](https://x.y/a)__ More\n"
+    ]
+  },
+  {
+    "probe": 16,
+    "name": "list: bold autolink, italic_ space, More",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false,
+                "checked": null
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "https://x.y/a",
+                      "marks": [
+                        {
+                          "type": "link",
+                          "attrs": {
+                            "href": "https://x.y/a",
+                            "title": null
+                          }
+                        },
+                        {
+                          "type": "strong",
+                          "attrs": {
+                            "marker": "*"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": " ",
+                      "marks": [
+                        {
+                          "type": "emphasis",
+                          "attrs": {
+                            "marker": "_"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": "More"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": [
+      "* [**https://x.y/a**](https://x.y/a)** More\n",
+      "* [**https://x.y/a**](https://x.y/a)__ More\n",
+      "- **<https://x.y/a>***&#32;*&#77;ore\n"
+    ]
+  },
+  {
+    "probe": 16,
+    "name": "h3: bold autolink, italic_ space, More",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "heading",
+          "attrs": {
+            "level": 3
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "https://x.y/a",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://x.y/a",
+                    "title": null
+                  }
+                },
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " ",
+              "marks": [
+                {
+                  "type": "emphasis",
+                  "attrs": {
+                    "marker": "_"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "More"
+            }
+          ]
+        }
+      ]
+    },
+    "written": [
+      "### **<https://x.y/a>***&#32;*&#77;ore\n",
+      "### [**https://x.y/a**](https://x.y/a)** More\n",
+      "### [**https://x.y/a**](https://x.y/a)__ More\n"
+    ]
+  },
+  {
+    "probe": 16,
+    "name": "table cell: bold autolink, italic_ space, More",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "table",
+          "content": [
+            {
+              "type": "table_header_row",
+              "content": [
+                {
+                  "type": "table_header",
+                  "attrs": {
+                    "alignment": null,
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "a"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "alignment": null,
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "https://x.y/a",
+                          "marks": [
+                            {
+                              "type": "link",
+                              "attrs": {
+                                "href": "https://x.y/a",
+                                "title": null
+                              }
+                            },
+                            {
+                              "type": "strong",
+                              "attrs": {
+                                "marker": "*"
+                              }
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "text": " ",
+                          "marks": [
+                            {
+                              "type": "emphasis",
+                              "attrs": {
+                                "marker": "_"
+                              }
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "text": "More"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": [
+      "| a                                         |\n| ----------------------------------------- |\n| [**https://x.y/a**](https://x.y/a)** More |\n",
+      "| a                                         |\n| ----------------------------------------- |\n| [**https://x.y/a**](https://x.y/a)__ More |\n",
+      "| a |\n| --- |\n| **<https://x.y/a>***&#32;*&#77;ore |\n"
+    ]
+  },
+  {
+    "probe": 16,
+    "name": "top: autolink then a bold space inside the link",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "https://x.y/a",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://x.y/a",
+                    "title": null
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " ",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://x.y/a",
+                    "title": null
+                  }
+                },
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": [
+      "<https://x.y/a>[**&#32;**](https://x.y/a)\n",
+      "[https://x.y/a****](https://x.y/a) \n",
+      "[https://x.y/a****](https://x.y/a)&#x20;\n"
+    ]
+  },
+  {
+    "probe": 16,
+    "name": "quote: autolink then a bold space inside the link",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "blockquote",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "https://x.y/a",
+                  "marks": [
+                    {
+                      "type": "link",
+                      "attrs": {
+                        "href": "https://x.y/a",
+                        "title": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": " ",
+                  "marks": [
+                    {
+                      "type": "link",
+                      "attrs": {
+                        "href": "https://x.y/a",
+                        "title": null
+                      }
+                    },
+                    {
+                      "type": "strong",
+                      "attrs": {
+                        "marker": "*"
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": [
+      "> <https://x.y/a>[**&#32;**](https://x.y/a)\n",
+      "> [https://x.y/a****](https://x.y/a) \n",
+      "> [https://x.y/a****](https://x.y/a)&#x20;\n"
+    ]
+  },
+  {
+    "probe": 16,
+    "name": "list: autolink then a bold space inside the link",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false,
+                "checked": null
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "https://x.y/a",
+                      "marks": [
+                        {
+                          "type": "link",
+                          "attrs": {
+                            "href": "https://x.y/a",
+                            "title": null
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": " ",
+                      "marks": [
+                        {
+                          "type": "link",
+                          "attrs": {
+                            "href": "https://x.y/a",
+                            "title": null
+                          }
+                        },
+                        {
+                          "type": "strong",
+                          "attrs": {
+                            "marker": "*"
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": [
+      "* [https://x.y/a****](https://x.y/a) \n",
+      "* [https://x.y/a****](https://x.y/a)&#x20;\n",
+      "- <https://x.y/a>[**&#32;**](https://x.y/a)\n"
+    ]
+  },
+  {
+    "probe": 16,
+    "name": "h3: autolink then a bold space inside the link",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "heading",
+          "attrs": {
+            "level": 3
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "https://x.y/a",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://x.y/a",
+                    "title": null
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " ",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://x.y/a",
+                    "title": null
+                  }
+                },
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": [
+      "### <https://x.y/a>[**&#32;**](https://x.y/a)\n",
+      "### [https://x.y/a****](https://x.y/a) \n",
+      "### [https://x.y/a****](https://x.y/a)&#x20;\n"
+    ]
+  },
+  {
+    "probe": 16,
+    "name": "table cell: autolink then a bold space inside the link",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "table",
+          "content": [
+            {
+              "type": "table_header_row",
+              "content": [
+                {
+                  "type": "table_header",
+                  "attrs": {
+                    "alignment": null,
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "a"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "alignment": null,
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "https://x.y/a",
+                          "marks": [
+                            {
+                              "type": "link",
+                              "attrs": {
+                                "href": "https://x.y/a",
+                                "title": null
+                              }
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "text": " ",
+                          "marks": [
+                            {
+                              "type": "link",
+                              "attrs": {
+                                "href": "https://x.y/a",
+                                "title": null
+                              }
+                            },
+                            {
+                              "type": "strong",
+                              "attrs": {
+                                "marker": "*"
+                              }
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": [
+      "| a                                   |\n| ----------------------------------- |\n| [https://x.y/a****](https://x.y/a)  |\n",
+      "| a |\n| --- |\n| <https://x.y/a>[**&#32;**](https://x.y/a) |\n"
+    ]
+  },
+  {
+    "probe": 16,
+    "name": "top: mailto autolink, italic tab, y",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "a@b.test",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "mailto:a@b.test",
+                    "title": null
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "\t",
+              "marks": [
+                {
+                  "type": "emphasis",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "y"
+            }
+          ]
+        }
+      ]
+    },
+    "written": [
+      "<a@b.test>*\t*y\n",
+      "<a@b.test>*&#x9;*&#x79;\n",
+      "[a@b.test](mailto:a@b.test)*&#9;*&#121;\n"
+    ]
+  },
+  {
+    "probe": 16,
+    "name": "quote: mailto autolink, italic tab, y",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "blockquote",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "a@b.test",
+                  "marks": [
+                    {
+                      "type": "link",
+                      "attrs": {
+                        "href": "mailto:a@b.test",
+                        "title": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": "\t",
+                  "marks": [
+                    {
+                      "type": "emphasis",
+                      "attrs": {
+                        "marker": "*"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": "y"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": [
+      "> <a@b.test>*\t*y\n",
+      "> <a@b.test>*&#x9;*&#x79;\n",
+      "> [a@b.test](mailto:a@b.test)*&#9;*&#121;\n"
+    ]
+  },
+  {
+    "probe": 16,
+    "name": "list: mailto autolink, italic tab, y",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false,
+                "checked": null
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "a@b.test",
+                      "marks": [
+                        {
+                          "type": "link",
+                          "attrs": {
+                            "href": "mailto:a@b.test",
+                            "title": null
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": "\t",
+                      "marks": [
+                        {
+                          "type": "emphasis",
+                          "attrs": {
+                            "marker": "*"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": "y"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": [
+      "* <a@b.test>*\t*y\n",
+      "* <a@b.test>*&#x9;*&#x79;\n",
+      "- [a@b.test](mailto:a@b.test)*&#9;*&#121;\n"
+    ]
+  },
+  {
+    "probe": 16,
+    "name": "h3: mailto autolink, italic tab, y",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "heading",
+          "attrs": {
+            "level": 3
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "a@b.test",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "mailto:a@b.test",
+                    "title": null
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "\t",
+              "marks": [
+                {
+                  "type": "emphasis",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "y"
+            }
+          ]
+        }
+      ]
+    },
+    "written": [
+      "### <a@b.test>*\t*y\n",
+      "### <a@b.test>*&#x9;*&#x79;\n",
+      "### [a@b.test](mailto:a@b.test)*&#9;*&#121;\n"
+    ]
+  },
+  {
+    "probe": 16,
+    "name": "table cell: mailto autolink, italic tab, y",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "table",
+          "content": [
+            {
+              "type": "table_header_row",
+              "content": [
+                {
+                  "type": "table_header",
+                  "attrs": {
+                    "alignment": null,
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "a"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "alignment": null,
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "a@b.test",
+                          "marks": [
+                            {
+                              "type": "link",
+                              "attrs": {
+                                "href": "mailto:a@b.test",
+                                "title": null
+                              }
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "text": "\t",
+                          "marks": [
+                            {
+                              "type": "emphasis",
+                              "attrs": {
+                                "marker": "*"
+                              }
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "text": "y"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": [
+      "| a                       |\n| ----------------------- |\n| <a@b.test>*&#x9;*&#x79; |\n",
+      "| a              |\n| -------------- |\n| <a@b.test>*\t*y |\n",
+      "| a |\n| --- |\n| [a@b.test](mailto:a@b.test)*&#9;*&#121; |\n"
+    ]
+  },
+  {
+    "probe": 16,
+    "name": "top: backslash autolink, bold_ space, z",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "https://x.y/a\\",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://x.y/a\\",
+                    "title": null
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " ",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "_"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "z"
+            }
+          ]
+        }
+      ]
+    },
+    "written": [
+      "<https://x.y/a\\>**&#32;**&#122;\n",
+      "<https://x.y/a\\>**** z\n",
+      "<https://x.y/a\\>____ z\n"
+    ]
+  },
+  {
+    "probe": 16,
+    "name": "quote: backslash autolink, bold_ space, z",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "blockquote",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "https://x.y/a\\",
+                  "marks": [
+                    {
+                      "type": "link",
+                      "attrs": {
+                        "href": "https://x.y/a\\",
+                        "title": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": " ",
+                  "marks": [
+                    {
+                      "type": "strong",
+                      "attrs": {
+                        "marker": "_"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": "z"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": [
+      "> <https://x.y/a\\>**&#32;**&#122;\n",
+      "> <https://x.y/a\\>**** z\n",
+      "> <https://x.y/a\\>____ z\n"
+    ]
+  },
+  {
+    "probe": 16,
+    "name": "list: backslash autolink, bold_ space, z",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false,
+                "checked": null
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "https://x.y/a\\",
+                      "marks": [
+                        {
+                          "type": "link",
+                          "attrs": {
+                            "href": "https://x.y/a\\",
+                            "title": null
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": " ",
+                      "marks": [
+                        {
+                          "type": "strong",
+                          "attrs": {
+                            "marker": "_"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": "z"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": [
+      "* <https://x.y/a\\>**** z\n",
+      "* <https://x.y/a\\>____ z\n",
+      "- <https://x.y/a\\>**&#32;**&#122;\n"
+    ]
+  },
+  {
+    "probe": 16,
+    "name": "h3: backslash autolink, bold_ space, z",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "heading",
+          "attrs": {
+            "level": 3
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "https://x.y/a\\",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://x.y/a\\",
+                    "title": null
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " ",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "_"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "z"
+            }
+          ]
+        }
+      ]
+    },
+    "written": [
+      "### <https://x.y/a\\>**&#32;**&#122;\n",
+      "### <https://x.y/a\\>**** z\n",
+      "### <https://x.y/a\\>____ z\n"
+    ]
+  },
+  {
+    "probe": 16,
+    "name": "table cell: backslash autolink, bold_ space, z",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "table",
+          "content": [
+            {
+              "type": "table_header_row",
+              "content": [
+                {
+                  "type": "table_header",
+                  "attrs": {
+                    "alignment": null,
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "a"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "alignment": null,
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "https://x.y/a\\",
+                          "marks": [
+                            {
+                              "type": "link",
+                              "attrs": {
+                                "href": "https://x.y/a\\",
+                                "title": null
+                              }
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "text": " ",
+                          "marks": [
+                            {
+                              "type": "strong",
+                              "attrs": {
+                                "marker": "_"
+                              }
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "text": "z"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": [
+      "| a                      |\n| ---------------------- |\n| <https://x.y/a\\>**** z |\n",
+      "| a                      |\n| ---------------------- |\n| <https://x.y/a\\>____ z |\n",
+      "| a |\n| --- |\n| <https://x.y/a\\>**&#32;**&#122; |\n"
+    ]
+  },
+  {
+    "probe": 16,
+    "name": "top: autolink, hard break",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "https://x.y/a",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://x.y/a",
+                    "title": null
+                  }
+                }
+              ]
+            },
+            {
+              "type": "hardbreak",
+              "attrs": {
+                "isInline": false
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["<https://x.y/a>\n", "https://x.y/a\\\n\n"]
+  },
+  {
+    "probe": 16,
+    "name": "quote: autolink, hard break",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "blockquote",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "https://x.y/a",
+                  "marks": [
+                    {
+                      "type": "link",
+                      "attrs": {
+                        "href": "https://x.y/a",
+                        "title": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "hardbreak",
+                  "attrs": {
+                    "isInline": false
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["> <https://x.y/a>\n", "> https://x.y/a\\\n> \n"]
+  },
+  {
+    "probe": 16,
+    "name": "list: autolink, hard break",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false,
+                "checked": null
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "https://x.y/a",
+                      "marks": [
+                        {
+                          "type": "link",
+                          "attrs": {
+                            "href": "https://x.y/a",
+                            "title": null
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "hardbreak",
+                      "attrs": {
+                        "isInline": false
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["* <https://x.y/a>\n", "- https://x.y/a\\\n  \n"]
+  },
+  {
+    "probe": 16,
+    "name": "h3: autolink, hard break",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "heading",
+          "attrs": {
+            "level": 3
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "https://x.y/a",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://x.y/a",
+                    "title": null
+                  }
+                }
+              ]
+            },
+            {
+              "type": "hardbreak",
+              "attrs": {
+                "isInline": false
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["### <https://x.y/a>\n", "### <https://x.y/a>&#32;\n"]
+  },
+  {
+    "probe": 16,
+    "name": "table cell: autolink, hard break",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "table",
+          "content": [
+            {
+              "type": "table_header_row",
+              "content": [
+                {
+                  "type": "table_header",
+                  "attrs": {
+                    "alignment": null,
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "a"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "alignment": null,
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "https://x.y/a",
+                          "marks": [
+                            {
+                              "type": "link",
+                              "attrs": {
+                                "href": "https://x.y/a",
+                                "title": null
+                              }
+                            }
+                          ]
+                        },
+                        {
+                          "type": "hardbreak",
+                          "attrs": {
+                            "isInline": false
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": [
+      "| a               |\n| --------------- |\n| <https://x.y/a> |\n",
+      "| a |\n| --- |\n| <https://x.y/a>&#32; |\n"
+    ]
+  },
+  {
+    "probe": 16,
+    "name": "top: autolink, two hard breaks",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "https://x.y/a",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://x.y/a",
+                    "title": null
+                  }
+                }
+              ]
+            },
+            {
+              "type": "hardbreak",
+              "attrs": {
+                "isInline": false
+              }
+            },
+            {
+              "type": "hardbreak",
+              "attrs": {
+                "isInline": false
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["<https://x.y/a>\\\n", "https://x.y/a\\\n\\\n\n"]
+  },
+  {
+    "probe": 16,
+    "name": "quote: autolink, two hard breaks",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "blockquote",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "https://x.y/a",
+                  "marks": [
+                    {
+                      "type": "link",
+                      "attrs": {
+                        "href": "https://x.y/a",
+                        "title": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "hardbreak",
+                  "attrs": {
+                    "isInline": false
+                  }
+                },
+                {
+                  "type": "hardbreak",
+                  "attrs": {
+                    "isInline": false
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["> <https://x.y/a>\\\n>\n", "> https://x.y/a\\\n> \\\n> \n"]
+  },
+  {
+    "probe": 16,
+    "name": "list: autolink, two hard breaks",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false,
+                "checked": null
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "https://x.y/a",
+                      "marks": [
+                        {
+                          "type": "link",
+                          "attrs": {
+                            "href": "https://x.y/a",
+                            "title": null
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "hardbreak",
+                      "attrs": {
+                        "isInline": false
+                      }
+                    },
+                    {
+                      "type": "hardbreak",
+                      "attrs": {
+                        "isInline": false
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["* <https://x.y/a>\\\n", "- https://x.y/a\\\n  \\\n  \n"]
+  },
+  {
+    "probe": 16,
+    "name": "h3: autolink, two hard breaks",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "heading",
+          "attrs": {
+            "level": 3
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "https://x.y/a",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://x.y/a",
+                    "title": null
+                  }
+                }
+              ]
+            },
+            {
+              "type": "hardbreak",
+              "attrs": {
+                "isInline": false
+              }
+            },
+            {
+              "type": "hardbreak",
+              "attrs": {
+                "isInline": false
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["### <https://x.y/a> \n", "### https://x.y/a &#32;\n"]
+  },
+  {
+    "probe": 16,
+    "name": "table cell: autolink, two hard breaks",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "table",
+          "content": [
+            {
+              "type": "table_header_row",
+              "content": [
+                {
+                  "type": "table_header",
+                  "attrs": {
+                    "alignment": null,
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "a"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "alignment": null,
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "https://x.y/a",
+                          "marks": [
+                            {
+                              "type": "link",
+                              "attrs": {
+                                "href": "https://x.y/a",
+                                "title": null
+                              }
+                            }
+                          ]
+                        },
+                        {
+                          "type": "hardbreak",
+                          "attrs": {
+                            "isInline": false
+                          }
+                        },
+                        {
+                          "type": "hardbreak",
+                          "attrs": {
+                            "isInline": false
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": [
+      "| a                |\n| ---------------- |\n| <https://x.y/a>  |\n",
+      "| a |\n| --- |\n| https://x.y/a &#32; |\n"
+    ]
+  },
+  {
+    "probe": 16,
+    "name": "top: autolink, soft break, z",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "https://x.y/a",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://x.y/a",
+                    "title": null
+                  }
+                }
+              ]
+            },
+            {
+              "type": "hardbreak",
+              "attrs": {
+                "isInline": true
+              }
+            },
+            {
+              "type": "text",
+              "text": "z"
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["<https://x.y/a>\nz\n", "https://x.y/a z\n"]
+  },
+  {
+    "probe": 16,
+    "name": "quote: autolink, soft break, z",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "blockquote",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "https://x.y/a",
+                  "marks": [
+                    {
+                      "type": "link",
+                      "attrs": {
+                        "href": "https://x.y/a",
+                        "title": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "hardbreak",
+                  "attrs": {
+                    "isInline": true
+                  }
+                },
+                {
+                  "type": "text",
+                  "text": "z"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["> <https://x.y/a>\n> z\n", "> https://x.y/a z\n"]
+  },
+  {
+    "probe": 16,
+    "name": "list: autolink, soft break, z",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false,
+                "checked": null
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "https://x.y/a",
+                      "marks": [
+                        {
+                          "type": "link",
+                          "attrs": {
+                            "href": "https://x.y/a",
+                            "title": null
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "hardbreak",
+                      "attrs": {
+                        "isInline": true
+                      }
+                    },
+                    {
+                      "type": "text",
+                      "text": "z"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["* <https://x.y/a>\n  z\n", "- https://x.y/a z\n"]
+  },
+  {
+    "probe": 16,
+    "name": "h3: autolink, soft break, z",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "heading",
+          "attrs": {
+            "level": 3
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "https://x.y/a",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://x.y/a",
+                    "title": null
+                  }
+                }
+              ]
+            },
+            {
+              "type": "hardbreak",
+              "attrs": {
+                "isInline": true
+              }
+            },
+            {
+              "type": "text",
+              "text": "z"
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["### <https://x.y/a>\nz\n", "### <https://x.y/a>&#xA;z\n", "### https://x.y/a z\n"]
+  },
+  {
+    "probe": 16,
+    "name": "table cell: autolink, soft break, z",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "table",
+          "content": [
+            {
+              "type": "table_header_row",
+              "content": [
+                {
+                  "type": "table_header",
+                  "attrs": {
+                    "alignment": null,
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "a"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "alignment": null,
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "https://x.y/a",
+                          "marks": [
+                            {
+                              "type": "link",
+                              "attrs": {
+                                "href": "https://x.y/a",
+                                "title": null
+                              }
+                            }
+                          ]
+                        },
+                        {
+                          "type": "hardbreak",
+                          "attrs": {
+                            "isInline": true
+                          }
+                        },
+                        {
+                          "type": "text",
+                          "text": "z"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": [
+      "| a                     |\n| --------------------- |\n| <https://x.y/a>&#xA;z |\n",
+      "| a                 |\n| ----------------- |\n| <https://x.y/a>\nz |\n",
+      "| a |\n| --- |\n| https://x.y/a z |\n"
+    ]
+  },
+  {
+    "probe": 16,
+    "name": "top: Zed, hard break, autolink",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Zed"
+            },
+            {
+              "type": "hardbreak",
+              "attrs": {
+                "isInline": false
+              }
+            },
+            {
+              "type": "text",
+              "text": "https://x.y/a",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://x.y/a",
+                    "title": null
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["Zed\\\n<https://x.y/a>\n", "Zed\\\nhttps://x.y/a\n"]
+  },
+  {
+    "probe": 16,
+    "name": "quote: Zed, hard break, autolink",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "blockquote",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Zed"
+                },
+                {
+                  "type": "hardbreak",
+                  "attrs": {
+                    "isInline": false
+                  }
+                },
+                {
+                  "type": "text",
+                  "text": "https://x.y/a",
+                  "marks": [
+                    {
+                      "type": "link",
+                      "attrs": {
+                        "href": "https://x.y/a",
+                        "title": null
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["> Zed\\\n> <https://x.y/a>\n", "> Zed\\\n> https://x.y/a\n"]
+  },
+  {
+    "probe": 16,
+    "name": "list: Zed, hard break, autolink",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false,
+                "checked": null
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Zed"
+                    },
+                    {
+                      "type": "hardbreak",
+                      "attrs": {
+                        "isInline": false
+                      }
+                    },
+                    {
+                      "type": "text",
+                      "text": "https://x.y/a",
+                      "marks": [
+                        {
+                          "type": "link",
+                          "attrs": {
+                            "href": "https://x.y/a",
+                            "title": null
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["* Zed\\\n  <https://x.y/a>\n", "- Zed\\\n  https://x.y/a\n"]
+  },
+  {
+    "probe": 16,
+    "name": "h3: Zed, hard break, autolink",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "heading",
+          "attrs": {
+            "level": 3
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Zed"
+            },
+            {
+              "type": "hardbreak",
+              "attrs": {
+                "isInline": false
+              }
+            },
+            {
+              "type": "text",
+              "text": "https://x.y/a",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://x.y/a",
+                    "title": null
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["### Zed <https://x.y/a>\n", "### Zed https://x.y/a\n"]
+  },
+  {
+    "probe": 16,
+    "name": "table cell: Zed, hard break, autolink",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "table",
+          "content": [
+            {
+              "type": "table_header_row",
+              "content": [
+                {
+                  "type": "table_header",
+                  "attrs": {
+                    "alignment": null,
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "a"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "alignment": null,
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Zed"
+                        },
+                        {
+                          "type": "hardbreak",
+                          "attrs": {
+                            "isInline": false
+                          }
+                        },
+                        {
+                          "type": "text",
+                          "text": "https://x.y/a",
+                          "marks": [
+                            {
+                              "type": "link",
+                              "attrs": {
+                                "href": "https://x.y/a",
+                                "title": null
+                              }
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": [
+      "| a                   |\n| ------------------- |\n| Zed <https://x.y/a> |\n",
+      "| a |\n| --- |\n| Zed https://x.y/a |\n"
+    ]
+  },
+  {
+    "probe": 16,
+    "name": "top: italic autolink, italic two spaces, w",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "https://x.y/a",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://x.y/a",
+                    "title": null
+                  }
+                },
+                {
+                  "type": "emphasis",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "  ",
+              "marks": [
+                {
+                  "type": "emphasis",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "w"
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["*https://x.y/a &#32;*&#119;\n", "[*https://x.y/a*](https://x.y/a)**  w\n"]
+  },
+  {
+    "probe": 16,
+    "name": "quote: italic autolink, italic two spaces, w",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "blockquote",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "https://x.y/a",
+                  "marks": [
+                    {
+                      "type": "link",
+                      "attrs": {
+                        "href": "https://x.y/a",
+                        "title": null
+                      }
+                    },
+                    {
+                      "type": "emphasis",
+                      "attrs": {
+                        "marker": "*"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": "  ",
+                  "marks": [
+                    {
+                      "type": "emphasis",
+                      "attrs": {
+                        "marker": "*"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": "w"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["> *https://x.y/a &#32;*&#119;\n", "> [*https://x.y/a*](https://x.y/a)**  w\n"]
+  },
+  {
+    "probe": 16,
+    "name": "list: italic autolink, italic two spaces, w",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false,
+                "checked": null
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "https://x.y/a",
+                      "marks": [
+                        {
+                          "type": "link",
+                          "attrs": {
+                            "href": "https://x.y/a",
+                            "title": null
+                          }
+                        },
+                        {
+                          "type": "emphasis",
+                          "attrs": {
+                            "marker": "*"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": "  ",
+                      "marks": [
+                        {
+                          "type": "emphasis",
+                          "attrs": {
+                            "marker": "*"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": "w"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["* [*https://x.y/a*](https://x.y/a)**  w\n", "- *https://x.y/a &#32;*&#119;\n"]
+  },
+  {
+    "probe": 16,
+    "name": "h3: italic autolink, italic two spaces, w",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "heading",
+          "attrs": {
+            "level": 3
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "https://x.y/a",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://x.y/a",
+                    "title": null
+                  }
+                },
+                {
+                  "type": "emphasis",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "  ",
+              "marks": [
+                {
+                  "type": "emphasis",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "w"
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["### *https://x.y/a &#32;*&#119;\n", "### [*https://x.y/a*](https://x.y/a)**  w\n"]
+  },
+  {
+    "probe": 16,
+    "name": "table cell: italic autolink, italic two spaces, w",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "table",
+          "content": [
+            {
+              "type": "table_header_row",
+              "content": [
+                {
+                  "type": "table_header",
+                  "attrs": {
+                    "alignment": null,
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "a"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "alignment": null,
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "https://x.y/a",
+                          "marks": [
+                            {
+                              "type": "link",
+                              "attrs": {
+                                "href": "https://x.y/a",
+                                "title": null
+                              }
+                            },
+                            {
+                              "type": "emphasis",
+                              "attrs": {
+                                "marker": "*"
+                              }
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "text": "  ",
+                          "marks": [
+                            {
+                              "type": "emphasis",
+                              "attrs": {
+                                "marker": "*"
+                              }
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "text": "w"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": [
+      "| a                                     |\n| ------------------------------------- |\n| [*https://x.y/a*](https://x.y/a)**  w |\n",
+      "| a |\n| --- |\n| *https://x.y/a &#32;*&#119; |\n"
+    ]
+  },
+  {
+    "probe": 16,
+    "name": "top: autolink, struck space, x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "https://x.y/a",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://x.y/a",
+                    "title": null
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " ",
+              "marks": [
+                {
+                  "type": "strike_through"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "x"
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["<https://x.y/a>~~&#32;~~&#120;\n", "<https://x.y/a>~~~~ x\n"]
+  },
+  {
+    "probe": 16,
+    "name": "quote: autolink, struck space, x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "blockquote",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "https://x.y/a",
+                  "marks": [
+                    {
+                      "type": "link",
+                      "attrs": {
+                        "href": "https://x.y/a",
+                        "title": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": " ",
+                  "marks": [
+                    {
+                      "type": "strike_through"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": "x"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["> <https://x.y/a>~~&#32;~~&#120;\n", "> <https://x.y/a>~~~~ x\n"]
+  },
+  {
+    "probe": 16,
+    "name": "list: autolink, struck space, x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false,
+                "checked": null
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "https://x.y/a",
+                      "marks": [
+                        {
+                          "type": "link",
+                          "attrs": {
+                            "href": "https://x.y/a",
+                            "title": null
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": " ",
+                      "marks": [
+                        {
+                          "type": "strike_through"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": "x"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["* <https://x.y/a>~~~~ x\n", "- <https://x.y/a>~~&#32;~~&#120;\n"]
+  },
+  {
+    "probe": 16,
+    "name": "h3: autolink, struck space, x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "heading",
+          "attrs": {
+            "level": 3
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "https://x.y/a",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://x.y/a",
+                    "title": null
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " ",
+              "marks": [
+                {
+                  "type": "strike_through"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "x"
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["### <https://x.y/a>~~&#32;~~&#120;\n", "### <https://x.y/a>~~~~ x\n"]
+  },
+  {
+    "probe": 16,
+    "name": "table cell: autolink, struck space, x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "table",
+          "content": [
+            {
+              "type": "table_header_row",
+              "content": [
+                {
+                  "type": "table_header",
+                  "attrs": {
+                    "alignment": null,
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "a"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "alignment": null,
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "https://x.y/a",
+                          "marks": [
+                            {
+                              "type": "link",
+                              "attrs": {
+                                "href": "https://x.y/a",
+                                "title": null
+                              }
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "text": " ",
+                          "marks": [
+                            {
+                              "type": "strike_through"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "text": "x"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": [
+      "| a                     |\n| --------------------- |\n| <https://x.y/a>~~~~ x |\n",
+      "| a |\n| --- |\n| <https://x.y/a>~~&#32;~~&#120; |\n"
+    ]
+  },
+  {
+    "probe": 16,
+    "name": "top: pipe autolink, bold space, x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "https://x.y/a|b",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://x.y/a|b",
+                    "title": null
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " ",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "x"
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["<https://x.y/a|b>**&#32;**&#120;\n", "<https://x.y/a|b>**** x\n"]
+  },
+  {
+    "probe": 16,
+    "name": "quote: pipe autolink, bold space, x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "blockquote",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "https://x.y/a|b",
+                  "marks": [
+                    {
+                      "type": "link",
+                      "attrs": {
+                        "href": "https://x.y/a|b",
+                        "title": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": " ",
+                  "marks": [
+                    {
+                      "type": "strong",
+                      "attrs": {
+                        "marker": "*"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": "x"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["> <https://x.y/a|b>**&#32;**&#120;\n", "> <https://x.y/a|b>**** x\n"]
+  },
+  {
+    "probe": 16,
+    "name": "list: pipe autolink, bold space, x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false,
+                "checked": null
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "https://x.y/a|b",
+                      "marks": [
+                        {
+                          "type": "link",
+                          "attrs": {
+                            "href": "https://x.y/a|b",
+                            "title": null
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": " ",
+                      "marks": [
+                        {
+                          "type": "strong",
+                          "attrs": {
+                            "marker": "*"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": "x"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["* <https://x.y/a|b>**** x\n", "- <https://x.y/a|b>**&#32;**&#120;\n"]
+  },
+  {
+    "probe": 16,
+    "name": "h3: pipe autolink, bold space, x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "heading",
+          "attrs": {
+            "level": 3
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "https://x.y/a|b",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://x.y/a|b",
+                    "title": null
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " ",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "x"
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["### <https://x.y/a|b>**&#32;**&#120;\n", "### <https://x.y/a|b>**** x\n"]
+  },
+  {
+    "probe": 16,
+    "name": "table cell: pipe autolink, bold space, x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "table",
+          "content": [
+            {
+              "type": "table_header_row",
+              "content": [
+                {
+                  "type": "table_header",
+                  "attrs": {
+                    "alignment": null,
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "a"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "alignment": null,
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "https://x.y/a|b",
+                          "marks": [
+                            {
+                              "type": "link",
+                              "attrs": {
+                                "href": "https://x.y/a|b",
+                                "title": null
+                              }
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "text": " ",
+                          "marks": [
+                            {
+                              "type": "strong",
+                              "attrs": {
+                                "marker": "*"
+                              }
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "text": "x"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": [
+      "| a                                          |\n| ------------------------------------------ |\n| [https://x.y/a\\|b](https://x.y/a\\|b)**** x |\n",
+      "| a |\n| --- |\n| [https://x.y/a\\|b](https://x.y/a\\|b)**&#32;**&#120; |\n"
+    ]
+  },
+  {
+    "probe": 16,
+    "name": "top: plain URL text, bold space, x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "see https://x.y/a"
+            },
+            {
+              "type": "text",
+              "text": " ",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "x"
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["see https://x.y/a**&#32;**x\n", "see https\\://x.y/a**** x\n"]
+  },
+  {
+    "probe": 16,
+    "name": "quote: plain URL text, bold space, x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "blockquote",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "see https://x.y/a"
+                },
+                {
+                  "type": "text",
+                  "text": " ",
+                  "marks": [
+                    {
+                      "type": "strong",
+                      "attrs": {
+                        "marker": "*"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": "x"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["> see https://x.y/a**&#32;**x\n", "> see https\\://x.y/a**** x\n"]
+  },
+  {
+    "probe": 16,
+    "name": "list: plain URL text, bold space, x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false,
+                "checked": null
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "see https://x.y/a"
+                    },
+                    {
+                      "type": "text",
+                      "text": " ",
+                      "marks": [
+                        {
+                          "type": "strong",
+                          "attrs": {
+                            "marker": "*"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": "x"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["* see https\\://x.y/a**** x\n", "- see https://x.y/a**&#32;**x\n"]
+  },
+  {
+    "probe": 16,
+    "name": "h3: plain URL text, bold space, x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "heading",
+          "attrs": {
+            "level": 3
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "see https://x.y/a"
+            },
+            {
+              "type": "text",
+              "text": " ",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "x"
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["### see https://x.y/a**&#32;**x\n", "### see https\\://x.y/a**** x\n"]
+  },
+  {
+    "probe": 16,
+    "name": "table cell: plain URL text, bold space, x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "table",
+          "content": [
+            {
+              "type": "table_header_row",
+              "content": [
+                {
+                  "type": "table_header",
+                  "attrs": {
+                    "alignment": null,
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "a"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "alignment": null,
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "see https://x.y/a"
+                        },
+                        {
+                          "type": "text",
+                          "text": " ",
+                          "marks": [
+                            {
+                              "type": "strong",
+                              "attrs": {
+                                "marker": "*"
+                              }
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "text": "x"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": [
+      "| a                        |\n| ------------------------ |\n| see https\\://x.y/a**** x |\n",
+      "| a |\n| --- |\n| see https://x.y/a**&#32;**x |\n"
+    ]
+  },
+  {
+    "probe": 16,
+    "name": "top: bold-italic space, autolink, bold space",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": " ",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                },
+                {
+                  "type": "emphasis",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "https://x.y/a",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://x.y/a",
+                    "title": null
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " ",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": [
+      "***&#32;***<https://x.y/a>**&#32;**\n",
+      "****** <https://x.y/a>**** \n",
+      "****** <https://x.y/a>****&#x20;\n"
+    ]
+  },
+  {
+    "probe": 16,
+    "name": "quote: bold-italic space, autolink, bold space",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "blockquote",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": " ",
+                  "marks": [
+                    {
+                      "type": "strong",
+                      "attrs": {
+                        "marker": "*"
+                      }
+                    },
+                    {
+                      "type": "emphasis",
+                      "attrs": {
+                        "marker": "*"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": "https://x.y/a",
+                  "marks": [
+                    {
+                      "type": "link",
+                      "attrs": {
+                        "href": "https://x.y/a",
+                        "title": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": " ",
+                  "marks": [
+                    {
+                      "type": "strong",
+                      "attrs": {
+                        "marker": "*"
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": [
+      "> ***&#32;***<https://x.y/a>**&#32;**\n",
+      "> ****** <https://x.y/a>**** \n",
+      "> ****** <https://x.y/a>****&#x20;\n"
+    ]
+  },
+  {
+    "probe": 16,
+    "name": "list: bold-italic space, autolink, bold space",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false,
+                "checked": null
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": " ",
+                      "marks": [
+                        {
+                          "type": "strong",
+                          "attrs": {
+                            "marker": "*"
+                          }
+                        },
+                        {
+                          "type": "emphasis",
+                          "attrs": {
+                            "marker": "*"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": "https://x.y/a",
+                      "marks": [
+                        {
+                          "type": "link",
+                          "attrs": {
+                            "href": "https://x.y/a",
+                            "title": null
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": " ",
+                      "marks": [
+                        {
+                          "type": "strong",
+                          "attrs": {
+                            "marker": "*"
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": [
+      "* ****** <https://x.y/a>**** \n",
+      "* ****** <https://x.y/a>****&#x20;\n",
+      "- ***&#32;***<https://x.y/a>**&#32;**\n"
+    ]
+  },
+  {
+    "probe": 16,
+    "name": "h3: bold-italic space, autolink, bold space",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "heading",
+          "attrs": {
+            "level": 3
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": " ",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                },
+                {
+                  "type": "emphasis",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "https://x.y/a",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://x.y/a",
+                    "title": null
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " ",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": [
+      "### ***&#32;***<https://x.y/a>**&#32;**\n",
+      "### ****** <https://x.y/a>**** \n",
+      "### ****** <https://x.y/a>****&#x20;\n"
+    ]
+  },
+  {
+    "probe": 16,
+    "name": "table cell: bold-italic space, autolink, bold space",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "table",
+          "content": [
+            {
+              "type": "table_header_row",
+              "content": [
+                {
+                  "type": "table_header",
+                  "attrs": {
+                    "alignment": null,
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "a"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "alignment": null,
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": " ",
+                          "marks": [
+                            {
+                              "type": "strong",
+                              "attrs": {
+                                "marker": "*"
+                              }
+                            },
+                            {
+                              "type": "emphasis",
+                              "attrs": {
+                                "marker": "*"
+                              }
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "text": "https://x.y/a",
+                          "marks": [
+                            {
+                              "type": "link",
+                              "attrs": {
+                                "href": "https://x.y/a",
+                                "title": null
+                              }
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "text": " ",
+                          "marks": [
+                            {
+                              "type": "strong",
+                              "attrs": {
+                                "marker": "*"
+                              }
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": [
+      "| a                           |\n| --------------------------- |\n| ****** <https://x.y/a>****  |\n",
+      "| a |\n| --- |\n| ***&#32;***<https://x.y/a>**&#32;** |\n"
+    ]
+  },
+  {
+    "probe": 16,
+    "name": "Enter before an autolink at the fourth level",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false,
+                "checked": null
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Alpha"
+                    }
+                  ]
+                },
+                {
+                  "type": "bullet_list",
+                  "attrs": {
+                    "spread": false
+                  },
+                  "content": [
+                    {
+                      "type": "list_item",
+                      "attrs": {
+                        "spread": false,
+                        "checked": null
+                      },
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": []
+                        },
+                        {
+                          "type": "bullet_list",
+                          "attrs": {
+                            "spread": false
+                          },
+                          "content": [
+                            {
+                              "type": "list_item",
+                              "attrs": {
+                                "spread": false,
+                                "checked": null
+                              },
+                              "content": [
+                                {
+                                  "type": "paragraph",
+                                  "content": []
+                                },
+                                {
+                                  "type": "bullet_list",
+                                  "attrs": {
+                                    "spread": false
+                                  },
+                                  "content": [
+                                    {
+                                      "type": "list_item",
+                                      "attrs": {
+                                        "spread": false,
+                                        "checked": null
+                                      },
+                                      "content": [
+                                        {
+                                          "type": "paragraph",
+                                          "content": [
+                                            {
+                                              "type": "text",
+                                              "text": "https://x.y/a",
+                                              "marks": [
+                                                {
+                                                  "type": "link",
+                                                  "attrs": {
+                                                    "href": "https://x.y/a",
+                                                    "title": null
+                                                  }
+                                                }
+                                              ]
+                                            }
+                                          ]
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["* Alpha\n  * * * <https://x.y/a>\n", "- Alpha\n  - - - https://x.y/a\n"]
+  },
+  {
+    "probe": 16,
+    "name": "Enter before an autolink at the fourth level, in a quote",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "blockquote",
+          "content": [
+            {
+              "type": "bullet_list",
+              "attrs": {
+                "spread": false
+              },
+              "content": [
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "spread": false,
+                    "checked": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Alpha"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "bullet_list",
+                      "attrs": {
+                        "spread": false
+                      },
+                      "content": [
+                        {
+                          "type": "list_item",
+                          "attrs": {
+                            "spread": false,
+                            "checked": null
+                          },
+                          "content": [
+                            {
+                              "type": "paragraph",
+                              "content": []
+                            },
+                            {
+                              "type": "bullet_list",
+                              "attrs": {
+                                "spread": false
+                              },
+                              "content": [
+                                {
+                                  "type": "list_item",
+                                  "attrs": {
+                                    "spread": false,
+                                    "checked": null
+                                  },
+                                  "content": [
+                                    {
+                                      "type": "paragraph",
+                                      "content": []
+                                    },
+                                    {
+                                      "type": "bullet_list",
+                                      "attrs": {
+                                        "spread": false
+                                      },
+                                      "content": [
+                                        {
+                                          "type": "list_item",
+                                          "attrs": {
+                                            "spread": false,
+                                            "checked": null
+                                          },
+                                          "content": [
+                                            {
+                                              "type": "paragraph",
+                                              "content": [
+                                                {
+                                                  "type": "text",
+                                                  "text": "https://x.y/a",
+                                                  "marks": [
+                                                    {
+                                                      "type": "link",
+                                                      "attrs": {
+                                                        "href": "https://x.y/a",
+                                                        "title": null
+                                                      }
+                                                    }
+                                                  ]
+                                                }
+                                              ]
+                                            }
+                                          ]
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["> * Alpha\n>   * * * <https://x.y/a>\n", "> - Alpha\n>   - - - https://x.y/a\n"]
+  },
+  {
+    "probe": 16,
+    "name": "quote: Alpha, Zed and a hard break over an autolink sub-item",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "blockquote",
+          "content": [
+            {
+              "type": "bullet_list",
+              "attrs": {
+                "spread": false
+              },
+              "content": [
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "spread": false,
+                    "checked": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Alpha"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "spread": false,
+                    "checked": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Zed"
+                        },
+                        {
+                          "type": "hardbreak",
+                          "attrs": {
+                            "isInline": false
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "bullet_list",
+                      "attrs": {
+                        "spread": false
+                      },
+                      "content": [
+                        {
+                          "type": "list_item",
+                          "attrs": {
+                            "spread": false,
+                            "checked": null
+                          },
+                          "content": [
+                            {
+                              "type": "paragraph",
+                              "content": [
+                                {
+                                  "type": "text",
+                                  "text": "https://x.y/a",
+                                  "marks": [
+                                    {
+                                      "type": "link",
+                                      "attrs": {
+                                        "href": "https://x.y/a",
+                                        "title": null
+                                      }
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": [
+      "> * Alpha\n> * Zed\n>   * <https://x.y/a>\n",
+      "> - Alpha\n> - Zed\\\n>   \n>   - https://x.y/a\n"
+    ]
+  },
+  {
+    "probe": 16,
+    "name": "an item with an empty first paragraph, then an autolink paragraph",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false,
+                "checked": null
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": []
+                },
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "https://x.y/a",
+                      "marks": [
+                        {
+                          "type": "link",
+                          "attrs": {
+                            "href": "https://x.y/a",
+                            "title": null
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["*\n\n  <https://x.y/a>\n", "- https://x.y/a\n"]
+  },
+  {
+    "probe": 16,
+    "name": "a spread item with an empty first paragraph, then an autolink paragraph",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": true,
+                "checked": null
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": []
+                },
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "https://x.y/a",
+                      "marks": [
+                        {
+                          "type": "link",
+                          "attrs": {
+                            "href": "https://x.y/a",
+                            "title": null
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["*\n\n  <https://x.y/a>\n", "- https://x.y/a\n"]
+  },
+  {
+    "probe": 16,
+    "name": "Zed over an empty sub-item, then an autolink item",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false,
+                "checked": null
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Zed"
+                    }
+                  ]
+                },
+                {
+                  "type": "bullet_list",
+                  "attrs": {
+                    "spread": false
+                  },
+                  "content": [
+                    {
+                      "type": "list_item",
+                      "attrs": {
+                        "spread": false,
+                        "checked": null
+                      },
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": []
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false,
+                "checked": null
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "https://x.y/a",
+                      "marks": [
+                        {
+                          "type": "link",
+                          "attrs": {
+                            "href": "https://x.y/a",
+                            "title": null
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["* Zed\n\n  *\n* <https://x.y/a>\n", "- Zed\n\n  - \n- https://x.y/a\n"]
+  },
+  {
+    "probe": 16,
+    "name": "a table holding an autolink, then an item of soft over an autolink sublist",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "table",
+          "content": [
+            {
+              "type": "table_header_row",
+              "content": [
+                {
+                  "type": "table_header",
+                  "attrs": {
+                    "alignment": null,
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "a"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "alignment": null,
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "https://x.y/a",
+                          "marks": [
+                            {
+                              "type": "link",
+                              "attrs": {
+                                "href": "https://x.y/a",
+                                "title": null
+                              }
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false,
+                "checked": null
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "hardbreak",
+                      "attrs": {
+                        "isInline": true
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "bullet_list",
+                  "attrs": {
+                    "spread": false
+                  },
+                  "content": [
+                    {
+                      "type": "list_item",
+                      "attrs": {
+                        "spread": false,
+                        "checked": null
+                      },
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "https://x.y/a",
+                              "marks": [
+                                {
+                                  "type": "link",
+                                  "attrs": {
+                                    "href": "https://x.y/a",
+                                    "title": null
+                                  }
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": [
+      "| a               |\n| --------------- |\n| <https://x.y/a> |\n\n*\n  * <https://x.y/a>\n",
+      "| a |\n| --- |\n| https://x.y/a |\n\n- &#32;\n  - https://x.y/a\n"
+    ]
+  },
+  {
+    "probe": 16,
+    "name": "a quote whose paragraph ends in a line feed after an autolink",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "blockquote",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "https://x.y/a",
+                  "marks": [
+                    {
+                      "type": "link",
+                      "attrs": {
+                        "href": "https://x.y/a",
+                        "title": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": "\n"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["> <https://x.y/a>\n>\n", "> https://x.y/a\n\n"]
+  },
+  {
+    "probe": 16,
+    "name": "a task item over an autolink sublist",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false,
+                "checked": false
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": []
+                },
+                {
+                  "type": "bullet_list",
+                  "attrs": {
+                    "spread": false
+                  },
+                  "content": [
+                    {
+                      "type": "list_item",
+                      "attrs": {
+                        "spread": false,
+                        "checked": null
+                      },
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "https://x.y/a",
+                              "marks": [
+                                {
+                                  "type": "link",
+                                  "attrs": {
+                                    "href": "https://x.y/a",
+                                    "title": null
+                                  }
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["* * <https://x.y/a>\n", "- - https://x.y/a\n"]
+  },
+  {
+    "probe": 17,
+    "name": "top: plain URL, bold word",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "see https://x.y/a"
+            },
+            {
+              "type": "text",
+              "text": "b",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["see https://x.y/a**b**\n", "see https\\://x.y/a**b**\n"]
+  },
+  {
+    "probe": 17,
+    "name": "top: plain URL, italic word",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "see https://x.y/a"
+            },
+            {
+              "type": "text",
+              "text": "b",
+              "marks": [
+                {
+                  "type": "emphasis",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["see https://x.y/a*b*\n", "see https\\://x.y/a*b*\n"]
+  },
+  {
+    "probe": 17,
+    "name": "top: plain URL, struck word",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "see https://x.y/a"
+            },
+            {
+              "type": "text",
+              "text": "b",
+              "marks": [
+                {
+                  "type": "strike_through"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["see https://x.y/a~~b~~\n", "see https\\://x.y/a~~b~~\n"]
+  },
+  {
+    "probe": 17,
+    "name": "top: plain URL, bold space, x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "see https://x.y/a"
+            },
+            {
+              "type": "text",
+              "text": " ",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "x"
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["see https://x.y/a**&#32;**x\n", "see https\\://x.y/a**** x\n"]
+  },
+  {
+    "probe": 17,
+    "name": "top: plain URL, italic tab, x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "see https://x.y/a"
+            },
+            {
+              "type": "text",
+              "text": "\t",
+              "marks": [
+                {
+                  "type": "emphasis",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "x"
+            }
+          ]
+        }
+      ]
+    },
+    "written": [
+      "see https://x.y/a*&#9;*x\n",
+      "see https\\://x.y/&#x61;*&#x9;*&#x78;\n",
+      "see https\\://x.y/a*\t*x\n"
+    ]
+  },
+  {
+    "probe": 17,
+    "name": "top: plain URL, struck space, x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "see https://x.y/a"
+            },
+            {
+              "type": "text",
+              "text": " ",
+              "marks": [
+                {
+                  "type": "strike_through"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "x"
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["see https://x.y/a~~&#32;~~x\n", "see https\\://x.y/a~~~~ x\n"]
+  },
+  {
+    "probe": 17,
+    "name": "top: plain www, bold space, x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "see www.x.y"
+            },
+            {
+              "type": "text",
+              "text": " ",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "x"
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["see www.x.y**&#32;**x\n", "see www\\.x.y**** x\n"]
+  },
+  {
+    "probe": 17,
+    "name": "top: plain mail, bold space, x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "mail a@b.test"
+            },
+            {
+              "type": "text",
+              "text": " ",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "x"
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["mail a@b.test**&#32;**x\n", "mail a\\@b.test**** x\n"]
+  },
+  {
+    "probe": 17,
+    "name": "top: plain URL ending in a dot, bold space, x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "see https://x.y/a."
+            },
+            {
+              "type": "text",
+              "text": " ",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "x"
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["see https://x.y/a.**&#32;**x\n", "see https\\://x.y/a.**** x\n"]
+  },
+  {
+    "probe": 17,
+    "name": "top: plain URL, space, bold space, x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "see https://x.y/a "
+            },
+            {
+              "type": "text",
+              "text": " ",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "x"
+            }
+          ]
+        }
+      ]
+    },
+    "written": [
+      "see https://x.y/a **&#32;**x\n",
+      "see https://x.y/a **** x\n",
+      "see https\\://x.y/a **** x\n"
+    ]
+  },
+  {
+    "probe": 18,
+    "name": "top: a, bold space, x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "a"
+            },
+            {
+              "type": "text",
+              "text": " ",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "x"
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["&#97;**&#32;**&#120;\n", "a**** x\n"]
+  },
+  {
+    "probe": 18,
+    "name": "quote: a, bold space, x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "blockquote",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "a"
+                },
+                {
+                  "type": "text",
+                  "text": " ",
+                  "marks": [
+                    {
+                      "type": "strong",
+                      "attrs": {
+                        "marker": "*"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": "x"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["> &#97;**&#32;**&#120;\n", "> a**** x\n"]
+  },
+  {
+    "probe": 18,
+    "name": "list: a, bold space, x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false,
+                "checked": null
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "a"
+                    },
+                    {
+                      "type": "text",
+                      "text": " ",
+                      "marks": [
+                        {
+                          "type": "strong",
+                          "attrs": {
+                            "marker": "*"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": "x"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["* a**** x\n", "- &#97;**&#32;**&#120;\n"]
+  },
+  {
+    "probe": 18,
+    "name": "top: a space, bold space, x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "a "
+            },
+            {
+              "type": "text",
+              "text": " ",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "x"
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["a **&#32;**&#120;\n", "a **** x\n"]
+  },
+  {
+    "probe": 18,
+    "name": "quote: a space, bold space, x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "blockquote",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "a "
+                },
+                {
+                  "type": "text",
+                  "text": " ",
+                  "marks": [
+                    {
+                      "type": "strong",
+                      "attrs": {
+                        "marker": "*"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": "x"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["> a **&#32;**&#120;\n", "> a **** x\n"]
+  },
+  {
+    "probe": 18,
+    "name": "list: a space, bold space, x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false,
+                "checked": null
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "a "
+                    },
+                    {
+                      "type": "text",
+                      "text": " ",
+                      "marks": [
+                        {
+                          "type": "strong",
+                          "attrs": {
+                            "marker": "*"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": "x"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["* a **** x\n", "- a **&#32;**&#120;\n"]
+  },
+  {
+    "probe": 18,
+    "name": "top: a, bold space, space x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "a"
+            },
+            {
+              "type": "text",
+              "text": " ",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " x"
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["&#97;**&#32;** x\n", "a****  x\n"]
+  },
+  {
+    "probe": 18,
+    "name": "quote: a, bold space, space x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "blockquote",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "a"
+                },
+                {
+                  "type": "text",
+                  "text": " ",
+                  "marks": [
+                    {
+                      "type": "strong",
+                      "attrs": {
+                        "marker": "*"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": " x"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["> &#97;**&#32;** x\n", "> a****  x\n"]
+  },
+  {
+    "probe": 18,
+    "name": "list: a, bold space, space x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false,
+                "checked": null
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "a"
+                    },
+                    {
+                      "type": "text",
+                      "text": " ",
+                      "marks": [
+                        {
+                          "type": "strong",
+                          "attrs": {
+                            "marker": "*"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": " x"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["* a****  x\n", "- &#97;**&#32;** x\n"]
+  },
+  {
+    "probe": 18,
+    "name": "top: a space, bold space, space x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "a "
+            },
+            {
+              "type": "text",
+              "text": " ",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " x"
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["a **&#32;** x\n", "a ****  x\n"]
+  },
+  {
+    "probe": 18,
+    "name": "quote: a space, bold space, space x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "blockquote",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "a "
+                },
+                {
+                  "type": "text",
+                  "text": " ",
+                  "marks": [
+                    {
+                      "type": "strong",
+                      "attrs": {
+                        "marker": "*"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": " x"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["> a **&#32;** x\n", "> a ****  x\n"]
+  },
+  {
+    "probe": 18,
+    "name": "list: a space, bold space, space x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false,
+                "checked": null
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "a "
+                    },
+                    {
+                      "type": "text",
+                      "text": " ",
+                      "marks": [
+                        {
+                          "type": "strong",
+                          "attrs": {
+                            "marker": "*"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": " x"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["* a ****  x\n", "- a **&#32;** x\n"]
+  },
+  {
+    "probe": 18,
+    "name": "top: bold space, x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": " ",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "x"
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["**&#32;**&#120;\n", "**** x\n"]
+  },
+  {
+    "probe": 18,
+    "name": "quote: bold space, x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "blockquote",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": " ",
+                  "marks": [
+                    {
+                      "type": "strong",
+                      "attrs": {
+                        "marker": "*"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": "x"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["> **&#32;**&#120;\n", "> **** x\n"]
+  },
+  {
+    "probe": 18,
+    "name": "list: bold space, x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false,
+                "checked": null
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": " ",
+                      "marks": [
+                        {
+                          "type": "strong",
+                          "attrs": {
+                            "marker": "*"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": "x"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["* **** x\n", "- **&#32;**&#120;\n"]
+  },
+  {
+    "probe": 18,
+    "name": "top: a, bold space",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "a"
+            },
+            {
+              "type": "text",
+              "text": " ",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["&#97;**&#32;**\n", "a**** \n", "a****&#x20;\n"]
+  },
+  {
+    "probe": 18,
+    "name": "quote: a, bold space",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "blockquote",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "a"
+                },
+                {
+                  "type": "text",
+                  "text": " ",
+                  "marks": [
+                    {
+                      "type": "strong",
+                      "attrs": {
+                        "marker": "*"
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["> &#97;**&#32;**\n", "> a**** \n", "> a****&#x20;\n"]
+  },
+  {
+    "probe": 18,
+    "name": "list: a, bold space",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false,
+                "checked": null
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "a"
+                    },
+                    {
+                      "type": "text",
+                      "text": " ",
+                      "marks": [
+                        {
+                          "type": "strong",
+                          "attrs": {
+                            "marker": "*"
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["* a**** \n", "* a****&#x20;\n", "- &#97;**&#32;**\n"]
+  },
+  {
+    "probe": 18,
+    "name": "top: a dot, bold space, x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "a."
+            },
+            {
+              "type": "text",
+              "text": " ",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "x"
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["a.**&#32;**&#120;\n", "a.**** x\n"]
+  },
+  {
+    "probe": 18,
+    "name": "quote: a dot, bold space, x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "blockquote",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "a."
+                },
+                {
+                  "type": "text",
+                  "text": " ",
+                  "marks": [
+                    {
+                      "type": "strong",
+                      "attrs": {
+                        "marker": "*"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": "x"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["> a.**&#32;**&#120;\n", "> a.**** x\n"]
+  },
+  {
+    "probe": 18,
+    "name": "list: a dot, bold space, x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false,
+                "checked": null
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "a."
+                    },
+                    {
+                      "type": "text",
+                      "text": " ",
+                      "marks": [
+                        {
+                          "type": "strong",
+                          "attrs": {
+                            "marker": "*"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": "x"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["* a.**** x\n", "- a.**&#32;**&#120;\n"]
+  },
+  {
+    "probe": 18,
+    "name": "top: a, bold space, dot x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "a"
+            },
+            {
+              "type": "text",
+              "text": " ",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ".x"
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["&#97;**&#32;**.x\n", "a**** .x\n"]
+  },
+  {
+    "probe": 18,
+    "name": "quote: a, bold space, dot x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "blockquote",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "a"
+                },
+                {
+                  "type": "text",
+                  "text": " ",
+                  "marks": [
+                    {
+                      "type": "strong",
+                      "attrs": {
+                        "marker": "*"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": ".x"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["> &#97;**&#32;**.x\n", "> a**** .x\n"]
+  },
+  {
+    "probe": 18,
+    "name": "list: a, bold space, dot x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false,
+                "checked": null
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "a"
+                    },
+                    {
+                      "type": "text",
+                      "text": " ",
+                      "marks": [
+                        {
+                          "type": "strong",
+                          "attrs": {
+                            "marker": "*"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": ".x"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["* a**** .x\n", "- &#97;**&#32;**.x\n"]
+  },
+  {
+    "probe": 18,
+    "name": "top: a space, italic tab, x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "a "
+            },
+            {
+              "type": "text",
+              "text": "\t",
+              "marks": [
+                {
+                  "type": "emphasis",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "x"
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["a *\t*x\n", "a *&#9;*&#120;\n", "a&#x20;*&#x9;*&#x78;\n"]
+  },
+  {
+    "probe": 18,
+    "name": "quote: a space, italic tab, x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "blockquote",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "a "
+                },
+                {
+                  "type": "text",
+                  "text": "\t",
+                  "marks": [
+                    {
+                      "type": "emphasis",
+                      "attrs": {
+                        "marker": "*"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": "x"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["> a *\t*x\n", "> a *&#9;*&#120;\n", "> a&#x20;*&#x9;*&#x78;\n"]
+  },
+  {
+    "probe": 18,
+    "name": "list: a space, italic tab, x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false,
+                "checked": null
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "a "
+                    },
+                    {
+                      "type": "text",
+                      "text": "\t",
+                      "marks": [
+                        {
+                          "type": "emphasis",
+                          "attrs": {
+                            "marker": "*"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": "x"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["* a *\t*x\n", "* a&#x20;*&#x9;*&#x78;\n", "- a *&#9;*&#120;\n"]
+  },
+  {
+    "probe": 18,
+    "name": "top: a space, struck space, x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "a "
+            },
+            {
+              "type": "text",
+              "text": " ",
+              "marks": [
+                {
+                  "type": "strike_through"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "x"
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["a ~~&#32;~~&#120;\n", "a ~~~~ x\n"]
+  },
+  {
+    "probe": 18,
+    "name": "quote: a space, struck space, x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "blockquote",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "a "
+                },
+                {
+                  "type": "text",
+                  "text": " ",
+                  "marks": [
+                    {
+                      "type": "strike_through"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": "x"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["> a ~~&#32;~~&#120;\n", "> a ~~~~ x\n"]
+  },
+  {
+    "probe": 18,
+    "name": "list: a space, struck space, x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false,
+                "checked": null
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "a "
+                    },
+                    {
+                      "type": "text",
+                      "text": " ",
+                      "marks": [
+                        {
+                          "type": "strike_through"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": "x"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["* a ~~~~ x\n", "- a ~~&#32;~~&#120;\n"]
+  },
+  {
+    "probe": 18,
+    "name": "top: a space, bold_ space, x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "a "
+            },
+            {
+              "type": "text",
+              "text": " ",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "_"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "x"
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["a **&#32;**&#120;\n", "a **** x\n", "a ____ x\n"]
+  },
+  {
+    "probe": 18,
+    "name": "quote: a space, bold_ space, x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "blockquote",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "a "
+                },
+                {
+                  "type": "text",
+                  "text": " ",
+                  "marks": [
+                    {
+                      "type": "strong",
+                      "attrs": {
+                        "marker": "_"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": "x"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["> a **&#32;**&#120;\n", "> a **** x\n", "> a ____ x\n"]
+  },
+  {
+    "probe": 18,
+    "name": "list: a space, bold_ space, x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false,
+                "checked": null
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "a "
+                    },
+                    {
+                      "type": "text",
+                      "text": " ",
+                      "marks": [
+                        {
+                          "type": "strong",
+                          "attrs": {
+                            "marker": "_"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": "x"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["* a **** x\n", "* a ____ x\n", "- a **&#32;**&#120;\n"]
+  },
+  {
+    "probe": 18,
+    "name": "top: a space, bold two spaces, x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "a "
+            },
+            {
+              "type": "text",
+              "text": "  ",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "x"
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["a **&#32;&#32;**&#120;\n", "a ****  x\n"]
+  },
+  {
+    "probe": 18,
+    "name": "quote: a space, bold two spaces, x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "blockquote",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "a "
+                },
+                {
+                  "type": "text",
+                  "text": "  ",
+                  "marks": [
+                    {
+                      "type": "strong",
+                      "attrs": {
+                        "marker": "*"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": "x"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["> a **&#32;&#32;**&#120;\n", "> a ****  x\n"]
+  },
+  {
+    "probe": 18,
+    "name": "list: a space, bold two spaces, x",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false,
+                "checked": null
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "a "
+                    },
+                    {
+                      "type": "text",
+                      "text": "  ",
+                      "marks": [
+                        {
+                          "type": "strong",
+                          "attrs": {
+                            "marker": "*"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": "x"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "written": ["* a ****  x\n", "- a **&#32;&#32;**&#120;\n"]
+  }
+]

@@ -1,0 +1,885 @@
+{
+  "check": "c-html-unquoted-slash (4)",
+  "head": "legion/LINUX-3461.slash-h30 (parser batch); trees are authored, not read through the candidate parser",
+  "midLineHtmlNodeTrees": [
+    {
+      "tag": "<div class=a/b>",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": null
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "before "
+              },
+              {
+                "type": "html",
+                "attrs": {
+                  "value": "<div class=a/b>",
+                  "blockId": null
+                }
+              },
+              {
+                "type": "text",
+                "text": " "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ],
+                "text": "Strong"
+              },
+              {
+                "type": "text",
+                "text": " tail"
+              }
+            ]
+          }
+        ]
+      },
+      "markdown": "before <div class=a/b> **Strong** tail\n"
+    },
+    {
+      "tag": "<DIV CLASS=A/B>",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": null
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "before "
+              },
+              {
+                "type": "html",
+                "attrs": {
+                  "value": "<DIV CLASS=A/B>",
+                  "blockId": null
+                }
+              },
+              {
+                "type": "text",
+                "text": " "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ],
+                "text": "Strong"
+              },
+              {
+                "type": "text",
+                "text": " tail"
+              }
+            ]
+          }
+        ]
+      },
+      "markdown": "before <DIV CLASS=A/B> **Strong** tail\n"
+    },
+    {
+      "tag": "<a href=/docs/x>",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": null
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "before "
+              },
+              {
+                "type": "html",
+                "attrs": {
+                  "value": "<a href=/docs/x>",
+                  "blockId": null
+                }
+              },
+              {
+                "type": "text",
+                "text": " "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ],
+                "text": "Strong"
+              },
+              {
+                "type": "text",
+                "text": " tail"
+              }
+            ]
+          }
+        ]
+      },
+      "markdown": "before <a href=/docs/x> **Strong** tail\n"
+    },
+    {
+      "tag": "<img src=img/a.png>",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": null
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "before "
+              },
+              {
+                "type": "html",
+                "attrs": {
+                  "value": "<img src=img/a.png>",
+                  "blockId": null
+                }
+              },
+              {
+                "type": "text",
+                "text": " "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ],
+                "text": "Strong"
+              },
+              {
+                "type": "text",
+                "text": " tail"
+              }
+            ]
+          }
+        ]
+      },
+      "markdown": "before <img src=img/a.png> **Strong** tail\n"
+    },
+    {
+      "tag": "<link href=/css/a.css>",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": null
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "before "
+              },
+              {
+                "type": "html",
+                "attrs": {
+                  "value": "<link href=/css/a.css>",
+                  "blockId": null
+                }
+              },
+              {
+                "type": "text",
+                "text": " "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ],
+                "text": "Strong"
+              },
+              {
+                "type": "text",
+                "text": " tail"
+              }
+            ]
+          }
+        ]
+      },
+      "markdown": "before <link href=/css/a.css> **Strong** tail\n"
+    },
+    {
+      "tag": "<iframe src=//x.test/e>",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": null
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "before "
+              },
+              {
+                "type": "html",
+                "attrs": {
+                  "value": "<iframe src=//x.test/e>",
+                  "blockId": null
+                }
+              },
+              {
+                "type": "text",
+                "text": " "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ],
+                "text": "Strong"
+              },
+              {
+                "type": "text",
+                "text": " tail"
+              }
+            ]
+          }
+        ]
+      },
+      "markdown": "before <iframe src=//x.test/e> **Strong** tail\n"
+    },
+    {
+      "tag": "<kbd a=//b>",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": null
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "before "
+              },
+              {
+                "type": "html",
+                "attrs": {
+                  "value": "<kbd a=//b>",
+                  "blockId": null
+                }
+              },
+              {
+                "type": "text",
+                "text": " "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ],
+                "text": "Strong"
+              },
+              {
+                "type": "text",
+                "text": " tail"
+              }
+            ]
+          }
+        ]
+      },
+      "markdown": "before <kbd a=//b> **Strong** tail\n"
+    }
+  ],
+  "midLineLiteralTextTrees": [
+    {
+      "tag": "<div class=a/b>",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": null
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "before <div class=a/b> "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ],
+                "text": "Strong"
+              },
+              {
+                "type": "text",
+                "text": " tail"
+              }
+            ]
+          }
+        ]
+      },
+      "markdown": "before \\<div class=a/b> **Strong** tail\n"
+    },
+    {
+      "tag": "<DIV CLASS=A/B>",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": null
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "before <DIV CLASS=A/B> "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ],
+                "text": "Strong"
+              },
+              {
+                "type": "text",
+                "text": " tail"
+              }
+            ]
+          }
+        ]
+      },
+      "markdown": "before \\<DIV CLASS=A/B> **Strong** tail\n"
+    },
+    {
+      "tag": "<a href=/docs/x>",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": null
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "before <a href=/docs/x> "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ],
+                "text": "Strong"
+              },
+              {
+                "type": "text",
+                "text": " tail"
+              }
+            ]
+          }
+        ]
+      },
+      "markdown": "before \\<a href=/docs/x> **Strong** tail\n"
+    },
+    {
+      "tag": "<img src=img/a.png>",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": null
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "before <img src=img/a.png> "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ],
+                "text": "Strong"
+              },
+              {
+                "type": "text",
+                "text": " tail"
+              }
+            ]
+          }
+        ]
+      },
+      "markdown": "before \\<img src=img/a.png> **Strong** tail\n"
+    },
+    {
+      "tag": "<link href=/css/a.css>",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": null
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "before <link href=/css/a.css> "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ],
+                "text": "Strong"
+              },
+              {
+                "type": "text",
+                "text": " tail"
+              }
+            ]
+          }
+        ]
+      },
+      "markdown": "before \\<link href=/css/a.css> **Strong** tail\n"
+    },
+    {
+      "tag": "<iframe src=//x.test/e>",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": null
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "before <iframe src=//x.test/e> "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ],
+                "text": "Strong"
+              },
+              {
+                "type": "text",
+                "text": " tail"
+              }
+            ]
+          }
+        ]
+      },
+      "markdown": "before \\<iframe src=//x.test/e> **Strong** tail\n"
+    },
+    {
+      "tag": "<kbd a=//b>",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": null
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "before <kbd a=//b> "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ],
+                "text": "Strong"
+              },
+              {
+                "type": "text",
+                "text": " tail"
+              }
+            ]
+          }
+        ]
+      },
+      "markdown": "before \\<kbd a=//b> **Strong** tail\n"
+    }
+  ],
+  "readerRows": [
+    {
+      "tag": "<div class=a/b>",
+      "position": "mid-line",
+      "markdown": "before <div class=a/b> tail\n"
+    },
+    {
+      "tag": "<div class=a/b>",
+      "position": "guarded first line",
+      "markdown": "[]()<div class=a/b> tail\n"
+    },
+    {
+      "tag": "<div class=a/b>",
+      "position": "first line before a blank line",
+      "markdown": "<div class=a/b>\n\nAfter\n"
+    },
+    {
+      "tag": "<div class=a/b>",
+      "position": "first line with a tail",
+      "markdown": "<div class=a/b> tail\n\nAfter\n"
+    },
+    {
+      "tag": "<div class=a/b>",
+      "position": "later line after a soft break",
+      "markdown": "before\n<div class=a/b> tail\n"
+    },
+    {
+      "tag": "<div class=a/b>",
+      "position": "later line after a hard break",
+      "markdown": "before\\\n<div class=a/b> tail\n"
+    },
+    {
+      "tag": "<DIV CLASS=A/B>",
+      "position": "mid-line",
+      "markdown": "before <DIV CLASS=A/B> tail\n"
+    },
+    {
+      "tag": "<DIV CLASS=A/B>",
+      "position": "guarded first line",
+      "markdown": "[]()<DIV CLASS=A/B> tail\n"
+    },
+    {
+      "tag": "<DIV CLASS=A/B>",
+      "position": "first line before a blank line",
+      "markdown": "<DIV CLASS=A/B>\n\nAfter\n"
+    },
+    {
+      "tag": "<DIV CLASS=A/B>",
+      "position": "first line with a tail",
+      "markdown": "<DIV CLASS=A/B> tail\n\nAfter\n"
+    },
+    {
+      "tag": "<DIV CLASS=A/B>",
+      "position": "later line after a soft break",
+      "markdown": "before\n<DIV CLASS=A/B> tail\n"
+    },
+    {
+      "tag": "<DIV CLASS=A/B>",
+      "position": "later line after a hard break",
+      "markdown": "before\\\n<DIV CLASS=A/B> tail\n"
+    },
+    {
+      "tag": "<a href=/docs/x>",
+      "position": "mid-line",
+      "markdown": "before <a href=/docs/x> tail\n"
+    },
+    {
+      "tag": "<a href=/docs/x>",
+      "position": "guarded first line",
+      "markdown": "[]()<a href=/docs/x> tail\n"
+    },
+    {
+      "tag": "<a href=/docs/x>",
+      "position": "first line before a blank line",
+      "markdown": "<a href=/docs/x>\n\nAfter\n"
+    },
+    {
+      "tag": "<a href=/docs/x>",
+      "position": "first line with a tail",
+      "markdown": "<a href=/docs/x> tail\n\nAfter\n"
+    },
+    {
+      "tag": "<a href=/docs/x>",
+      "position": "later line after a soft break",
+      "markdown": "before\n<a href=/docs/x> tail\n"
+    },
+    {
+      "tag": "<a href=/docs/x>",
+      "position": "later line after a hard break",
+      "markdown": "before\\\n<a href=/docs/x> tail\n"
+    },
+    {
+      "tag": "<img src=img/a.png>",
+      "position": "mid-line",
+      "markdown": "before <img src=img/a.png> tail\n"
+    },
+    {
+      "tag": "<img src=img/a.png>",
+      "position": "guarded first line",
+      "markdown": "[]()<img src=img/a.png> tail\n"
+    },
+    {
+      "tag": "<img src=img/a.png>",
+      "position": "first line before a blank line",
+      "markdown": "<img src=img/a.png>\n\nAfter\n"
+    },
+    {
+      "tag": "<img src=img/a.png>",
+      "position": "first line with a tail",
+      "markdown": "<img src=img/a.png> tail\n\nAfter\n"
+    },
+    {
+      "tag": "<img src=img/a.png>",
+      "position": "later line after a soft break",
+      "markdown": "before\n<img src=img/a.png> tail\n"
+    },
+    {
+      "tag": "<img src=img/a.png>",
+      "position": "later line after a hard break",
+      "markdown": "before\\\n<img src=img/a.png> tail\n"
+    },
+    {
+      "tag": "<link href=/css/a.css>",
+      "position": "mid-line",
+      "markdown": "before <link href=/css/a.css> tail\n"
+    },
+    {
+      "tag": "<link href=/css/a.css>",
+      "position": "guarded first line",
+      "markdown": "[]()<link href=/css/a.css> tail\n"
+    },
+    {
+      "tag": "<link href=/css/a.css>",
+      "position": "first line before a blank line",
+      "markdown": "<link href=/css/a.css>\n\nAfter\n"
+    },
+    {
+      "tag": "<link href=/css/a.css>",
+      "position": "first line with a tail",
+      "markdown": "<link href=/css/a.css> tail\n\nAfter\n"
+    },
+    {
+      "tag": "<link href=/css/a.css>",
+      "position": "later line after a soft break",
+      "markdown": "before\n<link href=/css/a.css> tail\n"
+    },
+    {
+      "tag": "<link href=/css/a.css>",
+      "position": "later line after a hard break",
+      "markdown": "before\\\n<link href=/css/a.css> tail\n"
+    },
+    {
+      "tag": "<iframe src=//x.test/e>",
+      "position": "mid-line",
+      "markdown": "before <iframe src=//x.test/e> tail\n"
+    },
+    {
+      "tag": "<iframe src=//x.test/e>",
+      "position": "guarded first line",
+      "markdown": "[]()<iframe src=//x.test/e> tail\n"
+    },
+    {
+      "tag": "<iframe src=//x.test/e>",
+      "position": "first line before a blank line",
+      "markdown": "<iframe src=//x.test/e>\n\nAfter\n"
+    },
+    {
+      "tag": "<iframe src=//x.test/e>",
+      "position": "first line with a tail",
+      "markdown": "<iframe src=//x.test/e> tail\n\nAfter\n"
+    },
+    {
+      "tag": "<iframe src=//x.test/e>",
+      "position": "later line after a soft break",
+      "markdown": "before\n<iframe src=//x.test/e> tail\n"
+    },
+    {
+      "tag": "<iframe src=//x.test/e>",
+      "position": "later line after a hard break",
+      "markdown": "before\\\n<iframe src=//x.test/e> tail\n"
+    },
+    {
+      "tag": "<kbd a=//b>",
+      "position": "mid-line",
+      "markdown": "before <kbd a=//b> tail\n"
+    },
+    {
+      "tag": "<kbd a=//b>",
+      "position": "guarded first line",
+      "markdown": "[]()<kbd a=//b> tail\n"
+    },
+    {
+      "tag": "<kbd a=//b>",
+      "position": "first line before a blank line",
+      "markdown": "<kbd a=//b>\n\nAfter\n"
+    },
+    {
+      "tag": "<kbd a=//b>",
+      "position": "first line with a tail",
+      "markdown": "<kbd a=//b> tail\n\nAfter\n"
+    },
+    {
+      "tag": "<kbd a=//b>",
+      "position": "later line after a soft break",
+      "markdown": "before\n<kbd a=//b> tail\n"
+    },
+    {
+      "tag": "<kbd a=//b>",
+      "position": "later line after a hard break",
+      "markdown": "before\\\n<kbd a=//b> tail\n"
+    },
+    {
+      "tag": "<img src=img/a.png>",
+      "position": "block path first line",
+      "markdown": "<img src=img/a.png>\ntail\n"
+    },
+    {
+      "tag": "<a href=/about>",
+      "position": "block path first line",
+      "markdown": "<a href=/about>\ntail\n"
+    },
+    {
+      "tag": "<img src=/logo.png>",
+      "position": "block path first line",
+      "markdown": "<img src=/logo.png>\ntail\n"
+    },
+    {
+      "tag": "<kbd a=/b>",
+      "position": "block path first line",
+      "markdown": "<kbd a=/b>\ntail\n"
+    },
+    {
+      "tag": "<a href=/docs/x>",
+      "position": "block path first line",
+      "markdown": "<a href=/docs/x>\ntail\n"
+    },
+    {
+      "tag": "<kbd a=//b>",
+      "position": "block path first line",
+      "markdown": "<kbd a=//b>\ntail\n"
+    },
+    {
+      "tag": "<kbd a=/>",
+      "position": "block path first line",
+      "markdown": "<kbd a=/>\ntail\n"
+    },
+    {
+      "tag": "<img src=img/a.png>",
+      "position": "block path first line",
+      "markdown": "<img src=img/a.png>\n- item\n"
+    },
+    {
+      "tag": "<a href=/about>",
+      "position": "block path first line",
+      "markdown": "<a href=/about>\n- item\n"
+    },
+    {
+      "tag": "<img src=/logo.png>",
+      "position": "block path first line",
+      "markdown": "<img src=/logo.png>\n- item\n"
+    },
+    {
+      "tag": "<kbd a=/b>",
+      "position": "block path first line",
+      "markdown": "<kbd a=/b>\n- item\n"
+    },
+    {
+      "tag": "<a href=/docs/x>",
+      "position": "block path first line",
+      "markdown": "<a href=/docs/x>\n- item\n"
+    },
+    {
+      "tag": "<kbd a=//b>",
+      "position": "block path first line",
+      "markdown": "<kbd a=//b>\n- item\n"
+    },
+    {
+      "tag": "<kbd a=/>",
+      "position": "block path first line",
+      "markdown": "<kbd a=/>\n- item\n"
+    }
+  ]
+}

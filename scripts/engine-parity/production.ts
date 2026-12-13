@@ -5,6 +5,8 @@
 //
 //   bun production.ts --scratch <dir> --stage 1|2 --root <head tree> --base-test <binary>
 //       [--head-test <binary>] --browser-root <base worktree> [--engine auto|host|headless]
+//       --cut-base-test <binary> --cut-head-test <binary>
+//       --spec-base-test <binary> --spec-head-test <binary>
 //       [--budget <seconds>] [--workers <n>]
 //
 // The first invocation reads the ten largest document versions' sizes, then the population: each
@@ -56,6 +58,8 @@ import type { Subprocess } from "bun";
 import { Counts, type RecordResult } from "./counts.ts";
 import { gate, query, ReadFailed, StatementTimeout } from "./database.ts";
 import { lines as fileLines } from "./jsonl.ts";
+import { writeMixedInputs } from "./mixed-inputs.ts";
+import { computationKey } from "./reuse.ts";
 import { DONE, READY } from "./serve.ts";
 
 const { values } = parseArgs({
@@ -65,10 +69,16 @@ const { values } = parseArgs({
     root: { type: "string" },
     "base-test": { type: "string" },
     "head-test": { type: "string" },
+    "cut-base-test": { type: "string" },
+    "cut-head-test": { type: "string" },
+    "spec-base-test": { type: "string" },
+    "spec-head-test": { type: "string" },
     "browser-root": { type: "string" },
     engine: { type: "string", default: "auto" },
     budget: { type: "string", default: "170" },
     workers: { type: "string", default: "1" },
+    "replacement-reference": { type: "string" },
+    "replacement-candidate": { type: "string" },
   },
 });
 const stage = values.stage === "1" ? 1 : 2;
@@ -79,13 +89,18 @@ if (
   !values["base-test"] ||
   !values["browser-root"] ||
   (stage === 2 && !values["head-test"]) ||
+  !values["cut-base-test"] ||
+  !values["cut-head-test"] ||
+  !values["spec-base-test"] ||
+  !values["spec-head-test"] ||
   !Number.isInteger(WORKERS) ||
   WORKERS < 1
 ) {
   console.error(
     "usage: bun production.ts --scratch <dir> --stage 1|2 --root <tree> --base-test <binary> " +
       "[--head-test <binary>] --browser-root <tree> [--engine auto|host|headless] [--budget <s>] " +
-      "[--workers <n>]"
+      "[--workers <n>] --cut-base-test <binary> --cut-head-test <binary> " +
+      "--spec-base-test <binary> --spec-head-test <binary>"
   );
   process.exit(2);
 }
@@ -130,7 +145,18 @@ const CLASSES = [
 type ClassName = (typeof CLASSES)[number];
 
 /** A pipeline's steps, in the order each chunk runs them. */
-const STEPS = ["base", "candidate", "browser", "compare"] as const;
+const STEPS = [
+  "base",
+  "candidate",
+  "mixed",
+  "browser",
+  "cutBase",
+  "cutHead",
+  "specBase",
+  "specOutline",
+  "specHead",
+  "compare",
+] as const;
 type Step = (typeof STEPS)[number];
 
 const UUID_FIRST = "00000000-0000-0000-0000-000000000000";
@@ -378,9 +404,21 @@ interface Checkpoint {
 /** What the run is: a resume refuses a checkpoint whose identity differs in any part. The worker
  *  count is no part of it: the counts are the same at every count. */
 function identity(): Record<string, string> {
-  const hashFiles = (paths: string[]) =>
-    sha256(paths.map((path) => `${path}\0${readFileSync(path, "utf8")}`).join("\0"));
-  const builds = [values["base-test"], values["head-test"]]
+  // Each file is named by its place in the tool or by its option, never by its absolute path: the
+  // replacement answers live in the scratch directory, and a checkpoint copied to another one is
+  // the same run.
+  const hashFiles = (files: [string, string][]) =>
+    sha256(files.map(([name, path]) => `${name}\0${readFileSync(path, "utf8")}`).join("\0"));
+  const tooled = (names: string[]) =>
+    names.map((name): [string, string] => [name, join(tool, name)]);
+  const builds = [
+    values["base-test"],
+    values["head-test"],
+    values["cut-base-test"],
+    values["cut-head-test"],
+    values["spec-base-test"],
+    values["spec-head-test"],
+  ]
     .filter((path): path is string => path !== undefined)
     .map((path) => sha256(readFileSync(path)));
   const browserRevision = Bun.spawnSync(
@@ -389,18 +427,30 @@ function identity(): Record<string, string> {
   )
     .stdout.toString()
     .trim();
-  const api = readdirSync(join(tool, "api")).map((name) => join(tool, "api", name));
+  const api = readdirSync(join(tool, "api")).map((name) => join("api", name));
   return {
     stage: String(stage),
     build: sha256([...builds, browserRevision, values.engine].join("\0")),
     policy: hashFiles([
-      join(tool, "engine-dump.ts"),
-      join(tool, "engine.ts"),
-      join(tool, "dump_test.go"),
-      ...api.sort(),
+      ...tooled([
+        "engine-dump.ts",
+        "engine.ts",
+        "dump_test.go",
+        "ops/docs_dump_test.go",
+        "fixtures/html-replacement.jsonl",
+        "mixed-inputs.ts",
+      ]),
+      ...(["replacement-reference", "replacement-candidate"] as const).flatMap(
+        (option): [string, string][] => {
+          const path = values[option];
+          return path === undefined ? [] : [[option, path]];
+        }
+      ),
+      ...tooled(api.sort()),
     ]),
+    callerContext: hashFiles(tooled(["reuse.ts", "block-cuts.ts"])),
     classifier: hashFiles(
-      [
+      tooled([
         "compare.ts",
         "counts.ts",
         "closed.ts",
@@ -410,7 +460,15 @@ function identity(): Record<string, string> {
         "html-paragraph.ts",
         "table-row-line.ts",
         "autolink-ends.ts",
-      ].map((name) => join(tool, name))
+        "block-cuts.ts",
+        "main-refusals.ts",
+        "data-proof.ts",
+        "feff-underscore.ts",
+        "closing-tag-item.ts",
+        "html-slash.ts",
+        "snippet-fence.ts",
+        "rendering-limit.ts",
+      ])
     ),
     limits: `${CHUNK_BYTES}/${PAGE_BYTES}/${TEXT_ROWS}`,
   };
@@ -542,7 +600,7 @@ async function plan(id: Record<string, string>): Promise<Checkpoint> {
   // The space a chunk needs: the measured peak of its temporary files per byte of Markdown, for
   // the largest chunk (its limit and one more text), and the checkpoint state at its largest.
   const chunkNeed = PEAK_RATIO * (CHUNK_BYTES + largest);
-  const stateNeed = statSync(populationPath).size + entries * 64 + 50_000_000;
+  const stateNeed = statSync(populationPath).size + entries * 128 + 50_000_000;
   const free = freeBytes();
   say(
     `space: ${free} bytes free, ${chunkNeed + stateNeed} needed ` +
@@ -569,7 +627,13 @@ async function plan(id: Record<string, string>): Promise<Checkpoint> {
     steps: {
       base: { cpuSeconds: 0, startupSeconds: 0, starts: 0 },
       candidate: { cpuSeconds: 0, startupSeconds: 0, starts: 0 },
+      mixed: { cpuSeconds: 0, startupSeconds: 0, starts: 0 },
       browser: { cpuSeconds: 0, startupSeconds: 0, starts: 0 },
+      cutBase: { cpuSeconds: 0, startupSeconds: 0, starts: 0 },
+      cutHead: { cpuSeconds: 0, startupSeconds: 0, starts: 0 },
+      specBase: { cpuSeconds: 0, startupSeconds: 0, starts: 0 },
+      specOutline: { cpuSeconds: 0, startupSeconds: 0, starts: 0 },
+      specHead: { cpuSeconds: 0, startupSeconds: 0, starts: 0 },
       compare: { cpuSeconds: 0, startupSeconds: 0, starts: 0 },
     },
     coordinator: { cpuSeconds: 0, readSeconds: 0, readBytes: 0 },
@@ -587,6 +651,7 @@ async function plan(id: Record<string, string>): Promise<Checkpoint> {
 interface Usage {
   cpu: number;
   rss: number;
+  held?: number;
 }
 
 /** The lines of a process's output, as they come. */
@@ -610,6 +675,7 @@ class Server {
   private readonly lines: AsyncGenerator<string>;
   private cpu = 0;
   rss = 0;
+  held = 0;
 
   constructor(
     readonly step: Step,
@@ -619,7 +685,12 @@ class Server {
   ) {
     const logs = process.env.ENGINE_PARITY_STEP_LOGS;
     this.proc = Bun.spawn(command, {
-      env: { ...process.env, ...extraEnv },
+      env: {
+        ...process.env,
+        ...extraEnv,
+        DISPATCH_TEST_DATABASE_URL: undefined,
+        DISPATCH_TEST_DATABASE_URL_FROM: undefined,
+      },
       stdin: "pipe",
       stdout: "pipe",
       stderr: logs ? Bun.file(join(logs, `${log}.err`)) : "ignore",
@@ -644,6 +715,7 @@ class Server {
       const seconds = (usage.cpu - this.cpu) / 1e6;
       this.cpu = usage.cpu;
       this.rss = usage.rss;
+      this.held = Math.max(this.held, usage.held ?? 0);
       return seconds;
     }
   }
@@ -667,10 +739,10 @@ class Pipeline {
   readonly ready: Promise<void>;
 
   constructor(readonly index: number) {
-    const goDump = (step: Step, binary: string) =>
+    const goDump = (step: Step, binary: string, test = "TestEngineParityDump") =>
       new Server(
         step,
-        [binary, "-test.run", "^TestEngineParityDump$", "-test.count=1", "-test.timeout=0"],
+        [binary, "-test.run", `^${test}$`, "-test.count=1", "-test.timeout=0"],
         { ENGINE_PARITY_SERVE: "1" },
         `${step}-${index}`
       );
@@ -696,12 +768,31 @@ class Pipeline {
         stage === 2
           ? goDump("candidate", values["head-test"] as string)
           : engineDump("candidate", values.root as string),
+      // Main's dump of the bytes the head stores each text as (mixed-inputs.ts).
+      mixed: goDump("mixed", values["base-test"] as string),
       // The base engine's dump answers only the trees the comparison takes from it (compare.ts,
       // readTree): its strict and display reads. ENGINE_PARITY_BROWSER_READS=all dumps it whole.
       browser: engineDump(
         "browser",
         values["browser-root"] as string,
         BROWSER_READS === "all" ? [] : ["--reads", BROWSER_READS]
+      ),
+      cutBase: goDump("cutBase", values["cut-base-test"] as string, "TestEngineParityBlockCuts"),
+      cutHead: goDump("cutHead", values["cut-head-test"] as string, "TestEngineParityBlockCuts"),
+      specBase: goDump(
+        "specBase",
+        values["spec-base-test"] as string,
+        "TestEngineParitySpecExtract"
+      ),
+      specOutline: goDump(
+        "specOutline",
+        values["cut-head-test"] as string,
+        "TestEngineParitySpecOutlines"
+      ),
+      specHead: goDump(
+        "specHead",
+        values["spec-head-test"] as string,
+        "TestEngineParitySpecExtract"
       ),
       compare: new Server(
         "compare",
@@ -714,6 +805,12 @@ class Pipeline {
           values.root as string,
           "--counts-only",
           "--serve",
+          ...(values["replacement-reference"]
+            ? ["--replacement-reference", values["replacement-reference"]]
+            : []),
+          ...(values["replacement-candidate"]
+            ? ["--replacement-candidate", values["replacement-candidate"]]
+            : []),
         ],
         {},
         `compare-${index}`
@@ -825,7 +922,7 @@ async function readTexts(
       } else {
         largest = Math.max(largest, row.length + 1);
         const { md } = JSON.parse(json ?? "") as { md: string };
-        texts.push({ cls: entry.cls, md, hash: sha256(md).slice(0, 32) });
+        texts.push({ cls: entry.cls, md, hash: computationKey(`production:${name}`, md) });
       }
     }
     if (process.env.ENGINE_PARITY_PAGE_LOG) {
@@ -1060,16 +1157,43 @@ async function runChunk(pipeline: Pipeline, chunk: Chunk) {
   if (chunk.fresh.length > 0) {
     const file = (name: string) => join(chunk.dir, name);
     const inputs = file("dump-inputs.jsonl");
-    const { base, candidate, browser, compare } = pipeline.servers;
+    const {
+      base,
+      candidate,
+      mixed,
+      browser,
+      cutBase,
+      cutHead,
+      specBase,
+      specOutline,
+      specHead,
+      compare,
+    } = pipeline.servers;
     const cpu = {
       base: await base.call({ in: inputs, out: file("base.jsonl") }),
       candidate: await candidate.call({ in: inputs, out: file("candidate.jsonl") }),
+      mixed: writeMixedInputs(inputs, file("candidate.jsonl"), file("mixed-inputs.jsonl"))
+        ? await mixed.call({ in: file("mixed-inputs.jsonl"), out: file("mixed.jsonl") })
+        : 0,
       browser: await browser.call({ in: inputs, out: file("browser.jsonl") }),
+      cutBase: await cutBase.call({ in: inputs, out: file("base-cuts.jsonl") }),
+      cutHead: await cutHead.call({ in: inputs, out: file("head-cuts.jsonl") }),
+      specBase: await specBase.call({ in: inputs, out: file("base-spec.jsonl") }),
+      specOutline: await specOutline.call({ in: inputs, out: file("spec-inputs.jsonl") }),
+      specHead: await specHead.call({
+        in: file("spec-inputs.jsonl"),
+        out: file("head-spec.jsonl"),
+      }),
       compare: await compare.call({
         inputs,
         reference: file("base.jsonl"),
         candidate: file("candidate.jsonl"),
         browser: file("browser.jsonl"),
+        cutReference: file("base-cuts.jsonl"),
+        cutCandidate: file("head-cuts.jsonl"),
+        ...(existsSync(file("mixed.jsonl")) ? { mixed: file("mixed.jsonl") } : {}),
+        specReference: file("base-spec.jsonl"),
+        specCandidate: file("head-spec.jsonl"),
         resultsOut: file("results.jsonl"),
       }),
     };
@@ -1311,6 +1435,9 @@ const steps = checkpoint.steps;
 say(
   `steps, CPU s over every chunk: ${STEPS.map((step) => `${step} ${steps[step].cpuSeconds.toFixed(1)}`).join(", ")}; ` +
     `start-up CPU s: ${STEPS.map((step) => `${step} ${steps[step].startupSeconds.toFixed(1)} in ${steps[step].starts}`).join(", ")}`
+);
+say(
+  `released chunk cache bytes, peaks: ${STEPS.map((step) => `${step} ${Math.max(0, ...pipelines.map((pipeline) => pipeline.servers[step].held))}`).join(", ")}`
 );
 say(
   `the coordinator: ${checkpoint.coordinator.cpuSeconds.toFixed(1)} CPU s; the reads: ` +

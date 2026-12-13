@@ -1,0 +1,5 @@
+{"id":"spec-extract:plain","source":"fixture:spec-extract","md":"Whole.\n"}
+{"id":"spec-extract:setext","source":"fixture:spec-extract","md":"Summary\n-------\n\nChosen.\n\nOther\n-----\n\nHidden.\n"}
+{"id":"spec-extract:marked-heading","source":"fixture:spec-extract","md":"## **Summary**\n\nChosen.\n\n## Other\n\nHidden.\n"}
+{"id":"spec-extract:atx-control","source":"fixture:spec-extract","md":"## Summary\n\nChosen.\n\n### Detail\n\nMore.\n\n## Other\n\nHidden.\n"}
+{"id":"spec-extract:empty","source":"fixture:spec-extract","md":""}

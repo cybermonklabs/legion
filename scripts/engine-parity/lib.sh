@@ -12,22 +12,31 @@ checkout() { # <name> <rev>
     { echo "engine-parity: bun install in the $1 failed ($out/$1-install.log)" >&2; exit 1; }
 }
 
-# One Go test binary per revision, built from an archive of its packages/envoy with the dump
-# copied in. An api file or a sentinel that does not compile at the revision is left out and
-# named, and the build tried again without it. With cgo, where CC (or clang) names a compiler, the
-# binary builds with CGO_ENABLED=1, CC and CXX, as a head whose pmdoc runs the engine through cgo
-# needs (the caller's CGO_* flags apply); ENGINE_PARITY_HEAD_PREBUILD, where set, is a command run
-# in the archive's tree before the build. Otherwise the build takes the caller's environment.
-build_dump() { # <name> <rev or directory> [cgo]
-  local name=$1 source=$2 root=$out/$1-tree
+archive_tree() { # <name> <rev or directory>
+  local source=$2 root=$out/$1-tree
   rm -rf "$root" && mkdir -p "$root"
   if [ -d "$source" ]; then
     tar -C "$source" -cf - packages/envoy | tar -x -C "$root"
   else
     git -C "$repo" archive "$source" packages/envoy | tar -x -C "$root"
   fi
+}
+
+# One Go test binary per revision, built from an archive of its packages/envoy with the dump
+# and callers/pmdoc's helpers copied in. An api file or a sentinel that does not compile at the
+# revision is left out and named, and the build tried again without it. With cgo, where CC (or
+# clang) names a compiler, the binary builds with CGO_ENABLED=1, CC and CXX, as a head whose pmdoc
+# runs the engine through cgo needs (the caller's CGO_* flags apply); ENGINE_PARITY_HEAD_PREBUILD,
+# where set, is a command run in the archive's tree before the build. Otherwise the build takes the
+# caller's environment.
+build_dump() { # <name> <rev or directory> [cgo]
+  local name=$1 source=$2 root=$out/$1-tree
+  archive_tree "$name" "$source"
   local pmdoc=$root/packages/envoy/internal/dispatch/pmdoc
   cp "$tool/dump_test.go" "$pmdoc/zz_engine_parity_dump_test.go"
+  for file in "$tool"/callers/pmdoc/*.go; do
+    cp "$file" "$pmdoc/zz_engine_parity_$(basename "$file")"
+  done
   for file in "$tool"/api/*_test.go; do
     cp "$file" "$pmdoc/zz_engine_parity_api_$(basename "$file")"
   done
@@ -92,6 +101,55 @@ ops_dump() { # <binary> <in> <out>
   ENGINE_PARITY_OPS_INPUT=$2 ENGINE_PARITY_OPS_OUT=$3 "$1" -test.run '^TestEngineParityOps$' \
     -test.count=1 -test.timeout=0 > "$3.log" 2>&1 ||
     { echo "engine-parity: the operation dump $(basename "$1") failed ($3.log)" >&2; return 1; }
+}
+
+build_caller_dump() { # <name> <rev or directory> <api|judge> [cgo]
+  local name=$1 source=$2 kind=$3 root=$out/$1-tree cgo=() package
+  [ -d "$root/packages/envoy" ] || archive_tree "$name" "$source"
+  case $kind in
+    api) package=$root/packages/envoy/internal/dispatch/api ;;
+    judge) package=$root/packages/envoy/internal/cipher/judge ;;
+    *) echo "engine-parity: no caller dump $kind" >&2; return 2 ;;
+  esac
+  if [ "${4:-}" = cgo ] && command -v "${CC:-clang}" > /dev/null; then
+    cgo=(CGO_ENABLED=1 "CC=${CC:-clang}" "CXX=${CXX:-clang++}")
+  fi
+  if [ "$name" = head ] && [ -n "${ENGINE_PARITY_HEAD_PREBUILD:-}" ] && [ ! -e "$root/caller-prebuilt" ]; then
+    (cd "$root" && bash -c "$ENGINE_PARITY_HEAD_PREBUILD") > "$out/$name-caller.prebuild.log" 2>&1 ||
+      { echo "engine-parity: the caller prebuild failed ($out/$name-caller.prebuild.log)" >&2; return 1; }
+    touch "$root/caller-prebuilt"
+  fi
+  local file
+  for file in "$tool/callers/$kind/"*_test.go; do
+    if [ "$kind" = judge ] && [ "$name" = base ] && [ "$(basename "$file")" = check_outline_test.go ]; then
+      continue
+    fi
+    if [ "$kind" = api ] && [ "$name" = base ] && [ "$(basename "$file")" = outline_dump_test.go ]; then
+      continue
+    fi
+    if [ "$kind" = api ] && [ "$name" != base ] && [ "$(basename "$file")" = item_corpora_test.go ]; then
+      continue
+    fi
+    cp "$file" "$package/zz_engine_parity_$(basename "$file")"
+  done
+  if [ "$kind" = api ]; then
+    for file in "$tool"/callers/pmdoc/*.go; do
+      cp "$file" "$root/packages/envoy/internal/dispatch/pmdoc/zz_engine_parity_$(basename "$file")"
+    done
+  fi
+  if ! (cd "$package" && env "${cgo[@]}" GOWORK=off go test -c -tags engineparity -o "$out/$name-$kind.test" .) \
+    > "$out/$name-$kind.build.log" 2>&1; then
+    echo "engine-parity: the $name $kind caller dump does not build ($out/$name-$kind.build.log)" >&2
+    tail -n 20 "$out/$name-$kind.build.log" >&2
+    return 1
+  fi
+}
+
+caller_dump() { # <binary> <test> <in> <out>
+  env -u DISPATCH_TEST_DATABASE_URL -u DISPATCH_TEST_DATABASE_URL_FROM \
+    ENGINE_PARITY_INPUT=$3 ENGINE_PARITY_OUT=$4 "$1" -test.run "^$2$" \
+    -test.count=1 -test.timeout=0 > "$4.log" 2>&1 ||
+    { echo "engine-parity: the caller dump $(basename "$1") failed ($4.log)" >&2; return 1; }
 }
 
 waitAll() {

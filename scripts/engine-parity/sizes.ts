@@ -73,9 +73,7 @@ const CAP = env("ENGINE_PARITY_SIZES_BYTES", 128_000_000);
 const BLOCKS = env("ENGINE_PARITY_SIZES_BLOCKS", 4_096);
 for (const limit of [ROWS, CAP, BLOCKS]) {
   if (!Number.isInteger(limit) || limit < 1) {
-    console.error(
-      "sizes: ENGINE_PARITY_SIZES_ROWS, _BYTES and _BLOCKS are whole numbers above 0"
-    );
+    console.error("sizes: ENGINE_PARITY_SIZES_ROWS, _BYTES and _BLOCKS are whole numbers above 0");
     process.exit(2);
   }
 }
@@ -357,7 +355,11 @@ const BYTES = /^\d+$/;
 async function statement(text: string, given: Record<string, string>): Promise<string[]> {
   if (statementsThisInvocation >= stopAfter) stop();
   if (performance.now() - started + PAGE_MS > budget) stop();
-  await gate(say, stop, (milliseconds) => performance.now() - started + PAGE_MS + milliseconds < budget);
+  await gate(
+    say,
+    stop,
+    (milliseconds) => performance.now() - started + PAGE_MS + milliseconds < budget
+  );
   try {
     const rows = await read(text, given);
     statementsThisInvocation++;
@@ -365,7 +367,9 @@ async function statement(text: string, given: Record<string, string>): Promise<s
     return rows;
   } catch (error) {
     if (error instanceof StatementTimeout) {
-      say("stopped: a statement timed out; smaller ENGINE_PARITY_SIZES_BYTES or _BLOCKS give smaller pages");
+      say(
+        "stopped: a statement timed out; smaller ENGINE_PARITY_SIZES_BYTES or _BLOCKS give smaller pages"
+      );
       stop();
     }
     throw error;
