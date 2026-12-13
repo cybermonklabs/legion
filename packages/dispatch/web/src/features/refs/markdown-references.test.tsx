@@ -114,7 +114,8 @@ function prefixAnswer(
 }
 
 /** A query cache holding what the row says exists: each issue of `issues`, the asks that declare
- *  `questions`, and the graph read that resolves each id the body writes short. */
+ *  `questions`, and the graph read that resolves each id the body writes short, the body read as
+ *  the whole text it is. */
 function cacheOf(row: (typeof DISPATCH_TEXT_REFERENCES)[number], server: string): QueryClient {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   for (const key of row.issues ?? []) {
@@ -142,7 +143,8 @@ function cacheOf(row: (typeof DISPATCH_TEXT_REFERENCES)[number], server: string)
       questionsOf(row.questions)
     );
   }
-  for (const reference of readTextReferences(row.body, { origins: [server] }).needs.prefixes) {
+  const reading = readTextReferences(row.body, { origins: [server] }, { wholeText: true });
+  for (const reference of reading.needs.prefixes) {
     const answer = prefixAnswer(reference, row.items ?? {});
     if (answer !== undefined) {
       queryClient.setQueryData(["references", "to", reference], answer);
@@ -170,10 +172,10 @@ function linked(element: HTMLElement): string[] {
   );
 }
 
-// The renderers' half of the shared text table: every row, rendered against a cache holding what
-// the row says exists, links exactly what the row's `links` names - which is its `refs` without
-// the ones inside a code span, a code block or a link, where the server indexes a reference and
-// no renderer draws one.
+// The renderers' half of the shared text table: every row, rendered as a body of its own - a
+// whole stored text - against a cache holding what the row says exists, links exactly what the
+// row's `links` names - which is its `refs` without the ones inside a code span, a code block or
+// a link, where the server indexes a reference and no renderer draws one.
 test.each(
   DISPATCH_TEXT_REFERENCES.map(
     (row) => [row.body, row.origin ?? origin, row, [...(row.links ?? row.refs)]] as const
@@ -193,10 +195,13 @@ test.each(
     questionsOf(row.questions ?? {})
   );
   const bodyView = render(
-    withQueries(cacheOf(row, server), <MarkdownBody markdown={body} source={source} />)
+    withQueries(cacheOf(row, server), <MarkdownBody markdown={body} source={source} wholeText />)
   );
   const previewView = render(
-    withQueries(cacheOf(row, server), <MarkdownPreview lines={3} markdown={body} source={source} />)
+    withQueries(
+      cacheOf(row, server),
+      <MarkdownPreview lines={3} markdown={body} source={source} wholeText />
+    )
   );
 
   try {

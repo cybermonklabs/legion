@@ -65,8 +65,8 @@ func TestTheFirstLockOfEveryMigrationTakesEachTableItLocksInAModeAnAutovacuumBlo
 	}
 }
 
-// The broker's runner applies its whole set in one transaction, so a set it accepted with two
-// files numbered 2 would apply the first, pass over the second as already applied, and commit.
+// A set with two files numbered 2 could apply one and pass over the other as already applied,
+// so the broker refuses it before applying anything.
 func TestMigrateRefusesTwoMigrationsSharingAVersionBeforeApplyingAny(t *testing.T) {
 	ctx := context.Background()
 	s := emptySchemaStore(t)
@@ -92,25 +92,17 @@ func TestMigrateRefusesTwoMigrationsSharingAVersionBeforeApplyingAny(t *testing.
 	}
 }
 
-// The broker's runner applies its whole set in one transaction, so it refuses a set that holds a
-// non-transactional file before it applies anything, and before it parses that file's statement
-// (migrate loads with pgmigrate.LoadBuilt). The refusal must be the runner's own, which starts
-// "migrations refused, none applied": Locking.Exec refuses such a file too, but only at its turn,
-// after the files before it have run in the transaction, and the rollback then leaves no table
-// either, so the tables alone do not tell the two apart.
-func TestMigrateRefusesNonTransactionalFilesBeforeApplyingAnything(t *testing.T) {
+// A marked migration that is not a safe concurrent index is refused before an earlier
+// transactional migration is applied.
+func TestMigrateRefusesUnsafeNonTransactionalFilesBeforeApplyingAnything(t *testing.T) {
 	s := emptySchemaStore(t)
 	set := fstest.MapFS{
 		"migrations/0001_first.up.sql": {Data: []byte("create table guard_first (id integer)")},
-		"migrations/0002_index.up.sql": {Data: []byte("-- pgmigrate:non-transactional\ncreate index concurrently if not exists guard_index on guard_first (id)")},
+		"migrations/0002_index.up.sql": {Data: []byte("-- pgmigrate:non-transactional\ncreate index if not exists guard_index on guard_first (id)")},
 	}
 	err := s.migrate(context.Background(), set)
-	if err == nil || !strings.Contains(err.Error(), "0002_index.up.sql is non-transactional") {
-		t.Fatalf("migrate = %v, want explicit unsupported-mode refusal", err)
-	}
-	const refused = "migrations refused, none applied"
-	if !strings.HasPrefix(err.Error(), refused) {
-		t.Errorf("migrate = %v, want the runner's own refusal before it applies anything, which starts %q", err, refused)
+	if err == nil || !strings.Contains(err.Error(), "migrations refused, none applied") {
+		t.Fatalf("migrate = %v, want refusal before applying anything", err)
 	}
 	if left := existingTables(t, s, "guard_first", "broker_schema_migrations"); len(left) != 0 {
 		t.Fatalf("refused set applied %v", left)
