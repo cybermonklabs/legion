@@ -28,8 +28,8 @@
 //   - await-role-pass waits in the listener's log for a role marker collection that ended after a
 //     cutoff or, from a listener build with no collector, two role reaper cycles after it;
 //   - read-roles writes every message of the role bucket's stream, markers included;
-//   - snapshot writes a stream's snapshot to a directory with its SHA-256, and restore restores it
-//     from there after checking that hash;
+//   - stream-snapshot writes a stream's snapshot to a directory with its SHA-256, and restore
+//     restores it from there after checking that hash;
 //   - delete-stream deletes one of the two restored fixture streams, and account-keeper adds a
 //     stream that prevents the last-stream directory cleanup while those two are replaced.
 //
@@ -47,14 +47,32 @@
 // listener's log and waits on it. live.go holds state, change, delete-stream and account-keeper,
 // and the stream reads the other live commands share; live_claims.go holds claims;
 // live_surface.go holds surface; live_observe.go holds await-role-pass and read-roles; snapshot.go
-// holds snapshot and restore. judge.go holds what every judge shares: the expectation a list is
-// held to, the verdict and the log lines the judges look for. judge_reread.go,
+// holds stream-snapshot and restore. judge.go holds what every judge shares: the expectation a list
+// is held to, the verdict and the log lines the judges look for. judge_reread.go,
 // judge_interrupt.go, judge_boot_outage.go, judge_recreate_live.go, judge_resume.go,
 // judge_role_markers.go and judge_restore_restart.go hold one judge each, boot and outage together
 // because they share their gauge checks.
 //
+// It is also the Go half of scripts/check-session-consumer-list.sh, which runs a real listener
+// against natsd through a proxy that rewrites the stream's consumer list answers, and judges what
+// the listener's session consumer sweep asked, deleted and recorded:
+//
+//   - listproxy relays the listener's NATS connection, passing every byte on unchanged but the
+//     answers to the consumer list, which it reports missing, replaces with the server's stand-in
+//     for a consumer whose peers are all offline, or refuses as a cluster with no meta leader does,
+//     by a rules file it reads again at each request, logging every list request and both answers;
+//   - stale creates session consumers straight on the server, as the listener creates one, for
+//     sessions with no record; snapshot writes the stream's complete consumer list and the
+//     sessions' resume records, read straight from the server; listrules checks a snapshot's
+//     layout and writes a case's rules;
+//   - listjudge prints the case's verdict from the snapshots, the proxy's log and the listener's
+//     log lines.
+//
+// listproxy.go holds the proxy, consumerlist.go stale, snapshot and listrules, and
+// judge_consumer_list.go listjudge.
+//
 // It is a test fixture, not a product, and lives under internal/testnats beside natsd, the server
-// the script runs.
+// both scripts run.
 package main
 
 import (
@@ -80,10 +98,15 @@ func main() {
 		"surface":         runSurface,
 		"await-role-pass": runAwaitRolePass,
 		"read-roles":      runReadRoles,
-		"snapshot":        runSnapshot,
+		"stream-snapshot": runStreamSnapshot,
 		"restore":         runRestore,
 		"delete-stream":   runDeleteStream,
 		"account-keeper":  runAccountKeeper,
+		"listproxy":       runListProxy,
+		"stale":           runStale,
+		"snapshot":        runSnapshot,
+		"listrules":       runListRules,
+		"listjudge":       runListJudge,
 	}
 	run, ok := commands[os.Args[1]]
 	if !ok {
@@ -97,5 +120,5 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: refillrig seed|register|recreate|poll|await|judge|state|change|claims|surface|await-role-pass|read-roles|snapshot|restore|delete-stream|account-keeper [flags]; refillrig <command> -h lists a command's flags")
+	fmt.Fprintln(os.Stderr, "usage: refillrig seed|register|recreate|poll|await|judge|state|change|claims|surface|await-role-pass|read-roles|stream-snapshot|restore|delete-stream|account-keeper|listproxy|stale|snapshot|listrules|listjudge [flags]; refillrig <command> -h lists a command's flags")
 }

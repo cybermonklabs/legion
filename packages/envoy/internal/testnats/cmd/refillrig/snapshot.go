@@ -28,8 +28,8 @@ type restoreEvidence struct {
 	State     streamEvidence `json:"state"`
 }
 
-func runSnapshot(args []string) error {
-	flags := flag.NewFlagSet("snapshot", flag.ContinueOnError)
+func runStreamSnapshot(args []string) error {
+	flags := flag.NewFlagSet("stream-snapshot", flag.ContinueOnError)
 	url := flags.String("nats", "", "NATS URL")
 	stream := flags.String("stream", "", "stream name")
 	out := flags.String("out", "", "snapshot directory")

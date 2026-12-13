@@ -4,14 +4,17 @@ go_library(
     name = "refillrig_lib",
     srcs = [
         "await.go",
+        "consumerlist.go",
         "judge.go",
         "judge_boot_outage.go",
+        "judge_consumer_list.go",
         "judge_interrupt.go",
         "judge_recreate_live.go",
         "judge_reread.go",
         "judge_restore_restart.go",
         "judge_resume.go",
         "judge_role_markers.go",
+        "listproxy.go",
         "live.go",
         "live_claims.go",
         "live_observe.go",
@@ -35,6 +38,8 @@ go_library(
         "//packages/envoy/internal/testnats",
         "//packages/envoy/listenerwire",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nats_server_v2//server",
     ],
 )
 

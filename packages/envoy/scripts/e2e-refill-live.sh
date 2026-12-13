@@ -334,7 +334,7 @@ live_restore_restart() {
   live_command "$rig" seed -nats "nats://${nats_host}:${legacy_port}" -buckets sessions,interests \
     -sets restored=2 -create || return
   for kind in sessions interests; do
-    live_command "$rig" snapshot -nats "nats://${nats_host}:${legacy_port}" -stream "KV_envoy_${kind}" \
+    live_command "$rig" stream-snapshot -nats "nats://${nats_host}:${legacy_port}" -stream "KV_envoy_${kind}" \
       -out "${run_dir}/snapshots/${kind}" || return
   done
   capture_end=$(date +%s%N)
