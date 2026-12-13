@@ -111,14 +111,29 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	}
 	t.Run(expertPressSendName, func(t *testing.T) { rig.send(t, expertPressSession) })
 	rig.runPreparedWrites(t, issueKey, nil)
+	// A comment of a text no other test writes, posted without display trees, leaves the kept read
+	// a new row whose tree is in no process cache, however the parallel tests that write the
+	// cases' texts have run, so the read reads the new rows' trees.
+	response = sessionRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/comments", map[string]any{
+		"body":  unshownText("A **kept** list's new comment for the statement count."),
+		"actor": map[string]string{"kind": "session", "id": expertPressSession},
+	})
+	if response.Code != http.StatusCreated {
+		t.Fatalf("create the kept list's new comment: status=%d body=%s", response.Code, response.Body.String())
+	}
 	// The comment list read again once the writes above changed it builds from the list its cold
 	// read kept (comment_list_rows.go): in one snapshot it reads the comments marked since, with
 	// their side tables, and keeps every other row.
-	t.Run(expertPressKeptComments, func(t *testing.T) {
-		awaitQuietDatabase(t, rig.database, false)
-		rig.request(t, expertPressCase{name: expertPressKeptComments, method: http.MethodGet,
-			path: "/api/v1/issues/" + issueKey + "/comments", status: http.StatusOK})
-	})
+	t.Run(expertPressKeptComments, func(t *testing.T) { rig.readKeptComments(t, issueKey) })
+}
+
+// readKeptComments reads issueKey's comment list again once writes changed it, after the
+// background work those writes handed the server has run.
+func (rig *expertPressRig) readKeptComments(t *testing.T, issueKey string) *httptest.ResponseRecorder {
+	t.Helper()
+	awaitQuietDatabase(t, rig.database, false)
+	return rig.request(t, expertPressCase{name: expertPressKeptComments, method: http.MethodGet,
+		path: "/api/v1/issues/" + issueKey + "/comments", status: http.StatusOK})
 }
 
 // documentLockStatement is the statement that takes a document's advisory lock in a transaction
