@@ -47,9 +47,11 @@ func recordStored(block *Node, nodes []*Node, record *blockRecord) blockStored {
 	record.hw = fingerprint(block, true)
 	record.c = int32(len(nodes))
 	stored := blockStored{writtenSpreads: storedSpreads(block, true, nil)}
+	var firstRead storedFingerprint
 	if len(nodes) == 1 {
 		record.flags |= blockReadsOneNode
-		if record.hw.equal(fingerprint(nodes[0], false), false) {
+		firstRead = fingerprint(nodes[0], false)
+		if record.hw.equal(firstRead, false) {
 			record.flags |= blockReadsAsWritten
 		} else {
 			collectMisreads(block, nodes[0], skip{}, &stored.found)
@@ -65,7 +67,11 @@ func recordStored(block *Node, nodes []*Node, record *blockRecord) blockStored {
 		stored.read = make([]storedFingerprint, len(nodes))
 		stored.readSpreads = make([][]storedSpread, len(nodes))
 		for index, node := range nodes {
-			stored.read[index] = fingerprint(node, false)
+			if index == 0 && len(nodes) == 1 {
+				stored.read[0] = firstRead
+			} else {
+				stored.read[index] = fingerprint(node, false)
+			}
 			stored.readSpreads[index] = storedSpreads(node, false, nil)
 		}
 	}
@@ -96,31 +102,32 @@ func (l *Layout) StoredVerdictFromBlocks(from *Layout, before, after *Node) (Sto
 			return StoredVerdict{}, cause
 		}
 	}
-	found := l.storedMisreads()
-	if len(found) == 0 {
-		return StoredVerdict{}, ""
-	}
-	known := &storedMisreads{}
+	var known *storedMisreads
 	var carried map[*misread]bool
-	if before != nil {
-		known.same = make(map[sameMisread]bool)
-		for _, stale := range from.storedMisreads() {
-			known.same[sameMisread{stale.id, stale.differs}] = true
-		}
-		known.spreads = from.storedSpreadIDs()
-		// A carried found slice belongs to the same unchanged block, including its ids and
-		// unwritten attributes. Written fingerprints alone cannot prove Node.Equal here.
-		if len(known.spreads) > 0 {
-			carried = make(map[*misread]bool)
-			for _, record := range from.stored {
-				if len(record.found) > 0 {
-					carried[&record.found[0]] = true
+	var verdict StoredVerdict
+	refused := false
+	l.eachStoredMisread(func(entry misread) bool {
+		if known == nil {
+			known = &storedMisreads{}
+			if before != nil {
+				known.same = make(map[sameMisread]bool, from.storedMisreadHint())
+				from.eachStoredMisread(func(stale misread) bool {
+					known.same[sameMisread{stale.id, stale.differs}] = true
+					return true
+				})
+				known.spreads = from.storedSpreadIDs()
+				// A carried found slice belongs to the same unchanged block, including its ids and
+				// unwritten attributes. Written fingerprints alone cannot prove Node.Equal here.
+				if len(known.spreads) > 0 {
+					carried = make(map[*misread]bool, len(from.stored))
+					for _, record := range from.stored {
+						if len(record.found) > 0 {
+							carried[&record.found[0]] = true
+						}
+					}
 				}
 			}
 		}
-	}
-	var verdict StoredVerdict
-	for _, entry := range found {
 		excused := entry.id != "" && (known.same[sameMisread{entry.id, entry.differs}] || known.keptSpread(entry, before, after))
 		if !excused && entry.id != "" && entry.spreadAlone && known.spreads[entry.id] {
 			for _, record := range l.stored {
@@ -138,9 +145,14 @@ func (l *Layout) StoredVerdictFromBlocks(from *Layout, before, after *Node) (Sto
 			}
 		}
 		if !excused {
-			return StoredVerdict{}, "refusal candidate"
+			refused = true
+			return false
 		}
 		verdict.Excused = append(verdict.Excused, StoredMisread{Block: entry.id, Kind: entry.kind})
+		return true
+	})
+	if refused {
+		return StoredVerdict{}, "refusal candidate"
 	}
 	return verdict, ""
 }
@@ -193,24 +205,38 @@ func (l *Layout) storedAligned() bool {
 	return true
 }
 
-func (l *Layout) storedMisreads() []misread {
-	var found []misread
+func (l *Layout) storedMisreadHint() int {
+	total := 0
+	for _, record := range l.stored {
+		if l.writtenBlock(int(record.block)) {
+			total += len(record.found)
+		}
+	}
+	return total
+}
+
+func (l *Layout) eachStoredMisread(yield func(misread) bool) {
 	if l.storedAligned() {
 		for _, record := range l.stored {
 			if l.writtenBlock(int(record.block)) {
-				found = append(found, record.found...)
+				for _, entry := range record.found {
+					if !yield(entry) {
+						return
+					}
+				}
 			}
 		}
-		return found
+		return
 	}
 	written, back, indexes, _, _, _ := l.storedSequence()
 	_, unpaired := fingerprintAlignment(written, back, false)
 	for _, index := range unpaired {
 		record := l.blocks[indexes[index]]
 		kind := record.typ + " unpaired"
-		found = append(found, misread{id: record.id, differs: kind, kind: kind})
+		if !yield(misread{id: record.id, differs: kind, kind: kind}) {
+			return
+		}
 	}
-	return found
 }
 
 // storedSequence flattens the retained read nodes, not the sparse trees. An exact block's read

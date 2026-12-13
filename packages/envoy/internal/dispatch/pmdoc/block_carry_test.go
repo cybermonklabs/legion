@@ -39,6 +39,12 @@ func TestCarryStreamEqualsTheWholeRender(t *testing.T) {
 	} {
 		rows = append(rows, editCostShape{name: name, tree: parsedTree(t, text)})
 	}
+	// Nest the decision so removing its reading selects a structural carry record, not a simple variant.
+	protected := parsedTree(t, ":::::callout{#c-protected kind=\"note\"}\n"+decision+":::::\n")
+	protectedBlocks := parsedTree(t, "> ```\n> ::::::::\n> ```\n\n[^n]: Note.\n\n    ```\n    ::::::::::::\n    ```\n")
+	protectedDecision := protected.Children[0].Children[0]
+	protectedDecision.Children = append(protectedBlocks.Children, protectedDecision.Children...)
+	rows = append(rows, editCostShape{name: "decision reading removal ignores quoted and footnote code colons", tree: protected})
 	labelTree := parsedTree(t, ask+"\nA literal [^n] reference.\n\n[^n]: A note.\n")
 	labelAsk := labelTree.Children[0]
 	labelOption := labelAsk.Children[1].Children[0]

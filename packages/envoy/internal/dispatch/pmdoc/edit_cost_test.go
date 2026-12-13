@@ -18,6 +18,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
+	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/yuin/goldmark/ast"
 )
 
@@ -1657,7 +1658,11 @@ func TestPathCopyOperationsShareUntouchedNodes(t *testing.T) {
 // to the edit route is held by TestPathCopyOperationsEqualTheWholeOperations before it ships.
 func TestEveryEditOperationHasABlockPath(t *testing.T) {
 	t.Parallel()
-	file, err := parser.ParseFile(token.NewFileSet(), filepath.Join("..", "docs", "edits.go"), nil, 0)
+	editsPath, err := testcheckout.Path(filepath.Join("..", "docs", "edits.go"))
+	if err != nil {
+		t.Fatalf("locate docs/edits.go: %v", err)
+	}
+	file, err := parser.ParseFile(token.NewFileSet(), editsPath, nil, 0)
 	if err != nil {
 		t.Fatalf("parse docs/edits.go: %v", err)
 	}

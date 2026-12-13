@@ -15,6 +15,7 @@ package docs
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,8 +24,10 @@ import (
 	"go/token"
 	"log/slog"
 	"maps"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -1723,6 +1726,8 @@ type editCostContentRow struct {
 	// craft puts the row's content in the text, and answers the refusal where ygo will not let a
 	// text hold it at all.
 	craft func(txn *crdt.Transaction, text *crdt.YXmlText)
+	// craftDoc puts the row's content in the text when crafting needs a remote V1 update on doc.
+	craftDoc func(t *testing.T, doc *crdt.Doc, text *crdt.YXmlText)
 	// refused says ygo refuses the content a text is asked to hold, so the row asserts that
 	// refusal and no flag.
 	refused bool
@@ -1806,14 +1811,10 @@ func editCostContentRows() []editCostContentRow {
 			refused: true,
 		},
 		{
-			types: []string{"ContentMove"},
-			name:  "a move",
-			craft: func(txn *crdt.Transaction, text *crdt.YXmlText) {
-				// ygo's text API offers no move: a text holds one only from an update another
-				// client wrote, which this build's readers refuse before they reach its content.
-				panic("ygo's text API writes no move")
-			},
-			refused: true,
+			types:    []string{"ContentMove"},
+			name:     "a move",
+			craftDoc: editCostCraftContentMove,
+			flagged:  true,
 		},
 	}
 }
@@ -1855,7 +1856,13 @@ func TestEveryTextContentTypeHasAFlagRow(t *testing.T) {
 				}
 				return
 			}
-			service, artifactID := editCostCraftedRoom(t, row.craft)
+			var service *Service
+			var artifactID string
+			if row.craftDoc != nil {
+				service, artifactID = editCostCraftedDocRoom(t, row.craftDoc)
+			} else {
+				service, artifactID = editCostCraftedRoom(t, row.craft)
+			}
 			ops := []model.EditOp{{Op: "replace", Find: "Bravo paragraph stands", With: "Bravo paragraph still stands"}}
 			_, editErr := editCostApply(service, artifactID, ops, nil)
 			flags, flagged := editCostLayoutFlags(t, service, artifactID)
@@ -1900,6 +1907,85 @@ func editCostCraftRefusal(t *testing.T, craft func(txn *crdt.Transaction, text *
 	return nil
 }
 
+// editCostCraftedDocRoom is editCostCraftedRoom for a content row that injects a remote V1 update
+// into doc rather than calling a local YXmlText method.
+func editCostCraftedDocRoom(t *testing.T, craftDoc func(t *testing.T, doc *crdt.Doc, text *crdt.YXmlText)) (*Service, string) {
+	t.Helper()
+	tree, err := parseInput(editCostBody)
+	if err != nil {
+		t.Fatalf("parse the crafted room's document: %v", err)
+	}
+	pmdoc.EnsureBlockIDs(tree)
+	update, err := encodeDocumentTree(tree)
+	if err != nil {
+		t.Fatalf("encode the crafted room's document: %v", err)
+	}
+	doc := newDocumentCopy()
+	if err := crdt.ApplyUpdateV1(doc, update, nil); err != nil {
+		t.Fatalf("decode the crafted room's document: %v", err)
+	}
+	text := openingText(doc, "Alpha paragraph")
+	if text == nil {
+		t.Fatal("the crafted room's document holds no first paragraph")
+	}
+	craftDoc(t, doc, text)
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# First")
+	if _, err := NewPgVersioned(database).AppendUpdate(context.Background(), artifactID, crdt.EncodeStateAsUpdateV1(doc, nil)); err != nil {
+		t.Fatalf("store the crafted room's document: %v", err)
+	}
+	service := newTestServiceOn(t, database)
+	service.settle = stagedAhead
+	return service, artifactID
+}
+
+// editCostCraftContentMove applies a real V1 update carrying a wireMove (tag 11, ContentMove) item
+// whose origin is a live item inside text, so ygo decodes and integrates a ContentMove into text.
+func editCostCraftContentMove(t *testing.T, doc *crdt.Doc, text *crdt.YXmlText) {
+	t.Helper()
+	originClient := doc.ClientID()
+	originClock := doc.StateVector()[originClient]
+	doc.Transact(func(txn *crdt.Transaction) {
+		text.Insert(txn, 0, "m", nil)
+	}, nil)
+	sv := doc.StateVector()
+	moveClient := originClient + 1
+	for sv[moveClient] != 0 || moveClient == 0 {
+		moveClient++
+	}
+	// V1 update: 1 client, 1 struct, client=moveClient, clock=0, info=wireMove(11)|flagHasOrigin(0x80),
+	// origin=(originClient, originClock) to inherit text as parent, ContentMove target=(originClient, originClock, len=1),
+	// and an empty delete set (0 clients).
+	var update []byte
+	update = binary.AppendUvarint(update, 1)
+	update = binary.AppendUvarint(update, 1)
+	update = binary.AppendUvarint(update, uint64(moveClient))
+	update = binary.AppendUvarint(update, 0)
+	update = append(update, 11|0x80)
+	update = binary.AppendUvarint(update, uint64(originClient))
+	update = binary.AppendUvarint(update, originClock)
+	update = binary.AppendUvarint(update, uint64(originClient))
+	update = binary.AppendUvarint(update, originClock)
+	update = binary.AppendUvarint(update, 1)
+	update = binary.AppendUvarint(update, 0)
+	if err := crdt.ApplyUpdateV1(doc, update, nil); err != nil {
+		t.Fatalf("apply crafted ContentMove update: %v", err)
+	}
+	sawMove := false
+	doc.View(func(*crdt.ApplyView) {
+		text.EachContentKind(func(kind crdt.ContentKind, _ reflect.Kind) bool {
+			if kind == crdt.ContentKindMove {
+				sawMove = true
+				return false
+			}
+			return true
+		})
+	})
+	if !sawMove {
+		t.Fatal("crafted ContentMove update did not integrate a ContentMove item into the paragraph text")
+	}
+}
+
 // editCostYgoContentTypes is every content type the ygo this build pins holds: the types of its
 // crdt package whose name opens with Content and which have a Len() uint64 method, read from the
 // module's own source with go/parser, so the inventory is ygo's and not a list copied here.
@@ -1913,7 +1999,8 @@ func editCostYgoContentTypes(t *testing.T) []string {
 	if dir == "" {
 		t.Fatal("the ygo module this build pins has no directory")
 	}
-	files, err := parser.ParseDir(token.NewFileSet(), filepath.Join(dir, "crdt"), nil, 0)
+	files, err := parser.ParseDir(token.NewFileSet(), filepath.Join(dir, "crdt"),
+		func(info os.FileInfo) bool { return !strings.HasSuffix(info.Name(), "_test.go") }, 0)
 	if err != nil {
 		t.Fatalf("parse ygo's crdt package: %v", err)
 	}
@@ -2021,22 +2108,15 @@ func editCostLogFields(t *testing.T, line string) map[string]string {
 		}
 		var value string
 		if strings.HasPrefix(after, `"`) {
-			end := strings.Index(after[1:], `"`)
-			for end >= 0 && after[end] == '\\' {
-				next := strings.Index(after[end+2:], `"`)
-				if next < 0 {
-					break
-				}
-				end += next + 2
-			}
-			if end < 0 {
-				break
-			}
-			unquoted, err := strconv.Unquote(after[:end+2])
+			quoted, err := strconv.QuotedPrefix(after)
 			if err != nil {
 				t.Fatalf("read the value of %s in %q: %v", key, line, err)
 			}
-			value, rest = unquoted, after[end+2:]
+			unquoted, err := strconv.Unquote(quoted)
+			if err != nil {
+				t.Fatalf("read the value of %s in %q: %v", key, line, err)
+			}
+			value, rest = unquoted, after[len(quoted):]
 		} else {
 			value, rest, _ = strings.Cut(after, " ")
 		}

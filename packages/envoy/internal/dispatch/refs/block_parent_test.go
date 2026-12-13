@@ -889,7 +889,7 @@ func TestAPreStoreDocumentTakesItsNodesAtItsNextVersion(t *testing.T) {
 // document takes version after version all the same.
 //
 // Its document's ref_key alone is longer than refs.MaxBlockNodeBytes, so no block of it can be
-// a node (blockFits). The pass therefore writes no node, states nothing, and leaves the
+// a node (versionNodes.fits). The pass therefore writes no node, states nothing, and leaves the
 // node columns null - which is what keeps the `document_blocks` arm of graph_edges answering
 // those rows - and the second version indexes as the first did rather than being refused by
 // document_blocks_node for a node nobody may write.

@@ -355,7 +355,7 @@ func (s *tokenStream) quoted(value string) {
 // reads as the rune it is and never as the stray bytes of its halves.
 func (s *tokenStream) escape(chunk string) {
 	for s.carried > 0 {
-		for s.carried < len(s.carry) && len(chunk) > 0 {
+		for s.carried < len(s.carry) && len(chunk) > 0 && !utf8.FullRune(s.carry[:s.carried]) {
 			s.carry[s.carried] = chunk[0]
 			s.carried++
 			chunk = chunk[1:]

@@ -165,6 +165,14 @@ func (w blockWork) plus(later blockWork) blockWork {
 			sum.Copied[id] += count
 		}
 	}
+	for _, counts := range []map[string]int{w.ReadBackRendered, later.ReadBackRendered} {
+		for id, count := range counts {
+			if sum.ReadBackRendered == nil {
+				sum.ReadBackRendered = map[string]int{}
+			}
+			sum.ReadBackRendered[id] += count
+		}
+	}
 	return sum
 }
 

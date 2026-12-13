@@ -2,6 +2,7 @@ package docs
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"regexp"
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // typedInsertFixture holds a requirement, an ask with its question and two options, a check, a
@@ -1464,4 +1466,213 @@ func TestADeleteKeepsABlockAnEarlierMoveLandedInsideItsTypedBlock(t *testing.T) 
 	if markdown, err := renderTree(batch.tree); err != nil || markdown != want {
 		t.Fatalf("after the move and the delete = %q, %v; want %q", markdown, err, want)
 	}
+}
+
+// TestAnAgentInsertAmongClosingReadingsSucceedsBesideUntouchedBlocks exercises the live sparse
+// service edit path when landInsert calls ValidDocument.SetBlockBody to insert a reading inside a
+// decision or an ask while untouched sibling blocks remain unfilled stand-ins.
+func TestAnAgentInsertAmongClosingReadingsSucceedsBesideUntouchedBlocks(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		markdown  string
+		prepare   func(t *testing.T, service *Service, artifactID string)
+		op        model.EditOp
+		wantOrder []string
+	}{
+		{
+			name: "decision closing readings beside untouched siblings",
+			markdown: "Intro paragraph stays untouched.\n\n" +
+				"::::decision{#d1}\nShip on Friday.\n\n" +
+				":::reading{#r1}\nFirst reading.\n:::\n\n" +
+				":::reading{#r2}\nSecond reading.\n:::\n::::\n\n" +
+				"Outro paragraph stays untouched.\n",
+			op: model.EditOp{
+				Op:       "insert",
+				Before:   "block:r2",
+				Markdown: ":::reading{#r-mid}\nMiddle reading.\n:::\n",
+			},
+			wantOrder: []string{
+				"Intro paragraph stays untouched.",
+				"First reading.",
+				"Middle reading.",
+				"Second reading.",
+				"Outro paragraph stays untouched.",
+			},
+		},
+		{
+			name: "ask closing readings beside untouched siblings",
+			markdown: "Intro paragraph stays untouched.\n\n" +
+				":::ask{#a1 urgency=\"low\" multiple=\"false\"}\nPick a day?\n\n- Friday\n- Monday\n:::\n\n" +
+				"Outro paragraph stays untouched.\n",
+			prepare: func(t *testing.T, service *Service, artifactID string) {
+				t.Helper()
+				settleCurrentGeneration(t, service, artifactID)
+				answerBlockAs(t, service, artifactID, "a1", "alice", []string{"Friday"})
+				if _, err := editCostApply(service, artifactID, []model.EditOp{{
+					Op:       "insert",
+					Into:     "block:a1",
+					Markdown: ":::reading{#r3}\nInitial reading.\n:::\n",
+				}}, nil); err != nil {
+					t.Fatalf("seed initial reading inside answered ask: %v", err)
+				}
+			},
+			op: model.EditOp{
+				Op:       "insert",
+				After:    "block:r3",
+				Markdown: ":::reading{#r4}\nFollow-up reading.\n:::\n",
+			},
+			wantOrder: []string{
+				"Intro paragraph stays untouched.",
+				"Initial reading.",
+				"Follow-up reading.",
+				"Outro paragraph stays untouched.",
+			},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := editCostCreatedRoom(t, row.markdown)
+			if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+				t.Fatalf("warm live document: %v", err)
+			}
+			if row.prepare != nil {
+				row.prepare(t, service, artifactID)
+			}
+			ids := editIndexTopLevelIDs(t, service, artifactID)
+			if len(ids) != 3 {
+				t.Fatalf("top-level blocks = %d (%v), want 3 (intro, holder, outro)", len(ids), ids)
+			}
+			introID, holderID, outroID := ids[0], ids[1], ids[2]
+			outcome, err := editCostApply(service, artifactID, []model.EditOp{row.op}, nil)
+			if err != nil {
+				t.Fatalf("insert reading beside untouched siblings failed: %v", err)
+			}
+			if !outcome.Changed {
+				t.Fatal("expected edit to change the document")
+			}
+			if !strings.Contains(outcome.Written, holderID) {
+				t.Errorf("read-back written markdown does not name changed block %q:\n%s", holderID, outcome.Written)
+			}
+			if strings.Contains(outcome.Written, "Intro paragraph stays untouched.") || strings.Contains(outcome.Written, "Outro paragraph stays untouched.") {
+				t.Errorf("read-back written markdown included untouched siblings:\n%s", outcome.Written)
+			}
+			stored := documentText(t, service, artifactID)
+			prev := -1
+			for _, piece := range row.wantOrder {
+				at := strings.Index(stored, piece)
+				if at < 0 {
+					t.Fatalf("stored document missing %q:\n%s", piece, stored)
+				}
+				if at <= prev {
+					t.Fatalf("stored document has %q at %d after %d, want ascending order:\n%s", piece, at, prev, stored)
+				}
+				prev = at
+			}
+			work, held := readBlockWork(t, service)
+			if !held {
+				t.Fatal("document service has no block-work recorder")
+			}
+			if len(work.Whole) != 0 {
+				t.Errorf("sparse reading insert recorded whole work: %+v", work.Whole)
+			}
+			if work.Read[introID] != 0 || work.Read[outroID] != 0 {
+				t.Errorf("sparse reading insert read untouched siblings (intro=%d outro=%d): %+v", work.Read[introID], work.Read[outroID], work.Read)
+			}
+		})
+	}
+}
+
+// TestAnAgentRetypeWithAStagedElementUsesTheSparseLayout verifies that retyping a block to a
+// staged (uncreatable) element through the live sparse service path consults the sparse layout:
+// creating an absent staged element returns the schema refusal (not ErrStandIn), and retyping when
+// an untouched sibling already holds that staged element succeeds without reading that sibling.
+func TestAnAgentRetypeWithAStagedElementUsesTheSparseLayout(t *testing.T) {
+	// Not parallel: pmdoc.UseStagedBlockForTest installs a schema manifest the whole test process reads.
+	t.Run("absent staged element refused as schema", func(t *testing.T) {
+		restore, err := pmdoc.UseStagedBlockForTest("future", false)
+		if err != nil {
+			t.Fatalf("stage future block: %v", err)
+		}
+		testcleanup.Add(t, restore)
+		service, artifactID := editCostCreatedRoom(t, "Intro paragraph.\n\nTarget paragraph.\n\nOutro paragraph.\n")
+		if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+			t.Fatalf("warm live document: %v", err)
+		}
+		ids := editIndexTopLevelIDs(t, service, artifactID)
+		if len(ids) != 3 {
+			t.Fatalf("top-level blocks = %d, want 3", len(ids))
+		}
+		_, err = editCostApply(service, artifactID, []model.EditOp{{
+			Op:    "retype",
+			Block: ids[1],
+			Type:  "future",
+		}}, nil)
+		var invalid *ErrInvalidOp
+		if !errors.As(err, &invalid) {
+			t.Fatalf("retype to absent staged element = %v, want *ErrInvalidOp wrapping schema refusal", err)
+		}
+		if errors.Is(err, pmdoc.ErrStandIn) {
+			t.Fatalf("retype to absent staged element returned ErrStandIn: %v", err)
+		}
+		if !strings.Contains(err.Error(), "cannot write it yet") {
+			t.Errorf("retype refusal = %q, want staged creation refusal wording", err.Error())
+		}
+	})
+
+	t.Run("staged element held in untouched sibling allowed without reading it", func(t *testing.T) {
+		// Seed the document under a manifest that may create "future" (as a newer build wrote it),
+		// then switch to a manifest that reads "future" but may not create it yet.
+		restoreOriginal, err := pmdoc.UseStagedBlockForTest("future", true)
+		if err != nil {
+			t.Fatalf("stage creatable future block: %v", err)
+		}
+		testcleanup.Add(t, restoreOriginal)
+		tree, err := pmdoc.Parse("Intro paragraph.\n\nTarget paragraph.\n\n:::future{#held}\nAlready here.\n:::\n")
+		if err != nil {
+			t.Fatalf("parse staged fixture: %v", err)
+		}
+		service, artifactID := editCostTreeRoom(t, tree)
+		indexSeededVersion(t, service, artifactID)
+		stampLatestVersionRenderer(t, service, artifactID, pmdoc.RendererVersion)
+		closeDocumentRoom(t, service, artifactID)
+
+		if _, err := pmdoc.UseStagedBlockForTest("future", false); err != nil {
+			t.Fatalf("stage uncreatable future block: %v", err)
+		}
+
+		if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+			t.Fatalf("warm live document: %v", err)
+		}
+		ids := editIndexTopLevelIDs(t, service, artifactID)
+		if len(ids) != 3 {
+			t.Fatalf("top-level blocks = %d, want 3", len(ids))
+		}
+		introID, targetID, heldID := ids[0], ids[1], ids[2]
+		outcome, err := editCostApply(service, artifactID, []model.EditOp{{
+			Op:    "retype",
+			Block: targetID,
+			Type:  "future",
+		}}, nil)
+		if err != nil {
+			t.Fatalf("retype to held staged element failed: %v", err)
+		}
+		if !outcome.Changed {
+			t.Fatal("expected retype to change the document")
+		}
+		stored := documentText(t, service, artifactID)
+		if strings.Count(stored, ":::future{") != 2 {
+			t.Fatalf("stored document should hold two future blocks:\n%s", stored)
+		}
+		work, held := readBlockWork(t, service)
+		if !held {
+			t.Fatal("document service has no block-work recorder")
+		}
+		if len(work.Whole) != 0 {
+			t.Errorf("retype with held staged element recorded whole work: %+v", work.Whole)
+		}
+		if work.Read[introID] != 0 || work.Read[heldID] != 0 {
+			t.Errorf("retype read untouched siblings (intro=%d held=%d): %+v", work.Read[introID], work.Read[heldID], work.Read)
+		}
+	})
 }

@@ -715,7 +715,7 @@ func landInsert(valid pmdoc.ValidDocument, boundary pmdoc.Boundary, at pmdoc.Ran
 	if held, err := valid.BlockRange(id); err != nil || at.From <= held.From || at.From >= held.To {
 		return valid.Splice(at, with)
 	}
-	return pmdoc.SetBlockBody(valid.Node(), id, slices.Concat(holder.Children[:boundary.Index], with.Children, holder.Children[boundary.Index:]), nil)
+	return valid.SetBlockBody(id, slices.Concat(holder.Children[:boundary.Index], with.Children, holder.Children[boundary.Index:]), nil)
 }
 
 // stampOperation gives index to an error that renders its own operation, and falls back to
@@ -2339,12 +2339,20 @@ func (t *batchTree) blockRange(blockID string) (pmdoc.Range, error) {
 }
 
 // retypeBlock is pmdoc.RetypeBlock over the tree, with the block blockID names read into it
-// first.
+// first. An agent edit's sparse tree retypes through its validated document, whose layout supplies
+// the staged elements of the blocks the edit did not read.
 func (t *batchTree) retypeBlock(blockID, blockType string, attributes map[string]any) (*pmdoc.Node, error) {
 	if err := t.needBlock(blockID, false); err != nil {
 		return nil, err
 	}
-	return pmdoc.RetypeBlock(t.node, blockID, blockType, attributes)
+	if t.sparse == nil {
+		return pmdoc.RetypeBlock(t.node, blockID, blockType, attributes)
+	}
+	valid, err := t.validated("RetypeBlock")
+	if err != nil {
+		return nil, err
+	}
+	return valid.RetypeBlock(blockID, blockType, attributes)
 }
 
 // wholeNode is the tree with every block of it read: the tree itself where it was read whole,

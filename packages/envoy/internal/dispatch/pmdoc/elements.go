@@ -368,8 +368,10 @@ func (p *parseCount) weigh(root ast.Node, source []byte) {
 		return
 	}
 	for node := root; node != nil; node = nextInTree(root, node) {
-		if offset := nodeOffset(node); p.server > 0 && offset < p.server || p.standIn > 0 && offset >= p.standIn {
-			continue
+		if p.server > 0 || p.standIn > 0 {
+			if offset := nodeOffset(node); p.server > 0 && offset < p.server || p.standIn > 0 && offset >= p.standIn {
+				continue
+			}
 		}
 		weight := nodeWeight(node, source)
 		if p.measuring {

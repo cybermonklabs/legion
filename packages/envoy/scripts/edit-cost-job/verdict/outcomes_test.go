@@ -338,6 +338,7 @@ func TestTheVerdictReadsEachCapturedOutcome(t *testing.T) {
 			{"a parity row the base did not run", withoutRun(whole, parityRow), "is in no command the Job ran in the base tree"},
 			{"the same row run in another package", withRun(withoutRun(whole, parityRow), ranIn{Name: parityRow.Name, Tree: "base", Pkg: pmdocPkg}), "is in no command the Job ran in the base tree"},
 			{"a head-only row the head did not run", withoutRun(whole, ranIn{Name: "TestAgentEditsRecordNoWholeWork", Tree: "head", Pkg: docsPkg}), "is in no command the Job ran in the head tree"},
+			{"the verdict replay scope row the head did not run", withoutRun(whole, ranIn{Name: "TestTheReplayRenameScopesMintedIdsToTheirShape", Tree: "head", Pkg: verdictPkg}), "TestTheReplayRenameScopesMintedIdsToTheirShape"},
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				t.Parallel()

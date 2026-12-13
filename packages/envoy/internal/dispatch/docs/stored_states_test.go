@@ -131,11 +131,17 @@ func TestTheStoredMarkdownAndTheCurrentFoldOfADocument(t *testing.T) {
 
 	// A cursor no version stands at has no markdown to read back, and that is no refusal.
 	above := cursors[respelled] + 1
-	for _, state := range storedMarkdownTrees(t, service, artifactID, []int64{above}) {
-		if state.Markdown != "" || state.Refused != "" || state.FromMarkdown {
-			t.Errorf("the markdown read at cursor %d, which no version stands at, came back markdown=%q from_markdown=%t refused=%q, want no state at all",
-				state.Cursor, state.Markdown, state.FromMarkdown, state.Refused)
-		}
+	missing := storedMarkdownTrees(t, service, artifactID, []int64{above})
+	if len(missing) != 1 {
+		t.Fatalf("the markdown read at cursor %d answered %d states, want 1", above, len(missing))
+	}
+	missingState := missing[0]
+	if missingState.Cursor != above {
+		t.Errorf("the markdown read at cursor %d answered cursor %d, want %d", above, missingState.Cursor, above)
+	}
+	if missingState.Markdown != "" || missingState.Refused != "" || missingState.FromMarkdown {
+		t.Errorf("the markdown read at cursor %d, which no version stands at, came back markdown=%q from_markdown=%t refused=%q, want no state at all",
+			missingState.Cursor, missingState.Markdown, missingState.FromMarkdown, missingState.Refused)
 	}
 
 	// A document the store holds no update of folds to no current state, at the cursor 0.
@@ -152,16 +158,22 @@ func TestTheStoredMarkdownAndTheCurrentFoldOfADocument(t *testing.T) {
 	seedServiceText(t, refusedService, refusedID, "Alpha paragraph.\n")
 	storedTreesStoreMarkdown(t, refusedService, refusedID, "<!-- a comment the parse reads as block HTML\n")
 	refusedCursors := storedStateVersionCursors(t, refusedService, refusedID)
-	for _, state := range storedMarkdownTrees(t, refusedService, refusedID, []int64{refusedCursors[1]}) {
-		if state.Refused == "" {
-			t.Errorf("the cursor whose stored markdown pmdoc refuses came back as a tree rendering %q, want the refusal", state.Markdown)
-		}
-		if state.Markdown != "" {
-			t.Errorf("the refused cursor came back with the markdown %q, want no tree", state.Markdown)
-		}
-		if !state.FromMarkdown {
-			t.Error("the refused cursor is not marked from_markdown, and the refusal is of the markdown a version stored there")
-		}
+	refusedRead := storedMarkdownTrees(t, refusedService, refusedID, []int64{refusedCursors[1]})
+	if len(refusedRead) != 1 {
+		t.Fatalf("the markdown read of refused cursor %d answered %d states, want 1", refusedCursors[1], len(refusedRead))
+	}
+	refusedState := refusedRead[0]
+	if refusedState.Cursor != refusedCursors[1] {
+		t.Errorf("the refused cursor read answered cursor %d, want %d", refusedState.Cursor, refusedCursors[1])
+	}
+	if refusedState.Refused == "" {
+		t.Errorf("the cursor whose stored markdown pmdoc refuses came back as a tree rendering %q, want the refusal", refusedState.Markdown)
+	}
+	if refusedState.Markdown != "" {
+		t.Errorf("the refused cursor came back with the markdown %q, want no tree", refusedState.Markdown)
+	}
+	if !refusedState.FromMarkdown {
+		t.Error("the refused cursor is not marked from_markdown, and the refusal is of the markdown a version stored there")
 	}
 }
 

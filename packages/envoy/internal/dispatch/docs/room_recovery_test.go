@@ -326,7 +326,7 @@ func TestAFailedRoomsReplacementSettlesWithoutAnotherEdit(t *testing.T) {
 // cause itself, which every refusal of the failed room wraps. Each row fails a document's room of
 // its own with a cause that quotes the marker: one the classifier cannot identify, a known server
 // fault and a document refusal.
-func TestARoomFailureIsLoggedWithItsCause(t *testing.T) {
+func TestARoomFailureIsLoggedWithItsCauseClassAlone(t *testing.T) {
 	t.Parallel()
 	const marker = "synthetic-document-text synthetic-credential-token-5f2a"
 	logs, logger := testLogger(slog.LevelWarn)

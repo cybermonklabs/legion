@@ -377,7 +377,7 @@ func (keyer *footnoteKeyer) caseKey(label string) string {
 	return keyer.upper.String(keyer.lower.String(label))
 }
 
-func allASCII(value string) bool {
+func allASCII[T string | []byte](value T) bool {
 	for index := range len(value) {
 		if value[index] >= utf8.RuneSelf {
 			return false
@@ -532,7 +532,7 @@ const footnoteScannedReferences = 4
 // label's key is label's, else none.
 func (p *footnoteParse) definition(written, label []byte) (*extensionast.Footnote, bool) {
 	definitions := &p.definitions
-	if definitions.byLabel == nil && definitions.scanned < footnoteScannedReferences && allASCII(string(label)) {
+	if definitions.byLabel == nil && definitions.scanned < footnoteScannedReferences && allASCII(label) {
 		definitions.scanned++
 		return p.scan(written, label)
 	}
@@ -560,7 +560,7 @@ func (p *footnoteParse) scan(written, label []byte) (*extensionast.Footnote, boo
 		if definition == nil {
 			continue
 		}
-		if allASCII(string(definition.Ref)) {
+		if allASCII(definition.Ref) {
 			if bytes.EqualFold(definition.Ref, label) {
 				return definition, false
 			}

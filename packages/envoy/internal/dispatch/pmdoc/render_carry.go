@@ -221,8 +221,11 @@ func (n *carrySelection) closingColons(column, at int) int {
 		case r.typed:
 			longest = max(longest, child.fence)
 		case r.typ == "code_block":
-			longest = max(longest, r.codeColons[column%4][at-column])
+			if r.codeColons != nil {
+				longest = max(longest, r.codeColons[column%4][at-column])
+			}
 		case r.typ == "blockquote", r.typ == "footnote_definition":
+			// Quoted lines and indented definitions cannot close an enclosing typed block.
 		case r.typ == "bullet_list", r.typ == "ordered_list":
 			for index, item := range child.children {
 				marker := 2
@@ -375,12 +378,18 @@ func buildCarryRecord(node *Node, context *renderer, prefix string, heads []carr
 		}
 		r.emptyCode = node.Type == "code_block" && emptyCode(node)
 		if node.Type == "code_block" {
-			r.codeColons = new([4][4]int)
-			for column := range 4 {
-				for delta := range 4 {
-					for _, text := range node.Children {
-						for _, line := range strings.Split(text.Text, "\n") {
-							if colons := fenceColons(line); colons >= 3 && textColumn(line, column+delta)-column <= 3 {
+			for _, text := range node.Children {
+				for line := range strings.SplitSeq(text.Text, "\n") {
+					colons := fenceColons(line)
+					if colons < 3 {
+						continue
+					}
+					for column := range 4 {
+						for delta := range 4 {
+							if textColumn(line, column+delta)-column <= 3 {
+								if r.codeColons == nil {
+									r.codeColons = new([4][4]int)
+								}
 								r.codeColons[column][delta] = max(r.codeColons[column][delta], colons)
 							}
 						}

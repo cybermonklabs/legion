@@ -1,6 +1,7 @@
 package pmdoc
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -283,15 +284,13 @@ func (s *splicer) carriedAt(index int) blockCarry {
 // carriedAt is what the scan carries into top-level block index, as the render that wrote the
 // block recorded it: nothing for the blocks the render carried nothing into (carried).
 func (l *Layout) carriedAt(index int) blockCarry {
-	for _, carried := range l.carried {
-		if carried.block > int32(index) {
-			break
-		}
-		if carried.block == int32(index) {
-			return carried.carry
-		}
+	at, found := slices.BinarySearchFunc(l.carried, int32(index), func(held blockCarried, block int32) int {
+		return int(held.block - block)
+	})
+	if !found {
+		return blockCarry{}
 	}
-	return blockCarry{}
+	return l.carried[at].carry
 }
 
 // QuestionBlocks is every question block the document l was recorded with declares, in document

@@ -70,19 +70,6 @@ func (p blockPair) fromFits(refKey string) bool {
 	return blockIDFits(refKey, p.blockID)
 }
 
-// blockFits is whether each block's address fits the store's key, and how many do not.
-func blockFits(refKey string, nodes []model.ArtifactBlock) ([]bool, int) {
-	fits := make([]bool, len(nodes))
-	past := 0
-	for index, block := range nodes {
-		fits[index] = blockIDFits(refKey, block.ID)
-		if !fits[index] {
-			past++
-		}
-	}
-	return fits, past
-}
-
 // blockNode is one block's node as a version's index writes it: project-visible, in state, in the
 // project of the document that holds it, made by the version's writer at its time, and with no
 // cause yet - graphstore.Caused gives it the version's event. A node already there keeps its
@@ -207,7 +194,7 @@ func ReadIndexedVersion(ctx context.Context, q store.Queryer, artifactID string,
 // nodelessBlock is one block of the version whose document_blocks row names no node: its id, its
 // type, which the node it takes is tagged by (TypedFacts.supertag), the time that row was written,
 // which the membership PlanBlocks states for it is dated from, and whether its address fits the
-// store's key, as blockFits answered it for the version's blocks.
+// store's key, as versionNodes.fits answered it for the version's blocks.
 type nodelessBlock struct {
 	id, typ string
 	joined  time.Time
@@ -280,7 +267,7 @@ func (b *BlockIndexing) planBlockNodes(
 	// write's own time and writer, so a block restored by a later version is stated live by the
 	// same rule and no writer of this store states a base attribute of its own. Its node keeps
 	// the supertag it holds, which no version holding the block is left to say. A deleted block
-	// is none of the version's blocks, so blockFits answered nothing of it, and its address is
+	// is none of the version's blocks, so versionNodes.fits answered nothing of it, and its address is
 	// measured here, once. A block this version dropped is one it changed (blockNode's changed);
 	// one another release's version dropped is not.
 	gone := b.deleted

@@ -431,6 +431,31 @@ runTree() {
   fi
 }
 
+# copyChildLinear supplies the benchmark and its shared test helpers without replacing production
+# code. These helpers match linear_test.go's transaction and alternating fixture byte for byte.
+copyChildLinear() {
+  local into="$SRC/child-base/packages/envoy/internal/dispatch/pmdoc"
+  cp "$SRC/head/packages/envoy/internal/dispatch/pmdoc/scattered_replace_bench_test.go" \
+    "$into/scattered_replace_bench_test.go"
+  cat > "$into/scattered_replace_helpers_test.go" <<'GO'
+package pmdoc
+
+import (
+	"strings"
+
+	"github.com/reearth/ygo/crdt"
+)
+
+func updateDocument(doc *crdt.Doc, fragment *crdt.YXmlFragment, tree *Node) error {
+	return doc.TransactE(func(txn *crdt.Transaction) error { return Update(txn, fragment, tree) })
+}
+
+func alternatingDocument(blocks int) (*crdt.Doc, *crdt.YXmlFragment, error) {
+	return scatteredSeed(strings.Repeat("#\n\na\n\n", blocks/2))
+}
+GO
+}
+
 # The child benchmark has ten samples, not the edit benchmark verdict's six. Keep its evidence
 # separate. Historical docs overlays belong to dedicated remote control runs, not this runner.
 runChildLinear() {
@@ -462,9 +487,7 @@ fetch "$base" "$SRC/base"
 copyAdded
 if [ "$mode" = acceptance ] && [ -n "${CHILD_BASE:-}" ]; then
   fetch "$CHILD_BASE" "$SRC/child-base"
-  # This compatible test file is the only overlay the linear-walk check needs.
-  cp "$SRC/head/packages/envoy/internal/dispatch/pmdoc/scattered_replace_bench_test.go" \
-    "$SRC/child-base/packages/envoy/internal/dispatch/pmdoc/scattered_replace_bench_test.go"
+  copyChildLinear
 fi
 put "$OUT/added.txt"
 if [ -f "$OUT/copied.txt" ]; then put "$OUT/copied.txt"; fi

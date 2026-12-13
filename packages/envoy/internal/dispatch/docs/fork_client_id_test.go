@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/reearth/ygo/crdt"
@@ -53,6 +54,7 @@ func TestAFirstForkTracksTheClientIDItsHistoryLeavesIt(t *testing.T) {
 			if write.clientID == 7 {
 				t.Fatal("the fixture did not rotate the colliding client ID")
 			}
+			before := crdt.EncodeStateAsUpdateV1(authored, nil)
 			update, _, err := service.speculateOperation(write, authored, func(txn *crdt.Transaction) error {
 				typeParagraph("new")(txn)
 				return nil
@@ -64,6 +66,33 @@ func TestAFirstForkTracksTheClientIDItsHistoryLeavesIt(t *testing.T) {
 				t.Fatal(err)
 			} else if len(tracked) != 0 {
 				t.Fatal("the speculation left its text in the document it ran on")
+			}
+			applied := newDocumentCopy()
+			if err := crdt.ApplyUpdateV1(applied, before, nil); err != nil {
+				t.Fatalf("apply base state: %v", err)
+			}
+			if err := crdt.ApplyUpdateV1(applied, update, nil); err != nil {
+				t.Fatalf("apply speculated update: %v", err)
+			}
+			runs, err := pmdoc.AuthoredTextRuns(applied.GetXmlFragment(fragmentName), write.clientID, 0, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var authoredLen uint64
+			for _, blockRuns := range runs {
+				for _, run := range blockRuns {
+					authoredLen += run.To - run.From
+				}
+			}
+			if authoredLen != uint64(len("new")) {
+				t.Fatalf("applied update authored %d runes for rotated client %d (%+v), want %d", authoredLen, write.clientID, runs, len("new"))
+			}
+			tree, err := pmdoc.Read(applied.GetXmlFragment(fragmentName))
+			if err != nil {
+				t.Fatalf("read applied document: %v", err)
+			}
+			if got := pmdoc.TextContent(tree); !strings.Contains(got, "new") {
+				t.Fatalf("applied document text = %q, want %q", got, "new")
 			}
 		})
 	}

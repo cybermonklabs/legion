@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"log/slog"
 	"maps"
 	"slices"
@@ -1699,13 +1700,6 @@ func citedBlocks(ctx context.Context, q store.Queryer, artifactID string, ids []
 // allocates nothing).
 type blockSumHex [2 * sha256.Size]byte
 
-// blockTextSumOf writes the sha256 (hex) of a block's text, which a caller holds in a buffer of
-// its own so that hashing a document's blocks allocates nothing (blockSummer), into sum.
-func blockTextSumOf(sum *blockSumHex, body []byte) {
-	hashed := sha256.Sum256(body)
-	hex.Encode(sum[:], hashed[:])
-}
-
 // BlockTextSum is the sha256 (hex) of a block's text (markdown[From:To]), as document_blocks
 // stores it in text_sha256.
 func BlockTextSum(body string) string {
@@ -3051,18 +3045,28 @@ var derivedBlocksWithParentsQuery = derivedBlockColumns + `,
 	where b.artifact_id = $1
 `
 
-// blockSummer hashes a block's text into one buffer it keeps, so a pass over a document's blocks
-// allocates nothing for the blocks it hashes: the conversion to bytes a hash of a string makes
-// allocates a copy of that text otherwise.
+// blockSummer hashes a block's text through one fixed-size buffer and reused sha256 state, so a
+// pass over a document's blocks allocates neither a per-block hasher nor a whole-body copy.
 type blockSummer struct {
-	body []byte
-	sum  blockSumHex
+	hasher hash.Hash
+	buf    [4096]byte
+	raw    [sha256.Size]byte
+	sum    blockSumHex
 }
 
 // of is the sha256 (hex) of body, held in the summer's own buffer until the next call.
 func (s *blockSummer) of(body string) []byte {
-	s.body = append(s.body[:0], body...)
-	blockTextSumOf(&s.sum, s.body)
+	if s.hasher == nil {
+		s.hasher = sha256.New()
+	} else {
+		s.hasher.Reset()
+	}
+	for at := 0; at < len(body); at += len(s.buf) {
+		n := copy(s.buf[:], body[at:])
+		_, _ = s.hasher.Write(s.buf[:n])
+	}
+	s.hasher.Sum(s.raw[:0])
+	hex.Encode(s.sum[:], s.raw[:])
 	return s.sum[:]
 }
 

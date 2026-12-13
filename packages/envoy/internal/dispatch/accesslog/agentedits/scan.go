@@ -159,13 +159,13 @@ func (l *Line) keep(key, value string) error {
 			return errTime
 		}
 	case "msg":
-		l.Message = value
+		l.Message = strings.Clone(value)
 	case "method":
-		l.Method = value
+		l.Method = strings.Clone(value)
 	case "route":
-		l.Route = value
+		l.Route = strings.Clone(value)
 	case "path":
-		l.Path = value
+		l.Path = strings.Clone(value)
 	case "status":
 		if l.Status, err = strconv.Atoi(value); err != nil {
 			return errStatus
@@ -175,9 +175,9 @@ func (l *Line) keep(key, value string) error {
 			return errElapsed
 		}
 	case "caller_kind":
-		l.CallerKind = value
+		l.CallerKind = strings.Clone(value)
 	case "whole_causes":
-		l.WholeCauses = value
+		l.WholeCauses = strings.Clone(value)
 	}
 	return nil
 }

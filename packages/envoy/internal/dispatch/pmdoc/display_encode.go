@@ -52,7 +52,9 @@ func (n *Node) toDisplayJSON() *displayNode {
 // toDisplayNode is toDisplayJSON with the scratch list every node of the encoding shares.
 func (n *Node) toDisplayNode(scratch *displayScratch) *displayNode {
 	j := &displayNode{Type: n.Type, Attrs: displayAttrs{attrs: &n.Attrs, typ: n.Type, scratch: scratch}, Text: n.Text}
-	j.Attrs.present = len(scratch.entriesOf(j.Attrs)) > 0
+	entries := n.Attrs.appendDisplayEntries(scratch.entries[:0], n.Type)
+	scratch.entries = entries
+	j.Attrs.present = len(entries) > 0
 	if len(n.Marks) > 0 {
 		j.Marks = make([]jsonMark, len(n.Marks))
 		for index, mark := range n.Marks {

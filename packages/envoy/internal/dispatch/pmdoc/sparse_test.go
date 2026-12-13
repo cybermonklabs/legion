@@ -233,12 +233,22 @@ func sparseOperationRows(whole *Node, index int) []sparseOperationRow {
 			return applied(valid.DeleteBlock(id))
 		}},
 		{name: "retype the block to a callout", fills: fills, run: func(valid ValidDocument) (*Node, bool, error) {
-			return applied(RetypeBlock(valid.Node(), id, "callout", map[string]any{"kind": "warning", "title": "Retyped"}))
+			return applied(valid.RetypeBlock(id, "callout", map[string]any{"kind": "warning", "title": "Retyped"}))
 		}},
 		{name: "the block's descendant ids", fills: fills, run: func(valid ValidDocument) (*Node, bool, error) {
 			_, err := valid.BlockDescendantIDs(id)
 			return nil, false, err
 		}},
+	}
+	if _, typed := typedBlock(block.Type); typed && id != "" {
+		rows = append(rows,
+			sparseOperationRow{name: "set block attributes on the typed block", fills: fills, run: func(valid ValidDocument) (*Node, bool, error) {
+				return applied(valid.SetBlockAttributes(id, nil))
+			}},
+			sparseOperationRow{name: "set block body on the typed block", fills: fills, run: func(valid ValidDocument) (*Node, bool, error) {
+				return applied(valid.SetBlockBody(id, block.Children, nil))
+			}},
+		)
 	}
 	for _, text := range textblockRangesIn(whole, own, 2) {
 		short := Range{From: text.From, To: min(text.To, text.From+3)}
@@ -549,9 +559,6 @@ func TestUpdateDocumentBlocksWritesOnlyTheBlocksTheEditRead(t *testing.T) {
 			// typed block's written defaults among them - are the same on both sides.
 			wantDoc, wantFragment := yjsDocument(t, want)
 			var wantStored *Node
-			if err := doc.TransactE(func(txn *crdt.Transaction) error { return nil }); err != nil {
-				t.Fatal(err)
-			}
 			if err := wantDoc.TransactE(func(txn *crdt.Transaction) error {
 				var err error
 				wantStored, err = ReadInTransaction(txn, wantFragment)
@@ -638,6 +645,12 @@ func TestTheWholeDocumentReadersRefuseASparseDocument(t *testing.T) {
 	if _, err := RetypeBlock(sparse, "no-such-block", "callout", nil); !errors.Is(err, ErrStandIn) {
 		t.Errorf("retyping a block no document holds answers %v; want ErrStandIn", err)
 	}
+	if _, err := SetBlockAttributes(sparse, "no-such-block", nil); !errors.Is(err, ErrStandIn) {
+		t.Errorf("setting attributes on a block no document holds answers %v; want ErrStandIn", err)
+	}
+	if _, err := SetBlockBody(sparse, "no-such-block", nil, nil); !errors.Is(err, ErrStandIn) {
+		t.Errorf("setting body on a block no document holds answers %v; want ErrStandIn", err)
+	}
 	// The whole tree, which holds every block, answers the miss it always answered.
 	wholeValid, err := ValidateDocument(whole, "test")
 	if err != nil {
@@ -645,6 +658,12 @@ func TestTheWholeDocumentReadersRefuseASparseDocument(t *testing.T) {
 	}
 	if _, err := wholeValid.DeleteBlock("no-such-block"); !errors.Is(err, ErrTargetNotFound) {
 		t.Errorf("deleting a block the whole tree does not hold answers %v; want ErrTargetNotFound", err)
+	}
+	if _, err := SetBlockAttributes(whole, "no-such-block", nil); !errors.Is(err, ErrTargetNotFound) {
+		t.Errorf("setting attributes on a block the whole tree does not hold answers %v; want ErrTargetNotFound", err)
+	}
+	if _, err := SetBlockBody(whole, "no-such-block", nil, nil); !errors.Is(err, ErrTargetNotFound) {
+		t.Errorf("setting body on a block the whole tree does not hold answers %v; want ErrTargetNotFound", err)
 	}
 }
 
@@ -715,6 +734,7 @@ func textblockRangesIn(doc *Node, r Range, limit int) []Range {
 }
 
 func TestASparseFragmentKeepsOnlyTheStagedElementsItsCurrentDocumentHolds(t *testing.T) {
+	// Not parallel: UseStagedBlockForTest installs a schema manifest the whole test process reads.
 	restore, err := UseStagedBlockForTest("future", false)
 	if err != nil {
 		t.Fatal(err)
@@ -786,4 +806,79 @@ func TestASparseFragmentKeepsOnlyTheStagedElementsItsCurrentDocumentHolds(t *tes
 	if _, err := (*Layout)(nil).ParseSparseFragment(":::future{#new}\nAdded.\n:::\n", false, "", NewWriteBudget(), sparseOf(whole)); !errors.Is(err, ErrStandIn) {
 		t.Errorf("a staged fragment with no layout = %v, want ErrStandIn rather than an empty-document verdict", err)
 	}
+
+	t.Run("typed transforms use the sparse layout for staged elements", func(t *testing.T) {
+		// Document with an untouched future block, a target paragraph, and a callout.
+		withHeld, err := Parse("Target.\n\n:::callout{#c1 kind=\"note\"}\nBody.\n:::\n\n:::future{#held}\nAlready here.\n:::\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _, heldLayout, err := RenderWithLayout(withHeld)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Fill blocks 0 and 1, leaving block 2 (future) as an unfilled stand-in.
+		liveHeld := sparseOf(withHeld)
+		if err := liveHeld.Children[0].Fill(cloneNode(withHeld.Children[0])); err != nil {
+			t.Fatal(err)
+		}
+		if err := liveHeld.Children[1].Fill(cloneNode(withHeld.Children[1])); err != nil {
+			t.Fatal(err)
+		}
+		validHeld, err := heldLayout.ValidateSparseDocument(liveHeld, "staged typed transforms")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := validHeld.RetypeBlock(liveHeld.Children[0].ID(), "future", nil); err != nil {
+			t.Errorf("valid.RetypeBlock with future in untouched stand-in = %v, want accepted", err)
+		}
+		futureChild := cloneNode(withHeld.Children[2])
+		if _, err := validHeld.SetBlockBody("c1", []*Node{paragraphOf(textOf("Body.")), futureChild}, nil); err != nil {
+			t.Errorf("valid.SetBlockBody adding future with future in untouched stand-in = %v, want accepted", err)
+		}
+		if !liveHeld.Children[2].Unfilled() {
+			t.Error("typed transform read the untouched future stand-in")
+		}
+		// Without a layout, plain RetypeBlock/SetBlockBody over a sparse doc still return ErrStandIn.
+		if _, err := RetypeBlock(liveHeld, liveHeld.Children[0].ID(), "future", nil); !errors.Is(err, ErrStandIn) {
+			t.Errorf("plain RetypeBlock without layout over sparse doc = %v, want ErrStandIn", err)
+		}
+		if _, err := SetBlockBody(liveHeld, "c1", []*Node{paragraphOf(textOf("Body.")), futureChild}, nil); !errors.Is(err, ErrStandIn) {
+			t.Errorf("plain SetBlockBody without layout over sparse doc = %v, want ErrStandIn", err)
+		}
+
+		// Document with no future block at all: valid.RetypeBlock and valid.SetBlockBody must refuse
+		// with ErrSchema (not ErrStandIn), while leaving untouched stand-ins unread.
+		withoutHeld, err := Parse("Target.\n\n:::callout{#c1 kind=\"note\"}\nBody.\n:::\n\nUntouched.\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _, plainLayout, err := RenderWithLayout(withoutHeld)
+		if err != nil {
+			t.Fatal(err)
+		}
+		livePlain := sparseOf(withoutHeld)
+		if err := livePlain.Children[0].Fill(cloneNode(withoutHeld.Children[0])); err != nil {
+			t.Fatal(err)
+		}
+		if err := livePlain.Children[1].Fill(cloneNode(withoutHeld.Children[1])); err != nil {
+			t.Fatal(err)
+		}
+		validPlain, err := plainLayout.ValidateSparseDocument(livePlain, "staged refusal")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := validPlain.RetypeBlock(livePlain.Children[0].ID(), "future", nil); !errors.Is(err, ErrSchema) || errors.Is(err, ErrStandIn) {
+			t.Errorf("valid.RetypeBlock without future held = %v, want ErrSchema (not ErrStandIn)", err)
+		}
+		if _, err := validPlain.SetBlockBody("c1", []*Node{paragraphOf(textOf("Body.")), futureChild}, nil); !errors.Is(err, ErrSchema) || errors.Is(err, ErrStandIn) {
+			t.Errorf("valid.SetBlockBody without future held = %v, want ErrSchema (not ErrStandIn)", err)
+		}
+		if _, err := validPlain.SetBlockAttributes("c1", map[string]any{"kind": "warning"}); err != nil {
+			t.Errorf("valid.SetBlockAttributes on sparse doc = %v, want accepted", err)
+		}
+		if !livePlain.Children[2].Unfilled() {
+			t.Error("typed transform read the untouched stand-in")
+		}
+	})
 }

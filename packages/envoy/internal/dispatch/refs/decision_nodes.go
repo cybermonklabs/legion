@@ -85,11 +85,9 @@ type TypedFacts struct {
 	bare     bool
 	unread   []model.ArtifactBlock
 	document IndexedVersion
-	// nodes and fits are the version's blocks as PlanBlocks reads them (uniqueBlocks) and
-	// whether each one's address fits the store's key, which the pass places and pairs above the
-	// deferral bound.
+	// nodes is the version's blocks as PlanBlocks reads them (uniqueBlocks), which the pass places
+	// and pairs above the deferral bound.
 	nodes []model.ArtifactBlock
-	fits  []bool
 	// supertags is each block of the version that is a node of its own type's supertag, by id:
 	// every decision, and every reading but one standing in an ask a person has not answered,
 	// which settlement flags (docs' flagReadingsWithoutAnswers) and which is a node of the
@@ -215,9 +213,8 @@ func DecisionFacts(ctx context.Context, q store.Queryer, artifactID string, reco
 		return TypedFacts{bare: true, unread: blocks, document: record}, nil
 	}
 	nodes, _, _ := uniqueBlocks(blocks)
-	fits, _ := blockFits(record.RefKey, nodes)
 	facts := TypedFacts{
-		read: true, document: record, nodes: nodes, fits: fits,
+		read: true, document: record, nodes: nodes,
 		supertags: map[string]string{}, askBlocks: map[string]string{},
 	}
 	types := make(map[string]string, len(nodes))

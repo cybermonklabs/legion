@@ -876,11 +876,11 @@ func attrsEqualButServerState(a, b Attrs, fields BlockAttributes, ignoreID bool)
 
 // equalNode compares n and o, applying attrs to the attributes of each corresponding pair.
 func equalNode(n, o *Node, attrs func(a, b *Node) bool) bool {
-	if n == nil || o == nil {
-		return false
-	}
 	if n == o {
 		return true
+	}
+	if n == nil || o == nil {
+		return false
 	}
 	// An unfilled stand-in holds no content to compare: it equals a stand-in for the same block
 	// of the same live document, and nothing else. Two sparse documents of one live document

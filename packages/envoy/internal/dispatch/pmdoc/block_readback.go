@@ -144,7 +144,8 @@ func readBackBlock(block *Node, index, spanCells int, labels FootnoteLabelKeys) 
 	if err != nil {
 		return blockReadBack{read: err}
 	}
-	nodes, measure := readRenderingBlock(r.b.String(), index == 0, blockStandIns(r.b.String(), labels))
+	rendered := r.b.String()
+	nodes, measure := readRenderingBlock(rendered, index == 0, blockStandIns(rendered, labels))
 	if measure.read != nil {
 		return blockReadBack{read: measure.read, padding: measure.padding}
 	}

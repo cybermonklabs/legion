@@ -279,12 +279,19 @@ func renderingGroups(markdown string, l *Layout) ([][]*Node, []string, error) {
 	if len(groups) == 0 {
 		return groups, labels, nil
 	}
+	block := 0
 	for index, child := range tree.Children {
-		block := 0
-		for block < len(l.ends)-1 && starts[index] > int(l.ends[block]) {
-			block++
+		group := 0
+		if start := starts[index]; start >= 0 {
+			if block > 0 && start <= int(l.ends[block-1]) {
+				block = 0
+			}
+			for block < len(l.ends)-1 && start > int(l.ends[block]) {
+				block++
+			}
+			group = block
 		}
-		groups[block] = append(groups[block], child)
+		groups[group] = append(groups[group], child)
 	}
 	return groups, labels, nil
 }

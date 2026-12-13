@@ -167,6 +167,7 @@ var plannedTests = []plannedTest{
 	{"TestAgentEditShareReadsTheAccessLogLines", agentEditPkg, headOnly, "", nil},
 	{"TestTheVerdictReadsEachCapturedOutcome", verdictPkg, headOnly, "", nil},
 	{"TestTheReplayRenameIsABijectionOverMintedIds", verdictPkg, headOnly, "", nil},
+	{"TestTheReplayRenameScopesMintedIdsToTheirShape", verdictPkg, headOnly, "", nil},
 	{"TestTheVerdictRequiresTheExpectedRow", verdictPkg, headOnly, "", nil},
 	{"TestTheVerdictJudgesEachSubtest", verdictPkg, headOnly, "", nil},
 	{"TestTheReplayComparesTaskProgress", verdictPkg, headOnly, "", nil},

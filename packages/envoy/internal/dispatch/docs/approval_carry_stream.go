@@ -38,15 +38,27 @@ func approvedCarryVersion(ctx context.Context, logger *slog.Logger, tx pgx.Tx, a
 	if number < 1 {
 		return carryInput{}, false, nil
 	}
-	var stored *string
+	var hasMarkdown bool
 	var stamp *int
-	if err := tx.QueryRow(ctx, `select markdown, renderer_version from artifact_versions where artifact_id = $1 and number = $2`, artifactID, number).Scan(&stored, &stamp); err != nil {
+	if err := tx.QueryRow(ctx, `select markdown is not null, renderer_version from artifact_versions where artifact_id = $1 and number = $2`, artifactID, number).Scan(&hasMarkdown, &stamp); err != nil {
+		return carryInput{}, false, fmt.Errorf("read document version %d: %w", number, err)
+	}
+	if !hasMarkdown {
+		return carryInput{}, false, nil
+	}
+	version := rereadVersion{artifactID: artifactID, number: number, cause: wholeCauseApprovedVersion, approved: true}
+	if entry := rereadEntryOf(ctx, tx, version); entry != nil && entry.rendersAsStored {
+		rereadKeep(ctx, tx, version, entry)
+		return carryInput{approvedText: entry.text, approvedOtherRenderer: pmdoc.OtherRenderer(stamp), facts: func() (*rereadEntry, error) { return entry, nil }}, true, nil
+	}
+	var stored *string
+	if err := tx.QueryRow(ctx, `select markdown from artifact_versions where artifact_id = $1 and number = $2`, artifactID, number).Scan(&stored); err != nil {
 		return carryInput{}, false, fmt.Errorf("read document version %d: %w", number, err)
 	}
 	if stored == nil {
 		return carryInput{}, false, nil
 	}
-	version := rereadVersion{artifactID: artifactID, number: number, stored: *stored, cause: wholeCauseApprovedVersion, approved: true}
+	version.stored = *stored
 	entry, err := rereadFacts(ctx, tx, version)
 	if err != nil {
 		return carryInput{}, false, skipUnreadableVersion(logger, artifactID, number, err)

@@ -1972,6 +1972,8 @@ curl -s http://127.0.0.1:<port>/debug/vars | jq .dispatch_rooms
 
 - `settlement_wakeups`: the wakes of the waits for a room's appends.
 
+- `live_write_releases`: how many operations of live writes were released, by the cause each was released for (every cause listed), so a person can read how often each one costs a caller a 503.
+
 ## The live socket behind a proxy
 
 A page's live updates ride one WebSocket per tab, `GET /ws/live`, over HTTP/1.1.

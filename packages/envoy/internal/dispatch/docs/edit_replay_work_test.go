@@ -16,12 +16,14 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // A block replacement records no whole render and no whole read of the document the edit met:
-// the replay's loose-list replacement, and the replacement of docs/edits_test.go:2308-2316 beside
-// a tree that renders but does not parse back and beside blocks that parse, each run warm and
-// cold. A cold edit's own load is the one load the rows allow.
+// the replay's loose-list replacement, and a list replacement beside a tree whose rendering reads
+// back otherwise (TestParseForWriteRefusesADocumentItsRenderingReadsBackOtherwise) and beside
+// blocks that parse back as written, each run warm and cold. A cold edit's own load is the one
+// load the rows allow.
 func TestAgentEditsRecordNoWholeWork(t *testing.T) {
 	t.Parallel()
 	for _, row := range replayWorkRows() {
@@ -42,6 +44,9 @@ func TestAgentEditsRecordNoWholeWork(t *testing.T) {
 type replayWorkRow struct {
 	name     string
 	markdown string
+	// parsed seeds through pmdoc.Parse + editCostTreeRoom rather than the write-path create, for a
+	// document whose rendering does not read back as written.
+	parsed bool
 	// ops is the replacement, built from the document the service holds so it names that
 	// document's own block ids.
 	ops func(t *testing.T, service *Service, artifactID string) []model.EditOp
@@ -52,7 +57,19 @@ type replayWorkRow struct {
 // one load a cold write makes.
 func (row replayWorkRow) run(t *testing.T, cold bool) {
 	t.Helper()
-	service, artifactID := editCostCreatedRoom(t, row.markdown)
+	var service *Service
+	var artifactID string
+	if row.parsed {
+		tree, err := pmdoc.Parse(row.markdown)
+		if err != nil {
+			t.Fatalf("parse %s: %v", row.name, err)
+		}
+		service, artifactID = editCostTreeRoom(t, tree)
+		indexSeededVersion(t, service, artifactID)
+		stampLatestVersionRenderer(t, service, artifactID, pmdoc.RendererVersion)
+	} else {
+		service, artifactID = editCostCreatedRoom(t, row.markdown)
+	}
 	ops := row.ops(t, service, artifactID)
 	if cold {
 		closeDocumentRoom(t, service, artifactID)
@@ -62,6 +79,10 @@ func (row replayWorkRow) run(t *testing.T, cold bool) {
 	requireIndexedEditSeed(t, service, artifactID)
 	if _, err := editCostApply(service, artifactID, ops, nil); err != nil {
 		t.Fatalf("the block replacement of %s: %v", row.name, err)
+	}
+	stored := documentText(t, service, artifactID)
+	if !strings.Contains(stored, "- three") || !strings.Contains(stored, "- four") || strings.Contains(stored, "- one") {
+		t.Errorf("stored text after %s did not hold the replaced list:\n%s", row.name, stored)
 	}
 	work, held := readBlockWork(t, service)
 	if !held {
@@ -93,8 +114,8 @@ func (row replayWorkRow) run(t *testing.T, cold bool) {
 }
 
 // replayWorkRows are the replay's block replacements: the loose list beside untouched blocks, and
-// the replacement of docs/edits_test.go:2308-2316 beside a tree that renders but does not parse
-// back (pmdoc/readback_test.go:17-33) and beside blocks that parse.
+// a list replacement beside a tree whose rendering reads back otherwise
+// (TestParseForWriteRefusesADocumentItsRenderingReadsBackOtherwise) and beside blocks that parse.
 func replayWorkRows() []replayWorkRow {
 	const looseList = "Intro paragraph.\n\n- one\n\n- two\n\nOutro paragraph.\n"
 	replaceSecondBlock := func(t *testing.T, service *Service, artifactID string) []model.EditOp {
@@ -113,6 +134,7 @@ func replayWorkRows() []replayWorkRow {
 		{
 			name:     "a block replaced beside a tree that renders but does not parse back",
 			markdown: "Intro paragraph.\n\n- one\n- two\n\n" + replayWorkUnparseableBlock(),
+			parsed:   true,
 			ops:      replaceSecondBlock,
 		},
 		{
@@ -123,14 +145,8 @@ func replayWorkRows() []replayWorkRow {
 	}
 }
 
-// replayWorkUnparseableBlock is a block that renders and does not parse back as it was
-// (pmdoc/readback_test.go:17-33): a paragraph whose text opens a construct the parse reads
-// otherwise than the renderer wrote it.
+// replayWorkUnparseableBlock is a block whose rendering does not read back as written
+// (TestParseForWriteRefusesADocumentItsRenderingReadsBackOtherwise in pmdoc/readback_test.go).
 func replayWorkUnparseableBlock() string {
-	return strings.Join([]string{
-		"```",
-		"a fenced block the parse reads as its own",
-		"```",
-		"",
-	}, "\n")
+	return "> [^n]: -\n> -\n"
 }

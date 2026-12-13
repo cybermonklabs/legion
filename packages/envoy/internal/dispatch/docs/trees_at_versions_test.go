@@ -127,13 +127,19 @@ func TestTreesAtVersionsRenderEachVersionsMarkdown(t *testing.T) {
 	refused.settle = stagedAhead
 	seedServiceText(t, refused, refusedID, "Alpha paragraph.\n")
 	storedTreesStoreMarkdown(t, refused, refusedID, "<!-- a comment the parse reads as block HTML\n")
-	for _, cursor := range storedTrees(t, refused, refusedID, []int{1}) {
-		if cursor.Refused == "" {
-			t.Errorf("the version whose markdown pmdoc refuses came back as a tree rendering %q, want the refusal", cursor.Markdown)
-		}
-		if cursor.Markdown != "" {
-			t.Errorf("the refused version came back with the markdown %q, want no tree", cursor.Markdown)
-		}
+	refusedCursors := storedTrees(t, refused, refusedID, []int{1})
+	if len(refusedCursors) != 1 {
+		t.Fatalf("the fold of the refused version answered %d cursors, want 1", len(refusedCursors))
+	}
+	refusedCursor := refusedCursors[0]
+	if refusedCursor.Version != 1 {
+		t.Errorf("the refused version fold answered version %d, want 1", refusedCursor.Version)
+	}
+	if refusedCursor.Refused == "" {
+		t.Errorf("the version whose markdown pmdoc refuses came back as a tree rendering %q, want the refusal", refusedCursor.Markdown)
+	}
+	if refusedCursor.Markdown != "" {
+		t.Errorf("the refused version came back with the markdown %q, want no tree", refusedCursor.Markdown)
 	}
 }
 

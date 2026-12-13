@@ -397,6 +397,9 @@ func currentBlockWorkScope() *blockWorkScope {
 // records on. It is nil where no write runs here and in a process that records nothing, and every
 // method of the recorder takes a nil receiver.
 func currentBlockWork() *blockWorkRecorder {
+	if !recordsBlockWork() {
+		return nil
+	}
 	scope := currentBlockWorkScope()
 	if scope == nil {
 		return nil
