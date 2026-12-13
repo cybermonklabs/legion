@@ -641,9 +641,13 @@ async function mintExpiryNoticeTokens(shortLivedMs: number) {
 }
 
 /** Waits until the token `minted`'s expiry is past, by the clock of this process, which the
- *  server's shares: the short-lived token of the expiry rows is past it when the page reads it. */
+ *  server's shares. Reject a missing or invalid expiry before starting a wait that cannot end. */
 async function expiryPassed(minted: AgentToken): Promise<void> {
   const expiry = Date.parse(minted.expires_at);
+  expect(
+    Number.isFinite(expiry),
+    `the short-lived token's expires_at parses: ${String(minted.expires_at)}`
+  ).toBe(true);
   await expect
     .poll(() => Date.now() > expiry + 1_000, {
       intervals: [100],
