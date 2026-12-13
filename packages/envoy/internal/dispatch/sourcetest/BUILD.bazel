@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "sourcetest",
     srcs = [
+        "consumers.go",
         "copies.go",
         "ordered.go",
         "routes.go",

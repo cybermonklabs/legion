@@ -41,3 +41,25 @@ func TestCopyReadsDistinguishesCardinalityColumnsAndWholeRows(t *testing.T) {
 		})
 	}
 }
+
+func TestInheritedAllowanceKeepsOtherCopyRestrictions(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		sql       string
+		forbidden bool
+	}{
+		{`select m.inherited from priority_members m`, false},
+		{`select m.inherited, m.rule_projects from priority_members m`, true},
+		{`select m.* from priority_members m`, true},
+		{`select to_jsonb(m) from priority_members m`, true},
+		{`select opaque(m) from priority_members m`, true},
+	} {
+		problems, err := CopyReads(test.sql, map[string]bool{"priority_members": true}, nil, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (len(problems) > 0) != test.forbidden {
+			t.Errorf("%s: problems=%v, forbidden=%t", test.sql, problems, test.forbidden)
+		}
+	}
+}

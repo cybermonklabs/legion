@@ -6,12 +6,17 @@ package api
 //ci:reads packages/envoy/**/*.sql `packages/envoy/internal/dispatch/sourcetest/sql.go#SQLFiles` reads statements outside Go, including migrations where a rule names them
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/constant"
 	"go/token"
+	"go/types"
 	"iter"
 	"maps"
+	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -22,15 +27,22 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	pg "github.com/pganalyze/pg_query_go/v6"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/sourcetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 type projectSourceFacts struct {
@@ -520,64 +532,1328 @@ var copyReaderReasons = map[string]string{
 // Evaluate the real helpers rather than treating their alias arguments as SQL row values.
 func requestSQLConstants(t *testing.T, graph *lockGraph) map[string]string {
 	t.Helper()
-	builders := map[string]func(string) string{
-		"asks.NodeStateOf":      asks.NodeStateOf,
-		"asks.NodeAnswerColumn": asks.NodeAnswerColumn,
-		"asks.NodeAnswerTextOf": asks.NodeAnswerTextOf,
-		"store.CastableUUID":    store.CastableUUID,
-		"api.askOpenOf":         askOpenOf,
+	builders0 := map[string]func() string{
+		"access.VisibleProjectsSQL": access.VisibleProjectsSQL,
 	}
-	// These are the executable alternatives selected by readPriorities, including every
-	// fast-path inherited read; expanding only their literals loses predicates and joins.
+	builders1 := map[string]func(string) string{
+		"refs.StoredKindOf":                refs.StoredKindOf,
+		"asks.NodeStateOf":                 asks.NodeStateOf,
+		"asks.NodeAnswerColumn":            asks.NodeAnswerColumn,
+		"asks.NodeAnswerTextOf":            asks.NodeAnswerTextOf,
+		"store.CastableUUID":               store.CastableUUID,
+		"store.CanonicalUUID":              store.CanonicalUUID,
+		"store.PersonSignedInSQL":          store.PersonSignedInSQL,
+		"store.ClaimedSessionHiddenSQL":    store.ClaimedSessionHiddenSQL,
+		"access.ClosedToDeveloperBoxesSQL": access.ClosedToDeveloperBoxesSQL,
+		"api.askOpenOf":                    askOpenOf,
+	}
+	builders2 := map[string]func(string, string) string{
+		"refs.VisibleRow":      refs.VisibleRow,
+		"refs.StaleSQL":        refs.StaleSQL,
+		"refs.MayBeRefusedRow": refs.MayBeRefusedRow,
+	}
+	builders3 := map[string]func(string, string, string) string{
+		"refs.VisibleKind":            refs.VisibleKind,
+		"refs.VisibleKindRow":         refs.VisibleKindRow,
+		"store.PersonSeesProjectSQL":  store.PersonSeesProjectSQL,
+		"graphstore.CurrentTupleRead": graphstore.CurrentTupleRead,
+	}
+	// These are the executable alternatives selected by readPriorities and issue listings,
+	// including every fast-path inherited read; expanding only literals loses predicates and joins.
 	seeds := map[string]string{
-		"api.priorityReadWalkQuery":        priorityReadWalkQuery,
-		"api.prioritySummaryWalkQuery":     prioritySummaryWalkQuery,
-		"api.priorityReadIssuesQuery":      priorityReadIssuesQuery,
-		"api.prioritySummaryIssuesQuery":   prioritySummaryIssuesQuery,
-		"api.priorityReadQuery":            priorityReadQuery,
-		"api.prioritySummaryQuery":         prioritySummaryQuery,
-		"api.priorityReadProjectsQuery":    priorityReadProjectsQuery,
-		"api.prioritySummaryProjectsQuery": prioritySummaryProjectsQuery,
+		"api.priorityReadWalkQuery":          priorityReadWalkQuery,
+		"api.prioritySummaryWalkQuery":       prioritySummaryWalkQuery,
+		"api.priorityReadIssuesQuery":        priorityReadIssuesQuery,
+		"api.prioritySummaryIssuesQuery":     prioritySummaryIssuesQuery,
+		"api.priorityReadQuery":              priorityReadQuery,
+		"api.prioritySummaryQuery":           prioritySummaryQuery,
+		"api.priorityReadProjectsQuery":      priorityReadProjectsQuery,
+		"api.prioritySummaryProjectsQuery":   prioritySummaryProjectsQuery,
+		"api.listIssuesQueryAtCut":           listIssuesQueryAtCut,
+		"api.listIssuesPageQueryAtCut":       listIssuesPageQueryAtCut,
+		"api.issueAdvancesTermsStored":       issueAdvancesTermsStored,
+		"api.issueAdvancesFilterTermsStored": issueAdvancesFilterTermsStored,
+		"model.DeliveryClaimLapseInterval":   model.DeliveryClaimLapseInterval,
+		"refs.IssuePriorityTerms":            refs.IssuePriorityTerms,
+		"refs.IssuePriorityJoin":             refs.IssuePriorityJoin,
+	}
+	registryKinds := discoverMapLiteralStringKeys(t, graph, "/internal/dispatch/refs/visibility.go", "nodeRegistry")
+	if !slices.Equal(registryKinds, refs.VisibilityKinds()) {
+		t.Fatalf("source nodeRegistry kinds %v differ from compiled visibility kinds %v", registryKinds, refs.VisibilityKinds())
+	}
+	bindStringCall := func(pkg, name string, result string, args ...string) {
+		call := &ast.CallExpr{Fun: ast.NewIdent(name)}
+		for _, arg := range args {
+			call.Args = append(call.Args, &ast.BasicLit{Kind: token.STRING, Value: strconv.Quote(arg)})
+		}
+		seeds[sourcetest.CallKey(pkg, call)] = result
+	}
+	for _, kind := range registryKinds {
+		bindStringCall("refs", "StoredKindOf", refs.StoredKindOf(kind), kind)
+	}
+	var storedRows, storedParams []string
+	for _, source := range graph.sources {
+		for _, declared := range source.File.Decls {
+			fn, ok := declared.(*ast.FuncDecl)
+			if !ok || fn.Body == nil {
+				continue
+			}
+			ast.Inspect(fn.Body, func(node ast.Node) bool {
+				call, ok := node.(*ast.CallExpr)
+				if !ok || len(call.Args) != 3 {
+					return true
+				}
+				index := -1
+				switch calledFunctionName(graph, call) {
+				case "refs.visibleStoredKind":
+					index = 2
+				case "refs.VisibleKindRow":
+					if source.File.Name.Name == "refs" && fn.Name.Name == "visibleStoredKind" {
+						index = 1
+					}
+				}
+				if index >= 0 {
+					if value := graph.info.Types[call.Args[index]].Value; value != nil && value.Kind() == constant.String {
+						if index == 1 {
+							storedRows = append(storedRows, constant.StringVal(value))
+						} else {
+							storedParams = append(storedParams, constant.StringVal(value))
+						}
+					} else {
+						t.Errorf("%s: nonconstant stored visibility binding %s", source.Path, types.ExprString(call.Args[index]))
+					}
+				}
+				return true
+			})
+		}
+	}
+	if len(storedRows) == 0 || len(storedParams) == 0 {
+		t.Fatal("no exact stored visibility row/parameter bindings discovered")
+	}
+	for _, kind := range registryKinds {
+		for _, row := range storedRows {
+			for _, param := range storedParams {
+				bindStringCall("refs", "VisibleKindRow", refs.VisibleKindRow(kind, row, param), kind, row, param)
+			}
+		}
+	}
+	for _, fn := range graph.functions {
+		calls := ownCalls(fn)
+		slots := 1
+		for _, call := range calls {
+			if sourcetest.SQLCallName(call, fn.pkg, graph.info) == "refs.queryArgs.param" {
+				slots++
+			}
+		}
+		ast.Inspect(fn.body, func(node ast.Node) bool {
+			if _, closure := node.(*ast.FuncLit); closure {
+				return false
+			}
+			literal, ok := node.(*ast.CompositeLit)
+			if !ok {
+				return true
+			}
+			named, ok := graph.info.TypeOf(literal).(*types.Named)
+			if !ok || named.Obj().Pkg() == nil || named.Obj().Pkg().Name() != "refs" || named.Obj().Name() != "queryArgs" {
+				return true
+			}
+			for _, element := range literal.Elts {
+				if field, ok := element.(*ast.KeyValueExpr); ok {
+					if key, ok := field.Key.(*ast.Ident); ok && key.Name == "values" {
+						if values, ok := field.Value.(*ast.CompositeLit); ok {
+							slots += len(values.Elts)
+						}
+					}
+				}
+			}
+			return true
+		})
+		for _, call := range calls {
+			if ident, ok := call.Fun.(*ast.Ident); ok && ident.Name == "append" && call.Ellipsis == token.NoPos && len(call.Args) > 0 {
+				if field, ok := call.Args[0].(*ast.SelectorExpr); ok && field.Sel.Name == "values" {
+					kind := graph.info.TypeOf(field.X)
+					if pointer, ok := kind.(*types.Pointer); ok {
+						kind = pointer.Elem()
+					}
+					if named, ok := kind.(*types.Named); ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Name() == "refs" && named.Obj().Name() == "queryArgs" {
+						slots += len(call.Args) - 1
+					}
+				}
+			}
+		}
+		for _, call := range calls {
+			name := sourcetest.SQLCallName(call, fn.pkg, graph.info)
+			if (name != "refs.queryArgs.visible" && name != "refs.queryArgs.andVisible") || len(call.Args) != 3 {
+				continue
+			}
+			address := graph.info.Types[call.Args[2]].Value
+			if address == nil || address.Kind() != constant.String {
+				continue
+			}
+			kinds := registryKinds
+			if value := graph.info.Types[call.Args[1]].Value; value != nil && value.Kind() == constant.String {
+				kinds = []string{constant.StringVal(value)}
+			}
+			for _, kind := range kinds {
+				for index := 1; index <= slots; index++ {
+					param := "$" + strconv.Itoa(index)
+					text := refs.VisibleKind(kind, constant.StringVal(address), param)
+					bindStringCall("refs", "VisibleKind", text, kind, constant.StringVal(address), param)
+				}
+			}
+		}
 	}
 	for _, source := range graph.sources {
 		ast.Inspect(source.File, func(node ast.Node) bool {
+			if expression, ok := node.(ast.Expr); ok {
+				if _, literal := expression.(*ast.BasicLit); !literal {
+					if value := graph.info.Types[expression].Value; value != nil && value.Kind() == constant.String {
+						seeds[sourcetest.ExpressionKey(source.File.Name.Name, expression)] = constant.StringVal(value)
+					}
+				}
+			}
 			call, ok := node.(*ast.CallExpr)
-			if !ok || len(call.Args) != 1 {
+			if !ok {
 				return true
 			}
-			if calledFunctionName(graph, call) == "strconv.Itoa" {
-				if value := graph.info.Types[call.Args[0]].Value; value != nil && value.Kind() == constant.Int {
-					seeds[sourcetest.CallKey(source.File.Name.Name, call)] = value.ExactString()
+			name := calledFunctionName(graph, call)
+			if name == "graphstore.BaseAttributeValues" {
+				columns := make([][4]string, len(call.Args))
+				known := true
+				for index, argument := range call.Args {
+					literal, ok := argument.(*ast.CompositeLit)
+					if !ok || len(literal.Elts) != len(columns[index]) {
+						known = false
+						break
+					}
+					for field, expression := range literal.Elts {
+						value := graph.info.Types[expression].Value
+						if value == nil || value.Kind() != constant.String {
+							known = false
+							break
+						}
+						columns[index][field] = constant.StringVal(value)
+					}
+				}
+				if known {
+					seeds[sourcetest.CallKey(source.File.Name.Name, call)] = graphstore.BaseAttributeValues(columns...)
 				}
 				return true
 			}
-			build := builders[calledFunctionName(graph, call)]
-			if build == nil {
+			if name == "strconv.FormatInt" && len(call.Args) == 2 {
+				value, base := graph.info.Types[call.Args[0]].Value, graph.info.Types[call.Args[1]].Value
+				if value != nil && base != nil {
+					number, numberOK := constant.Int64Val(value)
+					radix, radixOK := constant.Int64Val(base)
+					if numberOK && radixOK && radix >= 2 && radix <= 36 {
+						seeds[sourcetest.CallKey(source.File.Name.Name, call)] = strconv.FormatInt(number, int(radix))
+					}
+				}
 				return true
 			}
-			alias, known := sourcetest.LiteralText(call.Args[0], source.File.Name.Name, graph.constants)
-			if known {
-				seeds[sourcetest.CallKey(source.File.Name.Name, call)] = build(alias)
+			constStrings := func(args []ast.Expr) ([]string, bool) {
+				out := make([]string, len(args))
+				for index, arg := range args {
+					value := graph.info.Types[arg].Value
+					if value == nil || value.Kind() != constant.String {
+						return nil, false
+					}
+					out[index] = constant.StringVal(value)
+				}
+				return out, true
+			}
+			switch len(call.Args) {
+			case 0:
+				if build := builders0[name]; build != nil {
+					seeds[sourcetest.CallKey(source.File.Name.Name, call)] = build()
+				}
+			case 1:
+				if name == "strconv.Itoa" {
+					if value := graph.info.Types[call.Args[0]].Value; value != nil && value.Kind() == constant.Int {
+						seeds[sourcetest.CallKey(source.File.Name.Name, call)] = value.ExactString()
+					}
+					return true
+				}
+				if build := builders1[name]; build != nil {
+					if args, ok := constStrings(call.Args); ok {
+						seeds[sourcetest.CallKey(source.File.Name.Name, call)] = build(args[0])
+					}
+				}
+			case 2:
+				if build := builders2[name]; build != nil {
+					if args, ok := constStrings(call.Args); ok {
+						seeds[sourcetest.CallKey(source.File.Name.Name, call)] = build(args[0], args[1])
+					}
+				}
+			case 3:
+				if build := builders3[name]; build != nil {
+					if args, ok := constStrings(call.Args); ok {
+						seeds[sourcetest.CallKey(source.File.Name.Name, call)] = build(args[0], args[1], args[2])
+					}
+				}
 			}
 			return true
 		})
 	}
-	// Provenance stays on the reviewed listing fragments so a shared caller cannot
-	// exempt another request-role read of inherited.
-	for _, name := range []string{"issueAdvancesTermsStored", "issueAdvancesFilterTermsStored"} {
-		key := "api." + name
-		value, held := graph.constants[key]
-		if !held {
-			t.Errorf("R4's inherited reader %s is missing", name)
-			continue
-		}
-		seeds[key] = regexp.MustCompile(`\binherited\b`).ReplaceAllString(value, "__reviewed_priority_inherited")
-	}
-	constants, err := sourcetest.StringConstants(sourceFacts(t).sources, seeds)
+	constants, err := sourcetest.ExactStringConstants(graph.sources, seeds)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return constants
+}
+
+type inheritedConsumerReview struct {
+	gate, reason string
+}
+
+var inheritedConsumerReviews = map[string]inheritedConsumerReview{
+	"api.issueAdvancesTermsStored": {
+		gate:   "storedListing: listingSource -> readsPriorityMembers",
+		reason: "the issue listing's stored advances are sent only to a reader of every member row",
+	},
+	"api.issueAdvancesFilterTermsStored": {
+		gate:   "storedListing: listingSource -> readsPriorityMembers",
+		reason: "the issue listing's stored origin filter is sent only to a reader of every member row",
+	},
+	"api.priorityReadQuery": {
+		gate:   "readPriorities: priorityMembersSeen && priorityMembersFilled && priorityMembersFieldsFilled",
+		reason: "the full stored-field consumer is sent only after both fills to a reader of every member row",
+	},
+	"api.prioritySummaryQuery": {
+		gate:   "readPriorities: priorityMembersSeen && priorityMembersFilled && priorityMembersFieldsFilled",
+		reason: "the summary stored-field consumer is sent only after both fills to a reader of every member row",
+	},
+}
+
+type inheritedSendingGate struct {
+	fast, members, projects, fields, summary bool
+}
+
+func (gate inheritedSendingGate) inputs(typed bool) map[string]bool {
+	method := "api."
+	if typed {
+		method += "server."
+	}
+	return map[string]bool{
+		"summary":                               gate.summary,
+		"api.priorityMembersSeen":               gate.fast,
+		method + "priorityMembersFilled":        gate.members,
+		method + "priorityMemberProjectsFilled": gate.projects,
+		method + "priorityMembersFieldsFilled":  gate.fields,
+	}
+}
+
+func inheritedConsumerPermission(function string, dispatch sourcetest.SQLDispatch, gate inheritedSendingGate) (bool, []string) {
+	if dispatch.Consumer != "api.priorityReadQuery" && dispatch.Consumer != "api.prioritySummaryQuery" {
+		return false, nil
+	}
+	var problems []string
+	if function != "readPriorities" {
+		problems = append(problems, "unreviewed consumer "+function+" reuses "+dispatch.Consumer)
+	}
+	if !gate.fast || !gate.members || !gate.fields {
+		problems = append(problems, dispatch.Consumer+" is sent outside its reviewed fast-path sending gate")
+	}
+	return len(problems) == 0, problems
+}
+
+type requestCopyCandidate struct {
+	sourcetest.SQLCandidate
+	inherited bool
+}
+
+func priorityConsumerCandidates(t *testing.T, fn *lockFunction, g *lockGraph, constants map[string]string, builders map[string]sourcetest.StringBuilder) []requestCopyCandidate {
+	t.Helper()
+	var candidates []requestCopyCandidate
+	seen := map[string]bool{}
+	consumers := map[string]bool{}
+	for mask := range 32 {
+		gate := inheritedSendingGate{
+			fast: mask&1 != 0, members: mask&2 != 0, projects: mask&4 != 0,
+			fields: mask&8 != 0, summary: mask&16 != 0,
+		}
+		for _, dispatch := range sourcetest.SQLDispatches(fn.body, fn.pkg, constants, builders, gate.inputs(true), g.info) {
+			allowed, problems := inheritedConsumerPermission("readPriorities", dispatch, gate)
+			for _, problem := range problems {
+				t.Errorf("%s: %s (fast=%t membership=%t fields=%t)", fn.name, problem, gate.fast, gate.members, gate.fields)
+			}
+			consumers[dispatch.Consumer] = true
+			key := fmt.Sprintf("%t %s %s %v", allowed, dispatch.Consumer, dispatch.SQL, dispatch.Err)
+			if !seen[key] {
+				seen[key] = true
+				candidates = append(candidates, requestCopyCandidate{SQLCandidate: dispatch.SQLCandidate, inherited: allowed})
+			}
+		}
+	}
+	for _, name := range []string{"api.priorityReadQuery", "api.prioritySummaryQuery"} {
+		if !consumers[name] {
+			t.Errorf("reviewed inherited consumer %s has no verified sending path", name)
+		}
+	}
+	return candidates
+}
+
+func inheritedConsumerControls(t *testing.T, class map[string]bool, columns map[string]map[string]bool, constants map[string]string) {
+	t.Helper()
+	fixture := parseRuleProjectFixture(t, "source_controls.go.txt")
+	builders := sourcetest.StringBuilders([]sourcetest.Source{fixture})
+	seen := map[string]bool{}
+	for _, declared := range fixture.File.Decls {
+		fn, ok := declared.(*ast.FuncDecl)
+		if !ok {
+			continue
+		}
+		switch fn.Name.Name {
+		case "unreviewedInheritedConsumer", "priorityOutsideFastPath", "priorityBeforeFieldsFill", "reviewedPrioritySendingGate", "reviewedPriorityWithAnotherCopy", "reviewedPriorityWithWholeRow":
+		default:
+			continue
+		}
+		seen[fn.Name.Name] = true
+		var findings []string
+		dispatched := 0
+		for mask := range 32 {
+			gate := inheritedSendingGate{
+				fast: mask&1 != 0, members: mask&2 != 0, projects: mask&4 != 0,
+				fields: mask&8 != 0, summary: mask&16 != 0,
+			}
+			for _, dispatch := range sourcetest.SQLDispatches(fn.Body, "api", constants, builders, gate.inputs(false), nil) {
+				dispatched++
+				if dispatch.Err != nil {
+					t.Fatalf("consumer control %s did not assemble: %v", fn.Name, dispatch.Err)
+				}
+				slot := fn.Name.Name
+				if slot != "unreviewedInheritedConsumer" {
+					slot = "readPriorities"
+				}
+				allowed, problems := inheritedConsumerPermission(slot, dispatch, gate)
+				findings = append(findings, problems...)
+				reads, err := sourcetest.CopyReads(dispatch.SQL, class, columns, allowed)
+				if err != nil {
+					t.Fatalf("consumer control %s did not parse: %v", fn.Name, err)
+				}
+				findings = append(findings, reads...)
+			}
+		}
+		if dispatched == 0 {
+			t.Fatalf("consumer control %s sent no statement", fn.Name)
+		}
+		wanted := ""
+		switch fn.Name.Name {
+		case "unreviewedInheritedConsumer":
+			wanted = "reads inherited"
+		case "priorityOutsideFastPath", "priorityBeforeFieldsFill":
+			wanted = "outside its reviewed fast-path sending gate"
+		case "reviewedPriorityWithAnotherCopy":
+			wanted = "reads rule_projects"
+		case "reviewedPriorityWithWholeRow":
+			wanted = "whole copied row"
+		case "reviewedPrioritySendingGate":
+			if len(findings) != 0 {
+				t.Errorf("reviewed consumer rejected: %v", findings)
+			}
+		}
+		if wanted != "" && !strings.Contains(strings.Join(findings, "; "), wanted) {
+			t.Errorf("consumer control %s missed %q: %v", fn.Name, wanted, findings)
+		}
+	}
+	for _, name := range []string{"unreviewedInheritedConsumer", "priorityOutsideFastPath", "priorityBeforeFieldsFill", "reviewedPrioritySendingGate", "reviewedPriorityWithAnotherCopy", "reviewedPriorityWithWholeRow"} {
+		if !seen[name] {
+			t.Errorf("missing inherited consumer control %s", name)
+		}
+	}
+}
+
+func inheritedListingGateProblems(returned []sourcetest.SQLDispatch, fast, filled, advances bool) []string {
+	var problems []string
+	for _, value := range returned {
+		if (value.Consumer == "api.listingStored" || value.Consumer == "api.listingResolved") && (!fast || !filled || !advances) {
+			problems = append(problems, value.Consumer+" selected outside the storedListing fast-path sending gate")
+		}
+	}
+	return problems
+}
+
+func inheritedListingGate(t *testing.T, g *lockGraph, constants map[string]string, builders map[string]sourcetest.StringBuilder) {
+	t.Helper()
+	declaration := func(name string) *lockFunction {
+		var found *lockFunction
+		for key, fn := range g.named {
+			if fn.pkg == "api" && strings.HasSuffix(key, "."+name) {
+				if found != nil && found != fn {
+					t.Fatalf("multiple declarations can supply inherited sending gate %s", name)
+				}
+				found = fn
+			}
+		}
+		if found == nil {
+			t.Fatalf("missing inherited sending gate %s", name)
+		}
+		return found
+	}
+	members := declaration("readsPriorityMembers")
+	listing := declaration("listingSource")
+	values := maps.Clone(constants)
+	values["api.listingWalk"] = strconv.Itoa(int(listingWalk))
+	values["api.listingStored"] = strconv.Itoa(int(listingStored))
+	values["api.listingResolved"] = strconv.Itoa(int(listingResolved))
+	for mask := range 16 {
+		fast, filled := mask&1 != 0, mask&2 != 0
+		resolved, advances := mask&4 != 0, mask&8 != 0
+		inputs := map[string]bool{
+			"api.priorityMembersSeen":          fast,
+			"api.server.priorityMembersFilled": filled,
+		}
+		returned := sourcetest.SQLReturns(members.body, members.pkg, values, builders, inputs, g.info)
+		want := int8(-1)
+		if fast && filled {
+			want = 1
+		}
+		if len(returned) != 1 || returned[0].Err != nil || returned[0].Truth != want {
+			t.Errorf("storedListing membership gate: fast=%t filled=%t returns %+v", fast, filled, returned)
+			continue
+		}
+		inputs["namesAdvances"] = advances
+		inputs["api.server.readsPriorityMembers"] = returned[0].Truth > 0
+		inputs["api.server.issueResolvedFilled"] = resolved
+		returned = sourcetest.SQLReturns(listing.body, listing.pkg, values, builders, inputs, g.info)
+		reportProjectProblems(t, inheritedListingGateProblems(returned, fast, filled, advances))
+		source := "api.listingWalk"
+		if fast && filled && advances {
+			source = "api.listingStored"
+			if resolved {
+				source = "api.listingResolved"
+			}
+		}
+		if len(returned) != 1 || returned[0].Err != nil || returned[0].Consumer != source {
+			t.Errorf("storedListing selection gate: fast=%t filled=%t advances=%t resolved=%t returns %+v, want %s",
+				fast, filled, advances, resolved, returned, source)
+		}
+	}
+	pageGate := declaration("priorityPageSource")
+	for mask := range 32 {
+		fast, filled := mask&1 != 0, mask&2 != 0
+		resolved, fields, order := mask&4 != 0, mask&8 != 0, mask&16 != 0
+		listingChoice := values["api.listingWalk"]
+		if fast && filled {
+			listingChoice = values["api.listingStored"]
+			if resolved {
+				listingChoice = values["api.listingResolved"]
+			}
+		}
+		pageValues := maps.Clone(values)
+		pageValues["api.call:s.listingSource(ctx, true)"] = listingChoice
+		inputs := map[string]bool{
+			"api.server.priorityMembersFieldsFilled": fields,
+			"api.server.priorityMembersOrderFilled":  order,
+		}
+		returned := sourcetest.SQLReturns(pageGate.body, pageGate.pkg, pageValues, builders, inputs, g.info)
+		if len(returned) == 0 {
+			t.Errorf("priorityPageSource returned no paths for mask %d", mask)
+		}
+		for _, value := range returned {
+			if value.Err != nil {
+				t.Errorf("priorityPageSource gate error (fast=%t filled=%t fields=%t order=%t): %v", fast, filled, fields, order, value.Err)
+				continue
+			}
+			if value.SQL != values["api.listingWalk"] && (!fast || !filled || !fields || !order) {
+				t.Errorf("priorityPageSource selected stored source %s outside fast-path+fills gate (fast=%t filled=%t fields=%t order=%t)",
+					value.SQL, fast, filled, fields, order)
+			}
+		}
+	}
+	fixture := parseRuleProjectFixture(t, "source_controls.go.txt")
+	found := false
+	for _, declared := range fixture.File.Decls {
+		fn, ok := declared.(*ast.FuncDecl)
+		if !ok || fn.Name.Name != "listingOutsideFastPath" {
+			continue
+		}
+		found = true
+		returned := sourcetest.SQLReturns(fn.Body, "api", values, nil, nil, nil)
+		if len(returned) != 1 || returned[0].Err != nil || returned[0].Consumer != "api.listingStored" {
+			t.Fatalf("wrong listing gate control did not select its actual stored consumer: %+v", returned)
+		}
+		sourcetest.RequireControl(t, fn.Name.Name, inheritedListingGateProblems(returned, false, false, false))
+	}
+	if !found {
+		t.Error("missing wrong storedListing gate control")
+	}
+}
+
+var reviewedMemberInherited = regexp.MustCompile(`\bm\.inherited\b`)
+
+// allowReviewedListingFragments scopes the spec-v101 listing exception to the exact reviewed
+// fragment texts inside a verified storedListing consumer, never globally across the module.
+func allowReviewedListingFragments(sql string) string {
+	maskedTerms := reviewedMemberInherited.ReplaceAllString(issueAdvancesTermsStored, "m.__reviewed_priority_inherited as inherited")
+	maskedFilter := reviewedMemberInherited.ReplaceAllString(issueAdvancesFilterTermsStored, "m.__reviewed_priority_inherited")
+	sql = strings.ReplaceAll(sql, issueAdvancesTermsStored, maskedTerms)
+	sql = strings.ReplaceAll(sql, issueAdvancesFilterTermsStored, maskedFilter)
+	return sql
+}
+
+func listingConsumerCandidates(texts listingTexts) []requestCopyCandidate {
+	var out []requestCopyCandidate
+	add := func(shapes listingShapes, maskReviewed bool) {
+		for _, sql := range []string{shapes.unpaged, shapes.pinned, shapes.paged, shapes.pinnedPaged} {
+			if maskReviewed {
+				sql = allowReviewedListingFragments(sql)
+			}
+			out = append(out, requestCopyCandidate{SQLCandidate: sourcetest.SQLCandidate{SQL: sourcetest.SQLWhitespace.ReplaceAllString(strings.ToLower(sql), " ")}})
+		}
+	}
+	add(texts.walk, false)
+	add(texts.keyedWalk, false)
+	add(texts.stored, true)
+	add(texts.resolved, true)
+	return out
+}
+
+func priorityPageConsumerCandidates() []requestCopyCandidate {
+	var out []requestCopyCandidate
+	for _, shapes := range []priorityPageShapes{priorityPageTexts.stored, priorityPageTexts.resolved} {
+		// Paged shapes reuse issueAdvancesTermsStored under priorityPageSource -> listingSource;
+		// unpaged priorityPageAllQuery reads m.inherited directly and stays unexempted.
+		for _, sql := range []string{shapes.unpaged, shapes.atOffset, shapes.after} {
+			masked := allowReviewedListingFragments(sql)
+			out = append(out, requestCopyCandidate{SQLCandidate: sourcetest.SQLCandidate{SQL: sourcetest.SQLWhitespace.ReplaceAllString(strings.ToLower(masked), " ")}})
+		}
+	}
+	return out
+}
+
+func listingFragmentScopeControls(t *testing.T, class map[string]bool, columns map[string]map[string]bool) {
+	t.Helper()
+	for _, sql := range []string{listingTextsV1.stored.unpaged, listingTextsV2.stored.unpaged} {
+		if problems, err := sourcetest.CopyReads(allowReviewedListingFragments(sql), class, columns, false); err != nil || len(problems) != 0 {
+			t.Errorf("reviewed storedListing consumer refused: %v, %v", problems, err)
+		}
+	}
+	const ctePrefix = "with recursive "
+	if !strings.HasPrefix(listingTextsV1.stored.unpaged, ctePrefix) {
+		t.Fatalf("listingTextsV1.stored.unpaged does not open with %q", ctePrefix)
+	}
+	extraInherited := strings.Replace(listingTextsV1.stored.unpaged, ctePrefix, ctePrefix+`extra_check as (select x.inherited from priority_members x), `, 1)
+	if problems, err := sourcetest.CopyReads(allowReviewedListingFragments(extraInherited), class, columns, false); err != nil {
+		t.Fatalf("extra inherited control did not parse: %v", err)
+	} else {
+		sourcetest.RequireControl(t, "unreviewed inherited beside reviewed listing fragment", problems)
+	}
+	extraCopy := strings.Replace(listingTextsV1.stored.unpaged, ctePrefix, ctePrefix+`extra_check as (select x.rule_projects from priority_members x), `, 1)
+	if problems, err := sourcetest.CopyReads(allowReviewedListingFragments(extraCopy), class, columns, false); err != nil {
+		t.Fatalf("extra copy control did not parse: %v", err)
+	} else {
+		sourcetest.RequireControl(t, "copy column beside reviewed listing fragment", problems)
+	}
+}
+
+var errCapturedSQL = errors.New("captured executable SQL")
+
+type sqlCaptureQueryer struct {
+	statements []string
+}
+
+func (c *sqlCaptureQueryer) Query(_ context.Context, sql string, _ ...any) (pgx.Rows, error) {
+	c.statements = append(c.statements, sql)
+	return nil, errCapturedSQL
+}
+
+func (c *sqlCaptureQueryer) QueryRow(_ context.Context, sql string, _ ...any) pgx.Row {
+	c.statements = append(c.statements, sql)
+	return sqlCaptureRow{err: errCapturedSQL}
+}
+
+func (c *sqlCaptureQueryer) SendBatch(_ context.Context, batch *pgx.Batch) pgx.BatchResults {
+	for _, statement := range batch.QueuedQueries {
+		c.statements = append(c.statements, statement.SQL)
+	}
+	return sqlCaptureBatchResults{}
+}
+
+type sqlCaptureBatchResults struct{}
+
+func (sqlCaptureBatchResults) Close() error             { return errCapturedSQL }
+func (sqlCaptureBatchResults) Query() (pgx.Rows, error) { return nil, errCapturedSQL }
+func (sqlCaptureBatchResults) QueryRow() pgx.Row        { return sqlCaptureRow{err: errCapturedSQL} }
+func (sqlCaptureBatchResults) Exec() (pgconn.CommandTag, error) {
+	return pgconn.CommandTag{}, errCapturedSQL
+}
+
+type sqlCaptureRow struct{ err error }
+
+func (r sqlCaptureRow) Scan(...any) error { return r.err }
+
+type capturedRefsSQL struct {
+	backlinkCounts []requestCopyCandidate
+	edges          []requestCopyCandidate
+	pinnedParents  []requestCopyCandidate
+}
+
+func discoverMapLiteralStringKeys(t *testing.T, g *lockGraph, suffix, varName string) []string {
+	t.Helper()
+	var keys []string
+	found := false
+	for _, source := range g.sources {
+		if !strings.HasSuffix(filepath.ToSlash(source.Path), suffix) {
+			continue
+		}
+		ast.Inspect(source.File, func(node ast.Node) bool {
+			var literal *ast.CompositeLit
+			switch n := node.(type) {
+			case *ast.ValueSpec:
+				for index, name := range n.Names {
+					if name.Name == varName && index < len(n.Values) {
+						literal, _ = n.Values[index].(*ast.CompositeLit)
+					}
+				}
+			case *ast.AssignStmt:
+				for index, left := range n.Lhs {
+					if ident, ok := left.(*ast.Ident); ok && ident.Name == varName && index < len(n.Rhs) {
+						literal, _ = n.Rhs[index].(*ast.CompositeLit)
+					}
+				}
+			}
+			if literal == nil {
+				return true
+			}
+			found = true
+			for _, element := range literal.Elts {
+				kv, ok := element.(*ast.KeyValueExpr)
+				if !ok {
+					t.Errorf("%s %s has non-keyed map entry", suffix, varName)
+					continue
+				}
+				value := g.info.Types[kv.Key].Value
+				if value == nil || value.Kind() != constant.String {
+					t.Errorf("%s %s has non-constant map key %s", suffix, varName, types.ExprString(kv.Key))
+					continue
+				}
+				keys = append(keys, constant.StringVal(value))
+			}
+			return false
+		})
+	}
+	if !found || len(keys) == 0 {
+		t.Fatalf("did not discover map keys for %s in %s", varName, suffix)
+	}
+	slices.Sort(keys)
+	return slices.Compact(keys)
+}
+
+// captureRefsStatements records the real SQL produced by refs.BacklinkCounts and refs.Edges
+// through a sentinel-failing Queryer over every finite registry kind discovered from source.
+func captureRefsStatements(t *testing.T, g *lockGraph, class map[string]bool, columns map[string]map[string]bool) capturedRefsSQL {
+	t.Helper()
+	actor := model.Actor{Kind: "user", ID: "alice@example.com"}
+	const uuidA = "00000000-0000-4000-8000-000000000001"
+	const uuidB = "00000000-0000-4000-8000-000000000002"
+
+	armKinds := discoverMapLiteralStringKeys(t, g, "/internal/dispatch/refs/backlink_counts.go", "backlinkArms")
+	if want := refstest.BacklinkKinds(); !slices.Equal(armKinds, want) {
+		t.Errorf("backlinkArms source keys %v differ from refstest.BacklinkKinds() %v", armKinds, want)
+	}
+	var out capturedRefsSQL
+	seenCounts := map[string]bool{}
+	for _, kind := range armKinds {
+		for _, ids := range [][]string{{uuidA}, {uuidA, uuidB}} {
+			for _, exclude := range [][]string{nil, refs.AskBacklinkExclusions} {
+				var capture sqlCaptureQueryer
+				_, err := refs.BacklinkCounts(t.Context(), &capture, actor, kind, ids, exclude)
+				if !errors.Is(err, errCapturedSQL) || len(capture.statements) != 1 {
+					t.Errorf("refs.BacklinkCounts(%q, one=%t, exclude=%v) emitted %d statements, err=%v",
+						kind, len(ids) == 1, len(exclude) > 0, len(capture.statements), err)
+					continue
+				}
+				sql := sourcetest.SQLWhitespace.ReplaceAllString(strings.ToLower(capture.statements[0]), " ")
+				if !seenCounts[sql] {
+					seenCounts[sql] = true
+					out.backlinkCounts = append(out.backlinkCounts, requestCopyCandidate{SQLCandidate: sourcetest.SQLCandidate{SQL: sql}})
+				}
+			}
+		}
+	}
+	// Negative control on the real captured builder path: injecting a copy-column read must fail.
+	var controlCapture sqlCaptureQueryer
+	controlCtx := refs.WithCountStatement(t.Context(), func(statement, _ string, _ []string, _ bool) string {
+		return statement + ` union all select to_rule_project, 1 from refs`
+	})
+	if _, err := refs.BacklinkCounts(controlCtx, &controlCapture, actor, "issue", []string{uuidA}, nil); !errors.Is(err, errCapturedSQL) || len(controlCapture.statements) != 1 {
+		t.Fatalf("captured BacklinkCounts control emitted %d statements, err=%v", len(controlCapture.statements), err)
+	}
+	if problems, err := sourcetest.CopyReads(controlCapture.statements[0], class, columns, false); err != nil {
+		t.Fatalf("captured BacklinkCounts control did not parse: %v", err)
+	} else {
+		sourcetest.RequireControl(t, "captured BacklinkCounts copy read", problems)
+	}
+
+	registryKinds := discoverMapLiteralStringKeys(t, g, "/internal/dispatch/refs/visibility.go", "nodeRegistry")
+	resolvable := refs.ResolvableKinds()
+	if len(resolvable) == 0 {
+		t.Fatal("refs.ResolvableKinds() is empty")
+	}
+	for _, kind := range resolvable {
+		if !slices.Contains(registryKinds, kind) {
+			t.Errorf("resolvable kind %q is absent from source nodeRegistry %v", kind, registryKinds)
+		}
+	}
+	itemKind := map[string]bool{"ask": true, "comment": true, "message": true}
+	since, through := int64(1), int64(2)
+	seenEdges := map[string]bool{}
+	for _, kind := range resolvable {
+		ids := []string{uuidA}
+		if itemKind[kind] {
+			ids = append(ids, "ACME-1")
+		}
+		for _, direction := range []string{"in", "out"} {
+			wholeOptions := []bool{false}
+			if kind == "artifact" && direction == "in" {
+				wholeOptions = append(wholeOptions, true)
+			}
+			for _, id := range ids {
+				for _, whole := range wholeOptions {
+					for _, filtered := range []bool{false, true} {
+						query := refs.Query{Direction: direction, Kind: kind, ID: id, WholeDocuments: whole}
+						if filtered {
+							query.Kinds = []string{"mentions"}
+							query.ExcludeKinds = []string{"replies_to"}
+							query.Since = &since
+							query.Through = &through
+						}
+						var capture sqlCaptureQueryer
+						_, err := refs.Edges(t.Context(), &capture, actor, query)
+						if !errors.Is(err, errCapturedSQL) || len(capture.statements) != 1 {
+							t.Errorf("refs.Edges(%+v) emitted %d statements, err=%v", query, len(capture.statements), err)
+							continue
+						}
+						sql := sourcetest.SQLWhitespace.ReplaceAllString(strings.ToLower(capture.statements[0]), " ")
+						if !seenEdges[sql] {
+							seenEdges[sql] = true
+							out.edges = append(out.edges, requestCopyCandidate{SQLCandidate: sourcetest.SQLCandidate{SQL: sql}})
+						}
+					}
+				}
+			}
+		}
+	}
+	seenParents := map[string]bool{}
+	for _, kind := range registryKinds {
+		var capture sqlCaptureQueryer
+		_, err := refs.PinnedParent(t.Context(), &capture, kind, uuidA)
+		if !errors.Is(err, errCapturedSQL) || len(capture.statements) != 1 {
+			t.Errorf("refs.PinnedParent(%q) emitted %d statements, err=%v", kind, len(capture.statements), err)
+			continue
+		}
+		sql := sourcetest.SQLWhitespace.ReplaceAllString(strings.ToLower(capture.statements[0]), " ")
+		if !seenParents[sql] {
+			seenParents[sql] = true
+			out.pinnedParents = append(out.pinnedParents, requestCopyCandidate{SQLCandidate: sourcetest.SQLCandidate{SQL: sql}})
+		}
+	}
+	t.Logf("captured %d distinct refs.BacklinkCounts statements and %d distinct refs.Edges statements across %d/%d kinds",
+		len(out.backlinkCounts), len(out.edges), len(armKinds), len(resolvable))
+	return out
+}
+
+func captureGraphNodeStatements(t *testing.T) (inserts, moves []requestCopyCandidate) {
+	t.Helper()
+	seen := map[string]bool{}
+	for _, scope := range []string{"", "project", "parties"} {
+		for _, keepsCause := range []bool{false, true} {
+			for _, sql := range graphNodeBatchSQL(t, "graphstore.queueNodes", scope, keepsCause) {
+				if seen[sql] {
+					continue
+				}
+				seen[sql] = true
+				writes, err := sourcetest.MutationTargets(sql)
+				if err != nil {
+					t.Fatalf("captured graph-node statement did not parse: %v", err)
+				}
+				for _, write := range writes {
+					if write.Table != "graph_nodes" {
+						continue
+					}
+					candidate := requestCopyCandidate{SQLCandidate: sourcetest.SQLCandidate{SQL: sql}}
+					if write.Kind == "insert" {
+						inserts = append(inserts, candidate)
+					} else if write.Kind == "update" && slices.Contains(write.Columns, "supertag") {
+						moves = append(moves, candidate)
+					}
+				}
+			}
+		}
+	}
+	if len(inserts) == 0 || len(moves) == 0 {
+		t.Fatalf("the real graph-node writer emitted %d insertion and %d move statements", len(inserts), len(moves))
+	}
+	return inserts, moves
+}
+
+func sourceExecutableArguments(t *testing.T, g *lockGraph, path, function, method string, index, count int) []string {
+	t.Helper()
+	fn := g.named[function]
+	if fn == nil || !strings.HasSuffix(filepath.ToSlash(fn.source.Path), "/"+path) {
+		t.Fatalf("missing exact SQL producer %s %s", path, function)
+	}
+	var arguments []string
+	for _, call := range ownCalls(fn) {
+		if functionLeaf(call.Fun) == method {
+			if len(call.Args) <= index {
+				t.Fatalf("%s %s: %s argument shape changed", path, function, method)
+			}
+			arguments = append(arguments, types.ExprString(call.Args[index]))
+		}
+	}
+	if len(arguments) != count {
+		t.Fatalf("%s %s: found %d executable SQL arguments, want %d", path, function, len(arguments), count)
+	}
+	return arguments
+}
+
+func sourceQueueArguments(t *testing.T, g *lockGraph, path, function string, count int) []string {
+	t.Helper()
+	return sourceExecutableArguments(t, g, path, "graphstore."+function, "QueueBuilt", 1, count)
+}
+
+func captureGraphAppendStatements(t *testing.T) (plain, marked, changed []requestCopyCandidate) {
+	t.Helper()
+	actor := model.Actor{Kind: "user", ID: "alice"}
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	tuple := graphstore.Tuple{
+		FromKind: graphstore.KindIssue, FromID: "COPY-1", Kind: graphstore.TuplePartOf,
+		ToKind: graphstore.KindIssue, ToID: "COPY-2", At: at, Who: actor,
+		SourceEvent: graphstore.NoEvent, Asserted: true,
+	}
+	withoutRun := explaintest.BatchedBy(t, func(tx pgx.Tx) error {
+		return graphstore.Write(t.Context(), tx, nil, []graphstore.Tuple{tuple})
+	})
+	if len(withoutRun) != 1 {
+		t.Fatalf("tuple-only append emitted %d statements, want its one QueueBuilt argument", len(withoutRun))
+	}
+	normalize := func(sql string) requestCopyCandidate {
+		return requestCopyCandidate{SQLCandidate: sourcetest.SQLCandidate{
+			SQL: sourcetest.SQLWhitespace.ReplaceAllString(strings.ToLower(sql), " "),
+		}}
+	}
+	plain = append(plain, normalize(withoutRun[0].SQL))
+	nodes := graphNodeBatchSQL(t, "graphstore.queueNodes", "", false)
+	if len(nodes) == 0 {
+		t.Fatal("node append emitted no statements")
+	}
+	marked = append(marked, normalize(nodes[len(nodes)-1]))
+	tuple.Changes = true
+	withRun := explaintest.BatchedBy(t, func(tx pgx.Tx) error {
+		return graphstore.Write(store.WithRun(t.Context(), "00000000-0000-4000-8000-000000000003"), tx, nil, []graphstore.Tuple{tuple})
+	})
+	for _, statement := range withRun {
+		candidate := normalize(statement.SQL)
+		if candidate.SQL != plain[0].SQL {
+			changed = append(changed, candidate)
+		}
+	}
+	if len(withRun) != 2 || len(changed) != 1 {
+		t.Fatalf("run append emitted %d statements and %d changed-by-run arguments, want 2/1", len(withRun), len(changed))
+	}
+	return plain, marked, changed
+}
+
+func captureUnheldStatements(t *testing.T, g *lockGraph, database *store.Store) []requestCopyCandidate {
+	t.Helper()
+	trace := &statementCounter{}
+	pool := storetest.Traced(t, database.Pool, trace, nil)
+	var candidates []requestCopyCandidate
+	producers := 0
+	for _, source := range g.sources {
+		ast.Inspect(source.File, func(node ast.Node) bool {
+			literal, ok := node.(*ast.CompositeLit)
+			if !ok {
+				return true
+			}
+			named, ok := g.info.TypeOf(literal).(*types.Named)
+			if !ok || named.Obj().Pkg() == nil || named.Obj().Pkg().Name() != "graphstore" || named.Obj().Name() != "UnheldLinks" {
+				return true
+			}
+			producers++
+			var from string
+			var except []string
+			for _, element := range literal.Elts {
+				field, ok := element.(*ast.KeyValueExpr)
+				if !ok {
+					t.Fatalf("%s: unkeyed UnheldLinks producer", source.Path)
+				}
+				key, ok := field.Key.(*ast.Ident)
+				if !ok {
+					t.Fatalf("%s: unknown UnheldLinks producer field", source.Path)
+				}
+				switch key.Name {
+				case "FromKind":
+					value := g.info.Types[field.Value].Value
+					if value == nil || value.Kind() != constant.String {
+						t.Fatalf("%s: UnheldLinks.FromKind is not a source constant", source.Path)
+					}
+					from = constant.StringVal(value)
+				case "Except":
+					list, ok := field.Value.(*ast.CompositeLit)
+					if !ok {
+						t.Fatalf("%s: UnheldLinks.Except is not a finite source literal", source.Path)
+					}
+					for _, expression := range list.Elts {
+						value := g.info.Types[expression].Value
+						if value == nil || value.Kind() != constant.String {
+							t.Fatalf("%s: UnheldLinks.Except has a nonconstant kind", source.Path)
+						}
+						except = append(except, constant.StringVal(value))
+					}
+				}
+			}
+			if from == "" {
+				t.Fatalf("%s: UnheldLinks producer names no from kind", source.Path)
+			}
+			for _, kinds := range [][]string{nil, {}} {
+				tx, err := pool.Begin(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				mark := trace.mark()
+				err = graphstore.Caused(t.Context(), tx, graphstore.Uncaused{Unheld: &graphstore.UnheldLinks{
+					FromKind: from, FromIDs: []string{"source-census-unheld"}, Kinds: kinds, Except: except,
+					At: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), Who: model.Actor{Kind: "user", ID: "alice"},
+				}}, graphstore.NoEvent)
+				recorded := trace.sentSince(mark)
+				rollbackErr := tx.Rollback(t.Context())
+				if err != nil || rollbackErr != nil {
+					t.Fatalf("capture the real unheld writer: write=%v rollback=%v", err, rollbackErr)
+				}
+				found := 0
+				for _, statement := range recorded {
+					writes, err := sourcetest.MutationTargets(statement.sql)
+					if err != nil {
+						t.Fatal(err)
+					}
+					for _, write := range writes {
+						if write.Kind == "insert" && write.Table == "graph_tuples" {
+							found++
+							candidates = append(candidates, requestCopyCandidate{SQLCandidate: sourcetest.SQLCandidate{
+								SQL: sourcetest.SQLWhitespace.ReplaceAllString(strings.ToLower(statement.sql), " "),
+							}})
+						}
+					}
+				}
+				if found != 1 {
+					t.Fatalf("UnheldLinks producer emitted %d tuple insertions, want one", found)
+				}
+			}
+			return true
+		})
+	}
+	if producers == 0 {
+		t.Fatal("no source UnheldLinks producer discovered")
+	}
+	return candidates
+}
+
+func pointerReadCandidates(t *testing.T, g *lockGraph, constants map[string]string, builders map[string]sourcetest.StringBuilder) []requestCopyCandidate {
+	t.Helper()
+	isRead := func(expression ast.Expr) bool {
+		named, ok := g.info.TypeOf(expression).(*types.Named)
+		return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Name() == "graphstore" && named.Obj().Name() == "pointerRead"
+	}
+	var candidates []requestCopyCandidate
+	for _, source := range g.sources {
+		if source.File.Name.Name != "graphstore" {
+			continue
+		}
+		ast.Inspect(source.File, func(node ast.Node) bool {
+			if assignment, ok := node.(*ast.AssignStmt); ok {
+				for _, left := range assignment.Lhs {
+					if selected, ok := left.(*ast.SelectorExpr); ok && selected.Sel.Name == "sql" && isRead(selected.X) {
+						t.Errorf("%s: pointerRead.sql is assigned outside its source-discovered producer literal", source.Path)
+					}
+				}
+			}
+			literal, ok := node.(*ast.CompositeLit)
+			if !ok || !isRead(literal) {
+				return true
+			}
+			found := false
+			for _, element := range literal.Elts {
+				field, ok := element.(*ast.KeyValueExpr)
+				if !ok {
+					t.Errorf("%s: pointerRead has an unkeyed producer", source.Path)
+					continue
+				}
+				name, ok := field.Key.(*ast.Ident)
+				if !ok || name.Name != "sql" {
+					continue
+				}
+				found = true
+				text, err := sourcetest.StringText(field.Value, "graphstore", constants, builders)
+				candidates = append(candidates, requestCopyCandidate{SQLCandidate: sourcetest.SQLCandidate{
+					SQL: sourcetest.SQLWhitespace.ReplaceAllString(strings.ToLower(text), " "), Err: err,
+				}})
+			}
+			if !found {
+				t.Errorf("%s: pointerRead producer has no SQL argument", source.Path)
+			}
+			return true
+		})
+	}
+	if len(candidates) == 0 {
+		t.Fatal("no source pointerRead producers discovered")
+	}
+	t.Logf("assembled %d source pointerRead producers for pointerCheck.queue", len(candidates))
+	return candidates
+}
+
+func compiledSearchCandidates(t *testing.T) (keyword, meaning, bm25 []requestCopyCandidate) {
+	t.Helper()
+	seen := [3]map[string]bool{{}, {}, {}}
+	add := func(group int, into *[]requestCopyCandidate, statements ...string) {
+		for _, statement := range statements {
+			sql := sourcetest.SQLWhitespace.ReplaceAllString(strings.ToLower(statement), " ")
+			if sql == "" {
+				t.Fatal("compiled search alternative is empty")
+			}
+			if !seen[group][sql] {
+				seen[group][sql] = true
+				*into = append(*into, requestCopyCandidate{SQLCandidate: sourcetest.SQLCandidate{SQL: sql}})
+			}
+		}
+	}
+	versions := store.TextVersions{Cut: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+	for mask := range searchStatementsByKinds {
+		kinds := searchKinds(mask)
+		texts := kinds.statements()
+		add(0, &keyword, texts.keyword, texts.keywordSeveral, texts.keywordUntil, texts.keywordSeveralUntil)
+		add(1, &meaning, texts.meaningEvery, texts.meaningScoped, texts.meaningJoined,
+			texts.meaningSeveral, texts.meaningSeveralJoined, texts.meaningJoinedUntil, texts.meaningSeveralJoinedUntil)
+		add(2, &bm25, texts.bm25Read, texts.bm25ReadSeveral, texts.bm25ReadUntil, texts.bm25ReadSeveralUntil)
+		for _, ranksFirst := range []bool{false, true} {
+			add(0, &keyword, searchAsOfQuery(versions, ranksFirst, kinds))
+			add(1, &meaning, searchAsOfMeaningQuery(versions, ranksFirst, kinds), searchAsOfMeaningScopedQuery(versions, ranksFirst, kinds))
+		}
+	}
+	t.Logf("assembled compiled search alternatives across %d source kind masks: keyword=%d meaning=%d bm25=%d",
+		len(searchStatementsByKinds), len(keyword), len(meaning), len(bm25))
+	return keyword, meaning, bm25
+}
+
+func captureAskEventStatements(t *testing.T) map[string][]requestCopyCandidate {
+	t.Helper()
+	const id = "00000000-0000-4000-8000-000000000001"
+	cut := asof.CutAt(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	s := &server{}
+	readers := []struct {
+		name string
+		run  func(context.Context, *sqlCaptureQueryer) error
+	}{
+		{"answers", func(ctx context.Context, q *sqlCaptureQueryer) error {
+			_, err := s.loadAskAnswersByAsk(ctx, q, []string{id})
+			return err
+		}},
+		{"edits", func(ctx context.Context, q *sqlCaptureQueryer) error {
+			_, err := s.loadAskEditsByAsk(ctx, q, []string{id})
+			return err
+		}},
+		{"ask", func(ctx context.Context, q *sqlCaptureQueryer) error {
+			_, err := s.loadAsk(ctx, q, id)
+			return err
+		}},
+		{"opened", func(ctx context.Context, q *sqlCaptureQueryer) error {
+			_, err := events.OpenedEventIDs(ctx, q, []string{id})
+			return err
+		}},
+		{"queuedOpened", func(ctx context.Context, q *sqlCaptureQueryer) error {
+			var batch pgx.Batch
+			events.QueueOpenedEventIDs(ctx, &batch, []string{id}, map[string]int64{})
+			return q.SendBatch(ctx, &batch).Close()
+		}},
+	}
+	out := map[string][]requestCopyCandidate{}
+	for _, reader := range readers {
+		for _, ctx := range []context.Context{t.Context(), asof.WithCut(t.Context(), cut)} {
+			var capture sqlCaptureQueryer
+			err := reader.run(ctx, &capture)
+			if !errors.Is(err, errCapturedSQL) || len(capture.statements) != 1 {
+				t.Fatalf("%s emitted %d ask-event statements, err=%v", reader.name, len(capture.statements), err)
+			}
+			out[reader.name] = append(out[reader.name], requestCopyCandidate{SQLCandidate: sourcetest.SQLCandidate{
+				SQL: sourcetest.SQLWhitespace.ReplaceAllString(strings.ToLower(capture.statements[0]), " "),
+			}})
+		}
+	}
+	return out
+}
+
+func captureMyReviewStatements(t *testing.T, database *store.Store) []requestCopyCandidate {
+	t.Helper()
+	trace := &statementCounter{}
+	s := &server{deps: Deps{Store: storetest.TracedStore(t, database, trace)}}
+	actor := model.Actor{Kind: "user", ID: "alice"}
+	var candidates []requestCopyCandidate
+	for mask := range 16 {
+		for _, token := range []string{"", "yes", "no", "source-census-token"} {
+			query := url.Values{}
+			if mask&1 != 0 {
+				query.Set("project", "COPY")
+			}
+			if mask&2 != 0 {
+				query.Set("root", "COPY-1")
+			}
+			if mask&4 != 0 {
+				query.Set("since", "2026-01-01T00:00:00Z")
+			}
+			if mask&8 != 0 {
+				query.Set("until", "2026-01-02T00:00:00Z")
+			}
+			if token != "" {
+				query.Set("through_token", token)
+			}
+			request := httptest.NewRequest("GET", "/api/v1/me/reviews?"+query.Encode(), nil).WithContext(t.Context())
+			mark := trace.mark()
+			if _, err := s.readMyReviews(request, actor, 1, 0); err != nil {
+				t.Fatalf("capture readMyReviews(%s): %v", query.Encode(), err)
+			}
+			statements := trace.sentSince(mark)
+			if len(statements) != 1 {
+				t.Fatalf("readMyReviews(%s) emitted %d statements, want one", query.Encode(), len(statements))
+			}
+			candidates = append(candidates, requestCopyCandidate{SQLCandidate: sourcetest.SQLCandidate{
+				SQL: sourcetest.SQLWhitespace.ReplaceAllString(strings.ToLower(statements[0].sql), " "),
+			}})
+		}
+	}
+	mark := trace.mark()
+	wrong := httptest.NewRequest("GET", "/api/v1/me/reviews?since=not-a-time", nil).WithContext(t.Context())
+	if _, err := s.readMyReviews(wrong, actor, 1, 0); err == nil || len(trace.sentSince(mark)) != 0 {
+		t.Fatal("readMyReviews invalid history input did not fail before executing SQL")
+	}
+	return candidates
+}
+
+func guardedRequestSQLArguments(g *lockGraph, caller *lockFunction, call *ast.CallExpr, argument ast.Expr, constants map[string]string, builders map[string]sourcetest.StringBuilder) ([]string, error) {
+	if text, err := sourcetest.StringText(argument, caller.pkg, constants, builders); err == nil {
+		return []string{text}, nil
+	}
+	identifier, ok := ast.Unparen(argument).(*ast.Ident)
+	if !ok || g.info.ObjectOf(identifier) == nil {
+		return nil, fmt.Errorf("unresolved caller argument %s", types.ExprString(argument))
+	}
+	var choices []string
+	var position token.Pos
+	ast.Inspect(caller.body, func(node ast.Node) bool {
+		if _, closure := node.(*ast.FuncLit); closure {
+			return false
+		}
+		switched, ok := node.(*ast.SwitchStmt)
+		if !ok || switched.Tag == nil {
+			return true
+		}
+		tag, ok := ast.Unparen(switched.Tag).(*ast.Ident)
+		if !ok || g.info.ObjectOf(tag) != g.info.ObjectOf(identifier) {
+			return true
+		}
+		for _, item := range switched.Body.List {
+			clause := item.(*ast.CaseClause)
+			if call.Pos() < clause.Pos() || call.End() > clause.End() || clause.Pos() <= position {
+				continue
+			}
+			position, choices = clause.Pos(), nil
+			for _, expression := range clause.List {
+				value := g.info.Types[expression].Value
+				if value == nil || value.Kind() != constant.String {
+					choices = nil
+					break
+				}
+				choices = append(choices, constant.StringVal(value))
+			}
+		}
+		return true
+	})
+	if len(choices) == 0 {
+		return nil, fmt.Errorf("caller argument %s has no exact literal sending case", identifier.Name)
+	}
+	return choices, nil
+}
+
+func requestSQLInputSets(t *testing.T, g *lockGraph, reached map[*lockFunction]bool, fn *lockFunction, constants map[string]string, builders map[string]sourcetest.StringBuilder) []map[string]string {
+	t.Helper()
+	var parameter string
+	switch fn {
+	case g.named["access.readProject"]:
+		parameter = "where"
+	case g.named["refs.PreventionRetractions"]:
+		parameter = "blocks"
+	case g.named["refs.itemPrefixCandidates"], g.named["refs.itemShortIDCandidates"]:
+		parameter = "kind"
+	default:
+		return []map[string]string{nil}
+	}
+	parameterIndex := -1
+	for _, declaration := range fn.source.File.Decls {
+		declared, ok := declaration.(*ast.FuncDecl)
+		if !ok || declared.Body != fn.body {
+			continue
+		}
+		index := 0
+		for _, field := range declared.Type.Params.List {
+			for _, name := range field.Names {
+				if name.Name == parameter {
+					parameterIndex = index
+				}
+				index++
+			}
+		}
+	}
+	if parameterIndex < 0 {
+		t.Fatalf("%s: SQL input parameter %s no longer matches its declaration", fn.name, parameter)
+	}
+	var inputs []map[string]string
+	seen := map[string]bool{}
+	for caller := range reached {
+		for _, call := range ownCalls(caller) {
+			if !slices.Contains(g.callees(call), fn) {
+				continue
+			}
+			if parameterIndex >= len(call.Args) {
+				t.Errorf("%s: %s has no exact argument for %s", caller.name, fn.name, parameter)
+				continue
+			}
+			values, err := guardedRequestSQLArguments(g, caller, call, call.Args[parameterIndex], constants, builders)
+			if err != nil {
+				t.Errorf("%s: cannot bind %s.%s: %v", caller.name, fn.name, parameter, err)
+				continue
+			}
+			for _, value := range values {
+				if !seen[value] {
+					seen[value] = true
+					inputs = append(inputs, map[string]string{parameter: value})
+				}
+			}
+		}
+	}
+	if len(inputs) == 0 {
+		t.Errorf("%s: no source-derived caller SQL inputs assembled", fn.name)
+		return []map[string]string{nil}
+	}
+	t.Logf("bound %d exact caller SQL input tuples for %s", len(inputs), fn.name)
+	return inputs
+}
+
+func unknownExecutableArgumentControl(t *testing.T) {
+	t.Helper()
+	fixture := parseRuleProjectFixture(t, "source_controls.go.txt")
+	for _, declared := range fixture.File.Decls {
+		fn, ok := declared.(*ast.FuncDecl)
+		if !ok || fn.Name.Name != "unknownExecutableArgument" {
+			continue
+		}
+		candidates := sourcetest.SQLCandidatesWithFlow(fn.Body, "api", nil, nil, nil, nil, "")
+		if len(candidates) != 1 || candidates[0].Err == nil {
+			t.Fatalf("unknown executable argument did not fail before name filtering: %+v", candidates)
+		}
+		return
+	}
+	t.Fatal("missing unknown executable argument control")
 }
 
 func noRequestStatementReadsACopy(t *testing.T, i *ruleProjectInventory) {
@@ -610,6 +1886,56 @@ func noRequestStatementReadsACopy(t *testing.T, i *ruleProjectInventory) {
 	g := copyLockGraph(t)
 	constants := requestSQLConstants(t, g)
 	builders := sourcetest.StringBuilders(g.sources)
+	unknownExecutableArgumentControl(t)
+	inheritedConsumerControls(t, class, columns, constants)
+	inheritedListingGate(t, g, constants, builders)
+	listingFragmentScopeControls(t, class, columns)
+	nodeInserts, nodeMoves := captureGraphNodeStatements(t)
+	appendPlain, appendMarked, changedByRun := captureGraphAppendStatements(t)
+	appendArguments := sourceQueueArguments(t, g, "internal/dispatch/graphstore/append.go", "queueAppendStatement", 2)
+	changedArgument := sourceQueueArguments(t, g, "internal/dispatch/graphstore/append.go", "queueChangedByRun", 1)
+	unheldArgument := sourceQueueArguments(t, g, "internal/dispatch/graphstore/append.go", "queueUnheld", 1)
+	unheld := captureUnheldStatements(t, g, i.head.database)
+	searchKeyword, searchMeaning, searchBM25 := compiledSearchCandidates(t)
+	capturedRefs := captureRefsStatements(t, g, class, columns)
+	askEvents := captureAskEventStatements(t)
+	askArgument := sourceExecutableArguments(t, g, "internal/dispatch/api/asks.go", "api.server.loadAsk", "QueryRow", 1, 1)
+	reviewArgument := sourceExecutableArguments(t, g, "internal/dispatch/api/reviews_mine.go", "api.server.readMyReviews", "Query", 1, 1)
+	reviews := captureMyReviewStatements(t, i.head.database)
+	type boundCaptureSite struct {
+		path, function, arg, errContains string
+		candidates                       []requestCopyCandidate
+	}
+	boundSites := []boundCaptureSite{
+		{"internal/dispatch/refs/backlink_counts.go", "BacklinkCounts", "statement", "backlinkCountStatement", capturedRefs.backlinkCounts},
+		{"internal/dispatch/refs/backlink_counts.go", "QueueBacklinkCounts", "statement", "backlinkCountStatement", capturedRefs.backlinkCounts},
+		{"internal/dispatch/refs/graph.go", "readEdgeRows", "sql.String()", "sql.String()", capturedRefs.edges},
+		{"internal/dispatch/refs/reasoning_nodes.go", "PinnedParent", "`select ` + pinnedParentColumns(\"pinned\") + ` from (` + pinnedParentSQL(`$1::text`, `$2::text`) + `) pinned`", "pinnedParentSQL", capturedRefs.pinnedParents},
+		{"internal/dispatch/api/issue_queries.go", "listIssues", "listQuery", "listingTextsV1.selectTextFor", listingConsumerCandidates(listingTextsV1)},
+		{"internal/dispatch/api/v2_issues.go", "answerIssueListV2", "listQuery", "listingTextsV2.selectTextFor", listingConsumerCandidates(listingTextsV2)},
+		{"internal/dispatch/api/priority_page.go", "readPriorityPage", "text", "priorityPageStatement", priorityPageConsumerCandidates()},
+		{"internal/dispatch/graphstore/write.go", "queueNodes", "insert", "", nodeInserts},
+		{"internal/dispatch/graphstore/write.go", "queueNodes", "move", "Move", nodeMoves},
+		{"internal/dispatch/graphstore/pointer_check.go", "queue", "read.sql", "read.sql", pointerReadCandidates(t, g, constants, builders)},
+		{"internal/dispatch/api/search.go", "runKeywordSearch", "statement", "", searchKeyword},
+		{"internal/dispatch/api/search.go", "runMeaningSearch", "statement", "", searchMeaning},
+		{"internal/dispatch/api/search_bm25.go", "readBM25", "statement", "", searchBM25},
+		{"internal/dispatch/graphstore/append.go", "queueAppendStatement", appendArguments[0], "", appendPlain},
+		{"internal/dispatch/graphstore/append.go", "queueAppendStatement", appendArguments[1], "", appendMarked},
+		{"internal/dispatch/graphstore/append.go", "queueChangedByRun", changedArgument[0], "", changedByRun},
+		{"internal/dispatch/graphstore/append.go", "queueUnheld", unheldArgument[0], "", unheld},
+		{"internal/dispatch/api/asks.go", "loadAskAnswersByAsk", "statement", "askEventsSource", askEvents["answers"]},
+		{"internal/dispatch/api/inbox_queries.go", "loadAskEditsByAsk", "statement", "askEventsSource", askEvents["edits"]},
+		{"internal/dispatch/api/asks.go", "loadAsk", askArgument[0], "AskOpenedEventIDSQL", askEvents["ask"]},
+		{"internal/dispatch/events/identity.go", "OpenedEventIDs", "openedEventIDsQuery(ctx)", "openedEventIDsQuery", askEvents["opened"]},
+		{"internal/dispatch/events/identity.go", "QueueOpenedEventIDs", "openedEventIDsQuery(ctx)", "openedEventIDsQuery", askEvents["queuedOpened"]},
+		{"internal/dispatch/api/reviews_mine.go", "readMyReviews", reviewArgument[0], "filters.where", reviews},
+	}
+	matchedBound := make([]bool, len(boundSites))
+	forwarders, forwardedParams := sourcetest.SQLForwardingExecutors(g.sources, g.info)
+	for name, review := range inheritedConsumerReviews {
+		t.Logf("reviewed inherited consumer %s requires %s: %s", name, review.gate, review.reason)
+	}
 	reached := projectRequestFunctions(t, g)
 	checked := 0
 	for fn := range reached {
@@ -624,18 +1950,44 @@ func noRequestStatementReadsACopy(t *testing.T, i *ruleProjectInventory) {
 		if copyReaderReasons[path+" "+name] != "" || strings.Contains(path, "/graphcensus/") || fn.pkg == "asof" {
 			continue
 		}
-		for _, candidate := range sourcetest.SQLCandidatesIn(fn.body, fn.pkg, constants, builders) {
+		var candidates []requestCopyCandidate
+		if fn.pkg == "api" && name == "readPriorities" {
+			candidates = priorityConsumerCandidates(t, fn, g, constants, builders)
+		} else {
+			for _, inputs := range requestSQLInputSets(t, g, reached, fn, constants, builders) {
+				for _, candidate := range sourcetest.SQLCandidatesWithFlow(fn.body, fn.pkg, constants, builders, g.info, forwarders, forwardedParams[fn.body], inputs) {
+					if candidate.Err != nil && candidate.Call != nil && candidate.Arg != nil {
+						argText := types.ExprString(candidate.Arg)
+						errText := candidate.Err.Error()
+						bound := false
+						for index, site := range boundSites {
+							if site.path == path && site.function == name && site.arg == argText && strings.Contains(errText, site.errContains) {
+								matchedBound[index] = true
+								candidates = append(candidates, site.candidates...)
+								bound = true
+								break
+							}
+						}
+						if bound {
+							continue
+						}
+					}
+					candidates = append(candidates, requestCopyCandidate{SQLCandidate: candidate})
+				}
+			}
+		}
+		for _, candidate := range candidates {
 			sql := candidate.SQL
 			if candidate.Err != nil {
 				t.Errorf("%s %s: cannot assemble candidate copy read: %v: %s", path, name, candidate.Err, sql)
 				continue
 			}
-			if !sourcetest.NamesColumn(sql) && !strings.Contains(sql, "*") && !strings.Contains(sql, "to_json") && !strings.Contains(sql, "row_to_json") {
+			if candidate.Call == nil && candidate.Arg != nil && !sourcetest.NamesColumn(sql) && !strings.Contains(sql, "*") && !strings.Contains(sql, "to_json") && !strings.Contains(sql, "row_to_json") {
 				continue
 			}
-			p, err := sourcetest.CopyReads(sql, class, columns, false)
+			p, err := sourcetest.CopyReads(sql, class, columns, candidate.inherited)
 			if err != nil {
-				if sourcetest.NamesColumn(sql) {
+				if candidate.Call != nil || candidate.Arg == nil || sourcetest.NamesColumn(sql) {
 					t.Errorf("%s %s: cannot parse candidate copy read: %v: %s", path, name, err, sql)
 				}
 				continue
@@ -645,7 +1997,7 @@ func noRequestStatementReadsACopy(t *testing.T, i *ruleProjectInventory) {
 				t.Errorf("%s %s: %s: %s", path, name, problem, sql)
 			}
 			if bound, err := asof.Bind(sql, asof.CutAt(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))); err == nil && bound != sql {
-				p, err := sourcetest.CopyReads(bound, class, columns, false)
+				p, err := sourcetest.CopyReads(bound, class, columns, candidate.inherited)
 				if err != nil {
 					t.Errorf("%s %s bound at a cut: %v", path, name, err)
 				}
@@ -653,6 +2005,11 @@ func noRequestStatementReadsACopy(t *testing.T, i *ruleProjectInventory) {
 					t.Errorf("%s %s bound at a cut: %s", path, name, problem)
 				}
 			}
+		}
+	}
+	for index, site := range boundSites {
+		if !matchedBound[index] {
+			t.Errorf("bound capture site %s %s (%s) was never matched", site.path, site.function, site.arg)
 		}
 	}
 	// Instantiate every shadow, not just those the candidate queries above happened to use.
@@ -1444,7 +2801,7 @@ func graphNodeProblems(s sourcetest.Statement) []string {
 	}
 	return nil
 }
-func everyGraphNodesWriteKeepsItsTuplesCopies(t *testing.T, _ *ruleProjectInventory) {
+func everyGraphNodesWriteKeepsItsTuplesCopies(t *testing.T, inventory *ruleProjectInventory) {
 	projectControl(t, "deletesGraphNode", graphNodeProblems)
 	projectControl(t, "insertsProjectNode", graphNodeProblems)
 	projectControl(t, "movesGraphProject", graphNodeProblems)
@@ -1452,19 +2809,47 @@ func everyGraphNodesWriteKeepsItsTuplesCopies(t *testing.T, _ *ruleProjectInvent
 		reportProjectProblems(t, graphNodeProblems(statement))
 	}
 	graph := copyLockGraph(t)
+	intervalLocks := false
+	for _, function := range inventory.head.functions {
+		if function.name == "dispatch_rule_project_lock_interval" {
+			intervalLocks = graphNodeIntervalLocks(function)
+			weakened := function
+			weakened.source = strings.ReplaceAll(function.source, "for update of held", "for no key update of held")
+			if graphNodeIntervalLocks(weakened) {
+				t.Error("the interval-lock review accepts a hook without the incoming FOR UPDATE upgrade")
+			}
+		}
+	}
+	if !intervalLocks {
+		t.Error("the reviewed interval hook has no ordered FOR UPDATE of public.graph_nodes")
+	}
 	for _, name := range []string{"graphstore.queueNodes", "graphstore.FillScopes"} {
 		fn := graph.named[name]
 		if fn == nil {
 			t.Errorf("reviewed graph node writer %s is missing", name)
 			continue
 		}
-		reportProjectProblems(t, graphNodeBatchProblems(name, graphNodeBatchSQL(graph, fn, map[*lockFunction]bool{})))
+		for _, keepsCause := range []bool{false, true} {
+			reportProjectProblems(t, graphNodeBatchProblems(name, graphNodeBatchSQL(t, name, "project", keepsCause), intervalLocks))
+		}
 	}
 	control := parseRuleProjectFixture(t, "graphstore_control.go.txt")
 	for _, decl := range control.File.Decls {
 		if fn, ok := decl.(*ast.FuncDecl); ok && fn.Body != nil {
-			sourcetest.RequireControl(t, "project fill without tuple repair", graphNodeBatchProblems(fn.Name.Name, sourcetest.SQLStatementsIn(fn.Body, "graphstore", nil)))
+			sourcetest.RequireControl(t, "project fill without tuple repair", graphNodeBatchProblems(fn.Name.Name, sourcetest.SQLStatementsIn(fn.Body, "graphstore", nil), intervalLocks))
 		}
+	}
+	upgradeControl := []string{
+		`insert into graph_nodes (kind, id, project_key) select kind, id, project_key from incoming where public.dispatch_rule_project_lock_interval(kinds, ids, projects, parties, null, null, kind, id)`,
+		`update graph_nodes set project_key = coalesce(graph_nodes.project_key, incoming.project_key) from incoming where graph_nodes.kind = incoming.kind and graph_nodes.id = incoming.id`,
+		`update graph_tuples set from_rule_project = null`,
+	}
+	sourcetest.RequireControl(t, "interval call without a reviewed FOR UPDATE upgrade", graphNodeBatchProblems("missing upgrade", upgradeControl, false))
+	withoutHook := slices.Clone(upgradeControl)
+	withoutHook[0] = `insert into graph_nodes (kind, id, project_key) select kind, id, project_key from incoming`
+	sourcetest.RequireControl(t, "project fill without a preceding interval call", graphNodeBatchProblems("missing interval call", withoutHook, intervalLocks))
+	if problems := graphNodeBatchProblems("reviewed interval call", upgradeControl, intervalLocks); len(problems) != 0 {
+		reportProjectProblems(t, problems)
 	}
 	who := model.Actor{Kind: "user", ID: "alice"}
 	node := graphstore.IssueNode("COPY-1", "COPY", who, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
@@ -1472,47 +2857,118 @@ func everyGraphNodesWriteKeepsItsTuplesCopies(t *testing.T, _ *ruleProjectInvent
 	if err != nil {
 		t.Fatal(err)
 	}
-	reportProjectProblems(t, graphNodeArmProblems("WriteArms", arms))
+	reportProjectProblems(t, graphNodeArmProblems("WriteArms", arms, intervalLocks))
 	arms, _, _, err = graphstore.WriteArmsUncaused(1, []graphstore.Node{node}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	reportProjectProblems(t, graphNodeArmProblems("WriteArmsUncaused", arms))
+	reportProjectProblems(t, graphNodeArmProblems("WriteArmsUncaused", arms, intervalLocks))
 }
 
-func graphNodeBatchSQL(graph *lockGraph, fn *lockFunction, active map[*lockFunction]bool) []string {
-	if active[fn] {
-		return nil
+func graphNodeBatchSQL(t *testing.T, name, scope string, keepsCause bool) []string {
+	t.Helper()
+	who := model.Actor{Kind: "user", ID: "alice"}
+	node := graphstore.IssueNode("COPY-1", "COPY", who, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	node.KeepsCause = keepsCause
+	switch scope {
+	case "":
+		node.Project = ""
+	case "parties":
+		node.Project, node.Parties = "", []string{graphstore.PartyPerson("alice")}
 	}
-	active[fn] = true
-	defer delete(active, fn)
-	type event struct {
-		position int
-		sql      string
-	}
-	var events []event
-	sourcetest.VisitSQLExpressions(fn.body, fn.pkg, graph.constants, func(expression ast.Expr, sql string) {
-		if strings.Contains(sql, "graph_nodes") || strings.Contains(sql, "graph_tuples") || strings.Contains(sql, "dispatch_rule_project_writing") {
-			events = append(events, event{int(expression.Pos()), sql})
+	statements := explaintest.BatchedBy(t, func(tx pgx.Tx) error {
+		switch name {
+		case "graphstore.queueNodes":
+			return graphstore.Write(context.Background(), tx, []graphstore.Node{node}, nil)
+		case "graphstore.FillScopes":
+			_, err := graphstore.FillScopes(context.Background(), tx, []graphstore.Scope{{
+				Kind: node.Kind, ID: node.ID, Project: node.Project, Parties: node.Parties,
+			}})
+			return err
+		default:
+			return fmt.Errorf("unreviewed graph node batch %s", name)
 		}
 	})
-	for _, call := range ownCalls(fn) {
-		for _, callee := range graph.callees(call) {
-			if callee.pkg == "graphstore" && callee != fn && !strings.HasPrefix(callee.name, "the function literal") {
-				for _, sql := range graphNodeBatchSQL(graph, callee, active) {
-					events = append(events, event{int(call.Pos()), sql})
-				}
-			}
-		}
-	}
-	slices.SortStableFunc(events, func(a, b event) int { return a.position - b.position })
-	sql := make([]string, len(events))
-	for index, event := range events {
-		sql[index] = event.sql
+	sql := make([]string, len(statements))
+	for index, statement := range statements {
+		sql[index] = sourcetest.SQLWhitespace.ReplaceAllString(strings.ToLower(statement.SQL), " ")
 	}
 	return sql
 }
-func graphNodeBatchProblems(name string, statements []string) []string {
+
+func graphNodeIntervalLocks(function catalogFunction) bool {
+	if function.name != "dispatch_rule_project_lock_interval" || !function.definer || function.language != "plpgsql" {
+		return false
+	}
+	lock := regexp.MustCompile(`(?is)\bperform\s+(1\s+from\s+\(.*?\)\s+locked)\s*;`).FindStringSubmatch(function.source)
+	if len(lock) != 2 {
+		return false
+	}
+	tree, err := sourcetest.ParseSQL("select " + lock[1])
+	if err != nil {
+		return false
+	}
+	found := false
+	sourcetest.WalkSQL(tree.ProtoReflect(), func(message protoreflect.Message) {
+		query, ok := message.Interface().(*pg.SelectStmt)
+		if !ok || len(query.GetSortClause()) != 2 {
+			return
+		}
+		held := false
+		for _, from := range query.GetFromClause() {
+			sourcetest.WalkSQL(from.ProtoReflect(), func(message protoreflect.Message) {
+				if table, ok := message.Interface().(*pg.RangeVar); ok {
+					held = held || table.GetSchemaname() == "public" && table.GetRelname() == "graph_nodes" && table.GetAlias().GetAliasname() == "held"
+				}
+			})
+		}
+		if !held {
+			return
+		}
+		for index, column := range []string{"kind", "id"} {
+			order := query.GetSortClause()[index].GetSortBy()
+			fields := order.GetNode().GetColumnRef().GetFields()
+			if len(fields) != 2 || fields[0].GetString_().GetSval() != "held" || fields[1].GetString_().GetSval() != column ||
+				(order.GetSortbyDir() != pg.SortByDir_SORTBY_DEFAULT && order.GetSortbyDir() != pg.SortByDir_SORTBY_ASC) {
+				return
+			}
+		}
+		for _, clause := range query.GetLockingClause() {
+			lock := clause.GetLockingClause()
+			if lock.GetStrength() != pg.LockClauseStrength_LCS_FORUPDATE || lock.GetWaitPolicy() != pg.LockWaitPolicy_LockWaitBlock {
+				continue
+			}
+			for _, relation := range lock.GetLockedRels() {
+				found = found || relation.GetRangeVar().GetRelname() == "held"
+			}
+		}
+	})
+	return found
+}
+
+func graphNodeInsertCallsInterval(sql string) bool {
+	tree, err := sourcetest.ParseSQL(sql)
+	if err != nil {
+		return false
+	}
+	found := false
+	sourcetest.WalkSQL(tree.ProtoReflect(), func(message protoreflect.Message) {
+		insert, ok := message.Interface().(*pg.InsertStmt)
+		if !ok || insert.GetRelation().GetRelname() != "graph_nodes" || insert.GetSelectStmt() == nil {
+			return
+		}
+		sourcetest.WalkSQL(insert.GetSelectStmt().ProtoReflect(), func(message protoreflect.Message) {
+			if call, ok := message.Interface().(*pg.FuncCall); ok {
+				name := call.GetFuncname()
+				found = found || len(name) == 2 && name[0].GetString_().GetSval() == "public" &&
+					name[1].GetString_().GetSval() == "dispatch_rule_project_lock_interval"
+			}
+		})
+	})
+	return found
+}
+
+func graphNodeBatchProblems(name string, statements []string, intervalLocks bool) []string {
 	var problems []string
 	for index, sql := range statements {
 		columns := changedColumns(sql)["graph_nodes"]
@@ -1525,6 +2981,9 @@ func graphNodeBatchProblems(name string, statements []string) []string {
 			locked := false
 			for _, before := range statements[:index] {
 				if strings.Contains(before, "graph_nodes") && regexp.MustCompile(`\bfor update\b`).MatchString(before) && strings.Contains(before, "order by") {
+					locked = true
+				}
+				if intervalLocks && graphNodeInsertCallsInterval(before) {
 					locked = true
 				}
 			}
@@ -1544,10 +3003,13 @@ func graphNodeBatchProblems(name string, statements []string) []string {
 	}
 	return problems
 }
-func graphNodeArmProblems(name, arms string) []string {
+func graphNodeArmProblems(name, arms string, intervalLocks bool) []string {
 	tree, err := sourcetest.ParseSQL("with " + arms + " select 1")
 	if err != nil {
 		return []string{name + ": generated arms do not parse: " + err.Error()}
+	}
+	if !intervalLocks || !graphNodeInsertCallsInterval("with "+arms+" select 1") {
+		return []string{name + ": scoped node arm has no reviewed interval FOR UPDATE"}
 	}
 	found := false
 	for _, write := range sourcetest.Writes(tree) {

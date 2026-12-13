@@ -128,6 +128,8 @@ The progress, switch and own-update marker tables have owner-only policies.
 Past-time shadows give copied columns null so their readers resolve projects from historical rows.
 `FillPriorityMemberProjects` and `DrainPriorityMemberProjects` (`api.RunPriorityMemberProjectsFill`, `api.RunPriorityMemberProjectsDrain`) run unleased in the background to fill and maintain `priority_members.rule_projects` from `priority_member_projects_owed`, using NOWAIT table locks and `for update skip locked` row locks without taking `priority_members_lock`.
 Once both priority fills complete, `readPriorities` serves off-fast-path viewers from `priority_members` under its `viewer_project` SELECT policy (climbing parked origins over visible issues), while issue listings keep their fast-path gate.
+Restricted issue listings retain their walking semantics and use keyed candidate, parent and child reads to avoid row-security checks on unrelated issues.
+Public and past-time listing texts remain separate from that restricted shape.
 The graph's message-source fields (`graph_tuples.from_source_rule_project`, `graph_tuples.to_source_rule_project`, and `graph_nodes.source_rule_project`) retain the underlying message source even while graph ownership makes that restriction inactive.
 Only the party-owned branch consumes that fact; a held primary project ignores it.
 A tuple end or message-block node with an empty primary copy uses the ownership resolver with the statement's cached viewer set.

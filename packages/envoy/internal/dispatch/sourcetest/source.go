@@ -3,7 +3,6 @@
 package sourcetest
 
 import (
-	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -104,6 +103,20 @@ func visitSources(root string, tests bool, visit func(Source)) error {
 // declarations and fails rather than spinning. It returns its error rather than failing a test, so
 // the copy-lock guard's graph, built once for the test binary, can keep it.
 func StringConstants(sources []Source, knownCalls ...map[string]string) (map[string]string, error) {
+	return stringConstants(sources, LiteralText, knownCalls...)
+}
+
+// ExactStringConstants never promotes a partially assembled fragment into a known value:
+// a caller that consumes it as executable SQL must still report the unresolved operand.
+func ExactStringConstants(sources []Source, knownCalls ...map[string]string) (map[string]string, error) {
+	builders := StringBuilders(sources)
+	return stringConstants(sources, func(expression ast.Expr, pkg string, constants map[string]string) (string, bool) {
+		text, err := StringText(expression, pkg, constants, builders)
+		return text, err == nil
+	}, knownCalls...)
+}
+
+func stringConstants(sources []Source, render func(ast.Expr, string, map[string]string) (string, bool), knownCalls ...map[string]string) (map[string]string, error) {
 	type declaration struct {
 		pkg   string
 		key   string
@@ -146,7 +159,7 @@ func StringConstants(sources []Source, knownCalls ...map[string]string) (map[str
 			if _, supplied := seeds[declared.key]; supplied {
 				continue
 			}
-			text, ok := LiteralText(declared.value, declared.pkg, constants)
+			text, ok := render(declared.value, declared.pkg, constants)
 			if !ok {
 				continue
 			}
@@ -340,6 +353,12 @@ func CallKey(pkg string, expression ast.Expr) string {
 	return pkg + ".call:" + types.ExprString(expression)
 }
 
+// ExpressionKey keeps compiler-evaluated local constants separate from same-named values
+// in other scopes.
+func ExpressionKey(pkg string, expression ast.Expr) string {
+	return pkg + ".expr:" + strconv.Itoa(int(expression.Pos())) + ":" + types.ExprString(expression)
+}
+
 // literalsWithin renders every string literal inside an expression the scan could not resolve,
 // so the words of a clause built at runtime still reach the statement. It is deliberately loose,
 // a literal that never reaches the query still lands in the scanned text, so it can supply either
@@ -363,44 +382,120 @@ type StringBuilder struct {
 	body       *ast.BlockStmt
 	pkg        string
 	parameters []string
-	value      ast.Expr
+	results    []string
+	receiver   string
+	mutable    *ast.FuncDecl
 }
 
-// StringBuilders keeps only direct string returns: their parameters must be bound at the
-// callsite, never erased to turn a template into a purported executable statement.
+func pureStringBody(body *ast.BlockStmt) bool {
+	pure := true
+	ast.Inspect(body, func(node ast.Node) bool {
+		if !pure {
+			return false
+		}
+		switch node := node.(type) {
+		case *ast.FuncLit:
+			pure = false
+		case *ast.AssignStmt:
+			if node.Tok != token.DEFINE && node.Tok != token.ASSIGN && node.Tok != token.ADD_ASSIGN {
+				pure = false
+			}
+			for _, left := range node.Lhs {
+				if _, ok := left.(*ast.Ident); !ok {
+					pure = false
+				}
+			}
+		case ast.Stmt:
+			switch node.(type) {
+			case *ast.BlockStmt, *ast.IfStmt, *ast.SwitchStmt, *ast.CaseClause, *ast.ReturnStmt, *ast.DeclStmt, *ast.EmptyStmt:
+			default:
+				pure = false
+			}
+		}
+		return pure
+	})
+	return pure
+}
+
+func queryArgsMethod(fn *ast.FuncDecl, pkg string) bool {
+	if pkg != "refs" || fn.Recv == nil || len(fn.Recv.List) != 1 {
+		return false
+	}
+	pointer, ok := fn.Recv.List[0].Type.(*ast.StarExpr)
+	if !ok {
+		return false
+	}
+	receiver, ok := pointer.X.(*ast.Ident)
+	if !ok || receiver.Name != "queryArgs" {
+		return false
+	}
+	switch fn.Name.Name {
+	case "param", "visible", "andVisible":
+		return true
+	}
+	return false
+}
+
+// String-return bodies are templates, not executions. Only finite local control flow is
+// interpreted; a database result or an unsupported builder still fails at its executable use.
 func StringBuilders(sources []Source) map[string]StringBuilder {
 	builders := map[string]StringBuilder{}
 	ambiguous := map[string]bool{}
 	for _, source := range sources {
 		for _, declared := range source.File.Decls {
 			fn, ok := declared.(*ast.FuncDecl)
-			if !ok || fn.Recv != nil || fn.Body == nil || len(fn.Body.List) != 1 || fn.Type.Results == nil || len(fn.Type.Results.List) != 1 {
+			if !ok || fn.Body == nil || fn.Type.Results == nil {
 				continue
 			}
-			result, ok := fn.Type.Results.List[0].Type.(*ast.Ident)
-			if !ok || result.Name != "string" {
-				continue
+			builder := StringBuilder{body: fn.Body, pkg: source.File.Name.Name}
+			supported := pureStringBody(fn.Body)
+			if queryArgsMethod(fn, builder.pkg) {
+				builder.mutable = fn
+				supported = true
 			}
-			returned, ok := fn.Body.List[0].(*ast.ReturnStmt)
-			if !ok || len(returned.Results) != 1 {
-				continue
-			}
-			builder := StringBuilder{body: fn.Body, pkg: source.File.Name.Name, value: returned.Results[0]}
-			stringsOnly := true
-			for _, parameter := range fn.Type.Params.List {
-				kind, ok := parameter.Type.(*ast.Ident)
-				if !ok || kind.Name != "string" {
-					stringsOnly = false
+			for _, field := range fn.Type.Results.List {
+				result, ok := field.Type.(*ast.Ident)
+				if !ok || result.Name != "string" {
+					supported = false
 					break
 				}
-				for _, name := range parameter.Names {
+				if len(field.Names) == 0 {
+					builder.results = append(builder.results, "")
+				} else {
+					for _, name := range field.Names {
+						builder.results = append(builder.results, name.Name)
+					}
+				}
+			}
+			for _, field := range fn.Type.Params.List {
+				if _, ok := field.Type.(*ast.Ident); !ok && builder.mutable == nil {
+					supported = false
+					break
+				}
+				for _, name := range field.Names {
 					builder.parameters = append(builder.parameters, name.Name)
 				}
 			}
-			if !stringsOnly {
+			if !supported || len(builder.results) == 0 {
 				continue
 			}
 			key := builder.pkg + "." + fn.Name.Name
+			if fn.Recv != nil {
+				if len(fn.Recv.List) != 1 || len(fn.Recv.List[0].Names) != 1 {
+					continue
+				}
+				receiver := fn.Recv.List[0]
+				kind := receiver.Type
+				if pointer, ok := kind.(*ast.StarExpr); ok {
+					kind = pointer.X
+				}
+				name, ok := kind.(*ast.Ident)
+				if !ok {
+					continue
+				}
+				builder.receiver = receiver.Names[0].Name
+				key = builder.pkg + "." + name.Name + "." + fn.Name.Name
+			}
 			if _, exists := builders[key]; exists {
 				ambiguous[key] = true
 			}
@@ -410,6 +505,25 @@ func StringBuilders(sources []Source) map[string]StringBuilder {
 				delete(builders, key)
 			}
 		}
+		ast.Inspect(source.File, func(node ast.Node) bool {
+			var signature *ast.FuncType
+			var body *ast.BlockStmt
+			switch function := node.(type) {
+			case *ast.FuncDecl:
+				signature, body = function.Type, function.Body
+			case *ast.FuncLit:
+				signature, body = function.Type, function.Body
+			default:
+				return true
+			}
+			if body != nil && signature.Results != nil && len(signature.Results.List) > 0 {
+				if result, ok := signature.Results.List[0].Type.(*ast.Ident); ok && result.Name == "string" {
+					key := "\x00template:" + source.Path + ":" + strconv.Itoa(int(body.Pos()))
+					builders[key] = StringBuilder{body: body, pkg: source.File.Name.Name}
+				}
+			}
+			return true
+		})
 	}
 	return builders
 }
@@ -429,72 +543,110 @@ func stringBuilderKey(expression ast.Expr, pkg string) string {
 // StringText retains an unresolved operand as an error even when its surrounding SQL parses.
 // LiteralText's loose word inventory cannot establish an executable candidate's row semantics.
 func StringText(expression ast.Expr, pkg string, constants map[string]string, builders map[string]StringBuilder) (string, error) {
-	active := map[string]bool{}
-	var expand func(ast.Expr, string, map[string]string) (string, error)
-	expand = func(expression ast.Expr, pkg string, parameters map[string]string) (string, error) {
-		expression = ast.Unparen(expression)
-		switch node := expression.(type) {
-		case *ast.BasicLit, *ast.SelectorExpr:
-			if text, known := LiteralText(expression, pkg, constants); known {
-				return text, nil
-			}
-		case *ast.Ident:
-			if text, known := parameters[node.Name]; known {
-				return text, nil
-			}
-			if text, known := constants[pkg+"."+node.Name]; known {
-				return text, nil
-			}
-		case *ast.BinaryExpr:
-			if node.Op == token.ADD {
-				left, leftErr := expand(node.X, pkg, parameters)
-				right, rightErr := expand(node.Y, pkg, parameters)
-				return left + right, errors.Join(leftErr, rightErr)
-			}
-		case *ast.CallExpr:
-			if text, known := constants[CallKey(pkg, node)]; known {
-				return text, nil
-			}
-			key := stringBuilderKey(node.Fun, pkg)
-			if builder, known := builders[key]; known && len(node.Args) == len(builder.parameters) && !active[key] {
-				bound := map[string]string{}
-				var argumentErr error
-				for index, argument := range node.Args {
-					text, err := expand(argument, pkg, parameters)
-					bound[builder.parameters[index]] = text
-					argumentErr = errors.Join(argumentErr, err)
-				}
-				active[key] = true
-				text, err := expand(builder.value, builder.pkg, bound)
-				delete(active, key)
-				return text, errors.Join(argumentErr, err)
-			}
+	return stringText(expression, pkg, constants, builders, nil)
+}
+
+func stringText(expression ast.Expr, pkg string, constants map[string]string, builders map[string]StringBuilder, locals map[string]sqlFlowValue) (string, error) {
+	evaluator := sqlStringEvaluator{constants: constants, builders: builders, active: map[string]bool{}}
+	value := evaluator.evaluate(expression, pkg, locals)
+	choices := sqlFlowChoices(value)
+	first := choices[0]
+	for _, choice := range choices {
+		if choice.err != nil {
+			return choice.text, choice.err
 		}
-		return literalsWithin(expression), fmt.Errorf("unresolved string expression %s", types.ExprString(expression))
+		if !choice.known || len(choice.tuple) != 0 || choice.text != first.text {
+			return first.text, fmt.Errorf("string expression %s has no single resolved value", types.ExprString(expression))
+		}
 	}
-	return expand(expression, pkg, nil)
+	return first.text, nil
 }
 
 type SQLCandidate struct {
-	SQL string
-	Err error
+	SQL  string
+	Err  error
+	Call *ast.CallExpr
+	Arg  ast.Expr
+}
+
+func isTemplateBody(node ast.Node, builders map[string]StringBuilder) bool {
+	for _, builder := range builders {
+		if node == builder.body {
+			return true
+		}
+	}
+	return false
 }
 
 // SQLCandidatesIn visits this function's own expressions. A closure has its own execution
 // context, and a builder's return has SQL semantics only after its caller supplies the arguments.
-func SQLCandidatesIn(node ast.Node, pkg string, constants map[string]string, builders map[string]StringBuilder) []SQLCandidate {
-	for _, builder := range builders {
-		if node == builder.body && len(builder.parameters) > 0 {
-			return nil
+func SQLCandidatesIn(node ast.Node, pkg string, constants map[string]string, builders map[string]StringBuilder, typed ...*types.Info) []SQLCandidate {
+	template := isTemplateBody(node, builders)
+	var candidates []SQLCandidate
+	var info *types.Info
+	if len(typed) > 0 {
+		info = typed[0]
+	}
+	var capture func(*ast.CallExpr, int)
+	var executions func(ast.Node)
+	executions = func(node ast.Node) {
+		ast.Inspect(node, func(node ast.Node) bool {
+			if _, closure := node.(*ast.FuncLit); closure {
+				return false
+			}
+			if call, ok := node.(*ast.CallExpr); ok {
+				if index := sqlArgument(call, info); index >= 0 {
+					capture(call, index)
+					return false
+				}
+			}
+			return true
+		})
+	}
+	capture = func(call *ast.CallExpr, index int) {
+		text, err := StringText(call.Args[index], pkg, constants, builders)
+		candidates = append(candidates, SQLCandidate{
+			SQL:  SQLWhitespace.ReplaceAllString(strings.ToLower(text), " "),
+			Err:  err,
+			Call: call,
+			Arg:  call.Args[index],
+		})
+		executions(call.Fun)
+		for argument, value := range call.Args {
+			if argument != index {
+				executions(value)
+			}
 		}
 	}
-	var candidates []SQLCandidate
+	if template {
+		executions(node)
+		return candidates
+	}
 	ast.Inspect(node, func(node ast.Node) bool {
 		if _, closure := node.(*ast.FuncLit); closure {
 			return false
 		}
+		if call, ok := node.(*ast.CallExpr); ok {
+			if index := sqlArgument(call, info); index >= 0 {
+				capture(call, index)
+				return false
+			}
+		}
 		expression, ok := node.(ast.Expr)
 		if !ok {
+			return true
+		}
+		switch expression := ast.Unparen(expression).(type) {
+		case *ast.BasicLit, *ast.Ident, *ast.CallExpr:
+		case *ast.SelectorExpr:
+			if _, qualified := expression.X.(*ast.Ident); !qualified {
+				return true
+			}
+		case *ast.BinaryExpr:
+			if expression.Op != token.ADD {
+				return true
+			}
+		default:
 			return true
 		}
 		if call, ok := expression.(*ast.CallExpr); ok {
@@ -531,4 +683,68 @@ func SQLCandidatesIn(node ast.Node, pkg string, constants map[string]string, bui
 		return false
 	})
 	return candidates
+}
+
+func sqlArgument(call *ast.CallExpr, info *types.Info, extra ...map[string]int) int {
+	if info == nil {
+		return -1
+	}
+	if len(extra) > 0 && extra[0] != nil {
+		if index, ok := extra[0][SQLCallName(call, "", info)]; ok && index < len(call.Args) {
+			return index
+		}
+	}
+	name := ""
+	switch function := ast.Unparen(call.Fun).(type) {
+	case *ast.Ident:
+		name = function.Name
+	case *ast.SelectorExpr:
+		name = function.Sel.Name
+	}
+	switch name {
+	case "Query", "QueryRow", "Exec", "Queue", "QueueBuilt":
+	default:
+		return -1
+	}
+	signature, ok := info.TypeOf(call.Fun).(*types.Signature)
+	if !ok {
+		return -1
+	}
+	index := -1
+	namedSQL := -1
+	for parameter := range signature.Params().Len() {
+		value := signature.Params().At(parameter)
+		if basic, ok := value.Type().Underlying().(*types.Basic); ok && basic.Info()&types.IsString != 0 {
+			index = parameter
+			switch value.Name() {
+			case "sql", "query", "statement":
+				namedSQL = parameter
+			}
+		}
+	}
+	if namedSQL >= 0 {
+		index = namedSQL
+	}
+	if index < 0 || index >= len(call.Args) {
+		return -1
+	}
+	if namedSQL < 0 {
+		databaseResult := false
+		for result := range signature.Results().Len() {
+			kind := types.Unalias(signature.Results().At(result).Type())
+			if pointer, ok := kind.(*types.Pointer); ok {
+				kind = types.Unalias(pointer.Elem())
+			}
+			if named, ok := kind.(*types.Named); ok && named.Obj().Pkg() != nil {
+				path := named.Obj().Pkg().Path()
+				databaseResult = databaseResult || path == "database/sql" ||
+					path == "github.com/jackc/pgx/v5" || path == "github.com/jackc/pgx/v5/pgconn" ||
+					(path == "github.com/sjawhar/envoy/internal/dispatch/store" && named.Obj().Name() == "Queued")
+			}
+		}
+		if !databaseResult {
+			return -1
+		}
+	}
+	return index
 }

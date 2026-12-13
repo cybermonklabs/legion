@@ -71,3 +71,45 @@ func countsWithoutCopying() { _ = `select m.issue_key, count(*) over () from pri
 func projectsSameNamedColumn() { _ = `select id, definitions, count(*) over () from definitions` }
 func countFiltersOnInherited() { _ = `select count(*) filter (where m.inherited) from priority_members m` }
 func countOrdersOnInherited() { _ = `select count(*) over (order by m.inherited) from priority_members m` }
+
+func inheritedConsumerIdentity(sql string) string { held := sql; return held }
+func unreviewedInheritedConsumer() {
+	q.QueryRow(ctx, `with subjects as (select key from issues), `+
+		inheritedConsumerIdentity(issueAdvancesTermsStored)+` select inherited from advances`)
+}
+func priorityOutsideFastPath(summary bool) {
+	read, summarize := priorityReadQuery, prioritySummaryQuery
+	if summary {
+		q.QueryRow(ctx, summarize)
+		return
+	}
+	q.QueryRow(ctx, read)
+}
+func priorityBeforeFieldsFill() {
+	if priorityMembersSeen() && priorityMembersFilled() {
+		q.QueryRow(ctx, priorityReadQuery)
+	}
+}
+func reviewedPrioritySendingGate(summary bool) {
+	if priorityMembersSeen() && priorityMembersFilled() && priorityMembersFieldsFilled() {
+		if summary {
+			q.QueryRow(ctx, inheritedConsumerIdentity(prioritySummaryQuery)+``)
+		} else {
+			q.QueryRow(ctx, inheritedConsumerIdentity(priorityReadQuery)+``)
+		}
+	}
+}
+func reviewedPriorityWithAnotherCopy() {
+	if priorityMembersSeen() && priorityMembersFilled() && priorityMembersFieldsFilled() {
+		q.QueryRow(ctx, priorityReadQuery+`
+			union all select to_jsonb(rule_projects), null::jsonb, null::jsonb, null::jsonb from priority_members`)
+	}
+}
+func listingOutsideFastPath() string { return listingStored }
+func reviewedPriorityWithWholeRow() {
+	if priorityMembersSeen() && priorityMembersFilled() && priorityMembersFieldsFilled() {
+		q.QueryRow(ctx, priorityReadQuery+`
+			union all select to_jsonb(m), null::jsonb, null::jsonb, null::jsonb from priority_members m`)
+	}
+}
+func unknownExecutableArgument() { q.Query(ctx, unavailableStatement()) }

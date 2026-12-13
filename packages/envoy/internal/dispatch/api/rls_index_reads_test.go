@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -95,8 +96,8 @@ type indexReader struct {
 // function's own plan_cache_mode: its generic plan, which takes no argument, for a function that
 // sets force_generic_plan, and else bound to candidateArguments - must name the index.
 type indexExplain struct {
-	// fixture is the statements, run as the owner in the EXPLAIN's own transaction before the
-	// role is taken, that seed the rows the planner weighs; the indexed table is analyzed after.
+	// Canonical writes can be cloned, but planning controls and later mutations must stay in
+	// each read's rollback transaction.
 	fixture []string
 	// statement and arguments are the read as the reader runs it.
 	statement string
@@ -1882,21 +1883,12 @@ func requireReadKeyedBy(t testing.TB, plan indexPlanNode, keyedBy map[string][]s
 // index keys, so that key is a Filter too, and sequential scans off, so that the plan reads an
 // index of personWordsKeyedBy with its keys as Filters; and the body as the function runs it with
 // both indexes of personWordsKeyedBy dropped, which leaves the read no index under its keys.
-func requirePersonWordsControlsFail(t *testing.T, database *store.Store) {
+func requirePersonWordsControlsFail(t *testing.T, database *indexReadDatabase) {
 	t.Helper()
 	explain := groupAFewWordsRead.explain
 	ctx := context.Background()
-	tx, err := storetest.Request(t, database).Pool.Begin(store.WithViewer(ctx, explain.viewer))
-	if err != nil {
-		t.Fatalf("begin the controls' transaction under their viewer: %v", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	setLocalRole(t, tx, "none")
-	for _, statement := range append(slices.Clone(explain.fixture), "analyze events") {
-		if _, err := tx.Exec(ctx, statement); err != nil {
-			t.Fatalf("write the controls' fixture (%s): %v", statement, err)
-		}
-	}
+	tx, rollback := database.begin(t, append(slices.Clone(explain.fixture), "analyze events"), explain.viewer)
+	defer rollback()
 	var body string
 	if err := tx.QueryRow(ctx, `select p.prosrc from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = $1`,
 		explain.candidates).Scan(&body); err != nil {
@@ -1939,21 +1931,12 @@ func requirePersonWordsControlsFail(t *testing.T, database *store.Store) {
 // and leaves the session to a Filter, or reads events another way, and the walk reads every
 // session's writes on the issue after the person's event, past the cap. Both are explained in one
 // transaction of the request store under the fixture's viewer, which is rolled back.
-func requireSessionWritesControlsFail(t *testing.T, database *store.Store) {
+func requireSessionWritesControlsFail(t *testing.T, database *indexReadDatabase) {
 	t.Helper()
 	explain := groupDSessionWrites
 	ctx := context.Background()
-	tx, err := storetest.Request(t, database).Pool.Begin(store.WithViewer(ctx, explain.viewer))
-	if err != nil {
-		t.Fatalf("begin the controls' transaction under their viewer: %v", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	setLocalRole(t, tx, "none")
-	for _, statement := range append(slices.Clone(explain.fixture), "analyze events") {
-		if _, err := tx.Exec(ctx, statement); err != nil {
-			t.Fatalf("write the controls' fixture (%s): %v", statement, err)
-		}
-	}
+	tx, rollback := database.begin(t, append(slices.Clone(explain.fixture), "analyze events"), explain.viewer)
+	defer rollback()
 	var body string
 	if err := tx.QueryRow(ctx, `select p.prosrc from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = $1`,
 		explain.candidates).Scan(&body); err != nil {
@@ -2392,7 +2375,7 @@ var priorityFieldsIndexFixture = append(slices.Clone(groupCFixture[:2]),
 	`analyze projects, issues, priority_members, events, asks`)
 
 // requirePriorityFieldsReadsKeepTheirIndexes is the plain-index inventory of the stored-fields reads and their walking alternatives.
-func requirePriorityFieldsReadsKeepTheirIndexes(t *testing.T, database *store.Store) {
+func requirePriorityFieldsReadsKeepTheirIndexes(t *testing.T, database *indexReadDatabase) {
 	t.Helper()
 	fast := model.Viewer{Open: true, Sees: []string{groupCProject}}
 	for _, read := range []struct {
@@ -2528,7 +2511,7 @@ type sensitiveIndex struct {
 // alone, and main's count (requireIssueCountArmsKeepTheirIndexes).
 func TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
+	database := newIndexReadDatabase(t)
 	ctx := t.Context()
 	inventory := map[string]sensitiveIndex{}
 	rows, err := database.Pool.Query(ctx, indexInventorySQL)
@@ -2567,7 +2550,7 @@ func TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 			}
 			for _, reader := range use.readers {
 				if reader.keptBy != "" {
-					requireKeptByTypedIndex(t, database, inventory, name, index, reader)
+					requireKeptByTypedIndex(t, database.Store, inventory, name, index, reader)
 				}
 				requireIndexKept(t, database, name, index, reader.at, reader.form, reader.explain, reader.keptBy)
 			}
@@ -2579,7 +2562,7 @@ func TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 		}
 	}
 	t.Run("group_I_plain_index_conditions", func(t *testing.T) {
-		columns := plainIndexColumns(t, database)
+		columns := plainIndexColumns(t, database.Store)
 		found := map[string]string{}
 		for _, condition := range plainIndexConditionSites(t, columns) {
 			found[condition.key] = condition.text
@@ -2654,7 +2637,7 @@ func TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 		requireIssueCountArmsKeepTheirIndexes(t, database)
 	})
 	t.Run("graph_edge_links_are_graph_edges_own_arms", func(t *testing.T) {
-		requireGraphEdgeLinksAreGraphEdgesArms(t, database)
+		requireGraphEdgeLinksAreGraphEdgesArms(t, database.Store)
 	})
 	t.Run("graph_edge_links_reads_keep_an_index_on_every_arm", func(t *testing.T) {
 		requireGraphEdgeLinksReadsKeyed(t, database)
@@ -2701,7 +2684,7 @@ func TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 // and graph_nodes' primary key of each visibility lookup among them. A table the
 // fixture writes one row of, or none (architecture_snapshots, issue_components), is read whole
 // as the planner should read a table of one page.
-func requireGraphEdgeLinksReadsKeyed(t *testing.T, database *store.Store) {
+func requireGraphEdgeLinksReadsKeyed(t *testing.T, database *indexReadDatabase) {
 	t.Helper()
 	for _, read := range []struct {
 		what    string
@@ -2751,7 +2734,7 @@ func requireGraphEdgeLinksReadsKeyed(t *testing.T, database *store.Store) {
 // it must tell from the count: the count with the source restriction of its hidden-node set taken
 // out, whose set is then every hidden node of the kind, and main's count before the issue-only
 // arms, whose per-link probes read graph_nodes by its primary key and no CTE of the arms.
-func requireIssueCountArmsKeepTheirIndexes(t *testing.T, database *store.Store) {
+func requireIssueCountArmsKeepTheirIndexes(t *testing.T, database *indexReadDatabase) {
 	t.Helper()
 	for _, viewer := range []struct {
 		who     string
@@ -2875,9 +2858,9 @@ var searchAtACutKindFirst = []string{"graph_nodes", "search_text_versions"}
 // Each materialized ask/message item map may scan its post table once, never once per window;
 // its version lookups must still be keyed. ANALYZE measures those once-only reads under dispatch_app.
 // A failing check writes both analyzed plans to TEST_UNDECLARED_OUTPUTS_DIR when set.
-func requireSearchAtACutWindowTestsKeyed(t *testing.T, database *store.Store) {
+func requireSearchAtACutWindowTestsKeyed(t *testing.T, database *indexReadDatabase) {
 	t.Helper()
-	catalog := newPlanIndexCatalog(database)
+	catalog := newPlanIndexCatalog(database.Store)
 	for _, ranksFirst := range []bool{true, false} {
 		explain := *groupISearchAtACut
 		explain.statement = groupISearchAtACutStatement(ranksFirst)
@@ -3062,23 +3045,13 @@ var searchAtACutPostTables = []string{"comments", "asks", "messages"}
 // post's key, and the plan reads the post table another way, with a Seq Scan where the planner
 // is free to choose. The four plans are explained in one transaction of the request store under
 // the fixture's viewer, after one write of the fixture, and the transaction is rolled back.
-func requireSearchAtACutPostsKeyed(t *testing.T, database *store.Store) {
+func requireSearchAtACutPostsKeyed(t *testing.T, database *indexReadDatabase) {
 	t.Helper()
 	explain := groupISearchAtACut
-	ctx := context.Background()
-	tx, err := storetest.Request(t, database).Pool.Begin(store.WithViewer(ctx, explain.viewer))
-	if err != nil {
-		t.Fatalf("begin the post reads' transaction under their viewer: %v", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	setLocalRole(t, tx, "none")
-	for _, statement := range explain.fixture {
-		if _, err := tx.Exec(ctx, statement); err != nil {
-			t.Fatalf("write the post reads' fixture (%s): %v", statement, err)
-		}
-	}
+	tx, rollback := database.begin(t, explain.fixture, explain.viewer)
+	defer rollback()
 	setLocalRole(t, tx, store.RequestRole)
-	catalog := newPlanIndexCatalog(database)
+	catalog := newPlanIndexCatalog(database.Store)
 	for _, form := range []struct {
 		ranksFirst bool
 		// key is the column each post arm compares a post's primary key with, and matched the id
@@ -3201,22 +3174,12 @@ func searchAtACutPostReadProblems(t *testing.T, catalog *planIndexCatalog, plan 
 // comparison waits behind the table's policy, and the plan reads the deleted posts with no Index
 // Cond on their key. Both plans are explained in one transaction of the request store under the
 // fixture's viewer, after one write of the fixture, and the transaction is rolled back.
-func requireSearchAtACutDeletedPostsKeyed(t *testing.T, database *store.Store) {
+func requireSearchAtACutDeletedPostsKeyed(t *testing.T, database *indexReadDatabase) {
 	t.Helper()
-	ctx := context.Background()
-	tx, err := storetest.Request(t, database).Pool.Begin(store.WithViewer(ctx, groupISearchAtACut.viewer))
-	if err != nil {
-		t.Fatalf("begin the deleted post reads' transaction under their viewer: %v", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	setLocalRole(t, tx, "none")
-	for _, statement := range groupISearchAtACutDeletedFixture {
-		if _, err := tx.Exec(ctx, statement); err != nil {
-			t.Fatalf("write the deleted post reads' fixture (%s): %v", statement, err)
-		}
-	}
+	tx, rollback := database.begin(t, groupISearchAtACutDeletedFixture, groupISearchAtACut.viewer)
+	defer rollback()
 	setLocalRole(t, tx, store.RequestRole)
-	catalog := newPlanIndexCatalog(database)
+	catalog := newPlanIndexCatalog(database.Store)
 	what := "search's meaning statement at a cut (groupISearchAtACutStatement), ranks first true"
 	statement := groupISearchAtACutStatement(true)
 	control := statement
@@ -3471,27 +3434,17 @@ var computedKeyReads = []computedKeyRead{
 // of another such comparison. Each read's plan and its control's are explained in one transaction
 // of the request store under the read's viewer, after one write of its fixture, and the
 // transaction is rolled back.
-func requireComputedKeysKeepTheirIndexes(t *testing.T, database *store.Store) {
+func requireComputedKeysKeepTheirIndexes(t *testing.T, database *indexReadDatabase) {
 	t.Helper()
-	catalog := newPlanIndexCatalog(database)
+	catalog := newPlanIndexCatalog(database.Store)
 	for _, read := range computedKeyReads {
 		t.Run(read.at, func(t *testing.T) {
 			explain := read.explain
 			if held := strings.Count(explain.statement, read.fixed); held != 1 {
 				t.Fatalf("%s holds %d of the text its control replaces, want 1: the control plants on it", read.at, held)
 			}
-			ctx := context.Background()
-			tx, err := storetest.Request(t, database).Pool.Begin(store.WithViewer(ctx, explain.viewer))
-			if err != nil {
-				t.Fatalf("begin the read's transaction under its viewer: %v", err)
-			}
-			defer func() { _ = tx.Rollback(ctx) }()
-			setLocalRole(t, tx, "none")
-			for _, statement := range explain.fixture {
-				if _, err := tx.Exec(ctx, statement); err != nil {
-					t.Fatalf("write the read's fixture (%s): %v", statement, err)
-				}
-			}
+			tx, rollback := database.begin(t, explain.fixture, explain.viewer)
+			defer rollback()
 			setLocalRole(t, tx, store.RequestRole)
 			_, planJSON := explainedPlan(t, tx, explain.statement, explain.arguments, "")
 			plan := explaintest.OnePlan(t, []byte(planJSON))
@@ -3833,7 +3786,7 @@ var privateGraphFixture = append(slices.Clone(groupCFixture[:len(groupCFixture)-
 // dispatch_tuple_end_visible and dispatch_node_visible, behind it: refs.Edges'
 // read of an issue's edges, whose tuple arm reads graph_tuples_as_of_in, and refs.Node's read of a
 // person, which reads graph_nodes_pkey. Each plan must name the index and the function.
-func requireGraphReadsKeepTheirIndexesWhileAProjectIsPrivate(t *testing.T, database *store.Store) {
+func requireGraphReadsKeepTheirIndexesWhileAProjectIsPrivate(t *testing.T, database *indexReadDatabase) {
 	t.Helper()
 	for _, read := range []struct {
 		what, index, function string
@@ -3926,7 +3879,7 @@ func requireKeptByTypedIndex(t *testing.T, database *store.Store, inventory map[
 // makes it (requireNamedReadsKept) in place of that. An explain that narrows its plan
 // (indexExplain's within and outside) has only that part of it searched for the index, and its
 // plan must hold each subplan it names.
-func requireIndexKept(t *testing.T, database *store.Store, name string, index sensitiveIndex, at string, form indexForm, explain *indexExplain, keptBy string) {
+func requireIndexKept(t *testing.T, database *indexReadDatabase, name string, index sensitiveIndex, at string, form indexForm, explain *indexExplain, keptBy string) {
 	t.Helper()
 	switch form {
 	case indexFormSystem:
@@ -4109,30 +4062,141 @@ type explainedRead struct {
 	planJSON, candidatesJSON, ownerJSON string
 }
 
-// explainUnderRequestRole is the plan of explain's statement as the request role runs it: in a
-// transaction the request store begins under explain's viewer (storetest.Request, which sends the
-// role and the viewer's settings), rolled back, the fixture written and the table analyzed as the
-// owner (setLocalRole), then the request role taken again and the EXPLAIN. For a read of F3, and a
-// read of F2 through a lookup function, it explains first, in the same transaction, the body of
-// that function as the function runs it (lookupBodyExplained): as its owner, under the viewer's
-// settings and under its own plan_cache_mode, bound to the read's candidate arguments where that
-// plan is made for them. For an explain that names its reads it then explains the same statement,
-// bound to the same arguments, as the owner, whom row security does not hold, in the same
-// transaction over the same fixture and under the same viewer's settings.
-func explainUnderRequestRole(t *testing.T, database *store.Store, table string, explain *indexExplain) explainedRead {
+// Source repair visits descendants for every inserted row. Reusing canonical fixture prefixes
+// avoids repeating that work for each plan without sharing a reader's transaction.
+type indexReadDatabase struct {
+	*store.Store
+	migrations string
+	fixtures   map[*testing.T]map[string]*store.Store
+}
+
+func newIndexReadDatabase(t *testing.T) *indexReadDatabase {
 	t.Helper()
-	ctx := context.Background()
-	tx, err := storetest.Request(t, database).Pool.Begin(store.WithViewer(ctx, explain.viewer))
+	migrations, err := store.MigrationsDigest()
 	if err != nil {
-		t.Fatalf("begin the EXPLAIN's transaction under its viewer: %v", err)
+		t.Fatal(err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	setLocalRole(t, tx, "none")
-	for _, statement := range explain.fixture {
-		if _, err := tx.Exec(ctx, statement); err != nil {
-			t.Fatalf("write the EXPLAIN's fixture (%s): %v", statement, err)
+	return &indexReadDatabase{
+		Store: storetest.Open(t), migrations: migrations,
+		fixtures: make(map[*testing.T]map[string]*store.Store),
+	}
+}
+
+func indexFixtureWritePrefix(fixture []string) int {
+	for i, statement := range fixture {
+		sql := strings.ToLower(strings.TrimSpace(statement))
+		if !strings.HasPrefix(sql, "insert into ") && !strings.HasPrefix(sql, "update ") && !strings.HasPrefix(sql, "delete from ") {
+			return i
 		}
 	}
+	return len(fixture)
+}
+
+func indexFixtureTemplate(t *testing.T, migrations string, fixture []string, viewer model.Viewer) storetest.Filled {
+	t.Helper()
+	identity, err := json.Marshal(struct {
+		Migrations string
+		Statements []string
+		Viewer     model.Viewer
+	}{migrations, fixture, viewer})
+	if err != nil {
+		t.Fatalf("encode the index fixture's identity: %v", err)
+	}
+	writes := indexFixtureWritePrefix(fixture)
+	var prefix []string
+	for _, candidate := range [][]string{
+		groupCFixture[:2],
+		groupCFixture[:6],
+		groupCFixture[:len(groupCFixture)-1],
+		groupDFixture[:len(groupDFixture)-1],
+		groupISearchAtACutFixture[:len(groupISearchAtACutFixture)-1],
+		privateGraphFixture[:len(privateGraphFixture)-1],
+	} {
+		if len(candidate) > len(prefix) && len(candidate) <= writes && len(candidate) < len(fixture) &&
+			slices.Equal(fixture[:len(candidate)], candidate) {
+			prefix = candidate
+		}
+	}
+	var from *storetest.Filled
+	if len(prefix) > 0 {
+		parent := indexFixtureTemplate(t, migrations, prefix, viewer)
+		from = &parent
+	}
+	return storetest.Filled{
+		Key:  fmt.Sprintf("request-role index fixture %x", sha256.Sum256(identity)),
+		From: from,
+		Fill: func(ctx context.Context, target *store.Store) error {
+			request, err := store.OpenRequestPoolForTest(ctx, target.Pool)
+			if err != nil {
+				return err
+			}
+			defer request.Close()
+			return pgx.BeginFunc(store.WithViewer(ctx, viewer), request, func(tx pgx.Tx) error {
+				if _, err := tx.Exec(ctx, `select set_config('role', $1, true)`, "none"); err != nil {
+					return err
+				}
+				for _, statement := range fixture[len(prefix):writes] {
+					if _, err := tx.Exec(ctx, statement); err != nil {
+						return fmt.Errorf("write the index fixture (%s): %w", statement, err)
+					}
+				}
+				return nil
+			})
+		},
+	}
+}
+
+func (database *indexReadDatabase) begin(t *testing.T, fixture []string, viewer model.Viewer) (pgx.Tx, func()) {
+	t.Helper()
+	writes := indexFixtureWritePrefix(fixture)
+	target := database.Store
+	if writes > 0 {
+		filled := indexFixtureTemplate(t, database.migrations, fixture, viewer)
+		fixtures := database.fixtures[t]
+		if fixtures == nil {
+			fixtures = make(map[string]*store.Store)
+			database.fixtures[t] = fixtures
+			t.Cleanup(func() { delete(database.fixtures, t) })
+		}
+		var ok bool
+		target, ok = fixtures[filled.Key]
+		if !ok {
+			target = storetest.OpenFilled(t, filled)
+			fixtures[filled.Key] = target
+		}
+	}
+	ctx := context.Background()
+	request := storetest.Request(t, target)
+	tx, err := request.Pool.Begin(store.WithViewer(ctx, viewer))
+	if err != nil {
+		request.Pool.Close()
+		t.Fatalf("begin the index read's transaction under its viewer: %v", err)
+	}
+	rollback := func() {
+		_ = tx.Rollback(ctx)
+		request.Pool.Close()
+	}
+	prepared := false
+	defer func() {
+		if !prepared {
+			rollback()
+		}
+	}()
+	setLocalRole(t, tx, "none")
+	for _, statement := range fixture[writes:] {
+		if _, err := tx.Exec(ctx, statement); err != nil {
+			t.Fatalf("prepare the index read's fixture (%s): %v", statement, err)
+		}
+	}
+	prepared = true
+	return tx, rollback
+}
+
+func explainUnderRequestRole(t *testing.T, database *indexReadDatabase, table string, explain *indexExplain) explainedRead {
+	t.Helper()
+	ctx := context.Background()
+	tx, rollback := database.begin(t, explain.fixture, explain.viewer)
+	defer rollback()
 	if table != "" {
 		if _, err := tx.Exec(ctx, "analyze "+pgx.Identifier{table}.Sanitize()); err != nil {
 			t.Fatalf("analyze %s: %v", table, err)
@@ -5078,7 +5142,7 @@ func requireDocsIndexPlan(t testing.TB, read explainedRead, explain *indexExplai
 // predicate in the production statement (recorded for approvals) with its old direct expression
 // filter under RLS. The same lookup body run inline under RLS must separately
 // fail the exact expression-index check, not merely the check that the function was called.
-func requireDocsIndexControlsFail(t *testing.T, database *store.Store) {
+func requireDocsIndexControlsFail(t *testing.T, database *indexReadDatabase) {
 	t.Helper()
 	readers := append(docsAnchorReaders("asks"), docsAnchorReaders("comments")...)
 	readers = append(readers,
@@ -5091,17 +5155,8 @@ func requireDocsIndexControlsFail(t *testing.T, database *store.Store) {
 		t.Run(reader.at, func(t *testing.T) {
 			explain := reader.explain
 			ctx := context.Background()
-			tx, err := storetest.Request(t, database).Pool.Begin(store.WithViewer(ctx, explain.viewer))
-			if err != nil {
-				t.Fatalf("begin the docs control's request transaction: %v", err)
-			}
-			defer tx.Rollback(ctx)
-			setLocalRole(t, tx, "none")
-			for _, statement := range append(slices.Clone(explain.fixture), "analyze asks, comments") {
-				if _, err := tx.Exec(ctx, statement); err != nil {
-					t.Fatalf("write the docs control's fixture (%s): %v", statement, err)
-				}
-			}
+			tx, rollback := database.begin(t, append(slices.Clone(explain.fixture), "analyze asks, comments"), explain.viewer)
+			defer rollback()
 			var body string
 			if err := tx.QueryRow(ctx, `select prosrc from pg_proc where pronamespace = 'public'::regnamespace and proname = $1`,
 				explain.candidates).Scan(&body); err != nil {
