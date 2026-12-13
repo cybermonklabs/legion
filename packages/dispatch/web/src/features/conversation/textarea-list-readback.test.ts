@@ -35,7 +35,9 @@ test("the empty-marker read-back keeps its offset and its containing item", () =
   const blocks = readerBlocks(written);
   const at = written.indexOf("- ", 2);
   const elsewhere = written.lastIndexOf("- ");
-  expect(intendedItem(written, blocks, at, 1, original.found, 0)?.parent?.position?.start.offset).toBe(0);
+  expect(
+    intendedItem(written, blocks, at, 1, original.found, 0)?.parent?.position?.start.offset
+  ).toBe(0);
   expect(intendedItem(written, blocks, at + 1, 1, original.found, 0)).toBeUndefined();
   expect(intendedItem(written, blocks, elsewhere, 1, original.found, 0)).toBeUndefined();
 });
