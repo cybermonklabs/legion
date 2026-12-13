@@ -1045,24 +1045,27 @@ type identifierCredentials struct {
 }
 
 type identifierRoleStack struct {
-	Role        string
-	Input       identifierRoleInput
-	Rig         *identifierSharedRig
-	DatabaseURL string
-	Pool        *pgxpool.Pool
-	NATSServer  *testnats.Server
-	NATSURL     string
-	Listener    *nativeListenerProcess
-	Probes      *identifierExternalProbes
-	Process     *dispatchProcess
-	BinarySHA   string
-	Health      dispatchHealthzSnapshot
-	FrontDoor   string
-	HTTPClient  *http.Client
-	DirectHTTP  *http.Client
-	Creds       identifierCredentials
-	stopped     bool
-	startupDur  time.Duration
+	Role               string
+	Input              identifierRoleInput
+	Rig                *identifierSharedRig
+	DatabaseURL        string
+	Pool               *pgxpool.Pool
+	NATSServer         *testnats.Server
+	NATSURL            string
+	Listener           *nativeListenerProcess
+	Probes             *identifierExternalProbes
+	Process            *dispatchProcess
+	BinarySHA          string
+	Health             dispatchHealthzSnapshot
+	FrontDoor          string
+	HTTPClient         *http.Client
+	DirectHTTP         *http.Client
+	Creds              identifierCredentials
+	natsDisabled       bool
+	listenerSessionsMu sync.Mutex
+	listenerSessions   map[string]bool
+	stopped            bool
+	startupDur         time.Duration
 }
 
 func startIdentifierRoleStack(t *testing.T, role string, input identifierRoleInput, rig *identifierSharedRig, databaseURL string) *identifierRoleStack {
@@ -1180,26 +1183,30 @@ func startIdentifierRoleStackWith(t *testing.T, role string, input identifierRol
 	t.Cleanup(func() { directClient.Transport.(*http.Transport).CloseIdleConnections() })
 
 	stack := &identifierRoleStack{
-		Role:        role,
-		Input:       input,
-		Rig:         rig,
-		DatabaseURL: databaseURL,
-		Pool:        pool,
-		NATSServer:  natsSrv,
-		NATSURL:     natsURL,
-		Listener:    listener,
-		Probes:      probes,
-		Process:     proc,
-		BinarySHA:   binarySHA,
-		Health:      health,
-		FrontDoor:   frontDoor,
-		HTTPClient:  httpClient,
-		DirectHTTP:  directClient,
-		startupDur:  time.Since(t0),
+		Role:             role,
+		Input:            input,
+		Rig:              rig,
+		DatabaseURL:      databaseURL,
+		Pool:             pool,
+		NATSServer:       natsSrv,
+		NATSURL:          natsURL,
+		Listener:         listener,
+		Probes:           probes,
+		Process:          proc,
+		BinarySHA:        binarySHA,
+		Health:           health,
+		FrontDoor:        frontDoor,
+		HTTPClient:       httpClient,
+		DirectHTTP:       directClient,
+		natsDisabled:     opts.DisableNATS,
+		listenerSessions: map[string]bool{},
+		startupDur:       time.Since(t0),
 	}
 
 	stack.Creds = stack.signInAndMintTokens(t)
 	stack.ensureSeedProject(t, idRefProjectKey)
+	stack.ensureListenerSession(t, idRefSharedAgentSess)
+	stack.ensureListenerSession(t, idRefBrokerSession)
 
 	t.Logf("role %s ready in %s: dispatch_commit=%s dispatch_exe_sha256=%s listener_exe_sha256=%s schema_version=%d",
 		role, stack.startupDur.Round(time.Millisecond), stack.Health.Commit, stack.BinarySHA[:12], stack.Listener.binarySHA[:12], stack.Health.SchemaVersion)
@@ -1456,6 +1463,159 @@ func (s *identifierRoleStack) ensureSeedProject(t *testing.T, key string) {
 	ans := doHTTPRequest(t, s.DirectHTTP, http.MethodPost, s.Process.url("/api/v1/projects"), idRefCanonicalHost, h, string(body))
 	if ans.status != http.StatusCreated && ans.status != http.StatusConflict {
 		t.Fatalf("%s seed project %s: status=%d body=%s", s.Role, key, ans.status, string(ans.body))
+	}
+}
+
+// ensureListenerSession registers sessionID on this stack's native listener directly (bypassing
+// ListenerProxy so probes stay zero) and waits until GET /v1/sessions lists it.
+func (s *identifierRoleStack) ensureListenerSession(t *testing.T, sessionID string) {
+	t.Helper()
+	if s == nil || s.Listener == nil || sessionID == "" {
+		return
+	}
+	s.listenerSessionsMu.Lock()
+	if s.listenerSessions == nil {
+		s.listenerSessions = map[string]bool{}
+	}
+	if s.listenerSessions[sessionID] {
+		s.listenerSessionsMu.Unlock()
+		return
+	}
+	s.listenerSessionsMu.Unlock()
+
+	body, err := json.Marshal(map[string]any{
+		"session_id":      sessionID,
+		"dir":             "/work/idref",
+		"title":           "idref-listener-session",
+		"topics":          []string{},
+		"self_subscribed": true,
+		"delivery": map[string]any{
+			"consumer": true,
+			"epoch":    "idref",
+		},
+	})
+	if err != nil {
+		t.Fatalf("%s marshal listener subscribe for %s: %v", s.Role, sessionID, err)
+	}
+	h := http.Header{
+		"Authorization": {"Bearer " + idRefListenerAPIToken},
+		"Content-Type":  {"application/json"},
+	}
+	ans := doHTTPRequest(t, s.DirectHTTP, http.MethodPost, s.Listener.url("/v1/interests/subscribe"), "", h, string(body))
+	if ans.status != http.StatusOK {
+		t.Fatalf("%s register listener session %s: status=%d body=%s", s.Role, sessionID, ans.status, string(ans.body))
+	}
+
+	deadline := time.Now().Add(15 * time.Second)
+	var last string
+	for time.Now().Before(deadline) {
+		list := doHTTPRequest(t, s.DirectHTTP, http.MethodGet, s.Listener.url("/v1/sessions"), "", http.Header{"Authorization": {"Bearer " + idRefListenerAPIToken}}, "")
+		if list.status == http.StatusOK {
+			if sessions, parseErr := parseNativeListenerSessions(list.body); parseErr == nil {
+				for _, sess := range sessions {
+					if sess.SessionID == sessionID {
+						s.listenerSessionsMu.Lock()
+						s.listenerSessions[sessionID] = true
+						s.listenerSessionsMu.Unlock()
+						return
+					}
+				}
+			}
+		}
+		last = fmt.Sprintf("status=%d body=%s", list.status, string(list.body))
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("%s listener never listed session %s within 15s (%s)", s.Role, sessionID, last)
+}
+
+// quiesce waits up to 20s for background outbox publishing and delivery retries on this stack to
+// settle before taking an effect snapshot or cross-build comparison read. No columns are excluded
+// from table fingerprints; if background work stays busy past the deadline, the case fails naming
+// exactly what remained busy.
+func (s *identifierRoleStack) quiesce(t *testing.T, label string) {
+	t.Helper()
+	if s == nil || s.Pool == nil || s.stopped {
+		return
+	}
+	ctx := context.Background()
+	var hasCommentDeliveries, hasMessageDeliveries, hasFallbackCopies, hasDutyHolds bool
+	_ = s.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'comment_deliveries')`).Scan(&hasCommentDeliveries)
+	_ = s.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'message_deliveries')`).Scan(&hasMessageDeliveries)
+	_ = s.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'comment_fallback_copies')`).Scan(&hasFallbackCopies)
+	_ = s.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'duty_holds')`).Scan(&hasDutyHolds)
+
+	// Snapshot the highest event id present before waiting so only pre-existing events are waited on.
+	var maxEventID int64
+	if err := s.Pool.QueryRow(ctx, `SELECT COALESCE(MAX(id), 0) FROM events`).Scan(&maxEventID); err != nil {
+		t.Fatalf("%s quiesce (%s) read max event id: %v", s.Role, label, err)
+	}
+
+	deadline := time.Now().Add(20 * time.Second)
+	var busy []string
+	for {
+		busy = busy[:0]
+		if !s.natsDisabled && maxEventID > 0 {
+			var unpublished int
+			if err := s.Pool.QueryRow(ctx, `
+				SELECT COUNT(*) FROM events
+				WHERE id <= $1
+				  AND notify
+				  AND published_at IS NULL
+				  AND (payload ->> 'pending') IS DISTINCT FROM 'true'`, maxEventID).Scan(&unpublished); err != nil {
+				t.Fatalf("%s quiesce (%s) check events: %v", s.Role, label, err)
+			}
+			if unpublished > 0 {
+				busy = append(busy, fmt.Sprintf("events(unpublished notify rows <= %d: %d)", maxEventID, unpublished))
+			}
+		}
+		if hasCommentDeliveries {
+			var pending int
+			if err := s.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM comment_deliveries WHERE state = 'pending'`).Scan(&pending); err != nil {
+				t.Fatalf("%s quiesce (%s) check comment_deliveries: %v", s.Role, label, err)
+			}
+			if pending > 0 {
+				busy = append(busy, fmt.Sprintf("comment_deliveries(pending: %d)", pending))
+			}
+		}
+		if hasMessageDeliveries {
+			var pending int
+			if err := s.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM message_deliveries WHERE state = 'pending'`).Scan(&pending); err != nil {
+				t.Fatalf("%s quiesce (%s) check message_deliveries: %v", s.Role, label, err)
+			}
+			if pending > 0 {
+				busy = append(busy, fmt.Sprintf("message_deliveries(pending: %d)", pending))
+			}
+		}
+		if !s.natsDisabled && hasFallbackCopies {
+			var unsettled int
+			if err := s.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM comment_fallback_copies WHERE settled_at IS NULL`).Scan(&unsettled); err != nil {
+				t.Fatalf("%s quiesce (%s) check comment_fallback_copies: %v", s.Role, label, err)
+			}
+			if unsettled > 0 {
+				busy = append(busy, fmt.Sprintf("comment_fallback_copies(unsettled: %d)", unsettled))
+			}
+		}
+		if !s.natsDisabled && hasDutyHolds {
+			var activeOutboxTx int
+			if err := s.Pool.QueryRow(ctx, `
+				SELECT COUNT(*) FROM pg_stat_activity
+				WHERE datname = current_database()
+				  AND pid <> pg_backend_pid()
+				  AND state <> 'idle'
+				  AND (query ILIKE '%duty_holds%' OR query ILIKE '%published_at%' OR query ILIKE '%comment_deliveries%' OR query ILIKE '%message_deliveries%')`).Scan(&activeOutboxTx); err != nil {
+				t.Fatalf("%s quiesce (%s) check active outbox/delivery queries: %v", s.Role, label, err)
+			}
+			if activeOutboxTx > 0 {
+				busy = append(busy, fmt.Sprintf("outbox/delivery active queries: %d", activeOutboxTx))
+			}
+		}
+		if len(busy) == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s quiesce (%s) timed out after 20s; still busy: %s", s.Role, label, strings.Join(busy, "; "))
+		}
+		time.Sleep(25 * time.Millisecond)
 	}
 }
 
@@ -1881,6 +2041,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 						}
 						var before identifierEffectSnapshot
 						if applicable && spec.Class == formClassCompat {
+							target.quiesce(t, "W before "+id+"/"+form)
 							before = captureEffectSnapshot(t, context.Background(), target.Pool, target.Probes, req.ExtraTables)
 						}
 						ans, win, logLines := target.sendBuilt(t, req)
@@ -1902,7 +2063,20 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 							if ans.status != spec.WarningStatus {
 								t.Fatalf("W %s %s (%s, class=%s): status=%d, want %d (body=%s)", req.Method, req.Path, form, spec.Class, ans.status, spec.WarningStatus, string(ans.body))
 							}
-							assertWarningLogCount(t, "W", id, form, logs, req)
+							if spec.WarningCode != "" {
+								rb, err := parseRefusalBody(ans.body)
+								if err != nil {
+									t.Fatalf("W %s (%s): warningCode refusal body invalid: %v", id, form, err)
+								}
+								if rb.Code != spec.WarningCode {
+									t.Fatalf("W %s (%s): warningCode=%q, want %q", id, form, rb.Code, spec.WarningCode)
+								}
+								assertWarningLogCount(t, "W", id, form, logs, req)
+								t.Logf("observed warning-build/%s/%s refused on W as %d %s (not accepted/stored; noControl=%s)",
+									id, form, ans.status, rb.Code, entry.NoControl)
+							} else {
+								assertWarningLogCount(t, "W", id, form, logs, req)
+							}
 						case formClassCompat:
 							if ans.status != spec.Compat.Status {
 								t.Fatalf("W %s %s (%s, compat): status=%d, want %d (body=%s)", req.Method, req.Path, form, ans.status, spec.Compat.Status, string(ans.body))
@@ -2014,6 +2188,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 
 							switch spec.Class {
 							case formClassControl, formClassAnsweredBy:
+								targetHead.quiesce(t, targetHead.Role+" before "+id+"/"+form)
 								before := captureEffectSnapshot(t, context.Background(), targetHead.Pool, targetHead.Probes, req.ExtraTables)
 								ans, _, logLines := targetHead.sendBuilt(t, req)
 								after := captureEffectSnapshot(t, context.Background(), targetHead.Pool, targetHead.Probes, req.ExtraTables)
@@ -2054,6 +2229,17 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 									if ansBase.status != spec.WarningStatus {
 										t.Errorf("B %s %s (%s, class=%s): status=%d, want warning baseline %d", baseReq.Method, baseReq.Path, form, spec.Class, ansBase.status, spec.WarningStatus)
 									}
+									if spec.WarningCode != "" {
+										rb, parseErr := parseRefusalBody(ansBase.body)
+										if parseErr != nil {
+											t.Errorf("B %s (%s): warningCode refusal body invalid: %v", id, form, parseErr)
+										} else if rb.Code != spec.WarningCode {
+											t.Errorf("B %s (%s): warningCode=%q, want %q", id, form, rb.Code, spec.WarningCode)
+										} else {
+											t.Logf("observed B/%s/%s refused as %d %s (not accepted/stored; noControl=%s)",
+												id, form, ansBase.status, rb.Code, entry.NoControl)
+										}
+									}
 									baseLogs, err := parseDispatchLogOutput([]byte(strings.Join(baseLogsRaw, "\n")))
 									if err != nil {
 										t.Errorf("B %s (%s): parse logs: %v", id, form, err)
@@ -2063,6 +2249,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 								}
 
 							case formClassCompat:
+								targetHead.quiesce(t, targetHead.Role+" before "+id+"/"+form)
 								before := captureEffectSnapshot(t, context.Background(), targetHead.Pool, targetHead.Probes, req.ExtraTables)
 								ansHead, winHead, logLines := targetHead.sendBuilt(t, req)
 								after := captureEffectSnapshot(t, context.Background(), targetHead.Pool, targetHead.Probes, req.ExtraTables)
@@ -2095,6 +2282,8 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 										t.Errorf("B %s (%s, compat): status=%d, want %d", id, form, ansBase.status, spec.Compat.Status)
 									}
 									binder := newIdentifierIDBinder()
+									targetBase.quiesce(t, "B before comparison "+id+"/"+form)
+									targetHead.quiesce(t, targetHead.Role+" before comparison "+id+"/"+form)
 									if req.AfterComparison != nil {
 										req.AfterComparison(t, &req, targetBase, targetHead, ansBase, ansHead, binder)
 									}
@@ -2137,6 +2326,8 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 									}
 
 									binder := newIdentifierIDBinder()
+									targetBase.quiesce(t, "B before comparison "+id+"/"+form)
+									targetHead.quiesce(t, targetHead.Role+" before comparison "+id+"/"+form)
 									if req.AfterComparison != nil {
 										req.AfterComparison(t, &req, targetBase, targetHead, ansBase, ansHead, binder)
 									}
@@ -2158,6 +2349,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 								if inputs.Mode == idRefModeComplete && len(req.WToHCompatRules) > 0 {
 									if wObs, ok := h.warningAnswer(id, form); ok {
 										wBinder := newIdentifierIDBinder()
+										targetHead.quiesce(t, targetHead.Role+" before W-to-H comparison "+id+"/"+form)
 										if req.AfterWToHComparison != nil {
 											req.AfterWToHComparison(t, &req, h.warningReadStack(t), targetHead, wObs, headObs, wBinder)
 										}
@@ -2222,12 +2414,19 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 			var unrunRefusal []string
 			var orphanBuilders []string
 			var unimplementedFamilies []string
+			var unreachableEntries []string
+			var unreachableWithoutReason []string
 
 			for _, entry := range inv.Entries {
 				reg, hasBuilder := builders[entry.ID]
 				if entry.Unreachable {
 					if hasBuilder {
 						orphanBuilders = append(orphanBuilders, fmt.Sprintf("%s is marked unreachable (%s) and must not register a builder", entry.ID, entry.NoControl))
+					}
+					if strings.TrimSpace(entry.NoControl) == "" {
+						unreachableWithoutReason = append(unreachableWithoutReason, entry.ID)
+					} else {
+						unreachableEntries = append(unreachableEntries, fmt.Sprintf("%s: %s", entry.ID, entry.NoControl))
 					}
 					continue
 				}
@@ -2300,6 +2499,13 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 			}
 			if len(unimplementedFamilies) > 0 {
 				t.Errorf("%d required subtest families are not yet implemented: %s", len(unimplementedFamilies), strings.Join(unimplementedFamilies, ", "))
+			}
+			if len(unreachableWithoutReason) > 0 {
+				t.Errorf("%d unreachable inventory entries lack noControl evidence: %s", len(unreachableWithoutReason), strings.Join(unreachableWithoutReason, ", "))
+			}
+			if len(unreachableEntries) > 0 {
+				t.Logf("%d unreachable inventory entries recorded with noControl evidence (not skipped):\n  %s",
+					len(unreachableEntries), strings.Join(unreachableEntries, "\n  "))
 			}
 		})
 	})

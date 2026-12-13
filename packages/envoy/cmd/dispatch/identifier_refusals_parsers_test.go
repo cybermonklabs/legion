@@ -613,6 +613,7 @@ type identifierInventoryControl struct {
 	Form          string   `json:"form"`
 	Forms         []string `json:"forms"`
 	WarningStatus int      `json:"warningStatus"`
+	WarningCode   string   `json:"warningCode"`
 	Dependency    string   `json:"dependency"`
 	NeedsCapture  bool     `json:"needsCapture"`
 }
@@ -652,6 +653,7 @@ type identifierInventoryEntry struct {
 	WarningBuild string                      `json:"warningBuild"`
 	WarningSince string                      `json:"warningSince"`
 	Boundary     string                      `json:"boundary"`
+	Via          []string                    `json:"via"`
 	Notes        string                      `json:"notes"`
 }
 
@@ -682,6 +684,7 @@ type identifierFormSpec struct {
 	CanonicalForm  string
 	Class          identifierFormClass
 	WarningStatus  int
+	WarningCode    string
 	HeadStatus     int
 	HeadCode       string
 	RefusalField   string
@@ -724,6 +727,7 @@ func classifyIdentifierForm(entry identifierInventoryEntry, byID map[string]iden
 			CanonicalForm: canonical,
 			Class:         formClassControl,
 			WarningStatus: entry.Control.WarningStatus,
+			WarningCode:   entry.Control.WarningCode,
 			HeadStatus:    entry.Status,
 			HeadCode:      entry.Code,
 			RefusalField:  entry.Field,
@@ -759,6 +763,7 @@ func classifyIdentifierForm(entry identifierInventoryEntry, byID map[string]iden
 			CanonicalForm:  canonical,
 			Class:          formClassAnsweredBy,
 			WarningStatus:  target.Control.WarningStatus,
+			WarningCode:    target.Control.WarningCode,
 			HeadStatus:     target.Status,
 			HeadCode:       target.Code,
 			RefusalField:   target.Field,
@@ -1228,6 +1233,24 @@ func TestIdentifierRefusalParsersReadCapturedOutput(t *testing.T) {
 		wantReq := []string{"leading", "trailing", "only", "interior", "ordinary", "lf", "crlf"}
 		if !slices.Equal(gotReq, wantReq) {
 			t.Fatalf("requiredFormsForEntry=%v, want %v", gotReq, wantReq)
+		}
+	})
+
+	t.Run("warning-code-and-via-decode-and-classify", func(t *testing.T) {
+		var entry identifierInventoryEntry
+		raw := `{"id":"r01-forbidden-control","field":"actor.id","class":"refuses","status":400,"code":"ACTOR_KIND","control":{"form":"interior","forms":["leading","interior","trailing"],"warningStatus":403,"warningCode":"ACCEPT_FORBIDDEN"},"noControl":"W and B refuse 403 ACCEPT_FORBIDDEN before storing.","ordinary":{"status":200},"via":["requireActor","parseActor"]}`
+		if err := json.Unmarshal([]byte(raw), &entry); err != nil {
+			t.Fatal(err)
+		}
+		if entry.Control == nil || entry.Control.WarningCode != "ACCEPT_FORBIDDEN" {
+			t.Fatalf("control.warningCode did not decode: %+v", entry.Control)
+		}
+		if !slices.Equal(entry.Via, []string{"requireActor", "parseActor"}) {
+			t.Fatalf("via=%v, want [requireActor parseActor]", entry.Via)
+		}
+		spec, err := classifyIdentifierForm(entry, map[string]identifierInventoryEntry{entry.ID: entry}, "interior")
+		if err != nil || spec.Class != formClassControl || spec.WarningStatus != http.StatusForbidden || spec.WarningCode != "ACCEPT_FORBIDDEN" || spec.HeadStatus != http.StatusBadRequest || spec.HeadCode != "ACTOR_KIND" {
+			t.Fatalf("warningCode classification failed: err=%v spec=%+v", err, spec)
 		}
 	})
 
