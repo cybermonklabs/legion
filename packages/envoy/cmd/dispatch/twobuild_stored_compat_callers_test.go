@@ -171,7 +171,15 @@ func compatResultCallers(t *testing.T, builds *twoBuilds, previous, current *dis
 }
 
 func TestStoredCompatWrongPreconditionWritesNothing(t *testing.T) {
-	builds := storedCompatBuilds(t)
+	storedCompatWrongPreconditionWritesNothing(t, newTwoBuilds(t))
+}
+
+func TestHistorical398bStoredCompatWrongPreconditionWritesNothing(t *testing.T) {
+	storedCompatWrongPreconditionWritesNothing(t, historical398bBuilds(t))
+}
+
+func storedCompatWrongPreconditionWritesNothing(t *testing.T, builds *twoBuilds) {
+	t.Helper()
 	previous := builds.startPrevious(t, referenceEnv())
 	previous.createProject(t, "SCW", "Wrong precondition")
 	_, id := createDocument(t, previous, "SCW", "Guard an edit", "Only this paragraph.\n")

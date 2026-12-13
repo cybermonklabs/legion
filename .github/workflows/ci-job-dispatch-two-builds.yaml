@@ -111,6 +111,11 @@ jobs:
       # reaches //.github/ci/jobs:dispatch-two-builds_steps, which runs the job whole.
       CONFIGURED_GROUP_4: dispatch-two-builds/first-rollout-gate
       CONFIGURED_GROUP_5: dispatch-two-builds/basebuild
+      # Historical C, the main commit before the one-engine switch that the Historical398b rows of
+      # its own unit run against; storedCompatBaseline in
+      # packages/envoy/cmd/dispatch/twobuild_stored_compat_test.go holds the same commit.
+      HISTORICAL_398B_COMMIT: 398b70c60159342a5175dc81bf6a27d3dfde8aac
+      CONFIGURED_GROUP_6: dispatch-two-builds/historical-398b
     steps:
       # THIS COMMIT ALONE, THEN THE HISTORY THE BUILD SCRIPT READS, here and in
       # dispatch-two-builds-same below. With fetch-depth 0, actions/checkout fetched every branch
@@ -307,6 +312,7 @@ jobs:
       # Only what the twobuild tag adds: envoy-go's unit step runs ./cmd/dispatch's untagged tests,
       # so the plan's --test_filter for the tag (configurations.TaggedFilter) takes the tagged tests alone.
       - name: Two-build tests of the Dispatch server
+        id: predecessor-go
         if: inputs.dispatch_two_builds_go == 'true'
         env:
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous
@@ -317,6 +323,85 @@ jobs:
           job: dispatch-two-builds
           changes: ${{ inputs.ci-ok-changes }}
           unit: dispatch-two-builds-go
+      # Bazel passes a target whose rows skipped or matched no test. Each row named here runs
+      # against any previous build, so each must pass in this run's events; the rows left out
+      # decide from the previous build's protocol or schema whether they apply.
+      - name: Fail where a required two-build row did not pass
+        if: steps.predecessor-go.outcome == 'success'
+        env:
+          LEG: dispatch-two-builds-dispatch-two-builds-go-1
+          REQUIRED_TESTS: |
+            TestTwoBuildsAnswerEachOthersCLI
+            TestThePreviousBuildKeepsADueDateItDoesNotKnow
+            TestTwoBuildsKeepADependencyBothWays
+            TestTwoBuildsReadAndEditEachOthersDocuments
+            TestAMoveByThePreviousBuildChangesNoDefinitionOfTheListOfTerms
+            TestTheTypedBlockDocumentHoldsWhatTheWriterCreatesAndTheReaderReads
+            TestACarriedApprovalIsRecordedAsACarryWhenThePreviousBuildWritesIt
+            TestEachBuildAloneAnswersTheReferencesRoutesAlike
+            TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll
+            TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole
+            TestForwardRepairTransitionThroughBrokerCallout
+            TestForwardRepairEvidencePreparation
+            TestForwardRepairDeniesDispatchPublishWithListenerGrant
+            TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk
+            TestTwoBuildsWriteTheSameBlockRowsForABodyThatStartsWithAByteOrderMark
+            TestTwoBuildsPassMessagesBothWays
+            TestTheReleaseBeforeBootsOverADatabaseTheNextReleaseBootedWithAReplacedFile
+            TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration
+            TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears
+            TestTheOwnerLockRowsDecideTheirCaseByThePreviousBuildsProtocol
+            TestTwoBuildsSerialiseOneOwnersWritersBothWays
+            TestAPersonalTokenHoldingP0KeepsItsRoutesOnBothBuilds
+            TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneBuild
+            TestThePreviousReleasesCLIRequestsApprovalOverAnAskItAnsweredBeforeTheCatchUp
+            TestThePreviousReleasesDocReadReadsWhichAsksAreDecided
+            TestTwoBuildsKeepThePriorityMembersEqualToTheWalk
+            TestAReadOnlyPersonalTokenWritesThroughNeitherBuild
+            TestThePreviousBuildReadsAStoreHoldingReferencesPublished
+            TestAStagedElementIsCreatableOnlyAfterAReleaseThatReadsIt
+            TestStoredCompatVersionsApprovalsAndRestore
+            TestStoredCompatWrongPreconditionWritesNothing
+            TestStoredCompatTablesThenEmptyItemsAcrossBuilds
+            TestThisBuildsPageTurnsWritableOnceThePreviousBuildsProcessLeavesTheFleet
+            TestThisBuildsPageIsAdmittedByThePreviousReleasesNumbersWhileItLives
+        run: &require_go_rows |
+          failed=0
+          for test in $REQUIRED_TESTS; do TEST=$test .github/scripts/require-go-test-pass.sh || failed=1; done
+          exit "$failed"
+      # Historical C, the main commit before the one-engine switch: the Historical398b rows assert
+      # readings that differ between it and this tree, so the passes above skip them by name
+      # (-test.skip in .github/ci/configurations.json) and this pass runs them against it alone.
+      # storedCompatBaseline in packages/envoy/cmd/dispatch/twobuild_stored_compat_test.go holds the
+      # same commit, and build-dispatch-build.sh refuses it unless it is in the head's history.
+      - name: Build historical C at 398b
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['historical-398b'] != null
+        run: packages/envoy/scripts/build-dispatch-build.sh --commit "$HISTORICAL_398B_COMMIT" --out "$RUNNER_TEMP/dispatch-historical-398b"
+      - name: Stored compatibility against historical C at 398b
+        id: historical-go
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['historical-398b'] != null
+        env:
+          DISPATCH_HISTORICAL_398B_BUILD: ${{ runner.temp }}/dispatch-historical-398b
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: dispatch-two-builds
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: historical-398b
+      - name: Fail where a Historical398b row did not pass
+        if: steps.historical-go.outcome == 'success'
+        env:
+          LEG: dispatch-two-builds-historical-398b-1
+          REQUIRED_TESTS: |
+            TestHistorical398bStoredCompatVersionsApprovalsAndRestore
+            TestHistorical398bStoredCompatDisplayTreeUsesReadersVersion
+            TestHistorical398bStoredCompatRendererStampIsAboveMain
+            TestHistorical398bStoredCompatSpellingClassCallers
+            TestHistorical398bStoredCompatSpellingAloneKeepsVersion
+            TestHistorical398bStoredCompatSublistLedgerThroughBaselineRoutes
+            TestHistorical398bStoredCompatTrailingLineFeedDecisionKeepsFootnoteSeparate
+            TestHistorical398bStoredCompatWrongPreconditionWritesNothing
+        run: *require_go_rows
       # DISPATCH_PREVIOUS_BUILD names the first-rollout build, protocol 0, so the boot row runs here;
       # beside the newest release, in the Go step above, it skips (skipGateRowBeside).
       - name: Owner lock gate boot row beside the first-rollout build
@@ -397,6 +482,7 @@ jobs:
       # --local_test_jobs=1 runs the two browser targets sequentially,
       # avoiding the overlap observed with Chromium's ERR_NETWORK_CHANGED.
       - name: Browser-test each build's page against the other and first-rollout builds' servers
+        id: browser
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['browser'] != null
         env:
           DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:f1287bb73e2ff32caddfe5377fc76e530e10a2811d9e0f8f6769ed61bde4fd83
@@ -409,6 +495,15 @@ jobs:
           job: dispatch-two-builds
           changes: ${{ inputs.ci-ok-changes }}
           unit: browser
+      # Bazel passes a browser target whose rows skipped. The proof names the rows each target must
+      # pass (.github/ci/stable-proofs.json) and reads them from the target's own Playwright report.
+      - name: Fail where a required browser row did not pass
+        if: steps.browser.outcome == 'success'
+        uses: ./.github/actions/ci-unit-result
+        with:
+          proof: dispatch-two-builds-browser
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ steps.browser.outcome }}
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: failure()
         with:

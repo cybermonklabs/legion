@@ -22,14 +22,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
+// storedCompatBaseline is historical C, a main commit from before the one-engine switch. Each
+// Historical398b row runs against that build alone: some assert readings that differ between it
+// and this tree, which no previous build keeps once a release carries the switch.
+// ci-job-dispatch-two-builds.yaml's HISTORICAL_398B_COMMIT holds the same commit.
 const storedCompatBaseline = "398b70c60159342a5175dc81bf6a27d3dfde8aac"
 const storedCompatMain = "47db61791228a58a99b917bcb3a630bedf5d3ede"
 
-func storedCompatBuilds(t *testing.T) *twoBuilds {
+func historical398bBuilds(t *testing.T) *twoBuilds {
 	t.Helper()
-	build := openPreviousBuild(t)
+	build := openBuild(t, "DISPATCH_HISTORICAL_398B_BUILD", "--commit "+storedCompatBaseline, true)
 	if build.commit != storedCompatBaseline {
-		t.Skipf("the parser-switch comparison needs baseline %s; DISPATCH_PREVIOUS_BUILD holds %s", storedCompatBaseline, build.commit)
+		t.Fatalf("historical C/398b requires %s; DISPATCH_HISTORICAL_398B_BUILD holds %s", storedCompatBaseline, build.commit)
 	}
 	return newTwoBuildsOf(t, build)
 }
@@ -180,9 +184,20 @@ func compatInventory(t *testing.T) []compatInventoryMember {
 			}
 		}
 	}
-	for _, name := range []string{"inline-unicode-boundaries.json", "inline-touching-edges.json", "inline-writer-trees.json"} {
-		source = name
-		raw, err := os.ReadFile(filepath.Join(root, name))
+	// The later-slash file is read by field: each of its two sets must be present and loaded whole,
+	// and each member is printed, since a renamed or emptied set would otherwise contribute nothing
+	// unnoticed beside the other.
+	for _, file := range []struct {
+		name   string
+		fields []string
+	}{
+		{name: "inline-unicode-boundaries.json"},
+		{name: "inline-touching-edges.json"},
+		{name: "inline-writer-trees.json"},
+		{name: "html-unquoted-slash-trees.json", fields: []string{"htmlNodeTrees", "literalTextTrees"}},
+	} {
+		source = file.name
+		raw, err := os.ReadFile(filepath.Join(root, file.name))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -191,11 +206,33 @@ func compatInventory(t *testing.T) []compatInventoryMember {
 			t.Fatal(err)
 		}
 		before := len(parts)
-		visit(value)
-		if len(parts) == before {
-			t.Fatalf("inventory %s contributed no text", name)
+		if file.fields == nil {
+			visit(value)
 		}
-		t.Logf("INVENTORY file=%s inputs=%d", name, len(parts)-before)
+		sets, _ := value.(map[string]any)
+		for _, field := range file.fields {
+			source = file.name + "/" + field
+			members, ok := sets[field].([]any)
+			if !ok || len(members) == 0 {
+				t.Fatalf("inventory %s is missing or empty", source)
+			}
+			start := len(parts)
+			visit(members)
+			if len(parts)-start != len(members) {
+				t.Fatalf("inventory %s loaded %d of %d members", source, len(parts)-start, len(members))
+			}
+			for _, member := range parts[start:] {
+				tree, err := member.tree.JSON()
+				if err != nil {
+					t.Fatalf("inventory %s tree: %v", member.id, err)
+				}
+				t.Logf("INVENTORY-MEMBER id=%q seed=%q tree=%s", member.id, member.markdown, tree)
+			}
+		}
+		if len(parts) == before {
+			t.Fatalf("inventory %s contributed no text", file.name)
+		}
+		t.Logf("INVENTORY file=%s inputs=%d", file.name, len(parts)-before)
 	}
 	return parts
 }
@@ -300,7 +337,19 @@ func compatWithDefaults(t *testing.T, defaults map[string]map[string]map[string]
 }
 
 func TestStoredCompatVersionsApprovalsAndRestore(t *testing.T) {
-	builds := storedCompatBuilds(t)
+	storedCompatVersionsApprovalsAndRestore(t, newTwoBuilds)
+}
+
+func TestHistorical398bStoredCompatVersionsApprovalsAndRestore(t *testing.T) {
+	storedCompatVersionsApprovalsAndRestore(t, historical398bBuilds)
+}
+
+// storedCompatVersionsApprovalsAndRestore reads its inventory before it opens its builds, so a
+// fixture fault fails the row before any server starts.
+func storedCompatVersionsApprovalsAndRestore(t *testing.T, open func(*testing.T) *twoBuilds) {
+	t.Helper()
+	inventory := compatInventory(t)
+	builds := open(t)
 	previous := builds.startPrevious(t, referenceEnv())
 	previous.call(t, http.MethodPost, "/api/v1/projects", `{"key":"SC","name":"Stored compatibility"}`, http.StatusCreated)
 	manifest := readManifest(t, builds.build.path("pmdoc", "schema", "blocks.json"))
@@ -310,7 +359,7 @@ func TestStoredCompatVersionsApprovalsAndRestore(t *testing.T) {
 	bodyManifest.Types = slices.DeleteFunc(slices.Clone(manifest.Types), func(typed manifestType) bool { return typed.Name == "ask" })
 	bodyTyped := typedBlocksMarkdown(t, bodyManifest, currentManifest)
 	var accepted, refused []compatInventoryMember
-	for _, member := range compatInventory(t) {
+	for _, member := range inventory {
 		answer := previous.send(t, http.MethodPost, "/api/v1/markdown/round-trip", jsonBody(t, map[string]any{"markdown": member.markdown, "new_document": true}), asUser(dispatchTestLogin))
 		if answer.status == http.StatusOK {
 			accepted = append(accepted, member)
@@ -515,8 +564,8 @@ func TestStoredCompatVersionsApprovalsAndRestore(t *testing.T) {
 	}
 }
 
-func TestStoredCompatDisplayTreeUsesReadersVersion(t *testing.T) {
-	builds := storedCompatBuilds(t)
+func TestHistorical398bStoredCompatDisplayTreeUsesReadersVersion(t *testing.T) {
+	builds := historical398bBuilds(t)
 	previous := builds.startPrevious(t, referenceEnv())
 	previous.call(t, http.MethodPost, "/api/v1/projects", `{"key":"SCD","name":"Display compatibility"}`, http.StatusCreated)
 	issue, _ := createDocument(t, previous, "SCD", "Reader version", "A plain spec.\n")
@@ -567,8 +616,8 @@ func jsonValue(t *testing.T, raw []byte) any {
 	return value
 }
 
-func TestStoredCompatRendererStampIsAboveMain(t *testing.T) {
-	builds := storedCompatBuilds(t)
+func TestHistorical398bStoredCompatRendererStampIsAboveMain(t *testing.T) {
+	builds := historical398bBuilds(t)
 	command := exec.Command("git", "show", storedCompatMain+":packages/envoy/internal/dispatch/pmdoc/render.go")
 	command.Dir = filepath.Join("..", "..")
 	source, err := command.Output()
@@ -631,8 +680,8 @@ var compatSpellings = []compatSpelling{
 	{"typed block fence length", "Intro.\n\n:::callout{#c1 kind=\"note\" title=\"\"}\n> ::::callout{#c2 kind=\"note\" title=\"\"}\n> ```\n> a\n> :::\n> b\n> ```\n> ::::\n:::\n\nAfter.\n", "Intro.\n\n::::callout{#c1 kind=\"note\" title}\n> ::::callout{#c2 kind=\"note\" title}\n> ```\n> a\n> :::\n> b\n> ```\n> ::::\n::::\n\nAfter.\n", "Intro.", "Intro."},
 }
 
-func TestStoredCompatSpellingClassCallers(t *testing.T) {
-	builds := storedCompatBuilds(t)
+func TestHistorical398bStoredCompatSpellingClassCallers(t *testing.T) {
+	builds := historical398bBuilds(t)
 	previous := builds.startPrevious(t, referenceEnv())
 	previous.call(t, http.MethodPost, "/api/v1/projects", `{"key":"SCP","name":"Spelling callers"}`, http.StatusCreated)
 	type seeded struct {
@@ -725,8 +774,8 @@ func TestStoredCompatSpellingClassCallers(t *testing.T) {
 	}
 }
 
-func TestStoredCompatSpellingAloneKeepsVersion(t *testing.T) {
-	builds := storedCompatBuilds(t)
+func TestHistorical398bStoredCompatSpellingAloneKeepsVersion(t *testing.T) {
+	builds := historical398bBuilds(t)
 	previous := builds.startPrevious(t, referenceEnv())
 	previous.createProject(t, "SCS", "Spelling-only version")
 	current := builds.startCurrent(t, referenceEnv())
@@ -755,8 +804,8 @@ func TestStoredCompatSpellingAloneKeepsVersion(t *testing.T) {
 	}
 }
 
-func TestStoredCompatSublistLedgerThroughBaselineRoutes(t *testing.T) {
-	builds := storedCompatBuilds(t)
+func TestHistorical398bStoredCompatSublistLedgerThroughBaselineRoutes(t *testing.T) {
+	builds := historical398bBuilds(t)
 	previous := builds.startPrevious(t, referenceEnv())
 	previous.createProject(t, "SCL", "Sublist ledger routes")
 	const input = "* [x] P\n\n  more\n  * [x] C\n  * [ ] D\n* [ ] S\n"
@@ -788,8 +837,8 @@ func TestStoredCompatSublistLedgerThroughBaselineRoutes(t *testing.T) {
 	t.Logf("SUBLIST-LEDGER-COVERAGE blank-line-reproduced=%d routes=4; zero reproductions count only under bullet marker", reproduced)
 }
 
-func TestStoredCompatTrailingLineFeedDecisionKeepsFootnoteSeparate(t *testing.T) {
-	builds := storedCompatBuilds(t)
+func TestHistorical398bStoredCompatTrailingLineFeedDecisionKeepsFootnoteSeparate(t *testing.T) {
+	builds := historical398bBuilds(t)
 	previous := builds.startPrevious(t, referenceEnv())
 	previous.createProject(t, "SCP", "Trailing line feed decision")
 	current := builds.startCurrent(t, referenceEnv())

@@ -401,6 +401,7 @@ go_test(
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",  # keep
         # twobuild_stored_compat_test.go reads the inline inventories the proof editor's tests share.
+        "//packages/proof-editor:tests/fixtures/html-unquoted-slash-trees.json",  # keep
         "//packages/proof-editor:tests/fixtures/inline-touching-edges.json",  # keep
         "//packages/proof-editor:tests/fixtures/inline-unicode-boundaries.json",  # keep
         "//packages/proof-editor:tests/fixtures/inline-writer-trees.json",  # keep

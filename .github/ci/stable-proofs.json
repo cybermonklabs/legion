@@ -88,6 +88,23 @@
         ]
       }
     },
+    "dispatch-two-builds-browser": {
+      "name": "dispatch-two-builds / unit dispatch-two-builds/browser",
+      "unit": "dispatch-two-builds/browser",
+      "refuse_name_filters": true,
+      "targets": {
+        "//packages/dispatch:e2e_cross_build_previous": [
+          "cross-build.multiprocess.e2e.ts > a page of this tree's build (Dispatch A) works against the server of the previous build (Dispatch B)",
+          "cross-build.multiprocess.e2e.ts > a page of the previous build (Dispatch B) works against the server of this tree's build (Dispatch A)",
+          "cross-build.multiprocess.e2e.ts > stored Markdown compatibility: this tree's build (Dispatch A)'s page saves a priority description and document to the previous build (Dispatch B)",
+          "cross-build.multiprocess.e2e.ts > stored Markdown compatibility: the previous build (Dispatch B)'s page saves a priority description and document to this tree's build (Dispatch A)"
+        ],
+        "//packages/dispatch:e2e_cross_build_first_rollout": [
+          "cross-build.multiprocess.e2e.ts > a page of this tree's build (Dispatch A) works against the server of the first-rollout build (Dispatch B)",
+          "cross-build.multiprocess.e2e.ts > a page of the first-rollout build (Dispatch B) works against the server of this tree's build (Dispatch A)"
+        ]
+      }
+    },
     "memory-guard-kill-retry": {
       "name": "daemon-go / unit daemon-go/memory-guard-kill-retry",
       "unit": "daemon-go/legs",

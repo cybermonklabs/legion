@@ -762,7 +762,8 @@
         "--config=twobuild",
         "--test_timeout=1800",
         "--test_env=DISPATCH_PREVIOUS_BUILD",
-        "--test_env=DISPATCH_FIRST_ROLLOUT_BUILD"
+        "--test_env=DISPATCH_FIRST_ROLLOUT_BUILD",
+        "--test_arg=-test.skip=^TestHistorical398b"
       ],
       "tag": "twobuild",
       "executor": {
@@ -808,6 +809,31 @@
       ]
     },
     {
+      "name": "dispatch-two-builds-historical-398b",
+      "architecture": "x86-64",
+      "execution": "bazel",
+      "command": "test",
+      "flags": [
+        "--config=twobuild",
+        "--test_filter=^TestHistorical398b",
+        "--test_timeout=1800",
+        "--test_env=DISPATCH_HISTORICAL_398B_BUILD"
+      ],
+      "executor": {
+        "workflow": ".github/workflows/ci-job-dispatch-two-builds.yaml",
+        "job": "dispatch-two-builds",
+        "matrix": [{}],
+        "deadline_minutes": 45,
+        "runner": "ubuntu-24.04"
+      },
+      "pattern_sets": [
+        {
+          "from": "dispatch-two-builds/historical-398b",
+          "patterns": ["//packages/envoy/cmd/dispatch:dispatch_test"]
+        }
+      ]
+    },
+    {
       "name": "dispatch-two-builds-basebuild",
       "architecture": "x86-64",
       "execution": "bazel",
@@ -836,7 +862,12 @@
       "architecture": "x86-64",
       "execution": "bazel",
       "command": "test",
-      "flags": ["--config=twobuild", "--test_timeout=1800", "--test_env=DISPATCH_PREVIOUS_BUILD"],
+      "flags": [
+        "--config=twobuild",
+        "--test_timeout=1800",
+        "--test_env=DISPATCH_PREVIOUS_BUILD",
+        "--test_arg=-test.skip=^TestHistorical398b"
+      ],
       "tag": "twobuild",
       "executor": {
         "workflow": ".github/workflows/ci-job-dispatch-two-builds.yaml",
