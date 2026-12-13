@@ -104,11 +104,14 @@ else
   echo "FAIL controlled chunk: unavailable caller exits $status or checkpoints failed work" >&2
   cat "$root/driver-unavailable.err" >&2
   failed=1
+  rm -rf "$root/scratch"
 fi
 status=0
 invoke "$ENGINE_PARITY_CALLER_DATABASE_URL" working || status=$?
 if [ "$status" = 0 ] && grep -q 'chunk 1: priority-description: 1 texts' "$root/driver-working.err" &&
-  [ ! -e "$root/scratch" ]; then
+  jq -e '.chunk == 1 and .cursor == 1 and .logs.hashes > 0 and .logs.results > 0 and .processed["priority-description"].texts == 1' \
+    "$root/scratch/state/checkpoint.json" > /dev/null &&
+  [ ! -e "$root/scratch/work" ]; then
   echo 'ok controlled chunk: working database computes the row and completes'
 else
   echo "FAIL controlled chunk: working caller exits $status or does not complete" >&2
