@@ -3824,6 +3824,14 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 		if !apply {
 			handlers = nil
 		}
+		var queuedBefore int64
+		issue, issueFact := fact.(DispatchIssue)
+		deferForReplay := issueFact && issue.StatusChanged && settling(ctx)
+		if deferForReplay {
+			if err := tx.QueryRow(ctx, `select coalesce(max(id), 0) from outbox where issue = $1 and kind = 'supervise'`, issue.Key).Scan(&queuedBefore); err != nil {
+				return err
+			}
+		}
 		ctx, settle := OpenSettlers(ctx, handlers...)
 		applied, err := ApplyHandlers(ctx, tx, fact, handlers)
 		if err != nil {
@@ -3833,6 +3841,23 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 		result.OutdatedBy = outdatedBy
 		if err := settle(ctx, tx); err != nil {
 			return err
+		}
+		if deferForReplay {
+			var held bool
+			if err := tx.QueryRow(ctx, `select exists (
+				select 1 from outbox o join claims c on c.issue = o.issue
+					and (c.token = o.payload->>'claim' or coalesce(o.payload->>'claim', '') = ''
+						and (coalesce(o.payload->>'role', '') = '' or c.role = o.payload->>'role'))
+				join claim_launches l on l.claim = c.token
+				where o.issue = $1 and o.kind = 'supervise' and o.id > $2
+					and not exists (select 1 from processed_events p where p.source = 'supervise'
+						and p.event_id = 'launch-started:' || l.claim || ':' || l.generation::text)
+			)`, issue.Key, queuedBefore).Scan(&held); err != nil {
+				return err
+			}
+			if held {
+				return &RetryLater{After: time.Second, Waiting: true, Err: fmt.Errorf("supervision effect waits for its claim's launch replay")}
+			}
 		}
 		// A refused report of a production check leaves its event unmarked, so a report sent
 		// again — the same look and verdict, which is the same fact id its route mints (api's

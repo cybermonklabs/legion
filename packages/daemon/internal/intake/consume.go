@@ -29,6 +29,17 @@ import (
 
 const notificationStream = "ENVOY_NOTIFICATIONS"
 
+type settlingKey struct{}
+
+func WithSettling(ctx context.Context, flag *atomic.Bool) context.Context {
+	return context.WithValue(ctx, settlingKey{}, flag)
+}
+
+func settling(ctx context.Context) bool {
+	flag, _ := ctx.Value(settlingKey{}).(*atomic.Bool)
+	return flag != nil && flag.Load()
+}
+
 const (
 	defaultAckWait  = 30 * time.Second
 	defaultNakDelay = 30 * time.Second

@@ -1149,6 +1149,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	var settle func() error
 	if workflow != nil {
 		settle = func() error {
+			workflow.settling.Store(true)
+			defer workflow.settling.Store(false)
 			settling := store.WithTransactionTracking(intakeRun.ctx)
 			turn, _ := intake.HandlerLimitFor(cfg.WorkerRPCTimeout)
 			bounds := replayBounds{acquire: replayAcquire, write: programbound.Of(&bootTimeout), turn: turn}

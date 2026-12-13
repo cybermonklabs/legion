@@ -159,6 +159,7 @@ type workflowRuntime struct {
 	// then — the outbox's boot sweep finds every row written before it ran. The engine's read of a
 	// step's agent reaches the supervisor through it too (stepAgent), and reads nothing before.
 	outboxWake atomic.Pointer[outbox]
+	settling   atomic.Bool
 	catchUps   *catchUpPacing
 	// totalsClock is the clock of each read of an agent's totals before a fact (readTotals):
 	// plan.totalsClock, which run sets before any fact applies. nil, in a runtime a test builds by
@@ -3529,7 +3530,7 @@ func (w *workflowRuntime) runIntake(ctx context.Context) error {
 	// one (store.ErrNestedAcquire). The intake marks each message it hands a loop of its own
 	// (intake's consumeMessage).
 	group.Go(func() error {
-		if err := w.consumers.Run(store.ForConcurrentWorker(running), w.consumerHandlers()...); err != nil {
+		if err := w.consumers.Run(intake.WithSettling(store.ForConcurrentWorker(running), &w.settling), w.consumerHandlers()...); err != nil {
 			// A terminal close's cause is the connection's alone (natsauth.WithLastError).
 			return fmt.Errorf("workflow intake stopped: %w", natsauth.WithLastError(err, w.conn.Load()))
 		}
