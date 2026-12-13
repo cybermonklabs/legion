@@ -3355,7 +3355,7 @@ func TestHolderClaimsReadsEachStartForTheClaimItStandsFor(t *testing.T) {
 			var read []HolderClaim
 			inTx(t, st, func(tx pgx.Tx) {
 				var err error
-				read, err = records.HolderClaims(ctx, tx, "legion")
+				read, err = records.HolderClaims(ctx, tx, "legion", "LEGION")
 				must(t, err)
 			})
 			// stands is the claim the start stands for: the one it names, else the role's own.

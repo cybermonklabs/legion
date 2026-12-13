@@ -365,10 +365,11 @@ func StepStandsSQL(issue, generation, token, current, taskMatches string) string
 }
 
 // QueuedStartClaimSQL is the claim the queued supervise row starts: its explicit claim, else the
-// role's own token under the issue key's project, as record.SuperviseRequest.ClaimOf resolves it.
+// role's own token under the row's project, as record.SuperviseRequest.ClaimOf resolves it. row is
+// an outbox row, whose project column is generated from its issue key's project.
 func QueuedStartClaimSQL(row string) string {
 	return `coalesce(nullif(` + row + `.payload->>'claim', ''),
-		'legion-' || lower(split_part(` + row + `.issue, '-', 1)) || '-' || lower(` + row + `.issue) || '-' || coalesce(` + row + `.payload->>'role', ''))`
+		'legion-' || lower(` + row + `.project) || '-' || lower(` + row + `.issue) || '-' || coalesce(` + row + `.payload->>'role', ''))`
 }
 
 // QueuedStartStandsSQL is StepStandsSQL for the queued row's selected task and actual claim, with
