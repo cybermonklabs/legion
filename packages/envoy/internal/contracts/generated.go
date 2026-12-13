@@ -1143,3 +1143,5 @@ func AgentStreamControlSubject(sessionID string) string {
 func WhatsappSubject(phone, jid, kind string) string {
 	return "notifications.whatsapp." + phone + "." + jid + "." + kind
 }
+
+// Deliberate drift control: this line is not a generator output.
