@@ -3,6 +3,7 @@ package bus
 import (
 	"context"
 	"errors"
+	"math"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -403,4 +404,157 @@ func TestAWindowRequestReturnsBeforeItsOwnedFlushCompletes(t *testing.T) {
 	}
 	release <- struct{}{}
 	testwait.Returns(t, "the connection's flush owner to finish", life.joinWork)
+}
+
+type heldWatchAnswer struct {
+	value    int
+	answered bool
+	err      error
+}
+
+func answerWithinTheHeldBound[T any](t *testing.T, what string, answer <-chan T) T {
+	t.Helper()
+	select {
+	case got := <-answer:
+		return got
+	case <-time.After(heldBound + heldMargin):
+	}
+	t.Fatalf("%s gave no answer within %s while the row held the lock", what, heldBound+heldMargin)
+	var zero T
+	return zero
+}
+
+// A wait for the client's lock under a ctx ends when ctx ends during the wait. The bubble's clock
+// stands still until every goroutine in it is durably blocked, so synctest.Wait returns with the
+// wait parked, and ctx ends inside it rather than before its first look at ctx.
+func TestAClientLockWaitEndsWithItsContextWhileTheLockIsHeld(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		client := &Client{}
+		client.mu.Lock()
+		defer client.mu.Unlock()
+		ctx, cancel := context.WithCancel(context.Background())
+		answer := make(chan error, 1)
+		go func() { answer <- client.lockWatch(ctx) }()
+		synctest.Wait()
+		cancel()
+		if err := <-answer; !errors.Is(err, context.Canceled) {
+			t.Fatalf("the wait for the held client lock answered %v once its ctx ended, want context.Canceled", err)
+		}
+	})
+}
+
+// A bounded call returns as its call answers while its connection watch waits for the client's
+// lock: the watch is cancelled and joined, not left to a read's context-end grace (readWithin,
+// readFloor unchanged). Under a ctx that never ends neither function makes a precheck, so the
+// row's lock is held before the watch begins. synctest.Wait returns only with the watch parked in
+// that wait, and the bubble's clock stands still from the call's answer to a return that waits on
+// no timer.
+func TestABoundedCallReturnsAsItsCallAnswersWhileItsWatchWaitsForTheClientsLock(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		bound func(*Client, func() (int, error)) (int, bool, error)
+	}{
+		{name: "BoundedOnConnection", bound: func(client *Client, call func() (int, error)) (int, bool, error) {
+			return BoundedOnConnection(context.Background(), client, call)
+		}},
+		{name: "BoundedOn", bound: func(client *Client, call func() (int, error)) (int, bool, error) {
+			streams, err := jetstream.New(client.Conn)
+			if err != nil {
+				return 0, false, err
+			}
+			return BoundedOn(context.Background(), NewKeyValue(nil, nil, streams), call)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				client := &Client{Conn: &nats.Conn{}}
+				// BoundedOn watches only a connection whose client it finds (clientOwning).
+				client.noteSeverable(client.Conn)
+				registerClient(client)
+				defer forgetClient(client)
+				client.mu.Lock()
+				released := make(chan struct{})
+				answers := make(chan heldWatchAnswer, 1)
+				go func() {
+					value, answered, err := row.bound(client, func() (int, error) {
+						<-released
+						return 7, nil
+					})
+					answers <- heldWatchAnswer{value: value, answered: answered, err: err}
+				}()
+				synctest.Wait()
+				answeredAt := time.Now()
+				close(released)
+				got := <-answers
+				waited := time.Since(answeredAt)
+				client.mu.Unlock()
+				if got.value != 7 || !got.answered || got.err != nil {
+					t.Errorf("%s answered %d, %t, %v for a call that answered 7 and no error, want 7, true, nil", row.name, got.value, got.answered, got.err)
+				}
+				if waited != 0 {
+					t.Errorf("%s returned %v after its call answered while its watch waited for the client's lock, want at once (a read's context-end grace is %v)", row.name, waited, time.Duration(readFloor.Load()))
+				}
+			})
+		})
+	}
+}
+
+// The client lock gates the watch until BoundedOn's precheck has passed and nats.go's lock is held.
+// This native-transport row adds cancellation after a live precheck. Raising readFloor separates
+// that cancellation from wall-clock scheduling; the synctest rows above measure the unchanged grace.
+func TestABoundedCallAnswersAtItsContextsEndWhileItsWatchWaitsForNatsGosLock(t *testing.T) {
+	// Not parallel: it raises readFloor, which each bounded read of nats.go's state in the package reads.
+	floor := readFloor.Swap(math.MaxInt64)
+	t.Cleanup(func() { readFloor.Store(floor) })
+	client, hold := heldHandshakeClient(t)
+	conn := client.Connection()
+	kv, err := EnsureKeyValue(testwait.Context(t), conn, client.JS(), &nats.KeyValueConfig{
+		Bucket: "bounded_watch_held_lock", Storage: nats.MemoryStorage,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	begun, released := make(chan struct{}), make(chan struct{})
+	callFinished := make(chan struct{})
+	client.mu.Lock()
+	clientHeld := true
+	thaw := func() {}
+	answers, finished := make(chan heldWatchAnswer, 1), make(chan struct{})
+	go func() {
+		defer close(finished)
+		value, answered, err := BoundedOn(ctx, kv, func() (int, error) {
+			defer close(callFinished)
+			close(begun)
+			<-released
+			return 7, nil
+		})
+		answers <- heldWatchAnswer{value: value, answered: answered, err: err}
+	}()
+	t.Cleanup(func() {
+		if clientHeld {
+			client.mu.Unlock()
+		}
+		thaw()
+		close(released)
+		cancel()
+		testwait.Receive(t, "BoundedOn to return once the row let its locks go", finished)
+		select {
+		case <-begun:
+			testwait.Receive(t, "the abandoned call to finish after its release", callFinished)
+		default:
+		}
+	})
+	testwait.Receive(t, "the call to begin once BoundedOn's precheck has passed", begun)
+	thaw = hold.HoldWriteLock(t, conn)
+	client.mu.Unlock()
+	clientHeld = false
+	cancel()
+	got := answerWithinTheHeldBound(t, "BoundedOn, whose ctx ended while its watch waited for nats.go's lock,", answers)
+	testnats.RequireLockHeld(t, conn)
+	if got.answered || !errors.Is(got.err, context.Canceled) {
+		t.Fatalf("BoundedOn answered %d, %t, %v once its ctx ended before its call answered, want answered false with context.Canceled", got.value, got.answered, got.err)
+	}
 }

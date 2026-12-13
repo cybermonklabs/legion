@@ -16,9 +16,10 @@ import (
 func TestTheProbeMakesNoJetStreamAPIRequest(t *testing.T) {
 	t.Parallel()
 	server, uri := testnats.Start(t)
+	listenertest.Provision(t, uri, nil)
 	recorder := testnats.RecordJSAPI(t, uri, "_INBOX", "_INBOX_jsapi_probe_listener")
 	token := id.New()
-	listener := listenertest.Start(t, listenertest.Options{
+	listener := listenertest.StartAsIs(t, listenertest.Options{
 		NATSURL: uri, MachineID: "probe-jsapi", Token: token,
 		Env: []string{"ENVOY_INBOX_PREFIX=_INBOX_jsapi_probe_listener"},
 	})

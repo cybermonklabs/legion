@@ -433,6 +433,7 @@ func requireSettled(t *testing.T, got, want []string) {
 // outcome, as KeptRoleForLaneSubjectsBy's call does, and the next operation counts its outcome
 // last: its outcome reports its own answer, counted after the first cut.
 func TestAnOutcomeCountedAsideAfterItsOperationSettledLinksNoAnswer(t *testing.T) {
+	t.Parallel()
 	bank := NewJetStreamAPIBank(metrics.NewProcessIdentity())
 	settled := settledOutcomes(t, bank)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -478,6 +479,7 @@ func TestAnOutcomeCountedAsideAfterItsOperationSettledLinksNoAnswer(t *testing.T
 // late answer is kept nowhere, so the late outcome links none and the next operation's outcome
 // links its own answer, counted after the first cut.
 func TestWhatACallCountsAfterItsWaiterReturnedIsLinkedToNothing(t *testing.T) {
+	t.Parallel()
 	bank := NewJetStreamAPIBank(metrics.NewProcessIdentity())
 	settled := settledOutcomes(t, bank)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -517,6 +519,7 @@ func TestWhatACallCountsAfterItsWaiterReturnedIsLinkedToNothing(t *testing.T) {
 // Bounded returns: the call's outcome links the inner call's answer, from before the cut, and the
 // operation's outcome links the call's answer, from after it.
 func TestACallStaysItsOperationsAfterACallItRanAsideReturns(t *testing.T) {
+	t.Parallel()
 	bank := NewJetStreamAPIBank(metrics.NewProcessIdentity())
 	settled := settledOutcomes(t, bank)
 	ctx, cancel := context.WithCancel(context.Background())

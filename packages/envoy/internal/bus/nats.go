@@ -697,6 +697,10 @@ type Client struct {
 	// mu (afterInstallForTest). It is nil outside tests: a test sets it to deliver a connection
 	// event in that moment.
 	afterInstall func(*nats.Conn)
+	// beforeReplacementInstall, when not nil, runs once a connection ensureConnWithContext dialled in
+	// place of a closed one has connected, and before its install takes mu. It is nil outside tests:
+	// a test sets it to hold mu over that install.
+	beforeReplacementInstall func(*nats.Conn)
 	// beforeRequestSend, when not nil, runs on a request's goroutine (requestConfirmed,
 	// RequestCore, RequestOnConnection, RequestOnConnectionWithoutWait). It runs after any
 	// default-policy connection wait (ensureConnWithContext) and after the connection watch is
@@ -3095,6 +3099,9 @@ func (c *Client) ensureConnWithContext(ctx context.Context) error {
 		}
 		state, _ := readWithin(ctx, nc.ConnectionStateWithContext)
 		maxPayload := state.MaxPayload
+		if c.beforeReplacementInstall != nil {
+			c.beforeReplacementInstall(nc)
+		}
 
 		c.mu.Lock()
 		// Drain and Close read c.Conn under c.mu after stopping the client, so checking here, under

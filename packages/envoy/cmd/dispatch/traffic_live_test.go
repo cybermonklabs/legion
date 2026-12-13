@@ -2691,6 +2691,7 @@ func (r *trafficRig) localNoSend(t *testing.T) {
 	// Not parallel: both routes share a deliberately small native payload limit.
 	const maxPayload = 8192
 	_, uri := testnats.StartConfig(t, fmt.Sprintf("max_payload: %d", maxPayload), []string{"-js"}, true)
+	listenertest.Provision(t, uri, nil)
 	const prefix = "_INBOX_traffic_local_no_send"
 	recorder := testnats.RecordJSAPI(t, uri, prefix)
 	listener := r.start(t, trafficListener{machine: "traffic-local-no-send", url: uri, prefix: prefix})
