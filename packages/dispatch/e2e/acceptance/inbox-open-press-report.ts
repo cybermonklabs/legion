@@ -69,6 +69,7 @@ import {
 } from "../inbox-open-press-record";
 import {
   COMMENT_KINDS,
+  type ListSize,
   PRESS_KINDS,
   type PressKind,
   type PressSeed,
@@ -134,17 +135,28 @@ export interface GateFailure {
   readonly detail: string;
 }
 
+/** A list the production seed left under its target in one unit. */
+export interface CoverageShortfall {
+  readonly list: string;
+  readonly unit: keyof ListSize;
+  readonly size: number;
+  readonly target: number;
+}
+
 export interface Judgement {
   readonly verdict: Decision;
   readonly exitCode: 0 | 1 | 3;
   readonly failures: readonly GateFailure[];
+  /** The `coverage` gate: every unit of every list of a production seed at least its target. A
+   *  small seed is held to none. */
+  readonly coverage: readonly CoverageShortfall[];
   readonly sequences: readonly SequenceJudgement[];
   readonly presses: readonly PressJudgement[];
 }
 
 export interface RunInput {
   readonly run: Pick<RunShape, "layouts" | "kinds">;
-  readonly seed: Pick<PressSeed, "size" | "members">;
+  readonly seed: Pick<PressSeed, "size" | "members" | "lists">;
   readonly rum: readonly RumActionEvent[];
   readonly presses: readonly PressRecord[];
 }
@@ -442,9 +454,24 @@ export function judgeRun({ presses, rum, run, seed }: RunInput): Judgement {
     }
   }
   const undecided = sequences.some((entry) => entry.gates.p90 === "not decided");
+  const coverage =
+    seed.size === "production"
+      ? Object.entries(seed.lists).flatMap(([list, { size, target }]) =>
+          (Object.keys(target) as (keyof ListSize)[]).flatMap((unit) => {
+            const wanted = target[unit];
+            return wanted !== undefined && size[unit] < wanted
+              ? [{ list, size: size[unit], target: wanted, unit }]
+              : [];
+          })
+        )
+      : [];
   const [verdict, exitCode]: [Decision, Judgement["exitCode"]] =
-    failures.length > 0 ? ["fail", 1] : undecided ? ["not decided", 3] : ["pass", 0];
-  return { exitCode, failures, presses: judged, sequences, verdict };
+    failures.length > 0 || coverage.length > 0
+      ? ["fail", 1]
+      : undecided
+        ? ["not decided", 3]
+        : ["pass", 0];
+  return { coverage, exitCode, failures, presses: judged, sequences, verdict };
 }
 
 // --- the stored run ----------------------------------------------------------------------------
@@ -572,7 +599,7 @@ interface PressUsage {
   readonly sequence: Sequence;
   readonly index: number;
   readonly requests: number;
-  readonly transferBytes: number;
+  readonly encodedBytes: number;
   readonly decodedBytes: number;
   /** The handler time of the requests joined to an access line, `joined` of `requests`. */
   readonly handlerMs: number;
@@ -590,7 +617,7 @@ function usageOf(press: PressRecord, lines: Map<ResourceEntry, AccessLine>): Pre
     layout: press.layout,
     requests: press.resources.length,
     sequence: press.sequence,
-    transferBytes: sum(press.resources.map((resource) => resource.transferSize)),
+    encodedBytes: sum(press.resources.map((resource) => resource.encodedBodySize)),
   };
 }
 
@@ -822,18 +849,19 @@ function attribute(
 
 // --- attribution: one press --------------------------------------------------------------------
 
-/** The read each kind's result is drawn from. A kind with none is drawn from the Inbox row. */
+/** The read each kind's result is drawn from: the owner's whole list, or the thread's own read. A
+ *  kind with none is drawn from the Inbox row. */
 const OWN_READS: Record<PressKind, RegExp | undefined> = {
   agent: /\/api\/v1\/agents\/[^/]+\/messages(\?|$)/,
   "answered-ask": /\/api\/v1\/asks\/[^/?]+(\?|$)/,
   approval: undefined,
   decision: undefined,
-  "document-comment": /\/api\/v1\/artifacts\/[^/]+\/comments(\?|$)/,
-  "issue-comment": /\/api\/v1\/issues\/[^/]+\/comments(\?|$)/,
-  "issue-message": /\/api\/v1\/issues\/[^/]+\/messages(\?|$)/,
+  "document-comment": /\/api\/v1\/(artifacts\/[^/]+\/comments|comments\/[^/?]+)(\?|$)/,
+  "issue-comment": /\/api\/v1\/(issues\/[^/]+\/comments|comments\/[^/?]+)(\?|$)/,
+  "issue-message": /\/api\/v1\/issues\/[^/]+\/messages(\/[^/?]+)?(\?|$)/,
   "open-ask": undefined,
-  "spec-comment": /\/api\/v1\/issues\/[^/]+\/comments(\?|$)/,
-  "unanchored-document-comment": /\/api\/v1\/artifacts\/[^/]+\/comments(\?|$)/,
+  "spec-comment": /\/api\/v1\/(issues\/[^/]+\/comments|comments\/[^/?]+)(\?|$)/,
+  "unanchored-document-comment": /\/api\/v1\/(artifacts\/[^/]+\/comments|comments\/[^/?]+)(\?|$)/,
 };
 
 /** One part of a press, from its input to its draw: `start` from the input to the first read the
@@ -1044,13 +1072,15 @@ function headLines({ head, run, seed }: StoredRun): string[] {
     `- Chromium ${run.chromium}; Element Timing ${run.elementTiming ? "supported" : "not supported"}; viewports ${viewports}.`,
     `- Seed ${seed.size}; each list as grown, against its target (wire: gzip with display trees; decoded; plain: neither):`,
     ...Object.entries(seed.lists).map(
-      ([name, { size, target }]) =>
-        `  - ${name}: ${(Object.keys(size) as (keyof typeof size)[])
+      ([name, { size, target, margin }]) =>
+        `  - ${name}: ${(Object.keys(size) as (keyof ListSize)[])
           .map(
             (unit) =>
               `${unit} ${size[unit]}${target[unit] === undefined ? "" : ` (at least ${target[unit]})`}`
           )
-          .join(", ")}`
+          .join(
+            ", "
+          )}${margin === undefined ? "" : `; its margin holds ${margin.held} bytes of text of the ${margin.cap} a document may hold`}`
     ),
     `- Mode ${run.mode}; samples ${run.samples}; server processes ${run.processes}; Playwright workers ${run.workers}; from ${run.startedAt} to ${run.endedAt}.`,
   ];
@@ -1085,7 +1115,7 @@ function attemptLines(
     lines.push(
       `### ${entry.layout}, ${entry.kind}, ${entry.sequence}`,
       "",
-      "| Press | Input | Outcome | Mark | Time ms | Content at the mark | Requests | Transfer B | Decoded B | Handler ms (joined) |",
+      "| Press | Input | Outcome | Mark | Time ms | Content at the mark | Requests | Encoded B | Decoded B | Handler ms (joined) |",
       "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
     );
     for (const press of presses) {
@@ -1103,7 +1133,7 @@ function attemptLines(
           : (record?.input.kind ?? "—");
       const mark = press.markClass === null ? press.mark : `${press.mark}, ${press.markClass}`;
       lines.push(
-        `| ${press.sequence}-${press.index} | ${input} | ${outcome} | ${mark} | ${shown(press.ms)} | ${press.native ?? "—"} | ${used?.requests ?? "—"} | ${used?.transferBytes ?? "—"} | ${used?.decodedBytes ?? "—"} | ${used === undefined ? "—" : `${used.handlerMs.toFixed(0)} (${used.joined} of ${used.requests})`} |`
+        `| ${press.sequence}-${press.index} | ${input} | ${outcome} | ${mark} | ${shown(press.ms)} | ${press.native ?? "—"} | ${used?.requests ?? "—"} | ${used?.encodedBytes ?? "—"} | ${used?.decodedBytes ?? "—"} | ${used === undefined ? "—" : `${used.handlerMs.toFixed(0)} (${used.joined} of ${used.requests})`} |`
       );
     }
     lines.push("");
@@ -1189,10 +1219,16 @@ function renderReport(
   usage: readonly PressUsage[],
   parts: readonly PressParts[]
 ): string {
-  const failed = judgement.failures.map(
-    (failure) =>
-      `- \`${failure.gate}\` ${failure.layout}/${failure.kind}, ${failure.sequence}: ${failure.detail}`
-  );
+  const failed = [
+    ...judgement.coverage.map(
+      ({ list, unit, size, target }) =>
+        `- \`coverage\` ${list}: ${unit} ${size}, under its target of ${target}`
+    ),
+    ...judgement.failures.map(
+      (failure) =>
+        `- \`${failure.gate}\` ${failure.layout}/${failure.kind}, ${failure.sequence}: ${failure.detail}`
+    ),
+  ];
   const undecided = judgement.sequences.flatMap((entry) =>
     entry.gates.p90 === "not decided"
       ? [`- \`p90\` ${entry.layout}/${entry.kind}, ${entry.sequence}: ${entry.p90Note ?? ""}`]

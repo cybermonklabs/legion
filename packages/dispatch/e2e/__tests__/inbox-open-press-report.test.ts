@@ -11,7 +11,7 @@ import {
   type SeedSize,
   type Sequence,
 } from "../inbox-open-press-record";
-import type { PressKind } from "../inbox-open-press-seed";
+import type { PressKind, PressSeed } from "../inbox-open-press-seed";
 
 const application = "00000000-0000-4000-8000-0000000000a1";
 const build = "/assets/index-Example.js";
@@ -157,9 +157,25 @@ function replace(opens: readonly Open[], ...next: readonly Open[]): Open[] {
   return opens.map((entry) => byKey.get(key(entry)) ?? entry);
 }
 
+/** Every list the seed grew, each as large as its target in each unit the target names. */
+const grownLists = Object.fromEntries(
+  (["issueComments", "documentComments", "messages", "agents", "ask"] as const).map((list) => [
+    list,
+    {
+      size: { decoded: 5_000, items: 40, plain: 900, roots: 12, wire: 1_200 },
+      target: { decoded: 5_000, items: 40, wire: 1_200 },
+    },
+  ])
+) as PressSeed["lists"];
+
 function judge(
   opens: readonly Open[],
-  options: { size?: SeedSize; layouts?: readonly Layout[]; kinds?: readonly PressKind[] } = {}
+  options: {
+    size?: SeedSize;
+    layouts?: readonly Layout[];
+    kinds?: readonly PressKind[];
+    lists?: PressSeed["lists"];
+  } = {}
 ): Judgement {
   const presses = opens.map(({ press }) => press);
   return judgeRun({
@@ -169,7 +185,7 @@ function judge(
       kinds: options.kinds ?? [...new Set(presses.map((press) => press.kind))],
       layouts: options.layouts ?? [...new Set(presses.map((press) => press.layout))],
     },
-    seed: { members, size: options.size ?? "production" },
+    seed: { lists: options.lists ?? grownLists, members, size: options.size ?? "production" },
   });
 }
 
@@ -475,4 +491,38 @@ test("opens of unknown time that could put the 90th percentile either side of th
   ]);
   expect(failed(three)).toEqual([]);
   expect(three.exitCode).toBe(3);
+});
+
+test("a list under its target in one unit fails coverage, whatever its other units reach", () => {
+  const underTheWire: PressSeed["lists"] = {
+    ...grownLists,
+    issueComments: {
+      size: { decoded: 9_000, items: 90, plain: 900, roots: 12, wire: 1_199 },
+      target: { decoded: 5_000, items: 40, wire: 1_200 },
+    },
+  };
+  const judgement = judge(caseOf("desktop", "agent"), { lists: underTheWire });
+
+  expect(judgement.coverage).toEqual([
+    { list: "issueComments", size: 1_199, target: 1_200, unit: "wire" },
+  ]);
+  expect(judgement.verdict).toBe("fail");
+  expect(judgement.exitCode).toBe(1);
+  expect(judge(caseOf("desktop", "agent")).coverage).toEqual([]);
+});
+
+test("a small seed is held to no production target", () => {
+  const judgement = judge(caseOf("desktop", "agent"), {
+    lists: {
+      ...grownLists,
+      messages: {
+        size: { decoded: 1, items: 1, plain: 1, roots: 1, wire: 1 },
+        target: { items: 1_022 },
+      },
+    },
+    size: "small",
+  });
+
+  expect(judgement.coverage).toEqual([]);
+  expect(judgement.exitCode).toBe(3);
 });
