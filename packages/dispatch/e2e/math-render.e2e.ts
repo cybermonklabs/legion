@@ -12,6 +12,7 @@ import {
   publishAgentStreamFrame,
 } from "./api";
 import { documentEditor, indexedBlockAsk, openSpec } from "./editor";
+import { drawer, peekTrigger } from "./inbox-drawer";
 import { askCard } from "./inbox-pane";
 import { frontLiveView } from "./live-views";
 import {
@@ -66,6 +67,7 @@ test("math draws in documents, comments, asks, messages and live turns", async (
   expect(blockQuestion).toMatch(/^Inline \$[^$]+\$ remains between prose\.$/);
   const blockIssue = await createIssue(
     {
+      assignee: "alice",
       project: "CORE",
       spec: fixture("ask").markdown.replace(
         "Which transport should we expose?",
@@ -130,7 +132,13 @@ test("math draws in documents, comments, asks, messages and live turns", async (
     await expect(referenceThread.getByRole("link", { name: /CORE-1/ })).toBeVisible();
     await page.goto("/");
     await expectMath(await askCard(page, ask.id));
-    const blockCardQuestion = (await askCard(page, blockAsk.id)).locator("[data-ask-question]");
+    // A document-backed ask's question is drawn on the drawer's card; the reading pane's decision
+    // footer leaves it out.
+    await page.goto("/agents");
+    await peekTrigger(page).click();
+    const blockCardQuestion = drawer(page).locator(
+      `[data-inbox-row="${blockAsk.id}"] [data-ask-card="${blockAsk.id}"] [data-ask-question]`
+    );
     await expect(blockCardQuestion.locator('[data-math-state="ready"] math')).toHaveCount(1);
     await expect(blockCardQuestion.locator("annotation")).toHaveText("e^{i\\pi} + 1 = 0");
     await expect(blockCardQuestion).not.toContainText("$");
