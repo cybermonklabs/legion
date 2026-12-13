@@ -749,13 +749,12 @@ func (r *renderer) closeMarks(marks []Mark, escapePipes bool) {
 	r.recordMarkRuns(from, r.b.Len())
 }
 
-// runSuffixes holds what a run's openers read of the nodes after them, each built in one backward
-// pass at the first opener that needs it, so that opening a mark again at each of many nodes does
-// not read the rest of the run each time: each code node's fence and padding (codeSuffixes) and each
-// text node's link label balance (linkLabelSuffixes).
+// runSuffixes holds what a run's openers read of the nodes after them: a code span's fence and
+// padding (codeStretch) and a link label's brackets (linkLabels). A run opens marks in node order,
+// so a mark opened again at each of many nodes reads the nodes after it once, not at each opener.
 type runSuffixes struct {
-	code   []codeSuffix
-	labels []labelBalance
+	code   codeStretch
+	labels linkLabels
 }
 
 // openInlineMark writes mark's opener before nodes[index]. A link's label brackets are decided over
@@ -763,13 +762,7 @@ type runSuffixes struct {
 // on (codeSuffix), or over nodes[index] alone.
 func (r *renderer) openInlineMark(mark Mark, nodes []*Node, index int, alone bool, suffixes *runSuffixes) {
 	if mark.Type == "link" {
-		r.labelBrackets = labelBracketsWritten
-		if labelsNode(nodes[index], mark) {
-			if suffixes.labels == nil {
-				suffixes.labels = linkLabelSuffixes(nodes)
-			}
-			r.labelBrackets = suffixes.labels[index].brackets()
-		}
+		r.labelBrackets = suffixes.labels.labelBrackets(nodes, index, mark)
 	}
 	if mark.Type != "inlineCode" {
 		r.writeSyntax(openMark(mark))
@@ -779,10 +772,7 @@ func (r *renderer) openInlineMark(mark Mark, nodes []*Node, index int, alone boo
 	if alone {
 		text = codeSuffix{}.after(nodes[index].Text)
 	} else {
-		if suffixes.code == nil {
-			suffixes.code = codeSuffixes(nodes)
-		}
-		text = suffixes.code[index]
+		text = suffixes.code.at(nodes, index)
 	}
 	r.inlineCodeFence, r.inlineCodePadded = text.fence(), text.padded()
 	r.writeSyntax(r.inlineCodeFence)

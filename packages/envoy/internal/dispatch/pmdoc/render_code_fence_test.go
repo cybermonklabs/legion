@@ -38,7 +38,8 @@ func codeFenceText(rng *rand.Rand) string {
 
 // The renderer's one backward pass sizes every span's fence and padding exactly as 0c5fe896 did
 // by copying the following code text: runs crossing node boundaries, all-backtick nodes, spaces,
-// line feeds, non-code boundaries and marks that do not affect code membership included.
+// line feeds, non-code boundaries and marks that do not affect code membership included. A run
+// opens spans in node order through one codeStretch, and gets the same answer at each.
 func TestCodeSuffixesMatchTheOldInlineCodeFence(t *testing.T) {
 	t.Parallel()
 	nodes := []*Node{
@@ -65,13 +66,16 @@ func TestCodeSuffixesMatchTheOldInlineCodeFence(t *testing.T) {
 			nodes[i] = node
 		}
 		suffixes := codeSuffixes(nodes)
+		var stretch codeStretch
 		for index, node := range nodes {
 			if node.Type != "text" || !HasMark(node, "inlineCode") {
 				continue
 			}
 			wantFence, wantPadded := oldInlineCodeFence(nodes, index)
-			if got := suffixes[index]; got.fence() != wantFence || got.padded() != wantPadded {
-				t.Fatalf("sample %d index %d: got fence %q padded %t, want %q %t for %#v", sample, index, got.fence(), got.padded(), wantFence, wantPadded, nodes)
+			for _, got := range []codeSuffix{suffixes[index], stretch.at(nodes, index)} {
+				if got.fence() != wantFence || got.padded() != wantPadded {
+					t.Fatalf("sample %d index %d: got fence %q padded %t, want %q %t for %#v", sample, index, got.fence(), got.padded(), wantFence, wantPadded, nodes)
+				}
 			}
 			ownFence, ownPadded := oldInlineCodeFence(nodes[index:index+1], 0)
 			if own := (codeSuffix{}).after(node.Text); own.fence() != ownFence || own.padded() != ownPadded {

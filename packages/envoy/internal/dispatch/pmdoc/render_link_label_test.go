@@ -64,11 +64,12 @@ func oldLinkLabel(nodes []*Node, index int, link Mark) string {
 	return label.String()
 }
 
-// Each link opener decides its label's brackets from one backward pass exactly as 49c6a355 did by
-// joining the label's text at every opener: labels that cross nodes and marks, code spans inside
-// them, `[` the paragraph rule escapes, NUL, other links and other marks outermost, and a link
-// opened at a node whose outermost mark is not that link.
-func TestLinkLabelSuffixesMatchTheOldLinkLabel(t *testing.T) {
+// Each link opener decides its label's brackets exactly as 49c6a355 did by joining the label's text
+// at every opener: labels that cross nodes and marks, code spans inside them, `[` the paragraph
+// rule escapes, NUL, other links and other marks outermost, a link opened at a node whose outermost
+// mark is not that link, and openers taken in node order with the two links interleaved, as a run
+// takes them, so the balances one opener computed are read again by a later opener of the label.
+func TestLinkLabelsMatchTheOldLinkLabel(t *testing.T) {
 	t.Parallel()
 	links := []Mark{
 		{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://a.test")}}},
@@ -102,18 +103,16 @@ func TestLinkLabelSuffixesMatchTheOldLinkLabel(t *testing.T) {
 		}
 		doc := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: nodes}}}
 		sortNodeMarks(doc)
-		suffixes := linkLabelSuffixes(nodes)
-		for index, node := range nodes {
-			for _, link := range links {
-				want := oldLinkLabelBrackets(oldLinkLabel(nodes, index, link))
-				got := labelBracketsWritten
-				if labelsNode(node, link) {
-					got = suffixes[index].brackets()
+		for _, opened := range [][]Mark{links[:1], links[1:], links} {
+			var labels linkLabels
+			for index := range nodes {
+				for _, link := range opened {
+					want := oldLinkLabelBrackets(oldLinkLabel(nodes, index, link))
+					if got := labels.labelBrackets(nodes, index, link); got != want {
+						t.Fatalf("sample %d index %d link %v: got %d, want %d for %#v", sample, index, link, got, want, nodes)
+					}
+					compared++
 				}
-				if got != want {
-					t.Fatalf("sample %d index %d link %v: got %d, want %d for %#v", sample, index, link, got, want, nodes)
-				}
-				compared++
 			}
 		}
 	}

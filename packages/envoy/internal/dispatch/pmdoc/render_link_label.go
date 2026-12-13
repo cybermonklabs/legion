@@ -1,10 +1,10 @@
 package pmdoc
 
+import "slices"
+
 // labelBalance is what a label's brackets decide on (labelBrackets) of a stretch of its text: under
-// each rule, the bracket depth the stretch ends at and the least depth it reaches. A label is the
-// text of every node from its opener that keeps the same link, so a link opened again at each of
-// many nodes would read the rest of the label at each; joining the nodes' balances (then) reads
-// each node once.
+// each rule, the bracket depth the stretch ends at and the least depth it reaches, so the balance of
+// a label from any node on is that node's joined with the next node's (then).
 type labelBalance struct {
 	depth, least [2]int
 }
@@ -72,38 +72,46 @@ func textLabelBalance(text string) labelBalance {
 	return balance
 }
 
-// linkLabelSuffixes is, for each text node of nodes, the balance of the label a link opened at it
-// holds: that node and every text node after it whose outermost visible mark is the same as its
-// own, less their code spans, which bind tighter than the label's brackets and whose text is never
-// escaped anyway.
-func linkLabelSuffixes(nodes []*Node) []labelBalance {
-	suffixes := make([]labelBalance, len(nodes))
-	var after *Mark
-	for index := len(nodes) - 1; index >= 0; index-- {
-		node := nodes[index]
-		var outermost *Mark
-		if node.Type == "text" {
-			if marks := visibleMarks(node.Marks); len(marks) > 0 {
-				outermost = &marks[0]
+// linkLabels holds the balances of the last label a run opened a link on (labelBrackets): for
+// each node from the label's first, the balance of the label from that node on.
+type linkLabels struct {
+	from     int
+	link     Mark
+	balances []labelBalance
+}
+
+// labelBrackets is the brackets of the label link opens before nodes[index]: that node and every
+// text node after it whose outermost visible mark is link, less their code spans, which bind
+// tighter than the label's brackets and whose text is never escaped anyway. A link that does not
+// label nodes[index] opens an empty label, which balances as written. A run opens marks in node
+// order, so a link opened again at a later node of the same label reads the balances the label's
+// first opener computed, and each label is read once.
+func (l *linkLabels) labelBrackets(nodes []*Node, index int, link Mark) labelBrackets {
+	if index < l.from || index >= l.from+len(l.balances) || !sameMark(l.link, link) {
+		end := index
+		for end < len(nodes) && labelsNode(nodes[end], link) {
+			end++
+		}
+		if end == index {
+			return labelBracketsWritten
+		}
+		l.from, l.link = index, link
+		l.balances = slices.Grow(l.balances[:0], end-index)[:end-index]
+		for at := end - 1; at >= index; at-- {
+			balance := labelBalance{}
+			if !HasMark(nodes[at], "inlineCode") {
+				balance = textLabelBalance(nodes[at].Text)
 			}
+			if at+1 < end {
+				balance = balance.then(l.balances[at+1-index])
+			}
+			l.balances[at-index] = balance
 		}
-		if outermost == nil {
-			after = nil
-			continue
-		}
-		if !HasMark(node, "inlineCode") {
-			suffixes[index] = textLabelBalance(node.Text)
-		}
-		if after != nil && sameMark(*after, *outermost) {
-			suffixes[index] = suffixes[index].then(suffixes[index+1])
-		}
-		after = outermost
 	}
-	return suffixes
+	return l.balances[index-l.from].brackets()
 }
 
 // labelsNode reports whether link, opened before node, labels node: its outermost visible mark.
-// A link that does not opens an empty label, which balances as written.
 func labelsNode(node *Node, link Mark) bool {
 	if node.Type != "text" {
 		return false

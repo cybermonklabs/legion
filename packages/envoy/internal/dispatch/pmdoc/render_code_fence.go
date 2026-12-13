@@ -26,6 +26,30 @@ func codeSuffixes(nodes []*Node) []codeSuffix {
 	return suffixes[:len(nodes)]
 }
 
+// codeStretch holds the codeSuffixes of the last stretch of adjacent code nodes a run opened a
+// code span in, from the stretch's first node, so a span opened again at each of its nodes reads
+// the stretch once.
+type codeStretch struct {
+	from     int
+	suffixes []codeSuffix
+}
+
+// at is the codeSuffix of nodes[index]: its text and every adjacent code node's after it. A node
+// that holds no code text has none, as an empty text has.
+func (c *codeStretch) at(nodes []*Node, index int) codeSuffix {
+	if index < c.from || index >= c.from+len(c.suffixes) {
+		end := index
+		for end < len(nodes) && nodes[end].Type == "text" && HasMark(nodes[end], "inlineCode") {
+			end++
+		}
+		if end == index {
+			return codeSuffix{}
+		}
+		c.from, c.suffixes = index, codeSuffixes(nodes[index:end])
+	}
+	return c.suffixes[index-c.from]
+}
+
 func (s codeSuffix) after(text string) codeSuffix {
 	if text == "" {
 		return s
