@@ -168,19 +168,10 @@ test.beforeEach(async () => {
   expect((await fetch(new URL("/_proxy/reset", baseUrl), { method: "POST" })).status).toBe(204);
 });
 
-// SLOW(>=2s): both servers' commits read, and a page of each build loaded and its entry read.
-test("task drawing/pinned build: Dispatch B is f6e969538d9747d457ad3cf40e39593b7e7e07c6, its page and its server", async ({
-  browser,
-}) => {
-  await expectPinnedB();
-  for (const build of ["a", "b"] as const) {
-    const context = await buildContext(browser, build);
-    try {
-      await pageAt(context, build, "/");
-    } finally {
-      await context.close();
-    }
-  }
+// Every row compares the head with pinned main, so B's `COMMIT` and the commit its `/healthz`
+// names are read once before any of them; the line keeps what was read in the run's log.
+test.beforeAll(async () => {
+  console.log(`pinned B: ${JSON.stringify(await expectPinnedB())}`);
 });
 
 // SLOW(>=2s): fourteen documents seeded with the generator's trees, each opened live on both

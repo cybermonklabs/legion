@@ -97,13 +97,24 @@ export async function expectPageBuild(page: Page, build: DispatchProcess): Promi
   expect(served.filter((request) => request.upstream !== build)).toEqual([]);
 }
 
-/** Asserts the run's B is the pinned build: its `COMMIT` and the commit its `/healthz` names. */
-export async function expectPinnedB(): Promise<void> {
+/** What `expectPinnedB` read of the run's two builds. */
+export interface PinnedB {
+  readonly commit: string | undefined;
+  readonly healthz: string | null;
+  readonly entryA: string;
+  readonly entryB: string;
+}
+
+/** Asserts the run's B is the pinned build: its `COMMIT` and the commit its `/healthz` names.
+ *  Answers what it read, with the entry chunk each build's page loads. */
+export async function expectPinnedB(): Promise<PinnedB> {
+  const healthz = (await servingBuild("b")).commit;
+  const entryA = entryChunkOf(webDistOf("a"));
+  const entryB = entryChunkOf(webDistOf("b"));
   expect(commitOfB, "B's COMMIT").toBe(PINNED_COMMIT);
-  expect((await servingBuild("b")).commit, "B's /healthz commit").toBe(PINNED_COMMIT);
-  expect(entryChunkOf(webDistOf("b")), "B's page is not A's").not.toBe(
-    entryChunkOf(webDistOf("a"))
-  );
+  expect(healthz, "B's /healthz commit").toBe(PINNED_COMMIT);
+  expect(entryB, "B's page is not A's").not.toBe(entryA);
+  return { commit: commitOfB, entryA, entryB, healthz };
 }
 
 /** What a reference route took out of one answer: its path, the field and the atom's path. */
