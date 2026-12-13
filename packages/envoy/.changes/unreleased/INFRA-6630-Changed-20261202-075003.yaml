@@ -25,8 +25,13 @@ body: |-
     When a listener forwards a kept copy of Dispatch's delivery to the role's session, or finds
     that session took it already, it stores a notice on `notifications.envoy.kept.forwarded.<role>`,
     and Dispatch's outbox settles each attempt the copy carried as sent to that session (store
-    migration `20261202061008_kept_delivery_forwards`). The listener's expiry notice of a kept copy
-    names its cause in the optional `cause` field, `expired`, `delivery_mode` (with the mode in
+    migration `20261202061008_kept_delivery_forwards`). A confirmed forward takes precedence over
+    an expiry of the same copy, including when the expiry settled the attempt in an earlier batch.
+    Internal expiry-copy markers on comment and message attempts preserve that correlation
+    without removing Retry from an expired attempt (store migration
+    `20261213033931_kept_expiry_envelope`); another failure, another copy and an answered attempt
+    stay unchanged. The listener's expiry notice of a kept copy names its cause in the optional
+    `cause` field, `expired`, `delivery_mode` (with the mode in
     `mode`) or `key_conflict`, and Dispatch keeps it on its record of the copy's end (store
     migration `20261202123931_kept_delivery_expiry_causes`) and words the attempt's failure by it;
     a notice with no cause, from an earlier listener, reads as the end of the hour. An attempt whose

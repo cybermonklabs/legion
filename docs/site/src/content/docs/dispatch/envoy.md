@@ -502,9 +502,13 @@ role, and the attempt reads `queued` while the listener keeps the copy.
 
 When a listener forwards a kept copy to the session that holds the role, or finds that the
 session had it already, it stores a forward notice on `notifications.envoy.kept.forwarded.<role>`,
-and Dispatch records each attempt the copy carried that is still queued as `sent` to that session.
-When the listener's expiry notice of a kept copy reaches Dispatch, Dispatch records each attempt
-the copy carried that no session answered as `failed`, with no envelope, so a person can retry it.
+and Dispatch records each queued or expiry-failed attempt the copy carried as `sent` to that session.
+This confirmation takes precedence over an expiry of the same copy, even when Dispatch recorded
+the expiry in an earlier batch.
+It corrects only that copy's expiry failure, not another failure, another copy or an answered attempt.
+When the listener's expiry notice of a kept copy reaches Dispatch without a confirmed forward,
+Dispatch records each unanswered attempt the copy carried as `failed`, with no public envelope,
+so a person can retry it.
 The notice names its cause (`cause`): `expired`, the end of the copy's hour; `delivery_mode`, with
 the mode (`mode`), where the session that holds the role now does not advertise the copy's
 delivery mode; or `key_conflict`, where the hub already stores a message for another role under

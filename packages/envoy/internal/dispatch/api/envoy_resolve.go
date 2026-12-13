@@ -882,15 +882,13 @@ func settleDeliveryAttempt[T any](
 	return attempt, nil
 }
 
-// keptDeliveryEnd is what an attempt of a post records once keptDeliveryEnded has read whether the
-// copy the listener kept for its role ended or reached the role's session: its state, its error
-// and its envelope, and session, the session the copy reached, empty where the attempt names the
-// one its send reported.
+// A private expiry envelope lets a later confirmation recover the same copy without hiding Retry.
 type keptDeliveryEnd struct {
-	state      string
-	failure    *string
-	envelopeID *string
-	session    string
+	state            string
+	failure          *string
+	envelopeID       *string
+	expiryEnvelopeID *string
+	session          string
 }
 
 // keptDeliveryEnded is what an attempt of post records, given the state, error and envelope its
@@ -907,7 +905,8 @@ type keptDeliveryEnd struct {
 //     kept_delivery_expiries): failed, with the failure that says why (model.KeptDeliveryFailure:
 //     whether the copy's forward may have reached the role's holder, and the cause the outbox
 //     recorded, with delivery, the attempt's own delivery mode, where a delivery mode drop
-//     recorded none), and no envelope.
+//     recorded none), and no public envelope, so Retry remains available. Its private expiry
+//     envelope preserves the exact copy if the outbox later reads a confirmed forward.
 //
 // It reads, in tx, under the post's owner lock, which is what orders it against the outbox's record
 // of either notice, and answers any other attempt as reported without a read: one that is not
@@ -941,5 +940,5 @@ func keptDeliveryEnded(
 		mode = delivery
 	}
 	failed := model.KeptDeliveryFailure(role, end.ForwardUnconfirmed, end.Cause, mode)
-	return keptDeliveryEnd{state: model.DeliveryStateFailed, failure: &failed}, nil
+	return keptDeliveryEnd{state: model.DeliveryStateFailed, failure: &failed, expiryEnvelopeID: envelopeID}, nil
 }

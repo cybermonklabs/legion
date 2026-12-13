@@ -52,8 +52,8 @@ func (o *Outbox) readKeptForwards(ctx context.Context, hold fence) (full, failed
 // of Dispatch's delivery of a post that the listener's publish route kept for a role's next holder
 // (bus.KeptCopyDispatchDelivery) and that a walk forwarded to the session holding the role, or
 // found that session had taken already (tellDispatchForwarded in cmd/listener/role_keep.go): it is
-// recorded in kept_delivery_forwards and settles every attempt of that post the copy carried that
-// is still queued for the role, sent to that session (settleKeptForward).
+// recorded in kept_delivery_forwards and settles each unanswered, unpinned attempt of that copy
+// that is queued or failed by its expiry, sent to that session (settleKeptForward).
 //
 // A notice is passed over with one Error line, and only the cursor moves, when it names no such
 // copy: its body does not decode; its dedupe key and its source event id do not name a delivery's
@@ -124,10 +124,11 @@ func recordKeptForward(ctx context.Context, deps Deps, instance uuid.UUID, store
 // that appends a receipt takes (settleKeptDelivery).
 //
 // An attempt the copy carried records the copy's envelope, notice.EventID, which publishForRole
-// recorded on it, so every attempt still queued under that envelope with no session pinned and no
-// reply is settled: sent, naming the session, with its envelope kept, since the session took that
-// copy. An attempt a holder answered, one already failed - its copy's end read before this notice -
-// and one under another envelope are left as they are, so a repeated notice settles nothing twice.
+// recorded on it. Expiry clears that public envelope to keep Retry available, while preserving
+// the copy privately. So this settles every unanswered, unpinned attempt of that copy that is
+// queued, or failed only by that copy's expiry: sent, naming the session, with its envelope.
+// Other failures and attempts under another envelope remain unchanged, even with identical
+// error text. Successful recovery clears the marker, so a repeated notice settles nothing twice.
 // Each settled attempt gets the comment.delivery or message.delivery receipt the API writes for a
 // sent attempt, appended in tx and published by the caller once it has committed, by the outbox's
 // own system actor (graphWriter), as settleKeptDelivery's receipts are, and the node of the session
@@ -137,12 +138,9 @@ func recordKeptForward(ctx context.Context, deps Deps, instance uuid.UUID, store
 // Every receipt and its node are one statement batch (store.RunWrite), in the order the attempts
 // were settled.
 //
-// The forward is recorded whether or not an attempt is queued under the envelope yet
-// (store.RecordKeptDeliveryForward): the API records an attempt queued when its send reports, in a
-// transaction that takes the same owner lock, and a notice read before that finds the attempt
-// still pending and settles nothing. The API's transaction then reads the record and settles the
-// attempt sent to the session instead of queued (keptDeliveryEnded), so the attempt ends settled in
-// either order.
+// The forward is recorded even before an attempt is queued under its envelope: the API's
+// settlement takes the same owner lock and reads that record before any expiry record.
+// A later expiry cannot undo a sent attempt because expiry matches only queued attempts.
 func settleKeptForward(ctx context.Context, deps Deps, tx pgx.Tx, post listenerwire.DispatchPost, notice bus.KeptCopyForwarded) ([]model.Event, bool, error) {
 	attempts, held, err := keptDeliveryAttemptsOf(ctx, tx, post, "role:"+notice.Role)
 	if err != nil || !held {

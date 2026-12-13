@@ -2,13 +2,21 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -199,12 +207,37 @@ func TestAKeptDeliverysAttemptSettledAfterTheNoticeOfItsCopyWasReadEndsFailed(t 
 					t.Fatalf("settle the attempt: %v", err)
 				}
 				state, failure, kept, receipts := attempt.read()
+				provenance := keptAttemptExpiryEnvelope(t, database, attempt.post)
+				if tc.want != "" {
+					if provenance == nil || *provenance != envelope {
+						t.Fatalf("the expiry failure's private copy is %v, want %q for a later confirmed forward", provenance, envelope)
+					}
+				} else if provenance != nil {
+					t.Fatalf("an attempt not failed by expiry records private expiry copy %q", *provenance)
+				}
 				if tc.want != "" {
 					want := tc.want
 					if settledAs != model.DeliveryStateFailed || state != model.DeliveryStateFailed || failure == nil || *failure != want ||
 						kept != nil || receipts != keptReceipts(kind, model.DeliveryStateFailed, want) {
 						t.Fatalf("the attempt settled %q, is %q with error %v and envelope %v, receipts %q; want it failed with %q, no envelope and a receipt that says so",
 							settledAs, state, failure, kept, receipts, want)
+					}
+					if tc.end.Cause != "expired" || tc.end.ForwardUnconfirmed {
+						return
+					}
+					forwardExpiredKeptAttempt(t, deps, attempt, role, envelope)
+					state, failure, kept, receipts = attempt.read()
+					wantReceipts := keptReceipts(kind, model.DeliveryStateFailed, want) + " | " + keptReceipts(kind, model.DeliveryStateSent, "")
+					if kind == listenerwire.DispatchPostComment {
+						wantReceipts += "ses_later_confirmed_holder"
+					}
+					if state != model.DeliveryStateSent || failure != nil || kept == nil || *kept != envelope ||
+						keptAttemptSession(t, database, attempt.post) != "ses_later_confirmed_holder" || receipts != wantReceipts {
+						t.Fatalf("after confirmation the attempt is %q with error %v and envelope %v, receipts %q; want sent to the confirmed holder under %q, receipts %q",
+							state, failure, kept, receipts, envelope, wantReceipts)
+					}
+					if provenance := keptAttemptExpiryEnvelope(t, database, attempt.post); provenance != nil {
+						t.Fatalf("the recovered attempt retains private expiry copy %q", *provenance)
 					}
 					return
 				}
@@ -230,6 +263,70 @@ func keptAttemptSession(t *testing.T, database *store.Store, post listenerwire.D
 		t.Fatalf("read %s %s's attempt's session: %v", post.Kind, post.ID, err)
 	}
 	return session
+}
+
+func keptAttemptExpiryEnvelope(t *testing.T, database *store.Store, post listenerwire.DispatchPost) *string {
+	t.Helper()
+	query := `select kept_expiry_envelope_id from comment_deliveries where comment_id = $1 and attempt = 1`
+	if post.Kind == listenerwire.DispatchPostMessage {
+		query = `select kept_expiry_envelope_id from message_deliveries where message_id = $1 and attempt = 1`
+	}
+	var envelope *string
+	if err := database.Pool.QueryRow(context.Background(), query, post.ID).Scan(&envelope); err != nil {
+		t.Fatalf("read %s %s's private expiry copy: %v", post.Kind, post.ID, err)
+	}
+	return envelope
+}
+
+func forwardExpiredKeptAttempt(t *testing.T, deps Deps, attempt keptAttempt, role, envelope string) {
+	t.Helper()
+	_, url := testnats.Start(t)
+	client, err := bus.ConnectOwningStream([]string{url})
+	if err != nil {
+		t.Fatalf("connect the copy's stream: %v", err)
+	}
+	testcleanup.Add(t, client.Close)
+	item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "For the role."},
+		contracts.RoleTopicPrefix+role, bus.PublishDedupePrefix+attempt.post.ID)
+	item.EventID, item.SourceEventID = envelope, bus.DispatchPostEventID(attempt.post)
+	data, err := json.Marshal(item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ack, err := client.JS().Publish(bus.KeptRoleSubject(role), data, natsgo.MsgId(bus.KeptMsgID(item.DedupeKey, role)))
+	if err != nil {
+		t.Fatalf("store the copy that later reached the holder: %v", err)
+	}
+	stored, err := client.NextStoredMessage(t.Context(), bus.KeptRoleSubject(role), ack.Sequence)
+	if err != nil {
+		t.Fatalf("read the stored copy: %v", err)
+	}
+	if err := client.PublishKeptCopyForwarded(t.Context(), bus.KeptCopyForwarded{
+		NoticedCopy: bus.NoticedCopy{
+			EventID: envelope, SourceEventID: item.SourceEventID, Role: role, DedupeKey: item.DedupeKey,
+			Sequence: stored.Sequence, KeptAt: stored.Time.UnixMilli(),
+		},
+		Session: "ses_later_confirmed_holder", ForwardedAt: time.Now().UnixMilli(),
+	}); err != nil {
+		t.Fatalf("store the confirmed forward notice: %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		outbox.New(outbox.Deps{
+			Store: deps.Store, Publisher: client, Broker: deps.Events,
+			Listen: deps.Store.Pool.Listener, KeptLanes: client,
+		}).Run(ctx)
+	}()
+	defer func() {
+		cancel()
+		testwait.Receive(t, "the confirming outbox to stop", stopped)
+	}()
+	testwait.Eventually(t, "the API's expiry failure to recover through the outbox", func() bool {
+		state, _, _, _ := attempt.read()
+		return state == model.DeliveryStateSent
+	})
 }
 
 // The outbox settles the attempts of a kept delivery's copy that are queued when the listener's
@@ -295,6 +392,9 @@ func TestAKeptDeliverysAttemptSettledAfterItsForwardNoticeWasReadEndsSent(t *tes
 					t.Fatalf("settle the attempt: %v", err)
 				}
 				state, failure, kept, receipts := attempt.read()
+				if provenance := keptAttemptExpiryEnvelope(t, database, attempt.post); provenance != nil {
+					t.Fatalf("an attempt not failed by expiry records private expiry copy %q", *provenance)
+				}
 				session := keptAttemptSession(t, database, attempt.post)
 				if !tc.sent {
 					if settledAs != model.DeliveryStateQueued || state != model.DeliveryStateQueued || session != "" || failure != nil ||

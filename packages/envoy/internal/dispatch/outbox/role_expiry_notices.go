@@ -365,9 +365,7 @@ type keptDeliveryAttempts struct {
 	// that is queued under envelopeID with no session pinned and no reply, and answers each one it
 	// settled.
 	fail func(ctx context.Context, tx pgx.Tx, envelopeID, failure string) ([]settledAttempt, error)
-	// deliver settles sent to session, keeping its envelope, every attempt of the post to the role
-	// that is queued under envelopeID with no session pinned and no reply, and answers each one it
-	// settled.
+	// Only expiry's private copy marker makes a failed attempt recoverable by confirmation.
 	deliver func(ctx context.Context, tx pgx.Tx, envelopeID, session string) ([]settledAttempt, error)
 	// queuedMode is the delivery mode of an attempt of the post to the role that is queued under
 	// envelopeID with no session pinned and no reply, the newest, or "" where none is.
@@ -416,7 +414,8 @@ func keptCommentAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 		receiptType: "comment.delivery",
 		fail: func(ctx context.Context, tx pgx.Tx, envelopeID, failure string) ([]settledAttempt, error) {
 			rows, err := tx.Query(ctx, `
-				update comment_deliveries set state = 'failed', error = $4, envelope_id = null
+				update comment_deliveries
+				set state = 'failed', error = $4, kept_expiry_envelope_id = envelope_id, envelope_id = null
 				where comment_id = $1 and target = $2 and envelope_id = $3 and state = 'queued' and session_id is null and reply_id is null
 				returning attempt, delivery, duplicate
 			`, post.ID, target, envelopeID, failure)
@@ -433,8 +432,11 @@ func keptCommentAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 		},
 		deliver: func(ctx context.Context, tx pgx.Tx, envelopeID, session string) ([]settledAttempt, error) {
 			rows, err := tx.Query(ctx, `
-				update comment_deliveries set state = 'sent', session_id = $4
-				where comment_id = $1 and target = $2 and envelope_id = $3 and state = 'queued' and session_id is null and reply_id is null
+				update comment_deliveries
+				set state = 'sent', session_id = $4, envelope_id = $3, error = null, kept_expiry_envelope_id = null
+				where comment_id = $1 and target = $2 and session_id is null and reply_id is null
+				  and ((state = 'queued' and envelope_id = $3)
+				    or (state = 'failed' and envelope_id is null and kept_expiry_envelope_id = $3))
 				returning attempt, created_at, delivery, duplicate
 			`, post.ID, target, envelopeID, session)
 			if err != nil {
@@ -488,7 +490,8 @@ func keptMessageAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 		receiptType: "message.delivery",
 		fail: func(ctx context.Context, tx pgx.Tx, envelopeID, failure string) ([]settledAttempt, error) {
 			rows, err := tx.Query(ctx, `
-				update message_deliveries set state = 'failed', error = $3, envelope_id = null
+				update message_deliveries
+				set state = 'failed', error = $3, kept_expiry_envelope_id = envelope_id, envelope_id = null
 				where message_id = $1 and envelope_id = $2 and state = 'queued' and session_id = '' and reply_id is null
 				returning attempt, delivery, duplicate
 			`, post.ID, envelopeID, failure)
@@ -505,8 +508,11 @@ func keptMessageAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 		},
 		deliver: func(ctx context.Context, tx pgx.Tx, envelopeID, session string) ([]settledAttempt, error) {
 			rows, err := tx.Query(ctx, `
-				update message_deliveries set state = 'sent', session_id = $3
-				where message_id = $1 and envelope_id = $2 and state = 'queued' and session_id = '' and reply_id is null
+				update message_deliveries
+				set state = 'sent', session_id = $3, envelope_id = $2, error = null, kept_expiry_envelope_id = null
+				where message_id = $1 and session_id = '' and reply_id is null
+				  and ((state = 'queued' and envelope_id = $2)
+				    or (state = 'failed' and envelope_id is null and kept_expiry_envelope_id = $2))
 				returning attempt, created_at, delivery, duplicate
 			`, post.ID, envelopeID, session)
 			if err != nil {
@@ -555,7 +561,9 @@ func keptMessageAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 // copy's forward may have reached the role's holder, and the notice's cause), and with its
 // envelope cleared, since a failed attempt that carries an envelope reads as one its session
 // answered with an error, which the dashboard offers no Retry for (rowAnsweredWithError in
-// packages/dispatch/web/src/features/conversation/delivery.ts). An attempt a holder answered
+// packages/dispatch/web/src/features/conversation/delivery.ts). The private
+// kept_expiry_envelope_id preserves the exact copy for a later confirmed forward, without
+// treating arbitrary failures with the same error text as recoverable. An attempt a holder answered
 // (sent, or queued with a session pinned), one already failed, and one under another envelope are
 // left as they are, so a repeated notice settles nothing twice. Each settled attempt gets the
 // comment.delivery or message.delivery receipt the API writes for a failed attempt, appended in tx

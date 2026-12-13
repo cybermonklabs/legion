@@ -315,6 +315,94 @@ func seedEveryShadowedTable(t *testing.T, w world) {
 	}, message.CreatedAt.Add(time.Second))
 }
 
+func TestARecoveredKeptAttemptAtItsExpiryCutStillOffersRetry(t *testing.T) {
+	w := newWorld(t)
+	made := when(t, "2026-11-10T00:00:00Z")
+	w.project("ASOF", "carol", made)
+	issue := newIssue("ASOF-1", "ASOF", 1, "A confirmed kept delivery", made)
+	w.insertIssue(issue)
+	w.issueEvent("issue.created", issue, made)
+	const (
+		commentID = "00000000-0000-4000-8000-0000000000e1"
+		messageID = "00000000-0000-4000-8000-0000000000e2"
+		target    = "role:kept-historical-role"
+		holder    = "ses_confirmed_holder"
+		envelope  = "confirmed-kept-envelope"
+		failure   = "The listener's kept copy expired."
+	)
+	w.exec(`insert into comments (id, issue_key, author, body, created_at)
+		values ($1, 'ASOF-1', $2, 'For the role.', $3)`, commentID, w.encode(alice), made)
+	w.exec(`insert into messages (id, issue_key, author, body, target, created_at)
+		values ($1, 'ASOF-1', $2, 'For the role.', $3, $4)`, messageID, w.encode(alice), target, made)
+	for _, kind := range []string{"comment", "message"} {
+		for _, pinned := range []bool{false, true} {
+			attempt, state, session, recordedError := 1, "sent", holder, ""
+			if pinned {
+				attempt, state, recordedError = 2, "failed", failure
+			}
+			if kind == "comment" {
+				w.exec(`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, envelope_id, state, error, created_at)
+					values ($1, $2, $3, 'steer', $4, $5, $6, nullif($7, ''), $8)`,
+					commentID, target, attempt, session, envelope, state, recordedError, made)
+				payload := model.CommentDeliveryEventPayload{
+					CommentID: commentID, Target: target, Attempt: attempt, Delivery: "steer", State: "failed", Error: failure,
+				}
+				if pinned {
+					payload.SessionID = new(holder)
+				}
+				w.event(issueOwned(issue.Key), "comment.delivery", alice, payload, made.Add(time.Hour))
+				if !pinned {
+					payload.State, payload.Error, payload.SessionID = "sent", "", new(holder)
+					w.event(issueOwned(issue.Key), "comment.delivery", alice, payload, made.Add(2*time.Hour))
+				}
+			} else {
+				w.exec(`insert into message_deliveries (message_id, attempt, delivery, session_id, envelope_id, state, error, created_at)
+					values ($1, $2, 'steer', $3, $4, $5, nullif($6, ''), $7)`,
+					messageID, attempt, session, envelope, state, recordedError, made)
+				payload := model.MessageDeliveryEventPayload{
+					MessageID: messageID, Target: target, Attempt: attempt, Delivery: "steer", State: "failed", Error: failure,
+				}
+				if pinned {
+					payload.SessionID = holder
+				}
+				w.event(issueOwned(issue.Key), "message.delivery", alice, payload, made.Add(time.Hour))
+				if !pinned {
+					payload.State, payload.Error, payload.SessionID = "sent", "", holder
+					w.event(issueOwned(issue.Key), "message.delivery", alice, payload, made.Add(2*time.Hour))
+				}
+			}
+			for _, cut := range []string{"2026-11-10T01:30:00Z", "2026-11-10T02:30:00Z"} {
+				query, id := `select state, error, envelope_id, coalesce(session_id, ''), kept_expiry_envelope_id
+					from comment_deliveries where comment_id = $1 and attempt = $2`, commentID
+				if kind == "message" {
+					query, id = `select state, error, envelope_id, session_id, kept_expiry_envelope_id
+						from message_deliveries where message_id = $1 and attempt = $2`, messageID
+				}
+				var gotState, gotSession string
+				var gotError, gotEnvelope, privateCopy *string
+				if err := w.database.Pool.QueryRow(atCut(t, cut), query, id, attempt).
+					Scan(&gotState, &gotError, &gotEnvelope, &gotSession, &privateCopy); err != nil {
+					t.Fatalf("read %s attempt %d at %s: %v", kind, attempt, cut, err)
+				}
+				expired := !pinned && cut == "2026-11-10T01:30:00Z"
+				wantState, wantSession := "failed", holder
+				if !pinned && !expired {
+					wantState = "sent"
+				}
+				if expired {
+					wantSession = ""
+				}
+				if gotState != wantState || gotSession != wantSession || privateCopy != nil ||
+					(gotEnvelope == nil) != expired || (gotEnvelope != nil && *gotEnvelope != envelope) ||
+					(gotError == nil) != (wantState == "sent") || (gotError != nil && *gotError != failure) {
+					t.Errorf("%s attempt %d at %s: state %q, session %q, error %v, envelope %v, private copy %v; want state %q, session %q, Retry %t",
+						kind, attempt, cut, gotState, gotSession, gotError, gotEnvelope, privateCopy, wantState, wantSession, expired)
+				}
+			}
+		}
+	}
+}
+
 // A comment and an issue message each read at a cut with the body they held then, by the one
 // clock decision 2 names, the events': the body a later edit or delete replaced is the
 // post_body_history row that write kept, for a write after INFRA-1523's history began; for an
