@@ -220,7 +220,9 @@ begin
         where lower(p.repo) = lower(rec->>tg_argv[1]) and p.number = (rec->>tg_argv[2])::int)
     end;
     if projects is not null then
-      if tree is not null then
+      -- A row of no tree (the controller's claim, its tree '', and what opens or binds it) is of no
+      -- project's tree: the exclusive operation's own project barrier covers it.
+      if tree is not null and tree <> '' then
         project := legion_tree_project(tree);
         if not (project = any(projects)) then
           raise exception using errcode = 'LGT04', detail = project, message = format(
