@@ -206,12 +206,12 @@ func sameTree(native, compact ast.Node, table *compactRuns, nativeSource, compac
 	case *ast.Link:
 		got := compact.(*ast.Link)
 		if string(want.Destination) != string(got.Destination) || string(want.Title) != string(got.Title) {
-			return "link destination or title differs"
+			return fmt.Sprintf("link destination/title native %q/%q, compact %q/%q", want.Destination, want.Title, got.Destination, got.Title)
 		}
 	case *ast.Image:
 		got := compact.(*ast.Image)
 		if string(want.Destination) != string(got.Destination) || string(want.Title) != string(got.Title) {
-			return "image destination or title differs"
+			return fmt.Sprintf("image destination/title native %q/%q, compact %q/%q", want.Destination, want.Title, got.Destination, got.Title)
 		}
 	case *ast.AutoLink:
 		got := compact.(*ast.AutoLink)
@@ -337,7 +337,7 @@ func TestCompactRunsReadTheRecordedWritingsAsTheFullWriting(t *testing.T) {
 				for _, rules := range []delimiterRules{editorRules, storedRules, flankingRules} {
 					if difference := sameTree(nativeParse(t, rules, writing.written), compactParse(t, rules, compact, table), table, writing.written, compact); difference != "" {
 						counts["tree_differences"]++
-						t.Errorf("%s rules %d: %s", sample.name, rules, difference)
+						t.Errorf("%s rules %d: %s; writing %.700q; compact %.700q; runs %v", sample.name, rules, difference, writing.written, compact, table.runs)
 					}
 				}
 			}
