@@ -107,9 +107,9 @@ func (r *outbox) removeTaskCopy(ctx context.Context, row record.OutboxRow, paylo
 	defer releaseIssue()
 	issueTurn.Lock()
 	defer issueTurn.Unlock()
-	clone, releaseStore := r.provisions.stores.take(taskCopy.Clone)
+	clone, releaseStore := r.provisions.stores.take(taskCopy.Clone, r.acts.CloneLockAcross)
 	defer releaseStore()
-	if err := r.remove(ctx, taskCopy, clone); err != nil {
+	if err := r.acts.Remove(ctx, taskCopy, clone, r.removalLines(row.Issue)); err != nil {
 		return fmt.Errorf("remove the working copy %s of task %s of %s: %w", taskCopy.Dir, payload.Task, issue.Key, err)
 	}
 	r.log.Info("outbox removed the working copy of a task the plan removed", "row", row.ID, "issue", issue.Key, "task", payload.Task,

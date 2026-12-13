@@ -53,9 +53,9 @@ func (r *podUpdateRig) testersEntryOfTheKey() (*outbox, record.OutboxRow) {
 	keyedRun(r.t, r.pool, r.records, podUpdateIssue, claim.RoleTester, keyed, 2)
 	runner := &outbox{log: quietLogger(), dispatchProject: "LEGION", pool: r.pool, records: r.records, supervisor: r.sup, notices: &outboxPublisher{},
 		trees: r.st, tokens: outboxTokens{}, project: podUpdateProject, stateDir: r.t.TempDir(), now: r.clock.Now,
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: r.t.TempDir(), Bookmark: "legion/" + podUpdateIssue}, nil
-		},
+		}},
 	}
 	return runner, r.queueStart(record.SuperviseRequest{Op: "start", Tree: podUpdateIssue, Role: claim.RoleTester, Claim: keyed, Phase: phase.Testing,
 		Entry: 2, Task: "Test it.", Generation: 1})

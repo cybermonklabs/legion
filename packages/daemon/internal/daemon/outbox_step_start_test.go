@@ -133,8 +133,10 @@ func TestAStartOfAnotherStepsRoleFinishesWithoutActing(t *testing.T) {
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
 				tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now,
-				provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-					return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
+				acts: outboxActs{
+					provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+						return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
+					},
 				},
 			}
 			read, err := runner.issue(ctx, stepStartKey)
@@ -203,38 +205,40 @@ func TestALateStartWhoseStepTheTaskLeftSpawnsNoProcess(t *testing.T) {
 				tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now,
 				// The workspace is provisioned after the outbox's read of the issue and before the
 				// spawn: the move of the task lands here.
-				provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-					if tc.moves {
-						if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-							run, found, err := records.RunOfClaim(ctx, tx, stepStartKey, 2, token)
-							if err != nil {
+				acts: outboxActs{
+					provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+						if tc.moves {
+							if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+								run, found, err := records.RunOfClaim(ctx, tx, stepStartKey, 2, token)
+								if err != nil {
+									return err
+								}
+								if !found {
+									return fmt.Errorf("the linter has no run to leave")
+								}
+								if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
+									return err
+								}
+								taskID := run.Ref.Task()
+								place := record.TaskPlace{Kind: record.PlaceStep, Position: 2}
+								if err := records.MoveTask(ctx, tx, taskID, place, record.TaskRunning); err != nil {
+									return err
+								}
+								started := time.Now().UTC()
+								_, err = records.StartRun(ctx, tx, taskID, place, record.RunStart{
+									Claim: mustClaimToken(t, stepStartKey, stepChecker), StartedAt: started,
+									Record: func(ref record.StepRef) record.StepRecord {
+										return record.StepRecord{ID: workflow.StepID(stepStartKey, 2, ref.Place(), ref.Starts()),
+											Task: "a", Step: 2, Kind: record.PlaceStep, Role: string(stepChecker), Type: "testing",
+											Generation: 2, StartedAt: &started}
+									}})
 								return err
+							}); err != nil {
+								t.Errorf("move the task back to step 2: %v", err)
 							}
-							if !found {
-								return fmt.Errorf("the linter has no run to leave")
-							}
-							if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
-								return err
-							}
-							taskID := run.Ref.Task()
-							place := record.TaskPlace{Kind: record.PlaceStep, Position: 2}
-							if err := records.MoveTask(ctx, tx, taskID, place, record.TaskRunning); err != nil {
-								return err
-							}
-							started := time.Now().UTC()
-							_, err = records.StartRun(ctx, tx, taskID, place, record.RunStart{
-								Claim: mustClaimToken(t, stepStartKey, stepChecker), StartedAt: started,
-								Record: func(ref record.StepRef) record.StepRecord {
-									return record.StepRecord{ID: workflow.StepID(stepStartKey, 2, ref.Place(), ref.Starts()),
-										Task: "a", Step: 2, Kind: record.PlaceStep, Role: string(stepChecker), Type: "testing",
-										Generation: 2, StartedAt: &started}
-								}})
-							return err
-						}); err != nil {
-							t.Errorf("move the task back to step 2: %v", err)
 						}
-					}
-					return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
+						return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
+					},
 				},
 			}
 			start := mustOutboxRow(t, stepStartKey, record.SuperviseRequest{Op: "start", Tree: stepStartKey, Role: stepStartLinter, Generation: 2, Phase: phase.Step,
@@ -319,8 +323,10 @@ func (r *promotionRig) start(t *testing.T, id int64, generation uint64) (*superv
 	}
 	runner := &outbox{log: quietLogger(), pool: r.pool, dispatchProject: "LEGION", records: r.records, supervisor: r.sup,
 		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now,
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
+		acts: outboxActs{
+			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
+			},
 		},
 	}
 	start := mustOutboxRow(t, stepStartKey, record.SuperviseRequest{Op: "start", Tree: stepStartKey, Role: claim.RoleImplementer,

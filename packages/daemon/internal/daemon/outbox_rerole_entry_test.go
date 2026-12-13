@@ -126,9 +126,9 @@ func TestAReroleRetiresTheEarlierRolesTaskSoTheStartHandsTheNewRolesOwn(t *testi
 	pool, records := isolatedOutboxPool(t), record.NewStore()
 	seedCheckerStep(t, pool, records, issueKey, 1)
 	runner, sup := runnerOn(t, pool, records, phase.Step, "in_progress", &outboxPublisher{}, quietLogger())
-	runner.provision = func(context.Context, workspace.Request) (workspace.Workspace, error) {
+	runner.acts = outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 		return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
-	}
+	}}
 	keyed := mustClaimToken(t, issueKey, claim.RoleImplementer)
 	keyedRun(t, pool, records, issueKey, stepChecker, keyed, 2)
 	const reviewerTask = "outbox:70"

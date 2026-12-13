@@ -26,9 +26,9 @@ import (
 func reroleRunner(t *testing.T, at phase.Phase, status string) (*outbox, *supervisor, *fake.Runtime, *store.Pool) {
 	t.Helper()
 	runner, sup, pool := runnerIn(t, at, status, &outboxPublisher{}, quietLogger())
-	runner.provision = func(context.Context, workspace.Request) (workspace.Workspace, error) {
+	runner.acts = outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 		return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
-	}
+	}}
 	return runner, sup, sup.deps.Runtime.(*fake.Runtime), pool
 }
 

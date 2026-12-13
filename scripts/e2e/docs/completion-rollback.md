@@ -155,6 +155,9 @@ Its real registration and native H-to-R stale-plugin relaunch are recorded separ
 After the retained H implementation completes under R, the R tester takes its own testing task.
 It writes its own Dispatch test handoff, reads its real R-served record and completes through the shipped R tool while that same R boot still serves it.
 R must queue the reviewer start, and the actual R reviewer turn must confirm that delivery and reach the model endpoint.
+The proof waits for R's actual `supervise: launched` event for that reviewer before starting the existing registration wait.
+Native pacing may keep this launch queued longer than the registration wait; its queue wait uses the test binary's deadline with the existing cleanup margin, not a sleep until an estimated due time.
+The reviewer must still register on R's contract, confirm its queued task and reach the real model endpoint under that same R boot.
 This trace never reapplies H; a tester that completes only after H returns cannot satisfy it.
 
 ### Receipt identities

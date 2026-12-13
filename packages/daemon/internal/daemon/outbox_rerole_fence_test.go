@@ -204,9 +204,9 @@ func keyedCheckerCriticRunner(t *testing.T, checkerEntry, criticEntry int64) (*o
 		t.Fatalf("write the plan of %s: %v", key, err)
 	}
 	runner, sup := runnerOn(t, pool, records, phase.Step, "in_progress", &outboxPublisher{}, quietLogger())
-	runner.provision = func(context.Context, workspace.Request) (workspace.Workspace, error) {
+	runner.acts = outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 		return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + key}, nil
-	}
+	}}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		return records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: 3}, record.TaskRunning)
 	}); err != nil {
