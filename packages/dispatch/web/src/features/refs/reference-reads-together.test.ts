@@ -215,6 +215,98 @@ test("a first read does not take a sibling's answer while an event's check waits
   }
 });
 
+test("an ask whose first read failed reads a new body when an event refreshes it before its thread", async () => {
+  const held = holdingEach();
+  const { client, target, thread } = gatheredAskReads(held);
+  const failure = new Error("the ask's first read failed");
+  let unsubscribe: () => void = () => undefined;
+  try {
+    const threadAnswer = client.fetchQuery(thread);
+    await until("the thread's read is sent", () => held.sent.length === 1);
+    held.release();
+    const beforeTheEvent = await threadAnswer;
+    await expect(
+      client.fetchQuery({ ...target, queryFn: () => Promise.reject(failure) })
+    ).rejects.toBe(failure);
+    unsubscribe = new QueryObserver(client, { ...target, retryOnMount: false }).subscribe(
+      () => undefined
+    );
+    // The event names the ask before its thread, so the ask's refetch starts before the thread,
+    // which nothing renders, is marked stale.
+    refreshQueries(client, [
+      { queryKey: ["ask", "shared"] },
+      { queryKey: ["ask-thread", "shared"] },
+    ]);
+    await until("the ask's refetch is sent", () => held.sent.length === 2);
+    held.release();
+    await until("the ask holds an answer", () => client.getQueryData(target.queryKey));
+    expect(client.getQueryData<AskBody>(target.queryKey)).not.toEqual(beforeTheEvent);
+  } finally {
+    unsubscribe();
+    held.release();
+    client.clear();
+  }
+});
+
+test("an ask whose first read failed reads again when it is asked again, with no event", async () => {
+  const held = holdingEach();
+  const { client, path, target, thread } = gatheredAskReads(held);
+  const failure = new Error("the ask's first read failed");
+  try {
+    const threadAnswer = client.fetchQuery(thread);
+    await until("the thread's read is sent", () => held.sent.length === 1);
+    held.release();
+    await threadAnswer;
+    await expect(
+      client.fetchQuery({ ...target, queryFn: () => Promise.reject(failure) })
+    ).rejects.toBe(failure);
+    const answer = client.fetchQuery(target);
+    await until("the ask's second read is sent", () => held.sent.length === 2);
+    held.release();
+    expect<AskBody>(await answer).toEqual({ read: path, request: 2 });
+  } finally {
+    held.release();
+    client.clear();
+  }
+});
+
+// A query's retry runs its function again inside the same fetch, after the first attempt failed
+// and before the fetch counts an error: by then a sibling may hold an answer, which the retry
+// must not take.
+test("an ask's retry after its first attempt failed reads again rather than take its thread's answer", async () => {
+  const sent: string[][] = [];
+  const busy = { code: "DATABASE_BUSY", error: "the database is busy" };
+  const { client, path, target, thread } = gatheredAskReads({
+    readSeveral: (reads) => {
+      sent.push([...reads]);
+      const request = sent.length;
+      return Promise.resolve({
+        items: reads.map(
+          (read): ReadMember =>
+            request === 1
+              ? { body: busy, read, status: 503 }
+              : { body: { read, request } satisfies AskBody, read, status: 200 }
+        ),
+      });
+    },
+    sent,
+  });
+  jest.useFakeTimers();
+  try {
+    const answer = client.fetchQuery({ ...target, retry: 1, retryDelay: 1_000 });
+    await jump(0);
+    expect(client.getQueryState(target.queryKey)?.fetchFailureCount).toBe(1);
+    const threadAnswer = client.fetchQuery(thread);
+    await jump(0);
+    expect<AskBody>(await threadAnswer).toEqual({ read: path, request: 2 });
+    await jump(1_000);
+    expect<AskBody>(await answer).toEqual({ read: path, request: 3 });
+  } finally {
+    client.clear();
+    realClock();
+  }
+});
+
 test("a first read reuses a successful sibling's answer without another request", async () => {
   const { client, path, reads, target, thread } = gatheredAskReads();
   try {
