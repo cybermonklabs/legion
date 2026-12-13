@@ -11,11 +11,14 @@ import (
 
 // ErrRequestLostWithConnection ends a request whose connection was lost before its answer came:
 // the connection the request went out on was replaced by another the client dialled, was closed,
-// or reconnected in place (connWatch.lostRequest). The server drops a request with the
-// connection it came on, and nats.go fails none that is waiting for its answer when its
-// connection drops: it fails the pending flushes (processOpErr) but leaves its request map and
-// every sync subscription waiting, so such a request would otherwise wait out its whole deadline
-// for an answer nothing will send.
+// or reconnected in place (connWatch.lostRequest). The caller can no longer tell whether that
+// answer will come. The server does not drop the request with the connection it came on: it holds
+// that connection's subscriptions, and with them the route of a reply and a waiting pull request,
+// until it reads the connection's close, so an answer it sends meanwhile can go into a socket
+// nobody reads. And nats.go fails none that is waiting for its answer when its connection drops:
+// it fails the pending flushes (processOpErr) but leaves its request map and every sync
+// subscription waiting, so such a request would otherwise wait out its whole deadline for an
+// answer that may never come.
 //
 // It is no answer of the server's. The request may have reached the server and been acted on
 // before its answer was lost, so a caller that judges whether a call changed anything counts it
@@ -101,14 +104,18 @@ func (w *connWatch) lost() bool {
 	}
 }
 
-// lostRequest reports whether the watched request is lost: the connection it went out on can no
-// longer answer it, because the server drops the request when that connection is replaced by
-// another the client dialled, when it is closed, and when it reconnects in place, which leaves
-// the connection the same one and moves its reconnect count. A disconnect alone ends no request:
-// it ends at the reconnect that follows, which is the first moment the caller can send it again,
-// and by then the server has dropped the old connection's request. A pull ended at the disconnect
-// could have its caller publish or pull while the server still held that request, and a message
-// the server delivered to it would wait out the consumer's ack wait.
+// lostRequest reports whether the watched request is lost: the connection it went out on was
+// replaced by another the client dialled, was closed, or reconnected in place, which leaves the
+// connection the same one and moves its reconnect count. The server holds the old connection's
+// subscriptions, and with them the route of a reply and a waiting pull request, until it reads
+// that connection's close, so the caller cannot tell whether an answer will reach it. A
+// disconnect alone ends no request: it ends at the reconnect that follows, which is the first
+// moment the caller can send it again. A pull ended at the disconnect could have its caller
+// publish or pull while the server still held that request on the connection that was only down,
+// and a message the server delivered to it would wait out the consumer's ack wait; the server can
+// still hold it after the reconnect, through the old connection's subscription, which is why the
+// relay's restart after such a pull does not keep a consumer the server holds a waiting request
+// for (SessionConsumers.RestartAtFloorDroppingRequests).
 func (w *connWatch) lostRequest() bool {
 	return w.client.Connection() != w.conn || w.conn.IsClosed() || w.conn.Stats().Reconnects != w.reconnects
 }

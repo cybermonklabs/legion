@@ -11,9 +11,9 @@
 # runs the commit's own build-dispatch-cli.sh. `go build` runs with `GOTOOLCHAIN=auto`, so a
 # commit that needs another Go toolchain gets it.
 #
-#   packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --out <dir>
-#   packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --web-only [--repo <git-dir>] --out <dir>
-#   packages/envoy/scripts/build-dispatch-build.sh --previous-release --out <dir>
+#   packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --out <dir> [--receipt <file>]
+#   packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --web-only [--repo <git-dir>] --out <dir> [--receipt <file>]
+#   packages/envoy/scripts/build-dispatch-build.sh --previous-release --out <dir> [--receipt <file>]
 #   packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --resolve
 #   packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve
 #
@@ -39,6 +39,12 @@
 #   text/testdata/                    the commit's reference-form fixtures
 #   COMMIT                            the full sha, written last for the requested build mode
 #
+# Its last line, the receipt, says that <dir> holds the build: that it built it, or that <dir>
+# already held it. --receipt <file> writes that line, with its newline, to exactly <file> before
+# printing it, and fails if it cannot write it. It creates no parent directory. Without --receipt
+# it writes no receipt file, since callers that build in parallel must not share one. --resolve
+# rejects --receipt.
+#
 # Full builds refuse a commit that is not an ancestor of HEAD, and a commit older than the release
 # legion-envoy-v30.11.0, the oldest build either two-build test can run as the earlier side. That
 # release carries migration 0117, from which two builds share one database, and migration
@@ -49,7 +55,7 @@
 set -euo pipefail
 
 usage() {
-  printf 'usage: %s (--commit <sha|tag> | --previous-release) (--out <dir> | --resolve)\n       %s --commit <sha|tag> --web-only [--repo <git-dir>] --out <dir>\n' "$0" "$0" >&2
+  printf 'usage: %s (--commit <sha|tag> | --previous-release) (--out <dir> [--receipt <file>] | --resolve)\n       %s --commit <sha|tag> --web-only [--repo <git-dir>] --out <dir> [--receipt <file>]\n' "$0" "$0" >&2
   exit 2
 }
 
@@ -62,12 +68,21 @@ note() {
   printf 'build-dispatch-build: %s\n' "$*" >&2
 }
 
+# Write the receipt before printing it, so a failed write prints no success receipt.
+receipt() {
+  if [[ -n "$receipt" ]]; then
+    note "$*" 2>"$receipt" || fail "could not write the receipt to $receipt."
+  fi
+  note "$*"
+}
+
 commit=
 previous_release=
 resolve=
 web_only=
 repo=
 out=
+receipt=
 while (($# > 0)); do
   case "$1" in
   --commit)
@@ -97,6 +112,12 @@ while (($# > 0)); do
     out=$2
     shift 2
     ;;
+  --receipt)
+    (($# >= 2)) || usage
+    [[ -n "$2" ]] || usage
+    receipt=$2
+    shift 2
+    ;;
   *) usage ;;
   esac
 done
@@ -104,6 +125,7 @@ done
 [[ -n "$commit" && -z "$previous_release" || -z "$commit" && -n "$previous_release" ]] || usage
 [[ -z "$previous_release" || -z "$repo" ]] || usage
 [[ -z "$resolve" || -z "$web_only" ]] || usage
+[[ -z "$resolve" || -z "$receipt" ]] || usage
 [[ -z "$repo" || -n "$web_only" ]] || usage
 
 required=(git)
@@ -160,7 +182,7 @@ if [[ -f "$out/COMMIT" && "$(<"$out/COMMIT")" == "$sha" &&
     [[ -x "$out/envoy-dispatch" && -f "$out/dispatch.js" &&
       -d "$out/pmdoc/testdata/corpus" && -f "$out/pmdoc/schema/blocks.json" &&
       -d "$out/text/testdata" ]]; }; then
-  note "$out already holds the build of $sha. It stays as it is."
+  receipt "$out already holds the build of $sha. It stays as it is."
   exit 0
 fi
 [[ -z "$(ls -A -- "$out")" ]] ||
@@ -207,4 +229,4 @@ fi
 rm -rf -- "$src" || fail "could not remove $src, the archive the parts of $sha were built in."
 
 printf '%s\n' "$sha" >"$out/COMMIT"
-note "built $commit ($sha) in $out"
+receipt "built $commit ($sha) in $out"

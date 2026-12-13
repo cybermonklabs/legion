@@ -12,4 +12,5 @@ go_test(
     name = "bootprobe_test",
     srcs = ["bootprobe_test.go"],
     embed = [":bootprobe"],
+    tags = ["x86_64"],
 )
