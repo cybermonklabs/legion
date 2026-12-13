@@ -846,7 +846,8 @@ _COUNT_FILTERS_DATA = glob(["count-filters/**"]) + [
 ]
 
 # Job test-arm64: the typecheck of the count-filters HTTP driver
-# (`bunx tsc --noEmit -p packages/envoy/scripts/count-filters` from the root).
+# (`bunx tsc --noEmit -p packages/envoy/scripts/count-filters` from the root), within the 900 s
+# main's executor gave it (--test_timeout=900).
 bun_script_test(
     name = "count_filters_typecheck",
     before = GEN_API,
@@ -859,6 +860,7 @@ bun_script_test(
         "packages/envoy/scripts/count-filters",
     ],
     data = _COUNT_FILTERS_DATA,
+    deadline = 900,
     directory = "",
 )
 
@@ -866,7 +868,8 @@ bun_script_test(
 # (`bun packages/envoy/scripts/count-filters/run.ts` from the root), c-count-filters' check.
 # run.ts starts the Dispatch stack, which builds ./cmd/dispatch with the host go and migrates a
 # database of its own on the leg's Postgres service (DISPATCH_TEST_DATABASE_URL, which --config=ci
-# passes), so it runs outside the sandbox, as the live Dispatch suites of //packages/envoy-client do.
+# passes), so it runs outside the sandbox, as the live Dispatch suites of //packages/envoy-client do,
+# within the 900 s main's executor gave it (--test_timeout=900).
 bun_script_test(
     name = "count_filters",
     before = GEN_API,
@@ -878,6 +881,7 @@ bun_script_test(
         ":count_filters_go_srcs",
         "//:go_work",
     ],
+    deadline = 900,
     directory = "",
     tags = [
         "no-sandbox",
