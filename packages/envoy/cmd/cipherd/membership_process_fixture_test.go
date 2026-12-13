@@ -521,8 +521,9 @@ func membershipJSONReader(t testing.TB, body any) io.Reader {
 func membershipIndexValidity(t *testing.T, db membershipQueryer) bool {
 	t.Helper()
 	var valid bool
-	// Use PostgreSQL's canonical definitions, as the production readiness check
-	// does, and bind each set to its required relation without adding constraint checks.
+	// Match the production readiness check's five canonical active-index definitions.
+	// Both checks require all eleven indexes to be valid and ready on their required relations.
+	// This proof also pins PostgreSQL's canonical definitions for the six anchor indexes.
 	err := db.QueryRow(t.Context(), `with anchor_definitions(name,definition) as (values
  ('pending_memberships_pkey','CREATE UNIQUE INDEX pending_memberships_pkey ON %s USING btree (record_id)'),
  ('pending_memberships_stored_pending','CREATE INDEX pending_memberships_stored_pending ON %s USING btree (approver, created_at DESC, record_id DESC, stored_pending_from) WITH (deduplicate_items=off) WHERE (stored_pending IS NOT NULL)'),

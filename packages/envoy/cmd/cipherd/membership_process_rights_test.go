@@ -554,7 +554,8 @@ type membershipActiveDelete struct {
 }
 
 // membershipActiveDeleteStart requires the record to be one agent_secret source with its one pending
-// request, a computed anchor and an active entry, or stops the test as UNKNOWN before any attempt.
+// request, a computed anchor with at least one non-null interval and an active entry.
+// Otherwise it stops the test as UNKNOWN before any attempt.
 // It builds the ending both attempts send: in one transaction, a guard that the backend is the
 // restricted login, over TCP, at the transaction isolation iso names, then the request's real
 // terminal UPDATE. A failed guard stops the script with an unlisted SQLSTATE, never 42501.

@@ -464,7 +464,7 @@ since the kind check it narrows refuses every `vm` row it retires.
 `rights/<iso>/compatibility-active-delete-control` runs once for each isolation default, after `anchor_rights_exact` and `rights/compatibility-anchor-update-control` where those run.
 It is not a `membershipWriterRows` row, so neither the writer classes nor M3's page-accounting reuse of `writerClass` runs it.
 `membershipRaceRecord` makes one pending `agent_secret` request on an existing enrollment.
-The control stops as `UNKNOWN` before any attempt unless that record has one source, one linked request, a computed anchor and an active entry.
+The control stops as `UNKNOWN` before any attempt unless that record has one source, one linked request, a computed anchor with at least one non-null interval and an active entry.
 The driver then revokes only DELETE on `pending_membership_entries` from the restricted login.
 `anchor_rights_exact`'s reading must differ from the inventory in that one privilege alone, so every other inventoried right is held and anchor DELETE and generation-marker writes stay absent.
 The login must also hold the source SELECTs and the request UPDATE that the ending uses.
@@ -493,8 +493,9 @@ phase, as the login and under the 1,800-second end of every other migrate of the
 The row reads each of 0026's effects on its own: the retired `vm` enrollment, the revoked
 grant, the cancelled request's decision fields, its cancelled event and both audit rows, each
 with the broker as actor and 0026's reason, and the session's earlier fields unchanged.
-It then requires every file recorded, a valid ready readback, the eleven valid indexes, a
-computed anchor equal to its sources for every record, active entries exactly the nonempty
+It then requires every file recorded, a valid ready readback,
+the eleven valid/ready canonical indexes on their required relations,
+a computed anchor equal to its sources for every record, active entries exactly the nonempty
 anchors, and the cancelled record's computed, empty anchor: that request is on no list, so
 only its anchor shows that initialization reached it.
 Its evidence keeps the sources and recorded file identities before and after the command,
