@@ -1,0 +1,84 @@
+# dispatch-inline-clients.sh
+
+The live caller matrix of `dispatch artifact --content`, the inline upload whose stored-spelling guard (`storedUpload`, `packages/envoy-client/src/dispatch-commands/stored-spelling.ts`) sends a text only when Dispatch's round trip stores it as written, but for a final line feed or the order of a typed block's attributes.
+Real clients call real `envoy-dispatch` servers; nothing stands in for either, and the stored effects of each call are read back from the server that took it.
+
+## Run on a build runner
+
+Do not run this proof in an issue pod.
+Before it runs, the checkout holds main's history and the release tags (`.github/scripts/fetch-main-history.sh`) and the unmerged producer candidate's commit (`git fetch --filter=blob:none origin c77946ca9f96311f1aa8a8563257c6586ae4c682`).
+
+```sh
+psql "$LEGION_TEST_PG_DSN" -c 'create extension if not exists vector'
+DATABASE_URL=$LEGION_TEST_PG_DSN INLINE_CLIENTS_EVIDENCE_DIR=/path/to/empty/evidence \
+  bash scripts/e2e/dispatch-inline-clients.sh
+```
+
+`DATABASE_URL` names a loopback database holding `vector`.
+[`lib/two-builds.sh`](lib/two-builds.md) empties its public schema before each server, each server migrates it from nothing, and one server runs on it at a time.
+Go needs the pinned clang for the switch's Markdown engine (README.md, "Development"), and `RELEASED_CLI_TGZ` may supply the released archive.
+The script registers under `elsewhere` in `.github/e2e-scripts.json`: a CI checkout carries none of the commits it builds.
+
+## The builds
+
+| Label | Server | Client |
+| --- | --- | --- |
+| `serving-predecessor` | `6cece6d2631cdcae657df24b08c873a9acc6e08d`, built by `packages/envoy/scripts/build-dispatch-build.sh` as the two-build CI job builds its previous build | its own `dispatch.js` from the same build |
+| `comparison-main` | `9e78cb990a2efe948a5a6f99921e11fcb0d1f243`, the switch's base, by the same script | its own `dispatch.js` |
+| `unmerged-producer-candidate` | `c77946ca9f96311f1aa8a8563257c6586ae4c682`, the head of the unmerged pull request #9376, as the shared harness's base build | none: #9376 changes no client |
+| `switch` | this checkout, as the shared harness's head build | `packages/envoy-client/scripts/build-dispatch-cli.sh` of this checkout |
+| none | none | `released-21.115.0`, the verified `@sjawhar/pi-envoy@21.115.0` from [`lib/released-cli.sh`](lib/released-cli.md) |
+
+`serving-predecessor` is the build the producer change's owner reported production serving since 2026-12-12T01:58:02Z; this run does not observe production.
+`comparison-main` is a comparison, not a deployed predecessor, and `unmerged-producer-candidate` is not a serving build.
+`builds.json` records each binary's and bundle's SHA-256, the released archive's integrity and the settings each server ran with.
+
+## The inputs
+
+Each seed goes through every server's writer, `POST /api/v1/markdown/round-trip` with `new_document` true, which is the round trip the client's own guard makes, and each distinct answer is an input whose provenance names every build whose writer produced those bytes:
+
+- a typed block's empty attribute;
+
+- a picture caption holding HTML characters and `_`;
+
+- a mention link beside an escaped `e`;
+
+- an ask block with options, for its effects on asks and block ids.
+
+The controls are constructed: `*` bullets where the server writes `-`, a typed block's attributes in another order, a text with no final line feed, an ask that breaks its content rule, and one block id on two blocks.
+Every input is constructed; none is production text.
+`inputs/` keeps each input's bytes, and `generators/` each writer's request and answer.
+
+## The cells
+
+Each client uploads each input to an issue of its own on each server, through a recording proxy, with `dispatch artifact --issue <key> --name probe.md --content <input>`.
+After the call the driver reads, from the server, the issue's documents and asks, the stored version's bytes (`GET /api/v1/artifacts/{id}/versions/{n}?download=true`), the live text with its asks and blocks, and the document's approval.
+A call that stores nothing must leave the issue's documents and asks as they were.
+`cells/<server>/<client>/<input>/cell.json` keeps the exact command, the client's output, every route the client called with its request and answer, and the storage before and after; `stored.md` keeps the stored bytes.
+
+## The classes
+
+Each cell is placed against the same client's call with the same input on `serving-predecessor`:
+
+- class 1: the predecessor stored nothing, and neither did this server;
+
+- class 2: the predecessor stored the input, and this server stored nothing, a compatibility failure;
+
+- class 3: the predecessor stored nothing and this server stored the input, or both stored it with different effects: stored bytes, version, asks by block id and state, blocks by type and byte range with a typed block's written id, or approval;
+
+- unchanged accepted: both stored it with the same effects.
+
+A block id the server mints for a block its text names none for is random, and an ask's own id is the server's, so neither is compared; each is recorded.
+`matrix.md` holds the table, `matrix.json` every cell, `boundaries.json` each class 2 and class 3 cell with its input and the predecessor's cell, and `predecessor-rows-differences.json` every cell where `comparison-main` or `unmerged-producer-candidate` differs from `serving-predecessor`.
+Standard output holds one JSON row per cell and the summary line.
+
+## How it fails
+
+The run fails when a build, a server or a client cannot start, when a call that stored nothing changed storage, and when the predecessor, through its own client, does not keep its deliberate outcomes: the final-line-feed control stored with one line feed added, the attribute-order control stored in the server's order, and the bullets, the invalid ask and the repeated id stored nothing.
+Its exit says the matrix was collected, not that the callers are compatible: a class 2 cell is a compatibility failure, which the summary line names as `"compatibility":"FAIL"`.
+
+## Negative controls
+
+- `control-predecessor-as-switch`: the predecessor's own binary in the switch's place, on a freshly emptied database, must give no class 2 or class 3 cell; a comparison of anything but behaviour, such as a random id, fails it.
+
+- One stored digest of that control changed by hand, for the predecessor client's final-line-feed cell, must be caught as class 3, and nothing else may be.

@@ -87,6 +87,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [dispatch-search-two-builds.sh](docs/dispatch-search-two-builds.md)
 
+## [dispatch-inline-clients.sh](docs/dispatch-inline-clients.md)
+
 ## [version-line-feeds-reads.sh](docs/version-line-feeds-reads.md)
 
 ## [leading-mark-reads.sh](docs/leading-mark-reads.md)
@@ -256,6 +258,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [lib/install-plugin-profile.sh](docs/lib/install-plugin-profile.md)
 
 ### [The natives download](docs/lib/install-plugin-profile.md#the-natives-download)
+
+## [lib/released-cli.sh](docs/lib/released-cli.md)
 
 ## [lib/model-gateway-url.sh](docs/lib/model-gateway-url.md)
 
