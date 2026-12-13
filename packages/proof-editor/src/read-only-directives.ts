@@ -61,9 +61,17 @@ function acceptedTypedBlock(blockSchema: BlockSchema | undefined) {
  * server attributes (`dropServerAttributes` says why). The lines are cut from the file without
  * one leading U+FEFF, which micromark drops before it counts the offsets the tree carries.
  */
-export function remarkReadOnlyDirectives(blockSchema: BlockSchema | undefined, schema: Schema) {
+export function remarkReadOnlyDirectives(
+  blockSchema: BlockSchema | undefined,
+  schema: Schema,
+  displayMisplaced = false
+) {
   if (blockSchema !== undefined) validateBlockSchema(blockSchema);
-  const decide = remarkDecideTypedBlocks(schema, acceptedTypedBlock(blockSchema));
+  const decide = remarkDecideTypedBlocks(
+    schema,
+    acceptedTypedBlock(blockSchema),
+    displayMisplaced ? blockSchema : undefined
+  );
   return (tree: MdastNode, file: { toString(): string }): void => {
     decide(tree, file);
     if (blockSchema !== undefined && tree.children !== undefined) {
@@ -91,11 +99,19 @@ export function remarkReadOnlyDirectives(blockSchema: BlockSchema | undefined, s
  * parses here no longer.) It runs after the mark plugins, so a block-level mark span is a mark
  * node when the fit check reads it.
  */
-export function remarkLiveTypedBlocks(blockSchema: BlockSchema, getSchema: () => Schema) {
+export function remarkLiveTypedBlocks(
+  blockSchema: BlockSchema,
+  getSchema: () => Schema,
+  displayMisplaced = false
+) {
   validateBlockSchema(blockSchema);
   let decide: ReturnType<typeof remarkDecideTypedBlocks> | undefined;
   return (tree: MdastNode, file: { toString(): string }): void => {
-    decide ??= remarkDecideTypedBlocks(getSchema(), acceptedTypedBlock(blockSchema));
+    decide ??= remarkDecideTypedBlocks(
+      getSchema(),
+      acceptedTypedBlock(blockSchema),
+      displayMisplaced ? blockSchema : undefined
+    );
     decide(tree, file);
   };
 }

@@ -3,7 +3,7 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/lib-headless.ts
 +++ b/src/lib-headless.ts
-@@ -13,155 +13,411 @@
+@@ -13,155 +13,412 @@
   * `createProofEditor`'s own shape.
   */
  
@@ -183,7 +183,7 @@
 +/** The policies of one read: the soft-break one, the raw-HTML one, whether the typed-block step
 + *  runs, and the read options, as the key of what is built for them. */
 +type ReadPolicy =
-+  `${SoftBreaks | "inline"} ${RawHtml} ${"typed" | "untyped"} ${"inline" | "blocks"} ${"stored" | "written"} ${"display" | "live"}`;
++  `${SoftBreaks | "inline"} ${RawHtml} ${"typed" | "untyped"} ${"inline" | "blocks"} ${"stored" | "written"} ${"display" | "live"} ${"displayMisplaced" | "import"}`;
 +
 +function readPolicy(
 +  softBreaks: SoftBreaks | "inline",
@@ -191,7 +191,7 @@
 +  typedBlockStep: boolean,
 +  readOptions: EngineReadOptions
 +): ReadPolicy {
-+  return `${softBreaks} ${rawHtml} ${typedBlockStep ? "typed" : "untyped"} ${readOptions.inline === true ? "inline" : "blocks"} ${readOptions.stored === true ? "stored" : "written"} ${readOptions.displayHTML === true ? "display" : "live"}`;
++  return `${softBreaks} ${rawHtml} ${typedBlockStep ? "typed" : "untyped"} ${readOptions.inline === true ? "inline" : "blocks"} ${readOptions.stored === true ? "stored" : "written"} ${readOptions.displayHTML === true ? "display" : "live"} ${readOptions.displayMisplaced === true ? "displayMisplaced" : "import"}`;
 +}
 +
 +/**
@@ -315,6 +315,7 @@
 +      rawHtml,
 +      softBreaks,
 +      displayHTML: readOptions.displayHTML === true,
++      displayMisplaced: readOptions.displayMisplaced === true,
 +      serverChecks:
 +        typedBlockStep && options.serverChecks === true
 +          ? { stored: readOptions.stored === true }
