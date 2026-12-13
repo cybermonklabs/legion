@@ -99,12 +99,12 @@ func TestRenderBuiltTreeStopsAtTheDocumentBound(t *testing.T) {
 	runtime.ReadMemStats(&before)
 	_, err = RenderBuiltTree(far)
 	runtime.ReadMemStats(&after)
-	if !errors.Is(err, ErrRenderTooLarge) {
-		t.Fatalf("a tree whose markdown would be about %d MiB: %v, want ErrRenderTooLarge", 30*MaxDocumentBytes>>20, err)
-	}
 	allocated, most := after.TotalAlloc-before.TotalAlloc, uint64(8*MaxDocumentBytes)
 	t.Logf("a tree whose markdown would be about %d MiB allocated %d bytes before the stop (%.1f times the bound)",
 		30*MaxDocumentBytes>>20, allocated, float64(allocated)/MaxDocumentBytes)
+	if !errors.Is(err, ErrRenderTooLarge) {
+		t.Fatalf("a tree whose markdown would be about %d MiB: %v, want ErrRenderTooLarge", 30*MaxDocumentBytes>>20, err)
+	}
 	if allocated > most {
 		t.Fatalf("a tree whose markdown would be about %d MiB allocated %d bytes, want at most %d", 30*MaxDocumentBytes>>20, allocated, most)
 	}

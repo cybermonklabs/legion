@@ -291,14 +291,11 @@ func (s *Service) DurableTree(ctx context.Context, artifactID string) (DurableTr
 	if err != nil {
 		return DurableTree{}, err
 	}
-	// A cold document needs the record too: holding it keeps a connection from registering
-	// between an empty record lookup and the room-registry read. unlockState drops an unused
-	// record without loading a room.
+	// Both are read under the document's record, which a browser takes to register and to leave,
+	// so they are one moment. A cold document's record is made for the read, and unlockState
+	// drops it again without loading a room.
 	state := s.lockState(artifactID)
-	durable := DurableTree{Tree: tree, Resident: slices.Contains(s.srv.Rooms(), artifactID)}
-	if durable.Resident {
-		durable.Connections = len(state.connected)
-	}
+	durable := DurableTree{Tree: tree, Connections: len(state.connected), Resident: slices.Contains(s.srv.Rooms(), artifactID)}
 	s.unlockState(artifactID, state)
 	return durable, nil
 }

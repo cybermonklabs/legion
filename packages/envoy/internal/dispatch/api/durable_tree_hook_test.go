@@ -125,3 +125,24 @@ func TestTheDurableTreeHookIsAbsentWithoutTestHooks(t *testing.T) {
 		}
 	}
 }
+
+// A server whose test hooks are on over a document service built without them answers 404
+// TEST_HOOKS_OFF at both paths, and reads nothing to say so: an id that names no document gets the
+// same answer as a document, where reading the artifact first would answer ARTIFACT_NOT_FOUND.
+func TestTheDurableTreeHookAnswersTestHooksOffForAServiceWithoutThem(t *testing.T) {
+	t.Parallel()
+	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
+		documentService := docs.New(docs.Deps{Store: database, Settle: time.Hour, Identity: headerIdentity(database)})
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
+		return documentService
+	}, func(input *DepsInput) { input.TestHooksEnabled = true })
+	artifactID := createInteractionIssue(t, handler, "DURD", "Durable tree without service hooks", "Stored text.\n").PrimaryArtifactID
+	for _, id := range []string{artifactID, uuid.NewString()} {
+		for _, path := range durableTreeHookPaths(id) {
+			response := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+			if body := decodeBody[apiErrorBody](t, response); response.Code != http.StatusNotFound || body.Code != "TEST_HOOKS_OFF" {
+				t.Errorf("%s = %d %+v, want 404 TEST_HOOKS_OFF", path, response.Code, body)
+			}
+		}
+	}
+}
