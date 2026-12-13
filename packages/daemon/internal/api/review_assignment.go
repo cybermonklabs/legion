@@ -46,6 +46,8 @@ const reviewAssignCaller = "review_assign"
 //   - a head that is no full commit ID (INVALID_HEAD), and no pull request (INVALID_PULL_REQUEST);
 //   - a repository other than the issue's own (REVIEW_REPOSITORY_MISMATCH): the reviewer reads
 //     the commits in the issue's shared workspace, whose clone fetches from that repository;
+//   - an issue whose own pull request is open (OWN_PULL_REQUEST_OPEN), naming it: its reviewer
+//     reviews that one, which every launch reads first;
 //   - a pull request a record names, an issue's own (pull_requests) or one an issue links
 //     (pull_request_links) (PULL_REQUEST_RECORDED): that one's review is its issue's;
 //   - a pull request GitHub does not know (PULL_REQUEST_NOT_FOUND), one GitHub answers at another
@@ -83,7 +85,7 @@ func (s *server) reviewAssign(w http.ResponseWriter, r *http.Request) {
 			req.Repo, issue.Key, issue.Repo, issue.Key))
 		return
 	}
-	if named, ok := s.pullRequestNamed(w, r, repository, req.PullRequest); !ok || named {
+	if refused, ok := s.assignmentRefused(w, r, issue.Key, repository, req.PullRequest); !ok || refused {
 		return
 	}
 	if !s.pullRequestAt(w, r, repository, req.PullRequest, req.Head) {
@@ -103,23 +105,47 @@ func (s *server) reviewAssign(w http.ResponseWriter, r *http.Request) {
 	s.writeAnswer(w, r, AnswerEmptyObject, http.StatusOK, EmptyResponse{})
 }
 
-// pullRequestNamed refuses PULL_REQUEST_RECORDED for pull request number of repository where a
-// record names it, an issue's own or an issue's link, and says whether it refused; ok is false
-// where the read failed, which it answers itself.
-func (s *server) pullRequestNamed(w http.ResponseWriter, r *http.Request, repository ghrepo.Repository, number int) (named, ok bool) {
-	var holder string
+// assignmentRefusal is a refusal of an assignment the record answers (assignmentRefusalOf).
+type assignmentRefusal struct{ code, message string }
+
+// assignmentRefusalOf is why the record, as tx reads it, refuses an assignment of pull request
+// number of repository to the reviewer of issue, nil where it refuses none: issue's own pull request
+// is open (OWN_PULL_REQUEST_OPEN), and a record names the pull request, an issue's own or an
+// issue's link (PULL_REQUEST_RECORDED).
+func (s *server) assignmentRefusalOf(ctx context.Context, tx pgx.Tx, issue string, repository ghrepo.Repository, number int) (*assignmentRefusal, error) {
+	own, err := s.records.PullRequest(ctx, tx, issue)
+	if err != nil {
+		return nil, err
+	}
+	if own != nil && own.State == record.PullRequestOpen {
+		return &assignmentRefusal{code: "OWN_PULL_REQUEST_OPEN", message: fmt.Sprintf(
+			"%s's own pull request %s#%d is open, and its reviewer reviews that one; nothing was recorded", issue, own.Repo, own.Number)}, nil
+	}
+	holder := ""
+	if row, err := s.records.PullRequestRowByNumber(ctx, tx, repository.String(), number); err != nil {
+		return nil, err
+	} else if row != nil {
+		holder = row.Issue + "'s pull request"
+	} else if link, err := s.records.PullRequestLinkOf(ctx, tx, repository.String(), number); err != nil {
+		return nil, err
+	} else if link != nil {
+		holder = "a pull request " + link.Issue + " links"
+	}
+	if holder == "" {
+		return nil, nil
+	}
+	return &assignmentRefusal{code: "PULL_REQUEST_RECORDED", message: fmt.Sprintf(
+		"%s#%d is %s, which that issue's own reviewer reviews; nothing was recorded", repository, number, holder)}, nil
+}
+
+// assignmentRefused answers the refusal the record gives an assignment of pull request number of
+// repository to the reviewer of issue (assignmentRefusalOf) and says whether it refused; ok is
+// false where the read failed, which it answers itself.
+func (s *server) assignmentRefused(w http.ResponseWriter, r *http.Request, issue string, repository ghrepo.Repository, number int) (refused, ok bool) {
+	var refusal *assignmentRefusal
 	err := store.TransactWith(r.Context(), s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		row, err := s.records.PullRequestRowByNumber(ctx, tx, repository.String(), number)
-		if err != nil || row != nil {
-			if row != nil {
-				holder = row.Issue + "'s pull request"
-			}
-			return err
-		}
-		link, err := s.records.PullRequestLinkOf(ctx, tx, repository.String(), number)
-		if link != nil {
-			holder = "a pull request " + link.Issue + " links"
-		}
+		var err error
+		refusal, err = s.assignmentRefusalOf(ctx, tx, issue, repository, number)
 		return err
 	})
 	if err != nil {
@@ -127,9 +153,8 @@ func (s *server) pullRequestNamed(w http.ResponseWriter, r *http.Request, reposi
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the records of the pull request; nothing was recorded")
 		return false, false
 	}
-	if holder != "" {
-		s.writeFailure(w, r, http.StatusConflict, "PULL_REQUEST_RECORDED", fmt.Sprintf(
-			"%s#%d is %s, which that issue's own reviewer reviews; nothing was recorded", repository, number, holder))
+	if refusal != nil {
+		s.writeFailure(w, r, http.StatusConflict, refusal.code, refusal.message)
 		return true, true
 	}
 	return false, true

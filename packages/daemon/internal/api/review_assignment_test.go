@@ -29,11 +29,14 @@ const (
 	movedOnHead  = "51de0000000000000000000000000000000000ff"
 )
 
-// reviewAssignGitHub answers acme/widgets' pull requests 42 and 43 at their heads, each to the
-// review App's token for acme alone (handoffTokens' lease), and every other request with a 404.
+// reviewAssignGitHub answers acme/widgets' pull requests 42 and 43 at their heads, and the pull
+// requests the harness's records name (50 and 51) and acme/gadgets' 42 at sideHead, so that only
+// the route's own checks refuse those; each to the review App's token for acme alone
+// (handoffTokens' lease), and every other request with a 404.
 func reviewAssignGitHub(t *testing.T) string {
 	t.Helper()
-	heads := map[string]string{"/repos/acme/widgets/pulls/42": sideHead, "/repos/acme/widgets/pulls/43": nextSideHead}
+	heads := map[string]string{"/repos/acme/widgets/pulls/42": sideHead, "/repos/acme/widgets/pulls/43": nextSideHead,
+		"/repos/acme/widgets/pulls/50": sideHead, "/repos/acme/widgets/pulls/51": sideHead, "/repos/acme/gadgets/pulls/42": sideHead}
 	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		head, known := heads[r.URL.Path]
 		token, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -159,5 +162,38 @@ func TestAnArchitectOfTheTreeAssignsItsReviewerAPullRequest(t *testing.T) {
 				t.Fatalf("LEGION-209's assignment after the refusal of %s = %+v, want the one standing, %+v", tc.name, got, standing)
 			}
 		})
+	}
+}
+
+// An issue whose own pull request is open is refused an assignment, naming that pull request: its
+// reviewer reviews its own pull request, which every launch reads first. Once that pull request
+// merged, the issue's reviewer takes an assignment, which its launch reads before the merged row.
+func TestAnAssignmentIsRefusedWhileTheIssuesOwnPullRequestIsOpen(t *testing.T) {
+	h := newReviewAssignHarness(t)
+	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+	assign := func() *httptest.ResponseRecorder {
+		return h.request(http.MethodPost, reviewAssignRoute, map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208",
+			"repo": "acme/widgets", "pullRequest": 42, "head": sideHead}, nil)
+	}
+	recorder := assign()
+	body := recorder.Body.String()
+	refused(t, recorder, http.StatusConflict, "OWN_PULL_REQUEST_OPEN")
+	if !strings.Contains(body, "acme/widgets#50") {
+		t.Fatalf("the refusal %s does not name LEGION-208's open pull request acme/widgets#50", body)
+	}
+	if got := reviewAssignmentOf(t, h, "LEGION-208"); got != nil {
+		t.Fatalf("the refused assignment of LEGION-208 was recorded: %+v", got)
+	}
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestMerged, Issue: "LEGION-208", Repo: "acme/widgets",
+			Number: 50, Branch: "legion/LEGION-208", HeadSHA: strings.Repeat("5", 40), MergeSHA: strings.Repeat("e", 40), Failing: []string{}, Generation: 1})
+	}); err != nil {
+		t.Fatalf("merge LEGION-208's pull request: %v", err)
+	}
+	if recorder := assign(); recorder.Code != http.StatusOK {
+		t.Fatalf("the assignment of LEGION-208 once its own pull request merged = %d %s, want 200", recorder.Code, recorder.Body)
+	}
+	if got := reviewAssignmentOf(t, h, "LEGION-208"); got == nil || got.Number != 42 || got.Head != sideHead {
+		t.Fatalf("LEGION-208's assignment once its own pull request merged = %+v, want acme/widgets#42 at %s", got, sideHead)
 	}
 }

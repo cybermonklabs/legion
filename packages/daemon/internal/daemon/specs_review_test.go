@@ -317,18 +317,25 @@ func assignReview(issue string, number int, head string) recordWrite {
 	}
 }
 
-// A reviewer whose issue records no pull request of its own launches on the pull request and head
-// its tree's architect assigned it: its head, read with no call to GitHub, fences delivery, and its
-// launch reads the base from GitHub's answer for that pull request at that head. With neither, the
-// launch is refused as before. An assignment of another issue assigns nothing here. A head GitHub
-// no longer answers is a wait, never the head GitHub names. The issue's own pull request comes
-// first, and a next change's clear takes the assignment away.
+// A reviewer launches on the commits of the issue's own open pull request, else on the pull request
+// and head its tree's architect assigned it, else on the issue's own merged or closed pull request:
+// its head, read with no call to GitHub, fences delivery, and its launch reads the base from
+// GitHub's answer for that pull request at that head. With none, the launch is refused as before.
+// An assignment of another issue assigns nothing here. A head GitHub no longer answers is a wait,
+// never the head GitHub names. A next change's clear takes the assignment away.
 func TestAnAssignedReviewLaunchesAtTheAssignedHead(t *testing.T) {
 	t.Parallel()
-	ownOpen := func(ctx context.Context, tx pgx.Tx, records record.Store) error {
-		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "CAPTURE-1", Repo: "acme/widgets",
-			Number: ownPullRequest, Branch: "legion/CAPTURE-1", HeadSHA: ownHead, Failing: []string{}, Generation: 1})
+	own := func(state record.PullRequestState) recordWrite {
+		return func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+			pr := record.PullRequest{State: state, Issue: "CAPTURE-1", Repo: "acme/widgets", Number: ownPullRequest,
+				Branch: "legion/CAPTURE-1", HeadSHA: ownHead, Failing: []string{}, Generation: 1}
+			if state == record.PullRequestMerged {
+				pr.MergeSHA = strings.Repeat("e", 40)
+			}
+			return records.PutPullRequest(ctx, tx, pr)
+		}
 	}
+	ownOpen, ownMerged, ownClosed := own(record.PullRequestOpen), own(record.PullRequestMerged), own(record.PullRequestClosed)
 	nextChange := func(ctx context.Context, tx pgx.Tx, records record.Store) error {
 		return records.ClearChangeGeneration(ctx, tx, "CAPTURE-1", 1)
 	}
@@ -345,7 +352,13 @@ func TestAnAssignedReviewLaunchesAtTheAssignedHead(t *testing.T) {
 		{name: "an assignment of another issue", writes: []recordWrite{assignReview("CAPTURE-2", 42, assignedHead)}, github: assignedHead},
 		{name: "an assignment whose pull request GitHub answers at another head", writes: []recordWrite{assigned},
 			github: assignedMovedHead, head: assignedHead, waits: true},
-		{name: "an assignment beside the issue's own pull request", writes: []recordWrite{ownOpen, assigned},
+		{name: "an assignment beside the issue's own open pull request", writes: []recordWrite{ownOpen, assigned},
+			github: assignedHead, head: ownHead, base: ownBase},
+		{name: "an assignment beside the issue's own merged pull request", writes: []recordWrite{ownMerged, assigned},
+			github: assignedHead, head: assignedHead, base: assignedBase},
+		{name: "an assignment beside the issue's own pull request closed unmerged", writes: []recordWrite{ownClosed, assigned},
+			github: assignedHead, head: assignedHead, base: assignedBase},
+		{name: "the issue's own merged pull request and no assignment", writes: []recordWrite{ownMerged},
 			github: assignedHead, head: ownHead, base: ownBase},
 		{name: "an assignment a next change cleared", writes: []recordWrite{assigned, nextChange}, github: assignedHead},
 	} {
