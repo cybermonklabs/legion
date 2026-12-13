@@ -675,10 +675,11 @@ type LauncherExit struct {
 }
 
 // LauncherExitSetupFailed is the Code of an issue pod role's generation whose role-init failed
-// before it started the shim: setting up the role's namespaces, or starting the shim itself, which
-// role-init alone tells the launcher by its exit status (launcher.RoleInitSetupFailedExit). Its
-// reason is role-init's own line in the role's log. It is apart from every code a shim exits
-// with, so the daemon never reads a setup failure as the agent's own exit.
+// before it started the shim: setting up the role's namespaces, readying its workspace, or starting
+// the shim itself, which role-init alone tells the launcher by its exit status
+// (launcher.RoleInitSetupFailedExit). Its reason is role-init's own line in the role's log. It is
+// apart from every code a shim exits with, so the daemon never reads a setup failure as the agent's
+// own exit.
 const LauncherExitSetupFailed = -2
 
 // LauncherState is the launcher's actual child state at hello and after every child transition.

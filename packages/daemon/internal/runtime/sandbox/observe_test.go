@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -169,6 +170,8 @@ func TestTheMappingRowByRowInPrecedence(t *testing.T) {
 	pending := corev1.PodStatus{Phase: corev1.PodPending}
 	for _, tc := range []struct {
 		row        string
+		token      claim.Token
+		log        []string
 		objects    []k8sruntime.Object
 		launcher   *shimwire.LauncherState
 		want       runtime.ObservationKind
@@ -386,10 +389,38 @@ func TestTheMappingRowByRowInPrecedence(t *testing.T) {
 			want:     runtime.Gone, detail: []string{"reports generation 1 exited (code 143, signal terminated)"},
 		},
 		{
-			row:      "8 the launcher reports the recorded generation failed before its shim started",
+			row:      "8 the launcher reports a namespace setup failure before its shim started",
 			objects:  withPod(modeRunning, nil, recorded, sandboxUID, running),
 			launcher: &shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: 1, Code: shimwire.LauncherExitSetupFailed}},
-			want:     runtime.Gone, detail: []string{"reports generation 1 failed setting up its namespaces before its shim started; last lines of tester:"},
+			log: []string{
+				"launcher: connected",
+				"reviewer: sibling namespace line",
+				"tester: role-init: hold this role's mounts to itself: operation not permitted",
+			},
+			want: runtime.Gone,
+			detail: []string{
+				"reports generation 1", "role setup", "before its shim started",
+				"last lines of tester:\nrole-init: hold this role's mounts to itself: operation not permitted",
+			},
+			absent: []string{"sibling namespace line"},
+		},
+		{
+			row:      "8 roleWorkspace fails fetching the recorded review commits before its shim started",
+			token:    otherToken,
+			objects:  withPod(modeRunning, nil, recorded, sandboxUID, running),
+			launcher: &shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: 1, Code: shimwire.LauncherExitSetupFailed}},
+			log: []string{
+				"launcher: connected",
+				"tester: sibling fetch line",
+				"reviewer: role-init: prepare the recorded review commits: fetch pinned review commits: command timed out: git fetch --quiet -- https://github.com/acme/widgets.git",
+				"tester: sibling session line",
+			},
+			want: runtime.Gone,
+			detail: []string{
+				"role reviewer reports generation 1", "role setup", "before its shim started",
+				"last lines of reviewer:\nrole-init: prepare the recorded review commits: fetch pinned review commits: command timed out: git fetch --quiet -- https://github.com/acme/widgets.git",
+			},
+			absent: []string{"sibling fetch line", "sibling session line"},
 		},
 		{
 			row:     "8 the pod's one container terminated with no launcher connected",
@@ -509,10 +540,22 @@ func TestTheMappingRowByRowInPrecedence(t *testing.T) {
 	} {
 		t.Run(tc.row, func(t *testing.T) {
 			g := newRig(t, tc.objects, withoutController(), withTestBootTimeout())
-			if tc.launcher != nil {
-				g.reportLauncher(workerToken, *tc.launcher)
+			if tc.log != nil {
+				g.kube.PrependReactor("get", "pods", func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
+					if action.GetSubresource() != "log" {
+						return false, nil, nil
+					}
+					return true, &k8sruntime.Unknown{Raw: servedTail(t, action, tc.log)}, nil
+				})
 			}
-			loc := sandboxLocator(workerToken, recorded)
+			token := tc.token
+			if token == "" {
+				token = workerToken
+			}
+			if tc.launcher != nil {
+				g.reportLauncher(token, *tc.launcher)
+			}
+			loc := sandboxLocator(token, recorded)
 			obs, err := g.r.Probe(g.ctx, loc)
 			if err != nil {
 				t.Fatalf("Probe: %v", err)
@@ -543,6 +586,82 @@ func TestTheMappingRowByRowInPrecedence(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestASetupFailureObservationReportsRoleSetupAndQuotesItsFetchCause(t *testing.T) {
+	t.Parallel()
+	labels := claimLabels(claim.RoleReviewer)
+	name := SandboxName(otherToken)
+	status := corev1.PodStatus{Phase: corev1.PodRunning, ContainerStatuses: []corev1.ContainerStatus{{
+		Name: workerContainer, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+	}}}
+	g := newRig(t, []k8sruntime.Object{
+		sandboxObject(t, name, sandboxUID, modeRunning, labels),
+		podObject(name, recorded, sandboxUID, labels, status),
+	}, withoutController())
+	const (
+		fetchCommand = "role-init: prepare the recorded review commits: fetch pinned review commits: command failed (exit 128): git fetch --quiet --no-tags -- https://github.com/acme/widgets.git 0123456789abcdef0123456789abcdef01234567"
+		fetchStderr  = "fatal: unable to access 'https://github.com/acme/widgets.git/': Could not resolve host: github.com"
+	)
+	log := []string{
+		"launcher: connected",
+		"tester: fatal: unable to access 'https://github.com/acme/sibling.git/': The requested URL returned error: 403",
+		"reviewer: role-init: its setup failed; it ended every process of the role that still ran, 1 in all, before reporting the failure",
+		"implementer: go test ./internal/sibling",
+		"reviewer: " + fetchCommand,
+		"reviewer: " + fetchStderr,
+		"tester: sibling turn still running",
+		"reviewer: launcher: generation 1 of role reviewer: role-init failed before it started the shim; its own lines above say why",
+	}
+	g.kube.PrependReactor("get", "pods", func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
+		if action.GetSubresource() != "log" {
+			return false, nil, nil
+		}
+		return true, &k8sruntime.Unknown{Raw: servedTail(t, action, log)}, nil
+	})
+	g.reportLauncher(otherToken, shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: 1, Code: shimwire.LauncherExitSetupFailed}})
+	loc := rolesLocator(otherToken, recorded)
+	before := g.pod(name).DeepCopy()
+	g.clearActions()
+
+	obs, err := g.r.Probe(g.ctx, loc)
+	if err != nil {
+		t.Fatalf("Probe: %v", err)
+	}
+	if obs.Kind != runtime.Gone {
+		t.Fatalf("kind %s, want Gone (detail: %s)", obs.Kind, obs.Detail)
+	}
+	if obs.Locator != loc {
+		t.Errorf("observation carries %+v, want the recorded locator %+v", obs.Locator, loc)
+	}
+	if obs.Displaced {
+		t.Errorf("a role setup failure reads as a pod the daemon replaced: %s", obs.Detail)
+	}
+	summary, quote, found := strings.Cut(obs.Detail, "; last lines of reviewer:\n")
+	if !found {
+		t.Fatalf("detail %q quotes no reviewer lines", obs.Detail)
+	}
+	for _, want := range []string{"pod " + name + " (uid " + recorded + ")", "role reviewer reports generation 1", "role setup", "before its shim started"} {
+		if !strings.Contains(summary, want) {
+			t.Errorf("the setup failure's summary %q lacks %q", summary, want)
+		}
+	}
+	for _, want := range []string{fetchCommand, fetchStderr} {
+		if !strings.Contains(quote, want) {
+			t.Errorf("the reviewer's quote %q lacks its fetch cause %q", quote, want)
+		}
+	}
+	for _, sibling := range []string{"acme/sibling.git", "./internal/sibling", "sibling turn still running"} {
+		if strings.Contains(obs.Detail, sibling) {
+			t.Errorf("detail %q quotes a sibling's line holding %q", obs.Detail, sibling)
+		}
+	}
+	if got := g.pod(name); !reflect.DeepEqual(got, before) {
+		t.Errorf("Probe changed the recorded pod: got %+v, want %+v", got, before)
+	}
+	if writes := g.writes(); len(writes) != 0 {
+		t.Errorf("Probe of a role setup failure wrote %+v, want nothing", writes)
 	}
 }
 

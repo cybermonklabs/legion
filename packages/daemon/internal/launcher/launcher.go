@@ -1507,7 +1507,7 @@ func reapingShim(argv []string) []string {
 // its namespace init reports the status it waited on, and only an init killed before the shim
 // ended — or one that never started it — reports its own. An init that exited with
 // RoleInitSetupFailedExit having reported nothing failed before it started the shim (setting up
-// the role's namespaces, or starting the shim), which is reported as
+// the role's namespaces, readying its workspace, or starting the shim), which is reported as
 // shimwire.LauncherExitSetupFailed rather than as an exit code a shim could have exited with; any
 // other exit of an init that reported nothing (a panic's 2, say) is reported as that exit. Once
 // the process and its output copies are done, the last line the generation left unfinished is

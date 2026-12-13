@@ -428,10 +428,11 @@ const (
 )
 
 // RoleInitSetupFailedExit is the exit status `legion launcher role-init` uses for one thing alone:
-// it failed before it started the shim, setting up the role's namespaces or starting the shim
-// itself. Every other end of role-init is told apart from it: once the shim started, role-init
-// reports the shim's own wait status and exits 0, a role-init that panics exits 2, and one that
-// Go's runtime ends for a signal no one registered for exits 128 plus the signal (roleInit).
+// it failed before it started the shim, setting up the role's namespaces, readying its workspace
+// or starting the shim itself. Every other end of role-init is told apart from it: once the shim
+// started, role-init reports the shim's own wait status and exits 0, a role-init that panics exits
+// 2, and one that Go's runtime ends for a signal no one registered for exits 128 plus the signal
+// (roleInit).
 // sysexits' EX_OSERR, an operating-system error, which is what such a failure is.
 const RoleInitSetupFailedExit = 71
 
