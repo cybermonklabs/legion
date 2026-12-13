@@ -57,7 +57,7 @@ report, the memory samples and the CPU samples still reach the run, which a canc
 The derived job budget sits above the sum of its step budgets.
 Where the fixed job ceiling is below that sum, the ceiling can fire before a step's own budget.
 
-The alone job allows 11 minutes for chromium-alone's browser step and 3 minutes for each other leg's, under the job's ceiling of 18 minutes, which no change raises.
+The alone job allows 12 minutes for chromium-alone's browser step and 3 minutes for each other leg's, under the job's ceiling of 18 minutes, which no change raises.
 [Its budget section](#alone-budget) records the sources and keeps earlier measurements as history.
 
 One step follows another rule: the shard job's browser step, whose budget is a hang guard set
@@ -96,21 +96,22 @@ The browser step's bound is then what the job's ceiling leaves, in whole minutes
 
   job           set-up  data build  browser step, longest  x 1.15 ->  bound  job sum                 ceiling
   shard            4 s        59 s  1,068 s                21 min     34   3,369 s, 56 min 9 s         56, 9 s short
-  alone           15 s        68 s    553 s (estimate)     11 min     11   1,682 s, 28 min 2 s         18, 602 s short
+  alone           15 s        68 s    616 s (estimate)     12 min     12   1,742 s, 29 min 2 s         18, 662 s short
   multiprocess     2 s        43 s    431 s                9 min     10   1,945 s, 32 min 25 s        33
   embedder         3 s        47 s     94 s                2 min      3   1,086 s, 18 min 6 s         19
   visual           2 s        45 s    183 s                4 min      4     944 s, 15 min 44 s        15, 44 s short
 
-The alone row is chromium-alone's, whose clock specs cover the background-read budget, block placement, large conversations and deep documents.
-No run has measured `deep-documents.e2e.ts` beside `background-read-budget.e2e.ts`, so its 553 s adds two readings.
+The alone row is chromium-alone's, whose clock specs cover the background-read budget, block placement, large conversations, deep documents and the Dismissed timing row.
+No run has measured `deep-documents.e2e.ts` or the Dismissed timing row's thirty-two pairs beside `background-read-budget.e2e.ts`, so its 616 s adds three readings.
 The first is chromium-alone's 484 s browser step (job 150742392118) on run 49007650717, which held every clock spec but `deep-documents.e2e.ts`.
 The second is the 69 s by which main's 293 s reading with `deep-documents.e2e.ts` (job 150594178574 of run 48960447382) exceeds its 224 s without it (attempt 2 of run 48695701924).
-So its bound is 553 x 1.15 = 635.95 s, rounded up to 11 minutes.
+The third is the Dismissed timing row's longest reading after it went to thirty-two counted pairs, 63.0 s; the row's time inside job 150742392118 is not read, so the whole 63.0 s is added ([the alone job's budget](#alone-budget)).
+So its bound is 616 x 1.15 = 708.4 s, rounded up to 12 minutes.
 The other legs' bound stays 3 minutes, from 141 s; runs 48979155799 and 49007650717 measured them at 79 s at most (webkit-alone, job 150661921736).
 Its set-up is 15 s and its data build 68 s, the most "Set up Bazel" and the data build took over the four alone legs of runs 48979155799 and 49007650717 (both chromium-alone, job 150742392118), above the 10 s that run 48960447382 read and the earlier model's recorded cold data-build maximum of 62 s.
-Its Bazel target, `//packages/dispatch:e2e_chromium_alone`, takes Bazel's `long` timeout, 900 s, above the browser step's 11 minutes, so the step's bound precedes the target's ([the alone job's budget](#alone-budget)).
+Its Bazel target, `//packages/dispatch:e2e_chromium_alone`, takes Bazel's `long` timeout, 900 s, above the browser step's 12 minutes, so the step's bound precedes the target's ([the alone job's budget](#alone-budget)).
 The native command's earlier 291 s reading is history, not a Bazel measurement.
-Its job sum is `660 + 4*120 + 459 + 15 + 68 = 1682 seconds`, 28 minutes 2 seconds, 602 s over the job's ceiling of 18 minutes.
+Its job sum is `720 + 4*120 + 459 + 15 + 68 = 1742 seconds`, 29 minutes 2 seconds, 662 s over the job's ceiling of 18 minutes.
 The whole chromium-alone job took 714 s in job 150742392118 of run 49007650717.
 [Alone budget](#alone-budget) gives the sources and the work included in the browser-step limits.
 
@@ -129,7 +130,7 @@ Its bound is 10 minutes, which its ceiling of 33 leaves, under the 11 those sect
 The shard, alone and visual jobs do not fit.
 The shard job's browser step has 34 minutes, the hang guard its own section derives, and not the 33 the ceiling leaves: 33 minutes, 1,980 s, are under the 2,000 s that guard reads before it rounds up to whole minutes (a p90 leg on the slowest runner seen, under a table up to a week old), so they would cut such a leg, and 21 minutes (the longest plus 15 per cent) is under both.
 Every other bound in the alone and visual jobs is a download attempt at the rule's two-minute floor (their first attempts took 7 s and 3 s at most in main's runs above, the second never ran), and the rest of each sum is the measured maxima its section counts.
-So their ceilings stay 56, 18 and 15 minutes, 9 s, 602 s and 44 s below their sums, since no change raises a ceiling.
+So their ceilings stay 56, 18 and 15 minutes, 9 s, 662 s and 44 s below their sums, since no change raises a ceiling.
 The shard legs pass `LC_ALL` and `LANG` through `--test_env`: they are the image's C.UTF-8, which Bazel's test environment drops, and Chromium on Linux turns a download's name into a file name in the locale's own encoding, so in the C locale a name outside ASCII cannot be one and the file saves as `download` (net/base/filename_util_internal.cc, FilePathToString16, through base's SysNativeMBToWide).
 The suite script reads the placed binaries under GITHUB_WORKSPACE, writes its reports under RUNNER_TEMP, where the steps after the browser step read them, and runs the image's browsers from its PLAYWRIGHT_BROWSERS_PATH, so the legs pass those too.
 The shard job's step has a 34-minute hang guard; under it the legs ran 670 to 1,048 s in the runs above, and main's 72 legs of its section's census 627 to 1,068 s.
@@ -1096,9 +1097,9 @@ job and rides in it, which is what keeps one job list and not two
 (dispatch://INFRA-1443). The shard job's head says what each option is for and why the
 digest is a literal.
 
-Both mutually exclusive Bazel browser branches allow chromium-alone 11 minutes and each other leg 3 minutes.
-The job keeps its ceiling of 18 minutes, which no change raises, 602 s under the step-plus-job sum that [the Bazel steps' section](#bazel-budgets) writes out.
-Run 49007650717 measured every clock spec but `deep-documents.e2e.ts`, and the end of this section derives the browser-step values from it and from main's reading with `deep-documents.e2e.ts`.
+Both mutually exclusive Bazel browser branches allow chromium-alone 12 minutes and each other leg 3 minutes.
+The job keeps its ceiling of 18 minutes, which no change raises, 662 s under the step-plus-job sum that [the Bazel steps' section](#bazel-budgets) writes out.
+Run 49007650717 measured every clock spec but `deep-documents.e2e.ts`, and the end of this section derives the browser-step values from it, from main's reading with `deep-documents.e2e.ts` and from main's readings of the Dismissed timing row.
 
 The following readings describe the earlier native command.
 Its initial `timeout-minutes: 3` budget came from full-lane run 42316487530, at the head that sharded this suite, and the legs other than chromium-alone still carry it.
@@ -1368,21 +1369,29 @@ browser step at 365 s (job 150610786268 of run 48965762647), 385 s (job 15066192
 49007650717). Each alone leg passed; every leg ran the selected-unit branch, and every
 target-by-name branch skipped. The other legs took at most 79 s (webkit-alone, job 150661921736).
 
-No run has measured `deep-documents.e2e.ts` beside `background-read-budget.e2e.ts`.
-The provisional combined-step estimate adds the 484 s longest branch reading to the 69 s difference between main's two readings.
-That gives (484 + 69) x 1.15 = 635.95 s, rounded up to 11 minutes, in both browser branches.
+Then the Dismissed timing row (`inbox-dismissed-timing.e2e.ts`) went from eleven counted pairs after one warm-up pair to thirty-two after six, each page sent to a blank page once its load is read.
+Over the 57 chromium-alone legs of ci.yaml's pull-request runs from 11:09Z to 12:24Z on 2026-12-13, before that change, main's browser step took 192 to 333 s, median 268 s, and the row 12.4 to 29.2 s over the 55 of them whose blob report holds it.
+The longest leg, job 151060783510 of run 49107222212, took 333 s, 29.2 s of it the row.
+After the change, the row took 37.5 to 63.0 s over 50 runs of the whole leg, one runner each (all 30 legs of run 49115966595 and the 20 legs run 49119511399 finished before it was cancelled for a newer head; the 63.0 s is the span between the list reporter's lines for the row before it and for it, which prints it as `1.0m`), and 47.0 s in its pull request's own leg, whose browser step took 259 s (job 151087963258 of run 49115971593).
+On main, without `background-read-budget.e2e.ts`, that gave chromium-alone 333 - 29.2 + 63.0 = 366.8 s, 367 s, and an 8-minute bound.
+The added time is the row's own loads, which is the measurement the row needs, so the bound rises rather than the row shrinking.
+
+No run has measured `deep-documents.e2e.ts` or the timing row's thirty-two pairs beside `background-read-budget.e2e.ts`.
+The provisional combined-step estimate adds to the 484 s longest branch reading the 69 s difference between main's two `deep-documents` readings and the timing row's whole 63.0 s maximum, since the row's time in job 150742392118 is not read.
+That gives (484 + 69 + 63) x 1.15 = 708.4 s, rounded up to 12 minutes, in both browser branches.
+Adding only the row's increase in main's longest leg, 63.0 - 29.2 = 33.8 s, gives (484 + 69 + 33.8) x 1.15 = 674.8 s, which rounds up to the same 12 minutes.
 The other legs keep 141 x 1.15 = 162 s -> 3 min.
 
 Bazel's timeout on the leg's target must sit above that bound too. The BEP of run 48960447382
 records `testAttemptDurationMillis` 273680 for `//packages/dispatch:e2e_chromium_alone`, an
 attempt of 273.68 s, under `testTimeoutSeconds` 300, Bazel's `moderate`: 274 x 1.15 = 315 s
 passes 300 s, so that target takes `long`, 900 s (packages/dispatch/BUILD.bazel). 900 s is above
-the step's 660 s, so the step's bound precedes the target's and fails the step by name. The other legs'
+the step's 720 s, so the step's bound precedes the target's and fails the step by name. The other legs'
 targets keep `moderate`, whose 300 s is above their 3 minutes.
 
 What still holds in CI: Playwright goes on to a `deep-documents` row's next step after a missed
-deadline, but the leg's 11-minute step bound bounds the whole leg. The leg's estimated 553 s
-leaves that bound 107 s, so a row that spends more than that on missed deadlines ends the leg at
+deadline, but the leg's 12-minute step bound bounds the whole leg. The leg's estimated 616 s
+leaves that bound 104 s, so a row that spends more than that on missed deadlines ends the leg at
 the browser step, which fails by name.
 
 For steps without a budget, each step keeps the larger of its retained maximum and the new
@@ -1395,15 +1404,15 @@ Initialize containers at most 69 s, under the retained 355 s. So the steps witho
 to 454 + 1 + 1 + 1 + 2 = 459 s. Set up Bazel took at most 15 s and the data build 68 s (both
 job 150742392118), above run 48960447382's 10 s and the retained 62 s cold maximum.
 
-The job's arithmetic counts that 660 s limit, the longest leg's, with the rest as above:
-`660 + 4*120 + 459 + 15 + 68 = 1682 seconds`.
-That is 28 minutes 2 seconds.
-The job's ceiling stays 18 minutes, since no change raises a ceiling, so the sum is 602 s over it.
+The job's arithmetic counts that 720 s limit, the longest leg's, with the rest as above:
+`720 + 4*120 + 459 + 15 + 68 = 1742 seconds`.
+That is 29 minutes 2 seconds.
+The job's ceiling stays 18 minutes, since no change raises a ceiling, so the sum is 662 s over it.
 The whole chromium-alone job took 714 s in job 150742392118 of run 49007650717.
-The sources are the historical readings above, the completed jobs APIs of runs 48197865098, 48207550988, 48281005114, 48450818749, 48546107493, 48749834018, 48960447382, 48965762647, 48979155799, 48997249068 and 49007650717, the readings of runs 47943619221 and 48695701924, and the actions:
+The sources are the historical readings above, the completed jobs APIs of runs 48197865098, 48207550988, 48281005114, 48450818749, 48546107493, 48749834018, 48960447382, 48965762647, 48979155799, 48997249068 and 49007650717, the readings of runs 47943619221 and 48695701924, main's Dismissed timing readings of runs 49107222212, 49115966595, 49119511399 and 49115971593, and the actions:
 `.github/actions/bazel-test/action.yml` and `.github/actions/setup-bazel/action.yml`.
 The job derivation retains the maximum for each unbudgeted step and counts only its executable path.
-The measured overhead of 230 s (714 - 484) leaves the 660 s browser step inside the 1,080 s job ceiling.
+The measured overhead of 230 s (714 - 484) leaves the 720 s browser step inside the 1,080 s job ceiling.
 If downloads consume their full bounds, the job ceiling can fire first.
 
 ## Bus leg
@@ -1559,12 +1568,12 @@ beside the stack's own run directory: a file
 this step wrote into the checkout would leave it dirty afterwards. The blob report
 goes beside the list reporter's output, so a green run reports what it ran too.
 
-Both browser branches allow chromium-alone 11 minutes and the other legs 3 minutes, under the job's ceiling of 18 minutes.
+Both browser branches allow chromium-alone 12 minutes and the other legs 3 minutes, under the job's ceiling of 18 minutes.
 [The job's budget section](#alone-budget) derives them and keeps run 48100526008's native measurement as history.
-chromium-alone's provisional 11 minutes combine run 49007650717's measured 484 s, which held every clock spec but `deep-documents.e2e.ts`, with the 69 s difference between main's readings of 293 s (run 48960447382) and 224 s (run 48695701924).
+chromium-alone's provisional 12 minutes combine run 49007650717's measured 484 s, which held every clock spec but `deep-documents.e2e.ts`, the 69 s difference between main's readings of 293 s (run 48960447382) and 224 s (run 48695701924), and the Dismissed timing row's 63.0 s maximum after it went to thirty-two counted pairs.
 The other legs' 3 minutes rest on the 141 s, which none of those runs came near.
 The containerised reading taken on sha256:ba003193 moves none of them: the most this step took over the nine legs listed there is 69 s.
-The `e2e_chromium_alone` target uses Bazel's `long` timeout class so its own limit cannot expire before the 11-minute browser-step limit.
+The `e2e_chromium_alone` target uses Bazel's `long` timeout class so its own limit cannot expire before the 12-minute browser-step limit.
 The other three alone targets stay `moderate`.
 No Playwright row guard changes.
 
