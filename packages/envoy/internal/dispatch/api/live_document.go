@@ -28,9 +28,10 @@ import (
 // no document view, not as reporting that the document has no editors.
 //
 // Access is the text read's (textDocument): a subscription is refused ARTIFACT_NOT_FOUND for an id
-// that names no artifact or is no id, NOT_DOCUMENT for an artifact that is no document, and the code
-// documentErrorCode gives for a document the service cannot read, else INTERNAL; every code is one
-// of contracts.LiveDocumentRefusalCodes. It asks for no scope, as the text read asks for none.
+// that names no artifact or is no id, ARTIFACT_DELETED for a deleted document, NOT_DOCUMENT for an
+// artifact that is no document, and the code documentErrorCode gives for a document the service
+// cannot read, else INTERNAL; every code is one of contracts.LiveDocumentRefusalCodes. It asks for
+// no scope, as the text read asks for none.
 //
 // Each process keeps one watch per watched document (documentWatch), shared by every subscription
 // of it on that process: the first subscription starts it and the last one stops it. The watch
@@ -49,10 +50,10 @@ import (
 // So a socket that is behind is sent the newest state once it has room, and a change the process
 // reads undone before the writer reaches it sends nothing.
 //
-// A read that confirms the document is gone, or is no longer a document, ends every subscription
-// of it with that refusal; any other failed read, which says nothing of the document, sends nothing
-// and is logged, and the next wake reads again. The view makes no database read on the socket's
-// write path.
+// A read that confirms the document is deleted, is gone, or is no longer a document ends every
+// subscription of it with that refusal; any other failed read, which says nothing of the
+// document, sends nothing and is logged, and the next wake reads again. The view makes no database
+// read on the socket's write path.
 
 // documentViewReread is how often a watch reads its document again while it has a subscription,
 // whatever notice it heard or lost.
@@ -95,17 +96,21 @@ func (state documentViewState) sends(sent documentViewState) bool {
 }
 
 // documentViewRefusal is the error frame refusing a document view for err, as the text read would
-// refuse it: an *apiError by its code (ARTIFACT_NOT_FOUND, NOT_DOCUMENT), a document the service
-// cannot read by documentErrorCode's code, with the message writeHandlerError writes for it, and
-// anything else INTERNAL. A code contracts.LiveDocumentRefusalCodes does not hold is INTERNAL too.
+// refuse it: an *apiError by its code (ARTIFACT_NOT_FOUND, NOT_DOCUMENT), a deleted document by
+// artifactDeletedError's code and message, a document the service cannot read by documentErrorCode's
+// code, with the message writeHandlerError writes for it, and anything else INTERNAL. A code
+// contracts.LiveDocumentRefusalCodes does not hold is INTERNAL too.
 // The socket sets its sub.
 func documentViewRefusal(err error) LiveError {
 	code, message := apicode.InternalError, "the document's text could not be read"
 	var apiErr *apiError
+	var deleted *artifactDeletedRefusal
 	documentCode, documentMessage, documentError := documentErrorAnswer(err)
 	switch {
 	case errors.As(err, &apiErr):
 		code, message = apiErr.code, apiErr.message
+	case errors.As(err, &deleted):
+		code, message = apicode.ArtifactDeleted, deleted.Error()
 	case documentError:
 		code, message = documentCode, documentMessage
 	}
@@ -115,11 +120,13 @@ func documentViewRefusal(err error) LiveError {
 	return liveRefusal("", code.V1Name(), message)
 }
 
-// confirmsGone reports whether a read's err is an answer that the document is gone, or is no
-// longer a document: the refusals that end a started subscription.
+// confirmsGone reports whether a read's err is an answer that the document is deleted, is gone,
+// or is no longer a document: the refusals that end a started subscription.
 func confirmsGone(err error) bool {
 	var apiErr *apiError
-	return errors.As(err, &apiErr) && (apiErr.code == apicode.ArtifactNotFound || apiErr.code == apicode.NotDocument)
+	var deleted *artifactDeletedRefusal
+	return errors.As(err, &deleted) ||
+		(errors.As(err, &apiErr) && (apiErr.code == apicode.ArtifactNotFound || apiErr.code == apicode.NotDocument))
 }
 
 // deferredStreamer is the stream a document view writes through: a liveStreamer that also queues
@@ -164,7 +171,7 @@ func (s *server) startDocumentView(ctx context.Context, stream liveStreamer, sub
 // refuses, or joins the document's watch, and then queues the subscription's deferred entry each
 // time it is ready, until ctx ends or the subscription has been refused.
 func (s *server) runDocumentView(ctx context.Context, stream deferredStreamer, subscription *documentViewSub, artifactID string) {
-	artifact, err := textDocument(loadArtifactRowByID(ctx, s.deps.Store.Pool, artifactID))
+	artifact, err := textDocument(loadLiveArtifactRowByID(ctx, s.deps.Store.Pool, artifactID))
 	if err != nil {
 		if ctx.Err() != nil {
 			return
@@ -540,7 +547,7 @@ func (w *documentWatch) read(ctx context.Context, render bool) (documentViewStat
 			return documentViewState{}, err
 		}
 	}
-	if _, err := textDocument(loadArtifactRowByID(ctx, s.deps.Store.Pool, w.artifactID)); err != nil {
+	if _, err := textDocument(loadLiveArtifactRowByID(ctx, s.deps.Store.Pool, w.artifactID)); err != nil {
 		return documentViewState{}, err
 	}
 	stamp, err := s.deps.Docs.DocumentStamp(ctx, w.artifactID)
