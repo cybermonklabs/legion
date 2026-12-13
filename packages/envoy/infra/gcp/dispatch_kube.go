@@ -851,6 +851,12 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if len(args.MergeWindowQueueCaps) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_WINDOW_QUEUE_CAPS", dispatchMergeWindowQueueCaps(args.MergeWindowQueueCaps)))
 	}
+	if len(args.MergeBotModes) > 0 {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_BOT_MODES", dispatchMergeBotModes(args.MergeBotModes)))
+	}
+	if len(args.MergeBotGroupSizes) > 0 {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_BOT_GROUP_SIZES", dispatchMergeBotGroupSizes(args.MergeBotGroupSizes)))
+	}
 	// The four sign-in variables render together or not at all, in the place they always held, so
 	// a deployment with sign-in on renders what it always rendered (gcp/testdata/dispatch-pod.golden)
 	// and one without it names no client, no issuer and no domain: Dispatch then asks nobody to
@@ -872,8 +878,6 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	// rendered.
 	// DISPATCH_PARENT_STATUS_RULE=on comes next, only with parentStatusRule, in every mode: it is
 	// no sign-in setting, and after the origins it moves none of the variables above it.
-	// DISPATCH_LEGION_STATUS_SCOPE=on comes after it, or in its place without parentStatusRule,
-	// only with legionStatusScope and in every mode, for the same reasons.
 	if s.signInOn {
 		appEnv = append(appEnv, secretEnv("DISPATCH_SIGNIN_CLIENT_SECRET", dispatchSecretName, "DISPATCH_SIGNIN_CLIENT_SECRET"),
 			valueEnv("DISPATCH_SIGNIN_ISSUER", "https://accounts.google.com"), valueEnv("DISPATCH_SIGNIN_CLIENT_ID", s.signIn.clientID), valueEnv("DISPATCH_SIGNIN_DOMAIN", s.signIn.domain))
@@ -910,9 +914,6 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	}
 	if s.parentStatusRule {
 		appEnv = append(appEnv, valueEnv("DISPATCH_PARENT_STATUS_RULE", "on"))
-	}
-	if s.legionStatusScope {
-		appEnv = append(appEnv, valueEnv("DISPATCH_LEGION_STATUS_SCOPE", "on"))
 	}
 	if s.issueCreateScope {
 		appEnv = append(appEnv, valueEnv("DISPATCH_ISSUE_CREATE_SCOPE", "on"))

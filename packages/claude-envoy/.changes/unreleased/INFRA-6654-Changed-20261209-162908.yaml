@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Codex's `dispatch` tool runs `dispatch artifact-rename`, `dispatch accept-suggestion`, `dispatch reject-suggestion` and `dispatch reopen-comment`, as it runs `dispatch resolve-comment`: each acts as the calling thread's session. Before, the tool refused each of them as an unknown subcommand.
+time: 2026-12-09T16:29:08Z
+custom:
+    Issue: INFRA-6654
