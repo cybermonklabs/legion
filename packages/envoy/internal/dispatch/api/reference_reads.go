@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -150,7 +149,8 @@ func (s *server) listReferenceReads(w http.ResponseWriter, r *http.Request) {
 		group.Go(func() error {
 			defer func() {
 				if recovered := recover(); recovered != nil {
-					panicked.CompareAndSwap(nil, &memberPanic{read: read, value: recovered, stack: debug.Stack()})
+					escaped, _, _ := strings.Cut(read, "?")
+					panicked.CompareAndSwap(nil, &memberPanic{path: escaped, value: recovered, stack: debug.Stack()})
 				}
 			}()
 			answers[index] = s.referenceRead(ctx, w, r, read)
@@ -275,24 +275,26 @@ func (a *readAnswer) WriteHeader(status int) {
 	}
 }
 
-// memberPanic is a panic one member's single read raised on its worker goroutine: the read, the
-// value it panicked with, and that goroutine's stack, which the request's goroutine that raises it
-// again (raise) no longer has.
+// memberPanic is a panic one member's single read raised on its worker goroutine: the read's path,
+// without the query its client wrote, which the access log leaves out too, the value it panicked
+// with, and that goroutine's stack, which the request's goroutine that raises it again (raise) no
+// longer has.
 type memberPanic struct {
-	read  string
+	path  string
 	value any
 	stack []byte
 }
 
 func (p *memberPanic) Error() string {
-	return fmt.Sprintf("the single read %s panicked: %v\n\n%s", p.read, p.value, p.stack)
+	return fmt.Sprintf("the single read %s panicked: %v\n\n%s", p.path, p.value, p.stack)
 }
 
-// raise panics with what the member panicked with as net/http reads it: http.ErrAbortHandler as
-// itself, which aborts the answer with no log line, and any other value as this panic, whose
-// message names the read and its own stack in the line net/http logs.
+// raise panics with what the member panicked with as net/http reads it: http.ErrAbortHandler
+// itself as itself, which aborts the answer with no log line, and any other value, an error that
+// wraps that sentinel included (net/http compares with the sentinel, not errors.Is), as this panic,
+// whose message names the read and its own stack in the line net/http logs.
 func (p *memberPanic) raise() {
-	if err, ok := p.value.(error); ok && errors.Is(err, http.ErrAbortHandler) {
+	if p.value == http.ErrAbortHandler {
 		panic(http.ErrAbortHandler)
 	}
 	panic(p)

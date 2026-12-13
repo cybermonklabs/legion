@@ -353,12 +353,15 @@ func TestAReadOfSeveralRecordsAnswersACutTokenAsItsSingleReadsDo(t *testing.T) {
 // single read whose handler panics, and not the process: the members run on worker goroutines,
 // where nothing recovers a panic, so the handler raises the member's panic again on the request's
 // own goroutine once every member settled. There net/http recovers it, and the access log marks the
-// request aborted. The other member is still read. A panic with http.ErrAbortHandler is raised as
-// itself, which net/http aborts without a log line. The single reads are stand-in routes, one of
-// which panics on purpose.
+// request aborted. The other member is still read. A panic with http.ErrAbortHandler itself is
+// raised as itself, which net/http aborts without a log line; an error that wraps it is not that
+// sentinel to net/http, so it is raised as any other panic is. The panic names the read by its path
+// alone: the query its client wrote, which the access log leaves out, stays out of the line net/http
+// logs too. The single reads are stand-in routes, one of which panics on purpose.
 func TestAMemberWhoseSingleReadPanicsEndsOnlyItsRequest(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureDebugLog, logtest.SetDefault).
-	for _, panicked := range []any{"the member's read broke", http.ErrAbortHandler} {
+	wrapped := fmt.Errorf("the member's read gave up: %w", http.ErrAbortHandler)
+	for _, panicked := range []any{"the member's read broke", http.ErrAbortHandler, wrapped} {
 		logged := captureDebugLog(t)
 		s := &server{}
 		var calmRead atomic.Bool
@@ -384,7 +387,7 @@ func TestAMemberWhoseSingleReadPanicsEndsOnlyItsRequest(t *testing.T) {
 			s.listReferenceReads(w, decoded)
 		})
 		caller := context.WithValue(context.Background(), resolvedCallerKey{}, resolvedCaller{actor: model.Actor{Credential: scopelessCredential}})
-		request := httptest.NewRequest(http.MethodGet, referenceReadsOf("v2", "/api/v1/comments/panics", "/api/v1/comments/calm"), nil).WithContext(caller)
+		request := httptest.NewRequest(http.MethodGet, referenceReadsOf("v2", "/api/v1/comments/panics?as_of=query-marker", "/api/v1/comments/calm"), nil).WithContext(caller)
 		response := httptest.NewRecorder()
 		recovered := func() (value any) {
 			defer func() { value = recover() }()
@@ -398,11 +401,15 @@ func TestAMemberWhoseSingleReadPanicsEndsOnlyItsRequest(t *testing.T) {
 			}
 		} else {
 			member, ok := recovered.(*memberPanic)
-			if !ok || member.read != "/api/v1/comments/panics" || member.value != panicked {
+			if !ok || member.path != "/api/v1/comments/panics" || member.value != panicked {
 				t.Fatalf("the request's goroutine recovered %#v, want the panic of /api/v1/comments/panics", recovered)
 			}
-			if message := member.Error(); !strings.Contains(message, "the member's read broke") || !strings.Contains(message, "reference_reads_test.go") {
+			message := member.Error()
+			if !strings.Contains(message, fmt.Sprint(panicked)) || !strings.Contains(message, "reference_reads_test.go") {
 				t.Errorf("the raised panic reads %q, want the member's value and the stack it panicked on", message)
+			}
+			if strings.Contains(message, "query-marker") {
+				t.Errorf("the raised panic reads %q, which carries the member's query", message)
 			}
 		}
 		if !calmRead.Load() {
@@ -411,8 +418,8 @@ func TestAMemberWhoseSingleReadPanicsEndsOnlyItsRequest(t *testing.T) {
 		if response.Body.Len() != 0 {
 			t.Errorf("%v: answered %q, want no answer for a request a member's panic ended", panicked, response.Body.String())
 		}
-		if lines := accessLines(t, logged); len(lines) != 1 || !strings.Contains(lines[0], "aborted=true") || !strings.Contains(lines[0], " status=500 ") {
-			t.Errorf("%v: request lines %q, want one marked aborted=true with status=500", panicked, lines)
+		if lines := accessLines(t, logged); len(lines) != 1 || !strings.Contains(lines[0], "aborted=true") || !strings.Contains(lines[0], " status=500 ") || strings.Contains(lines[0], "query-marker") {
+			t.Errorf("%v: request lines %q, want one marked aborted=true with status=500 and no member query", panicked, lines)
 		}
 	}
 }
