@@ -1107,7 +1107,8 @@ func sessionActorWrites() map[string]sessionActorWrite {
 	}})
 	// A document's title correction records the session that makes it (correctionActor).
 	both(http.MethodPatch, "/artifacts/{id}", sessionActorWrite{setup: func(t *testing.T, sweep *actorSweep, session string) actorRequest {
-		return actorRequest{path: map[string]string{"id": sweep.document(t)}, body: map[string]any{"name": "Renamed by " + session + ".md"}}
+		document := sweep.document(t)
+		return actorRequest{path: map[string]string{"id": document}, body: map[string]any{"name": "Renamed by " + session + " " + document + ".md"}}
 	}})
 	// A session removes its own subscription with no scope: the session the write names is the
 	// one the setup subscribed (subscriptionRemover).
