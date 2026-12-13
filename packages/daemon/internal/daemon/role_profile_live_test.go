@@ -95,12 +95,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
+	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -992,13 +994,14 @@ func (r *roleProfileRun) bindAll() string {
 	return "0.0.0.0"
 }
 
-// daemonEnviron is the daemon's own environment under tmux, which every pane is told the
-// allow-listed part of (tmux.PaneEnvironment): the run's Oh My Pi home and profile, the tmux
-// socket directory, and what boot resolves Oh My Pi and Claude Code from.
+// daemonEnviron is the daemon's own environment under tmux, which every pane inherits less the
+// names Legion owns (tmux.PaneEnvironment): the run's Oh My Pi home and profile, the tmux socket
+// directory, and what boot resolves Oh My Pi and Claude Code from. Its PATH leads with this
+// daemon's launcher directory, as every tmux deployment's must.
 func (l *roleProfileLeg) daemonEnviron() []string {
 	r := l.run
 	environ := []string{
-		"PATH=" + os.Getenv("PATH"), "HOME=" + l.home, "OMP_PROFILE=" + r.profile, "TMUX_TMPDIR=" + r.tmuxDir,
+		"PATH=" + workerbin.Path(os.Getenv("PATH"), l.cfg.StateDir), "HOME=" + l.home, "OMP_PROFILE=" + r.profile, "TMUX_TMPDIR=" + r.tmuxDir,
 		"TMPDIR=" + r.paneTmp, "XDG_STATE_HOME=" + filepath.Join(r.work, "xdg-state"), "TERM=xterm-256color",
 		liveOmpPathEnv + "=" + r.omp, "LEGION_CLAUDE_PATH=" + r.claude, "LEGION_BUN_PATH=" + r.bun,
 		claudePluginDirEnv + "=" + l.claudePlugins,
@@ -1032,12 +1035,16 @@ func (l *roleProfileLeg) tmuxRuntime(environ []string, lookup func(string) (stri
 		if err != nil {
 			return nil, err
 		}
-		dispatchFile, err := runtime.WriteDispatchTokenFile(l.cfg.StateDir, strings.TrimSpace(string(token)))
+		dispatchFile, err := runtime.WriteDispatchTokenFile(l.cfg.StateDir, strings.TrimSpace(string(token)), paneuser.Modes{})
 		if err != nil {
 			return nil, err
 		}
-		opts := tmuxOptions(l.cfg, l.ptoken, launchers, "", dispatchFile, log)
-		opts.StreamAddress, opts.Conns, opts.Environ = address, listener, environ
+		tmuxPath, err := resolveTmux(lookup, l.cfg.StateDir)
+		if err != nil {
+			return nil, err
+		}
+		opts := tmuxOptions(l.cfg, l.ptoken, launchers, "", dispatchFile, tmuxReads{environ: environ, tmuxPath: tmuxPath}, log)
+		opts.StreamAddress, opts.Conns = address, listener
 		opts.Executable = func() (string, error) { return r.legion, nil }
 		rt, err := tmux.New(opts)
 		if err != nil {
