@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -222,10 +221,10 @@ type StoreReport struct {
 	Decisions *DecisionsCensus
 	// KeywordCutFirstBodies is how many comment.created versions of the keyword table keep their
 	// event's cut text although revision 1 of the comment's blocks proves the comment's own
-	// transaction wrote it (textversions.CountProvenCutFirstBodies): versions a fill of the release
-	// before this one decided, which this release's fill rebuilds with its first-body repair when it
-	// takes its hold. It reads 0 once the repair has run, and refuses nothing, as the collision census
-	// refuses nothing: the driver that watches it holds it to zero.
+	// transaction wrote it: versions a fill of the release before this one decided, which this
+	// release's fill rebuilds with its first-body repair when it takes its hold. The census command
+	// sets it through the keyword table's reader, as it sets Decisions through docs' reader. It reads
+	// 0 once the repair has run, and refuses nothing: the driver that watches it holds it to zero.
 	KeywordCutFirstBodies int64
 	// Sizing is what the sizing pass found, or nil when it was not asked for.
 	Sizing *SizingReport
@@ -461,9 +460,6 @@ func storeCensus(ctx context.Context, databaseURL string, sizing bool, declined 
 			if report.ProjectIncomplete, err = projectIncomplete(ctx, tx, &limit); err != nil {
 				return nil, err
 			}
-		}
-		if report.KeywordCutFirstBodies, err = textversions.CountProvenCutFirstBodies(ctx, tx); err != nil {
-			return nil, err
 		}
 	}
 	if sizing {

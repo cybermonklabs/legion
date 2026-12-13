@@ -79,14 +79,6 @@ export function cancelMeInbox(queryClient: QueryClient): Promise<void> {
   return queryClient.cancelQueries({ queryKey: meInboxKey });
 }
 
-/** Puts every cached read of the one read back as `snapshot` holds it. */
-export function restoreMeInbox(
-  queryClient: QueryClient,
-  snapshot: MeInboxSnapshot | undefined
-): void {
-  for (const [key, data] of snapshot ?? []) queryClient.setQueryData(key, data);
-}
-
 /** Reads the one read again, which a write asks for once the server has decided it; a write
  *  that stays pending until its reads land awaits the answer. */
 export function invalidateMeInbox(queryClient: QueryClient): Promise<void> {
@@ -144,6 +136,60 @@ export function patchMeInboxAsks(
       total: answer.total + added.length,
     };
   });
+}
+
+/** `answer`, one page of a read of the one read, with the entry of `ask` back as `before`, that
+ *  same page before a write moved the ask, held it: the saved entry over the one standing now, the
+ *  standing one taken out where `before` held none, or the saved one put back before the first
+ *  entry that stood after it then and stands still, else at the end. An entry put back or taken
+ *  out moves `total` by one, as the write's own edit did; every other entry stays as it stands. */
+function restoreAnswerAsk(
+  answer: MeInboxResponse,
+  before: MeInboxResponse,
+  ask: string
+): MeInboxResponse {
+  const was = before.entries ?? [];
+  const at = was.findIndex((entry) => entry.ask?.id === ask);
+  const saved = at === -1 ? undefined : was[at];
+  const entries = answer.entries ?? [];
+  if (entries.some((entry) => entry.ask?.id === ask)) {
+    return editAnswer(answer, (entry) => (entry.ask?.id === ask ? saved : entry));
+  }
+  if (saved === undefined) return answer;
+  const rank = new Map(was.map((entry, index) => [entryKey(entry), index]));
+  const next = entries.findIndex((standing) => (rank.get(entryKey(standing)) ?? -1) > at);
+  const restored = [...entries];
+  restored.splice(next === -1 ? restored.length : next, 0, saved);
+  return { ...answer, entries: restored, total: answer.total + 1 };
+}
+
+/**
+ * Puts the entry of `ask` in every cached read of the one read back as `snapshot`, taken before a
+ * write moved that ask, holds it (`restoreAnswerAsk`), as the rollback of a refused write does.
+ * Every other entry, a page a read gained since and the unread count stay as they stand, so a
+ * write made while this one was out - a dismissal, Mark all read, another ask's write - keeps
+ * what it did.
+ */
+export function restoreMeInboxAsk(
+  queryClient: QueryClient,
+  snapshot: MeInboxSnapshot,
+  ask: string
+): void {
+  for (const [queryKey, before] of snapshot) {
+    const saved = answersOf(before);
+    const data = queryClient.getQueryData(queryKey);
+    const answers = answersOf(data);
+    const restored = answers.map((answer, index) => {
+      const was = saved[index];
+      return was === undefined ? answer : restoreAnswerAsk(answer, was, ask);
+    });
+    if (restored.every((answer, index) => answer === answers[index])) continue;
+    const paged = data as { readonly pages?: unknown };
+    queryClient.setQueryData(
+      queryKey,
+      Array.isArray(paged.pages) ? { ...paged, pages: restored } : restored[0]
+    );
+  }
 }
 
 /** The answers one cached read of the one read holds: an answer itself, and each page of the

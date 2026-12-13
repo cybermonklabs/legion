@@ -580,7 +580,7 @@ func TestV2BulkMarksOfOnePersonAtOnceBothLand(t *testing.T) {
 // under /api/v2, their Mark all read, their Dismiss (or its restore) and their conversation state
 // under /api/v1, all over the same Reply threads and the same session's Agent threads with
 // replies to read and to prune, sent at once, all land, round after round. Each takes that
-// person's mark rows in an order of its own; the person's marks lock (lockPersonMarks) holds the
+// person's mark rows in an order of its own; the person's marks lock (store.LockPersonMarks) holds the
 // bulk write and the conversation state, and lets the mark-all and the dismissal, which the
 // Inbox's lock order already orders, run beside each other.
 func TestV2BulkMarksAndTheV1InboxWritesOfOnePersonAtOnceAllLand(t *testing.T) {

@@ -720,7 +720,7 @@ func (s *server) createStoredMessage(
 		login = directPersonLogin(actor)
 		marksAgentRead = login != "" && slices.Contains(directLogins, login)
 		if marksAgentRead {
-			if err := lockPersonMarks(ctx, tx, login, marksBesideTheInbox); err != nil {
+			if err := store.LockPersonMarks(ctx, tx, login, store.MarksBesideTheInbox); err != nil {
 				return model.Message{}, nil, err
 			}
 		}

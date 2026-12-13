@@ -848,7 +848,7 @@ func (s *server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.
 // appended, to publish; any error rolls back everything before it. It takes its locks in the order
 // below:
 //
-//  1. the caller's marks lock, alone (lockPersonMarks, marksAlone), first, before anything else.
+//  1. the caller's marks lock, alone (store.LockPersonMarks, store.MarksAlone), first, before anything else.
 //     A row of a mark is the caller's own,
 //     and the kinds other than thread and message take their rows in item order, which no lock
 //     taken up front can order: a row of user_issue_state or user_ask_snooze may not exist before
@@ -903,7 +903,7 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 		return 0, nil, fmt.Errorf("bound the marks' statements: %w", err)
 	}
 	login := model.CanonicalLogin(actor.ID)
-	if err := lockPersonMarks(ctx, tx, login, marksAlone); err != nil {
+	if err := store.LockPersonMarks(ctx, tx, login, store.MarksAlone); err != nil {
 		return 0, nil, err
 	}
 	for _, rows := range []*inboxDismissRows{&dismissals.dismiss, &dismissals.restore} {

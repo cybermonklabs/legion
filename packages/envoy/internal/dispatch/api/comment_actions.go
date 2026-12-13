@@ -417,6 +417,21 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	// What the edit states in the store - the nodes of the blocks it wrote, their part_of, the
+	// links they gained or lost, the citations the comment did and its new mentions, and what the
+	// comment's node written for a run states (planCommentChangedForRun) - under the comment.edited
+	// that records it, queued right after that event, and then the participation of each person it
+	// newly mentions. The stamp queueLoggedEvent queues with the event appends no event, so the id
+	// sequence still names comment.edited here.
+	if err := ledger.Queue(func(b *store.WriteBatch) error {
+		graphstore.QueueCaused(b, indexed, graphstore.LatestEvent)
+		graphstore.QueueCaused(b, commentNode, graphstore.LatestEvent)
+		graphstore.QueueToPerson(b, mentionedIn)
+		return nil
+	}); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if match != nil {
 		var written commentBodyV2
 		if err := ledger.CommitReading(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
@@ -434,21 +449,6 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	}
 	comment, err = s.hydrateWrittenComment(r.Context(), tx, actor, comment)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	// What the edit states in the store - the nodes of the blocks it wrote, their part_of, the
-	// links they gained or lost, the citations the comment did and its new mentions, and what the
-	// comment's node written for a run states (planCommentChangedForRun) - under the comment.edited
-	// that records it, queued right after that event, and then the participation of each person it
-	// newly mentions. The stamp queueLoggedEvent queues with the event appends no event, so the id
-	// sequence still names comment.edited here.
-	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		graphstore.QueueCaused(b, indexed, graphstore.LatestEvent)
-		graphstore.QueueCaused(b, commentNode, graphstore.LatestEvent)
-		graphstore.QueueToPerson(b, mentionedIn)
-		return nil
-	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

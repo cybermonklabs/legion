@@ -8,7 +8,7 @@
  */
 
 import { afterEach, expect, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { type ReactNode, useRef } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -21,7 +21,7 @@ import {
   answerIssuePatches,
   answerRoute,
 } from "../../__tests__/send-answers";
-import { ApiError, api, declineAskRequest } from "../../api/client";
+import { ApiError, declineAskRequest } from "../../api/client";
 import {
   meInboxCountQuery,
   meInboxKey,
@@ -30,7 +30,13 @@ import {
   whoAmIQuery,
 } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { InboxReadResponse, InboxRow, MeInboxResponse, MyReplyRow } from "../../api/types";
+import type {
+  InboxDismissResponse,
+  InboxReadResponse,
+  InboxRow,
+  MeInboxResponse,
+  MyReplyRow,
+} from "../../api/types";
 import { issuePriority } from "../issue/issue-priority";
 import { useIssueAssignee } from "../issue/useIssueAssignee";
 import { useIssuePriority } from "../issue/useIssuePriority";
@@ -165,47 +171,56 @@ function HandOnList({
   );
 }
 
-test("a hand-on to the reader keeps the ask in their list, and a refusal puts the one read back", async () => {
-  // carol's ask, which alice hands to herself: the one read lists none of it yet.
+test("a refused hand-on removes only its added ask after a concurrent dismissal and failed heal", async () => {
   const ask = issueAsk({
     id: "ask-b",
     issue: { assignee: "carol", key: "CORE-1", title: "Fix the thing" },
   });
-  const client = seeded([ask], oneRead([]));
-  // What Dispatch holds: no ask of the reader's, and of the open asks carol's, which each read
-  // after the refusal answers. Both reads are held until the rollback has been checked, so what
-  // the page draws then is what the rollback put back, not what a read brought.
-  const reads = Promise.withResolvers<void>();
+  const thread = replyRow("c1");
+  const client = seeded([ask], oneRead([], [thread]), 1, new DispatchQueryClient(CLIENT_OPTIONS));
+  const reads = deferred<never>();
   restores.push(
-    answerOneRead(async () => {
-      await reads.promise;
-      return {};
-    })
+    answerOneRead(() => reads.promise),
+    answerOpenAsks(() => reads.promise)
   );
-  restores.push(
-    answerOpenAsks(async () => {
-      await reads.promise;
-      return [ask];
-    })
-  );
+  const dismissal = deferred<InboxDismissResponse>();
+  answerInboxDismisses().mockReturnValue(dismissal.promise);
   const answer = deferred<unknown>();
   answerRoute("PUT", "/api/v1/asks/*/asked-of").mockReturnValue(answer.promise);
   let submit: ((to: string) => void) | undefined;
   render(<HandOnList ask={ask} onHandOn={(handOn) => (submit = handOn)} />, {
     wrapper: wrapper(client),
   });
+  const hook = renderHook(() => ({ count: useUnreadThreadCount(), dismiss: useInboxDismiss() }), {
+    wrapper: wrapper(client),
+  });
+  await waitFor(() => expect(hook.result.current.count).toBe(1));
   await waitFor(() => expect(document.querySelector('[data-ask="ask-b"]')).not.toBeNull());
 
   act(() => submit?.("alice"));
   await waitFor(() => expect(cachedAsk(client, "ask-b")?.waiting_on_person).toBe("alice"));
   expect(document.querySelector('[data-ask="ask-b"]')?.getAttribute("data-waiting")).toBe("alice");
 
+  act(() => hook.result.current.dismiss.submit({ rows: [dismissThreadRow(thread)] }));
+  await waitFor(() => expect(cachedThread(client, "c1")).toBeUndefined());
+  expect(unreadCount(client)).toBe(0);
+  await act(async () => dismissal.resolve({ dismissed: 1 }));
+  await waitFor(() => expect(hook.result.current.dismiss.pending.size).toBe(0));
+
   await act(async () => answer.refuse());
-  await waitFor(() => expect(cached(client)?.entries).toEqual([]));
-  expect(document.querySelector('[data-ask="ask-b"]')?.getAttribute("data-waiting")).toBe("carol");
-  await waitFor(() => expect(api.getMeInboxPage).toHaveBeenCalled());
-  await act(async () => reads.resolve());
+  await waitFor(() =>
+    expect(document.querySelector('[data-ask="ask-b"]')?.getAttribute("data-waiting")).toBe("carol")
+  );
+  await act(async () => reads.refuse());
   await waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(client.getQueryState(meInboxQuery().queryKey)?.status).toBe("error");
+  expect(client.getQueryState(meInboxCountQuery().queryKey)?.status).toBe("error");
+  expect(cachedAsk(client, "ask-b")).toBeUndefined();
+  expect(cachedThread(client, "c1")).toBeUndefined();
+  expect(unreadCount(client)).toBe(0);
+  expect(cached(client)?.entries).toEqual([]);
+  expect(cached(client)?.total).toBe(0);
+  await waitFor(() => expect(hook.result.current.count).toBe(0));
 });
 
 test("taking an unassigned ask adds it to the one read, and a refusal takes it out again", async () => {
@@ -297,27 +312,59 @@ test("a bulk snooze lands on the one read's asks, and a refusal brings back only
   expect(invalidated(client)).toBe(true);
 });
 
-test("an answer or a decline takes the ask out of the one read, and a refusal puts it back", async () => {
+test("a refused answer restores only its ask after a concurrent dismissal and failed heal", async () => {
   const ask = issueAsk({ id: "ask-a" });
-  const client = seeded([ask], oneRead([ask]));
+  const thread = replyRow("c1");
+  const client = seeded(
+    [ask],
+    oneRead([ask], [thread]),
+    1,
+    new DispatchQueryClient(CLIENT_OPTIONS)
+  );
+  const reads = deferred<never>();
+  restores.push(answerOneRead(() => reads.promise));
+  const dismissal = deferred<InboxDismissResponse>();
+  answerInboxDismisses().mockReturnValue(dismissal.promise);
   const answer = deferred<never>();
   answerAskDeclines().mockReturnValue(answer.promise);
   const hook = renderHook(
-    () =>
-      useOutstandingAnswerWrite(AskDeclineWritesContext, ask.id, {
+    () => ({
+      answer: useOutstandingAnswerWrite(AskDeclineWritesContext, ask.id, {
         label: () => "Ask declined",
         request: (press) => declineAskRequest(press.ask.id, {}),
       }),
+      count: useUnreadThreadCount(),
+      dismiss: useInboxDismiss(),
+      inbox: useQuery(meInboxQuery()),
+    }),
     { wrapper: wrapper(client) }
   );
+  await waitFor(() => expect(hook.result.current.count).toBe(1));
 
-  act(() => hook.result.current.mutate({ ask }));
+  act(() => hook.result.current.answer.mutate({ ask }));
   await waitFor(() => expect(cachedAsk(client, "ask-a")).toBeUndefined());
-  expect(cached(client)?.total).toBe(0);
+  expect(cached(client)?.total).toBe(1);
+
+  act(() => hook.result.current.dismiss.submit({ rows: [dismissThreadRow(thread)] }));
+  await waitFor(() => expect(cachedThread(client, "c1")).toBeUndefined());
+  expect(unreadCount(client)).toBe(0);
+  await act(async () => dismissal.resolve({ dismissed: 1 }));
+  await waitFor(() => expect(hook.result.current.dismiss.pending.size).toBe(0));
 
   await act(async () => answer.refuse());
-  await waitFor(() => expect(cachedAsk(client, "ask-a")?.id).toBe("ask-a"));
+  await waitFor(() => expect(hook.result.current.answer.isError).toBe(true));
+  expect(cachedAsk(client, "ask-a")).toEqual(ask);
   expect(invalidated(client)).toBe(true);
+
+  await act(async () => reads.refuse());
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(client.getQueryState(meInboxQuery().queryKey)?.status).toBe("error");
+  expect(client.getQueryState(meInboxCountQuery().queryKey)?.status).toBe("error");
+  expect(cachedAsk(client, "ask-a")).toEqual(ask);
+  expect(cachedThread(client, "c1")).toBeUndefined();
+  expect(cached(client)?.total).toBe(1);
+  expect(unreadCount(client)).toBe(0);
+  await waitFor(() => expect(hook.result.current.count).toBe(0));
 });
 
 test("Mark all read draws the one read's rows read and its count at zero, and a refusal brings both back", async () => {

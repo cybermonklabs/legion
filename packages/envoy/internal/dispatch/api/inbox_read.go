@@ -373,7 +373,7 @@ func (s *server) markInboxReadUnder(
 // (createStoredMessage, own_dismiss.go); an Agent thread has no issue or document owner to lock:
 //
 //  0. the advisory lock of the caller's marks
-//     (lockPersonMarks, marksBesideTheInbox);
+//     (store.LockPersonMarks, store.MarksBesideTheInbox);
 //  1. the owner of every thread it marks, in shared mode (store.LockOwnersShared), documents
 //     then issues, each statement taking its own in ascending lock-key order
 //     (lockInboxReadOwners);
@@ -625,7 +625,7 @@ func (s *server) markInboxReadThreads(
 	if err != nil {
 		return 0, nil, fmt.Errorf("bound the mark-all's statements: %w", err)
 	}
-	if err := lockPersonMarks(ctx, tx, login, marksBesideTheInbox); err != nil {
+	if err := store.LockPersonMarks(ctx, tx, login, store.MarksBesideTheInbox); err != nil {
 		return 0, nil, err
 	}
 	read, err := readInboxReadThreads(ctx, tx, actor, login,
