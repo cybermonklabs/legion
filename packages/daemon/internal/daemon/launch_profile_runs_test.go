@@ -10,7 +10,6 @@ package daemon
 import (
 	"context"
 	"fmt"
-	"os"
 	"slices"
 	"strconv"
 	"testing"
@@ -218,7 +217,9 @@ func TestLaunchProfileTracksActualRuns(t *testing.T) {
 }
 
 // newProfileRig walks one issue on the whole daemon, with every launch on the current catalog.
-// Claude backends use boot-resolution stand-ins; the fake runtime starts none of them.
+// Claude backends use boot-resolution stand-ins; the fake runtime starts none of them. Their
+// daemon environment is the launcher-first one every tmux boot here reads (tmuxBootEnviron),
+// with the stand-ins after it.
 func newProfileRig(t *testing.T, backends map[claim.Role]runtime.Backend) *stepRecordsRig {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
@@ -226,7 +227,7 @@ func newProfileRig(t *testing.T, backends map[claim.Role]runtime.Backend) *stepR
 	var environ []string
 	if slices.Contains(proof.cfg.Backends(), runtime.BackendClaude) {
 		tools := t.TempDir()
-		environ = append(os.Environ(), toolEnv("claude")+"="+executable(t, tools, "claude"), toolEnv("bun")+"="+executable(t, tools, "bun"),
+		environ = tmuxBootEnviron(proof.cfg.StateDir, toolEnv("claude")+"="+executable(t, tools, "claude"), toolEnv("bun")+"="+executable(t, tools, "bun"),
 			claudePluginDirEnv+"="+capabilitiestest.ClaudeRoot(t, strconv.Itoa(api.DaemonAPIVersion())))
 	}
 	return newStepRecordsRigOn(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 1, environ)

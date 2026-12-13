@@ -6,6 +6,7 @@ import { resetFakeGithub } from "./fake-github-helpers";
 import { resetFakeModel } from "./fake-model-helpers";
 import { harnessProcessCount } from "./harness-processes";
 import { measured } from "./measure";
+import { recordedMigrationRegclassSql, scanMigrationTableCreators } from "./migration-tables";
 import { controlPort, restoreProcesses } from "./process-control";
 import { harnessApplicationName, sql } from "./psql";
 
@@ -108,11 +109,10 @@ const tables = [
   // with 409 PROJECT_EXISTS.
   "project_rank_orders",
   "people",
-  // The cross-project priority and its tuple log (INFRA-2947, migration
-  // 20261112024320_priority_nodes). No foreign key reaches either table, so the closure below
-  // does not find them and they are named here: a priority a row wrote would otherwise stand
-  // in the next row's rail count, and its id would already be taken, since a priority is ended
-  // by its state and its node row stays.
+  // The cross-project priority and its tuple log (migration 20261112024320_priority_nodes).
+  // No foreign key reaches either table, so the closure below does not find them. A priority a
+  // row wrote would otherwise stand in the next row's rail count, and its id would already be
+  // taken, since a priority is ended by its state and its node row stays.
   "priority_tuples",
   "priority_nodes",
   // The step records Legion's daemon writes of an issue, and their tuple log (the
@@ -266,14 +266,27 @@ const tablesIfPresent = [
   "merge_bot_run_causes",
 ];
 
-/** The closure a TRUNCATE ... CASCADE of `tables` would empty, which is the closure the deletes
- *  reach: each table `tables` names, each table of `tablesIfPresent` the schema holds
- *  (`to_regclass` is null for one it lacks), and each table whose foreign key names one already in
- *  it, as the CTE `truncated` of `regclass` rows. packages/envoy/internal/pgmigrate/touched.go
- *  (reachedByForeignKeys) walks the same closure for a migration's truncate. The reset
- *  (`resetDatabaseOnce`) and its schema check (`tablesTheResetMisses`) both read this one text. */
-const truncated = `WITH RECURSIVE truncated(rel) AS (
-          SELECT unnest(ARRAY[${tables.map(sqlLiteral).join(", ")}]::regclass[] || ARRAY(
+// `tables`, `rowLocked` and `kept` also cover older server builds. A version in
+// public.schema_migrations promises its table; a later version alone does not, since migrations
+// can merge out of order. Without a unique creator, a missing table remains mandatory rather than
+// hiding a scan's gap. Discovery and stub rows import seed helpers too, so only a reset or schema
+// census scans files.
+let migrationCreators: ReadonlyMap<string, bigint> | undefined;
+
+function recordedTables(names: readonly string[]): string {
+  migrationCreators ??= scanMigrationTableCreators();
+  return recordedMigrationRegclassSql(names, migrationCreators);
+}
+
+/** The closure a TRUNCATE ... CASCADE of the selected roots would empty, which the deletes reach
+ *  too. A `tablesIfPresent` entry can be absent before its introduction or after its removal, so
+ *  it joins only where `to_regclass` finds it. The closure follows each foreign key into the
+ *  tables that reference one already in it, as the CTE `truncated` of `regclass` rows.
+ *  packages/envoy/internal/pgmigrate/touched.go (reachedByForeignKeys) walks the same closure for
+ *  a migration's truncate. The reset and its schema check both read this one text. */
+function truncated(): string {
+  return `WITH RECURSIVE truncated(rel) AS (
+          SELECT unnest(${recordedTables(tables)} || ARRAY(
             SELECT to_regclass(present.table_name)
               FROM unnest(ARRAY[${tablesIfPresent.map(sqlLiteral).join(", ")}]::text[]) AS present(table_name)
               WHERE to_regclass(present.table_name) IS NOT NULL))
@@ -282,6 +295,7 @@ const truncated = `WITH RECURSIVE truncated(rel) AS (
             FROM pg_constraint c JOIN truncated ON c.confrelid = truncated.rel
             WHERE c.contype = 'f'
         )`;
+}
 
 // The node and tuple store (migration 20261109013400), which the closure above never reaches:
 // it walks foreign keys from a named table to the tables that reference it, and the key runs the
@@ -769,7 +783,7 @@ async function resetDatabaseOnce(): Promise<void> {
           RAISE WARNING 'reset: ended the backends % an earlier row left running', ended;
         END IF;
         -- The closure the deletes below reach (truncated, above this function).
-        ${truncated}
+        ${truncated()}
         SELECT array_agg(rel ORDER BY rel::text) INTO targets FROM truncated;
         -- Every table this block empties, which is the closure plus the store's own two, and every
         -- row it writes back: the locks cover what the scoped deletes and the write-backs below
@@ -792,7 +806,7 @@ async function resetDatabaseOnce(): Promise<void> {
               EXECUTE format('LOCK TABLE %s IN ACCESS EXCLUSIVE MODE NOWAIT', target);
             END LOOP;
             lock_mode := 'ROW EXCLUSIVE';
-            FOREACH target IN ARRAY ARRAY[${rowLocked.map(sqlLiteral).join(", ")}]::regclass[] LOOP
+            FOREACH target IN ARRAY ${recordedTables(rowLocked)} LOOP
               EXECUTE format('LOCK TABLE %s IN ROW EXCLUSIVE MODE NOWAIT', target);
             END LOOP;
             EXIT;
@@ -815,7 +829,7 @@ async function resetDatabaseOnce(): Promise<void> {
             coalesce(holders, 'a transaction that ended before this read');
         END LOOP;
         -- The deletes below empty the tables of rowLocked as they empty the closure's.
-        targets := targets || ARRAY[${rowLocked.map(sqlLiteral).join(", ")}]::regclass[];
+        targets := targets || ${recordedTables(rowLocked)};
         RAISE LOG 'reset: lock % ms, % tries', ${elapsedMs}, tries;
         phase_start := clock_timestamp();
         -- Unlike TRUNCATE, a DELETE fires the row triggers, and some write another table: the
@@ -996,19 +1010,19 @@ export async function resetDatabase(): Promise<void> {
  * the reset empties, the closure's or rowLocked's: a DELETE of a partitioned table empties each of
  * its partitions, which the server attaches under names it makes at run time
  * (meaning_vectors_p_<project>), so no list can name them. Whether a table holds rows now does not
- * matter: an empty table is one the next scenario can write. Each name of the last four groups is
- * read as a `regclass`, as the reset reads the tables it locks, so a name the schema no longer
- * holds fails the read, naming it. e2e/reset.e2e.ts holds the reset to an empty answer.
+ * matter: an empty table is one the next scenario can write. Direct store and write-back targets
+ * stay mandatory even on an older server, since the reset touches them without a migration guard.
+ * e2e/reset.e2e.ts holds the reset to an empty answer.
  */
 export async function tablesTheResetMisses(): Promise<string[]> {
-  const named = [...scopedTables, ...rowLocked, ...Object.keys(kept)];
-  const emptiedParents = `ARRAY[${rowLocked.map(sqlLiteral).join(", ")}]::regclass[]`;
+  const emptiedParents = recordedTables(rowLocked);
   const missed = await sql(
-    `${truncated}
+    `${truncated()}
         SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
           WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')
             AND c.oid NOT IN (SELECT rel::oid FROM truncated)
-            AND c.oid <> ALL (ARRAY[${named.map(sqlLiteral).join(", ")}]::regclass[]::oid[])
+            AND c.oid <> ALL ((ARRAY[${scopedTables.map(sqlLiteral).join(", ")}]::regclass[]
+              || ${emptiedParents} || ${recordedTables(Object.keys(kept))})::oid[])
             AND NOT EXISTS (SELECT 1 FROM pg_partition_ancestors(c.oid::regclass) ancestor
               WHERE ancestor.relid <> c.oid::regclass
                 AND (ancestor.relid IN (SELECT rel FROM truncated) OR ancestor.relid = ANY (${emptiedParents})))
