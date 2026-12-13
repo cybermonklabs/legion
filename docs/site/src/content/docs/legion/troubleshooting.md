@@ -3083,6 +3083,7 @@ tells nothing: that completion decides the issue.
     from pg_locks l
     join pg_stat_activity a on a.pid = l.pid
    where l.locktype = 'advisory'
+     and l.database = (select oid from pg_database where datname = current_database())
      and ((l.classid = 1208004
            and l.objid = (hashtext('<project>')::bigint & 4294967295)::oid
            and l.objsubid = 2)
@@ -3093,7 +3094,9 @@ tells nothing: that completion decides the issue.
   ```
 
   The rows with `granted` true are the holders, the rest are waiting, and `blocked_by` names the
-  process each waits behind. `project` is the project whose barrier the process holds or waits
+  process each waits behind. An advisory lock blocks only within its database, while `pg_locks`
+  lists the whole server's, so the query reads the locks of the database it runs in: run it on the
+  daemon's database. `project` is the project whose barrier the process holds or waits
   for: the `objid` of its barrier row is that project's `hashtext`, which the query compares with
   the hash of the project each daemon's hold session names in its `application_name`,
   `legion <project> boot <id> pid <pid> host <host>`. The daemon's pool connections set no
