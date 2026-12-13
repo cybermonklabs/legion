@@ -1,13 +1,12 @@
 name: CI job broker-multiprocess
 
-# ci.yaml keeps the caller's selection; each sub-job runs only when its own Bazel unit is present
-# (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel).
+# ci.yaml keeps the caller's selection; each sub-job runs only when its own Bazel unit is present.
 # Eight independent jobs keep their bounds, BEP artifacts and evidence separate: core, one for each
 # of backfill, export and export-large, and four for the reader-resources mode, each running one
 # part of it (`packages/envoy/scripts/audit-check.sh#reader_parts`).
 # Each job's unit is the configured group `broker-multiprocess-<unit>` of .github/ci/configurations.json,
 # which owns the unit's targets, its test filter, its test timeout and the variables it forwards.
-# No leg's failure cancels another (.github/ci-notes/ci.md#the-secrets-brokers-two-process-tests).
+# No leg's failure cancels another.
 # Each job runs past 10 minutes, so .github/ci/pull-request-held-back.json holds all eight on pull
 # requests, and each job's if: starts with the pull-request guard that policy needs; merge groups
 # and the daily run run them.
