@@ -525,15 +525,13 @@ func heldSuspensions(view pods.IdleView) (byOperator, byController []string) {
 // says the issue's Sandbox holds: its slot, its role or the task branch it runs on, as the runtime
 // reads them. Where the runtime reads nothing of a start, since it cannot say which pod the Sandbox
 // holds (pod is "") or reads no lack of the start, the start's lack stays zero, and the notice
-// names no cause the runtime did not read (podMadeList).
+// names no cause the runtime did not read (podMadeList). It reads no slot's launcher: only the
+// re-role of a claim the daemon supervises waits on that launcher (reroleWaitsForCredential, which
+// the walk reads through startWait), and a start of the view names no claim.
 func unownedPodWaiters(rt any, issue, pod string, waiting []pods.PodWaitingStart) []podWaiter {
 	waiters := make([]podWaiter, 0, len(waiting))
 	for _, start := range waiting {
 		lack := startPodLack(rt, issue, pod, start.Slot, start.Role, start.Branch)
-		if roles, ok := rt.(runtime.IssuePodRoles); ok && pod != "" {
-			live, waits, err := roles.SlotWaitsForCredential(issue, start.Slot)
-			lack.Credential = err == nil && !waits && live == pod
-		}
 		waiters = append(waiters, podWaiter{role: start.Role, slot: start.Slot, branch: start.Branch, lack: lack})
 	}
 	return waiters

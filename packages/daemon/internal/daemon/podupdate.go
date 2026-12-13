@@ -4706,33 +4706,35 @@ func waitReasons(rt runtime.Runtime, sup *supervisor, issue, pod string, start r
 	if pod == "" {
 		return nil, false
 	}
-	lack, credential, unread := startWait(rt, sup, issue, pod, start)
+	lack, unread := startWait(rt, sup, issue, pod, start)
 	if lack.PodLack.Any() {
 		reasons = append(reasons, runtime.DriftReason{Kind: runtime.DriftRoles, Text: waitingStartReason(start.Slot, start.Role, lack.PodLack, pod)})
 	}
 	if lack.Branch {
 		reasons = append(reasons, runtime.DriftReason{Kind: runtime.DriftRoles, Text: waitingTaskBranchReason(start.Role, start.Branch, pod)})
 	}
-	if credential {
+	if lack.Credential {
 		reasons = append(reasons, runtime.DriftReason{Kind: runtime.DriftCredentialWait, Text: credentialWaitReason(start.Role, start.Slot, pod)})
 	}
 	return reasons, unread
 }
 
-// startWait also reads the launcher for a supervised claim, including a retired claim a start resumes.
-// An unread launcher keeps a credential-wait round open across the daemon's restart.
-func startWait(rt runtime.Runtime, sup *supervisor, issue, pod string, start record.WaitingStart) (lack startLack, credential, unread bool) {
+// startWait is the one read of a waiting start's slot launcher (lack.Credential), made only for a
+// supervised claim, including a retired claim a start resumes: only the re-role of a supervised
+// claim waits on that launcher (reroleWaitsForCredential). An unread launcher keeps a
+// credential-wait round open across the daemon's restart.
+func startWait(rt runtime.Runtime, sup *supervisor, issue, pod string, start record.WaitingStart) (lack startLack, unread bool) {
 	lack = startPodLack(rt, issue, pod, start.Slot, start.Role, start.Branch)
 	podRoles, ok := rt.(runtime.IssuePodRoles)
 	if !ok || pod == "" || sup == nil {
-		return lack, false, false
+		return lack, false
 	}
 	if _, supervised := sup.Machine(start.Token); supervised {
 		live, waits, err := podRoles.SlotWaitsForCredential(issue, start.Slot)
-		credential = err == nil && !waits && live == pod
+		lack.Credential = err == nil && !waits && live == pod
 		unread = errors.Is(err, runtime.ErrSlotLauncherUnread)
 	}
-	return lack, credential, unread
+	return lack, unread
 }
 
 // startLack keeps the observed cause with a wait, so its notice and round date describe the same wait.

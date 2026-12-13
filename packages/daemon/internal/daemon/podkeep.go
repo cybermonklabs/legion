@@ -249,15 +249,16 @@ type podWaiter struct {
 // key is how the walk marks w told (podWaitHeld).
 func (w podWaiter) key() podWaitKey { return podWaitKey{role: w.role, slot: w.slot, branch: w.branch} }
 
-// waitingRoles is each wait on pod, issue's pod, for its update round because the pod lacks its
-// claim's slot, its role or the task branch it runs on (startPodLack): each start of waiting, then
-// each claim of group whose launch waits on the pod for that cause (awaitingPodClaims), each role,
-// slot and branch once (podWaitKey), with what the pod lacks of it. It reads through the rule
-// waitBegan reads through waitReasons (startPodLack). A claim is named with the slot and the lack
-// awaitingPodClaims read of it, and the pod is not read of it again: a pod replaced between two
-// reads would leave a claim the first took with no lack to name. A launch that waits on the pod
-// for another cause, a pod with no exchange identity, is no wait here: every notice the walk words
-// from these waits says what the pod was made without or before (podMadeList).
+// waitingRoles is each wait on pod, issue's pod, for its update round, each role, slot and branch
+// once (podWaitKey), with what the pod lacks of it: each start of waiting whose pod lacks its
+// claim's slot, its role or the task branch it runs on, or whose supervised claim's slot runs a
+// launcher that cannot change the claim's role safely (startWait, the read waitBegan makes through
+// waitReasons), then each claim of group whose launch waits on the pod for a slot or role the pod
+// lacks (awaitingPodClaims). A claim is named with the slot and the lack awaitingPodClaims read of
+// it, and the pod is not read of it again: a pod replaced between two reads would leave a claim the
+// first took with no lack to name. A launch that waits on the pod for another cause, a pod with no
+// exchange identity, is no wait here: every notice the walk words from these waits says what the
+// pod was made without or before (podMadeList).
 func (s *supervision) waitingRoles(issue, pod string, group []supervise.Claim, waiting []record.WaitingStart) []podWaiter {
 	var waiters []podWaiter
 	named := func(key podWaitKey) bool {
@@ -267,8 +268,7 @@ func (s *supervision) waitingRoles(issue, pod string, group []supervise.Claim, w
 		if named(podWaitKey{role: start.Role, slot: start.Slot, branch: start.Branch}) {
 			continue
 		}
-		lack, credential, _ := startWait(s.runtime, s.supervisor, issue, pod, start)
-		lack.Credential = credential
+		lack, _ := startWait(s.runtime, s.supervisor, issue, pod, start)
 		if lack.Any() {
 			waiters = append(waiters, podWaiter{role: start.Role, slot: start.Slot, branch: start.Branch, lack: lack})
 		}
