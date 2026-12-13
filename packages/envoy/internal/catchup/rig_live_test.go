@@ -199,7 +199,7 @@ func (p *replica) count(t *testing.T, subject string) int {
 func (r *rig) queue(sid, ctx string, request listenerwire.CatchupCatchupRequest) string {
 	r.t.Helper()
 	reply := queuedReplies + "." + request.RequestID
-	r.writer.QueuedRequest(listenerwire.CatchupQueuedRequest{SessionID: sid, ContextID: ctx, Request: request, ReplySubject: reply, ReceivedAt: time.Now()})
+	r.writer.QueuedRequest(listenerwire.CatchupQueuedRequest{SessionID: sid, ContextID: ctx, Request: &request, ReplySubject: reply, ReceivedAt: time.Now()})
 	return reply
 }
 

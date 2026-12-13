@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -33,6 +34,10 @@ import (
 // ContextCap is the context cap of the program's environment Environ writes.
 const ContextCap = 4
 
+// UnboundedSoftLimit is the soft limit S and the writer bytes B_w of the admission Environ gives a
+// service, far past any stream a test fills, so no write of a test that sets none is refused.
+const UnboundedSoftLimit = 1 << 50
+
 // Stores are the declarations of every store the catch-up service reads at start, in the order it
 // reads them, as fresh values a test may change before it makes them (Create):
 //
@@ -45,6 +50,10 @@ const ContextCap = 4
 //     partition owners' retirement requests), with its identity under the same key, and no
 //     max_msg_size, so its source limit is the server's max_payload; and its durable
 //     catchup-retirements, as topology declares it and storage provisions it.
+//   - envoy_context_records, a test fixture of storage's bucket: one version for each key, no age
+//     limit and per-message TTLs for its deletion markers, as nats.go makes a bucket's stream; its
+//     head keys and h.sync reach ENVOY_NOTIFICATIONS through the source of epoch 1 (HeadSource),
+//     which Create attaches once the bucket's stream exists.
 //   - ENVOY_CATCHUP_REQUESTS and its durable, as topology declares them for two replicas.
 //   - envoy_transfers, a test fixture of the move tool's bucket: one version for each key, and no
 //     age limit.
@@ -86,6 +95,27 @@ func Stores() []topology.Store {
 			Consumers: []topology.Consumer{topology.CatchupRetirementsFixedSettings()},
 			Owner:     "test fixture",
 			Source:    "internal/bus StreamCarriedSubjects, with the native families the parent design stores in ENVOY_NOTIFICATIONS; its durable from topology",
+		},
+		{
+			Stream: &natsgo.StreamConfig{
+				Name:              ContextRecordsStream,
+				Subjects:          []string{"$KV." + native.ContextRecordsBucket + ".>"},
+				Retention:         natsgo.LimitsPolicy,
+				MaxMsgsPerSubject: 1,
+				MaxMsgs:           -1,
+				MaxBytes:          -1,
+				MaxMsgSize:        -1,
+				Discard:           natsgo.DiscardNew,
+				AllowRollup:       true,
+				DenyDelete:        true,
+				AllowDirect:       true,
+				AllowMsgTTL:       true,
+				Duplicates:        2 * time.Minute,
+				Storage:           natsgo.FileStorage,
+				Replicas:          3,
+			},
+			Owner:  "test fixture",
+			Source: "the parent design's envoy_context_records: one version for each key, no age expiry and message TTLs for its deletion markers, in the form nats.go makes a bucket's stream",
 		},
 		topology.CatchupRequestsFixedSettings(2),
 		{
@@ -140,6 +170,9 @@ func Create(t testing.TB, cluster *testnats.CatchupCluster, store topology.Store
 			t.Fatalf("make the durable %s of %s: %v", durable.Durable, config.Name, err)
 		}
 	}
+	if config.Name == ContextRecordsStream {
+		AttachHeadSource(t, cluster, 1, 1)
+	}
 }
 
 // placementRefused reports whether err is the meta leader's refusal of a create for a peer it
@@ -176,9 +209,9 @@ func EndpointSubjects() []string {
 }
 
 // Environ is the catch-up program's environment for cluster: the URL of each of its members, a
-// file holding each of the answering and the storage users' seeds, and the context cap ContextCap,
-// then each name=value of extra, whose entry for a name wins over one before it
-// (catchup.ReadSettings).
+// file holding each of the answering and the storage users' seeds, the context cap ContextCap, and
+// an admission of ENVOY_NOTIFICATIONS that refuses no write (UnboundedSoftLimit), then each
+// name=value of extra, whose entry for a name wins over one before it (catchup.ReadSettings).
 func Environ(t testing.TB, cluster *testnats.CatchupCluster, extra ...string) []string {
 	t.Helper()
 	urls := make([]string, len(cluster.Servers))
@@ -198,6 +231,9 @@ func Environ(t testing.TB, cluster *testnats.CatchupCluster, extra ...string) []
 		catchup.AnswerCredentialsFileSetting + "=" + seedFile("answer", cluster.Answerer.Seed),
 		catchup.StoreCredentialsFileSetting + "=" + seedFile("store", cluster.Storage.Seed),
 		catchup.ContextCapSetting + "=" + strconv.Itoa(ContextCap),
+		catchup.NotificationsSoftLimitSetting + "=" + strconv.FormatUint(UnboundedSoftLimit, 10),
+		catchup.ReadingAgeSetting + "=" + time.Hour.String(),
+		catchup.WriterBytesSetting + "=" + strconv.FormatUint(UnboundedSoftLimit, 10),
 	}
 	return append(environ, extra...)
 }

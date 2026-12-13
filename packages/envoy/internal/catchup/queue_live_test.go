@@ -284,8 +284,9 @@ func TestASessionCannotPublishIntoTheQueueStream(t *testing.T) {
 	conn := r.cluster.Connect(t, 1, r.cluster.Session(t, rigSession, ctx), natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) {
 		refusals <- err
 	}))
+	request := own(newRequestID(), 0)
 	data, err := listenerwire.EncodeCatchup(listenerwire.CatchupQueuedRequest{
-		SessionID: rigSession, ContextID: ctx, Request: own(newRequestID(), 0), ReplySubject: "_INBOX_envoy.session.forged", ReceivedAt: time.Now(),
+		SessionID: rigSession, ContextID: ctx, Request: &request, ReplySubject: "_INBOX_envoy.session.forged", ReceivedAt: time.Now(),
 	})
 	if err != nil {
 		t.Fatalf("encode a queued request: %v", err)

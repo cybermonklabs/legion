@@ -84,7 +84,7 @@ func (s *Service) serveCatchup(ctx context.Context, req *bus.ServiceRequest, req
 	data, err := listenerwire.EncodeCatchup(listenerwire.CatchupQueuedRequest{
 		SessionID:    sid,
 		ContextID:    cid,
-		Request:      request,
+		Request:      &request,
 		ReplySubject: req.Reply(),
 		ReceivedAt:   receivedAt,
 	})

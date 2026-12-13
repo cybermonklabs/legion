@@ -29,19 +29,23 @@ const unset = "\x00unset"
 // malformed is each row's cases that stop the start naming the row: values its rule refuses, and
 // for a required row its absence.
 var malformed = map[string][]string{
-	catchup.NATSURLsSetting:              {unset, "", " , ", "nats://127.0.0.1:99999", "http://127.0.0.1:4222", "nats://user@127.0.0.1:4222/@path"},
-	catchup.AnswerCredentialsFileSetting: {unset, "", "/nonexistent/answer.seed", "<not a seed>"},
-	catchup.StoreCredentialsFileSetting:  {unset, "", "/nonexistent/store.seed", "<an account seed>"},
-	catchup.HealthPortSetting:            {"", "0", "65536", "99999", "-1", "http"},
-	catchup.ContextCapSetting:            {unset, "", "0", "1", "-2", "two", "+3", " 4"},
-	catchup.ClockSkewSetting:             {"", "5", "fast", "-1s"},
-	catchup.ReadBoundSetting:             {"", "5", "slow", "999ms"},
-	catchup.MaxQueueAgeSetting:           {"", "300", "long", "999ms"},
-	catchup.ResponseThresholdSetting:     {"", "1800", "never", "999ms", "21m"},
-	catchup.PageBytesSetting:             {"", "0", "-1", "lots", "1e6"},
-	catchup.DrainLimitSetting:            {"", "30", "forever", "999ms"},
-	bus.SenderMessagesPerMinuteEnvVar:    {"-1", "60001", "many", "1.5"},
-	bus.SenderMessageBurstEnvVar:         {"0", "-3", "burst"},
+	catchup.NATSURLsSetting:               {unset, "", " , ", "nats://127.0.0.1:99999", "http://127.0.0.1:4222", "nats://user@127.0.0.1:4222/@path"},
+	catchup.AnswerCredentialsFileSetting:  {unset, "", "/nonexistent/answer.seed", "<not a seed>"},
+	catchup.StoreCredentialsFileSetting:   {unset, "", "/nonexistent/store.seed", "<an account seed>"},
+	catchup.HealthPortSetting:             {"", "0", "65536", "99999", "-1", "http"},
+	catchup.ContextCapSetting:             {unset, "", "0", "1", "-2", "two", "+3", " 4"},
+	catchup.ClockSkewSetting:              {"", "5", "fast", "-1s"},
+	catchup.ReadBoundSetting:              {"", "5", "slow", "999ms"},
+	catchup.MaxQueueAgeSetting:            {"", "300", "long", "999ms"},
+	catchup.ResponseThresholdSetting:      {"", "1800", "never", "999ms", "21m"},
+	catchup.PageBytesSetting:              {"", "0", "-1", "lots", "1e6"},
+	catchup.DrainLimitSetting:             {"", "30", "forever", "999ms"},
+	bus.SenderMessagesPerMinuteEnvVar:     {"-1", "60001", "many", "1.5"},
+	bus.SenderMessageBurstEnvVar:          {"0", "-3", "burst"},
+	catchup.NotificationsSoftLimitSetting: {unset, "", "0", "-1", "+1", "1.5", "18446744073709551616"},
+	catchup.ReadingAgeSetting:             {unset, "", "0s", "-1s", "2"},
+	catchup.WriterBytesSetting:            {unset, "", "0", "-1", "+1", "1.5", "18446744073709551616"},
+	catchup.LandingWaitSetting:            {"", "0s", "-1s", "soon"},
 }
 
 // Every row of the table has a malformed case, and each case stops the start before it listens or
@@ -159,11 +163,14 @@ func validSettings(t *testing.T) map[string]string {
 		t.Fatalf("read the held health port: %v", err)
 	}
 	return map[string]string{
-		catchup.NATSURLsSetting:              "nats://" + testport.Refused(t),
-		catchup.AnswerCredentialsFileSetting: seedFile("answer.seed"),
-		catchup.StoreCredentialsFileSetting:  seedFile("store.seed"),
-		catchup.HealthPortSetting:            port,
-		catchup.ContextCapSetting:            "2",
+		catchup.NATSURLsSetting:               "nats://" + testport.Refused(t),
+		catchup.AnswerCredentialsFileSetting:  seedFile("answer.seed"),
+		catchup.StoreCredentialsFileSetting:   seedFile("store.seed"),
+		catchup.HealthPortSetting:             port,
+		catchup.ContextCapSetting:             "2",
+		catchup.NotificationsSoftLimitSetting: "1125899906842624",
+		catchup.ReadingAgeSetting:             "1h",
+		catchup.WriterBytesSetting:            "1125899906842624",
 	}
 }
 

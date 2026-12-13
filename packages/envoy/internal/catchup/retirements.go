@@ -1,0 +1,123 @@
+package catchup
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/softlimit"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/topology"
+)
+
+func (s *Service) consumeRetirements(ctx context.Context) (*bus.Consumption, error) {
+	if _, err := s.records(); err != nil {
+		return nil, err
+	}
+	return s.store.Consume(ctx, bus.Stream, topology.CatchupRetirementsDurable, s.ownerRetirementDelivery)
+}
+
+func (s *Service) ownerRetirementDelivery(ctx context.Context, delivery bus.Delivery) bus.Outcome {
+	request, err := listenerwire.DecodeCatchup[listenerwire.CatchupOwnerRetirementRequest](delivery.Message.Data)
+	if err != nil {
+		records, _ := s.records()
+		records.undecodableRetirements.Inc()
+		s.logger.Error("catch-up terminates an undecodable owner retirement", "sequence", delivery.Message.Sequence, "error", err)
+		return bus.Poison("invalid owner retirement")
+	}
+	if err := s.ownerRetirement(ctx, request); err != nil {
+		s.logger.Warn("catch-up retries an owner retirement", "session", request.SessionID, "context", request.ContextID, "error", err)
+		return bus.Retry(time.Second)
+	}
+	return bus.Done()
+}
+
+func ownerRetirementChange(request listenerwire.CatchupOwnerRetirementRequest) (string, error) {
+	body, err := listenerwire.EncodeCatchup(request)
+	if err != nil {
+		return "", err
+	}
+	// Every replica must recognize the same delivery after a crash before its acknowledgement.
+	sum := sha256.Sum256(body)
+	return hex.EncodeToString(sum[:16]), nil
+}
+
+func (s *Service) ownerRetirement(ctx context.Context, request listenerwire.CatchupOwnerRetirementRequest) error {
+	change, err := ownerRetirementChange(request)
+	if err != nil {
+		return err
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		h, err := s.readHead(ctx, request.SessionID, request.ContextID)
+		if err != nil {
+			return err
+		}
+		if h.change() == change && h.value.Retirement != nil &&
+			h.value.Retirement.Term == request.Term && h.value.Retirement.Revision == request.Revision {
+			landed, err := s.awaitLanding(ctx, h)
+			if err != nil {
+				return err
+			}
+			if landed.stale {
+				continue
+			}
+			return nil
+		}
+		if h.revision != request.Revision || !h.registered() {
+			return nil
+		}
+		landed, err := s.awaitLanding(ctx, h)
+		if err != nil {
+			return err
+		}
+		if landed.stale {
+			continue
+		}
+		if !h.confirmed() {
+			confirmed, err := s.confirm(ctx, h, landed)
+			if errors.Is(err, errHeadMoved) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			h = confirmed
+			if _, err := s.awaitLanding(ctx, h); err != nil {
+				return err
+			}
+		}
+		value := *h.value
+		value.StatusBefore, value.Status = value.Status, listenerwire.CatchupStatusRetired
+		value.Change = listenerwire.CatchupHeadChange{ID: change, Kind: listenerwire.CatchupChangeRetirement, Topics: []listenerwire.CatchupHeadTouch{}}
+		value.Collect = nil
+		value.Retirement = &listenerwire.CatchupHeadRetirement{Term: request.Term, Revision: request.Revision}
+		_, subject, err := headSubjects(h.sid, h.cid)
+		if err != nil {
+			return err
+		}
+		s.hooks.recordWrites(ctx, subject)
+		revision, err := s.writeHead(ctx, h, value, softlimit.Settling, nil, 0)
+		if errors.Is(err, errHeadMoved) || errors.Is(err, bus.ErrUnacknowledged) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("commit owner retirement: %w", err)
+		}
+		h.value, h.revision = &value, revision
+		landed, err = s.awaitLanding(ctx, h)
+		if err != nil {
+			return err
+		}
+		if landed.stale {
+			continue
+		}
+		return nil
+	}
+}

@@ -115,7 +115,7 @@ func (rc *readCase) registration(ctx string, projects ...string) listenerwire.Ca
 // returns its client.
 func (rc *readCase) reader(projects ...string) *client {
 	rc.t.Helper()
-	ctx := newContext()
+	ctx := catchuptest.ContextID(rc.t, rigSession, projects...)
 	rc.r.writer.ContextRecord(rc.registration(ctx, projects...))
 	return rc.r.client(1, ctx)
 }
