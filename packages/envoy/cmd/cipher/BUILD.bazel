@@ -390,10 +390,14 @@ go_test(
         "//:go_work",  # keep
     ],
     embed = [":cipher_lib"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = ["no-sandbox", "requires-network", "daily-compare"],  # keep
-    tools = ["go"],  # keep
     env_inherit = ["LEGION_RUNNER_TOOLS"],  # keep
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    tags = [
+        "daily-compare",
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    tools = ["go"],  # keep
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/internal/buildversion",

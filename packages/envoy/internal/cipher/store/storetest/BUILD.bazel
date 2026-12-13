@@ -35,15 +35,22 @@ go_test(
         "url_test.go",
     ],
     data = [
+        ":commands_go_srcs",  # keep
         ":storetest",  # keep
         "//packages/envoy/internal/cipher/store:files_migrations_any",  # keep
-        ":commands_go_srcs",  # keep
     ],
     embed = [":storetest"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = ["no-sandbox", "requires-network", "daily-compare"],  # keep
-    tools = ["go", "postgresql_server"],  # keep
     env_inherit = ["LEGION_RUNNER_TOOLS"],  # keep
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    tags = [
+        "daily-compare",
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    tools = [
+        "go",
+        "postgresql_server",
+    ],  # keep
     deps = [
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/testpg/testdb",

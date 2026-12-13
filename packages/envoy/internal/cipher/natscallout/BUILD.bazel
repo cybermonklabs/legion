@@ -578,9 +578,16 @@ go_test_part(
     name = "natscallout_plain_test",
     of = "natscallout_test",
     args = [],
-    data = ["//packages/envoy/scripts:lib/legacy-subjects-gate-callout-publishers.json", ":plain_go_srcs"],
+    data = [
+        ":plain_go_srcs",
+        "//packages/envoy/scripts:lib/legacy-subjects-gate-callout-publishers.json",
+    ],
     env_inherit = ["LEGION_RUNNER_TOOLS"],
     race = "off",
-    tags = ["daily-compare", "no-sandbox", "requires-network"],
+    tags = [
+        "daily-compare",
+        "no-sandbox",
+        "requires-network",
+    ],
     tools = ["go"],
 )

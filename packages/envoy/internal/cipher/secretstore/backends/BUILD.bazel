@@ -36,7 +36,11 @@ go_test(
     # TestEachStoreStaysInItsPackage, which backends_listing_test below runs with these tags (a
     # part inherits them), runs the host go in the checkout (testcheckout), with the runner's
     # module cache.
-    tags = ["no-sandbox", "requires-network", "daily-compare"],  # keep
+    tags = [
+        "daily-compare",
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
     deps = [
         ":backends",
         "//packages/envoy/internal/cipher/secretstore",
@@ -74,7 +78,11 @@ go_test_part(
         "//:go_work",
         "//packages/envoy:tree",
     ],
-    tags = ["daily-compare", "no-sandbox", "requires-network"],  # keep
-    tools = ["go"],  # keep
     env_inherit = ["LEGION_RUNNER_TOOLS"],  # keep
+    tags = [
+        "daily-compare",
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    tools = ["go"],  # keep
 )

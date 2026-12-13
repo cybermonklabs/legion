@@ -10,7 +10,7 @@ go_library(
 go_test(
     name = "testtmp_test",
     srcs = ["placement_test.go"],
+    data = ["//packages/envoy:tree"],  # keep
     embed = [":testtmp"],
     tags = ["daily-compare"],  # keep
-    data = ["//packages/envoy:tree"],  # keep
 )

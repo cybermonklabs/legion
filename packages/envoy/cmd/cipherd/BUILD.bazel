@@ -165,6 +165,13 @@ go_test(
         "watchdog_test.go",
         "workflow_exchange_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored([
+            "TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer",
+            "TestThePreviousScalarProducerResponse",
+        ]),
+    ],  # keep
     data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
@@ -176,14 +183,17 @@ go_test(
         "//packages/envoy/scripts:lib/ca-policy.jq",  # keep
     ],
     embed = [":cipherd_lib"],
+    env_inherit = ["LEGION_RUNNER_TOOLS"],  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = ["no-sandbox", "requires-network", "daily-compare"],  # keep
+    tags = [
+        "daily-compare",
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    tools = ["go"],  # keep
     # The database skip counter's harness compiles this package's tests (go_srcs of
     # //packages/envoy/scripts:database_skips_go_srcs).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
-    tools = ["go"],  # keep
-    env_inherit = ["LEGION_RUNNER_TOOLS"],  # keep
-    args = ["-test.skip", anchored(["TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer", "TestThePreviousScalarProducerResponse"])],  # keep
     deps = [
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/api",
@@ -331,5 +341,8 @@ go_test(
 # keep
 go_srcs(
     name = "commands_go_srcs",
-    deps = ["//packages/envoy/cmd/cipher", ":cipherd"],
+    deps = [
+        ":cipherd",
+        "//packages/envoy/cmd/cipher",
+    ],
 )

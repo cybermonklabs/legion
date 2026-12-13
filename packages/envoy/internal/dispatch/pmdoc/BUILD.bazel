@@ -265,15 +265,19 @@ go_test(
         anchored(WEB_FIXTURE),
     ],  # keep
     data = glob(["testdata/**"]) + [
-        "//packages/contracts:fixtures/minutes-attribute-values.json",  # keep
         ":counted_go_srcs",  # keep
+        "//packages/contracts:fixtures/minutes-attribute-values.json",  # keep
     ],
     embed = [":pmdoc"],
     embedsrcs = ["schema/editor-node-names.json"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = ["no-sandbox", "requires-network", "daily-compare"],  # keep
-    tools = ["go"],  # keep
     env_inherit = ["LEGION_RUNNER_TOOLS"],  # keep
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    tags = [
+        "daily-compare",
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    tools = ["go"],  # keep
     deps = [
         "//packages/envoy/internal/alonetest",
         "//packages/envoy/internal/cputest",

@@ -236,10 +236,14 @@ go_test(
     embed = [":loadtest_lib"],
     # The native unit leaves these optional database rows disabled, unlike the shared runner.
     env = {"LEGION_TEST_PG_DSN": ""},  # keep
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = ["no-sandbox", "requires-network", "daily-compare"],  # keep
-    tools = ["go"],  # keep
     env_inherit = ["LEGION_RUNNER_TOOLS"],  # keep
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    tags = [
+        "daily-compare",
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    tools = ["go"],  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/clock/clocktest",

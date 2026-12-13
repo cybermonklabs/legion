@@ -24,12 +24,16 @@ go_binary(
 go_test(
     name = "calloutd_test",
     srcs = ["main_test.go"],
-    embed = [":calloutd_lib"],
-    # Its tests build calloutd with the host go in the checkout (cmdtest), with the runner's module cache.
-    tags = ["no-sandbox", "requires-network", "daily-compare"],  # keep
-    tools = ["go"],  # keep
-    env_inherit = ["LEGION_RUNNER_TOOLS"],  # keep
     data = [":commands_go_srcs"],  # keep
+    embed = [":calloutd_lib"],
+    env_inherit = ["LEGION_RUNNER_TOOLS"],  # keep
+    # Its tests build calloutd with the host go in the checkout (cmdtest), with the runner's module cache.
+    tags = [
+        "daily-compare",
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    tools = ["go"],  # keep
     deps = select({
         "@rules_go//go/platform:aix": [
             "//packages/envoy/internal/cipher/config",

@@ -400,10 +400,14 @@ go_test(
         "//:go_work",  # keep
     ],
     embed = [":dispatch_lib"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = ["no-sandbox", "requires-network", "daily-compare"],  # keep
-    tools = ["go"],  # keep
     env_inherit = ["LEGION_RUNNER_TOOLS"],  # keep
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    tags = [
+        "daily-compare",
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    tools = ["go"],  # keep
     deps = [
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
@@ -601,7 +605,12 @@ filegroup(
 # keep
 go_srcs(
     name = "commands_go_srcs",
-    deps = ["//packages/envoy/cmd/cipherd", "//packages/envoy/cmd/dev-oidc-issuer", "//packages/envoy/cmd/github-native-cost", ":dispatch"],
+    deps = [
+        ":dispatch",
+        "//packages/envoy/cmd/cipherd",
+        "//packages/envoy/cmd/dev-oidc-issuer",
+        "//packages/envoy/cmd/github-native-cost",
+    ],
 )
 
 # Job envoy-go-build: its step "Check the OpenAPI document is generated from the route table"
