@@ -56,8 +56,8 @@ export type TypedBlocks = "strict" | "readOnly" | "live" | "none";
  *  and line facts before its inline facts, keeping a parse-guard stop separate from the completed
  *  tree's weight; its guard holds the nodes it counts, beside the ones the write's earlier reads
  *  counted, against twice the write's limit, and it answers its own count (`guardNodes`). A stop
- *  preserves earlier block or typed nesting refusals and names its own offset rather than weighing
- *  the incomplete tree (./element-stop.ts). */
+ *  preserves earlier block or typed nesting refusals, and inline nesting in the text read before
+ *  it, and names its own offset rather than weighing the incomplete tree (./element-stop.ts). */
 export interface ReadPolicy extends EngineReadOptions {
   readonly softBreaks: SoftBreaks | "inline";
   readonly rawHtml: RawHtml;
@@ -338,15 +338,21 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
       };
     }
     const at = lineStartPast(markdown, stop.at + mark, stop.linesPast);
-    // Only native openers can make a nesting refusal; ordinary lines need no second parse.
-    if (stop.needsNestingRead) {
+    // Only native openers can make a nesting refusal; ordinary lines need no second parse. An
+    // inline guard stops before later inline nesting, but every block has already been read.
+    if (stop.typedBlocks || stop.inlineNesting) {
       const lineFeed = markdown.indexOf("\n", at);
       const carriageReturn = markdown.indexOf("\r", at);
       const lineEnd = Math.min(
         lineFeed < 0 ? markdown.length : lineFeed,
         carriageReturn < 0 ? markdown.length : carriageReturn
       );
-      const source = stop.phase === "block" ? markdown.slice(0, lineEnd) : markdown;
+      const source =
+        stop.phase === "block"
+          ? markdown.slice(0, lineEnd)
+          : stop.typedBlocks || stop.reReadWhole
+            ? markdown
+            : markdown.slice(0, at);
       const first = read(source, { ...policy, elements: undefined }, false, false);
       if ("refusal" in first) {
         const { kind, message } = first.refusal;
