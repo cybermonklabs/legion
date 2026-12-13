@@ -667,7 +667,8 @@ func TestAKeptCommentListSeesADeleteUnderADisabledTrigger(t *testing.T) {
 
 // A trigger the lists' stamp expects that is missing leaves it no storage, and writes may then move
 // no watermark (commentListStamp.settle): every read builds the list whole, under a validator no
-// other read is given.
+// other read is given, and neither the list nor its answer is kept for a read that could not take
+// them.
 func TestACommentListWithAMissingTriggerBuildsEveryReadWhole(t *testing.T) {
 	t.Parallel()
 	world, list := newRestoredCommentList(t, "NOTRG", false)
@@ -683,6 +684,14 @@ func TestACommentListWithAMissingTriggerBuildsEveryReadWhole(t *testing.T) {
 		t.Fatalf("GET %s gave the validator %s twice while a trigger is missing", list.target, etag)
 	}
 	requireListAsReadWhole(t, world, list, "with the trigger missing")
+	// A plain read's answer is kept under its key whatever its size (writeKeptListAnswer).
+	commentListBody(t, listRead(t, world.handler, list.target, listReadOptions{trees: true}), "GET "+list.target+" plain")
+	if world.served.commentLists.get(commentListKey{owner: list.value, trees: true}) != nil {
+		t.Fatalf("the server kept the list of %s, read while a trigger is missing", list.target)
+	}
+	if held := world.served.listAnswers.Held(); held != 0 {
+		t.Fatalf("the server kept %d bytes of list answers read while a trigger is missing", held)
+	}
 }
 
 // A raise of the watermark that marks no comment - a comment written with the triggers off and the
@@ -712,6 +721,78 @@ func TestAKeptCommentListRejectsARaiseWithoutAMark(t *testing.T) {
 	}
 	plainExec(t, world.served, `update comment_watermarks set seq = seq + 1 where issue_key = $1`, world.issue)
 	requireListAsReadWhole(t, world, list, "after a raise that marked nothing")
+}
+
+// A restore can leave a list's watermark below marks that stay, here by emptying
+// comment_watermarks as a data-only restore of that table alone does. A write of the comment
+// marked highest, straight after, must still go through: its raise passes every mark of the list
+// (comment_list_mark), so the guard that keeps a mark from going down never refuses it. The write
+// is made three ways - in SQL, through the API, and as a delivery attempt's mention - and the read
+// builds the list whole and answers them.
+func TestACommentWrittenAgainAfterItsWatermarkFellBelowItsMarkGoesThrough(t *testing.T) {
+	t.Parallel()
+	for _, document := range []bool{false, true} {
+		t.Run(fmt.Sprintf("document=%t", document), func(t *testing.T) {
+			t.Parallel()
+			world, list := newRestoredCommentList(t, "BELOW", document)
+			for range 3 {
+				list.comment("Marked below the newest comment.")
+			}
+			highest := list.comment("Marked highest before the watermark fell.")
+			world.settle(t)
+			requireListAsReadWhole(t, world, list, "before the watermark fell")
+			if marks := readCommentListHistory(t, world.served, list).marked; marks[len(marks)-1] != highest {
+				t.Fatalf("the comment marked highest is %s, want %s, which this case is about", marks[len(marks)-1], highest)
+			}
+			plainExec(t, world.served, `truncate comment_watermarks`)
+			if _, err := world.served.deps.Store.Pool.Exec(context.Background(),
+				`update comments set body = 'Edited in SQL once the watermark fell below its mark.' where id = $1`, highest); err != nil {
+				t.Fatalf("an SQL edit of the comment marked highest, once the watermark fell below its mark: %v", err)
+			}
+			edited := asOfWrite(t, world.handler, http.MethodPatch, "/api/v1/comments/"+highest,
+				map[string]any{"body": "Edited through the API once the watermark fell below its mark."}, "alice")
+			if edited.Code != http.StatusOK {
+				t.Fatalf("PATCH of the comment marked highest: status=%d body=%s", edited.Code, edited.Body.String())
+			}
+			plainExec(t, world.served, `insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
+				values ($1, 'session:s1', 'steer', 's1')`, highest)
+			world.settle(t)
+			if history := readCommentListHistory(t, world.served, list); history.seqs[len(history.seqs)-1] != history.watermark {
+				t.Fatalf("the newest mark stands at %d and the watermark at %d, want the watermark at the newest mark", history.seqs[len(history.seqs)-1], history.watermark)
+			}
+			requireListAsReadWhole(t, world, list, "after the writes")
+		})
+	}
+}
+
+// A data-only restore loads its rows with search_path empty (pg_dump's set_config), so the
+// triggers its writes fire resolve no name that is not qualified. A mention written that way
+// still raises its list and marks its comment.
+func TestTheMarkingTriggersRunWithAnEmptySearchPath(t *testing.T) {
+	t.Parallel()
+	world, list := newRestoredCommentList(t, "EMPTY", false)
+	written := list.comment("Its mention is written with no search path.")
+	world.settle(t)
+	before := readCommentListHistory(t, world.served, list).watermark
+	ctx := context.Background()
+	tx, err := world.served.deps.Store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `select pg_catalog.set_config('search_path', '', true)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `insert into public.comment_mentions (comment_id, target, delivery, resolved_session_id)
+		values ($1, 'session:s1', 'steer', 's1')`, written); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit a mention written with an empty search path: %v", err)
+	}
+	if after := readCommentListHistory(t, world.served, list); after.watermark <= before || after.marked[len(after.marked)-1] != written {
+		t.Fatalf("after the mention the watermark is %d (was %d) and the newest mark %v, want it raised and %s marked", after.watermark, before, after.marked, written)
+	}
 }
 
 func TestReadOwnerCommentsAmongEmptyIDsReadsNoCommentList(t *testing.T) {

@@ -113,6 +113,8 @@ type commentListStamp struct {
 	raisedBy  uint32
 	epoch     int64
 	storage   string
+	// unstored is a stamp read with no storage (settle), whose lists and answers are kept by no one.
+	unstored bool
 }
 
 // commentListStampSQL is the select list of a list's stamp, read from w, the list's
@@ -153,10 +155,11 @@ const commentListStorageSQL = `coalesce((
 
 // settle gives a stamp read with no storage a value no other reading shares, so no kept list
 // builds from it and no validator built on it is matched: a missing or disabled trigger means
-// writes may move no watermark.
+// writes may move no watermark. Nothing built on such a stamp is kept, since no later read could
+// take it.
 func (s *commentListStamp) settle() {
 	if s.storage == "" {
-		s.storage = "missing " + rand.Text()
+		s.storage, s.unstored = "missing "+rand.Text(), true
 	}
 }
 
@@ -324,7 +327,7 @@ func (s *server) commentListAnswer(ctx context.Context, owner owner, filter, nam
 	if err != nil {
 		return nil, err
 	}
-	if basis.ownerHeld {
+	if basis.keeps() && !answer.unstored {
 		s.commentLists.put(key, answer)
 	}
 	return answer, nil

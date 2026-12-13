@@ -695,7 +695,7 @@ func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.writeListAnswer(w, kept, encoded, basis.ownerHeld)
+	s.writeListAnswer(w, kept, encoded, basis.keeps())
 }
 
 // commentPageV2 is the page query asks for of owner's comments, oldest first, artifactFilter

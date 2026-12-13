@@ -128,7 +128,7 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			s.writeCommentListAnswer(w, key, answer, basis.ownerHeld)
+			s.writeCommentListAnswer(w, key, answer, basis.keeps())
 			return
 		}
 	}
@@ -166,7 +166,7 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 		s.writePastListAnswer(w, r, cut, encoded, trees)
 		return
 	}
-	s.writeListAnswer(w, key, encoded, basis.ownerHeld)
+	s.writeListAnswer(w, key, encoded, basis.keeps())
 }
 
 // commentListBasis is what a comment list's validator is built on (commentListETag), with whether
@@ -179,6 +179,12 @@ type commentListBasis struct {
 	lastSeq   int64     // the newest event sequence of the list's owner
 	createdAt time.Time // an issue's, which tells it from every other issue to hold its key
 	ownerHeld bool
+}
+
+// keeps says whether what is built on b may be kept for later reads: a row holds its owner
+// (writeKeptListAnswer says why that matters), and b has a storage another read can match.
+func (b commentListBasis) keeps() bool {
+	return b.ownerHeld && !b.unstored
 }
 
 // readCommentListBasis reads a comment list's basis in one statement. Each counter reads 0 and

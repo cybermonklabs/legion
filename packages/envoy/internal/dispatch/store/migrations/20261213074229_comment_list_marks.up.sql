@@ -31,26 +31,39 @@ create index comment_list_marks_issue_seq on comment_list_marks (issue_key, seq)
 create index comment_list_marks_artifact_seq on comment_list_marks (artifact_id, seq) where artifact_id is not null;
 
 -- comment_list_mark raises the watermark of one comment's list, as comment_watermark_bump does,
--- and marks the comment with the value it raised it to. A call naming no owner does nothing.
-create function comment_list_mark(mark_issue_key text, mark_artifact_id uuid, mark_comment_id uuid) returns void
+-- and marks the comment with the value it raised it to. A call naming no owner does nothing. The
+-- raise also passes every mark of the list: a restore can leave a watermark below marks that stay,
+-- and a mark that the guard below refuses to lower would otherwise fail the write it marks. A mark
+-- is written only under its list's watermark row, which the upsert locks, so the marks it reads
+-- past the row's newest value are a restore's.
+--
+-- These functions run in the transaction of whatever writes the rows, so each table and function
+-- in them is qualified: a data-only restore loads with search_path empty (pg_dump's set_config),
+-- and a trigger it fires resolves no unqualified one. greatest and coalesce are SQL forms, not
+-- functions, and take no schema.
+create function public.comment_list_mark(mark_issue_key text, mark_artifact_id uuid, mark_comment_id uuid) returns void
 language plpgsql as $$
 declare
   raised bigint;
 begin
   if mark_issue_key is not null then
-    insert into comment_watermarks (issue_key, seq) values (mark_issue_key, 1)
+    insert into public.comment_watermarks as w (issue_key, seq)
+      values (mark_issue_key, coalesce((select pg_catalog.max(m.seq) from public.comment_list_marks m where m.issue_key = mark_issue_key), 0) + 1)
       on conflict (issue_key) where issue_key is not null
-      do update set seq = comment_watermarks.seq + 1
-      returning seq into raised;
-    insert into comment_list_marks (issue_key, comment_id, seq) values (mark_issue_key, mark_comment_id, raised)
+      do update set seq = greatest(w.seq,
+        coalesce((select pg_catalog.max(m.seq) from public.comment_list_marks m where m.issue_key = mark_issue_key), 0)) + 1
+      returning w.seq into raised;
+    insert into public.comment_list_marks (issue_key, comment_id, seq) values (mark_issue_key, mark_comment_id, raised)
       on conflict (issue_key, comment_id) where issue_key is not null
       do update set seq = excluded.seq;
   elsif mark_artifact_id is not null then
-    insert into comment_watermarks (artifact_id, seq) values (mark_artifact_id, 1)
+    insert into public.comment_watermarks as w (artifact_id, seq)
+      values (mark_artifact_id, coalesce((select pg_catalog.max(m.seq) from public.comment_list_marks m where m.artifact_id = mark_artifact_id), 0) + 1)
       on conflict (artifact_id) where artifact_id is not null
-      do update set seq = comment_watermarks.seq + 1
-      returning seq into raised;
-    insert into comment_list_marks (artifact_id, comment_id, seq) values (mark_artifact_id, mark_comment_id, raised)
+      do update set seq = greatest(w.seq,
+        coalesce((select pg_catalog.max(m.seq) from public.comment_list_marks m where m.artifact_id = mark_artifact_id), 0)) + 1
+      returning w.seq into raised;
+    insert into public.comment_list_marks (artifact_id, comment_id, seq) values (mark_artifact_id, mark_comment_id, raised)
       on conflict (artifact_id, comment_id) where artifact_id is not null
       do update set seq = excluded.seq;
   end if;
@@ -58,18 +71,18 @@ end $$;
 
 -- The two trigger functions keep their triggers and their shape, and now mark the comment each
 -- write is of as they raise its list.
-create or replace function comments_watermark() returns trigger language plpgsql as $$
+create or replace function public.comments_watermark() returns trigger language plpgsql as $$
 begin
   if tg_op <> 'INSERT' then
-    perform comment_list_mark(old.issue_key, old.artifact_id, old.id);
+    perform public.comment_list_mark(old.issue_key, old.artifact_id, old.id);
   end if;
   if tg_op <> 'DELETE' then
-    perform comment_list_mark(new.issue_key, new.artifact_id, new.id);
+    perform public.comment_list_mark(new.issue_key, new.artifact_id, new.id);
   end if;
   return null;
 end $$;
 
-create or replace function comment_side_table_watermark() returns trigger language plpgsql as $$
+create or replace function public.comment_side_table_watermark() returns trigger language plpgsql as $$
 declare
   written uuid[] := array[]::uuid[];
   written_comment uuid;
@@ -82,8 +95,8 @@ begin
     written := written || new.comment_id;
   end if;
   foreach written_comment in array written loop
-    for list in select issue_key, artifact_id from comments where id = written_comment loop
-      perform comment_list_mark(list.issue_key, list.artifact_id, written_comment);
+    for list in select c.issue_key, c.artifact_id from public.comments c where c.id = written_comment loop
+      perform public.comment_list_mark(list.issue_key, list.artifact_id, written_comment);
     end loop;
   end loop;
   return null;
@@ -92,12 +105,12 @@ end $$;
 -- A reader that kept a list at watermark W reads only the comments marked past W, so it holds only
 -- while a watermark never goes back and a mark never goes away or down: a watermark set back lets
 -- later writes land at values the reader already read past, and a mark deleted or lowered hides
--- the write it marked. Every write of the triggers raises a watermark by one and moves a mark up
--- to it, for the same owner and the same comment, and no code deletes a row of either table, so
--- these guards refuse every other update and every delete. They are ordinary triggers, as every
--- trigger of the store is: a restore that loads these tables with the triggers off, or writes them
--- under session_replication_role = replica, passes them, and the comment lists' stamp tells the
--- restore by the storage it leaves (api's commentListStamp).
+-- the write it marked. Every write of the triggers raises a watermark past its value and every
+-- mark of its list and moves a mark up to it, for the same owner and the same comment, and no code
+-- deletes a row of either table, so these guards refuse every other update and every delete. They
+-- are ordinary triggers, as every trigger of the store is: a restore that loads these tables with
+-- the triggers off, or writes them under session_replication_role = replica, passes them, and the
+-- comment lists' stamp tells the restore by the storage it leaves (api's commentListStamp).
 create function comment_watermarks_guard() returns trigger language plpgsql as $$
 begin
   if tg_op = 'DELETE' then
