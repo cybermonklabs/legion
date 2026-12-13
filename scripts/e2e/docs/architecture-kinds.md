@@ -74,7 +74,8 @@ Before the HTTP cases, it waits until `/healthz` reports `nats: true` for Dispat
 The App key is what makes the architecture import run at all, and every GitHub call it makes goes to the fake.
 
 The driver, `architecture-kinds.ts`, acts as the person `alice` through `GET /auth/_dev/signin`.
-It decodes each note's front matter itself, with Bun's YAML parser rather than the server's: a mapping of each target to its kind, or the list form, each of whose edges has no kind.
+It decodes each note's front matter itself (`lib/architecture-notes.ts`), with Bun's YAML parser rather than the server's: a mapping of each target to its kind, or the list form, each of whose edges has no kind.
+As the server's parser does, it passes over one byte order mark the note starts with, and a note behind two marks opens no front matter.
 Its setup seeds the fake GitHub through `PUT /__fixture/repos` with one repository, `acme/architecture`, whose `.dispatch/architecture/` holds the notes and whose branch `main` is at a commit the fake derives from them, which the driver reads back from the fake's own branch read.
 It then creates the project `ACME`.
 A step of the setup that fails exits 2 naming it.

@@ -27,6 +27,7 @@
 // (the notes' decode, the fake GitHub's seed, the sign-in, the project) exits 2 naming it.
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { edgesOf, noKind } from "./lib/architecture-notes.ts";
 
 const [dispatchUrl, githubUrl] = process.argv.slice(2);
 if (dispatchUrl === undefined || githubUrl === undefined) {
@@ -49,8 +50,6 @@ const project = "ACME";
 const repo = "acme/architecture";
 const branch = "main";
 
-/** What an edge reads as where its note writes no kind for it, or an answer carries none. */
-const noKind = "-";
 /** The kinds an edge may have. */
 const edgeKinds = ["build", "runtime"];
 
@@ -80,35 +79,14 @@ function member(value: unknown, key: string): unknown {
     : undefined;
 }
 
-/** The depends_on edges the front matter of `file` writes, decoded with Bun's YAML parser: a
- *  mapping of each target to its kind, or the list form of the commit before the kinds, each of
- *  whose edges has no kind. A note with no depends_on, or a null one, has no edge. */
-function edgesOf(file: string, text: string): Map<string, string> {
-  const front = /^---\r?\n([\s\S]*?)\r?\n---\r?(?:\n|$)/.exec(text);
-  if (front === null) setupFailed(`the notes' decode`, `${file} opens with no front matter`);
-  let fields: unknown;
+/** The depends_on edges the front matter of `file` writes (edgesOf), or a setup failure naming the
+ *  file where they cannot be read. */
+function decodedEdges(file: string, text: string): Map<string, string> {
   try {
-    fields = Bun.YAML.parse(front[1] ?? "");
+    return edgesOf(file, text);
   } catch (error) {
-    setupFailed(`the notes' decode`, `the front matter of ${file}: ${error}`);
+    setupFailed(`the notes' decode`, error);
   }
-  const written = member(fields, "depends_on");
-  const edges = new Map<string, string>();
-  if (written === undefined || written === null) return edges;
-  if (Array.isArray(written)) {
-    for (const target of written) edges.set(String(target), noKind);
-    return edges;
-  }
-  if (typeof written === "object") {
-    for (const [target, kind] of Object.entries(written)) {
-      edges.set(target, kind === null || kind === "" ? noKind : String(kind));
-    }
-    return edges;
-  }
-  setupFailed(
-    `the notes' decode`,
-    `${file} writes depends_on as ${JSON.stringify(written)}, neither a mapping of each target to its kind nor a list`
-  );
 }
 
 /** Every `*.md` of `directory`, by id (the file's name without `.md`), in name order. */
@@ -125,7 +103,7 @@ function readNotes(directory: string): Map<string, ArchitectureNote> {
   const notes = new Map<string, ArchitectureNote>();
   for (const file of files) {
     const text = readFileSync(join(directory, file), "utf8");
-    notes.set(file.slice(0, -".md".length), { edges: edgesOf(file, text), file, text });
+    notes.set(file.slice(0, -".md".length), { edges: decodedEdges(file, text), file, text });
   }
   return notes;
 }

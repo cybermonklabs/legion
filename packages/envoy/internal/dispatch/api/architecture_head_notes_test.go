@@ -3,6 +3,7 @@ package api
 //ci:reads .dispatch/architecture/*.md TestTheHeadsNotesImportWithTheirKinds imports every note in the checkout
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"net/url"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"gopkg.in/yaml.v3"
 )
 
@@ -79,9 +81,8 @@ func TestTheHeadsNotesImportWithTheirKinds(t *testing.T) {
 }
 
 // headArchitectureNotes reads every .dispatch/architecture/*.md of the checkout: each file's text
-// by its name, and each note's depends_on edges by its id, each target with the kind its front
-// matter writes, decoded here with yaml.v3 rather than by the parser under test. A note whose
-// depends_on is no mapping of target to kind fails the test, naming it.
+// by its name, and each note's depends_on edges by its id (noteEdges). A note whose edges cannot be
+// read fails the test, naming it.
 func headArchitectureNotes(t *testing.T) (map[string]string, map[string]map[string]string) {
 	t.Helper()
 	paths, err := filepath.Glob(filepath.Join(repositoryRoot(t), ".dispatch", "architecture", "*.md"))
@@ -97,30 +98,76 @@ func headArchitectureNotes(t *testing.T) (map[string]string, map[string]map[stri
 		}
 		name := filepath.Base(path)
 		files[name] = string(raw)
-		front, found := strings.CutPrefix(string(raw), "---\n")
-		if found {
-			front, _, found = strings.Cut(front, "\n---\n")
-		}
-		if !found {
-			t.Fatalf("%s opens with no front matter between --- lines", name)
-		}
-		var fields map[string]any
-		if err := yaml.Unmarshal([]byte(front), &fields); err != nil {
-			t.Fatalf("decode the front matter of %s: %v", name, err)
-		}
 		id := strings.TrimSuffix(name, ".md")
-		edges[id] = map[string]string{}
-		if fields["depends_on"] == nil {
-			continue
-		}
-		targets, mapping := fields["depends_on"].(map[string]any)
-		if !mapping {
-			t.Errorf("%s writes depends_on as %T, not as a mapping of each target to its kind", name, fields["depends_on"])
-			continue
-		}
-		for target, kind := range targets {
-			edges[id][target] = fmt.Sprint(kind)
+		if edges[id], err = noteEdges(string(raw)); err != nil {
+			t.Errorf("%s %v", name, err)
 		}
 	}
+	if t.Failed() {
+		t.FailNow()
+	}
 	return files, edges
+}
+
+// noteEdges answers the depends_on edges a note's front matter writes, each target with the kind
+// written for it, decoded here with yaml.v3 rather than by the parser under test. As notes.Parse
+// does, it passes over one byte order mark the note starts with (text.WithoutLeadingMark); a second
+// mark is the first line's text, so a note behind two opens no front matter. A note with no front
+// matter between --- lines, or whose depends_on is no mapping of target to kind, is refused.
+func noteEdges(raw string) (map[string]string, error) {
+	withoutMark, _ := text.WithoutLeadingMark(raw)
+	opener, rest, found := strings.Cut(withoutMark, "\n")
+	if !found || strings.TrimSuffix(opener, "\r") != "---" {
+		return nil, errors.New("opens with no front matter between --- lines")
+	}
+	var front string
+	for remaining := rest; ; {
+		line, next, more := strings.Cut(remaining, "\n")
+		if strings.TrimSuffix(line, "\r") == "---" {
+			front = rest[:len(rest)-len(remaining)]
+			break
+		}
+		if !more {
+			return nil, errors.New("has unclosed front matter")
+		}
+		remaining = next
+	}
+	var fields map[string]any
+	if err := yaml.Unmarshal([]byte(front), &fields); err != nil {
+		return nil, fmt.Errorf("has front matter that does not decode: %w", err)
+	}
+	edges := map[string]string{}
+	if fields["depends_on"] == nil {
+		return edges, nil
+	}
+	targets, mapping := fields["depends_on"].(map[string]any)
+	if !mapping {
+		return nil, fmt.Errorf("writes depends_on as %T, not as a mapping of each target to its kind", fields["depends_on"])
+	}
+	for target, kind := range targets {
+		edges[target] = fmt.Sprint(kind)
+	}
+	return edges, nil
+}
+
+// TestTheNotesReaderPassesOverOneByteOrderMark holds the reader of the notes' edges to the opener
+// notes.Parse reads: a note that starts with one byte order mark writes the edges the same note
+// writes without it, and the line behind two marks opens no front matter.
+func TestTheNotesReaderPassesOverOneByteOrderMark(t *testing.T) {
+	t.Parallel()
+	const note = "---\ntitle: Alpha\ndepends_on: {beta: build, gamma: runtime}\n---\n\nAlpha's body.\n"
+	want := map[string]string{"beta": "build", "gamma": "runtime"}
+	for name, raw := range map[string]string{
+		"no mark":       note,
+		"one mark":      text.ByteOrderMark + note,
+		"marked CRLF":   text.ByteOrderMark + strings.ReplaceAll(note, "\n", "\r\n"),
+		"marked at EOF": text.ByteOrderMark + strings.TrimSuffix(note, "\n\nAlpha's body.\n"),
+	} {
+		if got, err := noteEdges(raw); err != nil || !maps.Equal(got, want) {
+			t.Errorf("%s: the edges are %v (%v), want %v", name, got, err, want)
+		}
+	}
+	if got, err := noteEdges(strings.Repeat(text.ByteOrderMark, 2) + note); err == nil {
+		t.Errorf("two marks: the edges are %v, want no front matter, as notes.Parse reads the line behind two marks", got)
+	}
 }
