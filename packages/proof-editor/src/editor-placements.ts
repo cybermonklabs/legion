@@ -135,14 +135,15 @@ function orderOf(group: Group) {
 }
 
 function sameGroupLayout(previous: Group, next: Group): boolean {
-  if (!samePlace(previous.top, next.top)) return false;
+  // The host retains its maps while the layout identity holds, so measured moves must be exact.
+  if (previous.top !== next.top) return false;
   let shift: number | undefined;
   let sameOrder = true;
   for (const kind of kinds) {
     if (previous[kind].size !== next[kind].size) return false;
     for (const [id, before] of previous[kind]) {
       const after = next[kind].get(id);
-      if (after === undefined || !samePlace(before.top, after.top)) return false;
+      if (after === undefined || before.top !== after.top) return false;
       const offset = after.pos - before.pos;
       shift ??= offset;
       if (shift !== offset) sameOrder = false;
@@ -374,7 +375,7 @@ function readChangedGroups(
   tops.set(previous.tops.subarray(0, from));
   bottoms.set(previous.bottoms.subarray(0, from));
   const edited: Group[] = [];
-  let layoutChanged = oldEnd !== newEnd || !samePlace(shift, 0);
+  let layoutChanged = oldEnd !== newEnd || shift !== 0;
   let pos = doc.resolve(0).posAtIndex(from);
   for (let index = from; index < newEnd; index++) {
     const node = doc.child(index);
@@ -516,7 +517,8 @@ export function createPlacementReader(visit?: () => void, visitIndex?: () => voi
     const last = previous;
     let measured: Measured | undefined;
     let layoutChanged = true;
-    if (last !== undefined && samePlace(last.width, width)) {
+    // A subpixel width change can reflow a mark without changing any block's height.
+    if (last !== undefined && last.width === width) {
       // With no transaction the change is the empty one after the last block, so `outsideMove`
       // finds whether any block resized and whether the last block kept its box.
       const end = doc.childCount;
@@ -530,11 +532,11 @@ export function createPlacementReader(visit?: () => void, visitIndex?: () => voi
             : undefined;
       const outside = change && outsideMove(view, last, change, reports, origin);
       if (change !== undefined && outside !== undefined && drift + outside.unseen <= 0.5) {
+        drift += outside.unseen;
         if (transactions.length === 0) {
           if (published.readEveryBlock) published = { ...published, readEveryBlock: false };
           return published;
         }
-        drift += outside.unseen;
         const ranged = readChangedGroups(
           view,
           last,
@@ -545,7 +547,7 @@ export function createPlacementReader(visit?: () => void, visitIndex?: () => voi
           visitIndex
         );
         measured = ranged.measured;
-        layoutChanged = ranged.layoutChanged || !samePlace(last.markOrigin, markOrigin);
+        layoutChanged = ranged.layoutChanged || last.markOrigin !== markOrigin;
       }
     }
     if (measured === undefined) drift = 0;

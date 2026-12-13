@@ -309,6 +309,11 @@ function fixture(
       margins[index] = margin;
       layout();
     },
+    setWidth(next: number) {
+      width = next;
+      layout();
+      report(heights.keys());
+    },
     /** Narrows the root and every block with it, and block `index` wraps onto two more lines. */
     resize(index: number) {
       width = 120;
@@ -544,6 +549,55 @@ test("moves under half a pixel that no report names, each passing a read's check
     expect(firstDifference(document.read(), document.readAfresh())).toBeUndefined();
     document.topMargin(1, 0.8);
     document.insertText(6);
+    expect(firstDifference(document.read(), document.readAfresh())).toBeUndefined();
+  });
+});
+
+test.each(["mark", "suffix"] as const)(
+  "retained placement maps follow repeated sub-half-pixel measured moves of a %s",
+  async (kind) => {
+    await withDomWindow((window) => {
+      const document = fixture(window as unknown as Window, 8, { asks: [2] });
+      let retained = document.read();
+      for (let frame = 0; frame < 4; frame++) {
+        document.insertText(2);
+        if (kind === "mark") document.moveMark("a2", 0.4);
+        else document.grow(2, 0.4);
+        const read = document.read();
+        if (read.layout !== retained.layout) retained = read;
+        const fresh = document.readAfresh();
+        for (const [id, place] of fresh.marks) {
+          expect(
+            Math.abs((retained.marks.get(id)?.top ?? Number.NaN) - place.top),
+            `${kind}, frame ${frame}, retained mark ${id}`
+          ).toBeLessThanOrEqual(0.5);
+        }
+      }
+    });
+  }
+);
+
+test("a quarter-pixel width change remeasures marks even when every block keeps its height", async () => {
+  await withDomWindow((window) => {
+    const document = fixture(window as unknown as Window, 8, { asks: [2] });
+    document.read();
+    document.setWidth(239.75);
+    document.moveMark("a2", 20);
+    const read = document.read();
+    expect(firstDifference(read, document.readAfresh())).toBeUndefined();
+    expect(read.readEveryBlock).toBe(true);
+  });
+});
+
+test("resize-only frames accumulate absorbed moves between reported blocks", async () => {
+  await withDomWindow((window) => {
+    const document = fixture(window as unknown as Window, 8);
+    document.read();
+    document.grow(1, 0.4);
+    document.grow(3, -0.4);
+    expect(firstDifference(document.read(), document.readAfresh())).toBeUndefined();
+    document.grow(0, 0.4);
+    document.grow(4, -0.4);
     expect(firstDifference(document.read(), document.readAfresh())).toBeUndefined();
   });
 });
