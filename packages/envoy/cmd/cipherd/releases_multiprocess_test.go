@@ -24,7 +24,6 @@ type releaseBuild struct {
 
 type releasePair struct {
 	Head, Base releaseBuild
-	evidence   *auditEvidence
 }
 
 var releases struct {

@@ -30,14 +30,13 @@ type Class struct {
 
 type lockClass struct {
 	Class
-	xact, tryXact, hold, tryHold, unlock string
+	xact, hold, tryHold, unlock string
 }
 
 func class(name string, kind Kind, expression, prefix string) lockClass {
 	return lockClass{
 		Class:   Class{Name: name, Kind: kind, Expression: expression, Prefix: prefix},
 		xact:    "select pg_advisory_xact_lock(" + expression + ")",
-		tryXact: "select pg_try_advisory_xact_lock(" + expression + ")",
 		hold:    "select pg_advisory_lock(" + expression + ")",
 		tryHold: "select pg_try_advisory_lock(" + expression + ")",
 		unlock:  "select pg_advisory_unlock(" + expression + ")",
@@ -141,16 +140,6 @@ func Xact(ctx context.Context, q Querier, k Key) error {
 	}
 	_, err := q.Exec(ctx, k.class.xact, k.args...)
 	return err
-}
-
-// TryXact takes k until q's transaction ends, or returns false without waiting.
-func TryXact(ctx context.Context, q Querier, k Key) (bool, error) {
-	if err := k.valid(); err != nil {
-		return false, err
-	}
-	var acquired bool
-	err := q.QueryRow(ctx, k.class.tryXact, k.args...).Scan(&acquired)
-	return acquired, err
 }
 
 // Hold blocks until conn owns k or ctx ends. The caller owns conn and must discard

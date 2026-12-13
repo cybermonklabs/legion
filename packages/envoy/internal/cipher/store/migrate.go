@@ -294,7 +294,8 @@ func (s *Store) applyPending(ctx context.Context, run pgmigrate.Locking, conn *p
 		return false, err
 	}
 	if shared[pending.Version] {
-		unlock, err := s.holdMixedMigration(ctx, conn)
+		var unlock func(context.Context) error
+		unlock, err = s.holdMixedMigration(ctx, conn)
 		if err != nil {
 			return true, err
 		}
