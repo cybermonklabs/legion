@@ -801,14 +801,6 @@ function frame(mode: "steer" | "btw", body: string, eventId = "evt-1"): RenderIn
   } as unknown as RenderInboundResult
 }
 
-// A frame that did not wait would have saved its record and posted its own refusal by the time
-// this settles.
-async function pastAnUnwaitedFrame(state: UserTurnState): Promise<void> {
-  await nextTurn()
-  await state.idle()
-  await nextTurn()
-}
-
 describe("the Codex router of a person's messages", () => {
   async function harness(
     body: string,
@@ -1424,7 +1416,10 @@ test("a resumed Codex Send its recovery pass refuses while its redelivered frame
   const refusing = prepared?.handoff()
   await handing.promise
   try {
-    await pastAnUnwaitedFrame(state)
+    // A frame that did not wait would have saved its record and posted its own refusal by now.
+    await nextTurn()
+    await state.idle()
+    await nextTurn()
     expect(replies).toHaveLength(1)
   } finally {
     posted.resolve()
@@ -1876,7 +1871,10 @@ test("a Codex Send whose second frame comes while the first frame's refusal is o
       () => undefined,
     )
     again = Promise.resolve(second?.handoff())
-    await pastAnUnwaitedFrame(state)
+    // A frame that did not wait would have saved its record and posted its own refusal by now.
+    await nextTurn()
+    await state.idle()
+    await nextTurn()
     expect(replies).toHaveLength(1)
   } finally {
     posted.resolve()

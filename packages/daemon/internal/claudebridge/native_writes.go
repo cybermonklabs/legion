@@ -74,9 +74,8 @@ func (b *bridge) readNative() {
 	cfg, files, number := b.cfg, b.nativeFiles, b.reads
 	go func() {
 		start := time.Now()
-		snapshot := cfg.nativeWrites(files)
-		snapshot.read, snapshot.took = number, time.Since(start)
-		read <- snapshot
+		written, ended, total, skipped, err := cfg.nativeWrites(files)
+		read <- nativeSnapshot{read: number, written: written, files: ended, bytes: total, skipped: skipped, took: time.Since(start), err: err}
 	}()
 }
 
@@ -702,33 +701,33 @@ func (b *bridge) indexFamily(uuid string) {
 // read cannot prove an existing write.
 //
 // from is where the last read that succeeded ended in each transcript file, nil before the first
-// one. Each file is read on from there (readNativeFile), so the snapshot's written holds the UUIDs
-// of the rows written since, every UUID of the file for one read from its start, and its files
-// where this read ended in each file it found, with how many bytes it read and each span it
-// passed over as no transcript row. The caller sets which read it was and how long it took.
-func (cfg Config) nativeWrites(from map[string]nativeFile) nativeSnapshot {
+// one. Each file is read on from there (readNativeFile), so written holds the UUIDs of the rows
+// written since, every UUID of the file for one read from its start, and ended is where this
+// read ended in each file it found; total is how many bytes it read, and skipped each span it
+// passed over as not a transcript row.
+func (cfg Config) nativeWrites(from map[string]nativeFile) (written map[string]struct{}, ended map[string]nativeFile, total int64, skipped []skippedText, err error) {
+	written, ended = make(map[string]struct{}), make(map[string]nativeFile)
 	if cfg.SessionID == "" || filepath.Base(cfg.SessionID) != cfg.SessionID {
-		return nativeSnapshot{err: errors.New("the native transcript needs this session's id")}
+		return nil, nil, 0, nil, errors.New("the native transcript needs this session's id")
 	}
 	config := envValue(cfg.Env, "CLAUDE_CONFIG_DIR")
 	if config == "" {
 		home := envValue(cfg.Env, "HOME")
 		if home == "" {
-			var err error
-			if home, err = os.UserHomeDir(); err != nil {
-				return nativeSnapshot{err: err}
+			home, err = os.UserHomeDir()
+			if err != nil {
+				return nil, nil, 0, nil, err
 			}
 		}
 		config = filepath.Join(home, ".claude")
 	}
-	snapshot := nativeSnapshot{written: make(map[string]struct{}), files: make(map[string]nativeFile)}
 	projects := filepath.Join(config, "projects")
 	entries, err := os.ReadDir(projects)
 	if errors.Is(err, os.ErrNotExist) {
-		return snapshot
+		return written, ended, 0, nil, nil
 	}
 	if err != nil {
-		return nativeSnapshot{err: err}
+		return nil, nil, 0, nil, err
 	}
 	for _, entry := range entries {
 		link := entry.Type()&os.ModeSymlink != 0
@@ -747,21 +746,21 @@ func (cfg Config) nativeWrites(from map[string]nativeFile) nativeSnapshot {
 			}
 		}
 		if err != nil {
-			return nativeSnapshot{err: err}
+			return nil, nil, 0, nil, err
 		}
-		end, read, skipped, err := readNativeFile(file, from[path], snapshot.written)
+		end, read, rows, err := readNativeFile(file, from[path], written)
 		closeErr := file.Close()
 		if err != nil {
-			return nativeSnapshot{err: fmt.Errorf("read native user UUIDs: %w", err)}
+			return nil, nil, 0, nil, fmt.Errorf("read native user UUIDs: %w", err)
 		}
 		if closeErr != nil {
-			return nativeSnapshot{err: closeErr}
+			return nil, nil, 0, nil, closeErr
 		}
-		snapshot.files[path] = end
-		snapshot.bytes += read
-		snapshot.skipped = append(snapshot.skipped, skipped...)
+		ended[path] = end
+		total += read
+		skipped = append(skipped, rows...)
 	}
-	return snapshot
+	return written, ended, total, skipped, nil
 }
 
 // readNativeFile reads the user UUIDs of file into written, from where last ended where file is
