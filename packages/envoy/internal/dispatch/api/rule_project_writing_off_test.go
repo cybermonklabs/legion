@@ -120,6 +120,10 @@ func copiedTriggerFixture(t *testing.T, database *store.Store, table string) str
 	if table == "post_body_history" || table == "going_request_posts" || table == "outbox_role_undelivered_notes" {
 		values["message_id"] = "null"
 	}
+	if table == "comment_fallback_copies" {
+		values["destination"] = "'notifications.agent.fixture-session'"
+		add("session_id")
+	}
 	if table == "embedding_window_states" {
 		values["kind"] = "'document_block'"
 		values["owner_key"] = copiedFixtureLiteral(copiedFixtureArtifact)

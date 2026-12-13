@@ -1050,6 +1050,19 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			select id, jsonb_object_agg(subject, reason) as subjects
 			from unnest($15::bigint[], $16::text[], $17::text[]) as f(id, subject, reason)
 			group by id
+		), locked as materialized (
+			select e.id
+			from events e, outcome o
+			cross join hold h
+			left join reached r on r.id = o.id
+			left join owed w on w.id = o.id
+			left join refused f on f.id = o.id
+			where e.id = o.id and e.published_at is null
+			  and (o.state = 'published' or h.mine or r.id is not null or f.id is not null)
+			  and (o.state <> 'owed_again' or e.owed_keys is distinct from coalesce(w.keys, '{}') or e.owed_seq is distinct from o.owed_seq)
+			  and dispatch_rule_project_writing()
+			order by e.id
+			for no key update of e
 		), recorded as (
 			update events e set
 				published_destinations = e.published_destinations || array(
@@ -1086,6 +1099,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			where e.id = o.id and e.published_at is null
 			  and (o.state = 'published' or h.mine or r.id is not null or f.id is not null)
 			  and (o.state <> 'owed_again' or e.owed_keys is distinct from coalesce(w.keys, '{}') or e.owed_seq is distinct from o.owed_seq)
+			  and (select count(*) from locked) >= 0
 		)`+arms+`
 		select mine from hold
 	`, args...).Scan(&holds)

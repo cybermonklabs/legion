@@ -554,16 +554,52 @@ func columnOf(node *pg.Node, alias string) string {
 	return ""
 }
 
-// rowFree reports an expression that reads no row: no column and no subquery.
+// A scalar SELECT with no row source or column reference is uncorrelated: PostgreSQL evaluates
+// it once as an InitPlan, even when its target calls a volatile function such as currval.
 func rowFree(node *pg.Node) bool {
-	free := true
-	WalkSQL(node.ProtoReflect(), func(m protoreflect.Message) {
-		switch m.Interface().(type) {
-		case *pg.ColumnRef, *pg.SubLink:
-			free = false
+	var visit func(protoreflect.Message, bool) bool
+	visit = func(m protoreflect.Message, scalar bool) bool {
+		if !m.IsValid() {
+			return true
 		}
-	})
-	return free
+		switch v := m.Interface().(type) {
+		case *pg.ColumnRef:
+			return false
+		case *pg.FuncCall:
+			// Outside an InitPlan the raw parse tree cannot prove a call's volatility.
+			if !scalar {
+				return false
+			}
+		case *pg.SubLink:
+			s := v.GetSubselect().GetSelectStmt()
+			if v.GetSubLinkType() != pg.SubLinkType_EXPR_SUBLINK || s == nil ||
+				len(s.GetTargetList()) != 1 || len(s.GetFromClause()) != 0 ||
+				s.GetWithClause() != nil || s.GetOp() != pg.SetOperation_SETOP_NONE ||
+				len(s.GetValuesLists()) != 0 || len(s.GetGroupClause()) != 0 {
+				return false
+			}
+			return visit(s.ProtoReflect(), true)
+		}
+		free := true
+		m.Range(func(field protoreflect.FieldDescriptor, value protoreflect.Value) bool {
+			if field.Kind() != protoreflect.MessageKind {
+				return true
+			}
+			if field.IsList() {
+				for index := range value.List().Len() {
+					if !visit(value.List().Get(index).Message(), scalar) {
+						free = false
+						return false
+					}
+				}
+			} else {
+				free = visit(value.Message(), scalar)
+			}
+			return free
+		})
+		return free
+	}
+	return visit(node.ProtoReflect(), false)
 }
 
 // pinsKey reports a write whose where sets every key column equal to a value that reads no

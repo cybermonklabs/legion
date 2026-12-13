@@ -2,11 +2,13 @@ package outbox
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -143,6 +145,140 @@ func TestRecordBatchTakesAPrefixOfTheStoreLockOrder(t *testing.T) {
 	storetest.RequireNoMarkedCause(t, database, "recordBatch")
 }
 
+func TestRecordBatchConsumesTheOrderedEventPrelockBeforeUpdating(t *testing.T) {
+	t.Parallel()
+	for _, writing := range []bool{true, false} {
+		t.Run(fmt.Sprintf("writing=%t", writing), func(t *testing.T) {
+			ctx := testwait.Context(t)
+			var database *store.Store
+			if writing {
+				database = storetest.Open(t)
+			} else {
+				database = storetest.OpenCopiesOff(t)
+			}
+			broker := events.NewBroker()
+			seedIssue(t, database, "T-1", nil)
+			var ids []int64
+			for range 3 {
+				event := appendEvent(t, database, broker, model.Event{
+					IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+					Payload: model.Message{IssueKey: new("T-1"), Body: "record lock order"},
+				})
+				ids = append(ids, event.ID)
+			}
+			outbox := holding(t, Deps{Store: database, Publisher: &recordingPublisher{}})
+			if _, err := database.Pool.Exec(ctx, `
+				create function record_event_barrier() returns trigger language plpgsql as $$
+				begin
+					perform pg_advisory_xact_lock(7591091, new.id::integer);
+					perform pg_advisory_xact_lock(7591091, 0);
+					return new;
+				end $$;
+				create trigger record_event_barrier before update of published_destinations on events
+				for each row execute function record_event_barrier()
+			`); err != nil {
+				t.Fatal(err)
+			}
+			barrier := beginRecordHold(t, ctx, database, "the first event update")
+			defer barrier.release()
+			if _, err := barrier.tx.Exec(ctx, `select pg_advisory_xact_lock(7591091, 0)`); err != nil {
+				t.Fatal(err)
+			}
+			requireLock := func(id int64, blocked bool) {
+				t.Helper()
+				probe := beginRecordHold(t, ctx, database, fmt.Sprintf("probe event %d", id))
+				_, err := probe.tx.Exec(ctx, `select from events where id = $1 for no key update nowait`, id)
+				probe.release()
+				var refused *pgconn.PgError
+				if err != nil && (!errors.As(err, &refused) || refused.Code != "55P03") {
+					t.Fatal(err)
+				}
+				if got := err != nil; got != blocked {
+					t.Fatalf("event %d locked=%t, want %t", id, got, blocked)
+				}
+			}
+			var lower *recordHold
+			if writing {
+				lower = beginRecordHold(t, ctx, database, "the lowest event key")
+				defer lower.release()
+				if _, err := lower.tx.Exec(ctx, `select from events where id = $1 for no key update`, ids[0]); err != nil {
+					t.Fatal(err)
+				}
+			}
+			backend := backendMatching("as o(id, state, attempts, delay, until, failure, owed_known, owed_seq)")
+			deps := outbox.deps
+			deps.Store = tracedStore(t, database, backendPIDTrace{backend})
+			finished := make(chan error, 1)
+			go func() {
+				held, err := recordBatch(ctx, deps, []outcome{
+					{id: ids[1], state: published},
+					{id: ids[0], state: published},
+				}, outbox.instance, graphWrite{})
+				if err == nil && !held {
+					err = fmt.Errorf("the record lost its publisher hold")
+				}
+				finished <- err
+			}()
+			waitBehind := func(hold *recordHold) {
+				t.Helper()
+				testwait.Until(t, hold.name, func() (string, bool) {
+					select {
+					case err := <-finished:
+						t.Fatalf("record returned before waiting behind %s: %v", hold.name, err)
+					default:
+					}
+					pid := backend.pid.Load()
+					if pid == 0 {
+						return "record has not started", false
+					}
+					queued, err := storetest.QueuedBehind(ctx, hold.tx, pid)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return fmt.Sprintf("record backend %d queued=%t", pid, queued), queued
+				})
+			}
+			if lower != nil {
+				waitBehind(lower)
+				requireLock(ids[1], false)
+				lower.release()
+			}
+			waitBehind(barrier)
+			var updating int64
+			if err := database.Pool.QueryRow(ctx, `
+				select objid::bigint from pg_locks
+				where pid = $1 and locktype = 'advisory' and classid = 7591091 and objid <> 0 and granted
+			`, backend.pid.Load()).Scan(&updating); err != nil {
+				t.Fatal(err)
+			}
+			for _, id := range ids {
+				requireLock(id, id == updating || (writing && id != ids[2]))
+			}
+			if !writing {
+				var gateLocks int
+				if err := database.Pool.QueryRow(ctx, `
+					select count(*) from pg_locks
+					where pid = $1 and locktype = 'advisory' and classid = $2
+				`, backend.pid.Load(), store.RuleProjectGateNamespace).Scan(&gateLocks); err != nil {
+					t.Fatal(err)
+				}
+				if gateLocks != 0 {
+					t.Fatalf("writing is off, but the record took %d copy-gate locks", gateLocks)
+				}
+			}
+			barrier.release()
+			if err := testwait.Receive(t, "the record to commit", finished); err != nil {
+				t.Fatal(err)
+			}
+			for index, id := range ids {
+				if got := publishedAt(t, database, id) != nil; got != (index < 2) {
+					t.Fatalf("event %d published=%t, want %t", id, got, index < 2)
+				}
+			}
+		})
+	}
+}
+
 // recordHold is one transaction the lock-order test holds rows in, named as a failure names it.
 type recordHold struct {
 	name     string
@@ -171,12 +307,9 @@ func (h *recordHold) release() {
 	_ = h.tx.Rollback(context.Background())
 }
 
-// recordStatement is a phrase of recordBatch's own statement, which the record's backend is found
-// by, since the record runs on whatever connection the pool hands it. It comes from the head of
-// the statement: pg_stat_activity keeps only the first track_activity_query_size bytes of it, and
-// the arms graphstore.WriteArms splices in come after that. The fallback record
-// (recordFallbackCopies) opens with the same hold, and updates another table.
-const recordStatement = "%with hold as%recorded as (%update events e set%"
+// pg_stat_activity can truncate the statement before its UPDATE; the outcome's columns
+// distinguish this record from the fallback record while still fitting in that prefix.
+const recordStatement = "%with hold as%as o(id, state, attempts, delay, until, failure, owed_known, owed_seq)%"
 
 // followTheRecord lets go of each hold the record's backend queues behind, one at a time, until
 // the scan returns, and answers the holds in the order the record queued behind them and how the

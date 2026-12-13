@@ -1,14 +1,18 @@
 package api
 
 import (
+	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var copiedProjectSources = []string{"issues", "artifacts", "asks", "comments", "messages", "check_results", "events", "going_requests", "document_blocks", "pull_request_heads", "workflow_nodes", "workflow_tuples"}
@@ -237,19 +241,30 @@ func driveCopiedProjectSource(t *testing.T, database *store.Store, table, event 
 func driveCopiedSourceLock(t *testing.T, database *store.Store, table string, writing bool) {
 	t.Helper()
 	prepareCopiedSource(t, database, table)
+	statement, predicate := copiedSourceUpdate(table), copiedSourcePredicate(table)
+	if table == "events" {
+		// issue_key participates in a base unique key, so its native lock cannot distinguish
+		// the source trigger. A published reference changes project through its payload.
+		copiedProjectExec(t, database.Pool, `insert into artifacts(id,issue_key,project_key,slug,name,kind,created_by)
+			values ('00000000-0000-4000-8000-000000000043','BETA-1','BETA','other','Other','doc','{}')`)
+		copiedProjectExec(t, database.Pool, `update events set issue_key=null,type='references.published',
+			payload=jsonb_build_object('artifact_id',$1::text) where type='fixture'`, copiedFixtureArtifact)
+		predicate = `type='references.published'`
+		statement = `update events set payload='{"artifact_id":"00000000-0000-4000-8000-000000000043"}' where type='references.published'`
+	}
 	holder, err := database.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer holder.Rollback(t.Context())
-	copiedProjectExec(t, holder, "select from public."+pgx.Identifier{table}.Sanitize()+" where "+copiedSourcePredicate(table)+" for key share")
+	copiedProjectExec(t, holder, "select from public."+pgx.Identifier{table}.Sanitize()+" where "+predicate+" for key share")
 	tx, err := database.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(t.Context())
 	copiedProjectExec(t, tx, `set local lock_timeout='1s'`)
-	_, err = tx.Exec(t.Context(), copiedSourceUpdate(table))
+	_, err = tx.Exec(t.Context(), statement)
 	baseKey := table == "issues" || table == "artifacts"
 	if writing || baseKey {
 		if copiedProjectSQLState(err) != "55P03" {
@@ -307,7 +322,7 @@ func driveCopiedProjectRefusal(t *testing.T, database *store.Store, table, event
 		statement = "truncate public." + table + " cascade"
 	}
 	if event == "insert" {
-		statement = `insert into document_blocks(artifact_id,block_id,node_id,type,text_sha256,excerpt,position,changed_version,changed_at) values ('` + copiedFixtureArtifact + `','new','ACME-1/fixture#new','paragraph','digest','new',1,1,now())`
+		statement = copiedSourceInsertSQL(table, false)
 	}
 	_, err = tx.Exec(t.Context(), statement)
 	if writing {
@@ -740,16 +755,53 @@ func driveCopiedAskPointerRestore(t *testing.T, database *store.Store, unchanged
 		}
 	}
 	probeLock := func(statement string) string {
-		probe, err := database.Pool.Begin(t.Context())
+		probeCtx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		probe, err := database.Pool.Begin(probeCtx)
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer probe.Rollback(t.Context())
-		_, err = probe.Exec(t.Context(), statement)
-		if err != nil && copiedProjectSQLState(err) != "55P03" {
-			t.Fatalf("lock probe: %v", err)
+		defer probe.Rollback(context.WithoutCancel(t.Context()))
+		pid := probe.Conn().PgConn().PID()
+		answered := make(chan error, 1)
+		go func() {
+			_, err := probe.Exec(probeCtx, statement)
+			answered <- err
+		}()
+		var probeErr error
+		testwait.Eventually(t, fmt.Sprintf("NOWAIT probe backend %d to answer %q", pid, statement), func() bool {
+			select {
+			case probeErr = <-answered:
+				return true
+			default:
+			}
+			waits, diagnosticErr := storetest.LockWaitsOf(probeCtx, tx, pid)
+			if diagnosticErr == nil && waits == "no lock" {
+				return false
+			}
+			var activity string
+			if diagnosticErr == nil {
+				_, diagnosticErr = tx.Exec(probeCtx, `select pg_stat_clear_snapshot()`)
+				if diagnosticErr == nil {
+					diagnosticErr = tx.QueryRow(probeCtx, `select jsonb_build_object(
+						'waiter', jsonb_build_object('pid',w.pid,'state',w.state,'query',left(w.query,512)),
+						'blockers', coalesce((select jsonb_agg(jsonb_build_object(
+							'pid',b.pid,'state',b.state,'query',left(b.query,512)))
+							from pg_stat_activity b where b.datname=current_database()
+							and b.pid=any(pg_blocking_pids(w.pid))), '[]'::jsonb))::text
+						from pg_stat_activity w where w.datname=current_database() and w.pid=$1`, pid).Scan(&activity)
+				}
+			}
+			cancel()
+			probeErr = testwait.Receive(t, "the cancelled NOWAIT probe", answered)
+			t.Fatalf("NOWAIT probe backend %d waited: query=%q locks=%s activity=%s diagnostic_error=%v result=%v",
+				pid, statement, waits, activity, diagnosticErr, probeErr)
+			return true
+		})
+		if probeErr != nil && copiedProjectSQLState(probeErr) != "55P03" {
+			t.Fatalf("NOWAIT probe backend %d: query=%q result=%v", pid, statement, probeErr)
 		}
-		return copiedProjectSQLState(err)
+		return copiedProjectSQLState(probeErr)
 	}
 	pointer.sourceLockState = probeLock(`select from asks where id='` + copiedFixtureAsk + `' for key share nowait`)
 	pointer.dependentLockState = probeLock(`select from refs where from_id='held-dependent' for update nowait`)
@@ -769,6 +821,9 @@ func driveCopiedAskPointerRestore(t *testing.T, database *store.Store, unchanged
 	if phase == "stale_watch" {
 		return pointer, copiedAskPointerResult{}
 	}
+	// A weak pointer update followed by a strong source lock leaves a version chain whose
+	// key-share walk can wait in PostgreSQL even with NOWAIT. Probe each mutation on its own.
+	copiedProjectExec(t, tx, `rollback to savepoint pointer_write`)
 	copiedProjectExec(t, tx, `set local role none`)
 	copiedProjectExec(t, tx, `savepoint source_write`)
 	statement := copiedSourceUpdate("asks")
