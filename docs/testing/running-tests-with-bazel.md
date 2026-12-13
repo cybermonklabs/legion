@@ -55,6 +55,7 @@ The macros wrap an opted-in target in a `rules_itest` `service_test`.
 They wait for its health checks before the test starts and stop its servers when the target ends.
 
 An opted-in `go_test` runs its generated `_inner` and `_run` targets only through that wrapper.
+With declared tools, `_run` activates the shared executor without another target between the service wrapper and the Go archive that `go_srcs` reads.
 The selectors exclude those generated targets, which carry `manual`.
 An empty `services` list keeps the existing rule and service route.
 

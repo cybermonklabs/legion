@@ -33,10 +33,10 @@ service_test starts the services, waits for health and forwards its args and env
 It also holds the caller's data so its `$(rlocationpath)` values resolve against those inputs.
 
 go_test and go_test_part take `tools`, the names in bazel/tools/defs.bzl. A tool-using target
-runs through the shared with_tools_test executor, with no run_under flag. Its inner Go test
-keeps the caller's source, data and run attributes; tools belong only to the wrapper. A part
-reads its base from that inner Go test and its tags from the public target, except daily-compare,
-which is per target. Each part activates only the tools it names.
+runs through the shared executor, with no run_under flag. With services, `<name>_run` holds the
+tools and activates them before `<name>_inner`, so the source aspect can still find the Go
+archive through that runner. A part reads its base from the inner Go test and its tags from
+the public target, except daily-compare, which is per target. Each part activates only its tools.
 
 go_vet_darwin is the darwin vet of one Go module, a step_test that its job's Bazel unit runs.
 """
@@ -51,7 +51,7 @@ load("@rules_itest//:itest.bzl", "service_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:services.bzl", "SANDBOX_EXITS", "SERVICES", "service_data", "service_env", "without")
 load("//bazel/sh:defs.bzl", "step_test")
-load("//bazel/tools:defs.bzl", "merge_data", "test_tags", "with_tools_test")
+load("//bazel/tools:defs.bzl", "merge_data", "test_tags", "tool_attributes", "with_tools_test")
 
 # The services a go_test may name (bazel/go/services.bzl, which harness_test reads too), and the
 # tags that take a test out of the sandbox.
@@ -271,40 +271,33 @@ def _test(name, data, env = {}, services = [], job_services = [], tags = [], arg
         "SERVICE_TEST_GO_CPU_EXEC": "$(rlocationpath //.github/scripts:go-cpu-exec.py)",
         "SERVICE_TEST_INNER": "$(rlocationpath :%s_inner)" % name,
     }
+    run_data = [
+        ":" + name + "_inner",
+        "//.github/scripts:go-cpu-exec.py",
+    ]
+    if tools:
+        declared = tool_attributes(tools)
+        run_env = run_env | declared.env | {"SERVICE_TEST_TOOLS": "$(rlocationpath //bazel/tools:with-tools.sh)"}
+        run_data = merge_data(run_data, declared.data + ["//bazel/tools:with-tools.sh"])
+        # rules_itest refuses duplicate keys in the service and executable environments.
+        env = {key: value for key, value in env.items() if key not in run_env}
     sh_test(
         name = name + "_run",
         srcs = ["//bazel/go:service-test-run.sh"],
-        data = [
-            ":" + name + "_inner",
-            "//.github/scripts:go-cpu-exec.py",
-        ],
-        env = {} if tools else run_env,
+        data = run_data,
+        env = run_env,
         tags = ["manual"],
         visibility = ["//visibility:private"],
     )
-    executable = ":" + name + "_run"
-    if tools:
-        with_tools_test(
-            name = name + "_tools",
-            test = executable,
-            tools = tools,
-            data = [":" + name + "_inner", "//.github/scripts:go-cpu-exec.py"],
-            env = run_env,
-            tags = ["manual"],
-            visibility = ["//visibility:private"],
-        )
-        executable = ":" + name + "_tools"
-    # svcinit forwards this target's args and merges its executable's RunEnvironmentInfo.
-    # Caller/service env is set only here, so it cannot collide with the tool wrapper's env.
     service_test(
         name = name,
-        test = executable,
+        test = ":" + name + "_run",
         services = [_SERVICES[service].label for service in services],
         data = data,
         env = env | given,
         args = args,
         env_inherit = env_inherit,
-        tags = service_test_tags(tags, job_services),
+        tags = service_test_tags(test_tags(tags, cacheable = cacheable), job_services),
         visibility = visibility,
         **{attr: kwargs[attr] for attr in _RUN_ATTRS if attr in kwargs}
     )

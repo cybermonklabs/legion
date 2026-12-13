@@ -16,7 +16,13 @@ inner=$TEST_SRCDIR/$SERVICE_TEST_INNER
 # to its package's directory of the runfiles, where go test starts it; Bazel runs this script, not
 # the binary, so the binary gets it here.
 export GO_TEST_RUN_FROM_BAZEL=1
+run=$SERVICE_TEST_INNER
 if [ -n "${GO_CPU_DIR:-}" ]; then
-  exec "$TEST_SRCDIR/$SERVICE_TEST_GO_CPU_EXEC" --bazel "$inner" "$@"
+  run=$SERVICE_TEST_GO_CPU_EXEC
+  set -- --bazel "$inner" "$@"
 fi
-exec "$inner" "$@"
+if [ -n "${SERVICE_TEST_TOOLS:-}" ]; then
+  export LEGION_WRAPPED_TEST=$run
+  exec "$TEST_SRCDIR/$SERVICE_TEST_TOOLS" "$@"
+fi
+exec "$TEST_SRCDIR/$run" "$@"
