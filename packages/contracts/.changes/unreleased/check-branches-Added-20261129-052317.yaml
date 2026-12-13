@@ -8,7 +8,7 @@ body: |-
   The Dispatch results contract adds `branches` to checks and adds `not_yet_due` and
   `no_pull_request_on_branches` to the comparison and standing reasons.
   Each `branches` entry is a branch name that matches in every repository of the issue, or
-  `<owner>/<repo>:<branch>` to match in just that repository, under its new name if Dispatch records a rename.
+  `<owner>/<repo>:<branch>` to match in just that repository.
   A qualified entry cannot name a repository ending in `.git`, regardless of letter case.
   A check that also names `ci_repo` compares only with the intersection of its repository and branches.
   A pull request is a part only within the combined scope of the check that names it;

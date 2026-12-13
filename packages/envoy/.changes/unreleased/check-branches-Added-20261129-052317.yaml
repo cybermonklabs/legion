@@ -16,7 +16,7 @@ body: |-
   An ordinary or CI-derived `before_merge` check that names branches compares only with matching
   pull request heads, restricted to its `ci_repo` repository when named.
   A branch name matches in every repository of the issue; `<owner>/<repo>:<branch>` matches
-  only in that repository, under its new name if Dispatch records a rename.
+  only in that repository.
   A `before_merge` check with no `branches` is not yet due while a pull request in another check's
   combined repository-and-branch scope is open.
   A check that names `ci_repo` waits only for such a part in that repository.

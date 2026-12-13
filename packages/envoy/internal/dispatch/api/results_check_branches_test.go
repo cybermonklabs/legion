@@ -486,37 +486,3 @@ func TestACheckCIProvesUsesOnlyItsScopedSubjects(t *testing.T) {
 		}
 	}
 }
-
-func TestCheckBranchScopeUsesTheRenamedRepository(t *testing.T) {
-	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
-	useTheNextReleasesManifest(t)
-	const project, oldRepo, newRepo = "RENM", "sjawhar/legion", "cybermonklabs/legion"
-	options := resultsGitHubOptions(t, map[string]bool{newRepo: true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, nil)
-	options.store, options.renames = renamedRepositoryStore(t, project, oldRepo, newRepo)
-	handler, database, _ := newTestServer(t, options)
-	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": project, "title": "A part in the renamed repository", "repo": newRepo}, "alice")
-	if response.Code != http.StatusCreated {
-		t.Fatalf("create issue: status %d: %s", response.Code, response.Body)
-	}
-	issue := decodeBody[model.Issue](t, response)
-	text := ciCheckBlock("part", `branches="SJawhar/Legion:release/Part"`) + "\n" + ciCheckBlock("whole", "")
-	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", text)
-	for _, head := range []delivery.PullRequestHead{
-		{Repo: newRepo, Number: 1, HeadRef: "release/Part", HeadSHA: eachHeadH1},
-		{Repo: newRepo, Number: 2, HeadRef: "release/part", HeadSHA: eachHeadH2},
-	} {
-		head.URL = fmt.Sprintf("https://github.com/%s/pull/%d", head.Repo, head.Number)
-		head.BaseRef, head.IssueKey, head.AttributionSource, head.AttributionComplete, head.State = "main", &issue.Key, "title", true, "open"
-		if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, nil, head); err != nil {
-			t.Fatalf("store %s head: %v", head.HeadRef, err)
-		}
-	}
-	recordStored(t, handler, issue.Key, "part", eachHeadH1)
-
-	read := readResults(t, handler, issue.Key)
-	partHead := []string{eachHeadH1}
-	requireBranchCheck(t, "renamed repository", checkOf(t, read, "part"), partHead, partHead, "yes", "")
-	requireBranchCheck(t, "renamed repository", checkOf(t, read, "whole"), nil, nil, "no", model.ReasonNotYetDue)
-}
