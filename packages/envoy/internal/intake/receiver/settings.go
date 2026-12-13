@@ -1,16 +1,12 @@
 package receiver
 
-// Setting is one setting of the receiver's closed list.
-type Setting struct {
-	Name        string
-	Description string
-}
+import "github.com/sjawhar/envoy/internal/serviceboot"
 
 // Settings is the receiver's closed list of settings (R1): the two webhook secrets, each with a
 // _FILE form, its NATS address and credential, its listen addresses and its bound. It reads no
 // other setting.
-func Settings() []Setting {
-	return []Setting{
+func Settings() []serviceboot.Setting {
+	return []serviceboot.Setting{
 		{Name: "ENVOY_GITHUB_WEBHOOK_SECRET", Description: "GitHub's webhook secret"},
 		{Name: "ENVOY_GITHUB_WEBHOOK_SECRET_FILE", Description: "a file holding GitHub's webhook secret"},
 		{Name: "ENVOY_SLACK_SIGNING_SECRET", Description: "Slack's signing secret"},

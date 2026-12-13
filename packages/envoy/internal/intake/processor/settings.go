@@ -1,16 +1,12 @@
 package processor
 
-// Setting is one setting of the processor.
-type Setting struct {
-	Name        string
-	Description string
-}
+import "github.com/sjawhar/envoy/internal/serviceboot"
 
 // Settings is every setting the processor reads: its own ENVOY_INTAKE_* settings, its NATS
 // address and credential, the listener's CI settings under the listener's names, and its Cipher
 // enrolment.
-func Settings() []Setting {
-	return []Setting{
+func Settings() []serviceboot.Setting {
+	return []serviceboot.Setting{
 		{Name: "ENVOY_INTAKE_HOOK_LIST", Description: "the hook list file, the key hooks.json of the ConfigMap envoy-intake-processor-hooks"},
 		{Name: "ENVOY_INTAKE_FAULT_REPOSITORIES", Description: "the repositories the fault point may be armed for"},
 		{Name: "ENVOY_INTAKE_ADMIN_LISTEN", Description: "the loopback address of the admin port"},
