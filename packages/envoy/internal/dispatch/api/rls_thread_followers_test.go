@@ -186,9 +186,10 @@ func TestAThreadFollowerItsReaderDoesNotSeeIsLeftOutOfTheList(t *testing.T) {
 //
 // The answer is the followers route's own check of the comment's project (readsProjectOf through
 // projectOfComment, which reads the project as the owner and answers one the viewer does not see as
-// none), and not the comments' policy alone. Control: listCommentThreadFollowers without its call
-// of readsProjectOf fails the row on each version: under the comments' policy bob's walk up from
-// the hidden comment finds no row, as from an id no comment has, so both answer 409 THREAD_ROOTLESS
+// none), and not the comments' policy alone. Control: projectOfComment answering the hidden
+// comment's project as one bob sees, with the call of readsProjectOf kept, fails the row on each
+// version: the project check passes, and under the comments' policy bob's walk up from the hidden
+// comment finds no row, as from an id no comment has, so both answer 409 THREAD_ROOTLESS
 // (INVALID_COMMENT under /api/v1), not 404 COMMENT_NOT_FOUND.
 func TestTheFollowersOfACommentItsReaderDoesNotReadAnswerAsAMissingComment(t *testing.T) {
 	t.Parallel()
