@@ -34,6 +34,7 @@ func TestAnIdleDeploymentReviewRoleLaunchesWithoutAPullRequest(t *testing.T) {
 		words      string
 		moved      bool
 		unrecorded bool
+		unplanned  bool
 		role       claim.Role
 		agent      claim.Agent
 		refused    bool
@@ -42,6 +43,8 @@ func TestAnIdleDeploymentReviewRoleLaunchesWithoutAPullRequest(t *testing.T) {
 		{name: "the built-in reviewer", words: "critic implementer", moved: true, role: claim.RoleReviewer, agent: "reviewer", refused: true},
 		{name: "an idle critic after the implementer", words: "implementer critic", role: "critic", agent: "critic"},
 		{name: "a critic of an unrecorded issue", unrecorded: true, role: "critic", agent: "critic"},
+		{name: "a critic of an issue with no plan rows", unplanned: true, role: "critic", agent: "critic"},
+		{name: "the built-in reviewer of an issue with no plan rows", unplanned: true, role: claim.RoleReviewer, agent: "reviewer", refused: true},
 		{name: "the built-in reviewer of an unrecorded issue", unrecorded: true, role: claim.RoleReviewer, agent: "reviewer", refused: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -50,7 +53,22 @@ func TestAnIdleDeploymentReviewRoleLaunchesWithoutAPullRequest(t *testing.T) {
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
 			cfg := config.Config{Roles: []config.Role{{Name: "critic", Type: planwords.TypeReview}}}
-			if !tc.unrecorded {
+			if tc.unplanned {
+				putOutboxIssue(t, pool, records, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: key,
+					Project: "CAPTURE", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"})
+				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					planned, err := records.HasPlan(ctx, tx, key, 1)
+					if err != nil {
+						return err
+					}
+					if planned {
+						return fmt.Errorf("the no-plan-rows fixture holds a plan")
+					}
+					return nil
+				}); err != nil {
+					t.Fatalf("prepare the recorded issue with no plan rows: %v", err)
+				}
+			} else if !tc.unrecorded {
 				standAtTheImplementer(t, pool, records, cfg, key, tc.words, tc.moved)
 			}
 			w := readRuntime(pool, "", quietLogger())
