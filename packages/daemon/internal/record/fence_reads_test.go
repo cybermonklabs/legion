@@ -39,12 +39,14 @@ var projectReadAllowed = map[string]string{
 	"internal/platform/pg Lock":                                "an advisory lock statement, which names the outbox only in its lock's key and reads no row",
 	"internal/platform/pg TakeLock":                            "an advisory lock statement, which names the outbox only in its lock's key and reads no row",
 	"internal/record readMergeSchema":                          "a read of the catalog, which names issues and pull_requests to to_regclass and reads no row",
+	"internal/treelock ProjectReadOfAncestors": "the ancestor guard's own read: the issue rows of the ancestors it is given, by key from " +
+		"an array (key = an element of unnest($1)), which the classifier does not read as a key predicate",
 }
 
 // keyColumns are the columns whose comparison to a parameter binds a read of tree state to the rows
 // of the key it names (isProjectRead). A read bound by another column is a project read to the
 // classifier: give it the guard, or add its column here where the column names one key's rows.
-var keyColumns = []string{"key", "issue", "tree", "token", "claim", "claim_token", "id", "issue_key", "artifact_id"}
+var keyColumns = []string{"key", "issue", "tree", "token", "claim", "claim_token", "id", "issue_key", "artifact_id", "write_id", "outbox_row"}
 
 // treeStateTables are the tables of the tree, issue, claim and pull_request fence classes.
 func treeStateTables() []string {
@@ -331,6 +333,15 @@ var fencedByName = map[string]string{
 // the base its scope names (treelock.ForPullRequestHead) and refuses under any other tree scope.
 var guardedByBase = map[string]bool{"internal/record Postgres.OpenPullRequestsOnBase": true}
 
+// guardedByAncestors are the project reads whose guard is treelock.ProjectReadOfAncestors: the
+// reads of the steps resting on or waiting on an ancestor, which a shared scope holding each
+// ancestor's key may make, since every writer of such a step holds that key (the design_gates
+// fence).
+var guardedByAncestors = map[string]bool{
+	"internal/record Postgres.GatesRestingOn": true, "internal/record Postgres.GatesByPendingAsk": true,
+	"internal/record Postgres.GatesForBasisArtifact": true,
+}
+
 // listedFencedReads are the other functions the plan names as project reads of tree state, which
 // the walk must class as such or the list has lost one, less those fenced by name.
 var listedFencedReads = []string{
@@ -466,6 +477,9 @@ func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 		guard := "ProjectRead"
 		if guardedByBase[key] {
 			guard = "ProjectReadOfBase"
+		}
+		if guardedByAncestors[key] {
+			guard = "ProjectReadOfAncestors"
 		}
 		for _, statement := range fenced[key] {
 			if !within(function, fset, statement.Line) {

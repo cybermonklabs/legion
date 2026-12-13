@@ -954,6 +954,7 @@ go_test(
         "trees_admission_test.go",
         "trees_barrier_test.go",
         "trees_cross_test.go",
+        "trees_load_mix_test.go",
         "trees_minute_test.go",
         "trees_push_test.go",
         "trees_rig_test.go",

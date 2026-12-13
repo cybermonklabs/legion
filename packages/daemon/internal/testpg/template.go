@@ -18,8 +18,10 @@ var shared testdb.Template
 
 // Project is the project whose barrier the transactions of a test's pool take (ForProject,
 // CloneStore): a pool that names no project refuses every barrier (treelock.ErrNoHeld), as the
-// daemon's does before its boot names cfg.Project.
-const Project = "TEST"
+// daemon's does before its boot names cfg.Project. It is the project of the tests' fixtures
+// (issues LEGION-<n>), as a daemon's pool names the project its issues are of: an exclusive write
+// to a tree of another project runs again holding that project's barrier too (the fence's LGT04).
+const Project = "LEGION"
 
 // Clone returns a separate database carrying every migration. Main migrates one initial
 // schema; testdb.Template clones it, bounds the pools, and waits for all cleanup.
