@@ -393,18 +393,19 @@ test("reads the proven mark of an actor and of its act's session, only as true",
 });
 
 describe("delegated actor wire readers", () => {
-  // Hand-checked wire data isolates parser retention from broker issuance and handler policy.
+  // The comment author, event actor and event payload author that Dispatch's real delegated write
+  // returned in its TestDelegationAttributionConsumers capture (all three are this one actor).
   const actor = {
     kind: "session",
-    id: "ses_delegated",
-    owner: "ada@example.com",
+    id: "acme-agent",
+    owner: "agent@example.com",
     project: "ACME",
-    proven: true,
     act: { session: "legion-daemon:ACME", session_proven: true },
+    proven: true,
   } as const satisfies Actor;
   const identities = {
     kind: "session",
-    id: "ses_delegated",
+    id: "acme-agent",
     proven: true,
     act: { session: "legion-daemon:ACME", session_proven: true },
   } as const;
