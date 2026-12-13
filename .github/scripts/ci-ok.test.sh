@@ -617,7 +617,6 @@ check "keeps it a failure" \
 # The memory-guard case-proof consumer waits for its producer, but reads its artifacts through the
 # shared evaluator rather than running tests again or only forwarding a result; its gate on its
 # producer's plan, with its evaluator, proof and dependency identity, is checked below.
-# .github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller
 gate_facts() {
   PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" "$script_dir/../workflows" "$1" "$2" "$3" <<'PY'
 import json, pathlib, re, sys, yaml
@@ -641,7 +640,7 @@ FAIL_OPEN = "fromJSON(inputs.ci-ok-changes || '{}').result != 'success'"
 def units(job):
     return {str(value).split("/", 1)[1] for key, value in (job.get("env") or {}).items()
             if re.fullmatch(r"CONFIGURED_GROUP(_[2-9])?", str(key)) and str(value).startswith(f"{caller}/")}
-# A stable proof's job (.github/ci-notes/ci.md#the-stable-proof-names-and-what-each-one-covers)
+# A stable proof's job (.github/ci-notes/ci-job-daemon-go.md#the-held-merge-close-proof)
 # runs no unit: it waits for the one job of this file that produces the proof's unit and runs while
 # that job's plan step planned the proof, so its if: reads that step's state and no unit, and
 # ci_ok_classes validates it as a receipt of that producer. It counts as no gate of its own only
