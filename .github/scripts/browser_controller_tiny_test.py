@@ -7,8 +7,10 @@ from pathlib import Path
 import tempfile
 import unittest
 import shlex
+import socket
 import socketserver
 import threading
+import time
 from unittest import mock
 
 import yaml
@@ -671,6 +673,216 @@ class DiagnosticControls(unittest.TestCase):
         for after in ({}, {4: before[4]}, {4: before[4], 6: {"available": False}},
                       {4: before[4], 6: {"available": True, "configuration_sha256": "3" * 64}}):
             self.assertFalse(tiny.same_forward_configuration(before, after))
+
+
+class BridgeDiagnosticControls(unittest.TestCase):
+    def test_absent_and_disabled_settings_reach_independent_rule_prerequisites(self):
+        real_read = Path.read_text
+        for values in ((None, None), ("0", "0"), (None, "1"), ("1", None)):
+            with self.subTest(values=values), tempfile.TemporaryDirectory() as temporary:
+                paths = {family: Path(temporary) / str(family) for family in (4, 6)}
+                for family, value in zip((4, 6), values):
+                    if value is not None:
+                        paths[family].write_text(value + "\n")
+                reads, verified, facts = [], [], {}
+                def read_setting(path, *args, **kwargs):
+                    family = {tiny.SOURCE_PATHS["bridge4"]: 4, tiny.SOURCE_PATHS["bridge6"]: 6}[str(path)]
+                    reads.append(family)
+                    return real_read(paths[family], *args, **kwargs)
+                def verify_identity():
+                    job, controller, network = topology_fixture()
+                    scope = tiny.topology(job, controller, network, "/home/runner/work/legion/legion")
+                    scope["veth"] = "veth-fixture"
+                    verified.append(scope)
+                with mock.patch.object(Path, "read_text", read_setting):
+                    tiny.rule_preflight(tiny.Diagnostics(), facts, verify_identity)
+                self.assertEqual(reads, [4, 6])
+                self.assertEqual(len(verified), 1)
+                self.assertEqual(set(tiny.rule_spec(verified[0], "1" * 64)), {4, 6})
+                for family, value in zip((4, 6), values):
+                    observed = facts["bridge_filtering"][family]
+                    self.assertEqual(observed["present"], value is not None)
+                    self.assertEqual(observed["value"], int(value) if value is not None else None)
+                    self.assertEqual(observed["source_path"], tiny.SOURCE_PATHS["bridge" + str(family)])
+                    if value is None:
+                        self.assertEqual(observed["failure"]["errno"], errno.ENOENT)
+
+    def test_unknown_read_and_value_still_record_both_without_host_value_leaks(self):
+        reads, facts = [], {}
+        def read_setting(path, *args, **kwargs):
+            reads.append(str(path))
+            if str(path) == tiny.SOURCE_PATHS["bridge4"]:
+                raise PermissionError(errno.EACCES, "private resolver credential", "/private/host/path")
+            return "private-unrecognized-value\n"
+        with mock.patch.object(Path, "read_text", read_setting):
+            tiny.rule_preflight(tiny.Diagnostics(), facts, lambda: None)
+        self.assertEqual(reads, [tiny.SOURCE_PATHS["bridge4"], tiny.SOURCE_PATHS["bridge6"]])
+        self.assertIsNone(facts["bridge_filtering"][4]["present"])
+        self.assertEqual(facts["bridge_filtering"][4]["failure"]["errno"], errno.EACCES)
+        self.assertTrue(facts["bridge_filtering"][6]["present"])
+        self.assertIsNone(facts["bridge_filtering"][6]["value"])
+        self.assertRegex(facts["bridge_filtering"][6]["value_sha256"], r"^[0-9a-f]{64}$")
+        self.assertNotIn("private", json.dumps(facts))
+
+    def test_diagnostic_changes_do_not_bypass_original_job_identity_refusal(self):
+        facts = {}
+        def verify_identity():
+            job, controller, network = topology_fixture()
+            job["Config"]["User"] = "0"
+            tiny.topology(job, controller, network, "/home/runner/work/legion/legion")
+        with mock.patch.object(Path, "read_text", side_effect=FileNotFoundError(errno.ENOENT, "absent")):
+            with self.assertRaises(tiny.Refusal):
+                tiny.rule_preflight(tiny.Diagnostics(), facts, verify_identity)
+        self.assertEqual(set(facts["bridge_filtering"]), {4, 6})
+        self.assertTrue(all(row["present"] is False for row in facts["bridge_filtering"].values()))
+
+
+class CounterWindowControls(unittest.TestCase):
+    def rules(self, packets, octets):
+        return {"4": {"chain_sha256": "1" * 64, "jump_sha256": "2" * 64, "rules_sha256": "3" * 64,
+                      "references": 1, "counters": [
+                          {"index": 1, "packets": 90, "bytes": 3600, "target_sha256": tiny.probe.hashed("RETURN")},
+                          {"index": 2, "packets": packets, "bytes": octets, "target_sha256": tiny.probe.hashed("REJECT")},
+                          {"index": 3, "packets": 12, "bytes": 480, "target_sha256": tiny.probe.hashed("DROP")}]}}
+
+    def test_positive_probe_increment_and_monotonic_pre_removal_counter_are_required(self):
+        proof = tiny.ipv4_counter_proof(self.rules(7, 280), self.rules(8, 320), self.rules(8, 320))
+        self.assertTrue(proof["counted"])
+        self.assertEqual(proof["probe_window"]["packets_delta"], 1)
+        self.assertEqual(proof["probe_window"]["bytes_delta"], 40)
+        self.assertEqual(proof["post_probe"]["packets_delta"], 0)
+        self.assertTrue(proof["post_probe"]["monotonic"])
+
+    def test_unchanged_positive_counter_and_later_increment_cannot_prove_the_probe(self):
+        proof = tiny.ipv4_counter_proof(self.rules(7, 280), self.rules(7, 280), self.rules(90, 3600))
+        self.assertFalse(proof["counted"])
+        self.assertFalse(proof["probe_window"]["incremented"])
+        self.assertEqual(proof["probe_window"]["packets_delta"], 0)
+        self.assertTrue(proof["post_probe"]["incremented"])
+
+    def test_missing_counter_in_any_phase_cannot_be_counted(self):
+        for phase in range(3):
+            for missing in (None, {}, {"4": {}}, {"4": {**self.rules(1, 40)["4"], "counters": []}}):
+                with self.subTest(phase=phase, missing=missing):
+                    observations = [self.rules(7, 280), self.rules(8, 320), self.rules(8, 320)]
+                    observations[phase] = missing
+                    self.assertFalse(tiny.ipv4_counter_proof(*observations)["counted"])
+
+    def test_changed_rule_identity_counter_reset_or_wrong_target_refuses_proof(self):
+        changes = [
+            lambda row: row.update(chain_sha256="4" * 64),
+            lambda row: row.update(jump_sha256="4" * 64),
+            lambda row: row.update(rules_sha256="4" * 64),
+            lambda row: row.update(references=0),
+            lambda row: row["counters"][1].update(index=4),
+            lambda row: row["counters"][1].update(packets=0, bytes=0),
+            lambda row: row["counters"][1].update(target_sha256=tiny.probe.hashed("DROP")),
+            lambda row: row["counters"].append(copy.deepcopy(row["counters"][1])),
+        ]
+        for change in changes:
+            during = self.rules(8, 320)
+            change(during["4"])
+            with self.subTest(change=change):
+                self.assertFalse(tiny.ipv4_counter_proof(self.rules(7, 280), during, self.rules(8, 320))["counted"])
+        self.assertFalse(tiny.ipv4_counter_proof(self.rules(7, 280), self.rules(8, 320), self.rules(0, 0))["counted"])
+
+
+class LookupChildControls(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+
+    def record_child(self, name, port):
+        (self.root / "child.json").write_text(json.dumps({"pid": os.getpid(), "name": name, "port": port}))
+
+    def assert_reaped(self, result):
+        child = json.loads((self.root / "child.json").read_text())
+        self.assertNotEqual(child["pid"], os.getpid())
+        self.assertEqual(child["name"], "example.com")
+        self.assertEqual(child["port"], 443)
+        self.assertTrue(result["child_reaped"])
+        with self.assertRaises(ChildProcessError):
+            os.waitpid(child["pid"], os.WNOHANG)
+
+    def test_success_uses_an_owned_child_and_real_unix_socket_numeric_resolver(self):
+        path = self.root / "resolver.sock"
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+            listener.bind(str(path))
+            listener.listen(1)
+            def resolve(name, port, **kwargs):
+                self.record_child(name, port)
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                    client.settimeout(2)
+                    client.connect(str(path))
+                    client.sendall(name.encode())
+                    accepted, _ = listener.accept()
+                    with accepted:
+                        if accepted.recv(1024) != b"example.com":
+                            raise ValueError("wrong fixed lookup name")
+                        accepted.sendall(b"127.0.0.1")
+                    address = client.recv(64).decode()
+                return socket.getaddrinfo(address, port, flags=socket.AI_NUMERICHOST, **kwargs)
+            result = tiny.outside_name_lookup(resolve=resolve, seconds=2)
+        self.assertEqual(result["outcome"], "success")
+        self.assertEqual(result["result_count"], 1)
+        self.assertRegex(result["answers_sha256"], r"^[0-9a-f]{64}$")
+        self.assertNotIn("127.0.0.1", json.dumps(result))
+        self.assertNotIn("example.com", json.dumps(result))
+        self.assert_reaped(result)
+
+    def test_real_resolver_failure_keeps_only_exception_errno_and_reaps(self):
+        def resolve(name, port, **kwargs):
+            self.record_child(name, port)
+            return socket.getaddrinfo("not-a-numeric-address", port, flags=socket.AI_NUMERICHOST, **kwargs)
+        result = tiny.outside_name_lookup(resolve=resolve)
+        self.assertEqual(result["outcome"], "failure")
+        self.assertEqual(result["exception"], "gaierror")
+        self.assertEqual(result["errno"], socket.EAI_NONAME)
+        self.assertNotIn("not-a-numeric-address", json.dumps(result))
+        self.assert_reaped(result)
+
+    def test_lookup_blocked_in_a_real_socket_is_killed_and_reaped_at_the_bound(self):
+        def resolve(name, port, **kwargs):
+            self.record_child(name, port)
+            left, right = socket.socketpair()
+            with left, right:
+                left.settimeout(5)
+                left.recv(1)
+            raise AssertionError("blocked fixture unexpectedly returned")
+        started = time.monotonic()
+        result = tiny.outside_name_lookup(resolve=resolve, seconds=0.2)
+        self.assertLess(time.monotonic() - started, 2)
+        self.assertEqual(result["outcome"], "timeout")
+        self.assert_reaped(result)
+
+    def test_child_exit_without_a_result_is_failure_not_a_lookup_success(self):
+        def resolve(name, port, **kwargs):
+            self.record_child(name, port)
+            os._exit(7)
+        result = tiny.outside_name_lookup(resolve=resolve)
+        self.assertEqual(result["outcome"], "failure")
+        self.assertEqual(result["exception"], "ChildProcessError")
+        self.assert_reaped(result)
+
+    def test_fork_failure_closes_actual_pipe_descriptors_without_a_lookup(self):
+        descriptors = []
+        real_pipe = os.pipe
+        def pipe():
+            result = real_pipe()
+            descriptors.extend(result)
+            return result
+        with mock.patch.object(tiny.os, "pipe", side_effect=pipe), \
+                mock.patch.object(tiny.os, "fork", side_effect=BlockingIOError(errno.EAGAIN, "private failure")):
+            result = tiny.outside_name_lookup(resolve=lambda *args, **kwargs: self.fail("lookup after failed fork"))
+        self.assertEqual(result["outcome"], "failure")
+        self.assertEqual(result["errno"], errno.EAGAIN)
+        self.assertFalse(result["child_reaped"])
+        self.assertNotIn("private", json.dumps(result))
+        for descriptor in descriptors:
+            with self.assertRaises(OSError) as closed:
+                os.fstat(descriptor)
+            self.assertEqual(closed.exception.errno, errno.EBADF)
 
 
 if __name__ == "__main__":

@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import select
 import shlex
 import signal
 import socket
@@ -28,6 +29,7 @@ IMAGE = "ghcr.io/cybermonklabs/legion/ci@sha256:06d9a460628aa0c9d86f42a2cfc3e12c
 IMAGE_CONFIG = "sha256:58dd673541e1bf1a72734c488b0824d25ed336335283ac00097ef94f001d7b86"
 HEX64 = re.compile(r"[0-9a-f]{64}")
 INTERFACE = re.compile(r"[A-Za-z0-9_.-]{1,15}")
+OUTSIDE_NAME = "example.com"
 MESSAGES = {"begin.json", "active.json", "sample.json", "sampled.json", "stop.json", "done.json"}
 STOPPED = False
 
@@ -307,12 +309,68 @@ def read_only_preflight(diagnostic, facts, self_evidence):
         raise
 
 
+def rule_preflight(diagnostic, facts, verify_identity):
+    facts["bridge_filtering"] = {}
+    for family in (4, 6):
+        key = "bridge" + str(family)
+        value, observation = diagnostic.optional(
+            "bridge-filter-read-ipv" + str(family), key, Path(SOURCE_PATHS[key]).read_text)
+        row = {"available": observation["available"], "present": None, "value": None,
+               "enabled": None, "source_path": SOURCE_PATHS[key]}
+        if value is None:
+            row["failure"] = observation["failure"]
+            if row["failure"]["errno"] == errno.ENOENT:
+                row["present"] = False
+        else:
+            value = value.strip()
+            row.update(present=True, value_sha256=probe.hashed(value))
+            if value in ("0", "1"):
+                row.update(value=int(value), enabled=value == "1")
+        facts["bridge_filtering"][family] = row
+    verify_identity()
+
+
 def public_rules(snapshot):
     return {family: {"chain_sha256": probe.hashed(row["chain"]), "jump_sha256": probe.hashed(row["jump"]),
                      "rules_sha256": probe.hashed(row["rules"]), "references": row["references"],
                      "counters": [{"index": counter["index"], "packets": counter["packets"], "bytes": counter["bytes"],
                                    "target_sha256": probe.hashed(counter["target"])} for counter in row["counters"]]}
             for family, row in snapshot.items()}
+
+
+def ipv4_counter_proof(before, during, after):
+    target = probe.hashed("REJECT")
+    def observe(snapshot):
+        if not isinstance(snapshot, dict) or not isinstance(snapshot.get("4"), dict):
+            return None
+        family = snapshot["4"]
+        hashes = tuple(family.get(key) for key in ("chain_sha256", "jump_sha256", "rules_sha256"))
+        if family.get("references") != 1 or any(not isinstance(value, str) or not HEX64.fullmatch(value) for value in hashes):
+            return None
+        rows = family.get("counters")
+        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+            return None
+        rejected = [row for row in rows if row.get("target_sha256") == target]
+        if len(rejected) != 1:
+            return None
+        row = rejected[0]
+        if (type(row.get("index")) is not int or row["index"] <= 0
+                or any(type(row.get(key)) is not int or row[key] < 0 for key in ("packets", "bytes"))):
+            return None
+        return (*hashes, row["index"]), row["packets"], row["bytes"]
+    def change(left, right):
+        result = {"available": False, "packets_delta": None, "bytes_delta": None,
+                  "monotonic": False, "incremented": False}
+        if left is None or right is None or left[0] != right[0]:
+            return result
+        packets, octets = right[1] - left[1], right[2] - left[2]
+        result.update(available=True, packets_delta=packets, bytes_delta=octets,
+                      monotonic=packets >= 0 and octets >= 0, incremented=packets > 0 and octets > 0)
+        return result
+    initial, sampled, final = (observe(snapshot) for snapshot in (before, during, after))
+    window, post_probe = change(initial, sampled), change(sampled, final)
+    return {"probe_window": window, "post_probe": post_probe,
+            "counted": window["incremented"] and post_probe["monotonic"]}
 
 
 def source_hashes():
@@ -622,6 +680,71 @@ def local_network():
             "ipv4": address, "ipv6": ipv6}
 
 
+def outside_name_lookup(*, resolve=socket.getaddrinfo, seconds=2):
+    result = {"name_sha256": probe.hashed(OUTSIDE_NAME), "outcome": "failure", "exception": None,
+              "errno": None, "result_count": None, "answers_sha256": None, "child_reaped": False}
+    read_fd, write_fd, pid = None, None, None
+    reaped = False
+    deadline = time.monotonic() + seconds
+    try:
+        read_fd, write_fd = os.pipe()
+        pid = os.fork()
+        if pid == 0:
+            exit_code = 1
+            try:
+                os.close(read_fd)
+                try:
+                    answers = resolve(OUTSIDE_NAME, 443, type=socket.SOCK_STREAM)
+                    payload = {"outcome": "success" if answers else "failure", "exception": None, "errno": 0,
+                               "result_count": len(answers), "answers_sha256": probe.hashed(answers)}
+                except Exception as error:
+                    payload = {"outcome": "failure", "exception": type(error).__name__,
+                               "errno": getattr(error, "errno", None)}
+                raw = json.dumps(payload).encode()
+                require(len(raw) <= 4096 and os.write(write_fd, raw) == len(raw), "lookup-observation-unavailable")
+                os.close(write_fd)
+                exit_code = 0
+            finally:
+                os._exit(exit_code)
+        os.close(write_fd)
+        write_fd = None
+        ready, _, _ = select.select([read_fd], [], [], max(0, deadline - time.monotonic()))
+        if ready:
+            raw = os.read(read_fd, 4097)
+            while time.monotonic() < deadline:
+                waited, status = os.waitpid(pid, os.WNOHANG)
+                if waited == pid:
+                    reaped = True
+                    break
+                time.sleep(min(0.01, max(0, deadline - time.monotonic())))
+            if reaped:
+                if not os.WIFEXITED(status) or os.WEXITSTATUS(status) != 0 or not raw or len(raw) > 4096:
+                    raise ChildProcessError("lookup child result unavailable")
+                result.update(json.loads(raw))
+        if not reaped:
+            result.update(outcome="timeout", exception="TimeoutError", errno=errno.ETIMEDOUT)
+    except Exception as error:
+        result.update(outcome="failure", exception=type(error).__name__, errno=getattr(error, "errno", None))
+    finally:
+        try:
+            if pid is not None and pid > 0 and not reaped:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                os.waitpid(pid, 0)
+                reaped = True
+        finally:
+            try:
+                if read_fd is not None:
+                    os.close(read_fd)
+            finally:
+                if write_fd is not None:
+                    os.close(write_fd)
+    result["child_reaped"] = reaped
+    return result
+
+
 def canaries(phase):
     return {family: {**probe.tcp(family), "phase": phase} for family in (4, 6)}
 
@@ -707,6 +830,12 @@ def client(plan_path, output):
         report["during"] = during
         box.write("sample.json", binding)
         report["controller_sample"] = box.wait("sampled.json", binding, time.monotonic() + 8)
+        report["ipv4_rule_counter"] = ipv4_counter_proof(
+            active.get("rules"), report["controller_sample"].get("rules"), None)
+        # DNS can use TCP, so its packets must follow the canary's counter sample.
+        report["outside_name_lookup"] = outside_name_lookup()
+        require(during[4]["outcome"] == "refused" and report["ipv4_rule_counter"]["probe_window"]["incremented"],
+                "ipv4-canary-not-refused-and-counted")
     finally:
         try:
             request_stop(box, binding)
@@ -718,8 +847,10 @@ def client(plan_path, output):
             report["loopback_after"] = loopback()
             if "before" in report and "during" in report:
                 report.update(canary_verdict(report["before"], report["during"], after))
-            counters = report.get("controller_sample", {}).get("rules", {}).get("4", {}).get("counters", [])
-            report["ipv4_reject_counter_observed"] = any(row["target_sha256"] == probe.hashed("REJECT") and row["packets"] > 0 for row in counters)
+            report["ipv4_rule_counter"] = ipv4_counter_proof(
+                report.get("controller_active", {}).get("rules"),
+                report.get("controller_sample", {}).get("rules"), done.get("final_rules"))
+            report["ipv4_reject_counter_observed"] = report["ipv4_rule_counter"]["counted"]
             report["complete"] = bool(report.get("ipv4_transition") and report["ipv4_reject_counter_observed"]
                                       and done.get("cleanup_complete") and done.get("runner_unchanged")
                                       and done.get("failure") is None)
@@ -878,17 +1009,11 @@ def service(started, sources):
                        lambda: require(kernel_ipv6 == set(local.get("ipv6", [])) and (scope["job_addresses"][6] is None
                            or scope["job_addresses"][6] in kernel_ipv6), "job-kernel-ipv6-mismatch"))
         facts["job_routing"] = {}
-        bridge_sysctls = {}
-        for family, name in ((4, "bridge-nf-call-iptables"), (6, "bridge-nf-call-ip6tables")):
+        for family in (4, 6):
             routes = json.loads(diagnostic.run("job-routing-ipv" + str(family), "host-ip", host,
                                 ["/usr/sbin/ip", "-j", "-" + str(family), "route", "show"], netpid=scope["job_pid"]))
             facts["job_routing"][family] = {"default_route": any(row.get("dst") == "default" for row in routes),
                                             "routes_sha256": probe.hashed(routes)}
-            value = diagnostic.run("bridge-filter-read-ipv" + str(family), "bridge" + str(family),
-                                   (Path("/proc/1/root/proc/sys/net/bridge") / name).read_text).strip()
-            bridge_sysctls[family] = {"enabled": value == "1", "value_sha256": probe.hashed(value)}
-            diagnostic.run("bridge-filter-prerequisite-ipv" + str(family), "bridge" + str(family),
-                           lambda: require(value == "1", "bridge-filtering-unavailable"))
         def revalidate():
             diagnostic.run("revalidate-job-process", "job-process",
                            lambda: require(namespace("self") == namespace(1) and namespace(scope["job_pid"]) == local["namespace"]
@@ -907,7 +1032,7 @@ def service(started, sources):
             diagnostic.run("revalidate-runner-equality", "runner-process",
                            lambda: require(current_runner == baseline_runner, "runner-identity-changed"))
         verify_identity = revalidate
-        revalidate()
+        rule_preflight(diagnostic, facts, revalidate)
         actions = {"-N": "create", "-A": "append", "-I": "attach", "-C": "check", "-S": "read",
                    "-L": "counters", "-D": "detach", "-F": "flush", "-X": "remove"}
         def execute(family, arguments, check=True):
@@ -917,7 +1042,7 @@ def service(started, sources):
         facts.update({"accepted_options_verified": True, "scope_sha256": probe.hashed(scope),
                       "job_container_sha256": probe.hashed(scope["job_id"]),
                       "controller_container_sha256": probe.hashed(own_id), "network_sha256": probe.hashed(network_id),
-                      "bridge_filtering": bridge_sysctls, "job_kernel_addresses_sha256": probe.hashed(job_interfaces[0]["addr_info"]),
+                      "job_kernel_addresses_sha256": probe.hashed(job_interfaces[0]["addr_info"]),
                       "job_address_present": {family: address is not None for family, address in scope["job_addresses"].items()},
                       "job_addresses_sha256": probe.hashed(scope["job_addresses"]), "ipv6_enabled": scope["ipv6_enabled"]})
         diagnostic.run("rule-installation-admission", channel_path,
@@ -927,7 +1052,9 @@ def service(started, sources):
         facts["ipv6_enforced_by_job_veth"] = 6 in owned.attached
         active_deadline = min(deadline - 5, time.monotonic() + 30)
         snapshot = diagnostic.run("active-rule-observation", "forward-both", owned.snapshot)
-        diagnostic.run("signal-active", channel_path, box.write, "active.json", {**facts, **binding, "active": True, "rules": public_rules(snapshot)})
+        facts["active_rules"] = public_rules(snapshot)
+        diagnostic.run("signal-active", channel_path, box.write, "active.json",
+                       {**facts, **binding, "active": True, "rules": facts["active_rules"]})
         sampled = False
         while time.monotonic() < active_deadline and not STOPPED:
             stop = diagnostic.run("signal-stop-read", channel_path, box.read, "stop.json")
@@ -939,8 +1066,9 @@ def service(started, sources):
                 diagnostic.run("signal-sample-binding", channel_path, check_binding, sample, binding)
                 revalidate()
                 snapshot = diagnostic.run("sample-rule-observation", "forward-both", owned.snapshot)
+                facts["sampled_rules"] = public_rules(snapshot)
                 diagnostic.run("signal-sampled", channel_path, box.write, "sampled.json",
-                               {**binding, **rule_state(owned), "rules": public_rules(snapshot)})
+                               {**binding, **rule_state(owned), "rules": facts["sampled_rules"]})
                 sampled = True
             time.sleep(0.05)
         else:
