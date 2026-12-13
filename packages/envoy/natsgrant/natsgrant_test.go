@@ -201,13 +201,6 @@ func withSelectionBucket(s set) set {
 	return s
 }
 
-// withPublish is s with entries appended to its publish list, in order: the grants a set gained
-// after the merge base at the end of its list, as Listener and Dispatch append them.
-func withPublish(s set, entries []string) set {
-	s.Publish = slices.Concat(s.Publish, entries)
-	return s
-}
-
 // The selection bucket's grant is the two calls the listener makes on it, through
 // consumernames.KVStore: the leader read of a key's last message and the writes to its keys. It
 // can neither create the bucket's stream nor update it, so a listener never makes a lost bucket
