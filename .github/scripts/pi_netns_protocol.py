@@ -18,8 +18,10 @@ interface and route identities, all baseline routes and exact default routes.
 Unknown route structures cannot receive a Docker-owned-state exception.
 The host Bazel receipt comes only from the action's existing preparation query.
 It binds source/run/attempt/selection and the queried server incarnation, client,
-executable, argv and output-base inode; it is private launch context, not evidence
-of native execution. Mechanics uses only a fixed identity/loopback payload.
+executable, argv and output-base inode; its resolved client path selects host
+shutdown without depending on the launcher's PATH. Launcher identity comparisons
+are observations, not shutdown authority. The receipt stays private and proves
+no native execution. Mechanics uses only a fixed identity/loopback payload.
 """
 import errno
 import hashlib
@@ -319,9 +321,10 @@ def preparation_binding(env, root, selection):
 
 
 def bazel_client_identity(bazel):
-    with open(bazel, "rb") as source:
+    path = Path(bazel).resolve()
+    with path.open("rb") as source:
         digest = hashlib.file_digest(source, "sha256").hexdigest()
-    return {"path_sha256": hashed(str(Path(bazel).resolve())), "sha256": digest}
+    return {"path": str(path), "path_sha256": hashed(str(path)), "sha256": digest}
 
 
 def bazel_server_state(held, output_base):
@@ -357,9 +360,39 @@ def bazel_server_state(held, output_base):
     return result
 
 
+def bazel_preparation_comparison(receipt, binding, launcher_client):
+    """Keep launcher differences observable without granting shutdown authority."""
+    is_object = isinstance(receipt, dict)
+    row = receipt if is_object else {}
+    prepared_binding, prepared_client = row.get("binding"), row.get("client")
+    binding_fields = ("head", "run_id", "run_attempt", "ref", "cwd_sha256", "selection_sha256")
+    result = {
+        "receipt_is_object": is_object,
+        "receipt_keys_equal": is_object and set(row) == {"schema", "binding", "client", "server"},
+        "schema_equal": row.get("schema") == 1,
+        "binding_keys_equal": isinstance(prepared_binding, dict) and set(prepared_binding) == set(binding_fields),
+        "client_keys_equal": isinstance(prepared_client, dict) and
+                             set(prepared_client) == {"path", "path_sha256", "sha256"},
+        "binding_equal": prepared_binding == binding,
+        "client_equal": prepared_client == launcher_client,
+        "launcher_observation_only": True}
+    for name, client in (("prepared", prepared_client), ("launcher", launcher_client)):
+        for field in ("path_sha256", "sha256"):
+            value = client.get(field) if isinstance(client, dict) else None
+            result[f"{name}_client_{field}"] = (
+                value if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) else None)
+    if not result["binding_equal"]:
+        result["binding_fields_equal"] = {
+            field: isinstance(prepared_binding, dict) and prepared_binding.get(field) == binding[field]
+            for field in binding_fields}
+    return result
+
+
 def validate_bazel_preparation(receipt, binding, client, uid, gid, groups, namespace, observed):
     require(isinstance(receipt, dict) and set(receipt) == {"schema", "binding", "client", "server"} and
-            receipt["schema"] == 1 and receipt["binding"] == binding and receipt["client"] == client,
+            receipt["schema"] == 1 and receipt["binding"] == binding and
+            isinstance(client, dict) and set(client) == {"path", "path_sha256", "sha256"} and
+            isinstance(client["path"], str) and Path(client["path"]).is_absolute() and receipt["client"] == client,
             "wrong-bazel-preparation-binding")
     server = receipt["server"]
     require(server == observed and server["identity"]["netns"] == namespace and

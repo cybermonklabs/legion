@@ -4,8 +4,10 @@
 SOURCE_STAGE selects untouched-preflight, namespace-mechanics or native in reviewed,
 commit-bound source, never from operator input. Mechanics uses the action's private
 host-server preparation receipt and a fixed, bounded identity/loopback payload;
-it never builds or invokes the native target or starts private Bazel. Checked
-diagnostic and restoration reports, not workflow color, determine completeness.
+its receipt-bound client selects host shutdown even when bazel run changes PATH.
+The original native client and environment remain unchanged. Mechanics never
+builds or invokes the native target or starts private Bazel. Checked diagnostic
+and restoration reports, not workflow color, determine completeness.
 No stage proves ownership. Original application output stays private.
 
 Only --supervise runs privileged operations. launch carries the original identity
@@ -33,7 +35,7 @@ from urllib.parse import unquote, urlparse
 sys.dont_write_bytecode = True
 from pi_netns_protocol import (CANARY_COMMAND, CANARY_ENTRYPOINT, CANARY_IDENTITY_FIELDS, CANARY_OWNER_LABEL,
                                CONTROLS, ENDPOINTS, LABEL, REF, HeldProcess, Unsupported,
-                               baseline_state, bazel_client_identity, bazel_server_state,
+                               baseline_state, bazel_client_identity, bazel_preparation_comparison, bazel_server_state,
                                canary_component_hashes, canary_configuration, canary_identity,
                                canary_runtime_changes, canary_start_error, canary_state,
                                check_links, check_routes, control_coverage,
@@ -1035,20 +1037,27 @@ class Prototype:
 
     def quiesce_prepared_bazel(self):
         receipt = self.context["host_bazel_preparation"]
+        binding = preparation_binding(self.env, self.root, self.selection_sha256)
+        launcher_client = bazel_client_identity(self.bazel)
+        self.fact("host-bazel-preparation-comparison",
+                  **bazel_preparation_comparison(receipt, binding, launcher_client))
+        prepared = receipt.get("client") if isinstance(receipt, dict) else None
+        require(isinstance(prepared, dict) and set(prepared) == {"path", "path_sha256", "sha256"} and
+                isinstance(prepared["path"], str) and Path(prepared["path"]).is_absolute(),
+                "wrong-bazel-preparation-binding")
+        prepared_client = bazel_client_identity(prepared["path"])
         held = HeldProcess(receipt["server"]["identity"]["pid"], receipt["server"]["identity"])
         try:
             observed = bazel_server_state(held, receipt["server"]["output_base"]["path"])
-            validate_bazel_preparation(
-                receipt, preparation_binding(self.env, self.root, self.selection_sha256),
-                bazel_client_identity(self.bazel), self.uid, self.gid, self.groups, self.host_ns, observed)
+            validate_bazel_preparation(receipt, binding, prepared_client,
+                                       self.uid, self.gid, self.groups, self.host_ns, observed)
             self.fact("host-bazel-preparation", receipt_sha256=hashed(receipt),
                       **held.identity, uid=self.uid, gid=self.gid, groups=sorted(self.groups),
                       executable_sha256=observed["exe"]["sha256"], argv_sha256=observed["argv_sha256"],
                       output_base_sha256=hashed(observed["output_base"]))
-            # The query identified this output base before the supervisor existed.
-            # Keep its incarnation pinned across shutdown; no discovery call or
-            # matching-UID scan may select a different server.
-            self.run([self.bazel, "--output_base=" + observed["output_base"]["path"], "shutdown"],
+            # Only the receipt selects the client and queried server; bazel run
+            # can change the launcher's PATH without changing shutdown authority.
+            self.run([prepared_client["path"], "--output_base=" + observed["output_base"]["path"], "shutdown"],
                      user=True, seconds=30)
             held.wait(2)
             self.fact("host-bazel-shutdown", receipt_sha256=hashed(receipt), descriptor_exited=True,

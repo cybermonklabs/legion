@@ -839,7 +839,7 @@ class PreparationReceiptControls(unittest.TestCase):
     def setUp(self):
         self.binding = {"head": "a" * 40, "run_id": "123", "run_attempt": "2", "ref": protocol.REF,
                         "cwd_sha256": "b" * 64, "selection_sha256": "c" * 64}
-        self.client = {"path_sha256": "d" * 64, "sha256": "e" * 64}
+        self.client = {"path": "/private/bin/bazel", "path_sha256": "d" * 64, "sha256": "e" * 64}
         self.server = {"identity": {"pid": 1234, "parent": 1, "start_ticks": 567, "netns": 89},
                        "uids": [1001] * 4, "gids": [1002] * 4, "groups": [1002, 1003],
                        "exe": {"dev": 1, "ino": 2, "path_sha256": "f" * 64, "sha256": "1" * 64},
@@ -859,10 +859,69 @@ class PreparationReceiptControls(unittest.TestCase):
                 changed["binding"][key] = "wrong"
                 with self.assertRaises(protocol.Unsupported):
                     self.validate(changed)
-        changed = copy.deepcopy(self.receipt)
-        changed["client"]["sha256"] = "3" * 64
-        with self.assertRaises(protocol.Unsupported):
-            self.validate(changed)
+        for key in self.client:
+            with self.subTest(client_field=key):
+                changed = copy.deepcopy(self.receipt)
+                changed["client"][key] = "wrong"
+                with self.assertRaises(protocol.Unsupported):
+                    self.validate(changed)
+
+    def test_wrong_schema_keysets_or_missing_private_client_path_refuse(self):
+        for change in (lambda row: row.update(schema=2),
+                       lambda row: row.update(extra="private"),
+                       lambda row: row["client"].pop("path"),
+                       lambda row: row["client"].update(extra="private")):
+            with self.subTest(change=change):
+                changed = copy.deepcopy(self.receipt)
+                change(changed)
+                with self.assertRaises(protocol.Unsupported):
+                    self.validate(changed)
+
+    def test_comparison_keeps_launcher_identity_diagnostic_and_binding_fields_fixed(self):
+        launcher = {"path": "/private/launcher/bazel", "path_sha256": "4" * 64, "sha256": "5" * 64}
+        expected = {"receipt_is_object": True, "receipt_keys_equal": True, "schema_equal": True,
+                    "binding_keys_equal": True, "client_keys_equal": True,
+                    "binding_equal": True, "client_equal": False, "launcher_observation_only": True,
+                    "prepared_client_path_sha256": "d" * 64, "prepared_client_sha256": "e" * 64,
+                    "launcher_client_path_sha256": "4" * 64, "launcher_client_sha256": "5" * 64}
+        self.assertEqual(protocol.bazel_preparation_comparison(self.receipt, self.binding, launcher), expected)
+        for key in self.binding:
+            with self.subTest(key=key):
+                changed = copy.deepcopy(self.receipt)
+                changed["binding"][key] = "/private/never-publish"
+                compared = protocol.bazel_preparation_comparison(changed, self.binding, launcher)
+                self.assertEqual(compared, expected | {
+                    "binding_equal": False,
+                    "binding_fields_equal": {field: field != key for field in self.binding}})
+                self.assertNotIn("/private/", json.dumps(compared))
+
+    def test_comparison_exposes_only_hashes_from_malformed_private_objects(self):
+        malformed = {"schema": 2, "binding": {"/private/key": "/private/value"},
+                     "client": {"path": "/private/bazel", "path_sha256": "/private/path",
+                                "sha256": {"private": "value"}, "extra": "/private/extra"},
+                     "server": {}, "extra": "/private/top"}
+        compared = protocol.bazel_preparation_comparison(malformed, self.binding, self.client)
+        self.assertEqual(compared, {
+            "receipt_is_object": True, "receipt_keys_equal": False, "schema_equal": False,
+            "binding_keys_equal": False, "client_keys_equal": False,
+            "binding_equal": False, "client_equal": False, "launcher_observation_only": True,
+            "prepared_client_path_sha256": None, "prepared_client_sha256": None,
+            "launcher_client_path_sha256": "d" * 64, "launcher_client_sha256": "e" * 64,
+            "binding_fields_equal": dict.fromkeys(self.binding, False)})
+        self.assertNotIn("/private/", json.dumps(compared))
+        for receipt in (None, [], "/private/receipt"):
+            with self.subTest(receipt=receipt):
+                compared = protocol.bazel_preparation_comparison(receipt, self.binding, self.client)
+                self.assertFalse(compared["receipt_is_object"])
+                self.assertFalse(compared["receipt_keys_equal"])
+                self.assertFalse(compared["schema_equal"])
+                self.assertFalse(compared["binding_keys_equal"])
+                self.assertFalse(compared["client_keys_equal"])
+                self.assertFalse(compared["binding_equal"])
+                self.assertFalse(compared["client_equal"])
+                self.assertIsNone(compared["prepared_client_path_sha256"])
+                self.assertIsNone(compared["prepared_client_sha256"])
+                self.assertNotIn("/private/", json.dumps(compared))
 
     def test_changed_incarnation_namespace_executable_argv_or_store_refuses(self):
         for component, field in (("identity", "pid"), ("identity", "start_ticks"), ("identity", "netns"),
@@ -919,12 +978,22 @@ class PreparedShutdownControls(unittest.TestCase):
         binary = self.directory / "bin"
         binary.mkdir()
         self.bazel = binary / "bazel"
-        self.bazel.write_text(
+        self.prepared_bazel = self.directory / "prepared-bazel"
+        self.prepared_bazel.write_text(
             f"#!{sys.executable}\nimport os,signal,sys\nfrom pathlib import Path\n"
             f"if sys.argv[1:] != {['--output_base=' + str(self.base), 'shutdown']!r}: sys.exit(19)\n"
             f"Path({str(self.marker)!r}).write_text('shutdown')\n"
             f"os.kill({self.server.pid}, signal.SIGTERM)\n")
-        self.bazel.chmod(0o755)
+        self.prepared_bazel.chmod(0o755)
+        self.bazel.symlink_to(self.prepared_bazel)
+        self.launcher_marker = self.directory / "launcher-invoked"
+        launcher = self.directory / "launcher-bin"
+        launcher.mkdir()
+        self.launcher_bazel = launcher / "bazel"
+        self.launcher_bazel.write_text(
+            f"#!{sys.executable}\nfrom pathlib import Path\n"
+            f"Path({str(self.launcher_marker)!r}).write_text('forbidden')\nraise SystemExit(21)\n")
+        self.launcher_bazel.chmod(0o755)
         self.env = {"PATH": str(binary), "GITHUB_WORKSPACE": str(self.root), "RUNNER_TEMP": str(self.directory),
                     "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": protocol.REF,
                     "GITHUB_SHA": "a" * 40, "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "2"}
@@ -955,22 +1024,40 @@ class PreparedShutdownControls(unittest.TestCase):
 
     def consumer(self, receipt):
         p = supervisor.Prototype.__new__(supervisor.Prototype)
-        p.directory, p.root, p.env = self.directory, self.root, self.env
+        p.directory, p.root = self.directory, self.root
+        p.env = self.env | {"PATH": str(self.launcher_bazel.parent)}
         p.uid, p.gid, p.groups = os.getuid(), os.getgid(), os.getgroups()
         p.host_ns = Path("/proc/self/ns/net").stat().st_ino
-        p.selection_sha256, p.bazel = self.selection, str(self.bazel)
-        p.context, p.cancelled, p.restoring, p.nsfd = {"host_bazel_preparation": receipt}, None, False, None
+        p.selection_sha256, p.bazel = self.selection, str(self.launcher_bazel)
+        p.context = {"host_bazel_preparation": receipt, "bazel": str(self.launcher_bazel)}
+        p.cancelled, p.restoring, p.nsfd = None, False, None
         p.report, p.events, p.save, p.enter = {}, [], lambda: None, lambda user: None
         return p
 
-    def test_real_receipt_round_trip_shuts_down_only_queried_incarnation(self):
+    def test_real_receipt_round_trip_uses_prepared_client_and_only_queried_incarnation(self):
         receipt = self.prepare()
         self.assertFalse((self.out / ".host-bazel-preparation.json").exists())
         p = self.consumer(receipt)
+        self.assertEqual(receipt["client"]["path"], str(self.bazel.resolve()))
+        launcher_environment = p.env.copy()
         p.quiesce_prepared_bazel()
         self.assertEqual(self.server.wait(timeout=2), -signal.SIGTERM)
         self.assertIsNone(self.unrelated.poll())
         self.assertEqual(self.marker.read_text(), "shutdown")
+        self.assertFalse(self.launcher_marker.exists())
+        self.assertEqual(p.bazel, str(self.launcher_bazel))
+        self.assertEqual(p.context["bazel"], str(self.launcher_bazel))
+        self.assertEqual(p.env, launcher_environment)
+        comparison = {key: value for key, value in p.events[0].items() if key not in ("kind", "monotonic_ns")}
+        self.assertEqual(p.events[0]["kind"], "host-bazel-preparation-comparison")
+        self.assertEqual(comparison, {
+            "receipt_is_object": True, "receipt_keys_equal": True, "schema_equal": True,
+            "binding_keys_equal": True, "client_keys_equal": True,
+            "binding_equal": True, "client_equal": False, "launcher_observation_only": True,
+            "prepared_client_path_sha256": hashlib.sha256(json.dumps(str(self.bazel.resolve())).encode()).hexdigest(),
+            "prepared_client_sha256": hashlib.sha256(self.bazel.read_bytes()).hexdigest(),
+            "launcher_client_path_sha256": hashlib.sha256(json.dumps(str(self.launcher_bazel.resolve())).encode()).hexdigest(),
+            "launcher_client_sha256": hashlib.sha256(self.launcher_bazel.read_bytes()).hexdigest()})
         self.assertTrue(p.events[-1]["descriptor_exited"])
         self.assertNotIn(str(self.directory), json.dumps(p.report | {"facts": p.events}))
 
@@ -982,11 +1069,44 @@ class PreparedShutdownControls(unittest.TestCase):
                     receipt[component][field] = "1"
                 else:
                     receipt[component]["identity"][field] += 1
+                p = self.consumer(receipt)
                 with self.assertRaises(protocol.Unsupported):
-                    self.consumer(receipt).quiesce_prepared_bazel()
+                    p.quiesce_prepared_bazel()
+                comparison = p.events[0]
+                self.assertEqual(comparison["kind"], "host-bazel-preparation-comparison")
+                self.assertEqual(comparison["binding_equal"], component != "binding")
+                if component == "binding":
+                    self.assertEqual(comparison["binding_fields_equal"], {
+                        "head": True, "run_id": True, "run_attempt": False, "ref": True,
+                        "cwd_sha256": True, "selection_sha256": True})
+                self.assertNotIn(str(self.directory), json.dumps(p.events))
+                self.assertFalse(self.launcher_marker.exists())
                 self.assertFalse(self.marker.exists())
                 self.assertIsNone(self.server.poll())
                 self.assertIsNone(self.unrelated.poll())
+
+    def test_changed_prepared_client_bytes_cannot_reach_shutdown(self):
+        receipt = self.prepare()
+        self.bazel.write_bytes(self.bazel.read_bytes() + b"\n")
+        p = self.consumer(receipt)
+        with self.assertRaises(protocol.Unsupported):
+            p.quiesce_prepared_bazel()
+        self.assertFalse(self.marker.exists())
+        self.assertFalse(self.launcher_marker.exists())
+        self.assertIsNone(self.server.poll())
+        self.assertIsNone(self.unrelated.poll())
+        self.assertNotIn(str(self.directory), json.dumps(p.events))
+
+    def test_relative_private_client_path_cannot_reach_shutdown(self):
+        receipt = self.prepare()
+        receipt["client"]["path"] = os.path.relpath(self.bazel)
+        p = self.consumer(receipt)
+        with self.assertRaises(protocol.Unsupported):
+            p.quiesce_prepared_bazel()
+        self.assertFalse(self.marker.exists())
+        self.assertFalse(self.launcher_marker.exists())
+        self.assertIsNone(self.server.poll())
+        self.assertIsNone(self.unrelated.poll())
 
     def test_replaced_output_base_inode_cannot_reach_shutdown(self):
         receipt = self.prepare()
