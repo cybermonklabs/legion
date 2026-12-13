@@ -6,6 +6,7 @@ keeps the original identity/environment private, then execs sudo; the supervisor
 enters only a new network namespace, and drops back to that exact identity for
 EVERY Bazel call. Original application output is retained privately, without rewriting.
 """
+import base64
 import ctypes
 import hashlib
 import json
@@ -25,13 +26,15 @@ from urllib.parse import unquote, urlparse
 sys.dont_write_bytecode = True
 from pi_netns_protocol import (CONTROLS, ENDPOINTS, LABEL, REF, HeldProcess, Unsupported,
                                baseline_state, canary_identity, check_links, check_routes, control_coverage,
-                               firewall_rules, firewall_state, hashed, lifecycle_rows, live, loopback,
+                               firewall_configuration_bytes, firewall_rules, firewall_state, hashed,
+                               lifecycle_rows, live, loopback,
                                native_command, process, require, tcp)
 
 HERE = Path(__file__).resolve().parent
 FAILURE_SOURCES = {__file__: "pi-netns-prototype.py",
                    require.__code__.co_filename: "pi_netns_protocol.py"}
 CLONE_NEWNET = 0x40000000
+INSPECTION_SECONDS = 20
 LIBC = ctypes.CDLL(None, use_errno=True)
 UNIT_CONFIG = ("ExecStart", "Environment", "FragmentPath", "DropInPaths", "RootDirectory", "RootImage",
                "PrivateMounts", "BindPaths", "BindReadOnlyPaths", "MountFlags", "NetworkNamespacePath",
@@ -409,6 +412,7 @@ class Prototype:
         self.server = None
         self.bazel_private_started = False
         self.events = []
+        self.firewall_snapshots = []
         self.report = {"schema": 1, "prototype_only": True, "ownership_proven": False,
                        "disposition": "incomplete", "restoration": "not-needed", "facts": self.events,
                        "sampling": "descendant-sampling-with-gaps-not-every-process",
@@ -435,6 +439,86 @@ class Prototype:
             temporary.write_text(json.dumps(self.report, indent=2) + "\n")
             os.chown(temporary, self.uid, self.gid)
             os.replace(temporary, path)
+
+    def retain_firewall(self, raw, family, snapshot):
+        phase = "cleanup" if self.restoring else {
+            "preflight": "baseline", "untouched-comparison": "untouched",
+            "service-transition": "pre-transition"}[self.report["phase"]]
+        parsed = firewall_state(raw)
+        metadata = {"snapshot": snapshot, "phase": phase, "family": family,
+                    "bytes": len(raw), "sha256": hashed(raw)}
+        self.firewall_snapshots.append(metadata | {"base64": base64.b64encode(raw).decode("ascii")})
+        private = self.directory / "namespace-firewall-raw.json"
+        with open(private, "w", opener=lambda path, flags: os.open(path, flags, 0o600)) as target:
+            json.dump({"schema": 1, "prototype_only": True, "ownership_proven": False,
+                       "encoding": "base64", "snapshots": self.firewall_snapshots}, target, indent=2)
+            target.write("\n")
+        self.report.setdefault("firewall_snapshots", []).append(metadata | {
+            "configuration_sha256": hashed(parsed["configuration"]), "counters": parsed["counters"]})
+        self.save()
+        return parsed
+
+    def publish_firewall_artifact(self):
+        """Publish parser configuration and counters, never the original dumps.
+
+        Deployment secret terms are outside this public-only repository check.
+        Decoded records must be scanned because hex or JSON encoding hides names.
+        """
+        checks = {"state": "not-captured", "public_names": "not-run", "public_name_snapshots_checked": 0,
+                  "private_terms": "not-checked-untrusted-workflow"}
+        self.report["firewall_artifact"] = checks
+        try:
+            if self.out is not None:
+                public = self.out / "namespace-firewall-config.json"
+                public.unlink(missing_ok=True)
+            if not self.firewall_snapshots:
+                return True
+            checks.update(state="withheld", reason="check-or-publication-error")
+            require(self.out is not None, "missing-firewall-artifact-destination")
+            require(not self.env.get("PRIVATE_NAME_TERMS"), "unexpected-private-terms")
+            scanner_env = self.env | {
+                "PRIVATE_NAME_PUBLIC_ONLY": "yes", "PRIVATE_NAME_RULES": "names",
+                "PRIVATE_NAME_BARE_HOSTS": "yes"}
+            deadline = time.monotonic() + INSPECTION_SECONDS
+            snapshots = []
+            for row in self.firewall_snapshots:
+                parsed = firewall_state(base64.b64decode(row["base64"], validate=True))
+                material = firewall_configuration_bytes(parsed["configuration"])
+                require(b"\0" not in material, "unscannable-firewall-configuration")
+                try:
+                    material.decode("utf-8")
+                except UnicodeDecodeError:
+                    raise Unsupported("unscannable-firewall-configuration") from None
+                with tempfile.TemporaryDirectory(prefix="firewall-scan-", dir=self.directory) as directory:
+                    path = Path(directory) / "firewall.save"
+                    path.write_bytes(material)
+                    result = subprocess.run(
+                        ["bash", str(HERE / "check-private-names.sh"), str(path)],
+                        cwd=self.root, env=scanner_env | {"PRIVATE_NAME_SCAN_ROOT": directory},
+                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                        timeout=max(0, deadline - time.monotonic()))
+                    checks["public_names"] = "passed" if result.returncode == 0 else (
+                        "refused" if result.returncode == 1 else "error")
+                    checks["public_name_snapshots_checked"] += 1
+                    require(result.returncode == 0, "public-name-check-refused-or-failed")
+                snapshots.append({key: row[key] for key in ("snapshot", "phase", "family")} | parsed)
+            payload = (json.dumps({
+                "schema": 1, "prototype_only": True, "ownership_proven": False,
+                "snapshots": snapshots}, indent=2) + "\n").encode("utf-8")
+            temporary = self.out / "namespace-firewall-config.json.new"
+            temporary.write_bytes(payload)
+            os.chown(temporary, self.uid, self.gid)
+            os.replace(temporary, public)
+            checks.update(state="published", reason="public-names-checked", sha256=hashed(payload))
+            return True
+        except subprocess.TimeoutExpired:
+            checks.update(state="withheld", public_names="timeout", reason="public-name-check-timeout")
+        except Unsupported as error:
+            checks.update(state="withheld", reason=str(error))
+        except (OSError, ValueError):
+            checks.update(state="withheld", reason="check-or-publication-error")
+        return False
+
 
     def enter(self, user=False):
         if self.nsfd is not None:
@@ -468,7 +552,7 @@ class Prototype:
         return self.executable_hashes[key]
 
 
-    def run(self, argv, *, user=False, seconds=20, native=False, check=True):
+    def run(self, argv, *, user=False, seconds=INSPECTION_SECONDS, native=False, check=True):
         if self.cancelled and not self.restoring:
             raise Unsupported("cancelled")
         gate_r, gate_w = os.pipe() if native else (None, None)
@@ -565,10 +649,16 @@ class Prototype:
             stable = [{k: row.get(k) for k in ("ifindex", "ifname", "flags", "mtu", "master", "address")}
                       | {"addresses": [{k: a.get(k) for k in ("family", "local", "prefixlen", "scope", "label")}
                                        for a in row.get("addr_info", [])]} for row in links]
-            return {"interfaces": hashed(stable), "routes4": hashed(self.document(["ip", "-j", "route", "show", "table", "all"])),
-                    "routes6": hashed(self.document(["ip", "-6", "-j", "route", "show", "table", "all"])),
-                    "firewall4": hashed(firewall_state(self.run(["iptables-save"])[1])),
-                    "firewall6": hashed(firewall_state(self.run(["ip6tables-save"])[1]))}
+            state = {"interfaces": hashed(stable),
+                     "routes4": hashed(self.document(["ip", "-j", "route", "show", "table", "all"])),
+                     "routes6": hashed(self.document(["ip", "-6", "-j", "route", "show", "table", "all"]))}
+            snapshot = self.firewall_snapshots[-1]["snapshot"] + 1 if self.firewall_snapshots else 1
+            observations = {}
+            for family, binary in ((4, "iptables-save"), (6, "ip6tables-save")):
+                parsed = self.retain_firewall(self.run([binary])[1], family, snapshot)
+                state["firewall" + str(family)] = hashed(parsed["configuration"])
+                observations[str(family)] = parsed["counters"]
+            return state | {"firewall_counters": observations}
         finally:
             self.nsfd = fd
 
@@ -838,7 +928,9 @@ class Prototype:
     def transition(self):
         current = self.snapshot()
         for key in ("services", "socket", "socket_config", "settings", "store", "objects", "host"):
-            require(current[key] == self.before[key], "existing-state-changed-before-transition")
+            matched = (self.restoration_matches("host", self.before[key], current[key]) if key == "host"
+                       else current[key] == self.before[key])
+            require(matched, "existing-state-changed-before-transition")
         require(current["images"] == self.preloaded_images, "existing-images-changed-before-transition")
         self.idle_engine()
         self.mutated = True
@@ -930,6 +1022,10 @@ class Prototype:
                 require(all(len(r) == 2 and all(v.isdigit() for v in r) for r in rows), "unreadable-firewall-counters")
                 self.fact("supplementary-counters", family=4 if binary == "iptables" else 6, hook=hook,
                           counters=[[int(v) for v in r] for r in rows], zero_does_not_prove_blocking=True)
+        for family, binary in ((4, "iptables-save"), (6, "ip6tables-save")):
+            parsed = firewall_state(self.run([binary, "-c"])[1])
+            self.fact("enforcement-counters", family=family, configuration_sha256=hashed(parsed["configuration"]),
+                      counters=parsed["counters"], zero_does_not_prove_blocking=True)
 
     def outside_controls(self, phase):
         require(phase in ("before", "during"), "unsafe-outside-control-phase")
@@ -1123,7 +1219,21 @@ class Prototype:
         yield "runner", ((self.runner_before, self.runner(), "runner-control-identity-changed"),)
 
     def restoration_matches(self, category, before, after):
-        if before == after:
+        matched = before == after
+        if category == "host" and "firewall_counters" in before and "firewall_counters" in after:
+            matched = ({key: value for key, value in before.items() if key != "firewall_counters"} ==
+                       {key: value for key, value in after.items() if key != "firewall_counters"})
+            for family in (4, 6):
+                key = str(family)
+                configuration_equal = before.get("firewall" + key) == after.get("firewall" + key)
+                counters_moved = before["firewall_counters"][key] != after["firewall_counters"][key]
+                self.fact("firewall-comparison", family=family,
+                          configuration_equal=configuration_equal, counters_moved=counters_moved,
+                          outcome=("config-equal/counters-moved" if counters_moved else
+                                   "config-equal/counters-unchanged") if configuration_equal else "configuration-changed",
+                          before_counters=before["firewall_counters"][key],
+                          after_counters=after["firewall_counters"][key])
+        if matched:
             return True
         difference = {"category": category, "before_sha256": hashed(before), "after_sha256": hashed(after)}
         if category == "host":
@@ -1304,6 +1414,11 @@ class Prototype:
                 self.report["cleanup_failure"] = failure_site(error)
                 self.report["disposition"] = "restoration-failed"
                 status = 2
+            if not self.publish_firewall_artifact():
+                status = 2
+                if self.report["disposition"] == "native-completed-prototype-only":
+                    self.report["disposition"] = "unsupported-or-incomplete"
+                    self.report["failure_code"] = "firewall-artifact-publication-refused"
             self.save()
             # A nonempty directory retains native streams and diagnostics privately
             # on this ephemeral runner, never in the artifact directory.

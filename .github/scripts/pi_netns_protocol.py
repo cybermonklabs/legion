@@ -1,10 +1,10 @@
 """Scratch-only namespace evidence; no ownership check is proven by this module.
 
-All public records are built here from typed fields. Command output, environment,
-paths and exceptions stay private. PID/start ticks follow process-tree.sh; pidfds
-close the check-to-signal race rather than replacing the incarnation check.
-Unrouted IPv6 is a runner fact, not a proven block. Firewall comparisons retain
-the save output except for the recognized Generated/Completed timestamp values.
+The public firewall companion contains only parser configuration records and
+separate numeric counters. Original firewall-save bytes remain private.
+PID/start ticks follow process-tree.sh; pidfds close the check-to-signal race.
+Unrouted IPv6 is a runner fact, not a proven block. Configuration equality excludes
+only recognized save timestamps and standard chain/rule packet and byte counters.
 """
 import errno
 import hashlib
@@ -30,6 +30,9 @@ SAVE_TIMESTAMP = re.compile(
     rb"(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) "
     rb"(?: [1-9]|[12][0-9]|3[01]) (?:[01][0-9]|2[0-3]):[0-5][0-9]:(?:[0-5][0-9]|60) "
     rb"[0-9]{4}\n")
+SAVE_TABLE = re.compile(rb"\*[a-z][a-z0-9_]*\n")
+SAVE_CHAIN_COUNTER = re.compile(rb"(:([A-Za-z0-9_.:+-]+) (?:ACCEPT|DROP|-) \[)([0-9]+):([0-9]+)(\]\n)")
+SAVE_RULE_COUNTER = re.compile(rb"(\[)([0-9]+):([0-9]+)(\] -A ([A-Za-z0-9_.:+-]+)(?: [^\r\n\x00]*)?\n)")
 
 
 class Unsupported(RuntimeError):
@@ -47,12 +50,82 @@ def hashed(value):
 
 
 def firewall_state(raw):
-    # Typed records keep unknown text distinct from the save commands' ctime fields.
-    result = []
-    for line in raw.splitlines(keepends=True):
-        match = SAVE_TIMESTAMP.fullmatch(line)
-        result.append(["timestamp", match[1].decode("ascii")] if match else ["raw", line.hex()])
-    return result
+    """Return ordered configuration records and numeric counter observations.
+
+    Counter records retain their kind, position and all bytes around the two
+    decimal fields. Unknown shapes remain raw hex records, including comments.
+    """
+    configuration, counters = [], []
+    chains = None
+    for index, line in enumerate(raw.splitlines(keepends=True)):
+        stamp = SAVE_TIMESTAMP.fullmatch(line)
+        chain = SAVE_CHAIN_COUNTER.fullmatch(line) if chains is not None else None
+        rule = SAVE_RULE_COUNTER.fullmatch(line) if chains is not None else None
+        match, kind = None, None
+        if chain and chain[2] not in chains:
+            chains.add(chain[2])
+            match, kind = (chain[1], chain[3], chain[4], chain[5]), "chain"
+        elif rule and rule[5] in chains:
+            match, kind = (rule[1], rule[2], rule[3], rule[4]), "rule"
+        if match and all(re.fullmatch(rb"0|[1-9][0-9]{0,19}", value) and
+                         int(value) <= 18446744073709551615 for value in match[1:3]):
+            configuration.append([kind + "-counter", match[0].hex(), match[3].hex()])
+            counters.append({"record": index, "kind": kind, "packets": int(match[1]), "bytes": int(match[2])})
+        else:
+            configuration.append(["timestamp", stamp[1].decode("ascii")] if stamp else ["raw", line.hex()])
+        if SAVE_TABLE.fullmatch(line):
+            chains = set()
+        elif line == b"COMMIT\n":
+            chains = None
+    return {"configuration": configuration, "counters": counters}
+
+
+def firewall_configuration_bytes(configuration):
+    """Expose every configuration byte to the name checker, not its hex encoding."""
+    material = bytearray()
+    for record in configuration:
+        if record[0] == "raw":
+            material.extend(bytes.fromhex(record[1]))
+        elif record[0] == "timestamp":
+            material.extend(record[1].encode("ascii") + b"\n")
+        else:
+            require(record[0] in ("chain-counter", "rule-counter"), "unknown-firewall-configuration-record")
+            material.extend(bytes.fromhex(record[1]) + b"0:0" + bytes.fromhex(record[2]))
+    return bytes(material)
+
+
+def checked_firewall_artifact(directory, head, run_id, attempt):
+    """Select only configuration bytes checked for this source/run/attempt."""
+    directory = Path(directory)
+    try:
+        report = json.loads((directory / "namespace-prototype.json").read_text())
+        if not (isinstance(report, dict) and report.get("schema") == 1 and
+                report.get("prototype_only") is True and report.get("ownership_proven") is False):
+            return None
+        facts, checks = report.get("facts"), report.get("firewall_artifact")
+        if not isinstance(facts, list) or not isinstance(checks, dict):
+            return None
+        sources = [row for row in facts if isinstance(row, dict) and row.get("kind") == "source"]
+        if len(sources) != 1:
+            return None
+        source = sources[0]
+        if not (source.get("head") == head and type(source.get("run_id")) is int and
+                type(source.get("attempt")) is int and str(source["run_id"]) == run_id and
+                str(source["attempt"]) == attempt):
+            return None
+        count, digest = checks.get("public_name_snapshots_checked"), checks.get("sha256")
+        if not (checks.get("state") == "published" and checks.get("public_names") == "passed" and
+                checks.get("reason") == "public-names-checked" and type(count) is int and count > 0 and
+                checks.get("private_terms") == "not-checked-untrusted-workflow" and
+                isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest)):
+            return None
+        path = directory / "namespace-firewall-config.json"
+        with path.open("rb") as material:
+            if hashlib.file_digest(material, "sha256").hexdigest() != digest:
+                return None
+        return path
+    except (OSError, ValueError):
+        return None
 
 
 def process(pid):

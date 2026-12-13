@@ -1382,6 +1382,7 @@ filegroup(
     srcs = [
         "bun_test_record.py",
         "bun_test_run.py",
+        "check-private-names.sh",
         "pi-netns-prototype.py",
         "pi_netns_protocol.py",
     ],

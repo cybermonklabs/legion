@@ -4,6 +4,7 @@ The lifecycle stand-ins exercise the real supervisor methods, not a second state
 machine. The routing controls evaluate the actual workflow expressions and run
 only its scope shell, with source-owned synthetic event values.
 """
+import base64
 import copy
 import errno
 import hashlib
@@ -40,15 +41,21 @@ LATER_FIREWALL_DUMP = (
     b"*filter\n:INPUT ACCEPT [12:34]\n:OUTPUT ACCEPT [0:0]\n"
     b"[5:6] -A OUTPUT -d 127.0.0.0/8 -j ACCEPT\nCOMMIT\n"
     b"# Completed on Sun Dec 13 01:02:04 2026\n")
+COUNTER_MOVED_FIREWALL_DUMP = LATER_FIREWALL_DUMP.replace(
+    b"[12:34]", b"[123:4567]").replace(b"[5:6]", b"[50:600]")
 
 
 def host_snapshot(firewall4, firewall6):
-    p = supervisor.Prototype.__new__(supervisor.Prototype)
-    p.nsfd = 15
-    p.document = mock.Mock(side_effect=[[], [], []])
-    outputs = {"iptables-save": firewall4, "ip6tables-save": firewall6}
-    p.run = lambda argv: (0, outputs[argv[0]])
-    return p.host_state()
+    with tempfile.TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR") or os.environ.get("TMPDIR")) as directory:
+        p = supervisor.Prototype.__new__(supervisor.Prototype)
+        p.nsfd, p.firewall_snapshots, p.restoring = 15, [], False
+        p.directory = Path(directory)
+        p.report = {"phase": "preflight"}
+        p.save = lambda: None
+        p.document = mock.Mock(side_effect=[[], [], []])
+        outputs = {"iptables-save": firewall4, "ip6tables-save": firewall6}
+        p.run = lambda argv: (0, outputs[argv[0]])
+        return p.host_state()
 
 
 def authority():
@@ -399,12 +406,25 @@ class OutsideControls(unittest.TestCase):
             return "Chain PI_NETNS (1 references)\n pkts bytes target\n0 0 REJECT\n"
 
         p.document, p.text = document, text
+        def save_output(argv):
+            self.assertIn(argv, (["iptables-save", "-c"], ["ip6tables-save", "-c"]))
+            return 0, COUNTER_MOVED_FIREWALL_DUMP
+
+        p.run = save_output
         with mock.patch.object(supervisor, "live", return_value=True), \
                 mock.patch.object(supervisor, "process", return_value={"netns": 44}):
             p.network_state()
             self.assertEqual([(row["family"], row["hook"]) for row in p.events
                               if row["kind"] == "supplementary-counters"],
                              [(4, "OUTPUT"), (4, "FORWARD"), (6, "OUTPUT"), (6, "FORWARD")])
+            enforcement = [row for row in p.events if row["kind"] == "enforcement-counters"]
+            self.assertEqual([row["family"] for row in enforcement], [4, 6])
+            for row in enforcement:
+                self.assertEqual(row["counters"], [
+                    {"record": 2, "kind": "chain", "packets": 123, "bytes": 4567},
+                    {"record": 3, "kind": "chain", "packets": 0, "bytes": 0},
+                    {"record": 4, "kind": "rule", "packets": 50, "bytes": 600}])
+                self.assertTrue(row["zero_does_not_prove_blocking"])
             routes6.append({"dst": "default", "dev": "docker0"})
             with self.assertRaisesRegex(protocol.Unsupported, "default-route"):
                 p.network_state()
@@ -429,13 +449,14 @@ class FirewallSerializationControls(unittest.TestCase):
                          protocol.firewall_state(LATER_FIREWALL_DUMP + LATER_FIREWALL_DUMP))
         self.assertNotEqual(protocol.firewall_state(b""), protocol.firewall_state(b"\n"))
 
-    def test_rules_policies_counters_versions_and_unknown_text_still_change_host_state(self):
+    def test_rules_policies_versions_and_unknown_text_still_change_host_state(self):
         changes = ((b"-j ACCEPT", b"-j DROP"), (b":INPUT ACCEPT", b":INPUT DROP"),
-                   (b"[12:34]", b"[13:34]"), (b"[12:34]", b"[12:35]"),
-                   (b"[5:6]", b"[6:6]"), (b"[5:6]", b"[5:7]"),
                    (b"v1.8.10", b"v1.8.11"), (b"(nf_tables)", b"(legacy)"),
                    (b"iptables-save", b"ip6tables-save"), (b"*filter", b"*nat"),
-                   (b"COMMIT\n", b""), (b"# opaque one\n", b"# opaque two\n"))
+                   (b":OUTPUT", b":RENAMED"), (b"COMMIT\n", b""),
+                   (b":INPUT ACCEPT [12:34]\n:OUTPUT ACCEPT [0:0]",
+                    b":OUTPUT ACCEPT [0:0]\n:INPUT ACCEPT [12:34]"),
+                   (b"# opaque one\n", b"# opaque two\n"))
         original = FIREWALL_DUMP + b"# opaque one\n"
         before = host_snapshot(original, original)
         for old, new in changes:
@@ -474,6 +495,333 @@ class FirewallSerializationControls(unittest.TestCase):
                 self.assertNotEqual(protocol.firewall_state(line), protocol.firewall_state(line + b" "))
                 self.assertNotEqual(host_snapshot(FIREWALL_DUMP, FIREWALL_DUMP),
                                     host_snapshot(FIREWALL_DUMP + line, FIREWALL_DUMP))
+
+    def test_counter_observations_are_numeric_and_configuration_keeps_their_locations(self):
+        before = protocol.firewall_state(FIREWALL_DUMP)
+        after = protocol.firewall_state(COUNTER_MOVED_FIREWALL_DUMP)
+        self.assertEqual(before["configuration"], after["configuration"])
+        self.assertEqual(before["counters"], [
+            {"record": 2, "kind": "chain", "packets": 12, "bytes": 34},
+            {"record": 3, "kind": "chain", "packets": 0, "bytes": 0},
+            {"record": 4, "kind": "rule", "packets": 5, "bytes": 6}])
+        self.assertEqual(after["counters"], [
+            {"record": 2, "kind": "chain", "packets": 123, "bytes": 4567},
+            {"record": 3, "kind": "chain", "packets": 0, "bytes": 0},
+            {"record": 4, "kind": "rule", "packets": 50, "bytes": 600}])
+        for old, new in ((b"[5:6] ", b""), (b":OUTPUT ACCEPT [0:0]\n", b""),
+                         (b"COMMIT\n", b":EXTRA - [0:0]\nCOMMIT\n")):
+            with self.subTest(old=old, new=new):
+                self.assertNotEqual(before["configuration"],
+                                    protocol.firewall_state(FIREWALL_DUMP.replace(old, new))["configuration"])
+
+    def test_unknown_and_malformed_counter_shapes_are_compared_verbatim(self):
+        lines = (
+            b":INPUT ACCEPT [1:2] extra\n", b":INPUT ACCEPT [1:2]\r\n",
+            b":INPUT ACCEPT [1:2]", b":INPUT ACCEPT [1:2:3]\n",
+            b":INPUT ACCEPT [-1:2]\n", b":INPUT ACCEPT [1:two]\n",
+            b":INPUT UNKNOWN [1:2]\n", b":INPUT ACCEPT  [1:2]\n",
+            b"[1:2] -A\n", b"[1:2:3] -A OUTPUT -j ACCEPT\n",
+            b"[1:2] -A OUTPUT -j ACCEPT\r\n", b"[1:2] -X OUTPUT\n",
+            b"[1:2]  -A OUTPUT -j ACCEPT\n", b"[1:2] -A UNDECLARED -j ACCEPT\n",
+            b":INPUT ACCEPT [01:2]\n", b":INPUT ACCEPT [18446744073709551616:2]\n",
+            b"[01:2] -A OUTPUT -j ACCEPT\n", b"[18446744073709551616:2] -A OUTPUT -j ACCEPT\n",
+            b"-A OUTPUT -c 1 2 -j ACCEPT\n", b"# unknown [1:2]\n")
+        for line in lines:
+            with self.subTest(line=line):
+                raw = (FIREWALL_DUMP.replace(b":INPUT ACCEPT [12:34]\n", line) if line.startswith(b":")
+                       else FIREWALL_DUMP.replace(b"COMMIT\n", line + b"COMMIT\n"))
+                self.assertNotEqual(protocol.firewall_state(raw)["configuration"],
+                                    protocol.firewall_state(raw.replace(line, line.replace(b"1", b"9")))["configuration"])
+        for raw in (b":INPUT ACCEPT [1:2]\n", b"[1:2] -A OUTPUT -j ACCEPT\n"):
+            self.assertEqual(protocol.firewall_state(raw)["counters"], [])
+            self.assertNotEqual(protocol.firewall_state(raw)["configuration"],
+                                protocol.firewall_state(raw.replace(b"1", b"9"))["configuration"])
+
+    def test_counter_and_timestamp_lookalikes_in_comments_are_configuration(self):
+        for comment in (b"[1:2]", b"-c 1 2", b"# Generated by iptables-save v1.8.10 on "
+                        b"Sat Dec 12 20:00:01 2026", b"# Completed on Sat Dec 12 20:00:01 2026"):
+            with self.subTest(comment=comment):
+                line = b'[5:6] -A OUTPUT -m comment --comment "' + comment + b'" -j ACCEPT\n'
+                raw = FIREWALL_DUMP.replace(b"COMMIT\n", line + b"COMMIT\n")
+                changed = raw.replace(comment, comment.replace(b"1", b"9"))
+                self.assertNotEqual(protocol.firewall_state(raw)["configuration"],
+                                    protocol.firewall_state(changed)["configuration"])
+
+    def test_rule_order_is_configuration_even_when_counters_are_identical(self):
+        first = b"[5:6] -A OUTPUT -d 127.0.0.0/8 -j ACCEPT\n"
+        second = b"[5:6] -A OUTPUT -j REJECT\n"
+        raw = FIREWALL_DUMP.replace(first, first + second)
+        changed = raw.replace(first + second, second + first)
+        self.assertNotEqual(protocol.firewall_state(raw)["configuration"],
+                            protocol.firewall_state(changed)["configuration"])
+
+    def test_user_chain_and_empty_rule_keep_standard_counter_positions(self):
+        raw = b"*filter\n:COUNT - [0:0]\n[1:2] -A COUNT\nCOMMIT\n"
+        later = raw.replace(b"[0:0]", b"[3:4]").replace(b"[1:2]", b"[5:6]")
+        before, after = protocol.firewall_state(raw), protocol.firewall_state(later)
+        self.assertEqual(before["configuration"], after["configuration"])
+        self.assertEqual(after["counters"], [
+            {"record": 1, "kind": "chain", "packets": 3, "bytes": 4},
+            {"record": 2, "kind": "rule", "packets": 5, "bytes": 6}])
+
+
+class FirewallArtifactControls(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR") or os.environ.get("TMPDIR"))
+        self.addCleanup(self.temporary.cleanup)
+        self.p = supervisor.Prototype.__new__(supervisor.Prototype)
+        p = self.p
+        p.directory, p.out = Path(self.temporary.name) / "private", Path(self.temporary.name) / "published"
+        p.directory.mkdir(mode=0o700)
+        p.out.mkdir()
+        p.root, p.env = ROOT, {"PATH": os.defpath, "NATIVE_ENV": "must-not-enter-firewall-artifact"}
+        p.uid, p.gid = os.getuid(), os.getgid()
+        p.nsfd, p.restoring, p.firewall_snapshots = 15, False, []
+        p.report = {"schema": 1, "prototype_only": True, "ownership_proven": False, "phase": "preflight",
+                    "facts": [{"kind": "source", "head": "1" * 40, "run_id": 123, "attempt": 1}]}
+        p.document = lambda argv: []
+
+    def capture(self, phase, raw4=FIREWALL_DUMP, raw6=LATER_FIREWALL_DUMP):
+        p = self.p
+        p.restoring = phase == "cleanup"
+        p.report["phase"] = phase
+        outputs = {"iptables-save": raw4, "ip6tables-save": raw6}
+
+        def run(argv):
+            self.assertIn(argv, (["iptables-save"], ["ip6tables-save"]))
+            self.assertIsNone(p.nsfd)
+            return 0, outputs[argv[0]]
+
+        p.run = run
+        result = p.host_state()
+        self.assertEqual(p.nsfd, 15)
+        return result
+
+    def scanner(self, name_status=None, raises=False, timeout=False):
+        original = subprocess.run
+        self.scanned_material, self.scanner_timeouts = [], []
+
+        def run(argv, **options):
+            self.assertEqual(argv[:2], ["bash", str(supervisor.HERE / "check-private-names.sh")])
+            self.assertEqual(options["stdin"], subprocess.DEVNULL)
+            self.assertEqual(options["stdout"], subprocess.DEVNULL)
+            self.assertEqual(options["stderr"], subprocess.DEVNULL)
+            self.assertEqual(options["env"]["PRIVATE_NAME_PUBLIC_ONLY"], "yes")
+            self.assertEqual(options["env"]["PRIVATE_NAME_RULES"], "names")
+            self.assertEqual(options["env"]["PRIVATE_NAME_BARE_HOSTS"], "yes")
+            self.assertNotIn("PRIVATE_NAME_TERMS", options["env"])
+            self.assertGreaterEqual(options["timeout"], 0)
+            self.assertLessEqual(options["timeout"], 20)
+            self.scanner_timeouts.append(options["timeout"])
+            self.scanned_material.append(Path(argv[2]).read_bytes())
+            if timeout or options["timeout"] == 0:
+                raise subprocess.TimeoutExpired(argv, options["timeout"],
+                                                output=b"rejected-raw-must-not-be-logged",
+                                                stderr=b"rejected-raw-must-not-be-logged")
+            if raises:
+                raise OSError(errno.EIO, "rejected-raw-must-not-be-logged", "private-scanner-path")
+            if name_status is None:
+                return original(argv, **options)
+            return subprocess.CompletedProcess(argv, name_status,
+                                               stdout=b"rejected-raw-must-not-be-logged",
+                                               stderr=b"rejected-raw-must-not-be-logged")
+
+        return mock.patch.object(supervisor.subprocess, "run", side_effect=run)
+
+    def selected(self, head="1" * 40, run_id="123", attempt="1"):
+        return protocol.checked_firewall_artifact(self.p.out, head, run_id, attempt)
+
+    def publish(self):
+        with self.scanner():
+            self.assertTrue(self.p.publish_firewall_artifact())
+        self.p.save()
+
+    def assert_withheld(self, reason):
+        self.assertFalse((self.p.out / "namespace-firewall-config.json").exists())
+        self.assertTrue((self.p.directory / "namespace-firewall-raw.json").is_file())
+        self.assertEqual(self.p.report["firewall_artifact"]["state"], "withheld")
+        self.assertEqual(self.p.report["firewall_artifact"]["reason"], reason)
+        self.assertEqual(self.p.report["firewall_artifact"]["private_terms"], "not-checked-untrusted-workflow")
+        self.p.save()
+        public = (self.p.out / "namespace-prototype.json").read_text()
+        for text in ("rejected-raw-must-not-be-logged", "private-scanner-path", "must-not-enter-firewall-artifact"):
+            self.assertNotIn(text, public)
+        self.assertIsNone(self.selected())
+
+    def test_exact_first_untouched_and_cleanup_bytes_remain_private(self):
+        raws = []
+        for index, phase in enumerate(("preflight", "untouched-comparison", "cleanup")):
+            raw4 = (FIREWALL_DUMP if index == 0 else COUNTER_MOVED_FIREWALL_DUMP) + b'# exact "\x00\xff\r\n'
+            raw6 = LATER_FIREWALL_DUMP.replace(b"iptables-save", b"ip6tables-save") + bytes([index])
+            self.capture(phase, raw4, raw6)
+            raws.extend((raw4, raw6))
+        private = self.p.directory / "namespace-firewall-raw.json"
+        artifact = json.loads(private.read_text())
+        self.assertEqual(private.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(set(artifact), {"schema", "prototype_only", "ownership_proven", "encoding", "snapshots"})
+        self.assertEqual((artifact["schema"], artifact["prototype_only"], artifact["ownership_proven"],
+                          artifact["encoding"]), (1, True, False, "base64"))
+        self.assertEqual([(row["snapshot"], row["phase"], row["family"]) for row in artifact["snapshots"]],
+                         [(1, "baseline", 4), (1, "baseline", 6), (2, "untouched", 4),
+                          (2, "untouched", 6), (3, "cleanup", 4), (3, "cleanup", 6)])
+        report = (self.p.out / "namespace-prototype.json").read_text()
+        for raw, row in zip(raws, artifact["snapshots"], strict=True):
+            self.assertEqual(base64.b64decode(row["base64"], validate=True), raw)
+            self.assertEqual(row["bytes"], len(raw))
+            self.assertEqual(row["sha256"], hashlib.sha256(raw).hexdigest())
+            self.assertNotIn(row["base64"], report)
+            self.assertNotIn(raw.hex(), report)
+        self.assertEqual(self.p.report["firewall_snapshots"][0]["counters"][0],
+                         {"record": 2, "kind": "chain", "packets": 12, "bytes": 34})
+        self.assertEqual(self.p.report["firewall_snapshots"][2]["counters"][0],
+                         {"record": 2, "kind": "chain", "packets": 123, "bytes": 4567})
+        self.assertNotIn("must-not-enter-firewall-artifact", private.read_text())
+        self.assertFalse((self.p.out / "namespace-firewall-raw.json").exists())
+        self.assertFalse((self.p.out / "namespace-firewall-config.json").exists())
+
+    def test_public_companion_contains_only_checked_parser_records_and_separate_numeric_counters(self):
+        for phase in ("preflight", "untouched-comparison", "cleanup"):
+            raw = FIREWALL_DUMP if phase == "preflight" else COUNTER_MOVED_FIREWALL_DUMP
+            self.capture(phase, raw, raw)
+        self.publish()
+        expected = (
+            b"# Generated by iptables-save v1.8.10 (nf_tables) on\n"
+            b"*filter\n:INPUT ACCEPT [0:0]\n:OUTPUT ACCEPT [0:0]\n"
+            b"[0:0] -A OUTPUT -d 127.0.0.0/8 -j ACCEPT\nCOMMIT\n# Completed on\n")
+        self.assertEqual(self.scanned_material, [expected] * 6)
+        public = self.p.out / "namespace-firewall-config.json"
+        payload = public.read_bytes()
+        artifact = json.loads(payload)
+        self.assertEqual(set(artifact), {"schema", "prototype_only", "ownership_proven", "snapshots"})
+        self.assertEqual(len(artifact["snapshots"]), 6)
+        for row in artifact["snapshots"]:
+            self.assertEqual(set(row), {"snapshot", "phase", "family", "configuration", "counters"})
+            self.assertEqual(row["configuration"][2],
+                             ["chain-counter", b":INPUT ACCEPT [".hex(), b"]\n".hex()])
+        self.assertEqual(artifact["snapshots"][0]["counters"][0],
+                         {"record": 2, "kind": "chain", "packets": 12, "bytes": 34})
+        self.assertEqual(artifact["snapshots"][2]["counters"][0],
+                         {"record": 2, "kind": "chain", "packets": 123, "bytes": 4567})
+        self.assertEqual(self.p.report["firewall_artifact"], {
+            "state": "published", "public_names": "passed", "public_name_snapshots_checked": 6,
+            "private_terms": "not-checked-untrusted-workflow", "reason": "public-names-checked",
+            "sha256": hashlib.sha256(payload).hexdigest()})
+        self.assertEqual(self.selected(), public)
+        self.assertNotIn(b"base64", payload)
+        self.assertNotIn(b"must-not-enter-firewall-artifact", payload)
+        self.assertFalse((self.p.out / "namespace-firewall-raw.json").exists())
+
+    def test_real_name_check_reads_decoded_unknown_and_rule_comment_records(self):
+        name = b"machine.fixture-tailnet." + b"ts.net"
+        for line in (b"# rejected-raw-must-not-be-logged " + name + b"\n",
+                     b'[5:6] -A OUTPUT -m comment --comment "' + name + b'" -j ACCEPT\n'):
+            with self.subTest(line=line):
+                self.p.firewall_snapshots = []
+                self.capture("preflight", FIREWALL_DUMP.replace(b"COMMIT\n", line + b"COMMIT\n"))
+                with self.scanner():
+                    self.assertFalse(self.p.publish_firewall_artifact())
+                self.assert_withheld("public-name-check-refused-or-failed")
+                self.assertEqual(self.p.report["firewall_artifact"]["public_names"], "refused")
+                self.assertIn(name, self.scanned_material[0])
+
+    def test_no_capture_removes_stale_public_bytes_and_selects_no_companion(self):
+        public = self.p.out / "namespace-firewall-config.json"
+        public.write_bytes(b"rejected-raw-must-not-be-logged")
+        with mock.patch.object(supervisor.subprocess, "run") as run:
+            self.assertTrue(self.p.publish_firewall_artifact())
+        self.assertFalse(public.exists())
+        run.assert_not_called()
+        self.assertEqual(self.p.report["firewall_artifact"]["state"], "not-captured")
+        self.assertEqual(self.p.report["firewall_artifact"]["public_names"], "not-run")
+        self.p.save()
+        self.assertIsNone(self.selected())
+        self.assertNotIn("rejected-raw-must-not-be-logged",
+                         (self.p.out / "namespace-prototype.json").read_text())
+
+    def test_removal_error_returns_sanitized_failure_and_selects_no_stale_material(self):
+        public = self.p.out / "namespace-firewall-config.json"
+        public.mkdir()
+        (public / "unchecked").write_bytes(b"rejected-raw-must-not-be-logged")
+        with mock.patch.object(supervisor.subprocess, "run") as run:
+            self.assertFalse(self.p.publish_firewall_artifact())
+        run.assert_not_called()
+        self.assertEqual(self.p.report["firewall_artifact"]["state"], "withheld")
+        self.assertEqual(self.p.report["firewall_artifact"]["reason"], "check-or-publication-error")
+        self.p.save()
+        self.assertIsNone(self.selected())
+        self.assertNotIn(str(public), (self.p.out / "namespace-prototype.json").read_text())
+
+    def test_scanner_timeout_withholds_configuration_and_discards_timeout_payloads(self):
+        self.capture("preflight")
+        with self.scanner(timeout=True):
+            self.assertFalse(self.p.publish_firewall_artifact())
+        self.assert_withheld("public-name-check-timeout")
+        self.assertEqual(self.p.report["firewall_artifact"]["public_names"], "timeout")
+        self.assertEqual(self.p.report["firewall_artifact"]["public_name_snapshots_checked"], 0)
+
+    def test_all_snapshot_scans_share_the_existing_twenty_second_inspection_deadline(self):
+        for phase in ("preflight", "untouched-comparison"):
+            self.capture(phase)
+        with mock.patch.object(supervisor.time, "monotonic", side_effect=[100, 101, 107, 116, 121]), \
+                self.scanner(name_status=0):
+            self.assertFalse(self.p.publish_firewall_artifact())
+        self.assert_withheld("public-name-check-timeout")
+        self.assertEqual(self.scanner_timeouts, [19, 13, 4, 0])
+        self.assertEqual(self.p.report["firewall_artifact"]["public_name_snapshots_checked"], 3)
+
+    def test_name_checker_setup_errors_and_oserrors_never_publish_or_expose_output(self):
+        self.capture("preflight")
+        for code, raises in ((2, False), (-15, False), (0, True)):
+            with self.subTest(code=code, raises=raises), self.scanner(name_status=code, raises=raises):
+                self.assertFalse(self.p.publish_firewall_artifact())
+                self.assert_withheld("check-or-publication-error" if raises else "public-name-check-refused-or-failed")
+
+    def test_binary_or_non_utf8_configuration_stays_private_and_cannot_bypass_text_scanning(self):
+        for extra in (b"\0", b"\xff"):
+            with self.subTest(extra=extra):
+                self.p.firewall_snapshots = []
+                self.capture("preflight", FIREWALL_DUMP + extra)
+                with mock.patch.object(supervisor.subprocess, "run") as run:
+                    self.assertFalse(self.p.publish_firewall_artifact())
+                self.assert_withheld("unscannable-firewall-configuration")
+                run.assert_not_called()
+
+    def test_deployment_terms_are_never_consumed_by_the_untrusted_workflow(self):
+        self.capture("preflight")
+        self.p.env["PRIVATE_NAME_TERMS"] = "rejected-raw-must-not-be-logged"
+        with mock.patch.object(supervisor.subprocess, "run") as run:
+            self.assertFalse(self.p.publish_firewall_artifact())
+        self.assert_withheld("unexpected-private-terms")
+        run.assert_not_called()
+
+    def test_old_published_report_and_wrong_head_run_or_attempt_cannot_select_a_companion(self):
+        self.capture("preflight")
+        self.publish()
+        for head, run_id, attempt in (("2" * 40, "123", "1"), ("1" * 40, "124", "1"),
+                                      ("1" * 40, "123", "2")):
+            with self.subTest(head=head, run_id=run_id, attempt=attempt):
+                self.assertIsNone(self.selected(head, run_id, attempt))
+        self.p.report["facts"][0]["run_id"] = 122
+        self.p.save()
+        self.assertIsNone(self.selected())
+
+    def test_changed_checked_bytes_missing_hash_and_unpublished_reports_select_no_companion(self):
+        self.capture("preflight")
+        self.publish()
+        public = self.p.out / "namespace-firewall-config.json"
+        original = public.read_bytes()
+        public.write_bytes(original + b"\n")
+        self.assertIsNone(self.selected())
+        public.write_bytes(original)
+        for field, value in (("sha256", None), ("state", "withheld"), ("public_names", "error")):
+            with self.subTest(field=field):
+                prior = self.p.report["firewall_artifact"][field]
+                self.p.report["firewall_artifact"][field] = value
+                self.p.save()
+                self.assertIsNone(self.selected())
+                self.p.report["firewall_artifact"][field] = prior
+
+
 
 
 class PIDControls(unittest.TestCase):
@@ -828,6 +1176,8 @@ class LifecycleControls(unittest.TestCase):
         self.p = supervisor.Prototype.__new__(supervisor.Prototype)
         p = self.p
         p.directory = Path(self.temporary.name)
+        p.out = None
+        p.firewall_snapshots = []
         p.restored, p.restoring, p.mutated = False, False, True
         p.bazel, p.bazel_private_started, p.nsfd = "original-bazel", True, 15
         p.namespace, p.keeper_pipe, p.keeper_pid = 44, 14, 900
@@ -1039,6 +1389,73 @@ class LifecycleControls(unittest.TestCase):
         self.assertEqual(self.p.report["restoration"], "verified")
         self.assertFalse(self.p.mutated)
 
+    def test_counter_only_untouched_state_reaches_preload_without_authorizing_cleanup(self):
+        self.p.before["host"] = host_snapshot(FIREWALL_DUMP, FIREWALL_DUMP)
+        after = copy.deepcopy(self.p.before)
+        after["host"] = host_snapshot(COUNTER_MOVED_FIREWALL_DUMP, COUNTER_MOVED_FIREWALL_DUMP)
+        self.assertEqual(self.execute_untouched(after), 2)
+        self.assertIn(("preload", False, False), self.calls)
+        moved = [row for row in self.p.events if row["kind"] == "firewall-comparison"]
+        self.assertEqual({row["family"] for row in moved}, {4, 6})
+        self.assertTrue(all(row["configuration_equal"] and row["counters_moved"] for row in moved))
+        self.assertTrue(all(row["outcome"] == "config-equal/counters-moved" for row in moved))
+        self.assertNotIn("restoration_difference", self.p.report)
+        self.assertFalse(self.p.mutated)
+        self.assertEqual(self.p.report["restoration"], "verified")
+
+    def test_firewall_configuration_changes_refuse_the_untouched_gate_in_both_families(self):
+        rule = b"[5:6] -A OUTPUT -d 127.0.0.0/8 -j ACCEPT\n"
+        other = b"[5:6] -A OUTPUT -j REJECT\n"
+        original = FIREWALL_DUMP.replace(rule, rule + other) + b"# opaque [1:2]\n"
+        changes = ((b"-j ACCEPT", b"-j DROP"), (b":INPUT ACCEPT", b":INPUT DROP"),
+                   (rule + other, other + rule), (b"*filter", b"*nat"),
+                   (b"v1.8.10", b"v1.8.11"), (b"(nf_tables)", b"(legacy)"),
+                   (b"[12:34]", b"[12:34:0]"), (b"# opaque [1:2]", b"# opaque [1:3]"),
+                   (b"COMMIT\n", b"COMMIT\n# Completed on not-a-timestamp\n"))
+        self.p.before["host"] = host_snapshot(original, original)
+        for old, new in changes:
+            for family in (4, 6):
+                with self.subTest(old=old, new=new, family=family):
+                    raw = original.replace(old, new)
+                    after = copy.deepcopy(self.p.before)
+                    after["host"] = host_snapshot(raw if family == 4 else original,
+                                                  raw if family == 6 else original)
+                    self.assertEqual(self.execute_untouched(after), 2)
+                    self.assertEqual(self.p.report["failure_code"], "existing-state-not-restored")
+                    self.assertEqual(self.p.report["failure_state"]["phase"], "untouched-comparison")
+                    self.assertEqual(self.p.report["restoration_difference"]["host_component"],
+                                     "firewall" + str(family))
+                    self.assertNotIn("untouched-comparison", self.calls)
+                    self.assertFalse(any(isinstance(call, tuple) and call[0] == "preload" for call in self.calls))
+
+    def test_counter_only_pretransition_check_reaches_idle_gate_without_mutating_services(self):
+        self.p.mutated = False
+        self.p.before["host"] = host_snapshot(FIREWALL_DUMP, FIREWALL_DUMP)
+        after = copy.deepcopy(self.p.before)
+        after["host"] = host_snapshot(COUNTER_MOVED_FIREWALL_DUMP, COUNTER_MOVED_FIREWALL_DUMP)
+        self.p.snapshot = lambda: after
+        self.p.preloaded_images = after["images"]
+        self.p.idle_engine = mock.Mock(side_effect=protocol.Unsupported("fixture-idle-gate"))
+        with self.assertRaisesRegex(protocol.Unsupported, "^fixture-idle-gate$"):
+            self.p.transition()
+        self.assertFalse(self.p.mutated)
+        self.assertEqual(self.calls, ["firewall-comparison", "firewall-comparison"])
+        self.assertNotIn("restoration_difference", self.p.report)
+
+    def test_withheld_firewall_artifact_cannot_leave_a_successful_native_exit(self):
+        self.without_keeper()
+        self.p.cancelled = None
+        self.p.preflight = self.p.preload = self.p.keep_namespace = self.p.transition = lambda: None
+        self.p.run = lambda *args, **kwargs: 0
+        self.p.observe = self.p.network_state = self.p.native_evidence = lambda: None
+        self.p.objects = lambda: self.p.before["objects"]
+        self.p.words = []
+        self.p.publish_firewall_artifact = lambda: False
+        self.assertEqual(self.p.execute(), 2)
+        self.assertEqual(self.p.report["restoration"], "verified")
+        self.assertEqual(self.p.report["disposition"], "unsupported-or-incomplete")
+        self.assertEqual(self.p.report["failure_code"], "firewall-artifact-publication-refused")
+
     def test_untouched_category_changes_refuse_before_preload_without_values(self):
         self.p.before["images"] = {"sha256:unchanged-id": "original-metadata-hash"}
         self.p.before["host"] = host_snapshot(FIREWALL_DUMP, FIREWALL_DUMP)
@@ -1127,6 +1544,19 @@ class LifecycleControls(unittest.TestCase):
         self.assertNotIn("restoration_difference", self.p.report)
         self.assertIn("exact-restoration", self.calls)
         self.assertFalse(self.p.mutated)
+
+    def test_counter_only_cleanup_restores_before_releasing_keeper(self):
+        self.p.before["host"] = host_snapshot(FIREWALL_DUMP, FIREWALL_DUMP)
+        after = copy.deepcopy(self.p.before)
+        after["host"] = host_snapshot(COUNTER_MOVED_FIREWALL_DUMP, COUNTER_MOVED_FIREWALL_DUMP)
+        self.p.snapshot = lambda: after
+        self.perform()
+        self.assertEqual(self.p.report["restoration"], "verified")
+        self.assertEqual(self.p.report["keeper_release"], "released-last")
+        self.assertLess(self.calls.index("exact-restoration"), self.calls.index("keeper-release"))
+        moved = [row for row in self.p.events if row["kind"] == "firewall-comparison"]
+        self.assertEqual([row["family"] for row in moved], [4, 6])
+        self.assertTrue(all(row["configuration_equal"] and row["counters_moved"] for row in moved))
 
     def test_real_compared_changes_report_their_exact_category_without_values(self):
         self.without_keeper()
