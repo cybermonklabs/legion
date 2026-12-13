@@ -1,0 +1,22 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "events_limit": {
+      "type": "integer"
+    },
+    "pages": {
+      "items": {
+        "$ref": "#/components/schemas/IssueEventPageV2"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "pages",
+    "events_limit"
+  ],
+  "type": "object"
+}

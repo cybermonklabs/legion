@@ -31,16 +31,16 @@ type LinkedPullRequest struct {
 // JetStream call).
 //
 // A repository is held by its canonical name, the repository lowercased and, for either name of a
-// configured rename, the name it moved to (canonical), as Dispatch's linkedPullRequestTerms holds a
-// link's (refs.CanonicalRepoSQL): a link, an event and a record keep the name they were written
-// under, so a link written before a transfer finds the events GitHub sends after it, and one name
-// of each pull request is held. A read that GitHub answered in a repository of another canonical
-// name, one GitHub renamed with no configured rename, holds that name of the pull request too
-// (setRepository), unless its head branch is an issue's: GitHub sends the pull request's events
-// under that name, and they decode under the name the index holds the link under, which is the
-// name the record keeps its row under. The index holds what its caller loads (Consumers.LoadLinks)
-// and changes (Consumers.ReplaceLinks, Consumers.SetLinkHead, Consumers.SetLinkRepository), and
-// nothing else: no decode adds to it.
+// configured rename, the name it moved to (canonical): a link, an event and a record keep the name
+// they were written under, so a link written before a transfer finds the events GitHub sends after
+// it, and one name of each pull request is held. Dispatch's linkedPullRequestTerms holds a link's
+// repository as its URL names it, lowercased, and maps no old name of a repository to a new one.
+// A read that GitHub answered in a repository of another canonical name, one GitHub renamed with
+// no configured rename, holds that name of the pull request too (setRepository), unless its head
+// branch is an issue's: GitHub sends the pull request's events under that name, and they decode
+// under the name the index holds the link under, which is the name the record keeps its row under.
+// The index holds what its caller loads (Consumers.LoadLinks) and changes (Consumers.ReplaceLinks,
+// Consumers.SetLinkHead, Consumers.SetLinkRepository), and nothing else: no decode adds to it.
 type linkIndex struct {
 	renames ghrepo.Renames
 	mu      sync.RWMutex
