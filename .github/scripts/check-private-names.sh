@@ -634,7 +634,7 @@ if [ "$rules" = names ]; then
   search_paths "$company_label" -E -i -e "$company_rule"
   search_paths "$company_label" -E -e "$proper_noun_rule"
 fi
-if [ "$rules" != keys ] && [ ${#terms[@]} -gt 0 ]; then
+if [ "$rules" = names ] && [ ${#terms[@]} -gt 0 ]; then
   search "$term_label" term -E -i -f "$patterns_file"
   search_paths "$term_label" -E -i -f "$patterns_file"
 fi
