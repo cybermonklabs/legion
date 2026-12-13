@@ -100,8 +100,10 @@ The tool names are `bun`, `bun_checkout`, `checkout_state`, `go`, `go_workspace`
   It still detects executable-bit changes and setgid changes on regular files.
   A stale or modified developer install is refused, not trusted or overwritten.
   An undeclared workspace `node_modules` is also refused.
-  A workflow whose earlier steps read `node_modules` runs `bazel run //bazel/tools:publish_bun_checkout` first.
+  A workflow can run `bazel run --config=ci //bazel/tools:publish_bun_checkout` to publish or verify the checkout before later steps consume the declared install.
   That entry delegates to the same `publish` command for the checkout it runs from and applies the same refusal rules.
+  In cache-enabled build/test jobs, `setup-bazel` offers `publish-bun-checkout: 'true'` to run that entry after cache restores and before its one runner identity computation.
+  The input defaults to `'false'`; setting either restore flag to `'false'` skips publication even when requested.
 
 - `go` declares `//bazel/tools:go`, with the complete SDK selected by `go.work`, not only the `go` executable.
   The wrapper puts it first on `PATH` and sets its `GOROOT`.
@@ -201,7 +203,7 @@ Across the complete declaration it refuses more than 8,192 visited entries or 1,
 The successful native capture consumed 226 distinct paths; the captured hashed classes, excluding the separate static-only library class, totalled 312,660,242 bytes.
 The entry limit rounds up 32 times that path count, and the byte limit rounds up twice that byte count, to allow the conservative discovered closure without an unbounded host scan.
 These measurements choose refusal bounds, not a completeness claim: observer accesses, static library inspection and successful native reads are separate evidence.
-This API alone changes no workflow, target, native command or cache eligibility; real native capture and screenshot comparison still gate the docs migration.
+The declaration grants no cache eligibility; real native archive verification, browser-read capture and screenshot comparison still gate the docs migration.
 
 For a target-owned container, `runtime-inputs services --docker-images-json '{"judge":"example/judge@sha256:<64 lowercase hex digits>"}'` inspects the pinned platform image and hashes its configuration defaults.
 Combine it with `--settings-json '{"judge":{"cpus":"2","memory":"4g","read_only":true}}'` to include run settings under the same logical name; supply no credentials or connection addresses.
@@ -250,9 +252,20 @@ Uploads stay in PostgreSQL; this target starts no file-store service.
 Its `bun`, `bun_checkout`, `go_workspace` and `postgresql` declarations activate the shared tool executor through `step_test` for both the configured `docs/site` unit and the docs-pages direct invocation.
 Neither caller needs a `--run_under` tool flag or a job-supplied database URL.
 The dashboard build, every screenshot, native reference-generator builds, site validation and license-notice generation retain their existing commands.
-The workflow retains `bun install --frozen-lockfile --ignore-scripts` and `bunx playwright install chromium`, with the browser install in `docs/site` under the runner's unchanged `HOME`.
+The reusable `.github/workflows/docs-site.yaml` selects `publish-bun-checkout` and `require-tools: browser_runtime` only when the site runs: CI's configured `docs/site` unit or the docs-pages direct invocation.
+Both callers use this sequence:
+
+1. Keep the native `bun install --frozen-lockfile --ignore-scripts`.
+2. Keep `bunx playwright install chromium` in `docs/site`, under the runner's unchanged `HOME` and browser root.
+3. Call `setup-bazel` once to restore caches, run `bazel run --config=ci //bazel/tools:publish_bun_checkout`, then build the existing Go writer and compute the runner identity once with `--require browser_runtime`.
+4. Run the selected site target through `bazel-test`, or run the docs-pages command `bazel test --config=ci --test_env=HOME //docs/site:typecheck //docs/site:build`.
+
+A typecheck-only `docs/docs` selection still skips native Bun and Playwright setup, requests no checkout publication and leaves `require-tools` empty.
+Every other setup caller keeps the default of no checkout publication; browser discovery is absent unless explicitly required.
 The shared checkout publisher verifies existing dependency trees against the declared archive; it does not repair or overwrite a differing native install.
-The `browser_runtime` API's fixture checks do not establish that this native install matches the archive, that every native read is declared, or that screenshots render identically.
+Before either docs caller relies on this sequence, that publisher must verify the unmodified native install on a real runner.
+A mismatch blocks activation rather than permitting a repaired install or weaker verification.
+This source wiring and the `browser_runtime` fixture checks do not establish native archive equality, complete native browser-read coverage or screenshot equivalence.
 
 Owned PostgreSQL defaults to `pg_textsearch.compress_segments=off`.
 PostgreSQL readiness reads `server_encoding`, the database's collation and ctype, `max_connections`, `shared_preload_libraries`, `pg_textsearch.compress_segments`, ICU collation availability, and the available `vector` and `pg_textsearch` extension versions.

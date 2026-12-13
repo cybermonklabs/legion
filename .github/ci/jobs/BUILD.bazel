@@ -736,6 +736,7 @@ job_steps_test(
         "//:.github/workflows/docs-site.yaml",
         "//:.github/workflows/private-names.yaml",
         "//.github/scripts:check-private-names.sh",
+        "//:bun_install_inputs",
         "//packages/daemon:go.mod",
     ],
 )

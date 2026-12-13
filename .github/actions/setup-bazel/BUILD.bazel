@@ -19,6 +19,9 @@ filegroup(
     name = "all_files",
     srcs = glob(["**"]),
     data = [
+        # Source inputs only: the publisher executable would materialize Bun for every caller.
+        "//bazel/bun:all_files",
+        "//bazel/tools:all_files",
         "//tools/bazelci/cmd/runtime-inputs:all_files",
         "//tools/bazelci/inputidentity:all_files",
         "//tools/bazelci/runtimeinputs:all_files",
