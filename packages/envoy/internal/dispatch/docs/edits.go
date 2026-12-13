@@ -3165,16 +3165,24 @@ func findEditQuote(tree *batchTree, op model.EditOp) (r pmdoc.Range, at pmdoc.Te
 	// whole source removes or writes over the whole formula, so its spans are weighed over that
 	// match, the range the write takes (formulaSourceSplice). A find inside one formula's source
 	// edits that source alone, which leaves every span and link as it was, so no span is weighed,
-	// unless its list marker selected an item a delete removes whole.
-	match, formula, _, inside := formulaReach(at, r)
+	// unless its list marker selected an item a delete removes whole, or the edit leaves the source
+	// empty: the document then writes no formula there, so the edit is weighed as a removal of the
+	// whole formula, and a link that held only the formula goes with it.
+	match, formula, position, inside := formulaReach(at, r)
 	if formula != nil && !inside {
 		return pmdoc.Range{}, pmdoc.TextblockAt{}, pmdoc.Spelling{}, false, partialFormulaRefusal(op.Find, formula)
 	}
 	removed := removedText(at, match, op.Op == "replace", byMarker)
+	weighed := op
 	if inside && removed == r {
-		return r, at, spelled, byMarker, nil
+		if !sourceEditEmpties(at, formula, position, r, op) {
+			return r, at, spelled, byMarker, nil
+		}
+		// The with goes into the source it empties, so the edit writes no text over the formula.
+		match = pmdoc.Range{From: position, To: position + pmdoc.Size(formula)}
+		removed, weighed.With = match, ""
 	}
-	if err := refuseCrossing(tree, at, op, match, removed, spelled, byMarker); err != nil {
+	if err := refuseCrossing(tree, at, weighed, match, removed, spelled, byMarker); err != nil {
 		return pmdoc.Range{}, pmdoc.TextblockAt{}, pmdoc.Spelling{}, false, err
 	}
 	return r, at, spelled, byMarker, nil
@@ -4537,6 +4545,19 @@ func formulaSourceSplice(tree *pmdoc.Node, at pmdoc.TextblockAt, r pmdoc.Range, 
 		)}
 	}
 	return next, match, true, nil
+}
+
+// sourceEditEmpties reports whether op, whose find matched r inside the source of the inline
+// formula formula that begins at position, leaves that source empty in canonical form as
+// formulaSourceSplice writes it: a replace writes its with over r, and a delete writes nothing.
+// The document then writes no formula there.
+func sourceEditEmpties(at pmdoc.TextblockAt, formula *pmdoc.Node, position int, r pmdoc.Range, op model.EditOp) bool {
+	text := ""
+	if op.Op == "replace" {
+		text = op.With
+	}
+	spliced, err := pmdoc.Splice16(pmdoc.MathSource(formula), r.From-position-1, r.To-position-1, text)
+	return err == nil && pmdoc.CanonicalInlineSource(spliced, at.InTableCell()) == ""
 }
 
 // partialFormulaRefusal is the refusal of find, whose match takes in part of the source of the
