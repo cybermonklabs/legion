@@ -110,6 +110,13 @@ func typeScope(fact Fact) treelock.Scope {
 			return treelock.Scope{Kind: treelock.KindTrees, Issues: []string{f.Issue}, OptionalIssues: []string{f.Basis.Issue}, IssueKeys: []string{f.Basis.Issue}}
 		}
 		return treelock.ForIssues(f.Issue)
+	case PendingBasisRead:
+		// The read of an ancestor's approval request ends or opens a step resting on it, so it holds
+		// the ancestor's key as a registration does.
+		if f.Ancestor != "" && f.Ancestor != f.Issue {
+			return treelock.Scope{Kind: treelock.KindTrees, Issues: []string{f.Issue}, OptionalIssues: []string{f.Ancestor}, IssueKeys: []string{f.Ancestor}}
+		}
+		return treelock.ForIssues(f.Issue)
 	case DispatchArtifact:
 		// Its handler reads every step of another root that rests on the document (workflow's
 		// basisArtifact), which the ancestor guard allows under the key of the document's issue:

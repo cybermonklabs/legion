@@ -873,6 +873,9 @@ type PendingBasisRead struct {
 	BasisVersion    int
 	Ask             string
 	Read            BasisRead
+	// Ancestor is the issue whose approval request the step waits on (record.PendingBasisSeed's),
+	// "" for a seed queued before the release that names it.
+	Ancestor string
 }
 
 func (f PendingBasisRead) namedIssue() (string, bool) { return f.Issue, true }

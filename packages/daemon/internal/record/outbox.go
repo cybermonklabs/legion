@@ -2045,6 +2045,10 @@ type PendingBasisSeed struct {
 	// (GateBasis.RegisteredAt, which PendingBasisSeedOf normalizes once to UTC microseconds as the
 	// store keeps it), so each registration of the step on the same request is a wait of its own.
 	RegisteredAt time.Time `json:"registeredAt"`
+	// Ancestor is the issue whose approval request the step waits on (GateBasis.Issue), whose key
+	// the seed's fact holds (intake.ScopeOf); a seed queued before the release that wrote it names
+	// none.
+	Ancestor string `json:"ancestor,omitempty"`
 }
 
 func (PendingBasisSeed) OutboxKind() OutboxKind { return OutboxKindPendingBasisSeed }
@@ -2058,7 +2062,7 @@ func (PendingBasisSeed) OutboxKind() OutboxKind { return OutboxKindPendingBasisS
 func PendingBasisSeedOf(gate DesignGate, generation uint64) PendingBasisSeed {
 	return PendingBasisSeed{Step: gate.Step.OrSpec(), ArtifactID: gate.ArtifactID, BasisArtifactID: gate.Basis.ArtifactID,
 		BasisVersion: gate.Basis.Version, Ask: gate.Basis.Pending.Ask, Generation: generation,
-		RegisteredAt: gate.Basis.RegisteredAt.UTC().Truncate(time.Microsecond)}
+		RegisteredAt: gate.Basis.RegisteredAt.UTC().Truncate(time.Microsecond), Ancestor: gate.Basis.Issue}
 }
 
 // ReparentSeed reads the new Dispatch parent of a root that ran as a tree of its own and that a
