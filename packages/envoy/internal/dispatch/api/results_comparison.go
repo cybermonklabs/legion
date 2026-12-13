@@ -249,8 +249,8 @@ const noCommitNamed = ""
 // unknown and the results of other repositories keep their answers (branchesIn, onNamedBranch).
 //
 // mergeUnread is set, beside the bases and reasons the comparison names anyway, for a branch
-// check of an issue Dispatch knows no merge of in any repository where this read's discovery of a
-// result commit's pull requests failed in any repository (branchBases): the
+// check of an issue Dispatch knows no merge of where this read's discovery of a result commit's
+// pull requests failed (branchBases, linkedBranchBases): the
 // pull request the discovery missed may be the issue's first merge, which would give every basis
 // a merge requirement and an `after_merge` check a branch to compare with. So every result is
 // unknown for that reason (commitStands), and so is the gate's answer, also where the check holds
@@ -258,8 +258,9 @@ const noCommitNamed = ""
 // answer apart: unread leaves another repository's results and the newest-result order as they
 // are, and mergeUnread leaves no result and no aggregate known.
 //
-// A check scoped to the issue's own repository reads that repository's merges alone, so the
-// absence of a known merge and the discovery that could have missed one are scoped there too.
+// Which repositories count depends on the check's scope: a check scoped to the issue's own
+// repository reads that repository's merges and failed discoveries alone, and every other branch
+// check reads every repository's.
 //
 // merges is set for a check compared with branches (branchesIn): the merge of the work on each
 // branch of bases, at the same index, which a result's commit there must hold (onNamedBranch).
@@ -554,10 +555,12 @@ func (c *comparisonReader) clearHeadComparisons() {
 
 // branchBases names the own branches and the merged linked repositories' branches. Placement
 // walks only the bases of the result's repository, not this served union (onNamedBranch).
-// With no known merge anywhere, a failed discovery anywhere marks the whole comparison
-// (mergeUnread) and keeps every basis it names: the missed pull request could be the merge that
-// changes every branch's merge requirement. An `after_merge` check of such an issue has no basis
-// to keep, and reads read_failed for the not_merged the missed merge could change.
+// With no known merge in the repositories the check counts, a failed discovery in one of them
+// marks the whole comparison (mergeUnread) and keeps every basis it names: the missed pull
+// request could be the merge that changes every branch's merge requirement. A check scoped to
+// the issue's own repository counts that repository alone, and every other check counts every
+// repository. An `after_merge` check of such an issue has no basis to keep, and reads
+// read_failed for the not_merged the missed merge could change.
 func (c *comparisonReader) branchBases(ctx context.Context, check displaymodel.CheckBlock) comparison {
 	repo, answered := c.repositoryOf(ctx, check.IssueKey)
 	if !answered || repo == nil {
@@ -914,11 +917,11 @@ func (c *comparisonReader) prefetchCommitPulls(ctx context.Context, checks []dis
 // (failedDiscoveries), since a reader takes the repository it names as the one whose read did
 // not answer: a linked result left unknown by a failed discovery of another repository names none.
 //
-// A branch check of an issue with no known merge whose discovery failed in any repository
-// (comparison.mergeUnread) is answered by the same arm, whatever bases it names: every result is
-// unknown, naming a linked repository only where its discovery failed, with repository_unreadable
-// taking precedence as above. With a known merge, the walk applies each repository's unread
-// reason only to that repository's results (onNamedBranch).
+// A branch check with no known merge in the repositories it counts whose discovery failed in
+// one of them (comparison.mergeUnread) is answered by the same arm, whatever bases it names:
+// every result is unknown, naming a linked repository only where its discovery failed, with
+// repository_unreadable taking precedence as above. With a known merge, the walk applies each
+// repository's unread reason only to that repository's results (onNamedBranch).
 func (c *comparisonReader) commitStands(
 	ctx context.Context, check displaymodel.CheckBlock, compared comparison, result displaymodel.CheckResult,
 ) model.ResultCommitStands {
