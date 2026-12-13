@@ -1,11 +1,21 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { until } from "@legion/test-fixtures/wait";
 import {
   census,
   censusReport,
   changedReaders,
+  failureClass,
   liveClass,
   type PmNode,
   type Reading,
@@ -15,7 +25,10 @@ import {
   type StoredText,
   Tally,
   textClasses,
+  treeSpecs,
+  withEngineReading,
 } from "../reading-change-census.ts";
+import { censusBun, censusChildEnvironment } from "./census-child-environment.ts";
 
 const work = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "reading-change-census-test-"));
 afterAll(() => rmSync(work, { recursive: true, force: true }));
@@ -274,20 +287,58 @@ describe("the report's completeness", () => {
     );
   });
 
-  test("a text the engine did not answer a Go read of in one tree is no reading, named by source and reader", () => {
+  test("a text a reader did not read in one tree is no reading, counted once by source with each reader named", () => {
     const tally = new Tally();
     const text: StoredText = { id: "comment/c", source: "issue-comment" };
-    const limit = { split: "mdengine: the call passed its CPU time limit" };
-    expect(tally.unreadBy(text, { display: plainTree }, { unread: limit })).toBe(true);
+    const limit = "mdengine: the call passed its CPU time limit";
+    expect(
+      tally.unreadBy(text, { unread: { split: limit } }, { unread: { split: limit, check: limit } })
+    ).toBe(true);
     expect(tally.unreadBy(text, { display: plainTree }, { display: plainTree })).toBe(false);
+    tally.unreadBy(
+      { id: "version/v", source: "document-version" },
+      {},
+      { unread: { parse: limit } }
+    );
     const report = censusReport(snapshot, tally);
     expect(report.complete).toBe(false);
-    expect(report.unknown).toContainEqual(
+    const comments = report.unknown.find((one) => one.what.startsWith("issue-comment texts"));
+    expect(comments).toEqual(
       expect.objectContaining({
-        what: "issue-comment texts the engine did not answer Go's split read of",
+        what: "issue-comment texts a reader did not read (check, split)",
         items: 1,
       })
     );
+    expect(comments?.why).toContain("every other reader's reading of such a text is left out too");
+    const versions = report.unknown.find((one) => one.what.startsWith("document-version texts"));
+    expect(versions?.why).toContain("the class of a live document");
+  });
+
+  test("a throw out of Bun's runtime is no reading of the engine's, and leaves the text unread", () => {
+    const deep = "RangeError: Maximum call stack size exceeded.";
+    const limited = withEngineReading({}, "engine", { err: deep });
+    expect(limited.engine).toBeUndefined();
+    expect(limited.unread).toEqual({ engine: deep });
+    expect(
+      withEngineReading({}, "engine read-only", { err: "Error: no such node" }).engineReadOnly
+    ).toEqual({ error: "Error: no such node" });
+  });
+
+  test("a document's newest version read as its head otherwise in one tree is a reader's change", () => {
+    expect(
+      changedReaders({ display_latest: baseTree }, { display_latest: correctedTree })
+    ).toContain("go display latest");
+  });
+
+  test("a failed step is named by its log's class, which quotes none of the log", () => {
+    const stored = "Secret stored words";
+    const go = `=== RUN TestReadingCensusDump\n--- FAIL: TestReadingCensusDump (0.01s)\n    read: ${stored}\n`;
+    expect(failureClass(go)).toBe("a failed test");
+    expect(failureClass(`error: ${stored}\n`)).toBe("a thrown error");
+    expect(failureClass("RangeError: Maximum call stack size exceeded.\n")).toBe(
+      "Bun's runtime ran out of call stack"
+    );
+    expect(failureClass(stored)).toBe("no class this script knows");
   });
 
   test("names the replies and mentions it could not judge, where there are any", () => {
@@ -324,20 +375,84 @@ describe("a census run", () => {
     ).rejects.toThrow(/--corrected or --corrected-patch is required/);
   });
 
+  test("whose corrected revision names the base's commit, with no patch, is refused", () => {
+    const repository = join(work, "repository");
+    mkdirSync(repository);
+    const fixture = Object.fromEntries(
+      Object.entries(process.env).filter(([name]) => !/^(GIT_|LEGION_|JJ_|GH_|GITHUB_)/.test(name))
+    );
+    const git = (...args: string[]) =>
+      expect(
+        Bun.spawnSync(
+          ["git", "-c", "user.name=census", "-c", "user.email=census@example.com", ...args],
+          { cwd: repository, env: { ...fixture, HOME: repository, GIT_CONFIG_NOSYSTEM: "1" } }
+        ).exitCode
+      ).toBe(0);
+    git("init", "--quiet");
+    git("commit", "--quiet", "--allow-empty", "--no-verify", "-m", "base");
+    git("tag", "base");
+    const same = { ...options, corrected: "base", work: join(work, "same") };
+    expect(() => treeSpecs(same, repository)).toThrow(/names the commit --base HEAD names/);
+    expect(treeSpecs({ ...same, correctedPatch: "change.diff" }, repository)[1]).toEqual({
+      name: "corrected",
+      rev: "base",
+      patch: "change.diff",
+    });
+  });
+
   test("with its work directory outside $TMPDIR is refused, since that directory holds stored text", async () => {
     const outside = join(tmpdir(), "..", "reading-change-census-outside");
     await expect(
-      census({ ...options, corrected: "HEAD", rows: "rows.txt", work: outside })
+      census({ ...options, correctedPatch: "change.diff", rows: "rows.txt", work: outside })
     ).rejects.toThrow(/not under \$TMPDIR/);
   });
 
-  test("that fails removes the stored text it wrote", async () => {
+  test("that fails removes the stored text it wrote, and with --remove-rows its rows", async () => {
     const failed = join(work, "failed");
     const rows = rowsFile("failing.txt", dataRows);
-    await expect(census({ ...options, corrected: "HEAD", rows, work: failed })).rejects.toThrow(
-      /no snapshot row/
-    );
+    await expect(
+      census({ ...options, correctedPatch: "change.diff", rows, removeRows: true, work: failed })
+    ).rejects.toThrow(/no snapshot row/);
     expect(existsSync(join(failed, "texts.jsonl"))).toBe(false);
     expect(existsSync(join(failed, "issues.txt"))).toBe(false);
+    expect(existsSync(rows)).toBe(false);
+  });
+
+  test("writes the stored text it reads for its owner alone", () => {
+    const read = join(work, "private");
+    const corpus = readRows(rowsFile("private.txt", [snapshotRow, ...dataRows]), read);
+    const mode = (path: string) => statSync(path).mode & 0o777;
+    expect([mode(read), mode(corpus.texts), mode(corpus.issues)]).toEqual([0o700, 0o600, 0o600]);
+  });
+
+  test("stopped by SIGTERM removes the stored text it holds", async () => {
+    const stopped = join(work, "stopped");
+    const home = join(work, "stopped-home");
+    const bin = join(work, "stopped-bin");
+    mkdirSync(home);
+    mkdirSync(bin);
+    // A git that never answers holds the run at its trees' archives, with the texts on disk.
+    writeFileSync(join(bin, "git"), "#!/bin/sh\nexec sleep 30\n", { mode: 0o755 });
+    const rows = rowsFile("stopped-rows.txt", [snapshotRow, ...dataRows]);
+    const child = Bun.spawn(
+      [
+        censusBun,
+        join(import.meta.dir, "..", "reading-change-census.ts"),
+        ...["--rows", rows, "--remove-rows", "--base", "HEAD"],
+        ...["--corrected-patch", "change.diff", "--work", stopped],
+      ],
+      {
+        env: censusChildEnvironment(home, { CC: "/bin/sh", PATH: `${bin}:${process.env.PATH}` }),
+        stdout: "ignore",
+        stderr: "ignore",
+      }
+    );
+    await until("the census reached its trees' archives", () =>
+      existsSync(join(stopped, "base-archive.log"))
+    );
+    child.kill("SIGTERM");
+    expect(await child.exited).toBe(143);
+    expect(existsSync(join(stopped, "texts.jsonl"))).toBe(false);
+    expect(existsSync(rows)).toBe(false);
   });
 });

@@ -9,6 +9,7 @@ package readingcensus
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -17,7 +18,9 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -35,10 +38,12 @@ import (
 
 // dumpInput is one stored text: Markdown, or for a live document the doc_updates rows a room load
 // folds (docs.PgVersioned.loadStored: every update at or below the head, in version order).
+// Latest marks a document's newest version.
 type dumpInput struct {
 	ID      string   `json:"id"`
 	Kind    string   `json:"kind"`
 	MD      string   `json:"md"`
+	Latest  bool     `json:"latest"`
 	Updates []string `json:"updates"`
 }
 
@@ -79,14 +84,17 @@ type shownRef struct {
 }
 
 type dumpOutput struct {
-	ID      string            `json:"id"`
-	Display json.RawMessage   `json:"display,omitempty"`
-	Parse   *outcome          `json:"parse,omitempty"`
-	Write   *outcome          `json:"write,omitempty"`
-	Asks    *questionsOutcome `json:"asks,omitempty"`
-	Split   *splitOutcome     `json:"split,omitempty"`
-	Check   string            `json:"check,omitempty"`
-	Shown   []shownRef        `json:"shown,omitempty"`
+	ID      string          `json:"id"`
+	Display json.RawMessage `json:"display,omitempty"`
+	// DisplayLatest is a document's newest version read as the document's head, which a reader is
+	// shown in the latest mode (api/artifacts.go, api/v2_documents.go).
+	DisplayLatest json.RawMessage   `json:"display_latest,omitempty"`
+	Parse         *outcome          `json:"parse,omitempty"`
+	Write         *outcome          `json:"write,omitempty"`
+	Asks          *questionsOutcome `json:"asks,omitempty"`
+	Split         *splitOutcome     `json:"split,omitempty"`
+	Check         string            `json:"check,omitempty"`
+	Shown         []shownRef        `json:"shown,omitempty"`
 	// Unresolved counts what the display tree's mention reads asked to resolve and the census does
 	// not (resolver): one for each of its texts that holds a `#id`, and one for each short id.
 	Unresolved int      `json:"unresolved,omitempty"`
@@ -106,6 +114,18 @@ func TestReadingCensusDump(t *testing.T) {
 	in, out := os.Getenv("READING_CENSUS_IN"), os.Getenv("READING_CENSUS_OUT")
 	if in == "" || out == "" {
 		t.Skip("READING_CENSUS_IN and READING_CENSUS_OUT name the census's input and output")
+	}
+	// displayLog tells a display read the engine did not answer by two records alone, so a tree
+	// whose pmdoc logs them in other words would have every such read counted as a reading. The
+	// source beside this package is the one this test is built from.
+	logging, err := os.ReadFile(filepath.Join("..", "pmdoc", "engine_display.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, message := range []string{displayFellBack, displayPanicked} {
+		if !bytes.Contains(logging, []byte(strconv.Quote(message))) {
+			t.Fatalf("this tree's pmdoc/engine_display.go logs its display fallbacks in other words than %q, which the harness reads them by", message)
+		}
 	}
 	// An engine that reads nothing reads every text alike in both trees, and the census would
 	// count no change, so the engine must read a list as a list before any text is read.
@@ -186,6 +206,21 @@ func dump(input dumpInput, origins text.Origins, keys knownKeys, display *displa
 	release := pmdoc.HoldSharedReads()
 	defer release()
 	md := input.MD
+	first, lone := firstRead(md)
+	// answered makes read of first, the text as pmdoc's first read takes it, where md holds a
+	// lone carriage return, and reports whether the engine answered it: pmdoc answers a first
+	// read the engine did not answer with a second reading and no error (firstRead).
+	answered := func(reader string, read func(string) error) bool {
+		return !lone || record.verdict(reader, read(first))
+	}
+	parse := func(text string) error {
+		_, err := pmdoc.Parse(text)
+		return err
+	}
+	questionBlocks := func(text string) error {
+		_, err := pmdoc.QuestionBlocks(text)
+		return err
+	}
 	// Each kind is read in the mode its readers are shown it in: a body in the body mode, every
 	// other text in the latest mode (texttrees.ModeOfKind), and a version as the version route
 	// reads it (api/artifacts.go).
@@ -193,13 +228,7 @@ func dump(input dumpInput, origins text.Origins, keys knownKeys, display *displa
 	if input.Kind == "document-version" {
 		mode = pmdoc.DisplayVersion
 	}
-	tree, failure, panicked := display.read(md, mode)
-	switch {
-	case panicked != "":
-		record.Panic = panicked
-	case failure != "":
-		record.unread("display", failure)
-	default:
+	if tree := record.readDisplay("display", md, mode, display); tree != nil {
 		record.Display = treeJSON(tree)
 		names := &resolver{keys: keys}
 		shown, err := shownRefs(tree, origins, names)
@@ -208,64 +237,172 @@ func dump(input dumpInput, origins text.Origins, keys knownKeys, display *displa
 		}
 		record.Unresolved = names.asked
 	}
-	if parsed, err := pmdoc.Parse(md); record.verdict("parse", err) {
-		record.Parse = result(parsed, err)
+	if input.Kind == "document-version" && input.Latest {
+		if tree := record.readDisplay("display latest", md, pmdoc.DisplayLatest, display); tree != nil {
+			record.DisplayLatest = treeJSON(tree)
+		}
+	}
+	if answered("parse", parse) {
+		if parsed, err := pmdoc.Parse(md); record.verdict("parse", err) {
+			record.Parse = result(parsed, err)
+		}
 	}
 	if input.Kind == "document-version" {
-		if written, err := pmdoc.ParseForWrite(md, nil); record.verdict("write", err) {
-			record.Write = result(written, err)
+		write := func(text string) error {
+			_, err := pmdoc.ParseForWrite(text, nil)
+			return err
 		}
-		if blocks, err := pmdoc.QuestionBlocks(md); record.verdict("question blocks", err) {
-			record.Asks = &questionsOutcome{}
-			if err != nil {
-				record.Asks.Refused = err.Error()
-			}
-			for _, block := range blocks {
-				record.Asks.Blocks = append(record.Asks.Blocks, question{ID: block.ID, CopiedFrom: block.CopiedFrom})
+		if answered("write", write) {
+			if written, err := pmdoc.ParseForWrite(md, nil); record.verdict("write", err) {
+				record.Write = result(written, err)
 			}
 		}
-	}
-	var parseErr error
-	if itemKinds[input.Kind] {
-		// Split takes a parse the engine did not answer for a refusal and cuts the body at its
-		// syntax tree instead, so its answer does not say whether the engine answered. Its parse
-		// is made here first, and Split's own takes this one's answer.
-		_, _, parseErr = pmdoc.ParseWithSourceStarts(md)
-		answered := record.verdict("split", parseErr)
-		if blocks, err := itemblocks.Split(md); record.verdict("split", err) && answered {
-			record.Split = &splitOutcome{}
-			if err != nil {
-				record.Split.Refused = err.Error()
-			}
-			for _, block := range blocks {
-				record.Split.Blocks = append(record.Split.Blocks, splitBlock{Type: block.Type, From: block.From, To: block.To, Hash: block.Hash})
+		if answered("question blocks", questionBlocks) {
+			if blocks, err := pmdoc.QuestionBlocks(md); record.verdict("question blocks", err) {
+				record.Asks = &questionsOutcome{}
+				if err != nil {
+					record.Asks.Refused = err.Error()
+				}
+				for _, block := range blocks {
+					record.Asks.Blocks = append(record.Asks.Blocks, question{ID: block.ID, CopiedFrom: block.CopiedFrom})
+				}
 			}
 		}
 	}
-	if input.Kind == "comment" || input.Kind == "message" {
-		// Check makes Split's parse, reads a refused body's decision card (FindDecisionCard, the
-		// read QuestionBlocks makes) and reads the body again where the browser's reader reads it
-		// otherwise, and takes any of those reads the engine did not answer as a body holding no
-		// card; so each is made here too, and a failure of any is Check's.
-		_, cardErr := pmdoc.QuestionBlocks(md)
-		reads := []error{parseErr, cardErr}
-		if again, differs := readerCopy(md); differs {
-			_, againErr := pmdoc.Parse(again)
-			_, againCardErr := pmdoc.QuestionBlocks(again)
-			reads = append(reads, againErr, againCardErr)
+	if !itemKinds[input.Kind] {
+		return record
+	}
+	// Split takes a parse the engine did not answer for a refusal and cuts the body at its
+	// syntax tree instead, so its answer does not say whether the engine answered. Its parse is
+	// made here first, as pmdoc's first read of the body takes it, and Split's own takes this
+	// one's answer.
+	_, _, firstErr := pmdoc.ParseWithSourceStarts(first)
+	parsed, _, _ := pmdoc.ParseWithSourceStarts(md)
+	split := record.verdict("split", firstErr)
+	cut, err := itemblocks.Split(md)
+	if record.verdict("split", err) && split {
+		record.Split = &splitOutcome{}
+		if err != nil {
+			record.Split.Refused = err.Error()
 		}
-		answered := true
-		for _, err := range reads {
-			answered = record.verdict("check", err) && answered
+		for _, block := range cut {
+			record.Split.Blocks = append(record.Split.Blocks, splitBlock{Type: block.Type, From: block.From, To: block.To, Hash: block.Hash})
 		}
-		if err := itemblocks.Check("body", md); record.verdict("check", err) && answered {
-			record.Check = "ok"
-			if err != nil {
-				record.Check = reflect.TypeOf(err).String() + ": " + err.Error()
-			}
-		}
+	}
+	if input.Kind != "comment" && input.Kind != "message" {
+		return record
+	}
+	// Check takes a decision-card read the engine did not answer for a body that holds no card,
+	// and that read is no strict read, so no answer of it is shared. Each read Check makes of this
+	// body beyond Split's parse is made here as well (checkReads), which tells a read the engine
+	// cannot answer for this text; and Check is called twice, since a limit of CPU time or heap
+	// can stop one call and not the next, and two calls that answer otherwise show it did.
+	answer := itemblocks.Check("body", md)
+	again := itemblocks.Check("body", md)
+	check := record.verdict("check", firstErr)
+	for _, read := range checkReads(md, parsed, len(cut), answer, lone, first) {
+		check = record.verdict("check", read) && check
+	}
+	if checkAnswer(answer) != checkAnswer(again) {
+		record.unread("check", "two calls of Check answered otherwise")
+		check = false
+	}
+	if record.verdict("check", answer) && check {
+		record.Check = checkAnswer(answer)
 	}
 	return record
+}
+
+func checkAnswer(err error) string {
+	if err == nil {
+		return "ok"
+	}
+	return reflect.TypeOf(err).String() + ": " + err.Error()
+}
+
+// checkReads is each read itemblocks.Check makes of body after Split's parse, in its order
+// (bounds.go, Check and decisionCard), given that parse's tree (doc, nil where it was refused),
+// the count of Split's blocks and Check's answer: the decision-card read of a body its parse
+// refused, and, where no card is found and the browser's reader reads the body otherwise
+// (readerCopy), the parse of that reading and, where it is refused, its decision-card read. A
+// decision-card read is FindDecisionCard's, which answers no error; QuestionBlocks makes the same
+// read and answers it. Where body holds a lone carriage return, its card read is made of first,
+// as pmdoc's first read of it takes it (firstRead). Each read answers its error.
+func checkReads(body string, doc *pmdoc.Node, blocks int, answer error, lone bool, first string) []error {
+	if _, counted := errors.AsType[*itemblocks.CountExceeded](answer); counted {
+		return nil
+	}
+	if _, capped := errors.AsType[*itemblocks.CapExceeded](answer); capped {
+		return nil
+	}
+	if doc == nil && blocks == 0 {
+		return nil
+	}
+	var reads []error
+	card := false
+	if doc == nil {
+		read := body
+		if lone {
+			read = first
+		}
+		_, err := pmdoc.QuestionBlocks(read)
+		reads = append(reads, err)
+		_, card = pmdoc.FindDecisionCard(body)
+	} else {
+		for _, child := range doc.Children {
+			card = card || pmdoc.HoldsAskBlock(child)
+		}
+	}
+	again, differs := readerCopy(body)
+	if card || !differs {
+		return reads
+	}
+	_, err := pmdoc.Parse(again)
+	reads = append(reads, err)
+	if err != nil {
+		_, err := pmdoc.QuestionBlocks(again)
+		reads = append(reads, err)
+	}
+	return reads
+}
+
+// firstRead is markdown as pmdoc's first read of it takes it (engine_read.go, readMarkdown and
+// loneCRsToLineFeeds): each lone carriage return, one no line feed follows, written as a line
+// feed; and whether markdown held one. Where that first read fails, pmdoc reads the text again
+// with each lone carriage return as text and answers that reading with no error, so a reader's
+// own answer does not say whether the engine answered its first read.
+func firstRead(markdown string) (string, bool) {
+	var written []byte
+	for index := range len(markdown) {
+		if markdown[index] == '\r' && (index+1 == len(markdown) || markdown[index+1] != '\n') {
+			if written == nil {
+				written = []byte(markdown)
+			}
+			written[index] = '\n'
+		}
+	}
+	if written == nil {
+		return markdown, false
+	}
+	return string(written), true
+}
+
+// readDisplay is ReadForDisplay of markdown in mode where the engine answered the read, and nil
+// where it did not, which names reader in Unread, or where the read recovered a panic, which is
+// the record's Panic.
+func (r *dumpOutput) readDisplay(reader, markdown string, mode pmdoc.DisplayMode, display *displayLog) *pmdoc.Node {
+	tree, failure, panicked := display.read(markdown, mode)
+	switch {
+	case panicked != "":
+		if r.Panic == "" {
+			r.Panic = panicked
+		}
+		return nil
+	case failure != "":
+		r.unread(reader, failure)
+		return nil
+	}
+	return tree
 }
 
 // verdict reports whether err, a reader's answer for the text, is a reading of it: no error, or a
@@ -296,9 +433,10 @@ func (r *dumpOutput) unread(reader, why string) {
 
 // engineFailure is why err is no reading of the text, or "" where err is nil or a verdict on the
 // text. pmdoc.EngineFailed names the failures mdengine exports: a build without the engine, a
-// closed engine, a call past its CPU time or heap limit, a throw of its script. mdengine answers
-// its other failures, a throw out of the bundle or an answer that is no JSON among them, in its own
-// words, which begin "mdengine: ", where its one verdict, a *mdengine.Refusal, is in the reader's.
+// closed engine, a call past its CPU time or heap limit, a throw of its script. The engine's other
+// failures, a throw out of the bundle or an answer that is no JSON among them, and its readers'
+// words for an answer they cannot read, are told by their wording (engineWords), where its one
+// verdict, a *mdengine.Refusal, is in the reader's words.
 func engineFailure(err error) string {
 	if err == nil {
 		return ""
@@ -312,9 +450,28 @@ func engineFailure(err error) string {
 	return ""
 }
 
+// engineWords begins each error that says the engine did not answer, or answered what its reader
+// cannot read: mdengine's own failures, and pmdoc's, text's and mentions' words for a malformed
+// answer (pmdoc/engine.go, pmdoc/engine_read.go, pmdoc/syntax_facts.go, text/syntax.go,
+// text/mentions/written_head.go).
+var engineWords = []string{
+	"mdengine: ",
+	"pmdoc: encode the engine's block schema",
+	"pmdoc: install the block schema in the Markdown engine",
+	"pmdoc: decode the Markdown engine's tree",
+	"pmdoc: the Markdown engine answered no syntax tree",
+	"text: start the Markdown engine",
+	"text: build the Markdown engine",
+	"text: the Markdown engine answered no syntax tree",
+	"text: the Markdown engine placed no backticks",
+	"mentions: decode the Markdown engine's tree",
+}
+
 func inEngineWords(err error) bool {
-	if strings.HasPrefix(err.Error(), "mdengine: ") {
-		return true
+	for _, words := range engineWords {
+		if strings.HasPrefix(err.Error(), words) {
+			return true
+		}
 	}
 	switch wrapped := err.(type) {
 	case interface{ Unwrap() error }:
@@ -338,6 +495,13 @@ func readerCopy(body string) (string, bool) {
 	}
 	return pmdoc.LineFeeds(body), true
 }
+
+// The words pmdoc's display read logs a fallback in that is no verdict on the text
+// (engine_display.go, readForDisplay); TestReadingCensusDump checks the tree's source holds them.
+const (
+	displayFellBack = "pmdoc: the display read fell back to the literal text"
+	displayPanicked = "pmdoc: the display read panicked"
+)
 
 // displayLog takes what pmdoc logs of a display read. ReadForDisplay answers the text's literal
 // characters for every read it cannot draw, and says only in its log which of those is no verdict
@@ -368,9 +532,9 @@ func (l *displayLog) Handle(ctx context.Context, record slog.Record) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	switch record.Message {
-	case "pmdoc: the display read panicked":
+	case displayPanicked:
 		l.panic = fmt.Sprint(panicked)
-	case "pmdoc: the display read fell back to the literal text":
+	case displayFellBack:
 		if errors.Is(failure, pmdoc.ErrPanic) {
 			l.panic = failure.Error()
 		} else {

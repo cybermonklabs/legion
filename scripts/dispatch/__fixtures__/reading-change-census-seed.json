@@ -259,6 +259,7 @@
   },
   "expected_readers": {
     "go display": 16,
+    "go display latest": 3,
     "go parse": 16,
     "go write": 4,
     "engine": 16,

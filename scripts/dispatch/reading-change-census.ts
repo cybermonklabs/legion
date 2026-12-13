@@ -6,9 +6,10 @@
 // themselves, run through harnesses that judge nothing:
 //
 //   - Go's, `TestReadingCensusDump` (packages/envoy/internal/dispatch/readingcensus), which
-//     writes pmdoc's display read, Parse, ParseForWrite and QuestionBlocks, itemblocks' Split and
-//     Check, the references and mentions each display tree shows and whether it shows them in
-//     code, and each live document's tree as a room load folds its stored updates;
+//     writes pmdoc's display read (and a document's newest version's again in the latest mode, as
+//     its head is shown), Parse, ParseForWrite and QuestionBlocks, itemblocks' Split and Check,
+//     the references and mentions each display tree shows and whether it shows them in code, and
+//     each live document's tree as a room load folds its stored updates;
 //   - the browser editor's engine, editing and read-only, through pmdoc's `createMarkdownReader`
 //     (`reading-change-census-engine.ts`);
 //   - AskGate's reader of question blocks, `questionBlocks` (envoy-client's src/markdown.ts), read
@@ -19,9 +20,13 @@
 // Go's readers run the editor's engine bundle in V8 (packages/envoy/internal/dispatch/mdengine),
 // so each tree is the whole repository with its packages installed and its engine bundle built,
 // and every Go run is a cgo build (goEnvironment). The harnesses in this checkout, this file
-// among them, are copied into both trees, so both run the same harnesses. A text a Go reader's
-// engine did not answer in either tree (a limit, a throw, a panic) has no reading to compare: it
-// is in no class and no reader's count, and the report lists it as unknown exposure.
+// among them, are copied into both trees, so both run the same harnesses. `--base` must therefore
+// be the one-engine switch or later, whose trees hold what the harnesses call
+// (pmdoc.HoldSharedReads, EngineFailed, ErrPanic, ParseWithSourceStarts and LineFeeds,
+// texttrees.ModeOfKind, and questionBlocks' attributes). A text a reader did not read in either
+// tree (the engine stopped at a limit, threw or is not in the build, the reader panicked, or Bun's
+// runtime ran out of stack or heap) has no reading to compare: none of its readers' readings is
+// counted, and the report lists it as unknown exposure.
 //
 // ## Reading the database
 //
@@ -34,24 +39,34 @@
 // counts: a statement cancelled at its timeout prints no row, and fails the census rather than
 // counting part of it. Yjs updates that a room holds in memory and has not stored, and edits that
 // a tab holds and has not sent, are in no snapshot, and the report names both as unknown exposure.
-// The production read is:
+// The production read writes its rows under $TMPDIR, readable by their owner alone:
 //
-//   PGOPTIONS='-c default_transaction_read_only=on' psql "$DSN" -X -At -v ON_ERROR_STOP=1 -f census.sql > rows.txt
+//   umask 077 && rows=$(mktemp "$TMPDIR/census-rows.XXXXXX") && \
+//     PGOPTIONS='-c default_transaction_read_only=on' psql "$DSN" -X -At -v ON_ERROR_STOP=1 \
+//     -f census.sql > "$rows"
 //
 // ## Running it
 //
 //   bun scripts/dispatch/reading-change-census.ts --print-sql > census.sql
-//   bun scripts/dispatch/reading-change-census.ts --rows rows.txt --base <rev> \
+//   bun scripts/dispatch/reading-change-census.ts --rows "$rows" --remove-rows --base <rev> \
 //     --corrected <rev> [--corrected-patch <file>] [--work <dir>] [--json]
 //   bun scripts/dispatch/reading-change-census.ts --seeded <seed.json> --server <postgres-url> \
 //     --base <rev> --corrected <rev> [--corrected-patch <file>] [--work <dir>] [--json]
 //
-// `--corrected` or `--corrected-patch` is required: without either, both trees are the base. The
-// work directory stands under $TMPDIR, and every file of it that holds stored text is removed when
-// the run ends, whether it passed or failed; the report holds counts and kinds only.
+// `--corrected` or `--corrected-patch` is required, and without a patch `--corrected` must name
+// another commit than `--base`: else both trees are the base. `--remove-rows` removes the `--rows`
+// file as the run ends. The work directory stands under $TMPDIR. Every file that holds stored
+// text (the rows, and the work directory's texts.jsonl, issues.txt and shards/, and the seeded
+// run's rows.txt) is its owner's alone (mode 0600, its directories 0700, every child under umask
+// 077) and is removed as the run ends, whether it passed, failed or was stopped by SIGINT or
+// SIGTERM; the report holds counts and kinds only. A kill no process can handle, SIGKILL or the
+// kernel's out-of-memory killer, leaves them: remove them with
+// `rm -rf "$work/texts.jsonl" "$work/issues.txt" "$work/shards" "$work/rows.txt" "$rows"`, $work
+// being the work directory (`$TMPDIR/reading-change-census` unless `--work` names another).
 import { createHash } from "node:crypto";
 import {
   appendFileSync,
+  chmodSync,
   closeSync,
   cpSync,
   mkdirSync,
@@ -86,6 +101,12 @@ const SHARD_BYTES = 32 << 20;
 const TEXTS = "texts.jsonl";
 const ISSUES = "issues.txt";
 const SHARDS = "shards";
+/** Every path of stored text this process has on disk: a run removes each as it ends, and the
+ *  handler of SIGINT and SIGTERM removes them all before the process exits (main). */
+const storedText = new Set<string>();
+/** The process id of every child running, each the leader of a process group of its own (run),
+ *  so that a signal's handler can stop all a child started. */
+const children = new Set<number>();
 
 export const SOURCES = [
   "document-version",
@@ -206,27 +227,74 @@ export function* jsonLines<T>(path: string): Generator<T> {
   }
 }
 
+/**
+ * Runs command in cwd with its output in log, in a process group of its own, so that a signal's
+ * handler stops all it started (main). A failure is thrown with its log's class (failureClass),
+ * and names its log where kept is set: a shard's log is removed with its shard.
+ */
 async function run(
   command: readonly string[],
   cwd: string,
   log: string,
-  environment: Readonly<Record<string, string>> = {}
+  environment: Readonly<Record<string, string>> = {},
+  kept = true
 ): Promise<void> {
-  const handle = openSync(log, "w");
+  const handle = openSync(log, "w", 0o600);
   try {
     const child = Bun.spawn([...command], {
       cwd,
       stdout: handle,
       stderr: handle,
       env: { ...process.env, ...environment },
+      detached: true,
     });
+    children.add(child.pid);
     const code = await child.exited;
+    children.delete(child.pid);
     if (code !== 0) {
-      throw new Error(`${command.join(" ")} exited ${code}; see ${log}`);
+      throw new Error(
+        `${command.join(" ")} exited ${code}: ${failureClass(readFileSync(log, "utf8"))}${kept ? `; see ${log}` : ""}`
+      );
     }
   } finally {
     closeSync(handle);
   }
+}
+
+/** The classes failureClass names a log by, the first that matches; none quotes the log. */
+const FAILURES: readonly [RegExp, string][] = [
+  [
+    /logs its display fallbacks in other words/,
+    "the tree's pmdoc logs a display fallback in other words than the harness reads",
+  ],
+  [/the engine does not read Markdown in this build/, "the engine reads no Markdown in this build"],
+  [/^panic: /m, "a panic"],
+  [/^# \S|\[build failed\]/m, "a build failure"],
+  [/^--- FAIL: /m, "a failed test"],
+  [/\bRangeError: Maximum call stack size exceeded/, "Bun's runtime ran out of call stack"],
+  [/\bRangeError: Out of memory/, "Bun's runtime ran out of memory"],
+  [/^(?:error: |\w*Error: )/m, "a thrown error"],
+  [/\bsignal: killed\b|^Killed\b/m, "a kill"],
+];
+
+/**
+ * The class of a failed step's log, in this script's own words: a log can quote stored text, and
+ * a failure's message is printed where no stored text may be.
+ */
+export function failureClass(log: string): string {
+  return FAILURES.find(([pattern]) => pattern.test(log))?.[1] ?? "no class this script knows";
+}
+
+/** Makes path an empty file its owner alone can read, in place of any file there. */
+function privateFile(path: string): void {
+  rmSync(path, { force: true });
+  writeFileSync(path, "", { mode: 0o600 });
+}
+
+/** Makes directory, and each directory above it that it makes, its owner's alone. */
+function privateDirectory(directory: string): void {
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  chmodSync(directory, 0o700);
 }
 
 /**
@@ -442,10 +510,10 @@ export interface Corpus {
  * cut or cancelled read fails the census.
  */
 export function readRows(rowsPath: string, work: string): Corpus {
-  mkdirSync(work, { recursive: true });
+  privateDirectory(work);
   const texts = join(work, TEXTS);
   const issues = join(work, ISSUES);
-  writeFileSync(texts, "");
+  privateFile(texts);
   const keys: string[] = [];
   const replied: RepliedBlock[] = [];
   const seen: Record<string, number> = {};
@@ -496,7 +564,8 @@ export function readRows(rowsPath: string, work: string): Corpus {
         .join(", ")}`
     );
   }
-  writeFileSync(issues, `${keys.join("\n")}\n`);
+  privateFile(issues);
+  appendFileSync(issues, `${keys.join("\n")}\n`);
   return { snapshot, texts, issues, replied };
 }
 
@@ -509,11 +578,12 @@ interface TreeSpec {
 }
 
 /**
- * The two trees a run compares: the base, and the base changed by a revision or a patch, since a
- * census of the base against itself counts no change and calls itself complete. Refuses a work
- * directory outside $TMPDIR, which holds stored text while the run lasts.
+ * The two trees a run compares: the base, and the base changed by a patch or by another commit,
+ * since a census of the base against itself counts no change and calls itself complete; revisions
+ * are compared by the commit each names in repository. Refuses a work directory outside $TMPDIR,
+ * which holds stored text while the run lasts.
  */
-function treeSpecs(options: RunOptions): [TreeSpec, TreeSpec] {
+export function treeSpecs(options: RunOptions, repository = REPO): [TreeSpec, TreeSpec] {
   if (options.base === undefined) throw new Error("--base is required");
   if (options.corrected === undefined && options.correctedPatch === undefined) {
     throw new Error(
@@ -527,10 +597,27 @@ function treeSpecs(options: RunOptions): [TreeSpec, TreeSpec] {
       `--work ${options.work} is not under $TMPDIR (${temporary}), and the work directory holds stored text`
     );
   }
+  if (
+    options.correctedPatch === undefined &&
+    options.corrected !== undefined &&
+    commitOf(options.corrected, repository) === commitOf(options.base, repository)
+  ) {
+    throw new Error(
+      `--corrected ${options.corrected} names the commit --base ${options.base} names, and no --corrected-patch changes it: both trees would be the base`
+    );
+  }
   return [
     { name: "base", rev: options.base },
     { name: "corrected", rev: options.corrected ?? options.base, patch: options.correctedPatch },
   ];
+}
+
+function commitOf(rev: string, repository: string): string {
+  const parsed = Bun.spawnSync(["git", "rev-parse", "--verify", "--quiet", `${rev}^{commit}`], {
+    cwd: repository,
+  });
+  if (parsed.exitCode !== 0) throw new Error(`${rev} names no commit of ${repository}`);
+  return parsed.stdout.toString().trim();
 }
 
 /**
@@ -573,10 +660,12 @@ export interface SplitBlock {
 /**
  * What one tree's readers made of one text. A Go reader that answers a refusal records it as
  * `refused`, and a refused mention read as an entry of `shown`, so a refusal is compared too; a
- * Go reader the engine did not answer is named in `unread` instead, with no reading.
+ * reader that did not read the text is named in `unread` instead, with no reading.
  */
 export interface Reading {
   readonly display?: PmNode | null;
+  /** A document's newest version read as its head, in the latest mode. */
+  readonly display_latest?: PmNode | null;
   readonly parse?: { tree?: PmNode; refused?: string };
   readonly write?: { tree?: PmNode; refused?: string };
   readonly asks?: { blocks?: readonly { id: string; copied_from?: string }[]; refused?: string };
@@ -605,19 +694,21 @@ interface Shard {
 function writeShards(textsPath: string, work: string): Shard[] {
   const shards: Shard[] = [];
   let bytes = 0;
+  privateDirectory(join(work, SHARDS));
   for (const text of jsonLines<StoredText>(textsPath)) {
     const line = `${JSON.stringify({
       id: text.id,
       kind: dumpKind(text.source),
       md: text.md,
+      latest: text.latest === true,
       updates: text.updates,
     })}\n`;
     if (shards.length === 0 || bytes >= SHARD_BYTES) {
       const dir = join(work, SHARDS, String(shards.length).padStart(4, "0"));
       rmSync(dir, { recursive: true, force: true });
-      mkdirSync(dir, { recursive: true });
-      writeFileSync(join(dir, "go-in.jsonl"), "");
-      writeFileSync(join(dir, "md-in.jsonl"), "");
+      privateDirectory(dir);
+      privateFile(join(dir, "go-in.jsonl"));
+      privateFile(join(dir, "md-in.jsonl"));
       shards.push({ dir, texts: [] });
       bytes = 0;
     }
@@ -641,6 +732,10 @@ async function readShard(
   go: Readonly<Record<string, string>>
 ): Promise<Map<string, Reading>> {
   const goOut = join(shard.dir, `${name}-go.jsonl`);
+  const editing = join(shard.dir, `${name}-engine.jsonl`);
+  const readOnly = join(shard.dir, `${name}-engine-readonly.jsonl`);
+  const asks = join(shard.dir, `${name}-asks.jsonl`);
+  for (const output of [goOut, editing, readOnly, asks]) privateFile(output);
   await run(
     [
       "go",
@@ -659,44 +754,39 @@ async function readShard(
       READING_CENSUS_IN: join(shard.dir, "go-in.jsonl"),
       READING_CENSUS_OUT: goOut,
       READING_CENSUS_ISSUES: issues,
-    }
+    },
+    false
   );
   const readings = new Map<string, Reading>();
   for (const line of jsonLines<Reading & { id: string }>(goOut)) {
     const { id, ...reading } = line;
     readings.set(id, reading);
   }
-  const editing = join(shard.dir, `${name}-engine.jsonl`);
-  const readOnly = join(shard.dir, `${name}-engine-readonly.jsonl`);
-  const asks = join(shard.dir, `${name}-asks.jsonl`);
   const input = join(shard.dir, "md-in.jsonl");
-  await run(["bun", ENGINE_READER, input, editing], tree, join(shard.dir, `${name}-engine.log`));
+  await run(
+    ["bun", ENGINE_READER, input, editing],
+    tree,
+    join(shard.dir, `${name}-engine.log`),
+    {},
+    false
+  );
   await run(
     ["bun", ENGINE_READER, "--read-only", input, readOnly],
     tree,
-    join(shard.dir, `${name}-engine-readonly.log`)
+    join(shard.dir, `${name}-engine-readonly.log`),
+    {},
+    false
   );
-  await run(["bun", ASK_READER, input, asks], tree, join(shard.dir, `${name}-asks.log`));
-  type EngineLine = {
-    id: string;
-    md?: { pm?: PmNode; err?: string } | null;
-    md_readonly?: { pm?: PmNode; err?: string } | null;
-  };
-  const engineReading = (value: EngineLine["md"]): PmNode | { error: string } | undefined =>
-    value === null || value === undefined
-      ? undefined
-      : value.err !== undefined
-        ? { error: value.err }
-        : value.pm;
+  await run(["bun", ASK_READER, input, asks], tree, join(shard.dir, `${name}-asks.log`), {}, false);
+  type EngineLine = { id: string; md?: EngineAnswer; md_readonly?: EngineAnswer };
   for (const line of jsonLines<EngineLine>(editing)) {
     const reading = readings.get(line.id);
-    if (reading !== undefined)
-      readings.set(line.id, { ...reading, engine: engineReading(line.md) });
+    if (reading !== undefined) readings.set(line.id, withEngineReading(reading, "engine", line.md));
   }
   for (const line of jsonLines<EngineLine>(readOnly)) {
     const reading = readings.get(line.id);
     if (reading !== undefined) {
-      readings.set(line.id, { ...reading, engineReadOnly: engineReading(line.md_readonly) });
+      readings.set(line.id, withEngineReading(reading, "engine read-only", line.md_readonly));
     }
   }
   for (const line of jsonLines<{ id: string; blocks: Reading["gateBlocks"] }>(asks)) {
@@ -704,6 +794,32 @@ async function readShard(
     if (reading !== undefined) readings.set(line.id, { ...reading, gateBlocks: line.blocks });
   }
   return readings;
+}
+
+/** One engine's answer for one text, as reading-change-census-engine.ts writes it: its tree or
+ *  its throw, or null where the text has no Markdown. */
+type EngineAnswer = { pm?: PmNode; err?: string } | null;
+
+/** A throw out of Bun's runtime rather than the engine: a deep enough text exhausts
+ *  JavaScriptCore's call stack, and a large enough one its heap, neither of which is the browser
+ *  engine's reading of the text. */
+const RUNTIME_LIMIT = /^RangeError: (?:Maximum call stack size exceeded|Out of memory)/;
+
+/** reading with one engine's answer for its text: the tree, or the engine's own throw as
+ *  `{error}`, or, for a throw out of the runtime (RUNTIME_LIMIT), the reader named in `unread`. */
+export function withEngineReading(
+  reading: Reading,
+  reader: "engine" | "engine read-only",
+  answer: EngineAnswer | undefined
+): Reading {
+  if (answer === null || answer === undefined) return reading;
+  if (answer.err !== undefined && RUNTIME_LIMIT.test(answer.err)) {
+    return { ...reading, unread: { ...reading.unread, [reader]: answer.err } };
+  }
+  const value = answer.err !== undefined ? { error: answer.err } : answer.pm;
+  return reader === "engine"
+    ? { ...reading, engine: value }
+    : { ...reading, engineReadOnly: value };
 }
 
 // --- the classes ---------------------------------------------------------------------------
@@ -813,6 +929,7 @@ function treeOf(value: PmNode | { error: string } | undefined | null): PmNode | 
 function treePairs(base: Reading, corrected: Reading): [PmNode | null, PmNode | null][] {
   return [
     [base.display ?? null, corrected.display ?? null],
+    [base.display_latest ?? null, corrected.display_latest ?? null],
     [base.parse?.tree ?? null, corrected.parse?.tree ?? null],
     [base.write?.tree ?? null, corrected.write?.tree ?? null],
     [treeOf(base.engine), treeOf(corrected.engine)],
@@ -823,6 +940,7 @@ function treePairs(base: Reading, corrected: Reading): [PmNode | null, PmNode | 
 /** The readers whose readings the census compares, in treePairs' order, then AskGate's. */
 export const READERS = [
   "go display",
+  "go display latest",
   "go parse",
   "go write",
   "engine",
@@ -1033,9 +1151,9 @@ export class Tally {
   readonly panics: Partial<Record<Source, number>> = {};
   readonly unreadable: Partial<Record<Source, number>> = {};
   readonly typescriptMissing: Partial<Record<Source, number>> = {};
-  /** Each Go reader the engine did not answer, by source: how many texts it read in neither or
-   *  only one of the trees. */
-  readonly unread: Partial<Record<Source, Record<string, number>>> = {};
+  /** The texts a reader did not read in either tree, by source, each counted once, with every
+   *  reader that did not read one. */
+  readonly unread: Partial<Record<Source, { texts: number; readers: Set<string> }>> = {};
   /** Texts whose display tree holds a `#id` or a short id, which the census does not resolve. */
   readonly unresolved: Partial<Record<Source, number>> = {};
   /** Replies whose block's change is unknown: no block row was read for it, its text was not split
@@ -1043,20 +1161,16 @@ export class Tally {
   readonly replies = { unindexed: 0, unsplit: 0, stale: 0 };
   readonly readers: Partial<Record<ReaderName, number>> = {};
 
-  /** Counts each Go reader the engine did not answer for text in either tree, and reports whether
-   *  there was one: such a text has no reading to compare, so it is in no class and no reader's
-   *  count. */
+  /** Counts text where a reader did not read it in either tree, and reports whether one did not:
+   *  such a text has no reading to compare, so it is in no class and no reader's count. */
   unreadBy(text: StoredText, base: Reading, corrected: Reading): boolean {
-    const readers = new Set([
-      ...Object.keys(base.unread ?? {}),
-      ...Object.keys(corrected.unread ?? {}),
-    ]);
-    for (const reader of readers) {
-      const bySource = this.unread[text.source] ?? {};
-      bySource[reader] = (bySource[reader] ?? 0) + 1;
-      this.unread[text.source] = bySource;
-    }
-    return readers.size > 0;
+    const readers = [...Object.keys(base.unread ?? {}), ...Object.keys(corrected.unread ?? {})];
+    if (readers.length === 0) return false;
+    const held = this.unread[text.source] ?? { texts: 0, readers: new Set<string>() };
+    held.texts += 1;
+    for (const reader of readers) held.readers.add(reader);
+    this.unread[text.source] = held;
+    return true;
   }
 
   add(text: StoredText, key: string, classes: readonly ReadingClass[]): void {
@@ -1084,6 +1198,10 @@ export class Tally {
   }
 }
 
+/** What a document version in no class leaves unknown beside itself. */
+const LIVE_UNKNOWN =
+  "; a live document is classed against its document's versions, so the class of a live document whose document holds such a version is unknown too";
+
 export function censusReport(snapshot: Snapshot, tally: Tally): CensusReport {
   const unknown: Unknown[] = [
     {
@@ -1098,7 +1216,7 @@ export function censusReport(snapshot: Snapshot, tally: Tally): CensusReport {
   for (const [source, count] of Object.entries(tally.panics)) {
     unknown.push({
       what: `${source} texts a reader panicked on`,
-      why: "the reader gave no reading",
+      why: `the reader gave no reading, and every other reader's reading of such a text is left out too, so it is in no class and no reader's count${source === "document-version" ? LIVE_UNKNOWN : ""}`,
       items: count,
     });
   }
@@ -1116,14 +1234,13 @@ export function censusReport(snapshot: Snapshot, tally: Tally): CensusReport {
       items: count,
     });
   }
-  for (const [source, readers] of Object.entries(tally.unread)) {
-    for (const [reader, count] of Object.entries(readers ?? {})) {
-      unknown.push({
-        what: `${source} texts the engine did not answer Go's ${reader} read of`,
-        why: "a read past the engine's CPU time or heap limit, a throw of its script or a build without it is no verdict on the text, so the text is in no class and no reader's count",
-        items: count,
-      });
-    }
+  for (const [source, held] of Object.entries(tally.unread)) {
+    if (held === undefined) continue;
+    unknown.push({
+      what: `${source} texts a reader did not read (${[...held.readers].sort().join(", ")})`,
+      why: `the engine stopped at a CPU time or heap limit, threw or is not in the build, Bun's runtime ran out of stack or heap, or two calls of one reader answered otherwise, which is no verdict on the text; every other reader's reading of such a text is left out too, so it is in no class and no reader's count${source === "document-version" ? LIVE_UNKNOWN : ""}`,
+      items: held.texts,
+    });
   }
   for (const [source, count] of Object.entries(tally.unresolved)) {
     unknown.push({
@@ -1219,6 +1336,8 @@ interface RunOptions {
   readonly correctedPatch?: string;
   readonly work: string;
   readonly json: boolean;
+  /** Remove the rows file as the run ends, as the work directory's stored text is. */
+  readonly removeRows?: boolean;
 }
 
 function parseArguments(argv: readonly string[]): RunOptions {
@@ -1234,6 +1353,7 @@ function parseArguments(argv: readonly string[]): RunOptions {
       "corrected-patch": { type: "string" },
       work: { type: "string" },
       json: { type: "boolean" },
+      "remove-rows": { type: "boolean" },
     },
     strict: true,
   });
@@ -1247,22 +1367,36 @@ function parseArguments(argv: readonly string[]): RunOptions {
     correctedPatch: values["corrected-patch"],
     work: values.work ?? join(tmpdir(), "reading-change-census"),
     json: values.json === true,
+    removeRows: values["remove-rows"] === true,
   };
 }
 
 /**
- * Reads options.rows in both trees and classes every text. Every file of the work directory that
- * holds stored text is removed as the run ends, whether it passed or failed.
+ * Reads options.rows in both trees and classes every text. Every file that holds stored text, the
+ * work directory's and, with --remove-rows, the rows, is removed as the run ends, whether it
+ * passed or failed (storedText).
  */
 export async function census(options: RunOptions): Promise<CensusReport> {
   if (options.rows === undefined) throw new Error("--rows is required");
-  const specs = treeSpecs(options);
+  const held = options.removeRows === true ? [options.rows] : [];
+  for (const path of held) storedText.add(path);
   try {
+    const specs = treeSpecs(options);
+    for (const name of [TEXTS, ISSUES, SHARDS]) {
+      held.push(join(options.work, name));
+      storedText.add(join(options.work, name));
+    }
     return await readAndClass(options.rows, options.work, specs);
   } finally {
-    for (const name of [TEXTS, ISSUES, SHARDS]) {
-      rmSync(join(options.work, name), { recursive: true, force: true });
-    }
+    removeStoredText(held);
+  }
+}
+
+/** Removes each of paths, and forgets it as stored text on disk. */
+function removeStoredText(paths: Iterable<string>): void {
+  for (const path of [...paths]) {
+    rmSync(path, { recursive: true, force: true });
+    storedText.delete(path);
   }
 }
 
@@ -1410,12 +1544,13 @@ async function seededRun(options: RunOptions & { seeded: string }): Promise<numb
   if (options.server === undefined) throw new Error("--seeded needs --server, a PostgreSQL URL");
   treeSpecs(options);
   const go = goEnvironment();
-  mkdirSync(options.work, { recursive: true });
+  privateDirectory(options.work);
   const database = `reading_census_seed_${process.pid}`;
   const target = new URL(options.server);
   target.pathname = `/${database}`;
   const log = (name: string) => join(options.work, `seeded-${name}.log`);
   const rows = join(options.work, "rows.txt");
+  storedText.add(rows);
   await run(["bun", "run", "build:engine"], join(REPO, ENGINE_BUILD), log("engine"));
   await run(
     ["psql", options.server, "-X", "-q", "-c", `create database ${database}`],
@@ -1442,6 +1577,7 @@ async function seededRun(options: RunOptions & { seeded: string }): Promise<numb
     );
     const sql = join(options.work, "census.sql");
     writeFileSync(sql, censusSql());
+    privateFile(rows);
     await run(
       ["psql", target.href, "-X", "-At", "-v", "ON_ERROR_STOP=1", "-f", sql, "-o", rows],
       REPO,
@@ -1458,7 +1594,7 @@ async function seededRun(options: RunOptions & { seeded: string }): Promise<numb
       console.error("seeded run: the report is incomplete, so the run does not pass");
     return mismatches.length === 0 && report.complete ? 0 : 1;
   } finally {
-    rmSync(rows, { force: true });
+    removeStoredText([rows]);
     await run(
       ["psql", options.server, "-X", "-q", "-c", `drop database if exists ${database}`],
       REPO,
@@ -1471,6 +1607,25 @@ async function main(options: RunOptions): Promise<number> {
   if (options.printSql) {
     console.log(censusSql());
     return 0;
+  }
+  // Every file the run and its children write is their owner's alone, the stored text among them.
+  process.umask(0o077);
+  for (const [signal, code] of [
+    ["SIGINT", 130],
+    ["SIGTERM", 143],
+  ] as const) {
+    process.on(signal, () => {
+      // Each child is killed outright, so none writes stored text after it is removed.
+      for (const child of children) {
+        try {
+          process.kill(-child, "SIGKILL");
+        } catch {
+          // A child that has just exited leaves no group to kill.
+        }
+      }
+      removeStoredText(storedText);
+      process.exit(code);
+    });
   }
   if (options.seeded !== undefined) return seededRun({ ...options, seeded: options.seeded });
   const report = await census(options);
