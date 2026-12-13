@@ -1172,9 +1172,10 @@ type writtenVersion struct {
 }
 
 // settleThroughTheSocket types paragraph at the end of the document through a document socket of
-// writer's process, opened with the page parameters writer's own page presents, as a person typing
-// in that build's page does, once the socket's copy holds held. The room's settlement then writes
-// the next version; it answers that version's number and true.
+// writer's process, opened with the page parameters writer's own page presents and authenticated
+// with that page's token, as a person typing in that build's page does, once the socket's copy
+// holds held. The room's settlement then writes the next version; it answers that version's
+// number and true.
 //
 // Where the page admission's rule (admittedScope) admits writer's own page read-only while both
 // builds serve - as it does on both builds once the newer one creates elements of a manifest
@@ -1195,6 +1196,9 @@ func settleThroughTheSocket(t *testing.T, builds *twoBuilds, writer documentSide
 	address := "ws://127.0.0.1:" + strconv.Itoa(writer.process.port) + "/ws/doc/" + artifactID + "?" + writer.page.query.Encode()
 	editor := docstest.Dial(t, address, http.Header{"X-Dispatch-User": {dispatchTestLogin}}, artifactID, crdt.New())
 	defer editor.Close()
+	if _, err := editor.AwaitAuthentication(t, writer.page.token); err != nil {
+		t.Fatalf("authenticate the %s's document socket for %s (%s): %v:\n%s", writer.name, artifactID, writer.page, err, writer.process.Output.String())
+	}
 	holding := func(peer *docstest.Peer) string {
 		if rendered := markdown(peer); !strings.Contains(rendered, held) {
 			return rendered
@@ -1379,9 +1383,9 @@ func TestEachBuildReadsEveryVersionTheOtherWrites(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read the registered server processes: %v", err)
 	}
-	if got, want := forms[""], []string{strconv.Itoa(processes.VersionForms)}; !slices.Equal(got, want) {
-		t.Errorf("the %s's process, registered with no commit, registers version forms %v in server_process_version_forms; want %v: %v",
-			builds.currentName(), got, want, forms)
+	if got, want := forms[builds.executable.stamp], []string{strconv.Itoa(processes.VersionForms)}; !slices.Equal(got, want) {
+		t.Errorf("the %s's process, registered with commit %q, registers version forms %v in server_process_version_forms; want %v: %v",
+			builds.currentName(), builds.executable.stamp, got, want, forms)
 	}
 	if got, want := forms[builds.build.commit], []string{previousForms}; !slices.Equal(got, want) {
 		t.Errorf("the %s's process, registered with commit %s, registers version forms %v in server_process_version_forms; want %v: %v",
@@ -1442,7 +1446,7 @@ func TestEachBuildReadsEveryVersionTheOtherWrites(t *testing.T) {
 		otherWritten *servedDocument
 	}{
 		{builds.previousCLI(), currentSide, own[currentSide]},
-		{currentCLI(t), previousSide, own[previousSide]},
+		{builds.currentCLI(t), previousSide, own[previousSide]},
 	} {
 		home := t.TempDir()
 		read := func(document *servedDocument, number int) string {
