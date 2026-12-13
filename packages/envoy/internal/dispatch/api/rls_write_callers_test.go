@@ -494,23 +494,89 @@ func callerOnlyWrites() map[string]sessionActorWrite {
 	v1(http.MethodPost, "/me/inbox/read", personScope(onSetup(func(*testing.T, *actorSweep, string) actorRequest {
 		return actorRequest{body: map[string]any{"read_through": now()}}
 	})))
+	threadMarks := func(t *testing.T, sweep *actorSweep) string {
+		t.Helper()
+		var marks string
+		if err := sweep.database.Pool.QueryRow(t.Context(), `
+			select coalesce(jsonb_agg(to_jsonb(u) order by u.login, u.thread_id), '[]'::jsonb)::text
+			from user_threads u
+		`).Scan(&marks); err != nil {
+			t.Fatalf("read the threads' marks: %v", err)
+		}
+		return marks
+	}
 	typedInbox := func(mark string) sessionActorWrite {
-		write := onSetup(func(t *testing.T, sweep *actorSweep, who string) actorRequest {
+		setupForCaller := func(t *testing.T, sweep *actorSweep, who string, caller tourCaller, seesProject bool) actorRequest {
+			t.Helper()
 			issue := sweep.issue(t)
-			thread := sweep.comment(t, issue, who)
-			ownDismissComment(t, sweep.handler, "/api/v1/issues/"+issue.Key+"/comments",
-				map[string]any{"body": "The caller has not read this reply.", "reply_to": thread}, "alice")
-			return actorRequest{body: map[string]any{"type": []string{"comment"}, "issue": issue.Key, mark: now()}}
-		})
-		write.stored = func(t *testing.T, sweep *actorSweep, sent sweepSent) {
-			if sweep.caller.login == "" {
-				return
+			wantRead, wantRoot := http.StatusOK, http.StatusCreated
+			if !seesProject {
+				wantRead, wantRoot = http.StatusNotFound, http.StatusNotFound
 			}
+			read := sweep.send(t, apiRoute{Method: http.MethodGet, Pattern: "/api/v1/issues/{key}"},
+				tourRequest{Path: map[string]string{"key": issue.Key}, As: caller}, "")
+			if read.Code != wantRead {
+				t.Fatalf("read the typed Inbox issue as its caller: %d %s, want %d", read.Code, read.Body.String(), wantRead)
+			}
+			body := map[string]any{"body": "A remark of the session's own."}
+			if caller.Login == "" && caller.Broker == nil {
+				body["actor"] = titledActor(who)
+			}
+			created := sweep.send(t, apiRoute{Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/comments"},
+				tourRequest{Path: map[string]string{"key": issue.Key}, Body: body, As: caller}, "")
+			if created.Code != wantRoot {
+				t.Fatalf("start the typed Inbox thread as its caller: %d %s, want %d", created.Code, created.Body.String(), wantRoot)
+			}
+			if seesProject {
+				root := decodeBody[model.Comment](t, created)
+				wantKind := "user"
+				if caller.Login == "" {
+					wantKind = "session"
+				}
+				if root.Author.Kind != wantKind || (caller.Login != "" && root.Author.ID != caller.Login) {
+					t.Fatalf("the typed Inbox root's author is %s:%s, want the configured %s caller", root.Author.Kind, root.Author.ID, wantKind)
+				}
+				// A session remains another author even when its owner is the person reading.
+				replied := sweep.as(t, sweep.seenSession(t), http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
+					map[string]any{"body": "The caller has not read this reply.", "reply_to": root.ID}, http.StatusCreated)
+				reply := decodeBody[model.Comment](t, replied)
+				if reply.Author.Kind == root.Author.Kind && reply.Author.ID == root.Author.ID {
+					t.Fatal("the typed Inbox reply has the root's own author")
+				}
+			}
+			request := actorRequest{body: map[string]any{"type": []string{"comment"}, "issue": issue.Key, mark: now()},
+				made: map[string]string{"threads": "1"}}
+			// Token-authored roots are sessions' threads, not their acting persons' Inbox rows.
+			// The fixture's reader with no visible project cannot start a thread there at all.
+			if caller.Login == "" || !seesProject {
+				request.made["threads"] = "0"
+				request.made["marks"] = threadMarks(t, sweep)
+			}
+			return request
+		}
+		write := onSetup(func(t *testing.T, sweep *actorSweep, who string) actorRequest {
+			caller := tourPerson(sweep.caller.login)
+			if caller.Login == "" {
+				caller = tourBearer("agent-token")
+			}
+			return setupForCaller(t, sweep, who, caller, true)
+		})
+		write.setupForCaller = setupForCaller
+		write.stored = func(t *testing.T, sweep *actorSweep, sent sweepSent) {
 			var changed int
 			if mark == "read_through" {
 				changed = markedBy(t, sent.response)
 			} else {
 				changed = dismissedBy(t, sent.response)
+			}
+			if sent.request.made["threads"] == "0" {
+				if changed != 0 {
+					t.Errorf("the typed Inbox write changed %d threads, want none for a caller with no unread comment thread", changed)
+				}
+				if marks := threadMarks(t, sweep); marks != sent.request.made["marks"] {
+					t.Errorf("the typed Inbox write changed thread marks without a caller-owned unread thread:\nbefore: %s\nafter: %s", sent.request.made["marks"], marks)
+				}
+				return
 			}
 			if changed != 1 {
 				t.Errorf("the typed Inbox write changed %d threads, want the caller's one unread comment thread", changed)

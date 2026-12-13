@@ -193,6 +193,12 @@ func (base *ruleProjectBaseline) empty(t *testing.T, database *store.Store) {
 
 func (base *ruleProjectBaseline) restore(t *testing.T, database *store.Store) {
 	t.Helper()
+	base.restoreRules(t, database)
+	base.empty(t, database)
+}
+
+func (base *ruleProjectBaseline) restoreRules(t *testing.T, database *store.Store) {
+	t.Helper()
 	head := readRuleProjectCatalog(t, database)
 	for _, policy := range head.policies {
 		if _, existed := base.columns[policy.table]; existed && !base.policies[policy.table+"."+policy.name] {
@@ -231,7 +237,6 @@ func (base *ruleProjectBaseline) restore(t *testing.T, database *store.Store) {
 	}
 	ruleProjectComparisonExec(t, database.Pool, `update rule_project_earlier_mark set writing=false`)
 	ruleProjectComparisonExec(t, database.Pool, `update rule_project_reading set reading=false`)
-	base.empty(t, database)
 	var membershipFill bool
 	if err := database.Pool.QueryRow(t.Context(), `select to_regclass('public.priority_member_projects_fill') is not null`).Scan(&membershipFill); err != nil {
 		t.Fatal(err)
@@ -390,13 +395,18 @@ var ruleProjectHalfFilled = errors.New("the real project fill reached its middle
 
 func ruleProjectPreparePhase(t *testing.T, base *ruleProjectBaseline, database *store.Store, phase string) {
 	t.Helper()
+	// Binary restore shares xmins across tables; every mode must break that sharing alike.
+	base.empty(t, database)
 	switch phase {
 	case "base":
-		base.restore(t, database)
-	case "filled":
+		base.restoreRules(t, database)
+	case "filled", "reading_off":
+		ruleProjectComparisonArrival(t, database)
 		storetest.CopiesActing(t, database)
+		if phase == "reading_off" {
+			ruleProjectComparisonArrival(t, database)
+		}
 	case "half_filled":
-		base.empty(t, database)
 		ruleProjectComparisonArrival(t, database)
 		if err := storetest.AgeRuleProjectMark(t.Context(), database); err != nil {
 			t.Fatal(err)
@@ -426,10 +436,14 @@ func ruleProjectPreparePhase(t *testing.T, base *ruleProjectBaseline, database *
 		if _, err := fill.Run(t.Context(), database); !errors.Is(err, ruleProjectHalfFilled) {
 			t.Fatalf("half fill: %v", err)
 		}
-	case "reading_off":
-		ruleProjectComparisonArrival(t, database)
 	default:
 		t.Fatalf("unknown comparison phase %q", phase)
+	}
+	if phase != "base" {
+		// The shared reset clears chain copies too; their fill is independent of R1's fleet gate.
+		if _, err := database.FillPriorityMemberProjects(t.Context()); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

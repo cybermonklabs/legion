@@ -280,6 +280,9 @@ type sessionActorWrite struct {
 	// setup makes what the write names, on the phase's public project (actorSweep.project), and
 	// answers the request, whose actor is session unless the request names another.
 	setup func(t *testing.T, sweep *actorSweep, session string) actorRequest
+	// setupForCaller prepares caller-owned rows under the tested credential rather than the
+	// privileged setup caller. seesProject is the reader fixture's expected project access.
+	setupForCaller func(t *testing.T, sweep *actorSweep, session string, caller tourCaller, seesProject bool) actorRequest
 	// refused is the status the route answers such a session with every project public where that
 	// is no 2xx, and why its answer is that status; zero and empty for a route that writes. A route
 	// that needs a scope refuses the shared token before it reads anything (gateRouteScopes). A

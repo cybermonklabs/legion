@@ -257,7 +257,11 @@ func ruleProjectCompareWrites(t *testing.T, base *ruleProjectBaseline) {
 								tour.keys.Store(keys)
 								sweep := &actorSweep{routeTour: tour, refused: &refusedStatements{}, project: "COMPARE", owner: rlsGrouped,
 									caller: writeCaller{name: "owner", login: rlsOwner}, stand: who}
-								request = write.setup(t, sweep, who)
+								if write.setupForCaller != nil {
+									request = write.setupForCaller(t, sweep, who, caller, readerName != "limited_member_unlisted")
+								} else {
+									request = write.setup(t, sweep, who)
+								}
 								keys = tour.keys.Load()
 								if request.session != "" {
 									who = request.session
@@ -330,7 +334,10 @@ func ruleProjectCompareWrites(t *testing.T, base *ruleProjectBaseline) {
 									}
 									sending := wireRequest.Clone(t.Context())
 									sending.Body = io.NopCloser(bytes.NewReader(wireBody))
-									before := base.rows(t, database.Pool)
+									var before map[string][]json.RawMessage
+									if phases[index] == "filled" {
+										before = base.rows(t, database.Pool)
+									}
 									response := sweep.serve(sending)
 									awaitQuietDatabase(t, database, false)
 									if response.Code >= 500 {
