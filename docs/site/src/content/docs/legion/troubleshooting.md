@@ -1877,17 +1877,20 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   **`supervise: a timer's relaunch waits again`** (WARN). Only the reviewer whose claim its first
   message's start made (the start row marked `firstMessage`), before its own step, waits for its
   pull request, and only while that row is queued and less than 3 hours 5 minutes old, the longest
-  that message can stay in Envoy's keep. Every other reviewer launch whose issue has no recorded
-  pull request is refused and counted, as before first messages started a role: its step's start,
-  a production check's look, a wake, a retry, and the first message's own launch past that bound.
-  It logs **`supervise: launch failed`** with `no pull request is recorded for <issue>` at each
-  try, and the claim fails once `launch_failure_limit` tries are refused, so the issue's architect
-  is told. A waiting reviewer starts at the recorded head once its pull request is recorded; the
-  first message waits in Envoy's keep meanwhile, and its sender gets a dead letter when the keep
-  ends first. When the issue leaves the workflow, the claim's suspension is held, as any launching
-  claim's is, and the next try suspends the claim instead of launching it; when the issue is its
-  tree's root and the tree's cleanup runs first (at once where the tree lingers for no time), the
-  cleanup retires the claim. Nothing to do.
+  that message can stay in Envoy's keep. If the reviewer's own step comes during that wait, the
+  wait goes on to its bound unless the pull request is recorded first, because the claim's start
+  that carries the step is held behind the first message's start row (next entry). Every other
+  reviewer launch whose issue has no recorded pull request is refused and counted, as before first
+  messages started a role: its step's start, a wake, a retry, and the first message's own launch
+  past that bound. It logs **`supervise: launch failed`** with
+  `no pull request is recorded for <issue>` at each try, and the claim fails once
+  `launch_failure_limit` tries are refused, so the issue's architect is told. A waiting reviewer
+  starts at the recorded head once its pull request is recorded; the first message waits in Envoy's
+  keep meanwhile, and its sender gets a dead letter when the keep ends first. When the issue leaves
+  the workflow, the claim's suspension is held, as any launching claim's is, and the next try
+  suspends the claim instead of launching it; when the issue is its tree's root and the tree's
+  cleanup runs first (at once where the tree lingers for no time), the cleanup retires the claim.
+  Nothing to do.
 - **`first-message start released: its message's keep has ended and no turn started from it, so
   the claim's later starts run`** (INFO) means a role started by its first message (the start row
   marked `firstMessage`) took no turn from that message within 3 hours 5 minutes of the row's
