@@ -73,6 +73,8 @@ const { values } = parseArgs({
     "cut-head-test": { type: "string" },
     "spec-base-test": { type: "string" },
     "spec-head-test": { type: "string" },
+    "docs-base-test": { type: "string" },
+    "docs-head-test": { type: "string" },
     "browser-root": { type: "string" },
     engine: { type: "string", default: "auto" },
     budget: { type: "string", default: "170" },
@@ -81,6 +83,7 @@ const { values } = parseArgs({
     "replacement-candidate": { type: "string" },
   },
 });
+const controlledEnabled = Boolean(process.env.ENGINE_PARITY_CALLER_DATABASE_URL);
 const stage = values.stage === "1" ? 1 : 2;
 const WORKERS = Number(values.workers);
 if (
@@ -93,6 +96,7 @@ if (
   !values["cut-head-test"] ||
   !values["spec-base-test"] ||
   !values["spec-head-test"] ||
+  (controlledEnabled && (!values["docs-base-test"] || !values["docs-head-test"])) ||
   !Number.isInteger(WORKERS) ||
   WORKERS < 1
 ) {
@@ -111,6 +115,10 @@ const scratch = values.scratch;
 const stateDir = join(scratch, "state");
 const work = join(scratch, "work");
 const tool = import.meta.dir;
+if (controlledEnabled) {
+  const guard = Bun.spawnSync(["python3", join(tool, "caller-database.py")], { stdout: "ignore", stderr: "inherit" });
+  if (guard.exitCode !== 0) process.exit(2);
+}
 const env = (name: string, fallback: number) => Number(process.env[name] ?? fallback);
 
 // The limits. The chunk limit and the measured ratios are stated in README.md, "Production", with
@@ -155,6 +163,7 @@ const STEPS = [
   "specBase",
   "specOutline",
   "specHead",
+  ...(controlledEnabled ? ["docsBase", "docsHead"] as const : []),
   "compare",
 ] as const;
 type Step = (typeof STEPS)[number];
@@ -418,6 +427,7 @@ function identity(): Record<string, string> {
     values["cut-head-test"],
     values["spec-base-test"],
     values["spec-head-test"],
+    ...(controlledEnabled ? [values["docs-base-test"], values["docs-head-test"]] : []),
   ]
     .filter((path): path is string => path !== undefined)
     .map((path) => sha256(readFileSync(path)));
@@ -430,6 +440,7 @@ function identity(): Record<string, string> {
   const api = readdirSync(join(tool, "api")).map((name) => join("api", name));
   return {
     stage: String(stage),
+    controlled: controlledEnabled ? "legacy-rebuild-and-approved-upload" : "not run",
     build: sha256([...builds, browserRevision, values.engine].join("\0")),
     policy: hashFiles([
       ...tooled([
@@ -437,6 +448,8 @@ function identity(): Record<string, string> {
         "engine.ts",
         "dump_test.go",
         "ops/docs_dump_test.go",
+        "ops/controlled_docs_test.go",
+        "caller-database.py",
         "fixtures/html-replacement.jsonl",
         "mixed-inputs.ts",
       ]),
@@ -688,8 +701,14 @@ class Server {
       env: {
         ...process.env,
         ...extraEnv,
-        DISPATCH_TEST_DATABASE_URL: undefined,
+        DISPATCH_TEST_DATABASE_URL:
+          step === "docsBase" || step === "docsHead"
+            ? process.env.ENGINE_PARITY_CALLER_DATABASE_URL
+            : undefined,
         DISPATCH_TEST_DATABASE_URL_FROM: undefined,
+        PGHOSTADDR: undefined,
+        PGSERVICE: undefined,
+        PGSERVICEFILE: undefined,
       },
       stdin: "pipe",
       stdout: "pipe",
@@ -735,7 +754,8 @@ class Server {
 
 /** A pipeline: one process of each step, kept across chunks. */
 class Pipeline {
-  readonly servers: Record<Step, Server>;
+  readonly servers: Record<Exclude<Step, "docsBase" | "docsHead">, Server> &
+    Partial<Record<"docsBase" | "docsHead", Server>>;
   readonly ready: Promise<void>;
 
   constructor(readonly index: number) {
@@ -794,6 +814,10 @@ class Pipeline {
         values["spec-head-test"] as string,
         "TestEngineParitySpecExtract"
       ),
+      ...(controlledEnabled ? {
+        docsBase: goDump("docsBase", values["docs-base-test"] as string, "TestEngineParityControlledDocs"),
+        docsHead: goDump("docsHead", values["docs-head-test"] as string, "TestEngineParityControlledDocs"),
+      } : {}),
       compare: new Server(
         "compare",
         [
@@ -818,7 +842,9 @@ class Pipeline {
     };
     this.ready = (async () => {
       for (const step of STEPS) {
-        const seconds = await this.servers[step].ready();
+        const server = this.servers[step];
+        if (!server) continue;
+        const seconds = await server.ready();
         checkpoint.steps[step].startupSeconds += seconds;
         checkpoint.steps[step].starts++;
       }
@@ -827,7 +853,7 @@ class Pipeline {
 
   /** The sum of its processes' peak memory. */
   rss(): number {
-    return STEPS.reduce((sum, step) => sum + this.servers[step].rss, 0);
+    return STEPS.reduce((sum, step) => sum + (this.servers[step]?.rss ?? 0), 0);
   }
 }
 
@@ -1167,6 +1193,8 @@ async function runChunk(pipeline: Pipeline, chunk: Chunk) {
       specBase,
       specOutline,
       specHead,
+      docsBase,
+      docsHead,
       compare,
     } = pipeline.servers;
     const cpu = {
@@ -1184,6 +1212,8 @@ async function runChunk(pipeline: Pipeline, chunk: Chunk) {
         in: file("spec-inputs.jsonl"),
         out: file("head-spec.jsonl"),
       }),
+      docsBase: docsBase ? await docsBase.call({ in: inputs, out: file("base-docs.jsonl") }) : 0,
+      docsHead: docsHead ? await docsHead.call({ in: inputs, out: file("head-docs.jsonl") }) : 0,
       compare: await compare.call({
         inputs,
         reference: file("base.jsonl"),
@@ -1194,6 +1224,10 @@ async function runChunk(pipeline: Pipeline, chunk: Chunk) {
         ...(existsSync(file("mixed.jsonl")) ? { mixed: file("mixed.jsonl") } : {}),
         specReference: file("base-spec.jsonl"),
         specCandidate: file("head-spec.jsonl"),
+        ...(controlledEnabled ? {
+          docsReference: file("base-docs.jsonl"),
+          docsCandidate: file("head-docs.jsonl"),
+        } : {}),
         resultsOut: file("results.jsonl"),
       }),
     };
@@ -1437,7 +1471,7 @@ say(
     `start-up CPU s: ${STEPS.map((step) => `${step} ${steps[step].startupSeconds.toFixed(1)} in ${steps[step].starts}`).join(", ")}`
 );
 say(
-  `released chunk cache bytes, peaks: ${STEPS.map((step) => `${step} ${Math.max(0, ...pipelines.map((pipeline) => pipeline.servers[step].held))}`).join(", ")}`
+  `released chunk cache bytes, peaks: ${STEPS.map((step) => `${step} ${Math.max(0, ...pipelines.map((pipeline) => pipeline.servers[step]?.held ?? 0))}`).join(", ")}`
 );
 say(
   `the coordinator: ${checkpoint.coordinator.cpuSeconds.toFixed(1)} CPU s; the reads: ` +

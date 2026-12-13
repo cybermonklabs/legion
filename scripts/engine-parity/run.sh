@@ -143,6 +143,9 @@ shards=${shards:-$(nproc)}
 worktrees=()
 # The steps: checkout, build_dump, go_dump and engine_dump.
 source "$tool/lib.sh"
+if [ -n "${ENGINE_PARITY_CALLER_DATABASE_URL:-}" ]; then
+  python3 "$tool/caller-database.py"
+fi
 
 if [ "$production" = 1 ]; then
   # A production run prints aggregate counts alone; no directory, input file or control of the
@@ -227,6 +230,11 @@ if [ "$production" = 1 ]; then
     fi
     replacement+=(--replacement-candidate "$out/replacement-head.jsonl")
   fi
+  if [ -n "${ENGINE_PARITY_CALLER_DATABASE_URL:-}" ] && [ ! -x "$out/head-ops.test" ]; then
+    [ $((SECONDS - started)) -lt "$budget" ] || resumable
+    build_caller_dump head "$head_tree" api cgo
+    build_ops_dump head cgo
+  fi
   if [ ! -x "$out/base-api.test" ]; then
     [ $((SECONDS - started)) -lt "$budget" ] || resumable
     build_caller_dump base "$base" api
@@ -250,6 +258,7 @@ if [ "$production" = 1 ]; then
     --base-test "$out/base.test" "${head_test[@]}" --browser-root "$out/base-worktree" \
     --cut-base-test "$out/base-api.test" --cut-head-test "$out/head-api.test" \
     --spec-base-test "$out/base-judge.test" --spec-head-test "$out/head-judge.test" \
+    --docs-base-test "$out/base-ops.test" --docs-head-test "$out/head-ops.test" \
     --engine "$engine" --budget "$left" --workers "$workers" "${replacement[@]}" &
   worker=$!
   status=0
@@ -365,6 +374,16 @@ compare+=(--replacement-reference "$out/replacement-base.jsonl")
 build_ops_dump head cgo
 ops_dump "$out/head-ops.test" "$tool/fixtures/html-replacement.jsonl" "$out/replacement-head.jsonl"
 compare+=(--replacement-candidate "$out/replacement-head.jsonl")
+if [ -n "${ENGINE_PARITY_CALLER_DATABASE_URL:-}" ]; then
+  controlled_dump "$out/base-ops.test" "$out/inputs.jsonl" "$out/base-docs.jsonl"
+  controlled_dump "$out/head-ops.test" "$out/inputs.jsonl" "$out/head-docs.jsonl"
+  compare+=(--docs-reference "$out/base-docs.jsonl" --docs-candidate "$out/head-docs.jsonl")
+fi
+if [ "$stage" = 2 ]; then
+  checkout browser "$base"
+  engine_dump "$out/browser-worktree" "$out/inputs.jsonl" "$out/browser.jsonl" --reads parse,display_latest
+  compare+=(--browser "$out/browser.jsonl")
+fi
 if [ -s "$out/ops-inputs.jsonl" ]; then
   ops_dump "$out/base-ops.test" "$out/ops-inputs.jsonl" "$out/base-ops.jsonl"
   compare+=(--ops-inputs "$out/ops-inputs.jsonl" --ops-reference "$out/base-ops.jsonl")

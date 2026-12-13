@@ -52,6 +52,7 @@ export interface RecordResult {
   /** Each field compared: its name, its outcome and, for a difference of a counts-only run, the
    *  difference's closed label. */
   outcomes: [string, OutcomeKind, string?][];
+  controlledOutcomes?: [string, OutcomeKind | "not run", string?][];
   /** The U+0085 boundary ranges of pmdoc's tree and the base engine's tree. */
   nel?: { pmdoc: BoundaryRange[]; engine: BoundaryRange[] };
   /** The hard-break HTML class, where either tree holds a value in it. */
@@ -283,6 +284,12 @@ export class Counts {
         const key = `${name}\t${group}\t${field}\t${kind}`;
         this.tagOutcomes[key] = (this.tagOutcomes[key] ?? 0) + 1;
       }
+      if (name === DATA_PROOF_CLASS || name === DATA_DISPATCH_CLASS) {
+        for (const [field, kind] of result.controlledOutcomes ?? []) {
+          const key = `${name}\t${group}\t${field}\t${kind}`;
+          this.tagOutcomes[key] = (this.tagOutcomes[key] ?? 0) + 1;
+        }
+      }
     }
     if (result.snippetFence) {
       this.snippetFence[group] ??= {
@@ -396,6 +403,9 @@ export class Counts {
         ].map((column) => [column, 0])
       );
       const row = byGroup[group];
+      for (const [field, kind] of result.controlledOutcomes ?? []) {
+        this.tagOutcomes[`${name}\t${group}\t${field}\t${kind}`] ??= 0;
+      }
       if (!tags) continue;
       row.texts = (row.texts ?? 0) + 1;
       const reading = READING_COLUMNS[tags.reading];
@@ -628,9 +638,17 @@ export class Counts {
       }
       const prefix = `${name}\t`;
       const outcomes = byKey(this.tagOutcomes).filter(([key]) => key.startsWith(prefix));
-      if (outcomes.length > 0) {
-        lines.push("", `${name}: caller outcomes`, "input class\tfield\tkind\ttexts");
-        for (const [key, texts] of outcomes) lines.push(`${key.slice(prefix.length)}\t${texts}`);
+      for (const controlled of [false, true]) {
+        const rows = outcomes.filter(([key]) => key.split("\t")[2]?.startsWith("controlled:") === controlled);
+        if (rows.length === 0) continue;
+        lines.push(
+          "",
+          controlled
+            ? `${name}: controlled-scenario caller outcomes (fixed legacy-version rebuild and approved-version upload applied to each occurrence's text, not its production history)`
+            : `${name}: caller outcomes`,
+          "input class\tfield\tkind\ttexts"
+        );
+        for (const [key, texts] of rows) lines.push(`${key.slice(prefix.length)}\t${texts}`);
       }
     }
     lines.push(
