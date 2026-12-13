@@ -223,6 +223,14 @@ export const CATCHUP_RECORD_PROTOCOL = 1;
  *  sync record and an owner's retirement request. A decoder refuses any other. */
 export const CATCHUP_CONTEXT_VALUE_VERSION = 1;
 
+/** The largest predecessor progress, the value of `p.<pred>`: its protocol, a native stream
+ *  identity and two sequences at the native JSON integer maximum. */
+export const CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES =
+  `{"protocol":${CATCHUP_RECORD_PROTOCOL},"mailbox_stream_id":"","progress":,"sent_through":}`
+    .length +
+  STREAM_ID_MAX_BYTES +
+  2 * String(JSON_SEQUENCE_MAX).length;
+
 /**
  * The encoded maxima of the values of a context's records, each the encoding with every field
  * present at its longest, digests of 64 lowercase hexadecimal characters, ids of 32, sequences,

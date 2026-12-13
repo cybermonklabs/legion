@@ -167,6 +167,11 @@
       "want": "envoy.catchup.v1.abcdefghijklmno.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
     },
     {
+      "fn": "roleCatchupSubject",
+      "args": ["ses_a", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"],
+      "want": "envoy.catchup.v1.role.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+    },
+    {
       "fn": "nativePositionDirectGetSubject",
       "args": ["ses_a", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"],
       "want": "$JS.API.DIRECT.GET.KV_envoy_session_positions.$KV.envoy_session_positions.n.56057d224f214bd103499391561c51322ba4eb93dc719ece0c1dc55a874d36d6"
@@ -297,6 +302,14 @@
         "ses_a",
         "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
       ]
+    },
+    {
+      "fn": "roleCatchupSubject",
+      "args": ["ses.a", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"]
+    },
+    {
+      "fn": "roleCatchupSubject",
+      "args": ["ses_a", "C20B9F433FBD8005EC339BDE4E04DE0363A672A4750190B6C8E6BE7C6EBFBACE"]
     },
     {
       "fn": "nativePositionDirectGetSubject",
@@ -537,6 +550,11 @@
           "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
         ],
         "want": "envoy.catchup.v1.abcdefghijklmno.session.{sid}.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+      },
+      {
+        "fn": "roleCatchupSubject",
+        "args": ["{sid}", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"],
+        "want": "envoy.catchup.v1.role.session.{sid}.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
       },
       {
         "fn": "transferKeySubject",

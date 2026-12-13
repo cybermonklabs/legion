@@ -410,17 +410,20 @@ func (s *Service) awaitStores(ctx context.Context, store *bus.Client) error {
 // storage client: one read of the durable's info (bus.Client.ConsumerState), and never a create or
 // an update, since storage provisions the durable beside the queue's. A durable that does not exist
 // is bus.ErrNoConsumer, which the start waits out as it waits for every store. One that exists but
-// is not what the service takes the partition owners' retirement requests through, a pull durable
-// that takes an explicit acknowledgement of each and filters on topology.CatchupRetirementsSubjects
-// alone, refuses the start, naming the durable and what it is.
+// is not what the service takes the partition owners' retirement requests through refuses the
+// start, naming the durable and what it is: a pull durable that takes an explicit acknowledgement
+// of each request, filters on topology.CatchupRetirementsSubjects alone, holds one request in
+// flight (MaxAckPending 1) so retirements apply in order, waits 30 seconds for an acknowledgement
+// and redelivers without limit, so no retirement is dropped after failed attempts.
 func retirementsDurable(ctx context.Context, store *bus.Client) error {
 	durable, err := store.ConsumerState(ctx, bus.Stream, topology.CatchupRetirementsDurable)
 	if err != nil {
 		return err
 	}
-	if !durable.Pull || !durable.AckExplicit || !slices.Equal(durable.FilterSubjects, []string{topology.CatchupRetirementsSubjects}) {
-		return &startRefusal{fmt.Errorf("the durable %s of stream %s is pulled %t, takes an explicit acknowledgement %t and filters on %q: the service takes the partition owners' retirement requests only through a pull durable that takes an explicit acknowledgement of each and filters on %s alone, which storage provisions and the service never creates or changes",
-			topology.CatchupRetirementsDurable, bus.Stream, durable.Pull, durable.AckExplicit, durable.FilterSubjects, topology.CatchupRetirementsSubjects)}
+	if !durable.Pull || !durable.AckExplicit || !slices.Equal(durable.FilterSubjects, []string{topology.CatchupRetirementsSubjects}) ||
+		durable.MaxAckPending != 1 || durable.AckWait != 30*time.Second || durable.MaxDeliver != -1 {
+		return &startRefusal{fmt.Errorf("the durable %s of stream %s is pulled %t, takes an explicit acknowledgement %t, filters on %q and has MaxAckPending %d, AckWait %s and MaxDeliver %d: the service requires a pull durable with explicit acknowledgement, filter %s alone, MaxAckPending 1, AckWait 30s and unlimited MaxDeliver -1, which storage provisions and the service never creates or changes",
+			topology.CatchupRetirementsDurable, bus.Stream, durable.Pull, durable.AckExplicit, durable.FilterSubjects, durable.MaxAckPending, durable.AckWait, durable.MaxDeliver, topology.CatchupRetirementsSubjects)}
 	}
 	return nil
 }

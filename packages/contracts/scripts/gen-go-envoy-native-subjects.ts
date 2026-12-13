@@ -29,6 +29,7 @@ import {
   ENVOY_POSITIONS_BUCKET,
   ENVOY_PRESENCE_BUCKET,
   ENVOY_RETIRE_PREFIX,
+  ENVOY_ROLE_CATCHUP_VERB,
   ENVOY_ROLE_MAILBOX_PREFIX,
   ENVOY_SESSION_ID_MAX_BYTES,
   ENVOY_SESSION_ID_PATTERN,
@@ -130,6 +131,11 @@ var sessionIDPattern = ${goRegexp(ENVOY_SESSION_ID_PATTERN)}
 const CatchupVerbMaxBytes = ${ENVOY_CATCHUP_VERB_MAX_BYTES}
 
 var catchupVerbPattern = ${goRegexp(ENVOY_CATCHUP_VERB_PATTERN)}
+
+// RoleCatchupVerb is the verb of the ordered role catch-up, whose request goes on the session
+// service subject of the context that sends it (RoleCatchupSubject). Generated from
+// ENVOY_ROLE_CATCHUP_VERB.
+const RoleCatchupVerb = ${JSON.stringify(ENVOY_ROLE_CATCHUP_VERB)}
 
 // AgentInputSegment and AgentInputVersion open an agent input after its daemon's project token:
 // notifications.legion.<token>.input.v1.<sid>.<kind>. Generated from AGENT_INPUT_SEGMENT and

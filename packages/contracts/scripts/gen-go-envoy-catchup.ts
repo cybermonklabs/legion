@@ -23,6 +23,7 @@ import {
   CATCHUP_OPERATOR_KIND,
   CATCHUP_OWNER_RETIREMENT_REQUEST_MAX_BYTES,
   CATCHUP_PASS_OUTCOMES,
+  CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES,
   CATCHUP_QUEUED_REQUEST_MAX_BYTES,
   CATCHUP_RECORD_PROTOCOL,
   CATCHUP_RECOVERY_ID_MAX_BYTES,
@@ -465,6 +466,11 @@ const (
 	CatchupRecoveryRecordMaxBytes = ${CATCHUP_RECOVERY_RECORD_MAX_BYTES}
 	CatchupBucketRecoveryRecordMaxBytes = ${CATCHUP_BUCKET_RECOVERY_RECORD_MAX_BYTES}
 )
+
+// CatchupPredecessorProgressMaxBytes is the largest encoded value of p.<pred>, past which a decoder
+// refuses. Generated from CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES, whose comment gives its
+// derivation; catchup_live_test.go builds the largest legal value.
+const CatchupPredecessorProgressMaxBytes = ${CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES}
 
 // The encoded maxima of the values of a context's records, each the encoding with every field at
 // its longest and numbers of 20 digits, past which a decoder refuses, and the bytes of one

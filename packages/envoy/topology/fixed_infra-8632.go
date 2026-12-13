@@ -127,9 +127,11 @@ func CatchupRequestsFixedSettings(replicas int) Store {
 // CatchupRetirementsFixedSettings declares CatchupRetirementsDurable, a durable of the stream
 // ENVOY_NOTIFICATIONS, which internal/bus declares: what the catch-up service requires of it, a
 // pull durable that takes an explicit acknowledgement of each request and filters on
-// CatchupRetirementsSubjects alone, delivering every request the stream holds there in order. It
-// is not a row of Declared: storage provisions it beside CatchupRequestsDurable, with the rest of
-// its settings. Each call returns a fresh value, which a caller may change.
+// CatchupRetirementsSubjects alone, delivering every request the stream holds there in order, one
+// at a time (MaxAckPending 1), with a 30-second acknowledgement wait and unlimited redelivery, so a
+// failed retirement is retried rather than dropped. It is not a row of Declared: storage
+// provisions it beside CatchupRequestsDurable. Each call returns a fresh value, which a caller may
+// change.
 func CatchupRetirementsFixedSettings() Consumer {
 	return Consumer{
 		Config: nats.ConsumerConfig{
@@ -137,9 +139,12 @@ func CatchupRetirementsFixedSettings() Consumer {
 			AckPolicy:     nats.AckExplicitPolicy,
 			DeliverPolicy: nats.DeliverAllPolicy,
 			FilterSubject: CatchupRetirementsSubjects,
+			MaxAckPending: 1,
+			AckWait:       30 * time.Second,
+			MaxDeliver:    -1,
 		},
 		Owner:  "INFRA-8632",
-		Source: "dispatch://INFRA-8632/spec#b-catchup-contexts (R2: the durable catchup-retirements on ENVOY_NOTIFICATIONS, filtered to notifications.envoy.retire.*, takes each retirement request in order; storage provisions it beside the work queue's durable, and the service reads it at start and never creates it)",
+		Source: "dispatch://INFRA-8632/spec#b-catchup-records (R7: the pull durable catchup-retirements on ENVOY_NOTIFICATIONS, explicit acknowledgement, sole filter notifications.envoy.retire.*, MaxAckPending 1, AckWait 30 seconds and unlimited MaxDeliver; storage provisions it and the service checks it at start without creating or changing it)",
 	}
 }
 

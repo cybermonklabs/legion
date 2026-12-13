@@ -694,6 +694,10 @@ func catchupRule(what string, v any) error {
 		return recoveryIdentities(what, v.PreviousStreamID, v.StreamID)
 	case *CatchupBucketRecoveryRecord:
 		return recoveryIdentities(what, v.PreviousStreamID, v.StreamID)
+	case *CatchupPredecessorProgress:
+		if v.Progress > v.SentThrough {
+			return catchupFail(what, "progress is past sent_through")
+		}
 	case *CatchupRefusal:
 		retry := slices.Contains(catchupRetryRefusals, string(v.Code))
 		return errors.Join(

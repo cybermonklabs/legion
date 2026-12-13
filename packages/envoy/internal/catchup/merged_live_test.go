@@ -47,12 +47,26 @@ type viewCase struct {
 // accepted.
 func newViewCase(t *testing.T, config replicaConfig, accepted ...string) *viewCase {
 	t.Helper()
+	v := newSiblingCase(t, config)
+	v.registerN(accepted...)
+	return v
+}
+
+// newSiblingCase starts the rig, replica and X of a merged-view case before N registers, so a test
+// can change ENVOY_NOTIFICATIONS before N's registration lands.
+func newSiblingCase(t *testing.T, config replicaConfig) *viewCase {
+	t.Helper()
 	r := newRig(t, rigConfig{})
 	v := &viewCase{t: t, r: r, a: r.start("a", 0, config), n: newContext(), x: newContext(), identity: r.writer.MailboxIdentity()}
 	r.writer.ContextRecord(v.registration(v.x))
-	v.cut = r.writer.ContextRecord(v.registration(v.n, accepted...))
-	v.c = r.client(1, v.n)
 	return v
+}
+
+// registerN stores N's registration accepting accepted, whose sequence is N's cut, and connects N.
+func (v *viewCase) registerN(accepted ...string) {
+	v.t.Helper()
+	v.cut = v.r.writer.ContextRecord(v.registration(v.n, accepted...))
+	v.c = v.r.client(1, v.n)
 }
 
 // registration is a registration record of the rig session's context ctx that sees
@@ -491,6 +505,97 @@ func TestALaterFollowChangeMovesNoPreRegistrationCopy(t *testing.T) {
 	v.r.writer.ContextRecord(v.registration(v.n))
 	if got := v.catchUp(0); !slices.Equal(got.handled, []uint64{stamped}) {
 		t.Errorf("after N registered again without %s, its merged view handled %v, want the copy stamped for N %d alone", gammaTopic, got.handled, stamped)
+	}
+}
+
+// After a restore of ENVOY_NOTIFICATIONS, recorded by a test-written recovery record that names the
+// previous identity and restored_through, N registers under the new identity. Unstamped sibling
+// copies of N's accepted topic compare with N's cut only along that record: the copy of a source at
+// restored_through under the previous identity is before the cut and in N's view, while the planted
+// copy of a source above restored_through under the previous identity, below the cut by number, and
+// a copy under an identity no restore names, of source sequence 1, are excluded. A copy under the
+// new identity below the cut compares by number as before.
+func TestAPreCutCopyUnderThePreviousIdentityComparesThroughItsRestore(t *testing.T) {
+	v := newSiblingCase(t, replicaConfig{})
+	previous := v.r.writer.NotificationsIdentity()
+	restoredThrough := v.r.writer.Notification(alphaTopic, []byte(`{"source":"restored"}`))
+	v.r.writer.RestoreNotifications(listenerwire.CatchupRecoveryRecord{
+		RecoveryID:       "notifications-restore",
+		PreviousStreamID: previous,
+		StreamID:         "notifications-after-restore",
+		RestoredThrough:  restoredThrough,
+	})
+	// Writers resume after the restore, so the next source takes the sequence above
+	// restored_through, which a source the restore lost under the previous identity held too.
+	v.r.writer.Notification(alphaTopic, []byte(`{"source":"after the restore"}`))
+	v.registerN(alphaTopic)
+	if v.cut <= restoredThrough+1 {
+		t.Fatalf("N's cut %d is not above the sequence %d after restored_through, so no planted copy lies below the cut", v.cut, restoredThrough+1)
+	}
+	planted := v.copyIn(v.x, catchuptest.SessionCopy{OriginSubject: alphaTopic, SourceStreamID: previous, SourceSeq: restoredThrough + 1})
+	unrelated := v.copyIn(v.x, catchuptest.SessionCopy{OriginSubject: alphaTopic, SourceStreamID: "an-identity-no-restore-names", SourceSeq: 1})
+	kept := v.copyIn(v.x, catchuptest.SessionCopy{OriginSubject: alphaTopic, SourceStreamID: previous, SourceSeq: restoredThrough})
+	current := v.topic(v.x, alphaTopic, v.cut-1)
+	if got, want := v.catchUp(0).handled, []uint64{kept, current}; !slices.Equal(got, want) {
+		t.Errorf("N's merged view handled %v, want %v: the kept copy at restored_through under the previous identity and the copy under the new identity below the cut; not the planted copy above restored_through under the previous identity %d nor the copy under an identity no restore names %d",
+			got, want, planted, unrelated)
+	}
+}
+
+// N's cut counts in the ENVOY_NOTIFICATIONS identity its registration_stream names, found by
+// walking the recorded restores back from the stream's identity now. After a restore gives the
+// stream a new identity, a sibling copy of N's accepted topic below the cut under the identity N
+// registered under stays in N's view, and one under the new identity, below the cut by number, is
+// excluded: no recorded restore leads from it back to N's identity. Once N registers again under a
+// registration_stream of an identity no restore on that walk names, neither copy is before the cut.
+func TestTheCutCountsInTheIdentityItsRegistrationStreamNames(t *testing.T) {
+	v := newViewCase(t, replicaConfig{}, alphaTopic)
+	landed := v.r.writer.NotificationsIdentity()
+	v.r.writer.RestoreNotifications(listenerwire.CatchupRecoveryRecord{
+		RecoveryID:       "notifications-restore",
+		PreviousStreamID: landed,
+		StreamID:         "notifications-after-restore",
+		RestoredThrough:  v.cut,
+	})
+	underLanded := v.copyIn(v.x, catchuptest.SessionCopy{OriginSubject: alphaTopic, SourceStreamID: landed, SourceSeq: v.cut - 1})
+	underNew := v.topic(v.x, alphaTopic, v.cut-1)
+	if got, want := v.catchUp(0).handled, []uint64{underLanded}; !slices.Equal(got, want) {
+		t.Errorf("after the restore, N's merged view handled %v, want the copy under the identity N registered under %v, not the copy under the new identity %d", got, want, underNew)
+	}
+	unnamed, err := native.RegistrationStream("an-identity-no-restore-names")
+	if err != nil {
+		t.Fatalf("the registration_stream of an unnamed identity: %v", err)
+	}
+	again := v.registration(v.n, alphaTopic)
+	again.RegistrationStream = unnamed
+	v.r.writer.ContextRecord(again)
+	if got := v.catchUp(0).handled; len(got) != 0 {
+		t.Errorf("under a registration_stream no recorded identity has, N's merged view handled %v, want neither the copy %d nor the copy %d before its cut", got, underLanded, underNew)
+	}
+}
+
+// A merged read whose view needs ENVOY_NOTIFICATIONS' chain of restores and cannot take it is
+// answered unavailable with its retry, with no copy admitted or passed over: here the stream holds a
+// recovery record while its identity is one native.ValidStreamID refuses, so the chain's decoder
+// refuses it. Direct mail needs no chain, so a view of direct mail alone reads as before.
+func TestARefusedRecoveryChainAnswersAPreCutReadUnavailable(t *testing.T) {
+	v := newViewCase(t, replicaConfig{}, alphaTopic)
+	landed := v.r.writer.NotificationsIdentity()
+	direct := v.direct(v.x)
+	v.r.writer.RestoreNotifications(listenerwire.CatchupRecoveryRecord{
+		RecoveryID:       "notifications-restore",
+		PreviousStreamID: landed,
+		StreamID:         "notifications-after-restore",
+		RestoredThrough:  v.cut,
+	})
+	v.r.writer.SetNotificationsIdentity(strings.Repeat("i", native.StreamIDMaxBytes+1))
+	if got := v.catchUp(0).handled; !slices.Equal(got, []uint64{direct}) {
+		t.Fatalf("with the chain refused, N's merged view of direct mail alone handled %v, want %v", got, []uint64{direct})
+	}
+	v.copyIn(v.x, catchuptest.SessionCopy{OriginSubject: alphaTopic, SourceStreamID: landed, SourceSeq: v.cut - 1})
+	refusal := v.refusal(v.n, v.c)
+	if refusal.Code != listenerwire.CatchupRefusalUnavailable || refusal.RetryAfterMs == nil || *refusal.RetryAfterMs != listenerwire.CatchupUnavailableRetryAfterMs {
+		t.Errorf("a merged read whose pre-cut candidate needs the refused chain was refused %+v, want unavailable with its retry", *refusal)
 	}
 }
 

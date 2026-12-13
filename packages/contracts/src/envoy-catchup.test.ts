@@ -12,6 +12,7 @@ import {
   CATCHUP_CONTEXT_SYNC_MAX_BYTES,
   CATCHUP_LIMITS,
   CATCHUP_OWNER_RETIREMENT_REQUEST_MAX_BYTES,
+  CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES,
   CATCHUP_REFUSAL_CODES,
   CATCHUP_REFUSAL_REASONS,
   CATCHUP_RESPONSE_THRESHOLD_SETTING,
@@ -45,7 +46,7 @@ import {
 } from "./envoy-catchup-shapes";
 import { contextId } from "./envoy-native-context";
 import type { EnvoyContextCommitAnswer } from "./envoy-native-context-records";
-import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
+import { JSON_SEQUENCE_MAX, STREAM_ID_MAX_BYTES } from "./envoy-native-frames";
 import {
   daemonReadSubject,
   ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
@@ -393,6 +394,20 @@ test("the largest legal context values encode within v51's sizes, and one past a
   const longestTopic = `notifications.${"t".repeat(CATCHUP_LIMITS.topic_bytes - "notifications.".length)}`;
   expect(encodeCatchupTopicText(longestTopic)).toHaveLength(CATCHUP_LIMITS.topic_bytes);
   expect(() => encodeCatchupTopicText(`${longestTopic}t`)).toThrow();
+});
+
+test("the largest predecessor progress encodes in CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES, and progress past sent_through is refused", () => {
+  const longest = {
+    mailbox_stream_id: "m".repeat(STREAM_ID_MAX_BYTES),
+    progress: JSON_SEQUENCE_MAX,
+    sent_through: JSON_SEQUENCE_MAX,
+  };
+  expect(encodeCatchup("CatchupPredecessorProgress", longest)).toHaveLength(
+    CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES
+  );
+  expect(() =>
+    encodeCatchup("CatchupPredecessorProgress", { ...longest, sent_through: JSON_SEQUENCE_MAX - 1 })
+  ).toThrow();
 });
 
 test("an authority past one part spans parts of CATCHUP_AUTHORITY_PART_MAX_BYTES, the last one shorter", () => {

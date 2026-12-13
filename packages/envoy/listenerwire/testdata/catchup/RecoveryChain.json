@@ -10,6 +10,16 @@
         "envoy_recovery.current":"{\"recovery_id\":\"second\",\"previous_stream_id\":\"middle\",\"stream_id\":\"current\",\"restored_through\":60}"
       },
       "restore":{"RecoveryID":"second","From":"middle","To":"current","RestoredThrough":60},
+      "paths":[
+        {"from":"original","ids":["second","first"],"ok":true},
+        {"from":"middle","ids":["second"],"ok":true},
+        {"from":"current","ids":[],"ok":true},
+        {"from":"unrelated","ids":[],"ok":false}
+      ],
+      "links":[
+        {"RecoveryID":"second","From":"middle","To":"current","RestoredThrough":60},
+        {"RecoveryID":"first","From":"original","To":"middle","RestoredThrough":40}
+      ],
       "maps":[
         {"identity":"original","seq":39,"want":39,"ok":true},
         {"identity":"original","seq":40,"want":40,"ok":true},
@@ -61,6 +71,28 @@
       "metadata":{"envoy_recovery.new":"{\"recovery_id\":\"bucket\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":40,\"epoch\":3,\"sync_completed\":false}"},
       "restore":{"RecoveryID":"bucket","From":"old","To":"new","RestoredThrough":40,"Epoch":3,"SyncCompleted":false},
       "maps":[], "first_stored":[]
+    },
+    {
+      "name":"cycle and a disconnected historical restore", "stream":"ENVOY_NOTIFICATIONS", "identity":"a",
+      "metadata":{
+        "envoy_recovery.a":"{\"recovery_id\":\"cycle-a\",\"previous_stream_id\":\"b\",\"stream_id\":\"a\",\"restored_through\":20}",
+        "envoy_recovery.b":"{\"recovery_id\":\"cycle-b\",\"previous_stream_id\":\"a\",\"stream_id\":\"b\",\"restored_through\":30}",
+        "envoy_recovery.orphan":"{\"recovery_id\":\"separate\",\"previous_stream_id\":\"outside\",\"stream_id\":\"orphan\",\"restored_through\":10}"
+      },
+      "restore":{"RecoveryID":"cycle-a","From":"b","To":"a","RestoredThrough":20},
+      "maps":[{"identity":"b","seq":21,"want":20,"ok":true},{"identity":"outside","seq":1,"want":0,"ok":false}],
+      "paths":[
+        {"from":"a","ids":[],"ok":true},
+        {"from":"b","ids":["cycle-a"],"ok":true},
+        {"from":"outside","ids":[],"ok":false},
+        {"from":"orphan","ids":[],"ok":false}
+      ],
+      "links":[
+        {"RecoveryID":"cycle-a","From":"b","To":"a","RestoredThrough":20},
+        {"RecoveryID":"cycle-b","From":"a","To":"b","RestoredThrough":30},
+        {"RecoveryID":"separate","From":"outside","To":"orphan","RestoredThrough":10}
+      ],
+      "first_stored":[]
     },
     {"name":"no restore", "stream":"ENVOY_NOTIFICATIONS", "identity":"original", "metadata":{"unrelated":"not JSON"}, "maps":[{"identity":"original","seq":5,"want":5,"ok":true},{"identity":"other","seq":1,"want":0,"ok":false}], "first_stored":[{"identity":"original","seq":1,"want":"original"}]},
     {"name":"identity-less stream without records", "stream":"KV_envoy_fanout", "identity":"", "metadata":{}, "maps":[], "first_stored":[]}

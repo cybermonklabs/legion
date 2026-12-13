@@ -50,7 +50,6 @@ jobs:
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
-          job: merge-window-image
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
@@ -88,7 +87,9 @@ jobs:
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
-          job: intake-images
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
       # why: .github/ci-notes/ci.md#the-intake-receivers-image
       # The target checks the normal image before adding the canonical Bazel listener to a
       # disposable image. bazel-test keeps both checker logs, the altered file list and exits.
@@ -122,7 +123,9 @@ jobs:
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
-          job: intake-images
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
       # why: .github/ci-notes/ci.md#the-intake-receivers-image
       # The target checks the normal image before adding the canonical Bazel listener to a
       # disposable image. bazel-test keeps both checker logs, the altered file list and exits.

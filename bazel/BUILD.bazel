@@ -43,9 +43,8 @@ harness_test(
     ]),
 )
 
-# Job test: bazel/cache-fill.sh's matrix, platforms, repository and build verbs over fixture units
-# and a stand-in Bazel, holding one shared repository cache per OS and architecture and per-job
-# disk caches.
+# Job test: bazel/cache-fill.sh's platforms and repository verbs over fixture units and a stand-in
+# Bazel, holding one shared repository cache per OS and architecture.
 harness_test(
     name = "cache_fill_test",
     src = "cache-fill.test.sh",
