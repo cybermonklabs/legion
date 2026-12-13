@@ -27,6 +27,10 @@ func (w *actorAnswerWorld) seedGETActors(t *testing.T) {
 	for _, kind := range []string{"session", "act"} {
 		deleted := w.document(t, owner, "deleted-actor-"+kind+".md", "# Deleted actor\n\nThe retained text.\n").Artifact
 		projectDeleted := w.document(t, "/api/v1/projects/"+rlsOpen, "deleted-project-actor-"+kind+".md", "# Deleted actor\n\nThe retained text.\n").Artifact
+		// Deleting a document keeps any pending-settlement row for a later restore, and no
+		// settlement clears it while deleted, so settle these before deleting them or the
+		// final awaitSettledDocuments waits forever.
+		awaitSettled(t, w.database, deleted.ID, projectDeleted.ID)
 		for _, document := range []model.Artifact{deleted, projectDeleted} {
 			if kind == "session" {
 				w.writeT(t, http.MethodDelete, "/api/v1/artifacts/"+document.ID, nil, http.StatusNoContent)
