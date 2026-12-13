@@ -100,6 +100,86 @@ for (const row of cases) {
   });
 }
 
+/** A reply in the thread of a comment on a project document, as Dispatch publishes it: the
+ *  document owns the event, so it names no issue and reaches `documentTargets`. */
+const documentReply = {
+  actor: { id: "bob", kind: "user" },
+  artifact_id: "document-1",
+  created_at: "2026-12-01T00:00:00Z",
+  id: 2,
+  issue_key: null,
+  notify: true,
+  project: "CORE",
+  seq: 2,
+  type: "comment.created",
+  payload: {
+    answers: "root",
+    artifact_id: "document-1",
+    id: "reply",
+    issue_key: null,
+    reply_to: "root",
+    thread_root_id: "root",
+  },
+} as unknown as DispatchEvent;
+
+const documentThread = {
+  comment: { artifact_id: "document-1", id: "root", issue_key: null },
+  replies: [{ id: "earlier", reply_to: "root" }],
+} as CommentRead;
+const documentThreadAfter = {
+  comment: documentThread.comment,
+  replies: [
+    { id: "earlier", reply_to: "root" },
+    { id: "reply", reply_to: "root" },
+  ],
+} as CommentRead;
+const otherDocumentThread = {
+  comment: { artifact_id: "document-1", id: "other", issue_key: null },
+  replies: [],
+};
+
+test("a reply in a project document's thread refetches the open focused read and no other thread's", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const observer = new QueryObserver(client, {
+    queryKey: ["comment", "root"],
+    initialData: documentThread,
+    queryFn: async () => documentThreadAfter,
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+  client.setQueryData(["comment", "other"], otherDocumentThread);
+  const stop = observer.subscribe(() => {});
+  try {
+    refreshQueries(client, eventRefreshTargets(documentReply, "alice"));
+    await waitFor(() => expect(observer.getCurrentResult().data).toEqual(documentThreadAfter));
+    expect(client.getQueryState(["comment", "other"])?.isInvalidated).toBe(false);
+  } finally {
+    stop();
+    client.clear();
+  }
+});
+
+// The Inbox is on another page when the reply comes, so nothing renders the read: the event marks
+// it stale, and the thread opened again reads it rather than drawing the answer cached before.
+test("a reply in a project document's thread while its focused read is closed has it read again on reopening", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["comment", "root"], documentThread);
+  client.setQueryData(["comment", "other"], otherDocumentThread);
+  refreshQueries(client, eventRefreshTargets(documentReply, "alice"));
+  const reopened = new QueryObserver(client, {
+    queryKey: ["comment", "root"],
+    queryFn: async () => documentThreadAfter,
+    staleTime: 30_000,
+  });
+  const stop = reopened.subscribe(() => {});
+  try {
+    await waitFor(() => expect(reopened.getCurrentResult().data).toEqual(documentThreadAfter));
+    expect(client.getQueryState(["comment", "other"])?.isInvalidated).toBe(false);
+  } finally {
+    stop();
+    client.clear();
+  }
+});
+
 test("an event replayed after reconnect refreshes a legacy focused thread", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
