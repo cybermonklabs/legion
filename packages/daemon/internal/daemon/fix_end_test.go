@@ -616,7 +616,22 @@ func fixEndCommitOrEmpty(value *string) string {
 	return *value
 }
 
+// retroAndMerge is the retro reported and GitHub's merge of the pull request at head; it returns
+// once the issue closes on the checks of its goal, done in the daemon and in Dispatch.
 func (e *fixEnd) retroAndMerge(head string) {
+	r := e.at()
+	r.t.Helper()
+	e.retroThenMerge(head)
+	r.waitPhase(phase.Done)
+	r.await(e.key+" done in Dispatch with its closed_at", func() bool {
+		status, closed := r.dispatchIssue()
+		return status == record.DoneStatus && closed != nil
+	})
+}
+
+// retroThenMerge is the retro reported and GitHub's merge of the pull request at head; it returns
+// once the daemon has processed the merge.
+func (e *fixEnd) retroThenMerge(head string) {
 	r := e.at()
 	r.t.Helper()
 	e.reportRetro()
@@ -624,11 +639,6 @@ func (e *fixEnd) retroAndMerge(head string) {
 	mergeSHA := scratchCIHead(e.key, "merge")
 	r.pulls.merge(r.number, mergeSHA, merged)
 	r.awaitProcessed(r.publishPullRequest("closed", head, merged, map[string]string{"merged": "true", "merge_commit_sha": mergeSHA}))
-	r.waitPhase(phase.Done)
-	r.await(e.key+" done in Dispatch with its closed_at", func() bool {
-		status, closed := r.dispatchIssue()
-		return status == record.DoneStatus && closed != nil
-	})
 }
 
 // D and E both stand in merging; the run's retro record distinguishes their failure windows.
@@ -708,7 +718,9 @@ func (e *fixEnd) walkToTheEndWhileTheJobRuns() api.Issue {
 //     later version of the plan that changes C (`implementer tester`) starts it again at its first
 //     step.
 //   - D (`implementer tester`): unit passed at X before the tester completed, so the retro runs;
-//     unit fails at X while it does: no fix starts, and the failure is the merger's.
+//     unit fails at X while it does: no fix starts, and the failure is the merger's. The merge then
+//     leaves D in verifying, since k-ci has no pass at its head, and its owner gets one
+//     close-wait-no-result notice naming k-ci.
 //   - E (`tester` alone, merging by itself): unit passed at X, so the retro and the merge run; unit
 //     fails at X while Legion runs the merge: no fix starts, the failure is the merger's, and
 //     Legion does not stop E at it. The merger returns E to implementing, as its prompt names it,
@@ -720,7 +732,8 @@ func (e *fixEnd) walkToTheEndWhileTheJobRuns() api.Issue {
 //     the restart its adoption names the fix's commit and the fix's own branch.
 //   - The records: each record of each task holds its start and end commits, each fix's record
 //     names k-ci, the record of F's fix ends at Y, and the project's read gives each finished
-//     issue's fixes, B's one among them.
+//     issue's fixes, B's one among them. D is not finished, so its count of fixes, none, is read
+//     from its own steps.
 func TestVFixEnd(t *testing.T) {
 	t.Parallel()
 	r := newFixRig(t, new(true), fixEndIssues...)
@@ -857,7 +870,12 @@ func TestVFixEnd(t *testing.T) {
 		if stands := d.standing(); stands.Phase != phase.Merging {
 			t.Fatalf("%s stands in %s once unit failed while its retro runs, want merging beside its retro", d.key, stands.Phase)
 		}
-		d.retroAndMerge(d.x)
+		d.retroThenMerge(d.x)
+		dr.waitPhase(phase.Verifying)
+		d.awaitRowsFinished(record.OutboxKindNotice)
+		if told := d.toldOwner(record.CloseWaitNoResultNotice); len(told) != 1 || !strings.Contains(told[0].Reason, scratchCICheck) {
+			t.Fatalf("the close-wait-no-result notices of %s's owner = %+v, want one naming %s", d.key, told, scratchCICheck)
+		}
 	})
 
 	r.walk("E's job fails while its merge runs: no fix, no stop, and the merger's return stops E", func() {
@@ -1008,14 +1026,16 @@ func TestVFixEnd(t *testing.T) {
 			t.Fatalf("read the plans of %s: %v", r.cfg.Project, err)
 		}
 		r.fact("plans", "Dispatch's read of %s's plans: %+v", r.cfg.Project, plans)
-		for _, finished := range []struct {
-			key   string
-			fixes int
-		}{{d.key, 0}, {b.key, 1}} {
-			at := slices.IndexFunc(plans.Issues, func(issue fixEndPlan) bool { return issue.Issue == finished.key })
-			if at < 0 || plans.Issues[at].Fixes != finished.fixes {
-				t.Fatalf("the plans of %s = %+v, want %s finished with %d fixes", r.cfg.Project, plans, finished.key, finished.fixes)
-			}
+		if at := slices.IndexFunc(plans.Issues, func(issue fixEndPlan) bool { return issue.Issue == b.key }); at < 0 || plans.Issues[at].Fixes != 1 {
+			t.Fatalf("the plans of %s = %+v, want %s finished with 1 fix", r.cfg.Project, plans, b.key)
+		}
+		// The plans read lists finished issues alone, and D waits in verifying; its fixes are the
+		// records of its steps that name a fix's check, which is what that read counts.
+		if slices.ContainsFunc(plans.Issues, func(issue fixEndPlan) bool { return issue.Issue == d.key }) {
+			t.Fatalf("the plans of %s = %+v, want %s not finished: it waits in verifying", r.cfg.Project, plans, d.key)
+		}
+		if fixes := slices.IndexFunc(d.records(), func(rec fixEndRecord) bool { return rec.FixCheck != nil }); fixes >= 0 {
+			t.Fatalf("the steps of %s hold a record naming a fix's check, want none: no fix started", d.key)
 		}
 	})
 }
