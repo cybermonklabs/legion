@@ -493,7 +493,25 @@ The old-window row opens an unread agent root outside the newest fifty conversat
 The session is pinned so the rail keeps a registry reader mounted if the pane empties.
 It records the response window and selected surface after the real read mark, an edit
 refusal, withdrawal-driven refresh and a registry update. An empty surface is recorded as
-empty, not called a complete thread.
+empty, not called a complete thread. Before the withdrawal it deletes one reply by SQL,
+since direct messages take no delete through the API; only a refresh that reads the
+conversation again shows that deletion.
+At each of those stages, and once more after Bob signs in and opens the same row, it also
+records two reads made together: the reader's own Inbox row and
+`GET /api/v1/messages/{root}` with `Dispatch-Trees: 1`, beside the expanded pane's messages.
+The row fails after writing its evidence when a stage's two reads never agree within 15 s.
+
+The base empties this pane after the withdrawal refresh. That is a defect, not parity. The
+named correction `selected-agent-current`, which the R4 / `c-thread` amendment proposes and
+which needs its approved text before it decides acceptance, judges this row against the
+authoritative read instead of the base's pane.
+With the reader's row listed and a 200 read, the pane must stay selected, settled and expanded.
+It must draw exactly the read's messages, in order, each with the same deleted, edited,
+withdrawn and unread marks and the same rendered words.
+A refused or unavailable read must leave no message drawn. A reader whose own Inbox does not
+list the row, Bob here, must have nothing selected or drawn.
+The list window, the read mark, the edit refusal and the other old-window evidence still
+equal the base's.
 The reader rows attach redacted owner-list and focused-read responses. They compare the
 same reader's status, seeded objects, focused reply-block fields and rendered Inbox outcome
 after project visibility changes. A base refusal must remain a refusal; candidate-only
@@ -522,6 +540,8 @@ file or all `parity.json` files recursively under a directory:
 
 ```bash
 bun e2e/acceptance/inbox-thread-parity-compare.ts <base-results> <candidate-results>
+bun e2e/acceptance/inbox-thread-parity-compare.ts <base-results> <candidate-results> \
+  --correction=selected-agent-current
 bun e2e/acceptance/inbox-thread-parity-compare.ts <base-results> <base-results> --base
 bun test e2e/__tests__/inbox-thread-parity.test.ts
 ```
@@ -552,6 +572,17 @@ bun e2e/acceptance/inbox-thread-parity-compare.ts <base-results> "$controls/expe
 
 Repeat the last command with each name above. Each must report its named difference and
 exit 1. Do not use the generated expected snapshot as a candidate run.
+
+The correction's own controls take the candidate results and must each exit 1 with a failure
+that begins `selected-agent-current:`. The names are `selected-blank`, `selected-stale` (the
+withdrawal stage keeps the pane drawn before it), `selected-withdrawn`, `selected-deleted`,
+`selected-access` (403), `selected-not-found` (404), `selected-unavailable` (503),
+`selected-reader`, `selected-other-conversation` and `selected-cross-reader`:
+
+```bash
+bun e2e/acceptance/inbox-thread-parity-compare.ts <base-results> <candidate-results> \
+  --correction=selected-agent-current --control=selected-stale "$controls/selected-stale.json"
+```
 
 For old-client compatibility, build the frozen base and give both its binary and its web
 bundle to the two-process harness, from the repository root, in the same build Job:

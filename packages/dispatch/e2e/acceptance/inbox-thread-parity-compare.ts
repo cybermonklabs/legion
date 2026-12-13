@@ -13,11 +13,46 @@ export interface Surface {
   folds: { name: string; expanded: boolean }[];
   quotes: string[];
 }
+export interface ConversationTurn {
+  id: string;
+  body: string;
+  deleted: boolean;
+  edited: boolean;
+  withdrawn: boolean;
+  unread: boolean;
+}
+export interface ConversationStage {
+  key: string;
+  authoritative: {
+    reader: string;
+    root: string;
+    admitted: boolean;
+    status: number;
+    code: string | null;
+    turns: ConversationTurn[];
+  };
+  drawn: {
+    reader: string;
+    root: string | null;
+    selected: boolean;
+    unavailable: boolean;
+    pending: boolean;
+    expanded: boolean;
+    turns: ConversationTurn[];
+  };
+}
+export interface SelectedAgentCorrection {
+  kind: "selected-agent-current";
+  reader: string;
+  root: string;
+  stages: ConversationStage[];
+}
 export interface ParityRecord {
   key: string;
   surface?: Surface;
   evidence?: { [key: string]: Json };
   legacy?: { source: string; members: string[] };
+  correction?: SelectedAgentCorrection;
 }
 export interface ParitySnapshot {
   schema: 1;
@@ -35,6 +70,16 @@ export const CONTROLS = [
   "forbidden-action",
   "mount-read",
   "wrong-read-set",
+  "selected-blank",
+  "selected-stale",
+  "selected-withdrawn",
+  "selected-deleted",
+  "selected-access",
+  "selected-not-found",
+  "selected-unavailable",
+  "selected-reader",
+  "selected-other-conversation",
+  "selected-cross-reader",
 ] as const;
 export type Control = (typeof CONTROLS)[number];
 
@@ -127,18 +172,129 @@ export function expectedCandidate(base: ParitySnapshot): ParitySnapshot {
   return expected;
 }
 
+const SELECTED_STAGES = [
+  "selected",
+  "read",
+  "edit-refused",
+  "withdrawn",
+  "registry-updated",
+  "other-reader",
+] as const;
+
+export function conversationStageDifferences(
+  stage: ConversationStage,
+  reader: string,
+  root: string
+): string[] {
+  const out: string[] = [];
+  const path = `selected-agent-current:${stage.key}`;
+  const read = stage.authoritative;
+  const drawn = stage.drawn;
+  if (stage.key === "other-reader") {
+    if (read.reader === reader) out.push(`${path}: the other reader is the selecting reader`);
+  } else {
+    differences(reader, read.reader, `${path}.authoritative.reader`, out);
+    differences(true, read.admitted, `${path}.authoritative.admitted`, out);
+  }
+  differences(read.reader, drawn.reader, `${path}.drawn.reader`, out);
+  differences(root, read.root, `${path}.authoritative.conversation`, out);
+  if (read.status !== 200 && read.turns.length > 0)
+    out.push(`${path}.authoritative: a refused or unavailable read exposes messages`);
+  if (!read.admitted) {
+    differences(false, drawn.selected, `${path}.drawn.selected`, out);
+    differences(0, drawn.turns.length, `${path}.drawn.turns.length`, out);
+    return out;
+  }
+  differences(true, drawn.selected, `${path}.drawn.selected`, out);
+  differences(false, drawn.pending, `${path}.drawn.pending`, out);
+  if (read.status !== 200) {
+    differences(true, drawn.unavailable, `${path}.drawn.unavailable`, out);
+    differences(0, drawn.turns.length, `${path}.drawn.turns.length`, out);
+    return out;
+  }
+  if (read.turns[0]?.id !== root) out.push(`${path}.authoritative: the read misses its root`);
+  differences(false, drawn.unavailable, `${path}.drawn.unavailable`, out);
+  differences(true, drawn.expanded, `${path}.drawn.expanded`, out);
+  differences(root, drawn.root, `${path}.drawn.conversation`, out);
+  differences(read.turns.length, drawn.turns.length, `${path}.drawn.turns.length`, out);
+  for (const [index, want] of read.turns.entries()) {
+    const got = drawn.turns[index];
+    const at = `${path}.drawn.turns.${index}`;
+    if (got === undefined) continue;
+    for (const field of ["id", "deleted", "edited", "withdrawn", "unread"] as const)
+      differences(want[field], got[field], `${at}.${field}`, out);
+    if (want.deleted) differences("", got.body, `${at}.body`, out);
+    else if (want.body === "") out.push(`${at}: the authoritative message has no rendered words`);
+    else if (got.body.replace(/\s+/g, "") !== want.body.replace(/\s+/g, ""))
+      out.push(`${at}.body: ${JSON.stringify(got.body)} -> expected ${JSON.stringify(want.body)}`);
+  }
+  return out;
+}
+
+function withoutSelectedPresentation(record: ParityRecord): ParityRecord {
+  const copy = structuredClone(record);
+  delete copy.correction;
+  const transitions = copy.evidence?.transitions;
+  if (Array.isArray(transitions)) {
+    for (const transition of transitions) {
+      if (transition !== null && typeof transition === "object" && !Array.isArray(transition)) {
+        delete transition.surface;
+        delete transition.drawn;
+      }
+    }
+  }
+  return copy;
+}
+
+function selectedCorrectionDifferences(
+  base: ParityRecord,
+  candidate: ParityRecord | undefined,
+  out: string[]
+): void {
+  differences(
+    withoutSelectedPresentation(base),
+    candidate === undefined ? undefined : withoutSelectedPresentation(candidate),
+    base.key,
+    out
+  );
+  const correction = candidate?.correction;
+  if (correction?.kind !== "selected-agent-current") {
+    out.push("selected-agent-current: missing authoritative correction evidence");
+    return;
+  }
+  differences("alice", correction.reader, "selected-agent-current:reader", out);
+  differences("agent/root", correction.root, "selected-agent-current:conversation", out);
+  differences(
+    SELECTED_STAGES,
+    correction.stages.map((stage) => stage.key),
+    "selected-agent-current:stages",
+    out
+  );
+  for (const stage of correction.stages)
+    out.push(...conversationStageDifferences(stage, correction.reader, correction.root));
+  const withdrawn = correction.stages.find((stage) => stage.key === "withdrawn")?.authoritative;
+  if (!withdrawn?.turns.some((turn) => turn.withdrawn))
+    out.push("selected-agent-current:withdrawn: the recording withdrew no message");
+  if (!withdrawn?.turns.some((turn) => turn.deleted))
+    out.push("selected-agent-current:withdrawn: the recording deleted no message");
+}
+
 export function compareParity(
   base: ParitySnapshot,
   candidate: ParitySnapshot,
-  mode: "base" | "candidate" = "candidate"
+  mode: "base" | "candidate" | "selected-agent-current" = "candidate"
 ): string[] {
   validate(base);
   validate(candidate);
-  const expected = mode === "candidate" ? expectedCandidate(base) : structuredClone(base);
+  const expected = mode === "base" ? structuredClone(base) : expectedCandidate(base);
   const result: string[] = [];
   const actual = unique(candidate.records, "records");
-  for (const record of expected.records)
-    differences(record, actual.get(record.key), record.key, result);
+  for (const record of expected.records) {
+    // The named R4 correction replaces the base's emptied pane with an authoritative read.
+    if (mode === "selected-agent-current" && record.key === "agent/old-window")
+      selectedCorrectionDifferences(record, actual.get(record.key), result);
+    else differences(record, actual.get(record.key), record.key, result);
+  }
   for (const key of actual.keys())
     if (!expected.records.some((record) => record.key === key))
       result.push(`unexpected record ${key}`);
@@ -166,6 +322,51 @@ export function negativeControl(snapshot: ParitySnapshot, control: Control): Par
     if (value === undefined) throw new Error(`control ${control} needs ${what}`);
     return value;
   };
+  if (control.startsWith("selected-")) {
+    const correction = need(
+      copy.records.find((record) => record.key === "agent/old-window")?.correction,
+      "a selected-agent-current recording"
+    );
+    const stage = (key: string) =>
+      need(
+        correction.stages.find((entry) => entry.key === key),
+        `the ${key} stage`
+      );
+    const withdrawn = stage("withdrawn");
+    if (control === "selected-blank") withdrawn.drawn.turns = [];
+    else if (control === "selected-stale")
+      withdrawn.drawn = structuredClone(stage("edit-refused").drawn);
+    else if (control === "selected-withdrawn")
+      need(
+        withdrawn.drawn.turns.find((turn) => turn.withdrawn),
+        "a withdrawn message"
+      ).withdrawn = false;
+    else if (control === "selected-deleted") {
+      const deleted = need(
+        withdrawn.drawn.turns.find((turn) => turn.deleted),
+        "a deleted message"
+      );
+      deleted.deleted = false;
+      deleted.body = "Words the deletion removed";
+    } else if (control === "selected-reader") withdrawn.authoritative.reader = "another-reader";
+    else if (control === "selected-other-conversation")
+      withdrawn.drawn.root = "another-conversation";
+    else if (control === "selected-cross-reader")
+      stage("other-reader").drawn = {
+        ...structuredClone(withdrawn.drawn),
+        reader: stage("other-reader").authoritative.reader,
+      };
+    else {
+      const refused = {
+        "selected-access": [403, "THREAD_FORBIDDEN"],
+        "selected-not-found": [404, "MESSAGE_NOT_FOUND"],
+        "selected-unavailable": [503, "ENVOY_UNAVAILABLE"],
+      } as const;
+      const [status, code] = refused[control as keyof typeof refused];
+      withdrawn.authoritative = { ...withdrawn.authoritative, status, code, turns: [] };
+    }
+    return copy;
+  }
   if (control === "drop-descendant" || control === "drop-answer") {
     const surface = need(legacy?.surface, "a legacy subtree");
     const member = surface.turns.findIndex((turn) =>
@@ -237,10 +438,16 @@ async function snapshots(path: string): Promise<ParitySnapshot> {
 
 if (import.meta.main) {
   try {
-    const [basePath, candidatePath, option, output] = process.argv.slice(2);
+    const args = process.argv.slice(2);
+    const corrections = args.filter((arg) => arg.startsWith("--correction="));
+    if (corrections.some((arg) => arg !== "--correction=selected-agent-current"))
+      throw new Error(`unknown correction ${corrections.join(" ")}`);
+    const [basePath, candidatePath, option, output] = args.filter(
+      (arg) => !arg.startsWith("--correction=")
+    );
     if (basePath === undefined || candidatePath === undefined)
       throw new Error(
-        "usage: bun e2e/acceptance/inbox-thread-parity-compare.ts <base.json|directory> <candidate.json|directory> [--base|--expected-candidate <output.json>|--control=<name> <output.json>]"
+        "usage: bun e2e/acceptance/inbox-thread-parity-compare.ts <base.json|directory> <candidate.json|directory> [--correction=selected-agent-current] [--base|--expected-candidate <output.json>|--control=<name> <output.json>]"
       );
     const base = await snapshots(basePath);
     let candidate = await snapshots(candidatePath);
@@ -258,7 +465,13 @@ if (import.meta.main) {
     } else if (option !== undefined && option !== "--base") {
       throw new Error(`unknown option ${option}`);
     }
-    const failures = compareParity(base, candidate, option === "--base" ? "base" : "candidate");
+    const mode =
+      option === "--base"
+        ? "base"
+        : corrections.length > 0
+          ? "selected-agent-current"
+          : "candidate";
+    const failures = compareParity(base, candidate, mode);
     for (const failure of failures) console.error(`FAIL: ${failure}`);
     console.log(
       `${failures.length === 0 ? "PASS" : "FAIL"}: Inbox parity, ${base.records.length} records, ${base.updates.length} live updates`

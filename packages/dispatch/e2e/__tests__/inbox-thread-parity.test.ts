@@ -1,9 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import {
+  type ConversationStage,
   compareParity,
   expectedCandidate,
+  type Json,
   negativeControl,
   type ParitySnapshot,
+  type SelectedAgentCorrection,
 } from "../acceptance/inbox-thread-parity-compare";
 
 const turn = (id: string, text: string) => ({ id, text, unread: false });
@@ -139,4 +142,259 @@ describe("the Inbox parity comparison", () => {
       expect(compareParity(base, changed).length).toBeGreaterThan(0);
     }
   });
+});
+
+const message = (id: string, body: string, unread = false) => ({
+  id,
+  body,
+  deleted: false,
+  edited: false,
+  withdrawn: false,
+  unread,
+});
+
+function selectedConversation(): ParitySnapshot {
+  const snapshot = candidate();
+  const first: ConversationStage = {
+    key: "selected",
+    authoritative: {
+      reader: "alice",
+      root: "agent/root",
+      admitted: true,
+      status: 200,
+      code: null,
+      turns: [message("agent/root", "Root current"), message("agent/reply", "Reply current", true)],
+    },
+    drawn: {
+      reader: "alice",
+      root: "agent/root",
+      selected: true,
+      unavailable: false,
+      pending: false,
+      expanded: true,
+      turns: [message("agent/root", "Root current"), message("agent/reply", "Reply current", true)],
+    },
+  };
+  const stages = ["selected", "read", "edit-refused", "withdrawn", "registry-updated"].map(
+    (key) => {
+      const stage = structuredClone(first);
+      stage.key = key;
+      if (key !== "selected") {
+        stage.authoritative.turns[1].unread = false;
+        stage.drawn.turns[1].unread = false;
+      }
+      if (key === "withdrawn" || key === "registry-updated") {
+        stage.authoritative.turns[0].withdrawn = true;
+        stage.drawn.turns[0].withdrawn = true;
+        stage.authoritative.turns[1] = { ...stage.authoritative.turns[1], deleted: true, body: "" };
+        stage.drawn.turns[1] = { ...stage.drawn.turns[1], deleted: true, body: "" };
+      }
+      return stage;
+    }
+  );
+  const other = structuredClone(stages[4]);
+  other.key = "other-reader";
+  other.authoritative.reader = "bob";
+  other.authoritative.admitted = false;
+  other.drawn = {
+    reader: "bob",
+    root: null,
+    selected: false,
+    unavailable: false,
+    pending: false,
+    expanded: false,
+    turns: [],
+  };
+  const correction: SelectedAgentCorrection = {
+    kind: "selected-agent-current",
+    reader: "alice",
+    root: "agent/root",
+    stages: [...stages, other],
+  };
+  snapshot.records.push({
+    key: "agent/old-window",
+    evidence: {
+      initial: { count: 54, position: 53, unread: true },
+      marks: { read_replies: ["agent/reply"] },
+      editRefusal: "NOT_AN_ISSUE_MESSAGE",
+      refreshed: true,
+      transitions: stages.map(({ key }) => ({
+        key,
+        conversationWindow:
+          key === "selected"
+            ? { count: 54, position: 53, unread: true }
+            : { count: 53, position: -1, unread: null },
+        drawn: 1,
+        surface: {
+          turns: [turn("agent/root", "Root current")],
+          actions: [],
+          folds: [],
+          quotes: [],
+        },
+      })),
+    },
+    correction,
+  });
+  return snapshot;
+}
+
+/** The recorded base: the same row, with no correction evidence, emptied after the withdrawal. */
+function selectedBase(): ParitySnapshot {
+  const snapshot = selectedConversation();
+  const record = structuredClone(snapshot.records.at(-1));
+  if (record === undefined) throw new Error("missing old-window record");
+  delete record.correction;
+  const transitions = record.evidence?.transitions as {
+    key: string;
+    surface: { turns: unknown[] };
+  }[];
+  for (const transition of transitions) {
+    if (transition.key === "withdrawn" || transition.key === "registry-updated")
+      transition.surface.turns = [];
+  }
+  snapshot.records = [...structuredClone(base.records), record];
+  return snapshot;
+}
+
+const named = (failures: string[]) =>
+  failures.filter((failure) => failure.startsWith("selected-agent-current:"));
+
+describe("the named selected-agent-current correction", () => {
+  test("judges the old root by its authoritative read only when the correction is named", () => {
+    expect(compareParity(selectedBase(), selectedConversation(), "selected-agent-current")).toEqual(
+      []
+    );
+    expect(compareParity(selectedBase(), selectedConversation()).length).toBeGreaterThan(0);
+  });
+
+  test("does not accept the base's emptied pane as the corrected conversation", () => {
+    expect(
+      named(compareParity(selectedBase(), selectedBase(), "selected-agent-current"))
+    ).toContain("selected-agent-current: missing authoritative correction evidence");
+  });
+
+  test("rejects stale trailing words even when the current body's opening words remain", () => {
+    const snapshot = selectedConversation();
+    const stage = snapshot.records
+      .at(-1)
+      ?.correction?.stages.find((entry) => entry.key === "registry-updated");
+    if (stage === undefined) throw new Error("missing registry stage");
+    stage.drawn.turns[0].body = "Root current plus words from an old private result";
+    expect(named(compareParity(selectedBase(), snapshot, "selected-agent-current"))).toContain(
+      'selected-agent-current:registry-updated.drawn.turns.0.body: "Root current plus words from an old private result" -> expected "Root current"'
+    );
+  });
+
+  test("refuses a self-consistent recording of another reader or conversation", () => {
+    const snapshot = selectedConversation();
+    const correction = snapshot.records.at(-1)?.correction;
+    if (correction === undefined) throw new Error("missing correction");
+    correction.reader = "bob";
+    correction.root = "agent/other";
+    for (const stage of correction.stages) {
+      stage.authoritative.root = "agent/other";
+      if (stage.key !== "other-reader") {
+        stage.authoritative.reader = "bob";
+        stage.drawn.reader = "bob";
+        stage.authoritative.turns[0].id = "agent/other";
+        stage.drawn.turns[0].id = "agent/other";
+        stage.drawn.root = "agent/other";
+      } else {
+        stage.authoritative.reader = "carol";
+        stage.drawn.reader = "carol";
+      }
+    }
+    expect(named(compareParity(selectedBase(), snapshot, "selected-agent-current"))).toEqual([
+      'selected-agent-current:reader: "alice" -> "bob"',
+      'selected-agent-current:conversation: "agent/root" -> "agent/other"',
+    ]);
+  });
+
+  test("keeps the base's list window, read marks and edit refusal for the old root", () => {
+    const changed = selectedConversation();
+    const evidence = changed.records.at(-1)?.evidence;
+    if (evidence === undefined) throw new Error("missing evidence");
+    evidence.marks = { read_replies: ["agent/reply", "agent/root"] };
+    (evidence.transitions as { conversationWindow: Json }[])[1].conversationWindow = {
+      count: 54,
+      position: 53,
+      unread: false,
+    };
+    const failures = compareParity(selectedBase(), changed, "selected-agent-current");
+    expect(failures.some((failure) => failure.startsWith("agent/old-window.evidence.marks"))).toBe(
+      true
+    );
+    expect(
+      failures.some((failure) =>
+        failure.startsWith("agent/old-window.evidence.transitions.1.conversationWindow")
+      )
+    ).toBe(true);
+  });
+
+  test("refuses a recording that never withdrew or deleted a message", () => {
+    const changed = selectedConversation();
+    const correction = changed.records.at(-1)?.correction;
+    if (correction === undefined) throw new Error("missing correction");
+    for (const stage of correction.stages) {
+      for (const turns of [stage.authoritative.turns, stage.drawn.turns]) {
+        for (const [index, entry] of turns.entries())
+          turns[index] = {
+            ...entry,
+            withdrawn: false,
+            deleted: false,
+            body: entry.body || "Reply current",
+          };
+      }
+    }
+    expect(named(compareParity(selectedBase(), changed, "selected-agent-current"))).toEqual([
+      "selected-agent-current:withdrawn: the recording withdrew no message",
+      "selected-agent-current:withdrawn: the recording deleted no message",
+    ]);
+  });
+
+  for (const [control, failure] of [
+    ["selected-blank", "selected-agent-current:withdrawn.drawn.turns.length: 2 -> 0"],
+    ["selected-stale", "selected-agent-current:withdrawn.drawn.turns.0.withdrawn: true -> false"],
+    [
+      "selected-withdrawn",
+      "selected-agent-current:withdrawn.drawn.turns.0.withdrawn: true -> false",
+    ],
+    ["selected-deleted", "selected-agent-current:withdrawn.drawn.turns.1.deleted: true -> false"],
+    ["selected-access", "selected-agent-current:withdrawn.drawn.unavailable: true -> false"],
+    ["selected-not-found", "selected-agent-current:withdrawn.drawn.turns.length: 0 -> 2"],
+    ["selected-unavailable", "selected-agent-current:withdrawn.drawn.unavailable: true -> false"],
+    [
+      "selected-reader",
+      'selected-agent-current:withdrawn.authoritative.reader: "alice" -> "another-reader"',
+    ],
+    [
+      "selected-other-conversation",
+      'selected-agent-current:withdrawn.drawn.conversation: "agent/root" -> "another-conversation"',
+    ],
+    ["selected-cross-reader", "selected-agent-current:other-reader.drawn.selected: false -> true"],
+  ] as const) {
+    test(`rejects the ${control} correction control`, () => {
+      const changed = negativeControl(selectedConversation(), control);
+      expect(named(compareParity(selectedBase(), changed, "selected-agent-current"))).toContain(
+        failure
+      );
+    });
+  }
+
+  for (const [status, code] of [
+    [403, "THREAD_FORBIDDEN"],
+    [404, "MESSAGE_NOT_FOUND"],
+    [503, "ENVOY_UNAVAILABLE"],
+  ] as const) {
+    test(`accepts today's ${status} answer when the pane retains none of the conversation`, () => {
+      const snapshot = selectedConversation();
+      const stage = snapshot.records
+        .at(-1)
+        ?.correction?.stages.find((entry) => entry.key === "registry-updated");
+      if (stage === undefined) throw new Error("missing registry stage");
+      stage.authoritative = { ...stage.authoritative, status, code, turns: [] };
+      stage.drawn = { ...stage.drawn, unavailable: true, expanded: false, root: null, turns: [] };
+      expect(compareParity(selectedBase(), snapshot, "selected-agent-current")).toEqual([]);
+    });
+  }
 });
