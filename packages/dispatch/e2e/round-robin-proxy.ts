@@ -25,7 +25,7 @@
  *    else to A, or to the remaining process while the other is stopped, and takes no turn from
  *    the alternation.
  *  - A path containing `/_proxy/` is the proxy's own and never forwarded: `GET /_proxy/requests`
- *    lists every HTTP request forwarded (`[{path, method, upstream}]`, path with its query), `GET
+ *    lists every HTTP request forwarded (`[{id, path, method, upstream}]`, path with its query), `GET
  *    /_proxy/sockets` every websocket relayed (`[{id, path, upstream, open, openedAt}]` in the
  *    order they opened, `openedAt` in epoch milliseconds, `open` false once either side closed),
  *    `POST /_proxy/stopped/{a|b}` and `POST /_proxy/started/{a|b}` mark a process stopped or
@@ -48,6 +48,7 @@ import {
   pagePinCookie,
   processPinCookie,
   processPinHeader,
+  responseAttributionHeader,
 } from "./harness-processes";
 import {
   forwardedHeaders,
@@ -61,6 +62,7 @@ import {
 
 /** One HTTP request the proxy forwarded, as `GET /_proxy/requests` lists it. */
 export interface ProxiedRequest {
+  readonly id: string;
   readonly path: string;
   readonly method: string;
   readonly upstream: DispatchProcess;
@@ -202,9 +204,17 @@ async function forward(
 ): Promise<Response> {
   const { name, origin } = upstreams[upstream];
   const url = upstreamUrl(request, origin, false);
-  requests.push({ method: request.method, path: `${url.pathname}${url.search}`, upstream });
+  const id = crypto.randomUUID();
+  requests.push({ id, method: request.method, path: `${url.pathname}${url.search}`, upstream });
   try {
-    return await relayHttp(request, url, headers, body);
+    const response = await relayHttp(request, url, headers, body);
+    const attributed = new Headers(response.headers);
+    attributed.set(responseAttributionHeader, JSON.stringify({ id, origin, process: upstream }));
+    return new Response(response.body, {
+      headers: attributed,
+      status: response.status,
+      statusText: response.statusText,
+    });
   } catch (error) {
     return Response.json(
       {
