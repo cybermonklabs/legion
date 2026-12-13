@@ -48,7 +48,8 @@
 //
 // And beyond those: the reviewer loads thermonuclear-code-quality through its own `read` tool in
 // its launched session. The controller reads its default repository's skill references through
-// its own read tool. Peer messages reach no controller model, while a person's message does.
+// its own read tool. A peer's message sent to the controller's session reaches its model, as a
+// person's message does.
 // Under tmux, ordinary sessions provide controls for the superpowers start text and ask tool.
 // The ordinary architect reads the pinned simplification skill and dispatches its complete
 // package persona through the offered generic task agent; that child's own request proves receipt.
@@ -1717,10 +1718,10 @@ func (r *roleProfileRun) tmuxCommand(socket string, args ...string) *exec.Cmd {
 // ---- the switch -------------------------------------------------------------------------------
 
 // switchMessage sends the controller one peer message through the real listener, from the root
-// architect's own session, then, on the same route and after it, a person's message, which the
-// controller's inbound filter keeps. The person's message reaching the controller's model is the
-// ordered probe: the controller's model must not have been shown the peer message, up to and
-// including the request that shows it the person's.
+// architect's own session to the controller's session, then, on the same route and after it, a
+// person's message. The controller's inbound filter keeps both: a request another agent addresses
+// to the controller reaches its model, as a person's message does. The check passes once a request
+// of the controller's model has shown each of them.
 func (l *roleProfileLeg) switchMessage(c *roleProfileCheck, controller, source *roleProfileClaim) {
 	r := l.run
 	target, from := l.session(controller.token), l.session(source.token)
@@ -1737,7 +1738,7 @@ func (l *roleProfileLeg) switchMessage(c *roleProfileCheck, controller, source *
 	c.note("sent the controller (session %s) a peer message from %s's session %s, then a person's message on the same route: %v", target, source.token, from, sent)
 	deadline := time.Now().Add(4 * time.Minute)
 	var shownPerson, shownPeer *roleProfileRequest
-	for time.Now().Before(deadline) && shownPerson == nil {
+	for time.Now().Before(deadline) && (shownPerson == nil || shownPeer == nil) {
 		for _, request := range r.standin.requestsSince(mark) {
 			r.mu.Lock()
 			isController := request.claim == controller
@@ -1764,11 +1765,11 @@ func (l *roleProfileLeg) switchMessage(c *roleProfileCheck, controller, source *
 	controller.result.Switch = result
 	switch {
 	case shownPerson == nil:
-		c.failFor(controller, "no request of the controller's model showed the person's message %s within 4m, so the probe that orders the read reached nothing", person)
-	case shownPeer != nil:
-		c.failFor(controller, "the rebuilt controller's model was shown the peer message %s in request #%d (%s), which its inbound filter drops", peer, shownPeer.seq, shownPeer.file)
+		c.failFor(controller, "no request of the controller's model showed the person's message %s within 4m", person)
+	case shownPeer == nil:
+		c.failFor(controller, "no request of the rebuilt controller's model showed the peer message %s, sent to its session, within 4m: its inbound filter must keep a request another agent addresses to it", peer)
 	default:
-		c.note("the rebuilt controller's model was shown the person's message in request #%d and no request of it, that one included, holds the peer message", shownPerson.seq)
+		c.note("the rebuilt controller's model was shown the peer message in request #%d and the person's message in request #%d", shownPeer.seq, shownPerson.seq)
 	}
 }
 

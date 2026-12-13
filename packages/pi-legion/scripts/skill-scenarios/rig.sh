@@ -1769,7 +1769,8 @@ services_postgres=$work/services/postgres-url
 # envoy_port. It keeps a role publish that names no source session for the role's next holder
 # (ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1): a controller's launch keeps its tick as the daemon
 # publishes a controller notice, naming none, before the controller holds its role, and a
-# controller drops a notice that names one as another agent's (rig_launch_test.go, rigLaunchSession).
+# controller reads a notice back as the daemon's only when it names none (rig_launch_test.go,
+# rigLaunchSession).
 start_listener() {
   ENVOY_API_TOKEN="$(<"$S/envoy-token")" ENVOY_LISTEN_HOST=127.0.0.1 \
     ENVOY_MACHINE_ID="$tag" NATS_URLS="$nats_url" ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1 \
