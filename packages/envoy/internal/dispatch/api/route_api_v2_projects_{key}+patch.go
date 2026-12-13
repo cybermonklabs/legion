@@ -24,18 +24,17 @@ var _ = declareRow(func(s *server) routeRow {
 			"and null clears it. The default " +
 			"belongs to the deployment and needs no scope, so a credential scoped to one project is refused it (403 " +
 			"PROJECT_SCOPE_DEPLOYMENT), the project this path names included. proven_sessions turns the project's " +
-			"proven-sessions setting on (true) or off (false): with it on, an architect's write of an issue's spec or " +
-			"Verification document passes only on a credential that proves the architect's session, and a role-holder " +
-			"publication only on one that proves legion-daemon:<project>, or legion-daemon:<P> of another project's " +
-			"daemon on a broker token that names P. A new project's setting is off. With it on, the daemon must also " +
-			"prove its session to close or reopen a Legion issue or remove it from Legion. Missing document or " +
-			"status-write proof is 403 DOCUMENT_WRITER_NOT_ARCHITECT. Missing publication proof is " +
-			"403 ROLE_HOLDER_NOT_PROVEN. An issue result records its session's role only when the credential " +
-			"proves that session, and records no role otherwise. Enable the setting during rollout only after " +
-			"the daemon and pods use their own tokens. A shared token cannot prove a session. Premature enablement " +
-			"therefore blocks its architect writes and role-holder publications, and its results record no role " +
-			"until a person disables the setting. Refused writes change no stored data. Turning it on makes " +
-			"a check stronger, so any credential that may write " +
+			"proven-sessions setting on (true) or off (false): with it on, a role-holder publication passes only on " +
+			"a credential that proves legion-daemon:<project>, or legion-daemon:<P> of another project's daemon on a " +
+			"broker token that names P (403 ROLE_HOLDER_NOT_PROVEN otherwise), a result recorded on an issue of the " +
+			"project stores the role its session holds only on a credential that proves that session, and a parent's " +
+			"architect files a child with no priority under a P0 issue of the project without the p0 scope only on a " +
+			"credential that proves its session. A new project's setting is off. Enable the setting during rollout " +
+			"only after the daemon and pods use their own tokens. A shared token cannot prove a session. Premature " +
+			"enablement therefore blocks role-holder publications from the shared token, lets no architect on the " +
+			"shared token file a child with no priority under a P0 parent, and stores every result recorded on the " +
+			"shared token with no role, until a person disables the setting. Refused writes change no stored data. " +
+			"Turning it on makes a check stronger, so any credential that may write " +
 			"the project's issues turns it on and it needs no scope, a token scoped to another project included; a " +
 			"token scoped to one project gets 403 PROJECT_SCOPE for a project that does not exist and for a private " +
 			"project that it does not name. Turning it off weakens " +
