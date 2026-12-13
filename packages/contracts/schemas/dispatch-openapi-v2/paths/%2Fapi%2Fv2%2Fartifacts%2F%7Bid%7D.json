@@ -109,7 +109,7 @@
     }
   },
   "delete": {
-    "description": "Remove a document of an issue that is still untouched: made by typing a title and never written in (the person scope). It answers 204 and appends artifact.removed on the issue, and it leaves no row behind. A document that holds writing or a later version, an edit that has not settled, or a comment, ask, review, approval request, check result, read mark or link from anything in Dispatch is 409 ARTIFACT_NOT_UNTOUCHED, saying which of those it is; the issue's spec, a document that plays a role and an artifact that is no document read the same refusal; a project's document is 400 ARTIFACT_PROJECT_DOCUMENT; a closed issue's 409 ISSUE_CLOSED; 404 ARTIFACT_NOT_FOUND.",
+    "description": "Remove a document of an issue that is still untouched: made by typing a title and never written in (the person scope). It answers 204 and appends artifact.removed on the issue, and it leaves no row behind. A document that holds writing or a later version, an edit that has not settled, or a comment, ask, review, approval request, check result, read mark or link from anything in Dispatch is 409 ARTIFACT_NOT_UNTOUCHED, saying which of those it is; the issue's spec, a document that plays a role and an artifact that is no document read the same refusal; a project's document is 400 ARTIFACT_PROJECT_DOCUMENT; a closed issue's 409 ISSUE_CLOSED; 404 ARTIFACT_NOT_FOUND. If a lens subtree changes while its transaction plan takes the graph heads, the server rolls back the whole attempt and replans in a fresh transaction, up to three total attempts. Only if the subtree changes in every attempt is the removal 409 STATE_CONTENDED with Retry-After: 1 and nothing written; read again and retry under a new Idempotency-Key.",
     "operationId": "deleteApiV2ArtifactsById",
     "parameters": [
       {
@@ -203,6 +203,7 @@
       "RESULTS_ONLY_TOKEN": 403,
       "SIGNIN_UNAVAILABLE": 503,
       "SIGN_IN_REQUIRED": 403,
+      "STATE_CONTENDED": 409,
       "TOKEN_REVOKED": 401,
       "UNAUTHORIZED": 401
     },

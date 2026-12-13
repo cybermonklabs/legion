@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Test hook: leave one step of the typed-node pass out of the document's next write on this process that leaves its blocks to the block-index reconciliation (drop-authored-pass, omit-ancestors, keep-removed, keep-gone-pointers), which takes the fault; or, with reconcile-stray-serves, have this process's next block-index pass of the document also state a serves from its first paragraph to its first requirement, with its block_refs row.",
+    "description": "Test hook: arm one fault for the document's next deferred write: drop-authored-pass, omit-ancestors, keep-removed, keep-gone-pointers, omit-node-type, omit-rank, omit-ancestor-rank or wrong-rank (a bad rank with a completeness claim). With reconcile-stray-serves, the next block-index pass instead states a serves absent from the version, with its block_refs row.",
     "operationId": "putApiV1ArtifactsByIdTestDeferredWriteFaultsByFault",
     "parameters": [
       {
