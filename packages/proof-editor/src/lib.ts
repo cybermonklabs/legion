@@ -210,6 +210,7 @@ import { relaxTableContentCheck, tableRepairPlugin } from "./table-repair";
 import { trailingNewlineInputPlugin } from "./trailing-newline-input";
 import { createTypedBlockCommands, type TypedBlockCommands } from "./typed-block-commands";
 import { keepTheEditableInItsBox } from "./view-container";
+import { wholeTextInputPlugin } from "./whole-text-input";
 
 export { TextSelection } from "@milkdown/kit/prose/state";
 export type {
@@ -915,6 +916,9 @@ async function theConstruction(
     .use(marksPlugins)
     // Allow Backspace to delete empty table rows
     .use(tableKeyboardPlugin)
+    // Keep line breaks of text inserted whole, put one-line input over selections across blocks
+    // or the whole document, and start a composition over the whole document at a caret
+    .use(wholeTextInputPlugin)
     // Text typed over the line after a block's last line break, or over all of a task's words,
     // goes in through ProseMirror: Firefox and Chromium edit those selections wrongly
     .use(trailingNewlineInputPlugin)
