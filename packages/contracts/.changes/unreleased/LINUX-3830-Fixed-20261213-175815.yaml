@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  `readAskBlocks` (and `typedBlockOpeners` and `askOpenerLines`, which read through it) reads a
+  list that opens on the line after indented code as CommonMark does: an empty first item, or one
+  numbered other than 1, opens its list, so an ask block opened in such an item is an ask, as
+  Dispatch's server and the browser editor now read it. A bundle that carries this reader, the
+  `dispatch` command and AskGate among them, finds those asks once it is rebuilt.
+time: 2026-12-13T17:58:15Z
+custom:
+    Issue: LINUX-3830

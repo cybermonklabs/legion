@@ -1,0 +1,17 @@
+kind: Fixed
+body: |-
+  Dispatch reads a list that opens on the line after indented code as CommonMark does, in the
+  browser editor and on the server alike: an empty first item, or one numbered other than 1, opens
+  its list, where every reader read it as a paragraph before (micromark's issue 272, fixed by its
+  pull request 273, which `patches/micromark@4.0.2.patch` now carries). pmdoc's parser
+  (emptyItemGuard) and its ask-block scanner (QuestionBlocks) drop the indented-code rule, so a
+  list that `    code`, then `2. word` writes reads as an ordered list starting at 2, and an ask
+  block opened in such an item is an ask. No text outside that class reads otherwise, and no text
+  the server read before is refused: an outer item goes on past an empty item nested in it and a
+  blank line only where that empty item's list opened after indented code.
+
+  RendererVersion rises to 12 and DisplayTreeVersion to 10, so every stored rendering, token and
+  display tree made before is made again with the corrected reading.
+time: 2026-12-13T17:58:15Z
+custom:
+    Issue: LINUX-3830
