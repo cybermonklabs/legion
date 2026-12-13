@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cputest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
@@ -497,10 +496,11 @@ func TestASuppliedReadIsSharedOnlyForItsOwnBytes(t *testing.T) {
 	}
 }
 
-// Eight times as many siblings permits 24 times the work, not the 64 times a scan per row costs.
+// Placing every one of eight times as many siblings may count at most twelve times the visits:
+// linear growth with half again for larger maps, not the 64 times a scan per row costs.
 func TestPlacingEarlierBlocksIsLinearInTheSiblingCount(t *testing.T) {
-	// Not parallel: Growth measures CPU time on the calling thread.
-	fixture := func(size int) func() func() {
+	t.Parallel()
+	visits := func(size int) int {
 		var markdown strings.Builder
 		for index := range size {
 			fmt.Fprintf(&markdown, "item %08d\ncontinued\n\n", index)
@@ -509,30 +509,25 @@ func TestPlacingEarlierBlocksIsLinearInTheSiblingCount(t *testing.T) {
 		if err != nil || read == nil || len(read.Blocks) != size {
 			t.Fatalf("read %d siblings: %v", size, err)
 		}
-		source := newIndexedSource(1, markdown.String(), read)
+		earlier := newIndexedSource(1, markdown.String(), read)
 		rows := make(map[string]storedBlock, size)
-		chains := make([][]string, size)
 		for index := range size {
 			id := fmt.Sprint(index)
-			rows[id] = storedBlock{sum: source.sum(index), node: id}
-			chains[index] = []string{id}
+			rows[id] = storedBlock{sum: earlier.sum(index), node: id}
 		}
 		claims := rowClaims(rows)
-		return func() func() {
-			earlier := &indexedSource{version: 1, markdown: source.markdown, read: read, sums: source.sums}
-			return func() {
-				for index, chain := range chains {
-					if got, ambiguous := placeEarlier(earlier, rows, claims, chain); ambiguous || got != index {
-						t.Fatalf("sibling %d placed at %d, ambiguous %t", index, got, ambiguous)
-					}
-				}
+		for index := range size {
+			if got, ambiguous := placeEarlier(earlier, rows, claims, []string{fmt.Sprint(index)}); ambiguous || got != index {
+				t.Fatalf("sibling %d of %d placed at %d, ambiguous %t", index, size, got, ambiguous)
 			}
 		}
+		return earlier.visits
 	}
-	growth, small, large := cputest.Growth(3, 8, fixture(1_000), fixture(8_000))
-	t.Logf("placement CPU: 8 x 1,000 siblings %s; 8,000 siblings %s; growth %.2f (at most 24)", small, large, growth)
-	if growth > 24 {
-		t.Fatalf("placing eight times as many siblings costs %.2f times the work, past the linear allowance of 24", growth)
+	small, large := visits(1_000), visits(8_000)
+	growth := float64(large) / float64(small)
+	t.Logf("placement visits: 1,000 siblings %d; 8,000 siblings %d; growth %.2f (at most 12)", small, large, growth)
+	if growth > 12 {
+		t.Fatalf("placing eight times as many siblings counts %.2f times the visits, past 12", growth)
 	}
 }
 
