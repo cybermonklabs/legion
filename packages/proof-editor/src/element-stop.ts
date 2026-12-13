@@ -1,6 +1,5 @@
-/** The strict read folds its parse guard from committed container/line facts, then the native
- *  inline tokens before text and attention resolution rewrite them. It retains counts, not a
- *  second tree or a list of charges. Schema refusals wait for the completed tree's weight. */
+/** The strict read folds committed block/line facts before native inline tokens. Keeping counts
+ *  instead of events lets a stopped read name its guard without constructing another tree. */
 import type { Event, ParseContext, TokenizeContext } from "micromark-util-types";
 import { blockNestingRefusal } from "./block-nesting.js";
 import type { ElementBudget } from "./element-budget.js";
@@ -16,9 +15,25 @@ export class EarlyElementStop extends Error {
   }
 }
 
+type GuardContext = TokenizeContext & { _elementGuardFrom?: number };
+interface InlineCount {
+  pending: number;
+  nested: number;
+  previousDataEnd: number;
+  lastAt: number;
+}
+
+type CountBlock = (kind: string, at: number, units: number, parser?: ParseContext) => void;
+type CountInline = (
+  events: readonly Event[],
+  context: GuardContext,
+  labelResolved?: boolean
+) => void;
+
 interface WeighedRead {
-  readonly count: ((kind: string, at: number, units: number, parser?: ParseContext) => void) | undefined;
-  readonly inline: ((events: readonly Event[], context: TokenizeContext) => void) | undefined;
+  readonly count: CountBlock | undefined;
+  readonly inline: CountInline | undefined;
+  readonly matched: ((units: number, context: GuardContext) => void) | undefined;
   refusal: Error | undefined;
 }
 
@@ -32,18 +47,21 @@ export function weighing<T>(budget: ElementBudget, from: number, early: boolean,
   let inlineNestingPossible = false;
   let parser: ParseContext | undefined;
   const reached = new Map<string, number>();
+  const inlineCounts = new WeakMap<GuardContext, InlineCount>();
   const charge = (phase: "block" | "inline", at: number, units: number): void => {
     if (at < from || units === 0) return;
     if (phase === "block") blocks += units;
     else inlines += units;
     if (blocks + inlines > 2 * budget.remaining) {
       throw new EarlyElementStop(
-        at, phase, parser === undefined ? undefined : blockNestingRefusal(parser),
+        at,
+        phase,
+        parser === undefined ? undefined : blockNestingRefusal(parser),
         directives > 0 || (phase === "inline" && inlineNestingPossible)
       );
     }
   };
-  const count = (kind: string, at: number, units: number, context?: ParseContext): void => {
+  const count: CountBlock = (kind, at, units, context) => {
     if (context !== undefined) parser = context;
     if (at <= (reached.get(kind) ?? -1)) return;
     reached.set(kind, at);
@@ -65,35 +83,66 @@ export function weighing<T>(budget: ElementBudget, from: number, early: boolean,
         break;
     }
   };
-  const inline = (events: readonly Event[], context: TokenizeContext): void => {
+  const inline: CountInline = (events, context, labelResolved = false) => {
     parser = context.parser;
-    let pending = 0;
-    let nested = 0;
-    let previousDataEnd = -1;
-    for (let index = 0; index < events.length; index++) {
+    let state = inlineCounts.get(context);
+    if (state === undefined) {
+      state = { pending: 0, nested: 0, previousDataEnd: -1, lastAt: from };
+      inlineCounts.set(context, state);
+    }
+    let { pending, nested, previousDataEnd } = state;
+    for (let index = context._elementGuardFrom ?? 0; index < events.length; index++) {
       const event = events[index];
       if (event === undefined) continue;
       const [kind, token] = event;
-      const atom = token.type === "codeText" || token.type === "autolink" || token.type === "htmlText" || token.type === "link" || token.type === "image";
+      const atom =
+        token.type === "codeText" ||
+        token.type === "autolink" ||
+        token.type === "htmlText" ||
+        token.type === "link" ||
+        token.type === "image";
       if (kind === "exit") {
         if (atom) nested--;
         continue;
       }
-      if ((token.type === "attentionSequence" && token._open) || token.type === "labelLink" || token.type === "labelImage" || atom) inlineNestingPossible = true;
+      if (
+        (token.type === "attentionSequence" && token._open) ||
+        token.type === "labelLink" ||
+        token.type === "labelImage" ||
+        atom
+      ) {
+        inlineNestingPossible = true;
+      }
       if (nested > 0) {
         if (atom) nested++;
         continue;
       }
       const at = token.start.offset;
+      state.lastAt = at;
       if (token.type === "lineEnding" || token.type === "hardBreakTrailing") {
-        if (index + 2 < events.length) charge("inline", token.end.offset, pending);
+        if (index + 2 < events.length) {
+          state.lastAt = token.end.offset;
+          charge("inline", token.end.offset, pending);
+        }
         pending = 0;
         previousDataEnd = -1;
-      } else if (token.type === "data" || token.type === "characterEscape" || token.type === "characterReference" || token.type === "hardBreakEscape" || (token.type === "attentionSequence" && !token._open && !token._close)) {
+      } else if (
+        token.type === "data" ||
+        token.type === "characterEscape" ||
+        token.type === "characterReference" ||
+        token.type === "hardBreakEscape" ||
+        (token.type === "attentionSequence" && !token._open && !token._close)
+      ) {
         if (previousDataEnd !== at && pending > 0) charge("inline", at, pending);
         pending = 1;
         previousDataEnd = token.end.offset;
-      } else if (token.type === "attentionSequence" || token.type === "strikethroughSequenceTemporary" || token.type === "labelLink" || token.type === "labelImage" || token.type === "labelEnd") {
+      } else if (
+        token.type === "attentionSequence" ||
+        token.type === "strikethroughSequenceTemporary" ||
+        token.type === "labelLink" ||
+        token.type === "labelImage" ||
+        token.type === "labelEnd"
+      ) {
         charge("inline", at, pending);
         pending = 1;
         previousDataEnd = -1;
@@ -104,8 +153,20 @@ export function weighing<T>(budget: ElementBudget, from: number, early: boolean,
         nested++;
       }
     }
+    state.pending = labelResolved ? 0 : pending;
+    state.nested = nested;
+    state.previousDataEnd = labelResolved ? -1 : previousDataEnd;
   };
-  weighed = { count: early ? count : undefined, inline: early ? inline : undefined, refusal: undefined };
+  const matched = (units: number, context: GuardContext): void => {
+    const state = inlineCounts.get(context);
+    if (state !== undefined) charge("inline", state.lastAt, units);
+  };
+  weighed = {
+    count: early ? count : undefined,
+    inline: early ? inline : undefined,
+    matched: early ? matched : undefined,
+    refusal: undefined,
+  };
   try {
     return read();
   } finally {
@@ -115,10 +176,19 @@ export function weighing<T>(budget: ElementBudget, from: number, early: boolean,
 
 export const elementCountExtension = {
   elementCount: {
-    null: [(kind: string, at: number, units: number, parser?: ParseContext) => weighed?.count?.(kind, at, units, parser)],
+    null: [
+      (kind: string, at: number, units: number, parser?: ParseContext) =>
+        weighed?.count?.(kind, at, units, parser),
+    ],
   },
   elementGuard: {
-    null: [(events: readonly Event[], context: TokenizeContext) => weighed?.inline?.(events, context)],
+    null: [
+      (events: readonly Event[], context: GuardContext, labelResolved?: boolean) =>
+        weighed?.inline?.(events, context, labelResolved),
+    ],
+  },
+  elementGuardMatch: {
+    null: [(units: number, context: GuardContext) => weighed?.matched?.(units, context)],
   },
 };
 
@@ -128,7 +198,11 @@ export function afterElementWeight(check: () => void): void {
   try {
     check();
   } catch (error) {
-    if (read === undefined || !(error instanceof Error) || Object.getPrototypeOf(error) !== Error.prototype) {
+    if (
+      read === undefined ||
+      !(error instanceof Error) ||
+      Object.getPrototypeOf(error) !== Error.prototype
+    ) {
       throw error;
     }
     read.refusal = error;

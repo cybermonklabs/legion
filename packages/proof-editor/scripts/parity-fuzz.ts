@@ -116,6 +116,8 @@ const packages = [
       { file: "lib/attention.js", marker: "inlineSourceFact" },
       { file: "lib/code-text.js", marker: "inlineSourceFact" },
       { file: "lib/label-end.js", marker: "inlineSourceFact" },
+      { file: "lib/label-end.js", marker: "constructs.elementGuard" },
+      { file: "lib/attention.js", marker: "elementGuardMatch" },
       { file: "lib/html-text.js", marker: "inlineSourceFact" },
       { file: "lib/autolink.js", marker: "inlineSourceFact" },
       { file: "lib/label-start-image.js", marker: "inlineSourceFact" },
@@ -314,6 +316,9 @@ const strictElementCount = {
     ],
   },
   elementGuard: {
+    null: [() => { elementsCounted += 1; }],
+  },
+  elementGuardMatch: {
     null: [() => { elementsCounted += 1; }],
   },
 };

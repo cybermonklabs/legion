@@ -154,3 +154,15 @@ test.each([
   expect(detail.stopped).toBe(true);
   expect(source.slice(0, detail.at).split("\n").length).toBe(line);
 });
+
+test("a strict guard counts label markers before successful label resolution", () => {
+  const stopped = refusal(read("[a](b)", 1));
+  expect(stopped.kind).toBe("elements");
+  expect(JSON.parse(stopped.message).stopped).toBe(true);
+});
+
+test("a strict guard counts each mark made by attention resolution", () => {
+  const stopped = refusal(read("*a* ".repeat(300), 650));
+  expect(stopped.kind).toBe("elements");
+  expect(JSON.parse(stopped.message).stopped).toBe(true);
+});
