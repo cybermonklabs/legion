@@ -80,6 +80,7 @@ internal/store Store.EndLivePausePodHold 1 same issue
 internal/store Store.EveryClaimOfProjectTx 1 changed project
 internal/store Store.GrantClaim 1 changed issue
 internal/store Store.HasLegacySandboxClaims 1 same boot-database
+internal/store Store.HoldPodReplacement 1 changed token
 internal/store Store.IdlePods 1 changed live
 internal/store Store.IssueClaimsTx 1 changed issue
 internal/store Store.IssueReleaseStop 1 same issue
@@ -98,8 +99,9 @@ internal/store Store.PlanAgents 1 changed token
 internal/store Store.PodKeepOf 1 changed token
 internal/store Store.PutClaimActivity 1 same token
 internal/store Store.PutClaimStep 1 same token
-internal/store Store.ReadClaim 1 same token
+internal/store Store.ReadClaim 1 changed token
 internal/store Store.RecordClaimsTx 1 changed live
+internal/store Store.ReleasePodReplacement 1 changed token
 internal/store Store.ReleasedOwnersWithNoBackstop 1 changed live
 internal/store Store.StoredClaimMayRun 1 same token
 internal/store Store.StoredClaimMayRunIn 1 same token

@@ -173,7 +173,7 @@ The packages, by what they do, with paths under `internal/` unless a path says o
   Their fence keeps the greatest accepted check-run id per name, including names absent from a later set; timestamps do not order check runs (`internal/classify/attempts.go`).
 
 - `intake.PullRequestReview.LegionHead` reads the head in the review's last Legion footer; `workflow.refusesRound` checks that it is the pull request's current head.
-  `record.PhaseRow.Entry` records the round's entry, and `PhaseRow.ReviewedHead` records the reviewed head; `namingTheReviewRound` in `internal/workflow/review_round.go` writes the round and head into the reviewer's task.
+  `record.Run.Entry` records the round's entry, and `PhaseRow.ReviewedHead` records the reviewed head; `namingTheReviewRound` in `internal/workflow/review_round.go` writes the round and head into the reviewer's task.
 
 - Declared waits (`.dispatch/architecture/daemon-workflow.md`): A phase worker can declare a wait on its own current stored run.
   The declaration contains a daemon-generated id, text, wake time, session and taken-work stamps.
@@ -246,6 +246,14 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 - Idle release checks that no unpushed work remains, then ends every role process while keeping its session, phase and pending task (`internal/daemon/idle.go`).
   It deletes the pod, disk and Sandbox unless the microVM configuration keeps the volume; durable work therefore belongs in pushed commits or Dispatch, not on an unkept pod's disk.
   The next wake for a released role resumes its claim and brings its pod back (`internal/supervise`, `Claim.Released`).
+
+- Before an update round suspends a pod, each member durably records the replacement operation, old incarnation and pod UID on its claim (`Claim.PodReplacement`, `internal/store/claim_pod_replacement_hold.go`).
+  Shutdown can report a turn's end before the runtime observes displacement; the preparation prevents that end from retiring the task the resumed session still needs.
+  `Machine.build` restores it before timers or events can settle the task, including after a refused write.
+  Same-process claim writes preserve these narrowly owned fields; departure clears them with the claim write.
+  The sweep reconciles them independently of replacement notice records, which success may already have deleted.
+  A not-made act releases them durably before sending or retiring work; a made or uncertain act keeps them until actual displacement.
+  They reach no API, tool or state projection.
 
 - `OMP_SESSION_SQL_DSN_FILE` names the live Oh My Pi SQL sessions database shared by the pods, not a database for tests or migrations (`internal/ompsessions`).
 

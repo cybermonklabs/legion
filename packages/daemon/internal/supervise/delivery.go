@@ -1260,7 +1260,8 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	}
 	// A claim holding a suspension is handed nothing (holdSuspension), and neither is one whose
 	// paced launch is about to replace the process a send would reach (launchWaits), nor one
-	// whose process the runtime last reported gone (Machine.processGone): a gone process takes
+	// whose process the runtime last reported gone (Machine.processGone), nor one whose process an
+	// update round's replacement is ending (podReplacementHolds): a gone or dying process takes
 	// no task, so the task waits for the relaunch, whose ready sends it once (finishReady). Every
 	// send of the claim comes through here, so this one hold covers each path that can reach a
 	// claim over its gone process before the relaunch lets that process go: a compaction's end
@@ -1268,7 +1269,7 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	// (fenceOutcome, refused), a turn's end or a prompt's result the stream delivers late, the
 	// provider-error ladder's wait (promptRetryDue), a pause's end, a hello, and a request that
 	// queues or releases a task (deliverNow, refuseBehindPending, releaseHeld).
-	if state := m.claim.State; (state != StateReady && state != StateIdle) || m.held != nil || m.launchWaits() || m.processGone {
+	if state := m.claim.State; (state != StateReady && state != StateIdle) || m.held != nil || m.launchWaits() || m.processGone || m.podReplacementHolds() {
 		return nil
 	}
 	// A claim that answered its open update round is handed nothing until the round ends.
@@ -3029,7 +3030,10 @@ func (m *Machine) confirmByQuestion(ctx context.Context, news []byte) error {
 // long as its turn, and a suspended claim holds no task the suspension finished. A death takes
 // the task whose turn it ended back first (interrupted), so the confirmed-turn rule finds nothing
 // to retire. A death that leaves the claim failed can still reach the conditional ended-look rule
-// below.
+// below. An update round's replacement holds the process it is about to end
+// (podReplacementHolds), and a confirmed task outlives its turn's end under that hold: the dying
+// agent reports the end of the turn the replacement cuts off before the runtime reports the
+// process gone, and the displacement that follows takes the task back for the relaunch.
 //
 // Which turn was the delivery's is what the result of its outstanding prompt answers
 // (Machine.outstanding), and until it has, no turn that ends is taken for it (resultPending).
@@ -3087,7 +3091,7 @@ func (m *Machine) settle(ctx context.Context) error {
 			}
 		}
 	}
-	turnOver := !p.ConfirmedAt.IsZero() && m.claim.State != StateWorking && !m.resultPending()
+	turnOver := !p.ConfirmedAt.IsZero() && m.claim.State != StateWorking && !m.resultPending() && !m.podReplacementHolds()
 	suspended := m.claim.State == StateSuspended && p.Phase != "" && m.claim.SuspendedBy.RetiresPhaseTask()
 	if !turnOver && !suspended {
 		if !p.ConfirmedAt.IsZero() || p.CheckLook.Look <= 0 || m.send != nil ||

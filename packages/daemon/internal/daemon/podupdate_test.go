@@ -240,6 +240,7 @@ type podUpdateRigOptions struct {
 	paused         func() (int64, bool)
 	pod            podFacts
 	pauseStopped   func(context.Context, supervise.Claim, supervise.PauseStop) error
+	claimStore     func(supervise.Store) supervise.Store
 }
 
 // newPodUpdateRigWith is newPodUpdateRig with the machines built with opts.
@@ -370,6 +371,9 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		// A firing timer and a prompt's send take a hold mark of their own, as openSupervision
 		// sets for the daemon, so the guard sees the machines as it does in production.
 		Worker: store.ForConcurrentWorker,
+	}
+	if opts.claimStore != nil {
+		sup.deps.Store = opts.claimStore(st)
 	}
 	t.Cleanup(sup.stop)
 	stored, err := sup.EveryClaimOfProject(ctx)

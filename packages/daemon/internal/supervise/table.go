@@ -537,6 +537,13 @@ type PodUpdateEnded struct {
 	Round string
 }
 
+// RoundHoldReleased follows an acknowledged durable release. A delayed event cannot release
+// another operation's preparation, including one on the same incarnation.
+type RoundHoldReleased struct {
+	Claim claim.Token
+	Hold  PodReplacementHold
+}
+
 // PodUpdateSignalled is the worker's answer to the round's ask (api's claims/ready-for-update):
 // it has pushed everything it wants kept, and the process holding this claim may now be replaced.
 // Round is the round the worker answers for, which the ask it read named (UpdateTask): an answer
@@ -1087,6 +1094,7 @@ func (ReviewHeadMoved) isEvent()      {}
 func (TurnPastBound) isEvent()        {}
 func (PodUpdateOpen) isEvent()        {}
 func (PodUpdateEnded) isEvent()       {}
+func (RoundHoldReleased) isEvent()    {}
 func (PodUpdateSignalled) isEvent()   {}
 func (RequestSpawn) isEvent()         {}
 func (RequestRegister) isEvent()      {}
@@ -1182,6 +1190,7 @@ const (
 
 	onPodUpdateOpen      eventKind = "pod_update_open"
 	onPodUpdateEnded     eventKind = "pod_update_ended"
+	onRoundHoldReleased  eventKind = "round_hold_released"
 	onPodUpdateSignalled eventKind = "pod_update_signalled"
 
 	onResumePause eventKind = "resume_pause"
@@ -1235,6 +1244,8 @@ func kindOf(ev Event) eventKind {
 		return onPodUpdateOpen
 	case PodUpdateEnded:
 		return onPodUpdateEnded
+	case RoundHoldReleased:
+		return onRoundHoldReleased
 	case PodUpdateSignalled:
 		return onPodUpdateSignalled
 	case RequestSpawn:
@@ -1686,6 +1697,10 @@ func fillTable(t *builder) {
 	t.row(onPodUpdateEnded, "the update round is over: clear it, and relaunch the process or release the task it held", endPodUpdate,
 		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateWorking}, append(slices.Clone(inRound), StateFailed)...)
 	t.ignore(onPodUpdateEnded, "the claim is retired; its update round ended with it", StateRetired)
+	// Release may arrive after the claim leaves the prepared process, so every state accepts it;
+	// its operation/incarnation/pod fence decides whether anything is still held.
+	t.row(onRoundHoldReleased, "the update round's replacement took nothing: release its hold, retire a task whose turn ended under it, and send the task that waits", roundHoldReleased,
+		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateWorking}, slices.Concat(live, processless)...)
 
 	// The worker's answer to the round's ask: its work is pushed and its process may be
 	// replaced. Answering is every state a claim whose agent is registered can give an answer

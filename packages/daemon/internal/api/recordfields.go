@@ -151,6 +151,8 @@ var ClaimRecordFields = []RecordFieldDecision{
 		Reason: "the supervisor's own record of when the launch the claim is owed was raised, which the slots reading weighs as the time a start on its way was queued; the holder's slot is the surface that serves what it says"},
 	{Field: "StartOwedGeneration", Column: ColumnWithheld,
 		Reason: "binds the supervisor's queued start to the launch it describes, so a queue record an earlier writer left cannot date a later launch"},
+	{Field: "PodReplacement", Column: ColumnWithheld,
+		Reason: "the daemon's preparation fence for an actual pod replacement; it is neither an observed process end nor work a role or operator is asked to decide"},
 	{Field: "MessageMarkAt", Column: ColumnWithheld,
 		Reason: "the wake pacing's own reading of a role with an Envoy message waiting, which sorts its paced wake into the first queue; the message itself is Envoy's, and a reader decides nothing on when the daemon saw it"},
 	{Field: "SignOffMarkRow", Column: ColumnWithheld,

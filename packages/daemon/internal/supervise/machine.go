@@ -694,6 +694,9 @@ type Claim struct {
 	// try (writeTry). An earlier writer that moves the generation without these columns cannot
 	// leave a queue time that dates another launch.
 	StartOwedGeneration uint64
+	// PodReplacement keeps a shutdown's turn-end/result frames from retiring the task before
+	// actual displacement takes it back. It survives the replacement's notice record.
+	PodReplacement PodReplacementHold `json:"-"`
 	// MessageMarkAt is the moment a wake for a waiting Envoy message marked the claim, and the
 	// zero time for none. The store holds it (claims.message_mark_at) and no write of this
 	// package's reaches it there: the daemon stores the mark in the transaction of the listener's
@@ -1385,6 +1388,8 @@ type Store interface {
 	// write would erase every step recorded since that machine read its claim. It answers
 	// whether the store holds the claim at all.
 	PutClaimStep(ctx context.Context, token claim.Token, step StepRecord) (bool, error)
+	HoldPodReplacement(ctx context.Context, token claim.Token, round string, opened time.Time, hold PodReplacementHold) (bool, error)
+	ReleasePodReplacement(ctx context.Context, token claim.Token, hold PodReplacementHold) error
 	// HoldSessions records every one of holds as token's claim's within project when no claim of
 	// the project has recorded it, and answers, in holds' order, the claim that holds each: token
 	// itself when it recorded the name before or none had, another claim when that one recorded it
@@ -4181,9 +4186,9 @@ func (m *Machine) stoppingProcess() func() {
 // ReleaseNames, ReadProcess, ReviewHeadHolds, Retree, ForgetLaunchFailures, TakeReadmission and
 // the refresh gate's reclaimCredit; each but Handle names itself as it takes mu (Machine.section),
 // so a wake it drops names it as the cause (decisionCause). The sections that take mu without it
-// are Claim, OnDurableState, Wait, compaction and the two goroutine tails in delivery.go and
-// secrets.go. It is that rule a section added later has to keep, rather than this list of the
-// sections there are now.
+// are Claim, OnDurableState, Wait, compaction, HoldForPodReplacement and the two goroutine tails in
+// delivery.go and secrets.go. It is that rule a section added later has to keep, rather than this
+// list of the sections there are now.
 func (m *Machine) unlock() {
 	if m.refusal != nil {
 		m.settleRefusal(m.worker())
@@ -6875,6 +6880,7 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	// start the claim is owed stays, through the launch this let-go may be part of, until that
 	// start's ready (Claim.StartOwedSince).
 	m.claim.ProcessEnded = EndedProcess{}
+	m.claim.PodReplacement = PodReplacementHold{}
 	after := afterRecord{forgetProcess: true}
 	if enrollment := ClearEnrollment(&m.claim); enrollment != nil {
 		after.revoke = []Enrollment{*enrollment}
@@ -7960,6 +7966,9 @@ func NormalizeClaim(c *Claim) (enrollment *Enrollment, changed bool) {
 	if c.ProcessEnded != (EndedProcess{}) && c.ProcessEndedAt().IsZero() {
 		c.ProcessEnded, changed = EndedProcess{}, true
 	}
+	if c.PodReplacement != (PodReplacementHold{}) && !c.PodReplacement.Matches(c.Locator) {
+		c.PodReplacement, changed = PodReplacementHold{}, true
+	}
 	if c.OwedStartSince().IsZero() &&
 		(!c.StartOwedSince.IsZero() || c.StartOwedGeneration != 0) {
 		c.StartOwedSince, c.StartOwedGeneration, changed = time.Time{}, 0, true
@@ -8108,6 +8117,8 @@ func claimOf(ev Event) claim.Token {
 	case PodUpdateOpen:
 		return ev.Claim
 	case PodUpdateEnded:
+		return ev.Claim
+	case RoundHoldReleased:
 		return ev.Claim
 	case PodUpdateSignalled:
 		return ev.Claim

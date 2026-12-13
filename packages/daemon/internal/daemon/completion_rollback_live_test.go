@@ -181,7 +181,7 @@ func proveCompletionRollbackTrace(t *testing.T, backend runtime.Backend, input *
 
 	var selected []migrations.Migration
 	r.step("documented-way-back-to-support", func() {
-		r.twoTree.stop()
+		r.stopHeadForCompletionRollback()
 		selected = r.applyDocumentedCompletionRollback(input.Server, control == "omit-step-runs")
 	})
 	r.step("rollback-schema-support-operation", func() { r.rollbackSupportSchema(selected) })
@@ -323,7 +323,7 @@ func (r *lateCompletionLive) rollbackLatePaneAtSupport(role claim.Role) {
 		if before.PluginCommit != input.Client.Commit || before.Claim.PluginContract != input.Client.Contract || before.Claim.State != "working" {
 			r.t.Fatalf("retained-h-%s: expected the original working H pane, got %+v", role, twoTreePaneEvidence(before))
 		}
-		r.twoTree.stop()
+		r.stopHeadForCompletionRollback()
 		selected := r.applyDocumentedCompletionRollback(input.Server, false)
 		r.rollbackSupportSchema(selected)
 		r.d = r.twoTree.boot(input.Server, input.Server, nil)
@@ -663,6 +663,19 @@ func (r *lateCompletionLive) rollbackSchema(name string) []string {
 	r.rollbackCapture(name+".jsonl", []byte(strings.Join(rows, "\n")+"\n"))
 	r.note("%s: psql <isolated database> -X -A -t -v ON_ERROR_STOP=1 -c %q\n%s", name, query, out)
 	return rows
+}
+
+func (r *lateCompletionLive) stopHeadForCompletionRollback() {
+	r.t.Helper()
+	prepared := r.rollbackRows(`select row_to_json(p)::text from (
+		select token, pod_replacement_operation, pod_replacement_incarnation, pod_replacement_pod_uid
+		from claims where pod_replacement_operation <> '' order by token) p`)
+	r.rollbackCapture("replacement-preparations-before-stop.jsonl", []byte(strings.Join(prepared, "\n")))
+	if len(prepared) != 0 {
+		r.t.Fatal("resolve pod replacement preparations with H before stopping it for rollback")
+	}
+	r.note("no unresolved pod replacement preparation before stopping H")
+	r.twoTree.stop()
 }
 
 // The documentation, rather than a version cutoff or a second SQL inventory, selects this chain.
