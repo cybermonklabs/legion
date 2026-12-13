@@ -1940,7 +1940,7 @@ func (s *Service) BlockPath(ctx context.Context, artifactID, blockID string) (mo
 		return model.BlockPath{}, err
 	}
 	if read != nil {
-		path, ok := read.paths[blockID]
+		path, ok := read.paths.Lookup(blockID)
 		if !ok {
 			return model.BlockPath{}, fmt.Errorf("%w: block %q", pmdoc.ErrTargetNotFound, blockID)
 		}
