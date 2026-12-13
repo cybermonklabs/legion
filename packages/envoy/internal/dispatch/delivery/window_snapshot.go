@@ -22,15 +22,14 @@ var windowIssuesQuery = `
 
 // windowLinkedFrom is the SQL of the issue whose external link is the own URL of the head row h
 // (h.url), read only where the row names no issue. A link is compared as the attribution's first
-// source compares one (attributionCandidates): lowercased, under every spelling of the URL the
-// rename pairs give (refs.URLSpellingsSQL), so issue_external_links_url_lower serves the lookup, one
-// probe for each such row of the one statement that reads them (windowPullRequestsQuery). A link
-// spelled in another case, or under the other name of a renamed repository, is a link of its own,
-// so several issues can link one pull request: the first key in byte order (`collate "C"`) is the
-// one, as the attribution orders the issues one link names.
-func windowLinkedFrom(renames refs.Renames) string {
+// source compares one (attributionCandidates): lowercased, so
+// issue_external_links_url_lower serves the lookup, one probe for each such row of the one
+// statement that reads them (windowPullRequestsQuery). A link spelled in another case is a link
+// of its own, so several issues can link one pull request: the first key in byte order
+// (`collate "C"`) is the one, as the attribution orders the issues one link names.
+func windowLinkedFrom() string {
 	return `(select l.issue_key from issue_external_links l
-		where h.issue_key is null and lower(l.url) = any(` + refs.URLSpellingsSQL(renames, "h.url") + `)
+		where h.issue_key is null and lower(l.url) = any(array[lower(h.url)])
 		order by l.issue_key collate "C" limit 1)`
 }
 
@@ -44,11 +43,11 @@ type windowStore interface {
 var windowSnapshotTx = pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}
 
 // LoadWindowSnapshot maps the facts read by ReadWindow into the verdict engine's types
-// (WindowSnapshotInput), with the rank of each issue the pull requests name, read with a's rename
-// pairs, so that the read also gives each pull request's linking issue (windowLinkedFrom), in the
-// one statement of the head rows, and with a's approval check (WithApprovalCheck), so that in a
-// repository in check mode it holds each pull request with that mode's approval evidence and that
-// evidence (windowCheckEvidence, windowPullRequest). It reads in one read-only REPEATABLE READ
+// (WindowSnapshotInput), with the rank of each issue the pull requests name and each pull
+// request's linking issue (windowLinkedFrom), in the one statement of the head rows, and with
+// a's approval check (WithApprovalCheck), so that in a repository in check mode it holds each
+// pull request with that mode's approval evidence and that evidence (windowCheckEvidence,
+// windowPullRequest). It reads in one read-only REPEATABLE READ
 // transaction, so the facts and the queue record it reads are one snapshot of the database: a
 // queue read writes both in one transaction, and one that commits between two of its statements
 // changes neither, rather than leaving facts older than the record, which BuildSnapshot would take
