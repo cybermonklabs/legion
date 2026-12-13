@@ -9,7 +9,6 @@ import {
   stamp,
 } from "../../scripts/expert-path/expert-path-inputs";
 import { checkRecord, renderReport } from "../../scripts/expert-path/expert-path-record";
-import { makeReport } from "../../scripts/expert-path/expert-path-report";
 import { UNATTRIBUTED_BUILD } from "../../scripts/expert-path/expert-path-schema";
 import {
   allSteps,
@@ -34,6 +33,7 @@ import {
   window,
   withoutDeliverySplits,
 } from "./expert-path-timing-fixtures";
+import { makeReport } from "./expert-path-timing-report-fixture";
 
 const dirs = temporaryDirectories("expert-path-timing");
 

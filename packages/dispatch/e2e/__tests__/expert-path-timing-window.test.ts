@@ -3,7 +3,6 @@ import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { DAY, projectMark, ROUTES, stamp } from "../../scripts/expert-path/expert-path-inputs";
 import { checkRecord } from "../../scripts/expert-path/expert-path-record";
-import { makeReport } from "../../scripts/expert-path/expert-path-report";
 import { PRESS_LIMIT_MS } from "../../web/src/lib/timing-contract";
 import { postRollFixture, twoDeployments } from "./expert-path-timing-deployment-fixtures";
 import {
@@ -21,6 +20,7 @@ import {
   timingRow,
   window,
 } from "./expert-path-timing-fixtures";
+import { makeReport } from "./expert-path-timing-report-fixture";
 
 const dirs = temporaryDirectories("expert-path-timing-window");
 

@@ -1,11 +1,6 @@
 import { PRESS_LIMIT_MS, TIMING_MARK } from "../../web/src/lib/timing-contract";
 import { collectDisplay, collectFirstScreens } from "./expert-path-browser";
-import {
-  collectDeliveryLogs,
-  collectJournalDelivery,
-  collectSend,
-  matchDeliveryRequests,
-} from "./expert-path-delivery";
+import { collectDeliveryLogs, collectJournalDelivery, collectSend } from "./expert-path-delivery";
 import {
   DAY,
   fail,
@@ -269,18 +264,7 @@ function summarize(groups: ReadonlyMap<string, Series>, input: Inputs): ReportRo
   return rows;
 }
 
-export function makeReport(input: Inputs, requestDeliveries?: readonly RequestDelivery[]): Summary {
-  const { selection } = input;
-  const scoped: Inputs =
-    selection === undefined ? input : { ...input, ...admittedRequests(input, selection) };
-  const assets = selection === undefined ? undefined : selectionAssets(selection);
-  const pairs =
-    requestDeliveries ??
-    matchDeliveryRequests(scoped.requests, scoped.requestWindow ?? scoped.window, assets);
-  return makeAdmittedReport(scoped, pairs);
-}
-
-/** Requests must already pass deployment admission; direct callers use makeReport. */
+/** Requests must already pass deployment admission. */
 export function makeAdmittedReport(input: Inputs, pairs: readonly RequestDelivery[]): Summary {
   const { selection } = input;
   const assets = selection === undefined ? undefined : selectionAssets(selection);

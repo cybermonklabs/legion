@@ -7,7 +7,6 @@ import {
   stamp,
 } from "../../scripts/expert-path/expert-path-inputs";
 import { checkRecord, renderReport } from "../../scripts/expert-path/expert-path-record";
-import { makeReport } from "../../scripts/expert-path/expert-path-report";
 import {
   type Cohort,
   OVER_BOUND,
@@ -29,6 +28,7 @@ import {
   timingRow,
   window,
 } from "./expert-path-timing-fixtures";
+import { makeReport } from "./expert-path-timing-report-fixture";
 
 function reportRow(rows: readonly ReportRow[], step: Step, cohort: Cohort, part = "Whole step") {
   return required(
