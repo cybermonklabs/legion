@@ -241,9 +241,16 @@ func (c *Client) requestBound(ctx context.Context) (context.Context, context.Can
 // the message, so the caller reads back the subject it wrote (LastBySubject or NextBySubject) to
 // learn whether it landed, and the condition refuses a second copy where it did. A refusal of the
 // send while nats.go reconnects the connection is ErrReconnecting (Reconnecting), and no stream
+<<<<<<< 9a4aed6e
 // answering the subject is ErrNoStreamResponder, wrapping nats.ErrNoResponders: nothing of either
 // was stored. ctx bounds the publish and its acknowledgement; one carrying no deadline is bounded
 // by the client's request wait (jetStreamWait). Each error names the subject, stream and condition.
+=======
+// answering the subject is ErrNoStreamResponder beside nats.ErrNoResponders, never
+// ErrUnacknowledged: nothing of either was stored. ctx bounds the publish and its acknowledgement;
+// one carrying no deadline is bounded by the client's request wait (jetStreamWait). Each error
+// names the subject, the stream and the condition.
+>>>>>>> 33f19f18a1ddaca3b6bca97dde2ca410ff67e357
 func (c *Client) PublishIfLastSubjectSequence(ctx context.Context, stream string, msg SubjectWrite, filter string, last uint64) (uint64, error) {
 	c.reportPublishAttempt(msg.Subject)
 	named := func(err error) error {
@@ -281,6 +288,9 @@ func (c *Client) PublishIfLastSubjectSequence(ctx context.Context, stream string
 	defer cancel()
 	live := ctx.Err() == nil
 	reply, err := conn.RequestMsgWithContext(ctx, &nats.Msg{Subject: msg.Subject, Header: header, Data: msg.Data})
+	if errors.Is(err, nats.ErrNoResponders) {
+		return 0, named(fmt.Errorf("%w: %w", ErrNoStreamResponder, err))
+	}
 	if err != nil {
 		if errors.Is(err, nats.ErrNoResponders) {
 			return 0, named(fmt.Errorf("%w: %w", ErrNoStreamResponder, err))

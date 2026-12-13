@@ -84,9 +84,15 @@ func storeRefusal(err error) error {
 // own publish permissions is ErrPublishDenied, answered as soon as the client records the refusal
 // (refusedBy). The stream's refusal is ErrDuplicateInProcess while a clustered stream still stores
 // an earlier write under id, ErrStreamFull for ENVOY_NOTIFICATIONS at its byte limit, and
+<<<<<<< 9a4aed6e
 // ErrStreamRefused for any other (refusedWrite): nothing was stored. Every other header of msg goes
 // out as given, and msg is left as it came. No stream answering the subject is ErrNoStreamResponder,
 // wrapping nats.ErrNoResponders: nothing was stored, so a later attempt can store it.
+=======
+// ErrStreamRefused for any other (refusedWrite): nothing was stored. A subject no stream captures
+// is ErrNoStreamResponder beside nats.ErrNoResponders, never ErrUnacknowledged: nothing was stored.
+// Every other header of msg goes out as given, and msg is left as it came.
+>>>>>>> 33f19f18a1ddaca3b6bca97dde2ca410ff67e357
 //
 // ctx bounds the publish and its acknowledgement; one carrying no deadline is bounded by the
 // client's request wait (jetStreamWait). Each error names the subject, the stream and the id.

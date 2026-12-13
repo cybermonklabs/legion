@@ -25,9 +25,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// StreamStatus answers a stream's identity metadata, its creation, its first and last sequences,
-// its largest message and whether it allows a per-message TTL, as the leader's STREAM.INFO says
-// them, with no subjects for an empty filter and the message count of each subject under a filter
+// StreamStatus answers a stream's identity, configuration metadata, stored bytes, creation,
+// first and last sequences, largest message and per-message TTL setting, as the leader's STREAM.INFO
+// says them, with no subjects for an empty filter and the message count of each subject under a filter
 // (wildcards allowed), the subjects outside it left out; a stream that does not exist is
 // ErrNoStream, and a filter a read cannot filter on is refused before anything is sent.
 func TestStreamStatusAnswersTheStreamsStateAndItsSubjectsUnderAFilter(t *testing.T) {
@@ -35,7 +35,8 @@ func TestStreamStatusAnswersTheStreamsStateAndItsSubjectsUnderAFilter(t *testing
 	const stream = "STATUS_MAILBOXES"
 	client, js := streamOn(t, testnats.URL(t), jetstream.StreamConfig{
 		Name: stream, Subjects: []string{"mailbox.>"}, Storage: jetstream.MemoryStorage,
-		MaxMsgSize: 4096, AllowMsgTTL: true, Metadata: map[string]string{StreamIDMetadataKey: "stream-id-1"},
+		MaxMsgSize: 4096, AllowMsgTTL: true,
+		Metadata: map[string]string{StreamIDMetadataKey: "stream-id-1", "owner": "catchup.internal.example"},
 	})
 	ctx := testwait.Context(t)
 	first := storeMessage(t, js, "mailbox.ses_a.ctx_1", nil, "a1")
@@ -46,14 +47,22 @@ func TestStreamStatusAnswersTheStreamsStateAndItsSubjectsUnderAFilter(t *testing
 	if err != nil {
 		t.Fatalf("open stream %s: %v", stream, err)
 	}
-	created := handle.CachedInfo().Created
+	info := handle.CachedInfo()
+	created := info.Created
+	if info.State.Bytes == 0 || info.State.FirstSeq != first || info.State.LastSeq != last {
+		t.Fatalf("the leader's state = %+v, want stored bytes and sequences %d through %d", info.State, first, last)
+	}
 
 	status, err := client.StreamStatus(ctx, stream, "")
 	if err != nil {
 		t.Fatalf("StreamStatus(%s): %v", stream, err)
 	}
-	want := StreamStatus{ID: "stream-id-1", FirstSequence: first, LastSequence: last, MaxMessageSize: 4096, AllowsMessageTTL: true}
+	want := StreamStatus{
+		ID: info.Config.Metadata[StreamIDMetadataKey], FirstSequence: first, LastSequence: last,
+		Bytes: info.State.Bytes, Metadata: info.Config.Metadata, MaxMessageSize: 4096, AllowsMessageTTL: true,
+	}
 	if status.ID != want.ID || status.FirstSequence != want.FirstSequence || status.LastSequence != want.LastSequence ||
+		status.Bytes != want.Bytes || !maps.Equal(status.Metadata, want.Metadata) ||
 		status.MaxMessageSize != want.MaxMessageSize || status.AllowsMessageTTL != want.AllowsMessageTTL || status.Subjects != nil ||
 		!status.Created.Equal(created) {
 		t.Errorf("StreamStatus(%s) = %+v, want %+v created %s with no subjects", stream, status, want, created)
@@ -66,16 +75,16 @@ func TestStreamStatusAnswersTheStreamsStateAndItsSubjectsUnderAFilter(t *testing
 	if subjects := map[string]uint64{"mailbox.ses_a.ctx_1": 2, "mailbox.ses_a.ctx_2": 1}; !maps.Equal(status.Subjects, subjects) {
 		t.Errorf("StreamStatus(%s, mailbox.ses_a.*) lists %v, want %v", stream, status.Subjects, subjects)
 	}
-	if status.ID != want.ID || status.LastSequence != last {
-		t.Errorf("StreamStatus(%s, mailbox.ses_a.*) = %+v, want the stream's identity and last sequence as well", stream, status)
+	if status.ID != want.ID || status.LastSequence != last || status.Bytes != want.Bytes || !maps.Equal(status.Metadata, want.Metadata) {
+		t.Errorf("StreamStatus(%s, mailbox.ses_a.*) = %+v, want the stream's identity, last sequence, bytes and metadata as well", stream, status)
 	}
 	if status, err := client.StreamStatus(ctx, stream, "mailbox.ses_c.*"); err != nil || status.Subjects == nil || len(status.Subjects) != 0 {
 		t.Errorf("StreamStatus under a filter that matches nothing = %+v, %v; want no subject, listed", status, err)
 	}
 
 	plain, _ := streamOn(t, testnats.URL(t), jetstream.StreamConfig{Name: "STATUS_PLAIN", Subjects: []string{"plain.>"}, Storage: jetstream.MemoryStorage})
-	if status, err := plain.StreamStatus(ctx, "STATUS_PLAIN", ""); err != nil || status.ID != "" || status.AllowsMessageTTL || status.MaxMessageSize > 0 || status.LastSequence != 0 {
-		t.Errorf("StreamStatus of a stream with no identity, no TTLs, no message size and no message = %+v, %v", status, err)
+	if status, err := plain.StreamStatus(ctx, "STATUS_PLAIN", ""); err != nil || status.ID != "" || status.AllowsMessageTTL || status.MaxMessageSize > 0 || status.LastSequence != 0 || status.Bytes != 0 {
+		t.Errorf("StreamStatus of a stream with no identity, no TTLs, no message size and no stored bytes = %+v, %v", status, err)
 	}
 	if status, err := client.StreamStatus(ctx, "STATUS_NONE", ""); !errors.Is(err, ErrNoStream) {
 		t.Errorf("StreamStatus of a stream that does not exist = %+v, %v; want ErrNoStream", status, err)
