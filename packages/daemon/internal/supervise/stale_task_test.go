@@ -9,6 +9,7 @@ package supervise
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -60,6 +61,8 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 			drive: func(t *testing.T) {
 				h := pacedHarness(t, wakeRate)
 				h.reach(StateIdle)
+				h.advance(time.Second)
+				h.reportActivity()
 				sent := len(h.prompts())
 				stale(h)
 
@@ -80,12 +83,17 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 				h.wantWakeLine(h.token, "kind=launch", "waited=true")
 				h.relaunched()
 
+				got := h.wantPrompts(sent + 1)[sent]
+				if got.DeliveryID != "outbox:42" || !strings.HasSuffix(got.Message, "\n\n"+next) {
+					t.Fatalf("the new process's first prompt is %+v, want the relaunch's record followed by task %q under outbox:42", got, next)
+				}
+				wantSays(t, got.Message,
+					"Your previous process ended because it ran an older plugin and was started again on the current one.",
+					saysNoTurn)
+				wantSaysNot(t, got.Message, saysTurnCut, saysTaskTurn, saysNoReport, "stopped with that process")
 				ended := h.claim().EndedWork
 				if ended.Cause != endStalePlugin || !ended.Tells() {
 					t.Fatalf("the relaunch recorded %+v, want an untold end of the stale plugin's process", ended)
-				}
-				if got, want := h.wantPrompts(sent + 1)[sent], relaunchSentence(ended, true)+"\n\n"+next; got.Message != want {
-					t.Fatalf("the new process's first prompt is %+v, want %q", got, want)
 				}
 			},
 		},
@@ -292,10 +300,12 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 			drive: func(t *testing.T) {
 				h := pacedHarness(t, wakeRate)
 				h.reach(StateWorking)
+				sent := len(h.prompts())
 				stale(h)
 				h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 
 				h.must(StreamTurnEnd{Claim: h.token})
+				h.reportActivity()
 
 				if p := h.claim().Pending; p != nil {
 					t.Fatalf("the claim holds %+v, want the turn's task retired", p)
@@ -309,6 +319,9 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 				if lines := h.logs.lines(staleRelaunchLine, "trigger=sweep"); len(lines) != 1 {
 					t.Fatalf("relaunch lines = %q, want one, of the sweep that found the claim", lines)
 				}
+				h.relaunched()
+				h.wantPrompts(sent)
+				h.wantNoEnded()
 			},
 		},
 		{
