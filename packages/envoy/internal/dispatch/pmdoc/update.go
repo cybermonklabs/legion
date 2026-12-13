@@ -257,6 +257,14 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 	for right+left < limit && equalYChildPChild(ychildren[len(ychildren)-right-1], pchildren[len(pchildren)-right-1]) {
 		right++
 	}
+	// A scan's first unequal pair needs no second comparison when the write reaches it.
+	unequalLeft, unequalRight := -1, -1
+	if left < limit {
+		unequalLeft = left
+	}
+	if left+right < limit {
+		unequalRight = right
+	}
 
 	for len(ychildren)-left-right > 0 && len(pchildren)-left-right > 0 {
 		leftY := ychildren[left]
@@ -289,13 +297,17 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 
 		switch {
 		case leftMatches:
-			if err := updateElement(txn, leftElement, leftP.element); err != nil {
-				return err
+			if left == unequalLeft || !equalYElementForUpdate(leftElement, leftP.element) {
+				if err := updateElement(txn, leftElement, leftP.element); err != nil {
+					return err
+				}
 			}
 			left++
 		case rightMatches:
-			if err := updateElement(txn, rightElement, rightP.element); err != nil {
-				return err
+			if right == unequalRight || !equalYElementForUpdate(rightElement, rightP.element) {
+				if err := updateElement(txn, rightElement, rightP.element); err != nil {
+					return err
+				}
 			}
 			right++
 		default:
@@ -489,7 +501,25 @@ func equalYChildPChild(ychild any, pchild normalizedChild) bool {
 // as it walks them, rather than building that slice at each level of the tree. It compares
 // raw attributes without building a temporary tree's typed fields or carried maps.
 func equalYElementPNode(element *crdt.YXmlElement, node *Node) bool {
-	if element.NodeName != node.Type || !equalYElementAttrs(element.GetAttributeValues(), node) {
+	return equalYElement(element, node, false)
+}
+
+func equalYElementForUpdate(element *crdt.YXmlElement, node *Node) bool {
+	return equalYElement(element, node, true)
+}
+
+func equalYElement(element *crdt.YXmlElement, node *Node, updating bool) bool {
+	if element.NodeName != node.Type {
+		return false
+	}
+	raw := element.GetAttributeValues()
+	matching := false
+	if updating {
+		matching = node.Attrs.matchesUpdate(raw, node.Type)
+	} else {
+		matching = equalYElementAttrs(raw, node)
+	}
+	if !matching {
 		return false
 	}
 	ychildren := element.Children()

@@ -142,6 +142,52 @@ func TestYjsAttributeRewriteCallerContracts(t *testing.T) {
 			}
 		})
 	}
+	for _, row := range []struct {
+		name, markdown, attribute string
+		null, table               bool
+		want                      any
+	}{
+		{"middle-code-missing-language", "Before.\n\n```\ncode\n```\n\nAfter.\n", "language", false, false, ""},
+		{"middle-code-null-language", "Before.\n\n```\ncode\n```\n\nAfter.\n", "language", true, false, ""},
+		{"middle-cell-missing-alignment", "Before.\n\n| a | b | c |\n| --- | --- | --- |\n| d | e | f |\n\nAfter.\n", "alignment", false, true, "none"},
+		{"middle-cell-null-alignment", "Before.\n\n| a | b | c |\n| --- | --- | --- |\n| d | e | f |\n\nAfter.\n", "alignment", true, true, "none"},
+		{"middle-paragraph-null-attribute", "Before.\n\nMiddle.\n\nAfter.\n", "future", true, false, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			tree, err := Parse(row.markdown)
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc := crdt.New(crdt.WithClientID(1))
+			frag := doc.GetXmlFragment("prosemirror")
+			writeUpdate(t, doc, frag, tree)
+			middle := frag.Children()[1].(*crdt.YXmlElement)
+			if row.table {
+				middle = middle.Children()[1].(*crdt.YXmlElement).Children()[1].(*crdt.YXmlElement)
+			}
+			doc.Transact(func(txn *crdt.Transaction) {
+				if row.null {
+					middle.SetAttributeValue(txn, row.attribute, nil)
+				} else {
+					middle.DeleteAttribute(txn, row.attribute)
+				}
+			})
+			want := readCallerDocument(t, frag)
+			want.Children[0].Children[0].Text = "Before, edited."
+			want.Children[2].Children[0].Text = "After, edited."
+			if row.table {
+				cells := want.Children[1].Children[1].Children
+				cells[0].Children[0].Children[0].Text = "d, edited"
+				cells[2].Children[0].Children[0].Text = "f, edited"
+			}
+			writeUpdate(t, doc, frag, want)
+			value, held := middle.GetAttributeValue(row.attribute)
+			if held != (row.want != nil) || value != row.want {
+				t.Fatalf("the middle block holds %s = %#v (held %t), want %#v (held %t)",
+					row.attribute, value, held, row.want, row.want != nil)
+			}
+		})
+	}
 }
 
 func TestAttributeJSONCallerContracts(t *testing.T) {

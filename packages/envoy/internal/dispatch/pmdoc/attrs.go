@@ -485,6 +485,7 @@ const (
 	rewriteAttrs
 	checkNul
 	matchAttrs
+	matchUpdateAttrs
 	// displayAttrEntries appends what mapAttrs puts with its defaults left out, as entries
 	// (Attrs.appendDisplayEntries), so the display tree writes a node's attributes with no map
 	// built for them.
@@ -546,18 +547,21 @@ func visitAttr[T any](v *attrVisit, decl attrDecl, attr *Attr[T], decode func(an
 			v.matched++
 		}
 		v.found = v.found || attr.state == attrHeld
-	case appendAttrs:
+	case appendAttrs, matchUpdateAttrs:
+		entry := attrEntry{name: decl.name, core: true}
 		if v.live && decl.liveNone != nil && attr.state != attrHeld {
 			if _, carried := v.carried[decl.name]; !carried {
-				v.entries = append(v.entries, attrEntry{name: decl.name, value: decl.liveNone, core: true})
+				entry.value = decl.liveNone
+				v.emitEntry(entry)
 				return
 			}
 		}
 		switch attr.state {
 		case attrHeld:
-			v.entries = append(v.entries, attrEntry{name: decl.name, value: attr.value, core: true})
+			entry.value = attr.value
+			v.emitEntry(entry)
 		case attrNull:
-			v.entries = append(v.entries, attrEntry{name: decl.name, core: true})
+			v.emitEntry(entry)
 		}
 	case tokenAttrsOnly:
 		if attr.state == attrHeld {
@@ -603,6 +607,20 @@ func visitAttr[T any](v *attrVisit, decl attrDecl, attr *Attr[T], decode func(an
 			}
 		}
 	}
+}
+
+func (v *attrVisit) emitEntry(entry attrEntry) {
+	if v.action != matchUpdateAttrs {
+		v.entries = append(v.entries, entry)
+		return
+	}
+	current, held := v.raw[entry.name]
+	if entry.value == nil {
+		v.found = v.found || held
+		return
+	}
+	v.matched++
+	v.found = v.found || !held || !sameYjsAttribute(entry.value, current)
 }
 
 // The codec has already decoded both sides to the same core type.
@@ -1033,6 +1051,27 @@ func (a Attrs) withoutCarried(name string) Attrs {
 		delete(a.carried, name)
 	}
 	return a
+}
+
+// matchesUpdate compares the attributes Update writes, not their readback: a null is deleted,
+// and a missing browser sentinel must still be written even when both read as an absent value.
+func (a Attrs) matchesUpdate(raw map[string]any, typ string) bool {
+	v := attrVisit{action: matchUpdateAttrs, raw: raw, live: true, carried: a.carried}
+	if id, held := a.BlockID.Get(); held {
+		v.emitEntry(attrEntry{name: BlockIDAttr, value: id})
+	} else if a.BlockID.Present() {
+		v.emitEntry(attrEntry{name: BlockIDAttr})
+	}
+	if c, held := nodeAttrCodecs[typ]; held {
+		_, v = c.visit(a.Core, v)
+	}
+	for name, value := range a.Block {
+		v.emitEntry(attrEntry{name: name, value: value})
+	}
+	for name, value := range a.carried {
+		v.emitEntry(attrEntry{name: name, value: value})
+	}
+	return !v.found && v.matched == len(raw)
 }
 
 func (a Attrs) entries(typ string, live bool) []attrEntry {
