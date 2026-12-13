@@ -11,4 +11,4 @@ body: |-
     back to a release that predates it.
 time: 2026-12-11T16:00:00Z
 custom:
-    Issue: controller-only-exchange
+    Issue: pr9363
