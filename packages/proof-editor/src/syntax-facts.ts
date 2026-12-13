@@ -1,5 +1,5 @@
 import type { Processor } from "unified";
-import { recordExtensionContentStarts } from "./container-content-starts.js";
+import { type ContentLines, recordExtensionContentStarts } from "./container-content-starts.js";
 
 /**
  * Facts of the syntax a parse read that mdast's nodes do not keep, recorded on the syntax tree as
@@ -240,8 +240,7 @@ interface ContainerOpener {
     readonly contentStarts: readonly (number | undefined)[];
     readonly contentColumns: readonly (number | undefined)[];
   };
-  readonly _contentStarts?: readonly (number | undefined)[];
-  readonly _contentColumns?: readonly (number | undefined)[];
+  readonly _contentLines?: ContentLines;
 }
 
 /** Line numbers leave holes before a container far down the document; own array keys enumerate
@@ -268,21 +267,40 @@ function contentStartsOf(context: FactContext): number[] {
 }
 
 /** Records on the node of `type` nearest the top of the stack where each of its lines starts its
- *  content, from the token of one of `tokenTypes` it was entered with, once. */
+ *  content, from the token of one of `tokenTypes` it was entered with, once. Each list is built
+ *  from the token's runs the first time it is read: only a caller of the syntax tree reads them,
+ *  and a deep container's blank lines make them the depth times the lines. */
 function recordContainerStarts(
   context: FactContext,
   type: string,
   tokenTypes: readonly string[]
 ): void {
   const node = nearest(context, type);
-  if (node === undefined || factsOf(node).contentStarts !== undefined) return;
-  const token = nearestToken(context, tokenTypes);
-  if (token?._contentStarts !== undefined) {
-    record(node, {
-      contentStarts: inLineOrder(token._contentStarts),
-      contentColumns: inLineOrder(token._contentColumns ?? []),
-    });
-  }
+  if (node === undefined || (node.data !== undefined && "contentStarts" in node.data)) return;
+  const lines = nearestToken(context, tokenTypes)?._contentLines;
+  if (lines === undefined) return;
+  let starts: number[] | undefined;
+  let columns: number[] | undefined;
+  const data = { ...node.data };
+  Object.defineProperties(data, {
+    contentStarts: {
+      configurable: true,
+      enumerable: true,
+      get: () => {
+        starts ??= lines.starts();
+        return starts;
+      },
+    },
+    contentColumns: {
+      configurable: true,
+      enumerable: true,
+      get: () => {
+        columns ??= lines.columns();
+        return columns;
+      },
+    },
+  });
+  node.data = data;
 }
 
 /** `token`'s place in the parsed text. */

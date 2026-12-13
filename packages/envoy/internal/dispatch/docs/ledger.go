@@ -96,6 +96,10 @@ type Ledger struct {
 	// of the same request that reads that markdown again shares the parse (ReadBackOf). Discard
 	// drops them when the request ends: each is a whole parsed tree of its document.
 	readBacks map[string]pmdoc.WrittenReadBack
+	// releaseShared ends this ledger's hold on pmdoc's shared caches (pmdoc.HoldSharedReads), which
+	// Join and the writers' own ledgers take, so the reads its steps share are kept only while it
+	// runs; Discard calls it once.
+	releaseShared func()
 	// copies are the documents showing a copy of an ask this transaction answered or resolved,
 	// whose settlement it marked owed (SettleCopiesOf); Commit arms each once it has committed.
 	copies []string
@@ -1174,6 +1178,7 @@ var errUnjoined = errors.New("docs: the operation needs a transaction joined wit
 // produce in the returned ledger and queueing their writes for its Commit.
 func (s *Service) Join(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger) {
 	ledger := &Ledger{service: s, tx: tx, writer: tx}
+	ledger.shareReads()
 	return withLedger(ctx, ledger), ledger
 }
 
@@ -1190,7 +1195,12 @@ func (s *Service) Join(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger
 // kept for one release: decisions-step
 func (s *Service) joinAtOnce(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger) {
 	ledger := &Ledger{service: s, tx: tx}
+	ledger.shareReads()
 	return withLedger(ctx, ledger), ledger
+}
+
+func (l *Ledger) shareReads() {
+	l.releaseShared = pmdoc.HoldSharedReads()
 }
 
 // inTransaction reports whether the operations recording into l run inside an open database
@@ -1580,6 +1590,10 @@ func (s *Service) commitConsuming(ctx context.Context, tx pgx.Tx, captures []roo
 // authors stay where they were. After Commit only the read-backs and the queued versions (latest)
 // are left to drop. Every caller defers it, so it is where the request's use of the ledger ends.
 func (l *Ledger) Discard() {
+	if l.releaseShared != nil {
+		l.releaseShared()
+		l.releaseShared = nil
+	}
 	l.sealed = true
 	l.queue = nil
 	l.afterWrites = nil

@@ -234,7 +234,8 @@ func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactI
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
-	located, err := refs.NewReader(ctx, tx, record.Writer, "artifact", artifactID, s.origins).Mentions(markdown)
+	written := writtenSyntax(ctx, artifactID)
+	located, err := refs.NewReader(ctx, tx, record.Writer, "artifact", artifactID, s.origins).MentionsOf(markdown, written)
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
@@ -251,7 +252,7 @@ func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactI
 		ArtifactID: artifactID, Record: record, Number: version, At: versionAt,
 		Markdown: markdown, Blocks: blocks, Located: located, Pointers: pointers,
 		Origins: s.origins, Typed: facts, Beside: removalsOf(ctx, artifactID),
-		PublicationSeq: publicationSeq, Syntax: writtenSyntax(ctx, artifactID),
+		PublicationSeq: publicationSeq, Syntax: written,
 	})
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err

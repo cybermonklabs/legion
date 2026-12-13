@@ -46,7 +46,7 @@ import { createParityEngine, type JSONNode, readBlockSchema } from "./engine.ts"
 import { htmlAfterBreak, htmlBlockLine } from "./html-after-break.ts";
 import { holdsStandaloneBR, type ReplacementConsequence, tagAlone } from "./html-paragraph.ts";
 import { jsonlWriter, records } from "./jsonl.ts";
-import { type FieldAnswer, mainRefusals } from "./main-refusals.ts";
+import { type FieldAnswer, mainRefusals, mixedBuild } from "./main-refusals.ts";
 import { nelBoundaryRanges } from "./nel-boundary.ts";
 import { renderingOverLimit } from "./rendering-limit.ts";
 import { serve } from "./serve.ts";
@@ -74,6 +74,7 @@ const { values } = parseArgs({
     "spec-candidate": { type: "string" },
     "cut-reference": { type: "string" },
     "cut-candidate": { type: "string" },
+    mixed: { type: "string" },
     serve: { type: "boolean", default: false },
   },
 });
@@ -1033,6 +1034,9 @@ interface DumpFiles {
   specCandidate?: string;
   cutReference?: string;
   cutCandidate?: string;
+  /** Main's dump of the head's stored bytes of the texts the head stores otherwise
+   *  (mixed-inputs.ts), keyed by id: a subset of the inputs, so not read line for line. */
+  mixed?: string;
 }
 
 function compareSpecExtract(reference?: Fact, candidate?: Fact): Outcome {
@@ -1064,6 +1068,9 @@ function compareFiles(files: DumpFiles, results?: ReturnType<typeof jsonlWriter>
     : undefined;
   const cutCandidates = files.cutCandidate
     ? records<BlockCutRecord>(files.cutCandidate)
+    : undefined;
+  const mixed = files.mixed
+    ? new Map([...records<DumpRecord>(files.mixed)].map((record) => [record.id, record]))
     : undefined;
   for (const reference of records<DumpRecord>(files.reference)) {
     const input = inputs.next().value as Input | undefined;
@@ -1116,6 +1123,8 @@ function compareFiles(files: DumpFiles, results?: ReturnType<typeof jsonlWriter>
         candidate.write?.markdown
       );
       if (rendering) result.rendering = rendering;
+      const mixedRecord = mixed?.get(input.id);
+      if (mixedRecord) result.mixedBuild = mixedBuild(fieldsOf(reference), fieldsOf(mixedRecord));
       const fence = snippetFence(
         input.md,
         reference.facts?.code_ranges?.value,
@@ -1168,6 +1177,7 @@ compareFiles(
     specCandidate: values["spec-candidate"],
     cutReference: values["cut-reference"],
     cutCandidate: values["cut-candidate"],
+    mixed: values.mixed,
   },
   results
 );

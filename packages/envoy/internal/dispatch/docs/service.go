@@ -2814,6 +2814,7 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 	// time. The ledger is settlement's shape, a transaction no caller joined, because this one is
 	// the backfill's own.
 	ledger := &Ledger{service: s, ownTx: true}
+	ledger.shareReads()
 	defer ledger.Discard()
 	storeCtx := withRoomCursor(withLedger(ctx, ledger), cursor)
 	tx, err := s.store.Pool.Begin(storeCtx)

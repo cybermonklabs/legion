@@ -70,7 +70,7 @@ func TestAStoredEmptiedTaskHoldingABlockLoads(t *testing.T) {
 		if _, err := NewPgVersioned(database).AppendUpdate(ctx, artifactID, crdt.EncodeStateAsUpdateV1(doc, nil)); err != nil {
 			t.Fatalf("store the emptied task: %v", err)
 		}
-		const want = "Intro.\n\n- - [x] C\n  - [ ] D\n- [ ] S\n"
+		const want = "Intro.\n\n* * [x] C\n  * [ ] D\n* [ ] S\n"
 		read := func(when string) {
 			t.Helper()
 			if text, err := service.Text(ctx, artifactID); err != nil || text != want {
@@ -82,7 +82,7 @@ func TestAStoredEmptiedTaskHoldingABlockLoads(t *testing.T) {
 			}
 			// The first list of the blocks, in document order, is the outer list.
 			index := slices.IndexFunc(blocks, func(block model.ArtifactBlock) bool { return block.Type == "bullet_list" })
-			if index < 0 || text[blocks[index].From:blocks[index].To] != "- - [x] C\n  - [ ] D\n- [ ] S" {
+			if index < 0 || text[blocks[index].From:blocks[index].To] != "* * [x] C\n  * [ ] D\n* [ ] S" {
 				t.Fatalf("%s: TextWithBlocks blocks = %+v, want the whole list among them", when, blocks)
 			}
 		}

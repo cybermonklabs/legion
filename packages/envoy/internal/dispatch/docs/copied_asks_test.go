@@ -608,7 +608,7 @@ func TestACopyOfASourcesEarlierWordingShowsItsStateAndOpensNoAsk(t *testing.T) {
 }
 
 // shipBlock is an ask block whose source tests reword: its question and its options both change.
-const shipBlock = ":::ask{#ship urgency=\"med\" multiple=\"false\"}\nShip on Monday?\n\n- Yes: Monday.\n- No: Later.\n:::\n"
+const shipBlock = ":::ask{#ship urgency=\"med\" multiple=\"false\"}\nShip on Monday?\n\n* Yes: Monday.\n* No: Later.\n:::\n"
 
 // blockAskOn reads the ask of blockID on document.
 func blockAskOn(t *testing.T, service *Service, document, blockID string) model.Ask {

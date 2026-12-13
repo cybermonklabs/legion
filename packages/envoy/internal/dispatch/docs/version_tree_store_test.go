@@ -215,18 +215,18 @@ func TestAnUploadAnswersBeforeItsVersionTreeIsStoredAndTheTreeIsTheFallbackReadi
 
 	hold := service.HoldVersionTreesForTest()
 	defer hold.Release()
-	held := upload("# Deferred\n\nA **version** whose display tree is stored off the upload.\n")
+	pending := upload("# Deferred\n\nA **version** whose display tree is stored off the upload.\n")
 	var got answer
 	reached := false
 	select {
-	case got = <-held:
+	case got = <-pending:
 	case own := <-hold.Reached:
 		reached = true
 		if own {
 			hold.Release()
 			t.Fatal("the upload stored its version tree on its own goroutine, before it answered")
 		}
-		got = testwait.Receive(t, "the upload to answer while version tree stores are held", held)
+		got = testwait.Receive(t, "the upload to answer while version tree stores are held", pending)
 	}
 	if got.err != nil {
 		t.Fatalf("upload: %v", got.err)

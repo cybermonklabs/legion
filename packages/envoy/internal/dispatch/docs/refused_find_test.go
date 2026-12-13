@@ -212,12 +212,12 @@ func refusedFindCases() []refusedFindCase {
 			shape: "a list item its marker selects", name: "part of its link spelled with another URL", markdown: list, op: "delete", find: "- [one](https://b.example/2)",
 			refusal: `find "- [one](https://b.example/2)" selects a list item, which the delete removes whole with the link "one two", ` +
 				`and find spells that link with another URL or title than the one it has; write the link as it is in find ("- [one](https://a.example/1)")`,
-			leaves: "- second\n",
+			leaves: "* second\n",
 		},
 		{
 			shape: "a list item its marker selects", name: "its whole link spelled with another URL", markdown: list, op: "delete", find: "- [one two](https://b.example/2)",
 			refusal: `find "- [one two](https://b.example/2)" ` + another + `write the link as it is in find ("- [one two](https://a.example/1)")`,
-			leaves:  "- second\n",
+			leaves:  "* second\n",
 		},
 		{
 			// A paragraph before the list holds the link too, which a find with no marker
@@ -225,7 +225,7 @@ func refusedFindCases() []refusedFindCase {
 			shape: "a list item its marker selects", name: "its whole link spelled with another URL, after a paragraph holding that link",
 			markdown: "I wrote [one two](https://a.example/1).\n\n" + list, op: "delete", find: "- [one two](https://b.example/2)",
 			refusal: `find "- [one two](https://b.example/2)" ` + another + `write the link as it is in find ("- [one two](https://a.example/1)")`,
-			leaves:  "I wrote [one two](https://a.example/1).\n\n- second\n",
+			leaves:  "I wrote [one two](https://a.example/1).\n\n* second\n",
 		},
 		{
 			// Both items hold the link, and the find's occurrence selects the second; the find
@@ -240,12 +240,12 @@ func refusedFindCases() []refusedFindCase {
 			// A replace writes over what its find matched alone, whatever selected it, so part of
 			// the link spelled otherwise is taken as it is with no marker.
 			shape: "a list item its marker selects", name: "part of its link spelled with another URL", markdown: list, op: "replace", find: "- [one](https://b.example/2)",
-			takes: "- NEW[ two](https://a.example/1) and more\n- second\n",
+			takes: "* NEW[ two](https://a.example/1) and more\n* second\n",
 		},
 		{
 			shape: "a list item its marker selects", name: "its whole link spelled with another URL", markdown: list, op: "replace", find: "- [one two](https://b.example/2)",
 			refusal: `find "- [one two](https://b.example/2)" ` + another + `write the link as it is in find ("- [one two](https://a.example/1)")` + replaces,
-			leaves:  "- NEW and more\n- second\n",
+			leaves:  "* NEW and more\n* second\n",
 		},
 		{
 			// The delete of a paragraph's whole text removes the paragraph, and no text but what
@@ -267,7 +267,7 @@ func refusedFindCases() []refusedFindCase {
 			refusal: `find "[one](https://b.example/2)" covers part of the link "one ", whose rest is whitespace beside find that a with of blocks drops, ` +
 				`so the replace removes the link whole, and find spells that link with another URL or title than the one it has; ` +
 				`write the link as it is in find ("[one](https://a.example/1)")` + replaces,
-			leaves: "I wrote\n\n- x\n- y\n\ntoday.\n",
+			leaves: "I wrote\n\n* x\n* y\n\ntoday.\n",
 		},
 		{
 			// The finder matches the find's text without the space it ends on.
@@ -276,7 +276,7 @@ func refusedFindCases() []refusedFindCase {
 			refusal: `find "[one ](https://b.example/2)" covers part of the link "one ", whose rest is whitespace beside find that a with of blocks drops, ` +
 				`so the replace removes the link whole, and find spells that link with another URL or title than the one it has; ` +
 				`write the link as it is in find ("[one](https://a.example/1)")` + replaces,
-			leaves: "I wrote\n\n- x\n- y\n\ntoday.\n",
+			leaves: "I wrote\n\n* x\n* y\n\ntoday.\n",
 		},
 		{
 			// A with of one paragraph is written over the find alone, which leaves the link its
@@ -292,7 +292,7 @@ func refusedFindCases() []refusedFindCase {
 			refusal: `find "[one](https://b.example/2)" covers part of the link " one", whose rest is whitespace beside find that a with of blocks drops, ` +
 				`so the replace removes the link whole, and find spells that link with another URL or title than the one it has; ` +
 				`write the link as it is in find ("[one](https://a.example/1)")` + replaces,
-			leaves: "I wrote\n\n- x\n- y\n\ntoday.\n",
+			leaves: "I wrote\n\n* x\n* y\n\ntoday.\n",
 		},
 		{
 			shape: "a link's edge", name: "the whole link and text before it", markdown: "Sami wrote [this](https://example.com/Sami) today.\n",
@@ -487,7 +487,7 @@ func refusedFindCases() []refusedFindCase {
 		},
 		{
 			shape: "a bold span, spelled inside it", name: "between two spaces, with blocks of a list", markdown: "See **Sami said bold** now.\n",
-			op: "replace", find: "**said**", with: "- a\n- b", takes: "See **Sami**\n\n- a\n- b\n\n**bold** now.\n",
+			op: "replace", find: "**said**", with: "- a\n- b", takes: "See **Sami**\n\n* a\n* b\n\n**bold** now.\n",
 		},
 		{
 			shape: "a bold span, spelled inside it", name: "at its start, before a space", markdown: "See **Sami said bold** now.\n", op: "replace", find: "**Sami**", with: "X",
@@ -642,8 +642,12 @@ func TestARefusedFindNamesTheFindThatKeepsItsRange(t *testing.T) {
 			actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
 			service, artifactID := newTestService(t)
 			seedServiceText(t, service, artifactID, test.markdown)
+			read, err := service.Text(context.Background(), artifactID)
+			if err != nil {
+				t.Fatalf("read the document: %v", err)
+			}
 			before, _ := latestVersionOf(t, service.store, artifactID)
-			_, err := joinedApplyOps(service, artifactID, edit(test.find, test.occurrence), actor, nil)
+			_, err = joinedApplyOps(service, artifactID, edit(test.find, test.occurrence), actor, nil)
 			if test.takes != "" {
 				if err != nil {
 					t.Fatalf("%s %q in %q: %v, want it taken", test.op, test.find, test.markdown, err)
@@ -655,7 +659,7 @@ func TestARefusedFindNamesTheFindThatKeepsItsRange(t *testing.T) {
 			if !errors.As(err, &crossed) {
 				t.Fatalf("%s %q in %q = %v, want it refused with the refusal\n%s", test.op, test.find, test.markdown, err, test.refusal)
 			}
-			requireUnchanged(t, service, artifactID, before, test.markdown, fmt.Sprintf("the refused %s %q", test.op, test.find))
+			requireUnchanged(t, service, artifactID, before, read, fmt.Sprintf("the refused %s %q", test.op, test.find))
 			if refusal := strings.TrimPrefix(err.Error(), "operation 0: "); refusal != test.refusal {
 				t.Errorf("%s %q in %q: refusal\n%s\nwant\n%s", test.op, test.find, test.markdown, refusal, test.refusal)
 			}
@@ -705,13 +709,17 @@ func TestARefusalNamingNoFindGivesTheAdviceOfTheSpanThatStopsIt(t *testing.T) {
 		t.Helper()
 		service, artifactID := newTestService(t)
 		seedServiceText(t, service, artifactID, markdown)
+		read, err := service.Text(context.Background(), artifactID)
+		if err != nil {
+			t.Fatalf("read the document: %v", err)
+		}
 		before, _ := latestVersionOf(t, service.store, artifactID)
-		_, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: find, With: "NEW"}}, actor, nil)
+		_, err = joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: find, With: "NEW"}}, actor, nil)
 		var crossed *ErrFindCrossesSpan
 		if !errors.As(err, &crossed) {
 			t.Fatalf("replace %q in %q = %v, want it refused for crossing a span", find, markdown, err)
 		}
-		requireUnchanged(t, service, artifactID, before, markdown, fmt.Sprintf("the refused replace %q", find))
+		requireUnchanged(t, service, artifactID, before, read, fmt.Sprintf("the refused replace %q", find))
 		return crossed
 	}
 	// taken requires ops, sent in one batch on a document seeded with markdown, to leave want.
@@ -801,7 +809,7 @@ func cutLinkWrittenAsItsTextCases() []cutLinkWrittenAsItsTextCase {
 	return []cutLinkWrittenAsItsTextCase{
 		{
 			name: "inside a bare URL", markdown: bare, op: "replace", find: "docs/1", with: "docs/2", link: "https://a.example/docs/1",
-			named: "https://a.example/docs/1", whole: "https://a.example/docs/2", leaves: "See https://a.example/docs/2 for it.\n",
+			named: "https://a.example/docs/1", whole: "https://a.example/docs/2", leaves: "See <https://a.example/docs/2> for it.\n",
 		},
 		{
 			name: "inside a bare URL", markdown: bare, op: "delete", find: "docs/1", link: "https://a.example/docs/1",
@@ -817,7 +825,7 @@ func cutLinkWrittenAsItsTextCases() []cutLinkWrittenAsItsTextCase {
 		},
 		{
 			name: "inside a www link", markdown: www, op: "replace", find: "example", with: "sample", link: "www.example.com/docs",
-			named: "www.example.com/docs", whole: "www.sample.com/docs", leaves: "See www.sample.com/docs for it.\n",
+			named: "www.example.com/docs", whole: "www.sample.com/docs", leaves: "See [www.sample.com/docs](http://www.sample.com/docs) for it.\n",
 		},
 		{
 			name: "inside a www link", markdown: www, op: "delete", find: "example", link: "www.example.com/docs",
@@ -825,7 +833,7 @@ func cutLinkWrittenAsItsTextCases() []cutLinkWrittenAsItsTextCase {
 		},
 		{
 			name: "inside an email address", markdown: email, op: "replace", find: "ada", with: "bob", link: "ada@example.com",
-			named: "ada@example.com", whole: "bob@example.com", leaves: "Mail [bob@example.com](mailto:bob@example.com) now.\n",
+			named: "ada@example.com", whole: "bob@example.com", leaves: "Mail <bob@example.com> now.\n",
 		},
 		{
 			name: "inside an email address", markdown: email, op: "delete", find: "ada", link: "ada@example.com",
@@ -833,7 +841,7 @@ func cutLinkWrittenAsItsTextCases() []cutLinkWrittenAsItsTextCase {
 		},
 		{
 			name: "across a bare URL's start", markdown: bare, op: "replace", find: "See https://a.example/docs", with: "Read https://a.example/docs",
-			link: "https://a.example/docs/1", named: "See https://a.example/docs/1", whole: "Read https://a.example/docs/2", leaves: "Read https://a.example/docs/2 for it.\n",
+			link: "https://a.example/docs/1", named: "See https://a.example/docs/1", whole: "Read https://a.example/docs/2", leaves: "Read <https://a.example/docs/2> for it.\n",
 		},
 		{
 			name: "across a bare URL's end", markdown: bare, op: "delete", find: "docs/1 for", link: "https://a.example/docs/1",
@@ -841,7 +849,7 @@ func cutLinkWrittenAsItsTextCases() []cutLinkWrittenAsItsTextCase {
 		},
 		{
 			name: "across an email address's start", markdown: email, op: "replace", find: "Mail ada", with: "Write bob", link: "ada@example.com",
-			named: "Mail ada@example.com", whole: "Write bob@example.com", leaves: "Write [bob@example.com](mailto:bob@example.com) now.\n",
+			named: "Mail ada@example.com", whole: "Write bob@example.com", leaves: "Write <bob@example.com> now.\n",
 		},
 		{
 			name: "across an email address's end", markdown: email, op: "delete", find: "example.com now", link: "ada@example.com",
@@ -852,19 +860,19 @@ func cutLinkWrittenAsItsTextCases() []cutLinkWrittenAsItsTextCase {
 			// find named keeps the marker and selects the same item.
 			name: "inside a bare URL in a list item its marker selects", markdown: "- https://a.example/docs/1 and more\n- second\n",
 			op: "replace", find: "- https://a.example/docs", with: "https://a.example/docs/2", link: "https://a.example/docs/1",
-			named: "- https://a.example/docs/1", whole: "https://a.example/docs/2", leaves: "- https://a.example/docs/2 and more\n- second\n",
+			named: "- https://a.example/docs/1", whole: "https://a.example/docs/2", leaves: "* <https://a.example/docs/2> and more\n* second\n",
 		},
 		{
 			name: "in a list item its marker selects", markdown: "- See https://a.example/docs/1 now\n- second\n",
-			op: "delete", find: "- See https://a.example", takes: "- second\n",
+			op: "delete", find: "- See https://a.example", takes: "* second\n",
 		},
 		{
 			// The italic span is the first span the find crosses; the find written as the text it
 			// names would cross it too, so the replace's find named spells it.
 			name: "inside a bare URL under an italic span, and past both their ends", markdown: italic, op: "replace", find: "docs/1 now", with: "X",
-			link: "https://a.example/docs/1", named: "*https://a.example/docs/1* now", whole: "X", leaves: "See X.\n",
+			link: "https://a.example/docs/1", named: "[*https://a.example/docs/1*](https://a.example/docs/1) now", whole: "X", leaves: "See X.\n",
 			refusal: `find "docs/1 now" covers part of the link "https://a.example/docs/1", which is written as its own text, so the replace would leave a link ` +
-				`that shows one address and goes to another; write the whole link in find ("*https://a.example/docs/1* now")` +
+				`that shows one address and goes to another; write the whole link in find ("[*https://a.example/docs/1*](https://a.example/docs/1) now")` +
 				`, which then replaces the markup too, so with decides that formatting, and the whole new address in with`,
 		},
 		{
@@ -874,9 +882,9 @@ func cutLinkWrittenAsItsTextCases() []cutLinkWrittenAsItsTextCase {
 		{
 			// The bold span before the link is the first span the find crosses.
 			name: "from a bold span before a bare URL into it", markdown: bold, op: "replace", find: "bold https://a.example/docs", with: "X",
-			link: "https://a.example/docs/1", named: "**bold** https://a.example/docs/1", whole: "X", leaves: "See X now.\n",
+			link: "https://a.example/docs/1", named: "**bold** <https://a.example/docs/1>", whole: "X", leaves: "See X now.\n",
 			refusal: `find "bold https://a.example/docs" covers part of the link "https://a.example/docs/1", which is written as its own text, so the replace would leave a link ` +
-				`that shows one address and goes to another; write the whole link in find ("**bold** https://a.example/docs/1")` +
+				`that shows one address and goes to another; write the whole link in find ("**bold** <https://a.example/docs/1>")` +
 				`, which then replaces the markup too, so with decides that formatting, and the whole new address in with`,
 		},
 		{
@@ -899,39 +907,39 @@ func cutLinkWrittenAsItsTextCases() []cutLinkWrittenAsItsTextCase {
 		},
 		{
 			name: "from inside a bare URL under a bold span to the end of an italic span over both", markdown: boldInItalic, op: "replace", find: "docs/1 b", with: "X",
-			link: "https://a.example/docs/1", named: "**https://a.example/docs/1** b", whole: "X", leaves: "See *a X* now.\n",
+			link: "https://a.example/docs/1", named: "[**https://a.example/docs/1**](https://a.example/docs/1) b", whole: "X", leaves: "See *a X* now.\n",
 			refusal: `find "docs/1 b" covers part of the link "https://a.example/docs/1", which is written as its own text, so the replace would leave a link ` +
-				`that shows one address and goes to another; write the whole link in find ("**https://a.example/docs/1** b")` +
+				`that shows one address and goes to another; write the whole link in find ("[**https://a.example/docs/1**](https://a.example/docs/1) b")` +
 				`, which then replaces the markup too, so with decides that formatting, and the whole new address in with`,
 		},
 		{
 			name: "from a link spelled with another URL into a bare URL", markdown: linkThenBare, op: "delete", find: "[one](https://wrong.example/9) and https://b.example/docs",
-			link: "https://b.example/docs/1", named: "[one](https://a.example/x) and https://b.example/docs/1", leaves: "See  now.\n",
+			link: "https://b.example/docs/1", named: "[one](https://a.example/x) and <https://b.example/docs/1>", leaves: "See  now.\n",
 			refusal: `find "[one](https://wrong.example/9) and https://b.example/docs" covers part of the link "https://b.example/docs/1", which is written as its own text, ` +
 				`so the delete would leave a link that shows one address and goes to another` + spellsAnother + `delete removes whole; ` +
-				`write the whole link in find, and the link "one" as it is ("[one](https://a.example/x) and https://b.example/docs/1")`,
+				`write the whole link in find, and the link "one" as it is ("[one](https://a.example/x) and <https://b.example/docs/1>")`,
 		},
 		{
 			name: "from a link spelled with another URL into a bare URL", markdown: linkThenBare, op: "replace", find: "[one](https://wrong.example/9) and https://b.example/docs", with: "X",
-			link: "https://b.example/docs/1", named: "[one](https://a.example/x) and https://b.example/docs/1", whole: "X", leaves: "See X now.\n",
+			link: "https://b.example/docs/1", named: "[one](https://a.example/x) and <https://b.example/docs/1>", whole: "X", leaves: "See X now.\n",
 			refusal: `find "[one](https://wrong.example/9) and https://b.example/docs" covers part of the link "https://b.example/docs/1", which is written as its own text, ` +
 				`so the replace would leave a link that shows one address and goes to another` + spellsAnother + `replace removes whole; ` +
-				`write the whole link in find, and the link "one" as it is ("[one](https://a.example/x) and https://b.example/docs/1")` +
+				`write the whole link in find, and the link "one" as it is ("[one](https://a.example/x) and <https://b.example/docs/1>")` +
 				`, which then replaces the markup too, so with decides that formatting, and the whole new address in with`,
 		},
 		{
 			name: "from inside a bare URL into a link spelled with another URL", markdown: bareThenLink, op: "delete", find: "docs/1 and [one](https://wrong.example/9)",
-			link: "https://b.example/docs/1", named: "https://b.example/docs/1 and [one](https://a.example/x)", leaves: "See  now.\n",
+			link: "https://b.example/docs/1", named: "<https://b.example/docs/1> and [one](https://a.example/x)", leaves: "See  now.\n",
 			refusal: `find "docs/1 and [one](https://wrong.example/9)" covers part of the link "https://b.example/docs/1", which is written as its own text, ` +
 				`so the delete would leave a link that shows one address and goes to another` + spellsAnother + `delete removes whole; ` +
-				`write the whole link in find, and the link "one" as it is ("https://b.example/docs/1 and [one](https://a.example/x)")`,
+				`write the whole link in find, and the link "one" as it is ("<https://b.example/docs/1> and [one](https://a.example/x)")`,
 		},
 		{
 			name: "from inside a bare URL into a link spelled with another URL", markdown: bareThenLink, op: "replace", find: "docs/1 and [one](https://wrong.example/9)", with: "X",
-			link: "https://b.example/docs/1", named: "https://b.example/docs/1 and [one](https://a.example/x)", whole: "X", leaves: "See X now.\n",
+			link: "https://b.example/docs/1", named: "<https://b.example/docs/1> and [one](https://a.example/x)", whole: "X", leaves: "See X now.\n",
 			refusal: `find "docs/1 and [one](https://wrong.example/9)" covers part of the link "https://b.example/docs/1", which is written as its own text, ` +
 				`so the replace would leave a link that shows one address and goes to another` + spellsAnother + `replace removes whole; ` +
-				`write the whole link in find, and the link "one" as it is ("https://b.example/docs/1 and [one](https://a.example/x)")` +
+				`write the whole link in find, and the link "one" as it is ("<https://b.example/docs/1> and [one](https://a.example/x)")` +
 				`, which then replaces the markup too, so with decides that formatting, and the whole new address in with`,
 		},
 	}
@@ -1032,23 +1040,23 @@ func TestAFindOverTheWholeTextOfALinkWrittenAsItsOwnTextWritesTheNewLink(t *test
 	}{
 		{
 			name: "a bare URL", markdown: "See https://a.example/docs/1 for it.\n", find: "https://a.example/docs/1", with: "https://a.example/docs/2",
-			want: "See https://a.example/docs/2 for it.\n", link: "https://a.example/docs/2", href: "https://a.example/docs/2",
+			want: "See <https://a.example/docs/2> for it.\n", link: "https://a.example/docs/2", href: "https://a.example/docs/2",
 		},
 		{
 			name: "an autolink", markdown: "See <https://a.example/docs/1> for it.\n", find: "https://a.example/docs/1", with: "https://b.example/docs/1",
-			want: "See https://b.example/docs/1 for it.\n", link: "https://b.example/docs/1", href: "https://b.example/docs/1",
+			want: "See <https://b.example/docs/1> for it.\n", link: "https://b.example/docs/1", href: "https://b.example/docs/1",
 		},
 		{
 			name: "a www link", markdown: "See www.example.com/docs for it.\n", find: "www.example.com/docs", with: "www.sample.com/docs",
-			want: "See www.sample.com/docs for it.\n", link: "www.sample.com/docs", href: "http://www.sample.com/docs",
+			want: "See [www.sample.com/docs](http://www.sample.com/docs) for it.\n", link: "www.sample.com/docs", href: "http://www.sample.com/docs",
 		},
 		{
 			name: "an email address", markdown: "Mail ada@example.com now.\n", find: "ada@example.com", with: "bob@example.com",
-			want: "Mail [bob@example.com](mailto:bob@example.com) now.\n", link: "bob@example.com", href: "mailto:bob@example.com",
+			want: "Mail <bob@example.com> now.\n", link: "bob@example.com", href: "mailto:bob@example.com",
 		},
 		{
 			name: "an email address and the text before it", markdown: "Mail ada@example.com now.\n", find: "Mail ada@example.com", with: "Write bob@example.com",
-			want: "Write [bob@example.com](mailto:bob@example.com) now.\n", link: "bob@example.com", href: "mailto:bob@example.com",
+			want: "Write <bob@example.com> now.\n", link: "bob@example.com", href: "mailto:bob@example.com",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {

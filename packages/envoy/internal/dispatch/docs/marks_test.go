@@ -435,7 +435,7 @@ func TestRejectSuggestionDeletesTheInsertsText(t *testing.T) {
 	t.Parallel()
 	const (
 		table    = "\n\n| ZZNext | b |\n| --- | --- |\n| c | d |\n"
-		narrowed = "\n\n|  | b |\n| --- | --- |\n| c | d |\n"
+		narrowed = "\n\n|   | b |\n| - | - |\n| c | d |\n"
 	)
 	for _, test := range []struct {
 		name, spec string
@@ -447,12 +447,12 @@ func TestRejectSuggestionDeletesTheInsertsText(t *testing.T) {
 		{"code into a whole table cell", "Intro.\n\n```\nabcQQ\n```\n\n| ZZ | b |\n| --- | --- |\n| c | d |\n", []string{"QQ", "ZZ"}, "Intro.\n\n```\nabc\n```" + narrowed},
 		{"a paragraph into a table cell", "Intro QQ" + table, []string{"QQ", "ZZ"}, "Intro Next" + narrowed},
 		{"a paragraph split by the insert", "HelloQQ\n\nZZ world.\n", []string{"QQ", "ZZ"}, "Hello world.\n"},
-		{"a list item split by the insert", "- HelloQQ\n- ZZ world.\n", []string{"QQ", "ZZ"}, "- Hello world.\n"},
+		{"a list item split by the insert", "- HelloQQ\n- ZZ world.\n", []string{"QQ", "ZZ"}, "* Hello world.\n"},
 		{"a heading split by the insert", "# HelloQQ\n\n# ZZ world.\n", []string{"QQ", "ZZ"}, "# Hello world.\n"},
 		{"a heading into a paragraph", "# HelloQQ\n\nZZ world.\n", []string{"QQ", "ZZ"}, "# Hello world.\n"},
 		{"two runs in one paragraph, text between them", "keep QQ this ZZ drop\n", []string{"QQ", "ZZ"}, "keep  this  drop\n"},
-		{"a paragraph into a one-column table's header cell", "Intro QQ\n\n| ZZNext |\n| --- |\n| c |\n", []string{"QQ", "ZZ"}, "Intro Next\n\n|  |\n| --- |\n| c |\n"},
-		{"a paragraph into an aligned table's first header cell", "abcQQ\n\n| ZZa | b | e |\n| :---: | :--- | ---: |\n| c | d | f |\n", []string{"QQ", "ZZ"}, "abca\n\n|  | b | e |\n| :---: | :--- | ---: |\n| c | d | f |\n"},
+		{"a paragraph into a one-column table's header cell", "Intro QQ\n\n| ZZNext |\n| --- |\n| c |\n", []string{"QQ", "ZZ"}, "Intro Next\n\n|   |\n| - |\n| c |\n"},
+		{"a paragraph into an aligned table's first header cell", "abcQQ\n\n| ZZa | b | e |\n| :---: | :--- | ---: |\n| c | d | f |\n", []string{"QQ", "ZZ"}, "abca\n\n|     | b  |  e |\n| :-: | :- | -: |\n|  c  | d  |  f |\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			service, artifactID := newTestService(t)
@@ -522,8 +522,8 @@ func TestRejectSuggestionRefusesARemovalTheDocumentCannotHold(t *testing.T) {
 func TestRejectSuggestionEmptyingATaskAboveABlockStoresThePlainItem(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, spec, want string }{
-		{"before a nested list", "- [ ] QQ\n  - child\n", "- - child\n"},
-		{"before a second paragraph", "- [ ] QQ\n\n  more\n", "- more\n"},
+		{"before a nested list", "- [ ] QQ\n  - child\n", "* * child\n"},
+		{"before a second paragraph", "- [ ] QQ\n\n  more\n", "* more\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -559,7 +559,7 @@ func TestRejectSuggestionIsKindAware(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The space the rejected insert leaves at the paragraph's end is kept, as a reference.
-	waitForDocumentText(t, service, artifactID, "keep this and drop&#32;\n")
+	waitForDocumentText(t, service, artifactID, "keep this and drop&#x20;\n")
 	if len(pmdoc.ListMarks(liveTree(t, service, artifactID))) != 0 {
 		t.Fatal("marks survived reject")
 	}
@@ -1033,7 +1033,7 @@ func TestCompactionDoesNotCarryCoveredContentClassificationPastCursor(t *testing
 	if err := service.Evict(context.Background(), artifactID); err != nil {
 		t.Fatalf("evict compacted document: %v", err)
 	}
-	if got, err := service.Text(context.Background(), artifactID); err != nil || got != "| header |\n| :--- |\n| `one\\|two` |\n" {
+	if got, err := service.Text(context.Background(), artifactID); err != nil || got != "| header     |\n| :--------- |\n| `one\\|two` |\n" {
 		t.Fatalf("reload compacted text = %q (%v)", got, err)
 	}
 	settleCurrentGeneration(t, service, artifactID)
@@ -1698,7 +1698,7 @@ func TestAcceptSuggestionRefusesCodeWithAPipeAfterABackslashInATableCell(t *test
 		{name: "code holding a backslash before a pipe", with: "`git log \\| wc -l`",
 			says: `holds code in row 1, column 1 (under the header "Note") whose text has a | right after a backslash, "git log \| wc -l"`},
 		{name: "code holding a pipe", with: "`git log | wc -l`", stored: "| run | `git log \\| wc -l` |"},
-		{name: "text beside code a browser edit left", with: "y", browser: true, stored: "| `a\\`\\|`b` | y |"},
+		{name: "text beside code a browser edit left", with: "y", browser: true, stored: "| `a\\`\\|`b` | y    |"},
 		{name: "a code pipe beside code a browser edit left", with: "`a\\|b`", browser: true,
 			says: `holds code in row 1, column 1 (under the header "Note") whose text has a | right after a backslash, "a\|b"`},
 	} {
@@ -1778,7 +1778,7 @@ func TestWritesBesideALiveRepeatedBlockIDAreTaken(t *testing.T) {
 		{name: "an accept writing a typed block with an id of its own",
 			act: accept("The quick brown fox", ":::callout{#fresh}\nA note.\n:::\n"),
 			want: func(before string) string {
-				return strings.Replace(before, "The quick brown fox\n", ":::callout{#fresh kind=\"note\" title=\"\"}\nA note.\n:::\n", 1)
+				return strings.Replace(before, "The quick brown fox\n", ":::callout{#fresh kind=\"note\" title}\nA note.\n:::\n", 1)
 			}},
 		{name: "the reject of a browser insert", act: func(t *testing.T, service *Service, artifactID string) error {
 			browserMarkWithAttrs(t, service, artifactID, "proofSuggestion", "quick ", testInsertMarkAttrs("ins", "user:bob"))

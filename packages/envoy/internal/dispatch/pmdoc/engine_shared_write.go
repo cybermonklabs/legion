@@ -57,6 +57,8 @@ type sharedWriteCache struct {
 	held       int64
 	maxBytes   int64
 	maxEntries int
+	// holds counts the writes running that share this cache (HoldSharedReads).
+	holds int
 	// hits counts the writes answered from an entry, which the tests read.
 	hits int
 }
@@ -109,6 +111,9 @@ func (c *sharedWriteCache) put(key sharedWriteKey, result mdengine.WriteResult) 
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.holds == 0 {
+		return
+	}
 	if element, ok := c.byKey[key]; ok {
 		c.remove(element)
 	}

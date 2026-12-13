@@ -36,6 +36,7 @@ import { closeUnchecked, type ParserStackLike, readRefusal } from "./server-chec
 import { refusesTypedNesting } from "./strict-typed-refusals.js";
 import { type TableCodePipe, tableCodePipes } from "./table-code-pipes.js";
 import { closingFenceOf, markdownSource, openingLineOf } from "./typed-block-drawing.js";
+import { PastTheCeiling } from "./writing-ceiling.js";
 
 /** What the host throws to end a syntax-only read once the remark steps have left their tree. */
 const SYNTAX_READ = Symbol("syntax read");
@@ -802,7 +803,7 @@ class ReadTrace {
     this.root = root;
     const budget = this.elementBudget;
     if (!this.wantsSyntax && budget === undefined) return;
-    const syntax = this.#syntaxOf(root);
+    const syntax = this.#syntaxOf(root, this.wantsSyntax);
     if (this.wantsSyntax) this.syntax = syntax;
     if (budget === undefined) return;
     const bytes = new TextEncoder().encode(this.#markdown);
@@ -815,7 +816,10 @@ class ReadTrace {
     this.elements = count.weight;
   }
 
-  #syntaxOf(node: MdastNode): SyntaxNode {
+  /** The syntax tree of `node`, with each node's facts where `facts` asks for them: weighing the
+   *  tree reads none, and expanding a deep container's content starts costs its depth times its
+   *  lines (./syntax-facts.ts). */
+  #syntaxOf(node: MdastNode, facts: boolean): SyntaxNode {
     const start = node.position?.start.offset;
     const end = node.position?.end.offset;
     const placed = start !== undefined && end !== undefined;
@@ -835,18 +839,18 @@ class ReadTrace {
       if (node[field] !== undefined) syntax[field] = node[field];
     }
     const data = node.data as Record<string, unknown> | undefined;
-    if (data !== undefined) {
-      const facts: Record<string, unknown> = {};
+    if (facts && data !== undefined) {
+      const held: Record<string, unknown> = {};
       for (const fact of SYNTAX_FACTS) {
-        if (data[fact] !== undefined) facts[fact] = this.#inBytes(data[fact]);
+        if (data[fact] !== undefined) held[fact] = this.#inBytes(data[fact]);
       }
       // Columns are counts of micromark's codes, not offsets into the source.
-      if (data.contentColumns !== undefined) facts.contentColumns = data.contentColumns;
-      if (data.valueLeads !== undefined) facts.valueLeads = data.valueLeads;
-      if (Object.keys(facts).length > 0) syntax.data = facts;
+      if (data.contentColumns !== undefined) held.contentColumns = data.contentColumns;
+      if (data.valueLeads !== undefined) held.valueLeads = data.valueLeads;
+      if (Object.keys(held).length > 0) syntax.data = held;
     }
     if (node.children !== undefined) {
-      syntax.children = node.children.map((child) => this.#syntaxOf(child));
+      syntax.children = node.children.map((child) => this.#syntaxOf(child, facts));
     }
     return syntax;
   }
@@ -945,15 +949,6 @@ function lineBounds(text: string): { readonly starts: number[]; readonly ends: n
   }
   ends.push(text.length);
   return { starts, ends };
-}
-
-/** What a write given a ceiling throws where the output one of its writings has assembled passes
- *  the ceiling (`WritingBound`). The host answers it as the write's refusal of the kind `ceiling`,
- *  as a read answers the element stop it throws (./element-stop.ts). */
-class PastTheCeiling extends Error {
-  constructor(readonly ceiling: number) {
-    super(`the writing passed ${ceiling} UTF-16 units of Markdown`);
-  }
 }
 
 /** A part of a writing that the writer is assembling, in UTF-16 units. */
