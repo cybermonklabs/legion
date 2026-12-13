@@ -41,13 +41,15 @@
 -- A row of an unrecorded issue, whose tree the fence finds none of, passes where the transaction
 -- holds that issue's key.
 --
--- A controller notice of the project's own of a kill of one of the controller's programs (outbox
--- kind controller_notice, its issue the project's key, its payload's kind memory-guard-kill) is a
--- row of no tree that every transaction may write, as a state kind's row is: its one writer
--- (workflow's controllerMemoryGuardKill) writes one for each kill and never folds it into another,
--- and the one read that folds controller notices (record's ControllerNoticePending) is a project
--- read, which runs under the exclusive barrier alone. Any other controller notice of the project
--- is refused under a shared scope as before.
+-- The insert of a controller notice of the project's own of a kill of one of the controller's
+-- programs (outbox kind controller_notice, its issue the project's key, its payload's kind
+-- memory-guard-kill) is a row of no tree that every transaction may write, as a state kind's row
+-- is: its one writer (workflow's controllerMemoryGuardKill) inserts one for each kill and never
+-- folds it into another, and the one read that folds controller notices (record's
+-- ControllerNoticePending) is a project read, which runs under the exclusive barrier alone. An
+-- update or delete of that row, and any other controller notice of the project, is refused under a
+-- shared scope as before (INFRA-6726's architect,
+-- dispatch://INFRA-9065/comment/7942f69a-04c3-4723-ae43-64c0efc56337).
 --
 -- listener_reports leaves the fence (record's open class): its row is the project's last ready
 -- report of the Envoy listener, which its one reader (store's ListenerReadyAt) reads in a
@@ -206,8 +208,8 @@ begin
     if tg_table_name = 'outbox' and rec->>'kind' in ('state_change', 'state_admission', 'state_boot') then
       continue;
     end if;
-    if tg_table_name = 'outbox' and rec->>'kind' = 'controller_notice' and strpos(rec->>'issue', '-') = 0
-        and rec->'payload'->>'kind' = 'memory-guard-kill' then
+    if tg_op = 'INSERT' and tg_table_name = 'outbox' and rec->>'kind' = 'controller_notice'
+        and strpos(rec->>'issue', '-') = 0 and rec->'payload'->>'kind' = 'memory-guard-kill' then
       continue;
     end if;
     tree := case tg_argv[0]

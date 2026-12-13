@@ -61,6 +61,13 @@ func TransactScoped(ctx context.Context, pool TxPool, what string, scope treeloc
 		if errors.Is(err, pg.ErrCommitOutcomeUnknown) {
 			return err
 		}
+		if reason, ok := treelock.StartOf(err); ok && attempt == 1 && scope.Kind != treelock.KindExclusive {
+			// The first attempt took nothing and wrote nothing: the write begins exclusive for
+			// reason (treelock.SlotOwed), which the census line names, and counts no fallback.
+			began, start = treelock.KindExclusive, reason
+			scope = treelock.ExclusiveOf(scope.Projects...)
+			continue
+		}
 		next, reason, retry := treelock.Next(scope, err, attempt)
 		if !retry {
 			return err
