@@ -636,10 +636,10 @@ func TestARefusalMemberShowsThePlaceholderForALoneCRIdentifier(t *testing.T) {
 					}
 					assertNoLoneCRInResponse(t, "ID_AMBIGUOUS/doc", resp.Header(), resp.Body.Bytes(), sideA, sideB)
 				} else {
-					// contracts.FirstNonEmptyLine splits on LF and trims CR, so a CRLF name yields its first line.
+					// contracts.FirstNonEmptyLine splits on LF and trims only leading CR/whitespace, leaving a trailing CR on CRLF.
 					wantFirstLine := docName
 					if form.sep == "\r\n" {
-						wantFirstLine = sideA
+						wantFirstLine = sideA + "\r"
 					}
 					if target.FirstLine != wantFirstLine {
 						t.Errorf("control document candidate first_line changed (got sha256=%s, want sha256=%s)",
