@@ -1351,8 +1351,10 @@ the shard job's upload of this name is and for the reason it gives.
 
 What the run left behind: the stack's own server logs, in the job's own log and collected
 into the one directory the `${{ inputs.job }}-record-alone-${{ matrix.project }}-${{ github.run_attempt }}` artifact takes, beside the sampler's two files, which
-the browser step already wrote there. No file store runs on this machine, so there is no
-store log to collect.
+the browser step already wrote there, and the Playwright log the suite script tees to
+`$RUNNER_TEMP/playwright-log.txt`. A browser step cut at its bound keeps the rows' output up to
+the cut only in that file, since the step's own log shows Bazel's progress lines alone. No file
+store runs on this machine, so there is no store log to collect.
 
 Always, not `if: failure()`: a green leg's logs are worth as much as a red one's here,
 since they say what the stack's servers did while the clock was read, and the memory and

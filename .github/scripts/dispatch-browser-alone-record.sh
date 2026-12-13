@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # What an alone leg's run left behind: the stack's own server logs, in the job's own log and
 # copied into the one record directory the upload after it takes, beside the sampler's two files
-# the browser step already wrote there.
+# and the Playwright log, including the output written before a browser-step timeout.
 #
 # Who runs it: the step "What the run left behind" of .github/workflows/dispatch-browser.yaml's
 # alone job; .github/ci-notes/dispatch-browser.md#what-the-alone-job-collects-after-a-run says why
@@ -28,6 +28,9 @@ for log in "$RUNNER_TEMP"/dispatch-e2e-run-*/worker-*/log/*.log; do
 done
 record="$RUNNER_TEMP/dispatch-e2e-record"
 mkdir -p "$record/workers"
+if [ -f "$RUNNER_TEMP/playwright-log.txt" ]; then
+  cp "$RUNNER_TEMP/playwright-log.txt" "$record/"
+fi
 for log in "$RUNNER_TEMP"/dispatch-e2e-run-*/worker-*/log/*.log; do
   [ -f "$log" ] || continue
   worker=$(basename "$(dirname "$(dirname "$log")")")
