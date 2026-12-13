@@ -991,6 +991,9 @@ func (s *Store) IssuesClaimsTx(ctx context.Context, tx pgx.Tx, project string, i
 // does, with random_page_cost at liveReadPageCost in a savepoint of tx that it rolls back and
 // releases (liveRead), so its live arm reads claims_live and tx keeps its own value.
 func (s *Store) RecordClaimsTx(ctx context.Context, tx pgx.Tx, project string, issues []string) ([]supervise.Claim, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	if issues == nil {
 		issues = []string{}
 	}

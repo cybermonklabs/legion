@@ -275,8 +275,10 @@ func TestAWriteOutsideTheHeldTreesRefuses(t *testing.T) {
 // and a delivery inherited (design_news_inherited cascades from design_news_told, which cascades
 // from issues: two levels), a settled head of A's pull request (its key cascades on the pull
 // request's update and delete), issue A-2 of tree A holding a slot (a row of the exclusive class
-// that cascades from its issue), and an outbox row of C-1, an issue with no record (the outbox
-// has no key to issues).
+// that cascades from its issue), an outbox row of C-1, an issue with no record (the outbox has no
+// key to issues), and a plan of Z-9, an issue with no record: plan_steps cascades from plan_tasks,
+// which cascades from issue_plans, which has no key to issues, so the chain never reaches the row
+// that names a tree.
 const cascadeSeed = `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
 	('A-2', 'A', 'TEST', 'a', 'implementing', 1, 'in_progress', 'A', 1);
 insert into slots (issue, index, admitted_at) values ('A-2', 0, now());
@@ -289,7 +291,12 @@ insert into design_news_inherited (issue, audience, agent, claim_token, confirme
 	values ('A-1', 'holder', 'agent-a', 'claim-a', now(), '{}');
 insert into pull_request_settled_heads (kind, position, head, fence, repo, number)
 	values ('pull_request', 0, 'h', '{}', 'acme/widgets', 1);
-insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ('supervise', 'C-1', '{}', 0, now(), '')`
+insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ('supervise', 'C-1', '{}', 0, now(), '');
+insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+	values ('Z-9', 1, 1, 'owner', 'plan', 'architect', now());
+insert into plan_tasks (issue, generation, task, plan_version, block_text, state)
+	values ('Z-9', 1, 't1', 1, 'one', 'waiting'), ('Z-9', 1, 't2', 1, 'two', 'waiting');
+insert into plan_steps (issue, generation, task, position, role, type) values ('Z-9', 1, 't2', 1, 'implementer', 'work')`
 
 // orphanTable is a scratch table of the issue class whose cascading key to issues is added NOT
 // VALID over a row of an issue with no record: a key that never checked its rows.
@@ -326,16 +333,20 @@ func cascadeVerdict(err error, write cascadeWrite) string {
 // A delete of an issue or a claim of a held tree passes with the rows its foreign keys cascade to,
 // one level or two: their triggers run after their parent is gone, and a row whose tree the
 // trigger cannot find passes where a validated, immediate ON DELETE CASCADE key over its class
-// columns leads to a fenced table (legion_fence_cascades), because that parent row's own trigger
-// judged it in the same statement. So the same delete under a scope that does not hold the
-// parent's tree is refused, on the parent's trigger. A slot that cascades from its issue is of the
-// exclusive class and is refused. An outbox row of an issue with no record is refused: the outbox
-// has no key to issues. An orphan of a key added NOT VALID is refused on its own delete. A rename
-// of A's pull request is refused on its settled head, whose key cascades the update: the head's
-// old row names a pull request the rename has moved, and the rule takes deletes only, so a rename
-// under a tree scope falls back to exclusive (the rename pass runs exclusive). The control
-// replaces legion_fence_cascades, in the write's own transaction, with one that answers false:
-// each held-tree cascade is then refused, so the verdicts this test asserts fail.
+// columns leads to the class's parent (issues, claims or pull_requests) or to a fenced table whose
+// own rows pass the same way (legion_fence_cascades), because the parent row's own trigger judged
+// it in the same statement. So the same delete under a scope that does not hold the parent's tree
+// is refused, on the parent's trigger. A slot that cascades from its issue is of the exclusive
+// class and is refused. An outbox row of an issue with no record is refused: the outbox has no key
+// to issues. A plan task or a plan step of an issue with no record is refused, under a tree scope
+// and under None(): its chain of keys ends at issue_plans, which has no key to issues, so no row
+// on the chain names a tree (Review9278's and Thermo9278Deep's plant). An orphan of a key added
+// NOT VALID is refused on its own delete. A rename of A's pull request is refused on its settled
+// head, whose key cascades the update: the head's old row names a pull request the rename has
+// moved, and the rule takes deletes only, so a rename under a tree scope falls back to exclusive
+// (the rename pass runs exclusive). The control replaces legion_fence_cascades, in the write's own
+// transaction, with one that answers false: each held-tree cascade is then refused, so the
+// verdicts this test asserts fail.
 func TestADeleteThatCascadesFromAHeldParentPasses(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -343,7 +354,7 @@ func TestADeleteThatCascadesFromAHeldParentPasses(t *testing.T) {
 	if _, err := st.Pool().Exec(ctx, fenceSeed+";\n"+cascadeSeed); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
-	a, b := treelock.ForTrees("A"), treelock.ForTrees("B")
+	a, b, none := treelock.ForTrees("A"), treelock.ForTrees("B"), treelock.None()
 	writes := []cascadeWrite{
 		{name: "a claim of A, under A", scope: a, write: `delete from claims where token = 'claim-a'`, passes: true, cascades: true},
 		{name: "an issue of A, its design news two levels down, under A", scope: a, write: `delete from issues where key = 'A-1'`, passes: true, cascades: true},
@@ -352,6 +363,9 @@ func TestADeleteThatCascadesFromAHeldParentPasses(t *testing.T) {
 		{name: "an issue of A, under B", scope: b, write: `delete from issues where key = 'A-1'`, refuser: "issues"},
 		{name: "an issue of A holding a slot, under A", scope: a, write: `delete from issues where key = 'A-2'`, refuser: "slots"},
 		{name: "an outbox row of an issue with no record, under A", scope: a, write: `delete from outbox where issue = 'C-1'`, refuser: "outbox"},
+		{name: "a plan task of an issue with no record, under A", scope: a, write: `delete from plan_tasks where issue = 'Z-9' and task = 't1'`, refuser: "plan_tasks"},
+		{name: "a plan step of an issue with no record, under A", scope: a, write: `delete from plan_steps where issue = 'Z-9'`, refuser: "plan_steps"},
+		{name: "a plan step of an issue with no record, under None()", scope: none, write: `delete from plan_steps where issue = 'Z-9'`, refuser: "plan_steps"},
 		{name: "an orphan of a key added NOT VALID, under A", scope: a, prepare: orphanTable, write: `delete from fence_orphans`, refuser: "fence_orphans"},
 		{name: "a pull request of A renamed, under A", scope: a, write: `update pull_requests set repo = 'acme/gadgets' where number = 1`, refuser: "pull_request_settled_heads"},
 	}
@@ -361,7 +375,7 @@ func TestADeleteThatCascadesFromAHeldParentPasses(t *testing.T) {
 		}
 	}
 
-	const noCascades = `create or replace function legion_fence_cascades(relid oid, columns text[]) returns boolean
+	const noCascades = `create or replace function legion_fence_cascades(relid oid, kind text, columns text[]) returns boolean
 		language sql stable as 'select false'`
 	for _, write := range writes {
 		if !write.cascades {
@@ -473,9 +487,9 @@ func unreadMismatches(unread map[string]int) []string {
 var unreadUse = regexp.MustCompile(`^(\S+) (.+?) (\S+:[0-9]+): (.*)$`)
 
 // projectReads is every project read of tree state in the daemon's source (isProjectRead), by the
-// walk's package and function, each with its texts, and the count of each unread use of a
-// tree-state table's text (unreadTreeStateUses' keys), by its distinct places.
-func projectReads(t *testing.T, root string) (map[string][]string, map[string]int) {
+// walk's package and function, each with its statements and their places, and the count of each
+// unread use of a tree-state table's text (unreadTreeStateUses' keys), by its distinct places.
+func projectReads(t *testing.T, root string) (map[string][]claimwalk.Statement, map[string]int) {
 	t.Helper()
 	walked, err := claimwalk.WalkTables(root, treeStateTables())
 	unread := map[string]int{}
@@ -498,7 +512,7 @@ func projectReads(t *testing.T, root string) (map[string][]string, map[string]in
 	} else if err != nil {
 		t.Fatalf("walk the statements of the tree-state tables: %v", err)
 	}
-	reads := map[string][]string{}
+	reads := map[string][]claimwalk.Statement{}
 	for _, table := range slices.Sorted(maps.Keys(walked)) {
 		for _, statement := range walked[table].Statements {
 			read, err := isProjectRead(statement.Text)
@@ -508,8 +522,9 @@ func projectReads(t *testing.T, root string) (map[string][]string, map[string]in
 			}
 			if read {
 				key := statement.Package + " " + statement.Function
-				if !slices.Contains(reads[key], statement.Text) {
-					reads[key] = append(reads[key], statement.Text)
+				statement.Order = 0
+				if !slices.Contains(reads[key], statement) {
+					reads[key] = append(reads[key], statement)
 				}
 			}
 		}
@@ -518,8 +533,9 @@ func projectReads(t *testing.T, root string) (map[string][]string, map[string]in
 }
 
 // sourceFunctions is every function declaration of the non-test Go files of root's module, by the
-// walk's package (the directory under root) and name (Name, or Type.Method).
-func sourceFunctions(t *testing.T, root string) map[string]*ast.FuncDecl {
+// walk's package (the directory under root) and name (Name, or Type.Method), and the file set that
+// places them.
+func sourceFunctions(t *testing.T, root string) (map[string]*ast.FuncDecl, *token.FileSet) {
 	t.Helper()
 	functions := map[string]*ast.FuncDecl{}
 	fset := token.NewFileSet()
@@ -556,7 +572,7 @@ func sourceFunctions(t *testing.T, root string) map[string]*ast.FuncDecl {
 	if err != nil {
 		t.Fatalf("parse the daemon's source: %v", err)
 	}
-	return functions
+	return functions, fset
 }
 
 // walkName is a declaration's name as the walk writes it: Name, or Type.Method.
@@ -583,26 +599,32 @@ func walkName(function *ast.FuncDecl) string {
 	}
 }
 
-// guardedRead is whether function guards its read on the context the read runs under: the first
-// statement of each function literal it holds that takes a context, as a transaction it opens runs
-// its body (`func(ctx context.Context, tx pgx.Tx) error`), is the guard on that literal's context;
-// a function with no such literal guards on its own context as its first statement.
-func guardedRead(function *ast.FuncDecl) bool {
-	guarded, scoped := true, false
+// guardedAt is whether the read at line, inside function, runs under the guard: the innermost
+// function literal around line that takes a context, as a transaction the function opens runs its
+// body (`func(ctx context.Context, tx pgx.Tx) error`), or else the function itself, has the guard
+// on that context as its first statement. A guarded literal elsewhere in the function guards no
+// read outside it.
+func guardedAt(function *ast.FuncDecl, fset *token.FileSet, line int) bool {
+	context, body := contextParam(function.Type), function.Body
 	ast.Inspect(function.Body, func(node ast.Node) bool {
-		if literal, ok := node.(*ast.FuncLit); ok {
-			if context := contextParam(literal.Type); context != "" {
-				scoped = true
-				guarded = guarded && guardedByProjectRead(literal.Body, context)
-			}
+		literal, ok := node.(*ast.FuncLit)
+		if !ok {
+			return true
+		}
+		if line < fset.Position(literal.Pos()).Line || line > fset.Position(literal.End()).Line {
+			return false
+		}
+		if inner := contextParam(literal.Type); inner != "" {
+			context, body = inner, literal.Body
 		}
 		return true
 	})
-	if scoped {
-		return guarded
-	}
-	context := contextParam(function.Type)
-	return context != "" && guardedByProjectRead(function.Body, context)
+	return context != "" && guardedByProjectRead(body, context)
+}
+
+// within is whether line is one of function's lines.
+func within(function *ast.FuncDecl, fset *token.FileSet, line int) bool {
+	return line >= fset.Position(function.Pos()).Line && line <= fset.Position(function.End()).Line
 }
 
 // contextParam is the name of function's context.Context parameter, or "".
@@ -771,10 +793,11 @@ func fencedCall(records *Postgres, name string) (func(ctx context.Context, tx pg
 // such a read answers treelock.ErrNeedsExclusive, and the runner runs the fact again exclusive. The
 // walk lists each runtime statement of every tree, issue, claim and pull_request table, in every
 // package; one whose top-level command is a SELECT and that binds no key predicate (isProjectRead)
-// is a project read, and the first statement of its function must call treelock.ProjectRead, unless
-// the allow table names the function with its reason. The functions fenced by name are held to it
-// too. Every production call of treelock.AllowProjectRead is in a function the allow table names.
-// Each fenced function of this package answers ErrNeedsExclusive under ForTrees("A") and reads under
+// is a project read, and the innermost function around the line that sends it, that takes a
+// context, must start with the guard on that context (guardedAt), unless the allow table names the
+// function with its reason. The functions fenced by name are held to it at their declaration.
+// Every production call of treelock.AllowProjectRead is in a function the allow table names. Each
+// fenced function of this package answers ErrNeedsExclusive under ForTrees("A") and reads under
 // Exclusive() and with nothing taken. The control is that the walk lists record's
 // Postgres.LiveIssues as a project read; unreadTreeStateUses' comparison has its own
 // (TestTheUnreadUsesCheckFailsOnAUseAddedOrRemoved).
@@ -791,26 +814,36 @@ func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 	for _, mismatch := range unreadMismatches(unread) {
 		t.Error(mismatch)
 	}
-	fenced := map[string][]string{}
-	for key, texts := range reads {
+	fenced := map[string][]claimwalk.Statement{}
+	for key, statements := range reads {
 		if _, ok := projectReadAllowed[key]; !ok {
-			fenced[key] = texts
+			fenced[key] = statements
 		}
 	}
-	for key, reason := range fencedByName {
-		if _, ok := fenced[key]; !ok {
-			fenced[key] = []string{"(fenced by name: " + reason + ")"}
+	functions, fset := sourceFunctions(t, root)
+	for _, key := range slices.Sorted(maps.Keys(fencedByName)) {
+		if _, ok := fenced[key]; ok {
+			continue
+		}
+		function, ok := functions[key]
+		if !ok || !guardedByProjectRead(function.Body, contextParam(function.Type)) {
+			t.Errorf("%s is fenced by name (%s), and its first statement is not `if err := treelock.ProjectRead(ctx); err != nil { return …, err }`", key, fencedByName[key])
 		}
 	}
-	functions := sourceFunctions(t, root)
 	for _, key := range slices.Sorted(maps.Keys(fenced)) {
 		function, ok := functions[key]
 		if !ok {
-			t.Errorf("%s reads tree state project-wide (%q), and the test finds no declaration of it to read", key, fenced[key])
+			t.Errorf("%s reads tree state project-wide, and the test finds no declaration of it to read", key)
 			continue
 		}
-		if !guardedRead(function) {
-			t.Errorf("%s reads tree state project-wide (%q), and the first statement of the code that reads, under the context it reads under, is not `if err := treelock.ProjectRead(ctx); err != nil { return …, err }`. Give it the guard, or, where the statement binds one key's rows by a column keyColumns lacks (%v), add the column there", key, fenced[key], keyColumns)
+		for _, statement := range fenced[key] {
+			if !within(function, fset, statement.Line) {
+				t.Errorf("%s reads tree state project-wide at %s:%d, outside the lines of the declaration the test finds", key, statement.File, statement.Line)
+				continue
+			}
+			if !guardedAt(function, fset, statement.Line) {
+				t.Errorf("%s reads tree state project-wide at %s:%d (%q), and the first statement of the innermost function around it that takes a context is not `if err := treelock.ProjectRead(ctx); err != nil { return …, err }` on that context. Give it the guard, or, where the statement binds one key's rows by a column keyColumns lacks (%v), add the column there", key, filepath.Base(statement.File), statement.Line, statement.Text, keyColumns)
+			}
 		}
 	}
 	for _, key := range listedFencedReads {
@@ -829,7 +862,14 @@ func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 	st := migratedStore(t)
 	records := NewStore()
 	trees, exclusive := treelock.ForTrees("A"), treelock.Exclusive()
-	for _, key := range slices.Sorted(maps.Keys(fenced)) {
+	called := slices.Sorted(maps.Keys(fenced))
+	for key := range fencedByName {
+		if _, ok := fenced[key]; !ok {
+			called = append(called, key)
+		}
+	}
+	slices.Sort(called)
+	for _, key := range called {
 		name, ok := strings.CutPrefix(key, "internal/record ")
 		if !ok {
 			continue
@@ -863,33 +903,53 @@ func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 // the read runs under the literal's context, which carries the transaction's held record, so the
 // guard is the literal's first statement, on its context; a guard on the caller's context reads a
 // record no take of this read's transaction writes (Review9278 planted that one, and its read ran
-// under ForTrees("A") unrefused). The control is that the guard every fenced function holds reads as
-// one, in either place.
+// under ForTrees("A") unrefused). A guarded literal guards no read outside it: a read in the
+// function's own body beside a guarded transaction is unguarded (Review9278's second plant). Each
+// plant marks its reads `// read`, and is guarded where every one of them is (guardedAt). The
+// control is that the guard every fenced function holds reads as one, in either place.
 func TestTheGuardIsOnTheContextTheReadRunsUnder(t *testing.T) {
 	t.Parallel()
 	const guard = "if err := treelock.ProjectRead(ctx); err != nil {\n\treturn nil, err\n}\n"
+	const read = "read(ctx) // read\n"
 	for _, planted := range []struct {
 		name, source string
 		guarded      bool
 	}{
-		{"the guard", "func f(ctx context.Context) (any, error) {\n" + guard + "return nil, nil\n}", true},
-		{"an answer dropped", "func f(ctx context.Context) (any, error) {\n_ = treelock.ProjectRead(ctx)\nreturn nil, nil\n}", false},
-		{"another error returned", "func f(ctx context.Context) (any, error) {\nif err := treelock.ProjectRead(ctx); err != nil {\n\treturn nil, nil\n}\nreturn nil, nil\n}", false},
-		{"another call", "func f(ctx context.Context) (any, error) {\nif err := treelock.Ensure(ctx, tx); err != nil {\n\treturn nil, err\n}\nreturn nil, nil\n}", false},
-		{"the guard second", "func f(ctx context.Context) (any, error) {\nread(ctx)\n" + guard + "return nil, nil\n}", false},
-		{"another context", "func f(ctx context.Context, other context.Context) (any, error) {\nif err := treelock.ProjectRead(other); err != nil {\n\treturn nil, err\n}\nreturn nil, nil\n}", false},
+		{"the guard", "func f(ctx context.Context) (any, error) {\n" + guard + read + "return nil, nil\n}", true},
+		{"an answer dropped", "func f(ctx context.Context) (any, error) {\n_ = treelock.ProjectRead(ctx)\n" + read + "return nil, nil\n}", false},
+		{"another error returned", "func f(ctx context.Context) (any, error) {\nif err := treelock.ProjectRead(ctx); err != nil {\n\treturn nil, nil\n}\n" + read + "return nil, nil\n}", false},
+		{"another call", "func f(ctx context.Context) (any, error) {\nif err := treelock.Ensure(ctx, tx); err != nil {\n\treturn nil, err\n}\n" + read + "return nil, nil\n}", false},
+		{"the guard second", "func f(ctx context.Context) (any, error) {\n" + read + guard + "return nil, nil\n}", false},
+		{"another context", "func f(ctx context.Context, other context.Context) (any, error) {\nif err := treelock.ProjectRead(other); err != nil {\n\treturn nil, err\n}\n" + read + "return nil, nil\n}", false},
 		{"the guard on the caller's context, the read in a transaction", "func f(ctx context.Context) (any, error) {\n" + guard +
-			"return nil, s.transact(ctx, func(ctx context.Context, tx pgx.Tx) error {\n_, err := tx.Exec(ctx, q)\nreturn err\n})\n}", false},
+			"return nil, s.transact(ctx, func(ctx context.Context, tx pgx.Tx) error {\n_, err := tx.Exec(ctx, q) // read\nreturn err\n})\n}", false},
 		{"the guard first in the transaction", "func f(ctx context.Context) (any, error) {\n" +
-			"return nil, s.transact(ctx, func(ctx context.Context, tx pgx.Tx) error {\nif err := treelock.ProjectRead(ctx); err != nil {\n\treturn err\n}\n_, err := tx.Exec(ctx, q)\nreturn err\n})\n}", true},
+			"return nil, s.transact(ctx, func(ctx context.Context, tx pgx.Tx) error {\nif err := treelock.ProjectRead(ctx); err != nil {\n\treturn err\n}\n_, err := tx.Exec(ctx, q) // read\nreturn err\n})\n}", true},
 		{"the transaction's guard on the caller's context", "func f(ctx context.Context) (any, error) {\n" +
-			"return nil, s.transact(ctx, func(read context.Context, tx pgx.Tx) error {\nif err := treelock.ProjectRead(ctx); err != nil {\n\treturn err\n}\n_, err := tx.Exec(read, q)\nreturn err\n})\n}", false},
+			"return nil, s.transact(ctx, func(read context.Context, tx pgx.Tx) error {\nif err := treelock.ProjectRead(ctx); err != nil {\n\treturn err\n}\n_, err := tx.Exec(read, q) // read\nreturn err\n})\n}", false},
+		{"a read in the body beside a guarded transaction", "func f(ctx context.Context, tx pgx.Tx) (any, error) {\n" +
+			"if _, err := tx.Exec(ctx, q); err != nil { // read\n\treturn nil, err\n}\n" +
+			"return nil, s.transact(ctx, func(ctx context.Context, tx pgx.Tx) error {\nif err := treelock.ProjectRead(ctx); err != nil {\n\treturn err\n}\n_, err := tx.Exec(ctx, q) // read\nreturn err\n})\n}", false},
+		{"a read in a closure with no context, inside the guarded function", "func f(ctx context.Context) (any, error) {\n" + guard +
+			"return nil, each(func() error {\n_, err := tx.Exec(ctx, q) // read\nreturn err\n})\n}", true},
 	} {
-		file, err := parser.ParseFile(token.NewFileSet(), "planted.go", "package planted\n"+planted.source+"\n", 0)
+		source := "package planted\n" + planted.source + "\n"
+		fset := token.NewFileSet()
+		file, err := parser.ParseFile(fset, "planted.go", source, 0)
 		if err != nil {
 			t.Fatalf("%s: %v", planted.name, err)
 		}
-		if got := guardedRead(file.Decls[0].(*ast.FuncDecl)); got != planted.guarded {
+		got, reads := true, 0
+		for i, line := range strings.Split(source, "\n") {
+			if strings.HasSuffix(line, "// read") {
+				reads++
+				got = got && guardedAt(file.Decls[0].(*ast.FuncDecl), fset, i+1)
+			}
+		}
+		if reads == 0 {
+			t.Fatalf("%s marks no read", planted.name)
+		}
+		if got != planted.guarded {
 			t.Errorf("%s reads as guarded %v, want %v", planted.name, got, planted.guarded)
 		}
 	}
