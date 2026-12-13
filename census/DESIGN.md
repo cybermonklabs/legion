@@ -1,3 +1,11 @@
+# Superseded: this was the first design of the census, through Dispatch's API
+
+The census is `scripts/dispatch/reading-change-census.ts` on `legion/LINUX-3830.census`, and its route is one read of Dispatch's database, as the header of that script and this branch's README ("The census's seeded run with every reader", "The census's correction patch") say.
+Spec v5's R6 and Verification v4's c-census hold that a run through the API is incomplete.
+The text below is kept as the record of the first design only; do not run the census from it.
+
+---
+
 # Census of the stored texts whose reading the correction changes: design
 
 This is a design only. Nothing here has run against production, and no production command is in it.

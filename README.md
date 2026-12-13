@@ -179,3 +179,18 @@ Each tree installed its own micromark (`micromark.txt`): the base tree the basel
 `seeded.json` gives the seed file's counts in every class, the two live bounds and one unknown (rooms' unstored updates), complete, and each reader's changed texts: Go display 16, parse 16, write 4, the engine 16 editing and 16 read-only, contracts' ask reader 2.
 The one-reader control (`control.json`, no patch) reads nothing otherwise and fails on 46 counts (`control.err`).
 The Job's storage identity is in the Dispatch comment that names this commit.
+
+## The census's correction patch
+
+`census/correction.patch` is the patch the census applies to a tree of the base to make its corrected tree, SHA-256 `8d8bdfe08a128f0a1a64ea101a10a393d5319cee826374e8229c09990198dd4d`.
+It is the change of the four reader files from the capture baseline to the confined reference, written with full object ids so that every clone writes the same bytes:
+
+    git diff --full-index --no-color --no-ext-diff --no-renames \
+      1df7a8a205d2fee021c983d5a5c1ba62ce06adec 380300521e7f24762564cf188773949d70c06fd7 -- \
+      patches/micromark@4.0.2.patch \
+      packages/envoy/internal/dispatch/pmdoc/empty_item_guard.go \
+      packages/envoy/internal/dispatch/pmdoc/question_blocks.go \
+      packages/contracts/src/dispatch-block-reader.ts
+
+A plain `git diff` writes each `index` line with object ids abbreviated to a length that depends on how many objects the clone holds, so its bytes differ between clones: `census/seeded-bff7cf02/correction.patch` (SHA-256 `d163798d…`), which that run made in the build Job's shallow clone, differs from this file only in those three `index` lines.
+Both apply to `main` `49c6a355` and give the same four files: `dispatch-block-reader.ts` `ba5b1fc6…`, `empty_item_guard.go` `d575e04c…`, `question_blocks.go` `7a5931dc…`, `patches/micromark@4.0.2.patch` `06402c01…`.
