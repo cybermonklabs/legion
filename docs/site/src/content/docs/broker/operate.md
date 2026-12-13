@@ -1233,10 +1233,9 @@ ignores Dispatch's `sign_in_required` and tells such a session that its writes a
 they succeed.
 An entry whose fixed session is `legion-daemon:<its own project>` is a Legion daemon's own, for
 example `system:serviceaccount:example-ns:example-daemon=EXAMPLE=ada@example.com=legion-daemon:EXAMPLE`.
-The token of such an entry holds the OAuth scope `legion-status` alone, which Dispatch reads
-(`DISPATCH_LEGION_STATUS_SCOPE`): where that setting is on, a write of a Legion issue's status
-needs it or the `person` scope, but for a status write of the architect of an issue above,
-which writes with its own broker token. The broker reads the session the entry fixes, letter case
+The token of such an entry holds the OAuth scope `legion-status` alone, which Dispatch reads as
+the proof of the daemon's own token for its step records, its plans and its role-holder
+publications. The broker reads the session the entry fixes, letter case
 included, and never a session a request names. No other token the exchange mints holds
 `legion-status`, whatever session it carries, and a request that names that scope is refused
 `invalid_scope` under every entry.
@@ -4063,7 +4062,7 @@ The broker's access tokens, refresh tokens, device codes and user codes are opaq
 One key is active and signs everything the broker issues.
 Every other key that is not retired verifies: a staged key that can be activated next, and each replaced key that still verifies the credentials it signed.
 Each credential row names the key that signed it (`signer_key_id`).
-Migration 0061 makes the broker's original secret the key `initial`, with the same bytes, and names it as the signer of every credential stored before it, so no token, code or stored claim changes.
+Migration 0064 makes the broker's original secret the key `initial`, with the same bytes, and names it as the signer of every credential stored before it, so no token, code or stored claim changes.
 
 Rotate a key in this order, with the image that serves now ([Running a subcommand](#running-a-subcommand)):
 
