@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -44,21 +45,35 @@ func (ProofBridge) Refresh(ctx context.Context, s *Store) error {
 func (ProofBridge) Layout(s *Store, timer *Timer) IndexMemoryLayout {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var slots [indexShards]int
+	capacities := s.index.capacities()
 	var heaps [2]int
-	for i := range slots {
-		slots[i] = cap(s.index.shards[i].slots)
-	}
 	for i := range heaps {
 		heaps[i] = cap(s.index.heaps[i])
 	}
-	return DeriveIndexMemory(slots[:], heaps, timer != nil)
+	return DeriveIndexMemory(&capacities, heaps, timer != nil)
 }
 
 func (ProofBridge) Entries(s *Store) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.index.live
+}
+
+// CompletedScans returns how many full refreshRoute scans of route have joined and succeeded on
+// timer, plus the wall-clock start and end of the newest completed scan.
+func (ProofBridge) CompletedScans(t *Timer, route delivery.Route) (uint64, time.Time, time.Time) {
+	idx := int(routeNumber(route)) - 1
+	count := t.completedScans[idx].Load()
+	startNanos := t.lastScanStart[idx].Load()
+	endNanos := t.lastScanEnd[idx].Load()
+	var began, ended time.Time
+	if startNanos != 0 {
+		began = time.Unix(0, startNanos)
+	}
+	if endNanos != 0 {
+		ended = time.Unix(0, endNanos)
+	}
+	return count, began, ended
 }
 
 // ReadHooks observes the actual leader request, the response before gob decode,
@@ -215,12 +230,9 @@ var proofAllocationSink any
 // Run with the timer stopped, after the aggregate retained measurement; these
 // disposable allocation probes must not become part of its held baseline.
 func (ProofBridge) AllocationMeasurements(s *Store) map[string]uint64 {
-	var slots [indexShards]int
 	var heaps [2]int
 	s.mu.Lock()
-	for i := range slots {
-		slots[i] = cap(s.index.shards[i].slots)
-	}
+	capacities := s.index.capacities()
 	for i := range heaps {
 		heaps[i] = cap(s.index.heaps[i])
 	}
@@ -239,21 +251,38 @@ func (ProofBridge) AllocationMeasurements(s *Store) map[string]uint64 {
 		proofAllocationSink = make(chan struct{}, 1)
 		proofAllocationSink = make(chan struct{}, 1)
 	})
-	// The probe's directory is outside the measured interval, like the actual
-	// directory already charged as part of Store. Array values escape to it.
-	var arrays [indexShards][]indexEntry
-	measure("pointer-free hash slots: key, due, revision, reason, scan and heap position", func() {
-		for i, capacity := range slots {
-			arrays[i] = make([]indexEntry, capacity)
+	var slabs [2][]*entrySlab
+	for route, count := range capacities.Slabs {
+		slabs[route] = make([]*entrySlab, count)
+	}
+	measure("pointer-free entry slabs: key, due, revision, reason, scan and heap position", func() {
+		for route := range slabs {
+			for i := range slabs[route] {
+				slabs[route][i] = new(entrySlab)
+			}
+		}
+	})
+	var directories [2][]*entrySlab
+	measure("two slab directories", func() {
+		for route, capacity := range capacities.SlabDirectories {
+			directories[route] = make([]*entrySlab, capacity)
+		}
+	})
+	var arrays [indexShards][]uint32
+	measure("pointer-free hash slots of slab handles", func() {
+		for i, capacity := range capacities.Shards {
+			arrays[i] = make([]uint32, capacity)
 		}
 	})
 	var queues [2][]handle
-	measure("two due heaps of slot handles", func() {
+	measure("two due heaps of slab handles", func() {
 		for i, capacity := range heaps {
 			queues[i] = make([]handle, capacity)
 		}
 	})
 	measure("Timer", func() { proofAllocationSink = new(Timer) })
+	runtime.KeepAlive(slabs)
+	runtime.KeepAlive(directories)
 	runtime.KeepAlive(arrays)
 	runtime.KeepAlive(queues)
 	return out

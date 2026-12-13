@@ -135,7 +135,7 @@ type Store struct {
 	writes        [indexShards]sync.Mutex
 	epoch         [indexShards]uint64
 	writing       [indexShards]identity
-	scan          [2]uint64
+	scan          [2]uint32
 	owner, serial uint64
 	claims        [2][ConcurrentTriesPerRoute]claim
 	wake          [2]chan struct{}
@@ -371,21 +371,48 @@ func (s *Store) decodeEntry(key string, entry nats.KeyValueEntry) (storedRecord,
 	return storedRecord{Record: r, revision: entry.Revision(), key: key}, nil
 }
 
-// walk is consumer-free and bounded by one STREAM.INFO page and one decoded
-// record. Admin walks use bus pagination and take no scan lock.
-func (s *Store) walk(ctx context.Context, visit func(string) error) error {
+// walk is consumer-free and bounded by one leader message and one decoded
+// record at a time. Admin walks read sequentially from the stream leader
+// through NextFromLeader and take no scan lock.
+func (s *Store) walk(ctx context.Context, visit func(storedRecord) error) error {
 	state, err := s.kv.ReadStreamState(ctx)
 	if err != nil {
 		return err
 	}
 	for _, route := range delivery.Routes() {
-		if err := s.kv.VisitStoredKeys(ctx, string(route)+".>", state.LastSeq, func(key string) error {
-			if _, valid := s.readable(key); !valid {
-				return nil
+		filter := string(route) + ".>"
+		for seq := state.FirstSeq; seq <= state.LastSeq; {
+			if err := ctx.Err(); err != nil {
+				return err
 			}
-			return visit(key)
-		}); err != nil {
-			return err
+			entry, err := s.kv.NextFromLeader(ctx, filter, seq)
+			if errors.Is(err, nats.ErrKeyNotFound) {
+				break
+			}
+			if err != nil {
+				return err
+			}
+			if entry.Revision() > state.LastSeq {
+				break
+			}
+			seq = entry.Revision() + 1
+			key := entry.Key()
+			if _, valid := s.readable(key); !valid {
+				continue
+			}
+			if entry.Operation() != nats.KeyValuePut || bus.IsServerWritten(entry) {
+				continue
+			}
+			r, err := s.decodeEntry(key, entry)
+			if err != nil {
+				return err
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := visit(r); err != nil {
+				return err
+			}
 		}
 	}
 	return ctx.Err()
@@ -393,25 +420,12 @@ func (s *Store) walk(ctx context.Context, visit func(string) error) error {
 
 // Visit reads and visits one complete record at a time without populating the
 // scheduling index or holding its refresh lock. A callback error ends the walk
-// before any subsequent record or page read.
+// before any subsequent record read.
 func (s *Store) Visit(ctx context.Context, visit func(Record) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return s.walk(ctx, func(key string) error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		r, err := s.read(ctx, key)
-		if errors.Is(err, nats.ErrKeyNotFound) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
+	return s.walk(ctx, func(r storedRecord) error {
 		return visit(r.Record)
 	})
 }
@@ -421,14 +435,7 @@ func (s *Store) Visit(ctx context.Context, visit func(Record) error) error {
 // populate the index or hold its refresh lock.
 func (s *Store) List(ctx context.Context) ([]Record, error) {
 	var records []storedRecord
-	err := s.walk(ctx, func(key string) error {
-		r, err := s.read(ctx, key)
-		if errors.Is(err, nats.ErrKeyNotFound) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
+	err := s.walk(ctx, func(r storedRecord) error {
 		records = append(records, r)
 		return nil
 	})
@@ -454,8 +461,22 @@ func (s *Store) List(ctx context.Context) ([]Record, error) {
 type refreshScan struct {
 	s      *Store
 	route  uint8
-	scan   uint64
+	scan   uint32
 	filter string
+}
+
+func (s *Store) nextScan(route uint8) uint32 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.scan[route-1]++
+	if s.scan[route-1] == 0 {
+		// Reusing a scan number must not make an ancient stamp look current.
+		for idx := range s.index.liveByRoute[route-1] {
+			s.index.entry(slabHandle(route-1, idx)).seen = 0
+		}
+		s.scan[route-1] = 1
+	}
+	return s.scan[route-1]
 }
 
 // routeRead is one leader read of a scan: the message it answered, nil where
@@ -503,10 +524,7 @@ const (
 func (s *Store) refreshRoute(ctx context.Context, route uint8) (err error) {
 	s.scanMu[route-1].Lock()
 	defer s.scanMu[route-1].Unlock()
-	s.mu.Lock()
-	s.scan[route-1]++
-	scan := s.scan[route-1]
-	s.mu.Unlock()
+	scan := s.nextScan(route)
 	defer func() {
 		if err != nil {
 			s.mu.Lock()
@@ -514,6 +532,8 @@ func (s *Store) refreshRoute(ctx context.Context, route uint8) (err error) {
 				s.index.live -= s.index.shards[shard].live
 				s.index.shards[shard] = indexShard{}
 			}
+			s.index.slabs[route-1] = nil
+			s.index.liveByRoute[route-1] = 0
 			s.index.heaps[route-1] = nil
 			s.index.counts[route-1] = [len(reasonNames)]int64{}
 			s.mu.Unlock()
@@ -770,14 +790,14 @@ func (r *refreshScan) reconcileShard(ctx context.Context, shard int) error {
 		}
 		s.mu.Lock()
 		slots := s.index.shards[shard].slots
-		for slot < len(slots) && (slots[slot].id.route == 0 || slots[slot].seen == r.scan) {
+		for slot < len(slots) && (slots[slot] == 0 || s.index.entry(slots[slot]).seen == r.scan) {
 			slot++
 		}
 		if slot >= len(slots) {
 			s.mu.Unlock()
 			return nil
 		}
-		id, epoch, capacity := slots[slot].id, s.epoch[shard], len(slots)
+		id, epoch, capacity := s.index.entry(slots[slot]).id, s.epoch[shard], len(slots)
 		s.mu.Unlock()
 		outcome, err := s.reread(ctx, r.scan, id)
 		if err != nil {
@@ -801,7 +821,7 @@ func (r *refreshScan) reconcileShard(ctx context.Context, shard int) error {
 // (settle): a key whose scan read a mutation of its shard voided, or an entry
 // the scan did not visit. Each read begins after the local write in flight in
 // the shard, so it does not spin against that write's odd epoch.
-func (s *Store) reread(ctx context.Context, scan uint64, id identity) (settlement, error) {
+func (s *Store) reread(ctx context.Context, scan uint32, id identity) (settlement, error) {
 	key, shard := id.key(), id.shard()
 	for {
 		s.writes[shard].Lock()
@@ -845,7 +865,7 @@ func (s *Store) reread(ctx context.Context, scan uint64, id identity) (settlemen
 // removes it itself. A read that begins after the move cannot return a record
 // the move deleted, and dropping the key would leave a live record unscheduled
 // until the next scan.
-func (s *Store) settle(id identity, epoch, scan uint64, r storedRecord, live bool, floor uint64) (bool, settlement) {
+func (s *Store) settle(id identity, epoch uint64, scan uint32, r storedRecord, live bool, floor uint64) (bool, settlement) {
 	shard := id.shard()
 	if epoch == s.epoch[shard] && epoch%2 == 0 {
 		if live {

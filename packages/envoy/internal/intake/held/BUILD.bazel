@@ -36,6 +36,7 @@ go_test(
         "export_test.go",
         "helper_safety_test.go",
         "index_identity_test.go",
+        "index_slab_test.go",
         "index_time_test.go",
         "main_test.go",
         "memory_test.go",

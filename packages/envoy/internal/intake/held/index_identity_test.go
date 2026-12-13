@@ -46,7 +46,6 @@ func TestCompactIdentityRecoversRouteAwareTokens(t *testing.T) {
 		}
 		ids = append(ids, id)
 	}
-	// Verify zero-alloc ordering matches string key order across hex and body tokens.
 	slices.SortFunc(ids, func(a, b identity) int {
 		switch {
 		case a == b:
@@ -62,9 +61,9 @@ func TestCompactIdentityRecoversRouteAwareTokens(t *testing.T) {
 			t.Fatalf("identity order %q then %q does not match key order", ids[i-1].key(), ids[i].key())
 		}
 	}
-	// Verify body-token flag occupies existing alignment padding without widening indexEntry.
-	if got := unsafe.Sizeof(indexEntry{}); got != 72 {
-		t.Fatalf("indexEntry size = %d bytes, want 72", got)
+	// Allocator rounding must not widen the count-scaled metadata.
+	if got := unsafe.Sizeof(indexEntry{}); got != 48 {
+		t.Fatalf("indexEntry size = %d bytes, want 48", got)
 	}
 	for _, bad := range []string{
 		"fence",

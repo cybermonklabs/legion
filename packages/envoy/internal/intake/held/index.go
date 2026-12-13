@@ -17,26 +17,29 @@ import (
 // (Go 1.27 time.go:unixSec/unixTime); no saturation or calendar reconstruction
 // is involved. Locations and monotonic readings do not order durable due times.
 type exactTime struct {
-	seconds int64
-	nanos   uint32
+	secHi int32
+	secLo uint32
+	nanos uint32
 }
 
 const unixEpochSeconds int64 = (1969*365 + 1969/4 - 1969/100 + 1969/400) * 24 * 60 * 60
 
 func exact(t time.Time) exactTime {
-	return exactTime{seconds: t.Unix() + unixEpochSeconds, nanos: uint32(t.Nanosecond())}
+	seconds := t.Unix() + unixEpochSeconds
+	return exactTime{secHi: int32(seconds >> 32), secLo: uint32(seconds), nanos: uint32(t.Nanosecond())}
 }
 func (a exactTime) before(b exactTime) bool {
-	return a.seconds < b.seconds || a.seconds == b.seconds && a.nanos < b.nanos
+	return a.secHi < b.secHi || a.secHi == b.secHi && (a.secLo < b.secLo || a.secLo == b.secLo && a.nanos < b.nanos)
 }
 func (a exactTime) time() time.Time {
-	return time.Unix(a.seconds-unixEpochSeconds, int64(a.nanos)).UTC()
+	seconds := int64(a.secHi)<<32 | int64(a.secLo)
+	return time.Unix(seconds-unixEpochSeconds, int64(a.nanos)).UTC()
 }
 
 type identity struct {
 	token [16]byte
 	route uint8
-	body  bool // Slack's 14-byte digest prefix; occupies existing entry padding.
+	body  bool
 }
 
 func routeNumber(route delivery.Route) uint8 {
@@ -113,57 +116,65 @@ const (
 	started
 )
 
-// The ONLY count-scaled copy of due/revision/reason/scan facts. Route 0 denotes
-// an empty slot. Identity recovers the KV key, never the arbitrary sender id.
-// Heap positions/handles belong to this same index; no movable slot pointer
-// escapes mu. Fixed claims survive a failed scan separately from this storage.
+// No entry pointer escapes Store.mu: erase can move the route's last entry.
+// Fixed claims survive a failed scan independently of this storage.
 type indexEntry struct {
-	id       identity
-	due      exactTime
 	revision uint64
-	seen     uint64
-	position int // heap position+1, zero while claimed
+	due      exactTime
+	seen     uint32
+	position uint32
+	id       identity
 	reason   uint8
 	state    uint8
 }
 
+type entrySlab [512]indexEntry
+
 type indexShard struct {
-	slots []indexEntry
+	slots []uint32
 	live  int
 }
-type handle uint64
+type handle = uint32
 
-func slotHandle(shard, slot int) handle { return handle(uint64(slot)<<9 | uint64(shard)) }
-func (h handle) shard() int             { return int(uint64(h) & (indexShards - 1)) }
-func (h handle) slot() int              { return int(uint64(h) >> 9) }
+func slabHandle(route uint8, slot int) handle { return uint32(route)<<31 | uint32(slot+1) }
 
 type heldIndex struct {
-	shards [indexShards]indexShard
-	heaps  [2][]handle
-	live   int
-	counts [2][len(reasonNames)]int64
+	shards      [indexShards]indexShard
+	slabs       [2][]*entrySlab
+	heaps       [2][]uint32
+	liveByRoute [2]int
+	live        int
+	counts      [2][len(reasonNames)]int64
 }
 
-func (x *heldIndex) entry(h handle) *indexEntry { return &x.shards[h.shard()].slots[h.slot()] }
-func (x *heldIndex) find(id identity) (handle, bool) {
+func (x *heldIndex) entry(h handle) *indexEntry {
+	route, slot := h>>31, int(h&0x7fffffff)-1
+	return &x.slabs[route][slot/512][slot%512]
+}
+func (x *heldIndex) findSlot(id identity) (int, bool) {
 	s := &x.shards[id.shard()]
 	if len(s.slots) == 0 {
 		return 0, false
 	}
 	mask := len(s.slots) - 1
 	for slot := int(id.hash() & uint64(mask)); ; slot = (slot + 1) & mask {
-		e := &s.slots[slot]
-		if e.id.route == 0 {
-			return slotHandle(id.shard(), slot), false
+		h := s.slots[slot]
+		if h == 0 {
+			return slot, false
 		}
-		if e.id == id {
-			return slotHandle(id.shard(), slot), true
+		if x.entry(h).id == id {
+			return slot, true
 		}
 	}
 }
+func (x *heldIndex) find(id identity) (handle, bool) {
+	slot, exists := x.findSlot(id)
+	if !exists {
+		return 0, false
+	}
+	return x.shards[id.shard()].slots[slot], true
+}
 
-// Resize just one shard, never a replacement population. Relocated slots repair
-// their heap handles. Explicit powers of two expose growth/shrink capacities.
 func (x *heldIndex) resize(shard, capacity int) {
 	s := &x.shards[shard]
 	old := s.slots
@@ -171,16 +182,13 @@ func (x *heldIndex) resize(shard, capacity int) {
 		s.slots = nil
 		return
 	}
-	s.slots = make([]indexEntry, capacity)
-	for _, e := range old {
-		if e.id.route == 0 {
+	s.slots = make([]uint32, capacity)
+	for _, h := range old {
+		if h == 0 {
 			continue
 		}
-		h, _ := x.find(e.id)
-		*x.entry(h) = e
-		if e.position != 0 {
-			x.heaps[e.id.route-1][e.position-1] = h
-		}
+		slot, _ := x.findSlot(x.entry(h).id)
+		s.slots[slot] = h
 	}
 }
 
@@ -199,7 +207,7 @@ func (x *heldIndex) put(e indexEntry) bool {
 		e.position, e.state = old.position, old.state
 		*old = e
 		if e.position != 0 {
-			x.fix(e.id.route-1, e.position-1)
+			x.fix(e.id.route-1, int(e.position-1))
 		}
 		return true
 	}
@@ -209,8 +217,22 @@ func (x *heldIndex) put(e indexEntry) bool {
 	} else if (s.live+1)*4 > len(s.slots)*3 {
 		x.resize(e.id.shard(), 2*len(s.slots))
 	}
-	h, _ = x.find(e.id)
+	route := e.id.route - 1
+	idx := x.liveByRoute[route]
+	if idx%512 == 0 {
+		slabs := x.slabs[route]
+		if len(slabs) == cap(slabs) {
+			next := make([]*entrySlab, len(slabs), max(4, 2*cap(slabs)))
+			copy(next, slabs)
+			slabs = next
+		}
+		x.slabs[route] = append(slabs, new(entrySlab))
+	}
+	h = slabHandle(route, idx)
 	*x.entry(h) = e
+	slot, _ := x.findSlot(e.id)
+	s.slots[slot] = h
+	x.liveByRoute[route]++
 	s.live++
 	x.live++
 	x.counts[e.id.route-1][e.reason]++
@@ -220,45 +242,70 @@ func (x *heldIndex) put(e indexEntry) bool {
 	return true
 }
 
-// Backshift closes the probe chain and repairs handles. No tombstone, deleted
-// key or population-sized reconciliation map remains after erase.
+// Backshift leaves no tombstones. The dense slab move repairs only the moved
+// entry's hash slot and heap handle, even when its shard differs from id's.
 func (x *heldIndex) erase(id identity) bool {
-	h, exists := x.find(id)
+	slot, exists := x.findSlot(id)
 	if !exists {
 		return false
 	}
-	e := x.entry(h)
-	x.counts[id.route-1][e.reason]--
-	if e.position != 0 {
-		x.removeHeap(id.route-1, e.position-1)
-	}
 	s := &x.shards[id.shard()]
-	mask, hole := len(s.slots)-1, h.slot()
-	for slot := (hole + 1) & mask; s.slots[slot].id.route != 0; slot = (slot + 1) & mask {
-		e := s.slots[slot]
-		home := int(e.id.hash() & uint64(mask))
+	h := s.slots[slot]
+	e := x.entry(h)
+	route := id.route - 1
+	x.counts[route][e.reason]--
+	if e.position != 0 {
+		x.removeHeap(route, int(e.position-1))
+	}
+	mask, hole := len(s.slots)-1, slot
+	for slot := (hole + 1) & mask; s.slots[slot] != 0; slot = (slot + 1) & mask {
+		moved := s.slots[slot]
+		home := int(x.entry(moved).id.hash() & uint64(mask))
 		if (slot-home)&mask < (slot-hole)&mask {
 			continue
 		}
-		s.slots[hole] = e
-		if e.position != 0 {
-			x.heaps[id.route-1][e.position-1] = slotHandle(id.shard(), hole)
-		}
+		s.slots[hole] = moved
 		hole = slot
 	}
-	s.slots[hole] = indexEntry{}
+	s.slots[hole] = 0
+	last := slabHandle(route, x.liveByRoute[route]-1)
+	tail := x.entry(last)
+	if h != last {
+		*e = *tail
+		slot, _ := x.findSlot(e.id)
+		x.shards[e.id.shard()].slots[slot] = h
+		if e.position != 0 {
+			x.heaps[route][e.position-1] = h
+		}
+	}
+	*tail = indexEntry{}
 	s.live--
 	x.live--
+	x.liveByRoute[route]--
+	if x.liveByRoute[route]%512 == 0 {
+		slabs := x.slabs[route]
+		slabs[len(slabs)-1] = nil
+		slabs = slabs[:len(slabs)-1]
+		switch {
+		case len(slabs) == 0:
+			slabs = nil
+		case len(slabs)*4 < cap(slabs):
+			capacity := 4
+			for capacity < len(slabs) {
+				capacity *= 2
+			}
+			next := make([]*entrySlab, len(slabs), capacity)
+			copy(next, slabs)
+			slabs = next
+		}
+		x.slabs[route] = slabs
+	}
 	if s.live == 0 {
 		x.resize(id.shard(), 0)
-	} else if s.live*8 < len(s.slots) {
-		capacity := 4
-		for capacity*3 < s.live*4 {
-			capacity *= 2
-		}
-		x.resize(id.shard(), capacity)
+	} else if s.live*4 < len(s.slots) {
+		x.resize(id.shard(), max(4, len(s.slots)/2))
 	}
-	x.shrinkHeap(id.route - 1)
+	x.shrinkHeap(route)
 	return true
 }
 
@@ -272,7 +319,7 @@ func (x *heldIndex) less(a, b handle) bool {
 func (x *heldIndex) swap(route uint8, a, b int) {
 	q := x.heaps[route]
 	q[a], q[b] = q[b], q[a]
-	x.entry(q[a]).position, x.entry(q[b]).position = a+1, b+1
+	x.entry(q[a]).position, x.entry(q[b]).position = uint32(a+1), uint32(b+1)
 }
 func (x *heldIndex) up(route uint8, i int) int {
 	for i > 0 {
@@ -313,7 +360,7 @@ func (x *heldIndex) push(h handle) {
 		q = next
 	}
 	x.heaps[route] = append(q, h)
-	e.position = len(q) + 1
+	e.position = uint32(len(q) + 1)
 	x.up(route, len(q))
 }
 func (x *heldIndex) removeHeap(route uint8, i int) {

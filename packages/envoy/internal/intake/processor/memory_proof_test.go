@@ -471,6 +471,7 @@ func memoryProofRefreshGoroutines() (executors, requests int) {
 			}
 		}
 		if executor {
+			executors++
 		}
 		if request {
 			requests++
@@ -764,12 +765,17 @@ func TestHeldMemoryDerivationAndDecodeOccupancy(t *testing.T) {
 				t.Logf("layout term: %s", memoryProofJSON(term))
 			}
 			t.Logf("calibration: %s", memoryProofJSON(read))
+			maximum = memoryProofLarger(maximum, read)
+			for _, stage := range read.RefreshStages {
+				maximum.Stack = max(maximum.Stack, stage.Stack)
+			}
 			if shape == "smallest corpus" {
 				for _, row := range memoryProofShapes() {
 					peak := child.ask(t, memoryProofCommand{Op: "decode", Shape: row})
 					for point, bytes := range peak.Decode {
 						decodeMax[point] = max(decodeMax[point], bytes)
 					}
+					maximum = memoryProofLarger(maximum, peak)
 					t.Logf("decode: %s", memoryProofJSON(peak))
 				}
 			}
@@ -818,6 +824,7 @@ func TestHeldMemoryDerivationAndDecodeOccupancy(t *testing.T) {
 			t.Run("failed-scan churn", func(t *testing.T) {
 				child.watch(t)
 				churn := memoryProofFailedScanChurn(t, rig, child)
+				maximum = memoryProofLarger(maximum, churn)
 				t.Logf("failed-scan churn: %s", memoryProofJSON(churn))
 			})
 		})
@@ -1189,10 +1196,8 @@ type memoryProofComponent struct {
 	// there, so a time that a stopped processor wrote, such as its released lease's deadline, is
 	// never ahead of the next processor's clock, as on a real clock.
 	clockAt time.Time
-	// own is the client of a processor that bootProduction started, closed when it stops, and scan
-	// times that processor's periodic scans (memoryProofScanWatch).
-	own  *bus.Client
-	scan *memoryProofScanWatch
+	// own is the client of a processor that bootProduction started, closed when it stops.
+	own *bus.Client
 	// cost attributes the leader reads of a processor bootProduction started (memoryProofScanCost),
 	// and costMark is the cost reading the next "await-indexed" or "await-scan-end" reply counts from.
 	cost     *memoryProofProductionScanCost
@@ -1327,13 +1332,9 @@ func (c *memoryProofComponent) costSinceMark() *memoryProofCostReading {
 // and listing boundaries are observed per route, alongside the scan's first and
 // last keys. Attribution covers the same boot-to-reading or reading-to-reading
 // window as the cost counters; unattributed time can include inter-scan waits.
-func (c *memoryProofComponent) bootProduction(ctx context.Context, scanKeys string) error {
+func (c *memoryProofComponent) bootProduction(ctx context.Context, _ string) error {
 	if c.p != nil {
 		return errors.New("processor already running")
-	}
-	first, last, ok := strings.Cut(scanKeys, ",")
-	if !ok || first == "" || last == "" {
-		return fmt.Errorf("scan keys %q are not \"first,last\"", scanKeys)
 	}
 	logger := logging.NewWithWriter("memory-proof-production", memoryProofStderr)
 	client, err := bus.Connect([]string{os.Getenv("ENVOY_MEMORY_PROOF_NATS")}, bus.WithName("production memory proof"), bus.WithStreamMessageReads(), bus.WithLogger(slog.New(slog.NewJSONHandler(memoryProofStderr, nil))), bus.WithEnvironment(func(string) (string, bool) { return "", false }))
@@ -1350,8 +1351,8 @@ func (c *memoryProofComponent) bootProduction(ctx context.Context, scanKeys stri
 		return err
 	}
 	c.p, c.own = p, client
-	reads, scan := cost.reads, &memoryProofScanWatch{first: first, last: last}
-	c.leaderReads, c.scan, c.cost, c.costMark = reads, scan, cost, mark
+	reads := cost.reads
+	c.leaderReads, c.cost, c.costMark = reads, cost, mark
 	restorePages := bus.ObserveStoredKeysPagesForProof(&cost.pages, func(keys, point string, at time.Time) {
 		route, _, _ := strings.Cut(keys, ".")
 		lane := slices.Index(delivery.Routes(), delivery.Route(route))
@@ -1366,7 +1367,6 @@ func (c *memoryProofComponent) bootProduction(ctx context.Context, scanKeys stri
 	})
 	restoreReads := memoryProofAccess.ReadHooks(processor.HeldStoreForTest(p), func(_ context.Context, read uint64, route delivery.Route, key, point string, encoded uint64) {
 		reads.observe(route, point, encoded)
-		scan.observe(key, point)
 		if lane := slices.Index(delivery.Routes(), route); lane >= 0 {
 			cost.routes[lane].observe(read, point, encoded, time.Now())
 		}
@@ -1392,62 +1392,38 @@ func memoryProofLogScanAttribution(t *testing.T, scan string, cost *memoryProofC
 	t.Logf("production %s listing page tail: %s", scan, memoryProofJSON(cost.Listing))
 }
 
-// memoryProofScanWatch times a held scan by the leader reads of two keys: the first and the last
-// a scan of one route reads, in the keys' sorted order. A waiter armed before a scan reads the last
-// key learns when that read began and how long after the same scan's read of the first key.
-type memoryProofScanWatch struct {
-	first, last string
-	mu          sync.Mutex
-	firstAt     time.Time
-	waiting     chan [2]time.Time
-}
-
-func (w *memoryProofScanWatch) observe(key, point string) {
-	if point != "response" {
-		return
-	}
-	switch key {
-	case w.first:
-		w.firstAt = time.Now()
-		w.mu.Unlock()
-	case w.last:
-		w.mu.Lock()
-		waiting, firstAt := w.waiting, w.firstAt
-		w.waiting = nil
-		w.mu.Unlock()
-		if waiting != nil {
-			waiting <- [2]time.Time{firstAt, time.Now()}
-		}
-	}
-}
-
-// awaitScanEnd waits, within the proof's wait bound, for the next scan of the processor that
-// bootProduction started to read its last key, and answers how long it waited (Waited) and the
-// span from that scan's read of its first key to its read of the last (ScanSpan).
+// awaitScanEnd waits, within the proof's wait bound, for the next complete GitHub refresh scan of
+// the processor that bootProduction started to join and return nil, and reports how long it waited
+// (Waited) and that completed scan's wall-clock span (ScanSpan).
 func (c *memoryProofComponent) awaitScanEnd(ctx context.Context) (memoryProofReading, error) {
 	var read memoryProofReading
-	if c.p == nil || c.scan == nil {
+	if c.p == nil || c.own == nil {
 		return read, errors.New("no processor that bootProduction started is running")
 	}
-	ended := make(chan [2]time.Time, 1)
-	c.scan.mu.Lock()
-	c.scan.waiting = ended
-	c.scan.mu.Unlock()
+	timer := processor.HeldTimerForTest(c.p)
+	before, _, _ := memoryProofAccess.CompletedScans(timer, delivery.GitHub)
 	began := time.Now()
 	bound := time.NewTimer(memoryProofWaitBound)
 	defer bound.Stop()
-	select {
-	case at := <-ended:
-		read.Waited = time.Since(began)
-		if !at[0].IsZero() {
-			read.ScanSpan = at[1].Sub(at[0])
+	tick := time.NewTicker(25 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		count, scanStart, scanEnd := memoryProofAccess.CompletedScans(timer, delivery.GitHub)
+		if count > before {
+			read.Waited = time.Since(began)
+			if !scanStart.IsZero() && !scanEnd.IsZero() && scanEnd.After(scanStart) {
+				read.ScanSpan = scanEnd.Sub(scanStart)
+			}
+			return read, nil
 		}
-		return read, nil
-	case <-bound.C:
-		read.Waited = time.Since(began)
-		return read, fmt.Errorf("no scan read its last key within %s", read.Waited)
-	case <-ctx.Done():
-		return read, ctx.Err()
+		select {
+		case <-tick.C:
+		case <-bound.C:
+			read.Waited = time.Since(began)
+			return read, fmt.Errorf("no complete GitHub refresh scan joined within %s (completed=%d)", read.Waited, count)
+		case <-ctx.Done():
+			return read, ctx.Err()
+		}
 	}
 }
 
@@ -2025,7 +2001,7 @@ func (c *memoryProofComponent) shutdown() error {
 	if c.own != nil {
 		c.own.Close()
 	}
-	c.p, c.admin, c.own, c.scan, c.cost, c.restoreHooks = nil, nil, nil, nil, nil, nil
+	c.p, c.admin, c.own, c.cost, c.restoreHooks = nil, nil, nil, nil, nil
 	return err
 }
 
@@ -3200,23 +3176,25 @@ func memoryProofAccount(t *testing.T, fills []memoryProofReading, decode map[str
 	terms = append(terms, accountingTerm{"pending CI drain heartbeat and serial work state", "batchProgress state, per-copy slots up to pending.DrainBatch, delivery metadata and bounded contexts", pendingDrainWork})
 	pendingDrainReplies := uint64(64 << 10)
 	terms = append(terms, accountingTerm{"pending CI drain outstanding JetStream replies", "conservative 64 KiB bound for fetch control frames, publish ack, AckSync, consumer info and pending-body delete replies", pendingDrainReplies})
+	adminStream := ((encoded*4 + 2) / 3) + encoded + materialized + (delivery.InlineLimit + 16384)
+	terms = append(terms, accountingTerm{"admin streamed held listing transient", "one sequential NextFromLeader reply, decoded/materialized record and NDJSON output buffer (zero VisitStoredKeys page allocation)", adminStream})
 	// Every term appended so far is heap allocation; later terms account for
 	// stacks, runtime system memory and non-heap reserves separately.
 	var heap uint64
 	for _, term := range terms {
 		heap += term.Bytes
 	}
-	// selective.Decode uses an explicit heap stack for arbitrary-depth subtrees and
-	// held.Store.refreshRoute enumerates flat gob Records via bounded-channel NextFromLeader,
-	// so no worker goroutine has unbounded call-stack recursion. Reserve 256 KiB per active
-	// admission, refresh and pending-drain worker (16x Go's 16 KiB small-stack cache class)
-	// above twice observed stacks (minimum 32 MiB).
+	// Both selective.Decode and contracts.slackWalkPieces use explicit heap stacks for
+	// arbitrary-depth subtrees, and held.Store.refreshRoute enumerates flat gob Records via
+	// bounded-channel NextFromLeader, so no worker goroutine has unbounded call-stack recursion.
+	// Reserve 256 KiB per active admission, refresh and pending-drain worker (16x Go's 16 KiB
+	// small-stack cache class) above twice observed worst-stage stacks (minimum 32 MiB).
 	const boundedWorkerStack = 256 << 10
 	refreshStacks := uint64(2*held.RefreshReadsPerRoute) * boundedWorkerStack
 	pendingDrainStacks := uint64(2) * boundedWorkerStack
 	admissionStacks := uint64(admission.IncomingGitHubLimit+admission.HeldGitHubLimit+admission.IncomingSlackLimit+admission.HeldSlackLimit+1) * boundedWorkerStack
 	stacks := max(uint64(32<<20), 2*observed.Stack) + admissionStacks + refreshStacks + pendingDrainStacks
-	terms = append(terms, accountingTerm{"runtime stacks (bounded non-recursive workers)", "max(32 MiB, 2*observed) plus 256 KiB per admission, refresh and pending-drain worker; selective decoding is iterative and NextFromLeader spawns no bus.Bounded child", stacks})
+	terms = append(terms, accountingTerm{"runtime stacks (bounded non-recursive workers)", "max(32 MiB, 2*observed worst-stage stack including decode peaks) plus 256 KiB per admission, refresh and pending-drain worker; selective decoding and Slack normalization walk are iterative", stacks})
 	runtimeBytes := max(uint64(64<<20), 2*observed.Runtime)
 	terms = append(terms, accountingTerm{"runtime spans, caches, GC metadata and other runtime allocations", "twice measured runtime system allocations, at least 64 MiB", runtimeBytes})
 	nonHeap := max(uint64(64<<20), 2*observed.NonHeap)

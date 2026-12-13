@@ -48,16 +48,13 @@ func ProofMarkRefreshed(timer *Timer, now time.Time) {
 }
 func ProofLayout(store *Store, timer *Timer) IndexMemoryLayout {
 	store.mu.Lock()
-	var slots [indexShards]int
+	capacities := store.index.capacities()
 	var heaps [2]int
-	for i := range slots {
-		slots[i] = cap(store.index.shards[i].slots)
-	}
 	for i := range heaps {
 		heaps[i] = cap(store.index.heaps[i])
 	}
 	store.mu.Unlock()
-	return DeriveIndexMemory(slots[:], heaps, timer != nil)
+	return DeriveIndexMemory(&capacities, heaps, timer != nil)
 }
 
 // ProofReadHooks wraps actual leader reads, a scan's NextFromLeader and every

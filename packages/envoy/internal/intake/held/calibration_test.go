@@ -455,16 +455,23 @@ func measureHeldCalibration(ctx context.Context, role string) (calibrationRead, 
 	if err := client.Connection().Flush(); err != nil {
 		return read, err
 	}
+	read.Baseline = postGCHeap()
+	if role == "measure" {
+		if err := measureNoHeldTransient(ctx, kv, &read); err != nil {
+			return read, err
+		}
+		// Re-read the no-held baseline after the no-held transient probe joins
+		// so permanent runtime OS-thread allocations (allocm: mPadded, g0, gsignal)
+		// grown by the probe itself are not charged to held.Store.
+		if err := client.Connection().Flush(); err != nil {
+			return read, err
+		}
+	}
 	if tp := pprof.Lookup("threadcreate"); tp != nil {
 		read.BaselineThreads = tp.Count()
 	}
 	var baselineStats runtime.MemStats
 	read.Baseline, baselineStats = postGCHeapStats()
-	if role == "measure" {
-		if err := measureNoHeldTransient(ctx, kv, &read); err != nil {
-			return read, err
-		}
-	}
 	store, err := held.Open(kv, clk, held.WithLogger(logger))
 	if err != nil {
 		return read, err

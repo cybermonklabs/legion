@@ -62,12 +62,15 @@ type TimerConfig struct {
 	Metrics      *metrics.Registry
 }
 type Timer struct {
-	config    TimerConfig
-	mu        sync.Mutex
-	lastScan  [2]time.Time
-	wasLeased bool
-	owner     atomic.Uint64
-	late      [2]bool // one dispatcher per route; reset only after both have joined
+	config         TimerConfig
+	mu             sync.Mutex
+	lastScan       [2]time.Time
+	completedScans [2]atomic.Uint64
+	lastScanStart  [2]atomic.Int64
+	lastScanEnd    [2]atomic.Int64
+	wasLeased      bool
+	owner          atomic.Uint64
+	late           [2]bool // one dispatcher per route; reset only after both have joined
 }
 
 func NewTimer(config TimerConfig) (*Timer, error) {
@@ -146,10 +149,15 @@ func (t *Timer) refreshRoute(ctx context.Context, route uint8, force bool) error
 	if !force && !t.lastScan[route-1].IsZero() && now.Before(t.lastScan[route-1].Add(refreshInterval)) {
 		return nil
 	}
+	started := time.Now()
 	if err := t.config.Store.refreshRoute(ctx, route); err != nil {
 		return err
 	}
+	ended := time.Now()
 	t.lastScan[route-1] = now
+	t.lastScanStart[route-1].Store(started.UnixNano())
+	t.lastScanEnd[route-1].Store(ended.UnixNano())
+	t.completedScans[route-1].Add(1)
 	return nil
 }
 func (t *Timer) refresh(ctx context.Context, force bool) error {

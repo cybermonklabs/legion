@@ -23,27 +23,17 @@ type MemoryTerm struct {
 	Bytes uint64
 }
 
-// IndexMemoryLayout is shared by unit calibration and the later resident proof.
-// Slots include key recovery/lookup, occupancy slack and empty slots; heaps
-// contain handles only. Claims/epochs/directories live inside Store. Growth
-// covers old storage while one shard or heap of each route grows. There are no
-// count-scaled dead lists, journals, record caches or scheduling snapshots.
-// Terms charge the index and, with the timer, what a running timer with no
-// admission function and no due record holds: the configuration calibration
-// measures, including the runtime caches and client map it can fill after the
-// baseline. Reserves charge fixed timer allocations that only an attempt or an
-// admission function makes. Calibration compares Retained; every one-sided
-// bound uses UpperBound.
+// Calibration measures a running timer without an admission function or due
+// records, so attempt-only allocations are reserves rather than retained terms.
+// Every one-sided bound includes those reserves.
 type IndexMemoryLayout struct {
 	Terms    []MemoryTerm
 	Reserves []MemoryTerm
 	Growth   uint64
 }
 
-// Retained is the calibrated sum of Terms.
 func (l IndexMemoryLayout) Retained() uint64 { return memoryTermBytes(l.Terms) }
 
-// UpperBound is Retained plus every reserve.
 func (l IndexMemoryLayout) UpperBound() uint64 {
 	return l.Retained() + memoryTermBytes(l.Reserves)
 }
@@ -257,35 +247,55 @@ type timeZoneTransLayout struct {
 // bounded I/O children, and reports actual StackInuse separately from HeapAlloc.
 const refreshWorkerStackBytes uint64 = 16 << 10
 
-// DeriveIndexMemory uses ACTUAL capacities, not an assumed corpus/population.
-// slots describes the fixed 512 shards; nil describes an empty index.
-// includeTimer adds the timer, its registrations in an initially empty
-// registry, its configured fixed pools' heap upper bound, live select waiters,
-// runtime sudog caches and the client's response and subscription maps as
-// Terms. It adds as Reserves the allocations the pools make only while a
-// worker tries a record or with an admission function. Unit calibration
-// starts the real pools with neither. Stacks, GC, other client caches and
-// non-heap remain separate resident-proof terms.
-func DeriveIndexMemory(slots []int, heaps [2]int, includeTimer bool) IndexMemoryLayout {
+type IndexCapacities struct {
+	Shards          [indexShards]int
+	Slabs           [2]int
+	SlabDirectories [2]int
+}
+
+func (x *heldIndex) capacities() IndexCapacities {
+	var c IndexCapacities
+	for shard := range c.Shards {
+		c.Shards[shard] = cap(x.shards[shard].slots)
+	}
+	for route := range c.Slabs {
+		c.Slabs[route] = len(x.slabs[route])
+		c.SlabDirectories[route] = cap(x.slabs[route])
+	}
+	return c
+}
+
+// Calibration uses actual capacities, not a population-based bound. A nil
+// capacities value describes an empty index. Stacks and non-heap memory remain
+// separate resident-proof terms.
+func DeriveIndexMemory(capacities *IndexCapacities, heaps [2]int, includeTimer bool) IndexMemoryLayout {
 	l := IndexMemoryLayout{Terms: []MemoryTerm{
 		{Name: "Store: index directory, epochs, write locks, fixed claims and slice headers", Bytes: allocationRound(uint64(unsafe.Sizeof(Store{})), true)},
 		{Name: "two route wake channels", Bytes: 2 * allocationRound(uint64(unsafe.Sizeof(channelLayout{})), false)},
 	}}
-	var slotBytes, heapBytes uint64
+	var slabBytes, directoryBytes, slotBytes, heapBytes uint64
 	var shardGrowth [2]uint64
-	for shard, capacity := range slots {
-		bytes := allocationRound(uint64(capacity)*uint64(unsafe.Sizeof(indexEntry{})), false)
-		slotBytes += bytes
-		shardGrowth[shard/256] = max(shardGrowth[shard/256], bytes)
+	if capacities != nil {
+		for route, slabs := range capacities.Slabs {
+			slabBytes += uint64(slabs) * allocationRound(uint64(unsafe.Sizeof(entrySlab{})), false)
+			directoryBytes += allocationRound(uint64(capacities.SlabDirectories[route])*uint64(unsafe.Sizeof((*entrySlab)(nil))), true)
+		}
+		for shard, capacity := range capacities.Shards {
+			bytes := allocationRound(uint64(capacity)*uint64(unsafe.Sizeof(uint32(0))), false)
+			slotBytes += bytes
+			shardGrowth[shard/256] = max(shardGrowth[shard/256], bytes)
+		}
 	}
 	for _, capacity := range heaps {
 		heapBytes += allocationRound(uint64(capacity)*uint64(unsafe.Sizeof(handle(0))), false)
 	}
 	l.Terms = append(l.Terms,
-		MemoryTerm{Name: "pointer-free hash slots: key, due, revision, reason, scan and heap position", Bytes: slotBytes},
-		MemoryTerm{Name: "two due heaps of slot handles", Bytes: heapBytes},
+		MemoryTerm{Name: "pointer-free entry slabs: key, due, revision, reason, scan and heap position", Bytes: slabBytes},
+		MemoryTerm{Name: "two slab directories", Bytes: directoryBytes},
+		MemoryTerm{Name: "pointer-free hash slots of slab handles", Bytes: slotBytes},
+		MemoryTerm{Name: "two due heaps of slab handles", Bytes: heapBytes},
 		MemoryTerm{Name: "extra key lookup, snapshots, dead state and journals", Bytes: 0})
-	l.Growth = shardGrowth[0] + shardGrowth[1] + heapBytes
+	l.Growth = shardGrowth[0] + shardGrowth[1] + heapBytes + directoryBytes
 	if includeTimer {
 		l.Terms = append(l.Terms,
 			MemoryTerm{Name: "Timer", Bytes: allocationRound(uint64(unsafe.Sizeof(Timer{})), true)},
@@ -349,50 +359,34 @@ func DeriveIndexMemory(slots []int, heaps [2]int, includeTimer bool) IndexMemory
 	return l
 }
 
-// IndexMemoryUpperBound is the ONE-SIDED at-rest churn bound at independently
-// known live records PLUS at most this round's changes. Shrink hysteresis allows
-// at most eight slots per live entry and four handles per live entry (including
-// claimed entries absent from a heap). Each pointer-free power-of-two backing
-// array fits capacity times its rounded element size. This covers small
-// size classes and large arrays' 8-KiB page rounding, including 512-slot
-// arrays at the strict shrink threshold. Never use lifetime writes or a
-// past maximum for the live count. The fixed part is the empty timer layout's
-// UpperBound, so every reserve is charged.
+// Each route can retain one partial slab. Hash and heap hysteresis each retain
+// at most four uint32 handles per live record, regardless of shard skew.
+// Eight directory pointers per slab cover old and new directories during a
+// shrink; two heap pages cover their allocator rounding. Entry slabs never copy.
 func IndexMemoryUpperBound(records int) uint64 {
 	fixed := DeriveIndexMemory(nil, [2]int{}, true).UpperBound()
-	return fixed + uint64(records)*(8*allocationRound(uint64(unsafe.Sizeof(indexEntry{})), false)+4*allocationRound(uint64(unsafe.Sizeof(handle(0))), false))
+	if records == 0 {
+		return fixed
+	}
+	slabs := (uint64(records)+511)/512 + 1
+	directories := 8*slabs*uint64(unsafe.Sizeof((*entrySlab)(nil))) + 2*8192
+	return fixed + slabs*allocationRound(uint64(unsafe.Sizeof(entrySlab{})), false) +
+		directories + uint64(records)*(4*4+4*4)
 }
 
-// IndexResizeTransientUpperBound adds to IndexMemoryUpperBound for old and new
-// arrays that are live together during a resize. records is an independently
-// known simultaneous-live ceiling, including only the current round's changes,
-// throughout the history that produced the capacities, not an observed maximum.
-// The derivation is established only up to the finite ceiling its consumer
-// supplies: MaximumHeldPopulation(2500 MiB) plus one round's 1,000 changes,
-// 10,241,000 records. It makes no claim for larger or arbitrary int counts.
-//
-// put starts at four slots and doubles C when live+1 > 3*C/4. Thus the loop
-// below finds the largest reachable shard capacity. erase can allocate on a
-// shrink only below C/8 live entries; its largest target is the smallest power
-// of two >= 4 satisfying 3*target >= 4*(C/8-1). A route heap starts at four
-// handles and doubles when full; shrinkHeap replaces it below C/4 entries with
-// the smallest power of two >= max(4, C/4-1).
-//
-// Before an erase, old arrays fit the at-rest slot/handle counts. Adding the
-// new shrink array covers the transient. Growth's old+new counts already fit
-// eight slots and four handles per live record, including initial allocations.
-// Store.mu serializes mutations, and erase finishes the slot resize before
-// shrinking the heap, so the two shrink allocations need a maximum, not a sum.
-// Unreachable old arrays after either call returns belong to the separate GC
-// allowance. Round each new pointer-free allocation separately; the at-rest
-// bound already covers allocator slack in the unchanged arrays. Only
-// logarithmically many capacities are examined, with no record walk.
+// records bounds simultaneous live entries throughout the capacity history,
+// including only the current round's changes, up to the proof's 10,241,000.
+// Growth's old and new arrays already fit four handles per record. A shrink
+// needs its new array as well as the at-rest storage. Store.mu serializes hash
+// and heap resizes, so their additional allocations need a maximum, not a sum.
+// Directory resize overlap is already in IndexMemoryUpperBound. Unreachable
+// storage after a mutation returns belongs to the separate GC allowance.
 func IndexResizeTransientUpperBound(records int) uint64 {
 	if records <= 0 {
 		return 0
 	}
 	live := uint64(records)
-	entryBytes := uint64(unsafe.Sizeof(indexEntry{}))
+	slotBytes := uint64(unsafe.Sizeof(uint32(0)))
 	handleBytes := uint64(unsafe.Sizeof(handle(0)))
 	slotCapacity, heapCapacity := uint64(4), uint64(4)
 	for slotCapacity/4*3 < live {
@@ -402,13 +396,8 @@ func IndexResizeTransientUpperBound(records int) uint64 {
 		heapCapacity *= 2
 	}
 	var slotShrink, heapShrink uint64
-	if slotCapacity >= 16 {
-		remaining := slotCapacity/8 - 1
-		capacity := uint64(4)
-		for capacity/4*3 < remaining {
-			capacity *= 2
-		}
-		slotShrink = allocationRound(capacity*entryBytes, false)
+	if slotCapacity >= 8 {
+		slotShrink = allocationRound(slotCapacity/2*slotBytes, false)
 	}
 	if heapCapacity >= 8 {
 		remaining := heapCapacity/4 - 1
