@@ -777,6 +777,16 @@ judge "$([ "$(code events-tee-fail)" = 1 ] && grep -qxF 'go_test_exit=0' "$WORK/
   "a failed tee fails the counter even when go test passed" "$(seen events-tee-fail)"
 
 if [ "$FAILED" -ne 0 ]; then
+  # A judge line shows a run's stdout alone, where a counter whose go test failed prints only
+  # `database_skips=UNKNOWN` and its exit; the cause (go test's failures, build output and stderr)
+  # is on the counter's stderr, so a failed test prints it for each such run.
+  for exit_file in "$WORK"/*.exit; do
+    name="$(basename "$exit_file" .exit)"
+    if grep -qxF 'database_skips=UNKNOWN' "$WORK/$name.out" && grep -qE '^go_test_exit=[1-9]' "$WORK/$name.out"; then
+      echo "database-skips.test.sh: $name read UNKNOWN after its go test failed; the counter's stderr:"
+      cat "$WORK/$name.err"
+    fi
+  done
   echo "database-skips.test.sh: failed ($FAILED of $((PASSED + FAILED)))"
   exit 1
 fi
