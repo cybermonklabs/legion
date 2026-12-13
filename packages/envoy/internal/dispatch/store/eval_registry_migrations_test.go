@@ -153,6 +153,7 @@ func insertReading(ctx context.Context, store *Store, value *float64, reason str
 // and refuses a second correction of that same reading, which only the unique index on replaces
 // can refuse when two writers correct one reading at once.
 func TestAReadingCarriesAValueOrItsReasonAndIsCorrectedOnce(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := migratedEvalStore(t)
 
@@ -208,6 +209,7 @@ func TestAReadingCarriesAValueOrItsReasonAndIsCorrectedOnce(t *testing.T) {
 // change of each eval still, spanning every reading of it the two wrote; and the write of
 // superseded_at on a replaced reading logs none.
 func TestAWriteOfReadingsLogsOneChangePerEval(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := migratedEvalStore(t)
 	writeBatch := func(evals []string, measured []time.Time) {
@@ -304,6 +306,7 @@ func TestAWriteOfReadingsLogsOneChangePerEval(t *testing.T) {
 // earlier than its recording (migration 20261127133240); a drain with nothing pending moves
 // nothing.
 func TestTheEvalTriggersRecordTheirChangesPendingUntilADrainMovesThem(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := migratedEvalStore(t)
 	head := changeLogHead(t, store)
@@ -408,6 +411,7 @@ func TestTheEvalTriggersRecordTheirChangesPendingUntilADrainMovesThem(t *testing
 // change, naming the project and the eval, with no span, and so does one version of one of its
 // series, which changes how every window of the eval reads as much.
 func TestANewVersionLogsOneEvalVersionsChange(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := migratedEvalStore(t)
 
@@ -444,6 +448,7 @@ func TestANewVersionLogsOneEvalVersionsChange(t *testing.T) {
 // saved again by another person, made a default and deleted leaves the change log and its outbox
 // as they stood.
 func TestAWriteOfRepoProjectsLogsNoChange(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := migratedEvalStore(t)
 	const save = `
@@ -482,6 +487,7 @@ func TestAWriteOfRepoProjectsLogsNoChange(t *testing.T) {
 // leaves every value as it was logs none, and a write that moves one day's last_value and last_at
 // alone, as the `last` fold's newest value moves, logs one change naming that day.
 func TestAnUpsertOfDayRowsLogsOneChangeSpanningItsDays(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := migratedEvalStore(t)
 	upsert := func(build string, days []string, values []float64) {
@@ -566,6 +572,7 @@ func TestAnUpsertOfDayRowsLogsOneChangeSpanningItsDays(t *testing.T) {
 // of an update by the primary key, so an update that moves a row's day matches it on neither side,
 // and the one change it logs spans the row's old day and its new one.
 func TestAnUpdateThatMovesADayRowsDayLogsBothDays(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := migratedEvalStore(t)
 	if _, err := store.Pool.Exec(ctx, `
@@ -603,6 +610,7 @@ func TestAnUpdateThatMovesADayRowsDayLogsBothDays(t *testing.T) {
 // space only after a vacuum records it: at autovacuum's defaults the table grew with every write
 // and was never vacuumed. The test reads the options the table holds, not its size.
 func TestTheTablesARewriteUpdatesHoldTheOptionsThatKeepTheirSize(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := openTestStore(t)
 	want := map[string][]string{
@@ -630,6 +638,7 @@ func TestTheTablesARewriteUpdatesHoldTheOptionsThatKeepTheirSize(t *testing.T) {
 // write sets on every row it touches whatever the row held, is compared, the old row's against the
 // new row's at the same place, and neither of those two is.
 func TestEveryColumnOfADayRowButItsBookkeepingIsComparedByItsUpdateTrigger(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := openTestStore(t)
 	rows, err := store.Pool.Query(ctx, `

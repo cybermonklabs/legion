@@ -567,6 +567,7 @@ const renameOwnersSeed = `
 // a row of the new name: the two spellings of the key with no day row rename to one owner, and
 // the line fails.
 func TestTheRenamePassKeepsTheRowsOfOwnerKeysThatRenameApart(t *testing.T) {
+	// Not parallel: capturePassLogs calls logtest.SetDefault to read the pass's logged deletions.
 	ctx := context.Background()
 	store, pairs := openRenamedRepositoriesStore(t, renameOwnersSeed)
 	logs := capturePassLogs(t)

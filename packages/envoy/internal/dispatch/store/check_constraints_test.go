@@ -1,8 +1,12 @@
 package store_test
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -10,16 +14,20 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/evaladapter"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
+	"github.com/sjawhar/envoy/internal/dispatch/evals"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
@@ -28,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/prclose"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -72,19 +81,37 @@ var checkKinds = map[string]checkClass{
 		values: goWords(&model.Scopes), unmirroredClause: "'approve' <> all(scopes) or 'person' = any(scopes)",
 		clauseReason: "api.tokenScopes checks the dependency inline while handling HTTP, with no standalone predicate",
 	},
-	"artifact_reviews.artifact_reviews_kind_check":                             words("docs.ReviewKinds", goWords(&docs.ReviewKinds), false),
-	"artifacts.artifacts_role_check":                                           reserving(words("model.ArtifactRoles", goWords(&model.ArtifactRoles), true), "Earlier builds write decisions documents. Their stored role remains until retirement.", "decisions"), // kept for one release: check-narrowings
-	"ask_rewrites.ask_rewrites_state_check":                                    words("model.RewriteStates", goWords(&model.RewriteStates), false),
-	"asks.asks_state_check":                                                    words("asks.States", goWords(&asks.States), false),
-	"ci_reconcile_passes.ci_reconcile_passes_outcome_check":                    words("cireconcile.PassOutcomes", goWords(&cireconcile.PassOutcomes), true),
-	"comment_deliveries.comment_deliveries_state_check":                        words("model.DeliveryStates", goWords(&model.DeliveryStates), false),
-	"delivery_changes.delivery_changes_kind_check":                             changeWords("delivery.ChangeKinds", &delivery.ChangeKinds),
-	"delivery_changes_pending.delivery_changes_pending_kind_check":             changeWords("delivery.PendingChangeKinds", &delivery.PendingChangeKinds),
-	"delivery_run_jobs.delivery_run_jobs_conclusion_check":                     words("delivery.DeliveryJobConclusions", goWords(&delivery.DeliveryJobConclusions), true),
-	"delivery_runs.delivery_runs_conclusion_check":                             words("delivery.DeliveryRunConclusions", goWords(&delivery.DeliveryRunConclusions), true),
-	"delivery_runs.delivery_runs_kind_check":                                   words("delivery.DeliveryRunKinds", goWords(&delivery.DeliveryRunKinds), false),
-	"design_gates.design_gates_step_check":                                     reserving(words("model.GatedStepsKnown", goWords(&model.GatedStepsKnown), false), "The decisions step leaves retired design_gates rows in place. This build's reads ignore them.", "decisions"), // kept for one release: check-narrowings
-	"embedding_window_states.embedding_window_states_kind_check":               words("embedqueue.WindowCoverageKinds", embedqueue.WindowCoverageKinds, false),
+	"artifact_reviews.artifact_reviews_kind_check":                 words("docs.ReviewKinds", goWords(&docs.ReviewKinds), false),
+	"artifacts.artifacts_role_check":                               reserving(words("model.ArtifactRoles", goWords(&model.ArtifactRoles), true), "Earlier builds write decisions documents. Their stored role remains until retirement.", "decisions"), // kept for one release: check-narrowings
+	"ask_rewrites.ask_rewrites_state_check":                        words("model.RewriteStates", goWords(&model.RewriteStates), false),
+	"asks.asks_state_check":                                        words("asks.States", goWords(&asks.States), false),
+	"ci_reconcile_passes.ci_reconcile_passes_outcome_check":        words("cireconcile.PassOutcomes", goWords(&cireconcile.PassOutcomes), true),
+	"comment_deliveries.comment_deliveries_state_check":            words("model.DeliveryStates", goWords(&model.DeliveryStates), false),
+	"delivery_changes.delivery_changes_kind_check":                 words("delivery.ChangeKinds", goWords(&delivery.ChangeKinds), false),
+	"delivery_changes_pending.delivery_changes_pending_kind_check": words("delivery.PendingChangeKinds", goWords(&delivery.PendingChangeKinds), false),
+	"delivery_run_jobs.delivery_run_jobs_conclusion_check":         words("delivery.DeliveryJobConclusions", goWords(&delivery.DeliveryJobConclusions), true),
+	"delivery_runs.delivery_runs_conclusion_check":                 words("delivery.DeliveryRunConclusions", goWords(&delivery.DeliveryRunConclusions), true),
+	"delivery_runs.delivery_runs_kind_check":                       words("delivery.DeliveryRunKinds", goWords(&delivery.DeliveryRunKinds), false),
+	"design_gates.design_gates_step_check":                         reserving(words("model.GatedStepsKnown", goWords(&model.GatedStepsKnown), false), "The decisions step leaves retired design_gates rows in place. This build's reads ignore them.", "decisions"), // kept for one release: check-narrowings
+	"embedding_window_states.embedding_window_states_kind_check":   words("embedqueue.WindowCoverageKinds", embedqueue.WindowCoverageKinds, false),
+	"eval_series.eval_series_agg_check": words("evals' aggregation constants used by validateRegistration and aggStatistics", func() []string {
+		return []string{evals.AggSum, evals.AggRatio, evals.AggQuantile, evals.AggMax, evals.AggLast, evals.AggWeightedMean}
+	}, false),
+	"eval_series.eval_series_role_check": words("evals' series role constants used by validateRegistration", func() []string {
+		return []string{evals.RoleHeadline, evals.RoleControl}
+	}, false),
+	"eval_versions.eval_versions_direction_check": words("evals' direction constants; insertDefinition stores an unset direction as NULL", func() []string {
+		return []string{evals.DirectionHigherBetter, evals.DirectionLowerBetter}
+	}, true),
+	"eval_versions.eval_versions_kind_check": words("evals.Kinds", goWords(&evals.Kinds), false),
+	"eval_versions.eval_versions_state_check": words("evals' state constants used by validateRegistration", func() []string {
+		return []string{evals.StateActive, evals.StateStopped, evals.StateReplaced}
+	}, false),
+	"eval_versions.eval_versions_written_via_check": reserving(
+		words("evals' version writer constants", func() []string {
+			return []string{evals.ViaSeed, evals.ViaRegister, evals.ViaReading}
+		}, false),
+		"Migration 20261117100005 admits settings, but no version writer uses it.", "settings"),
 	"github_read_attempts.github_read_attempts_read_check":                     words("githubreads.Reads", func() []string { return stringsOf(githubreads.Reads()) }, false),
 	"issue_filings.issue_filings_class_check":                                  words("metrics.FilingClasses", metrics.FilingClasses, false),
 	"kept_delivery_expiries.kept_delivery_expiries_post_kind_check":            words("bus.ValidDispatchPost's kinds, listenerwire.DispatchPostComment and DispatchPostMessage", func() []string { return []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} }, false),
@@ -145,6 +172,22 @@ var checkKinds = map[string]checkClass{
 	"deploys.deploys_config_fingerprint_check":             testedIn("api.validDeployFingerprint", "api.TestTheCheckRowsAgreeWithDeployInput"),
 	"deploys.deploys_generation_check":                     testedIn("api.validDeployGeneration", "api.TestTheCheckRowsAgreeWithDeployInput"),
 	"deploys.deploys_image_digest_check":                   testedIn("api.deployImageDigest", "api.TestTheCheckRowsAgreeWithDeployInput"),
+	"eval_readings.eval_readings_value_or_reason": {
+		kind: predicate, reason: "evals.parseRow checks that a reading has a value or a reason", internalTest: "store_test.TestTheEvalChecksAgreeWithRegistryWrites",
+		listed:       "a NULL value with a nonempty whitespace-only reason",
+		listedReason: "parseRow trims the reason before checking it, while the stored CHECK rejects only the empty string",
+	},
+	"eval_series.eval_series_min_n_check": testedIn("evals.Store.validateRegistration checks min_n before Register writes it", "store_test.TestTheEvalChecksAgreeWithRegistryWrites"),
+	"eval_series.eval_series_series_check": {
+		kind: predicate, reason: "evals.validSeriesName and keyTooLong validate a series before Register writes it", internalTest: "store_test.TestTheEvalChecksAgreeWithRegistryWrites",
+		listed:       "a nonempty series containing whitespace, a control character or a dot, or more than 512 bytes",
+		listedReason: "Register refuses these ambiguous or oversized keys before writing, while the stored CHECK requires only a nonempty name",
+	},
+	"eval_versions.eval_versions_slug_check": {
+		kind: predicate, reason: "evals.Store.validateRegistration checks slugPattern and keyTooLong before Register writes a slug", internalTest: "store_test.TestTheEvalChecksAgreeWithRegistryWrites",
+		listed:       "a slug matching the stored pattern but longer than 512 bytes",
+		listedReason: "Register bounds the key's bytes before writing, while the stored CHECK imposes only its character pattern",
+	},
 	"github_read_attempts.github_read_attempts_cause_fits": testedBy("githubreads.Cause", causeLengthRows),
 	"handoffs.handoffs_phase_check":                        testedBy("contracts.HandoffPhasePattern", handoffPhaseRows),
 	"issues.issues_priority_check":                         testedIn("api.parseIssuePriority", "api.TestTheCheckRowsAgreeWithParseIssuePriority"),
@@ -226,6 +269,31 @@ var checkKinds = map[string]checkClass{
 	"embeddings.embeddings_kind_check":                                                onlySQL("no Go list holds all nine kinds; embedqueue's windowCoverageKinds covers four"),
 	"embeddings_project_key_backfill.embeddings_project_key_backfill_singleton_check": singleton,
 	"embeddings_rate_limit.embeddings_rate_limit_id_check":                            singleton,
+	"eval_day_owners.eval_day_owners_owner_check":                                     onlySQL("the day-row trigger records generated owner keys and evals.recordOwners parses their repository and delimiters; no Go writer applies this prefix-only check"),
+	"eval_days.eval_days_counts_check":                                                onlySQL("the day writers marshal typed count maps; no Go predicate validates the stored JSON object's shape"),
+	"eval_days.eval_days_eval_of_project":                                             rowInvariant,
+	"eval_days.eval_days_writer_check":                                                onlySQL("evals.Definition.writer and the day writers choose computation or readings; no Go set validates a supplied writer"),
+	"eval_days_serving.eval_days_serving_family_check":                                onlySQL("the refresher records the delivery and Legion families it builds; no Go set validates a supplied serving family"),
+	"eval_days_settings.eval_days_settings_singleton_check":                           singleton,
+	"eval_days_walks.eval_days_walks_family_check":                                    onlySQL("the refresher chooses each walk's family internally; figures remains admitted for a writer absent from this build"),
+	"eval_readings.eval_readings_attributes_check":                                    onlySQL("parseRow decodes attributes into a map and normalizes nil to an empty map; no Go predicate validates the stored JSON object's shape"),
+	"eval_readings.eval_readings_links_check":                                         onlySQL("parseRow builds a typed link slice; no Go predicate validates the stored JSON array's shape"),
+	"eval_rebuild_day_figures.eval_rebuild_day_figures_op_check":                      onlySQL("the schema admits u and d for staged day figures, which have no writer in this build"),
+	"eval_rebuild_days.eval_rebuild_days_op_check":                                    onlySQL("the rebuild stages changed rows as u and gone rows as d literals; no Go set validates a supplied operation"),
+	"eval_rebuild_firsts.eval_rebuild_firsts_family_check":                            onlySQL("the rebuild records first days for its delivery and Legion walks; no Go set validates a supplied first-day family"),
+	"eval_rebuild_members.eval_rebuild_members_op_check":                              onlySQL("the rebuild stages counted members as u and gone members as d literals; no Go set validates a supplied operation"),
+	"eval_rebuild_range_figures.eval_rebuild_range_figures_op_check":                  onlySQL("the schema admits u and d for staged range figures, which have no writer in this build"),
+	"eval_rebuild_reverify.eval_rebuild_reverify_family_check":                        onlySQL("the day and member triggers queue delivery and Legion walks; figures remains admitted for a writer absent from this build"),
+	"eval_rebuild_walks.eval_rebuild_walks_family_check":                              onlySQL("the rebuild chooses delivery and Legion walk keys; figures remains admitted for a writer absent from this build"),
+	"eval_rebuilds.eval_rebuilds_reason_check":                                        onlySQL("the refresher chooses release, cursor, settings or first through private reason constants; no Go set validates a supplied reason"),
+	"eval_rebuilds.eval_rebuilds_state_check":                                         onlySQL("the rebuild's statements write building, flipped and abandoned as SQL literals; no Go enum validates a supplied state"),
+	"eval_series.eval_series_links_check":                                             onlySQL("the version writer marshals a typed link slice; no Go predicate validates the stored JSON array's shape"),
+	"eval_series.eval_series_version_check":                                           numericInvariant,
+	"eval_versions.eval_versions_eval_id_check":                                       rowInvariant,
+	"eval_versions.eval_versions_failure_modes_check":                                 onlySQL("the version writer marshals a typed failure-mode slice; no Go predicate validates the stored JSON array's shape"),
+	"eval_versions.eval_versions_links_check":                                         onlySQL("the version writer marshals a typed link slice; no Go predicate validates the stored JSON array's shape"),
+	"eval_versions.eval_versions_source_check":                                        onlySQL("Register accepts logged alone and the seed selects known computed functions; neither validates the full stored computed-source grammar"),
+	"eval_versions.eval_versions_version_check":                                       numericInvariant,
 	"event_horizon.event_horizon_id_check":                                            singleton,
 	"events.events_one_owner":                                                         rowInvariant,
 	"github_read_attempts.github_read_attempts_cause_when_failed":                     rowInvariant,
@@ -362,12 +430,6 @@ func reserving(class checkClass, reason string, values ...string) checkClass {
 	class.reserved = values
 	class.reservedReason = reason
 	return class
-}
-
-func changeWords(goCode string, values *[]string) checkClass {
-	return reserving(words(goCode, goWords(values), false),
-		"migration 20261117100001 reserves these kinds for a writer that does not yet exist",
-		"eval_readings", "eval_versions", "eval_days")
 }
 
 func goWords[S ~string](values *[]S) func() []string {
@@ -701,4 +763,153 @@ func TestEveryPredicateCheckAgreesWithItsGoCode(t *testing.T) {
 			storetest.HoldCheckRows(t, db, name, rows)
 		})
 	}
+}
+
+func TestTheEvalChecksAgreeWithRegistryWrites(t *testing.T) {
+	t.Parallel()
+	db := store.OpenMigratedTestStoreForTest(t, store.LatestMigrationVersionForTest())
+	broker := events.NewBroker()
+	documents := docs.New(docs.Deps{Store: db, Events: broker, Settle: time.Hour})
+	t.Cleanup(func() {
+		if err := documents.Shutdown(context.Background()); err != nil {
+			t.Errorf("shut down the document service: %v", err)
+		}
+	})
+	registry := evals.New(db, evaladapter.Documents(documents, broker), evaladapter.Delivery(delivery.NewAttributor(refs.Renames{})))
+	caller := dispatchwire.ActorRecord{Kind: "user", ID: "alice"}
+	if _, err := db.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee) values ('EVAL', 'Evaluation', 'alice')`); err != nil {
+		t.Fatal(err)
+	}
+	registers := func(t *testing.T, change evals.Registration, field string) bool {
+		t.Helper()
+		change.Project, change.Caller = "EVAL", caller
+		_, err := registry.Register(t.Context(), change)
+		if err == nil {
+			return true
+		}
+		var refused *evals.Error
+		if !errors.As(err, &refused) || refused.Field != field {
+			t.Fatalf("register %+v: %v; want a refusal of %s or a successful write", change, err, field)
+		}
+		return false
+	}
+	t.Run("slug", func(t *testing.T) {
+		var rows []storetest.CheckRow
+		for _, test := range []struct {
+			value string
+			want  bool
+		}{
+			{"", false}, {"-a", false}, {"A", false}, {"a/b", false},
+			{"a", true}, {"0-a", true}, {"a-1", true}, {strings.Repeat("a", 512), true},
+			{strings.Repeat("a", 513), false},
+		} {
+			got := registers(t, evals.Registration{Slug: test.value}, "slug")
+			if got != test.want {
+				t.Errorf("Register slug %q: accepted=%t, want %t", test.value, got, test.want)
+			}
+			row := storetest.CheckRow{Name: strconv.Quote(test.value), Values: map[string]any{"slug": test.value}, Go: got}
+			if len(test.value) > 512 {
+				row.Listed = new(true)
+			}
+			rows = append(rows, row)
+		}
+		storetest.HoldCheckRows(t, db, "eval_versions_slug_check", rows)
+	})
+	t.Run("series", func(t *testing.T) {
+		var rows []storetest.CheckRow
+		for _, test := range []struct {
+			value string
+			want  bool
+		}{
+			{"", false}, {"minutes", true}, {"job:build", true},
+			{" ", false}, {"a\tb", false}, {"a\n", false}, {"a.b", false}, {"a\x01b", false},
+			{strings.Repeat("s", 512), true}, {strings.Repeat("s", 513), false},
+		} {
+			got := registers(t, evals.Registration{Slug: "census-series", Series: []evals.SeriesChange{{Series: test.value}}}, "series[0].series")
+			if got != test.want {
+				t.Errorf("Register series %q: accepted=%t, want %t", test.value, got, test.want)
+			}
+			row := storetest.CheckRow{Name: strconv.Quote(test.value), Values: map[string]any{"series": test.value}, Go: got}
+			if test.value != "" && !test.want {
+				row.Listed = new(true)
+			}
+			rows = append(rows, row)
+		}
+		storetest.HoldCheckRows(t, db, "eval_series_series_check", rows)
+	})
+	t.Run("min_n", func(t *testing.T) {
+		if _, err := db.Pool.Exec(t.Context(), `
+			with definition as (
+				insert into eval_versions (eval_id, version, project_key, slug, kind, source, written_via, written_by)
+				values ('EVAL/pr-ci', 1, 'EVAL', 'pr-ci', 'ci', $1, 'seed', '{"kind":"user","id":"alice"}')
+				returning eval_id
+			)
+			insert into eval_series (eval_id, series, version, unit, role, is_primary, listed, agg)
+			select eval_id, $2, 1, 'minutes', 'headline', false, false, 'quantile' from definition
+		`, evals.SourceFoldTiming, registry.SeriesJobs()); err != nil {
+			t.Fatal(err)
+		}
+		var rows []storetest.CheckRow
+		for _, test := range []struct {
+			name  string
+			value *int
+			want  bool
+		}{
+			{"null", nil, true}, {"-1", new(-1), false}, {"0", new(0), true},
+			{"1", new(1), true}, {"int32 maximum", new(int(math.MaxInt32)), true},
+		} {
+			got := registers(t, evals.Registration{Slug: evals.SlugPRCI, Series: []evals.SeriesChange{
+				{Series: registry.SeriesJobs(), MinN: evals.Set(test.value)},
+			}}, "series[0].min_n")
+			if got != test.want {
+				t.Errorf("Register min_n %s: accepted=%t, want %t", test.name, got, test.want)
+			}
+			rows = append(rows, storetest.CheckRow{Name: test.name, Values: map[string]any{"min_n": test.value}, Go: got})
+		}
+		storetest.HoldCheckRows(t, db, "eval_series_min_n_check", rows)
+	})
+	t.Run("value_or_reason", func(t *testing.T) {
+		var measured time.Time
+		if err := db.Pool.QueryRow(t.Context(), `select now()`).Scan(&measured); err != nil {
+			t.Fatal(err)
+		}
+		var rows []storetest.CheckRow
+		for _, test := range []struct {
+			value  *float64
+			reason string
+			want   bool
+		}{
+			{nil, "", false}, {nil, "not measured", true}, {new(0.0), "", true},
+			{new(1.0), "measured", true}, {nil, " \t", false},
+		} {
+			encoded, err := json.Marshal(map[string]any{
+				"series": "score", "row_kind": "run", "value": test.value,
+				"value_absent_reason": test.reason, "measured_at": measured,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = registry.WriteReadings(t.Context(), evals.Batch{
+				Project: "EVAL", Slug: "census-reading", Rows: []json.RawMessage{encoded}, Caller: caller, BuiltBy: "census",
+			})
+			got := err == nil
+			if !got {
+				var refused *evals.Error
+				if !errors.As(err, &refused) || len(refused.Rows) != 1 || refused.Rows[0].Code != evals.CodeValueOrReason {
+					t.Fatalf("WriteReadings %s: %v; want a value-or-reason refusal or a successful write", encoded, err)
+				}
+			}
+			if got != test.want {
+				t.Errorf("WriteReadings %s: accepted=%t, want %t", encoded, got, test.want)
+			}
+			row := storetest.CheckRow{
+				Name: string(encoded), Values: map[string]any{"value": test.value, "value_absent_reason": test.reason}, Go: got,
+			}
+			if test.value == nil && test.reason != "" && strings.TrimSpace(test.reason) == "" {
+				row.Listed = new(true)
+			}
+			rows = append(rows, row)
+		}
+		storetest.HoldCheckRows(t, db, "eval_readings_value_or_reason", rows)
+	})
 }
