@@ -411,8 +411,7 @@ type fileDeleteCase struct {
 // versions; a file of an agent's conversation, and its version, 400 ARTIFACT_AGENT_OWNED. Each
 // refused file stays as it was: its versions, their hashes and their marks, no mark on its own
 // row, no hash owed a removal and no artifact.removed; a public project's file still serves each
-// version's bytes, and a person then deletes it. A token held to the file's project still deletes
-// it once that project is private.
+// version's bytes, and a person then deletes it.
 func TestFileDeleteCallers(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRigOn(t, testServerOptions{files: filestest.NewMemory()})
@@ -421,6 +420,12 @@ func TestFileDeleteCallers(t *testing.T) {
 	caller := newBrokerCaller(t)
 	const sessionToken = "a-token-that-proves-its-session"
 	rig.broker.Says(sessionToken, liveNamedToken(caller.jkt))
+	person := deleteCredential{
+		name: "a person's own credential", kind: "user", id: "alice",
+		send: func(t *testing.T, method, path string) *httptest.ResponseRecorder {
+			return dispatchRequest(t, rig.handler, method, path, nil, "alice")
+		},
+	}
 	credentials := []deleteCredential{
 		{
 			name: "the shared agent token naming its session", kind: "session", id: sessionActor()["id"].(string),
@@ -434,12 +439,7 @@ func TestFileDeleteCallers(t *testing.T) {
 				return rig.serve(caller.presenting(t, method, path, sessionToken, nil))
 			},
 		},
-		{
-			name: "a person's own credential", kind: "user", id: "alice",
-			send: func(t *testing.T, method, path string) *httptest.ResponseRecorder {
-				return dispatchRequest(t, rig.handler, method, path, nil, "alice")
-			},
-		},
+		person,
 	}
 	cases := []fileDeleteCase{
 		{"a file of an open issue", "/api/v1/issues/" + open, "v1", "v2"},
@@ -459,21 +459,7 @@ func TestFileDeleteCallers(t *testing.T) {
 	for index, credential := range credentials {
 		t.Run(credential.name, func(t *testing.T) {
 			for position, file := range cases {
-				artifact := uploaded[index][position]
-				before := fileVersionRows(t, rig.database, artifact.ID)
-				requireDeleteAnswered(t, "delete version 1 of "+file.what,
-					credential.send(t, http.MethodDelete, "/api/"+file.versionAt+"/artifacts/"+artifact.ID+"/versions/1"))
-				requireDeleteAnswered(t, "delete "+file.what,
-					credential.send(t, http.MethodDelete, "/api/"+file.wholeAt+"/artifacts/"+artifact.ID))
-				after := fileVersionRows(t, rig.database, artifact.ID)
-				for number := range after {
-					requireTombstone(t, fmt.Sprintf("version %d of %s", number+1, file.what), before[number], after[number],
-						credential.kind, credential.id)
-				}
-				if removals := documentMarkEvents(t, rig.database, "artifact.removed", artifact.ID); len(removals) != 2 ||
-					removals[0].Actor.ID != credential.id || removals[1].Actor.ID != credential.id {
-					t.Fatalf("the artifact.removed events of %s are %+v, want two by %s %s", file.what, removals, credential.kind, credential.id)
-				}
+				requireFileDeletedBy(t, rig.database, file.what, uploaded[index][position], file.versionAt, file.wholeAt, credential)
 			}
 		})
 	}
@@ -570,17 +556,7 @@ func TestFileDeleteCallers(t *testing.T) {
 				}
 			}
 
-			requireDeleteAnswered(t, "a person deletes version 1 of "+row.what+" of PUB",
-				dispatchRequest(t, rig.handler, http.MethodDelete, "/api/v1/artifacts/"+file.ID+"/versions/1", nil, "alice"))
-			requireDeleteAnswered(t, "a person deletes "+row.what+" of PUB",
-				dispatchRequest(t, rig.handler, http.MethodDelete, "/api/v2/artifacts/"+file.ID, nil, "alice"))
-			after := fileVersionRows(t, rig.database, file.ID)
-			if len(after) != len(before) {
-				t.Fatalf("%s of PUB after a person's deletes: %+v, want its %d versions kept", row.what, after, len(before))
-			}
-			for number := range after {
-				requireTombstone(t, fmt.Sprintf("version %d of %s", number+1, row.name), before[number], after[number], "user", "alice")
-			}
+			requireFileDeletedBy(t, rig.database, row.what+" of PUB", file, "v1", "v2", person)
 		}
 	})
 
@@ -595,38 +571,61 @@ func TestFileDeleteCallers(t *testing.T) {
 		}
 		requireUntouched(t, "a file of an agent's conversation", file, before)
 	})
+}
 
-	// Last, since it makes the project of every case above private.
-	t.Run("a token held to the file's project, once that project is private", func(t *testing.T) {
-		files := []model.Artifact{
-			uploadVersions(t, rig.handler, "/api/v1/issues/"+open, "own-private.txt", "text/plain",
-				[]byte("Ours.\n"), []byte("Ours again.\n")),
-			uploadVersions(t, rig.handler, "/api/v1/projects/"+brokerTestProject, "own-private-project.txt", "text/plain",
-				[]byte("The project's own.\n"), []byte("The project's own, again.\n")),
-		}
-		seedExec(t, rig.database, "the token's project made private", `
-			update projects set owner = 'alice', visibility = 'private' where key = $1
-		`, brokerTestProject)
-		for _, file := range files {
-			before := fileVersionRows(t, rig.database, file.ID)
-			requireDeleteAnswered(t, "delete version 1 of "+file.Name+" of the private "+brokerTestProject,
-				rig.serve(caller.presenting(t, http.MethodDelete, "/api/v2/artifacts/"+file.ID+"/versions/1", sessionToken, nil)))
-			requireDeleteAnswered(t, "delete "+file.Name+" of the private "+brokerTestProject,
-				rig.serve(caller.presenting(t, http.MethodDelete, "/api/v1/artifacts/"+file.ID, sessionToken, nil)))
-			after := fileVersionRows(t, rig.database, file.ID)
-			if len(after) != len(before) {
-				t.Fatalf("%s after its deletes: %+v, want its %d versions kept", file.Name, after, len(before))
-			}
-			for number := range after {
-				requireTombstone(t, fmt.Sprintf("version %d of %s", number+1, file.Name), before[number], after[number],
-					"session", brokerTestSession)
-			}
-			if removals := documentMarkEvents(t, rig.database, "artifact.removed", file.ID); len(removals) != 2 ||
-				removals[0].Actor.ID != brokerTestSession || removals[1].Actor.ID != brokerTestSession {
-				t.Fatalf("the artifact.removed events of %s are %+v, want two by session %s", file.Name, removals, brokerTestSession)
-			}
-		}
-	})
+// requireFileDeletedBy deletes version 1 of file at /api/<versionAt> and then the whole file at
+// /api/<wholeAt> as writer, and fails unless each delete answers 204, the file keeps its versions,
+// each of them a tombstone that records writer, and the file holds two artifact.removed, both by
+// writer.
+func requireFileDeletedBy(t *testing.T, database *store.Store, what string, file model.Artifact, versionAt, wholeAt string, writer deleteCredential) {
+	t.Helper()
+	before := fileVersionRows(t, database, file.ID)
+	requireDeleteAnswered(t, "delete version 1 of "+what,
+		writer.send(t, http.MethodDelete, "/api/"+versionAt+"/artifacts/"+file.ID+"/versions/1"))
+	requireDeleteAnswered(t, "delete "+what,
+		writer.send(t, http.MethodDelete, "/api/"+wholeAt+"/artifacts/"+file.ID))
+	after := fileVersionRows(t, database, file.ID)
+	if len(after) != len(before) {
+		t.Fatalf("%s after its deletes: %+v, want its %d versions kept", what, after, len(before))
+	}
+	for number := range after {
+		requireTombstone(t, fmt.Sprintf("version %d of %s", number+1, what), before[number], after[number], writer.kind, writer.id)
+	}
+	if removals := documentMarkEvents(t, database, "artifact.removed", file.ID); len(removals) != 2 ||
+		removals[0].Actor.ID != writer.id || removals[1].Actor.ID != writer.id {
+		t.Fatalf("the artifact.removed events of %s are %+v, want two by %s %s", what, removals, writer.kind, writer.id)
+	}
+}
+
+// TestFileDeleteByATokenOfItsOwnPrivateProject: a broker token held to a private project deletes
+// that project's files, an issue's and the project's own, one version and then the whole file,
+// each tombstone recording the token's session. It has a rig of its own, since it makes the
+// token's project private.
+func TestFileDeleteByATokenOfItsOwnPrivateProject(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRigOn(t, testServerOptions{files: filestest.NewMemory()})
+	open := createInteractionIssue(t, rig.handler, brokerTestProject, "A private project's files", "The spec.\n").Key
+	caller := newBrokerCaller(t)
+	const sessionToken = "a-token-that-proves-its-session"
+	rig.broker.Says(sessionToken, liveNamedToken(caller.jkt))
+	files := []model.Artifact{
+		uploadVersions(t, rig.handler, "/api/v1/issues/"+open, "own-private.txt", "text/plain",
+			[]byte("Ours.\n"), []byte("Ours again.\n")),
+		uploadVersions(t, rig.handler, "/api/v1/projects/"+brokerTestProject, "own-private-project.txt", "text/plain",
+			[]byte("The project's own.\n"), []byte("The project's own, again.\n")),
+	}
+	seedExec(t, rig.database, "the token's project made private", `
+		update projects set owner = 'alice', visibility = 'private' where key = $1
+	`, brokerTestProject)
+	token := deleteCredential{
+		name: "a broker token held to the file's private project", kind: "session", id: brokerTestSession,
+		send: func(t *testing.T, method, path string) *httptest.ResponseRecorder {
+			return rig.serve(caller.presenting(t, method, path, sessionToken, nil))
+		},
+	}
+	for _, file := range files {
+		requireFileDeletedBy(t, rig.database, file.Name+" of the private "+brokerTestProject, file, "v2", "v1", token)
+	}
 }
 
 // seedRoleFile stores, by SQL through the test store, issueKey's file at the slug of its

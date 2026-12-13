@@ -239,12 +239,12 @@ func (s *server) deleteArtifactAs(w http.ResponseWriter, r *http.Request, suppli
 //
 // The route's project check (withinProjectScope) lets a credential held to one project write a
 // public project's objects, a document's delete among them. The delete of a file or an image holds
-// such a credential to its own project's, public or private, and refuses it any other's 403
-// PROJECT_SCOPE, before the answer to a file already deleted, as removeArtifactVersion does.
+// such a credential to its own project's, public or private (fileOfAnotherProjectError), and
+// refuses it any other's before the answer to a file already deleted, as removeArtifactVersion does.
 func (s *server) deleteFileAs(w http.ResponseWriter, r *http.Request, tx pgx.Tx, artifact model.Artifact, actor model.Actor) {
 	ctx := r.Context()
-	if caller, scoped := s.callerProject(r); scoped && caller != artifact.Project {
-		writeError(w, r, apicode.ProjectScope, "a project-scoped credential can delete files and images only in its own project")
+	if refusal := s.fileOfAnotherProjectError(r, artifact); refusal != nil {
+		s.writeHandlerError(w, r, refusal)
 		return
 	}
 	if artifact.DeletedAt != nil {
@@ -308,8 +308,8 @@ func (s *server) removeArtifactVersion(w http.ResponseWriter, r *http.Request) {
 			artifact.Slug, artifact.Name))
 		return
 	}
-	if caller, scoped := s.callerProject(r); scoped && caller != artifact.Project {
-		writeError(w, r, apicode.ProjectScope, "a project-scoped credential can delete files and images only in its own project")
+	if refusal := s.fileOfAnotherProjectError(r, artifact); refusal != nil {
+		s.writeHandlerError(w, r, refusal)
 		return
 	}
 	number, valid := parseVersionNumber(r.PathValue("number"))
