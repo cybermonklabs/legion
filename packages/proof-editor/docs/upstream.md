@@ -120,6 +120,14 @@ Bun's test runtime reads one build of each pair, `lib/` (`index.js` for `microma
 It also checks that each named local `tests/….test.ts` file exists.
 It does not check the repository-root Playwright paths.
 
+`bun run parity-fuzz --phase patches` compares the assembly's dependency optimizations against matching-version unpatched packages, including micromark events, HTML, mdast and the remark-inline-links transform.
+The installer starts from every package root the comparison resolves, walks its transitive, optional and peer dependencies, and pins each installed dependency by its parent and version in the oracle's overrides.
+Before comparison, `scripts/parity-oracle.ts` refuses an oracle dependency whose version differs from the workspace's, naming the package and both versions.
+It also checks each source in the assembly's optimization-marker inventory: every marker must be present in the workspace and absent from the oracle, including the thematic-break and email-ahead optimizations.
+An otherwise version-matched oracle with only one optimized source file is refused before either comparison engine loads.
+The inventory identifies optimizations under comparison, not correctness-only changes.
+`tests/parity-oracle.test.ts` checks each optimized file against clean upstream sources, with valid inputs before each refusal case, and refuses a drifted transitive dependency.
+
 `@milkdown/plugin-clipboard` carries no patch: the paste behaviour its patch held is `src/clipboard-paste.ts`, and `tests/clipboard-paste.test.ts`'s first row fails if a patch of that package comes back holding a `legion:` region.
 
 `src/caret-on-focus.ts` is legion's own module, not a patch.

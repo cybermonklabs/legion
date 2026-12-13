@@ -22,7 +22,7 @@ Dispatch's document editor.
 - `bun run lint`, run in `packages/proof-editor`, checks the package with Biome (`bunx biome check .`, the package script).
 
 - `bun run parity-fuzz`, run in `packages/proof-editor`, compares this package's markdown engine with the unpatched packages, which are its oracle.
-  The ten patched dependencies must give the same HTML, micromark events (kind, type and positions) and mdast tree as the unpatched packages, and leave the same tree once remark-inline-links has run.
+  The twelve patched dependencies must give the same HTML, micromark events (kind, type and positions) and mdast tree as the unpatched packages, and leave the same tree once remark-inline-links has run.
   The document service's own read, the engine's strict read with a write's element budget that `pmdoc.Parse` and `pmdoc.ParseForWrite` make, must refuse each document whose reading the block-nesting bound changes.
   `--documents <n>` is how many documents each of the mixed and inline families generates (default 52,000).
   `--deep <n>` is how many documents the deep family generates (default 8,000).
@@ -32,6 +32,9 @@ Dispatch's document editor.
   `--phase patches|all` picks how far the run goes (default `all`).
   `--phase patches` stops after the patch comparison and leaves the bound uninstalled, for a run against a mutated dependency tree.
   It needs a network to install the unpatched packages under the oracle directory, unless a tree at the same versions is already there.
+  The installer pins each resolved reading dependency, including transitive and installed optional or peer dependencies, to the version this workspace resolves.
+  Before comparison, the guard refuses any different oracle dependency version, naming the package and both versions.
+  It also requires every optimization marker in the workspace and none in the oracle, including a reference with only one optimized source file.
   It needs `curl` and a network to download the CommonMark examples into `$TMPDIR`, unless an earlier run left them there.
 
 - The touching-marks probe, run in `packages/proof-editor`, writes 24,058 paragraphs of touching and nested strong, emphasis and strikethrough marks from a fixed seed with Go's writer and both browser writers at the commit a scratch copy holds, and reads each back with both readers.
