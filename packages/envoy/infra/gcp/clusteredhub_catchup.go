@@ -38,6 +38,10 @@ const (
 	catchupResponseThresholdSetting     = "ENVOY_CATCHUP_RESPONSE_THRESHOLD"
 	catchupPageBytesSetting             = "ENVOY_CATCHUP_PAGE_BYTES"
 	catchupDrainLimitSetting            = "ENVOY_CATCHUP_DRAIN_LIMIT"
+	catchupNotificationsSoftLimit       = "ENVOY_CATCHUP_NOTIFICATIONS_SOFT_LIMIT"
+	catchupReadingAgeSetting            = "ENVOY_CATCHUP_READING_AGE"
+	catchupWriterBytesSetting           = "ENVOY_CATCHUP_WRITER_BYTES"
+	catchupLandingWaitSetting           = "ENVOY_CATCHUP_LANDING_WAIT"
 )
 
 const (
@@ -129,6 +133,18 @@ type ClusteredHubCatchupArgs struct {
 	// 2000, since envoy-catchup refuses to start above it.
 	SenderMessagesPerMinute *int `pulumi:"senderMessagesPerMinute,optional"`
 	SenderMessageBurst      *int `pulumi:"senderMessageBurst,optional"`
+	// The soft-limit admission of the service's ordinary writes, whose head writes the bucket's
+	// source stores in ENVOY_NOTIFICATIONS: S of ENVOY_NOTIFICATIONS in bytes
+	// (ENVOY_CATCHUP_NOTIFICATIONS_SOFT_LIMIT), τ, the oldest stream-byte reading under which a write is
+	// admitted (ENVOY_CATCHUP_READING_AGE, a Go duration above 0), and B_w, the most unreflected
+	// bytes each replica's writes hold (ENVOY_CATCHUP_WRITER_BYTES). envoy-catchup has no default
+	// for any of them.
+	NotificationsSoftLimit int    `pulumi:"notificationsSoftLimit"`
+	ReadingAge             string `pulumi:"readingAge"`
+	WriterBytes            int    `pulumi:"writerBytes"`
+	// landing_wait, ENVOY_CATCHUP_LANDING_WAIT, a Go duration of at least 1ms. Unset, the variable is
+	// unset and the program takes its default.
+	LandingWait *string `pulumi:"landingWait,optional"`
 }
 
 // Annotate names the type gcp:ClusteredHubCatchup in the schema, for the reason NATSUserArgs's
@@ -173,6 +189,7 @@ func catchupSeedFields(c *ClusteredHubCatchupArgs) []struct{ path, value string 
 		{"catchup.answerIdentity.seedSecretKey", c.AnswerIdentity.SeedSecretKey},
 		{"catchup.storeIdentity.seedSecretName", c.StoreIdentity.SeedSecretName},
 		{"catchup.storeIdentity.seedSecretKey", c.StoreIdentity.SeedSecretKey},
+		{"catchup.readingAge", c.ReadingAge},
 	}
 	for _, d := range []struct {
 		path  string
@@ -180,6 +197,7 @@ func catchupSeedFields(c *ClusteredHubCatchupArgs) []struct{ path, value string 
 	}{
 		{"catchup.clockSkew", c.ClockSkew}, {"catchup.readBound", c.ReadBound},
 		{"catchup.maxQueueAge", c.MaxQueueAge}, {"catchup.responseThreshold", c.ResponseThreshold},
+		{"catchup.landingWait", c.LandingWait},
 	} {
 		if d.value != nil {
 			fields = append(fields, struct{ path, value string }{d.path, *d.value})
@@ -188,18 +206,8 @@ func catchupSeedFields(c *ClusteredHubCatchupArgs) []struct{ path, value string 
 	return fields
 }
 
-// newClusteredHubCatchup resolves the catch-up service: nil without catchup. It refuses, each a
-// core.InputError naming the input, an image not pinned by digest, fewer than two replicas, an
-// identity's Secret name that is no DNS subdomain or key that is no Secret's key, a context cap
-// below two, a duration that is not a Go duration at or above its row's minimum, a page bound
-// below one byte, and the sender limit core.CheckSenderLimit refuses. The rule across rows,
-// Q + 2S + D + 1 minute below R, is the program's to hold when it starts: it reads its defaults
-// for the rows left unset, and R's is the export list's, which this module does not import. A
-// seed in any plain string input is clusteredHubSeededInput's to refuse, before any of these.
-//
-// The environment holds, in the table's order: the hub's client Service as the store account's
-// servers, the two seed files, the health port, the context cap, each optional row exactly when
-// it is given, and the drain limit the pod's grace holds.
+// Unset optional rows take the program's defaults, and R's default comes from listenerwire's export
+// list, which this module does not import, so envoy-catchup checks Q + 2S + D + 1 minute below R.
 func newClusteredHubCatchup(args *ClusteredNatsHubArgs, s clusteredHubSettings) (*clusteredHubCatchup, error) {
 	c := args.Catchup
 	if c == nil {
@@ -280,6 +288,30 @@ func newClusteredHubCatchup(args *ClusteredNatsHubArgs, s clusteredHubSettings) 
 	}
 	if burst > 0 {
 		env = append(env, bus.SenderMessageBurstEnvVar+"="+strconv.Itoa(burst))
+	}
+	if c.NotificationsSoftLimit < 1 {
+		return nil, core.InputErrorf("catchup.notificationsSoftLimit", "catchup.notificationsSoftLimit %d must be at least 1: %s, S of ENVOY_NOTIFICATIONS in bytes, which envoy-catchup requires",
+			c.NotificationsSoftLimit, catchupNotificationsSoftLimit)
+	}
+	if parsed, err := time.ParseDuration(c.ReadingAge); err != nil || parsed <= 0 {
+		return nil, core.InputErrorf("catchup.readingAge", "catchup.readingAge %q must be a Go duration above 0: envoy-catchup reads it as %s and refuses to start on any other",
+			c.ReadingAge, catchupReadingAgeSetting)
+	}
+	if c.WriterBytes < 1 {
+		return nil, core.InputErrorf("catchup.writerBytes", "catchup.writerBytes %d must be at least 1: %s, B_w in bytes, which envoy-catchup requires",
+			c.WriterBytes, catchupWriterBytesSetting)
+	}
+	env = append(env,
+		catchupNotificationsSoftLimit+"="+strconv.Itoa(c.NotificationsSoftLimit),
+		catchupReadingAgeSetting+"="+c.ReadingAge,
+		catchupWriterBytesSetting+"="+strconv.Itoa(c.WriterBytes),
+	)
+	if c.LandingWait != nil {
+		if parsed, err := time.ParseDuration(*c.LandingWait); err != nil || parsed < time.Millisecond {
+			return nil, core.InputErrorf("catchup.landingWait", "catchup.landingWait %q must be a Go duration of at least 1ms: envoy-catchup reads it as %s and refuses to start on any other",
+				*c.LandingWait, catchupLandingWaitSetting)
+		}
+		env = append(env, catchupLandingWaitSetting+"="+*c.LandingWait)
 	}
 	return &clusteredHubCatchup{image: c.Image, replicas: c.Replicas, answer: c.AnswerIdentity, store: c.StoreIdentity, env: env}, nil
 }
