@@ -940,18 +940,11 @@ defs.bzl names the first SDK that runs on the host, the one rules_go's go_bin_fo
 repository and the SDK's with `bazel mod dump_repo_mapping`, fetches both with
 `bazel fetch --repo` and reads the output base with `bazel info`: none of the three loads or
 analyses a target, so the step adds no analysis for the job's later Bazel commands to discard. One
-server serves every Bazel command of the job, setup-bazel's build of runtime-inputs (which runs
-before the step in a job that uses the remote cache), the step's own three, bazel-test's `bazel run` of
-bazel-shards, its build of bazel-cache, its `bazel info` and the test command bazel-shards runs
-included, because each of them reads the same ~/.bazelrc and none passes startup options of its
-own: setup-bazel writes the job's `startup-flags` there as a startup line, and no configuration of
-`.github/ci/configurations.json` carries `startup_flags`. Where one configuration of a job needs a
-startup option, every command of the job takes it (the race jobs' `--host_jvm_args=-Xmx1g`, their
-merge-order test's included). Then the step does what setup-go does:
-GOTOOLCHAIN=local for the job, the SDK's bin and the GOPATH bin first on PATH, and the version as
-the output go-version, the string setup-go's output of that name gives. A repository map that
-names no repository it should, a defs.bzl that names no SDK, an SDK with no executable go, or a go
-of another version than go.work's fails the step by name (`host-go.test.sh` holds each case).
+server serves every Bazel command of the job, because each of them reads the same ~/.bazelrc and
+none passes startup options of its own: setup-bazel writes the job's `startup-flags` there as a
+startup line, and no configuration of `.github/ci/configurations.json` carries `startup_flags`.
+Where one configuration of a job needs a startup option, every command of the job takes it (the
+race jobs' `--host_jvm_args=-Xmx1g`, their merge-order test's included).
 
 Why: Go 1.27.3 is in no hosted runner's tool cache, so setup-go downloaded and unpacked the whole
 toolchain in every job, 8 s at the median and 35 s in lint on arm64: in the 24 hours from
@@ -968,11 +961,8 @@ buildActionID), and the two Go installs are one archive, so a restored object is
 key holds GOROOT (linkActionID), so a binary the fill linked under setup-go's GOROOT is linked
 again, from the restored objects, in the job.
 
-A job that runs no setup-bazel keeps setup-go: envoy-go's and envoy-go-race-docs' legs, the
-formal-models jobs, envoy-e2e-local, envoy-go-build's readme-guard job, the binaries and ask-card
-jobs of dispatch-browser.yaml, and the jobs of ci-caches.yaml, cache-sweep.yaml, cache-upload.yaml,
-ci-proof-reader.yaml, ci-results.yaml, codeql.yaml, dispatch-browser-nightly.yaml,
-dispatch-grant-backfill.yaml, e2e.yaml and the release workflows.
+A job that runs no setup-bazel keeps setup-go, because it would otherwise start Bazel only to get
+Go.
 
 ## The Bazel caches
 
