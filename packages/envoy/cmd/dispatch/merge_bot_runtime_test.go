@@ -285,6 +285,7 @@ func (h *mergeBotRuntime) checkStaging(s mergebot.Staging) {
 	templateLogs := record["job_logs"].(map[string]any)
 	templateInvocations := record["job_invocations"].(map[string]any)
 	attempts := record["leg_attempts"].(map[string]any)
+	record["repo"] = runtimeRepo
 	record["expected_sha"] = s.SHA
 	h.mu.Lock()
 	run, found := h.runs[s.Pushes[0].Run]
