@@ -5149,6 +5149,7 @@ This build edits a facts row's `unread` and its causes together: a mark puts in 
 The loader takes an answer only beside its fact's own mark.
 Under `checks@<head>` the column keeps the reason the last read of that head's CI record failed or found no record; a successful read takes it out.
 A failed read stores no reason where a checks row of that head was written after the read began, as its unread mark of that row is fenced the same way.
+It locks the facts row before it reads that fence, so an answer whose transaction holds the facts row, such as a settlement's ask of an approval check read, is waited for and then seen.
 The column has no default or check, so the migration reads and rewrites no rows.
 The runner bounds acquisition of the table lock, which lasts through commit.
 Older builds still name only the preceding columns.

@@ -9,6 +9,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // windowUnreadWay is one way a read of the window reconcile leaves facts of acme/widgets#number
@@ -56,11 +58,30 @@ func withReviewPage(pull map[string]any, page map[string]any) map[string]any {
 // queueEntryOf is an entry of the merge queue at group naming pull request number at its head,
 // or naming no pull request where number is 0.
 func queueEntryOf(number int, group string) map[string]any {
-	entry := map[string]any{"headCommit": map[string]any{"oid": group}, "position": 1, "state": "AWAITING_CHECKS"}
-	if number != 0 {
-		entry["pullRequest"] = map[string]any{"number": number, "headRefOid": fmt.Sprintf("head-%d", number)}
+	if number == 0 {
+		return map[string]any{"headCommit": map[string]any{"oid": group}, "position": 1, "state": "AWAITING_CHECKS"}
 	}
-	return entry
+	return queueEntryAt(number, fmt.Sprintf("head-%d", number), group)
+}
+
+// queueEntryAt is an entry of the merge queue at group naming pull request number at head.
+func queueEntryAt(number int, head, group string) map[string]any {
+	return map[string]any{"headCommit": map[string]any{"oid": group}, "position": 1, "state": "AWAITING_CHECKS",
+		"pullRequest": map[string]any{"number": number, "headRefOid": head}}
+}
+
+// windowCheckOnlyPull is acme/widgets#number at head with no review, whose head branch's last
+// commit is commit, with a run of the approval check by its App there where run is not 0: in
+// check mode the run is its approval, which the list records no pull request by.
+func windowCheckOnlyPull(number int, head, commit string, run int64) map[string]any {
+	pull := windowUnapproved(number)
+	pull["headRefOid"] = head
+	if run == 0 {
+		pull["approvalCheck"] = approvalCheckAnswer(commit)
+		return pull
+	}
+	pull["approvalCheck"] = approvalCheckAnswer(commit, approvalCheckSuite(windowTestApprovalCheck.AppID, commit, approvalCheckRun(run, "success")))
+	return pull
 }
 
 // windowApprovalCheckPull is #7 approved at head-7, whose head branch's last commit is commit, with
@@ -299,10 +320,10 @@ func (w windowUnreadWay) leave(t *testing.T, r *WindowReconcile) {
 	_ = read(t, r)
 }
 
-// windowOpenFactsOf is the facts of open pull request #n of acme/widgets, whether or not it is a
-// subject of the window: a dequeued pull request with no approval is read and answered, and then
-// is none.
-func windowOpenFactsOf(t *testing.T, r *WindowReconcile, n int) *WindowFacts {
+// windowOpenPullOf is open pull request #n of acme/widgets as the loader reads it, whether or not
+// it is a subject of the window: a dequeued pull request with no approval is read and answered,
+// and then is none.
+func windowOpenPullOf(t *testing.T, r *WindowReconcile, n int) WindowPullRequest {
 	t.Helper()
 	all, err := readWindowPullRequests(t.Context(), r.pool, windowPullRequests, "acme/widgets")
 	if err != nil {
@@ -310,11 +331,17 @@ func windowOpenFactsOf(t *testing.T, r *WindowReconcile, n int) *WindowFacts {
 	}
 	for _, p := range all {
 		if p.Head.Number == n {
-			return p.Facts
+			return p
 		}
 	}
 	t.Fatalf("acme/widgets has no open #%d", n)
-	return nil
+	return WindowPullRequest{}
+}
+
+// windowOpenFactsOf is the facts of windowOpenPullOf.
+func windowOpenFactsOf(t *testing.T, r *WindowReconcile, n int) *WindowFacts {
+	t.Helper()
+	return windowOpenPullOf(t, r, n).Facts
 }
 
 // windowGitHubFacts is every fact of a pull request a complete pass reads from GitHub.
@@ -454,12 +481,18 @@ func precedingChecksAnswerIn(t *testing.T, tx pgx.Tx, number int, head string) {
 	}
 }
 
-// precedingChecksRewriteIn is the earlier build's write of #number's read checks row at head for
-// a settlement whose view changed: one more check passed. It holds the row locked until tx ends.
-func precedingChecksRewriteIn(ctx context.Context, tx pgx.Tx, number int, head string) error {
+// windowChangedSummary is windowGreenRecord's view with one more check passed: a settlement that
+// writes a read checks row again writes it for a view like this one.
+func windowChangedSummary() cistore.Summary {
 	changed := cistore.State{Generation: windowGreenRecord.Generation + 1, Checks: maps.Clone(windowGreenRecord.Checks)}
 	changed.Checks["lint"] = cistore.Check{Name: "lint", CheckRunID: 3, Status: "completed", Conclusion: "success"}
-	view := cistore.SummaryOf(changed)
+	return cistore.SummaryOf(changed)
+}
+
+// precedingChecksRewriteIn is the earlier build's write of #number's read checks row at head for
+// a settlement whose view changed (windowChangedSummary). It holds the row locked until tx ends.
+func precedingChecksRewriteIn(ctx context.Context, tx pgx.Tx, number int, head string) error {
+	view := windowChangedSummary()
 	encoded, err := json.Marshal(view)
 	if err != nil {
 		return err
@@ -468,6 +501,75 @@ func precedingChecksRewriteIn(ctx context.Context, tx pgx.Tx, number int, head s
 		update pull_request_window_checks set settlement = $4, failed_checks = $5, unread = false, updated_at = now()
 		where repo = $1 and number = $2 and head_sha = $3`, "acme/widgets", number, head, encoded, view.FailedChecks())
 	return err
+}
+
+// seedWindowRequiredChecks records acme/widgets' rules as a complete read stores them, before any
+// pass has read them, so an ask of an approval check read in the first pass finds ci-ok required.
+func seedWindowRequiredChecks(t *testing.T, r *WindowReconcile) {
+	t.Helper()
+	if _, err := r.pool.Exec(t.Context(), `
+		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ('acme/widgets', 'main', 'base', '{CodeQL,ci-ok}', now())
+		on conflict (repo) do nothing`); err != nil {
+		t.Fatalf("seed acme/widgets' required checks: %v", err)
+	}
+}
+
+// waitForWindowLockWaiter waits until a backend of r's database waits on a lock in a statement
+// whose text holds statement.
+func waitForWindowLockWaiter(t *testing.T, r *WindowReconcile, what, statement string) {
+	t.Helper()
+	testwait.Until(t, what, func() (int, bool) {
+		var waiting int
+		if err := r.pool.QueryRow(t.Context(), `
+			select count(*) from pg_stat_activity
+			where datname = current_database() and strpos(query, $1) > 0 and `+lockwaittest.Waiting, statement).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting, waiting > 0
+	})
+}
+
+// settleWithAskAcrossFailingRead runs, during r's next CI record read of #7, which ci fails, this
+// build's settlement of head-7's checks in check mode: it answers the checks row (inserts it where
+// row is "", answers it where row is "unread", writes it again for a changed view where row is
+// "read"), then asks for an approval check read (askWindowApprovalCheckRead), which holds the
+// facts row. The pass runs on a goroutine of its own and sends its answer to passed, and the
+// settlement commits once the read's reason write waits on that facts row.
+func settleWithAskAcrossFailingRead(t *testing.T, r *WindowReconcile, ci *windowTestCI, row string, passed chan<- error) {
+	t.Helper()
+	view := cistore.SummaryOf(windowGreenRecord)
+	if row == "read" {
+		view = windowChangedSummary()
+	}
+	holding := make(chan bool, 1)
+	released := make(chan struct{})
+	release := sync.OnceFunc(func() { close(released) })
+	t.Cleanup(release)
+	settled := make(chan error, 1)
+	ci.during = func() {
+		go func() {
+			_, err := recordWindowObservation(context.Background(), r.pool, "acme/widgets", 7, "head-7", view, func(tx pgx.Tx) error {
+				asked, err := askWindowApprovalCheckRead(context.Background(), tx, "acme/widgets", 7, "head-7", "ci-ok",
+					cistore.CheckRunRef{ID: 9001, Name: "ci-ok", Conclusion: "success"})
+				holding <- asked && err == nil
+				<-released
+				return err
+			})
+			settled <- err
+		}()
+		if !<-holding {
+			t.Error("the settlement's ask of an approval check read did not ask, so it holds no facts row")
+			release()
+		}
+	}
+	go func() { passed <- r.Pass(t.Context()) }()
+	waitForWindowLockWaiter(t, r, "the read's reason write waiting on the facts row the settlement's ask holds",
+		"pull_request_window_facts")
+	release()
+	if err := testwait.Receive(t, "the settlement's commit", settled); err != nil {
+		t.Fatalf("the settlement: %v", err)
+	}
 }
 
 func precedingChecksMark(t *testing.T, r *WindowReconcile, number int, head string) {
@@ -806,110 +908,112 @@ func TestWindowReconcileRecordsAndLogsEachUnreadCause(t *testing.T) {
 		})
 	}
 	// A settlement that answers head-7's checks during a CI record read that fails leaves no reason
-	// of that read, whichever commits first: committed before the read's reason write (the fence on
-	// that write), or still open across it and committed after (the checks triggers, deferred to
-	// the settlement's commit). The unread row is one the preceding release marked, so it holds no
-	// reason before the read. A read row is written again only for a changed view, and its open
-	// rewrite holds the row the read's unread mark then waits on, so that settlement commits once
-	// the mark waits. The open settlement runs the preceding release's statements in a transaction
-	// the row commits itself, so the order does not rest on timing.
-	for _, settle := range []struct {
-		name string
-		row  string // "" for no checks row before the read, else "unread" or "read"
-		open bool
-	}{
-		{"inserts the head's checks row and commits before the reason write", "", false},
-		{"answers the head's unread checks row and commits before the reason write", "unread", false},
-		{"rewrites the head's read checks row with a changed view and commits before the reason write", "read", false},
-		{"inserts the head's checks row and commits after the reason write", "", true},
-		{"answers the head's unread checks row and commits after the reason write", "unread", true},
-		{"rewrites the head's read checks row with a changed view and commits after the reason write", "read", true},
-	} {
-		t.Run("a settlement during a CI record read that fails "+settle.name, func(t *testing.T) {
-			t.Parallel()
-			ctx := t.Context()
-			ci := &windowTestCI{present: true}
-			r, _ := newWindowTestReconcile(t, ci)
-			readFails := errors.New("the CI record could not be read")
-			if settle.row != "" {
-				if err := r.Pass(ctx); err != nil {
-					t.Fatalf("the pass that reads head-7's CI record: %v", err)
+	// of that read, whichever commits first. Each answer write (an inserted clean row, an unread row
+	// answered, a read row written again for a changed view) commits three ways: before the read's
+	// reason write (the fence on that write); open across it and committed after (the checks
+	// triggers, deferred to the settlement's commit); and, as a settlement in check mode does, with
+	// its ask of an approval check read holding the facts row that the reason write then waits on
+	// (the reason write locks that row before it reads the fence). The unread row is one the
+	// preceding release marked, so it holds no reason before the read. An open settlement commits
+	// once the statement it holds up waits on its lock, so the order does not rest on timing.
+	answers := map[string]string{"": "inserts the head's checks row", "unread": "answers the head's unread checks row",
+		"read": "rewrites the head's read checks row with a changed view"}
+	commits := map[string]string{"before": "and commits before the reason write", "after": "and commits after the reason write",
+		"ask": "and holds the facts row with its approval check ask across the reason write"}
+	for _, row := range []string{"", "unread", "read"} {
+		for _, commit := range []string{"before", "after", "ask"} {
+			t.Run("a settlement during a CI record read that fails "+answers[row]+" "+commits[commit], func(t *testing.T) {
+				t.Parallel()
+				ctx := t.Context()
+				ci := &windowTestCI{present: true}
+				r, _ := newWindowTestReconcile(t, ci)
+				if row != "" {
+					if err := r.Pass(ctx); err != nil {
+						t.Fatalf("the pass that reads head-7's CI record: %v", err)
+					}
+				} else if commit == "ask" {
+					seedWindowRequiredChecks(t, r)
 				}
-			}
-			if settle.row == "unread" {
+				if row == "unread" {
+					precedingChecksMark(t, r, 7, "head-7")
+				}
+				ci.set(cistore.State{}, false, errors.New("the CI record could not be read"))
+				passed := make(chan error, 1)
+				switch {
+				case commit == "ask":
+					settleWithAskAcrossFailingRead(t, r, ci, row, passed)
+				case commit == "after" && row == "read":
+					// The rewrite holds the read row that the read's unread mark then waits on.
+					opened := make(chan pgx.Tx, 1)
+					ci.during = func() {
+						tx, err := r.pool.Begin(ctx)
+						if err != nil {
+							t.Error(err)
+							return
+						}
+						t.Cleanup(func() { rollbackOnItsOwnContext(context.Background(), tx) })
+						if err := precedingChecksRewriteIn(ctx, tx, 7, "head-7"); err != nil {
+							t.Errorf("the settlement's rewrite of head-7's read checks row: %v", err)
+							return
+						}
+						opened <- tx
+					}
+					go func() { passed <- r.Pass(ctx) }()
+					open := testwait.Receive(t, "the settlement's open rewrite of head-7's read checks row", opened)
+					waitForWindowLockWaiter(t, r, "the read's unread mark waiting on the settlement's checks row",
+						"update pull_request_window_checks set unread = true")
+					if err := open.Commit(ctx); err != nil {
+						t.Fatalf("commit the settlement: %v", err)
+					}
+				case commit == "after":
+					var open pgx.Tx
+					ci.during = func() {
+						tx, err := r.pool.Begin(ctx)
+						if err != nil {
+							t.Fatal(err)
+						}
+						open = tx
+						t.Cleanup(func() { rollbackOnItsOwnContext(context.Background(), tx) })
+						precedingChecksAnswerIn(t, tx, 7, "head-7")
+					}
+					passed <- r.Pass(ctx)
+					if open == nil {
+						t.Fatal("the pass made no CI record read")
+					}
+					if err := open.Commit(ctx); err != nil {
+						t.Fatalf("commit the settlement: %v", err)
+					}
+				case row == "read":
+					ci.during = func() {
+						tx, err := r.pool.Begin(ctx)
+						if err != nil {
+							t.Fatal(err)
+						}
+						defer rollbackOnItsOwnContext(ctx, tx)
+						if err := precedingChecksRewriteIn(ctx, tx, 7, "head-7"); err != nil {
+							t.Fatalf("the settlement's rewrite of head-7's read checks row: %v", err)
+						}
+						if err := tx.Commit(ctx); err != nil {
+							t.Fatalf("commit the settlement: %v", err)
+						}
+					}
+					passed <- r.Pass(ctx)
+				default:
+					ci.during = func() { recordGreenSettlement(t, ctx, r.pool, 7, "head-7") }
+					passed <- r.Pass(ctx)
+				}
+				if err := testwait.Receive(t, "the pass whose CI record read fails during the settlement", passed); err != nil {
+					t.Fatalf("the pass whose CI record read fails during the settlement: %v", err)
+				}
+				if cause := storedUnreadCause(t, r, 7, "checks@head-7"); cause != nil {
+					t.Errorf("a reason stands after the settlement answered head-7's checks: %q", *cause)
+				}
 				precedingChecksMark(t, r, 7, "head-7")
-			}
-			ci.set(cistore.State{}, false, readFails)
-			answer := func(tx pgx.Tx) error {
-				if settle.row == "read" {
-					return precedingChecksRewriteIn(ctx, tx, 7, "head-7")
+				if ready := windowReadinessOf(t, r, 7); ready.Unread != "the checks of #7 at head-7" || ready.Cause != "" {
+					t.Errorf("readiness after the earlier build's mark = %+v, want the checks unread with no reason of the answered read", ready)
 				}
-				precedingChecksAnswerIn(t, tx, 7, "head-7")
-				return nil
-			}
-			opened := make(chan pgx.Tx, 1)
-			ci.during = func() {
-				if !settle.open && settle.row != "read" {
-					recordGreenSettlement(t, ctx, r.pool, 7, "head-7")
-					return
-				}
-				tx, err := r.pool.Begin(ctx)
-				if err != nil {
-					t.Error(err)
-					return
-				}
-				t.Cleanup(func() { rollbackOnItsOwnContext(context.Background(), tx) })
-				if err := answer(tx); err != nil {
-					t.Errorf("the settlement's answer of head-7's checks: %v", err)
-					return
-				}
-				if !settle.open {
-					if err := tx.Commit(ctx); err != nil {
-						t.Errorf("commit the settlement: %v", err)
-					}
-					return
-				}
-				opened <- tx
-			}
-			// Only the open rewrite's pass waits on the settlement, so only that pass runs on a
-			// goroutine of its own; the others run on the test's, where its helpers may stop it.
-			passed := make(chan error, 1)
-			if settle.open && settle.row == "read" {
-				go func() { passed <- r.Pass(ctx) }()
-				open := testwait.Receive(t, "the settlement's open rewrite of head-7's read checks row", opened)
-				testwait.Until(t, "the read's unread mark waiting on the settlement's row", func() (int, bool) {
-					var waiting int
-					if err := r.pool.QueryRow(ctx, `
-						select count(*) from pg_stat_activity
-						where datname = current_database() and wait_event_type = 'Lock'
-							and query like '%update pull_request_window_checks set unread = true%'`).Scan(&waiting); err != nil {
-						t.Fatal(err)
-					}
-					return waiting, waiting > 0
-				})
-				if err := open.Commit(ctx); err != nil {
-					t.Fatalf("commit the settlement: %v", err)
-				}
-			} else {
-				passed <- r.Pass(ctx)
-			}
-			if err := testwait.Receive(t, "the pass whose CI record read fails during the settlement", passed); err != nil {
-				t.Fatalf("the pass whose CI record read fails during the settlement: %v", err)
-			}
-			if settle.open && settle.row != "read" {
-				open := testwait.Receive(t, "the settlement's open answer of head-7's checks", opened)
-				if err := open.Commit(ctx); err != nil {
-					t.Fatalf("commit the settlement: %v", err)
-				}
-			}
-			if cause := storedUnreadCause(t, r, 7, "checks@head-7"); cause != nil {
-				t.Errorf("a reason stands after the settlement answered head-7's checks: %q", *cause)
-			}
-			precedingChecksMark(t, r, 7, "head-7")
-			if ready := windowReadinessOf(t, r, 7); ready.Unread != "the checks of #7 at head-7" || ready.Cause != "" {
-				t.Errorf("readiness after the earlier build's mark = %+v, want the checks unread with no reason of the answered read", ready)
-			}
-		})
+			})
+		}
 	}
 }
 
@@ -918,15 +1022,18 @@ func TestWindowReconcileRecordsAndLogsEachUnreadCause(t *testing.T) {
 // it. Each row starts with one way's mark (windowUnreadWays) on a pull request that holds an
 // approval or a queue place, left out of GitHub's list where the way is a direct read's. Beside
 // them: the unread reviews of a pull request that holds neither, which the retained reads take
-// by that mark alone; and a pull request whose list read, or whose direct read in the same batch,
-// fails in that pass, which leaves the others to be read. The pass reads each pull request once,
-// from the list or directly (windowTestGitHub.initialReads): a listed one whose read fails, which
-// leaves its reviews unread and so retained, gets no direct read; a further page of its reviews and
-// the REST read that repairs a head row are no second read. Negative controls: dropping the arm of
-// unread reviews from the retained reads fails the row of a pull request with neither; a pass that
-// returns at a listed read's failure, or a direct read that stops at one pull request's failure,
-// fails its neighbour's row; a list that leaves a pull request whose read failed out of the numbers
-// it read fails the row of #26 by its count, since GitHub answers its direct read as its list did.
+// by that mark alone; three pull requests with no approving review that one other arm of the
+// retained reads alone reaches (a queued one, and in check mode a dequeued one whose approval
+// check a read left unread, and one whose stored read of it a push left behind); and a pull request
+// whose list read, or whose direct read in the same batch, fails in that pass, which leaves the
+// others to be read. The pass reads each pull request once, from the list or directly
+// (windowTestGitHub.initialReads): a listed one whose read fails, which leaves its reviews unread
+// and so retained, gets no direct read; a further page of its reviews and the REST read that
+// repairs a head row are no second read. Negative controls: dropping one arm of the retained reads
+// fails the row of the pull request only that arm reaches; a pass that returns at a listed read's
+// failure, or a direct read that stops at one pull request's failure, fails its neighbour's row; a
+// list that leaves a pull request whose read failed out of the numbers it read fails the row of #26
+// by its count, since GitHub answers its direct read as its list did.
 func TestWindowReconcilePassReadsEachUnreadFactAgain(t *testing.T) {
 	t.Parallel()
 	priorReadAt := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
@@ -942,6 +1049,10 @@ func TestWindowReconcilePassReadsEachUnreadFactAgain(t *testing.T) {
 	type row struct {
 		windowUnreadWay
 		failing int // a pull request whose read fails in the pass that answers the others
+		// marked, where set, says whether the row's fact is unread, read from the loader rather than
+		// from the facts the window's subjects hold, for a pull request that is no subject once the
+		// pass answers it, or whose fact the loader marks.
+		marked func(t *testing.T, r *WindowReconcile) bool
 	}
 	var rows []row
 	for _, way := range windowUnreadWays() {
@@ -981,13 +1092,75 @@ func TestWindowReconcilePassReadsEachUnreadFactAgain(t *testing.T) {
 				fake.direct[19] = withReviewPage(windowTestPull(19, "main"), map[string]any{"hasNextPage": true, "endCursor": "page-0"})
 				fake.reviewsRefused = true
 			}}, failing: 19},
+		// A queued pull request with no approval, which the list does not record, whose head row
+		// a refused repair leaves behind its facts: only the arm of queued pull requests reaches it.
+		row{windowUnreadWay: windowUnreadWay{name: "a refused repair of a queued pull request with no approval", number: 25,
+			prepare: func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI) {
+				seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 25, "main")
+				pull := windowUnapproved(25)
+				pull["headRefOid"] = "head-25b"
+				fake.direct[25], fake.queue, fake.restForbidden = pull, []any{queueEntryAt(25, "head-25b", "group-25")}, true
+			},
+			facts: map[string]string{mergewindow.UnreadState: ""},
+			answer: func(fake *windowTestGitHub, _ *windowTestCI) {
+				fake.restForbidden = false
+				fake.rest[25] = windowRESTPullAt(25, "the work", "main", "head-25b")
+			}},
+			marked: func(t *testing.T, r *WindowReconcile) bool {
+				return slices.Contains(windowOpenFactsOf(t, r, 25).Unread, mergewindow.UnreadState)
+			}},
+		// In check mode, a pull request with no approving review whose approval check a read left
+		// unread while it was queued, and which left the queue since: only the arm of unread approval
+		// checks reaches it.
+		row{windowUnreadWay: windowUnreadWay{name: "an approval check GitHub answers at another commit, of a dequeued pull request with no review", number: 27, checkMode: true,
+			prepare: func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI) {
+				seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 27, "main")
+				fake.pulls = []map[string]any{windowApprovalCheckPull("head-7", 701, "success")}
+				fake.direct[27], fake.queue = windowCheckOnlyPull(27, "head-27", "other-27", 0), []any{queueEntryOf(27, "group-27")}
+			},
+			facts: map[string]string{mergewindow.UnreadApprovalCheck: ""},
+			answer: func(fake *windowTestGitHub, _ *windowTestCI) {
+				fake.direct[27], fake.queue = windowCheckOnlyPull(27, "head-27", "head-27", 727), nil
+			}},
+			marked: func(t *testing.T, r *WindowReconcile) bool {
+				return slices.Contains(windowOpenFactsOf(t, r, 27).Unread, mergewindow.UnreadApprovalCheck)
+			}},
+		// In check mode, a pull request with no approving review whose approval check a read held
+		// while it was queued, at a head a push then left behind: the loader takes the check as
+		// unread, and only the arm of a run the stored read does not hold reaches it.
+		row{windowUnreadWay: windowUnreadWay{name: "an approval check read at a head a push left behind, of a dequeued pull request with no review", number: 28, checkMode: true,
+			prepare: func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI) {
+				seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 28, "main")
+				fake.pulls = []map[string]any{windowApprovalCheckPull("head-7", 701, "success")}
+				fake.direct[28], fake.queue = windowCheckOnlyPull(28, "head-28", "head-28", 728), []any{queueEntryOf(28, "group-28")}
+			},
+			read: func(t *testing.T, r *WindowReconcile) error {
+				err := r.Pass(t.Context())
+				if err := UpsertPullRequestHead(t.Context(), r.pool, nil, PullRequestHead{
+					Repo: "acme/widgets", Number: 28, HeadSHA: "head-28b", HeadRef: "branch-28", BaseRef: "main", State: "open",
+				}); err != nil {
+					t.Fatal(err)
+				}
+				return err
+			},
+			answer: func(fake *windowTestGitHub, _ *windowTestCI) {
+				fake.direct[28], fake.queue = windowCheckOnlyPull(28, "head-28b", "head-28b", 729), nil
+			}},
+			marked: func(t *testing.T, r *WindowReconcile) bool {
+				_, unread := windowApprovalCheck(windowOpenPullOf(t, r, 28), windowTestApprovalCheck)
+				return unread
+			}},
 	)
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			r, fake, ci, _ := row.start(t)
 			row.leave(t, r)
-			if before := windowFactsOf(t, r, row.number).Facts; before == nil || !slices.ContainsFunc(slices.Collect(maps.Keys(row.facts)), func(fact string) bool {
+			if row.marked != nil {
+				if !row.marked(t, r) {
+					t.Fatalf("#%d's fact is read before the pass, want it unread", row.number)
+				}
+			} else if before := windowFactsOf(t, r, row.number).Facts; before == nil || !slices.ContainsFunc(slices.Collect(maps.Keys(row.facts)), func(fact string) bool {
 				return slices.Contains(before.Unread, fact)
 			}) {
 				t.Fatalf("#%d before the pass = %+v, want its facts %v unread", row.number, before, slices.Collect(maps.Keys(row.facts)))
@@ -1035,6 +1208,9 @@ func TestWindowReconcilePassReadsEachUnreadFactAgain(t *testing.T) {
 				}); len(unread) > 0 {
 					t.Errorf("#%d after the pass that answers every read = %v unread (%v), want none", p.Head.Number, unread, p.Facts.UnreadCauses)
 				}
+			}
+			if row.marked != nil && row.marked(t, r) {
+				t.Errorf("#%d's fact after the pass that answers every read is unread, want it read", row.number)
 			}
 		})
 	}
