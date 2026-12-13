@@ -543,3 +543,24 @@ test("tight and spread task items keep their checkboxes around a callout", () =>
     expect(write(tree), name).toContain("[ ] b");
   }
 });
+
+test("an empty sublist after a table in a tight item opens on its marker line", () => {
+  for (const [name, markdown, markerLine] of [
+    [
+      "bullet list container",
+      "- ```\n  indented code\n  ```\n  | a | b |\n  | --- | --- |\n  - - \n\nNext.\n",
+      "  * *\n",
+    ],
+    [
+      "ordered list container",
+      "1. ```\n   indented code\n   ```\n   | a | b |\n   | --- | :---: |\n   1. - \n\nNext.\n",
+      "   1. *\n",
+    ],
+  ] as const) {
+    const tree = roundTrip(markdown);
+    const written = write(tree);
+    expect(written, name).toContain(markerLine);
+  }
+  // Three nested empty bullet lists after a table stay safe from becoming a `* * *` rule.
+  roundTrip("- ```\n  x\n  ```\n  | a | b |\n  | - | - |\n  -\n    -\n      -\n\nNext.\n");
+});

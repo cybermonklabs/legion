@@ -121,21 +121,65 @@ const containerDirective: Handle = (node, parent, state, info) => {
 /** The largest number a list item's marker holds: CommonMark reads at most nine digits. */
 const LARGEST_ORDERED = 999_999_999;
 
+/** Whether `node`, a list right after a table in a tight list item, has a first item opening with
+ *  an empty paragraph before a single-level empty sublist. Putting that sublist on the item's
+ *  marker line (e.g. `* *` or `1. *`) avoids writing a bare marker line directly beneath the
+ *  table, which older goldmark-backed readers take as a table body row and refuse (`markBlockRows`),
+ *  while reading back as the exact same nested list in both readers. Stopped at one empty sublist
+ *  so three bullet markers never join into a `* * *` thematic break. */
+function sublistOnMarkerLineAfterTable(
+  node: Parameters<typeof defaultHandlers.list>[0],
+  parent: Parameters<typeof defaultHandlers.list>[1]
+): Parameters<typeof defaultHandlers.list>[0] {
+  if (parent === undefined || parent.type !== "listItem" || (parent as Block).spread === true) {
+    return node;
+  }
+  const siblings = (parent as Block).children ?? [];
+  const index = siblings.indexOf(node as unknown as Block);
+  if (index <= 0 || siblings[index - 1]?.type !== "table") return node;
+  const firstItem = node.children[0];
+  if (firstItem === undefined || firstItem.children.length < 2) return node;
+  const opening = firstItem.children[0];
+  const sublist = firstItem.children[1];
+  if (
+    opening?.type !== "paragraph" ||
+    (opening.children?.length ?? 0) !== 0 ||
+    sublist?.type !== "list"
+  ) {
+    return node;
+  }
+  if (sublist.ordered === true && (sublist.start ?? 1) !== 1) return node;
+  const innerFirst = sublist.children[0];
+  if (innerFirst === undefined || !holdsOnlyAnEmptyParagraph(innerFirst as Block)) return node;
+  return {
+    ...node,
+    children: [{ ...firstItem, children: firstItem.children.slice(1) }, ...node.children.slice(1)],
+  };
+}
+
 /** An ordered list's start as its marker can carry it: a whole number from 0 to the largest,
  *  else 1, as a list whose start no marker carries reads back from 1. CommonMark reads only the
  *  first marker's number, so where the numbers would pass the largest, every item repeats the
  *  start rather than write a tenth digit, which would end the list. */
 const list: Handle = (node, parent, state, info) => {
-  if (node.ordered !== true) return defaultHandlers.list(node, parent, state, info);
-  const order = node.start;
+  const shaped = sublistOnMarkerLineAfterTable(node, parent);
+  if (shaped.ordered !== true) return defaultHandlers.list(shaped, parent, state, info);
+  const order = shaped.start;
   const start =
     typeof order === "number" && Number.isFinite(order) && order >= 0 && order <= LARGEST_ORDERED
       ? Math.trunc(order)
       : 1;
   const increment = state.options.incrementListMarker;
-  if (start + node.children.length - 1 > LARGEST_ORDERED) state.options.incrementListMarker = false;
+  if (start + shaped.children.length - 1 > LARGEST_ORDERED) {
+    state.options.incrementListMarker = false;
+  }
   try {
-    return defaultHandlers.list(start === order ? node : { ...node, start }, parent, state, info);
+    return defaultHandlers.list(
+      start === order ? shaped : { ...shaped, start },
+      parent,
+      state,
+      info
+    );
   } finally {
     state.options.incrementListMarker = increment;
   }
