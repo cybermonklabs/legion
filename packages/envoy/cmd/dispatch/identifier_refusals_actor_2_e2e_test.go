@@ -3,7 +3,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -853,17 +855,23 @@ func (c *actorRowCase) verifySubscriberEvent() func(*testing.T, *identifierRoleS
 
 // capturedRemoval builds a subscriber removal and, for an entry the inventory marks needsCapture
 // and a lone-CR form, logs once the case has run what the stack did with the lone-CR session in
-// the path and body, as flags and counts that carry no protected value: each listener call's
-// method, whether its path holds a CR, and its status; the DELETE, warning and error log lines;
-// each subscription event and whether its actor is the one sent; the request-key rows. That
-// answer decides whether the entry has a warning control, and the harness logs only the status of
-// a not-applicable case.
+// the path and body, as flags and counts that carry no protected value: the removal's own status
+// and refusal code; each listener call's method, whether its path holds a CR, and its status; the
+// DELETE, warning and error log lines; each subscription event and whether its actor is the one
+// sent; the request-key rows. That answer decides whether the entry has a warning control, and the
+// harness logs only the status of a not-applicable case.
 func (c *actorRowCase) capturedRemoval(r actorRowReq, target string) identifierBuiltRequest {
 	built := c.built(r)
 	if c.entry.Control == nil || !c.entry.Control.NeedsCapture || !c.isLoneCRForm() {
 		return built
 	}
 	t, stack, id, form, wantActor := c.t, c.stack, c.entry.ID, c.form, c.actorID
+	// No harness hook hands a builder W's not-applicable answer or B's control answer, so the
+	// removal's answer is read off the stack's client for the length of the case.
+	client := stack.DirectHTTP
+	prevTransport := client.Transport
+	tee := &actorRowAnswerTee{next: prevTransport, method: built.Method, path: built.Path}
+	client.Transport = tee
 	lp := stack.Probes.ListenerProxy
 	lp.mu.Lock()
 	callStart := len(lp.calls)
@@ -874,6 +882,8 @@ func (c *actorRowCase) capturedRemoval(r actorRowReq, target string) identifierB
 		t.Fatalf("count %s request keys: %v", stack.Role, err)
 	}
 	t.Cleanup(func() {
+		client.Transport = prevTransport
+		t.Logf("capture %s %s/%s answer: seen=%v status=%d code=%q", stack.Role, id, form, tee.seen, tee.status, tee.code)
 		lp.mu.Lock()
 		calls := append([]listenerProxyCall(nil), lp.calls[callStart:]...)
 		lp.mu.Unlock()
@@ -915,4 +925,32 @@ func (c *actorRowCase) capturedRemoval(r actorRowReq, target string) identifierB
 		t.Logf("capture %s %s/%s request_keys: before=%d after=%d", stack.Role, id, form, keysBefore, keysAfter)
 	})
 	return built
+}
+
+// actorRowAnswerTee passes every request to next and keeps the status and refusal code of the one
+// answer to method and path, handing the caller the same body bytes it read.
+type actorRowAnswerTee struct {
+	next         http.RoundTripper
+	method, path string
+	seen         bool
+	status       int
+	code         string
+}
+
+func (a *actorRowAnswerTee) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := a.next.RoundTrip(r)
+	if err != nil || r.Method != a.method || !strings.HasSuffix(r.URL.EscapedPath(), a.path) {
+		return resp, err
+	}
+	body, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil {
+		return nil, err
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(body))
+	a.seen, a.status = true, resp.StatusCode
+	if rb, err := parseRefusalBody(body); err == nil {
+		a.code = rb.Code
+	}
+	return resp, nil
 }
