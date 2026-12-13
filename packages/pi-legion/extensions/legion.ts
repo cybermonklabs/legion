@@ -251,8 +251,9 @@ export default function legionExtension(pi: PiApi): void {
   });
   // Whether this is the daemon-launched controller, whose Slack subscriptions its role owns, and
   // whether it is a controller of either launch form. `controllerProcess` makes the Envoy entry
-  // deliver only daemon wakes, escalations and a person's input, check targeted Dispatch requests
-  // against the stored copy, and drop every GitHub interest of a resumed session, the legacy
+  // deliver daemon wakes and escalations, a person's input and the requests other agents address
+  // to the controller, check targeted Dispatch requests from a person against the stored copy,
+  // and drop every GitHub interest of a resumed session, the legacy
   // watched-workflow interests among them, before restoring the rest: the controller no longer
   // follows those workflows, and the daemon's alert route handles them. Set here, at load,
   // because recovery runs in the Envoy entry's session_start, before this entry's claim.

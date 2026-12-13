@@ -63,7 +63,7 @@ func newParentWaitsCloseLive(t *testing.T) *parentWaitsCloseLive {
 	t.Helper()
 	p := &parentWaitsLive{liveIssueProof: newLiveIssueProof(t, "scripts/e2e/parent-waits.sh", parentWaitsBase, "the parent whose child's close is not echoed yet")}
 	p.child, p.childPR, p.seq = p.cfg.Project+"-2", p.number+1, 1
-	p.serveParentWaitsGitHub()
+	p.serveGitHub(&liveGitHub{sha: parentWaitsHead})
 	p.seed()
 	// The merge advances the stored task and run, not an issue's phase copy.
 	ctx := context.Background()
@@ -113,7 +113,7 @@ func newParentWaitsCloseLive(t *testing.T) *parentWaitsCloseLive {
 	path := fmt.Sprintf("/pulls/%d", childPull.Number)
 	p.github.also[path] = map[string]any{
 		"number": childPull.Number, "state": "open", "mergeable": true,
-		"base": map[string]string{"ref": childPull.Base, "sha": parentWaitsBaseHead},
+		"base": map[string]string{"ref": childPull.Base, "sha": liveBaseSHA},
 		"head": map[string]string{"ref": childPull.Branch, "sha": childPull.HeadSHA},
 	}
 	p.github.also[path+"/reviews"] = []any{}
