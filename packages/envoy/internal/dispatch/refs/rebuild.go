@@ -538,12 +538,12 @@ var RefsFormsOwed = OwedQueue{table: "refs_forms_owed", name: "refs forms"}
 // Two sets of triggers fill it. Every INSERT into refs and into each block table owes the
 // source whose edges it wrote (migrations 20261203001005-20261203001009), the other half of the
 // forms queue's deletes, since an older build writes these edges back where it deleted the
-// forms'. Every write of a comment, an ask or an issue message, and every version of a
-// document, owes that source too (migrations 20261203001001-20261203001004, where the forms
-// queue has 20261117025901-20261117025904), and those are the ones that owe an older build's
-// edit moving an indexed bare key into a code span of the same block: that build reads a key in
-// code as a reference, so its re-index writes the row this build wrote back and inserts
-// nothing, and no insert trigger fires for an edge this build's rule says must go.
+// forms'. Every write of a comment, an ask or an issue message owes that source through the
+// triggers of 20261203001001-20261203001003. A document version owes its document through the
+// installed grammar hook, whose function 20261203001004 extends after its original enqueue.
+// Those source writes owe an older build's edit moving an indexed bare key into a code span of
+// the same block: that build reads a key in code as a reference, so its re-index writes the row
+// this build wrote back and inserts nothing, and no insert trigger fires for that edge.
 //
 // This build settles a source's row in the same places and the same statements as the forms
 // queue's (Replacement.SettlingDrainedQueues, ItemIndexing.SettlingDrainedQueues), which a

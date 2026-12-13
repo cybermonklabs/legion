@@ -9,10 +9,12 @@ import (
 	"testing"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -82,6 +84,79 @@ func TestTheRefsDrainsPassWalksTheSeedAndDrainsWhatItOwed(t *testing.T) {
 	if lines := linesHolding(logs.String(), "refs one-source index"); !strings.Contains(lines, "seed_done=true") {
 		t.Errorf("the one-source drain logged\n%s\nwant a line saying the walk is done", lines)
 	}
+}
+
+// The one-source seed waits for every transaction open in its database when it first looks: a
+// writer that loaded the version hook's earlier body before 20261203001004 replaced it holds no
+// lock the migration waited for, so the walk must not pass its document while it runs. The open
+// transaction holds the document batch back for as long as it is open, and the batch runs once it
+// commits. TestTheOneSourceSeedWithoutItsGateRunsBesideAnEarlierTransaction is the control.
+func TestTheOneSourceSeedWaitsForATransactionOpenBeforeItsFirstBatch(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	service, document, earlier := oneSourceSeedBehindAnEarlierTransaction(t)
+	for pass := range 2 {
+		state := &oneSourceSeedState{}
+		if wait := service.seedOneSourceTick(ctx, state); wait != BlockIndexReconcileInterval || state.kind != "artifact" {
+			t.Fatalf("pass %d beside the earlier transaction waits %s on kind %q, want %s on artifact", pass, wait, state.kind, BlockIndexReconcileInterval)
+		}
+		if owed := oneSourceOwedRows(t, service.store); len(owed) != 0 {
+			t.Fatalf("pass %d owed %v while a transaction from before the walk was open, want nothing", pass, owed)
+		}
+	}
+	if err := earlier.Commit(ctx); err != nil {
+		t.Fatalf("commit the earlier transaction: %v", err)
+	}
+	if wait := service.seedOneSourceTick(ctx, &oneSourceSeedState{}); wait != blockIndexStep {
+		t.Fatalf("the pass after the earlier transaction committed waits %s, want %s", wait, blockIndexStep)
+	}
+	if owed := oneSourceOwedRows(t, service.store); !slices.Equal(owed, []string{"artifact " + document}) {
+		t.Fatalf("after the earlier transaction committed the seed owed %v, want the document %s", owed, document)
+	}
+}
+
+// Control for TestTheOneSourceSeedWaitsForATransactionOpenBeforeItsFirstBatch: with the gate
+// removed, the same earlier transaction leaves the document batch free to run while it is open.
+func TestTheOneSourceSeedWithoutItsGateRunsBesideAnEarlierTransaction(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	service, document, earlier := oneSourceSeedBehindAnEarlierTransaction(t)
+	defer func() { _ = earlier.Rollback(ctx) }()
+	service.oneSourceSeedGate.opened = true
+	if wait := service.seedOneSourceTick(ctx, &oneSourceSeedState{}); wait != blockIndexStep {
+		t.Fatalf("the ungated pass waits %s, want %s", wait, blockIndexStep)
+	}
+	if owed := oneSourceOwedRows(t, service.store); !slices.Equal(owed, []string{"artifact " + document}) {
+		t.Fatalf("the ungated pass owed %v beside the earlier transaction, want the document %s", owed, document)
+	}
+}
+
+// oneSourceSeedBehindAnEarlierTransaction stands the walk at its document kind over one document
+// whose latest text holds a code span, with that document's queue row cleared, and opens another
+// transaction before any pass looks at the database.
+func oneSourceSeedBehindAnEarlierTransaction(t *testing.T) (*Service, string, pgx.Tx) {
+	t.Helper()
+	ctx := context.Background()
+	database, _ := blockIndexService(t)
+	_, logger := testLogger(slog.LevelInfo)
+	service := newTestServiceOnTo(t, database, logger)
+	document := createIssueDocument(t, database, 1, "Shown, not written: `CORE-2`.\n")
+	if _, err := database.Pool.Exec(ctx, `
+		delete from refs_one_source_owed;
+		update refs_one_source_seed
+		   set comment_id = null, ask_id = null, message_id = null,
+		       document_id = '00000000-0000-0000-0000-000000000000', done = false`); err != nil {
+		t.Fatalf("stand the walk at the stored document: %v", err)
+	}
+	earlier, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the earlier transaction: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = earlier.Rollback(context.Background()) })
+	if _, err := earlier.Exec(ctx, `select 1`); err != nil {
+		t.Fatalf("start the earlier transaction: %v", err)
+	}
+	return service, document, earlier
 }
 
 func TestTheOneSourceDrainDoesNotLogCountsOnFailure(t *testing.T) {

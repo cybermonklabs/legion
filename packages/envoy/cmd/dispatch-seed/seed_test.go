@@ -700,8 +700,8 @@ func requireBeforeTheVersionForm(t *testing.T, database *store.Store, when strin
 // seedRun.oneSourceSeed), finds neither, and neither empties nor counts them
 // (settleOwedWork, checkNoOwedWork); and the seed runs to its end. The test drops what those
 // migrations made from a database migrated to the head, as
-// TestSeedOnTheSchemaBeforeTheSearchTable drops the search table's: their seven trigger
-// functions, whose triggers go with them, and their two tables.
+// TestSeedOnTheSchemaBeforeTheSearchTable drops the search table's: restore the grammar hook's
+// earlier body, then drop the six trigger functions, their triggers and the two tables.
 //
 // Negative control: with a write settling every drained queue, or with settleOwedWork emptying
 // the queue whatever the schema holds, the seed fails with 42P01 on the refs_one_source_owed
@@ -712,7 +712,15 @@ func TestSeedOnTheSchemaBeforeTheOneSourceQueue(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(ctx, `
-		drop function refs_one_source_owe, refs_one_source_owe_version, refs_one_source_owe_added,
+		create or replace function refs_grammar_owe_version() returns trigger language plpgsql as $$
+		begin
+		  insert into refs_grammar_owed (kind, id, enqueued_at)
+		  select owed.kind, new.artifact_id, now() from unnest(array['artifact', 'scope']) as owed(kind)
+		  on conflict (kind, id) do update set enqueued_at = excluded.enqueued_at;
+		  return null;
+		end;
+		$$;
+		drop function refs_one_source_owe, refs_one_source_owe_added,
 		              refs_one_source_owe_added_block_refs, refs_one_source_owe_added_comment_block_refs,
 		              refs_one_source_owe_added_message_block_refs, refs_one_source_owe_added_ask_block_refs cascade;
 		drop table refs_one_source_owed, refs_one_source_seed`); err != nil {

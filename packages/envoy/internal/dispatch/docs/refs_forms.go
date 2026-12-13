@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -241,9 +242,11 @@ func (s *Service) refsDrainsPass(ctx context.Context, drains []*formsDrain) time
 // pass that ran a batch asks for the loop's short step, so the walk goes on at that pace while
 // it has sources to read.
 //
-// A walk already done reads only the cursor row. A batch that gives way on a lock timeout
-// (55P03) or statement timeout (57014) is retried after the short step. Other batch errors
-// are logged and retried after the reconcile interval.
+// A walk already done reads only the cursor row. Before its first batch, this process captures
+// other transactions in this database and skips the seed while any of them still runs
+// (oneSourceSeedMayRun). The drains keep running; no leased pass waits for a transaction to end.
+// A batch that gives way on a lock or statement timeout is retried after the short step.
+// Other errors, and a closed gate, are retried after the reconcile interval.
 func (s *Service) seedOneSourceTick(ctx context.Context, state *oneSourceSeedState) time.Duration {
 	kind, done, err := store.RefsOneSourceSeedProgress(ctx, s.store.Pool)
 	switch {
@@ -254,6 +257,15 @@ func (s *Service) seedOneSourceTick(ctx context.Context, state *oneSourceSeedSta
 		return BlockIndexReconcileInterval
 	case done:
 		*state = oneSourceSeedState{done: true}
+		return BlockIndexReconcileInterval
+	}
+	ready, err := s.oneSourceSeedMayRun(ctx)
+	if err != nil {
+		s.log().Error("dispatch: refs one-source seed transaction gate", "error", err)
+		return BlockIndexReconcileInterval
+	}
+	if !ready {
+		*state = oneSourceSeedState{kind: kind}
 		return BlockIndexReconcileInterval
 	}
 	done, err = store.WalkRefsOneSourceSeed(ctx, s.store.Pool, store.RefsOneSourceSeedBatch)
@@ -273,6 +285,119 @@ func (s *Service) seedOneSourceTick(ctx context.Context, state *oneSourceSeedSta
 	}
 	*state = oneSourceSeedState{kind: kind, done: done}
 	return blockIndexStep
+}
+
+// oneSourceSeedTransaction is one transaction open in this database when the gate captured its
+// set, keyed by backend and start so a backend that begins another transaction leaves the set.
+type oneSourceSeedTransaction struct {
+	pid     int32
+	started time.Time
+}
+
+// oneSourceSeedGate is the cut-over barrier the walk needs because 20261203001004 replaces
+// the version hook's function rather than creating a trigger: a writer that loaded the earlier
+// body before the replacement committed holds no table lock the migration waited out, so the
+// walk waits for every transaction open when it first looks (oneSourceSeedMayRun).
+type oneSourceSeedGate struct {
+	captured    bool
+	opened      bool
+	members     map[oneSourceSeedTransaction]bool
+	hiddenSince time.Time
+	warned      bool
+}
+
+// oneSourceSeedGateWarning is how long a transaction keeps the gate closed before the log
+// names it once. No age opens the gate.
+const oneSourceSeedGateWarning = 3 * time.Minute
+
+// oneSourceSeedTransactions is every other backend of this database in a transaction, with
+// the database's clock. A hidden start reads as in store.textVersionsOpenWritersQuery: a client
+// backend that shows no xact_start, is not idle and holds its virtual transaction id's lock.
+const oneSourceSeedTransactions = `
+select a.pid, a.xact_start, now()
+  from pg_stat_activity a
+ where a.datname = current_database() and a.pid <> pg_backend_pid()
+   and (a.xact_start is not null
+        or a.xact_start is null and a.state is distinct from 'idle'
+           and (a.backend_type = 'client backend' or a.backend_type is null and a.usesysid is not null)
+           and exists (select from pg_locks l where l.pid = a.pid and l.locktype = 'virtualxid'))`
+
+// oneSourceSeedMayRun reports whether the walk may run its next batch. Its first complete read
+// captures the transactions then open; the gate opens, for the life of the process, once none of
+// them still runs. A transaction whose start this login cannot read leaves the capture undone,
+// since a hidden start cannot be told from one that predates the migration.
+func (s *Service) oneSourceSeedMayRun(ctx context.Context) (bool, error) {
+	gate := &s.oneSourceSeedGate
+	if gate.opened {
+		return true, nil
+	}
+	rows, err := s.store.Pool.Query(ctx, oneSourceSeedTransactions)
+	if err != nil {
+		return false, fmt.Errorf("read the transactions before the one-source seed: %w", err)
+	}
+	defer rows.Close()
+	if !gate.captured {
+		clear(gate.members)
+	} else {
+		for transaction := range gate.members {
+			gate.members[transaction] = false
+		}
+	}
+	var observed time.Time
+	var hidden int32
+	for rows.Next() {
+		var pid int32
+		var started pgtype.Timestamptz
+		if err := rows.Scan(&pid, &started, &observed); err != nil {
+			return false, fmt.Errorf("read a transaction before the one-source seed: %w", err)
+		}
+		if !started.Valid {
+			hidden = pid
+			continue
+		}
+		transaction := oneSourceSeedTransaction{pid: pid, started: started.Time.UTC()}
+		if _, captured := gate.members[transaction]; !gate.captured || captured {
+			if gate.members == nil {
+				gate.members = make(map[oneSourceSeedTransaction]bool)
+			}
+			gate.members[transaction] = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, fmt.Errorf("read the transactions before the one-source seed: %w", err)
+	}
+	if !gate.captured && hidden != 0 {
+		if gate.hiddenSince.IsZero() {
+			gate.hiddenSince = observed
+		}
+		if !gate.warned && observed.Sub(gate.hiddenSince) >= oneSourceSeedGateWarning {
+			s.log().Warn("dispatch: refs one-source seed waits for a transaction whose start is hidden",
+				"pid", hidden, "xact_start", "not visible")
+			gate.warned = true
+		}
+		return false, nil
+	}
+	gate.captured = true
+	var oldest oneSourceSeedTransaction
+	for transaction, present := range gate.members {
+		if !present {
+			delete(gate.members, transaction)
+			continue
+		}
+		if oldest.pid == 0 || transaction.started.Before(oldest.started) {
+			oldest = transaction
+		}
+	}
+	if oldest.pid == 0 {
+		gate.opened, gate.members = true, nil
+		return true, nil
+	}
+	if !gate.warned && observed.Sub(oldest.started) >= oneSourceSeedGateWarning {
+		s.log().Warn("dispatch: refs one-source seed waits for an older transaction",
+			"pid", oldest.pid, "xact_start", oldest.started)
+		gate.warned = true
+	}
+	return false, nil
 }
 
 // refsFormsTick runs one pass from the drain's cursor. On success it advances the cursor and
@@ -515,9 +640,9 @@ func (drained formsDocumentDrain) count(tick *RefsFormsTick) {
 // for the document. A document whose live text is ahead of its latest version is left owed as
 // the block index leaves it, for the settlement that writes its next version, and remembered in
 // liveAhead as the block index remembers one; a version an older build writes then owes the row
-// again (migrations 20261117025904 and 20261203001004, and the relays of migrations
-// 20261126040100, 20261206140100 and 20261211023100 once that build settles it), and one this
-// build writes indexes the document and settles it.
+// again through the forms hook (20261117025904) and the installed grammar function extended by
+// 20261203001004, and through the relays of 20261126040100, 20261206140100 and 20261211023100 once
+// that build settles it. A version this build writes indexes the document and settles it.
 //
 // A document that is gone, or holds no markdown version, owes no text and is owed no block index:
 // its row is settled while it holds the enqueued_at it was listed with. An older build's removal
