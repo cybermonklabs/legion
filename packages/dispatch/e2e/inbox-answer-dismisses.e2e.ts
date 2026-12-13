@@ -106,12 +106,9 @@ async function expectNotDismissed(context: BrowserContext, ids: readonly string[
 function inboxReadAfter(page: Page, after: Promise<unknown>): Promise<void> {
   let asking = false;
   const read = Promise.withResolvers<void>();
-  void after.then(
-    () => {
-      asking = true;
-    },
-    read.reject
-  );
+  void after.then(() => {
+    asking = true;
+  }, read.reject);
   const listen = (request: Request) => {
     const url = new URL(request.url());
     if (
