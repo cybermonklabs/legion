@@ -781,6 +781,22 @@ For each run, the row prints each phase's and floor's press count, slowest and s
 Then, for each setting, phase and floor, it prints the five runs' slowest presses with their fourth smallest, and the five runs' second slowest presses with theirs, each fourth smallest marked within or above 200 ms (the fourth smallest of five stands for the 75th percentile).
 The second slowest of 50 presses is what Core Web Vitals' interaction measure reads, since it skips one slowest interaction in each 50.
 The row does not fail on those figures: failing at the 200 ms bound belongs to the change that cuts the presses to it.
+For each app phase, the row also records placement intervals in the measured reader's page.
+The intervals are the placement observer callbacks (`observer`), the placement read (`read`), the publication to the margin including synchronous card-stack listeners (`publication`), the margin card layer's render and commit (`cards`), and the card stacks' size observer callbacks (`sizes`).
+Production React does not report `Profiler` durations, so the card layer interval runs from the start of `ThreadList`'s or `DecisionList`'s render to that list's last layout effect.
+That interval is an elapsed upper bound, not exact main-thread time: it can include the rest of that React render pass, other commit effects, and any yield or wait inside that span.
+An interval belongs to the last measured keydown at or before its start, until the next measured keydown; work after the final keydown belongs to the final press until the page goes idle.
+Nested intervals count once: each instant goes to the innermost open interval, the last started or, at an equal start, the one that ends first, so each press's total is the time covered by placement intervals and each part's time is exclusive.
+Each run prints each phase's largest per-press placement time, its total placement time, its time outside every press window, and each part's largest exclusive per-press time, count, total and outside time.
+After a setting's runs, the row prints each phase's runs' largest per-press placement times with their fourth smallest, marked within or above 16 ms, and the same figures for each part.
+It attaches each phase's raw intervals, presses and attribution summary to the Playwright result as JSON, and writes the same JSON beside a profiled run's other files.
+A render that starts but never commits its layout effect stays visible as an unfinished token, with its part and start time but no invented end time.
+A phase with unfinished tokens prints `incomplete/unknown`; its finite times describe completed work only, and its counts include unfinished work.
+The runs' fourth smallest also prints `incomplete/unknown` if any of its runs is incomplete.
+The row does not fail on those placement figures.
+Set `LARGE_DOCUMENT_PLACEMENT_TRACE=<directory>` to save a Chromium performance trace of each app phase, compressed as `.trace.json.gz`.
+The companion `.presses.json` file locates the worst press among completed work for the total and for each part, marks whether the phase is complete, and includes a user-timing mark that aligns the placement intervals with the trace's clock.
+Tracing adds overhead to the figures; the placement trace is diagnostic evidence, not an untraced timing run.
 In each run it also reads start-to-edit, on a page of its own that the measured reader opens first, at the setting's viewport.
 That page runs at the setting's CPU slowdown from before its navigation; the measured reader's own open, and the peer's, run at none, and the phases at the setting's slowdown as before.
 The page presses a key the moment the editor carries `contenteditable="true"`, and the figure is the time from the start of the navigation to the paint of the first frame whose caret stands just after that key.

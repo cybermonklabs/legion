@@ -2,6 +2,7 @@ import type { MutationKey } from "@tanstack/react-query";
 import { type ReactNode, useLayoutEffect, useMemo, useRef } from "react";
 
 import type { SaveCommentEdit } from "../conversation/send-request";
+import { beginPlacementWork, endPlacementWork } from "../doc/placement-time";
 import { type ReportedPlacement, reportedPlacement, useCardStack } from "./card-stack";
 import { marginReplySendKey } from "./margin-context";
 import { ThreadCard } from "./ThreadCard";
@@ -98,6 +99,7 @@ export function ThreadList({
   threads,
   viewerLogin,
 }: ThreadListProps): ReactNode {
+  const cardRender = beginPlacementWork("cards");
   // Which section a thread lives in is a property of its data - it has a live (non-orphaned)
   // anchor or it does not - never of whether its mark has been measured yet. Placements arrive
   // after the document renders; deciding membership by them moved a card from Discussion into
@@ -163,6 +165,8 @@ export function ThreadList({
       />
     );
   };
+  // Production React omits Profiler durations; the last layout effect includes the cards' commit.
+  useLayoutEffect(() => endPlacementWork(cardRender));
 
   return (
     <div className="space-y-3">

@@ -476,14 +476,21 @@ export function createPlacementReader(visit?: () => void, visitIndex?: () => voi
   /** Watches the border box of each element child of `dom`, the editor's root, a child added
    *  later included: each resize tells the reader which blocks moved (`moved`) and calls
    *  `onMoved`. Answers the function that stops this watch. */
-  function watch(dom: HTMLElement, onMoved: () => void): () => void {
+  function watch(
+    dom: HTMLElement,
+    onMoved: () => void,
+    onMeasured?: (start: number, end: number) => void
+  ): () => void {
     const editorWindow = dom.ownerDocument.defaultView;
     if (editorWindow === null) return () => {};
     const sizes = new editorWindow.ResizeObserver((entries) => {
+      const started = onMeasured === undefined ? 0 : performance.now();
       moved(entries.map((entry) => entry.target));
       onMoved();
+      onMeasured?.(started, performance.now());
     });
     const children = new editorWindow.MutationObserver((records) => {
+      const started = onMeasured === undefined ? 0 : performance.now();
       for (const record of records) {
         for (const node of record.removedNodes) {
           if (node.nodeType === 1) sizes.unobserve(node as Element);
@@ -494,6 +501,7 @@ export function createPlacementReader(visit?: () => void, visitIndex?: () => voi
           }
         }
       }
+      onMeasured?.(started, performance.now());
     });
     for (const child of dom.children) sizes.observe(child, { box: "border-box" });
     children.observe(dom, { childList: true });

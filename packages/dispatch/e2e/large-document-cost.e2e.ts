@@ -2,9 +2,10 @@
  *  A real document room must join two signed-in editors and deliver Bob's edits to Alice.
  *  The Go server also writes each quote anchor into the shared document as a comment mark. */
 import { createHash } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { gzipSync } from "node:zlib";
 import {
   type Browser,
   type CDPSession,
@@ -14,6 +15,15 @@ import {
   test,
   type ViewportSize,
 } from "@playwright/test";
+import {
+  PLACEMENT_PARTS,
+  type PlacementInterval,
+  type PlacementPart,
+  type PlacementReading,
+  type PlacementSummary,
+  type PlacementToken,
+  summarizePlacementWork,
+} from "../web/src/features/doc/placement-time";
 import {
   createComment,
   createIssue,
@@ -72,6 +82,20 @@ const FILE_RUN_TIMEOUT_MS = 600_000;
  *  README.md, "Large-document cost"). Its text names private repositories and the row's output
  *  reaches logs, so with it no line, message or diff of the row carries document text. */
 const MARKDOWN_FILE = process.env.LARGE_DOCUMENT_MARKDOWN || undefined;
+/** Where each app phase's Chromium performance trace goes (`LARGE_DOCUMENT_PLACEMENT_TRACE`). A
+ *  traced run also times the tracing, so its figures are slower than an untraced run's. */
+const PLACEMENT_TRACE = process.env.LARGE_DOCUMENT_PLACEMENT_TRACE || undefined;
+const PLACEMENT_TRACE_CATEGORIES = [
+  "devtools.timeline",
+  "disabled-by-default-devtools.timeline",
+  "disabled-by-default-devtools.timeline.frame",
+  "disabled-by-default-v8.cpu_profiler",
+  "blink.user_timing",
+  "v8.execute",
+];
+/** The user-timing mark a traced phase sets as it starts, which places its intervals, read on
+ *  `performance.now()`'s clock, on the trace's clock. */
+const PLACEMENT_TRACE_MARK = "large-document-placement-phase";
 const SERVER_DONE_TIMEOUT_MS = 240_000;
 const EDITOR = 'article[aria-label="Document"] [data-write-path="live"] [role="textbox"]';
 const FLOOR_ROOT = "#floor";
@@ -97,6 +121,9 @@ type Press = {
 
 type PhaseResult = {
   start: number;
+  end: number;
+  placementIntervals: PlacementInterval[];
+  unfinishedPlacements: PlacementToken[];
   presses: Press[];
   longTasks: number[];
   arrivals: [string, number][];
@@ -342,6 +369,7 @@ async function openEditableSpec(
 function installMeasurement(page: Page, selector: string) {
   return page.addInitScript(
     ({ selector, remoteKeys }) => {
+      window.__dispatchPlacementTimingEnabled = true;
       let phase: MeasuredPhase | undefined;
       let editor: Element;
       let start = 0;
@@ -451,6 +479,12 @@ function installMeasurement(page: Page, selector: string) {
           eventDurations = new Map();
           tasks = [];
           start = performance.now();
+          const placements = window.__dispatchPlacementTiming;
+          if (placements !== undefined) {
+            placements.intervals = [];
+            placements.unfinished.clear();
+            placements.enabled = true;
+          }
           eventObserver = new PerformanceObserver((list) => readEvents(list.getEntries()));
           eventObserver.observe({
             type: "event",
@@ -506,12 +540,30 @@ function installMeasurement(page: Page, selector: string) {
           taskObserver.disconnect();
           remoteObserver?.disconnect();
           phase = undefined;
+          const placements = window.__dispatchPlacementTiming;
+          if (placements !== undefined) {
+            // The last press's window ends once a frame and an idle period pass with no new
+            // placement work.
+            let count = -1;
+            while (count !== placements.intervals.length) {
+              count = placements.intervals.length;
+              await afterPaint();
+              const { promise, resolve } = Promise.withResolvers<void>();
+              requestIdleCallback(() => resolve());
+              await promise;
+            }
+            placements.enabled = false;
+          }
+          const end = performance.now();
           for (const press of presses) {
             press.eventDuration = eventDurations.get(press.down) ?? 0;
             press.duration = Math.max(press.duration, press.eventDuration);
           }
           return {
             start,
+            end,
+            placementIntervals: placements?.intervals ?? [],
+            unfinishedPlacements: [...(placements?.unfinished ?? [])],
             presses,
             longTasks: tasks.filter((task) => task.startTime >= start).map((task) => task.duration),
             arrivals: [...arrivals],
@@ -898,16 +950,30 @@ async function timePhase(
     await cpu.send("Profiler.start");
     page.on("request", countRequest);
   }
+  const traced =
+    PLACEMENT_TRACE !== undefined && phase !== "bare element" && phase !== "static page";
+  const browser = page.context().browser();
+  if (traced) {
+    if (!browser) throw new Error("a placement trace needs the page's browser");
+    await browser.startTracing(page, { categories: PLACEMENT_TRACE_CATEGORIES });
+  }
+  let traceMark: number | undefined;
+  let trace: Buffer | undefined;
   let keys: string[];
   let result: PhaseResult;
   try {
-    await page.evaluate((phase) => {
-      window.__largeDocumentReact?.start();
-      window.__largeDocumentCost.start(phase);
-    }, phase);
+    traceMark = await page.evaluate(
+      ({ phase, mark }) => {
+        window.__largeDocumentReact?.start();
+        window.__largeDocumentCost.start(phase);
+        return mark === undefined ? undefined : performance.mark(mark).startTime;
+      },
+      { phase, mark: traced ? PLACEMENT_TRACE_MARK : undefined }
+    );
     keys = await run();
     result = await page.evaluate(() => window.__largeDocumentCost.finish());
   } finally {
+    if (traced) trace = await browser?.stopTracing();
     if (profileDir) {
       page.off("request", countRequest);
       const counts = Object.fromEntries([...requests].sort(([a], [b]) => a.localeCompare(b)));
@@ -928,6 +994,83 @@ async function timePhase(
     }
   }
   const { start, presses, longTasks, arrivals, finalText } = result;
+  let tracePath: string | undefined;
+  const placement =
+    phase === "bare element" || phase === "static page"
+      ? undefined
+      : summarizePlacementWork(
+          result.placementIntervals,
+          presses.map(({ down }) => down),
+          result.start,
+          result.end,
+          result.unfinishedPlacements
+        );
+  if (placement !== undefined) {
+    const coverage =
+      placement.unfinished.length === 0
+        ? ""
+        : `incomplete/unknown (${placement.unfinished.length} unfinished); completed work only; `;
+    console.log(
+      `large document ${reading} placement (elapsed upper bound): ${coverage}largest per press ${Math.max(0, ...placement.presses.map(({ total }) => total)).toFixed(1)} ms; total ${placement.total.toFixed(1)} ms; outside windows ${placement.outside.total.toFixed(1)} ms`
+    );
+    for (const part of PLACEMENT_PARTS) {
+      console.log(
+        `large document ${reading} placement ${partLabel(part)}: ${coverage}largest per press ${Math.max(0, ...placement.presses.map(({ parts }) => parts[part])).toFixed(1)} ms; count ${placement.counts[part]}; total ${placement.parts[part].toFixed(1)} ms; outside windows ${placement.outside.parts[part].toFixed(1)} ms`
+      );
+    }
+    const evidence = JSON.stringify({
+      attribution: "interval start in [keydown, next keydown); last window ends at idle",
+      partTimes:
+        "exclusive; overlaps belong to the innermost open interval: the last started or, at an equal start, the one that ends first; cards is an elapsed upper bound from render start to the list's last layout effect",
+      start: result.start,
+      end: result.end,
+      intervals: result.placementIntervals,
+      unfinished: result.unfinishedPlacements,
+      presses,
+      placement,
+    });
+    await test.info().attach(`${label} ${phase} placement`, {
+      body: evidence,
+      contentType: "application/json",
+    });
+    if (profileDir) {
+      await writeFile(join(profileDir, `${profileName}.placement.json`), evidence);
+    }
+    if (trace !== undefined && PLACEMENT_TRACE !== undefined) {
+      await mkdir(PLACEMENT_TRACE, { recursive: true });
+      const base = join(PLACEMENT_TRACE, reading.replaceAll(/[^A-Za-z0-9.]+/g, "-"));
+      tracePath = `${base}.trace.json.gz`;
+      await writeFile(tracePath, gzipSync(trace));
+      const worst = (figure: (press: PlacementReading) => number) => {
+        const index = placement.presses.reduce(
+          (best, press, at) => (figure(press) > figure(placement.presses[best]) ? at : best),
+          0
+        );
+        return {
+          index,
+          key: presses[index]?.key,
+          from: presses[index]?.down,
+          until: presses[index + 1]?.down ?? result.end,
+          ms: placement.presses[index] === undefined ? 0 : figure(placement.presses[index]),
+        };
+      };
+      await writeFile(
+        `${base}.presses.json`,
+        JSON.stringify({
+          mark: { name: PLACEMENT_TRACE_MARK, startTime: traceMark },
+          trace: tracePath,
+          complete: placement.unfinished.length === 0,
+          unfinished: placement.unfinished,
+          worstCompleted: {
+            total: worst(({ total }) => total),
+            ...Object.fromEntries(
+              PLACEMENT_PARTS.map((part) => [part, worst(({ parts }) => parts[part])])
+            ),
+          },
+        })
+      );
+    }
+  }
   if (profileDir && phase !== "bare element" && phase !== "static page") {
     // The measured phase has ended above, so the commit recorder holds every commit it records.
     const react = await page.evaluate(() => window.__largeDocumentReact?.finish());
@@ -1012,7 +1155,7 @@ async function timePhase(
       previous = scroll;
     }
   }
-  return { slowestMs, secondSlowestMs };
+  return { slowestMs, secondSlowestMs, placement, trace: tracePath };
 }
 
 async function waitForIndexing(artifactId: string) {
@@ -1191,6 +1334,34 @@ function printRuns({ label, phase, slowest, secondSlowest }: PhaseRuns) {
   }
 }
 
+/** The per-press placement time each fourth smallest is printed against: one frame. */
+const PLACEMENT_BUDGET_MS = 16;
+
+function partLabel(part: PlacementPart): string {
+  return part === "cards" ? "cards (elapsed upper bound, exclusive)" : `${part} (exclusive)`;
+}
+
+/** Print a phase's runs' largest per-press placement times with their fourth smallest against
+ *  16 ms, then each part's, with each run's count of that part. The row does not fail on them.
+ *  Answers the runs whose figure is a fourth smallest. */
+function printPlacementRuns(label: string, phase: MeasuredPhase, runs: PlacementSummary[]) {
+  const readings = new Set<number>();
+  const incomplete = runs.some(({ unfinished }) => unfinished.length > 0);
+  for (const part of ["total", ...PLACEMENT_PARTS] as const) {
+    const figures = runs.map(({ presses }) =>
+      Math.max(0, ...presses.map((press) => (part === "total" ? press.total : press.parts[part])))
+    );
+    const fourth = incomplete ? undefined : boundReading(figures);
+    if (fourth !== undefined) readings.add(figures.indexOf(fourth));
+    const counts =
+      part === "total" ? "" : `; counts ${runs.map(({ counts }) => counts[part]).join(", ")}`;
+    console.log(
+      `large document ${label} ${phase} placement ${part === "total" ? "total" : partLabel(part)}: runs' largest per-press times ${figures.map((ms, index) => (runs[index].unfinished.length === 0 ? ms.toFixed(1) : "incomplete/unknown")).join(", ")} ms${counts}; ${incomplete ? "fourth smallest incomplete/unknown" : fourth === undefined ? `no fourth smallest: ${figures.length} of ${BOUND_RUNS} runs` : `fourth smallest ${fourth.toFixed(1)} ms, ${fourth <= PLACEMENT_BUDGET_MS ? "within" : "above"} ${PLACEMENT_BUDGET_MS} ms`}`
+    );
+  }
+  return readings;
+}
+
 /** Print a setting's start-to-edit figures with their fourth smallest, in `printRuns`'s form. The
  *  figure judges nothing, so no bound stands beside it. */
 function printStartToEdit(label: string, figures: readonly number[]) {
@@ -1352,6 +1523,8 @@ test("a large marked document measures its presses and prints the fourth smalles
       phase,
       slowest: [] as number[],
       secondSlowest: [] as number[],
+      placement: [] as PlacementSummary[],
+      traces: [] as (string | undefined)[],
     }));
     // A markdown file's runs measure no floors: a floor draws the seed's blocks.
     const floors = seed
@@ -1414,12 +1587,30 @@ test("a large marked document measures its presses and prints the fourth smalles
       for (const reading of app) {
         reading.slowest.push(measured[reading.phase].slowestMs);
         reading.secondSlowest.push(measured[reading.phase].secondSlowestMs);
+        const placement = measured[reading.phase].placement;
+        if (placement !== undefined) reading.placement.push(placement);
+        reading.traces.push(measured[reading.phase].trace);
       }
       console.log(
         `large document ${runLabel}: ${((performance.now() - started) / 1000).toFixed(2)} s`
       );
     }
     for (const reading of [...app, ...floors]) printRuns(reading);
+    for (const reading of app) {
+      const kept = printPlacementRuns(label, reading.phase, reading.placement);
+      // A traced setting keeps the trace of each run whose figure is a fourth smallest, and with
+      // fewer than five runs every trace.
+      for (const [run, trace] of reading.traces.entries()) {
+        if (trace === undefined) continue;
+        if (kept.size === 0 || kept.has(run)) {
+          console.log(
+            `large document ${label} ${reading.phase} placement trace of run ${run + 1}: ${trace}`
+          );
+        } else {
+          await rm(trace);
+        }
+      }
+    }
     printStartToEdit(label, startToEdit);
     // A width measured with fewer than five runs (`cost-runs` below 5) has no bound to read,
     // so the row reads red: only a five-run run can pass.

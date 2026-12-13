@@ -38,6 +38,7 @@ import type { EditorHandle, EditorOptions } from "./editor";
 import { composerKindFor, selectionBarKindFor } from "./marks";
 import { BlockReferenceRail, type BlockReferenceRailItem } from "./panels/BlockReferenceRail";
 import { createPendingWaiter } from "./pending-waiter";
+import { beginPlacementWork, endPlacementWork, recordPlacementObserver } from "./placement-time";
 import { RequirementMarks } from "./requirement-marks";
 import type { AskBlockHost, ServedAsk } from "./typed-block-drawing";
 import { type AdmissionBlock, type LiveEditorOptions, useLiveDocument } from "./useLiveDocument";
@@ -401,7 +402,10 @@ export function LiveDocumentBody({
         }
         const report = window.__dispatchPlacementReport;
         const started = report === undefined ? 0 : performance.now();
+        const placementRead = beginPlacementWork("read");
         const placements = handle.readPlacements();
+        endPlacementWork(placementRead);
+        const publication = beginPlacementWork("publication");
         const { marks, blocks, layout } = placements;
         // The margin uses order and geometry. Offsets that only advance with the text do not
         // change what it draws, so keep the previous pair of maps (whose order is still valid),
@@ -414,6 +418,7 @@ export function LiveDocumentBody({
           marginRef.current.setMarkPlacements(marks);
           marginRef.current.setBlockPlacements(blocks);
         }
+        endPlacementWork(publication);
         report?.({
           blocks,
           fullRead: () => handle.readPlacementsAfresh(),
@@ -423,9 +428,16 @@ export function LiveDocumentBody({
         });
       });
     };
-    const resizeObserver = new ResizeObserver(publishPlacements);
+    const resizeObserver = new ResizeObserver(() => {
+      const observer = beginPlacementWork("observer");
+      publishPlacements();
+      endPlacementWork(observer);
+    });
     resizeObserver.observe(handle.view.dom);
-    const stopWatchingBlocks = handle.watchPlacements(publishPlacements);
+    const stopWatchingBlocks = handle.watchPlacements(
+      publishPlacements,
+      window.__dispatchPlacementTimingEnabled ? recordPlacementObserver : undefined
+    );
     // A face that arrives can move a mark to another line inside a block whose box keeps its
     // size, which no block's resize reports. The unit suite's DOM has no font set.
     const fonts = "fonts" in document ? document.fonts : undefined;

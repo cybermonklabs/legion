@@ -1,6 +1,7 @@
 import { type RefObject, useCallback, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
+import { beginPlacementWork, endPlacementWork } from "../doc/placement-time";
 import { usePlacementReports } from "./margin-context";
 import type { MarkPlacement, PlacementMap } from "./useMarginItems";
 
@@ -163,6 +164,7 @@ export function useCardStack<Card>(
   useLayoutEffect(() => listenToReports(() => place.current()), [listenToReports]);
   useLayoutEffect(() => {
     const sizes = new ResizeObserver(() => {
+      const cardSizes = beginPlacementWork("sizes");
       let changed = false;
       for (const [key, box] of boxes.current) {
         const drawn = box.getBoundingClientRect().height;
@@ -172,6 +174,7 @@ export function useCardStack<Card>(
         }
       }
       if (changed) flushSync(stack);
+      endPlacementWork(cardSizes);
     });
     observer.current = sizes;
     for (const box of boxes.current.values()) sizes.observe(box);

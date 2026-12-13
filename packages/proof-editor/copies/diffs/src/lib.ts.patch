@@ -389,7 +389,7 @@
    /** Margin mode: report clicks and hover on mark spans and register neither
     *  the mark popover nor the arrow-comment plugin; the host renders threads
     *  itself. */
-@@ -157,18 +354,105 @@ export interface CreateProofEditorOptions {
+@@ -157,18 +354,109 @@ export interface CreateProofEditorOptions {
    blockSchema?: BlockSchema;
    /** Renders a host-owned typed block node when the schema declares `render: "host"`. */
    renderBlock?: HostBlockRenderer;
@@ -489,8 +489,12 @@
 +  readPlacementsAfresh(): EditorPlacements;
 +  /** Calls `onMoved` each time the box of a top-level block resizes, a block drawn later
 +   *  included, and tells the placement reader which blocks moved, so the host reads the
-+   *  placements again. Answers the function that stops this watch. */
-+  watchPlacements(onMoved: () => void): () => void;
++   *  placements again. Answers the function that stops this watch. `onMeasured`, when supplied,
++   *  receives the synchronous callback's start and end in performance.now() milliseconds. */
++  watchPlacements(
++    onMoved: () => void,
++    onMeasured?: (start: number, end: number) => void
++  ): () => void;
 +  /** Has the next `readPlacements` read every block, and calls the `onMoved` of each
 +   *  `watchPlacements`: for a move that no block's resize shows, such as a font face that
 +   *  arrives moving a mark to another line. */
@@ -500,7 +504,7 @@
    /** Apply mark metadata received from a peer, re-anchoring by quote. Unified
     *  Proof marks (comment/suggestion/flagged/approved) only — see
     *  ./dispatch-marks.ts's module doc for why dispatchAsk marks are outside
-@@ -177,18 +461,102 @@ export interface ProofEditorHandle extends TypedBlockCommands {
+@@ -177,18 +465,102 @@ export interface ProofEditorHandle extends TypedBlockCommands {
      metadata: Record<string, StoredMark>,
      options?: { hydrateAnchors?: boolean }
    ): void;
@@ -612,7 +616,7 @@
  }
  
  function installCollabCursorsWhenReady(
-@@ -204,6 +572,13 @@ function installCollabCursorsWhenReady(
+@@ -204,6 +576,13 @@ function installCollabCursorsWhenReady(
    const maxAttempts = 120;
    const attemptInstall = (attempt: number) => {
      if (!isAlive() || hasCursorPlugin()) return;
@@ -626,7 +630,7 @@
  
      let mappingReady = false;
      try {
-@@ -228,13 +603,11 @@ function installCollabCursorsWhenReady(
+@@ -228,13 +607,11 @@ function installCollabCursorsWhenReady(
      }
  
      try {
@@ -643,7 +647,7 @@
        view.updateState(view.state.reconfigure({ plugins: nextPlugins }));
      } catch (error) {
        console.warn("[@sjawhar/proof-editor] failed to install yCursor plugin", error);
-@@ -244,57 +617,287 @@ function installCollabCursorsWhenReady(
+@@ -244,57 +621,287 @@ function installCollabCursorsWhenReady(
    attemptInstall(0);
  }
  
@@ -950,7 +954,7 @@
      .use(heatmapPlugin)
      .use(agentCursorPlugin)
      .use(suggestionsPlugins);
-@@ -304,49 +907,116 @@ export async function createProofEditor(
+@@ -304,49 +911,116 @@ export async function createProofEditor(
      builder.use(
        dispatchMarkEventsPlugin({ onMarkClick: opts.onMarkClick, onMarkHover: opts.onMarkHover })
      );
@@ -1080,7 +1084,7 @@
  
    // --- Collab binding -------------------------------------------------
    // Adapted from ProofEditorImpl's initFromShare() collab-activation block.
-@@ -354,91 +1024,220 @@ export async function createProofEditor(
+@@ -354,91 +1028,223 @@ export async function createProofEditor(
    // connecting without it: y-prosemirror's cursor plugin can throw (nodeSize
    // on undefined) if it evaluates awareness state before the ySync plugin's
    // mapping is populated.
@@ -1224,8 +1228,11 @@
 +    readPlacementsAfresh(): EditorPlacements {
 +      return createPlacementReader().read(view, root);
 +    },
-+    watchPlacements(onMoved: () => void): () => void {
-+      return placements.watch(view.dom, onMoved);
++    watchPlacements(
++      onMoved: () => void,
++      onMeasured?: (start: number, end: number) => void
++    ): () => void {
++      return placements.watch(view.dom, onMoved, onMeasured);
 +    },
 +    forgetPlacements(): void {
 +      placements.forget();
@@ -1352,7 +1359,7 @@
      },
      blockIdAtSelection(): string | null {
        const $head = view.state.selection.$head;
-@@ -448,16 +1247,147 @@ export async function createProofEditor(
+@@ -448,16 +1254,147 @@ export async function createProofEditor(
        }
        return null;
      },

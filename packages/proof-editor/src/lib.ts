@@ -445,8 +445,12 @@ export interface ProofEditorHandle extends TypedBlockCommands {
   readPlacementsAfresh(): EditorPlacements;
   /** Calls `onMoved` each time the box of a top-level block resizes, a block drawn later
    *  included, and tells the placement reader which blocks moved, so the host reads the
-   *  placements again. Answers the function that stops this watch. */
-  watchPlacements(onMoved: () => void): () => void;
+   *  placements again. Answers the function that stops this watch. `onMeasured`, when supplied,
+   *  receives the synchronous callback's start and end in performance.now() milliseconds. */
+  watchPlacements(
+    onMoved: () => void,
+    onMeasured?: (start: number, end: number) => void
+  ): () => void;
   /** Has the next `readPlacements` read every block, and calls the `onMoved` of each
    *  `watchPlacements`: for a move that no block's resize shows, such as a font face that
    *  arrives moving a mark to another line. */
@@ -1128,8 +1132,11 @@ async function theConstruction(
     readPlacementsAfresh(): EditorPlacements {
       return createPlacementReader().read(view, root);
     },
-    watchPlacements(onMoved: () => void): () => void {
-      return placements.watch(view.dom, onMoved);
+    watchPlacements(
+      onMoved: () => void,
+      onMeasured?: (start: number, end: number) => void
+    ): () => void {
+      return placements.watch(view.dom, onMoved, onMeasured);
     },
     forgetPlacements(): void {
       placements.forget();

@@ -25,6 +25,7 @@ import type {
   RetypeOutcome,
   RetypeRefusal,
 } from "../doc/editor";
+import { beginPlacementWork, endPlacementWork } from "../doc/placement-time";
 import { detailsDialogOpeningFocus } from "../issue-page/reader-acts";
 import { SendStoppedError } from "../writes/keyed-write";
 import type { PlacementMap } from "./useMarginItems";
@@ -831,12 +832,26 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
   // last, so the block publish is the one that has each card stack on screen measure again
   // (`PlacementReports`), whether or not its placements changed.
   const publishBlockPlacements = useCallback((placements: PlacementMap) => {
-    setBlockPlacements((held) => (samePlacements(held, placements) ? held : placements));
+    setBlockPlacements((held) => {
+      const publication = beginPlacementWork("publication");
+      try {
+        return samePlacements(held, placements) ? held : placements;
+      } finally {
+        endPlacementWork(publication);
+      }
+    });
     setPlacementsReported(true);
     for (const listener of reportListeners.current) listener();
   }, []);
   const publishMarkPlacements = useCallback((placements: PlacementMap) => {
-    setMarkPlacements((held) => (samePlacements(held, placements) ? held : placements));
+    setMarkPlacements((held) => {
+      const publication = beginPlacementWork("publication");
+      try {
+        return samePlacements(held, placements) ? held : placements;
+      } finally {
+        endPlacementWork(publication);
+      }
+    });
     setPlacementsReported(true);
   }, []);
   const filterToBlock = useCallback((blockId: string) => {
