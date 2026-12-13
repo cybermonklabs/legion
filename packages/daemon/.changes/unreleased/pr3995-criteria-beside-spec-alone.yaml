@@ -4,8 +4,9 @@ custom:
 body: |-
   Under a `gates.design` that names `spec` and not `criteria`, `root-issues` among them,
   `register_gate` takes `criteria` for the root's Verification document. A tree whose root's
-  architect registers that row is held on it as on the spec: its work, its merger's start and the
-  start of a released child wait until a person approves both documents. One approval of a
+  architect registers that row is held on it as on the spec: its work, the start of a merger that is
+  not yet assigned and the start of a released child wait until a person approves both documents.
+  One approval of a
   `dispatch request-approval --include-verification` request opens both rows, and a new version of
   the Verification document closes the gate. A tree that registers no `criteria` row, every gate
   registered before this release among them, stays held on `spec` alone. `legion state` names the

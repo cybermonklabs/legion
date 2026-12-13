@@ -102,7 +102,10 @@ The packages, by what they do, with paths under `internal/` unless a path says o
   Each gated step names its own document: `spec` the primary document and `criteria` the Verification document (`internal/config/keytable.go`).
   Decisions are nodes of the spec and are covered by its approval.
 
-- A closed design gate holds the start of a merger; closing it over a merger already running sends a notice without moving the phase (`internal/workflow/gate.go`).
+- A closed design gate holds the start of a merger that is not assigned; closing it over a merger already running sends a notice without moving the phase (`internal/workflow/gate.go`).
+  A merger is assigned when its issue stands in `merging` and its claim serves the issue's current run and the merging entry that its phases row names (`workflow.MergerAtWork`).
+  While the gate is closed, the daemon still wakes an assigned merger whose pod was released, for each message it is owed (`deliverHeld` in `internal/daemon/merge_queue_removal.go`, `designGateHoldsStart` in `internal/daemon/outbox.go`).
+  That wake still waits while the merger is owed news of an approved version whose change the daemon has not recorded yet.
   The daemon submits no merge and changes no merge setting: the merger follows the repository's required reviews, checks and rulesets without bypassing or re-implementing them.
   The merger acts only on the pull request its issue records.
   A merger's completion records its phase row without advancing an issue in `merging`; a completion taken in `verifying` rejudges the close (`internal/workflow/engine.go`, `internal/workflow/next_change.go`).

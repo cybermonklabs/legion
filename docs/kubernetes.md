@@ -9564,10 +9564,13 @@ For an issue the daemon records as waiting on another issue (its admission slot 
 The normal delay applies again at the first wake tick after the issue takes a slot, so a backstop already past it then wakes the pod at once.
 
 The merge-queue removal message tells a merger that GitHub took its pull request out of the merge queue at the head the record holds, and that the daemon's read of the pull request found no merge, or that no read of it succeeded.
-While the root's design gate is closed, that message wakes no released merger, and it waits for the gate to open.
-It also waits while the merger is owed news of an approved new version whose change the daemon has not recorded yet.
-It wakes the merger only once the gate is open and that change is recorded (`mergerWaitsForTheDesignGate` in `internal/daemon/outbox.go` reads `mergerNewsUnrecorded` in `internal/daemon/design_news.go`).
-That wait has a bound: after the reconcile's bounded attempts, the daemon records a change that Dispatch cannot read as unavailable, and a review history that it cannot read as unread.
+A merger is assigned when its issue stands in `merging` and its claim serves the issue's current run and the merging entry that the merger's phases row names (`workflow.MergerAtWork`, which `mergerAssigned` in `internal/daemon/outbox.go` reads).
+While the root's design gate is closed, that message still wakes a released merger that is assigned.
+It wakes no released merger that is not assigned while that gate is closed, and it waits for the gate to open.
+It also waits, for either kind of merger, while the merger is owed news of an approved new version whose change the daemon has not recorded yet.
+It wakes an assigned merger once that change is recorded (`mergerWaitsForItsNews` in `internal/daemon/outbox.go` reads `mergerNewsUnrecorded` in `internal/daemon/design_news.go`).
+It wakes a merger that is not assigned only once the gate is open and that change is recorded (`mergerWaitsForTheDesignGate`).
+The wait for that change has a bound: after the reconcile's bounded attempts, the daemon records a change that Dispatch cannot read as unavailable, and a review history that it cannot read as unread.
 The message can also wait for a merger that has no claim yet, because the merger's start is still owed.
 The message wakes no merger that the operator or the controller suspended, since a wake starts only an agent whose claim is still `released` (`wakeForDelivery`, `internal/daemon/wake.go`).
 It waits for that merger too, and it reaches the merger when a resume lifts that suspension.
@@ -9580,7 +9583,9 @@ The boot's resume by rule passes over a released claim (`booted`), and a wake or
 Two other boot steps can start a released claim.
 Admission's pass at a boot does what each of its passes does: when a released claim stands behind the entry that its phases row names, the pass sends that entry's task to the claim (`owedEntryRoles`, `internal/admit/admit.go`).
 The first boot of this release also queues, once, a start for each merger that the cutover from `awaiting_merge`, the phase of the builds before `legion-v20.5.0`, left stopped (`cutoverMergerRepair`, `internal/workflow/cutover_merger_repair.go`).
-That merger starts when its tree's design gate allows it, as at any start of the `merging` phase, which holds no admission slot.
+That merger's start follows the rule of every start of the `merging` phase, which holds no admission slot.
+An assigned merger (defined above) starts while its tree's design gate is closed, and a merger that is not assigned starts when that gate allows it.
+Both wait while the merger is owed news of an approved new version whose change the daemon has not recorded yet.
 A wake that arrives while the release runs cancels it, up to the moment the first role process of the pod is stopped, and the roles go on in the same pod.
 After that moment, the release's record of a role's claim as `released` is its point of no return for that role: a wake of that role no longer cancels the release.
 The release's teardown runs to its end, and the wake's start waits for it, because no start of a role of the issue runs while the issue's teardown row is in the outbox.

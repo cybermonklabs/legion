@@ -1,0 +1,15 @@
+kind: Fixed
+body: >-
+  While a new version of an approved spec waits for a person's approval, so that the tree's design
+  gate is closed, the daemon wakes an assigned merger whose pod the idle release took, for each
+  message it is owed: a merge-queue removal, a merge-forward message, a CI settlement and every
+  other wake of that merger. A merger is assigned when its issue stands in `merging` and its claim
+  serves the issue's current run and merging entry. Before, the closed gate held each such wake
+  until a person approved the new version. The wake still waits while the merger is owed news of
+  an approved version whose change the daemon has not recorded yet. The startup repair of a merger
+  that the `awaiting_merge` cutover left stopped, and the boot's resume of a merger that the daemon
+  suspended, follow the same rule. The first phase of an issue that has not started, and a merger
+  that is not assigned, still wait for the design gate to open.
+time: 2026-12-14T00:20:59Z
+custom:
+    Issue: pr4661
