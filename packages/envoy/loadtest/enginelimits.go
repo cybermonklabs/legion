@@ -302,16 +302,19 @@ func (r *elRun) drive(ctx context.Context, sizes []int, samples int, writes bool
 	return nil
 }
 
-// elGenerate is a document of headings and long prose paragraphs as close under size bytes as a
-// few tries come, written by pmdoc's writer (writeDocument). Prose, since a server refuses a
-// document of more than pmdoc.MaxDocumentElements elements: a mebibyte of the seed's tables makes
-// far more and is refused 413 CAP_EXCEEDED, where a mebibyte of prose reaches the byte limit.
+// elGenerate is a document of headings and long prose paragraphs of exactly size bytes, written by
+// pmdoc's writer (writeDocument). Prose, since a server refuses a document of more than
+// pmdoc.MaxDocumentElements elements: a mebibyte of the seed's tables makes far more and is refused
+// 413 CAP_EXCEEDED, where a mebibyte of prose reaches the byte limit. A few tries bring the
+// document under size; its last paragraph then takes the bytes left, as letters the writer writes
+// as they are.
 func elGenerate(size int) (string, error) {
 	target := size
+	var blocks []*pmdoc.Node
 	var text string
 	for range 6 {
 		r := rand.New(rand.NewPCG(uint64(size), 11))
-		blocks := []*pmdoc.Node{headingNode(1, fmt.Sprintf("Spec for ELM-%d", size)), paragraphNode(revisionToken(0))}
+		blocks = []*pmdoc.Node{headingNode(1, fmt.Sprintf("Spec for ELM-%d", size)), paragraphNode(revisionToken(0))}
 		for section, estimate := 1, 0; estimate < target; section++ {
 			blocks = append(blocks, headingNode(2, fmt.Sprintf("Section %d", section)))
 			for range 6 {
@@ -325,12 +328,21 @@ func elGenerate(size int) (string, error) {
 			return "", err
 		}
 		if len(text) <= size && len(text) >= size-max(size/50, 4096) {
-			return text, nil
+			break
 		}
 		target = max(1, int(float64(target)*float64(size)*0.99/float64(len(text))))
 	}
 	if len(text) > size {
 		return "", fmt.Errorf("the generator wrote %d bytes for a document of at most %d", len(text), size)
+	}
+	last := blocks[len(blocks)-1].Children[0]
+	last.Text = strings.TrimSuffix(last.Text, ".") + strings.Repeat("s", size-len(text)) + "."
+	text, err := writeDocument(blocks...)
+	if err != nil {
+		return "", err
+	}
+	if len(text) != size {
+		return "", fmt.Errorf("the generator wrote %d bytes for a document of %d", len(text), size)
 	}
 	return text, nil
 }
