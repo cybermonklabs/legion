@@ -3,32 +3,13 @@
 
 import { getAsk, requestApproval, withOpenedAsk } from "./api";
 import { asTester, type Seeded, type Surface, seedProject, seedSurface } from "./ask-card";
-import { drawer, peekTrigger } from "./inbox-drawer";
+import { drawer, openDrawerRow, peekTrigger } from "./inbox-drawer";
 import { inboxPane } from "./inbox-pane";
 import { COMPACT_VIEWPORT_WIDTH } from "./inbox-threads";
+import { watchWrites } from "./keyed-writes";
 import { settledState } from "./settled";
 import { expect, type Locator, type Page, type Route, test } from "./test";
 import { asUser } from "./users";
-
-/**
- * On an ask that offers options - a question with options, and an approval request - the main
- * half of the card's split button reads Ask back while no option is picked, and one press sends
- * what the answer box holds as a question back: a reply on the ask, which stays open and waits on
- * the agent. Picking an option makes it Answer and puts Ask back in the menu; an empty box
- * refuses. On an ask with no options the main half reads Answer. The card is the same on every
- * surface that draws it, so the question's row runs on four of them - the Inbox's reading column,
- * the Inbox's drawer, the issue page's Conversation and a document's margin - at 1280 px and
- * 390 px, and the approval request's on the three of those that draw its card.
- *
- * The Inbox's reading column draws no card for an approval request: it draws the request's own
- * review (`ReadingPane`'s `ApprovalBody`), Approve and Request changes over the document, with
- * the box a reply is written in under the request's question (`ApprovalExchange`). There one
- * press of that box's Reply asks back, and a row reads it so.
- *
- * The card's rows read the card's own split button, so they fail on a card whose main half reads
- * Answer with no option picked, or whose menu holds Ask back on an ask that offers options. The
- * reading column's Reply row reads the approval review, which neither of those changes.
- */
 
 /** The surfaces of the check, as `ask-card.ts` names them. */
 const CHECKED: readonly Surface[] = ["reading pane", "inbox row", "conversation", "margin"];
@@ -72,7 +53,8 @@ async function openCard(
     case "inbox row": {
       await page.goto("/agents");
       await peekTrigger(page).click();
-      const card = drawer(page).locator(selector);
+      await openDrawerRow(page, askId);
+      const card = drawer(page).locator(`[data-inbox-row="${askId}"] ${selector}`);
       await expect(card).toBeVisible();
       return card;
     }
@@ -203,7 +185,7 @@ for (const width of WIDTHS) {
   }
 
   for (const surface of APPROVAL_CHECKED) {
-    test(`on the ${surface} at ${width} px an approval request asks back in one press until Approve is picked`, async ({
+    test(`on the ${surface} at ${width} px an approval request's menu asks back in one press without answering`, async ({
       browser,
     }) => {
       await seedProject();
@@ -212,8 +194,32 @@ for (const width of WIDTHS) {
       const alice = await asUser(browser, "alice");
       try {
         const page = await alice.newPage();
+        const comments = watchWrites(page, "POST", `/api/v1/issues/${seeded.issueKey}/comments`);
+        const answers = watchWrites(page, "POST", `/api/v1/asks/${request.ask.id}/answer`);
         const card = await openCard(page, surface, seeded, request.ask.id, width);
-        await askBackInOnePress(page, card, request.ask.id, "Which section changed?", /^Approve/);
+        const note = card.locator("[data-ask-answer]");
+        await expect(note).toHaveCount(1);
+        await expect(card.getByRole("button", { exact: true, name: "Approve" })).toHaveCount(1);
+        await expect(
+          card.getByRole("button", { exact: true, name: "Request changes" })
+        ).toHaveCount(1);
+        const item = page.locator('[data-ask-menu] [data-ask-menu-item="ask-back"]');
+        await card.locator("[data-ask-menu-button]").click();
+        await expect(item).toBeVisible();
+        await expect(item).toHaveAttribute("aria-disabled", "true");
+        await page.keyboard.press("Escape");
+        await expect(page.locator("[data-ask-menu]")).toHaveCount(0);
+
+        await note.fill("Which section changed?");
+        await card.locator("[data-ask-menu-button]").click();
+        await expect(item).toBeEnabled();
+        await item.click();
+        await expect
+          .poll(() => comments.map((write) => write.input))
+          .toEqual([{ ask_id: request.ask.id, body: "Which section changed?" }]);
+        await expectAskedBack(request.ask.id, "Which section changed?");
+        await expect(note).toHaveValue("");
+        expect(answers).toHaveLength(0);
       } finally {
         await alice.close();
       }
@@ -229,15 +235,26 @@ for (const width of WIDTHS) {
     const alice = await asUser(browser, "alice");
     try {
       const page = await alice.newPage();
+      const comments = watchWrites(page, "POST", `/api/v1/issues/${seeded.issueKey}/comments`);
+      const answers = watchWrites(page, "POST", `/api/v1/asks/${request.ask.id}/answer`);
       await page.setViewportSize({ height: 900, width });
       await page.goto(`/?item=${request.ask.id}`);
-      const replies = inboxPane(page).getByRole("region", { name: "Replies" });
-      const send = replies.getByRole("button", { exact: true, name: "Reply" });
+      const card = inboxPane(page).locator(`[data-ask-card="${request.ask.id}"]`);
+      await expect(card).toHaveCount(1);
+      await expect(card).toBeVisible();
+      const note = card.locator("[data-ask-answer]");
+      await expect(note).toHaveCount(1);
+      const send = card.getByRole("button", { exact: true, name: "Reply" });
+      await expect(send).toHaveCount(1);
       await expect(send).toBeDisabled();
-      await replies.getByRole("textbox", { name: "Reply" }).fill("Which section changed?");
+      await note.fill("Which section changed?");
       await expect(send).toBeEnabled();
       await send.click();
+      await expect
+        .poll(() => comments.map((write) => write.input))
+        .toEqual([{ ask_id: request.ask.id, body: "Which section changed?" }]);
       await expectAskedBack(request.ask.id, "Which section changed?");
+      expect(answers).toHaveLength(0);
     } finally {
       await alice.close();
     }
