@@ -157,16 +157,16 @@ func (s *server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// GitHub answers only the canonical name, the first spelling; a stored row may hold any.
-	spellings := s.deps.Renames.Spellings(owner + "/" + name)
-	repository := spellings[0]
+	// Both columns the project read compares hold names in lower case, as does every key of the
+	// shared cache and authority rows, and GitHub answers a name in any case.
+	repository := strings.ToLower(owner + "/" + name)
 	viewer, err := access.Resolve(r.Context(), pool, caller)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	var named bool
-	if err := pool.QueryRow(r.Context(), projectsNameRepositoryQuery, viewer.Sees, spellings).Scan(&named); err != nil {
+	if err := pool.QueryRow(r.Context(), projectsNameRepositoryQuery, viewer.Sees, repository).Scan(&named); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -245,16 +245,15 @@ func (s *server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{Snippet: &gitHubSnippetLines{Commit: file.commit, Path: file.path, Lines: lines}})
 }
 
-// projectsNameRepositoryQuery is whether a project of $1, the projects the reader sees, has one of
-// $2, every spelling of the repository (refs.Renames.Spellings), among its repositories: as its
-// default repository, or as the repository one of its issues names as its own. An issue that
-// names none resolves to an issue above it in its own project, or to the project's default
-// (refs.IssueRepository), so these two are every repository an issue of the project resolves to.
-// Both columns hold names in lower case (parseIssueRepo, projects_default_repo's check), as the
-// spellings are, and the second read takes the issues_repo index.
+// projectsNameRepositoryQuery is whether a project of $1, the projects the reader sees, has $2,
+// the repository, among its repositories: as its default repository, or as the repository one of
+// its issues names as its own. An issue that names none resolves to an issue above it in its own
+// project, or to the project's default (refs.IssueRepository), so these two are every repository
+// an issue of the project resolves to. Both columns hold names in lower case (parseIssueRepo,
+// projects_default_repo's check), as $2 is, and the second read takes the issues_repo index.
 const projectsNameRepositoryQuery = `
-	select exists (select from projects p where p.key = any($1::text[]) and p.default_repo = any($2::text[]))
-		or exists (select from issues i where i.repo = any($2::text[]) and i.project_key = any($1::text[]))`
+	select exists (select from projects p where p.key = any($1::text[]) and p.default_repo = $2::text)
+		or exists (select from issues i where i.repo = $2::text and i.project_key = any($1::text[]))`
 
 // gitHubSnippetLinesOf is lines first to last of content, counted from 1 as GitHub counts a
 // file's lines: a line ends at a line feed, a carriage return before it is no part of the line,

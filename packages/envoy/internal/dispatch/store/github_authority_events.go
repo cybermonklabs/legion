@@ -22,9 +22,9 @@ type GitHubAuthorityChange struct {
 	// RepositoryIDs are GitHub's numeric ids of the repositories that the event names. A
 	// repository's generation row holds its id once a visibility decision for it was published.
 	RepositoryIDs []int64
-	// Repositories are the names that a repository event's repository has now, in each spelling
-	// that Dispatch keeps a row under (refs.Renames.Spellings). A cold read that started before the
-	// event holds a generation row with no id yet, and the name is what ends that read's answer.
+	// Repositories are the names that a repository event's repository has now, in lower case as
+	// Dispatch keeps its rows. A cold read that started before the event holds a generation row with
+	// no id yet, and the name is what ends that read's answer.
 	Repositories []string
 	// EveryRepository ends every repository's evidence. An installation event is sent with it when
 	// its list of repositories did not fit its envelope.

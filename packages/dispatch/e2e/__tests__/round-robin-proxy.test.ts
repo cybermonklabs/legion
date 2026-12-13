@@ -9,7 +9,7 @@ import { hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import type { Server, Subprocess } from "bun";
 
-import type { DispatchProcess } from "../harness-processes";
+import { type DispatchProcess, responseAttributionHeader } from "../harness-processes";
 import type { CapturedAnswers, ProxiedRequest, ProxiedSocket } from "../round-robin-proxy";
 import { eventually, rowLimit, runBounded } from "./bounded-subprocess";
 
@@ -269,14 +269,37 @@ describe("round-robin proxy", () => {
     }
     expect(answers).toEqual(["a", "b", "a", "b"]);
     expect(await proxyRequests()).toEqual([
-      { method: "GET", path: "/who?n=1", upstream: "a" },
-      { method: "GET", path: "/who?n=1", upstream: "b" },
-      { method: "GET", path: "/who?n=1", upstream: "a" },
-      { method: "GET", path: "/who?n=1", upstream: "b" },
+      { id: expect.any(String), method: "GET", path: "/who?n=1", upstream: "a" },
+      { id: expect.any(String), method: "GET", path: "/who?n=1", upstream: "b" },
+      { id: expect.any(String), method: "GET", path: "/who?n=1", upstream: "a" },
+      { id: expect.any(String), method: "GET", path: "/who?n=1", upstream: "b" },
     ]);
     for (const seen of [...a.seen, ...b.seen]) {
       expect([seen.host, seen.origin]).toEqual([`127.0.0.1:${proxyPort}`, origin]);
     }
+  });
+
+  test("attributes each response to its answering upstream and one fresh request log entry", async () => {
+    const ids: string[] = [];
+    for (const upstream of ["a", "b", "a"] as const) {
+      const response = await get("/who", { "X-Dispatch-E2E-Process": upstream });
+      expect(await response.text()).toBe(upstream);
+      const attribution = JSON.parse(response.headers.get(responseAttributionHeader) ?? "null");
+      expect(attribution).toEqual({
+        id: expect.any(String),
+        origin: (upstream === "a" ? a : b).server.url.origin,
+        process: upstream,
+      });
+      expect((await proxyRequests()).at(-1)).toEqual({
+        id: attribution.id,
+        method: "GET",
+        path: "/who",
+        upstream,
+      });
+      ids.push(attribution.id);
+    }
+    expect(new Set(ids).size).toBe(ids.length);
+    expect((await get("/_proxy/requests")).headers.get(responseAttributionHeader)).toBeNull();
   });
 
   test("an answer the upstream gzipped reaches the caller whole", async () => {
@@ -400,7 +423,9 @@ describe("round-robin proxy", () => {
     expect((await get("/api/v1/_proxy/requests")).status).toBe(404);
     expect((await Bun.fetch(`${origin}/_proxy/requests`, { method: "DELETE" })).status).toBe(405);
     expect((await get("/_proxy/reset")).status).toBe(405);
-    expect(await proxyRequests()).toEqual([{ method: "GET", path: "/who", upstream: "a" }]);
+    expect(await proxyRequests()).toEqual([
+      { id: expect.any(String), method: "GET", path: "/who", upstream: "a" },
+    ]);
     expect([...a.seen, ...b.seen].map((seen) => seen.path)).toEqual(["/who"]);
 
     // The reset empties both logs and starts both alternations over at A: an unpinned socket took
@@ -497,7 +522,7 @@ describe("round-robin proxy", () => {
       await eventually("b to open the event stream", () => b.stream !== undefined);
       expect(await proxyAnswers()).toEqual({
         answers: [],
-        waiting: [{ method: "GET", path: "/events", upstream: "b" }],
+        waiting: [{ id: expect.any(String), method: "GET", path: "/events", upstream: "b" }],
       });
       leaving.abort();
       expect(await left).toBe("left");
@@ -522,10 +547,12 @@ describe("round-robin proxy", () => {
         "/who",
         "moved to /who",
       ]);
-      expect((await get("/empty", pinned)).status).toBe(204);
+      const empty = await get("/empty", pinned);
+      expect(empty.status).toBe(204);
 
       const read = (upstream: DispatchProcess, path: string, status: number, text: string) => ({
         bytes: Buffer.byteLength(text),
+        id: expect.any(String),
         method: "GET",
         path,
         status,
@@ -533,7 +560,8 @@ describe("round-robin proxy", () => {
         upstream,
       });
       const comments = JSON.stringify({ comments: compressedComments, from: "a" });
-      expect(await proxyAnswers()).toEqual({
+      const captured = await proxyAnswers();
+      expect(captured).toEqual({
         answers: [
           read("b", "/events", 200, "data: opened on b\n\ndata: second\n\n"),
           read("a", "/compressed", 200, comments),
@@ -542,6 +570,12 @@ describe("round-robin proxy", () => {
           read("a", "/empty", 204, ""),
         ],
         waiting: [],
+      });
+      // A captured answer is attributed as a streamed one is: to its own request log entry.
+      expect(JSON.parse(empty.headers.get(responseAttributionHeader) ?? "null")).toEqual({
+        id: captured.answers.at(-1)?.id,
+        origin: a.server.url.origin,
+        process: "a",
       });
     },
     rowLimit("short", "short")
@@ -554,7 +588,7 @@ describe("round-robin proxy", () => {
       const answered = get("/events", { "X-Dispatch-E2E-Process": "a" });
       await eventually("a to open the event stream", () => a.stream !== undefined);
       expect((await proxyAnswers()).waiting).toEqual([
-        { method: "GET", path: "/events", upstream: "a" },
+        { id: expect.any(String), method: "GET", path: "/events", upstream: "a" },
       ]);
       a.stream?.fail();
       const response = await answered;
@@ -563,6 +597,7 @@ describe("round-robin proxy", () => {
       expect(await proxyAnswers()).toEqual({
         answers: [
           {
+            id: expect.any(String),
             method: "GET",
             path: "/events",
             status: 200,
@@ -619,11 +654,11 @@ describe("round-robin proxy", () => {
       "/unpinned",
     ]);
     expect(await proxyRequests()).toEqual([
-      { method: "GET", path: "/who", upstream: "b" },
-      { method: "GET", path: "/who", upstream: "b" },
-      { method: "GET", path: "/assets/index-1.js", upstream: "b" },
-      { method: "GET", path: "/api/v1/issues", upstream: "b" },
-      { method: "GET", path: "/unpinned", upstream: "b" },
+      { id: expect.any(String), method: "GET", path: "/who", upstream: "b" },
+      { id: expect.any(String), method: "GET", path: "/who", upstream: "b" },
+      { id: expect.any(String), method: "GET", path: "/assets/index-1.js", upstream: "b" },
+      { id: expect.any(String), method: "GET", path: "/api/v1/issues", upstream: "b" },
+      { id: expect.any(String), method: "GET", path: "/unpinned", upstream: "b" },
     ]);
   });
 
@@ -651,8 +686,18 @@ describe("round-robin proxy", () => {
     expect([failed.status, await failed.text()]).toEqual([503, "hook on b"]);
     expect(a.seen).toEqual([]);
     expect(await proxyRequests()).toEqual([
-      { method: "POST", path: "/api/v1/live/_test/disconnect", upstream: "b" },
-      { method: "POST", path: "/api/v1/live/_test/disconnect", upstream: "b" },
+      {
+        id: expect.any(String),
+        method: "POST",
+        path: "/api/v1/live/_test/disconnect",
+        upstream: "b",
+      },
+      {
+        id: expect.any(String),
+        method: "POST",
+        path: "/api/v1/live/_test/disconnect",
+        upstream: "b",
+      },
     ]);
   });
 

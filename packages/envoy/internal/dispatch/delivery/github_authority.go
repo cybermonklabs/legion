@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -36,8 +37,8 @@ var gitHubAuthorityActor = model.Actor{Kind: "system", ID: "github-events"}
 // What each kind ends:
 //
 //   - repository, whatever its action: the generation of the repository by its numeric id, and
-//     by each spelling of its current name, which ends a cold read that started before the event
-//     and has no id on its row yet. A publicized event ends authority too: the next read asks
+//     by its current name in lower case, as its rows hold it, which ends a cold read that started
+//     before the event and has no id on its row yet. A publicized event ends authority too: the next read asks
 //     GitHub again, and GitHub's answer, not the event, decides what the reader gets.
 //   - installation and installation_repositories: the generation of each repository that the
 //     event lists, or of every repository where the listener could not carry the list whole. An
@@ -63,7 +64,7 @@ func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *contracts.
 	switch event.Kind {
 	case contracts.GitHubAuthorityKindRepository:
 		if repo != "" {
-			change.Repositories = in.attributor.renames.Spellings(repo)
+			change.Repositories = []string{strings.ToLower(repo)}
 		}
 	case contracts.GitHubAuthorityKindAuthorization:
 		if event.Action == "revoked" {

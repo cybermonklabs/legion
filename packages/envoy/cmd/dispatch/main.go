@@ -20,7 +20,6 @@ func runDispatch(startup *startupState) {
 	startup.prepareServices()
 	restoreDecidedWordings(startup.ctx, startup.documentService, decidedWordingRestoreTimeout)
 	fillReviewContentHashes(startup.ctx, startup.database.Pool, reviewContentHashFillTimeout)
-	renameRepositories(startup.ctx, startup.database.Pool, startup.renamePairs, startup.renamesErr, repoRenamePassTimeout)
 	startup.startServiceTokens()
 	startup.configureRuntime()
 	// Deferred before the later cleanup defers so the close runs after them, on every return
