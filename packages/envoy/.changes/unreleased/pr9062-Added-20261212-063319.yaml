@@ -64,7 +64,9 @@ body: |-
   A refused message advances the cursor without its own events, while later
   retained moves remain separate. A boot past the cap above the cursor owes the gap read.
   A message past the cap of the cursor's store at or below the cursor owes nothing only while no
-  whole read is in flight and it holds no read. A person's setting write restarts the baseline.
+  whole read is in flight and it holds no read. A setting write of the URL the setting names already
+  keeps the cursor, every unrecorded move and every owed read, and owes the read of that address,
+  made once due; any other setting write, or a delete, restarts the baseline.
   A trigger clears the stream position where an earlier build takes the cursor back or to another
   store. The migrations
   `20261212014541_legion_settings_retired_at`, `20261212023325_legion_pending_observations` and

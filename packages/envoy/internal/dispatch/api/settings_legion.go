@@ -96,11 +96,13 @@ type putLegionSettingInput struct {
 // and no path is 400 LEGION_SETTING_INPUT.
 //
 // In its own transaction the write notifies legion.SettingsChannel, on which the server's shared
-// listener wakes the Legion state intake, and resets the project's event cursor or leaves it as it
-// is (legion.PutSettings), by the rule legion's resetCursor holds, which says too when the intake
-// then reads the daemon whole. While a message holds the owed read, a write of the URL the setting
-// names already, typed or retired, keeps that read; every other write resets the cursor, a write of
-// another URL onto a retired address and a write onto a project recorded from a snapshot among them.
+// listener wakes the Legion state intake, and resets the project's event cursor or leaves it where
+// it stands (legion.PutSettings), by the rule legion's resetCursor holds, which says too when the
+// intake then reads the daemon whole. A write of the URL the setting names already, typed or
+// retired, keeps the cursor, its held parts and every read it owes, and owes the read of the
+// address, which joins a read held or in flight and is otherwise made once it is due; every other
+// write resets the cursor, a write of another URL onto a retired address and a write onto a project
+// recorded from a snapshot among them.
 func (s *server) putLegionSetting(w http.ResponseWriter, r *http.Request) {
 	var input putLegionSettingInput
 	if err := decodeJSON(r, &input); err != nil {
