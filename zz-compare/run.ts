@@ -81,7 +81,7 @@ import {
   NO_OP_CHANGED,
   pathsDiffering,
 } from "./named.ts";
-import { boxEmptySinkColumns, movedEmptyMarkersAt, movedQuoteLinesAt, NO_OP_KINDS, type NoOpKind, noOpOf, plainMoveAt, type ReadBackRefusal, readBackRefusalAt, splitColumnKept } from "./noop.ts";
+import { boxEmptySinkColumns, movedEmptyMarkersAt, movedLinesAt, movedQuoteLinesAt, newItemLineAt, NO_OP_KINDS, type NoOpKind, noOpOf, plainMoveAt, type ReadBackRefusal, readBackRefusalAt, splitColumnKept } from "./noop.ts";
 import {
   holdsShapesAndPaths,
   openTyping,
@@ -1176,6 +1176,7 @@ async function compare(args: Args) {
       readonly splitColumn?: Compared["splitColumn"];
       readonly movedQuoteLines?: Compared["movedQuoteLines"];
       readonly movedEmptyMarkers?: Compared["movedEmptyMarkers"];
+      readonly movedLines?: Compared["movedLines"];
       /** Whether this path differs as the editor over the text as it parses it reads it. */
       readonly pathDiffersAsParsed?: boolean;
     },
@@ -1401,15 +1402,9 @@ async function compare(args: Args) {
       record.textarea.text === record.text &&
       start === record.textarea.range[0] &&
       end === record.textarea.range[1];
-    const own = plan?.items[plan.spec.from.item];
-    const afterWords = record.key === "Enter" && plan !== undefined && own !== undefined &&
-      own.itemLine && own.box === undefined && own.firstLine !== "" && offsetOf(plan.items, plan.spec.from) === own.lineEnd;
     const caret = record.textarea.taken ? record.textarea.caretAfterKey : undefined;
     const text = record.textarea.text;
-    const lineEnd = caret === undefined ? -1 : text.indexOf("\n", caret);
-    const newItemLine = !afterWords || caret === undefined || text.slice(caret, lineEnd === -1 ? undefined : lineEnd) !== ""
-      ? undefined
-      : text.slice(text.lastIndexOf("\n", caret - 1) + 1, caret).replace(/^(?:[ \t]*>[ \t]?)*[ \t]*/, "");
+    const newItemLine = plan === undefined ? undefined : newItemLineAt(record.text, readers.parse, plan.items, plan.spec, text, caret);
     const splitColumn = record.key !== "Enter" || plan === undefined || caret === undefined
       ? undefined
       : splitColumnKept(record.text, offsetOf(plan.items, plan.spec.from), text, caret, readers.parse);
@@ -1428,6 +1423,7 @@ async function compare(args: Args) {
           splitColumn,
           movedQuoteLines: plan === undefined ? undefined : movedQuoteLinesAt(record.text, readers.parse, plan.items, plan.spec),
           movedEmptyMarkers,
+          movedLines: plan === undefined ? undefined : movedLinesAt(record.text, readers.parse, plan.items, plan.spec),
           typedAt: undefined,
         },
         record.textarea.text,
@@ -1597,7 +1593,7 @@ async function compare(args: Args) {
   const byKind = (list: readonly Result[]) =>
     NO_OP_KINDS.map((kind) => `${list.filter((result) => result.noOp?.kind === kind).length} ${kind}`).join(", ");
   const byReason = (list: readonly Result[]) =>
-    ["outside-block-changed", "moved-item-not-preserved"]
+    ["outside-block-changed", "moved-item-not-preserved", "typed-word-changes-later-block"]
       .map((reason) => `${list.filter((result) => result.noOp?.readBack?.reason === reason).length} ${reason}`)
       .join(", ");
   const held = results.filter((result) => result.afterKey.class === HELD_NO_OP);

@@ -73,27 +73,40 @@ export function sameItems(left: readonly GfmItem[], right: readonly GfmItem[]): 
   return JSON.stringify(squashed(left)) === JSON.stringify(squashed(right));
 }
 
+/** A hard break as both boxes' words write it: a backslash and a line break, which `proseWords`
+ *  keeps as written, as it keeps an escape, so a hard break reads apart from a soft line break or
+ *  a space (plan v138). A text's own backslash is escaped (`serializeLeaves`), so this pair never
+ *  comes from a text before a soft line break. */
+export const HARD_BREAK = "\\\n";
+
 /** Items with each link that a hard break splits into two links of one destination read as the
- *  one link around the break: `[a](u)` + line break + `[b](u)` as `[a` + line break + `b](u)`; and
- *  a hard break that ends a link's words read right after the link: `[a` + line break + `](u)` as
- *  `[a](u)` + line break (plan v137). Dispatch's tree keeps marks on text only and a hard break
- *  unmarked, so one link or two around a break, or a link with or without its last break, are the
- *  same tree, and its writer writes the one link GFM reads in a text as two; a text whose editor
- *  document reads so is compared through this reading (`linkSplit` in run.ts, `linkSplitAlike`). */
+ *  one link around the break: `[a](u)` + hard break + `[b](u)` as `[a` + hard break + `b](u)`; and
+ *  a line break, hard or soft, that ends a link's words read right after the link: `[a` + break +
+ *  `](u)` as `[a](u)` + the same break (plan v137). Dispatch's tree keeps marks on text only and a
+ *  hard break unmarked, so one link or two around a break, or a link with or without its last
+ *  break, are the same tree, and its writer writes the one link GFM reads in a text as two; a text
+ *  whose editor document reads so is compared through this reading (`linkSplit` in run.ts,
+ *  `linkSplitAlike`). */
 export function joinLinksSplitAtBreaks(items: readonly GfmItem[]): GfmItem[] {
   const join = (words: string) => {
-    const split = /\]\(([^()\s]+)\)(\n)\[([^\]]*)\]\(\1\)/;
+    const split = /\]\(([^()\s]+)\)(\\\n)\[([^\]]*)\]\(\1\)/;
     let joined = words;
     for (let match = split.exec(joined); match !== null; match = split.exec(joined)) {
       joined = `${joined.slice(0, match.index)}${match[2]}${match[3]}](${match[1]})${joined.slice(match.index + match[0].length)}`;
     }
-    return joined.replace(new RegExp(LINK_EDGE_BREAK.source, "g"), "[$1]($2)\n");
+    return joined
+      .replace(new RegExp(LINK_EDGE_BREAK.source, "g"), (_, inner: string, address: string) => `[${inner}](${address})${HARD_BREAK}`)
+      .replace(new RegExp(LINK_EDGE_SOFT_BREAK.source, "g"), (_, inner: string, address: string) => `[${inner}](${address})\n`);
   };
   return items.map(([words, parent, depth, checked]) => [join(words), parent === null ? null : join(parent), depth, checked]);
 }
 
-/** A link whose words end in a hard break, as `serializeLeaves` writes it. */
-const LINK_EDGE_BREAK = /\[([^[\]]*)\n\]\(([^()\s]+)\)/;
+/** A link whose words end in a hard break, as `serializeLeaves` writes it: the link's words are
+ *  characters other than brackets and backslashes, escapes and hard breaks, then its last hard
+ *  break. */
+const LINK_EDGE_BREAK = /\[((?:[^[\]\\]|\\[^\n]|\\\n)*?)\\\n\]\(([^()\s]+)\)/;
+/** The same with a soft line break that ends the link's words. */
+const LINK_EDGE_SOFT_BREAK = /\[((?:[^[\]\\]|\\[^\n]|\\\n)*?)\n\]\(([^()\s]+)\)/;
 
 /** Whether `expected` and `editor` read alike only through the joined-link reading. Where that
  *  reading moves a link's last hard break out of the link, the two must then be byte for byte the
@@ -115,8 +128,8 @@ export function terminalLinkBreakDropped(
   document: { readonly items: readonly GfmItem[]; readonly blocks: readonly Block[] },
   stored: { readonly items: readonly GfmItem[]; readonly blocks: readonly Block[] }
 ): boolean {
-  const terminal = /\]\([^()\s]+\)\n$/;
-  const drop = (words: string) => (terminal.test(words) ? words.slice(0, -1) : words);
+  const terminal = /\]\([^()\s]+\)\\\n$/;
+  const drop = (words: string) => (terminal.test(words) ? words.slice(0, -HARD_BREAK.length) : words);
   if (!document.items.some(([words]) => terminal.test(words)) || !sameBlocks(document.blocks, stored.blocks)) return false;
   return JSON.stringify(stored.items) === JSON.stringify(document.items.map(([words, parent, depth, checked]) => [drop(words), parent === null ? null : drop(parent), depth, checked]));
 }
@@ -312,11 +325,12 @@ export function checkedHtmlBlocks(
   // Plan v129, item 33's case: the writer writes the line breaks that open an item's words as
   // they are, after the item's marker alone, so readers end the item there and put its words and
   // later blocks outside it. That item must hold the HTML, or be the parent of the item the HTML
-  // opens; its words must begin with line breaks and then words; and the stored Markdown must
-  // write its marker alone, as many blank lines, and those words, once. That one located loss
-  // undone (the words back on the marker line after one space), the stored Markdown must read
-  // again exactly as the document: every item, with its words, marks, depth and box, and every
-  // block, the HTML's own value included, as the document holds them.
+  // opens; its words must begin with line breaks, which the editor holds as characters of its text
+  // and not as hard breaks, and then words; and the stored Markdown must write its marker alone, as
+  // many blank lines, and those words, once. That one located loss undone (the words back on the
+  // marker line after one space), the stored Markdown must read again exactly as the document:
+  // every item, with its words, marks, depth and box, and every block, the HTML's own value
+  // included, as the document holds them.
   const breaksWritten = (target: Block): boolean => {
     if (stored === null || storedMarkdown === undefined || docItems === undefined || items === undefined || readStored === undefined) return false;
     const [, , , depth, , before] = target;
@@ -421,11 +435,12 @@ export type HtmlTail = readonly [index: number, words: string, html: string];
  *  html]` reads as those words and that block only where all of these hold: `words` is exactly
  *  the textarea's words of its item at that index, which has the same depth and box; and the
  *  textarea's first block of that item, held by those words at its depth right after its
- *  paragraph, is an `html` block whose value is exactly `html`. The item's words are then
- *  `words`, its sublist items and blocks name them as their holder, and that HTML block is the
- *  item's first block. Every other item, owner, depth, word, mark and block stays as the document
- *  holds it, for the comparison to read exactly. `read` lists the tails read so. The HTML-only
- *  reading (`checkedHtmlBlocks`) runs first and is not changed by this one. */
+ *  paragraph, is an `html` block whose value is `html` but for its first line's opening indent of
+ *  up to three columns (`sameHtmlValue`, item 33). The item's words are then `words`, its sublist
+ *  items and blocks name them as their holder, and that HTML block, the textarea's, is the item's
+ *  first block. Every other item, owner, depth, word, mark and block stays as the document holds
+ *  it, for the comparison to read exactly. `read` lists the tails read so. The HTML-only reading
+ *  (`checkedHtmlBlocks`) runs first and is not changed by this one. */
 export function wordsBeforeHtml(
   document: { readonly items: readonly GfmItem[]; readonly blocks: readonly Block[] },
   tails: readonly HtmlTail[],
@@ -440,7 +455,7 @@ export function wordsBeforeHtml(
     const theirs = textarea.items[index];
     if (own === undefined || theirs === undefined || theirs[0] !== words || theirs[2] !== own[2] || theirs[3] !== own[3]) continue;
     const first = textarea.blocks.find(([, , holder, depth, , before]) => holder === words && depth === own[2] && before === index + 1);
-    if (first?.[0] !== "html" || first[1] !== html) continue;
+    if (first?.[0] !== "html" || !sameHtmlValue(first[1], html)) continue;
     const next = items.findIndex(([, , depth], at) => at > index && depth <= own[2]);
     const end = next === -1 ? items.length : next;
     items[index] = [words, own[1], own[2], own[3]];
@@ -449,7 +464,7 @@ export function wordsBeforeHtml(
     for (const [at, [kind, value, holder, depth, quotes, before]] of blocks.entries())
       if (holder === own[0] && depth === own[2] && before > index && before <= end) blocks[at] = [kind, value, words, depth, quotes, before];
     const after = blocks.findIndex((block) => block[5] > index);
-    blocks.splice(after === -1 ? blocks.length : after, 0, ["html", html, words, own[2], first[4], index + 1]);
+    blocks.splice(after === -1 ? blocks.length : after, 0, first);
     read.push(tail);
   }
   return { blocks, items, read };
@@ -507,6 +522,22 @@ export function onlyEmptyBoxes(
           (checked !== null && other[index][3] === null && (words === "" || !checked) && emptyTask(index, checked)))
     )
   );
+}
+
+/** The server's reading (`server`) with the editor's own document's (`doc`, in the same order)
+ *  empty-task boxes put back: where the document holds an empty task and the server's reading
+ *  the same item empty with no box, at the same depth, that task's box with the document's
+ *  checked state, since the writer drops only that box (difference (1)). Every other item, and
+ *  the whole reading where the two have not as many items, stays as the server wrote it. */
+export function withDocumentBoxes(server: readonly GfmItem[], doc: readonly GfmItem[]): readonly GfmItem[] {
+  if (server.length !== doc.length) return server;
+  return server.map((item, index) => {
+    const [words, parent, depth, checked] = item;
+    const [docWords, , docDepth, docChecked] = doc[index];
+    return words.trim() === "" && checked === null && docWords.trim() === "" && docChecked !== null && depth === docDepth
+      ? [words, parent, depth, docChecked]
+      : item;
+  });
 }
 
 /** A node of the tree `fromMarkdown` builds (with GFM), as far as the readers need it. */
@@ -600,7 +631,7 @@ export function markdownLeaves(
     const valueStart = node.type === "inlineCode" ? codeWords(text, start, end).wordsStart - start : 0;
     leaves.push({ end, kind, marks: leafMarks, source, start, value, valueStart });
   };
-  const address = (node: MdNode) => node.url ?? definitions.get(node.identifier ?? "") ?? `?${node.identifier}`;
+  const address = (node: MdNode) => addressOf(node, definitions);
   for (const node of nodes) {
     switch (node.type) {
       case "text":
@@ -626,7 +657,7 @@ export function markdownLeaves(
         push(node, "atom", node.value ?? "", marks);
         break;
       case "break":
-        push(node, "atom", "\n", marks);
+        push(node, "atom", HARD_BREAK, marks);
         break;
       default:
         if (node.children !== undefined) leaves.push(...markdownLeaves(text, node.children, definitions, marks));
@@ -902,21 +933,30 @@ export function breakEdgeAt(text: string, tree: MdNode, offset: number): boolean
   return visit(tree, false);
 }
 
-/** Whether `offset` of `text`, whose tree is `tree`, stands at the start or the end of a link of
- *  R7's sixth difference: an autolink `<address>`, a bare web address (a GFM autolink literal),
- *  or a collapsed (`[text][]`) or shortcut (`[text]`) reference link, the whole reference. A link
+/** The link of R7's sixth difference whose start or end stands at `offset` of `text`, whose tree
+ *  is `tree`: an autolink `<address>`, a bare web address (a GFM autolink literal), or a
+ *  collapsed (`[text][]`) or shortcut (`[text]`) reference link, the whole reference. A link
  *  written `[words](address)` and a full reference link (`[text][id]`) are not such links. */
-export function linkEdgeAt(text: string, tree: MdNode, offset: number): boolean {
-  const visit = (node: MdNode): boolean => {
+export function linkAtEdge(text: string, tree: MdNode, offset: number): MdNode | undefined {
+  const visit = (node: MdNode): MdNode | undefined => {
     const start = node.position?.start.offset;
     const end = node.position?.end?.offset;
     const ofSixth =
       (node.type === "link" && start !== undefined && text[start] !== "[") ||
       (node.type === "linkReference" && (node.referenceType === "collapsed" || node.referenceType === "shortcut"));
-    if (ofSixth && start !== undefined && end !== undefined) return offset === start || offset === end;
-    return (node.children ?? []).some(visit);
+    if (ofSixth && start !== undefined && end !== undefined) return offset === start || offset === end ? node : undefined;
+    for (const child of node.children ?? []) {
+      const found = visit(child);
+      if (found !== undefined) return found;
+    }
+    return undefined;
   };
   return visit(tree);
+}
+
+/** A link's or picture's address: its own, or its reference's definition's. */
+export function addressOf(node: MdNode, definitions: ReadonlyMap<string, string>): string {
+  return node.url ?? definitions.get(node.identifier ?? "") ?? `?${node.identifier}`;
 }
 
 /** A marker line's prefix before its item's words: quotes, indent, every marker of the line (a

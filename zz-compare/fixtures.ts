@@ -10,6 +10,7 @@ import {
   asTasks,
   type Block,
   checkedHtmlBlocks,
+  HARD_BREAK,
   HTML_PARAGRAPH,
   blocksAsTasks,
   definitionsOf,
@@ -66,7 +67,7 @@ import {
   seededPlaces,
   withPlaceholders,
 } from "./cases.ts";
-import { boxEmptySinkColumns, movedEmptyMarkersAt, movedQuoteLinesAt, noOpOf, plainMoveAt, readBackRefusalAt, splitColumnKept, wordlessNewLine } from "./noop.ts";
+import { boxEmptySinkColumns, movedEmptyMarkersAt, movedLinesAt, movedQuoteLinesAt, newItemLineAt, noOpOf, plainMoveAt, readBackRefusalAt, splitColumnKept, wordlessNewLine } from "./noop.ts";
 import { editorBlocks, editorItems, editorPlaceOf, loadEditor, type MarksEditor } from "./editor.ts";
 import {
   holdsShapesAndPaths,
@@ -136,6 +137,7 @@ interface Fixture {
   readonly splitColumn?: Compared["splitColumn"];
   readonly movedQuoteLines?: Compared["movedQuoteLines"];
   readonly movedEmptyMarkers?: Compared["movedEmptyMarkers"];
+  readonly movedLines?: Compared["movedLines"];
   readonly docItems?: readonly GfmItem[];
   readonly docBlocks?: readonly Block[];
   /** The stored blocks `classify` compares, as run.ts passes `checkedHtmlBlocks`' `stored`; by
@@ -173,6 +175,7 @@ const classOf = (fixture: Fixture) => {
       splitColumn: fixture.splitColumn,
       movedQuoteLines: fixture.movedQuoteLines,
       movedEmptyMarkers: fixture.movedEmptyMarkers,
+      movedLines: fixture.movedLines,
       parse,
       personCaret: fixture.personCaret,
       typing: fixture.typing,
@@ -3894,7 +3897,7 @@ const linkEdgeWords = (first: string, second = "kid"): GfmItem[] => [[first, nul
 want(
   "P v137 the editor holds each text's last link break unmarked after the link, and its writer drops it",
   linkEdgeStates,
-  linkEdgeTexts.map(() => ({ docBlocks: [], docItems: linkEdgeWords("[a](https://x.y)\n"), stored: "* [a](https://x.y)\n* kid\n" }))
+  linkEdgeTexts.map(() => ({ docBlocks: [], docItems: linkEdgeWords(`[a](https://x.y)${HARD_BREAK}`), stored: "* [a](https://x.y)\n* kid\n" }))
 );
 const linkEdgeTree = (text: string, docItems: readonly GfmItem[], docBlocks: readonly Block[] = []) =>
   (sameItems(read(text), docItems) || linkSplitAlike(read(text), docItems)) && sameBlocks(readBlocks(text), docBlocks);
@@ -3903,14 +3906,14 @@ for (const [index, text] of linkEdgeTexts.entries()) {
   want(`P v137 ${JSON.stringify(text)}: one tree with the editor's document; a missing or moved break, another word, mark or destination, or another block fails`, [
     linkEdgeTree(text, docItems, docBlocks),
     linkEdgeTree(text, linkEdgeWords("[a](https://x.y)")),
-    linkEdgeTree(text, linkEdgeWords("[\na](https://x.y)")),
-    linkEdgeTree(text, linkEdgeWords("\n[a](https://x.y)")),
-    linkEdgeTree(text, linkEdgeWords("[a](https://x.y)", "kid\n")),
-    linkEdgeTree(text, linkEdgeWords("[b](https://x.y)\n")),
-    linkEdgeTree(text, linkEdgeWords("[a](https://x.y)\n", "kin")),
-    linkEdgeTree(text, linkEdgeWords("[a](https://x.z)\n")),
-    linkEdgeTree(text, linkEdgeWords("a\n")),
-    linkEdgeTree(text, linkEdgeWords("[**a**](https://x.y)\n")),
+    linkEdgeTree(text, linkEdgeWords(`[${HARD_BREAK}a](https://x.y)`)),
+    linkEdgeTree(text, linkEdgeWords(`${HARD_BREAK}[a](https://x.y)`)),
+    linkEdgeTree(text, linkEdgeWords("[a](https://x.y)", `kid${HARD_BREAK}`)),
+    linkEdgeTree(text, linkEdgeWords(`[b](https://x.y)${HARD_BREAK}`)),
+    linkEdgeTree(text, linkEdgeWords(`[a](https://x.y)${HARD_BREAK}`, "kin")),
+    linkEdgeTree(text, linkEdgeWords(`[a](https://x.z)${HARD_BREAK}`)),
+    linkEdgeTree(text, linkEdgeWords(`a${HARD_BREAK}`)),
+    linkEdgeTree(text, linkEdgeWords(`[**a**](https://x.y)${HARD_BREAK}`)),
     linkEdgeTree(text, docItems, [["paragraph", "Para", "kid", 1, 0, 2]]),
   ], [true, false, false, false, false, false, false, false, false, false, false]);
   const writer = (editorMarkdown: string) => [
@@ -3932,7 +3935,27 @@ for (const [index, text] of linkEdgeTexts.entries()) {
     ["editor-defect", false],
     ["editor-defect", false],
   ]);
+  // Plan v138: the textarea that lost the break itself, where the stored Markdown dropped it too, is
+  // the textarea's own loss, never the writer's.
+  want(`P v138 ${JSON.stringify(text)}: a textarea that lost the closing-edge break differs`, classOf({ box: "- [a](https://x.y)\n- kid", docBlocks, docItems, editor: stored, key: "Tab", linkSplit: true }), "differs");
 }
+// The joined-link reading also moves a soft break that ends a link's words out of the link, and
+// keeps it soft: only the closing edge's link mark is normalized, never the break's kind. A
+// missing or moved break, another address, another mark, or a hard break there reads otherwise.
+const softLinkCloseRead = read("-  [a\n  ](https://x.y)\n  - kid");
+const softLinkClose = joinLinksSplitAtBreaks(softLinkCloseRead);
+want("P v137 a soft break that ends a link's words reads right after the link, still soft; a missing or moved break, another address or mark, or a hard break differs", [
+  JSON.stringify(softLinkCloseRead) === JSON.stringify(linkEdgeWords("[a\n](https://x.y)")),
+  JSON.stringify(softLinkClose) === JSON.stringify(linkEdgeWords("[a](https://x.y)\n")),
+  ...[
+    linkEdgeWords("[a](https://x.y)"),
+    linkEdgeWords("[\na](https://x.y)"),
+    linkEdgeWords("\n[a](https://x.y)"),
+    linkEdgeWords("[a\n](https://x.z)"),
+    linkEdgeWords("[**a**\n](https://x.y)"),
+    linkEdgeWords(`[a${HARD_BREAK}](https://x.y)`),
+  ].map((other) => JSON.stringify(softLinkClose) === JSON.stringify(joinLinksSplitAtBreaks(other))),
+], [true, true, false, false, false, false, false, false]);
 // Plan v139 (architect 26d74bf8): difference (2) holds whichever key or typing leaves a marker
 // line alone under an item's words, its chain ending in an empty item with no other block on that
 // line: after Tab, Shift+Tab and the newline key, at the key and after typing. Group (c): Shift+Tab
@@ -4023,6 +4046,14 @@ want("P v139 (9) the person's indent under typed words: another word in that blo
   classOf({ ...lazyCode, beforeTyping: { caret: 12, text: "-    a\n    b\n- \n\n    code" }, box: "-    a\n    bZed\n- \n\n    code", editor: lazyCodeEditor }),
   classOf({ ...lazyCode, beforeKey: "-    a\n    b\n\n  code", box: lazyCodeBox, editor: lazyCodeEditor }),
 ], ["typed-syntax", "differs", "differs", "differs", "differs", "differs", "differs"]);
+// A block that stays code under the typed words keeps its value byte for byte: `  more`, top-level
+// code before typing, read as `more` under `- Zed` is another value, so no (9) reading.
+const codeStays = "- a\n- \n\n      more";
+want(
+  "P v139 (9) a block that stays code but changes its value under the typed words differs",
+  classOf({ afterTyping: true, beforeKey: codeStays, beforeTyping: { caret: codeStays.indexOf("- \n") + 2, text: codeStays }, box: "- a\n- Zed\n\n      more", editor: "* a\n* Zed\n\n```\n  more\n```\n", key: "Enter", typing: { path: "keys", pathDiffers: false, words: "Zed" } }),
+  "differs"
+);
 // Plan v139 (the parent's approved fix inside (2)): the numbered child's newline key at kid's line
 // start, inside its marker and at its words writes a new empty item at kid's column, right under
 // the box's empty `1.` item and so its child. The box's own (2) reading puts a blank line before the
@@ -4241,6 +4272,14 @@ want(
   ].map((box) => typedReading(enterHtml, box, enterHtmlBefore, "keys", "Zed")),
   [[1, 0, "editor-defect"], [0, 0, "differs"], [0, 0, "differs"], [0, 0, "differs"], [1, 0, "differs"], [0, 0, "differs"]]
 );
+// Item 33's first-line allowance holds here too: the HTML block's first line up to three columns
+// past the item's content column is the same block (`sameHtmlValue`), and the textarea's block is
+// the one the item holds.
+want(
+  "H v129 words before an HTML block whose first line is indented within three columns: editor-defect, as without the indent",
+  typedReading(enterHtml, "- z\n- a\n\n  -\t\n  - Zed\n      <pre>\n    code\n    </pre>", enterHtmlBefore, "keys", "Zed"),
+  [1, 0, "editor-defect"]
+);
 // Shift+Tab at the empty item's line start, then `Zed` (cases 296377 to 296379). Spec v84 writes
 // the moved empty item's marker with one space, so the box's `- Zed` keeps the HTML block under it
 // in the same item, and the words-before-HTML reading holds: the stored `Zed<pre>` loss is the
@@ -4259,7 +4298,8 @@ want(
   [[["z", null, 1, null], ["a", null, 1, null], ["Zed<pre>\ncode\n</pre>", null, 1, null]], [[2, "Zed", "<pre>\ncode\n</pre>"]], [1, 0, "editor-defect"], [0, 0, "differs"]]
 );
 // Plan v129 (2), item 33's case: `\n\nZed` put in by insert-text after Enter at the end of `a`
-// (case 296348). The document holds the new item's words as `\n\nZed`, prose `Zed`, with its
+// (case 296348). The document holds the new item's words as `\n\nZed`, line breaks as characters
+// of its text and no hard breaks, prose `Zed`, with its
 // HTML-only child paragraph, and agrees with the textarea; the stored Markdown writes the marker
 // alone and a blank line before `Zed`, which loses the HTML's holder. Counted apart as
 // editor-defect. Other words, another writer loss, words that do not open with blank lines, or
@@ -4287,6 +4327,17 @@ want(
     typedReading({ ...breaksHtml, stored: breaksHtml.stored.replace("*\n\n  Zed", "*\n\n\n  Zed") }, breaksBox, breaksBefore, "insert-text", "\n\nZed"),
   ],
   [[0, 1, "editor-defect"], [0, 1, "differs"], [0, 0, "differs"], [0, 0, "differs"], [0, 0, "differs"]]
+);
+// The decision's controls in the compared box itself, beside `Zod` above: another HTML value, the
+// block in another item, and another word elsewhere.
+want(
+  "H v129 item words opening with blank lines: the box's other HTML value, the block in another item, or another word elsewhere fails",
+  [
+    typedReading(breaksHtml, breaksBox.replace("code", "other"), breaksBefore, "insert-text", "\n\nZed"),
+    typedReading(breaksHtml, "- z\n- a\n  -\t\n    <pre>\n    code\n    </pre>\n- Zed", breaksBefore, "insert-text", "\n\nZed"),
+    typedReading(breaksHtml, breaksBox.replace("- z", "- y"), breaksBefore, "insert-text", "\n\nZed"),
+  ],
+  [[0, 0, "differs"], [0, 0, "differs"], [0, 1, "differs"]]
 );
 // Parent review: the leading-break writer path admits that one located loss and nothing else. With
 // the genuine loss and the HTML value kept, another stored item's word, mark or depth, a deleted
@@ -4320,7 +4371,7 @@ await editor.open(withPlaceholders(taskHtml, taskPlan.items), ({ view, handle })
 const taskReading = (document: readonly Block[], stored: string, items = taskDocument.items) => checkedHtmlBlocks(document, readBlocks(taskHtml), readBlocks(stored), stored, items, [], readStored);
 const taskCases = [
   ["carried writer ejection", taskReading(taskDocument.blocks, taskDocument.stored)],
-  ["task document already differs from GFM", taskReading(taskDocument.blocks.map((block) => [block[0], block[1].replace("literal", "other"), ...block.slice(2)] as Block), taskDocument.stored)],
+  ["task document already differs from GFM", taskReading(taskDocument.blocks.map((block): Block => [block[0], block[1].replace("literal", "other"), block[2], block[3], block[4], block[5]]), taskDocument.stored)],
   ["another writer loss", taskReading(taskDocument.blocks, taskDocument.stored.replace("\n[ ] \n  <pre>\n  literal\n  </pre>", "\n\n<pre>\nliteral\n</pre>"))],
 ] as const;
 want(
@@ -4472,6 +4523,36 @@ want(
   [reviewC2("- **Alpha**\n  - Zed**Bravo**"), reviewC2("- Alpha\n  - Zed**Bravo**"), reviewC2("- **Alpha**\n  - ZedBravo")],
   ["typed-at-person-caret", "differs", "differs"]
 );
+// C2 siblings (reviewer F3, tester's follow-up): only the characters typing put in, located by the
+// caret and the typed length, may carry other marks; a `Zed` the text held before, in another item
+// or earlier in the typed item, keeps its marks in both boxes.
+const reviewOldZed = (before: string, beforeKey: string, box: string, editor: string) =>
+  classOf({ afterTyping: true, beforeKey, beforeTyping: { caret: before.indexOf("**Bravo"), text: before }, box, editor, key: "Tab", personCaret: { kept: true, where: "edge" }, typing: reviewZed });
+const reviewOtherZed = "- **Alpha**\n  - **Bravo**\n- **Zed** x";
+const reviewSameZed = "- **Alpha**\n  - **Zed** **Bravo**";
+want(
+  "C2 (7) a Zed already in another item or earlier in the typed item keeps its mark: valid forms named; that Zed's mark lost in either box differs",
+  [
+    reviewOldZed(reviewOtherZed, "- **Alpha**\n- **Bravo**\n- **Zed** x", "- **Alpha**\n  - Zed**Bravo**\n- **Zed** x", "- **Alpha**\n  - **ZedBravo**\n- **Zed** x"),
+    reviewOldZed(reviewOtherZed, "- **Alpha**\n- **Bravo**\n- **Zed** x", "- **Alpha**\n  - Zed**Bravo**\n- Zed x", "- **Alpha**\n  - **ZedBravo**\n- **Zed** x"),
+    reviewOldZed(reviewOtherZed, "- **Alpha**\n- **Bravo**\n- **Zed** x", "- **Alpha**\n  - Zed**Bravo**\n- **Zed** x", "- **Alpha**\n  - **ZedBravo**\n- Zed x"),
+    reviewOldZed(reviewSameZed, "- **Alpha**\n- **Zed** **Bravo**", "- **Alpha**\n  - **Zed** Zed**Bravo**", "- **Alpha**\n  - **Zed** **ZedBravo**"),
+    reviewOldZed(reviewSameZed, "- **Alpha**\n- **Zed** **Bravo**", "- **Alpha**\n  - Zed **ZedBravo**", "- **Alpha**\n  - **Zed** **ZedBravo**"),
+  ],
+  ["typed-at-person-caret", "differs", "differs", "typed-at-person-caret", "differs"]
+);
+const testerC2 = (beforeKey: string, before: string, box: string, editor: string) =>
+  classOf({ afterTyping: true, beforeKey, beforeTyping: { caret: before.indexOf("**Bravo"), text: before }, box, editor, key: "Tab", personCaret: { kept: true, where: "edge" }, typedAt: box.indexOf("Zed**Bravo"), typing: reviewZed });
+want(
+  "C2 (7) the tester's follow-up: another item's or an earlier strong Zed kept is named, and lost differs",
+  [
+    testerC2("- **Zed**\n- **Bravo**", "- **Zed**\n  - **Bravo**", "- **Zed**\n  - Zed**Bravo**", "- **Zed**\n  - **ZedBravo**"),
+    testerC2("- **Zed**\n- **Bravo**", "- **Zed**\n  - **Bravo**", "- Zed\n  - Zed**Bravo**", "- **Zed**\n  - **ZedBravo**"),
+    testerC2("- Alpha\n- **Zed** **Bravo**", "- Alpha\n  - **Zed** **Bravo**", "- Alpha\n  - **Zed** Zed**Bravo**", "- Alpha\n  - **Zed** **ZedBravo**"),
+    testerC2("- Alpha\n- **Zed** **Bravo**", "- Alpha\n  - **Zed** **Bravo**", "- Alpha\n  - Zed Zed**Bravo**", "- Alpha\n  - **Zed** **ZedBravo**"),
+  ],
+  ["typed-at-person-caret", "differs", "typed-at-person-caret", "differs"]
+);
 const reviewC3 = (box: string) =>
   classOf({
     afterTyping: true,
@@ -4504,6 +4585,22 @@ want("C4 (6) the editor's link keeps its own address; another address differs", 
   "typed-at-address-edge",
   "differs",
 ]);
+// (6), reviewer F1: the run is the typed characters and the characters the link at the caret's
+// edge held before typing; the editor's links there carry that link's own address, and the box
+// keeps every character's marks from before typing, but at a bare address.
+const reviewAddress = (before: string, box: string, editor: string) =>
+  classOf({ afterTyping: true, beforeTyping: { caret: before.indexOf("<", before.indexOf("\n")), text: before }, box, editor, key: "Tab", typing: reviewZed });
+want(
+  "C4 (6) another link's address, the box's autolink taking the typed words, the editor's link over a neighbour, or another mark elsewhere differs; that mark kept is named",
+  [
+    reviewAddress("- <https://a.b>\n  - <https://x.y>\n- Charlie", "- <https://a.b>\n  - Zed<https://x.y>\n- Charlie", "- <https://a.b>\n  - [Zedhttps://x.y](https://a.b)\n- Charlie"),
+    reviewAddress(reviewC4Before, "- Alpha\n  - <Zedhttps://x.y>\n- Charlie", "- Alpha\n  - [Zedhttps://x.y](https://x.y)\n- Charlie"),
+    reviewAddress("- Alpha\n  - <https://x.y>foo\n- Charlie", "- Alpha\n  - Zed<https://x.y>foo\n- Charlie", "- Alpha\n  - [Zedhttps://x.yfoo](https://x.y)\n- Charlie"),
+    reviewAddress("- Alpha\n  - <https://x.y> **b**\n- Charlie", "- Alpha\n  - Zed<https://x.y> **b**\n- Charlie", "- Alpha\n  - [Zedhttps://x.y](https://x.y) *b*\n- Charlie"),
+    reviewAddress("- Alpha\n  - <https://x.y> **b**\n- Charlie", "- Alpha\n  - Zed<https://x.y> **b**\n- Charlie", "- Alpha\n  - [Zedhttps://x.y](https://x.y) **b**\n- Charlie"),
+  ],
+  ["differs", "differs", "differs", "differs", "typed-at-address-edge"]
+);
 const reviewC5 = (box: string, words = "Alpha", task = "") =>
   classOf({ beforeKey: `* ${task}${words}\n  *\n* Charlie`, box, editor: `* ${task}${words} \\*\n* Charlie`, key: "Shift-Tab" });
 want(
@@ -4539,7 +4636,7 @@ const reviewC7Before = "- Parent\n\n  -\t\n    - Charlie";
 const reviewC7At = "- Parent\n\n-\t\n  - Charlie";
 const reviewC7Plan = itemPlaces(reviewC7Before, parse(reviewC7Before), isReference);
 const reviewC7Moved = movedEmptyMarkersAt(reviewC7Before, parse, reviewC7Plan, { from: { item: 1, name: "line-start" }, key: "Shift-Tab", scope: "caret" });
-want("C7 the model writes the lifted empty marker with one space", reviewC7Moved, [{ line: 2, text: "- " }]);
+want("C7 the model writes the lifted empty marker with one space", reviewC7Moved, [{ item: 1, line: 2, lines: 4, text: "- " }]);
 want(
   "C7 right after the key: the model's one space is the same, the kept tab differs",
   [reviewC7At.replace("-\t", "- "), reviewC7At].map((box) =>
@@ -4560,6 +4657,32 @@ want(
   }) === "bare-marker-typed",
   false
 );
+// Reviewer F8: where the textarea has the plain move's lines, the whole moved empty-marker line is
+// the model's bytes: the same marker one column in, with a tab or one space, differs though GFM
+// reads Charlie one column further as the same child.
+want(
+  "C7 a moved empty marker at another indent differs, with its tab or with one space",
+  [" -\t", " - "].map((line) =>
+    classOf({ beforeKey: reviewC7Before, box: `- Parent\n\n${line}\n   - Charlie`, editor: "- Parent\n\n- \n  - Charlie", key: "Shift-Tab", movedEmptyMarkers: reviewC7Moved })),
+  ["differs", "differs"]
+);
+// Model 4 F1: spec v86's one space on a moved empty marker of a line of two markers, per key; the
+// newline key's lift on the inner empty item splits the line as Shift+Tab does. The model's bytes
+// are the same; the line copied with no space after the marker, or with a tab, differs.
+const chainPlan = planOf("bullet/dimensions/reviewer-item37/c-chain");
+for (const [key, item] of [["Tab", 1], ["Shift-Tab", 2], ["Enter", 2]] as const) {
+  const spec = chainPlan.specs.find((each) => each.key === key && each.scope === "caret" && each.from.item === item);
+  assert.ok(spec !== undefined, `c-chain has ${key} on item ${item}`);
+  const plain = plainMoveAt(chainPlan.spec.text, parse, chainPlan.items, spec);
+  const moved = movedEmptyMarkersAt(chainPlan.spec.text, parse, chainPlan.items, spec);
+  const padded = (padding: string) =>
+    plain.split("\n").map((line, index) => (moved.some((each) => each.line === index) ? `${line.trimEnd()}${padding}` : line)).join("\n");
+  want(
+    `Model4 c-chain ${key} at ${placeLabel(spec)}: the plain move and the moved marker line; the model's bytes are the same, no space or a tab differs`,
+    [plain, moved.map(({ line, text }) => [line, text]), ...[" ", "", "\t"].map((padding) => classOf({ beforeKey: chainPlan.spec.text, box: padded(padding), editor: plain, key, movedEmptyMarkers: moved }))],
+    [key === "Tab" ? "- z\n  - - " : "- z\n-\n- ", key === "Tab" ? [[1, "  - - "]] : [[2, "- "]], "same", "differs", "differs"]
+  );
+}
 const reviewC8 = (box: string) =>
   classOf({ beforeKey: "- Alpha\n- [ ] ", box, document: "- Alpha\n\n  - [ ] ", editor: "- Alpha\n\n  - ", key: "Tab", scope: "selection" });
 want(
@@ -4567,4 +4690,245 @@ want(
   [reviewC8("- Alpha\n\n  - [ ] "), reviewC8("- Alpha\n\n  - [x] "), reviewC8("- Alpha\n\n  - ")],
   ["box-only", "differs", "differs"]
 );
+// Reviewer F2: the box check runs before every named test, whether or not the readings are alike,
+// and the named tests read the stored Markdown with the document's empty-task boxes put back. A box
+// dropped under difference (2) differs; the same text with the box kept is (2).
+const reviewTwoBefore = "- Alpha\n- \n- [ ] ";
+const reviewTwo = (box: string) =>
+  classOf({ beforeKey: reviewTwoBefore, box, document: "- Alpha\n\n  - \n- [ ] ", editor: "- Alpha\n\n  - \n- ", key: "Tab" });
+want("C8 under difference (2): a dropped empty-task box differs, the kept box is (2)", [reviewTwo("- Alpha\n  -\n- "), reviewTwo("- Alpha\n  -\n- [ ] ")], [
+  "differs",
+  "tab-empty-under-words",
+]);
+// Reviewer F9: the typed words are told apart from a `Zed` the text held before by their place, so
+// an editor that lost only the typed words, in a text that already holds `Zed`, is its defect, and
+// one that lost the old `Zed` instead differs.
+const oldZedBefore = "- Zed\n- \n- Bravo";
+const oldZed = (editor: string) =>
+  classOf({ afterTyping: true, beforeKey: oldZedBefore, beforeTyping: { caret: oldZedBefore.indexOf("\n- \n") + 3, text: oldZedBefore }, box: "- Zed\n- Zed\n- Bravo", editor, typing: reviewZed });
+want("F9 in a text that holds Zed: the typed words alone lost is editor-defect, the old Zed lost differs", [oldZed("- Zed\n- \n- Bravo\n"), oldZed("- \n- Zed\n- Bravo\n")], [
+  "editor-defect",
+  "differs",
+]);
+// Model 4 F2: the moved empty marker is found by its item, whatever its number. A box that
+// renumbers the lifted empty item keeps the one-space rule; a tab or no space after any number
+// differs. Where GFM reads no item on the model's line (an empty marker right under words), the
+// line at the model's index is checked.
+const numberLiftPlan = planOf("numbered/empty-child-middle");
+const numberLiftSpec = numberLiftPlan.specs.find((each) => each.key === "Shift-Tab" && each.scope === "caret" && each.from.item === 2 && each.from.name === "line-start");
+assert.ok(numberLiftSpec !== undefined, "numbered/empty-child-middle has Shift+Tab at item 2's line start");
+const numberLiftPlain = "1. Alpha\n   1. Bravo\n2. \n   1. Charlie\n2. Delta";
+const numberLiftMoved = movedEmptyMarkersAt(numberLiftPlan.spec.text, parse, numberLiftPlan.items, numberLiftSpec);
+want("Model4 F2 the numbered lift's plain move and its moved empty marker", [plainMoveAt(numberLiftPlan.spec.text, parse, numberLiftPlan.items, numberLiftSpec), numberLiftMoved], [
+  numberLiftPlain,
+  [{ item: 2, line: 2, lines: 5, text: "2. " }],
+]);
+want(
+  "Model4 F2 a renumbered moved empty marker: one space is the same; a tab or no space after another number differs",
+  ["3. ", "1. ", "3.\t", "1.\t", "3."].map((line) =>
+    classOf({ beforeKey: numberLiftPlan.spec.text, box: numberLiftPlain.replace("\n2. \n", `\n${line}\n`), editor: numberLiftPlain, key: "Shift-Tab", movedEmptyMarkers: numberLiftMoved })),
+  ["same", "same", "differs", "differs", "differs"]
+);
+const underWordsPlan = planOf("bullet/empty-middle");
+const underWordsSpec = underWordsPlan.specs.find((each) => each.key === "Tab" && each.scope === "caret" && each.from.item === 1 && each.from.name === "line-start");
+assert.ok(underWordsSpec !== undefined, "bullet/empty-middle has Tab at item 1's line start");
+const underWordsMoved = movedEmptyMarkersAt(underWordsPlan.spec.text, parse, underWordsPlan.items, underWordsSpec);
+want("Model4 F2 an empty marker GFM reads as no item is found by its line", underWordsMoved, [{ item: -1, line: 1, lines: 3, text: "  - " }]);
+want(
+  "Model4 F2 that line: the model's one space is the same; a tab, no space or another indent differs",
+  ["  - ", "  -\t", "  -", " - "].map((line) =>
+    classOf({ beforeKey: underWordsPlan.spec.text, box: `- Alpha\n${line}\n- Bravo`, editor: "- Alpha\n  - \n- Bravo", key: "Tab", movedEmptyMarkers: underWordsMoved })),
+  ["same", "differs", "differs", "differs"]
+);
+// Shift+Tab's v122 join covers the later siblings it puts under the lifted item: the adopted empty
+// item writes its first paragraph on its marker line, as the box does.
+const adoptedPlan = planOf("numbered/empty-line-paragraph-dot");
+const adoptedSpec = adoptedPlan.specs.find((each) => each.key === "Shift-Tab" && each.scope === "caret" && each.from.item === 1 && each.from.name === "line-start");
+assert.ok(adoptedSpec !== undefined, "numbered/empty-line-paragraph-dot has Shift+Tab at Alpha's line start");
+want("Model4 F2 the adopted sibling's paragraph is joined on its marker line", [
+  plainMoveAt(adoptedPlan.spec.text, parse, adoptedPlan.items, adoptedSpec).split("\n")[2],
+  readBackRefusalAt(adoptedPlan.spec.text, parse, adoptedPlan.items, adoptedSpec),
+], ["   1. more", undefined]);
+// Model 4 F3: the newline key's new empty item takes the split item's blocks, so no blank line ends
+// it before them, and its first list item goes on its marker line; a later outside block it would
+// capture refuses.
+const enterAt = (text: string, caret: number): KeySpec => {
+  const items = adHoc(text).items;
+  return { from: { item: items.findLastIndex((each) => each.lineStart <= caret), name: `at-${caret}` }, key: "Enter", scope: "caret" };
+};
+for (const [name, text, caret, plain, refusal] of [
+  ["newline-empty-number-tab", "-  Zed\n\n      2.\t\n         kid", 6, "-  Zed\n- 2. \n     kid", undefined],
+  ["outside capture", "-   a\n\n    - x\n\n  b", 5, "-   a\n- \n  - x\n\n  b", "outside-block-changed"],
+  ["lazy outside line", "-   a\n\n    - x\n  b", 5, "-   a\n- \n  - x\n  b", undefined],
+] as const) {
+  want(`Model4 F3 ${name}: plain move and read-back`, [
+    plainMoveAt(text, parse, adHoc(text).items, enterAt(text, caret)),
+    readBackRefusalAt(text, parse, adHoc(text).items, enterAt(text, caret))?.reason,
+  ], [plain, refusal]);
+}
+// Model 4 F4: the new item's one space is checked at every wordless Enter, at a continuation
+// line's end too (`newItemLineAt`, as run.ts computes it).
+const contText = "- a\n  b\n  c";
+const contSpec: KeySpec = { from: { item: 0, name: "cont-1-end" }, key: "Enter", scope: "caret" };
+want(
+  "Model4 F4 Enter at a continuation end: the new item's line and class",
+  ["- ", "-\t", "-", "-   "].map((line) => {
+    const box = `- a\n  b\n${line}\n  c`;
+    const newItemLine = newItemLineAt(contText, parse, adHoc(contText).items, contSpec, box, box.indexOf(`\n${line}\n`) + 1 + line.length);
+    return [newItemLine, classOf({ beforeKey: contText, box, editor: "- a\n  b\n- \n  c", newItemLine })];
+  }),
+  [["- ", "same"], ["-\t", "differs"], ["-", "differs"], ["-   ", "differs"]]
+);
+// Model 4 F5: spec v86 R2 writes each structural whitespace piece of a moved line as spaces of its
+// width, an empty quote line's whole whitespace after `>` included; a box tab there differs.
+const quoteTabPlan = planOf("bullet/dimensions/reviewer-v10/q-empty-quote-tab");
+const quoteTabSpec = quoteTabPlan.specs.find((each) => each.key === "Tab" && each.scope === "caret" && each.from.item === 1 && each.from.name === "line-start");
+assert.ok(quoteTabSpec !== undefined, "q-empty-quote-tab has Tab at item 1's line start");
+const quoteTabLines = movedLinesAt(quoteTabPlan.spec.text, parse, quoteTabPlan.items, quoteTabSpec);
+want("Model4 F5 the empty quote line's plain move and moved lines", [plainMoveAt(quoteTabPlan.spec.text, parse, quoteTabPlan.items, quoteTabSpec), quoteTabLines], [
+  "- old\n  - move\n    > ",
+  { at: [{ line: 1, text: "  - move" }, { line: 2, text: "    > " }], lines: 3 },
+]);
+want(
+  "Model4 F5 the empty quote line: the model's bytes are the same; a tab, no space or three spaces differs",
+  ["    > ", "    >\t", "    >", "    >   "].map((line) =>
+    classOf({ beforeKey: quoteTabPlan.spec.text, box: `- old\n  - move\n${line}`, editor: "- old\n  - move\n    > ", key: "Tab", movedLines: quoteTabLines })),
+  ["same", "differs", "differs", "differs"]
+);
+const tabAt1 = { from: { item: 1, name: "line-end" }, key: "Tab", scope: "caret" } as const;
+for (const [text, plain, tabbed] of [
+  ["- old\n- move\n  >  \t", "- old\n  - move\n    >     ", "- old\n  - move\n    >\t  "],
+  ["- z\n-\tb", "- z\n  -   b", "- z\n  -\tb"],
+  ["- z\n- a\n  >\tq", "- z\n  - a\n    > q", "- z\n  - a\n    >\tq"],
+  ["- z\n- a\n\n  \tpara", "- z\n  - a\n\n      para", "- z\n  - a\n\n  \t  para"],
+] as const) {
+  const movedLines = movedLinesAt(text, parse, adHoc(text).items, tabAt1);
+  want(`Model4 F5 ${JSON.stringify(text)}: plain move, no refusal; the model's bytes are the same, a structural tab differs`, [
+    plainMoveAt(text, parse, adHoc(text).items, tabAt1),
+    readBackRefusalAt(text, parse, adHoc(text).items, tabAt1),
+    classOf({ beforeKey: text, box: plain, editor: plain, key: "Tab", movedLines }),
+    classOf({ beforeKey: text, box: tabbed, editor: plain, key: "Tab", movedLines }),
+  ], [plain, undefined, "same", "differs"]);
+}
+// Model 4 F7, plan v140: the split column is the marker and padding the key wrote up to the caret;
+// a blank the new item keeps at its words' start, inside marks (difference (5)) or outside them,
+// counts nothing, and a tab in the padding fails.
+const splitText = "- Alpha **Bold text**\n- Charlie";
+want("Model4 F7 split columns inside and outside marks, with spaces and with a tab", [
+  splitColumnKept(splitText, 14, "- Alpha **Bold**\n-  **text**\n- Charlie", 19, parse),
+  splitColumnKept(splitText, 14, "- Alpha **Bold**\n-\t **text**\n- Charlie", 19, parse),
+  splitColumnKept(splitText, 7, "- Alpha\n-  **Bold text**\n- Charlie", 10, parse),
+  splitColumnKept(splitText, 7, "- Alpha\n-\t **Bold text**\n- Charlie", 10, parse),
+], [true, false, true, false]);
+want(
+  "Model4 F7 difference (5)'s own spelling with the split column run.ts passes",
+  classOf({ ...opening, box: openingBox, editor: openingEditor, splitColumn: splitColumnKept(splitText, 14, openingBox, openingBox.indexOf("\n-  ") + 3, parse) }),
+  "split-space-in-mark"
+);
+// Spec v88 R7 (plan v142), reviewer v20: the newline key also changes nothing where a word typed at
+// its caret would change a later block, other than the paragraph the word stands in.
+for (const [name, text, caret, refusal] of [
+  ["B-blank-split-code", "- a b\n\n      code", 3, "typed-word-changes-later-block"],
+  ["E-end-code-moves", "-    a\n    b\n\n    code", 12, "typed-word-changes-later-block"],
+  ["X-heading", "- a\n\n  ===", 3, "typed-word-changes-later-block"],
+  ["X-code", "- a\n\n      code", 3, "typed-word-changes-later-block"],
+  ["Y-heading", "-    a\n    ===", 6, "typed-word-changes-later-block"],
+  ["Y-code", "-    a\n\n          code", 6, "typed-word-changes-later-block"],
+] as const) {
+  want(`v88 ${name} refuses`, readBackRefusalAt(text, parse, adHoc(text).items, enterAt(text, caret))?.reason, refusal);
+}
+for (const [name, text, caret, plain] of [
+  ["W-lazy-moves", "-    a\n    b", 6, "-    a\n- \n  b"],
+  ["W-one-space-child-moves", "- a\n  b\n  - kid", 3, "- a\n- \n  b\n  - kid"],
+  ["Y-code2", "-    a\n    b\n\n          code", 6, "-    a\n- \n  b\n\n       code"],
+  ["Y-underline", "-    a\n    -", 6, "-    a\n- \n  \\-"],
+  ["Y-ordered2", "-    a\n    2. kid", 6, "-    a\n- \n  2\\. kid"],
+  ["X-para-control", "- a\n\n  b", 3, "- a\n- \n  b"],
+  ["Q-quote-control", "- a\n  > b", 3, "- a\n- \n  > b"],
+  ["Q-quote-blank-control", "- a\n\n  > b", 3, "- a\n- \n  > b"],
+] as const) {
+  want(`v88 ${name} moves`, [
+    plainMoveAt(text, parse, adHoc(text).items, enterAt(text, caret)),
+    readBackRefusalAt(text, parse, adHoc(text).items, enterAt(text, caret)),
+  ], [plain, undefined]);
+}
+const a3Plans = allPlans.filter(({ spec }) => spec.id.includes("/dimensions/reviewer-item37/a3-") || spec.id === "bullet/dimensions/move-regressions/newline-empty-number-tab");
+want("v88 the 64 A3 texts' Enter after Zed moves", [
+  a3Plans.length,
+  a3Plans.flatMap(({ spec, items, specs }) => {
+    const caret = spec.text.indexOf("Zed") + 3;
+    const enter = specs.find((each) => each.key === "Enter" && each.scope === "caret" && offsetOf(items, each.from) === caret);
+    return enter === undefined ? [`${spec.id}: no Enter after Zed`] : readBackRefusalAt(spec.text, parse, items, enter) === undefined ? [] : [spec.id];
+  }),
+], [64, []]);
+// The app writer's eleven v88 rows: the new empty item takes the split item's indented code right
+// under its marker line (the blank before it goes), so a word typed at the caret would make that
+// code words of the typed paragraph; the key changes nothing.
+for (const [name, text, caret] of [
+  ["v88-sublist-code-1", "-\tb\n\n\t    code", 3],
+  ["v88-sublist-code-2", "-  b\n\n\t   code", 4],
+  ["v88-sublist-code-3", "-   b\n\n\t    code", 5],
+  ["v88-sublist-code-4", "-    b\n\n\t\t code", 6],
+  ["v88-sublist-code-5", "1.\tb\n\n\t    code", 4],
+  ["v88-sublist-code-6", "1.  b\n\n\t    code", 5],
+  ["v88-sublist-code-7", "1.   b\n\n\t\t code", 6],
+  ["v88-sublist-code-8", "1.    b\n\n\t\t  code", 7],
+  ["v88-sublist-code-9", "-\tb\n\n\t    \tcode", 3],
+  ["v88-sublist-code-10", "- z\n- a\n  - -\tb\n\n\t\t    code", 15],
+  ["v88-sublist-code-11", "- One\n\n      - \n- Two", 5],
+] as const) {
+  want(`v88 ${name} refuses`, readBackRefusalAt(text, parse, adHoc(text).items, enterAt(text, caret))?.reason, "typed-word-changes-later-block");
+}
+// v88 on the newline key's empty-item paths: after the lift of the last empty sub-item or the
+// removal of an empty item's marker, the word is typed at the end of that item's line; where no
+// later block is one a typed word would swallow, each moves. A later block close enough to join
+// the lifted item already changes its holding item, since the lift takes none of the parent's later
+// blocks (`plainMoveFor`'s newline branch, `lift`), so the outside read-back refuses it first.
+want("v88 empty-item paths: the lift and the removal move; a parent's later code after the lift refuses as an outside block", [
+  [plainMoveAt("- a\n  - \n- b", parse, adHoc("- a\n  - \n- b").items, enterAt("- a\n  - \n- b", 8)), readBackRefusalAt("- a\n  - \n- b", parse, adHoc("- a\n  - \n- b").items, enterAt("- a\n  - \n- b", 8))],
+  [plainMoveAt("- a\n- \n- b", parse, adHoc("- a\n- \n- b").items, enterAt("- a\n- \n- b", 6)), readBackRefusalAt("- a\n- \n- b", parse, adHoc("- a\n- \n- b").items, enterAt("- a\n- \n- b", 6))],
+  readBackRefusalAt("- a\n  - \n\n        code", parse, adHoc("- a\n  - \n\n        code").items, enterAt("- a\n  - \n\n        code", 8))?.reason,
+], [["- a\n- \n- b", undefined], ["- a\n\n\n\n- b", undefined], "outside-block-changed"]);
+// The newline key at a place before an item's words moves the whole line to the new item, and the
+// box leaves its caret after the link's `[` there: the padding is only the blank run before the
+// caret's words, so the split item's two spaces are kept; a tab or one space fails.
+const linkCloseText = "-  [a\\\n  ](https://x.y)\n  - kid";
+want("split column with the box caret after a link's `[`: spaces kept, a tab or a dropped space fails", [
+  splitColumnKept(linkCloseText, 0, "-  \n-  [a\\\n  ](https://x.y)\n  - kid", 8, parse),
+  splitColumnKept(linkCloseText, 0, "-  \n-\t[a\\\n  ](https://x.y)\n  - kid", 7, parse),
+  splitColumnKept(linkCloseText, 0, "-  \n- [a\\\n  ](https://x.y)\n  - kid", 7, parse),
+], [true, false, false]);
+// Plan v143 decision A, difference (9): a pasted line break is soft in the textarea and may be hard
+// in the editor only inside the pasted words. Other words, marks or items there, or a break that
+// stood before the key changing kind, differ.
+const pasteTyping = { path: "paste" as const, pathDiffers: false, words: "Zed\nMore" };
+const pasted = (before: string, box: string, editor: string) =>
+  classOf({ afterTyping: true, beforeKey: before, beforeTyping: { caret: before.length, text: before }, box, editor, typing: pasteTyping });
+want("v143 A: a pasted break is (9) only inside the pasted words; their words, marks or items, or an earlier break, changed differ", [
+  pasted("- Alpha\n- ", "- Alpha\n- Zed\n  More", "* Alpha\n* Zed\\\n  More\n"),
+  pasted("- Alpha\n- ", "- Alpha\n- Zed\n  More", "* Alpha\n* Zod\\\n  More\n"),
+  pasted("- Alpha\n- ", "- Alpha\n- Zed\n  More", "* Alpha\n* **Zed**\\\n  More\n"),
+  pasted("- Alpha\n- ", "- Alpha\n- Zed\n  More", "* Alpha\n* Zed\n* More\n"),
+  pasted("- Alpha\\\n  Beta\n- ", "- Alpha\\\n  Beta\n- Zed\n  More", "* Alpha\\\n  Beta\n* Zed\\\n  More\n"),
+  pasted("- Alpha\\\n  Beta\n- ", "- Alpha\\\n  Beta\n- Zed\n  More", "* Alpha\n  Beta\n* Zed\\\n  More\n"),
+], ["typed-syntax", "differs", "differs", "differs", "typed-syntax", "differs"]);
+// The typing rule that rewrites a line of two markers puts the pasted words into the outer item,
+// which the box read as an empty item: the break inside them is (9) there too, and the editor's
+// inner item lost or the pasted words changed differ.
+const outerPaste = (editor: string) =>
+  classOf({ afterTyping: true, beforeKey: "- z\n- -", beforeTyping: { caret: 8, text: "- z\n  - - " }, box: "- z\n  - Zed\n    More\n\n    - ", editor, key: "Tab", typing: pasteTyping });
+want("v143 A: a paste into the outer item of a line of two markers is (9); the inner item lost or the words changed differ", [
+  outerPaste("* z\n  * Zed\\\n    More\n\n    *\n"),
+  outerPaste("* z\n  * Zed\\\n    More\n"),
+  outerPaste("* z\n  * Zed\\\n    Moore\n\n    *\n"),
+], ["typed-syntax", "differs", "differs"]);
+// Spec v90, reviewer v22: the only block a typed word may change is a paragraph already in the
+// caret's item that the word begins. A top-level paragraph the typed words would swallow after the
+// lift refuses; a later paragraph of the split item that stays its own moves; an indented one the
+// lift would take into its item already refuses as an outside block.
+want("v90 P-lift-para refuses, B-blank-split-more moves, P-lift-para-indented refuses as an outside block", [
+  readBackRefusalAt("- P\n  - B\n  -\npara", parse, adHoc("- P\n  - B\n  -\npara").items, enterAt("- P\n  - B\n  -\npara", 13))?.reason,
+  readBackRefusalAt("- a b\n\n  more", parse, adHoc("- a b\n\n  more").items, enterAt("- a b\n\n  more", 3)),
+  readBackRefusalAt("- P\n  - B\n  -\n  para", parse, adHoc("- P\n  - B\n  -\n  para").items, enterAt("- P\n  - B\n  -\n  para", 13))?.reason,
+], ["typed-word-changes-later-block", undefined, "outside-block-changed"]);
 console.log(`${rows} fixtures passed (fixtures, not a Go run)`);

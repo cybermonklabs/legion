@@ -5,7 +5,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { type CaseSpec, editorPlace, type ItemPlaces, type Key, PLACEHOLDER, type Place, r7Offset } from "./cases.ts";
-import { type Block, type GfmItem, htmlBlockValue, HTML_PARAGRAPH, type Leaf, serializeLeaves, tableWords, withBodyRow } from "./items.ts";
+import { type Block, type GfmItem, HARD_BREAK, htmlBlockValue, HTML_PARAGRAPH, type Leaf, serializeLeaves, tableWords, withBodyRow } from "./items.ts";
 import type { TypingHelper, TypingPath } from "./typing.ts";
 
 // ProseMirror, as far as this tool reads and drives it.
@@ -41,7 +41,7 @@ function editorLeaves(paragraph: PmNode): Leaf[] {
     else if (child.type.name === "image")
       leaves.push({ kind: "atom", marks, value: `![${String(child.attrs.alt ?? "")}](${String(child.attrs.src ?? "")})` });
     else if (child.type.name === "html") leaves.push({ kind: "atom", marks, value: String(child.attrs.value ?? "") });
-    else if (child.type.name === "hardbreak") leaves.push({ kind: "atom", marks, value: "\n" });
+    else if (child.type.name === "hardbreak") leaves.push({ kind: "atom", marks, value: HARD_BREAK });
     else leaves.push({ kind: "atom", marks, value: `{${child.type.name}}` });
   });
   return leaves;
