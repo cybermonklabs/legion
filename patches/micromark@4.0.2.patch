@@ -1,8 +1,131 @@
+diff --git a/dev/lib/create-tokenizer.js b/dev/lib/create-tokenizer.js
+--- a/dev/lib/create-tokenizer.js
++++ b/dev/lib/create-tokenizer.js
+@@ -151,6 +151,8 @@
+ 
+     // Otherwise, resolve, and exit.
+     context.events = resolveAll(resolveAllConstructs, context.events, context)
++
++    finish(context, chunks, now(), initialize)
+ 
+     return context.events
+   }
+@@ -600,6 +602,111 @@
+ }
+ 
+ /**
++ * @typedef {object} FinishedStream
++ * @property {ReadonlyArray<Chunk>} chunks
++ * @property {TokenizeContext['sliceStream']} sliceStream
++ * @property {TokenizeContext['sliceSerialize']} sliceSerialize
++ */
++
++/**
++ * A completed stream cannot change. Keep only the last such stream per initializer in one
++ * parse: repeated paragraphs can share it without retaining a table of every paragraph.
++ *
++ * @type {WeakMap<ParseContext, WeakMap<InitialConstruct, FinishedStream>>}
++ */
++const lastFinishedChunks = new WeakMap()
++
++/**
++ * Once a tokenizer has read its last chunk, its context answers what a reader of its events asks
++ * (`sliceSerialize`, `sliceStream`, `now`) from its chunks and its last point alone. Every event
++ * holds its tokenizer's context, so otherwise every finished tokenizer kept its effects, its
++ * constructs' states and the closures over them: three for each item of a long list.
++ *
++ * @param {TokenizeContext} context
++ *   Context of the finished tokenizer.
++ * @param {ReadonlyArray<Chunk>} chunks
++ *   Every chunk it read.
++ * @param {Point} end
++ *   Where it stopped.
++ * @param {InitialConstruct} initialize
++ *   The initializer that read the chunks.
++ * @returns {undefined}
++ *   Nothing.
++ */
++function finish(context, chunks, end, initialize) {
++  let byKind = lastFinishedChunks.get(context.parser)
++  if (!byKind) {
++    byKind = new WeakMap()
++    lastFinishedChunks.set(context.parser, byKind)
++  }
++
++  let stream = byKind.get(initialize)
++  if (!stream || !sameChunks(stream.chunks, chunks)) {
++    stream = createFinishedStream(chunks)
++    byKind.set(initialize, stream)
++  }
++
++  context.sliceStream = stream.sliceStream
++  context.sliceSerialize = stream.sliceSerialize
++
++  context.now = function () {
++    const {_bufferIndex, _index, line, column, offset} = end
++    return {_bufferIndex, _index, line, column, offset}
++  }
++
++  context.write = finished
++  context.defineSkip = finished
++}
++
++/**
++ * Equal completed streams need only one pair of pure slicing closures; `now` still belongs to
++ * each tokenizer's own point.
++ *
++ * @param {ReadonlyArray<Chunk>} chunks
++ *   Chunks.
++ * @returns {FinishedStream}
++ *   Shared readers and their immutable chunks.
++ */
++function createFinishedStream(chunks) {
++  // A short stream's growable array otherwise keeps capacity for many more chunks.
++  const held = chunks.slice()
++  return {
++    chunks: held,
++    sliceStream: function (token) {
++      return sliceChunks(held, token)
++    },
++    sliceSerialize: function (token, expandTabs) {
++      return serializeChunks(sliceChunks(held, token), expandTabs)
++    }
++  }
++}
++
++/**
++ * @param {ReadonlyArray<Chunk>} left
++ *   Chunks.
++ * @param {ReadonlyArray<Chunk>} right
++ *   Other chunks.
++ * @returns {boolean}
++ *   Whether their values are identical.
++ */
++function sameChunks(left, right) {
++  if (left.length !== right.length) return false
++  let index = -1
++  while (++index < left.length) {
++    if (left[index] !== right[index]) return false
++  }
++  return true
++}
++
++/**
++ * @returns {never}
++ *   Never.
++ */
++function finished() {
++  throw new Error('micromark: a tokenizer that read its last chunk takes no more')
++}
++
++/**
+  * Get the chunks from a slice of chunks in the range of a token.
+  *
+  * @param {ReadonlyArray<Chunk>} chunks
 diff --git a/dev/lib/initialize/document.js b/dev/lib/initialize/document.js
-index bca159ead63c2ccb5910d09076ef63b94c307e90..f33d300b95c269380f235b3759ba850631811990 100644
 --- a/dev/lib/initialize/document.js
 +++ b/dev/lib/initialize/document.js
-@@ -46,6 +46,20 @@ function initializeDocument(effects) {
+@@ -46,6 +46,20 @@
    let childToken
    /** @type {number} */
    let lineStartOffset
@@ -23,7 +146,7 @@ index bca159ead63c2ccb5910d09076ef63b94c307e90..f33d300b95c269380f235b3759ba8506
  
    return start
  
-@@ -223,6 +237,23 @@ function initializeDocument(effects) {
+@@ -223,6 +237,23 @@
      )
      continued++
      stack.push([self.currentConstruct, self.containerState])
@@ -47,7 +170,7 @@ index bca159ead63c2ccb5910d09076ef63b94c307e90..f33d300b95c269380f235b3759ba8506
      // Try another.
      return documentContinued(code)
    }
-@@ -236,7 +267,15 @@ function initializeDocument(effects) {
+@@ -236,7 +267,15 @@
        return
      }
  
@@ -64,7 +187,7 @@ index bca159ead63c2ccb5910d09076ef63b94c307e90..f33d300b95c269380f235b3759ba8506
      effects.enter(types.chunkFlow, {
        _tokenizer: childFlow,
        contentType: constants.contentTypeFlow,
-@@ -285,6 +324,27 @@ function initializeDocument(effects) {
+@@ -285,6 +324,27 @@
      childToken = token
      childFlow.defineSkip(token.start)
      childFlow.write(stream)
@@ -92,7 +215,7 @@ index bca159ead63c2ccb5910d09076ef63b94c307e90..f33d300b95c269380f235b3759ba8506
  
      // Alright, so we just added a lazy line:
      //
-@@ -320,21 +380,43 @@ function initializeDocument(effects) {
+@@ -320,21 +380,43 @@
      // whether the lazy line started a new flow block.
      // If it did, we exit the current containers between the two flow blocks.
      if (self.parser.lazy[token.start.line]) {
@@ -147,7 +270,7 @@ index bca159ead63c2ccb5910d09076ef63b94c307e90..f33d300b95c269380f235b3759ba8506
        }
  
        // Note: this algorithm for moving events around is similar to the
-@@ -416,6 +498,10 @@ function initializeDocument(effects) {
+@@ -416,6 +498,10 @@
      )
      assert(childFlow, 'expected `childFlow` to be defined when closing it')
      childFlow.write([codes.eof])
@@ -159,7 +282,6 @@ index bca159ead63c2ccb5910d09076ef63b94c307e90..f33d300b95c269380f235b3759ba8506
      childFlow = undefined
      self.containerState._closeFlow = undefined
 diff --git a/dev/lib/initialize/text.js b/dev/lib/initialize/text.js
-index 7192e70a0972e808d779999e57153bf3ed7bfc3a..60aba4d7d65682c275f3e43ac721e29cd33cdb77 100644
 --- a/dev/lib/initialize/text.js
 +++ b/dev/lib/initialize/text.js
 @@ -5,7 +5,8 @@
@@ -172,7 +294,24 @@ index 7192e70a0972e808d779999e57153bf3ed7bfc3a..60aba4d7d65682c275f3e43ac721e29c
   * } from 'micromark-util-types'
   */
  
-@@ -114,8 +115,22 @@ function createResolver(extraResolver) {
+@@ -38,12 +39,16 @@
+   function initializeText(effects) {
+     const self = this
+     const constructs = this.parser.constructs[field]
++    const guard = field === 'text' ? this.parser.constructs.elementGuard : undefined
+     const text = effects.attempt(constructs, start, notText)
+ 
+     return start
+ 
+     /** @type {State} */
+     function start(code) {
++      if (guard && guard.null && self.events.length - (self._elementGuardFrom || 0) >= 2048) {
++        for (const fold of guard.null) fold(self.events, self, false, true)
++      }
+       return atBreak(code) ? text(code) : notText(code)
+     }
+ 
+@@ -114,8 +119,22 @@
    /** @type {Resolver} */
    function resolveAllText(events, context) {
      let index = -1
@@ -195,7 +334,7 @@ index 7192e70a0972e808d779999e57153bf3ed7bfc3a..60aba4d7d65682c275f3e43ac721e29c
  
      // A rather boring computation (to merge adjacent `data` events) which
      // improves mm performance by 29%.
-@@ -123,20 +138,26 @@ function createResolver(extraResolver) {
+@@ -123,19 +142,25 @@
        if (enter === undefined) {
          if (events[index] && events[index][1].type === types.data) {
            enter = index
@@ -216,16 +355,17 @@ index 7192e70a0972e808d779999e57153bf3ed7bfc3a..60aba4d7d65682c275f3e43ac721e29c
          }
  
          enter = undefined
+-      }
+-    }
 +        if (index < events.length) events[kept++] = events[index]
-       }
-     }
- 
-+    events.length = kept
++      }
++    }
 +
++    events.length = kept
+ 
      return extraResolver ? extraResolver(events, context) : events
    }
- }
-@@ -154,6 +175,17 @@ function createResolver(extraResolver) {
+@@ -154,6 +179,17 @@
   */
  function resolveAllLineSuffixes(events, context) {
    let eventIndex = 0 // Skip first.
@@ -243,7 +383,7 @@ index 7192e70a0972e808d779999e57153bf3ed7bfc3a..60aba4d7d65682c275f3e43ac721e29c
  
    while (++eventIndex <= events.length) {
      if (
-@@ -223,16 +255,21 @@ function resolveAllLineSuffixes(events, context) {
+@@ -223,20 +259,38 @@
  
          data.end = {...token.start}
  
@@ -272,10 +412,10 @@ index 7192e70a0972e808d779999e57153bf3ed7bfc3a..60aba4d7d65682c275f3e43ac721e29c
          }
        }
  
-@@ -240,5 +277,18 @@ function resolveAllLineSuffixes(events, context) {
-     }
-   }
- 
+       eventIndex++
++    }
++  }
++
 +  if (suffixes.length > 0) {
 +    let read = events.length - 1
 +    let write = read + 2 * suffixes.length
@@ -286,16 +426,144 @@ index 7192e70a0972e808d779999e57153bf3ed7bfc3a..60aba4d7d65682c275f3e43ac721e29c
 +      while (read >= places[suffix]) events[write--] = events[read--]
 +      events[write--] = ['exit', suffixes[suffix], context]
 +      events[write--] = ['enter', suffixes[suffix], context]
-+    }
-+  }
-+
-   return events
+     }
+   }
+ 
+diff --git a/lib/create-tokenizer.js b/lib/create-tokenizer.js
+--- a/lib/create-tokenizer.js
++++ b/lib/create-tokenizer.js
+@@ -143,6 +143,7 @@
+ 
+     // Otherwise, resolve, and exit.
+     context.events = resolveAll(resolveAllConstructs, context.events, context);
++    finish(context, chunks, now(), initialize);
+     return context.events;
+   }
+ 
+@@ -511,6 +512,119 @@
  }
+ 
+ /**
++ * @typedef {object} FinishedStream
++ * @property {ReadonlyArray<Chunk>} chunks
++ * @property {TokenizeContext['sliceStream']} sliceStream
++ * @property {TokenizeContext['sliceSerialize']} sliceSerialize
++ */
++
++/**
++ * A completed stream cannot change. Keep only the last such stream per initializer in one
++ * parse: repeated paragraphs can share it without retaining a table of every paragraph.
++ *
++ * @type {WeakMap<ParseContext, WeakMap<InitialConstruct, FinishedStream>>}
++ */
++const lastFinishedChunks = new WeakMap();
++
++/**
++ * Once a tokenizer has read its last chunk, its context answers what a reader of its events asks
++ * (`sliceSerialize`, `sliceStream`, `now`) from its chunks and its last point alone. Every event
++ * holds its tokenizer's context, so otherwise every finished tokenizer kept its effects, its
++ * constructs' states and the closures over them: three for each item of a long list.
++ *
++ * @param {TokenizeContext} context
++ *   Context of the finished tokenizer.
++ * @param {ReadonlyArray<Chunk>} chunks
++ *   Every chunk it read.
++ * @param {Point} end
++ *   Where it stopped.
++ * @param {InitialConstruct} initialize
++ *   The initializer that read the chunks.
++ * @returns {undefined}
++ *   Nothing.
++ */
++function finish(context, chunks, end, initialize) {
++  let byKind = lastFinishedChunks.get(context.parser);
++  if (!byKind) {
++    byKind = new WeakMap();
++    lastFinishedChunks.set(context.parser, byKind);
++  }
++  let stream = byKind.get(initialize);
++  if (!stream || !sameChunks(stream.chunks, chunks)) {
++    stream = createFinishedStream(chunks);
++    byKind.set(initialize, stream);
++  }
++  context.sliceStream = stream.sliceStream;
++  context.sliceSerialize = stream.sliceSerialize;
++  context.now = function () {
++    const {
++      _bufferIndex,
++      _index,
++      line,
++      column,
++      offset
++    } = end;
++    return {
++      _bufferIndex,
++      _index,
++      line,
++      column,
++      offset
++    };
++  };
++  context.write = finished;
++  context.defineSkip = finished;
++}
++
++/**
++ * Equal completed streams need only one pair of pure slicing closures; `now` still belongs to
++ * each tokenizer's own point.
++ *
++ * @param {ReadonlyArray<Chunk>} chunks
++ *   Chunks.
++ * @returns {FinishedStream}
++ *   Shared readers and their immutable chunks.
++ */
++function createFinishedStream(chunks) {
++  // A short stream's growable array otherwise keeps capacity for many more chunks.
++  const held = chunks.slice();
++  return {
++    chunks: held,
++    sliceStream: function (token) {
++      return sliceChunks(held, token);
++    },
++    sliceSerialize: function (token, expandTabs) {
++      return serializeChunks(sliceChunks(held, token), expandTabs);
++    }
++  };
++}
++
++/**
++ * @param {ReadonlyArray<Chunk>} left
++ *   Chunks.
++ * @param {ReadonlyArray<Chunk>} right
++ *   Other chunks.
++ * @returns {boolean}
++ *   Whether their values are identical.
++ */
++function sameChunks(left, right) {
++  if (left.length !== right.length) return false;
++  let index = -1;
++  while (++index < left.length) {
++    if (left[index] !== right[index]) return false;
++  }
++  return true;
++}
++
++/**
++ * @returns {never}
++ *   Never.
++ */
++function finished() {
++  throw new Error('micromark: a tokenizer that read its last chunk takes no more');
++}
++
++/**
+  * Get the chunks from a slice of chunks in the range of a token.
+  *
+  * @param {ReadonlyArray<Chunk>} chunks
 diff --git a/lib/initialize/document.js b/lib/initialize/document.js
-index 75e47495681f63306f98a1146f15b9ff4682a063..3fa893c41b0b12644e7ea9cadeed209d3d9fa372 100644
 --- a/lib/initialize/document.js
 +++ b/lib/initialize/document.js
-@@ -47,6 +47,20 @@ function initializeDocument(effects) {
+@@ -47,6 +47,20 @@
    let childToken;
    /** @type {number} */
    let lineStartOffset;
@@ -316,7 +584,7 @@ index 75e47495681f63306f98a1146f15b9ff4682a063..3fa893c41b0b12644e7ea9cadeed209d
    return start;
  
    /** @type {State} */
-@@ -179,6 +193,16 @@ function initializeDocument(effects) {
+@@ -179,6 +193,16 @@
    function containerContinue(code) {
      continued++;
      stack.push([self.currentConstruct, self.containerState]);
@@ -333,7 +601,7 @@ index 75e47495681f63306f98a1146f15b9ff4682a063..3fa893c41b0b12644e7ea9cadeed209d
      // Try another.
      return documentContinued(code);
    }
-@@ -191,7 +215,13 @@ function initializeDocument(effects) {
+@@ -191,7 +215,13 @@
        effects.consume(code);
        return;
      }
@@ -348,7 +616,7 @@ index 75e47495681f63306f98a1146f15b9ff4682a063..3fa893c41b0b12644e7ea9cadeed209d
      effects.enter("chunkFlow", {
        _tokenizer: childFlow,
        contentType: "flow",
-@@ -236,6 +266,24 @@ function initializeDocument(effects) {
+@@ -236,6 +266,24 @@
      childToken = token;
      childFlow.defineSkip(token.start);
      childFlow.write(stream);
@@ -373,7 +641,7 @@ index 75e47495681f63306f98a1146f15b9ff4682a063..3fa893c41b0b12644e7ea9cadeed209d
  
      // Alright, so we just added a lazy line:
      //
-@@ -271,19 +319,36 @@ function initializeDocument(effects) {
+@@ -271,19 +319,36 @@
      // whether the lazy line started a new flow block.
      // If it did, we exit the current containers between the two flow blocks.
      if (self.parser.lazy[token.start.line]) {
@@ -419,7 +687,7 @@ index 75e47495681f63306f98a1146f15b9ff4682a063..3fa893c41b0b12644e7ea9cadeed209d
        }
  
        // Note: this algorithm for moving events around is similar to the
-@@ -343,6 +408,10 @@ function initializeDocument(effects) {
+@@ -343,6 +408,10 @@
    }
    function closeFlow() {
      childFlow.write([null]);
@@ -431,7 +699,6 @@ index 75e47495681f63306f98a1146f15b9ff4682a063..3fa893c41b0b12644e7ea9cadeed209d
      childFlow = undefined;
      self.containerState._closeFlow = undefined;
 diff --git a/lib/initialize/text.js b/lib/initialize/text.js
-index b9383cb721b95c68bd0e684da6cbf441ed82b8eb..3cd33c4f5385f94d616a3b96ecc8077cbb26751e 100644
 --- a/lib/initialize/text.js
 +++ b/lib/initialize/text.js
 @@ -5,7 +5,8 @@
@@ -444,7 +711,23 @@ index b9383cb721b95c68bd0e684da6cbf441ed82b8eb..3cd33c4f5385f94d616a3b96ecc8077c
   * } from 'micromark-util-types'
   */
  
-@@ -105,8 +106,22 @@ function createResolver(extraResolver) {
+@@ -35,11 +36,15 @@
+   function initializeText(effects) {
+     const self = this;
+     const constructs = this.parser.constructs[field];
++    const guard = field === 'text' ? this.parser.constructs.elementGuard : undefined;
+     const text = effects.attempt(constructs, start, notText);
+     return start;
+ 
+     /** @type {State} */
+     function start(code) {
++      if (guard && guard.null && self.events.length - (self._elementGuardFrom || 0) >= 2048) {
++        for (const fold of guard.null) fold(self.events, self, false, true);
++      }
+       return atBreak(code) ? text(code) : notText(code);
+     }
+ 
+@@ -105,8 +110,22 @@
    /** @type {Resolver} */
    function resolveAllText(events, context) {
      let index = -1;
@@ -467,7 +750,7 @@ index b9383cb721b95c68bd0e684da6cbf441ed82b8eb..3cd33c4f5385f94d616a3b96ecc8077c
  
      // A rather boring computation (to merge adjacent `data` events) which
      // improves mm performance by 29%.
-@@ -114,18 +129,23 @@ function createResolver(extraResolver) {
+@@ -114,18 +133,23 @@
        if (enter === undefined) {
          if (events[index] && events[index][1].type === "data") {
            enter = index;
@@ -487,14 +770,16 @@ index b9383cb721b95c68bd0e684da6cbf441ed82b8eb..3cd33c4f5385f94d616a3b96ecc8077c
 +          first.end = events[index - 1][1].end;
          }
          enter = undefined;
+-      }
+-    }
 +        if (index < events.length) events[kept++] = events[index];
-       }
-     }
++      }
++    }
 +    events.length = kept;
      return extraResolver ? extraResolver(events, context) : events;
    }
  }
-@@ -143,7 +163,17 @@ function createResolver(extraResolver) {
+@@ -143,7 +167,17 @@
   */
  function resolveAllLineSuffixes(events, context) {
    let eventIndex = 0; // Skip first.
@@ -513,7 +798,7 @@ index b9383cb721b95c68bd0e684da6cbf441ed82b8eb..3cd33c4f5385f94d616a3b96ecc8077c
    while (++eventIndex <= events.length) {
      if ((eventIndex === events.length || events[eventIndex][1].type === "lineEnding") && events[eventIndex - 1][1].type === "data") {
        const data = events[eventIndex - 1][1];
-@@ -198,15 +228,31 @@ function resolveAllLineSuffixes(events, context) {
+@@ -198,14 +232,30 @@
          data.end = {
            ...token.start
          };
@@ -532,8 +817,8 @@ index b9383cb721b95c68bd0e684da6cbf441ed82b8eb..3cd33c4f5385f94d616a3b96ecc8077c
          }
        }
        eventIndex++;
-     }
-   }
++    }
++  }
 +  if (suffixes.length > 0) {
 +    let read = events.length - 1;
 +    let write = read + 2 * suffixes.length;
@@ -543,8 +828,6 @@ index b9383cb721b95c68bd0e684da6cbf441ed82b8eb..3cd33c4f5385f94d616a3b96ecc8077c
 +      while (read >= places[suffix]) events[write--] = events[read--];
 +      events[write--] = ['exit', suffixes[suffix], context];
 +      events[write--] = ['enter', suffixes[suffix], context];
-+    }
-+  }
+     }
+   }
    return events;
- }
-\ No newline at end of file

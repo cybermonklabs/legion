@@ -125,8 +125,10 @@ type ReadPolicy struct {
 	// table cells its parse makes as it goes, beside the nodes the write's earlier reads counted
 	// (ElementBudget.Nodes), stops the parse where that count passes twice the write's limit
 	// (ElementBudget.Limit), and otherwise answers its own count (ReadResult.GuardNodes). A stopped
-	// read then reads the lines up to the end of that line again without the count and answers that
-	// read's refusal of a block or typed block nested past its bound or of its weight, or else a
+	// read answers an earlier block-nesting refusal from its parse; if typed or potentially nested
+	// inline syntax requires another read, it reads only the relevant prefix, except where a typed
+	// block or attention match needs the whole Markdown, and answers an earlier nesting refusal.
+	// Otherwise it answers a
 	// Refusal whose Message is {"at": the byte offset where the parse stopped, "stopped": true}.
 	// pmdoc's write budget reads with it.
 	Elements *ElementBudget `json:"elements,omitempty"`

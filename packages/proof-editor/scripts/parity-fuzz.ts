@@ -98,6 +98,7 @@ const packages = [
       { file: "lib/initialize/document.js", marker: "elementCount" },
       { file: "lib/initialize/text.js", marker: "elementCount" },
       { file: "lib/initialize/text.js", marker: "elementGuard" },
+      { file: "lib/create-tokenizer.js", marker: "lastFinishedChunks" },
     ],
   },
   {
@@ -152,6 +153,7 @@ const packages = [
     sources: [
       { file: "lib/syntax.js", marker: "inlineSourceFact" },
       { file: "lib/syntax.js", marker: "noOpenerBelow" },
+      { file: "lib/syntax.js", marker: "strikethroughResolvedSpan" },
     ],
   },
   {
