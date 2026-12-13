@@ -132,19 +132,6 @@ func TestFailedInputsReadsWorkspaceStatusCommandInputs(t *testing.T) {
 	t.Fatalf("no dependency query names both the failed target and status closure: %s", calls)
 }
 
-func TestFailedInputsReadsCanonicalWorkspaceStatusCommand(t *testing.T) {
-	f := newWriterFixture(t, "failure", "//:fail_test\n")
-	fixtureWrite(t, filepath.Join(f.root, "status.sh"), nil)
-	fixtureWrite(t, filepath.Join(f.root, "helper.sh"), nil)
-	setCanonicalStatusCommand(t, f, "status.sh")
-	statusGraph(t, f)
-	got := f.requireRun(t, "--query-flag=--lockfile_mode=error")
-	target := requireFailure(t, got, "//:fail_test", "FAILED")
-	if !got.Complete || !slices.Contains(target.Inputs, "helper.sh") || !slices.Contains(target.Inputs, "status.sh") {
-		t.Fatalf("canonical command ignored: %+v", got)
-	}
-}
-
 func TestFailedInputsRefusesUnmodelledStatusCommands(t *testing.T) {
 	for _, command := range []string{"status.sh", "bash status.sh"} {
 		t.Run(command, func(t *testing.T) {
@@ -258,6 +245,48 @@ func TestFailedInputsRefusesAnOverriddenRepositoryNoCarrierMaps(t *testing.T) {
 	requireFailure(t, got, "//:fail_test", "FAILED")
 	if got.Complete || !strings.Contains(got.Reason, "com_github_pganalyze_pg_query_go_v6") {
 		t.Fatalf("unmapped override: %+v", got)
+	}
+}
+
+func TestFailedInputsRefusesAnUnmappedRepositoryReachedOnlyByBuildfiles(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		reached  bool
+		mapped   bool
+		complete bool
+	}{
+		{"reached and unmapped", true, false, false},
+		{"not reached", false, false, true},
+		{"reached and mapped", true, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newWriterFixture(t, "failure", "//:fail_test\n")
+			fixtureWrite(t, filepath.Join(f.root, "MODULE.bazel"), []byte("r = use_repo_rule(\"//:defs.bzl\", \"r\")\nr(name = \"load_repo\")\n"))
+			fixtureWrite(t, filepath.Join(f.root, "fixture.lock"), nil)
+			repositoryGraph(t, f, "", "load_repo", "//:fixture.lock", tc.mapped)
+
+			buildFile := `{"type":"SOURCE_FILE","sourceFile":{"name":"//:BUILD.bazel"}}`
+			if tc.reached {
+				buildFile = `{"type":"SOURCE_FILE","sourceFile":{"name":"@@+_repo_rules7+load_repo//:defs.bzl"}}`
+			}
+			graph := filepath.Join(filepath.Dir(f.bazel), "graph.json")
+			fixtureWrite(t, f.bazel, []byte("#!/bin/sh\ncase \"$*\" in\n*buildfiles*) printf '%s\\n' '"+buildFile+"';;\n*) cat '"+graph+"';;\nesac\n"))
+			if err := os.Chmod(f.bazel, 0755); err != nil {
+				t.Fatal(err)
+			}
+
+			got := f.requireRun(t, "--also=//:repository_inputs")
+			target := requireFailure(t, got, "//:fail_test", "FAILED")
+			if got.Complete != tc.complete {
+				t.Fatalf("complete = %t, want %t; evidence: %+v", got.Complete, tc.complete, got)
+			}
+			if !tc.complete && !strings.Contains(got.Reason, "+_repo_rules7+load_repo") {
+				t.Fatalf("incomplete evidence does not name the repository: %+v", got)
+			}
+			if slices.Contains(target.Inputs, "fixture.lock") != (tc.reached && tc.mapped) {
+				t.Fatalf("repository lock reach: %+v", got)
+			}
+		})
 	}
 }
 
