@@ -138,14 +138,15 @@ func (r *renderer) searchBeforeTrials(nodes []*Node, prefix string, context inli
 }
 
 // searchInTrials searches the run in trials and writes the writing kept at its true lengths,
-// bounded by limit. A trial whose writings join runs into a length its map lacks is searched again
-// under a map that holds them, and after runTrialAttempts maps the run is searched at its true
-// lengths.
+// bounded by limit. A trial whose writings join runs into a length its map lacks, or pin a length
+// to keep a distance between brackets (keepBrackets), is searched again under a map that holds
+// them, and after runTrialAttempts maps the run is searched at its true lengths.
 func (r *renderer) searchInTrials(nodes []*Node, prefix string, context inlineContext, limit int) {
 	from := r.b.Len()
 	var missed []int
+	pins, spanFences := map[int]bool{}, map[int]bool{}
 	for range runTrialAttempts {
-		trial := newRunTrial(nodes, context.tableCell, missed)
+		trial := newRunTrial(nodes, context.tableCell, missed, pins, spanFences)
 		r.trial = trial
 		kept := r.searchSpellings(nodes, prefix, context)
 		r.trial = nil
@@ -153,7 +154,7 @@ func (r *renderer) searchInTrials(nodes []*Node, prefix string, context inlineCo
 			trialSearched(trial, kept)
 		}
 		r.b.Truncate(from)
-		if len(trial.missed) == 0 {
+		if len(trial.missed) == 0 && !trial.repinned {
 			r.byteLimit = limit
 			r.writeKept(nodes, prefix, context, kept)
 			return
