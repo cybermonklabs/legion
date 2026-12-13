@@ -103,12 +103,7 @@ test("adjacent images and a tag closed across a mark retain the independent plai
   const strong = engine.schema.mark("strong");
   for (const content of [
     [plain(), tag(), engine.schema.text('"> after')],
-    [
-      plain(),
-      tag(),
-      engine.schema.text('">', [strong]),
-      engine.schema.text(" after"),
-    ],
+    [plain(), tag(), engine.schema.text('">', [strong]), engine.schema.text(" after")],
     [tag(), engine.schema.text('">', [strong]), plain()],
   ]) {
     const doc = paragraph(...content);

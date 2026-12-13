@@ -148,53 +148,63 @@ test("an image whose escaped reference exceeds the ceiling still writes its fitt
 });
 
 test("an image reference trial covers the table padding of worst-case escaped labels", () => {
-  const alt = " \n".repeat(80);
-  const cell = (type: string) => ({
-    type,
-    attrs: { alignment: "none", colspan: 1, rowspan: 1, colwidth: null },
-    content: [
-      {
-        type: "paragraph",
-        content: [{ type: "image", attrs: { src: "u", alt, title: null } }],
-      },
-    ],
-  });
-  const doc = {
-    type: "doc",
-    content: [
-      {
-        type: "table",
-        content: [
-          { type: "table_header_row", content: [cell("table_header")] },
-          ...Array.from({ length: 20 }, () => ({
-            type: "table_row",
-            content: [cell("table_cell")],
-          })),
-        ],
-      },
-    ],
+  const tableOf = (alt: string) => {
+    const cell = (type: string) => ({
+      type,
+      attrs: { alignment: "none", colspan: 1, rowspan: 1, colwidth: null },
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "image", attrs: { src: "u", alt, title: null } }],
+        },
+      ],
+    });
+    return {
+      type: "doc",
+      content: [
+        {
+          type: "table",
+          content: [
+            { type: "table_header_row", content: [cell("table_header")] },
+            ...Array.from({ length: 20 }, () => ({
+              type: "table_row",
+              content: [cell("table_cell")],
+            })),
+          ],
+        },
+      ],
+    };
   };
-  writings = [];
-  recording.serializeMarkdown(documentFromJSON(recording.schema, doc));
-  const reference = writings[0];
-  const proposed = writings[1];
-  if (reference === undefined || proposed === undefined)
-    throw new Error("no image trial was written");
-  const ratio = reference.length / proposed.length;
-  console.log({
-    imageReferenceUnits: reference.length,
-    imageProposedUnits: proposed.length,
-    ratio,
-  });
-  expect(ratio).toBeGreaterThan(5);
-  expect(ratio).toBeLessThanOrEqual(9);
-  const unbounded = host.call({ op: "write", doc });
-  expect(host.call({ op: "write", doc, ceiling: reference.length })).toEqual(unbounded);
-  // The raw line endings fit, but change the table's reading. The selected escaped spelling
-  // does not fit this smaller ceiling and must still be refused.
-  expect(host.call({ op: "write", doc, ceiling: proposed.length })).toMatchObject({
-    refusal: { kind: "ceiling" },
-  });
+  for (const [alt, plainKept, least] of [
+    ["_".repeat(80), true, 1.5],
+    [" \n".repeat(80), false, 5],
+  ] as const) {
+    const doc = tableOf(alt);
+    writings = [];
+    recording.serializeMarkdown(documentFromJSON(recording.schema, doc));
+    const reference = writings[0];
+    const proposed = writings[1];
+    if (reference === undefined || proposed === undefined) {
+      throw new Error("no image trial was written");
+    }
+    const ratio = reference.length / proposed.length;
+    console.log({
+      alt: alt.slice(0, 4),
+      reference: reference.length,
+      proposed: proposed.length,
+      ratio,
+    });
+    expect(ratio).toBeGreaterThan(least);
+    expect(ratio).toBeLessThanOrEqual(9);
+    const unbounded = host.call({ op: "write", doc });
+    if (!("markdown" in unbounded)) throw new Error(JSON.stringify(unbounded));
+    const kept = unbounded.markdown.length - 1;
+    expect(kept).toBe(plainKept ? proposed.length : reference.length);
+    expect(host.call({ op: "write", doc, ceiling: kept })).toEqual(unbounded);
+    expect(host.call({ op: "write", doc, ceiling: kept - 1 })).toMatchObject({
+      refusal: { kind: "ceiling" },
+    });
+  }
 });
 
 /** A paragraph, or a 20-row table's header, of runs drawn from `next`: words beside U+0085 and
