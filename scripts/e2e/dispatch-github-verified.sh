@@ -49,10 +49,12 @@
 #                          .bun-version pins), node, PostgreSQL, weed and Playwright's browsers
 #   install, contracts,    bun install --frozen-lockfile --ignore-scripts, build:dispatch in
 #   dashboard              packages/contracts and build:web in packages/dispatch, as CI's jobs
-#   verified-binaries      dispatch, listener, dev-oidc-issuer, natsd and dispatch-iap-e2e, by
+#   verified-binaries      dispatch, listener, fixturebuckets, dev-oidc-issuer, natsd and
+#                          dispatch-iap-e2e, by
 #                          .github/scripts/dispatch-browser-verified-github-binaries.sh where the
 #                          commit holds it, and by that script's lines where it does not
-#   listener               the listener commit's envoy listener, which the cache profile runs
+#   listener               the listener commit's envoy listener, which the cache profile runs, and
+#                          the fixturebuckets beside it that provisions the stack's bus
 #   static-binaries        the binaries job's CGO_ENABLED=0 builds, which the ordinary profile runs
 #   connections            the connection limit each browser stack's PostgreSQL allows
 #   postgres               the Go tests' PostgreSQL 18, on a directory and a port of the run's own
@@ -632,12 +634,22 @@ verified_binaries() {
 }
 
 # listener_build builds, from the listener commit's packages/envoy, the listener the cache profile
-# runs (DISPATCH_E2E_LISTENER_BIN), with the plain go build the verified binaries' script uses.
+# runs (DISPATCH_E2E_LISTENER_BIN), with the plain go build the verified binaries' script uses, and
+# puts beside it the fixturebuckets e2e/run-github-listener.sh provisions the stack's bus with: the
+# listener commit's own where it holds that command, else the Dispatch commit's, which the
+# verified-binaries step built (a listener of such a commit creates the buckets it copies itself).
 listener_build() {
   set -euo pipefail
-  mkdir -p "${dgv_listener_bin%/*}"
+  local dir=${dgv_listener_bin%/*}
+  mkdir -p "$dir"
   go build -o "$dgv_listener_bin" ./cmd/listener
-  sha256sum "$dgv_listener_bin"
+  if [ -d ./internal/testnats/cmd/fixturebuckets ]; then
+    go build -o "$dir/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
+  else
+    echo "the listener commit holds no ./internal/testnats/cmd/fixturebuckets: the Dispatch commit's is used"
+    cp "$dgv_verified_dir/fixturebuckets" "$dir/fixturebuckets"
+  fi
+  sha256sum "$dgv_listener_bin" "$dir/fixturebuckets"
 }
 
 # static_binaries makes the binaries job's two builds into packages/envoy/out/dispatch-e2e-broker,

@@ -21,7 +21,7 @@
  *  process in `e2e/` may import it. */
 
 import { accessSync, constants } from "node:fs";
-import { isAbsolute, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 
 import { harnessProcessCount } from "./harness-processes";
 import { harnessSignIn } from "./harness-signin";
@@ -56,7 +56,9 @@ function resolveGithubEvents(): boolean {
 export const githubEventsRun = resolveGithubEvents();
 
 /** The real listener binary an events run starts, absolute, refused by name when it is not an
- *  executable file. Read only where `githubEventsRun` holds. */
+ *  executable file or when no executable `fixturebuckets` stands beside it, the fixture
+ *  `e2e/run-github-listener.sh` provisions the stack's bus with first, since no listener creates
+ *  a bucket it copies. Read only where `githubEventsRun` holds. */
 export function listenerBinary(env: NodeJS.ProcessEnv = process.env): string {
   const given = (env[listenerBinVariable] ?? "").trim();
   if (given === "") {
@@ -70,6 +72,15 @@ export function listenerBinary(env: NodeJS.ProcessEnv = process.env): string {
     accessSync(binary, constants.X_OK);
   } catch {
     throw new Error(`${listenerBinVariable}=${given} is not an executable file`);
+  }
+  const provisioner = join(dirname(binary), "fixturebuckets");
+  try {
+    accessSync(provisioner, constants.X_OK);
+  } catch {
+    throw new Error(
+      `${listenerBinVariable}=${given} has no executable fixturebuckets beside it: build ` +
+        "./internal/testnats/cmd/fixturebuckets from packages/envoy into the listener's directory."
+    );
   }
   return binary;
 }

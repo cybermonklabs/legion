@@ -1839,13 +1839,15 @@ and the build step builds with cgo on.
 
 ## Verified GitHub binaries
 
-One `go build -o <dir>/` writes dispatch, listener, dev-oidc-issuer and natsd, each named after
-its package; `go test -c` writes cmd/dispatch's test binary as dispatch-iap-e2e, the test-only
-signed-IAP server (packages/envoy/cmd/dispatch/iap_fixture_entry_test.go). They run on the
-runner, not in the shard container, so they build with cgo on, from the restored go-envoy-test
-entry, rather than taking the binaries job's static ones, which hold no listener and no test
-binary. .github/scripts/dispatch-browser-verified-github-binaries.sh holds these builds, so the
-workflow file stays under its byte limit (.github/ci-notes/README.md).
+One `go build -o <dir>/` writes dispatch, listener, fixturebuckets, dev-oidc-issuer and natsd,
+each named after its package; `go test -c` writes cmd/dispatch's test binary as dispatch-iap-e2e,
+the test-only signed-IAP server (packages/envoy/cmd/dispatch/iap_fixture_entry_test.go).
+fixturebuckets stands beside the listener because no listener creates a key-value bucket it
+copies: e2e/run-github-listener.sh provisions the stack's bus with it before the listener starts.
+They run on the runner, not in the shard container, so they build with cgo on, from the restored
+go-envoy-test entry, rather than taking the binaries job's static ones, which hold no listener and
+no test binary. .github/scripts/dispatch-browser-verified-github-binaries.sh holds these builds,
+so the workflow file stays under its byte limit (.github/ci-notes/README.md).
 
 ## Embedder
 

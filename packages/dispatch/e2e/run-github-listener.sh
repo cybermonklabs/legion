@@ -15,6 +15,12 @@ set -euo pipefail
 # the stack (DISPATCH_E2E_GITHUB_WEBHOOK_SECRET), verdict App 1, a machine id of this run's own, a
 # throwaway API token as the process fixture gives one, and a loopback listen host. The two
 # secrets reach it through its environment alone, never an argument a process list shows.
+#
+# No listener creates a key-value bucket it copies: one that finds a bucket missing names it on
+# /healthz as degraded, never healthy, and refuses each write that needs it. So before it starts
+# the listener, in that same swept environment, the script provisions the stack's bus with
+# fixturebuckets, which must stand beside the listener
+# (.github/scripts/dispatch-browser-verified-github-binaries.sh builds both into one directory).
 : "${DISPATCH_E2E_LISTENER_BIN:?DISPATCH_E2E_LISTENER_BIN must name the envoy-listener built from this head}"
 : "${DISPATCH_E2E_NATS_URLS:?DISPATCH_E2E_NATS_URLS must name the stack bus (e2e/harness-bus.ts) the listener publishes to}"
 : "${DISPATCH_E2E_GITHUB_WEBHOOK_SECRET:?DISPATCH_E2E_GITHUB_WEBHOOK_SECRET must give the throwaway webhook secret of this stack}"
@@ -26,6 +32,11 @@ listener_bin="$DISPATCH_E2E_LISTENER_BIN"
 [[ "$listener_bin" == /* ]] || listener_bin="$PWD/$listener_bin"
 if [ ! -x "$listener_bin" ]; then
   echo "run-github-listener.sh: DISPATCH_E2E_LISTENER_BIN=$DISPATCH_E2E_LISTENER_BIN is not an executable file" >&2
+  exit 2
+fi
+provisioner="${listener_bin%/*}/fixturebuckets"
+if [ ! -x "$provisioner" ]; then
+  echo "run-github-listener.sh: no executable fixturebuckets beside the listener at $provisioner; build ./internal/testnats/cmd/fixturebuckets from packages/envoy into the listener's directory" >&2
   exit 2
 fi
 nats_urls="$DISPATCH_E2E_NATS_URLS"
@@ -50,4 +61,5 @@ export PATH="$path" TMPDIR="$tmp" HOME=/nonexistent XDG_CACHE_HOME=/nonexistent 
   NATS_URLS="$nats_urls" ENVOY_NATS_REPLICAS=1 ENVOY_WEBHOOKS=github ENVOY_VERDICT_APP_ID=1 \
   ENVOY_GITHUB_WEBHOOK_SECRET="$webhook_secret" ENVOY_API_TOKEN="$api_token" \
   ENVOY_MACHINE_ID="$machine_id" ENVOY_LISTEN_HOST=127.0.0.1 PORT=0
+"$provisioner" -url "$nats_urls" >&2
 exec "$listener_bin"

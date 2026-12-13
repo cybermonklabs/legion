@@ -187,8 +187,9 @@ function signInIssuerListeners(): HarnessListener[] {
 // bus, whose address it takes from the stack's DISPATCH_E2E_NATS_URLS, and before Dispatch A and
 // B, so both servers' intakes bind the stream it publishes to. It writes its log as one JSON
 // object per line (packages/envoy/internal/logging), so its report is the
-// `"msg":"envoy-listener listening"` line and the address it names; its /healthz answers 200 from
-// the start, and a row waits for its `healthy` status before it posts (e2e/github-events.ts).
+// `"msg":"envoy-listener listening"` line and the address it names. The script provisions the
+// bus's copied buckets before the listener starts, so its /healthz answers healthy from the
+// start, and a row waits for that status before it posts (e2e/github-events.ts).
 function githubListenerListeners(): HarnessListener[] {
   if (!githubEventsRun) return [];
   return [
