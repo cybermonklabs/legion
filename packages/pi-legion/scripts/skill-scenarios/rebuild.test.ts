@@ -2562,8 +2562,8 @@ const rootSession = (gates: readonly string[]) => [
 ];
 
 /** A document's approval as Dispatch's documents list gives it (model.ArtifactApproval): its
- * state, its latest version and the version a person approved, which it leaves out where there
- * is none. */
+ * state, its latest version and the version its latest review is of, which it leaves out where no
+ * review stands. */
 const approval = (state: string, latest: number, version?: number) => ({
   state,
   latest_version: latest,
@@ -2572,11 +2572,15 @@ const approval = (state: string, latest: number, version?: number) => ({
 
 /** A document of the catch-up world: the issue whose documents list holds it, its name, whether
  * it is that issue's spec, and its approval at each cut a staging gives no other for. */
-type CatchUpDocument = { key: string; name: string; primary: boolean; approval: object };
+type CatchUpDocument = {
+  key: string;
+  name: string;
+  primary: boolean;
+  approval: ReturnType<typeof approval>;
+};
 
 /** The documents of the catch-up world by id: DEMO-1's spec and criteria, and DEMO-0's spec, as
- * the gates of SPEC_AND_CRITERIA and basisGates state them, and a document of DEMO-23, an issue
- * of DEMO-1's tree, that no gate of those names. */
+ * the gates of SPEC_AND_CRITERIA and basisGates state them. */
 const CATCH_UP_DOCUMENTS: Readonly<Record<string, CatchUpDocument>> = {
   "art-1": { key: "DEMO-1", name: "spec.md", primary: true, approval: approval("approved", 2, 2) },
   "art-criteria": {
@@ -2584,12 +2588,6 @@ const CATCH_UP_DOCUMENTS: Readonly<Record<string, CatchUpDocument>> = {
     name: "verification.md",
     primary: false,
     approval: approval("stale", 3, 1),
-  },
-  "art-tree": {
-    key: "DEMO-23",
-    name: "verification.md",
-    primary: false,
-    approval: approval("stale", 2, 1),
   },
   "art-0": { key: "DEMO-0", name: "spec.md", primary: true, approval: approval("approved", 2, 2) },
 };
@@ -2601,7 +2599,9 @@ const CATCH_UP_DOCUMENTS: Readonly<Record<string, CatchUpDocument>> = {
 type CatchUpStaging = {
   history?: readonly Observed[];
   session?: readonly string[];
-  approvals?: Readonly<Record<string, Readonly<Record<string, object | null>>>>;
+  approvals?: Readonly<
+    Record<string, Readonly<Record<string, ReturnType<typeof approval> | null>>>
+  >;
   absent?: Readonly<Record<string, readonly string[]>>;
   main?: string;
 };
@@ -2881,9 +2881,16 @@ test("a child owner's phase requirement excludes its root and siblings, includin
   expect(staged?.catchUp?.issues.map(({ key }) => key)).toEqual(["DEMO-20", "DEMO-21", "DEMO-23"]);
 });
 
+/** DEMO-0's spec, art-0, at both cuts while the request ask-1 asks a person to approve its
+ * version 2 and no review of it stands, as the pending basis of basisGates waits on it. */
+const BASIS_AWAITING = {
+  [LAST_CATCH_UP]: { "art-0": approval("awaiting", 2) },
+  [CATCH_UP_AT]: { "art-0": approval("awaiting", 2) },
+};
+
 // Control: replace recordedGates' return statement with `return []`. Each row then loses the
 // gate record whose document, approved version or basis the run must reconstruct.
-const RECORDED_GATES: [string, readonly string[], WorldGate[]][] = [
+const RECORDED_GATES: [string, readonly string[], WorldGate[], CatchUpStaging["approvals"]?][] = [
   [
     "criteria beside spec",
     SPEC_AND_CRITERIA,
@@ -2904,37 +2911,41 @@ const RECORDED_GATES: [string, readonly string[], WorldGate[]][] = [
     ["gates[1]{step,gated,artifact,version,approved,open}:", "  spec,true,art-1,3,2,false"],
     [{ step: "spec", gated: true, artifact: "art-1", version: 3, approved: 2, open: false }],
   ],
-  ...[false, true].map<[string, readonly string[], WorldGate[]]>((pending) => [
-    pending ? "a pending basis" : "an approved basis",
-    basisGates(pending),
-    [
-      {
-        step: "spec",
-        gated: true,
-        artifact: "art-1",
-        version: 3,
-        open: !pending,
-        ...(pending ? { pending: true } : {}),
-        basis: {
-          issue: "DEMO-0",
-          artifact: "art-0",
-          version: 2,
-          ...(pending
-            ? { ask: "ask-1" }
-            : {
-                approver: "user:rig",
-                approved_at: "2026-11-29T00:00:00Z",
-              }),
+  ...[false, true].map<[string, readonly string[], WorldGate[], CatchUpStaging["approvals"]?]>(
+    (pending) => [
+      pending ? "a pending basis" : "an approved basis",
+      basisGates(pending),
+      [
+        {
+          step: "spec",
+          gated: true,
+          artifact: "art-1",
+          version: 3,
+          open: !pending,
+          ...(pending ? { pending: true } : {}),
+          basis: {
+            issue: "DEMO-0",
+            artifact: "art-0",
+            version: 2,
+            ...(pending
+              ? { ask: "ask-1" }
+              : {
+                  approver: "user:rig",
+                  approved_at: "2026-11-29T00:00:00Z",
+                }),
+          },
         },
-      },
-    ],
-  ]),
+      ],
+      pending ? BASIS_AWAITING : undefined,
+    ]
+  ),
 ];
 test.each(RECORDED_GATES)(
   "rebuild stages a root catch-up with %s as its recorded gates",
-  async (_name, lines, gates) => {
+  async (_name, lines, gates, approvals) => {
     const { result, staged } = await stageCatchUp(catchUpKase("DEMO-1"), {
       session: rootSession(lines),
+      approvals,
     });
     expect(result).toBeUndefined();
     expect(staged?.catchUp?.gates).toEqual(gates);
@@ -3015,6 +3026,13 @@ const REGISTER_GATE_ARGS = {
 /** The session's entry of the owner's own `register_gate` call after its last catch-up. */
 const REGISTER_GATE_CALL = ownerCall("legion", REGISTER_GATE_ARGS);
 
+/** The session's entry of the owner's eval cell `code` in `language` after its last catch-up. */
+const evalCell = (language: "js" | "py", code: string) => ownerCall("eval", { language, code });
+
+/** The refusal of the owner's own register_gate call after its last catch-up, made in `form`. */
+const registerGateRefusal = (form: string) =>
+  `the owner's own register_gate call between its last catch-up and the moment: the session called it at 2026-11-30T23:30:00.000Z ${form}, after the catch-up of 2026-11-30T23:00:00.000Z and by the moment 2026-12-01T00:00:00Z`;
+
 /** A change of DEMO-20's architect claim into a launch state after its last catch-up. */
 const RELAUNCH: Observed = ["DEMO-20", "claim.architect", "launching", "2026-11-30T23:30:00Z"];
 
@@ -3068,16 +3086,14 @@ const CATCH_UP_REFUSALS: [string, string, CatchUpStaging, string][] = [
     { history: [...HISTORY, READY_AGAIN] },
     "a new launch of the owner between its last catch-up and the moment: the daemon recorded DEMO-20's claim.architect ready at 2026-11-30T23:40:00Z, after the catch-up of 2026-11-30T23:00:00.000Z",
   ],
-  // Control: replace `case "legion":` with `case "legion-tool":` in catch-up-capture.ts
-  // registerGateForm.
+  // Control: registerGateForm reads no call of the legion tool by the tool's own name.
   [
     "the owner's register_gate call after its last catch-up",
     "DEMO-20",
     { session: [...OWNER_SESSION, REGISTER_GATE_CALL] },
-    "the owner's own register_gate call between its last catch-up and the moment: the session called it at 2026-11-30T23:30:00.000Z through the legion tool, after the catch-up of 2026-11-30T23:00:00.000Z and by the moment 2026-12-01T00:00:00Z",
+    registerGateRefusal("through the legion tool"),
   ],
-  // Control: replace `case "write": {` with `case "write-device": {` in catch-up-capture.ts
-  // registerGateForm.
+  // Control: registerGateForm reads no call of the write tool.
   [
     "the owner's register_gate call through a write to xd://legion after its last catch-up",
     "DEMO-20",
@@ -3087,26 +3103,79 @@ const CATCH_UP_REFUSALS: [string, string, CatchUpStaging, string][] = [
         ownerCall("write", { path: "xd://legion\n", content: JSON.stringify(REGISTER_GATE_ARGS) }),
       ],
     },
-    "the owner's own register_gate call between its last catch-up and the moment: the session called it at 2026-11-30T23:30:00.000Z through a write to xd://legion, after the catch-up of 2026-11-30T23:00:00.000Z and by the moment 2026-12-01T00:00:00Z",
+    registerGateRefusal("through a write to xd://legion"),
   ],
-  // Control: replace `case "eval": {` with `case "eval-cell": {` in catch-up-capture.ts
-  // registerGateForm.
+  // Control: registerGateForm reads no eval call.
   [
     "the owner's register_gate call in eval code after its last catch-up",
     "DEMO-20",
     {
       session: [
         ...OWNER_SESSION,
-        ownerCall("eval", {
-          language: "js",
-          code: `await tool.legion(${JSON.stringify(REGISTER_GATE_ARGS)});`,
-        }),
+        evalCell("js", `await tool.legion(${JSON.stringify(REGISTER_GATE_ARGS)});`),
       ],
     },
-    "the owner's own register_gate call between its last catch-up and the moment: the session called it at 2026-11-30T23:30:00.000Z in eval code that calls tool.legion, after the catch-up of 2026-11-30T23:00:00.000Z and by the moment 2026-12-01T00:00:00Z",
+    registerGateRefusal("in JavaScript eval code, by tool.legion, naming the op register_gate"),
   ],
-  // Control: replace `for (const spec of [then.spec, now.spec])` with `for (const spec of [])` in
-  // catch-up-capture.ts unchangedDocuments.
+  // The first cell builds the arguments and calls nothing; the second calls the tool with them.
+  // Control: the eval reading counts a call whose op it cannot read as no register_gate call.
+  [
+    "the owner's register_gate call after its last catch-up in eval code whose arguments an earlier cell built",
+    "DEMO-20",
+    {
+      session: [
+        ...OWNER_SESSION,
+        evalCell("js", `const gate = ${JSON.stringify(REGISTER_GATE_ARGS)};`),
+        evalCell("js", "await tool.legion(gate);"),
+      ],
+    },
+    registerGateRefusal("in JavaScript eval code, by tool.legion, naming no literal op"),
+  ],
+  // Control: javascriptReaches reads no member an element access names by a literal key.
+  [
+    "the owner's register_gate call after its last catch-up in eval code that names the tool in brackets",
+    "DEMO-20",
+    {
+      session: [
+        ...OWNER_SESSION,
+        evalCell("js", `await tool["legion"](${JSON.stringify(REGISTER_GATE_ARGS)});`),
+      ],
+    },
+    registerGateRefusal('in JavaScript eval code, by tool["legion"], naming the op register_gate'),
+  ],
+  // Control: javascriptReaches takes another path than xd://legion for the legion tool's device.
+  [
+    "the owner's register_gate call after its last catch-up through a write to xd://legion in eval code",
+    "DEMO-20",
+    {
+      session: [
+        ...OWNER_SESSION,
+        evalCell(
+          "js",
+          `await tool.write({path: "xd://legion", content: JSON.stringify(${JSON.stringify(REGISTER_GATE_ARGS)})});`
+        ),
+      ],
+    },
+    registerGateRefusal(
+      "in JavaScript eval code, by tool.write to xd://legion, naming the op register_gate"
+    ),
+  ],
+  // Control: the Python reader reads no attribute's name.
+  [
+    "the owner's register_gate call after its last catch-up in a Python eval cell",
+    "DEMO-20",
+    {
+      session: [
+        ...OWNER_SESSION,
+        evalCell(
+          "py",
+          'await tool.legion(op="register_gate", issue="DEMO-1", artifactId="art-1", version=1)'
+        ),
+      ],
+    },
+    registerGateRefusal("in Python eval code, by tool.legion, naming the op register_gate"),
+  ],
+  // Control: the documents compared leave out the root's spec.
   [
     "a change of the root's spec approval after its last catch-up",
     "DEMO-1",
@@ -3117,10 +3186,9 @@ const CATCH_UP_REFUSALS: [string, string, CatchUpStaging, string][] = [
         [CATCH_UP_AT]: { "art-1": approval("approved", 1, 1) },
       },
     },
-    "a change of the root's spec art-1 between the owner's last catch-up and the moment: no approval at 2026-11-30T23:00:00.000Z; approved, version 1 approved, latest version 1 at 2026-12-01T00:00:00Z",
+    "a change of the root's spec art-1 between the owner's last catch-up and the moment: no approval at 2026-11-30T23:00:00.000Z; approved, latest review of version 1, latest version 1 at 2026-12-01T00:00:00Z",
   ],
-  // Control: replace `latest: approval.latest_version,` with `latest: 0,` in catch-up-capture.ts
-  // documentsAt.
+  // Control: documentsAt reads no document's latest version.
   [
     "a new latest version of the root's spec under an unchanged approval after its last catch-up",
     "DEMO-1",
@@ -3131,10 +3199,9 @@ const CATCH_UP_REFUSALS: [string, string, CatchUpStaging, string][] = [
         [CATCH_UP_AT]: { "art-1": approval("draft", 2) },
       },
     },
-    "a change of the root's spec art-1 between the owner's last catch-up and the moment: draft, no version approved, latest version 1 at 2026-11-30T23:00:00.000Z; draft, no version approved, latest version 2 at 2026-12-01T00:00:00Z",
+    "a change of the root's spec art-1 between the owner's last catch-up and the moment: draft, no review, latest version 1 at 2026-11-30T23:00:00.000Z; draft, no review, latest version 2 at 2026-12-01T00:00:00Z",
   ],
-  // Control: replace `state: approval.state,` with `state: "",` in catch-up-capture.ts
-  // documentsAt.
+  // Control: documentsAt reads each document's approval state as stale.
   [
     "a change of the criteria document's approval state after the root's last catch-up",
     "DEMO-1",
@@ -3142,21 +3209,25 @@ const CATCH_UP_REFUSALS: [string, string, CatchUpStaging, string][] = [
       session: rootSession(SPEC_AND_CRITERIA),
       approvals: { [CATCH_UP_AT]: { "art-criteria": approval("awaiting", 3, 1) } },
     },
-    "a change of the criteria step's document art-criteria between the owner's last catch-up and the moment: stale, version 1 approved, latest version 3 at 2026-11-30T23:00:00.000Z; awaiting, version 1 approved, latest version 3 at 2026-12-01T00:00:00Z",
+    "a change of the criteria step's document art-criteria between the owner's last catch-up and the moment: stale, latest review of version 1, latest version 3 at 2026-11-30T23:00:00.000Z; awaiting, latest review of version 1, latest version 3 at 2026-12-01T00:00:00Z",
   ],
-  // Control: replace `approved: approval.version ?? null,` with `approved: null,` in
-  // catch-up-capture.ts documentsAt.
+  // The card states the approval the moment shows, so the comparison of the two cuts alone refuses
+  // the case. Control: the two cuts compared by their state and latest version alone.
   [
     "a change of the criteria document's approved version after the root's last catch-up",
     "DEMO-1",
     {
-      session: rootSession(SPEC_AND_CRITERIA),
+      session: rootSession([
+        "gates[2]{step,gated,artifact,version,approved,open}:",
+        "  spec,true,art-1,2,2,true",
+        "  criteria,true,art-criteria,3,2,false",
+      ]),
       approvals: { [CATCH_UP_AT]: { "art-criteria": approval("stale", 3, 2) } },
     },
-    "a change of the criteria step's document art-criteria between the owner's last catch-up and the moment: stale, version 1 approved, latest version 3 at 2026-11-30T23:00:00.000Z; stale, version 2 approved, latest version 3 at 2026-12-01T00:00:00Z",
+    "a change of the criteria step's document art-criteria between the owner's last catch-up and the moment: stale, latest review of version 1, latest version 3 at 2026-11-30T23:00:00.000Z; stale, latest review of version 2, latest version 3 at 2026-12-01T00:00:00Z",
   ],
-  // Control: replace `if (!unregistered && artifact !== undefined)` with
-  // `if (unregistered && artifact !== undefined)` in catch-up-capture.ts unchangedDocuments.
+  // Control: the documents compared take the document of each unregistered entry, not of each
+  // registered one.
   [
     "a new latest version of the criteria document after the root's last catch-up",
     "DEMO-1",
@@ -3164,31 +3235,16 @@ const CATCH_UP_REFUSALS: [string, string, CatchUpStaging, string][] = [
       session: rootSession(SPEC_AND_CRITERIA),
       approvals: { [CATCH_UP_AT]: { "art-criteria": approval("stale", 4, 1) } },
     },
-    "a change of the criteria step's document art-criteria between the owner's last catch-up and the moment: stale, version 1 approved, latest version 3 at 2026-11-30T23:00:00.000Z; stale, version 1 approved, latest version 4 at 2026-12-01T00:00:00Z",
+    "a change of the criteria step's document art-criteria between the owner's last catch-up and the moment: stale, latest review of version 1, latest version 3 at 2026-11-30T23:00:00.000Z; stale, latest review of version 1, latest version 4 at 2026-12-01T00:00:00Z",
   ],
-  // Control: replace `[...tree.members.keys()]` with `[]` in catch-up-capture.ts catchUpRecord.
-  [
-    "a new latest version of a gated document of another issue of the tree after the root's last catch-up",
-    "DEMO-1",
-    {
-      session: rootSession([
-        "gates[1]{step,gated,artifact,version,approved,open}:",
-        "  criteria,true,art-tree,2,1,false",
-      ]),
-      approvals: { [CATCH_UP_AT]: { "art-tree": approval("stale", 3, 1) } },
-    },
-    "a change of the criteria step's document art-tree between the owner's last catch-up and the moment: stale, version 1 approved, latest version 2 at 2026-11-30T23:00:00.000Z; stale, version 1 approved, latest version 3 at 2026-12-01T00:00:00Z",
-  ],
-  // Control: replace `const is = now.approvals.get(id);` with
-  // `const is = now.approvals.get(id) ?? null;` in catch-up-capture.ts unchangedDocuments.
+  // Control: a gated document that the lists lack at either cut is passed over, not refused.
   [
     "a gated document in no documents list at the moment",
     "DEMO-1",
     { session: rootSession(SPEC_AND_CRITERIA), absent: { [CATCH_UP_AT]: ["art-criteria"] } },
     "the criteria step's document art-criteria is in none of the documents lists the stage read at 2026-12-01T00:00:00Z, so whether it changed between the owner's last catch-up at 2026-11-30T23:00:00.000Z and the moment 2026-12-01T00:00:00Z is unknown",
   ],
-  // Control: replace `if (basis !== undefined)` with `if (basis !== undefined && unregistered)` in
-  // catch-up-capture.ts unchangedDocuments.
+  // Control: the documents compared take a basis's document only for an unregistered entry.
   [
     "a change of the approval of the document a basis rests on after the root's last catch-up",
     "DEMO-1",
@@ -3196,10 +3252,10 @@ const CATCH_UP_REFUSALS: [string, string, CatchUpStaging, string][] = [
       session: rootSession(basisGates(false)),
       approvals: { [CATCH_UP_AT]: { "art-0": approval("changes_requested", 2, 2) } },
     },
-    "a change of the spec step's basis document art-0 on DEMO-0 between the owner's last catch-up and the moment: approved, version 2 approved, latest version 2 at 2026-11-30T23:00:00.000Z; changes_requested, version 2 approved, latest version 2 at 2026-12-01T00:00:00Z",
+    "a change of the spec step's basis document art-0 on DEMO-0 between the owner's last catch-up and the moment: approved, latest review of version 2, latest version 2 at 2026-11-30T23:00:00.000Z; changes_requested, latest review of version 2, latest version 2 at 2026-12-01T00:00:00Z",
   ],
-  // Control: replace `approved: approval.version ?? null,` with `approved: null,` in
-  // catch-up-capture.ts documentsAt.
+  // The card's basis stands approved at the moment, so the comparison of the two cuts alone
+  // refuses the case. Control: the two cuts compared by their state and latest version alone.
   [
     "a change of the approved version of the document a basis rests on after the root's last catch-up",
     "DEMO-1",
@@ -3210,11 +3266,9 @@ const CATCH_UP_REFUSALS: [string, string, CatchUpStaging, string][] = [
         [CATCH_UP_AT]: { "art-0": approval("stale", 3, 2) },
       },
     },
-    "a change of the spec step's basis document art-0 on DEMO-0 between the owner's last catch-up and the moment: stale, version 1 approved, latest version 3 at 2026-11-30T23:00:00.000Z; stale, version 2 approved, latest version 3 at 2026-12-01T00:00:00Z",
+    "a change of the spec step's basis document art-0 on DEMO-0 between the owner's last catch-up and the moment: stale, latest review of version 1, latest version 3 at 2026-11-30T23:00:00.000Z; stale, latest review of version 2, latest version 3 at 2026-12-01T00:00:00Z",
   ],
-  // Control: replace
-  // `const bases = gates.flatMap(({ basis }) => (basis === undefined ? [] : [basis.issue]));`
-  // with `const bases: string[] = [];` in catch-up-capture.ts unchangedDocuments.
+  // Control: documentsAt reads no document's latest version.
   [
     "a new latest version of the document a basis rests on after the root's last catch-up",
     "DEMO-1",
@@ -3225,7 +3279,76 @@ const CATCH_UP_REFUSALS: [string, string, CatchUpStaging, string][] = [
         [CATCH_UP_AT]: { "art-0": approval("stale", 4, 2) },
       },
     },
-    "a change of the spec step's basis document art-0 on DEMO-0 between the owner's last catch-up and the moment: stale, version 2 approved, latest version 3 at 2026-11-30T23:00:00.000Z; stale, version 2 approved, latest version 4 at 2026-12-01T00:00:00Z",
+    "a change of the spec step's basis document art-0 on DEMO-0 between the owner's last catch-up and the moment: stale, latest review of version 2, latest version 3 at 2026-11-30T23:00:00.000Z; stale, latest review of version 2, latest version 4 at 2026-12-01T00:00:00Z",
+  ],
+  // A person approved version 2 of the criteria before the catch-up, which states version 1: both
+  // cuts show version 2. Control: cardDiffers takes a document whose approved version Dispatch
+  // shows as agreeing with the card.
+  [
+    "a criteria approval on its card other than Dispatch's at the moment, though both cuts agree",
+    "DEMO-1",
+    {
+      session: rootSession(SPEC_AND_CRITERIA),
+      approvals: {
+        [LAST_CATCH_UP]: { "art-criteria": approval("stale", 3, 2) },
+        [CATCH_UP_AT]: { "art-criteria": approval("stale", 3, 2) },
+      },
+    },
+    "the catch-up's criteria gate states art-criteria with version 1 approved; Dispatch at the moment 2026-12-01T00:00:00Z shows it with version 2 approved (stale, latest review of version 2, latest version 3)",
+  ],
+  // Control: cardDiffers takes a card that states no approved version as agreeing with any.
+  [
+    "no criteria approval on its card where Dispatch shows one at the moment",
+    "DEMO-1",
+    {
+      session: rootSession([
+        "gates[1]:",
+        "  - step: criteria",
+        "    gated: true",
+        "    artifact: art-criteria",
+        "    version: 3",
+        "    open: false",
+      ]),
+    },
+    "the catch-up's criteria gate states art-criteria with no version approved; Dispatch at the moment 2026-12-01T00:00:00Z shows it with version 1 approved (stale, latest review of version 1, latest version 3)",
+  ],
+  // Under an open request the list keeps the latest review's version but not whether it approved.
+  // Control: approvedVersion reads the latest review of any state but a changes request as an
+  // approval.
+  [
+    "a criteria approval on its card that Dispatch's list at the moment does not show or deny",
+    "DEMO-1",
+    {
+      session: rootSession(SPEC_AND_CRITERIA),
+      approvals: {
+        [LAST_CATCH_UP]: { "art-criteria": approval("awaiting", 3, 1) },
+        [CATCH_UP_AT]: { "art-criteria": approval("awaiting", 3, 1) },
+      },
+    },
+    "the catch-up's criteria gate states art-criteria with version 1 approved; Dispatch at the moment 2026-12-01T00:00:00Z shows it with no verdict kept on its latest review (awaiting, latest review of version 1, latest version 3)",
+  ],
+  // A person requested changes on the basis's version before the catch-up: both cuts show it.
+  // Control: cardDiffers reads each basis as one the card states not approved.
+  [
+    "a basis its card states approved that Dispatch does not hold approved at its version at the moment, though both cuts agree",
+    "DEMO-1",
+    {
+      session: rootSession(basisGates(false)),
+      approvals: {
+        [LAST_CATCH_UP]: { "art-0": approval("changes_requested", 2, 2) },
+        [CATCH_UP_AT]: { "art-0": approval("changes_requested", 2, 2) },
+      },
+    },
+    "the catch-up's spec gate states its basis document art-0 on DEMO-0 approved at version 2; Dispatch at the moment 2026-12-01T00:00:00Z shows it with no version approved (changes_requested, latest review of version 2, latest version 2)",
+  ],
+  // A person approved the basis's version before the catch-up, which still states the step
+  // pending: both cuts show the approval. Control: cardDiffers compares a basis only where the
+  // card states it approved.
+  [
+    "a basis its card states pending that Dispatch holds approved at its version at the moment, though both cuts agree",
+    "DEMO-1",
+    { session: rootSession(basisGates(true)) },
+    "the catch-up's spec gate states its basis document art-0 on DEMO-0 not approved at version 2; Dispatch at the moment 2026-12-01T00:00:00Z shows it with version 2 approved (approved, latest review of version 2, latest version 2)",
   ],
   [
     "a gate in a form the stage does not read",
@@ -3259,23 +3382,34 @@ test.each(CATCH_UP_REFUSALS)(
   }
 );
 
-// Catches: a gated document compared by identity rather than by its approval, so that a root
-// whose documents stand as they stood at its last catch-up is refused; or a write to xd://legion
-// or eval code that calls another op of the legion tool read as a register_gate call. Controls,
-// each alone, in catch-up-capture.ts: replace `!isDeepStrictEqual(was, is)` with `was !== is`;
-// replace `RegisterGateCall.safeParse(parsedJson(write.data.content)).success` with `true`; or
-// replace `code.data.code.includes("register_gate")` with `true`.
-test("rebuild stages a root catch-up whose gated documents stand as at its last catch-up, though its session calls another legion op by device and in eval code", async () => {
-  const plan = { op: "register_plan", issue: "DEMO-21", artifactId: "plan-md", version: 1 };
-  const { result, staged } = await stageCatchUp(catchUpKase("DEMO-1"), {
+// Catches: a call of another op of the legion tool, a literal, read as a register_gate call: by a
+// write to xd://legion, or in an eval cell by tool.legion, by tool["legion"], by a tool.write to
+// xd://legion or in Python. Controls, each alone, misread one as register_gate: registerGateForm
+// takes every write to xd://legion as one; the eval reading counts every place a cell reaches the
+// tool; javascriptReaches reads another field of a call's argument as its op; the Python reader
+// reads no op of a call.
+test("rebuild stages a catch-up case whose owner calls another op of the legion tool by a device write and in eval code, each op a literal", async () => {
+  const plan = JSON.stringify({
+    op: "register_plan",
+    issue: "DEMO-21",
+    artifactId: "plan-md",
+    version: 1,
+  });
+  const { result, staged } = await stageCatchUp(catchUpKase(), {
     session: [
-      ...rootSession(SPEC_AND_CRITERIA),
-      ownerCall("write", { path: "xd://legion", content: JSON.stringify(plan) }),
-      ownerCall("eval", { language: "js", code: `await tool.legion(${JSON.stringify(plan)});` }),
+      ...OWNER_SESSION,
+      ownerCall("write", { path: "xd://legion", content: plan }),
+      evalCell("js", `await tool.legion(${plan});`),
+      evalCell("js", `await tool["legion"](${plan});`),
+      evalCell("js", `await tool.write({path: "xd://legion", content: JSON.stringify(${plan})});`),
+      evalCell(
+        "py",
+        'await tool.legion(op="register_plan", issue="DEMO-21", artifactId="plan-md", version=1)'
+      ),
     ],
   });
   expect(result).toBeUndefined();
-  expect(staged?.catchUp?.gates.map(({ step }) => step)).toEqual(["spec", "criteria"]);
+  expect(staged?.catchUp?.generation).toBe(3);
 });
 
 // Catches: the ready of the launch that delivered the owner's last catch-up, which Dispatch can

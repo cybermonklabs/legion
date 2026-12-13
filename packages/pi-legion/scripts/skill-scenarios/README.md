@@ -568,16 +568,27 @@ It refuses the case where the catch-up cannot be written from the record as of t
 
 - a new launch of the owner after T and by the moment: Dispatch recorded the owner issue's `claim.architect` changing into `launch_uncertain`, `launching`, `shim_connected` or `registered`, states only a launch enters (the daemon's `supervise.ClaimState`), or into `ready` after a state outside those five; the launch that delivered the catch-up had reached `ready` before T, since the daemon queues an architect's catch-up at the claim's ready, but Dispatch records the daemon's state as it samples it, so that `ready` alone can be recorded after T;
 
-- the owner's own `register_gate` call in the session after T and by the moment, in any of the three forms a session calls the `legion` tool by: the tool itself; a `write` whose `path`, trimmed, is `xd://legion` and whose `content` is JSON with `op: "register_gate"`; or an `eval` whose `code` holds `tool.legion(` and `register_gate`.
+- the owner's own `register_gate` call in the session after T and by the moment.
+  A session calls a tool by its name, by a `write` to its device or from eval code, so the stage reads three forms: the `legion` tool itself with `op: "register_gate"`; a `write` whose `path`, trimmed, is `xd://legion` and whose `content` is JSON with that op; and an `eval` cell, in JavaScript or in Python (`language: "py"`), that reaches the `legion` tool.
+  The stage reads such a cell on its syntax tree, TypeScript's for JavaScript and Python's `ast` for Python, which only parses it: a call of a `legion` member in any spelling (`tool.legion`, `tool["legion"]`, `tool['legion']`, `tool.legion?.()`, `getattr(tool, "legion")`), of a `legion` variable or of a `tool` member that no literal names, with the op of its one object argument or of its keyword arguments; a `write` call whose path is `xd://legion`, with the op of its content, JSON text or `JSON.stringify` or `json.dumps` of an object; and, with no op, any other such member or variable and the string `xd://legion`.
+  A cell counts as a `register_gate` call unless the op of each such place is a literal other than `register_gate`: a cell's state carries to the next, so a call whose arguments an earlier cell built names no op the stage reads, and counts, and so does a Python cell that does not parse and names `legion`.
   No record shows a gate's registration.
   The refusal names the call's time and form, T and the moment;
 
-- for a root owner, a change between T and the moment of the approval state, the approved version or the latest version of a gated document: the root's spec, its primary document; each document that a registered gate entry of the card names, criteria and spec alike; and the ancestor's document that an entry's basis rests on.
+- for a root owner, a change between T and the moment of the approval state, the version of the latest review or the latest version of a gated document: the root's spec, its primary document; each document that a registered gate entry of the card names, criteria and spec alike; and the ancestor's document that an entry's basis rests on.
   Each version and review of these documents can move the head daemon's gate rows (`workflow/gate.go` `dispatchArtifact`, `workflow/gate_basis.go` `basisArtifact`), which the catch-up at T does not show.
-  The stage reads them from the documents lists (`GET /api/v1/issues/<key>/artifacts`, read at each cut) of the root, of each issue of the recorded tree and of each basis's issue, which can be outside the tree.
-  A root's list that answers no documents list at either cut refuses the case, and so does a gated document that no list holds at either cut, since its change is unknown.
+  The stage reads them from the documents lists (`GET /api/v1/issues/<key>/artifacts`, read at each cut) of the root and of each basis's issue, which can be outside the tree.
+  The root's list holds the document of each entry the root registered, since `register_gate` takes only the issue's own documents, so the lists of the tree's other issues hold none.
+  A root's list that answers no documents list at either cut refuses the case, and so does a gated document that no list holds at either cut, since its change is unknown: a copy a hand-over carried names its old root's document, which these lists do not hold.
   The refusal names the document, its approval at T and at the moment, and both times.
   A child's catch-up states no gates, so the stage compares no document for a child owner;
+
+- for a root owner, an approval that a registered entry of the card states otherwise than Dispatch at the moment: for an entry with no basis, the version a person approved of its document (`approved`, none where absent); for an entry with a basis, whether the ancestor's document stands approved at the basis's `version` (`approved_at` present).
+  The rig seeds the gate rows from the card, which is the daemon's record at T, so a change Dispatch dated just before T that the daemon had not applied when it wrote the card shows at both cuts alike, and only this comparison sees it.
+  Dispatch's approved version is the documents list's `approval.version` where its latest review is an approval (`approved`, or `stale` once a later version followed it, which leaves a basis standing, as the daemon keeps a step open on it), and none where that review is a changes request or no review stands.
+  Under an open approval request (`awaiting`) the list keeps the latest review's version but not its verdict, so a document there with a review refuses the case.
+  The stage reads no time before T: how long the daemon took to apply a change is unknown, and the card shows each change it applied.
+  The refusal names the entry, the card's value, Dispatch's value and the moment;
 
 - a child's catch-up states gates, or a registered gate names no document or version, or a pending basis names no approval request. The stage does not refuse criteria, older approved versions or basis gates merely because they differ from a single approved spec.
 
@@ -676,16 +687,17 @@ A taken joined plan records presence.
 A `409 PLAN_REFUSED` for the joined plan records absence, whether grammar or `Supported` refused it.
 Any other answer, a refused baseline, or an execution failure is a rig error.
 The feature's evidence keeps both complete requests and answers.
-It also reads the non-test Go declarations of `DeploymentRolesFragment` and `ComposeSubOwner` with `go/ast`, probes the launch field `roles` with an empty list, and lists each attestation sentence in the root and child owner prompts composed by `launch`.
-Attestation, the rule that Legion refuses an implementation task that no step attests, is present only where the head's `plan-check` refuses a one-task plan whose `steps` is `implementer` alone (`UNATTESTED_PLAN`) with a reason that names attestation (`/\battest/i`); a 200 records it absent, and any other answer is a rig error that names the probe and the answer.
+It also reads the non-test Go declarations of `DeploymentRolesFragment` and `ComposeSubOwner` with `go/ast`, probes the launch field `roles` with an empty list, and lists each sentence that names attestation (`/\b(?:un)?attest/i`, so `unattested` counts too) in the root and child owner prompts composed by `launch`.
+Attestation, the rule that Legion refuses an implementation task that no step attests, is present only where the head's `plan-check` refuses a one-task plan whose `steps` is `implementer` alone (`UNATTESTED_PLAN`, the attestation capability probe) with a reason that names attestation (the same pattern, so a reason worded `unattested` names it too); a 200 records it absent, and any other answer is a rig error that names the probe and the answer.
+The record keeps that probe's request and answer as `attestation.rule`.
 A sentence that names attestation never makes it present: the sentences are recorded in every case, since arm `a`'s control takes them out.
 Where attestation is present, it reads which steps attest an implementation task from the head's own code.
 First the step roles its daemon declares: `label-features.go -step-roles` reads, with `go/ast`, the one `var builtinRoles = []RoleDef{...}` of the non-test Go of `packages/daemon/internal/plan` and the string `Name` of each element, in their order, recorded as `attestation.stepRoles`; a head with no such declaration, more than one, or one of another shape fails the read, naming what is missing, and no list of the rig's own stands in.
 Then, for each of those roles but `implementer`, it probes a one-task plan whose `steps` is `implementer <role>` through `plan-check` (`acceptance` as `acceptance:owner`, the one key this release carries out for it and the word the default steps use), and `attestation.steps` lists each role whose plan the head takes (a 200).
-A refusal one of whose reasons names attestation (`/\battest/i`) records that the role does not attest, and any other answer is a rig error that names the probe and the answer, never a guess.
+A refusal one of whose reasons names attestation (the same pattern) records that the role does not attest, and any other answer is a rig error that names the probe and the answer, never a guess.
 Where attestation is absent, `stepRoles` and `steps` are null, no step's attestation plan is probed, and the evidence says so.
 The step roles are still read where the label launches a sub-owner, since the reader composes the sub-owner of each role whose plan the plan-check takes (below), and a head whose `builtinRoles` cannot be read then fails the read.
-The evidence names the attestation probe and its answer, the sentences, the `builtinRoles` declaration it read or that the step roles were not read, and each step's probe and its answer.
+The evidence names the attestation capability probe and its answer, the sentences, the `builtinRoles` declaration it read or that the step roles were not read, and each step's probe and its answer.
 The schema refuses a step that the record's own `stepRoles` does not hold, and `implementer` itself.
 Sub-owner presence follows task-owner plan admission, with the composer recorded separately.
 Admission without `ComposeSubOwner` is explicitly incomplete, and a composer alone proves neither admission nor a sub-owner's launch.
@@ -700,7 +712,8 @@ Their strict schema is `label-features-contracts.ts`, shared by the launcher, sc
 Each label copies its record to its profile's `features.json`.
 Each run's `case.json`, score and scored row require `labelCommit`, `labelTree` and `features`, plus `sourceFeatures`, the original head's record, from which alone the sets that apply are derived.
 Saved records without these fields are refused, as is a saved scored row without `refused` (below).
-A record without required `joinedSteps`, `attestation.stepRoles`, `attestation.steps` or `subOwners.launch` fails the strict schema.
+A record without required `joinedSteps`, `attestation.rule`, `attestation.stepRoles`, `attestation.steps` or `subOwners.launch` fails the strict schema.
+A record without `attestation.rule` may have taken attestation from a prompt's sentence rather than from the plan-check, so `label-features.ts` refuses such a cached record rather than reuse it, and a run or scored row that copies one is refused too.
 A stale cache must be removed before features are read again, and a run or scored row copying it must run again.
 `run_owner_cases` hands `owner-cases-run.ts` the label's record as `SKILL_SCENARIOS_LABEL_FEATURES` and the original one as `SKILL_SCENARIOS_SOURCE_FEATURES`, which `scored-job.sh` sets for every arm; a standalone control without it is refused.
 A control that removes an enabling sentence still runs the cases required by `sourceFeatures`.
