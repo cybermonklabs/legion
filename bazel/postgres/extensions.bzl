@@ -54,6 +54,13 @@ _PGVECTOR = "https://conda.anaconda.org/conda-forge/{subdir}/{package}.conda"
 _PGDG = "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/pgbouncer/pgbouncer_1.25.2-1.pgdg24.04%2B1_{arch}.deb"
 _PGTEXTSEARCH = "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/pg-textsearch/postgresql-18-pg-textsearch_1.5.1-3.pgdg24.04%2B2_{arch}.deb"
 
+_HOST_MULTIARCH = {
+    "aarch64": "aarch64-linux-gnu",
+    "amd64": "x86_64-linux-gnu",
+    "arm64": "aarch64-linux-gnu",
+    "x86_64": "x86_64-linux-gnu",
+}
+
 _ARCHIVES = {
     "aarch64": struct(
         postgresql_sha256 = "6fcf45163aa044fe58597885b0e27c4b1614c53ad088d4d0ebbbfdf5df510eaf",
@@ -95,7 +102,7 @@ _BUILD = """\
 # bin/ its programs run from. The manual is left out.
 filegroup(
     name = "tree",
-    srcs = glob(
+    srcs = ["host-locale.json"] + glob(
         ["bin/**", "lib/**", "share/**"],
         exclude = ["share/doc/**"],
     ),
@@ -123,7 +130,39 @@ exports_files(
 )
 """
 
+def _host_locale(rctx):
+    """The locale files consumed on the archive-backed Ubuntu 24.04 runners, as a keyed file."""
+    multiarch = _HOST_MULTIARCH.get(rctx.os.arch)
+    if rctx.os.name != "linux" or multiarch == None:
+        fail("%s: host locale inputs require Linux x86_64 or arm64, not %s/%s" % (rctx.name, rctx.os.name, rctx.os.arch))
+    alternate = rctx.path("/usr/lib/locale/C.UTF-8/LC_CTYPE")
+    rctx.watch(alternate)
+    if alternate.exists:
+        fail("%s: unsupported host locale layout: %s exists and can take precedence over C.utf8/LC_CTYPE" % (rctx.name, alternate))
+    locales = {}
+    for name in [
+        "/usr/lib/locale/locale-archive",
+        "/usr/lib/locale/C.utf8/LC_CTYPE",
+        "/usr/lib/%s/gconv/gconv-modules.cache" % multiarch,
+    ]:
+        path = rctx.path(name)
+        if not path.exists:
+            fail("%s: missing host locale input %s; the archive-backed Ubuntu 24.04 locale layout with en_US.utf8 and C.utf8 is required" % (rctx.name, name))
+        real = path.realpath
+        rctx.watch(path)
+        rctx.watch(real)
+        locales[str(real)] = True
+    result = rctx.execute(["sha256sum"] + sorted(locales.keys()))
+    if result.return_code != 0:
+        fail("%s: cannot hash host locale inputs: %s" % (rctx.name, result.stderr))
+    hashes = {}
+    for line in result.stdout.splitlines():
+        digest, _, path = line.partition("  ")
+        hashes[path] = digest
+    rctx.file("host-locale.json", json.encode({"schema": 1, "files": hashes}) + "\n", executable = False)
+
 def _postgresql_impl(rctx):
+    _host_locale(rctx)
     rctx.download_and_extract(
         url = rctx.attr.postgresql_url,
         sha256 = rctx.attr.postgresql_sha256,

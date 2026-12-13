@@ -68,6 +68,18 @@ A missing executable reference or declaration fails the inventory rather than tr
 Cipher's `storetest` can read `BROKER_TEST_POSTGRES` as the runfiles path of `//bazel/postgres:bin_postgres`, with `//bazel/postgres:postgres` in `data`.
 Without that variable, its own-server helper keeps the host `pg_config`/`PATH` lookup.
 
+The PostgreSQL server trees require the archive-backed Ubuntu 24.04 locale layout on Linux x86_64 or arm64, with `en_US.utf8` installed.
+Their `host-locale.json` records SHA-256 digests of the whole `/usr/lib/locale/locale-archive`, `/usr/lib/locale/C.utf8/LC_CTYPE` and `/usr/lib/<host-multiarch>/gconv/gconv-modules.cache` files.
+The repository rule watches each path and its resolved target, and includes the manifest in every PostgreSQL 18 and PostgreSQL 16 `:tree`.
+The rule also watches the absent `/usr/lib/locale/C.UTF-8/LC_CTYPE` path.
+If that file appears, materialization fails because it can take precedence over `C.utf8/LC_CTYPE`.
+Both PostgreSQL services take that tree through their launcher and readiness runfiles; a test that starts its own archive server also takes the corresponding tree in `data`.
+Changed file bytes change that declared input without changing the server's `initdb --locale=en_US.utf8` or libc collation semantics.
+No locale directory is walked, and a separate unread locale file is not part of the manifest.
+A missing required file or a hashing failure stops repository materialization rather than producing an empty declaration.
+Other layouts, including per-category `en_US.utf8` data instead of the archive or custom `LOCPATH` or `GCONV_PATH` lookups, are outside this runner contract.
+This declares the observed locale inputs, not a complete host runtime closure.
+
 Envoy's `tests3` accepts `TESTS3_WEED` as the runfiles path of `//bazel/seaweedfs:weed`, with that label in `data`.
 It also accepts the endpoint and supporting variables supplied by the `seaweedfs` service.
 Without either opt-in, `tests3` keeps its container route.
