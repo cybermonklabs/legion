@@ -64,7 +64,6 @@ import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
 import type { MutationKey, QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import {
   BODY,
@@ -81,6 +80,7 @@ import {
   signedInAsReader,
 } from "../../__tests__/draft-matrix-fixture";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { statesOf } from "../../__tests__/registry-states";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { api } from "../../api/client";
 import { agentConversationQuery } from "../../api/queries";
@@ -341,6 +341,7 @@ async function openColumn(
       replies: [],
     })),
     spyOn(api, "listAgents").mockResolvedValue([planner]),
+    spyOn(api, "listAgentStates").mockImplementation(statesOf([planner])),
   ];
   const listAgentMessages = spyOn(api, "listAgentMessages").mockResolvedValue(
     plannerThread(["reply-1"])
