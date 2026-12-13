@@ -19,12 +19,20 @@ test("worker events use their own subject and carry each lifecycle kind", () => 
         image: "worker:v1",
         start: "fresh",
       },
-      { kind: "prompt", issue: "LEGION-1", role: "implementer", session: "s1", reason: "start" },
+      {
+        kind: "prompt",
+        issue: "LEGION-1",
+        role: "implementer",
+        session: "s1",
+        delivery: "d1",
+        reason: "start",
+      },
       {
         kind: "prompt_result",
         issue: "LEGION-1",
         role: "implementer",
         session: "s1",
+        delivery: "d1",
         outcome: "sent",
       },
       {
@@ -32,6 +40,7 @@ test("worker events use their own subject and carry each lifecycle kind", () => 
         issue: "LEGION-1",
         role: "implementer",
         session: "s1",
+        delivery: "d1",
         reason: "agent_busy",
       },
       { kind: "release", issue: "LEGION-1", role: "implementer", session: "s1", pod: "pod1" },
@@ -124,13 +133,20 @@ test("a launch without its daemon release is rejected", () => {
   expect(api.legionWorkerMessage.safeParse(message).success).toBe(false);
 });
 
-test("prompt results require an outcome", () => {
+test("prompt results require their delivery and an outcome", () => {
   const message = {
     project: "LEGION",
     run: "c5f4af24-19b3-48d0-8000-66c3401349ff",
     at: "2026-01-01T00:00:00Z",
     events: [
-      { kind: "prompt_result", issue: "LEGION-1", role: "implementer", session: "s1", outcome: "" },
+      {
+        kind: "prompt_result",
+        issue: "LEGION-1",
+        role: "implementer",
+        session: "s1",
+        delivery: "d1",
+        outcome: "",
+      },
     ],
   };
   expect(api.legionWorkerMessage.safeParse(message).success).toBe(false);
@@ -142,14 +158,21 @@ test("prompt results require an outcome", () => {
       }).success
     ).toBe(true);
   }
+  expect(
+    api.legionWorkerMessage.safeParse({
+      ...message,
+      events: [{ ...message.events[0], outcome: "sent", delivery: undefined }],
+    }).success
+  ).toBe(false);
 });
 
-test("a prompt refused after its acknowledgement names why", () => {
+test("each fact of a prompt names its delivery, and a late refusal names why", () => {
   const refused = {
     kind: "prompt_refused",
     issue: "LEGION-1",
     role: "implementer",
     session: "s1",
+    delivery: "d1",
     reason: "agent_busy",
   };
   const message = {
@@ -162,4 +185,12 @@ test("a prompt refused after its acknowledgement names why", () => {
   expect(
     api.legionWorkerMessage.safeParse({ ...message, events: [{ ...refused, reason: "" }] }).success
   ).toBe(false);
+  for (const kind of ["prompt", "prompt_refused"]) {
+    expect(
+      api.legionWorkerMessage.safeParse({
+        ...message,
+        events: [{ ...refused, kind, delivery: "" }],
+      }).success
+    ).toBe(false);
+  }
 });

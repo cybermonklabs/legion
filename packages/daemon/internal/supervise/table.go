@@ -2179,9 +2179,10 @@ func ackedInTurn(m *Machine, ctx context.Context, ev Event) error {
 // the way — a failure to mint the role's App identity (OutcomeIdentityUnavailable), which never
 // leaves the daemon and is an outage of the GitHub App rather than a fault of this workspace, and
 // a failure of the daemon's store to read or write the issue's mark of its start at the branch
-// (OutcomeBranchStartMarkUnavailable), which is the daemon's own record and no answer of the far
-// side. Nothing is ever re-sent on the spot: every retry waits for the next sweep, hello, turn
-// end, or ready.
+// (OutcomeBranchStartMarkUnavailable) or to record the prompt on the worker lane
+// (OutcomeWorkerEventUnavailable), each the daemon's own record and no answer of the far side.
+// Nothing is ever re-sent on the spot: every retry waits for the next sweep, hello, turn end, or
+// ready.
 //
 // A refusal is the agent's answer and is charged like a prompt that started no turn (LEGION-60:
 // an agent that refused every prompt would otherwise be retried forever). The agent's answer that
@@ -2214,9 +2215,10 @@ func ackedInTurn(m *Machine, ctx context.Context, ev Event) error {
 // name of its own: it is raised before any frame leaves, and an operator told the transport lost
 // the prompt would look at the network while the GitHub App is the thing that is down. So does
 // the issue's mark of its start at the branch that the daemon's store could not read before the
-// start or write after it (runtime.ErrBranchStartMarkUnavailable, startSend), uncharged for the
-// same reason and logged under a name of its own: the prompt was never sent, and the store, not
-// the network, is the thing that failed.
+// start or write after it (runtime.ErrBranchStartMarkUnavailable, startSend), and the prompt the
+// daemon's store could not record on the worker lane (runtime.ErrWorkerEventUnavailable,
+// startSend), each uncharged for the same reason and logged under a name of its own: the prompt was
+// never sent, and the store, not the network, is the thing that failed.
 //
 // A refused start of the working copy at the issue's branch (runtime.ErrStartAtRefused, of a task
 // of a next change written before the generation's start at the branch ran) is not charged
@@ -2311,6 +2313,8 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 		msg = "supervise: the role's GitHub App identity could not be minted; the prompt was never sent and the delivery waits"
 	case runtime.OutcomeBranchStartMarkUnavailable:
 		msg = "supervise: the daemon's store could not read or write the issue's mark of its start at the branch; the prompt was never sent and the delivery waits"
+	case runtime.OutcomeWorkerEventUnavailable:
+		msg = "supervise: the daemon's store could not record the prompt on the worker lane; the prompt was never sent and the delivery waits"
 	case runtime.OutcomeStartAtRefused:
 		msg = "supervise: the shim refused to start the working copy at the branch; the prompt was never sent and the delivery waits"
 		m.tellStartRefused(ctx, p, r.Err)
@@ -2344,7 +2348,7 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 	// agent that answered — refused, or said it is in a turn — waits for the sweep, the hello or
 	// the turn's end that follows.
 	if resend && (outcome == runtime.OutcomeTransportLost || outcome == runtime.OutcomeIdentityUnavailable ||
-		outcome == runtime.OutcomeBranchStartMarkUnavailable) {
+		outcome == runtime.OutcomeBranchStartMarkUnavailable || outcome == runtime.OutcomeWorkerEventUnavailable) {
 		return m.sendPending(ctx)
 	}
 	return nil

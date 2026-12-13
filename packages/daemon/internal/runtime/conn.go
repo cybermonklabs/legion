@@ -79,6 +79,14 @@ var ErrIdentityUnavailable = errors.New("runtime: the role's GitHub App identity
 // loss, it sends the operator to the cluster's wiring while the daemon's store is what failed.
 var ErrBranchStartMarkUnavailable = errors.New("runtime: the issue's mark of its start at the branch could not be read or written")
 
+// ErrWorkerEventUnavailable is the daemon's store failing to record a prompt on the worker lane
+// before the prompt is sent (supervise's Machine.startSend wraps it around the error the
+// Deps.WorkerEvent hook gave, and around nothing else). It is charged nothing and the delivery
+// waits (OutcomeWorkerEventUnavailable), as ErrBranchStartMarkUnavailable is and for the same
+// reason: reported as a transport loss, it sends the operator to the cluster's wiring while the
+// daemon's store is what failed.
+var ErrWorkerEventUnavailable = errors.New("runtime: the prompt could not be recorded on the worker lane")
+
 // ErrNoAnswer is a request whose reply did not arrive within that request's reply deadline. The
 // deadline counts from the request's start, so it also covers the wait for the stream's writer and
 // the write. A deadline that ends before the frame is written writes no frame. For most requests

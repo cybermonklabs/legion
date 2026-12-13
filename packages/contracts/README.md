@@ -66,13 +66,15 @@ Launches name the issue, role, session, requested model selector and daemon rele
 A pod launch also names its worker image; a tmux launch, and a pod launch whose image the daemon could not read, has none.
 Resumed launches name the session resumed.
 Each prompt records the decision to send and the reason the daemon sends it, which every prompt names.
+A prompt's events name its delivery, and a reader pairs them by that id, never by their order.
 A separate prompt result records `sent`, `refused`, or the send error after the call returns.
-A worker that refuses a prompt after it accepted it, as a busy answer does, adds a `prompt_refused` with the refusal's code after that result, and the daemon sends the task again.
-A prompt was delivered when its result is `sent` and no `prompt_refused` follows it before the session's next prompt.
+A worker that refuses a prompt after it accepted it, as a busy answer does, adds a `prompt_refused` with the refusal's code that names the prompt's delivery, whichever of the claim's outstanding prompts it is, and the daemon sends the task again under a new delivery.
+A prompt was delivered when its result is `sent` and no `prompt_refused` names its delivery.
 A prompt without a result has an unknown outcome.
 Releases name the pod, and ends name the session.
 An empty pod name means the runtime could not read its identity.
-Each message's `dedupe_key` is its outbox key, `legion-outbox:<row id>`, and the listener stores it under a `Nats-Msg-Id` made of that key, the subject and a hash of the message's content, so a republish of one row is stored once within the stream's duplicate window and a different message under the same key is stored as its own.
+Each message's `dedupe_key` is its outbox key, `legion-outbox:<row id>`, and the listener stores it under a `Nats-Msg-Id` made of that key, the subject and a hash of the message's content.
+The daemon composes each outbox row's message once and publishes those same bytes on every try, so a republish of one row after a crash or a lost answer is stored once within the stream's duplicate window, and a different message under the same key is stored as its own.
 
 ## GitHub Topic Hierarchy
 

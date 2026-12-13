@@ -17,6 +17,7 @@
       "issue": "LEGION-1",
       "role": "implementer",
       "session": "session-1",
+      "delivery": "delivery-1",
       "reason": "implementing phase task"
     },
     {
@@ -24,6 +25,7 @@
       "issue": "LEGION-1",
       "role": "implementer",
       "session": "session-1",
+      "delivery": "delivery-1",
       "outcome": "sent"
     },
     {
@@ -31,6 +33,7 @@
       "issue": "LEGION-1",
       "role": "implementer",
       "session": "session-1",
+      "delivery": "delivery-1",
       "reason": "agent_busy"
     },
     {

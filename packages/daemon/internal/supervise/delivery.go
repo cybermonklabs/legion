@@ -2478,9 +2478,11 @@ func (m *Machine) streaming(ctx context.Context, conn runtime.Conn) (streaming, 
 // credits the same (turnAnswers).
 //
 // With worker events on (Deps.WorkerEvent), the send records the prompt on the worker lane after
-// the adoption and before the prompt, and its result once the send returns (recordPromptResult). A
-// prompt the lane could not record is not sent: the outcome is that failure (refused), so no
-// prompt reaches a worker that the lane does not hold.
+// the adoption and before the prompt, and its result once the send returns (recordPromptResult),
+// each by the delivery's id and under the bound of a decision's store call. A prompt the lane could
+// not record is not sent: the outcome is that failure, marked as the store's
+// (runtime.ErrWorkerEventUnavailable) so that it is logged by that name rather than as the
+// transport's silence, and no prompt reaches a worker that the lane does not hold.
 func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 	if err := m.currentWorkingCopy(ctx); err != nil {
 		return err
@@ -2498,9 +2500,7 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 	recordsPrompt := m.deps.WorkerEvent != nil && m.claim.Issue != "" && m.claim.Session != ""
 	var workerEvent WorkerEvent
 	if recordsPrompt {
-		workerEvent = WorkerEvent{Kind: WorkerEventPrompt, Issue: m.claim.Issue, Role: string(m.claim.Role),
-			Session: m.claim.Session, Reason: d.promptReason(m.claim.Role)}
-		m.lastPrompt = sentPrompt{id: d.ID, conn: conn.Sequence(), event: workerEvent}
+		workerEvent = m.promptEvent(d)
 	}
 	m.carried.abandoned = m.carried.abandoned || carried.abandoned
 	m.carried.ended = m.carried.ended || carried.ended
@@ -2537,7 +2537,9 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 			err = m.adopt(working, role, loc, &d)
 		}
 		if err == nil && recordsPrompt {
-			err = m.deps.WorkerEvent(working, workerEvent)
+			if err = m.writeWorkerEvent(working, workerEvent); err != nil {
+				err = fmt.Errorf("%w: record the prompt of delivery %s: %w", runtime.ErrWorkerEventUnavailable, d.ID, err)
+			}
 		}
 		if err == nil {
 			sending, cancel := context.WithTimeout(working, m.deps.Timeouts.RPC)

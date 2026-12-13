@@ -66,7 +66,7 @@ func TestAReleaseWithAnUnreadPodSaysSoWithoutRefusingTheRelease(t *testing.T) {
 func TestPromptResultRetainsOutcomeInOutbox(t *testing.T) {
 	now := time.Now()
 	event := WorkerEvent{Project: "LEGION", Run: "run-1", At: now, Events: []WorkerEventItem{{
-		Kind: "prompt_result", Issue: "LEGION-1", Role: "implementer", Session: "session-1", Outcome: "refused",
+		Kind: "prompt_result", Issue: "LEGION-1", Role: "implementer", Session: "session-1", Delivery: "delivery-1", Outcome: "refused",
 	}}}
 	row, err := NewOutboxRow("LEGION", event, now)
 	if err != nil {
@@ -78,19 +78,24 @@ func TestPromptResultRetainsOutcomeInOutbox(t *testing.T) {
 	if err := json.Unmarshal(row.Payload, &message); err != nil {
 		t.Fatal(err)
 	}
-	if len(message.Events) != 1 || message.Events[0]["kind"] != "prompt_result" || message.Events[0]["outcome"] != "refused" {
+	if len(message.Events) != 1 || message.Events[0]["kind"] != "prompt_result" || message.Events[0]["outcome"] != "refused" ||
+		message.Events[0]["delivery"] != "delivery-1" {
 		t.Fatalf("stored events = %+v", message.Events)
 	}
 	event.Events[0].Outcome = ""
 	if _, err := NewOutboxRow("LEGION", event, now); err == nil {
 		t.Fatal("prompt result without outcome was accepted")
 	}
+	event.Events[0].Outcome, event.Events[0].Delivery = "sent", ""
+	if _, err := NewOutboxRow("LEGION", event, now); err == nil {
+		t.Fatal("prompt result without its delivery was accepted")
+	}
 }
 
 func TestPromptRefusedRetainsItsReasonInOutbox(t *testing.T) {
 	now := time.Now()
 	event := WorkerEvent{Project: "LEGION", Run: "run-1", At: now, Events: []WorkerEventItem{{
-		Kind: "prompt_refused", Issue: "LEGION-1", Role: "implementer", Session: "session-1", Reason: "agent_busy",
+		Kind: "prompt_refused", Issue: "LEGION-1", Role: "implementer", Session: "session-1", Delivery: "delivery-1", Reason: "agent_busy",
 	}}}
 	row, err := NewOutboxRow("LEGION", event, now)
 	if err != nil {
@@ -102,11 +107,18 @@ func TestPromptRefusedRetainsItsReasonInOutbox(t *testing.T) {
 	if err := json.Unmarshal(row.Payload, &message); err != nil {
 		t.Fatal(err)
 	}
-	if len(message.Events) != 1 || message.Events[0]["kind"] != "prompt_refused" || message.Events[0]["reason"] != "agent_busy" {
+	if len(message.Events) != 1 || message.Events[0]["kind"] != "prompt_refused" || message.Events[0]["reason"] != "agent_busy" ||
+		message.Events[0]["delivery"] != "delivery-1" {
 		t.Fatalf("stored events = %+v", message.Events)
 	}
 	event.Events[0].Reason = ""
 	if _, err := NewOutboxRow("LEGION", event, now); err == nil {
 		t.Fatal("a refused prompt without its reason was accepted")
+	}
+	for _, kind := range []string{"prompt", "prompt_refused"} {
+		event.Events[0].Kind, event.Events[0].Reason, event.Events[0].Delivery = kind, "agent_busy", ""
+		if _, err := NewOutboxRow("LEGION", event, now); err == nil {
+			t.Fatalf("a %s without its delivery was accepted", kind)
+		}
 	}
 }

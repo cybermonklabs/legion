@@ -61,6 +61,8 @@ func Charges(o runtime.Outcome) bool {
 		return false
 	case runtime.OutcomeBranchStartMarkUnavailable:
 		return false
+	case runtime.OutcomeWorkerEventUnavailable:
+		return false
 	case runtime.OutcomeTransportLost:
 		return false
 	case runtime.OutcomeNoTurnStarted:
@@ -115,9 +117,10 @@ func failureCause(o runtime.Outcome) FailureCause {
 // the package that read the far side's answer minted one (runtime.RefusalOutcome: internal/stream's
 // refusal of a prompt, of an adoption or of a start at the branch); else the runtime's own sentinel
 // for the daemon's identity mint, for the daemon's store of the issue's mark of its start at the
-// branch and for the shim's adoption; else, for an error that is no answer about the prompt at all
-// — the transport, or a refusal of the negotiation ahead of it, which mints nothing — the
-// transport. A prompt refusal that carries no member is OutcomeUnrecognised: nothing here reads the
+// branch, for the daemon's store of the prompt on the worker lane and for the shim's adoption;
+// else, for an error that is no answer about the prompt at all — the transport, or a refusal of the
+// negotiation ahead of it, which mints nothing — the transport. A prompt refusal that carries no
+// member is OutcomeUnrecognised: nothing here reads the
 // refusal's words, and whether the agent was busy is the next rule's (agentRefusalOutcome).
 func sendOutcome(err error) runtime.Outcome {
 	if minted := runtime.RefusalOutcome(err); minted != runtime.OutcomeUnrecognised {
@@ -137,6 +140,8 @@ func sendOutcome(err error) runtime.Outcome {
 		return runtime.OutcomeIdentityUnavailable
 	case errors.Is(err, runtime.ErrBranchStartMarkUnavailable):
 		return runtime.OutcomeBranchStartMarkUnavailable
+	case errors.Is(err, runtime.ErrWorkerEventUnavailable):
+		return runtime.OutcomeWorkerEventUnavailable
 	}
 	return runtime.OutcomeTransportLost
 }

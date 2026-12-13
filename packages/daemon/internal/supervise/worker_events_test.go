@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -47,10 +48,11 @@ func TestEverySentPromptQueuesItsReason(t *testing.T) {
 		t.Fatalf("events = %+v, prompts = %+v", events, prompts)
 	}
 	for i := 0; i < len(events); i += 2 {
-		if events[i].Kind != "prompt" || events[i].Issue != c.Issue || events[i].Session != session || events[i].Reason == "" {
-			t.Fatalf("prompt event = %+v", events[i])
+		if events[i].Kind != "prompt" || events[i].Issue != c.Issue || events[i].Session != session || events[i].Reason == "" ||
+			events[i].Delivery != prompts[i/2].DeliveryID {
+			t.Fatalf("prompt event = %+v, want the reason and the delivery %s", events[i], prompts[i/2].DeliveryID)
 		}
-		if events[i+1].Kind != "prompt_result" || events[i+1].Outcome != "sent" {
+		if events[i+1].Kind != "prompt_result" || events[i+1].Outcome != "sent" || events[i+1].Delivery != events[i].Delivery {
 			t.Fatalf("prompt result = %+v", events[i+1])
 		}
 	}
@@ -295,30 +297,49 @@ func TestLaunchMetadataSurvivesDaemonRestartBeforeRegistration(t *testing.T) {
 	}
 }
 
-// promptEvents records each worker event a harness's machine queues as kind:reason-or-outcome.
-func promptEvents(h *harness) func() []string {
+// workerFacts collects every worker event a harness's machine queues.
+func workerFacts(h *harness) func() []WorkerEvent {
 	var mu sync.Mutex
-	var events []string
+	var events []WorkerEvent
 	h.deps.WorkerEvent = func(_ context.Context, event WorkerEvent) error {
 		mu.Lock()
 		defer mu.Unlock()
-		events = append(events, event.Kind+":"+event.Reason+event.Outcome)
+		events = append(events, event)
 		return nil
 	}
-	return func() []string {
+	return func() []WorkerEvent {
 		mu.Lock()
 		defer mu.Unlock()
 		return slices.Clone(events)
 	}
 }
 
+// factsOf is each event of delivery as kind:reason-or-outcome, in the order the lane got them.
+func factsOf(events []WorkerEvent, delivery string) []string {
+	var facts []string
+	for _, event := range events {
+		if event.Delivery == delivery {
+			facts = append(facts, event.Kind+":"+event.Reason+event.Outcome)
+		}
+	}
+	return facts
+}
+
+// delivered is the contract's reading of a prompt: its result is sent and no refusal names its
+// delivery, whatever order the lane holds them in.
+func delivered(events []WorkerEvent, delivery string) bool {
+	facts := factsOf(events, delivery)
+	return slices.Contains(facts, "prompt_result:sent") &&
+		!slices.ContainsFunc(facts, func(f string) bool { return strings.HasPrefix(f, "prompt_refused:") })
+}
+
 // A worker that acknowledges a prompt and then refuses it (Oh My Pi's refusal after the
 // acknowledgement, the Claude Code bridge's busy answer) leaves a prompt whose result read sent:
-// the lane records the refusal after that result and before the daemon sends the task again, whose
-// own prompt and result follow it.
-func TestAPromptRefusedAfterItsAcknowledgementIsRecordedBeforeTheResend(t *testing.T) {
+// the lane records the refusal by the prompt's delivery, so that prompt reads as not delivered,
+// and the task sent again goes under a delivery of its own, which reads as delivered.
+func TestAPromptRefusedAfterItsAcknowledgementIsRecordedByItsDelivery(t *testing.T) {
 	h := newBareHarness(t)
-	events := promptEvents(h)
+	events := workerFacts(h)
 	c := queuedClaim()
 	if err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
@@ -333,30 +354,41 @@ func TestAPromptRefusedAfterItsAcknowledgementIsRecordedBeforeTheResend(t *testi
 		Outcome: runtime.OutcomePromptRefused, ConnSequence: h.conn.Sequence()})
 	h.advance(testRPC)
 	h.observe(runtime.Alive)
-	h.wantPrompts(2)
+	resent := h.wantPrompts(2)[1].DeliveryID
 	h.m.Wait()
-	want := []string{"prompt:operator task", "prompt_result:sent", "prompt_refused:prompt_refused",
-		"prompt:retry of operator task", "prompt_result:sent"}
-	if got := events(); !slices.Equal(got, want) {
-		t.Fatalf("worker events = %v, want %v", got, want)
+	got := events()
+	if want := []string{"prompt:operator task", "prompt_result:sent", "prompt_refused:prompt_refused"}; !slices.Equal(factsOf(got, refused), want) {
+		t.Fatalf("facts of the refused prompt = %v, want %v; all events %+v", factsOf(got, refused), want, got)
+	}
+	if want := []string{"prompt:retry of operator task", "prompt_result:sent"}; resent == refused || !slices.Equal(factsOf(got, resent), want) {
+		t.Fatalf("facts of the task sent again (%s) = %v, want %v", resent, factsOf(got, resent), want)
+	}
+	if delivered(got, refused) || !delivered(got, resent) {
+		t.Fatalf("delivered: refused prompt %t, resent prompt %t; want false and true", delivered(got, refused), delivered(got, resent))
 	}
 }
 
-// A refusal the machine reads while the refused prompt's send is still in flight is recorded after
-// that send records the prompt's result, so the result never follows the refusal it is the
-// prompt of; and it is recorded so when the process is let go before the send returns, which
-// forgets the send.
-func TestARefusalReadDuringItsSendIsRecordedAfterTheResult(t *testing.T) {
+// A refusal of a prompt whose send is still in flight is recorded by that prompt's delivery
+// however it falls against the send's result and the process's end: read before the send returns,
+// read after the process was let go and its send forgotten, and read after both. Each time the
+// lane holds one refusal of the delivery and the prompt reads as not delivered.
+func TestARefusalReadDuringItsSendIsRecordedByItsDelivery(t *testing.T) {
+	type step int
+	const (
+		refuse step = iota
+		letGo
+	)
 	for _, tc := range []struct {
 		name  string
-		letGo bool
+		steps []step
 	}{
-		{name: "the send returns", letGo: false},
-		{name: "the process is let go before the send returns", letGo: true},
+		{"the refusal, then the send returns", []step{refuse}},
+		{"the refusal, then the process is let go", []step{refuse, letGo}},
+		{"the process is let go, then the refusal", []step{letGo, refuse}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newBareHarness(t)
-			events := promptEvents(h)
+			events := workerFacts(h)
 			c := queuedClaim()
 			if err := h.store.PutClaim(h.ctx, c); err != nil {
 				t.Fatal(err)
@@ -370,32 +402,71 @@ func TestARefusalReadDuringItsSendIsRecordedAfterTheResult(t *testing.T) {
 			}
 			refused := waitFor(t, "the blocked prompt", gated.entered)
 			gated.SetStreaming(false)
-			if err := h.m.Handle(h.ctx, StreamLateRefusal{Claim: h.token, DeliveryID: refused, Error: "agent busy",
-				Outcome: runtime.OutcomeAgentBusy, ConnSequence: gated.Sequence()}); err != nil {
-				t.Fatal(err)
-			}
-			if tc.letGo {
-				died := RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now()}}
-				if err := h.m.Handle(h.ctx, died); err != nil {
+			for _, s := range tc.steps {
+				var ev Event = StreamLateRefusal{Claim: h.token, DeliveryID: refused, Error: "agent busy",
+					Outcome: runtime.OutcomeAgentBusy, ConnSequence: gated.Sequence()}
+				if s == letGo {
+					ev = RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now()}}
+				}
+				if err := h.m.Handle(h.ctx, ev); err != nil {
 					t.Fatal(err)
 				}
 			}
 			gated.release <- struct{}{}
 			h.m.Wait()
-			want := []string{"prompt:operator task", "prompt_result:sent", "prompt_refused:agent_busy"}
-			if got := events(); len(got) < len(want) || !slices.Equal(got[:len(want)], want) {
-				t.Fatalf("worker events = %v, want them to begin %v", got, want)
+			got := events()
+			facts := factsOf(got, refused)
+			if slices.Index(facts, "prompt_refused:agent_busy") < 0 || !slices.Contains(facts, "prompt_result:sent") {
+				t.Fatalf("facts of the refused prompt = %v, want its sent result and its refusal", facts)
+			}
+			if n := len(slices.DeleteFunc(slices.Clone(facts), func(f string) bool { return !strings.HasPrefix(f, "prompt_refused:") })); n != 1 {
+				t.Fatalf("refusals of the prompt = %d (%v), want one", n, facts)
+			}
+			if delivered(got, refused) {
+				t.Fatalf("the refused prompt reads as delivered: %v", facts)
 			}
 		})
 	}
 }
 
-// A refusal of a prompt the lane did not record last records nothing: one of another prompt, and a
-// replay of a refusal that came on a connection no older than the one the prompt went through,
-// which answers an earlier send of the same task. The lane pairs a prompt's facts by their order.
-func TestAReplayedRefusalOfAnEarlierSendRecordsNothing(t *testing.T) {
+// A late refusal of an earlier prompt of the task, still outstanding after the wait for its turn
+// ran out and the task went again under a new id, is recorded by that earlier prompt's delivery:
+// the earlier prompt reads as not delivered, and the later one, which nothing refused, as sent.
+func TestALateRefusalOfAnEarlierOutstandingPromptIsRecordedByItsDelivery(t *testing.T) {
 	h := newBareHarness(t)
-	events := promptEvents(h)
+	events := workerFacts(h)
+	c := queuedClaim()
+	if err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	h.start(c)
+	h.reach(StateReady)
+	h.conn.SetStreaming(true)
+	h.must(RequestDeliver{Claim: h.token, Task: "the task", Generation: 7})
+	first := h.wantPrompts(1)[0].DeliveryID
+	h.advance(testRPC)
+	h.observe(runtime.Alive)
+	later := h.wantPrompts(2)[1].DeliveryID
+	if later == first || !slices.Contains(h.outstanding(), first) {
+		t.Fatalf("outstanding after the resend = %v, want the earlier prompt %s beside the later %s", h.outstanding(), first, later)
+	}
+	h.must(StreamLateRefusal{Claim: h.token, DeliveryID: first, Error: busyWords, Outcome: runtime.OutcomeAgentBusy,
+		ConnSequence: h.conn.Sequence()})
+	h.m.Wait()
+	got := events()
+	if !slices.Contains(factsOf(got, first), "prompt_refused:agent_busy") || delivered(got, first) {
+		t.Fatalf("facts of the earlier prompt = %v, want its refusal recorded", factsOf(got, first))
+	}
+	if !delivered(got, later) {
+		t.Fatalf("facts of the later prompt = %v, want it read as delivered", factsOf(got, later))
+	}
+}
+
+// The worker answers every request of a delivery it ran once, and a refusal can reach the daemon
+// live and again replayed on a later connection: the lane records one refusal of the delivery.
+func TestARefusalReadTwiceIsRecordedOnce(t *testing.T) {
+	h := newBareHarness(t)
+	events := workerFacts(h)
 	c := queuedClaim()
 	if err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
@@ -405,9 +476,76 @@ func TestAReplayedRefusalOfAnEarlierSendRecordsNothing(t *testing.T) {
 	h.must(RequestDeliver{Claim: h.token, Task: "the task", Reason: "operator task"})
 	sent := h.wantPrompts(1)[0].DeliveryID
 	h.m.Wait()
-	h.must(StreamLateRefusal{Claim: h.token, DeliveryID: "an-earlier-prompt", Error: "agent busy", ConnSequence: h.conn.Sequence()})
-	h.must(StreamLateRefusal{Claim: h.token, DeliveryID: sent, Error: "agent busy", Replayed: true, ConnSequence: h.conn.Sequence()})
-	if got, want := events(), []string{"prompt:operator task", "prompt_result:sent"}; !slices.Equal(got, want) {
-		t.Fatalf("worker events = %v, want %v and no refusal", got, want)
+	h.must(StreamLateRefusal{Claim: h.token, DeliveryID: sent, Error: "agent busy", Outcome: runtime.OutcomeAgentBusy, ConnSequence: h.conn.Sequence()})
+	h.must(StreamLateRefusal{Claim: h.token, DeliveryID: sent, Error: "agent busy", Outcome: runtime.OutcomeAgentBusy,
+		Replayed: true, ConnSequence: h.conn.Sequence() + 1})
+	h.m.Wait()
+	if facts, want := factsOf(events(), sent), []string{"prompt:operator task", "prompt_result:sent", "prompt_refused:agent_busy"}; !slices.Equal(facts, want) {
+		t.Fatalf("facts of the prompt = %v, want %v", facts, want)
 	}
+}
+
+// Every worker-event write runs under the bound of a decision's store call (Machine.bounded), the
+// refusal's under the machine's lock among them, so a database that stopped answering holds
+// neither the lock nor a send for the length of the outage.
+func TestEveryWorkerEventWriteIsBounded(t *testing.T) {
+	h := newBareHarness(t)
+	if _, set := h.ctx.Deadline(); set {
+		t.Fatal("the harness context has a deadline of its own, so a bounded write cannot be told from one")
+	}
+	var mu sync.Mutex
+	bounded := map[string]bool{}
+	h.deps.WorkerEvent = func(ctx context.Context, event WorkerEvent) error {
+		mu.Lock()
+		defer mu.Unlock()
+		_, set := ctx.Deadline()
+		bounded[event.Kind] = set
+		return nil
+	}
+	c := queuedClaim()
+	if err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	h.start(c)
+	h.reach(StateReady)
+	h.must(RequestDeliver{Claim: h.token, Task: "the task", Reason: "operator task"})
+	sent := h.wantPrompts(1)[0].DeliveryID
+	h.m.Wait()
+	h.must(StreamLateRefusal{Claim: h.token, DeliveryID: sent, Error: "agent busy", Outcome: runtime.OutcomeAgentBusy, ConnSequence: h.conn.Sequence()})
+	h.m.Wait()
+	mu.Lock()
+	defer mu.Unlock()
+	if want := map[string]bool{"prompt": true, "prompt_result": true, "prompt_refused": true}; !maps.Equal(bounded, want) {
+		t.Fatalf("worker-event writes with a deadline = %v, want %v", bounded, want)
+	}
+}
+
+// A prompt the lane cannot record is not sent, and its failure is the store's: logged under its
+// own name, uncharged, and never as the transport losing the prompt.
+func TestAPromptTheLaneCannotRecordIsNotSentAndIsTheStores(t *testing.T) {
+	h := newBareHarness(t)
+	h.deps.WorkerEvent = func(_ context.Context, event WorkerEvent) error {
+		if event.Kind == WorkerEventPrompt {
+			return errors.New("the store is down")
+		}
+		return nil
+	}
+	c := queuedClaim()
+	if err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	h.start(c)
+	h.reach(StateReady)
+	h.must(RequestDeliver{Claim: h.token, Task: "the task", Reason: "operator task"})
+	h.m.Wait()
+	if sent := h.prompts(); len(sent) != 0 {
+		t.Fatalf("prompts sent = %+v, want none: the lane did not hold the prompt", sent)
+	}
+	if lines := h.logs.lines("could not record the prompt on the worker lane"); len(lines) != 1 {
+		t.Fatalf("log lines naming the worker lane's store = %v, want one; log:\n%s", lines, h.logs.String())
+	}
+	if lines := h.logs.lines("lost to the transport"); len(lines) != 0 {
+		t.Fatalf("the failed record was logged as the transport's: %v", lines)
+	}
+	h.wantBudgets(Budgets{})
 }
