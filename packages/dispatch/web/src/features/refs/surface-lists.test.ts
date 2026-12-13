@@ -2369,6 +2369,12 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "named",
   },
   {
+    file: `${FEATURES}/refs/RefLink.tsx`,
+    holds:
+      "the page's own deleted line (`useReferenceLabel`) drawn before a worded link to a block of a deleted document",
+    written: "drawnName(label.text, true)",
+  },
+  {
     file: `${FEATURES}/refs/post-citation.ts`,
     holds:
       "a post's kind in its citation, the page's own word for it (`CITATION_WORDS`), its answer part's among them",
