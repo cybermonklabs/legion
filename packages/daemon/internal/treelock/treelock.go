@@ -67,6 +67,10 @@ type Scope struct {
 	// Sessions are agent sessions whose claims' trees the take holds: a session no claim of the
 	// project holds gives no tree, as an unknown claim gives none (ForClaims).
 	Sessions []string
+	// NewsOfIssues are issues whose tree's told news the write reads (record.TreeTold): the take
+	// also holds the tree of each claim whose standing delivery carries news of that tree, read
+	// before the take (ProjectReadOfNews refuses a credit of a tree it does not hold).
+	NewsOfIssues []string
 	// Projects are projects whose barriers the take holds beside its own and those of the trees
 	// it resolves: the projects an earlier attempt of the same write resolved (spec R2), and for
 	// an exclusive take every project whose barrier it takes, in exclusive mode.
@@ -310,6 +314,11 @@ func Take(ctx context.Context, tx pgx.Tx, scope Scope) error {
 			return err
 		}
 	}
+	if len(scope.NewsOfIssues) != 0 {
+		if scope, err = withNewsTrees(ctx, tx, scope); err != nil {
+			return err
+		}
+	}
 	if scope.OwnProjectOnly {
 		scope.OptionalIssues = slices.DeleteFunc(slices.Clone(scope.OptionalIssues), func(issue string) bool {
 			project, _, _ := strings.Cut(issue, "-")
@@ -385,6 +394,54 @@ func withSessionClaims(ctx context.Context, tx pgx.Tx, project string, scope Sco
 	}
 	scope.Claims = append(slices.Clone(scope.Claims), claims...)
 	return scope, nil
+}
+
+// newsCreditTrees is the trees of the claims whose standing deliveries (design_news_standing:
+// confirmed, not yet folded, and the copies fresh agents inherited) carry an item or an opening of
+// an issue of a tree $1 names; it counts every such item, current or not, so it names at least
+// every tree design_news_told_in reads a credit from.
+const newsCreditTrees = `select coalesce(array_agg(distinct c.tree order by c.tree), '{}') from design_news_standing() s
+	join claims c on c.token = s.claim_token
+	where exists (select 1 from jsonb_array_elements(coalesce(s.carried -> 'items', '[]'::jsonb) || coalesce(s.carried -> 'openings', '[]'::jsonb)) e
+		join issues i on i.key = e ->> 'issue' where i.tree = any($1::text[]))`
+
+// withNewsTrees is scope holding, beside its trees, the tree of each claim whose standing delivery
+// carries news of the tree of an issue NewsOfIssues names, read before the take. A delivery that
+// appears between this read and the take is caught where the fact reads it: ProjectReadOfNews
+// refuses a credit of a tree the take does not hold, and the fact runs again exclusive.
+func withNewsTrees(ctx context.Context, tx pgx.Tx, scope Scope) (Scope, error) {
+	var trees []string
+	if err := tx.QueryRow(ctx, `with told as (select coalesce(array_agg(tree), '{}') as trees from issues where key = any($1::text[]))
+		select coalesce(array_agg(distinct c.tree order by c.tree), '{}') from design_news_standing() s join claims c on c.token = s.claim_token, told
+		where exists (select 1 from jsonb_array_elements(coalesce(s.carried -> 'items', '[]'::jsonb) || coalesce(s.carried -> 'openings', '[]'::jsonb)) e
+			join issues i on i.key = e ->> 'issue' where i.tree = any(told.trees))`, scope.NewsOfIssues).Scan(&trees); err != nil {
+		return scope, fmt.Errorf("read the trees whose deliveries carry news of %v: %w", scope.NewsOfIssues, err)
+	}
+	scope.Trees = append(slices.Clone(scope.Trees), trees...)
+	return scope, nil
+}
+
+// ProjectReadOfNews guards a read of the news told in tree (record's TreeTold), which counts the
+// credits of standing deliveries of any claim: nil where the held shared scope holds tree and the
+// tree of every claim whose standing delivery carries news of it (newsCreditTrees), and ProjectRead
+// otherwise; with nothing taken, under the exclusive barrier and under a context AllowProjectRead
+// marked, nil.
+func ProjectReadOfNews(ctx context.Context, tx pgx.Tx, tree string) error {
+	h := HeldOf(ctx)
+	if h == nil || h.taken == nil || h.taken.kind == KindExclusive || h.taken.unfenced {
+		return ProjectRead(ctx)
+	}
+	if reason, _ := ctx.Value(allowReadKey{}).(string); reason != "" {
+		return nil
+	}
+	var credits []string
+	if err := tx.QueryRow(ctx, newsCreditTrees, []string{tree}).Scan(&credits); err != nil {
+		return fmt.Errorf("read the trees whose deliveries carry news of %s: %w", tree, err)
+	}
+	if h.taken.covers(append(credits, tree)) {
+		return nil
+	}
+	return ErrNeedsExclusive
 }
 
 // nonNil is values, or an empty slice for nil, which PostgreSQL reads as '{}' and never as null.
