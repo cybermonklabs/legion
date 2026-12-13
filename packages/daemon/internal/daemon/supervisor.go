@@ -653,7 +653,8 @@ func (s *supervisor) wait() {
 // reachable from any pod, Hello2 requires only a non-empty string, and holding an unresolved
 // connection with no deadline would let any client pin a goroutine and a file descriptor for the
 // whole boot wait by sending a garbage token, with no cap on how many could. Only a token
-// ClaimByBootTokenHash proves real — a durable Postgres fact independent of supervision — goes on
+// BootTokens.Resolve knows — its claim's current hash or a replaced launch's archived hash, each a
+// durable Postgres fact independent of supervision, or one this process minted — goes on
 // to wait for restoration: a live pane reconnecting while the boot's readiness gate still waits
 // out an unreachable NATS or Dispatch (daemon.go's run, LEGION-580) is held, not rejected, on
 // s.ctx alone with no deadline of its own, since the shim it answers waits for hello_ack the same

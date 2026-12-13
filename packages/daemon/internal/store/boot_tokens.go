@@ -10,8 +10,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A prior token identifies the launch an older shim belongs to, but the claim must be read in
-// its current shape so a restarted daemon can fence that launch against the current generation.
+// ClaimByPriorBootTokenHash reads the claim a replaced launch's boot token was minted for, and the
+// generation of that launch, which the archive kept when the token was replaced.
 func (s *Store) ClaimByPriorBootTokenHash(ctx context.Context, hash []byte) (supervise.Claim, uint64, bool, error) {
 	var c supervise.Claim
 	var generation int64

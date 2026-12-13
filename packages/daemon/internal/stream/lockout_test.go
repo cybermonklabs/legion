@@ -109,6 +109,19 @@ func TestAHelloOfAGenerationTheClaimHasLeftIsToldToStop(t *testing.T) {
 	}
 }
 
+func TestAStaleHelloResolvedPastItsReadDeadlineIsStillToldToStop(t *testing.T) {
+	const rpcTimeout = 100 * time.Millisecond
+	stale := &resolver{fn: func(string) (claim.Token, uint64, bool, bool, error) {
+		time.Sleep(3 * rpcTimeout)
+		return testClaim, 2, true, true, nil
+	}}
+	h := startListener(t, harnessOptions{rpcTimeout: rpcTimeout, resolver: stale})
+	p := dial(t, h.listener.Addr())
+	p.hello(testToken)
+	p.expect(shimwire.TypeShutdown)
+	p.awaitHangUp()
+}
+
 func TestAFailedStopWriteEndsOnlyTheOlderConnection(t *testing.T) {
 	clock := newLockOutClock()
 	alertLog := &logRecorder{}

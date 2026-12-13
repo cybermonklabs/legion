@@ -496,15 +496,17 @@ func (l *Listener) hello(nc net.Conn, src *bufio.Reader) (*Conn, LauncherHandler
 		// An unknown token can mean a restored database or the wrong daemon, not a stale worker.
 		return nil, nil, because("unknown boot token")
 	case stale:
-		l.tellToStop(nc, deadline)
+		l.tellToStop(nc)
 		return nil, nil, because("stale worker generation", l.generationAttrs(token, generation)...)
 	}
 	conn, reason := l.register(nc, token, generation, hello)
 	return conn, nil, reason
 }
 
-func (l *Listener) tellToStop(nc net.Conn, deadline time.Time) {
-	if err := nc.SetWriteDeadline(deadline); err != nil {
+// The resolver can wait out the daemon's restore well past the hello's read deadline, so the stop
+// frame gets a write budget of its own.
+func (l *Listener) tellToStop(nc net.Conn) {
+	if err := nc.SetWriteDeadline(time.Now().Add(l.timeout)); err != nil {
 		return
 	}
 	if err := shimwire.NewWriter(nc).WriteFrame(shimwire.Shutdown{}); err != nil {

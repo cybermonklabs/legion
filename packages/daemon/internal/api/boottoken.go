@@ -29,8 +29,8 @@ type BootToken struct {
 // agent's registration once — to the launch it was minted for.
 //
 // A restarted daemon must distinguish a replaced launch from an unknown token so the worker
-// stream can stop an older shim. The store keeps replaced hashes until the claim is deleted;
-// the mint record also recognises launches this process persisted before archival was available.
+// stream can stop an older shim. The store keeps replaced hashes until the claim is deleted; the
+// mint record still knows a token this process minted after that deletion.
 type BootTokens struct {
 	store BootTokenStore
 
