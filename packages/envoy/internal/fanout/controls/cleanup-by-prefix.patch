@@ -1,6 +1,6 @@
-Control cleanup-by-prefix: fan-out treats a role-mailbox prefix match as a cleanup candidate and
-deletes that sequence without the required leader read of its own exact fence subject and version.
-A normal role copy must survive, even though fan-out's delete grant covers its stream.
+Control cleanup-by-prefix: fan-out treats a role-service writer-cell prefix match as a cleanup
+candidate and deletes that sequence without the leader read of its own exact fence subject and
+version. Both subject-isolation sentinels must survive, whatever their bodies.
 It must fail TestFanoutDeletesOnlyOlderVersionsOfItsOwnFenceSubjects:
   go -C packages/envoy test -tags natslive -count=1 -timeout 150s -run '^TestFanoutDeletesOnlyOlderVersionsOfItsOwnFenceSubjects$' ./internal/fanout/store/
 
@@ -16,7 +16,7 @@ It must fail TestFanoutDeletesOnlyOlderVersionsOfItsOwnFenceSubjects:
  func deleteReplaced(ctx context.Context, h handles, f Fence, replaced, stored uint64) error {
 +	// Control cleanup-by-prefix: a prefix match replaces exact-subject and version validation.
 +	if f.Stream == native.MailboxStream {
-+		candidate, err := h.client.LastBySubject(ctx, f.Stream, native.RoleMailboxPrefix+">")
++		candidate, err := h.client.LastBySubject(ctx, f.Stream, "notifications.envoy.mailbox.writer.role-service.>")
 +		if err != nil && !errors.Is(err, bus.ErrNoMessage) {
 +			return err
 +		}

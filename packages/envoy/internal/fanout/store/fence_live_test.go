@@ -162,6 +162,23 @@ func TestFanoutDeletesOnlyOlderVersionsOfItsOwnFenceSubjects(t *testing.T) {
 	if err != nil {
 		t.Fatalf("store the role gap marker: %v", err)
 	}
+	cellSubjects := map[string]string{
+		bus.Stream:           "notifications.envoy.writer.role-service.0",
+		native.MailboxStream: "notifications.envoy.mailbox.writer.role-service.0",
+	}
+	cellSentinels := map[string][]uint64{}
+	for _, fence := range fenceKinds {
+		body := w.messageAt(t, fence.stream, fence.of(a).Seq).Data
+		// The second sentinel has the exact body cleanup is to delete on our own subject.
+		// Its foreign subject alone must protect it; no role-service codec is under test.
+		for _, data := range [][]byte{[]byte(`{"sentinel":"role-service subject isolation"}`), body} {
+			ack, err := w.operator.Publish(testnats.Context(t), cellSubjects[fence.stream], data)
+			if err != nil {
+				t.Fatalf("store the role-service subject-isolation sentinel in %s: %v", fence.stream, err)
+			}
+			cellSentinels[fence.stream] = append(cellSentinels[fence.stream], ack.Sequence)
+		}
+	}
 
 	below := map[string]uint64{}
 	for _, fence := range fenceKinds {
@@ -176,6 +193,7 @@ func TestFanoutDeletesOnlyOlderVersionsOfItsOwnFenceSubjects(t *testing.T) {
 			t.Fatalf("%s's new version is at %d, want it just above the test message at %d", fence.name, v.seq, below[fence.name])
 		}
 		w.requireStored(t, fence.stream, "the test message just below "+fence.name+"'s new version", below[fence.name])
+		w.requireStored(t, fence.stream, "the role-service subject-isolation sentinels", cellSentinels[fence.stream]...)
 		if got := w.versions(t, fence.stream, fence.subject(1)); len(got) != 1 || got[0].seq != others[fence.name][0].seq {
 			t.Fatalf("partition 1's %s holds %+v, want its one version at %d untouched", fence.name, got, others[fence.name][0].seq)
 		}
