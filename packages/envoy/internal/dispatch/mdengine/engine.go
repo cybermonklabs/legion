@@ -278,8 +278,8 @@ type SyntaxFacts struct {
 	CellDelimiters []int `json:"cellDelimiters,omitempty"`
 	// The bundle and its Go reader ship together; no stored or deployed client reads these runs.
 	// Keeping them compressed avoids repeating one start and column per blank line per ancestor.
-	ContentRuns ContentRuns `json:"contentRuns,omitempty"`
-	QuotePrefixes  []QuotePrefixFacts `json:"quotePrefixes,omitempty"`
+	ContentRuns   ContentRuns        `json:"contentRuns,omitempty"`
+	QuotePrefixes []QuotePrefixFacts `json:"quotePrefixes,omitempty"`
 	// ValueStarts is where each run of a code block's or a code span's characters that the parser
 	// reads as one token (a line of a code block's code past its indentation, a code span's
 	// characters up to a line ending or backticks) and that starts with spaces or tabs starts, in
@@ -429,7 +429,7 @@ type ListMarkerFacts struct {
 // DirectiveFacts place a container directive's fence lines, each from its first colon to the end
 // of its line's content: Opening, and Closing where a fence of its own closes the directive.
 type DirectiveFacts struct {
-	Opening SyntaxSpan `json:"opening"`
+	Opening SyntaxSpan  `json:"opening"`
 	Closing *SyntaxSpan `json:"closing,omitempty"`
 }
 

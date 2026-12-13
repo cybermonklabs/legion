@@ -272,7 +272,10 @@ function contentStartsOf(context: FactContext): number[] {
 
 const containerLines = new WeakMap<object, ContentLines>();
 
-export function contentRunsOf(node: object, move: (start: number) => number): ContentRun[] | undefined {
+export function contentRunsOf(
+  node: object,
+  move: (start: number) => number
+): ContentRun[] | undefined {
   return containerLines.get(node)?.runs(move);
 }
 

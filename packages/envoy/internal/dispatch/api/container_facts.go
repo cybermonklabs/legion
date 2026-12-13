@@ -57,7 +57,7 @@ type listMarkerFact struct {
 // Container runs stay in parser order so coincident whitespace ends keep the same last record.
 type containerSpan struct {
 	from, to int
-	runs pmdoc.ContentRuns
+	runs     pmdoc.ContentRuns
 }
 
 // readContainerFacts reads text's container facts off the parser's syntax tree. An error is the

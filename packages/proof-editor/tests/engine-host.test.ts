@@ -690,7 +690,7 @@ test("a read behind one or two byte order marks places its blocks and syntax in 
 test("syntax content runs preserve every dense start and column across UTF-8 and containers", async () => {
   const host = createEngineHost(serverBlockSchema);
   await host.ready;
-  const editor = await createHeadlessProof({ readonly: true });
+  const editor = await createHeadlessProof({ readOnly: true });
   type SourceNode = {
     type: string;
     position?: { start: { offset?: number } };
