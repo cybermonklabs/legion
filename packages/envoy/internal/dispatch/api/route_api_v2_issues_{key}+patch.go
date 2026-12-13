@@ -132,7 +132,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"Comments from committed steps remain. A keyed request writes its summary when marking the recovery point finished. "+
 			"A repeat completing the call includes earlier attempts' changes in that summary. Eligible keyed repeats resume stored progress. "+
 			"While the first attempt runs, a repeat is 409 KEY_IN_FLIGHT with the changes already committed. Router refusals carry no changed. "+
-			"Options, dry-run checks and authority refusals apply even with DISPATCH_PARENT_STATUS_RULE off. "+
+			"Options and dry-run checks apply even with DISPATCH_PARENT_STATUS_RULE off. "+
 			"A conflict reports the status the planned writes would leave, with relation parent or child and only visible conflicting issues. "+
 			"An invalid trusted-proxy X-Forwarded-For chain is 400 FORWARDED_FOR_INVALID. Development sign-in can answer 421 HOST_MISMATCH. "+
 			"An unsafe cookie or IAP request without Authorization from another origin or a former address is refused 403. "+

@@ -48,8 +48,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"an issue that does not exist. "+
 			"A new pair's recorded_at is read after acquiring the issue-owner lock, not at transaction start. "+
 			"Concurrent publications therefore timestamp new pairs in the order their sets are stored. "+
-			"The replacement set, project_role_holder_marks entry and change event commit together, including an accepted empty set. A refusal marks no project. "+
-			"The response omits daemon_proven. A session ID may contain no whitespace, control character, backtick or /?#<>\"'[]|. "+
+			"The replacement set and change event commit together, including an accepted empty set. "+
+			"A session ID may contain no whitespace, control character, backtick or /?#<>\"'[]|. "+
 			"The quiet event wakes nobody, and the daemon intake takes no action on it. Its actor is the publishing daemon and created_at is the write time. "+
 			"The daemon queues one role_holders_publish outbox row per issue. The issue lane sends publications in sequence. "+
 			"A claim change during a leased publication schedules another run with the live set immediately after normal completion. Failed writes retry with backoff. "+
