@@ -17842,7 +17842,7 @@ console.log(JSON.stringify(args));
     const inbox = "_INBOX.btw";
     // Only this delivery's reply subject is read. This file wraps no row in `inRow`
     // (`../test/listener-stand-in.ts`), so a session another row booted can still publish
-    // on its own relay subject while this row runs.
+    // on the reply subjects of its own frames (`_INBOX.relay.<n>`) while this row runs.
     const relayReplies = () =>
       natsState.published
         .filter((published) => published.subject === inbox)
