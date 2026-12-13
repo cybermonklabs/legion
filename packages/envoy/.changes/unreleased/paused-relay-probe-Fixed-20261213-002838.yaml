@@ -2,9 +2,10 @@ kind: Fixed
 body: |-
   A paused session relay no longer recreates the session consumer for each probe of a silent
   session. It retains only the oldest unanswered frame, rechecks the stored message and current
-  delivery permissions, and resends that frame at the existing pause times. A real reply or later
-  registration still restarts the consumer at its acknowledgement floor before later messages are
-  delivered.
+  delivery permissions, and resends that frame at the existing pause times. Replies to a retained
+  probe fence `done` acknowledgements against the consumer, stream and stored message incarnation,
+  preserve NAK redelivery delays, and still take a full restart at the acknowledgement floor before
+  later messages are delivered.
 time: 2026-12-13T00:28:38Z
 custom:
   Issue: paused-relay-probe

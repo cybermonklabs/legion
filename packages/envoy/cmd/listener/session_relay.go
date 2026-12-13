@@ -756,6 +756,12 @@ type relayFrame struct {
 	storedAt                 time.Time
 	gap                      bool
 	gapReason                string
+	// probed marks a frame retained across a pause (rememberProbe), under framesMu:
+	// onReply never calls its acker directly; settleProbeBeforeRewind fences Ack and honors
+	// nakUntil before the full rewind.
+	probed     bool
+	probeReply string
+	nakUntil   time.Time
 }
 
 // relayEdgeInFlight is how many of a session's frames an edge listener's relay holds in flight,
@@ -1137,16 +1143,15 @@ func (m *sessionRelays) start(sessionID string, previous <-chan struct{}) {
 // cut short is logged once an episode too, with the backoff it cut short.
 func (m *sessionRelays) relay(ctx context.Context, run *relayRun) {
 	defer func() {
-		if run.lost == nil && run.probe == nil {
+		if run.lost == nil {
+			m.forget(run)
 			return
 		}
 		if ctx.Err() != nil {
 			m.handOver(run, run.lost, relayCancelledFor(ctx))
 		} else {
 			m.forget(run)
-			if run.lost != nil {
-				run.lost.Stop()
-			}
+			run.lost.Stop()
 		}
 		run.lost = nil
 	}()
@@ -1158,6 +1163,9 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) {
 		if probeNext {
 			outcome = m.probeNATS(ctx, run)
 		} else {
+			if !m.settleProbeBeforeRewind(ctx, run) {
+				return
+			}
 			outcome = m.relayNATS(ctx, run)
 		}
 		probeNext = false
@@ -1212,7 +1220,7 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) {
 			// one: the loop cancels it for the same reason a moment later (apply, stopAll), and a
 			// run that returned with no hand-over would leave every message it holds to its ack
 			// wait. So it hands them over now, naming the reason the lookup gave.
-			if (run.lost != nil || run.probe != nil) && ctx.Err() == nil {
+			if run.lost != nil && ctx.Err() == nil {
 				m.handOver(run, run.lost, why)
 				run.lost = nil
 			}
@@ -1505,6 +1513,7 @@ func (m *sessionRelays) rememberProbe(run *relayRun, sent uint64) bool {
 		}
 	}
 	run.unanswered = nil
+	frame.probed = true
 	run.probe, run.pausedOn = frame, frame.sentMark
 	return true
 }
@@ -1515,6 +1524,100 @@ func (m *sessionRelays) probeAnswered(run *relayRun) bool {
 	return run.probe == nil || run.probe.answered
 }
 
+// retireProbe atomically retires the retained probe token and detaches run.probe under framesMu.
+// Any reply arriving after this commit point is ignored as stale.
+func (m *sessionRelays) retireProbe(run *relayRun) (*relayFrame, string, time.Time) {
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	frame := run.probe
+	if frame == nil {
+		return nil, "", time.Time{}
+	}
+	for token := range run.outstanding {
+		delete(m.frames, token)
+	}
+	run.outstanding = nil
+	run.unanswered = nil
+	run.probe = nil
+	select {
+	case <-run.replied:
+	default:
+	}
+	return frame, frame.probeReply, frame.nakUntil
+}
+
+// probeIncarnationMatches checks that the consumer incarnation, stream identity and exact stored
+// message at frame's sequence still match what was originally pulled. Caller holds the session lock.
+func (m *sessionRelays) probeIncarnationMatches(ctx context.Context, run *relayRun, frame *relayFrame) (*jetstream.ConsumerInfo, *nats.RawStreamMsg, bool) {
+	if run.consumerCreated.IsZero() {
+		return nil, nil, false
+	}
+	info, err := m.delivery.consumers.Info(ctx, run.sessionID)
+	if err != nil || info.Name != run.consumerName || !info.Created.Equal(run.consumerCreated) {
+		return nil, nil, false
+	}
+	streamID, err := m.cfg.client.StreamID(ctx)
+	if err != nil || streamID != frame.streamID {
+		return nil, nil, false
+	}
+	stored, _, err := bus.BoundedOnConnection(ctx, m.cfg.client, func() (*nats.RawStreamMsg, error) {
+		return m.cfg.client.JS().GetMsg(bus.Stream, frame.streamSeq, nats.Context(ctx))
+	})
+	if err != nil || stored.Sequence != frame.streamSeq || stored.Subject != frame.subject || !stored.Time.Equal(frame.storedAt) {
+		return nil, nil, false
+	}
+	return info, stored, true
+}
+
+// settleProbeBeforeRewind commits a transition out of pause/probe into full rewind: it retires
+// the probe token, honors any recorded NAK backpressure delay on the relay clock, and sends Ack
+// for a recorded done reply only when the consumer, stream and stored message incarnation still match.
+func (m *sessionRelays) settleProbeBeforeRewind(ctx context.Context, run *relayRun) bool {
+	frame, reply, nakUntil := m.retireProbe(run)
+	if frame == nil {
+		return true
+	}
+	if !nakUntil.IsZero() {
+		if remaining := nakUntil.Sub(m.clk().Now()); remaining > 0 {
+			timer := m.clk().NewTimer(remaining)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return false
+			case <-timer.C():
+			}
+		}
+	}
+	if ctx.Err() != nil {
+		return false
+	}
+	if ours, _ := m.wanted(run.sessionID); !ours {
+		return false
+	}
+	if reply != relayReplyDone {
+		return true
+	}
+	if m.repositories != nil {
+		if _, admitted := m.delivery.admissions.of(run.sessionID); !admitted {
+			return true
+		}
+	}
+	unlock := m.delivery.locks.lock(run.sessionID)
+	callCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
+	_, _, ok := m.probeIncarnationMatches(callCtx, run, frame)
+	if ok {
+		if err := frame.acker.Ack(); err != nil {
+			m.logger.Warn("session relay could not answer the consumer for a frame",
+				slog.String("session_id", run.sessionID),
+				slog.String("reply", relayReplyDone),
+				slog.String("error", err.Error()))
+		}
+	}
+	cancel()
+	unlock()
+	return ctx.Err() == nil
+}
+
 // probeNATS changes no consumer delivery state. The exact stored read supplies the bytes,
 // never the old acker's memory copy. Uncertainty takes the normal restart, which also
 // restores unseen messages discarded with the old pull.
@@ -1522,8 +1625,8 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun) relayOutco
 	if ctx.Err() != nil {
 		return relayEnded
 	}
-	if ours, why := m.wanted(run.sessionID); !ours {
-		m.handOver(run, nil, why)
+	if ours, _ := m.wanted(run.sessionID); !ours {
+		m.forget(run)
 		return relayEnded
 	}
 	if m.probeAnswered(run) || run.consumerCreated.IsZero() {
@@ -1543,21 +1646,11 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun) relayOutco
 	defer cancel()
 	subject := strings.Split(frame.subject, ".")
 	matches := func(pattern string) bool { return routing.MatchTokens(pattern, subject) }
-	info, err := m.delivery.consumers.Info(callCtx, run.sessionID)
-	if err != nil || info.Name != run.consumerName || !info.Created.Equal(run.consumerCreated) {
+	info, stored, ok := m.probeIncarnationMatches(callCtx, run, frame)
+	if !ok {
 		return relayRewind
 	}
 	if !matches(info.Config.FilterSubject) && !slices.ContainsFunc(info.Config.FilterSubjects, matches) {
-		return relayRewind
-	}
-	streamID, err := m.cfg.client.StreamID(callCtx)
-	if err != nil || streamID != frame.streamID {
-		return relayRewind
-	}
-	stored, _, err := bus.BoundedOnConnection(callCtx, m.cfg.client, func() (*nats.RawStreamMsg, error) {
-		return m.cfg.client.JS().GetMsg(bus.Stream, frame.streamSeq, nats.Context(callCtx))
-	})
-	if err != nil || stored.Sequence != frame.streamSeq || stored.Subject != frame.subject || !stored.Time.Equal(frame.storedAt) {
 		return relayRewind
 	}
 	filter, _, ok := m.storedFilter(callCtx, run.sessionID)
@@ -1573,8 +1666,8 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun) relayOutco
 	if ctx.Err() != nil {
 		return relayEnded
 	}
-	if ours, why := m.wanted(run.sessionID); !ours {
-		m.handOver(run, nil, why)
+	if ours, _ := m.wanted(run.sessionID); !ours {
+		m.forget(run)
 		return relayEnded
 	}
 	owed := m.owedRepositoryGap(run.sessionID)
@@ -1659,12 +1752,10 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 	// the restart at the ack floor delivers their messages again. A restart that failed, and the
 	// retry wait after it, kept them, so a run that lost its session meanwhile handed them over
 	// (sessionRelays.relay).
-	if run.lost != nil || run.probe != nil {
+	if run.lost != nil {
 		m.forget(run)
-		if run.lost != nil {
-			run.lost.Stop()
-			run.lost = nil
-		}
+		run.lost.Stop()
+		run.lost = nil
 	}
 	// A run whose context was cancelled lost its session: the session was deregistered or
 	// reaped, it moved to another listener, the machine's durable binding was lost, the listener
@@ -1902,18 +1993,12 @@ func (m *sessionRelays) handOver(run *relayRun, pull *bus.SessionPull, reason re
 	// Every hand-over waits under the one context a stop ends (handOverCtx), whatever cancelled
 	// its run, so a stop also ends one already under way. A hand-over that wait ended is written
 	// as failed, naming what the server had not confirmed.
-	if pull != nil {
-		_ = pull.Detach(m.handOverCtx)
-	}
+	_ = pull.Detach(m.handOverCtx)
 	// Every frame the run published was read from the pull's queue before anything still in it,
 	// so the frames are naked first and the queue after, each in the order it was sent or queued.
 	returned, err := m.release(run)
-	var pullErr error
-	if pull != nil {
-		var fromPull int
-		fromPull, pullErr = pull.Release(m.handOverCtx)
-		returned += fromPull
-	}
+	fromPull, pullErr := pull.Release(m.handOverCtx)
+	returned += fromPull
 	// What the line says depends on the reason, because a session with no record is delivered
 	// these messages only when it registers again, and not at all where the delete that took the
 	// record took its consumer: the line for every other reason promises the delivery of a next
@@ -1924,7 +2009,8 @@ func (m *sessionRelays) handOver(run *relayRun, pull *bus.SessionPull, reason re
 	// session no more, so a reader, and a test waiting for the hand-over, can order on it. One
 	// line per run that lost its session while it held a pull, the one it pulled or one that
 	// itself ended (relayRun.lost), so a listener that stops writes one for each session it held a
-	// pull for, or a remembered probe while paused; a run that held neither writes none.
+	// pull for; a run that lost its session before its first pull opened, or while it waited out
+	// a pause, or a retry with no ended pull, held nothing and writes none.
 	//
 	// The logger stamps every line with the machine id of the process it runs in; the
 	// relay_machine_id field is the relay set's own, which a test rig names apart from its logger,
@@ -2406,6 +2492,22 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		delete(frame.run.outstanding, token)
 	}
 	frame.run.answered.Store(true)
+	if frame.probed {
+		frame.probeReply = reply
+		if reply == relayReplyNak {
+			frame.nakUntil = m.clk().Now().Add(relayNakDelayFor(m.nakDelay, frame.delivered))
+		}
+		select {
+		case frame.run.replied <- struct{}{}:
+		default:
+		}
+		reMark := reply == relayReplyNak && frame.gapMark != ""
+		m.framesMu.Unlock()
+		if reMark {
+			m.scheduleReMark(frame.run.sessionID)
+		}
+		return
+	}
 	m.framesMu.Unlock()
 	var err error
 	switch reply {
@@ -2427,15 +2529,6 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 			m.scheduleReMark(frame.run.sessionID)
 		}
 	}
-	// Queue the server answer before waking a rewind on this connection.
-	m.framesMu.Lock()
-	if frame.run.probe != nil {
-		select {
-		case frame.run.replied <- struct{}{}:
-		default:
-		}
-	}
-	m.framesMu.Unlock()
 	if err != nil {
 		m.logger.Warn("session relay could not answer the consumer for a frame", slog.String("session_id", frame.run.sessionID), slog.String("reply", reply), slog.String("error", err.Error()))
 	}

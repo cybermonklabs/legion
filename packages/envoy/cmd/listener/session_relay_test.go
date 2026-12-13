@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net/http"
 	"slices"
@@ -991,6 +992,9 @@ func TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff(t *
 			testPausedRelayProbeRevalidates(t, change)
 		})
 	}
+	t.Run("stale done after stream replacement", func(t *testing.T) {
+		testPausedProbeStaleDoneAfterStreamReplacement(t)
+	})
 }
 
 func testPausedRelayProbeRewinds(t *testing.T, resume string) {
@@ -1184,6 +1188,97 @@ func testPausedRelayProbeRevalidates(t *testing.T, change string) {
 		standIn.noneBefore(t, marker)
 	default:
 		standIn.noneBefore(t, marker)
+	}
+}
+
+func testPausedProbeStaleDoneAfterStreamReplacement(t *testing.T) {
+	t.Helper()
+	rig := newRelayRigUnownedWith(t, relayPauseFirst, relayPauseMax, bus.WithKeepInterval(time.Hour))
+	fake := clocktest.New(time.Unix(0, 0))
+	rig.relays.clock = fake
+	sessionID := "ses_probe_stale_done_" + id.New()
+	agent := contracts.LegacyAgentSubject(sessionID)
+	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	msgA, seqA := rig.storeEvent(t, agent)
+	if seqA != 1 {
+		t.Fatalf("incarnation A stored %s at seq %d, want 1", msgA.EventID, seqA)
+	}
+	rig.relays.setOwned(true)
+	oldFrame := standIn.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{oldFrame}, msgA)
+	expireReceiptWait(t, fake)
+	backoff := fake.Now().Add(relayPauseFirst)
+	fake.AwaitArmedAt(t, "the pause on stream incarnation A", backoff)
+	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
+
+	js := rig.harness.client.JS()
+	streamInfo, err := js.StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatalf("read stream incarnation A: %v", err)
+	}
+	cfg := streamInfo.Config
+	cfg.Metadata = maps.Clone(cfg.Metadata)
+	if cfg.Metadata == nil {
+		cfg.Metadata = map[string]string{}
+	}
+	newStreamID := "incarnation-b-" + id.New()
+	cfg.Metadata[bus.StreamIDMetadataKey] = newStreamID
+	if err := js.DeleteStream(bus.Stream); err != nil {
+		t.Fatalf("delete stream incarnation A: %v", err)
+	}
+	if _, err := js.AddStream(&cfg); err != nil {
+		t.Fatalf("create stream incarnation B: %v", err)
+	}
+
+	msgB, seqB := rig.storeEvent(t, agent)
+	if seqB != 1 {
+		t.Fatalf("incarnation B stored %s at seq %d, want 1", msgB.EventID, seqB)
+	}
+	ctx := testwait.Context(t)
+	startB, err := rig.consumers.Ensure(ctx, sessionID, []string{agent}, 1)
+	if err != nil {
+		t.Fatalf("recreate consumer on incarnation B: %v", err)
+	}
+	pullB, err := rig.consumers.Pull(ctx, sessionID, startB.Name)
+	if err != nil {
+		t.Fatalf("pull consumer on incarnation B: %v", err)
+	}
+	pulledB, err := pullB.Next(ctx)
+	if err != nil {
+		t.Fatalf("pull msgB on incarnation B: %v", err)
+	}
+	if pulledB.StreamSeq != 1 {
+		t.Fatalf("incarnation B delivered seq %d, want 1", pulledB.StreamSeq)
+	}
+	pullB.Stop()
+	awaitAckState(t, rig.consumers, sessionID, 1, 0)
+	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
+
+	// Store a second message on incarnation B so a false ACK of seq 1 surfaces immediately.
+	markerB, _ := rig.storeEvent(t, agent)
+
+	standIn.reply(oldFrame, relayReplyDone)
+	first := standIn.receive(t, 1)[0]
+	if first.item.EventID != msgB.EventID || first.seq != 1 {
+		info, _ := rig.consumers.Info(ctx, sessionID)
+		t.Fatalf("old probe done acknowledged incarnation B seq 1 (%s): next frame was seq %d (%s), consumer=%+v",
+			msgB.EventID, first.seq, first.item.EventID, info)
+	}
+	if got := first.msg.Header.Get(relayHeaderStreamID); got != newStreamID {
+		t.Fatalf("replayed msgB carried stream id %q, want %q", got, newStreamID)
+	}
+	second := standIn.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{first, second}, msgB, markerB)
+	standIn.reply(second, relayReplyDone)
+	awaitAckState(t, rig.consumers, sessionID, 1, 0)
+	info, err := rig.consumers.Info(ctx, sessionID)
+	if err != nil {
+		t.Fatalf("read consumer on incarnation B: %v", err)
+	}
+	if info.NumAckPending != 1 || info.AckFloor.Stream != 0 {
+		t.Fatalf("incarnation B consumer has NumAckPending=%d AckFloor=%d, want 1 and 0",
+			info.NumAckPending, info.AckFloor.Stream)
 	}
 }
 
@@ -2889,4 +2984,98 @@ func TestARefusedFrameComesBackOnTheLadderRatherThanEverySecond(t *testing.T) {
 			break
 		}
 	}
+	for _, phase := range []string{"probe", "pause", "registration"} {
+		t.Run("paused "+phase, func(t *testing.T) {
+			testPausedProbeNakPacing(t, phase)
+		})
+	}
+}
+
+func testPausedProbeNakPacing(t *testing.T, phase string) {
+	t.Helper()
+	const firstDelay = 20 * time.Millisecond
+	const thirdDelay = 80 * time.Millisecond
+	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	fake := clocktest.New(time.Unix(0, 0))
+	rig.relays.clock, rig.relays.nakDelay = fake, firstDelay
+	rig.relays.setOwned(true)
+	sessionID := "ses_paused_nak_" + id.New()
+	agent := contracts.LegacyAgentSubject(sessionID)
+	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	first, _ := rig.storeEvent(t, agent)
+	var frame relayedFrame
+	for delivery := range 3 {
+		frame = standIn.receive(t, 1)[0]
+		requireFrames(t, []relayedFrame{frame}, first)
+		if got := frame.msg.Header.Get(relayHeaderDelivered); got != strconv.Itoa(delivery+1) {
+			t.Fatalf("frame has delivery %q, want %d", got, delivery+1)
+		}
+		if delivery < 2 {
+			standIn.reply(frame, relayReplyNak)
+		}
+	}
+	naks := recordRelayNaks(t, rig, []relayedFrame{frame})
+	expireReceiptWait(t, fake)
+	backoff := fake.Now().Add(relayPauseFirst)
+	fake.AwaitArmedAt(t, "the pause on the third delivery", backoff)
+	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
+	later, _ := rig.storeEvent(t, agent)
+	if phase != "pause" {
+		fake.Set(backoff)
+		frame = standIn.receive(t, 1)[0]
+		requireFrames(t, []relayedFrame{frame}, first)
+		fake.AwaitArmedAt(t, "the third delivery probe's receipt wait", fake.Now().Add(relayReceiptWait))
+	}
+	readConsumer := func() *jetstream.ConsumerInfo {
+		info, err := rig.consumers.Info(testwait.Context(t), sessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info
+	}
+	before := readConsumer()
+	until := fake.Now().Add(thirdDelay)
+	standIn.reply(frame, relayReplyNak)
+	testwait.Until(t, "the existing NAK delay to guard the full rewind", func() ([]time.Time, bool) {
+		after := readConsumer()
+		if after.Name != before.Name || !after.Created.Equal(before.Created) {
+			t.Fatalf("a paused probe's NAK recreated the consumer before its %s delay", thirdDelay)
+		}
+		armed := fake.Armed()
+		return armed, slices.ContainsFunc(armed, until.Equal)
+	})
+	select {
+	case got := <-naks:
+		t.Fatalf("retained probe NAK invoked the unfenced old acker with %s", got)
+	default:
+	}
+	if phase == "registration" {
+		// A same-epoch heartbeat does not bypass a NAK delay; only a new epoch restarts at once.
+		rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+		requireRelayStillPaused(t, fake, until, standIn)
+		after := readConsumer()
+		if after.Name != before.Name || !after.Created.Equal(before.Created) {
+			t.Fatal("a same-epoch registration bypassed the retained probe's NAK delay")
+		}
+		rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
+	} else {
+		fake.Set(until.Add(-time.Nanosecond))
+		requireRelayStillPaused(t, fake, until, standIn)
+		after := readConsumer()
+		if after.Name != before.Name || !after.Created.Equal(before.Created) {
+			t.Fatal("the consumer was recreated before the NAK deadline")
+		}
+		fake.Set(until)
+	}
+	frames := standIn.receive(t, 2)
+	requireFrames(t, frames, first, later)
+	after := readConsumer()
+	if after.Name == before.Name && after.Created.Equal(before.Created) {
+		t.Fatal("the NAK delay ended without the required full rewind")
+	}
+	for _, replayed := range frames {
+		standIn.reply(replayed, relayReplyDone)
+	}
+	awaitAcked(t, rig.consumers, sessionID, frames[1].seq)
 }
