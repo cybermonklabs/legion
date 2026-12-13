@@ -863,7 +863,7 @@ type clientOperations struct {
 	subscribed func(sid, subject []byte)
 	// served is given each whole MSG or HMSG line of a server's stream before its message, so
 	// Traffic records a kept delivery at its line (recordKept).
-	served     func(line []byte)
+	served func(line []byte)
 }
 
 // split reads data, the stream's next bytes, under withholds, the Withholds in force, and returns

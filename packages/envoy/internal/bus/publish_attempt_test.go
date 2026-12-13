@@ -3,6 +3,7 @@ package bus_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"reflect"
 	"slices"
@@ -10,6 +11,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -90,6 +93,57 @@ func attemptRecord(run string) bus.TakeoverRecord {
 // away from its envelope's topic (a kept copy, a forward, a dead letter) reports the subject it is
 // stored on, not the topic its envelope names.
 var clientEntryPoints = map[string]entryPoint{
+	"Send": func(run string, setup *bus.Client) (string, func(context.Context, *bus.Client) error) {
+		subject := attemptRoleTopic(run)
+		return subject, func(ctx context.Context, c *bus.Client) error {
+			messages, err := setup.Conn.SubscribeSync(subject)
+			if err != nil {
+				return err
+			}
+			defer messages.Unsubscribe()
+			if err := setup.Conn.FlushWithContext(ctx); err != nil {
+				return err
+			}
+			if err := c.Send(bus.SubjectWrite{Subject: subject, Data: []byte("attempt send")}); err != nil {
+				return err
+			}
+			if err := c.Flush(ctx); err != nil {
+				return err
+			}
+			message, err := messages.NextMsgWithContext(ctx)
+			if err != nil {
+				return err
+			}
+			if message.Subject != subject || string(message.Data) != "attempt send" {
+				return fmt.Errorf("the core send delivered subject %q and data %q, want %q and %q", message.Subject, message.Data, subject, "attempt send")
+			}
+			return nil
+		}
+	},
+	"RequestCore": func(run string, setup *bus.Client) (string, func(context.Context, *bus.Client) error) {
+		subject := attemptRoleTopic(run)
+		return subject, func(ctx context.Context, c *bus.Client) error {
+			responded := make(chan error, 1)
+			responder, err := setup.Conn.Subscribe(subject, func(message *natsgo.Msg) {
+				responded <- message.Respond([]byte("attempt reply"))
+			})
+			if err != nil {
+				return err
+			}
+			defer responder.Unsubscribe()
+			if err := setup.Conn.FlushWithContext(ctx); err != nil {
+				return err
+			}
+			answer, err := c.RequestCore(ctx, subject, setup.Conn.NewInbox(), nil)
+			if err != nil {
+				return err
+			}
+			if string(answer.Data) != "attempt reply" {
+				return fmt.Errorf("the core request returned %q, want %q", answer.Data, "attempt reply")
+			}
+			return attemptAnswer(ctx, responded)
+		}
+	},
 	"Publish": func(run string, _ *bus.Client) (string, func(context.Context, *bus.Client) error) {
 		subject := bus.ExceptionTopicPrefix + attemptRoleTopic(run)
 		return subject, func(_ context.Context, c *bus.Client) error { return c.Publish(attemptEnvelope(subject)) }
@@ -289,9 +343,10 @@ var windowNotEntryPoints = map[string]string{
 // callback (WithPublishAttempt), so the bus calls it once for each call of each publish entry point
 // of the client that set it, with the physical subject the call publishes on, whether the call is
 // sent or refused before anything is sent: here because the client is stopped. The entry points
-// are every exported method of Client whose name starts Publish, Store, StartRequestStored or
-// Write, and every send of a publish window (Sender), both listed by reflection: a method the
-// tables do not name fails the row, so an entry point added later is held to the callback too.
+// are Send, RequestCore, every exported method of Client whose name starts Publish, Store,
+// StartRequestStored or Write, and every send of a publish window (Sender), both listed by
+// reflection: a method the tables do not name fails the row, so an entry point added later is held
+// to the callback too.
 func TestEachPublishEntryPointReportsOneAttempt(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
@@ -305,7 +360,8 @@ func TestEachPublishEntryPointReportsOneAttempt(t *testing.T) {
 	}
 
 	requireEveryEntryPointListed(t, reflect.TypeFor[*bus.Client](), clientEntryPoints, clientNotEntryPoints, func(name string) bool {
-		return slices.ContainsFunc([]string{"Publish", "Store", "StartRequestStored", "Write"}, func(prefix string) bool { return strings.HasPrefix(name, prefix) })
+		return name == "Send" || name == "RequestCore" ||
+			slices.ContainsFunc([]string{"Publish", "Store", "StartRequestStored", "Write"}, func(prefix string) bool { return strings.HasPrefix(name, prefix) })
 	})
 	requireEveryEntryPointListed(t, reflect.TypeFor[bus.Sender](), windowEntryPoints, windowNotEntryPoints, func(string) bool { return true })
 

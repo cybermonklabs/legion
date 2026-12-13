@@ -545,6 +545,7 @@ func readyReply(replies *nats.Subscription) *nats.Msg {
 // only for a reply taken while the connection was still in the life it subscribed in, and off it
 // otherwise.
 func (c *Client) RequestCore(ctx context.Context, subject, reply string, header nats.Header) (*nats.Msg, error) {
+	c.reportPublishAttempt(subject)
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, storedMessageWait)
