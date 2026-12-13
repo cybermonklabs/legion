@@ -1,0 +1,9 @@
+code 1df7a8a205d2fee021c983d5a5c1ba62ce06adec
+tree 036aa2afff0c9589fa0c28f66dd9397cbb9b1590
+fixtures.json 1df7a8a205d2fee021c983d5a5c1ba62ce06adec cf1da9c63fa049c32f2331277f20587e3fe2171b4748e39365f345b9395ff603
+ask-block-scanner.json absent
+command cd packages/envoy && GOWORK=off go test -count=1 -run '^(TestParseMatchesMilkdownForFixtures|TestRenderParseRoundTrip|TestQuestionBlocksReadTheAskBlocksPmdocReads)$' ./internal/dispatch/pmdoc/
+go version go1.27.3 linux/amd64
+--- output
+ok  	github.com/sjawhar/envoy/internal/dispatch/pmdoc	0.201s
+--- exit 0

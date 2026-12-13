@@ -1,0 +1,6 @@
+tarball micromark-4.0.2.tgz ddbea34c618d8b869600f2fdde7398526c40f6caf511fc6393877796459a7e66
+rebuild of baseline.patch is byte for byte the patch
+lib/initialize/document.js 1a1a18ad12904c103c45acd56452643916d5bdcf322f49c4b2a91cd7db6ae16a
+dev/lib/initialize/document.js 4b0eff5961c1b95a25d0ca694d32fe9ed35136296f01850c31371720eb45d605
+output 06402c0127043fafb72cef77b6a552e34a66643b744d4b09f00da44d3467a166 rebuilt-baseline+273.patch
+== the reference's committed patch

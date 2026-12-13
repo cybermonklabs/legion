@@ -1,0 +1,25 @@
+code main 49c6a355 + harness/run/main-correction.diff
+fixtures.json f5030b39f5a58f899401e755086e083e76340768b3b2333e15bb46965b65712d (generator/main-49c6a355/corrected-fixtures.json)
+command cd packages/envoy && GOWORK=off go test -count=1 -run '^(TestParseMatchesMilkdownForFixtures|TestRenderParseRoundTrip|TestQuestionBlocksReadTheAskBlocksPmdocReads|TestParseOpensAnItemAfterIndentedCodeWhereTheContainerOpenedEarlier)$' ./internal/dispatch/pmdoc/
+--- output
+--- FAIL: TestParseOpensAnItemAfterIndentedCodeWhereTheContainerOpenedEarlier (0.00s)
+    --- FAIL: TestParseOpensAnItemAfterIndentedCodeWhereTheContainerOpenedEarlier/a_quote_opening_on_the_item's_own_line_holds_the_marker_as_a_paragraph (0.00s)
+        parse_test.go:599: ParseForWrite("    code\n> -\n")
+             got: {"type":"doc","content":[{"type":"code_block","attrs":{"blockId":"90af684e-5037-4f98-aa7a-6f348f27f9d3","language":null},"content":[{"type":"text","text":"code"}]},{"type":"blockquote","attrs":{"blockId":"f86c97e2-6f0c-406d-882d-0e8ab7b4fe93"},"content":[{"type":"bullet_list","attrs":{"blockId":"29c9942d-a781-4edc-901d-3d1bc60c5ee6","spread":false},"content":[{"type":"list_item","attrs":{"blockId":"237981e8-0f68-4132-982f-088744694481","checked":null,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","attrs":{"blockId":"b503a9d4-0662-4833-a990-90360165e6ee"}}]}]}]}]}
+            want: {"type":"doc","content":[{"type":"code_block","content":[{"type":"text","text":"code"}]},{"type":"blockquote","content":[{"type":"paragraph","content":[{"type":"text","text":"-"}]}]}]}
+    --- FAIL: TestParseOpensAnItemAfterIndentedCodeWhereTheContainerOpenedEarlier/a_blank_line_between_the_code_and_that_quote_opens_nothing (0.00s)
+        parse_test.go:599: ParseForWrite("    code\n\n> -\n")
+             got: {"type":"doc","content":[{"type":"code_block","attrs":{"blockId":"ff42ceed-c08b-4cad-b810-2fd48d163ec1","language":null},"content":[{"type":"text","text":"code"}]},{"type":"blockquote","attrs":{"blockId":"159af8b1-c35f-4b78-850a-b500702bf20c"},"content":[{"type":"bullet_list","attrs":{"blockId":"3c05cd65-6e90-418c-94da-ee57f0034e8d","spread":false},"content":[{"type":"list_item","attrs":{"blockId":"5c07cd94-95c2-45eb-9fce-f935dbcd1be0","checked":null,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","attrs":{"blockId":"b46c4f03-c10c-441b-97b6-7fe767386137"}}]}]}]}]}
+            want: {"type":"doc","content":[{"type":"code_block","content":[{"type":"text","text":"code"}]},{"type":"blockquote","content":[{"type":"paragraph","content":[{"type":"text","text":"-"}]}]}]}
+    --- FAIL: TestParseOpensAnItemAfterIndentedCodeWhereTheContainerOpenedEarlier/an_ordered_marker_on_the_quote's_own_opening_line_is_that_paragraph_too (0.00s)
+        parse_test.go:599: ParseForWrite("    code\n> 2. b\n")
+             got: {"type":"doc","content":[{"type":"code_block","attrs":{"blockId":"c52c38de-5cd7-49a0-bd99-3d1bb8f69381","language":null},"content":[{"type":"text","text":"code"}]},{"type":"blockquote","attrs":{"blockId":"055236a2-8968-40bd-88c5-5eaa101c1f74"},"content":[{"type":"ordered_list","attrs":{"blockId":"02b4ab2b-6a4f-48b5-9cbc-96847253580a","order":2,"spread":false},"content":[{"type":"list_item","attrs":{"blockId":"3f3b5b48-9512-4c32-be9a-0be69adbb7ba","checked":null,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","attrs":{"blockId":"e8145a0f-157c-4b49-97c8-6c8ae854efc3"},"content":[{"type":"text","text":"b"}]}]}]}]}]}
+            want: {"type":"doc","content":[{"type":"code_block","content":[{"type":"text","text":"code"}]},{"type":"blockquote","content":[{"type":"paragraph","content":[{"type":"text","text":"2. b"}]}]}]}
+    --- FAIL: TestParseOpensAnItemAfterIndentedCodeWhereTheContainerOpenedEarlier/code_the_quote_itself_holds_stays_open_across_the_quote's_whitespace_line (0.00s)
+        parse_test.go:599: ParseForWrite(">     code\n>  \n> -\n")
+             got: {"type":"doc","content":[{"type":"blockquote","attrs":{"blockId":"143bbfcf-d53a-45d4-982a-2e0cdcd437e9"},"content":[{"type":"code_block","attrs":{"blockId":"0da6ef89-739d-417d-ba04-96da74f95c69","language":null},"content":[{"type":"text","text":"code"}]},{"type":"bullet_list","attrs":{"blockId":"532b8301-877d-46ae-bed1-726cb9bd298a","spread":false},"content":[{"type":"list_item","attrs":{"blockId":"99fce313-2fab-43d4-8692-aea22985df89","checked":null,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","attrs":{"blockId":"555db261-44c9-4798-8308-ff3a8c0f952b"}}]}]}]}]}
+            want: {"type":"doc","content":[{"type":"blockquote","content":[{"type":"code_block","content":[{"type":"text","text":"code"}]},{"type":"paragraph","content":[{"type":"text","text":"-"}]}]}]}
+FAIL
+FAIL	github.com/sjawhar/envoy/internal/dispatch/pmdoc	0.195s
+FAIL
+--- exit 1

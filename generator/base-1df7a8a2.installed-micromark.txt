@@ -1,0 +1,2 @@
+1 c9c750de9ef2d8b81e1b9ba779ba81a4f16aa9148527b67e835f20ed955efce4  /work/second/node_modules/.bun/micromark@4.0.2/node_modules/micromark/dev/lib/initialize/document.js
+1 110f92ad69af7cb168581dd80eec6ae014627b48f2770e3fe4ed137c1763c3fc  /work/second/node_modules/.bun/micromark@4.0.2/node_modules/micromark/lib/initialize/document.js

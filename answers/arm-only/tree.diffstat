@@ -1,0 +1,7 @@
+ packages/contracts/src/dispatch-block-reader.ts    |   7 +-
+ .../dispatch/pmdoc/attribute_encodings_test.go     |  72 ++++++-
+ .../internal/dispatch/pmdoc/empty_item_guard.go    |  19 --
+ .../internal/dispatch/pmdoc/question_blocks.go     |  10 -
+ .../pmdoc/testdata/attribute-encodings.json        | 238 ++++++++++++---------
+ patches/micromark@4.0.2.patch                      |  61 +++++-
+ 6 files changed, 253 insertions(+), 154 deletions(-)

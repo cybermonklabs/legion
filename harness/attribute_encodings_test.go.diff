@@ -1,0 +1,159 @@
+@@ -29,6 +29,23 @@
+ // Run this command in a copy of the revision to capture, with the existing fixture.
+ const attributeRecaptureCommand = `cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE=%s PMDOC_CAPTURE_ROWS=%s PMDOC_CAPTURE_REASON=%s PMDOC_CAPTURE_ENCODINGS="$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/`
+ 
++// correctedReference is the class of a row recaptured at a corrected reference: the base plus
++// only a correctness change, whose new reading of the row the base can no longer produce. Its
++// rows are named source:name and may be of any source but in-memory-ygo.
++const correctedReference = "corrected-reference"
++
++// Run this command in a copy of the corrected reference, with the existing fixture and the inputs
++// the correction changes.
++const attributeCorrectedRecaptureCommand = `cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE=%s PMDOC_CAPTURE_CLASS=corrected-reference PMDOC_CAPTURE_ROWS=%s PMDOC_CAPTURE_REASON=%s PMDOC_CAPTURE_ENCODINGS="$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/`
++
++// recaptureCommand is the command a recapture of class writes.
++func recaptureCommand(class string) string {
++	if class == correctedReference {
++		return attributeCorrectedRecaptureCommand
++	}
++	return attributeRecaptureCommand
++}
++
+ type attributeEncodingCapture struct {
+ 	Command           string                   `json:"command"`
+ 	Base              *string                  `json:"base"`
+@@ -47,15 +64,24 @@
+ 	Fields      map[string]string `json:"fields"`
+ 	CapturedAt  string            `json:"captured_at,omitempty"`
+ 	Reason      string            `json:"reason,omitempty"`
++	Class       string            `json:"class,omitempty"`
+ }
+ 
++// recaptureName is how a recapture of the row's class names it.
++func (input attributeEncodingInput) recaptureName() string {
++	if input.Class == correctedReference {
++		return input.Source + ":" + input.Name
++	}
++	return input.Name
++}
++
+ func quoteAttributeCaptureArg(s string) string {
+ 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+ }
+ 
+-func attributeRecaptureRows(command, base, reason string) []string {
++func attributeRecaptureRows(class, command, base, reason string) []string {
+ 	// Match the entire command except the quoted row list, including the base and reason.
+-	prefix, suffix, _ := strings.Cut(fmt.Sprintf(attributeRecaptureCommand,
++	prefix, suffix, _ := strings.Cut(fmt.Sprintf(recaptureCommand(class),
+ 		quoteAttributeCaptureArg(base), "\x00", quoteAttributeCaptureArg(reason)), "\x00")
+ 	rows, ok := strings.CutPrefix(command, prefix+"'")
+ 	if !ok {
+@@ -72,13 +98,13 @@
+ 	return strings.Split(names, ",")
+ }
+ 
+-func (capture *attributeEncodingCapture) recordRecapture(base, names, reason string) {
+-	command := fmt.Sprintf(attributeRecaptureCommand, quoteAttributeCaptureArg(base),
++func (capture *attributeEncodingCapture) recordRecapture(class, base, names, reason string) {
++	command := fmt.Sprintf(recaptureCommand(class), quoteAttributeCaptureArg(base),
+ 		quoteAttributeCaptureArg(names), quoteAttributeCaptureArg(reason))
+ 	rows := strings.Split(names, ",")
+ 	slices.Sort(rows)
+ 	for i, previous := range capture.RecaptureCommands {
+-		previousRows := attributeRecaptureRows(previous, base, reason)
++		previousRows := attributeRecaptureRows(class, previous, base, reason)
+ 		slices.Sort(previousRows)
+ 		if slices.Equal(previousRows, rows) {
+ 			capture.RecaptureCommands[i] = command
+@@ -96,6 +122,7 @@
+ 	}
+ 	names := os.Getenv("PMDOC_CAPTURE_ROWS")
+ 	reason := os.Getenv("PMDOC_CAPTURE_REASON")
++	class := os.Getenv("PMDOC_CAPTURE_CLASS")
+ 	partial := names != ""
+ 	selected := make(map[string]bool)
+ 	if partial {
+@@ -109,6 +136,17 @@
+ 			selected[name] = true
+ 		}
+ 	}
++	if class != "" && (class != correctedReference || !partial) {
++		t.Fatalf("PMDOC_CAPTURE_CLASS %q: the one class is %q, and it requires PMDOC_CAPTURE_ROWS", class, correctedReference)
++	}
++	// selects reports whether a partial recapture names input: an in-memory row by its name, or,
++	// at a corrected reference, a row of another source by source:name.
++	selects := func(input attributeEncodingInput) bool {
++		if class == "" {
++			return input.Source == "in-memory-ygo" && selected[input.Name]
++		}
++		return input.Source != "in-memory-ygo" && selected[input.Source+":"+input.Name]
++	}
+ 	// Full captures are for comparing revisions by hand, not for committing.
+ 	full := path != "" && !partial && os.Getenv("PMDOC_CAPTURE_ENCODINGS_FULL") == "1"
+ 	var inputs map[attributeEncodingRef][]byte
+@@ -124,7 +162,10 @@
+ 	} else {
+ 		if partial {
+ 			readAttributeCaptureJSON(t, path, &capture)
+-			capture.recordRecapture(base, names, reason)
++			capture.recordRecapture(class, base, names, reason)
++			if class != "" {
++				_, inputs = attributeWireInputs(t)
++			}
+ 		} else {
+ 			readAttributeCaptureJSON(t, attributeCapturePath, &capture)
+ 			_, inputs = attributeWireInputs(t)
+@@ -147,20 +188,27 @@
+ 	trees := make(map[string]*Node, len(built))
+ 	for _, input := range built {
+ 		trees[input.name] = readAttributeTree(t, input.doc)
+-		if path != "" && (!partial || selected[input.name] && !capturedBuilt[input.name]) {
++		if path != "" && (!partial || class == "" && selected[input.name] && !capturedBuilt[input.name]) {
+ 			ref := attributeEncodingRef{Source: "in-memory-ygo", Name: input.name}
+ 			capture.Inputs = append(capture.Inputs, attributeEncodingInput{attributeEncodingRef: ref})
+ 		}
+ 	}
+ 	seenBuilt := make(map[string]bool, len(built))
++	seenSelected := make(map[string]bool, len(selected))
+ 	for i := range capture.Inputs {
+ 		input := &capture.Inputs[i]
+-		if partial && (input.Source != "in-memory-ygo" || !selected[input.Name]) {
++		if partial && !selects(*input) {
+ 			continue
+ 		}
++		if partial && class != "" {
++			seenSelected[input.Source+":"+input.Name] = true
++		}
++		if path == "" && input.Class != "" && (input.Class != correctedReference || input.CapturedAt == "" || input.Source == "in-memory-ygo") {
++			t.Errorf("%s: class %q is %q recorded at a commit, on a row of a source other than in-memory-ygo", input.Name, input.Class, correctedReference)
++		}
+ 		if path == "" && input.CapturedAt != "" {
+ 			named := slices.ContainsFunc(capture.RecaptureCommands, func(command string) bool {
+-				return slices.Contains(attributeRecaptureRows(command, input.CapturedAt, input.Reason), input.Name)
++				return slices.Contains(attributeRecaptureRows(input.Class, command, input.CapturedAt, input.Reason), input.recaptureName())
+ 			})
+ 			if !named {
+ 				t.Errorf("%s: no recapture command names this row with its captured_at %q and reason %q", input.Name, input.CapturedAt, input.Reason)
+@@ -237,6 +285,7 @@
+ 				if partial {
+ 					input.CapturedAt = base
+ 					input.Reason = reason
++					input.Class = class
+ 				}
+ 				return
+ 			}
+@@ -272,9 +321,12 @@
+ 	}
+ 	if partial {
+ 		for _, name := range slices.Sorted(maps.Keys(selected)) {
+-			if !seenBuilt[name] {
++			if class == "" && !seenBuilt[name] {
+ 				t.Fatalf("no in-memory capture row %q", name)
+ 			}
++			if class != "" && !seenSelected[name] {
++				t.Fatalf("no capture row %q of a source other than in-memory-ygo", name)
++			}
+ 		}
+ 	} else if len(seenBuilt) != len(built) {
+ 		t.Fatalf("capture has %d of %d in-memory inputs", len(seenBuilt), len(built))

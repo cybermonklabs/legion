@@ -1,0 +1,114 @@
+diff --git a/packages/envoy/internal/dispatch/pmdoc/empty_item_guard.go b/packages/envoy/internal/dispatch/pmdoc/empty_item_guard.go
+index 21839596e5..9e5cfdacbe 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/empty_item_guard.go
++++ b/packages/envoy/internal/dispatch/pmdoc/empty_item_guard.go
+@@ -43,19 +43,34 @@ func (p emptyItemGuard) Open(parent ast.Node, reader gmtext.Reader, pc parser.Co
+ // marker there included. Goldmark closes the list when that marker cannot continue it - another
+ // bullet character, or an ordered marker under a bullet - so `-\n  1.` read as two lists and
+ // `> 1.\n>    2) a` as two quoted lists.
++//
++// It also keeps open a list whose last item holds content, for a line at least as far in as that
++// item's content: goldmark marks an empty item followed by a blank line in one flag of the whole
++// parse (emptyListItemWithBlankLines), so a list nested in the item set it and the outer list
++// closed too, and `- -\n\n  text` read as a list ended before a paragraph where the browser
++// editor's parser reads the text as the outer item's.
+ func (p emptyItemGuard) Continue(node ast.Node, reader gmtext.Reader, pc parser.Context) parser.State {
+ 	state := p.BlockParser.Continue(node, reader, pc)
+ 	item, ok := node.LastChild().(*ast.ListItem)
+-	if state != parser.Close || !ok || item.ChildCount() != 0 {
++	if state != parser.Close || !ok {
+ 		return state
+ 	}
+ 	line, segment := reader.PeekLine()
+-	source := reader.Source()
+-	start := lineStart(source, segment.Start)
+-	if util.IsBlank(line) || start == 0 || markersOrWhitespace(source[lineStart(source, start-1):start]) {
++	if util.IsBlank(line) {
+ 		return state
+ 	}
+-	if indent, _ := util.IndentWidth(line, reader.LineOffset()); indent < item.Offset {
++	indent, _ := util.IndentWidth(line, reader.LineOffset())
++	if item.ChildCount() != 0 {
++		// With content in its last item and the line as far in as that content, the one close
++		// goldmark's list has left is the flag's.
++		if indent >= item.Offset {
++			return parser.Continue | parser.HasChildren
++		}
++		return state
++	}
++	source := reader.Source()
++	start := lineStart(source, segment.Start)
++	if start == 0 || markersOrWhitespace(source[lineStart(source, start-1):start]) || indent < item.Offset {
+ 		return state
+ 	}
+ 	return parser.Continue | parser.HasChildren
+@@ -109,25 +124,6 @@ func interruptsOpenBlock(parent ast.Node, source []byte, start int, pc parser.Co
+ 		}
+ 		last := previous.Lines().At(previous.Lines().Len() - 1)
+ 		return bytes.Count(source[last.Start:start], []byte("\n")) <= 1
+-	case *ast.CodeBlock:
+-		if heldOpenBy(previous) != nil {
+-			return false
+-		}
+-		if previous.Lines().Len() == 0 {
+-			return false
+-		}
+-		last := previous.Lines().At(previous.Lines().Len() - 1)
+-		between := source[last.Start:start]
+-		between = between[bytes.IndexByte(between, '\n')+1:]
+-		for _, line := range bytes.Split(bytes.TrimSuffix(between, []byte("\n")), []byte("\n")) {
+-			if util.IsBlank(line) {
+-				continue
+-			}
+-			if opensContainers || !markersOrWhitespace(line) {
+-				return false
+-			}
+-		}
+-		return true
+ 	}
+ 	return false
+ }
+diff --git a/packages/envoy/internal/dispatch/pmdoc/question_blocks.go b/packages/envoy/internal/dispatch/pmdoc/question_blocks.go
+index 83af158c7f..93bc061f28 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/question_blocks.go
++++ b/packages/envoy/internal/dispatch/pmdoc/question_blocks.go
+@@ -576,16 +576,6 @@ func (scan *blockScan) interruptsOpenBlock(parent *scanBlock) bool {
+ 	switch previous.kind {
+ 	case scanParagraph:
+ 		return opensContainers && !previous.table && scan.index-previous.lastLine <= 1
+-	case scanCode:
+-		if before := previous.previous; before != nil && (before.kind == scanList || before.kind == scanQuote && !previous.blankBefore) {
+-			return false
+-		}
+-		for _, row := range scan.lines[previous.lastLine+1 : scan.index] {
+-			if !blankText(row) && (opensContainers || strings.Trim(row, " \t>") != "") {
+-				return false
+-			}
+-		}
+-		return true
+ 	}
+ 	return false
+ }
+@@ -648,7 +638,8 @@ func (scan *blockScan) continueBlock(block *scanBlock, line *scanLine) scanConti
+ 
+ // continueList is goldmark's listParser.Continue, which emptyItemGuard keeps from closing
+ // the list at a line that holds its empty last item's content: a line that reaches the item's
+-// content column, a list marker there included, with no blank line before it.
++// content column, a list marker there included, with no blank line before it. Nor does it close a
++// list whose last item holds content at a line as far in as that content (continueListAt).
+ func (scan *blockScan) continueList(list *scanBlock, line *scanLine) scanContinuation {
+ 	last := list.last
+ 	if line.blank() {
+@@ -696,8 +687,10 @@ func (scan *blockScan) continueListAt(list *scanBlock, line *scanLine, width, at
+ 	if lastIsEmpty && width < offset {
+ 		return scanClose
+ 	}
+-	// Content cannot follow an empty item and blank lines in the same list.
+-	if scan.emptyItemWithBlankLines {
++	// Content cannot follow an empty item and blank lines in the same list. The flag is the whole
++	// scan's, as goldmark's is; emptyItemGuard reads it as this list's only while this list's last
++	// item is the empty one.
++	if scan.emptyItemWithBlankLines && lastIsEmpty {
+ 		return scanClose
+ 	}
+ 	return scanChildren

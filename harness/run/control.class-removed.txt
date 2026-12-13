@@ -1,0 +1,25 @@
+code main 49c6a355 + correction; the capture without the rows' class
+fixtures.json f5030b39f5a58f899401e755086e083e76340768b3b2333e15bb46965b65712d
+attribute-encodings.json 2e26084001d002eb0e75f55100f860eff8a1f53f5e0a01c4647c3a9f45515450
+harness f96c92d9118892ea0eca7f9470d7b8ca488ec317da235635af4c43ee117de634
+command cd packages/envoy && GOWORK=off go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/
+--- output
+--- FAIL: TestEveryAttributeEncodingIsTheBases (0.42s)
+    attribute_encodings_test.go:214: testdata/corpus/empty-items-in-a-quote-after-indented-code.md: no recapture command names this row with its captured_at "e7542214d8e016adf2cc1cac7cdd6d0e3ce81f08" and reason "dispatch://LINUX-3830/comment/8b1cab43-9f85-4996-80c6-e7db6005223f"
+    attribute_encodings_test.go:214: testdata/corpus/generated-indented-code-g21-g7991-round6.md: no recapture command names this row with its captured_at "e7542214d8e016adf2cc1cac7cdd6d0e3ce81f08" and reason "dispatch://LINUX-3830/comment/8b1cab43-9f85-4996-80c6-e7db6005223f"
+    attribute_encodings_test.go:214: testdata/corpus/generated-indented-code-g22-g1471-round6.md: no recapture command names this row with its captured_at "e7542214d8e016adf2cc1cac7cdd6d0e3ce81f08" and reason "dispatch://LINUX-3830/comment/8b1cab43-9f85-4996-80c6-e7db6005223f"
+    attribute_encodings_test.go:214: testdata/corpus/lists-after-code-after-a-list.md: no recapture command names this row with its captured_at "e7542214d8e016adf2cc1cac7cdd6d0e3ce81f08" and reason "dispatch://LINUX-3830/comment/8b1cab43-9f85-4996-80c6-e7db6005223f"
+    attribute_encodings_test.go:214: testdata/corpus/lists-after-code-after-a-quote.md: no recapture command names this row with its captured_at "e7542214d8e016adf2cc1cac7cdd6d0e3ce81f08" and reason "dispatch://LINUX-3830/comment/8b1cab43-9f85-4996-80c6-e7db6005223f"
+    attribute_encodings_test.go:214: testdata/corpus/lists-opening-in-a-container-after-code.md: no recapture command names this row with its captured_at "e7542214d8e016adf2cc1cac7cdd6d0e3ce81f08" and reason "dispatch://LINUX-3830/comment/8b1cab43-9f85-4996-80c6-e7db6005223f"
+    attribute_encodings_test.go:214: testdata/corpus/tab-indented-list-markers.md: no recapture command names this row with its captured_at "e7542214d8e016adf2cc1cac7cdd6d0e3ce81f08" and reason "dispatch://LINUX-3830/comment/8b1cab43-9f85-4996-80c6-e7db6005223f"
+    attribute_encodings_test.go:214: empty-items-in-a-quote-after-indented-code: no recapture command names this row with its captured_at "e7542214d8e016adf2cc1cac7cdd6d0e3ce81f08" and reason "dispatch://LINUX-3830/comment/8b1cab43-9f85-4996-80c6-e7db6005223f"
+    attribute_encodings_test.go:214: generated-indented-code-g21-g7991-round6: no recapture command names this row with its captured_at "e7542214d8e016adf2cc1cac7cdd6d0e3ce81f08" and reason "dispatch://LINUX-3830/comment/8b1cab43-9f85-4996-80c6-e7db6005223f"
+    attribute_encodings_test.go:214: generated-indented-code-g22-g1471-round6: no recapture command names this row with its captured_at "e7542214d8e016adf2cc1cac7cdd6d0e3ce81f08" and reason "dispatch://LINUX-3830/comment/8b1cab43-9f85-4996-80c6-e7db6005223f"
+    attribute_encodings_test.go:214: lists-after-code-after-a-list: no recapture command names this row with its captured_at "e7542214d8e016adf2cc1cac7cdd6d0e3ce81f08" and reason "dispatch://LINUX-3830/comment/8b1cab43-9f85-4996-80c6-e7db6005223f"
+    attribute_encodings_test.go:214: lists-after-code-after-a-quote: no recapture command names this row with its captured_at "e7542214d8e016adf2cc1cac7cdd6d0e3ce81f08" and reason "dispatch://LINUX-3830/comment/8b1cab43-9f85-4996-80c6-e7db6005223f"
+    attribute_encodings_test.go:214: lists-opening-in-a-container-after-code: no recapture command names this row with its captured_at "e7542214d8e016adf2cc1cac7cdd6d0e3ce81f08" and reason "dispatch://LINUX-3830/comment/8b1cab43-9f85-4996-80c6-e7db6005223f"
+    attribute_encodings_test.go:214: tab-indented-list-markers: no recapture command names this row with its captured_at "e7542214d8e016adf2cc1cac7cdd6d0e3ce81f08" and reason "dispatch://LINUX-3830/comment/8b1cab43-9f85-4996-80c6-e7db6005223f"
+FAIL
+FAIL	github.com/sjawhar/envoy/internal/dispatch/pmdoc	0.432s
+FAIL
+--- exit 1

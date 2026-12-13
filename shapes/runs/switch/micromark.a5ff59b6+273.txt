@@ -1,0 +1,2 @@
+4 d022727671046dc2a64580b6d1aa196453779e1a9f090465d8150f7126bfad55  node_modules/.bun/micromark@4.0.2/node_modules/micromark/dev/lib/initialize/document.js
+4 eea001fa285f7db1ee4dd2d906db24482088b2a5dbff6bba1879ff26ec55834c  node_modules/.bun/micromark@4.0.2/node_modules/micromark/lib/initialize/document.js

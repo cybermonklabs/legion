@@ -1,0 +1,19 @@
+expected: base=1df7a8a205d2fee021c983d5a5c1ba62ce06adec rows=450
+actual: base=e7542214d8e016adf2cc1cac7cdd6d0e3ce81f08 rows=450
+command equal: False
+row order equal: True
+corpus	testdata/corpus/empty-items-in-a-quote-after-indented-code.md	full_json,markdown,token,token_block_spans
+corpus	testdata/corpus/generated-indented-code-g21-g7991-round6.md	full_json,markdown,token,token_block_spans
+corpus	testdata/corpus/generated-indented-code-g22-g1471-round6.md	full_json,markdown,token,token_block_spans
+corpus	testdata/corpus/lists-after-code-after-a-list.md	full_json,markdown,token,token_block_spans
+corpus	testdata/corpus/lists-after-code-after-a-quote.md	full_json,markdown,token,token_block_spans
+corpus	testdata/corpus/lists-opening-in-a-container-after-code.md	full_json,markdown,token,token_block_spans
+corpus	testdata/corpus/tab-indented-list-markers.md	full_json,markdown,token,token_block_spans
+fixtures.json	empty-items-in-a-quote-after-indented-code	input_sha256 after_append_paragraph,after_append_table,after_copy_marked_run,full_json,markdown,token,token_block_spans
+fixtures.json	generated-indented-code-g21-g7991-round6	input_sha256 after_append_paragraph,after_append_table,after_copy_marked_run,full_json,markdown,token,token_block_spans
+fixtures.json	generated-indented-code-g22-g1471-round6	input_sha256 after_append_paragraph,after_append_table,after_copy_marked_run,full_json,markdown,token,token_block_spans
+fixtures.json	lists-after-code-after-a-list	input_sha256 after_append_paragraph,after_append_table,after_copy_marked_run,full_json,markdown,token,token_block_spans
+fixtures.json	lists-after-code-after-a-quote	input_sha256 after_append_paragraph,after_append_table,after_copy_marked_run,full_json,markdown,token,token_block_spans
+fixtures.json	lists-opening-in-a-container-after-code	input_sha256 after_append_paragraph,after_append_table,after_copy_marked_run,full_json,markdown,token,token_block_spans
+fixtures.json	tab-indented-list-markers	input_sha256 after_append_paragraph,after_append_table,after_copy_marked_run,full_json,markdown,token,token_block_spans
+rows differing: 14

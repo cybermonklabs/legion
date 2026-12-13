@@ -1,0 +1,62 @@
+[
+  {
+    "name": "no-code-top",
+    "markdown": "- -\n\n  text\n"
+  },
+  {
+    "name": "no-code-quote",
+    "markdown": "> - -\n>\n>   text\n"
+  },
+  {
+    "name": "code-top",
+    "markdown": "    code\n- -\n\n  text\n"
+  },
+  {
+    "name": "code-top-ordered-inner",
+    "markdown": "    code\n- 2.\n\n  text\n"
+  },
+  {
+    "name": "code-top-no-blank",
+    "markdown": "    code\n- -\n  text\n"
+  },
+  {
+    "name": "code-quote",
+    "markdown": ">     code\n> - -\n>\n>   text\n"
+  },
+  {
+    "name": "code-quote-opened-earlier",
+    "markdown": "    code\n>\n> - -\n>\n>   text\n"
+  },
+  {
+    "name": "code-bullet-item",
+    "markdown": "- a\n\n      code\n  - -\n\n    text\n"
+  },
+  {
+    "name": "code-ordered-item",
+    "markdown": "1. a\n\n       code\n   - -\n\n     text\n"
+  },
+  {
+    "name": "code-ordered-item-quote",
+    "markdown": "1. a\n\n       code\n   > - -\n   >\n   >   text\n"
+  },
+  {
+    "name": "code-footnote",
+    "markdown": "x[^f]\n\n[^f]: a\n\n        code\n    - -\n\n      text\n"
+  },
+  {
+    "name": "code-callout",
+    "markdown": ":::callout{kind=\"note\" title=\"T\"}\n    code\n- -\n\n  text\n:::\n"
+  },
+  {
+    "name": "code-callout-in-quote",
+    "markdown": "> :::callout{kind=\"note\" title=\"T\"}\n>     code\n> - -\n>\n>   text\n> :::\n"
+  },
+  {
+    "name": "fenced-top",
+    "markdown": "```\ncode\n```\n- -\n\n  text\n"
+  },
+  {
+    "name": "g22-document",
+    "markdown": "Text[^f] and[^g].\n\n1.\n       [^g]:\n           \n       \n   > - - \n   >     \n   >     Text[^f] and[^g].\n   >     \n   > \n   > :::callout{kind=\"note\" title=\"T\"}\n   > - note\n   >   y\n   >   ===\n   >   Text[^f] and[^g].\n> :::callout{}\n   > ***\n> \n   > ***\n   > :::\n   > :::\n   > :::callout{kind=\"note\" title=\"T\"}\n> > ```\n   > > ```\n   > \n   >\n> [^f]:\n       note\n   >     \n   >     ***\n   >     \n   > :::\n\n"
+  }
+]

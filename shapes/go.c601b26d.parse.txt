@@ -1,0 +1,21 @@
+code c601b26d1e08922bd904d8163aa4c53bba0059b9
+patch 
+probe zz_shapes_probe_test.go 07e2e9a2d675f091c500bad48bafec8a7f5e53b502c8ee046e0c30b644ab77fe
+input shapes.json 5143f27d2eb4dd500a3250ba4624f354a45ed90d72bcc26eac508506f2260875
+command cd packages/envoy && GOWORK=off PMDOC_SHAPES=<input> go test -count=1 -run '^TestZZShapesProbe$' -v ./internal/dispatch/pmdoc/
+--- output
+no-code-top	refused	outside Proof schema: an empty list item followed by a blank line inside another list item, where goldmark ends the outer item and the browser editor does not
+no-code-quote	refused	outside Proof schema: an empty list item followed by a blank line inside another list item, where goldmark ends the outer item and the browser editor does not
+code-top	refused	outside Proof schema: an empty list item followed by a blank line inside another list item, where goldmark ends the outer item and the browser editor does not
+code-top-ordered-inner	refused	outside Proof schema: an empty list item followed by a blank line inside another list item, where goldmark ends the outer item and the browser editor does not
+code-top-no-blank	read	doc(code_block("code") bullet_list(list_item(paragraph bullet_list(list_item(paragraph)) paragraph("text"))))
+code-quote	refused	outside Proof schema: an empty list item followed by a blank line inside another list item, where goldmark ends the outer item and the browser editor does not
+code-quote-opened-earlier	refused	outside Proof schema: an empty list item followed by a blank line inside another list item, where goldmark ends the outer item and the browser editor does not
+code-bullet-item	refused	outside Proof schema: an empty list item followed by a blank line inside another list item, where goldmark ends the outer item and the browser editor does not
+code-ordered-item	refused	outside Proof schema: an empty list item followed by a blank line inside another list item, where goldmark ends the outer item and the browser editor does not
+code-ordered-item-quote	refused	outside Proof schema: an empty list item followed by a blank line inside another list item, where goldmark ends the outer item and the browser editor does not
+code-footnote	refused	outside Proof schema: an empty list item followed by a blank line inside another list item, where goldmark ends the outer item and the browser editor does not
+code-callout	refused	outside Proof schema: an empty list item followed by a blank line inside another list item, where goldmark ends the outer item and the browser editor does not
+code-callout-in-quote	refused	outside Proof schema: an empty list item followed by a blank line inside another list item, where goldmark ends the outer item and the browser editor does not
+fenced-top	refused	outside Proof schema: an empty list item followed by a blank line inside another list item, where goldmark ends the outer item and the browser editor does not
+g22-document	refused	outside Proof schema: an empty list item followed by a blank line inside another list item, where goldmark ends the outer item and the browser editor does not

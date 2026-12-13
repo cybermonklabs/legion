@@ -1,0 +1,6 @@
+tarball micromark-4.0.2.tgz ddbea34c618d8b869600f2fdde7398526c40f6caf511fc6393877796459a7e66
+rebuild of switch.patch differs from the patch (its files are what the patch writes)
+lib/initialize/document.js eea001fa285f7db1ee4dd2d906db24482088b2a5dbff6bba1879ff26ec55834c
+dev/lib/initialize/document.js d022727671046dc2a64580b6d1aa196453779e1a9f090465d8150f7126bfad55
+output a7ae9972a0c22762a3267b3f802de7f340823643177e38326897d63a28b42f53 rebuilt-switch+273.patch
+== the switch+273 patch on this branch

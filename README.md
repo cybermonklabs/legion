@@ -1,0 +1,135 @@
+# Evidence for LINUX-3830: the indented-code reader correction
+
+This branch holds evidence only. No pull request merges it.
+`MANIFEST.sha256` lists the SHA-256 of every other file on the branch.
+Where a build Job outside the pod stored its files, this page gives the run's id and its archive's SHA-256; the issue records where each archive is stored.
+
+## Revisions
+
+| Name | Commit | What it is |
+| --- | --- | --- |
+| baseline | `1df7a8a205d2fee021c983d5a5c1ba62ce06adec` | The base that `testdata/attribute-encodings.json` names. It has no capture harness. |
+| initial capture | `fd2f88d038625863ba8a71a986ac6b0d04e30e33` | The merge of #6923, which added the harness and the committed capture. The harness is unchanged from here to `49c6a355`. |
+| researched main | `49c6a355c8d3758573cd917e23fd7599fdb0198b` | `main` when this work started. |
+| corrected reference | `e7542214d8e016adf2cc1cac7cdd6d0e3ce81f08`, the head of branch `legion/LINUX-3830.reference` | The baseline plus the correction and nothing else, in three commits: `c601b26d` adds micromark pull request 273's hunk and removes the indented-code arm from pmdoc's `interruptsOpenBlock`, the scanner's copy and contracts' copy; `bec83a58` keeps an item open after an empty item nested in it, in the same three Go and TypeScript readers; `e7542214` commits the fixtures its own `gen.ts` writes. Never merged. |
+| #8766's head | `a5ff59b6a1cfb27b9401fd0f2d91444bc6087168` | The pull request that moves Go's Markdown reading onto the editor's engine running in V8. |
+
+Upstream micromark pull request 273 is open, not merged; its head is `c5f53bb67b27ad809cadd1f871cb96f9b73dca5b`.
+
+## The micromark patches
+
+`patches/rebuild.sh` downloads `micromark-4.0.2.tgz` from the npm registry, checks its SHA-256 (`ddbea34c618d8b869600f2fdde7398526c40f6caf511fc6393877796459a7e66`), applies a patch to it, and diffs the result against the tarball with `git diff --full-index`; given `patches/pr273-change.diff`, pull request 273's change to the patched `lib/` and `dev/lib/initialize/document.js`, it applies that on top and diffs again.
+
+- `patches/rebuild.baseline+273.txt`: the rebuild of the baseline's patch is byte for byte that patch, and with the change it is byte for byte the reference's patch, `patches/micromark@4.0.2.reference.patch` (SHA-256 `06402c0127043fafb72cef77b6a552e34a66643b744d4b09f00da44d3467a166`).
+- `patches/rebuild.switch-a5ff59b6+273.txt`: #8766's patch, written by another tool, does not rebuild byte for byte, though its files are what it writes; with the change it gives `patches/micromark@4.0.2.switch-a5ff59b6+273.patch`.
+- Each run prints the two `document.js` digests it builds. Every Job below records the files its install wrote, and each is one of these.
+
+`bun.lock` records a patch by its path alone, so no tree's lockfile changes.
+
+## The capture route at a base without the harness
+
+The committed capture says: "Run this command in a git-archive copy of the base commit."
+`capture/run-capture.sh` does that: it archives a revision's `packages/envoy`, `go.work` and the daemon's module files, copies in the harness (`attribute_encodings_test.go`) and `testdata/browser-attributes.json` from named revisions, runs the documented command, and writes the capture to a separate file.
+Every other input (`testdata/corpus`, `testdata/corpus-display`, `testdata/fixtures.json`) is the archived revision's own unless a `fixtures.json` is named.
+Each `.run.txt` beside an output records the commits, the patch, the SHA-256 of each copied input and of the output.
+`capture/compare.py` compares two captures row by row.
+
+| Output | Code | Harness | browser-attributes.json | fixtures.json |
+| --- | --- | --- | --- | --- |
+| `outputs/base-1df7a8a2.inputs-fd2f88d0.json` | baseline | initial capture | initial capture | baseline's |
+| `outputs/base-1df7a8a2.inputs-49c6a355.json` | baseline | initial capture | researched main | baseline's |
+| `outputs/ref-e7542214.json` | corrected reference | initial capture | researched main | reference's own |
+| `outputs/base-1df7a8a2.reference-fixtures.json` | baseline | initial capture | researched main | `generator/reference.fixtures.json`, the reference's |
+| `outputs/base-1df7a8a2+bec83a58.json` | baseline with `patches/bec83a58-go-readers.diff` (`RUN_CAPTURE_PATCH`) | initial capture | researched main | baseline's |
+
+Two runs of each of the first two gave the same bytes.
+
+### Results
+
+- `outputs/compare.committed-at-fd2f88d0.vs.base-1df7a8a2.inputs-fd2f88d0.txt`: 448 of the 450 rows are the committed capture's exactly.
+  The two that differ, `level-zero` and `level-negative-zero`, are the rows whose `captured_at` names a later revision (`head of INFRA-7440 after 54786d0b`).
+  `order-negative-zero`, recaptured at `7481eb71`, holds the baseline's value.
+  The 209 corpus files, the 9 corpus-display files and the 209 `fixtures.json` updates that the committed capture names are the baseline's own files, digest for digest.
+- `outputs/compare.committed-at-49c6a355.vs.base-1df7a8a2.inputs-49c6a355.txt`: the same 448 rows, the `browser-attributes.json` row `table-colwidth` that #8501 changed included, so that row too is the baseline's reading.
+- `outputs/compare.base-1df7a8a2.inputs-49c6a355.vs.ref-e7542214.txt`: the corrected reference moves 14 rows: 7 `corpus` rows and the 7 `fixtures.json` rows of the same documents.
+- `outputs/compare.base-1df7a8a2.inputs-49c6a355.vs.base-1df7a8a2.reference-fixtures.txt` and `outputs/compare.base-1df7a8a2.reference-fixtures.vs.ref-e7542214.txt`: the baseline's code decodes the 7 new updates field for field as the reference's code does; the two differ only in the 7 `corpus` rows, which the baseline parses with the old rule.
+
+The 7 documents:
+
+- `empty-items-in-a-quote-after-indented-code`
+- `generated-indented-code-g21-g7991-round6`
+- `generated-indented-code-g22-g1471-round6`
+- `lists-after-code-after-a-list`
+- `lists-after-code-after-a-quote`
+- `lists-opening-in-a-container-after-code`
+- `tab-indented-list-markers`
+
+## The corrected engine's fixtures
+
+Build Jobs ran `bun install --frozen-lockfile` and `gen/gen.ts` in each tree; `generator/` keeps their files.
+
+- Run `20261213T095424Z-c601b26d1e08-c7a8` (archive SHA-256 `9c09c97d42cf6a6b88f0cfd5b0777e029eff577bb5362f8198fdd3361d35c40a`; `generator/ref-c601b26d.job-SHA256SUMS`): at the baseline, `gen.ts --check` finds its committed fixtures up to date (209 documents, 43 splice cases); with the reference's patch it finds them stale and writes `generator/reference.fixtures.json`, in which exactly the 7 documents' rows change (`pm_json`, `yjs_update_v1_b64`, `rendered_by_milkdown`, `reading`); `splices.json` and `typed-fence-lines.json` do not.
+- Run `20261213T103407Z-e7542214d8e0-b7a6` (archive SHA-256 `e2e519f3452437d0bb409d4ec049afcc71b2b1f3f2b0598dcce94177efa78828`; `generator/ref-e7542214.*`): at the reference's head, `gen.ts --check` finds the committed fixtures up to date, so they are its own; `generator/reference.fixtures.json` is byte for byte that commit's `testdata/fixtures.json`. contracts' `dispatch-block-ref.test.ts` passes there (148 tests).
+- Run `20261213T100202Z-49c6a355c8d3-ec80` (archive SHA-256 `b5803aedcfe2fff206dde11ee6aaeef455fea0385cf6c957e008e71379e5b856`; `generator/main-49c6a355/`): at `main` with the reference's patch, the same 7 of 228 rows change, and none of the 19 corpus files `main` has beyond the baseline. Each of the 7 new updates is byte for byte the reference's. `gen.ts` answered `main`'s 5488 engine questions again and left `engine-answers.json` unchanged.
+
+## Go's parse against the corrected engine
+
+`parity/run-parity.sh` runs `TestParseMatchesMilkdownForFixtures`, `TestRenderParseRoundTrip` and `TestQuestionBlocksReadTheAskBlocksPmdocReads` in a git-archive copy of a revision, and records the commit, its tree, the `fixtures.json` digest and the command beside the output:
+
+- `parity/1df7a8a2.own-fixtures.txt`: the baseline with its own fixtures passes.
+- `parity/1df7a8a2.reference-fixtures.txt`: the baseline with the reference's fixtures fails all 7 documents (`Parse() differs from Milkdown`). The old rule fails the corrected engine's readings.
+- `parity/c601b26d.reference-fixtures.txt`: with only the indented-code arm removed, 6 of the 7 pass, and `generated-indented-code-g22-g1471-round6` fails: Go refuses it (`outside Proof schema: an empty list item followed by a blank line inside another list item, where goldmark ends the outer item and the browser editor does not`, `list_spacing.go`, `emptyItemEndsOuterItem`), where the baseline reads it.
+- `parity/e7542214.own-fixtures.txt`: the reference's head with its own fixtures passes every document.
+- `parity/main-corrected.corrected-fixtures.txt`: `main` with the reference's Go changes (`harness/run/main-correction.diff`) and its corrected fixtures passes every one of the 228 documents; only `TestParseOpensAnItemAfterIndentedCodeWhereTheContainerOpenedEarlier` fails, on its 4 rows of the old rule.
+
+## Why the reference keeps an item open after an empty item nested in it
+
+Goldmark marks an empty list item followed by a blank line in one flag of the whole parse (`emptyListItemWithBlankLines`, goldmark v1.8.6 `parser/list.go`), so a list nested in an item sets it and the outer list closes at the next line too.
+pmdoc refuses the result where the browser editor's parser keeps that line in the outer item (`emptyItemEndsOuterItem`).
+`shapes/shapes.json` holds that shape, an item whose marker line opens an empty item, then a blank line, then text at the outer item's content column, in 13 placements (at the top, in a quote opened on that line or a line before, in a bullet item, an ordered item, an ordered item's quote, a footnote definition, a typed block, a typed block in a quote, after fenced code, with and without indented code before it), the same shape after indented code with no blank line, and the whole of `generated-indented-code-g22-g1471-round6`.
+`shapes/zz_shapes_probe_test.go` prints Go's `Parse` of each, run by `shapes/run-probe.sh` in a git-archive copy of a revision (`shapes/go.<revision>.parse.txt`, each opening with its inputs and command), and `shapes/engine-shapes-probe.ts` the headless engine's, in one outline form:
+
+- `shapes/go.1df7a8a2.parse.txt` and `shapes/go.49c6a355.parse.txt`: the baseline's and `main`'s Go refuse the shape wherever indented code does not hold the old rule (no code, fenced code, a quote opened a line before), and read `-` as a paragraph after indented code.
+- `shapes/runs/engine-parse.1df7a8a205d2fee021c983d5a5c1ba62ce06adec.txt` (run `20261213T100743Z-c601b26d1e08-ec32`, archive SHA-256 `2e8253952ad6345960fa4a29898245c4e303706ea289fdfba66bfd19a0918085`): the baseline's engine reads every shape without indented code as an item holding an empty item and the text.
+  So the baseline already has this disagreement: Go refuses what the engine reads.
+- `shapes/go.c601b26d.parse.txt`: with only the indented-code arm removed, Go refuses the shape in every placement and the document; it reads the shape with no blank line.
+- `shapes/go.e7542214.parse.txt`: the reference's Go reads every shape byte for byte as the corrected engine does (`shapes/runs/engine-parse.c601b26d1e08922bd904d8163aa4c53bba0059b9.txt`; the engine depends on the micromark patch alone, which `c601b26d` and `e7542214` share).
+- `shapes/go.1df7a8a2+bec83a58.parse.txt` and `outputs/compare.base-1df7a8a2.inputs-49c6a355.vs.base-1df7a8a2+bec83a58.txt`: with `bec83a58`'s Go change applied to the baseline and no correction, every shape reads byte for byte as the baseline's engine reads it, and no row of the attribute-encoding capture changes.
+- At #8766's head (run `20261213T101439Z-a5ff59b6a1cf-0928`, archive SHA-256 `6ec39cef2ccff9677e11f8a411efbd3ca1cb8df5d439c95470cf178d5ea8cd53`; `shapes/runs/switch/`), built with the pinned clang of `.github/actions/install-llvm` and its own engine bundle, Go's `Parse` through V8 reads every shape and the document byte for byte as the headless engine does, with #8766's patch (as the baseline's engine) and with pull request 273's change added (as the corrected engine).
+  A first attempt, run `20261213T100807Z-a5ff59b6a1cf-7db1`, built v8go with the image's gcc, which refuses `-stdlib=libc++`, and read nothing.
+
+## Ask blocks after indented code
+
+`shapes/asks.json` holds ask blocks opened by an item numbered `2.` after indented code, with and without a blank line, in a quote and in an item's quote, and controls: after a paragraph, after fenced code, numbered `1.`, and a bullet.
+`TestZZAskProbe` prints Go's `QuestionBlocks` (`shapes/go.<revision>.asks.txt`) and `shapes/ask-probe.ts` contracts' `readAskBlocks` as `typedBlockOpeners` reads a document (`shapes/ts.<revision>.asks.txt`):
+
+- At the baseline, both find no ask in the four indented-code cases, and the controls' asks after fenced code, numbered `1.` and as a bullet.
+- At `c601b26d` and at the reference's head, both find the ask in each of the four cases; the controls are unchanged, and after a paragraph `2.` still opens nothing.
+- At each revision the two readers agree on every case.
+
+## The corrected-reference recapture
+
+The committed harness recaptures only `in-memory-ygo` rows.
+`harness/attribute_encodings_test.go` (its change from `main`'s in `harness/attribute_encodings_test.go.diff`) adds one class, `corrected-reference`: `PMDOC_CAPTURE_CLASS=corrected-reference` with `PMDOC_CAPTURE_ROWS` naming rows `source:name` recaptures those rows of any source but `in-memory-ygo` at the revision `PMDOC_CAPTURE_BASE` names, records `captured_at`, `reason`, `class` and the row's new `input_sha256`, and appends its own command to `recapture_commands`.
+The comparison then requires such a row to carry the class, a `captured_at`, and a command of that class naming it; an ordinary recapture is unchanged.
+
+- `harness/run/attribute-encodings.corrected-recapture.json`: the 14 rows recaptured at the reference's head `e7542214`, in a copy of it with its own fixtures and `main`'s committed capture.
+  Every other row is byte for byte `main`'s committed capture, and one command is added. The reason is provisional: the approved spec's block replaces it.
+- `harness/run/compare.main-corrected.txt`: at `main` with the reference's Go changes, the corrected engine's fixtures and that capture, `TestEveryAttributeEncodingIsTheBases` passes.
+- `harness/run/compare.main-old-rule.txt`: at `main` with the old rule, it fails the 7 corpus rows.
+- `harness/run/control.no-corrected-command.txt` and `harness/run/control.class-removed.txt`: without the class's command, or without the rows' class, it fails the 14 rows (`no recapture command names this row`).
+
+## The engine answers
+
+`answers/arm-only/` is one build Job (run `20261213T101508Z-49c6a355c8d3-c48a`, archive SHA-256 `886bdad11f9d520a98fc37c007cc9cc629664e42f11dbac2eed1dac819d4932b`) that applied `c601b26d`'s change, the indented-code arm alone, to `main`, put in this branch's harness and a recapture at `c601b26d`, and ran `bash gen/engine-answers.sh` with no `--run`:
+
+- the outputs stopped changing after round 3, and the script ended with "the tests failed against the final fixtures";
+- `engine-answers.delta.json`: against `main`'s `engine-answers.json`, 7 `decode` answers are replaced by 7 new ones, one for each corrected tree's Go-authored update; no other answer changes;
+- `go-test-3.failures.txt`: besides `TestParseOpensAnItemAfterIndentedCodeWhereTheContainerOpenedEarlier`'s 4 rows of the old rule, every failure is a test over the whole corpus whose only failure message is Go's refusal at `emptyItemEndsOuterItem`.
+
+## Bun's shared cache, 09:50:12Z
+
+My first probe of the hunk installed micromark 4.0.2 into a scratch directory of this pod with Bun's default hardlink backend at 09:50:12.643Z, which created the pod's cache entry for that package.
+Copying the corrected `lib/` and `dev/lib/initialize/document.js` over that scratch tree at 09:50:12.788Z wrote through the hardlinks into the cache entry, so a later `bun install` in this pod would have installed the corrected file as micromark 4.0.2.
+At 10:03Z the entry and the scratch tree were deleted; a fresh install with `--backend=copyfile` gave files byte for byte the npm tarball's (`lib/` SHA-256 `a27b0a34fe26d7000ed4e5dfbde302a3dd01eb01d20aaa74c2033694b7b9cac8`, `dev/lib/` `a21a34ddda07cd33f5c0333fadfca0b5da8b41e07e07d208a21fa37b6e337718`).
+No file on this branch came from a Bun run in this pod after 09:50:12Z: every Bun run here ran in a build Job with its own cache, and each Job's `*micromark*.txt` shows its trees installing the build its patch makes (`patches/rebuild.*.txt`). So nothing was run again.

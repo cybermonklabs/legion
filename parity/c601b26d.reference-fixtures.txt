@@ -1,0 +1,14 @@
+code c601b26d1e08922bd904d8163aa4c53bba0059b9
+tree fd75ae28d6c83faa404ff103f2dd97547961ffc4
+fixtures.json /legion/scratch/tmp/l3830-impl.y6IBso/w/ref-e7542214.fixtures.json 8a8cf48bb5db8c5e7335e2b36473ecb1d3be270c1254d0029fc36c87114b8042
+ask-block-scanner.json absent
+command cd packages/envoy && GOWORK=off go test -count=1 -run '^(TestParseMatchesMilkdownForFixtures|TestRenderParseRoundTrip|TestQuestionBlocksReadTheAskBlocksPmdocReads)$' ./internal/dispatch/pmdoc/
+go version go1.27.3 linux/amd64
+--- output
+--- FAIL: TestParseMatchesMilkdownForFixtures (0.09s)
+    --- FAIL: TestParseMatchesMilkdownForFixtures/generated-indented-code-g22-g1471-round6 (0.00s)
+        parse_test.go:19: outside Proof schema: an empty list item followed by a blank line inside another list item, where goldmark ends the outer item and the browser editor does not
+FAIL
+FAIL	github.com/sjawhar/envoy/internal/dispatch/pmdoc	0.192s
+FAIL
+--- exit 1

@@ -1,0 +1,10 @@
+[
+  {"name": "code-blank-ordered-2", "markdown": "    code\n\n2. :::ask{#a state=\"answered\" answer=\"Ship it.\"}\n   Body.\n   :::\n"},
+  {"name": "code-ordered-2", "markdown": "    code\n2. :::ask{#b}\n   Body.\n   :::\n"},
+  {"name": "code-quote-ordered-2", "markdown": "    code\n> 2. :::ask{#c}\n>    Body.\n>    :::\n"},
+  {"name": "code-item-quote-ordered-2", "markdown": "- a\n\n      code\n  > 2. :::ask{#d}\n  >    Body.\n  >    :::\n"},
+  {"name": "control-paragraph-ordered-2", "markdown": "a\n2. :::ask{#e}\n   Body.\n   :::\n"},
+  {"name": "control-fenced-ordered-2", "markdown": "```\ncode\n```\n2. :::ask{#f}\n   Body.\n   :::\n"},
+  {"name": "control-code-ordered-1", "markdown": "    code\n1. :::ask{#g}\n   Body.\n   :::\n"},
+  {"name": "control-code-bullet", "markdown": "    code\n- :::ask{#h}\n  Body.\n  :::\n"}
+]
