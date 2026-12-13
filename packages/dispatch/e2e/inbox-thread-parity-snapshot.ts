@@ -26,6 +26,7 @@ import type {
 import {
   aliasConversationDrawn,
   CONVERSATION_TEXT_BLOCKS,
+  conversationNameSelector,
   conversationStageDifferences,
   conversationTreeText,
   FROZEN_THREAD_BASE,
@@ -492,7 +493,7 @@ export async function watchConversation(
   aliases: Record<string, string>
 ): Promise<void> {
   await page.evaluate(
-    async ({ row, root, session, aliases, textBlocks }) => {
+    async ({ row, root, nameSelector, aliases, textBlocks }) => {
       const host = window as ConversationWindow;
       host.__selectedConversation?.stop();
       const whoami: unknown = await (await fetch("/auth/whoami")).json();
@@ -547,7 +548,7 @@ export async function watchConversation(
           input !== undefined &&
           (input === document.activeElement || input.contains(document.activeElement));
         const selection = getSelection();
-        const name = pane?.querySelector(`a[href="/agents/${session}/live"]`);
+        const name = pane?.querySelector(nameSelector);
         return {
           at: Date.now(),
           drawn: {
@@ -630,7 +631,7 @@ export async function watchConversation(
     {
       row: thread.row,
       root: thread.id,
-      session: THREAD_SESSION.session_id,
+      nameSelector: conversationNameSelector(THREAD_SESSION.session_id),
       aliases,
       textBlocks: CONVERSATION_TEXT_BLOCKS,
     }

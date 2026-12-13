@@ -4,6 +4,10 @@ import { join } from "node:path";
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 export const FROZEN_THREAD_BASE = "d74020d5b382d8832dd4d0c84ea2475bffa7722f";
 
+export function conversationNameSelector(session: string): string {
+  return `[data-agent-name="${session}"] > a[href="/agents/${session}/live"]`;
+}
+
 export interface FrozenConversationSource {
   commit: string;
   process: "a" | "b";

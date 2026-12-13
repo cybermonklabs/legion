@@ -553,6 +553,9 @@ After that normalization, the comparison is exact: joining or splitting words fa
 An update wait names its stage and reports the last content differences. On failure it
 writes `selected-update-<stage>.json` in the test's output directory, with the frozen
 expected result, last observation and observation history.
+Registry renames read the selected session's `AgentName` link inside its
+`data-agent-name` wrapper on both builds. Navigation links to the same live view do not
+name the session; a stale or missing name still fails the rename check.
 
 The stale-response rows fetch and buffer the real old answer before changing state, then
 fulfill it after the newer selected result. The old list must contain the selected root,

@@ -2,11 +2,13 @@ import { describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { Window } from "happy-dom";
 import {
   aliasConversationDrawn,
   type ConversationStage,
   compareFrozenParity,
   compareParity,
+  conversationNameSelector,
   conversationStageDifferences,
   conversationTreeText,
   expectedCandidate,
@@ -547,6 +549,67 @@ describe("the selected session's registry observation", () => {
     ])
       expect(threadRegistryHasTitle(body, "selected", "Renamed session")).toBe(false);
   });
+
+  test("reads the renamed AgentName after navigation links to the same live view", () => {
+    const page = new Window();
+    try {
+      page.document.body.innerHTML = `
+        <section data-testid="inbox-pane">
+          <header>
+            <span title="Old session">Old session</span>
+            <a data-inbox-owner href="/agents/selected/live">Open page</a>
+          </header>
+          <section data-inbox-thread="root">
+            <p><a href="/agents/selected/live">Live view</a></p>
+            <article data-inbox-thread-turn="reply">
+              <span data-agent-name="selected" data-agent-state="running">
+                <span aria-label="Running" role="img"></span><a href="/agents/selected/live">Renamed</a> (for Alice)
+              </span>
+            </article>
+          </section>
+        </section>`;
+      const pane = page.document.querySelector('[data-testid="inbox-pane"]');
+      expect(pane?.querySelector('a[href="/agents/selected/live"]')?.textContent).toBe("Open page");
+      expect(pane?.querySelector(conversationNameSelector("selected"))?.textContent).toBe(
+        "Renamed"
+      );
+    } finally {
+      page.close();
+    }
+  });
+
+  for (const name of ["Old session", null]) {
+    test(`rejects a ${name === null ? "missing" : "stale"} selected name despite other renamed text`, () => {
+      const page = new Window();
+      try {
+        page.document.body.innerHTML = `
+          <section data-testid="inbox-pane">
+            <a data-inbox-owner href="/agents/selected/live">Open page</a>
+            <p>Renamed</p>
+            <a href="/agents/selected/live">Renamed</a>
+            <span data-agent-name="other"><a href="/agents/other/live">Renamed</a></span>
+            ${
+              name === null
+                ? ""
+                : `<span data-agent-name="selected"><a href="/agents/selected/live">${name}</a></span>`
+            }
+          </section>`;
+        const pane = page.document.querySelector('[data-testid="inbox-pane"]');
+        const observed =
+          pane?.querySelector(conversationNameSelector("selected"))?.textContent ?? "";
+        expect(observed).toBe(name ?? "");
+        const proofs = frozenProofs();
+        const update = proofs[0].updates?.find((update) => update.kind === "registry-rename");
+        if (update?.titles === undefined) throw new Error("missing registry update fixture");
+        update.titles.selected = observed;
+        expect(selectedProofDifferences(proofs).some((failure) => failure.includes("title"))).toBe(
+          true
+        );
+      } finally {
+        page.close();
+      }
+    });
+  }
 });
 
 function frozenProofs(): SelectedConversationProof[] {
