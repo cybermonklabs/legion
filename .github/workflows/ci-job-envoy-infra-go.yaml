@@ -309,7 +309,6 @@ jobs:
         if: steps.leg.outputs.run == 'true'
         uses: ./.github/actions/setup-bazel
         with:
-          job: envoy-infra-hold
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
