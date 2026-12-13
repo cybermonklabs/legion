@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // keyedRefusalBase makes afresh the objects an entry's route writes, and answers the route's
@@ -88,6 +90,10 @@ func keyedRefusalStepName(method, pattern string, entry identifierInventoryEntry
 	case "PATCH /projects/{key}":
 		if arm == "proven_sessions" {
 			return "its proven-sessions setting off, by a person"
+		}
+		// A default assignee is the person's to set, so a session writes the gated steps.
+		if entry.Row == 1 {
+			return "its gated steps, by the deployment's daemon"
 		}
 	case "PATCH /issues/{key}":
 		if arm == "status-change" {
@@ -192,7 +198,7 @@ var keyedRefusalTwins = map[string]keyedRefusalTwin{
 // keyedRefusalOwnBases are the bases of the routes no step of the route tour sends as an entry
 // needs: the /api/v1 routes /api/v2 has none of, and the branches of a toured route whose request
 // its step does not make (a multipart project upload, a result naming a screenshot, a session a
-// group holds, the daemon's controller).
+// group holds, the daemon's controller, a session's project, reword or agent mark).
 var keyedRefusalOwnBases = map[string]keyedRefusalBase{
 	"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep":           keepDecisionBase,
 	"POST /api/v1/issues/{key}/artifacts/{slug}/edits":             slugBase("issues", editBody),
@@ -204,7 +210,7 @@ var keyedRefusalOwnBases = map[string]keyedRefusalBase{
 	"POST /api/v1/issues/{key}/risks":                              riskBase,
 	"POST /api/v1/issues/{key}/nodes/{id}/findings":                lensNodeBase(map[string]any{"text": "A finding the keyed test adds."}),
 	"POST /api/v1/issues/{key}/nodes/{id}/pointers":                lensNodeBase(map[string]any{"kind": "has_kind", "action": "retarget", "from": "trade-off", "to": "botec"}),
-	"POST /api/v1/issues/{key}/nodes/{id}/settle":                  lensNodeBase(map[string]any{}),
+	"POST /api/v1/issues/{key}/nodes/{id}/settle":                  settleBase,
 	"POST /api/v1/issues/{key}/nodes/{id}/state":                   lensNodeBase(map[string]any{"state": "overtaken"}),
 	"POST /api/v1/issues/{key}/status-change":                      statusChangeBase,
 	"POST /api/v1/me/inbox/read":                                   inboxBase("read_through", nil),
@@ -222,6 +228,90 @@ var keyedRefusalOwnBases = map[string]keyedRefusalBase{
 	"PATCH /api/v1/delivery/session-groups/{id}":                   groupMemberBase,
 	"PATCH /api/v2/session-groups/{id}":                            groupMemberBase,
 	"PUT /api/v2/projects/{key}/controller":                        controllerBase,
+	"POST /api/v1/projects":                                        projectCreateBase,
+	"POST /api/v2/projects":                                        projectCreateBase,
+	"PATCH /api/v2/me/marks":                                       marksBase,
+	"PATCH /api/v2/me/marks/{kind}/{id}":                           marksBase,
+	"PATCH /api/v1/asks/{id}":                                      rewordBase,
+	"PATCH /api/v2/asks/{id}":                                      rewordBase,
+}
+
+// keyedRefusalOwner makes the object request writes the session's own: the author of the post or
+// the ask it corrects, the session of the delivery it answers or the result it retracts, the
+// holder of the claim it releases, a follower or subscriber it removes. A session that names
+// itself in a request of row 1 or row 3 writes only its own, so its value, lone CR and all, is
+// stored as a warning-build process stored it, before the request is sent.
+type keyedRefusalOwner func(t *testing.T, rig *keyedRefusalRig, request tourRequest, session string)
+
+// keyedRefusalOwners are the routes whose object a session must own to write it, by method and
+// pattern.
+var keyedRefusalOwners = map[string]keyedRefusalOwner{
+	"PATCH /api/v1/comments/{id}":    storedAs(`update comments set author = jsonb_build_object('kind', 'session', 'id', $2::text) where id = $1::uuid`, "id"),
+	"PATCH /api/v2/comments/{id}":    storedAs(`update comments set author = jsonb_build_object('kind', 'session', 'id', $2::text) where id = $1::uuid`, "id"),
+	"DELETE /api/v2/comments/{id}":   storedAs(`update comments set author = jsonb_build_object('kind', 'session', 'id', $2::text) where id = $1::uuid`, "id"),
+	"PUT /api/v2/comments/{id}/body": storedAs(`update comments set author = jsonb_build_object('kind', 'session', 'id', $2::text) where id = $1::uuid`, "id"),
+	"PATCH /api/v1/messages/{id}":    storedAs(`update messages set author = jsonb_build_object('kind', 'session', 'id', $2::text) where id = $1::uuid`, "id"),
+	"PATCH /api/v2/messages/{id}":    storedAs(`update messages set author = jsonb_build_object('kind', 'session', 'id', $2::text) where id = $1::uuid`, "id"),
+	"DELETE /api/v2/messages/{id}":   storedAs(`update messages set author = jsonb_build_object('kind', 'session', 'id', $2::text) where id = $1::uuid`, "id"),
+	"PATCH /api/v1/asks/{id}":        storedAs(`update asks set author = jsonb_build_object('kind', 'session', 'id', $2::text) where id = $1::uuid`, "id"),
+	"PATCH /api/v2/asks/{id}":        storedAs(`update asks set author = jsonb_build_object('kind', 'session', 'id', $2::text) where id = $1::uuid`, "id"),
+	"POST /api/v1/comments/{id}/reply": storedAs(
+		`update comment_deliveries set session_id = $2 where comment_id = $1::uuid`, "id"),
+	"POST /api/v2/comments/{id}/replies": storedAs(
+		`update comment_deliveries set session_id = $2 where comment_id = $1::uuid`, "id"),
+	"POST /api/v1/messages/{id}/reply": storedAs(
+		`update message_deliveries set session_id = $2 where message_id = $1::uuid`, "id"),
+	"POST /api/v2/messages/{id}/replies": storedAs(
+		`update message_deliveries set session_id = $2 where message_id = $1::uuid`, "id"),
+	// A delivery is accepted as the turn of the session the direct message went to.
+	"POST /api/v1/messages/{id}/deliveries/{attempt}/accept": storedAs(`
+		with delivered as (update message_deliveries set session_id = $2 where message_id = $1::uuid)
+		update messages set target = 'session:' || $2 where id = $1::uuid`, "id"),
+	"PUT /api/v2/messages/{id}/deliveries/{attempt}/state": storedAs(`
+		with delivered as (update message_deliveries set session_id = $2 where message_id = $1::uuid)
+		update messages set target = 'session:' || $2 where id = $1::uuid`, "id"),
+	"POST /api/v1/results/{id}/retract": storedAs(`update check_results set session = $2 where id = $1::uuid`, "id"),
+	"PUT /api/v2/results/{id}/state":    storedAs(`update check_results set session = $2 where id = $1::uuid`, "id"),
+	"DELETE /api/v2/issues/{key}/claim": storedAs(
+		`update issues set claimed_by = jsonb_build_object('kind', 'session', 'id', $2::text), claimed_at = now() where key = $1`, "key"),
+	"DELETE /api/v1/asks/{id}/followers/{session_id}": storedAs(`
+		insert into ask_followers (ask_id, session_id) values ($1::uuid, $2)
+		on conflict (ask_id, session_id) do update set session_id = excluded.session_id`, "id"),
+	"DELETE /api/v2/asks/{id}/followers/{session_id}": storedAs(`
+		insert into ask_followers (ask_id, session_id) values ($1::uuid, $2)
+		on conflict (ask_id, session_id) do update set session_id = excluded.session_id`, "id"),
+	"DELETE /api/v2/issues/{key}/subscribers/{session_id}": func(_ *testing.T, rig *keyedRefusalRig, request tourRequest, session string) {
+		rig.subscribes(session, issueSubscriberBase(request.Path["key"]))
+	},
+	"DELETE /api/v2/artifacts/{id}/subscribers/{session_id}": func(t *testing.T, rig *keyedRefusalRig, request tourRequest, session string) {
+		t.Helper()
+		var project, slug string
+		if err := rig.database.Pool.QueryRow(t.Context(), `select project_key, slug from artifacts where id = $1`, request.Path["id"]).Scan(&project, &slug); err != nil {
+			t.Fatalf("read the document %s: %v", request.Path["id"], err)
+		}
+		rig.subscribes(session, documentSubscriberBase(project, slug))
+	},
+}
+
+// storedAs is the owner that runs statement with the request's path value param and the session.
+func storedAs(statement, param string) keyedRefusalOwner {
+	return func(t *testing.T, rig *keyedRefusalRig, request tourRequest, session string) {
+		t.Helper()
+		tag, err := rig.database.Pool.Exec(t.Context(), statement, request.Path[param], session)
+		if err != nil {
+			t.Fatalf("make %s %s the session's own: %v", param, request.Path[param], err)
+		}
+		if tag.RowsAffected() == 0 {
+			t.Fatalf("no row of %s %s was made the session's own", param, request.Path[param])
+		}
+	}
+}
+
+// subscribes tells the tour's listener that session follows the topics under base.
+func (rig *keyedRefusalRig) subscribes(session, base string) {
+	rig.listener.mu.Lock()
+	defer rig.listener.mu.Unlock()
+	rig.listener.interests[session] = []string{base + ".>"}
 }
 
 func keepDecisionBase(t *testing.T, rig *keyedRefusalRig, _ identifierInventoryEntry) tourRequest {
@@ -321,6 +411,19 @@ func lensNodeBase(body map[string]any) keyedRefusalBase {
 	}
 }
 
+// settleBase is a settle of a trade-off lens of a new issue's spec that alice proposed, the one
+// state a node is settled from.
+func settleBase(t *testing.T, rig *keyedRefusalRig, entry identifierInventoryEntry) tourRequest {
+	t.Helper()
+	request := lensNodeBase(map[string]any{})(t, rig, entry)
+	proposed := dispatchRequest(t, rig.handler, http.MethodPost,
+		"/api/v1/issues/"+request.Path["key"]+nodePath(request.Path["id"], "state"), map[string]any{"state": "proposed"}, "alice")
+	if proposed.Code != http.StatusOK {
+		t.Fatalf("propose the lens %s: %d %s", request.Path["id"], proposed.Code, proposed.Body.String())
+	}
+	return request
+}
+
 func statusChangeBase(t *testing.T, rig *keyedRefusalRig, _ identifierInventoryEntry) tourRequest {
 	t.Helper()
 	return tourRequest{Path: map[string]string{"key": rig.issue(t).Key}, Body: map[string]any{"status": "in_progress"}, As: tourPerson("alice")}
@@ -345,11 +448,64 @@ func inboxDismissBase(t *testing.T, rig *keyedRefusalRig, _ identifierInventoryE
 	return tourRequest{Body: dismissBody(t, rig.database, "alice", []string{row}), As: tourPerson("alice")}
 }
 
+// streamPublishBase is a frame replayed to a session of its own: the hook takes a session uuid.
 func streamPublishBase(*testing.T, *keyedRefusalRig, identifierInventoryEntry) tourRequest {
 	return tourRequest{
-		Path: map[string]string{"session_id": tourRecipient}, Query: url.Values{"as": {"replay"}},
+		Path: map[string]string{"session_id": uuid.NewString()}, Query: url.Values{"as": {"replay"}},
 		Body: map[string]any{"v": 1, "events": []any{}}, As: tourPerson("alice"),
 	}
+}
+
+// projectCreateBase is the route tour's project create, naming the person the project's unowned
+// work lands on where the shared agent token, which acts for no person, creates it.
+func projectCreateBase(t *testing.T, rig *keyedRefusalRig, entry identifierInventoryEntry) tourRequest {
+	t.Helper()
+	request := keyedRefusalOrdinary(t, rig, entry)
+	if entry.Row == 1 {
+		body := bodyMapOf(t, request.Body)
+		body["default_assignee"] = "alice"
+		request.Body = body
+	}
+	return request
+}
+
+// marksBase is the route tour's mark write, its agent mark on the broker token's own session where
+// that token writes it: a broker token acting for a session of its own marks no other session.
+func marksBase(t *testing.T, rig *keyedRefusalRig, entry identifierInventoryEntry) tourRequest {
+	t.Helper()
+	request := keyedRefusalOrdinary(t, rig, entry)
+	if !strings.HasSuffix(entry.Branch, "broker-own-session") {
+		return request
+	}
+	if request.Path["kind"] == "agent" {
+		request.Path["id"] = brokerTestSession
+	}
+	if request.Body == nil {
+		return request
+	}
+	body := bodyMapOf(t, request.Body)
+	items, _ := body["items"].([]any)
+	for _, item := range items {
+		if mark, _ := item.(map[string]any); mark["kind"] == "agent" {
+			mark["id"] = brokerTestSession
+		}
+	}
+	request.Body = body
+	return request
+}
+
+// rewordBase is the route tour's reword of an ask. A personal token's reword names its session in
+// the body as well (rewordAsk resolves the body's actor first), so a `?session` sent by that token
+// is paired with a body session, which placed writes as the query's value without its CR.
+func rewordBase(t *testing.T, rig *keyedRefusalRig, entry identifierInventoryEntry) tourRequest {
+	t.Helper()
+	request := keyedRefusalOrdinary(t, rig, entry)
+	if entry.Field == "?session" && strings.HasPrefix(entry.Branch, "reword/") && strings.HasSuffix(entry.Branch, "person-token") {
+		body := bodyMapOf(t, request.Body)
+		body["actor"] = sessionActorOf("")
+		request.Body = body
+	}
+	return request
 }
 
 func projectUploadBase(t *testing.T, rig *keyedRefusalRig, entry identifierInventoryEntry) tourRequest {
@@ -492,14 +648,14 @@ func heldValueOf(field string, request tourRequest) string {
 }
 
 // callerOf is the credential entry's branch sends its field under: the broker's token acting for
-// its own session, alice's personal token holding person, the shared agent token a body names its
-// session under on row 1, and the route's own otherwise.
+// its own session, alice's personal token holding person and approve, the shared agent token a
+// body names its session under on row 1, and the route's own otherwise.
 func (rig *keyedRefusalRig) callerOf(entry identifierInventoryEntry, own tourCaller) tourCaller {
 	switch {
 	case strings.HasSuffix(entry.Branch, "broker-own-session"):
 		return tourCaller{Token: keyedRefusalBrokerToken, Broker: rig.broker}
 	case strings.HasSuffix(entry.Branch, "person-token"):
-		return tourBearer(rig.personToken)
+		return tourBearer(rig.approveToken)
 	case entry.Row == 1:
 		return tourBearer("agent-token")
 	}
@@ -527,6 +683,12 @@ func (rig *keyedRefusalRig) placed(t *testing.T, entry identifierInventoryEntry,
 	t.Helper()
 	request := cloneTourRequest(t, made)
 	request.As = rig.callerOf(entry, request.As)
+	return placeField(t, entry, request, value)
+}
+
+// placeField is request, a copy of its own, with value in entry's field.
+func placeField(t *testing.T, entry identifierInventoryEntry, request tourRequest, value string) tourRequest {
+	t.Helper()
 	if upload, multipartBody := request.Body.(tourUpload); multipartBody {
 		switch entry.Field {
 		case "form:actor":
@@ -551,9 +713,13 @@ func (rig *keyedRefusalRig) placed(t *testing.T, entry identifierInventoryEntry,
 			request.Path["session_id"] = value
 		}
 	case "?session":
-		// The act names its session in the query alone, so the body names no second one.
+		// The act names its session in the query. A route that also reads a body session takes
+		// the one the query names once a CR before or after it is trimmed (actSessionFromBody);
+		// every other route's body names none.
 		request.Query.Set("session", value)
-		delete(body, "actor")
+		if actor, named := body["actor"].(map[string]any); named {
+			actor["id"] = strings.Trim(value, "\r")
+		}
 	case "items[].actor.id":
 		firstItem(t, body)["actor"] = sessionActorOf(value)
 	case "items[].pinned_items[]":
@@ -566,7 +732,10 @@ func (rig *keyedRefusalRig) placed(t *testing.T, entry identifierInventoryEntry,
 	case "labels_add[]":
 		body["labels_add"] = []string{value}
 		delete(body, "labels")
-	case "sessions[]", "add[]", "remove[]", "screenshots[]", "pinned_items[]", "session_ids[]":
+	case "session_ids[]":
+		// The tour's recipient is live, so the broadcast has a session to reach either way.
+		body["session_ids"] = []string{tourRecipient, value}
+	case "sessions[]", "add[]", "remove[]", "screenshots[]", "pinned_items[]":
 		body[strings.TrimSuffix(entry.Field, "[]")] = []string{value}
 	case "external_links[].url":
 		body["external_links"] = []map[string]string{{"url": value}}

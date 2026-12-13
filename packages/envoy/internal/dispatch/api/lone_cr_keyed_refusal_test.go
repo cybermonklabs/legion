@@ -24,6 +24,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -80,7 +81,10 @@ type identifierInventoryEntry struct {
 		WarningStatus int      `json:"warningStatus"`
 	} `json:"control"`
 	NoControl string `json:"noControl"`
-	Ordinary  struct {
+	// AnsweredBy maps a lone-CR form to the entry on the same route whose refusal answers that form
+	// first.
+	AnsweredBy map[string]string `json:"answeredBy"`
+	Ordinary   struct {
 		Status int `json:"status"`
 	} `json:"ordinary"`
 	Boundary string `json:"boundary"`
@@ -117,16 +121,18 @@ const (
 )
 
 // keyedRefusalRig is the route tour's server with every statement it sends that names a watched
-// key seen (keyedStatements), each route it mounts by method and pattern, and the two callers whose
-// broker-issued tokens it decides.
+// key seen (keyedStatements), each route it mounts by method and pattern, the two callers whose
+// broker-issued tokens it decides, and alice's personal token that holds person and approve: the
+// credential that may write every route a person's act reaches, approvals among them.
 type keyedRefusalRig struct {
 	*routeTour
-	statements *keyedStatements
-	mounted    map[string]apiRoute
-	steps      []tourStep
-	broker     *brokerCaller
-	daemon     *brokerCaller
-	sequence   atomic.Int64
+	statements   *keyedStatements
+	mounted      map[string]apiRoute
+	steps        []tourStep
+	broker       *brokerCaller
+	daemon       *brokerCaller
+	approveToken string
+	sequence     atomic.Int64
 }
 
 func newKeyedRefusalRig(t *testing.T) *keyedRefusalRig {
@@ -138,8 +144,9 @@ func newKeyedRefusalRig(t *testing.T) *keyedRefusalRig {
 	rig := &keyedRefusalRig{
 		routeTour: tour, statements: statements, mounted: map[string]apiRoute{}, steps: tourSteps(),
 		broker: newBrokerCaller(t), daemon: newBrokerCaller(t),
+		approveToken: personalTokenOwnedBy(t, tour.database, "alice", model.ScopePerson, model.ScopeApprove),
 	}
-	tour.brokerTokens.Says(keyedRefusalBrokerToken, personScopedTokenAnswer(rig.broker.jkt))
+	tour.brokerTokens.Says(keyedRefusalBrokerToken, signInApproveAnswer(rig.broker.jkt))
 	tour.brokerTokens.Says(keyedRefusalDaemonToken, liveDaemonToken(rig.daemon.jkt))
 	for _, route := range tour.served.routes() {
 		rig.mounted[route.Method+" "+route.Pattern] = route
@@ -444,20 +451,21 @@ func (rig *keyedRefusalRig) freshKeys(t *testing.T, inventory identifierInventor
 	}
 }
 
-// expectedRefusal is the entry whose refusal a request of entry's form is answered: entry itself,
-// or for an entry no accepted form reaches, the entry its noControl names, whose guard answers the
-// same request first.
+// expectedRefusal is the entry whose refusal a request of entry's lone-CR form is answered: the
+// entry the inventory's answeredBy names for that form, whose guard answers the same request
+// first, and else entry itself, which then must have a control that reaches its branch.
 func expectedRefusal(t *testing.T, entry identifierInventoryEntry, byID map[string]identifierInventoryEntry) identifierInventoryEntry {
 	t.Helper()
-	if entry.Control != nil {
-		return entry
-	}
-	for word := range strings.FieldsSeq(entry.NoControl) {
-		if named, held := byID[strings.TrimRight(word, ".,:;)")]; held && named.Class == "refuses" {
-			return named
+	if id, answered := entry.AnsweredBy[loneCRFormName(entry)]; answered {
+		named, held := byID[id]
+		if !held || named.Class != "refuses" {
+			t.Fatalf("%s is answered by %s, which is no refusal of %s", entry.named(), id, identifierInventoryFile)
 		}
+		return named
 	}
-	t.Fatalf("%s has no control and its noControl names no refusal that answers it first: %q", entry.named(), entry.NoControl)
+	if entry.Control == nil {
+		t.Fatalf("%s has no control and answeredBy names no refusal of its %s form: %q", entry.named(), loneCRFormName(entry), entry.NoControl)
+	}
 	return entry
 }
 
@@ -470,25 +478,44 @@ func (rig *keyedRefusalRig) freshKey(t *testing.T, entry, refusal identifierInve
 	key := rig.key()
 	made := base(t, rig, entry)
 	clean := rig.cleanValueOf(entry, made)
-	refused := rig.placed(t, entry, made, loneCRFormOf(entry, clean))
+	refused := rig.prepared(t, entry, refusal, made, loneCRFormOf(entry, clean))
 	before := rig.quiet(t)
 	response, work := rig.sendWatched(t, route, refused, key)
 	requireNewRefusal(t, entry.named(), response, work, refusal.Status, refusal.Code, sideTokensOf(entry, clean))
 	assertUnchanged(t, "the refused "+entry.named(), before, rig.quiet(t))
 
 	made = base(t, rig, entry)
-	answered := rig.send(t, route, rig.placed(t, entry, made, rig.cleanValueOf(entry, made)), key)
+	answered := rig.send(t, route, rig.prepared(t, entry, refusal, made, rig.cleanValueOf(entry, made)), key)
 	requireRan(t, "the clean request of "+entry.named()+" under the refused request's key", answered, key, entry.Ordinary.Status)
+}
+
+// prepared is made with value in entry's field and, where another entry's refusal answers that
+// form first, in that entry's field too, which the request must carry to reach entry's branch. The
+// object a session writes as its own is made that session's own first (keyedRefusalOwners).
+func (rig *keyedRefusalRig) prepared(t *testing.T, entry, refusal identifierInventoryEntry, made tourRequest, value string) tourRequest {
+	t.Helper()
+	request := rig.placed(t, entry, made, value)
+	if refusal.ID != entry.ID && refusal.Field != entry.Field {
+		request = placeField(t, refusal, request, value)
+	}
+	if own, held := keyedRefusalOwners[entry.Method+" "+entry.Pattern]; held && (entry.Row == 1 || entry.Row == 3) {
+		own(t, rig, request, value)
+	}
+	return request
+}
+
+// loneCRFormName is the lone-CR form entry's control sends, and interior for an entry with none.
+func loneCRFormName(entry identifierInventoryEntry) string {
+	if entry.Control != nil && entry.Control.Form != "" {
+		return entry.Control.Form
+	}
+	return "interior"
 }
 
 // loneCRFormOf is clean with a lone CR where entry's control puts one: inside, before or after
 // the value, or after a reference.
 func loneCRFormOf(entry identifierInventoryEntry, clean string) string {
-	form := "interior"
-	if entry.Control != nil && entry.Control.Form != "" {
-		form = entry.Control.Form
-	}
-	switch form {
+	switch loneCRFormName(entry) {
 	case "trailing", "after-ref":
 		return clean + "\r"
 	case "after-ref-tail":
@@ -504,7 +531,7 @@ func loneCRFormOf(entry identifierInventoryEntry, clean string) string {
 // refusal may echo.
 func sideTokensOf(entry identifierInventoryEntry, clean string) []string {
 	sides := []string{clean}
-	if entry.Control == nil || entry.Control.Form == "" || entry.Control.Form == "interior" {
+	if loneCRFormName(entry) == "interior" {
 		middle := len(clean) / 2
 		sides = []string{clean[:middle], clean[middle:]}
 	}
@@ -696,6 +723,19 @@ func (rig *keyedRefusalRig) keyStates(t *testing.T) {
 	})
 }
 
+// child makes a child of parent titled title, as alice. Each child of one parent takes a title of
+// its own, since a create whose title is close to an open issue's is answered with that issue.
+func (rig *keyedRefusalRig) child(t *testing.T, parent tourIssue, title string) {
+	t.Helper()
+	response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": rig.projectOf(t, parent), "parent": parent.Key, "title": title,
+	}, "alice")
+	if response.Code != http.StatusCreated {
+		t.Fatalf("create a child of %s: %d %s", parent.Key, response.Code, response.Body.String())
+	}
+	awaitSettled(t, rig.database, decodeBody[tourIssue](t, response).Document)
+}
+
 // abandonedStatusChange holds a status change's key as a warning-build process whose holder died
 // after its first step leaves it, its digest the lone-CR request's: a repeat of that request is
 // refused before the claim, takes the key over for no attempt, runs no step, and the first step
@@ -703,8 +743,8 @@ func (rig *keyedRefusalRig) keyStates(t *testing.T) {
 func (rig *keyedRefusalRig) abandonedStatusChange(t *testing.T) {
 	change := rig.route(t, http.MethodPost, "/api/v1/issues/{key}/status-change")
 	named := rig.issue(t)
-	tourStatusChild(t, rig.routeTour, named)
-	tourStatusChild(t, rig.routeTour, named)
+	rig.child(t, named, "Wire the retry worker into the payment queue")
+	rig.child(t, named, "Draft the glossary for the onboarding guide")
 	write := func(session string) tourRequest {
 		return tourRequest{
 			Path: map[string]string{"key": named.Key},
@@ -927,6 +967,9 @@ func (rig *keyedRefusalRig) parsers(t *testing.T) {
 			follow := rig.route(t, method, "/api/v1/asks/{id}/followers/{session_id}")
 			for _, key := range []string{rig.key(), "not a key"} {
 				request := tourRequest{Path: map[string]string{"id": ask, "session_id": side + "\r" + other}, As: alice}
+				if own, held := keyedRefusalOwners[method+" /api/v1/asks/{id}/followers/{session_id}"]; held {
+					own(t, rig, request, side+"\r"+other)
+				}
 				before := rig.quiet(t)
 				response, work := rig.sendWatched(t, follow, request, key)
 				requireNewRefusal(t, "a /api/v1 "+method+" of a lone-CR follower under "+strconv.Quote(key), response, work,
