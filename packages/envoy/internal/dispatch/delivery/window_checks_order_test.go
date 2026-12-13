@@ -93,11 +93,13 @@ func (o windowChecksOrder) writeAt(a windowChecksAnswer, ask bool) windowMoment 
 func (o windowChecksOrder) infeasible(w windowChecksWriter, a windowChecksAnswer) string {
 	switch {
 	case o.end == windowOnceReadWaits && a.before == "" && !w.ask:
-		return "a read that found no row waits only on the facts row, which an insert without an ask does not lock"
+		return "a read that found no row waits only on the facts row, which an insert without an ask takes only in its commit's clearing trigger, where it waits on the read instead: the order while the read holds its reason"
 	case o.end == windowWhileReadHolds && (a.before != "" || w.ask):
-		return "the settlement holds the checks or facts row the read locks before its reason, so the read waits on it instead"
+		return "a settlement begun during the CI read already holds the checks row (a row answer) or the facts row (its ask) that the read locks before its reason, so the read waits on it: the order once the read waits"
+	case o.begin == windowWhileReadHolds && a.before == "" && !w.ask:
+		return "an insert begun while the read holds its reason waits only in its commit, as the insert begun during the CI read does"
 	case o.begin == windowWhileReadHolds && a.before == "":
-		return "a read that found no row holds no checks lock for a settlement to wait on; the insert across the reason is the order before"
+		return "not driven: an insert with its ask begun while the read holds its reason waits at the ask, after its insert; its commit's clearing trigger then takes the read's key, as in the order without the ask"
 	}
 	return ""
 }
@@ -123,6 +125,29 @@ func testWindowChecksOrders(t *testing.T) {
 		}
 	}
 	testWindowChecksVersions(t)
+	t.Run("a successful CI record read whose answer fails keeps the earlier failure's reason", func(t *testing.T) {
+		t.Parallel()
+		r, ci := seedWindowChecksOrder(t, "read")
+		runWindowChecksRead(t, r)
+		for _, statement := range []string{
+			`create function fail_window_checks_answer() returns trigger language plpgsql as $$
+			begin
+				raise exception 'the answer of head-7''s checks failed';
+			end;
+			$$`,
+			`create trigger fail_window_checks_answer before update on pull_request_window_checks
+				for each row when (old.unread and not new.unread) execute function fail_window_checks_answer()`,
+		} {
+			if _, err := r.pool.Exec(t.Context(), statement); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ci.set(cistore.State{}, true, nil)
+		if err := r.readChecks(t.Context(), windowRepo{"acme/widgets", "acme", "widgets"}, 7, "head-7", &windowPassCost{}); err == nil {
+			t.Fatal("the read whose answer the trigger refused succeeded")
+		}
+		assertWindowChecksState(t, r, true, true, failedWindowChecksRead, false)
+	})
 }
 
 // A full pass writes facts before it reads CI, so a settlement holding the facts row could not

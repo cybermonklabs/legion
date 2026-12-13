@@ -2069,7 +2069,9 @@ func (r *WindowReconcile) answerLinkRead(ctx context.Context, read windowLinkRea
 // fact (recordWindowObservation); an absent record, one past its 7 days included, or a failed
 // read writes no checks fact and marks checks unread, since absence is no proof that nothing
 // failed. Its reason is keyed by the head even before a checks row exists. The checks row's write
-// version is taken before the CI read, so a failure yields to any answer committed during it.
+// version is taken before the CI read, so a failure yields to any answer committed during it. A
+// successful read takes the checks reasons out in the answer's own transaction, so checks the
+// answer leaves unread keep their reason.
 func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, number int, head string, cost *windowPassCost) error {
 	held, err := r.windowChecksVersion(ctx, repo, number, head)
 	if err != nil {
@@ -2077,10 +2079,9 @@ func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, numbe
 	}
 	state, present, err := r.ci.Head(ctx, repo.owner, repo.name, strconv.Itoa(number), head)
 	if err == nil && present {
-		if err := r.clearChecksReasons(ctx, repo, number); err != nil {
-			return err
-		}
-		_, err = recordWindowObservation(ctx, r.pool, repo.full, number, head, cistore.SummaryOf(state), nil)
+		_, err = recordWindowObservation(ctx, r.pool, repo.full, number, head, cistore.SummaryOf(state), func(tx pgx.Tx) error {
+			return clearChecksReasons(ctx, tx, repo, number)
+		})
 		return err
 	}
 	cause := "no CI record of the head"
@@ -2177,10 +2178,10 @@ func (r *WindowReconcile) keepChecksFailure(ctx context.Context, repo windowRepo
 	return tx.Commit(ctx)
 }
 
-// clearChecksReasons takes every checks reason out of #number's facts row: a read of its head's CI
-// record answered.
-func (r *WindowReconcile) clearChecksReasons(ctx context.Context, repo windowRepo, number int) error {
-	_, err := r.pool.Exec(ctx, `
+// clearChecksReasons takes every checks reason, any head's, out of #number's facts row: a read of
+// its head's CI record answered. It runs in the transaction that answers the checks row.
+func clearChecksReasons(ctx context.Context, tx pgx.Tx, repo windowRepo, number int) error {
+	_, err := tx.Exec(ctx, `
 		update pull_request_window_facts set unread_causes = `+windowChecksCauses+`
 		where repo = $1 and number = $2 and coalesce(unread_causes, '{}'::jsonb) is distinct from `+windowChecksCauses,
 		repo.full, number, "", windowChecksCauseKey(""), nil)

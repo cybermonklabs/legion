@@ -13,6 +13,8 @@ body: |-
   it cannot reappear after a later head move. An answered checks row clears only its head's reason.
   Failed CI reads decide their unread mark and reason together against a checks-row write version,
   so a settlement that began earlier but committed during the read cannot be overwritten by it.
+  A successful CI read clears the checks reasons in the transaction of its answer, so checks
+  whose answer fails stay unread with their reason.
   A give-way summary keeps the repository's unread-since text first and adds the unread facts
   and reasons, without changing its success conclusion or title. Each pass and each refresh
   logs one WARN line for each pull request it left a fact of unread, with the repository, the

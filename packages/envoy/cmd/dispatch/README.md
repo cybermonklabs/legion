@@ -5165,7 +5165,7 @@ Older builds ignore the columns and leave existing observations unchanged.
 Migration `20261212195151_pull_request_window_unread_causes` adds the nullable `pull_request_window_facts.unread_causes` (jsonb) column.
 This build edits a facts row's `unread` and its causes together: a mark puts in the answer it was given for each fact it adds, and an edit that clears a fact takes that fact's answer out, so no answer stands against another fact.
 The loader takes an answer only beside its fact's own mark.
-Under `checks@<head>` the column keeps the reason the last read of that head's CI record failed or found no record; a successful read takes it out.
+Under `checks@<head>` the column keeps the reason the last read of that head's CI record failed or found no record; a successful read takes it out in the transaction that answers the checks row, so checks that stay unread keep their reason.
 A failed read marks an existing checks row unread and stores its reason in one transaction, only if its write version is unchanged since before the CI read.
 It holds the checks row lock through the reason write, so a settlement commits before that decision or answers the marked row afterward.
 With no checks row at capture, the failed read locks the facts row and then checks again for a checks row in a fresh statement; a committed insert stops the reason write.
