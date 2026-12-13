@@ -1584,6 +1584,16 @@ func (r *liveRig) checkReAdopt() error {
 	return nil
 }
 
+func (r *liveRig) waitForOrphanGrace(name string) error {
+	return r.poll(liveGoneLimit, "the orphan Sandbox's one-second grace passed", func() (bool, error) {
+		s, err := r.getSandbox(name)
+		if err != nil {
+			return false, err
+		}
+		return r.rt.now().Sub(s.GetCreationTimestamp().Time) >= time.Second, nil
+	})
+}
+
 // orphan-sweep: a Sandbox of the project that no claim records survives a sweep inside the grace;
 // past it, it survives while its tree's lifecycle is open (a claim launched after the daemon read
 // the claims it sweeps with), and is deleted once its tree's cleanup confirmed, by a fresh runtime
@@ -1613,13 +1623,7 @@ func (r *liveRig) checkOrphanSweep() error {
 		}
 	}
 	note("runtime", "sweep with grace 1h, the orphan unrecorded: %s and the suspended %s survive", name, keep)
-	if err := r.poll(liveGoneLimit, "the orphan Sandbox's one-second grace passed", func() (bool, error) {
-		s, err := r.getSandbox(name)
-		if err != nil {
-			return false, err
-		}
-		return r.rt.now().Sub(s.GetCreationTimestamp().Time) >= time.Second, nil
-	}); err != nil {
+	if err := r.waitForOrphanGrace(name); err != nil {
 		return err
 	}
 	if err := r.rt.ReconcileOrphans(r.ctx, r.known(orphan), time.Second); err != nil {

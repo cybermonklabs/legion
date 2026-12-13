@@ -503,6 +503,8 @@ go_test(
         "live_agent_proof_test.go",
         "live_issue_proof_test.go",
         "live_proof_test.go",
+        "live_settlement_admission_test.go",
+        "live_settlement_test.go",
         "localruntime_live_test.go",
         "look_id_boot_order_test.go",
         "look_names_its_check_live_test.go",

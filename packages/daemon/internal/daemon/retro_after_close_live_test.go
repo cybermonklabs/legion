@@ -1985,9 +1985,11 @@ func (r *retroLive) retroTask(issue, tree string, mark taskMark) (*retroAgent, s
 	return found, task
 }
 
-// settleRetroEffects finishes the close, park or completed turn and reads through the fake
-// peers' prompt histories. An architect's automatic turn has its own frame-writing
-// acknowledgement; an intentionally open driver turn is left open.
+// settleRetroEffects acknowledges the close, park or completed turn and reads through the fake
+// peers' prompt histories. A suspension held for ready or turn end is acknowledged by its
+// attempted row and the live machine's hold, not by forcing that peer to advance. An architect's
+// automatic turn has its own frame-writing acknowledgement; an intentionally open driver turn
+// is left open.
 func (r *retroLive) settleRetroEffects(issue string) {
 	r.t.Helper()
 	r.consumed("dispatch")
