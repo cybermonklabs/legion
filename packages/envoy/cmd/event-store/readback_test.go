@@ -182,10 +182,7 @@ func TestBackupTakenAfterTheNewestCheckpointWriteIsReadBack(t *testing.T) {
 	tables := newFakeTables()
 	_, server := serveReplica(t, tables)
 	ctx := context.Background()
-	newWriter := func() writer {
-		return writer{js: js, stored: storedReader(t, url), clickhouse: clickhouse{urls: []string{server.URL}, client: server.Client()}}
-	}
-	w := newWriter()
+	w := stepWriter(t, js, url, server)
 	if err := w.setup(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +219,7 @@ func TestBackupTakenAfterTheNewestCheckpointWriteIsReadBack(t *testing.T) {
 	if err := w.checkCoverage(ctx); err != nil && !errors.Is(err, errStoreBehind) {
 		t.Fatal(err)
 	}
-	restarted := newWriter()
+	restarted := stepWriter(t, js, url, server)
 	if err := restarted.setup(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -248,10 +245,7 @@ func TestRedeliveredBatchAfterARestoreThatKeepsBlockHistoryIsStored(t *testing.T
 	tables := newFakeTables()
 	_, server := serveReplica(t, tables)
 	ctx := context.Background()
-	newWriter := func() writer {
-		return writer{js: js, stored: storedReader(t, url), clickhouse: clickhouse{urls: []string{server.URL}, client: server.Client()}}
-	}
-	w := newWriter()
+	w := stepWriter(t, js, url, server)
 	if err := w.setup(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -289,7 +283,7 @@ func TestRedeliveredBatchAfterARestoreThatKeepsBlockHistoryIsStored(t *testing.T
 		t.Fatal(err)
 	}
 	tables.restoreKeepingBlockHistory(backup)
-	restarted := newWriter()
+	restarted := stepWriter(t, js, url, server)
 	if err := restarted.setup(ctx); err != nil {
 		t.Fatal(err)
 	}

@@ -1040,8 +1040,9 @@ func OSSVFind() Permissions {
 	}
 }
 
-// EventStoreInbox keeps the writer's replies separate from other clients' inboxes.
-const EventStoreInbox = "_INBOX_event_store"
+// EventStoreInbox is the event store's writer's inbox prefix (nats.CustomInboxPrefix), the one
+// subscribe of its grant (EventStore). It sits under ReplyRoot.
+const EventStoreInbox = ReplyRoot + "._event_store"
 
 // EventStoreDurable names the writer's only consumer.
 const EventStoreDurable = "event-store"

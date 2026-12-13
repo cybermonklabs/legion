@@ -89,13 +89,19 @@ func TestAGrantWithAnEmptyDirectionIsRefused(t *testing.T) {
 		require.NoError(t, err)
 		edge, err := natsgrant.Edge("edge-a", []string{"PRIV"})
 		require.NoError(t, err)
-		for name, grant := range map[string]natsgrant.Permissions{
+		grants := map[string]natsgrant.Permissions{
 			"Session": session, "Daemon": natsgrant.Daemon(), "Measure": natsgrant.Measure(), "JSRead": natsgrant.JSRead(), "StepDown": natsgrant.StepDown(),
-			"OSSVFind": natsgrant.OSSVFind(), "OSSVFindConsumers": natsgrant.OSSVFindConsumers(),
+			"OSSVFind": natsgrant.OSSVFind(), "OSSVFindConsumers": natsgrant.OSSVFindConsumers(), "EventStore": natsgrant.EventStore(),
+			"Topology": natsgrant.Topology(), "HoldProbe": natsgrant.HoldProbe(),
 			"Listener": natsgrant.Listener("example-hub"), "Dispatch": natsgrant.Dispatch("example-dispatch"),
+			"WebhookListener": natsgrant.WebhookListener("example-hub"), "WebhookListenerHost": natsgrant.WebhookListenerHost("example-hub"),
 			"Host": natsgrant.Host("example-host-a"), "ListenerHost": natsgrant.ListenerHost("example-hub"),
 			"Edge": edge,
-		} {
+		}
+		for _, phase := range []natsgrant.OperatorPhase{natsgrant.OperatorPhaseReleased, natsgrant.OperatorPhasePrepare, natsgrant.OperatorPhaseHeld} {
+			grants["Operator("+string(phase)+")"] = natsgrant.Operator(phase)
+		}
+		for name, grant := range grants {
 			direction, open := natsgrant.OpenDirection(grant)
 			require.False(t, open, "%s opens its %s direction", name, direction)
 		}

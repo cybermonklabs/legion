@@ -61,6 +61,13 @@ func storedReader(t *testing.T, url string) func(context.Context, string, uint64
 	return client.NextStoredMessage
 }
 
+// stepWriter builds a writer that a test drives one call at a time, over js and the fake replica
+// server, with a stored-message reader of its own.
+func stepWriter(t *testing.T, js nats.JetStreamContext, url string, server *httptest.Server) writer {
+	t.Helper()
+	return writer{js: js, stored: storedReader(t, url), clickhouse: clickhouse{urls: []string{server.URL}, client: server.Client()}}
+}
+
 // fakeTables holds the events tables as the writer's reads see them: bus rows by
 // (stream, message_key), as a FINAL read collapses them, beside the count of rows inserted;
 // gaps by their sorting key; and every checkpoint row, of which the newest wins.
