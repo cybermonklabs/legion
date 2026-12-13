@@ -4668,13 +4668,14 @@ func (g *queuedGitHub) prCommitNode(pr *queuedPR, sha string) queuedNode {
 }
 
 // Mixed timeline queries need the fixture's commit, ref and merge history as well as queue
-// events; omitting one requested type discards the entire answer.
+// events; omitting one requested type discards the entire answer. The stand-in offers no way to
+// change a pull request's base, so BaseRefChangedEvent is a type whose history is always empty.
 func (g *queuedGitHub) timelineItems(pr *queuedPR, head string) queuedResolver {
 	return func(args map[string]any) (any, string, error) {
 		if !pr.own {
 			return nil, "", queuedUnanswerable{fmt.Sprintf("the timeline of #%d", pr.number)}
 		}
-		supported := []string{"AddedToMergeQueueEvent", "RemovedFromMergeQueueEvent", "HeadRefForcePushedEvent", "PullRequestCommit", "MergedEvent"}
+		supported := []string{"AddedToMergeQueueEvent", "RemovedFromMergeQueueEvent", "HeadRefForcePushedEvent", "PullRequestCommit", "MergedEvent", "BaseRefChangedEvent"}
 		wanted := supported[:2]
 		if args != nil {
 			types, ok := args["itemTypes"].([]any)

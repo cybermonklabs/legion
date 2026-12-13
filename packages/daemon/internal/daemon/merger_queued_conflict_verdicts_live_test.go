@@ -838,10 +838,10 @@ func TestQueuedGitHubAnswersTheRecordedHistoryQueries(t *testing.T) {
 					baseCommit { oid }
 				}
 				timelineItems(last: 50, itemTypes: [ADDED_TO_MERGE_QUEUE_EVENT, REMOVED_FROM_MERGE_QUEUE_EVENT,
-					HEAD_REF_FORCE_PUSHED_EVENT, PULL_REQUEST_COMMIT, MERGED_EVENT]) {
+				HEAD_REF_FORCE_PUSHED_EVENT, PULL_REQUEST_COMMIT, MERGED_EVENT, BASE_REF_CHANGED_EVENT]) {
 					nodes { __typename
-						... on AddedToMergeQueueEvent { id createdAt }
-						... on RemovedFromMergeQueueEvent { id createdAt reason beforeCommit { oid } }
+						... on AddedToMergeQueueEvent { id createdAt actor { login } }
+						... on RemovedFromMergeQueueEvent { id createdAt reason beforeCommit { oid } actor { login } }
 						... on PullRequestCommit { commit { oid committedDate } }
 						... on HeadRefForcePushedEvent { beforeCommit { oid } afterCommit { oid } }
 						... on MergedEvent { commit { oid } }
@@ -876,8 +876,9 @@ func TestQueuedGitHubAnswersTheRecordedHistoryQueries(t *testing.T) {
 	}
 	items := pr["timelineItems"].(map[string]any)["nodes"].([]any)
 	if len(items) != 2 || items[0].(map[string]any)["__typename"] != "PullRequestCommit" ||
-		oid(items[0].(map[string]any)["commit"]) != head || items[1].(map[string]any)["__typename"] != "AddedToMergeQueueEvent" {
-		t.Fatalf("timeline = %v, want the actual PR commit then its queue entry", items)
+		oid(items[0].(map[string]any)["commit"]) != head || items[1].(map[string]any)["__typename"] != "AddedToMergeQueueEvent" ||
+		items[1].(map[string]any)["actor"].(map[string]any)["login"] != queuedMergerLogin {
+		t.Fatalf("timeline = %v, want the actual PR commit then its queue entry by %s", items, queuedMergerLogin)
 	}
 	missing := query(`{ repository(owner: "acme", name: "widgets") { ref(qualifiedName: "refs/heads/missing") { target { oid } } } }`, nil)
 	if missing["ref"] != nil {
