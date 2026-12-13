@@ -21,6 +21,8 @@ This package has no `AGENTS.md`.
 - One state machine per role claim (`internal/supervise`) is the only place where the runtime's process facts, the worker stream's agent facts, the machine's own timers and the API's requests meet.
   Authenticated HTTP contact takes that machine's lock through a memory-only entrypoint, without the repair, durable writes or publication of an event decision.
 
+- Accepted claim registrations serialize per claim through secret issuance and response construction, whether or not the client cancels after admission, so the secret a later retry receives is the one the daemon holds (`internal/api`).
+
 - The daemon's Postgres tables are its alone: it reads no other component's tables, and no other component reads these (`internal/store`).
 
 - One daemon process serves a project: its Deployment runs one replica, `legion start` refuses a second daemon of the project within one state home (`internal/registry`), and a second live daemon of the project on the same database waits for the first and then stops (`store.ProjectLock`).

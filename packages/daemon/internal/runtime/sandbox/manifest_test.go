@@ -3801,6 +3801,7 @@ func TestOnlyAResumedOhMyPiLaunchIsHeldToItsSession(t *testing.T) {
 }
 
 func TestR1ClaudePodIdleBoundPrecedence(t *testing.T) {
+	// Not parallel: t.Setenv clears the daemon's own idle timeout for every row.
 	t.Setenv(claudelaunch.IdleTimeoutVariable, "")
 	for _, row := range []struct {
 		name     string

@@ -3,9 +3,11 @@
 # Each live-rig invocation owns an EXIT verdict, so row parts run in separate subshells.
 daemon_wait_live() (
   local checkout=$1 directory=$2 selector=$3 mode=$4 control=${5:-}
+  # live-rig.sh reads its own libraries through root as it is sourced: the head's, whatever
+  # checkout the row proves. root names that checkout once they are read.
   # shellcheck disable=SC2030
-  local root=$checkout
-  export LEGION_E2E_REPO_ROOT="$root" LEGION_E2E_CHECKOUT_ROOT="$root"
+  local root=$daemon_wait_source
+  export LEGION_E2E_REPO_ROOT="$checkout" LEGION_E2E_CHECKOUT_ROOT="$checkout"
   unset GOWORK
   export LIVE_RIG_TEST_TIMEOUT="${LIVE_RIG_TEST_TIMEOUT:-$daemon_wait_guard}"
   if [ "$daemon_wait_family" = core ]; then
@@ -24,9 +26,10 @@ daemon_wait_live() (
       export LEGION_E2E_LEGION_BINARY="${DAEMON_WAIT_CONTROL_LEGION_BINARY:?Set DAEMON_WAIT_CONTROL_LEGION_BINARY with DAEMON_WAIT_CONTROL_PREBUILT}"
     fi
   fi
-  cd "$root" || exit 1
+  cd "$checkout" || exit 1
   # shellcheck source=scripts/e2e/lib/live-rig.sh
   . "$daemon_wait_source/scripts/e2e/lib/live-rig.sh"
+  root=$checkout
   live_rig_proof "$daemon_wait_slug $mode${control:+ $control}" "$daemon_wait_slug" "^${selector}\$" "$directory" pass standin
 )
 
@@ -220,27 +223,27 @@ daemon_wait_row() {
   local daemon_wait_source=$root daemon_wait_family=lease daemon_wait_selector daemon_wait_control_selector
   local daemon_wait_mutation='' daemon_wait_guard daemon_wait_smoke_guard=30m daemon_wait_pair=no daemon_wait_dedicated=no
   local daemon_wait_mode=full daemon_wait_smoke=no daemon_wait_part=both daemon_wait_choose_control=no
-  local daemon_wait_evidence daemon_wait_work daemon_wait_variable daemon_wait_mutator temporary
+  local daemon_wait_evidence daemon_wait_work daemon_wait_mutator temporary
   case "$daemon_wait_slug" in
-    daemon-wait-fast) daemon_wait_family=fast; daemon_wait_selector=TestR1RigDaemonAPIProxySmokeLive; daemon_wait_guard=45m ;;
-    daemon-wait-closed) daemon_wait_family=core; daemon_wait_selector=TestR1DaemonWaitClosedLive; daemon_wait_guard=300m ;;
-    daemon-wait-held) daemon_wait_family=core; daemon_wait_selector=TestR1DaemonWaitHeldLive; daemon_wait_guard=300m ;;
-    daemon-wait-http) daemon_wait_family=core; daemon_wait_selector=TestR1DaemonWaitHTTPLive; daemon_wait_guard=240m; daemon_wait_smoke_guard=45m ;;
-    daemon-wait-health-quiet) daemon_wait_family=core; daemon_wait_selector=TestR1DaemonWaitHealthQuietLive; daemon_wait_guard=240m; daemon_wait_smoke_guard=45m ;;
-    daemon-wait-health-witness) daemon_wait_family=core; daemon_wait_selector=TestR1DaemonWaitHealthWitnessLive; daemon_wait_guard=240m; daemon_wait_smoke_guard=45m ;;
-    daemon-wait-span) daemon_wait_family=core; daemon_wait_selector=TestR1DaemonWaitSpanLive; daemon_wait_control_selector=TestR1DaemonWaitSpanClientHourControlLive; daemon_wait_guard=300m; daemon_wait_smoke_guard=45m; daemon_wait_pair=yes; daemon_wait_mutation=client-one-hour ;;
-    daemon-wait-lost-ready-1) daemon_wait_selector=TestR1LostReadyFirstAnswerLive; daemon_wait_guard=180m; daemon_wait_pair=yes; daemon_wait_mutation=no-lease ;;
-    daemon-wait-lost-ready-2) daemon_wait_selector=TestR1LostReadyEveryAnswerLive; daemon_wait_guard=180m; daemon_wait_pair=yes; daemon_wait_mutation=reready-resets-lease ;;
-    daemon-wait-lost-ready-3) daemon_wait_selector=TestR1LostReadyEpisodesLive; daemon_wait_guard=9h; daemon_wait_mutation=count-inside-episodes ;;
-    daemon-wait-lost-ready-4) daemon_wait_selector=TestR1LostReadyRestartLive; daemon_wait_guard=180m; daemon_wait_pair=yes; daemon_wait_mutation=no-boot-lease ;;
-    daemon-wait-lost-ready-5) daemon_wait_selector=TestR1LostReadyBeforeReadyThreeHoursLive; daemon_wait_guard=240m ;;
-    daemon-wait-lost-ready-5-control) daemon_wait_selector=TestR1LostReadyBeforeReadyThreeHoursControlLive; daemon_wait_guard=240m; daemon_wait_dedicated=yes; daemon_wait_mutation=capped-credit ;;
-    daemon-wait-lost-ready-6) daemon_wait_selector=TestR1LostReadyAfterReadyThreeHoursLive; daemon_wait_guard=240m ;;
-    daemon-wait-lost-ready-6-control) daemon_wait_selector=TestR1LostReadyAfterReadyThreeHoursControlLive; daemon_wait_guard=240m; daemon_wait_dedicated=yes; daemon_wait_mutation=capped-credit ;;
-    daemon-wait-lost-ready-7) daemon_wait_selector=TestR1LostReadyHealthyIdleLive; daemon_wait_guard=240m; daemon_wait_pair=yes; daemon_wait_mutation=nonrenewing-read ;;
-    daemon-wait-lease-plugin-1) daemon_wait_selector=TestR1LeasePluginRemindersLive; daemon_wait_guard=180m; daemon_wait_pair=yes; daemon_wait_mutation=every-owed-renews ;;
-    daemon-wait-lease-plugin-2) daemon_wait_selector=TestR1LeasePluginToolCompactionLive; daemon_wait_guard=240m; daemon_wait_pair=yes; daemon_wait_mutation=turn-end-only ;;
-    daemon-wait-control) daemon_wait_family=core; daemon_wait_selector=TestR1DaemonWaitBaseControlLive; daemon_wait_guard=180m ;;
+    daemon-wait-fast) daemon_wait_evidence=${DAEMON_WAIT_FAST_EVIDENCE_DIR:-}; daemon_wait_family=fast; daemon_wait_selector=TestR1RigDaemonAPIProxySmokeLive; daemon_wait_guard=45m ;;
+    daemon-wait-closed) daemon_wait_evidence=${DAEMON_WAIT_CLOSED_EVIDENCE_DIR:-}; daemon_wait_family=core; daemon_wait_selector=TestR1DaemonWaitClosedLive; daemon_wait_guard=300m ;;
+    daemon-wait-held) daemon_wait_evidence=${DAEMON_WAIT_HELD_EVIDENCE_DIR:-}; daemon_wait_family=core; daemon_wait_selector=TestR1DaemonWaitHeldLive; daemon_wait_guard=300m ;;
+    daemon-wait-http) daemon_wait_evidence=${DAEMON_WAIT_HTTP_EVIDENCE_DIR:-}; daemon_wait_family=core; daemon_wait_selector=TestR1DaemonWaitHTTPLive; daemon_wait_guard=240m; daemon_wait_smoke_guard=45m ;;
+    daemon-wait-health-quiet) daemon_wait_evidence=${DAEMON_WAIT_HEALTH_QUIET_EVIDENCE_DIR:-}; daemon_wait_family=core; daemon_wait_selector=TestR1DaemonWaitHealthQuietLive; daemon_wait_guard=240m; daemon_wait_smoke_guard=45m ;;
+    daemon-wait-health-witness) daemon_wait_evidence=${DAEMON_WAIT_HEALTH_WITNESS_EVIDENCE_DIR:-}; daemon_wait_family=core; daemon_wait_selector=TestR1DaemonWaitHealthWitnessLive; daemon_wait_guard=240m; daemon_wait_smoke_guard=45m ;;
+    daemon-wait-span) daemon_wait_evidence=${DAEMON_WAIT_SPAN_EVIDENCE_DIR:-}; daemon_wait_family=core; daemon_wait_selector=TestR1DaemonWaitSpanLive; daemon_wait_control_selector=TestR1DaemonWaitSpanClientHourControlLive; daemon_wait_guard=300m; daemon_wait_smoke_guard=45m; daemon_wait_pair=yes; daemon_wait_mutation=client-one-hour ;;
+    daemon-wait-lost-ready-1) daemon_wait_evidence=${DAEMON_WAIT_LOST_READY_1_EVIDENCE_DIR:-}; daemon_wait_selector=TestR1LostReadyFirstAnswerLive; daemon_wait_guard=180m; daemon_wait_pair=yes; daemon_wait_mutation=no-lease ;;
+    daemon-wait-lost-ready-2) daemon_wait_evidence=${DAEMON_WAIT_LOST_READY_2_EVIDENCE_DIR:-}; daemon_wait_selector=TestR1LostReadyEveryAnswerLive; daemon_wait_guard=180m; daemon_wait_pair=yes; daemon_wait_mutation=reready-resets-lease ;;
+    daemon-wait-lost-ready-3) daemon_wait_evidence=${DAEMON_WAIT_LOST_READY_3_EVIDENCE_DIR:-}; daemon_wait_selector=TestR1LostReadyEpisodesLive; daemon_wait_guard=9h; daemon_wait_mutation=count-inside-episodes ;;
+    daemon-wait-lost-ready-4) daemon_wait_evidence=${DAEMON_WAIT_LOST_READY_4_EVIDENCE_DIR:-}; daemon_wait_selector=TestR1LostReadyRestartLive; daemon_wait_guard=180m; daemon_wait_pair=yes; daemon_wait_mutation=no-boot-lease ;;
+    daemon-wait-lost-ready-5) daemon_wait_evidence=${DAEMON_WAIT_LOST_READY_5_EVIDENCE_DIR:-}; daemon_wait_selector=TestR1LostReadyBeforeReadyThreeHoursLive; daemon_wait_guard=240m ;;
+    daemon-wait-lost-ready-5-control) daemon_wait_evidence=${DAEMON_WAIT_LOST_READY_5_CONTROL_EVIDENCE_DIR:-}; daemon_wait_selector=TestR1LostReadyBeforeReadyThreeHoursControlLive; daemon_wait_guard=240m; daemon_wait_dedicated=yes; daemon_wait_mutation=capped-credit ;;
+    daemon-wait-lost-ready-6) daemon_wait_evidence=${DAEMON_WAIT_LOST_READY_6_EVIDENCE_DIR:-}; daemon_wait_selector=TestR1LostReadyAfterReadyThreeHoursLive; daemon_wait_guard=240m ;;
+    daemon-wait-lost-ready-6-control) daemon_wait_evidence=${DAEMON_WAIT_LOST_READY_6_CONTROL_EVIDENCE_DIR:-}; daemon_wait_selector=TestR1LostReadyAfterReadyThreeHoursControlLive; daemon_wait_guard=240m; daemon_wait_dedicated=yes; daemon_wait_mutation=capped-credit ;;
+    daemon-wait-lost-ready-7) daemon_wait_evidence=${DAEMON_WAIT_LOST_READY_7_EVIDENCE_DIR:-}; daemon_wait_selector=TestR1LostReadyHealthyIdleLive; daemon_wait_guard=240m; daemon_wait_pair=yes; daemon_wait_mutation=nonrenewing-read ;;
+    daemon-wait-lease-plugin-1) daemon_wait_evidence=${DAEMON_WAIT_LEASE_PLUGIN_1_EVIDENCE_DIR:-}; daemon_wait_selector=TestR1LeasePluginRemindersLive; daemon_wait_guard=180m; daemon_wait_pair=yes; daemon_wait_mutation=every-owed-renews ;;
+    daemon-wait-lease-plugin-2) daemon_wait_evidence=${DAEMON_WAIT_LEASE_PLUGIN_2_EVIDENCE_DIR:-}; daemon_wait_selector=TestR1LeasePluginToolCompactionLive; daemon_wait_guard=240m; daemon_wait_pair=yes; daemon_wait_mutation=turn-end-only ;;
+    daemon-wait-control) daemon_wait_evidence=${DAEMON_WAIT_CONTROL_EVIDENCE_DIR:-}; daemon_wait_family=core; daemon_wait_selector=TestR1DaemonWaitBaseControlLive; daemon_wait_guard=180m ;;
     *) printf 'Unknown daemon wait row: %s\n' "$daemon_wait_slug" >&2; return 2 ;;
   esac
   daemon_wait_control_selector=${daemon_wait_control_selector:-$daemon_wait_selector}
@@ -302,9 +305,7 @@ daemon_wait_row() {
     printf 'Set both listener age inputs or commit PinnedSessionAge and PinnedSessionAgeSource in testenvoy/pinned.go\n' >&2
     return 2
   }
-  daemon_wait_variable=${daemon_wait_slug^^}
-  daemon_wait_variable=${daemon_wait_variable//-/_}_EVIDENCE_DIR
-  daemon_wait_evidence=${!daemon_wait_variable:-${DAEMON_WAIT_EVIDENCE_DIR:-}}
+  daemon_wait_evidence=${daemon_wait_evidence:-${DAEMON_WAIT_EVIDENCE_DIR:-}}
   if [ -z "$daemon_wait_evidence" ]; then daemon_wait_evidence=$(mktemp -d "$TMPDIR/$daemon_wait_slug-evidence.XXXXXXXX"); fi
   mkdir -p "$daemon_wait_evidence"
   daemon_wait_evidence=$(cd "$daemon_wait_evidence" && pwd -P)
