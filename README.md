@@ -154,3 +154,14 @@ My first probe of the hunk installed micromark 4.0.2 into a scratch directory of
 Copying the corrected `lib/` and `dev/lib/initialize/document.js` over that scratch tree at 09:50:12.788Z wrote through the hardlinks into the cache entry, so a later `bun install` in this pod would have installed the corrected file as micromark 4.0.2.
 At 10:03Z the entry and the scratch tree were deleted; a fresh install with `--backend=copyfile` gave files byte for byte the npm tarball's (`lib/` SHA-256 `a27b0a34fe26d7000ed4e5dfbde302a3dd01eb01d20aaa74c2033694b7b9cac8`, `dev/lib/` `a21a34ddda07cd33f5c0333fadfca0b5da8b41e07e07d208a21fa37b6e337718`).
 No file on this branch came from a Bun run in this pod after 09:50:12Z: every Bun run here ran in a build Job with its own cache, and each Job's `*micromark*.txt` shows its trees installing the build its patch makes (`patches/rebuild.*.txt`). So nothing was run again.
+
+## One snapshot under the Dispatch database read command
+
+`census/snapshot-probe.sh` runs psql the way the deployment's read command for Dispatch's database runs it (`--single-transaction -c 'SET TRANSACTION READ ONLY' -f -`), on a scratch database of the pod's PostgreSQL 18.7, while a second session commits a row between the reader's statements.
+`census/snapshot-probe.out.txt` is its output:
+
+- The documented command runs at `read committed`: its second statement sees the row that its first did not.
+- One statement sees one snapshot: a statement that reads the table after the commit still does not see the row.
+- A cursor declared before the commit and fetched after it does not see the row.
+- With `-c 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY'`, or the startup option `default_transaction_isolation`, the second statement does not see the row, and an insert is refused as in a read-only transaction.
+- `statement_timeout` applies to each statement: under a 1.5 s timeout, two statements of 1 s each pass in one 2 s transaction, and one statement of 2 s is cancelled.

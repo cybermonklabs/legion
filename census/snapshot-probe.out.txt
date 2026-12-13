@@ -1,0 +1,38 @@
+NOTICE:  table "t" does not exist, skipping
+== documented command: two statements
+isolation read committed
+first statement sees 1 rows at 2026-12-13 12:15:31.613067+00
+writer committed before 2026-12-13 12:15:32.61416+00
+
+second statement sees 2 rows at 2026-12-13 12:15:33.614199+00
+== documented command: one statement that reads t after the commit
+writer committed before 2026-12-13 12:15:34.736587+00
+one statement sees 1 rows at 2026-12-13 12:15:35.72988+00 after sleeping from 2026-12-13 12:15:33.727707+00
+== documented command: a cursor declared before the commit, fetched after it
+writer committed before 2026-12-13 12:15:36.844305+00
+
+cursor sees 1 rows at 2026-12-13 12:15:37.84092+00
+== -c 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY': two statements
+isolation repeatable read
+first statement sees 1 rows at 2026-12-13 12:15:37.972167+00
+writer committed before 2026-12-13 12:15:38.968897+00
+
+second statement sees 1 rows at 2026-12-13 12:15:39.974123+00
+== startup option default_transaction_isolation=repeatable read: two statements
+isolation repeatable read
+first statement sees 1 rows at 2026-12-13 12:15:40.085943+00
+writer committed before 2026-12-13 12:15:41.091195+00
+
+second statement sees 1 rows at 2026-12-13 12:15:42.087607+00
+== repeatable read stays read-only: an insert is refused
+psql:<stdin>:1: ERROR:  cannot execute INSERT in a read-only transaction
+psql exit 3
+writer committed before 2026-12-13 12:15:43.202844+00
+== statement_timeout 1500 ms is per statement: two statements of 1 s each pass
+
+writer committed before 2026-12-13 12:15:44.321664+00
+transaction ran 00:00:02.004332, past the 1.5 s timeout; its last statement sees 1 rows
+== statement_timeout 1500 ms: one statement of 2 s is cancelled
+writer committed before 2026-12-13 12:15:46.441961+00
+psql:<stdin>:1: ERROR:  canceling statement due to statement timeout
+psql exit 3
