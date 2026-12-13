@@ -136,7 +136,10 @@ const packages = [
   },
   {
     name: "micromark-extension-gfm-footnote",
-    sources: [{ file: "lib/syntax.js", marker: "_gfmFootnoteCallStop" }],
+    sources: [
+      { file: "lib/syntax.js", marker: "_gfmFootnoteCallStop" },
+      { file: "lib/syntax.js", marker: "definedFootnotes" },
+    ],
   },
   {
     name: "micromark-extension-gfm-strikethrough",
