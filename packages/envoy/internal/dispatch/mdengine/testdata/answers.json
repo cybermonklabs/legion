@@ -2260,38 +2260,38 @@
     {
      "repeats": 10922,
      "bytes": 65535,
-     "answerBytes": 551934,
-     "answerSHA256": "401d5e11094c586a8c5eb8224792565473ccaf7e61469a17ae6408e2a6229991"
+     "answerBytes": 552004,
+     "answerSHA256": "35e37640af598c89fc912017d3bfe3e9942b477abfc769bca9a64fd585a53803"
     },
     {
      "repeats": 21844,
      "bytes": 131067,
-     "answerBytes": 1124495,
-     "answerSHA256": "efe1afce92a5fcfb0a8f17c344ea556b1316619c279f25faa643bc82c2fe0ab7"
+     "answerBytes": 1124567,
+     "answerSHA256": "d184b50ed3da564be7f51b13906fd5bbb802cddcd08c5222510eb12ec1fb95a7"
     },
     {
      "repeats": 43688,
      "bytes": 262131,
-     "answerBytes": 2304071,
-     "answerSHA256": "7801f8799fa34d9a59a23d96903bf71a05eaedd750a025dab2a36e905eea66ea"
+     "answerBytes": 2304143,
+     "answerSHA256": "f6eb2e90cda6c7c1f007110f49acef970d6438d27a44c8dbd7b39b0686cc0419"
     },
     {
      "repeats": 87376,
      "bytes": 524259,
-     "answerBytes": 4663223,
-     "answerSHA256": "d47ab25f69b2c3dd78218c646bcf7414019ffe4b4ce815fae6699734a5432e5d"
+     "answerBytes": 4663295,
+     "answerSHA256": "8baa757ac88299971920f0864c09fde63a529370df328f234a359b78835c38b2"
     },
     {
      "repeats": 174752,
      "bytes": 1048515,
-     "answerBytes": 9405791,
-     "answerSHA256": "016c77e008c23a0f32632d7e44b97319b7eb6580bb17a67ba87e449450da9d0c"
+     "answerBytes": 9405865,
+     "answerSHA256": "702ca64e22202099db058036af70478b19b174fc5c7056646a746ce59071b565"
     },
     {
      "repeats": 174762,
      "bytes": 1048575,
-     "answerBytes": 9406361,
-     "answerSHA256": "d520e6fbe6a0c2afeec80c71485fd1ab25fbc2de79f097da0d88110bf476dafe"
+     "answerBytes": 9406435,
+     "answerSHA256": "3557c314fe9cf5f8cafe9516f082220bd300c516f006ddd0fa03dc869574da40"
     }
    ]
   }
