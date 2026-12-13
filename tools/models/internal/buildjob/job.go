@@ -13,11 +13,16 @@ import (
 
 const Image = "docker.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e"
 
+// Instructions is the Build Jobs recipe of tests/models/README.md on one line. It renders the
+// manifest to a file before kubectl starts, because a pipe would start kubectl even when job
+// refuses its labels.
 func Instructions(model, depth string) string {
 	return "exhaustive runs TLC on a Java runtime only in CI or in a build Job: " +
+		`( manifest=$(mktemp "${TMPDIR:-/tmp}/model-job.XXXXXX") && trap 'rm -f -- "$manifest"' EXIT && ` +
 		"go -C tools run ./models/cmd/models job " + model + " --depth " + depth + " --stage exhaustive --image " + Image +
 		" --label 'owner=<owner>' --label 'project=<project>'" +
-		` | kubectl -n <the build namespace> create -f - (see "Build Jobs" in tests/models/README.md for placement options)`
+		` > "$manifest" && kubectl -n '<the build namespace>' create -f "$manifest" )` +
+		` (see "Build Jobs" in tests/models/README.md for placement options)`
 }
 
 type Options struct {

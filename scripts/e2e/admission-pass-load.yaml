@@ -51,8 +51,8 @@
 #       if not re.fullmatch(r"[a-z]([a-z0-9_-]{0,61}[a-z0-9])?", values[name]):
 #           sys.exit("admission-pass-load.yaml: " + name + " breaks the rule of a label value: a lower-case letter first, a lower-case letter or a digit last, and only lower-case letters, digits, _ and - between, at most 63 characters")
 #   sys.stdout.write(re.sub(r"\$\{(" + "|".join(names) + r")\}", lambda m: values[m[1]], sys.stdin.read()))
-#   ' < admission-pass-load.yaml > "$TMPDIR/admission-pass-load.yaml"
-#   KUBECONFIG=<the manager's kubeconfig> kubectl -n builds create --dry-run=server -f "$TMPDIR/admission-pass-load.yaml"
+#   ' < admission-pass-load.yaml > "$TMPDIR/admission-pass-load.yaml" &&
+#   KUBECONFIG=<the manager's kubeconfig> kubectl -n builds create --dry-run=server -f "$TMPDIR/admission-pass-load.yaml" &&
 #   KUBECONFIG=<the manager's kubeconfig> kubectl -n builds create -f "$TMPDIR/admission-pass-load.yaml"
 # The build runs in the one container, not in an init container, so the pod is Ready at its start
 # and the Job needs no wait-for-pods-ready annotation of its own. The class is the pool's Spot class:

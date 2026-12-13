@@ -161,7 +161,7 @@ func TestExhaustiveWithoutJavaPrintsBuildJobForBaselineAndFault(t *testing.T) {
 		line := row.Line()
 		if row.Verdict.Status != verdict.NotRun || !strings.Contains(line, "go -C tools run ./models/cmd/models job fixture --depth ci --stage exhaustive --image ") ||
 			!strings.Contains(line, " --label 'owner=<owner>' --label 'project=<project>'") ||
-			!strings.Contains(line, " | kubectl -n <the build namespace> create -f -") ||
+			!strings.Contains(line, "kubectl -n '<the build namespace>' create -f ") ||
 			!strings.Contains(line, `"Build Jobs" in tests/models/README.md`) || !strings.HasSuffix(line, "completed=no]") || strings.Contains(line, "; time=") {
 			t.Fatal(line)
 		}

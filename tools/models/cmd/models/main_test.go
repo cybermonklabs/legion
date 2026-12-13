@@ -403,7 +403,7 @@ func TestRunExitBecomesProcessStatus(t *testing.T) {
 	}
 	for _, line := range strings.Split(stdout.String(), "\n") {
 		if strings.HasPrefix(line, "NOTRUN lock mutex exhaustive:") {
-			if !strings.Contains(line, wantJob) || !strings.Contains(line, "| kubectl -n <the build namespace> create -f -") ||
+			if !strings.Contains(line, wantJob) || !strings.Contains(line, "kubectl -n '<the build namespace>' create -f ") ||
 				!strings.Contains(line, " --label 'owner=<owner>' --label 'project=<project>'") ||
 				!strings.Contains(line, `"Build Jobs" in tests/models/README.md`) || !strings.HasSuffix(line, "completed=no]") || strings.Contains(line, "; time=") {
 				t.Fatal(line)

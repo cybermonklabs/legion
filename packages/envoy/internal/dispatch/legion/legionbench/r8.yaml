@@ -32,7 +32,7 @@
 #       if not re.fullmatch(r"[a-z]([a-z0-9_-]{0,61}[a-z0-9])?", values[name]):
 #           sys.exit("r8.yaml: " + name + " breaks the rule of a label value: a lower-case letter first, a lower-case letter or a digit last, and only lower-case letters, digits, _ and - between, at most 63 characters")
 #   sys.stdout.write(re.sub(r"\$\{(" + "|".join(names) + r")\}", lambda m: values[m[1]], sys.stdin.read()))
-#   ' < r8.yaml > "$TMPDIR/r8.yaml"
+#   ' < r8.yaml > "$TMPDIR/r8.yaml" &&
 #   kubectl -n builds create --dry-run=server -f "$TMPDIR/r8.yaml" && kubectl -n builds create -f "$TMPDIR/r8.yaml"
 # The pod holds no service-account token, so it cannot read its node's labels, and the downward
 # API gives it only the node's name, which its MARK start line prints. So the submitter reads the

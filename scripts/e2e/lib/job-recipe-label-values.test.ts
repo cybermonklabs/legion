@@ -100,10 +100,10 @@ esac
     if (start < 0) throw new Error(`${path} holds no python3 render`);
     let end = start;
     while (lines[end + 1]?.startsWith("#   ")) end++;
-    command = `set -e\n${lines
+    command = `${lines
       .slice(start, end + 1)
       .map((line) =>
-        line.replace(/^# {3}/, "").replace("KUBECONFIG=<the manager's kubeconfig> ", "")
+        line.replace(/^# {3}/, "").replace("<the manager's kubeconfig>", "example.kubeconfig")
       )
       .join("\n")}\n`;
     const names = /^names = \((.*)\)$/m.exec(command)?.[1];
