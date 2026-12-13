@@ -105,7 +105,7 @@ jobs:
       - name: Build once the Go commands the suites below build
         run: |
           go build ./cmd/dispatch ./cmd/cipherd ./cmd/dev-oidc-issuer ./cmd/dev-proxy-stands ./cmd/cipher ./cmd/ci-report ./cmd/spec-check
-          GOFLAGS='' go build -o /dev/null ./internal/testnats/cmd/calloutd
+          GOFLAGS='' go build ./internal/testnats/cmd/calloutd ./cmd/dispatch
         working-directory: packages/envoy
       # Prelink the provisioner too so fixture creation does not compile beside real-clock rows.
       # why: .github/ci-notes/ci-caches.md#the-session-stall-native-builds-and-trimpath
@@ -123,7 +123,8 @@ jobs:
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           export-go-env: 'true'
-      # Dispatch-stack targets own PostgreSQL; bun_test_followers still uses this job's service.
+      # The ten migrated Dispatch-stack targets own PostgreSQL; bun_test_followers and
+      # count_filters keep this job's service and host Go without inheriting GOFLAGS.
       # LEGION_ENVOY_STACK_BIN names the natsd, fixturebuckets and listener linked above, so the
       # real-clock suites and role takeover smoke build none of them beside their rows.
       # why: .github/ci-notes/ci-caches.md#the-session-stall-native-builds-and-trimpath

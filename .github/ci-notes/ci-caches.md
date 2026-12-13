@@ -335,19 +335,22 @@ Job, infra8482-k4-cache-proof-rskhn, estimated it cold at 167.4 s against the 10
 
 ## The session-stall native builds and trimpath
 
-The session-stall suites read real clocks, so `.github/workflows/ci-job-envoy-session-stall.yaml` compiles their commands before running the suites beside one another.
-Its seven-command prebuild covers `./cmd/dispatch`, `./cmd/cipherd`, `./cmd/dev-oidc-issuer`, `./cmd/dev-proxy-stands`, `./cmd/cipher`, `./cmd/ci-report` and `./cmd/spec-check` in `packages/envoy`.
-The job sets `GOFLAGS=-trimpath`; migrated Dispatch-stack targets explicitly inherit `GOFLAGS`, and their native builds retain it through the service and tool wrappers.
+The session-stall suites read real clocks, so `.github/workflows/ci-job-envoy-session-stall.yaml` prebuilds the Go commands their helpers build before running the suites beside one another.
+Its trimmed prebuild covers seven command packages in `packages/envoy`: `./cmd/dispatch`, `./cmd/cipherd`, `./cmd/dev-oidc-issuer`, `./cmd/dev-proxy-stands`, `./cmd/cipher`, `./cmd/ci-report` and `./cmd/spec-check`.
+The job sets `GOFLAGS=-trimpath`; only the ten migrated Dispatch-stack targets explicitly inherit `GOFLAGS`, and their native builds retain it through the service and tool wrappers.
 The declared `go_workspace` tool gives each invocation a fresh private module cache populated only from its offline proxy.
 `-trimpath` removes those private module-cache paths from dependency compile keys, so the prebuild and target builds can share the derived Go action cache.
 It changes source and debug paths; it does not promise byte-identical binaries.
 
 The `go-envoy` fill does not use `-trimpath`, so the seven-command prebuild cannot reuse its untrimmed dependency objects and recompiles those closures.
-The credential suite retains its existing flags.
-Its `calloutd` prebuild clears `GOFLAGS` and links to `/dev/null`.
+The credential suite, `//packages/envoy-client:bun_test_followers` and `//packages/envoy/scripts:count_filters` retain their existing untrimmed host-Go builds.
+A separate `GOFLAGS='' go build ./internal/testnats/cmd/calloutd ./cmd/dispatch` prebuild warms those commands before the suites; a build of more than one main package links each command but writes no checkout binary.
+The untrimmed Dispatch prebuild serves followers and count-filters rather than assuming their helpers can reuse the trimmed Dispatch closure.
+Those helpers still build their own binaries in their target copies.
+Both targets keep the job's PostgreSQL service, its settings readback and connection-ceiling check; neither opts into owned services or inherits `GOFLAGS`.
 The job also clears `GOFLAGS` when linking `natsd`, `fixturebuckets` and the listener once into `LEGION_ENVOY_STACK_BIN`.
 The Envoy-stack suites and role-takeover smoke receive that directory and build none of those binaries during their real-clock rows.
-No global `--test_env=GOFLAGS` changes unrelated targets.
+The other stall targets do not inherit the job's `GOFLAGS`; no global `--test_env=GOFLAGS` changes them.
 
 ## A cache restore precedes every writer of its paths
 

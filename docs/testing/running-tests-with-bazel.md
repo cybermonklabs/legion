@@ -312,10 +312,12 @@ This source wiring and the `browser_runtime` fixture checks do not establish nat
 The migrated Dispatch-stack targets in `packages/envoy-client/BUILD.bazel` each own PostgreSQL and export only `DISPATCH_TEST_DATABASE_URL`.
 Their native helpers still create and drop their own databases, stop their Dispatch and broker processes, and build the real Go commands from each target's source inputs.
 Each target declares `go_workspace`; the shared executor runs after service setup and before the Bun runner, so the `before` script, imports and native Go builds receive the declared SDK and offline workspace proxy.
-Caller Go flags are target-scoped inputs: declare `env_inherit = ["GOFLAGS"]` only on targets that consume them.
+Caller Go flags are target-scoped inputs: only these ten migrated targets declare `env_inherit = ["GOFLAGS"]` in the session-stall population.
+They receive the job's `GOFLAGS=-trimpath`; the other stall targets do not inherit it.
 Do not set a global `--test_env=GOFLAGS` for unrelated tests.
-`//packages/envoy-client:bun_test_followers` is not migrated: it keeps host Go and the stalled job's PostgreSQL URL.
-That job retains its PostgreSQL service, settings readback and connection-ceiling check for this consumer.
+`//packages/envoy-client:bun_test_followers` and `//packages/envoy/scripts:count_filters` are not migrated: they keep host Go and the session-stall job's PostgreSQL URL without inheriting `GOFLAGS`.
+That job retains its PostgreSQL service, settings readback and connection-ceiling check for both consumers.
+Before the suites run, it prebuilds untrimmed `./cmd/dispatch` together with `./internal/testnats/cmd/calloutd`, separately from the seven-command trimmed prebuild, so the native consumers do not rely on the trimmed Dispatch closure.
 
 Owned PostgreSQL defaults to `pg_textsearch.compress_segments=off`.
 PostgreSQL readiness reads `server_encoding`, the database's collation and ctype, `max_connections`, `shared_preload_libraries`, `pg_textsearch.compress_segments`, ICU collation availability, and the available `vector` and `pg_textsearch` extension versions.
