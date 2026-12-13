@@ -58,6 +58,7 @@ go_test(
         "verify_reactivation_test.go",
         "verify_retirement_test.go",
         "verify_test.go",
+        "verify_unmarked_stop_test.go",
         "verify_watch_test.go",
         "waits_backoff_test.go",
     ],
