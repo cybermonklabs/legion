@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, realpathSync } from "node:fs";
-import { link, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
+import { link, mkdir, readdir, readFile, symlink, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { everyRowSkills } from "@legion/pi-shared/role-skills";
 import {
@@ -72,6 +72,61 @@ interface Report {
   readonly loadErrors: readonly unknown[];
   readonly publishers: readonly string[];
   readonly sharedIds: readonly string[];
+}
+
+/** At most this many host error records go into one failure, so a host that logs in a loop
+ *  cannot flood the test log. */
+const HOST_ERRORS_SHOWN = 20;
+
+/**
+ * The error records the child host logged under its own home (`<home>/.omp/logs`). When a probe
+ * writes no report, they are the only trace of why it never ran, and the case's cleanup deletes
+ * that home unless OMP_TEST_EVIDENCE_DIR keeps it (`ompRoot`), as CI does not.
+ */
+async function hostErrors(home: string): Promise<string> {
+  const logs = path.join(home, ".omp", "logs");
+  let files: string[];
+  try {
+    files = (await readdir(logs)).sort();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    return `The child host wrote no log directory at ${logs}.`;
+  }
+  const records: string[] = [];
+  for (const file of files) {
+    for (const line of (await readFile(path.join(logs, file), "utf8")).split("\n")) {
+      let record: unknown;
+      try {
+        record = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      const isError =
+        typeof record === "object" &&
+        record !== null &&
+        "level" in record &&
+        record.level === "error";
+      if (isError) records.push(line);
+    }
+  }
+  if (records.length === 0) return `The child host logged no error under ${logs}.`;
+  const shown = records.slice(0, HOST_ERRORS_SHOWN);
+  const rest = records.length - shown.length;
+  return [
+    `The child host's error records under ${logs}:`,
+    ...shown,
+    ...(rest > 0 ? [`(${rest} more not shown)`] : []),
+  ].join("\n");
+}
+
+/** A probe's report file; a missing one fails with its own error and the host's records. */
+async function readProbeReport(file: string, home: string): Promise<string> {
+  try {
+    return await readFile(file, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    throw new Error(`${(error as Error).message}\n${await hostErrors(home)}`, { cause: error });
+  }
 }
 
 /** A probe compiled INTO each plugin copy, sharing that copy's real imports and read helper. */
@@ -477,11 +532,13 @@ for (const copies of ["independent-bundles", "hard-linked-bundles"] as const) {
         cleanup
       );
       await rpc.prompt("/reducer-copy-first");
-      const [first] = (await readFile(reportFile, "utf8"))
+      const [first] = (await readProbeReport(reportFile, home))
         .trim()
         .split("\n")
         .map((line) => JSON.parse(line) as Report);
-      if (first === undefined) throw new Error("The first plugin copy wrote no reducer report");
+      if (first === undefined) {
+        throw new Error(`The first plugin copy wrote no reducer report\n${await hostErrors(home)}`);
+      }
       // Checked BEFORE sending the later command: the double-registration control must fail on
       // the host's duplicate-owner refusal, not on an unknown command or a missing later report.
       expect(first.loadErrors, "the actual host must load both plugin copies").toEqual([]);
@@ -497,13 +554,15 @@ for (const copies of ["independent-bundles", "hard-linked-bundles"] as const) {
       expect(first.localStallIsCanonical).toBe(true);
 
       await rpc.prompt("/reducer-copy-later");
-      const reports = (await readFile(reportFile, "utf8"))
+      const reports = (await readProbeReport(reportFile, home))
         .trim()
         .split("\n")
         .map((line) => JSON.parse(line) as Report);
       expect(reports).toHaveLength(2);
       const later = reports[1];
-      if (later === undefined) throw new Error("The later plugin copy wrote no reducer report");
+      if (later === undefined) {
+        throw new Error(`The later plugin copy wrote no reducer report\n${await hostErrors(home)}`);
+      }
       expect(later.copy).toBe("later");
       // Distinct local objects prove that shared imports cannot make this equality pass.
       expect(later.localRoleIsCanonical).toBe(false);
@@ -581,7 +640,7 @@ test.skipIf(omp === undefined && !onActions)(
     await writeFile(path.join(evidence, "bundles.json"), `${JSON.stringify(bundles, null, 2)}\n`);
     const reportFile = path.join(evidence, "lifetime.jsonl");
     const readReports = async (): Promise<LifetimeReport[]> =>
-      (await readFile(reportFile, "utf8"))
+      (await readProbeReport(reportFile, home))
         .trim()
         .split("\n")
         .map((line) => JSON.parse(line) as LifetimeReport);
@@ -658,7 +717,9 @@ test.skipIf(omp === undefined && !onActions)(
       (report): report is LifetimeSnapshot =>
         report.kind === "snapshot" && report.phase === "before-child"
     );
-    if (before === undefined) throw new Error("The parent wrote no initial lifetime report");
+    if (before === undefined) {
+      throw new Error(`The parent wrote no initial lifetime report\n${await hostErrors(home)}`);
+    }
     expect(before.sessionID).not.toBe("");
     expect(before.instances).toHaveLength(2);
     expect(before.instances.map(({ sessionID }) => sessionID)).toEqual([
