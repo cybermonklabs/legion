@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -30,19 +29,23 @@ func checkerDeployment() plan.Deployment {
 	return plan.Deployment{Roles: roles}
 }
 
-// A keyed claim is judged by its stored run's role, not the role its grant currently names.
-// Every refusal happens before a fact is recorded.
-func TestADeploymentRoleReportsWithTheStoredRunsRole(t *testing.T) {
+// A deployment role completes its step with pass or fail, a commit and no handoff record; a
+// Legion reviewer reports no verdict, on a plan's step or on the default line of an issue with
+// no plan. A keyed claim is judged by its stored run's role, not the role its grant currently
+// names: a tester or reviewer claim can report a checker run, but a checker claim's reviewer run
+// still cannot report a verdict. Every refusal happens before a fact is recorded.
+func TestADeploymentRoleReportsWithAVerdictAndACommit(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
 	one, zero := 1, 0
 	for _, tc := range []struct {
-		name      string
-		role      claim.Role
-		claimRole claim.Role
-		req       HandoffCompleteRequest
-		status    int
-		code      string
+		name        string
+		role        claim.Role
+		claimRole   claim.Role
+		defaultLine bool
+		req         HandoffCompleteRequest
+		status      int
+		code        string
 	}{
 		{name: "pass with a commit", role: "checker", claimRole: "checker",
 			req: HandoffCompleteRequest{Verdict: "pass", Commit: headSHA}, status: http.StatusOK},
@@ -71,6 +74,9 @@ func TestADeploymentRoleReportsWithTheStoredRunsRole(t *testing.T) {
 		{name: "a builtin reviewer's verdict", role: claim.RoleReviewer, claimRole: claim.RoleReviewer,
 			req: HandoffCompleteRequest{Verdict: "pass", Commit: headSHA}, status: http.StatusBadRequest,
 			code: "VERDICT_ROLE_FORBIDDEN"},
+		{name: "a default-line reviewer's verdict", role: claim.RoleReviewer, claimRole: claim.RoleReviewer, defaultLine: true,
+			req: HandoffCompleteRequest{Verdict: "pass", Commit: headSHA}, status: http.StatusBadRequest,
+			code: "VERDICT_ROLE_FORBIDDEN"},
 		{name: "a tester claim's checker pass", role: "checker", claimRole: claim.RoleTester,
 			req: HandoffCompleteRequest{Verdict: "pass", Commit: headSHA}, status: http.StatusOK},
 		{name: "a reviewer claim's checker fail", role: "checker", claimRole: claim.RoleReviewer,
@@ -90,59 +96,15 @@ func TestADeploymentRoleReportsWithTheStoredRunsRole(t *testing.T) {
 			h, facts := newHandoffHarnessWith(t, newHandoffGitHub(t), nil, nil, func(options *Options) {
 				options.Deployment = checkerDeployment()
 			})
-			seedIssueAt(t, h, key, phase.Admitted)
-			worker := newLiveClaim(t, h, key, tc.claimRole)
-			at, typ := phase.Step, plan.TypeTesting
-			if tc.role == claim.RoleReviewer {
-				at, typ = phase.Reviewing, plan.TypeReview
-			}
-			step := record.PlanStep{Issue: key, Generation: 1, Task: "a", Position: 2,
-				Role: string(tc.role), Type: typ, Agent: claim.Agent(tc.claimRole)}
-			if tc.claimRole != tc.role {
-				step.AgentKey = "k"
-			}
-			ctx, records := context.Background(), record.NewStore()
-			started := time.Date(2026, 11, 17, 6, 0, 0, 0, time.UTC)
-			if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-				version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key,
-					Source: record.PlanSourceOwner, GivenBy: "owner", GivenAt: started}
-				task := record.PlanTask{Issue: key, Generation: 1, Task: "a", PlanVersion: 1,
-					BlockText: "Build the widget.", State: record.TaskWaiting}
-				steps := []record.PlanStep{
-					{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: plan.TypeImplementation, Agent: "implementer"},
-					step,
-				}
-				if err := records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
-					return err
-				}
-				id := storedTaskID(t, tx, records, key, 1, "a")
-				if _, err := records.AssignTaskBranch(ctx, tx, id); err != nil {
-					return err
-				}
-				place := record.TaskPlace{Kind: record.PlaceStep, Position: 2}
-				if err := records.MoveTask(ctx, tx, id, place, record.TaskRunning); err != nil {
-					return err
-				}
-				if _, err := records.StartRun(ctx, tx, id, place, record.RunStart{
-					Claim: worker.token, StartedAt: started, Entry: record.RunEntry{Entry: 1, Task: "Work task a."},
-					Record: func(ref record.StepRef) record.StepRecord {
-						return record.StepRecord{ID: workflow.StepID(key, 1, ref.Place(), ref.Starts()), Task: "a", Step: 2,
-							Kind: record.PlaceStep, Role: string(tc.role), Type: string(typ), Agent: string(worker.token),
-							Generation: 1, StartedAt: &started}
-					},
-				}); err != nil {
-					return err
-				}
-				return records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: tc.role, Claim: worker.token,
-					StepTask: "a", StepPlace: 2})
-			}); err != nil {
-				t.Fatalf("seed the %s run under the %s claim: %v", tc.role, tc.claimRole, err)
-			}
-			seedIssueAt(t, h, key, at)
-			worker.worksTask(t, supervise.RequestDeliver{ID: "outbox:step-entry-1", Task: "Work task a.",
-				Phase: at, Generation: 1, Entry: 1, Role: tc.role, PlanTask: "a"})
-			if current := h.stored(worker.token).Role; current != tc.claimRole {
-				t.Fatalf("the claim's current role = %s, want %s: the case's premise", current, tc.claimRole)
+			var worker liveClaim
+			if tc.defaultLine {
+				seedIssueAt(t, h, key, phase.Reviewing)
+				seedPullRequest(t, h, key, headSHA)
+				seedEntry(t, h, key, claim.RoleReviewer, 1)
+				worker = newLiveClaim(t, h, key, claim.RoleReviewer)
+				takeTask(t, h, worker.token, "outbox:77", "check "+key, 1, 1)
+			} else {
+				worker = seedStoredStepRun(t, h, key, tc.role, tc.claimRole)
 			}
 			req := tc.req
 			req.GrantID, req.Summary = worker.grant(t), "reported the step"
@@ -174,6 +136,68 @@ func TestADeploymentRoleReportsWithTheStoredRunsRole(t *testing.T) {
 			}
 		})
 	}
+}
+
+// seedStoredStepRun stands task a of key's owner plan at step 2, a run of role under a live claim
+// of claimRole, keyed where the two differ, with that run's task delivered to the claim, and
+// answers the claim. The claim's current role stays claimRole, which is each such case's premise.
+func seedStoredStepRun(t *testing.T, h *harness, key string, role, claimRole claim.Role) liveClaim {
+	t.Helper()
+	seedIssueAt(t, h, key, phase.Admitted)
+	worker := newLiveClaim(t, h, key, claimRole)
+	at, typ := phase.Step, plan.TypeTesting
+	if role == claim.RoleReviewer {
+		at, typ = phase.Reviewing, plan.TypeReview
+	}
+	step := record.PlanStep{Issue: key, Generation: 1, Task: "a", Position: 2,
+		Role: string(role), Type: typ, Agent: claim.Agent(claimRole)}
+	if claimRole != role {
+		step.AgentKey = "k"
+	}
+	ctx, records := context.Background(), record.NewStore()
+	started := time.Date(2026, 11, 17, 6, 0, 0, 0, time.UTC)
+	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key,
+			Source: record.PlanSourceOwner, GivenBy: "owner", GivenAt: started}
+		task := record.PlanTask{Issue: key, Generation: 1, Task: "a", PlanVersion: 1,
+			BlockText: "Build the widget.", State: record.TaskWaiting}
+		steps := []record.PlanStep{
+			{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: plan.TypeImplementation, Agent: "implementer"},
+			step,
+		}
+		if err := records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
+			return err
+		}
+		id := storedTaskID(t, tx, records, key, 1, "a")
+		if _, err := records.AssignTaskBranch(ctx, tx, id); err != nil {
+			return err
+		}
+		place := record.TaskPlace{Kind: record.PlaceStep, Position: 2}
+		if err := records.MoveTask(ctx, tx, id, place, record.TaskRunning); err != nil {
+			return err
+		}
+		if _, err := records.StartRun(ctx, tx, id, place, record.RunStart{
+			Claim: worker.token, StartedAt: started, Entry: record.RunEntry{Entry: 1, Task: "Work task a."},
+			Record: func(ref record.StepRef) record.StepRecord {
+				return record.StepRecord{ID: workflow.StepID(key, 1, ref.Place(), ref.Starts()), Task: "a", Step: 2,
+					Kind: record.PlaceStep, Role: string(role), Type: string(typ), Agent: string(worker.token),
+					Generation: 1, StartedAt: &started}
+			},
+		}); err != nil {
+			return err
+		}
+		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: role, Claim: worker.token,
+			StepTask: "a", StepPlace: 2})
+	}); err != nil {
+		t.Fatalf("seed the %s run under the %s claim: %v", role, claimRole, err)
+	}
+	seedIssueAt(t, h, key, at)
+	worker.worksTask(t, supervise.RequestDeliver{ID: "outbox:step-entry-1", Task: "Work task a.",
+		Phase: at, Generation: 1, Entry: 1, Role: role, PlanTask: "a"})
+	if current := h.stored(worker.token).Role; current != claimRole {
+		t.Fatalf("the claim's current role = %s, want %s: the case's premise", current, claimRole)
+	}
+	return worker
 }
 
 // seedCheckerStep writes the plan before the issue is seeded at step, because today's default
@@ -208,73 +232,6 @@ func assertFailureText(t *testing.T, recorder *httptest.ResponseRecorder, status
 	}
 	if failure.Code != code || failure.Error != text {
 		t.Fatalf("refusal = %s %q, want %s %q", failure.Code, failure.Error, code, text)
-	}
-}
-
-// A role the deployment defines reports its step with the verdict pass or fail and a commit, and
-// names no handoff record: the checker at step with pass and a commit is taken, as one
-// HandoffComplete; with no verdict it is refused STEP_VERDICT_REQUIRED, with no commit
-// MISSING_FIELD, and with a handoff record HANDOFF_RECORD_MISMATCH; with fail and returnTo 1 it is
-// taken. A verdict of one of Legion's roles but the tester is refused VERDICT_ROLE_FORBIDDEN.
-func TestADeploymentRoleReportsWithAVerdictAndACommit(t *testing.T) {
-	const key = "LEGION-208"
-	one := 1
-	for _, tc := range []struct {
-		name   string
-		role   claim.Role
-		req    HandoffCompleteRequest
-		status int
-		code   string
-		text   string
-	}{
-		{name: "pass with a commit", role: "checker", req: HandoffCompleteRequest{Summary: "checked", Verdict: "pass", Commit: headSHA}, status: http.StatusOK},
-		{name: "no verdict", role: "checker", req: HandoffCompleteRequest{Summary: "checked", Commit: headSHA}, status: http.StatusBadRequest,
-			code: "STEP_VERDICT_REQUIRED", text: "a step of the role checker reports the verdict pass or fail; nothing was recorded"},
-		{name: "no commit", role: "checker", req: HandoffCompleteRequest{Summary: "checked", Verdict: "pass"}, status: http.StatusBadRequest,
-			code: "MISSING_FIELD", text: "commit is required"},
-		{name: "a handoff record", role: "checker", req: HandoffCompleteRequest{Summary: "checked", Verdict: "pass", Commit: headSHA, HandoffID: "record-1", HandoffVersion: 1},
-			status: http.StatusConflict, code: "HANDOFF_RECORD_MISMATCH",
-			text: "phase step of LEGION-208 ends with no handoff record, and this completion names one: complete without handoffId and handoffVersion; this completion changed nothing"},
-		{name: "fail naming returnTo 1", role: "checker", req: HandoffCompleteRequest{Summary: "a gap", Verdict: "fail", Commit: headSHA, ReturnTo: &one}, status: http.StatusOK},
-		{name: "a reviewer's verdict", role: claim.RoleReviewer, req: HandoffCompleteRequest{Summary: "looked", Verdict: "pass", Commit: headSHA},
-			status: http.StatusBadRequest, code: "VERDICT_ROLE_FORBIDDEN", text: "only a tester or a role of the deployment reports a verdict"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h, _, facts := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-				Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3, Deployment: checkerDeployment()})
-			if claim.IsDeploymentRole(tc.role) {
-				seedCheckerStep(t, h, key)
-				seedIssueAt(t, h, key, phase.Step)
-			} else {
-				seedIssueAt(t, h, key, phase.Reviewing)
-			}
-			seedPullRequest(t, h, key, headSHA)
-			seedEntry(t, h, key, tc.role, 1)
-			worker := newLiveClaim(t, h, key, tc.role)
-			takeTask(t, h, worker.token, "outbox:77", "check "+key, 1, 1)
-			req := tc.req
-			req.GrantID = worker.grant(t)
-
-			answer := h.complete(req)
-
-			if tc.status != http.StatusOK {
-				assertFailureText(t, answer, tc.status, tc.code, tc.text)
-				if got := facts.recorded(); len(got) != 0 {
-					t.Fatalf("a refused completion recorded %#v, want nothing", got)
-				}
-				return
-			}
-			completion(t, answer)
-			var taken []intake.HandoffComplete
-			for _, fact := range facts.recorded() {
-				if completed, ok := fact.(intake.HandoffComplete); ok && completed.Role == tc.role {
-					taken = append(taken, completed)
-				}
-			}
-			if len(taken) != 1 || taken[0].Verdict != tc.req.Verdict || taken[0].Commit != headSHA {
-				t.Fatalf("the %s's completions = %+v, want the one, with its verdict and commit", tc.role, taken)
-			}
-		})
 	}
 }
 
