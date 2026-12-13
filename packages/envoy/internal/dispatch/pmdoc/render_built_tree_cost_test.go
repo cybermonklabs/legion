@@ -40,11 +40,31 @@ func codeSpanWorkTree(spans, tail int, backticks, leadingSpaces bool) *Node {
 	return doc
 }
 
+// linkWorkTree is one link over texts that alternate strong, each holding a `[`, and a strong text
+// that closes beside U+0085, so the run reads back under no reader and is written in every spelling,
+// one of which opens the link again at each text.
+func linkWorkTree(texts int) *Node {
+	link := Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://x.test/a")}}}
+	var children []*Node
+	for i := range texts {
+		marks := []Mark{link}
+		if i%2 == 0 {
+			marks = append(marks, Mark{Type: "strong"})
+		}
+		children = append(children, &Node{Type: "text", Text: "w" + strings.Repeat("x", 40) + "[", Marks: marks})
+	}
+	children = append(children, &Node{Type: "text", Text: " tail \u0085", Marks: []Mark{{Type: "strong"}}}, &Node{Type: "text", Text: "after"})
+	doc := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: children}}}
+	sortNodeMarks(doc)
+	return doc
+}
+
 // Each measurement runs alone in a fresh test process, so another test's allocations cannot move
 // it. The byte bound includes the whole render and its spelling search, including segment groups
 // and read-backs, not just fence computation. The code-span shapes are held to 192 bytes allocated
-// per byte of input text plus 64 bytes per span, with 4 MiB for fixed work. CPU time is held to one
-// microsecond per byte and one second for fixed work. Wall time is reported, not used as the clock
+// per byte of input text plus 64 bytes per span, with 4 MiB for fixed work, and CPU time to one
+// microsecond per byte and one second for fixed work. The link, written in every spelling, is held
+// to 1 KiB and two microseconds per byte of its text. Wall time is reported, not used as the clock
 // of work: a scheduler can leave the child off a core without the renderer doing anything.
 func TestRenderBuiltTreeCost(t *testing.T) {
 	if child := os.Getenv(builtTreeCostChild); child != "" {
@@ -53,6 +73,7 @@ func TestRenderBuiltTreeCost(t *testing.T) {
 		var want error
 		var allocationBound uint64
 		var cpuBound time.Duration
+		var shortest int
 		switch child {
 		case "quoted":
 			perLine := 2*maxNesting + 2
@@ -68,6 +89,13 @@ func TestRenderBuiltTreeCost(t *testing.T) {
 			input := 700_000 + spans
 			allocationBound = uint64(192*input+64*spans) + 4<<20
 			cpuBound = time.Second + time.Duration(input)*time.Microsecond
+			shortest = 700_000
+		case "links":
+			tree = linkWorkTree(2000)
+			input := 2000*42 + len(" tail \u0085after")
+			allocationBound = uint64(1024*input) + 4<<20
+			cpuBound = time.Second + time.Duration(2*input)*time.Microsecond
+			shortest = 2000 * 42
 		default:
 			t.Fatalf("unknown cost child %q", child)
 		}
@@ -85,8 +113,8 @@ func TestRenderBuiltTreeCost(t *testing.T) {
 		if !errors.Is(err, want) {
 			t.Errorf("render error = %v, want %v", err, want)
 		}
-		if want == nil && (len(markdown) < 700_000 || len(markdown) > MaxDocumentBytes) {
-			t.Errorf("code span output = %d bytes, want 700000 through %d", len(markdown), MaxDocumentBytes)
+		if want == nil && (len(markdown) < shortest || len(markdown) > MaxDocumentBytes) {
+			t.Errorf("output = %d bytes, want %d through %d", len(markdown), shortest, MaxDocumentBytes)
 		}
 		if allocated > allocationBound {
 			t.Errorf("allocated %d bytes, linear bound %d", allocated, allocationBound)
@@ -96,7 +124,7 @@ func TestRenderBuiltTreeCost(t *testing.T) {
 		}
 		return
 	}
-	for _, child := range []string{"quoted", "500", "2000"} {
+	for _, child := range []string{"quoted", "500", "2000", "links"} {
 		t.Run(child, func(t *testing.T) {
 			out, stderr, err := testwait.RunChild(t, os.Args[0], 0, "^TestRenderBuiltTreeCost$", builtTreeCostChild+"="+child, "GOMAXPROCS=1")
 			if err != nil {

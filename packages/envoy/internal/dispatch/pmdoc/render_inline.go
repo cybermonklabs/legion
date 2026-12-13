@@ -473,7 +473,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 	var active []Mark
 	position := inlinePosition{atLineStart: context.startsLine, atTextStart: true}
 	segment := 0
-	var codeSpans []codeSuffix
+	var suffixes runSuffixes
 	for index, n := range nodes {
 		if r.err != nil {
 			return fused
@@ -513,7 +513,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 					fusesRuns(active, next, common) && writtenWith(next[common:], markDelimiter(next[common])) && first.flankingFused
 				flankFirst = afterRun && r.closesAfterPunctuation() && !flankingNeutral(firstRune(n.Text))
 				for _, mark := range next[common:] {
-					r.openInlineMark(mark, nodes, index, spelling.codeAlone, &codeSpans)
+					r.openInlineMark(mark, nodes, index, spelling.codeAlone, &suffixes)
 				}
 				r.recordMarkRuns(marksFrom, closed)
 				wroteRun := r.b.Len() > marksFrom && (r.endsWith('*') || r.endsWith('~'))
@@ -749,12 +749,27 @@ func (r *renderer) closeMarks(marks []Mark, escapePipes bool) {
 	r.recordMarkRuns(from, r.b.Len())
 }
 
-// openInlineMark writes mark's opener before nodes[index]. A code span's fence and padding are sized
-// over the code text from nodes[index] on (codeSuffix), or over nodes[index] alone; codeSpans holds
-// the run's codeSuffixes, built at the first code span that needs them.
-func (r *renderer) openInlineMark(mark Mark, nodes []*Node, index int, alone bool, codeSpans *[]codeSuffix) {
+// runSuffixes holds what a run's openers read of the nodes after them, each built in one backward
+// pass at the first opener that needs it, so that opening a mark again at each of many nodes does
+// not read the rest of the run each time: each code node's fence and padding (codeSuffixes) and each
+// text node's link label balance (linkLabelSuffixes).
+type runSuffixes struct {
+	code   []codeSuffix
+	labels []labelBalance
+}
+
+// openInlineMark writes mark's opener before nodes[index]. A link's label brackets are decided over
+// its whole label. A code span's fence and padding are sized over the code text from nodes[index]
+// on (codeSuffix), or over nodes[index] alone.
+func (r *renderer) openInlineMark(mark Mark, nodes []*Node, index int, alone bool, suffixes *runSuffixes) {
 	if mark.Type == "link" {
-		r.labelBrackets = linkLabelBrackets(linkLabel(nodes, index, mark))
+		r.labelBrackets = labelBracketsWritten
+		if labelsNode(nodes[index], mark) {
+			if suffixes.labels == nil {
+				suffixes.labels = linkLabelSuffixes(nodes)
+			}
+			r.labelBrackets = suffixes.labels[index].brackets()
+		}
 	}
 	if mark.Type != "inlineCode" {
 		r.writeSyntax(openMark(mark))
@@ -764,10 +779,10 @@ func (r *renderer) openInlineMark(mark Mark, nodes []*Node, index int, alone boo
 	if alone {
 		text = codeSuffix{}.after(nodes[index].Text)
 	} else {
-		if *codeSpans == nil {
-			*codeSpans = codeSuffixes(nodes)
+		if suffixes.code == nil {
+			suffixes.code = codeSuffixes(nodes)
 		}
-		text = (*codeSpans)[index]
+		text = suffixes.code[index]
 	}
 	r.inlineCodeFence, r.inlineCodePadded = text.fence(), text.padded()
 	r.writeSyntax(r.inlineCodeFence)
