@@ -3,7 +3,6 @@ package store
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"reflect"
 	"strings"
@@ -20,47 +19,28 @@ import (
 // firstMessageWayBackSQL is the procedure's executable artifact, shared with operators.
 const firstMessageWayBackSQL = "first_message_way_back.sql"
 
-// superviseRequestBeforeTheFirstMessage is record.SuperviseRequest as the release before this one
-// declares it: every field of this release's shape but FirstMessage, built from this release's
-// type so that it holds every other field as this release does. That release decodes a supervise
-// row strictly (record.DecodeOutboxPayload, DisallowUnknownFields), so a row this shape refuses is
-// a row it fails at every attempt.
-func superviseRequestBeforeTheFirstMessage(t *testing.T) reflect.Type {
-	t.Helper()
-	this := reflect.TypeFor[record.SuperviseRequest]()
-	fields := make([]reflect.StructField, 0, this.NumField())
-	dropped := false
-	for i := range this.NumField() {
-		field := this.Field(i)
-		if field.Anonymous {
-			t.Fatalf("record.SuperviseRequest embeds %s; this copy of its shape takes named fields only", field.Type)
-		}
-		if field.Name == "FirstMessage" {
-			dropped = true
-			continue
-		}
-		fields = append(fields, field)
-	}
-	if !dropped {
-		t.Fatal("record.SuperviseRequest has no FirstMessage field to leave out")
-	}
-	return reflect.StructOf(fields)
-}
+// firstMessageAddedFields is the field the release that starts a role on its first message added
+// to the supervise payload the release before decodes (record.SuperviseRequest.FirstMessage).
+var firstMessageAddedFields = []string{"FirstMessage"}
 
 // The way back of the release that starts a role on its first message takes the firstMessage key
 // off each queued supervise start of the project that rolls back, and nothing else. The release
 // before refuses such a start at every attempt before the way back; after it, that release's
-// strict decode takes it, and its validation, which is this release's without the first-message
-// rule (record's validateOutboxPayload), reads the start it was queued as, unmarked. A start of
-// the same project that carries no mark, and a marked start of another project, whose daemon stays
-// on this release and still holds its role's phase starts behind it, keep their payloads byte for
-// byte. The second run changes no row. The block is the SQL artifact beside this file, run for
-// LEGION as an operator runs it.
+// strict decode (decodeWithout, without firstMessageAddedFields) takes it, and its validation,
+// which is this release's without the first-message rule (record's validateOutboxPayload), reads
+// the start it was queued as, unmarked. A start of the same project that carries no mark, a marked
+// start of another project, and a marked start of LEGIONX, a project whose key begins with the key
+// of the project that rolls back, keep their payloads byte for byte: each of those daemons stays
+// on this release and still holds its role's phase starts behind its row. The second run changes
+// no row. The block is the SQL artifact beside this file, run for LEGION as an operator runs it.
 //
 // What this cannot show is the earlier daemon running: its binary is not here, so its decode is
-// the shape above (superviseRequestBeforeTheFirstMessage) and this release's validation.
+// this release's type without the field and this release's validation.
 func TestTheFirstMessageWayBackLeavesStartsTheReleaseBeforeDecodes(t *testing.T) {
 	t.Parallel()
+	if _, ok := reflect.TypeFor[record.SuperviseRequest]().FieldByName("FirstMessage"); !ok {
+		t.Fatal("record.SuperviseRequest has no FirstMessage field to leave out")
+	}
 	ctx := context.Background()
 	st := migratedStore(t)
 	at := time.Date(2026, 12, 12, 8, 0, 0, 0, time.UTC)
@@ -85,6 +65,7 @@ func TestTheFirstMessageWayBackLeavesStartsTheReleaseBeforeDecodes(t *testing.T)
 	marked, want := insert("legion", "LEGION-1", true)
 	unmarked, _ := insert("legion", "LEGION-2", false)
 	other, _ := insert("other", "OTHER-1", true)
+	lookalike, _ := insert("legionx", "LEGIONX-1", true)
 
 	read := func(row record.OutboxRow) record.OutboxRow {
 		t.Helper()
@@ -94,11 +75,8 @@ func TestTheFirstMessageWayBackLeavesStartsTheReleaseBeforeDecodes(t *testing.T)
 		}
 		return row
 	}
-	before := superviseRequestBeforeTheFirstMessage(t)
 	decodeBefore := func(row record.OutboxRow) (record.SuperviseRequest, error) {
-		decoder := json.NewDecoder(bytes.NewReader(row.Payload))
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(reflect.New(before).Interface()); err != nil {
+		if err := decodeWithout(row.Payload, record.SuperviseRequest{}, firstMessageAddedFields); err != nil {
 			return record.SuperviseRequest{}, err
 		}
 		payload, err := record.DecodeOutboxPayload(row)
@@ -121,6 +99,7 @@ func TestTheFirstMessageWayBackLeavesStartsTheReleaseBeforeDecodes(t *testing.T)
 	}
 	unmarkedBefore := read(unmarked)
 	otherBefore := read(other)
+	lookalikeBefore := read(lookalike)
 
 	statement := procedureSQL(t, firstMessageWayBackSQL, "LEGION")
 	want.FirstMessage = false
@@ -140,7 +119,7 @@ func TestTheFirstMessageWayBackLeavesStartsTheReleaseBeforeDecodes(t *testing.T)
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("run %d: start = %+v, want %+v", run, got, want)
 		}
-		for _, kept := range []record.OutboxRow{unmarkedBefore, otherBefore} {
+		for _, kept := range []record.OutboxRow{unmarkedBefore, otherBefore, lookalikeBefore} {
 			if after := read(kept); after.Kind != kept.Kind || after.Issue != kept.Issue ||
 				!bytes.Equal(after.Payload, kept.Payload) {
 				t.Errorf("run %d: the start for %s changed: before %s, after %s", run, kept.Issue, kept.Payload, after.Payload)

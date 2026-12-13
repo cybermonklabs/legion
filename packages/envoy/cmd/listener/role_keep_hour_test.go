@@ -609,9 +609,9 @@ func (r *hourRig) senderReceives(sessionID string) *senderStandIn {
 
 // receivedDeadLetter fails unless the first frame the sender's consumer delivers to it is letter,
 // the dead letter the stream holds on its agent subject, whole: the stored letter's event id, the
-// copy's event id as its source event, and the same text. The frame is waited for through the
-// shared wait (testwait.Receive), and the received frame is returned for the row's own reads.
-func (s *senderStandIn) receivedDeadLetter(t *testing.T, letter contracts.Envelope, held laneCopy) contracts.Envelope {
+// copy's event id as its source event, and the same text, which the row checked on the stored
+// letter (assertDeadLetterOf). The frame is waited for through the shared wait (testwait.Receive).
+func (s *senderStandIn) receivedDeadLetter(t *testing.T, letter contracts.Envelope, held laneCopy) {
 	t.Helper()
 	frame := testwait.Receive(t, fmt.Sprintf("the dead letter %s of event %s to reach %s through its own consumer", letter.EventID, held.item.EventID, s.sessionID), s.standIn.frames)
 	if frame.item.EventID != letter.EventID || frame.item.SourceEventID != held.item.EventID {
@@ -620,7 +620,6 @@ func (s *senderStandIn) receivedDeadLetter(t *testing.T, letter contracts.Envelo
 	if frame.item.Payload != letter.Payload || frame.item.PayloadSummary != letter.PayloadSummary || frame.item.Topic != letter.Topic || frame.item.Source != letter.Source {
 		t.Fatalf("%s received %+v, want the stored dead letter %+v", s.sessionID, frame.item, letter)
 	}
-	return frame.item
 }
 
 // count is the sum of series over both listeners' metrics, 0 where neither has counted it.
@@ -965,8 +964,7 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 			t.Fatalf("the dead letter lines are %v, want one naming event %s, reason expired and dead letter %s", stored, held.item.EventID, letters[0].EventID)
 		}
 		// The sender receives the stored letter through its own consumer.
-		got := receiver.receivedDeadLetter(t, letters[0], held)
-		assertDeadLetterOf(t, got, role, held, held.stored.Add(time.Hour), rig.now(), hourExpiryExplained)
+		receiver.receivedDeadLetter(t, letters[0], held)
 	})
 
 	t.Run("d copies from two senders that end before one sweep each get a dead letter on their own sender's subject", func(t *testing.T) {
@@ -1296,8 +1294,7 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 			t.Fatalf("the listeners logged dead letters %v, want one", lines)
 		}
 		// The sender receives the stored letter through its own consumer.
-		got := receiver.receivedDeadLetter(t, letters[0], held)
-		assertDeadLetterOf(t, got, role, held, held.stored.Add(time.Hour), rig.now(), hourExpiryExplained)
+		receiver.receivedDeadLetter(t, letters[0], held)
 	})
 
 	t.Run("n a dead letter whose first publish fails while the clock moves two hours on is stored once and the copy is not stale", func(t *testing.T) {

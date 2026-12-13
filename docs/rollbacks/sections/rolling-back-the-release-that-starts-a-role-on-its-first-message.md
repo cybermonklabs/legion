@@ -20,8 +20,12 @@ sed 's/<PROJECT>/LEGION/g' packages/daemon/internal/store/first_message_way_back
   PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1
 ```
 
-`internal/store`'s `TestTheFirstMessageWayBackLeavesStartsTheReleaseBeforeDecodes` runs that SQL artifact over queued starts of two projects.
-The earlier release's strict decode refuses the project's marked start before it and takes that start after it, and the project's unmarked start and the other project's marked start keep their payloads byte for byte.
+`internal/store`'s `TestTheFirstMessageWayBackLeavesStartsTheReleaseBeforeDecodes` runs that SQL artifact over queued starts of three projects: the one that rolls back, another, and `LEGIONX`, whose key begins with the first one's.
+The earlier release's strict decode refuses the project's marked start before it and takes that start after it, and the project's unmarked start and the other two projects' marked starts keep their payloads byte for byte.
 
-What it costs: the earlier daemon reads each such row as a role message's wake start with no mark, so it holds none of the role's later starts behind it, and the role's phase work can reach the role before the message does.
+What it costs: the earlier daemon runs each such row as an ordinary start of the role, a role message's wake start with no mark, so it holds none of the role's later starts behind it, and the role's phase work can reach the role before the message does.
 The message still waits in Envoy's keep for the role's first holder while the keep lasts.
+For a reviewer whose issue has no recorded pull request yet, that start costs more: the earlier release refuses a reviewer launch with no recorded pull request (cybermonklabs/legion#7658), three times, and then the claim fails, so the issue's architect is told in a `worker-died` notice of the reviewer.
+That failure holds nothing, since reviewing is not the issue's phase, and the reviewer's later start relaunches it.
+Deleting such a row, instead of taking its key off, avoids that start.
+This page gives no statement for the delete: a row whose start already ran stays queued until its message starts a turn (`awaitFirstMessageTurn` in `internal/daemon`), and deleting it does not take back the claim that start made.
