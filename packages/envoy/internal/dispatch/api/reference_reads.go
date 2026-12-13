@@ -39,7 +39,8 @@ import (
 // referenceReadRoutes are the single reads a read of several records answers: the read of an ask,
 // a comment, an issue message, an issue's summary, a project document's summary, a node's graph
 // read (which a block reference reads its text by), a source's question map, an agent
-// conversation's file and a project's architecture. Each is what a drawn reference reads of one
+// conversation's file, a project's architecture and the names read of a document neither summary
+// lists (which answers whether a delete marked it). Each is what a drawn reference reads of one
 // record (packages/dispatch/web/src/features/refs/reference-target.ts), at the path its client
 // sends. referenceReadsMux refuses a table that does not hold one of them.
 var referenceReadRoutes = []string{
@@ -50,6 +51,7 @@ var referenceReadRoutes = []string{
 	"GET /api/v1/issues/{key}/summary",
 	"GET /api/v1/projects/{key}/architecture",
 	"GET /api/v1/projects/{key}/artifacts/{slug}/summary",
+	"GET /api/v1/reference-targets",
 	"GET /api/v1/references",
 	"GET /api/v1/references/questions",
 }

@@ -11,10 +11,11 @@ body: |-
   reads, it refuses a caller who is not signed in, the whole request at once. It answers the reads a
   drawn reference makes of one record: an ask, a comment, an issue message, an issue's summary,
   a project document's summary, a block's graph read, a source's question map, an agent
-  conversation's file and a project's architecture. A read naming any other route is that
-  member's `400 INVALID_QUERY`; a request that names no read at all is `400 INVALID_QUERY`, and
-  one that names more than 256 is `400 CAP_EXCEEDED`. The reads run 6 at a time, each on a
-  connection of its own.
+  conversation's file, a project's architecture and the names read of a document neither
+  summary lists (`GET /api/v1/reference-targets`), which answers whether a delete marked it. A
+  read naming any other route is that member's `400 INVALID_QUERY`; a request that names no read
+  at all is `400 INVALID_QUERY`, and one that names more than 256 is `400 CAP_EXCEEDED`. The
+  reads run 6 at a time, each on a connection of its own.
   A member whose single read answers a server fault (`5xx`) writes an access-log line of its
   own, with that read's route, path and status and `member_of` naming the read of several, as
   that read sent alone would; a member whose single read panics ends the whole request as a
@@ -23,18 +24,19 @@ body: |-
   The web app's document view, past version view and priority description send their link
   titles and the question maps of their ask blocks through it, in requests of at most 256 reads
   and 12,000 characters of query string, every request one kind. Each send fills every request
-  but its last; a reader that waits on a question map or a graph read can add one more request,
-  which may be partial, for each wave of reads its answers name. Each record still lands under
-  its own query key, so an event's refresh, a focus after a failure and the refresh after a gap
-  in the live feed read it again in the same way.
-  Question maps and block graph reads lead the first request, which the records already waiting
-  fill. The last request waits until no reader on the page still waits for a question map, a
-  shortened id's graph read or the graph read of a comment's or a message's block to answer, or
-  for a body to draw the links they named, so the records those answers name - a gone block's
-  post among them - join it. A request that carries a read a reader waits on goes at once with
-  every record that fits it, so a page whose every read fits one request sends the reads its
-  answers make in one more. A link written with a shortened id is resolved by its own graph
-  read, as before.
+  but its last; a reader that waits on a question map, a graph read or a linked document's
+  summary can add one more request, which may be partial, for each wave of reads its answers
+  name. Each record still lands under its own query key, so an event's refresh, a focus after a
+  failure and the refresh after a gap in the live feed read it again in the same way.
+  Question maps, block graph reads and the summaries of linked documents lead the first request,
+  which the records already waiting fill. The last request waits until no reader on the page
+  still waits for a question map, a shortened id's graph read, the graph read of a comment's or a
+  message's block, or the summary of a linked document to answer, or for a body to draw the links
+  they named, so the records those answers name - a gone block's post and a deleted document's
+  names read among them - join it; a summary that fails ends its reader's wait. A request that
+  carries a read a reader waits on goes at once with every record that fits it, so a page whose
+  every read fits one request sends the reads its answers make in one more. A link written with
+  a shortened id is resolved by its own graph read, as before.
   An ask block's `#id` reads the map of the document its block stands on with no read of the
   ask's own.
   The issue margin's open-ask cards ("Needs you") read through the same requests: a page has one
