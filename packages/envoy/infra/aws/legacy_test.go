@@ -151,9 +151,12 @@ func TestLegacyInputsReproduceMain(t *testing.T) {
 					children[name] = registration
 				}
 				path := filepath.Join("legacy", component+"-"+placement+".registrations.json")
+				data, err := json.MarshalIndent(legacyRegistrations(t, children), "", "  ")
+				require.NoError(t, err)
+				if component == "listener" {
+					t.Logf("LEGACY_FIXTURE %s %x", path, append(data, '\n'))
+				}
 				if os.Getenv("WRITE_LEGACY_FIXTURES") == "1" {
-					data, err := json.MarshalIndent(legacyRegistrations(t, children), "", "  ")
-					require.NoError(t, err)
 					require.NoError(t, os.MkdirAll(filepath.Join("testdata", "legacy"), 0755))
 					file, err := os.OpenFile(filepath.Join("testdata", path), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
 					require.NoError(t, err, "refusing to overwrite an existing legacy fixture")
