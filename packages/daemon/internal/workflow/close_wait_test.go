@@ -266,15 +266,22 @@ func answerOf(issue string, children []dispatch.IssueChild, checks ...dispatch.C
 }
 
 // enteredVerifying fails the test unless issue's merge stood it in verifying as an entry does: the
-// status testing written once, the merge snapshot on its row, the stored wait with the moment of
-// the entry, one row for close-wait.md, one read of its checks, one close-waits notice, no done and
-// no Dispatch message.
+// status testing written once, and the rest of the entry (entryStands).
 func (r *waitRig) enteredVerifying(issue string, number int, merge, head string) {
 	r.t.Helper()
-	r.stands(issue, phase.Verifying, "testing")
 	if got := r.statusWrites(issue, "testing"); got != 1 {
 		r.t.Fatalf("%s's testing status writes = %d, want one", issue, got)
 	}
+	r.entryStands(issue, number, merge, head)
+}
+
+// entryStands fails the test unless issue stands in verifying as an entry into it leaves it,
+// whatever testing writes it queued: the status testing on the record, no done written, the merge
+// snapshot on its row, the stored wait with the moment of the entry, one row for close-wait.md, one
+// read of its checks, one close-waits notice and no Dispatch message.
+func (r *waitRig) entryStands(issue string, number int, merge, head string) {
+	r.t.Helper()
+	r.stands(issue, phase.Verifying, "testing")
 	if got := r.statusWrites(issue, "done"); got != 0 {
 		r.t.Fatalf("%s's done status writes = %d, want none: the merge closes nothing", issue, got)
 	}
