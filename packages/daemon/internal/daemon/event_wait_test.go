@@ -355,10 +355,11 @@ func newEventWaitHarness(t *testing.T, roots ...string) *eventWaitHarness {
 	logs := &syncBuffer{}
 	runner := &outbox{pool: pool, records: records, supervisor: sup, trees: trees, tokens: outboxTokens{}, project: "legion",
 		dispatchProject: "LEGION", stateDir: t.TempDir(), notices: &outboxPublisher{}, now: clock.Now, log: debugLogTo(logs),
-		provision: func(_ context.Context, req workspace.Request) (workspace.Workspace, error) {
-			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + req.Issue}, nil
+		acts: outboxActs{
+			provision: func(_ context.Context, req workspace.Request) (workspace.Workspace, error) {
+				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + req.Issue}, nil
+			},
 		},
-		remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
 	}
 	w := &workflowRuntime{outbox: runner, log: quietLogger(), changed: newWakeSet[string]()}
 	sup.deps.ClaimChanged = w.claimChanged
@@ -1097,13 +1098,15 @@ func eventWaitRuleHoldAtTheStart(t *testing.T) {
 	h.issue("LEGION-208", phase.Implementing, "in_progress", nil)
 	implementer := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
 	var machine *supervise.Machine
-	provision := h.runner.provision
-	h.runner.provision = func(ctx context.Context, req workspace.Request) (workspace.Workspace, error) {
+	acts := h.runner.acts.(outboxActs)
+	provision := acts.provision
+	acts.provision = func(ctx context.Context, req workspace.Request) (workspace.Workspace, error) {
 		if machine == nil {
 			_, machine = h.suspended("LEGION-208", claim.RoleImplementer, supervise.SuspendedByOperator)
 		}
 		return provision(ctx, req)
 	}
+	h.runner.acts = acts
 	start := h.queue("LEGION-208", record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 1,
 		Phase: phase.Implementing, Task: "Implement the plan."}, h.clock.Now())
 

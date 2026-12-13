@@ -136,16 +136,6 @@ const (
 	// periodic retry owns it until tmux can say the old pane was reaped or absent.
 	bootOrphanReconcileAttempts   = 3
 	bootOrphanReconcileRetryDelay = 100 * time.Millisecond
-	// bootOrphanReconcileBound is the boot's orphan reconciliation's own bound, inside the shared
-	// budget supervision.start runs its steps on (bootBudget), its retries included
-	// (reconcileBootOrphans). The reconciliation is the one step of that start which ends without
-	// failing the boot when its time runs out: it answers false, the unfinished launches stay
-	// uncertain, and the relaunch pass retries it at the orphan sweep's cadence
-	// (relaunchUnfinished). On the shared budget alone it could spend all of it and still let the
-	// boot go on, handing the step after it an expired context. Half of bootTimeout is many times
-	// what a reconciliation takes that reads its stores and deletes a few orphans; one that waits
-	// longer ends there, and the steps after it get whatever the budget still holds.
-	bootOrphanReconcileBound = bootTimeout / 2
 	// launchBackoffFirst is the machines' first wait before a launch is tried again after a
 	// charged launch failure (supervise.Timeouts.LaunchBackoff), doubled for each one after it: a
 	// three-failure budget's tries span three seconds at least, never a moment one fault lasts.
@@ -179,6 +169,21 @@ var bootTimeout = 30 * time.Second
 
 func init() {
 	programbound.Register(&bootTimeout)
+}
+
+// bootOrphanReconcileBound is the boot's orphan reconciliation's own bound, inside the shared
+// budget supervision.start runs its steps on (bootBudget), its retries included
+// (reconcileBootOrphans). The reconciliation is the one step of that start which ends without
+// failing the boot when its time runs out: it answers false, the unfinished launches stay
+// uncertain, and the relaunch pass retries it at the orphan sweep's cadence
+// (relaunchUnfinished). On the shared budget alone it could spend all of it and still let the
+// boot go on, handing the step after it an expired context. Half of bootTimeout is many times
+// what a reconciliation takes that reads its stores and deletes a few orphans; one that waits
+// longer ends there, and the steps after it get whatever the budget still holds. It reads
+// bootTimeout as bootBudget does (programbound.Of), so it stays half of the shared budget when a
+// test shortens that budget or links in its own deadline.
+func bootOrphanReconcileBound() time.Duration {
+	return programbound.Of(&bootTimeout) / 2
 }
 
 // storeOpenRetry is the wait between two attempts to open the store whose error the next attempt
@@ -2235,7 +2240,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	}
 	reconcileBound := o.bootOrphanReconcile
 	if reconcileBound == 0 {
-		reconcileBound = bootOrphanReconcileBound
+		reconcileBound = bootOrphanReconcileBound()
 	}
 	stop := o.stopBudget
 	if stop == 0 {

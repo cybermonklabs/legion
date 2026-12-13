@@ -146,7 +146,7 @@ func TestBootBudgetRestoresHeldCatchUpsAfterAnOrphanReconcileSpendsTheSharedBudg
 // late to wake the call once that deadline passed moves nothing it reads.
 func TestBootBudgetBoundsTheBootOrphanReconcile(t *testing.T) {
 	t.Parallel()
-	const bound = bootOrphanReconcileBound
+	bound := bootOrphanReconcileBound()
 	rt := newTimedBootReconcile(t)
 	startDaemon(t, testConfig(t), fakeRuntime(rt, &built{}))
 
