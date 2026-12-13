@@ -90,9 +90,15 @@ func wantScopes() map[string][]scopeCase {
 		},
 		// An artifact event reads the steps of other roots resting on the document, which the
 		// ancestor guard allows under the document's issue's key.
-		"DispatchArtifact":          one(DispatchArtifact{Key: scopeIssue}, issueIfRecordedWithKey),
-		"GateAboveDispatch":         one(GateAboveDispatch{Read: DispatchArtifact{Key: scopeIssue}}, issue),
-		"PendingBasisRead":          one(PendingBasisRead{Issue: scopeIssue}, issue),
+		"DispatchArtifact":  one(DispatchArtifact{Key: scopeIssue}, issueIfRecordedWithKey),
+		"GateAboveDispatch": one(GateAboveDispatch{Read: DispatchArtifact{Key: scopeIssue}}, issue),
+		// The read of an ancestor's approval request ends or opens a step resting on that ancestor,
+		// so it holds the ancestor's key too: its tree where recorded, and its own issue key.
+		"PendingBasisRead": {
+			{name: "a seed that names no ancestor", fact: PendingBasisRead{Issue: scopeIssue}, want: issue},
+			{name: "a seed of an ancestor of another tree", fact: PendingBasisRead{Issue: scopeIssue, Ancestor: "ACME-9"},
+				want: treelock.Scope{Kind: treelock.KindTrees, Issues: []string{scopeIssue}, OptionalIssues: []string{"ACME-9"}, IssueKeys: []string{"ACME-9"}}},
+		},
 		"BasisChangesRead":          one(BasisChangesRead{Issue: scopeIssue}, issue),
 		"ReparentRead":              one(ReparentRead{Issue: scopeIssue}, exclusive),
 		"DispatchAskOpened":         one(DispatchAskOpened{Key: scopeIssue}, issue),
