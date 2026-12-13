@@ -497,8 +497,8 @@ func actRowRunLegacyReaders(t *testing.T, h *identifierRefusalsHarness) {
 						Body: ansH.body, Window: winH, BuildCommit: upgradedH.Health.Commit,
 					}
 					if method == http.MethodHead {
-						obsB.PairedGET = upgradedB.sendPairedGET(t, "B "+name, reqB, ansB)
-						obsH.PairedGET = upgradedH.sendPairedGET(t, "H "+name, reqH, ansH)
+						obsB.PairedGET = upgradedB.sendPairedGET(t, "B "+name, reqB, ansB, winB)
+						obsH.PairedGET = upgradedH.sendPairedGET(t, "H "+name, reqH, ansH, winH)
 					}
 					cmp := compareIdentifierAnswers(obsB, obsH, identifierComparisonConfig{
 						Mode: compareBToH,

@@ -3,7 +3,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -64,11 +63,6 @@ const (
 	actRowCredBrokerOther
 )
 
-type actRowSeedPair struct {
-	Source string
-	ID     string
-}
-
 type actRowStackState struct {
 	mu                      sync.Mutex
 	personalApproveToken    string
@@ -101,9 +95,6 @@ type actRowReadFixtures struct {
 var (
 	actRowStackStatesMu sync.Mutex
 	actRowStackStates   = map[*identifierRoleStack]*actRowStackState{}
-
-	actRowSeedsMu sync.Mutex
-	actRowSeeds   = map[int64]map[*identifierRoleStack][]actRowSeedPair{}
 )
 
 func actRowStateFor(stack *identifierRoleStack) *actRowStackState {
@@ -115,29 +106,6 @@ func actRowStateFor(stack *identifierRoleStack) *actRowStackState {
 		actRowStackStates[stack] = st
 	}
 	return st
-}
-
-func actRowRecordSeed(seq int64, stack *identifierRoleStack, source, id string) {
-	if id == "" {
-		return
-	}
-	actRowSeedsMu.Lock()
-	defer actRowSeedsMu.Unlock()
-	byStack := actRowSeeds[seq]
-	if byStack == nil {
-		byStack = map[*identifierRoleStack][]actRowSeedPair{}
-		actRowSeeds[seq] = byStack
-	}
-	byStack[stack] = append(byStack[stack], actRowSeedPair{Source: source, ID: id})
-}
-
-func actRowReadSeeds(seq int64, stack *identifierRoleStack) []actRowSeedPair {
-	actRowSeedsMu.Lock()
-	defer actRowSeedsMu.Unlock()
-	if byStack := actRowSeeds[seq]; byStack != nil {
-		return slices.Clone(byStack[stack])
-	}
-	return nil
 }
 
 func actRowEnsurePersonalApproveToken(t *testing.T, stack *identifierRoleStack) string {
@@ -474,8 +442,11 @@ func actRowSeedIssue(t *testing.T, env *identifierCaseEnv, title string) actRowS
 	if err := json.Unmarshal(ans.body, &out); err != nil || out.Key == "" {
 		t.Fatalf("%s decode seeded issue: err=%v body=%s", env.Stack.Role, err, string(ans.body))
 	}
-	actRowRecordSeed(env.Seq, env.Stack, "issues.key", out.Key)
-	actRowRecordSeed(env.Seq, env.Stack, "artifacts.id", out.PrimaryArtifactID)
+	actRowUpdateCase(env.Seq, env.Stack, func(r *actRowCaseRecord) {
+		r.ProjectKey = env.Project
+		r.IssueKey = out.Key
+		r.PrimaryDocID = out.PrimaryArtifactID
+	})
 	return actRowSeededIssue{Key: out.Key, PrimaryDocID: out.PrimaryArtifactID}
 }
 
@@ -499,7 +470,7 @@ func actRowSeedIssueDoc(t *testing.T, env *identifierCaseEnv, issueKey, name, co
 	if err := json.Unmarshal(ans.body, &out); err != nil || out.Artifact.ID == "" {
 		t.Fatalf("%s decode seeded issue doc: err=%v body=%s", env.Stack.Role, err, string(ans.body))
 	}
-	actRowRecordSeed(env.Seq, env.Stack, "artifacts.id", out.Artifact.ID)
+	actRowUpdateCase(env.Seq, env.Stack, func(r *actRowCaseRecord) { r.ArtifactID = out.Artifact.ID })
 	return out.Artifact.ID, out.Artifact.Slug
 }
 
@@ -524,7 +495,7 @@ func actRowSeedProjectDoc(t *testing.T, env *identifierCaseEnv, name, content st
 	if err := json.Unmarshal(ans.body, &out); err != nil || out.Artifact.ID == "" {
 		t.Fatalf("%s decode seeded project doc: err=%v body=%s", env.Stack.Role, err, string(ans.body))
 	}
-	actRowRecordSeed(env.Seq, env.Stack, "artifacts.id", out.Artifact.ID)
+	actRowUpdateCase(env.Seq, env.Stack, func(r *actRowCaseRecord) { r.ArtifactID = out.Artifact.ID })
 	return out.Artifact.ID, out.Artifact.Slug
 }
 
@@ -548,7 +519,7 @@ func actRowSeedAsk(t *testing.T, env *identifierCaseEnv, issueKey, question stri
 	if err := json.Unmarshal(ans.body, &out); err != nil || out.ID == "" {
 		t.Fatalf("%s decode seeded ask: err=%v body=%s", env.Stack.Role, err, string(ans.body))
 	}
-	actRowRecordSeed(env.Seq, env.Stack, "asks.id", out.ID)
+	actRowUpdateCase(env.Seq, env.Stack, func(r *actRowCaseRecord) { r.AskID = out.ID })
 	return out.ID
 }
 
@@ -567,7 +538,7 @@ func actRowSeedPersonComment(t *testing.T, env *identifierCaseEnv, issueKey, tex
 	if err := json.Unmarshal(ans.body, &out); err != nil || out.ID == "" {
 		t.Fatalf("%s decode seeded comment: err=%v body=%s", env.Stack.Role, err, string(ans.body))
 	}
-	actRowRecordSeed(env.Seq, env.Stack, "comments.id", out.ID)
+	actRowUpdateCase(env.Seq, env.Stack, func(r *actRowCaseRecord) { r.CommentID = out.ID })
 	return out.ID
 }
 
@@ -588,7 +559,7 @@ func actRowSeedSuggestionComment(t *testing.T, env *identifierCaseEnv, issueKey,
 	if err := json.Unmarshal(ans.body, &out); err != nil || out.ID == "" {
 		t.Fatalf("%s decode seeded suggestion comment: err=%v body=%s", env.Stack.Role, err, string(ans.body))
 	}
-	actRowRecordSeed(env.Seq, env.Stack, "comments.id", out.ID)
+	actRowUpdateCase(env.Seq, env.Stack, func(r *actRowCaseRecord) { r.CommentID = out.ID })
 	return out.ID
 }
 
@@ -607,7 +578,7 @@ func actRowSeedPersonMessage(t *testing.T, env *identifierCaseEnv, issueKey, tex
 	if err := json.Unmarshal(ans.body, &out); err != nil || out.ID == "" {
 		t.Fatalf("%s decode seeded message: err=%v body=%s", env.Stack.Role, err, string(ans.body))
 	}
-	actRowRecordSeed(env.Seq, env.Stack, "messages.id", out.ID)
+	actRowUpdateCase(env.Seq, env.Stack, func(r *actRowCaseRecord) { r.MessageID = out.ID })
 	return out.ID
 }
 
@@ -627,7 +598,7 @@ func actRowSeedAgentToken(t *testing.T, env *identifierCaseEnv, label string) st
 	if err := json.Unmarshal(ans.body, &out); err != nil || out.ID == "" {
 		t.Fatalf("%s decode seeded agent token: err=%v body=%s", env.Stack.Role, err, string(ans.body))
 	}
-	actRowRecordSeed(env.Seq, env.Stack, "agent_tokens.id", out.ID)
+	actRowUpdateCase(env.Seq, env.Stack, func(r *actRowCaseRecord) { r.AgentTokenID = out.ID })
 	return out.ID
 }
 
@@ -687,8 +658,10 @@ func actRowSeedNodeForIssue(t *testing.T, env *identifierCaseEnv, issueKey strin
 	if err := json.Unmarshal(ans.body, &out); err != nil || out.ID == "" || out.Address == "" {
 		t.Fatalf("%s decode node-state lens: err=%v", env.Stack.Role, err)
 	}
-	actRowRecordSeed(env.Seq, env.Stack, "graph_nodes.id", out.ID)
-	actRowRecordSeed(env.Seq, env.Stack, "graph_nodes.address", out.Address)
+	actRowUpdateCase(env.Seq, env.Stack, func(r *actRowCaseRecord) {
+		r.NodeID = out.ID
+		r.NodeAddress = out.Address
+	})
 	return url.PathEscape(out.Address)
 }
 
@@ -701,164 +674,6 @@ func actRowSeedProposedNode(t *testing.T, env *identifierCaseEnv, issueKey strin
 		t.Fatalf("%s move node %s to proposed: status=%d body=%s", env.Stack.Role, nodeID, ans.status, string(ans.body))
 	}
 	return nodeID
-}
-
-var actRowBindableTables = []struct {
-	source string
-	query  string
-}{
-	{"events.id", `SELECT EXISTS (SELECT 1 FROM events WHERE id::text = $1)`},
-	{"issues.id", `SELECT EXISTS (SELECT 1 FROM issues WHERE key = $1)`},
-	{"artifacts.id", `SELECT EXISTS (SELECT 1 FROM artifacts WHERE id::text = $1)`},
-	{"artifact_versions.id", `SELECT EXISTS (SELECT 1 FROM artifact_versions WHERE id::text = $1)`},
-	{"artifact_reviews.id", `SELECT EXISTS (SELECT 1 FROM artifact_reviews WHERE id::text = $1)`},
-	{"asks.id", `SELECT EXISTS (SELECT 1 FROM asks WHERE id::text = $1)`},
-	{"ask_rewrites.id", `SELECT EXISTS (SELECT 1 FROM ask_rewrites WHERE id::text = $1)`},
-	{"comments.id", `SELECT EXISTS (SELECT 1 FROM comments WHERE id::text = $1)`},
-	{"comments.anchor_block_id", `SELECT EXISTS (SELECT 1 FROM comments WHERE anchor->>'block_id' = $1)`},
-	{"messages.id", `SELECT EXISTS (SELECT 1 FROM messages WHERE id::text = $1)`},
-	{"broadcasts.id", `SELECT EXISTS (SELECT 1 FROM broadcasts WHERE id::text = $1)`},
-	{"agent_tokens.id", `SELECT EXISTS (SELECT 1 FROM agent_tokens WHERE id::text = $1)`},
-	{"definitions.id", `SELECT EXISTS (SELECT 1 FROM definitions WHERE id::text = $1)`},
-	{"graph_nodes.id", `SELECT EXISTS (SELECT 1 FROM graph_nodes WHERE id::text = $1)`},
-	{"graph_tuples.id", `SELECT EXISTS (SELECT 1 FROM graph_tuples WHERE id::text = $1)`},
-	{"decision_keeps.id", `SELECT EXISTS (SELECT 1 FROM decision_keeps WHERE id::text = $1)`},
-	{"writing_check_events.id", `SELECT EXISTS (SELECT 1 FROM writing_check_events WHERE id::text = $1)`},
-}
-
-func actRowBindComparison(seq int64) func(t *testing.T, built *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder) {
-	return func(t *testing.T, built *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder) {
-		t.Helper()
-		if built.IDPaths == nil {
-			built.IDPaths = map[string]string{}
-		}
-		if built.TimestampPaths == nil {
-			built.TimestampPaths = map[string]identifierTimestampBinding{}
-		}
-		lSeeds := actRowReadSeeds(seq, leftStack)
-		rSeeds := actRowReadSeeds(seq, rightStack)
-		if len(lSeeds) == len(rSeeds) {
-			for i := range lSeeds {
-				if lSeeds[i].Source == rSeeds[i].Source && lSeeds[i].ID != "" && rSeeds[i].ID != "" {
-					_ = binder.BindPair(lSeeds[i].ID, rSeeds[i].ID, lSeeds[i].Source)
-				}
-			}
-		}
-		if len(leftAns.body) == 0 || len(rightAns.body) == 0 {
-			return
-		}
-		lVal, lErr := decodeStrictJSON(leftAns.body)
-		rVal, rErr := decodeStrictJSON(rightAns.body)
-		if lErr != nil || rErr != nil {
-			return
-		}
-		actRowBindWalk(t, "$", lVal, rVal, built, leftStack, rightStack, binder)
-	}
-}
-
-func actRowBindWalk(
-	t *testing.T, path string, left, right any,
-	built *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, binder *identifierIDBinder,
-) {
-	t.Helper()
-	switch lv := left.(type) {
-	case map[string]any:
-		rv, ok := right.(map[string]any)
-		if !ok {
-			return
-		}
-		for k, lChild := range lv {
-			if rChild, exists := rv[k]; exists {
-				actRowBindWalk(t, path+"."+k, lChild, rChild, built, leftStack, rightStack, binder)
-			}
-		}
-	case []any:
-		rv, ok := right.([]any)
-		if !ok || len(lv) != len(rv) {
-			return
-		}
-		for i := range lv {
-			actRowBindWalk(t, fmt.Sprintf("%s[%d]", path, i), lv[i], rv[i], built, leftStack, rightStack, binder)
-		}
-	default:
-		if jsonEqualExact(left, right) {
-			return
-		}
-		ls, lok := jsonScalarString(left)
-		rs, rok := jsonScalarString(right)
-		if !lok || !rok || ls == "" || rs == "" {
-			return
-		}
-		if src, ok := binder.match(ls, rs); ok {
-			built.IDPaths[path] = src
-			return
-		}
-		if lStr, ok1 := left.(string); ok1 {
-			if rStr, ok2 := right.(string); ok2 {
-				if lt, err1 := time.Parse(time.RFC3339Nano, lStr); err1 == nil {
-					if rt, err2 := time.Parse(time.RFC3339Nano, rStr); err2 == nil {
-						col, preexisting := actRowFindTimestampSource(leftStack, rightStack, lt, rt)
-						built.TimestampPaths[path] = identifierTimestampBinding{
-							SourceColumn:  col,
-							LeftExpected:  lt,
-							RightExpected: rt,
-							Preexisting:   preexisting,
-						}
-						return
-					}
-				}
-				// Minted personal agent tokens are cryptographically random secret strings (dsp_...)
-				// whose prefix is stored in agent_tokens.prefix; verify prefix in both DBs.
-				if strings.HasPrefix(lStr, "dsp_") && strings.HasPrefix(rStr, "dsp_") && len(lStr) >= 12 && len(rStr) >= 12 {
-					var lOK, rOK bool
-					_ = leftStack.Pool.QueryRow(context.Background(), `SELECT EXISTS (SELECT 1 FROM agent_tokens WHERE prefix = $1)`, lStr[:12]).Scan(&lOK)
-					_ = rightStack.Pool.QueryRow(context.Background(), `SELECT EXISTS (SELECT 1 FROM agent_tokens WHERE prefix = $1)`, rStr[:12]).Scan(&rOK)
-					if lOK && rOK {
-						if err := binder.BindPair(lStr, rStr, "agent_tokens.token"); err == nil {
-							built.IDPaths[path] = "agent_tokens.token"
-						}
-						return
-					}
-				}
-				if strings.HasSuffix(path, ".prefix") {
-					var lOK, rOK bool
-					_ = leftStack.Pool.QueryRow(context.Background(), `SELECT EXISTS (SELECT 1 FROM agent_tokens WHERE prefix = $1)`, lStr).Scan(&lOK)
-					_ = rightStack.Pool.QueryRow(context.Background(), `SELECT EXISTS (SELECT 1 FROM agent_tokens WHERE prefix = $1)`, rStr).Scan(&rOK)
-					if lOK && rOK {
-						if err := binder.BindPair(lStr, rStr, "agent_tokens.prefix"); err == nil {
-							built.IDPaths[path] = "agent_tokens.prefix"
-						}
-						return
-					}
-				}
-				if strings.HasPrefix(lStr, "dispatch://") && strings.HasPrefix(rStr, "dispatch://") {
-					li, ri := strings.LastIndexByte(lStr, '/'), strings.LastIndexByte(rStr, '/')
-					if li > 0 && li == ri && lStr[:li+1] == rStr[:ri+1] {
-						lTail, rTail := lStr[li+1:], rStr[ri+1:]
-						if src, ok := binder.match(lTail, rTail); ok {
-							if err := binder.BindPair(lStr, rStr, src+":ref"); err == nil {
-								built.IDPaths[path] = src + ":ref"
-							}
-							return
-						}
-					}
-				}
-			}
-		}
-		for _, tbl := range actRowBindableTables {
-			var lOK, rOK bool
-			if err := leftStack.Pool.QueryRow(context.Background(), tbl.query, ls).Scan(&lOK); err != nil || !lOK {
-				continue
-			}
-			if err := rightStack.Pool.QueryRow(context.Background(), tbl.query, rs).Scan(&rOK); err != nil || !rOK {
-				continue
-			}
-			if err := binder.BindPair(ls, rs, tbl.source); err == nil {
-				built.IDPaths[path] = tbl.source
-			}
-			return
-		}
-	}
 }
 
 type actRowEntryDef struct {
@@ -894,41 +709,6 @@ func actRowExpectWarning(entry identifierInventoryEntry, form string) (bool, str
 		return true, "session"
 	}
 	return true, "actor.id"
-}
-
-var actRowTimestampTables = []struct {
-	source string
-	query  string
-}{
-	{"issues.created_at", `SELECT EXISTS (SELECT 1 FROM issues WHERE created_at = $1 OR updated_at = $1)`},
-	{"artifacts.created_at", `SELECT EXISTS (SELECT 1 FROM artifacts WHERE created_at = $1 OR updated_at = $1)`},
-	{"asks.created_at", `SELECT EXISTS (SELECT 1 FROM asks WHERE created_at = $1 OR edited_at = $1 OR answered_at = $1 OR resolved_at = $1)`},
-	{"comments.created_at", `SELECT EXISTS (SELECT 1 FROM comments WHERE created_at = $1 OR edited_at = $1 OR resolved_at = $1)`},
-	{"messages.created_at", `SELECT EXISTS (SELECT 1 FROM messages WHERE created_at = $1 OR edited_at = $1)`},
-	{"agent_tokens.created_at", `SELECT EXISTS (SELECT 1 FROM agent_tokens WHERE created_at = $1 OR last_used_at = $1)`},
-	{"broadcasts.created_at", `SELECT EXISTS (SELECT 1 FROM broadcasts WHERE created_at = $1)`},
-	{"definitions.created_at", `SELECT EXISTS (SELECT 1 FROM definitions WHERE created_at = $1)`},
-	{"artifact_reviews.created_at", `SELECT EXISTS (SELECT 1 FROM artifact_reviews WHERE created_at = $1)`},
-	{"decision_keeps.kept_at", `SELECT EXISTS (SELECT 1 FROM decision_keeps WHERE kept_at = $1)`},
-	{"graph_nodes.made_at", `SELECT EXISTS (SELECT 1 FROM graph_nodes WHERE made_at = $1)`},
-	{"user_issue_state.updated_at", `SELECT EXISTS (SELECT 1 FROM user_issue_state WHERE updated_at = $1)`},
-	{"user_agent_state.updated_at", `SELECT EXISTS (SELECT 1 FROM user_agent_state WHERE updated_at = $1)`},
-	{"spec_sources.updated_at", `SELECT EXISTS (SELECT 1 FROM spec_sources WHERE updated_at = $1)`},
-}
-
-func actRowFindTimestampSource(leftStack, rightStack *identifierRoleStack, lt, rt time.Time) (string, bool) {
-	ctx := context.Background()
-	for _, tbl := range actRowTimestampTables {
-		var lOK, rOK bool
-		if err := leftStack.Pool.QueryRow(ctx, tbl.query, lt).Scan(&lOK); err != nil || !lOK {
-			continue
-		}
-		if err := rightStack.Pool.QueryRow(ctx, tbl.query, rt).Scan(&rOK); err != nil || !rOK {
-			continue
-		}
-		return tbl.source, true
-	}
-	return "response.timestamp", false
 }
 
 func actRowAssertAccessLogNote(t *testing.T, stack *identifierRoleStack, userAgent string, status int, credKind actRowCredKind, ownSess, sentSession string) {
@@ -1019,7 +799,7 @@ func actRowRegisterDefs(defs []actRowEntryDef, routeFn actRowRouteBuilder) {
 					}
 				}
 				if req.AfterComparison == nil {
-					bindFn := actRowBindComparison(env.Seq)
+					bindFn := actRowBindRouteComparison(entry, env.Seq)
 					req.AfterComparison = func(t *testing.T, built *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder) {
 						bindFn(t, built, leftStack, rightStack, leftAns, rightAns, binder)
 						if hasAccessLogNote {

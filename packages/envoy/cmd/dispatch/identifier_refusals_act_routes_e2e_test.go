@@ -203,7 +203,9 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 			path = strings.ReplaceAll(path, "{id}", actRowSeedAgentToken(t, env, form))
 		}
 		if entry.Method == http.MethodPost {
-			body["name"] = fmt.Sprintf("actrow-created-%d", env.Seq)
+			tokName := fmt.Sprintf("actrow-created-%d", env.Seq)
+			body["name"] = tokName
+			actRowUpdateCase(env.Seq, env.Stack, func(r *actRowCaseRecord) { r.CreatedTokenName = tokName })
 		}
 		if entry.Method != http.MethodDelete {
 			body["scopes"] = []string{"person"}
@@ -216,10 +218,14 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 		body["turn_id"] = "actrow-turn"
 	case strings.HasSuffix(pattern, "/agents/{session_id}/messages"):
 		path = strings.ReplaceAll(path, "{session_id}", actRowMessageTarget)
-		body["body"], body["delivery"] = fmt.Sprintf("Act row message %d", env.Seq), "steer"
+		msgBody := fmt.Sprintf("Act row message %d", env.Seq)
+		body["body"], body["delivery"] = msgBody, "steer"
+		actRowUpdateCase(env.Seq, env.Stack, func(r *actRowCaseRecord) { r.MessageBody = msgBody })
 	case strings.HasSuffix(pattern, "/broadcasts"):
-		body["body"], body["delivery"] = fmt.Sprintf("Act row broadcast %d", env.Seq), "steer"
+		bcBody := fmt.Sprintf("Act row broadcast %d", env.Seq)
+		body["body"], body["delivery"] = bcBody, "steer"
 		body["session_ids"] = []string{actRowEnsureBroadcastSession(t, env.Stack)}
+		actRowUpdateCase(env.Seq, env.Stack, func(r *actRowCaseRecord) { r.BroadcastBody = bcBody })
 	case strings.Contains(pattern, "/subscribers/"):
 		var topic string
 		if strings.Contains(pattern, "/issues/") {
@@ -326,6 +332,7 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 			block := "actrow-decision"
 			var sum string
 			id, sum = actRowSeedDecision(t, env, issue.Key, block)
+			actRowUpdateCase(env.Seq, env.Stack, func(r *actRowCaseRecord) { r.ArtifactID = id; r.DecisionBlockID = block })
 			path = strings.ReplaceAll(path, "{block_id}", block)
 			body["text_sha256"] = sum
 			if entry.Version == 2 {
@@ -358,7 +365,7 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 				VALUES ($1, 1, '\xff'::bytea, true)`, id); err != nil {
 				t.Fatalf("seed corrupt non-live doc_updates for %s: %v", id, err)
 			}
-			actRowRecordSeed(env.Seq, env.Stack, "artifacts.id", id)
+			actRowUpdateCase(env.Seq, env.Stack, func(r *actRowCaseRecord) { r.ArtifactID = id })
 			body["markdown"] = "Rebuilt document.\n"
 		case strings.HasSuffix(pattern, "/restores"):
 			if env.Stack.Role != "W" {
@@ -374,6 +381,7 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 	case strings.Contains(pattern, "/projects/{key}"):
 		project := fmt.Sprintf("AR%d", env.Seq)
 		env.Stack.ensureSeedProject(t, project)
+		actRowUpdateCase(env.Seq, env.Stack, func(r *actRowCaseRecord) { r.ProjectKey = project })
 		path = strings.ReplaceAll(path, "{key}", project)
 		switch {
 		case strings.Contains(pattern, "/spec-sources/"):
@@ -400,6 +408,7 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 		path = strings.ReplaceAll(strings.ReplaceAll(path, "{key}", issue.Key), "{id}", id)
 	case strings.HasSuffix(pattern, "/definitions"):
 		id, _ := actRowSeedProjectDoc(t, env, fmt.Sprintf("definition-%d.md", env.Seq), "A transaction commits all writes together.\n")
+		actRowUpdateCase(env.Seq, env.Stack, func(r *actRowCaseRecord) { r.DefinitionDocID = id })
 		body["document"], body["words"] = id, []string{"transaction"}
 	case strings.HasPrefix(pattern, "/api/v1/me/inbox/"):
 		if strings.Contains(pattern, "dismiss") {
@@ -423,6 +432,7 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 			body["pinned"] = true
 		case strings.Contains(pattern, "/me/documents/"):
 			path = strings.ReplaceAll(path, "{id}", issue.PrimaryDocID)
+			actRowUpdateCase(env.Seq, env.Stack, func(r *actRowCaseRecord) { r.ArtifactID = issue.PrimaryDocID })
 			body["version"] = 1
 		case strings.Contains(pattern, "/me/asks/"):
 			id := actRowSeedAsk(t, env, issue.Key, "Which state should be snoozed?")
@@ -467,6 +477,7 @@ func actRowBuildMark(t *testing.T, env *identifierCaseEnv, entry identifierInven
 		id = actRowSeedAsk(t, env, issue.Key, "Which mark should be snoozed?")
 		body["snoozed_until"] = "2090-01-01T00:00:00Z"
 	}
+	actRowUpdateCase(env.Seq, env.Stack, func(r *actRowCaseRecord) { r.MarkKind = kind; r.MarkTargetID = id })
 	if entry.Field != "?session" {
 		body["actor"] = map[string]string{"kind": "session", "id": session}
 	}

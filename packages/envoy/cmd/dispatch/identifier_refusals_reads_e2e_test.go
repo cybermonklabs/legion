@@ -178,14 +178,13 @@ func actRowBuildRead(t *testing.T, env *identifierCaseEnv, entry identifierInven
 		default:
 			path = strings.ReplaceAll(path, "{id}", f.ProjectDocID)
 		}
-		for _, seed := range []actRowSeedPair{
-			{"issues.key", f.IssueKey}, {"artifacts.id", f.PrimaryDocID},
-			{"artifacts.id", f.ProjectDocID}, {"asks.id", f.AskID},
-			{"comments.id", f.CommentID}, {"broadcasts.id", f.BroadcastID},
-			{"definitions.id", f.DefinitionID},
-		} {
-			actRowRecordSeed(env.Seq, env.Stack, seed.Source, seed.ID)
-		}
+		actRowUpdateCase(env.Seq, env.Stack, func(r *actRowCaseRecord) {
+			r.IssueKey = f.IssueKey
+			r.PrimaryDocID = f.PrimaryDocID
+			r.ArtifactID = f.ProjectDocID
+			r.AskID = f.AskID
+			r.CommentID = f.CommentID
+		})
 	}
 	if strings.HasPrefix(entry.Branch, "pinned=true/") {
 		path = actRowAppendQueryParam(path, "pinned", "true")
@@ -203,7 +202,11 @@ func actRowBuildRead(t *testing.T, env *identifierCaseEnv, entry identifierInven
 		path = actRowAppendQueryParam(path, "approver", "me")
 	}
 	path = actRowAppendQueryParam(path, "session", session)
-	return identifierBuiltRequest{Method: entry.Method, Path: path, SideTokens: tokens}
+	req := identifierBuiltRequest{Method: entry.Method, Path: path, SideTokens: tokens}
+	if entry.Method == http.MethodHead && (entry.Pattern == "/api/v1/me/replies" || entry.Pattern == "/api/v2/me/threads" || entry.Pattern == "/api/v2/asks") {
+		req.HeadVolatileTimestamps = []string{"$.as_of"}
+	}
+	return req
 }
 
 type actRowReadCapture struct {
@@ -291,14 +294,16 @@ func actRowObserveRead(t *testing.T, stack *identifierRoleStack, entry identifie
 	cleanObs := identifierObservedAnswer{
 		Method: entry.Method, Status: cleanAnswer.status, Header: cleanAnswer.header,
 		Body: cleanAnswer.body, Window: cleanWindow, BuildCommit: stack.Health.Commit,
+		HeadVolatileTimestamps: clean.HeadVolatileTimestamps,
 	}
 	dirtyObs := identifierObservedAnswer{
 		Method: entry.Method, Status: dirtyAnswer.status, Header: dirtyAnswer.header,
 		Body: dirtyAnswer.body, Window: dirtyWindow, BuildCommit: stack.Health.Commit,
+		HeadVolatileTimestamps: dirty.HeadVolatileTimestamps,
 	}
 	if entry.Method == http.MethodHead {
-		cleanObs.PairedGET = stack.sendPairedGET(t, stack.Role+" "+entry.ID+" ("+form+" clean)", clean, cleanAnswer)
-		dirtyObs.PairedGET = stack.sendPairedGET(t, stack.Role+" "+entry.ID+" ("+form+" cr)", dirty, dirtyAnswer)
+		cleanObs.PairedGET = stack.sendPairedGET(t, stack.Role+" "+entry.ID+" ("+form+" clean)", clean, cleanAnswer, cleanWindow)
+		dirtyObs.PairedGET = stack.sendPairedGET(t, stack.Role+" "+entry.ID+" ("+form+" cr)", dirty, dirtyAnswer, dirtyWindow)
 	}
 	capture := actRowReadCapture{
 		entry:    entry,
