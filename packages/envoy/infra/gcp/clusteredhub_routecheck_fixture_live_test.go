@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -494,6 +495,53 @@ func startRoutePeer(t *testing.T, name, routeHost string, command func(route int
 	return p
 }
 
+type poolPeer struct {
+	proc    *cmdtest.Process
+	monitor string
+	route   int
+	reload  func(t *testing.T, poolSize int)
+}
+
+// A pool-size reload closes the peer's pooled routes, so the hub must dial it again after the
+// authorization window opened (nats-server server/reload.go:2711-2715, client.go:6529).
+func startPoolPeer(t *testing.T, natsServer, name, routeHost string, routeTo []int) poolPeer {
+	t.Helper()
+	host := testport.LoopbackIP().String()
+	drawn := reservePortsOn(t, host, 2)
+	route := reservePorts(t, 1)[0]
+	var urls []string
+	for _, port := range routeTo {
+		urls = append(urls, strconv.Quote(fmt.Sprintf("nats://127.0.0.1:%d", port)))
+	}
+	listen := net.JoinHostPort(routeHost, strconv.Itoa(route))
+	conf := filepath.Join(t.TempDir(), name+".conf")
+	// The file must include the name: a reload refuses a name set only by the first start's flag.
+	write := func(t *testing.T, poolSize int) {
+		t.Helper()
+		body := fmt.Sprintf("server_name: %q\nlisten: %q\nhttp: %q\ncluster {\n  name: envoy-nats\n  listen: %q\n  advertise: %q\n  routes: [%s]\n  pool_size: %d\n}\n",
+			name, net.JoinHostPort(host, strconv.Itoa(drawn[0])), net.JoinHostPort(host, strconv.Itoa(drawn[1])),
+			listen, listen, strings.Join(urls, ", "), poolSize)
+		require.NoError(t, os.WriteFile(conf, []byte(body), 0o600))
+	}
+	write(t, 3)
+	p, err := startReady(t, name, exec.Command(natsServer, "-c", conf), listeningForRoutesOn(routeHost, route))
+	require.NoError(t, err)
+	reload := func(t *testing.T, poolSize int) {
+		t.Helper()
+		seen := p.Output.Len()
+		write(t, poolSize)
+		require.NoError(t, p.Cmd.Process.Signal(syscall.SIGHUP))
+		testwait.Until(t, name+" applying the route pool size "+strconv.Itoa(poolSize), func() (string, bool) {
+			since := p.Output.String()[seen:]
+			if strings.Contains(since, "Failed to reload server configuration") {
+				t.Fatalf("%s refused its reload onto the route pool size %d:\n%s", name, poolSize, since)
+			}
+			return since, strings.Contains(since, "Reloaded: cluster") && strings.Contains(since, "Reloaded server configuration")
+		})
+	}
+	return poolPeer{proc: p, monitor: net.JoinHostPort(host, strconv.Itoa(drawn[1])), route: route, reload: reload}
+}
+
 // peerID is the server id of the peer whose monitoring endpoint is monitor, a host:port.
 func peerID(t *testing.T, monitor string) string {
 	t.Helper()
@@ -686,6 +734,12 @@ func refusedRouteLogin(t *testing.T, local string, port int) string {
 	return strings.TrimSpace(answer)
 }
 
+// A port free on 127.0.0.1 can be picked as both ends of a TCP dial to itself. A different
+// source address makes that self-connection impossible without retrying the probe.
+func strayAddressDialer() net.Dialer {
+	return net.Dialer{LocalAddr: &net.TCPAddr{IP: testport.LoopbackIP()}}
+}
+
 // requireNoStrayReaches fails t, naming the server, when a client dialing 127.0.0.1 at port
 // reaches the nats-server named name that listens at host:port: a client another test left
 // dialing 127.0.0.1, at a port the kernel has since given this server, must not reach it. A dial
@@ -705,7 +759,8 @@ func requireNoStrayReaches(t *testing.T, name, host string, port int) {
 	own := net.JoinHostPort(host, strconv.Itoa(port))
 	require.Contains(t, firstLine(t, own), named, "control: the INFO %s sends at %s names it", name, own)
 	stray := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
-	conn, err := (&net.Dialer{}).DialContext(testwait.Context(t), "tcp", stray)
+	dialer := strayAddressDialer()
+	conn, err := dialer.DialContext(testwait.Context(t), "tcp", stray)
 	if err != nil {
 		require.ErrorIs(t, err, syscall.ECONNREFUSED, "a dial of %s was neither taken nor refused, so whether it reaches %s is unknown", stray, name)
 		t.Logf("a client at %s reaches nothing (%v); %s listens at %s", stray, err, name, own)

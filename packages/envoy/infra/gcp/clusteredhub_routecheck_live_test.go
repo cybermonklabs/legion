@@ -207,8 +207,10 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		t.Parallel()
 		h := newStagedHub(t, renders, natsServer, password)
 		rec := record(t, h)
-		peer, monitor := startPeer(t, natsServer, h.release+"-2", "127.0.0.3", h.routePorts[:1])
-		id := peerID(t, monitor)
+		// A running server refuses its own duplicate name, causing incidental reconnects whose
+		// timing cannot establish the check's authorization window.
+		peer := startPoolPeer(t, natsServer, h.release+"-3", "127.0.0.3", h.routePorts[:1])
+		id := peerID(t, peer.monitor)
 		within(t, "the peer in the hub's routes", func() error {
 			if ok, err := routedBy(h.servers[1], "127.0.0.3", ""); err != nil || !ok {
 				return fmt.Errorf("%s has not dialed the peer yet (%v)", h.servers[1].name, err)
@@ -220,8 +222,33 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		if ok, err := routedTo(h, "127.0.0.3", id); err != nil || !ok {
 			t.Fatalf("the peer left the hub's routes at authorization (%v), so it did not stay to read the password", err)
 		}
-		require.NoError(t, peer.Cmd.Process.Signal(syscall.SIGKILL))
-		peer.WaitExit(t, "SIGKILL")
+		// Reopen the hub's pooled routes after authorization, rather than relying on a
+		// duplicate-name reconnect to happen inside the check's window.
+		seen := make([]int, len(h.servers))
+		for i, s := range h.servers {
+			seen[i] = s.proc.Output.Len()
+		}
+		peer.reload(t, 4)
+		dialed := "] 127.0.0.3:" + strconv.Itoa(peer.route) + " - rid:"
+		within(t, "a hub server's route to the peer, dialed after the peer's reload", func() error {
+			for i, s := range h.servers {
+				if !slices.ContainsFunc(strings.Split(s.proc.Output.String()[seen[i]:], "\n"), func(line string) bool {
+					return strings.Contains(line, dialed) && strings.HasSuffix(line, " - Route connection created")
+				}) {
+					continue
+				}
+				routez, err := routezOf(s.host, s.monitor)
+				if err != nil {
+					return err
+				}
+				if slices.ContainsFunc(routez.Routes, func(r routes.Route) bool { return r.IP == "127.0.0.3" && r.Port == peer.route }) {
+					return nil
+				}
+			}
+			return fmt.Errorf("no hub server has a route it dialed to the peer since the peer's reload")
+		})
+		require.NoError(t, peer.proc.Cmd.Process.Signal(syscall.SIGKILL))
+		peer.proc.WaitExit(t, "SIGKILL")
 		within(t, "the peer gone from every /routez", func() error {
 			if ok, err := routedTo(h, "127.0.0.3", id); err != nil || ok {
 				return fmt.Errorf("a hub server still routes to the peer (%v)", err)
