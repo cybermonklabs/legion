@@ -144,6 +144,9 @@ An unresolvable ref or refused selected-tag fetch exits 2 with `FAIL server-ref`
 It fetches main's history, computes each build's release-order stamp with `scripts/daemon-contract-order.sh --stamp`, and only then archives that tree under `TMPDIR`.
 A missing history or failed stamp is a prerequisite failure, not permission to build with id-order numbering.
 The binary is explicitly a source rebuild, not the published release archive.
+The fixture seed also creates the initial project pause through the selected release's own `Store.Pause` and `pause.StopRow`.
+An OLD or R seed therefore pauses its native store without H's claim-row reader or H migrations; an H seed pauses an H-shaped store.
+The first selected daemon still loads that real pause before fresh launches, probes its own plugins, selects the declared launch plugins and ends the pause through its native operator HTTP resume route.
 
 Each daemon and helper build links its own stamp as `github.com/sjawhar/legion/daemon/internal/api.contractOrder`.
 The input manifest records the resolved commit, tree, stamp, source-derived `sourceContract`, observed binary `contract`, binary digest, `legion version` output and `legion version --contracts` entry map.
@@ -194,6 +197,71 @@ In `old-held-merger`, OLD takes the early retro's report first; the merger's mer
 Each run records the held pane's session id, pane/helper/host PIDs, host process start time, launch-selected plugin file digests, registered contract, requests, answers and state before and after the swap.
 Matching contracts require the observed no-relaunch path; mismatching contracts require the observed stale refusal and relaunch before the current plugin takes its next task.
 
+### Continuous OLD through canonical support
+
+`--via-support` requires both `--plugins-ref OLD` and `--server-ref legion-v27.6.0`.
+It uses the same three build slots: `Old` is the actual OLD release, `Server` is canonical support at `6cece6d2631cdcae657df24b08c873a9acc6e08d`, and `Client` is the pushed H checkout.
+The independent expected commit/tree declarations above still bind each slot.
+Without this flag, the existing two-boot and rollback routes keep their behavior.
+The seed input has no new field.
+Each selected release builds its native seed API adapter; its seed-source digest hashes the selected base and adapter, not a modern template substituted for OLD.
+
+On each of the two isolated stores, OLD starts the actual working turn.
+The driver retains that same OLD claim, generation, incarnation, session, pane, shim, host, process start, selected package paths/digests and pending delivery/run/entry through boot(R,R) and then boot(H,H).
+It keeps the original model call held until H serves it; neither a fresh stale registration nor a replacement counts as retention.
+At R and again at H, native supervision separately replaces the idle tester with that boot's own helpers and packages.
+Each replacement registers, completes its own real `read_build` call and becomes idle before the next swap.
+The final H boot also replaces the held OLD pane after its original turn ends.
+
+For OLD contracts below 312, the first subcase is `old-retro-before-merge`.
+OLD's own `sign_off` enters its native retro phase; its original implementer turn survives both swaps and its real H-served completion starts merging.
+No retro-beside-merge row is inserted.
+The R and H migrations must preserve the run's `retro_beside_merge=false` value.
+For releases without `run_retros`, the store evidence records that absence before the native migration creates and backfills the table.
+For newer OLD releases, `old-early-retro` remains the native retro-beside-merge case.
+In the separate `old-held-merger` subcase, OLD first takes the native retro report, then its actual merger turn survives both swaps.
+Both subcases record the actual merger run/entry/commit and H-served record, first owed completion, same-completion refusal and ended-step refusal.
+
+Each boot records its selected and running executable, health contract, native plugin manifests, and the isolated database's actual before/after migration set and run-retro rows.
+The continuous receipt records final `server=H`, retained `client=OLD`, `nextClient=H`, `intermediateSupport=R` and `viaSupport=true`.
+`expectedBuilds.server` still declares R, `expectedBuilds.client` still declares H and `expectedBuilds.old` still declares OLD.
+These names preserve the independent build-slot declarations rather than deriving expectations from the receipt's final serving build.
+Earlier two-boot receipts stay unchanged and supply no three-boot evidence.
+
+After integrating and pushing the source, run the following on the existing provisioned real-host runner, once on each host.
+Set the expected values from the retained OLD/R identities and the pushed H record before invoking it.
+Use the existing runner and its pinned provenance; these commands add no runner, Job or matrix stage.
+
+```sh
+export TWO_TREE_EXPECT_CLIENT_COMMIT="$H" TWO_TREE_EXPECT_CLIENT_TREE="$H_TREE"
+export TWO_TREE_EXPECT_SERVER_COMMIT=6cece6d2631cdcae657df24b08c873a9acc6e08d
+export TWO_TREE_EXPECT_SERVER_TREE=2b1f3a7cf01f1874b66ea4c2271ec0932853d3f3
+export TWO_TREE_EXPECT_OLD_COMMIT="$OLD_COMMIT" TWO_TREE_EXPECT_OLD_TREE="$OLD_TREE"
+LATE_COMPLETION_RECEIPTS="$RECEIPTS" bash scripts/e2e/late-completion.sh \
+  --server-ref legion-v27.6.0 --plugins-ref "$OLD" --via-support
+LATE_COMPLETION_RECEIPTS="$RECEIPTS" bash scripts/e2e/late-completion.sh \
+  --server-ref legion-v27.6.0 --plugins-ref "$OLD" --via-support --claude
+```
+
+Before that real-host run, the smallest compile/static preflight is the following, after all source writers stop.
+Run the Go compile on the existing off-pod runner, not in an issue pod; it compiles the one changed package and runs no tests.
+The Python parse emits no bytecode or synthetic receipt.
+The invalid CLI invocation must exit 2 before a host starts.
+
+```sh
+python3 -c 'import ast,pathlib; ast.parse(pathlib.Path("scripts/e2e/lib/two-tree-required-pairings.py").read_text())'
+preflight=$(mktemp -d "$TMPDIR/late-completion-preflight.XXXXXXXX")
+go -C packages/daemon test -c -tags=e2e -o "$preflight/daemon.test" ./internal/daemon
+bash scripts/e2e/late-completion.sh --via-support
+```
+
+After a new native three-boot receipt exists, run the [receipt predicate's derived negative controls](lib/two-tree-required-pairings.md#continuous-old-through-canonical-support).
+A fabricated positive is not a native receipt and cannot qualify those controls.
+These isolated tmux observations prove no production pod survived replacement.
+Each original project/source window still needs its own pod-maker annotation, floor/update/replacement behavior, restore or keep-store condition, paired pins, trigger and rollback-window qualification.
+At R and H the pod floor is 296 from the stamped contract-entry order, not the plugin's contract or the filename order.
+A completed replacement that ends the original process prevents retained-process credit for that window; it retires no promise and establishes no consumer defect.
+
 ## Receipts
 
 An explicit-tree run appends one receipt to `LATE_COMPLETION_RECEIPTS`, or to `receipts.jsonl` in the evidence directory, only after its behavior assertions pass.
@@ -201,6 +269,7 @@ An OLD row's receipt is written once both of its runs have passed; a rollback ro
 A row in which a required run skipped writes none.
 Its row is `server-ref:<ref>:omp|claude` or `plugins-ref:<ref>:omp|claude`; the rollback driver writes `rollback:<ref>:omp|claude`.
 The receipt holds the row's server, client and next-client builds, independent `expectedBuilds`, each run's daemon log and package records under `runs`, and `observations` with schema version `1`.
+An explicit continuous OLD receipt also holds `viaSupport=true`, `intermediateSupport=R` and the native ordered OLD/R/H boot, store-transition, retained-turn, replacement and completion events described above.
 Every event of a multi-run row names its actual `subcase`.
 For rollback, `client` is retained H and top-level `nextClient` is R.
 Each run's own `nextClient` and `nextClientPackages` name the actual helpers at its final boot: H for the reapplication trace, R for the reviewer, merger and R-continuation traces.

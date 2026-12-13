@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -36,19 +37,32 @@ func (r *lateCompletionLive) mergerCompletesLate() {
 	if result.isError {
 		t.Fatalf("ordinary-merge-transition: architect sign_off: %s", result.text)
 	}
-	merging := r.waitPhase(phase.Merging)
 	var oldPanes *twoTreeOldTurn
+	legacyRetro := r.twoTreeInputs != nil && r.twoTreeInputs.ViaSupport && r.twoTreeInputs.Old.Contract < 312
+	if legacyRetro {
+		r.waitPhase(phase.Retro)
+		if r.oldSubcase == oldRetroBeforeMerge {
+			r.heldTurn(claim.RoleImplementer, phase.Retro, earlyRetro)
+			oldPanes = r.upgradeOldPanes(claim.RoleImplementer, earlyRetro)
+			r.completeRetainedOldRetro(earlyRetro, oldPanes)
+		} else {
+			r.oldRetroReported(earlyRetro, retroMark)
+		}
+	}
+	merging := r.waitPhase(phase.Merging)
 	switch r.oldSubcase {
 	case oldEarlyRetro:
 		oldPanes = r.swapOverOldRetro(earlyRetro)
 	case oldHeldMerger:
-		r.oldRetroReported(earlyRetro, retroMark)
+		if !legacyRetro {
+			r.oldRetroReported(earlyRetro, retroMark)
+		}
 	}
 	held := r.heldTurn(claim.RoleMerger, phase.Merging, r.mergerCall)
 	if held.Pending == nil || held.Pending.Phase != phase.Merging {
 		t.Fatalf("merger-run-entry: claim %+v holds no merging task", held)
 	}
-	if r.oldSubcase == oldEarlyRetro && held.PluginContract != r.twoTreeInputs.Client.Contract {
+	if (r.oldSubcase == oldEarlyRetro || r.oldSubcase == oldRetroBeforeMerge) && held.PluginContract != r.twoTreeInputs.Client.Contract {
 		t.Fatalf("old-plugins-next-task: the relaunched merger took its merging task on plugin contract %d, want the current %d", held.PluginContract, r.twoTreeInputs.Client.Contract)
 	}
 	var generation uint64
@@ -62,8 +76,27 @@ func (r *lateCompletionLive) mergerCompletesLate() {
 	}
 	r.rollbackLatePaneAtSupport(claim.RoleMerger)
 	if r.oldSubcase == oldHeldMerger {
-		oldPanes = r.upgradeOldPanes(claim.RoleMerger)
+		oldPanes = r.upgradeOldPanes(claim.RoleMerger, r.mergerCall)
 		r.note("the early retro's report OLD took, read in the new server's store: %+v", r.reportedRetro())
+	}
+	if r.twoTreeInputs != nil && r.twoTreeInputs.ViaSupport {
+		path := "/legion/v1/issues/" + r.key + "/record?claim=" + url.QueryEscape(string(held.Token))
+		status, body := r.d.request(http.MethodGet, path, nil, false)
+		var current api.Issue
+		if err := json.Unmarshal(body, &current); err != nil || status != http.StatusOK ||
+			current.Generation != generation || current.CompletionPhase != phase.Merging {
+			t.Fatalf("old-merger-run: GET %s = %d %s, decode %v", path, status, body, err)
+		}
+		var run json.RawMessage
+		if err := r.st.Pool().QueryRow(context.Background(), `select to_jsonb(s) from step_starts s
+			where issue = $1 and generation = $2 and entry = $3 and claim = $4 and kind = 'merge'`,
+			r.key, generation, entry, held.Token).Scan(&run); err != nil {
+			t.Fatal(err)
+		}
+		r.twoTree.observe("old-merger-run", map[string]any{
+			"pane": twoTreePaneEvidence(r.twoTree.pane(held.Token)), "status": status, "record": json.RawMessage(body),
+			"generation": generation, "entry": entry, "commit": r.head, "run": run,
+		})
 	}
 	var child struct {
 		Key string `json:"key"`
@@ -99,9 +132,19 @@ func (r *lateCompletionLive) mergerCompletesLate() {
 			"receiptGeneration": beforeGeneration, "receiptEntry": beforeEntry,
 		})
 	}
+	if r.twoTreeInputs != nil && r.twoTreeInputs.ViaSupport {
+		r.twoTree.observe("old-merger-owed", map[string]any{
+			"claim": twoTreeClaimEvidence(held), "generation": generation, "entry": entry, "commit": r.head,
+			"phase": phase.Verifying, "owed": true, "receiptGeneration": beforeGeneration, "receiptEntry": beforeEntry,
+		})
+	}
 	before := r.unrelatedTasks()
 	mark := time.Now()
-	r.mergerCall.release()
+	if r.twoTreeInputs != nil && r.twoTreeInputs.ViaSupport && r.oldSubcase == oldHeldMerger {
+		r.releaseOldTurn(oldPanes)
+	} else {
+		r.mergerCall.release()
+	}
 	answer := r.mergerCall.awaitResult(t, 2*time.Minute)
 	line := r.settledAnswer("the merger's first owed completion", mark, r.token(claim.RoleMerger))
 	r.note("merger tool answered (error %t): %s; daemon: %s", answer.isError, answer.text, answeredLine(line))
@@ -145,6 +188,15 @@ func (r *lateCompletionLive) mergerCompletesLate() {
 			"first": line.Attrs, "repeat": repeated.Attrs, "ended": refused.Attrs, "toolError": answer.isError,
 			"toolResult": answer.text, "owed": r.mergerCompletionOwed(), "unrelatedUnchanged": true,
 			"repeatToolError": repeat.isError, "endedToolError": other.isError,
+		})
+	}
+	if r.twoTreeInputs != nil && r.twoTreeInputs.ViaSupport {
+		r.twoTree.captureServerObservations()
+		r.twoTree.observe("old-merger-completion", map[string]any{
+			"claim": twoTreeClaimEvidence(held), "generation": gotGeneration, "entry": gotEntry, "commit": r.head,
+			"input": r.mergerCall.input, "callID": r.mergerCall.id, "first": line.Attrs, "repeat": repeated.Attrs, "ended": refused.Attrs,
+			"toolError": answer.isError, "toolResult": answer.text, "owed": false, "unrelatedUnchanged": true,
+			"repeatToolError": repeat.isError, "repeatToolResult": repeat.text, "endedToolError": other.isError, "endedToolResult": other.text,
 		})
 	}
 }

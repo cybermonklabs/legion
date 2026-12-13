@@ -64,6 +64,94 @@ The additive event fields retain observation schema version 1.
 Plugin identity remains immutable launch-selected package/path/digest evidence plus the retained processes and registered contract.
 `loadedBundleSha256` remains `null`; there is no loaded-JavaScript attestation.
 
+## Continuous OLD through canonical support
+
+`retained-old-via-support` reads only the explicit `viaSupport=true` receipt from [late-completion.sh](../late-completion.md#continuous-old-through-canonical-support).
+It keeps the original row, id, source text, host, OLD build and per-project window.
+Its final server is H, retained client is OLD, and `intermediateSupport` is canonical `legion-v27.6.0` at `6cece6d2631cdcae657df24b08c873a9acc6e08d`.
+The independent `expectedBuilds` still binds the input slots: `server` is R, `client` is H and `old` is OLD.
+Each build must also have matching actual executable/source-tree observations.
+This policy does not alias any row or turn an ordinary two-boot receipt into three-boot evidence.
+The existing two-boot and canonical rollback policies retain their predicates.
+
+The reader requires exactly two isolated runs.
+For OLD below contract 312 these are `old-retro-before-merge` and `old-held-merger`; for newer OLD builds they are `old-early-retro` and `old-held-merger`.
+Each run must contain exactly the ordered OLD/R/H boots numbered 1/2/3.
+Each boot must run its own executable and health contract and select its own native launch helpers and package manifests.
+The database identity and complete migration sets must show the actual forward transitions on the same isolated store.
+After R and H, the run-retro row must preserve the native ordering: false for pre-312 and true for the newer beside-merge cases.
+
+The original OLD working claim, session, generation, incarnation, pane/shim/bridge/host identities, process start, selected package paths/hashes, pending delivery, run/entry, turn timestamps and held call id must match at both transitions.
+Each held observation must still identify the native call as held.
+At R and H, a separate idle tester must undergo the native stale-relaunch path, register with that boot's own build, and return its real `read_build` result from those same replacement processes.
+The actual retro answer must be served by H in the retained-retro case and by OLD before the separate held-merger case starts.
+The H-served merger record and stored run must bind the actual claim, generation, entry and commit.
+The first owed completion must succeed, clear the owed mark and record that run/entry; the same completion must be refused `HANDOFF_ALREADY_RECORDED`, and the ended-step call at another commit must be refused `HANDOFF_NOT_CURRENT_PHASE`.
+All three answers must match the captured native daemon answers and leave unrelated state unchanged.
+The final release observation must still match the original OLD pane and running turn, and the ended OLD turn must then have its own native H replacement and real next-task `read_build`.
+
+An original `expected_registration: "unknown"` remains unknown.
+Neither a tag, contract number, resolution label nor `viaSupport` metadata qualifies it.
+A derived execution input may select this policy only after its exact source premise and actual native policy observation qualify that original promise.
+An OLD-served setup answer keeps that release's native log fields.
+For example, releases whose completion log predates `took` and `started` must match the recorded core answer fields without manufacturing either newer field.
+The final H-served completion and fence answers still require the existing complete native H log.
+The checker enforces the recorded native trace; the original project/window qualification must still establish pod-maker annotations, floor/update/replacement behavior, restore or keep-store alternatives, paired pins, triggers and rollback windows.
+An isolated tmux receipt is no proof of survival of a production pod replacement.
+The checker trusts the harness's native observations and independently declared source identities; `loadedBundleSha256` remains unavailable.
+
+### Derived negative controls
+
+Run these controls only after an actual new three-boot receipt exists.
+`PAIRINGS` names the source-qualified derived execution input, and `RECEIPTS` names the immutable native receipts.
+The command first requires a real covering baseline.
+It then copies that receipt in memory, removes R's actual boot separately from each subcase and changes the retained OLD session separately in each subcase.
+Every derivative must earn no three-boot credit.
+It writes no positive fixture, changes no original receipt and makes no matrix or production claim.
+
+```sh
+python3 - "$PAIRINGS" "$RECEIPTS" <<'PY'
+import copy
+import json
+import runpy
+import sys
+
+reader = runpy.run_path("scripts/e2e/lib/two-tree-required-pairings.py")
+with open(sys.argv[1], encoding="utf-8") as source:
+    inventory = json.load(source)
+with open(sys.argv[2], encoding="utf-8") as source:
+    receipts = [json.loads(line) for line in source if line.strip()]
+support = inventory.get("support") or {}
+baselines = [
+    (promise, receipt)
+    for promise in inventory["promises"]
+    if promise.get("expected_registration") == "retained-old-via-support"
+    for receipt in receipts
+    if reader["covers"](promise, receipt, support)
+]
+if not baselines:
+    raise SystemExit("FAIL controls: no actual covering native three-boot receipt")
+for promise, native in baselines:
+    for run in native["runs"]:
+        name = run["subcase"]
+        missing = copy.deepcopy(native)
+        events = missing["observations"]["events"]
+        removed = [event for event in events if event.get("subcase") == name
+                   and event.get("kind") == "daemon-boot"
+                   and event.get("serverCommit") == native["intermediateSupport"]["commit"]]
+        assert len(removed) == 1, "native baseline lacks its unique R boot"
+        events.remove(removed[0])
+        assert not reader["covers"](promise, missing, support), "missing R boot earned credit"
+        changed = copy.deepcopy(native)
+        retained = next(event for event in changed["observations"]["events"]
+                        if event.get("subcase") == name and event.get("kind") == "old-held-retained")
+        retained["data"]["after"]["claim"]["session"] += "-changed"
+        assert not reader["covers"](promise, changed, support), "changed held OLD session earned credit"
+        print(f"ok native-derived controls: {promise['id']} {name}: missing-R=not-covered changed-held=not-covered")
+print(f"ok native three-boot baselines: {len(baselines)}")
+PY
+```
+
 ## Exit status
 
 A receipt of the same row for another build or window covers nothing, and neither does a receipt whose builds are only declared.

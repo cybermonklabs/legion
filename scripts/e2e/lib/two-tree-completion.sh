@@ -40,8 +40,39 @@ two_tree_expect() {
   fi
 }
 
+two_tree_seed_prepare() {
+  local root=$1 commit=$2 source=$3 dest=$4 native=324 base adapter seed_dir digest base_digest adapter_digest
+  case $commit in
+    25d7dea2329b50ed76327e6f6cc55067480f025e) native=279 ;;
+    dc18a1fed31ce742f13c0a7c8ab02159dbe68ea2|1917c68c619e8ead89046ff83011df4e392d5810) native=287 ;;
+    0101acdfdd582af9e4ff787b145b7335effe893a) native=295 ;;
+    73ef500901ef80b19ee88ad03fed922b9a44f586|10b9e59372efb2f0f9a84ff3870aaa2b1c8aa346|\
+      60db419008bc0c1b48a32e94538e2b0062a7474c|9d1aabcf25c5a5a043e67941ccbccdbbfd6d53fb|\
+      4803fa099a4d9cf439f8814daa4d8f76bdf4ff65) native=308 ;;
+    5f38fc74b966fd82f7a4f125c4661574a24e112e) native=318 ;;
+    fca92741bccbcdcfc2028e90bc0b89a4b1fe72bf) native=322 ;;
+  esac
+  base=scripts/e2e/lib/two-tree-seed.go.txt
+  adapter=scripts/e2e/lib/two-tree-seed-native-$native.go.txt
+  seed_dir=$source/packages/daemon/cmd/two-tree-seed
+  mkdir -p "$seed_dir" "$dest" || return 1
+  cp "$root/$base" "$seed_dir/main.go" || return 1
+  cp "$root/$adapter" "$seed_dir/native.go" || return 1
+  base_digest=$(sha256sum "$seed_dir/main.go" | cut -d' ' -f1) || return 1
+  adapter_digest=$(sha256sum "$seed_dir/native.go" | cut -d' ' -f1) || return 1
+  digest=$(cat "$seed_dir/main.go" "$seed_dir/native.go" | sha256sum | cut -d' ' -f1) || return 1
+  jq -n --arg sourceSha256 "$digest" --arg base "$base" --arg baseDigest "$base_digest" \
+    --arg adapter "$adapter" --arg adapterDigest "$adapter_digest" \
+    --arg baseFile "$seed_dir/main.go" --arg adapterFile "$seed_dir/native.go" \
+    '{sourceSha256:$sourceSha256,templates:[{path:$base,file:$baseFile,sha256:$baseDigest},{path:$adapter,file:$adapterFile,sha256:$adapterDigest}]}' \
+    >"$dest/seed-sources.json" || return 1
+  printf 'Selected native seed commit=%s source-sha256=%s\n' "$commit" "$digest" >&2
+  cat "$dest/seed-sources.json" >&2
+  printf '%s\n' "$digest"
+}
+
 two_tree_build() {
-  local root=$1 ref=$2 commit=$3 dest=$4 source=$5 identity=$6 stamp tree contract source_contract revision seed='' main_basis
+  local root=$1 ref=$2 commit=$3 dest=$4 source=$5 identity=$6 stamp tree contract source_contract revision seed='' seed_source='' main_basis
   mkdir -p "$dest" "$identity"
   stamp=$(cd "$root" && bash scripts/daemon-contract-order.sh --stamp "$commit") || return 1
   tree=$(git -C "$root" rev-parse "$commit^{tree}") || return 1
@@ -92,33 +123,43 @@ two_tree_build() {
   fi
   cat "$dest/version.txt" "$dest/entries.txt" >&2
   sha256sum "$dest/legion" "$dest/source-contracts.json" >&2
+  printf 'null\n' >"$dest/seed-sources.json" || return 1
   if [ "$source" != "$root" ]; then
-    mkdir -p "$source/packages/daemon/cmd/two-tree-seed"
-    cp "$root/scripts/e2e/lib/two-tree-seed.go.txt" "$source/packages/daemon/cmd/two-tree-seed/main.go"
+    seed_source=$(two_tree_seed_prepare "$root" "$commit" "$source" "$dest") || return 1
     seed=$dest/seed
     go -C "$source/packages/daemon" build -buildvcs=false -o "$seed" ./cmd/two-tree-seed || {
       printf 'FAIL release-owned-seed-prerequisite: %s cannot build its native fixture (compiler output above)\n' "$ref" >&2
       return 1
     }
+    sha256sum "$seed" >&2
   fi
-  cp "$dest/version.txt" "$dest/entries.txt" "$dest/source-api-paths.txt" "$dest/source-contracts.json" "$identity/" || return 1
+  cp "$dest/version.txt" "$dest/entries.txt" "$dest/source-api-paths.txt" "$dest/source-contracts.json" "$dest/seed-sources.json" "$identity/" || return 1
   jq -n --arg ref "$ref" --arg commit "$commit" --arg tree "$tree" --arg stamp "$stamp" \
     --argjson contract "$contract" --argjson sourceContract "$source_contract" \
     --arg root "$source" --arg legion "$dest/legion" --arg seed "$seed" \
-    --arg seedSource "$(sha256sum "$root/scripts/e2e/lib/two-tree-seed.go.txt" | cut -d' ' -f1)" \
+    --arg seedSource "$seed_source" --slurpfile seedSources "$dest/seed-sources.json" \
     --arg seedDigest "$(if [ -n "$seed" ]; then sha256sum "$seed" | cut -d' ' -f1; fi)" \
     --arg digest "$(sha256sum "$dest/legion" | cut -d' ' -f1)" --rawfile version "$dest/version.txt" \
     --rawfile entries "$dest/entries.txt" --arg sourceEvidence "$identity/source-contracts.json" \
     --arg sourceDigest "$(sha256sum "$dest/source-contracts.json" | cut -d' ' -f1)" \
     '{ref:$ref,commit:$commit,tree:$tree,stamp:$stamp,contract:$contract,sourceContract:$sourceContract,
-      root:$root,legion:$legion,seed:$seed,version:$version,entries:$entries,sourceEvidence:$sourceEvidence,
+      root:$root,legion:$legion,seed:$seed,seedSources:$seedSources[0],version:$version,entries:$entries,sourceEvidence:$sourceEvidence,
       digests:{legion:$digest,"source-contracts":$sourceDigest,"seed-source":$seedSource,"seed-binary":$seedDigest}}' >"$dest/build.json"
   cp "$dest/build.json" "$identity/build.json" || return 1
 }
 
 two_tree_prepare() {
-  local root=$1 server_ref=$2 old_ref=$3 backend=$4 evidence=$5 run server_commit client_commit old_commit entry
+  local root=$1 server_ref=$2 old_ref=$3 backend=$4 evidence=$5 via_support=${6:-false} run server_commit client_commit old_commit entry
   local -a fetch
+  case $via_support in
+    false) ;;
+    true)
+      if [ -z "$old_ref" ] || [ "$server_ref" != legion-v27.6.0 ]; then
+        printf 'FAIL via-support: requires --plugins-ref OLD and --server-ref legion-v27.6.0\n' >&2
+        return 2
+      fi ;;
+    *) printf 'FAIL via-support: expected a boolean mode\n' >&2; return 2 ;;
+  esac
   two_tree_require_clean "$root" || return $?
   case ${TWO_TREE_CONTROL:-} in
     ''|server-is-client) ;;
@@ -132,6 +173,10 @@ two_tree_prepare() {
   server_ref=${server_ref:-$client_commit}
   server_commit=$(two_tree_resolve "$root" "$server_ref") || return $?
   two_tree_expect "$root" server "$server_commit" "${TWO_TREE_EXPECT_SERVER_COMMIT:-}" "${TWO_TREE_EXPECT_SERVER_TREE:-}" || return $?
+  if [ "$via_support" = true ] && [ "$server_commit" != 6cece6d2631cdcae657df24b08c873a9acc6e08d ]; then
+    printf 'FAIL via-support: legion-v27.6.0 must resolve to canonical support commit 6cece6d2631cdcae657df24b08c873a9acc6e08d\n' >&2
+    return 2
+  fi
   old_commit=''
   if [ -n "$old_ref" ]; then
     old_commit=$(two_tree_resolve "$root" "$old_ref") || return $?
@@ -169,7 +214,7 @@ two_tree_prepare() {
     old_json=$run/old/build.json
   fi
   jq -n --slurpfile server "$run/server/build.json" --slurpfile client "$run/client/build.json" \
-    --slurpfile old "$old_json" --arg row "$row" --arg backend "$backend" \
+    --slurpfile old "$old_json" --arg row "$row" --arg backend "$backend" --argjson viaSupport "$via_support" \
     --arg receipts "${LATE_COMPLETION_RECEIPTS:-$evidence/receipts.jsonl}" \
     --arg expectedServerCommit "$TWO_TREE_EXPECT_SERVER_COMMIT" --arg expectedServerTree "$TWO_TREE_EXPECT_SERVER_TREE" \
     --arg expectedClientCommit "$TWO_TREE_EXPECT_CLIENT_COMMIT" --arg expectedClientTree "$TWO_TREE_EXPECT_CLIENT_TREE" \
@@ -180,6 +225,7 @@ two_tree_prepare() {
       expectedClientCommit:$expectedClientCommit,expectedClientTree:$expectedClientTree,
       expectedOldCommit:$expectedOldCommit,expectedOldTree:$expectedOldTree,receipts:$receipts,
       controls:{twoTree:$treeControl,rollback:$rollbackControl}}
+      | if $viaSupport then .viaSupport = true else . end
       | if env.TWO_TREE_CONTROL == "server-is-client" then .server = .client else . end' \
     >"$evidence/two-tree-input.json" || return 1
   printf '%s\n' "$evidence/two-tree-input.json"

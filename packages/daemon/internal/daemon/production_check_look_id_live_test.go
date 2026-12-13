@@ -660,11 +660,8 @@ func (f *lookIDFixture) seedTwinChild(twin string) {
 	f.prompts(twin)
 }
 
-// runsImplementerThenTester gives the project the default steps `implementer tester`, which the
-// first step of a run with no plan of its own takes (workflow's planFirstStep): a child that
-// re-enters runs them, so its new run reaches testing at its implementer's completion. A run
-// seeded before the boot holds no plan rows and walks today's line, which these steps do not
-// change.
+// Keyless steps identify their agents by place, so both runs need the same initial plan
+// to exercise the resumption of the implementer's session rather than a start of another agent.
 func (f *lookIDFixture) runsImplementerThenTester() {
 	f.t.Helper()
 	steps, err := planwords.ParseSteps("implementer tester")
@@ -674,6 +671,16 @@ func (f *lookIDFixture) runsImplementerThenTester() {
 	project := f.cfg.Projects[f.cfg.Project]
 	project.DefaultSteps = steps
 	f.cfg.Projects[f.cfg.Project] = project
+	f.write("the checked child's initial default plan", func(tx pgx.Tx) error {
+		version := record.PlanVersion{Issue: f.key, Generation: 1, Source: record.PlanSourceDefault, GivenAt: time.Now().UTC()}
+		task := record.PlanTask{Issue: f.key, Generation: 1, Task: planwords.DefaultTask,
+			BlockText: "The project's default steps.", StepsByDefault: true, State: record.TaskWaiting}
+		rows := []record.PlanStep{
+			{Issue: f.key, Generation: 1, Task: planwords.DefaultTask, Position: 1, Role: "implementer", Type: "implementation"},
+			{Issue: f.key, Generation: 1, Task: planwords.DefaultTask, Position: 2, Role: "tester", Type: "testing"},
+		}
+		return f.records.PutPlan(context.Background(), tx, version, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, rows))
+	})
 }
 
 // prompts writes the role prompt of every role of key, as the daemon's own launch writes it: a
@@ -1867,10 +1874,10 @@ func (r *lookIDLive) taskEndsWithItsLook() {
 // check.
 func (r *lookIDLive) firstLook(where string, prepare func(*lookIDFixture)) (*lookIDFixture, *lookIDAgent, record.ProductionCheck) {
 	f := r.fixture(where, nil)
-	f.seedImplementing()
 	if prepare != nil {
 		prepare(f)
 	}
+	f.seedImplementing()
 	f.boot()
 	tester := f.toTesting()
 	tester.finish()

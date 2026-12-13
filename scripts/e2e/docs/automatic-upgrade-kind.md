@@ -4,7 +4,7 @@
 
   on a throwaway kind cluster with Agent Sandbox v1.0.3 and gVisor, run as a GitHub-hosted proof at a branch's head alone, the whole daemon keeps and resumes a task through an ordinary upgrade of the daemon and its worker image and through two update rounds it opens itself, with no controller:
   the idle release refuses the pod while the implementer's work is not on origin and releases it after the role's push, and the implementer comes back in its session in a pod of the new image whose workspace holds the work;
-  a round over a slot the pod lacks keeps the pod while new work is not on origin and ends with no replacement, and after the push a second round replaces the pod and the implementer resumes in its session with both works;
+  a round over a slot the pod lacks keeps the pod while new work is not on origin and ends with no replacement, and after the push a second round replaces the pod in the middle of the push's turn and the implementer resumes that turn's task in its session with both works;
   a person's open question on the task stays open throughout, and each of four negative controls fails at its own step
 
 ```sh
@@ -28,6 +28,7 @@ the Dispatch stand-in of the live proofs, with Dispatch's `ask.opened` of a pers
 and a model stand-in, which scripts the implementer's acts with its own `bash` tool: a `jj commit` it does not push, a `jj git push` of the issue's branch, and a read of which commits its workspace holds.
 The stand-in reads no word of a prompt or a daemon message: which act a turn takes is the driver's queue, and an act that waits for the daemon's refusal waits on the store's record of it (`idle_release_declines`).
 Where an act must follow the driver's read, the stand-in holds that answer open, writing a ping every fifteen seconds, until the driver lets it go.
+It holds the turn that pushes work 2 open after the push, so the second round's bound replaces the pod while that turn runs.
 
 The image the run starts from is the one `ghcr.io/cybermonklabs/legion-worker` publishes for the checkout's commit (`sha-<first 12 hex>`), or `LEGION_E2E_IMAGE`; it is published for a branch's head alone, so the hosted row is `dispatch_only`.
 The image the run upgrades to is built from it with one label more (`docker build`) and loaded into the kind node (`kind load docker-image`).
@@ -47,12 +48,13 @@ Each step prints `== <step>`, what it read, and `ok <step>` or `FAIL <step>: <wh
 |`part1-the-work-is-recovered-after-the-release`|the new pod's workspace holds work 1 and origin does; the task stands in implementing at its generation, its claim has not failed, and the question is open|
 |`part2-the-plan-names-a-slot-the-pod-was-built-without`|while the implementer's turn of work 2 runs, the driver writes the plan in force with a later step of `implementer-2`, a slot the pod was built without, and the daemon opens an update round over the pod|
 |`part2-the-first-round-keeps-the-pod-with-unpushed-work`|the round's read finds work 2 and keeps the pod: the round ends with no replacement, the keep names the pod and the work, and origin does not hold work 2|
-|`part2-the-role-pushes-the-work-in-a-later-turn`|a turn that opened after the keep pushes work 2, and origin's issue branch holds it|
-|`part2-a-second-round-replaces-the-pod`|a second round opens over the pod and replaces it with a pod built with the slot `implementer-2`|
-|`part2-the-task-resumes-in-its-session-with-its-work`|the implementer's first turn in the replacement pod carries its session's turns, the daemon lists the same session, and the pod's workspace holds work 1 and work 2; the task and the question are kept|
+|`part2-the-role-pushes-the-work-in-a-later-turn`|a turn that opened after the keep pushes work 2, and origin's issue branch holds it; the stand-in keeps that turn open|
+|`part2-a-second-round-replaces-the-pod`|a second round opens over the pod and, at its bound, replaces it with a pod built with the slot `implementer-2` while the push's turn still runs|
+|`part2-the-task-resumes-in-its-session-with-its-work`|the implementer's first turn in the replacement pod, which the task the replacement cut off opens when the daemon sends it again, carries its session's turns, the daemon lists the same session, and the pod's workspace holds work 1 and work 2; the task and the question are kept|
 |`no-controller-took-a-turn`|the project's controller sent no model request and was never launched|
 
-No build of this head names a numbered agent in a plan (`record.NameAgents`, and `plan.Supported` refuses keyed steps and more than one task), so the driver writes the plan in force itself, as a later build's `register_plan` would store it; the drift, the rounds, their reads, the keep, the replacement and the resume are the daemon's own.
+The driver writes the plan in force itself (`nameSecondImplementer`): its next version keeps the task and adds, after its implementer step, a step of the implementer's role whose agent is `implementer-2` (`claim.NumberedAgentName`).
+`register_plan` refuses that plan, since `plan.Supported` refuses a role named at two steps of one task; the drift, the rounds, their reads, the keep, the replacement and the resume are the daemon's own.
 Where no turn of the implementer opens on its own where the driver waits for one (the refusal's message, or the resume after the second round), the driver delivers a task through the operator's API and `report.json` records it as a person's act.
 
 Each control runs the driver again on the same cluster with `LEGION_E2E_UPGRADE_CONTROL` set, and passes only where the driver fails at its step:
