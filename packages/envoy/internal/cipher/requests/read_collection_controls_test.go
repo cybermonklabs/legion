@@ -87,6 +87,12 @@ func readHasFailure(failures []readFailure, reason string, pid, relid uint32) bo
 	})
 }
 
+func readIndependentRetained(c *readCollection, verdict readWorkerOwnershipVerdict, reason string, pid uint32) bool {
+	return readHasFailure(c.failures, reason, pid, 0) &&
+		readHasFailure(verdict.Independent, reason, pid, 0) &&
+		!readHasFailure(verdict.Defeating, reason, pid, 0)
+}
+
 func readAwaitSample(t testing.TB, c *readCollection, what string, matches func(readObservation) bool) readObservation {
 	t.Helper()
 	return testwait.Until(t, what, func() (readObservation, bool) {
@@ -269,11 +275,12 @@ func TestReadCollectionDependencyGapPostgres18(t *testing.T) {
 }
 
 // readAuditTable is the fixture schema's audit table as a new read-only
-// observer's startup inventory discovers it with no declared relation, checked
-// against the heap and TOAST identities the caller read from the catalog.
+// observer's startup inventory discovers it with the declared
+// readFixtureRelations list, checked against the heap and TOAST identities the
+// caller read from the catalog.
 func readAuditTable(t testing.TB, config *pgx.ConnConfig, heap, toast uint32) readSchemaTable {
 	t.Helper()
-	c := readControlObserver(t, config, nil)
+	c := readControlObserver(t, config, readFixtureRelations)
 	failures := c.end()
 	i := slices.IndexFunc(c.inventory.Tables, func(r readSchemaTable) bool { return r.OID == heap })
 	if i < 0 {
@@ -288,15 +295,22 @@ func readAuditTable(t testing.TB, config *pgx.ConnConfig, heap, toast uint32) re
 		table.ToastName == nil || !strings.HasPrefix(*table.ToastName, "pg_toast.") {
 		t.Fatalf("discovered audit does not match heap=%d toast=%d: %s", heap, toast, raw)
 	}
-	if len(c.inventory.Relations) != 0 || c.dependencyGap(`select kind from audit`, map[string]bool{}) != "audit" {
-		t.Fatalf("discovered audit became a declared relation or a permitted dependency: %s", raw)
+	auditDeclared := slices.ContainsFunc(c.inventory.Relations, func(r readRelation) bool {
+		return r.Name == "audit" || r.OID == heap
+	})
+	auditGap := c.dependencyGap(`select kind from audit`, map[string]bool{})
+	declaredGap := c.dependencyGap(`select id from credential_requests`, map[string]bool{})
+	if len(c.inventory.Relations) != len(readFixtureRelations) || auditDeclared ||
+		auditGap != "audit" || declaredGap != "" {
+		t.Fatalf("discovered audit became a declared relation or dependency audit drifted: relations=%d audit_declared=%t audit_gap=%q declared_gap=%q table=%s",
+			len(c.inventory.Relations), auditDeclared, auditGap, declaredGap, raw)
 	}
 	t.Logf("discovered audit=%s observer_failures=%+v", raw, failures)
 	return table
 }
 
 // The audit target is this control's own catalog lookup of the table the
-// request writer appends to, never an entry of readFixtureRelations, so a
+// request writer appends to, never an entry of readPreventionRelations, so a
 // prevention list without audit fails here rather than leaving its check out.
 // Only options are checked. Nothing here claims that automatic maintenance did
 // not run: that would need a real positive witness on a separate unprotected
@@ -310,7 +324,8 @@ func TestReadCollectionAuditPreventionPostgres18(t *testing.T) {
 	if err := st.Pool.QueryRow(t.Context(), `select oid,reltoastrelid from pg_class where oid='audit'::regclass`).Scan(&heap, &toast); err != nil || toast == 0 {
 		t.Fatal("missing actual audit heap/TOAST identities")
 	}
-	if gap := readPreventionGap(readAuditTable(t, config, heap, toast).readRelation); gap != "" {
+	auditGap := func() string { return readPreventionGap(readAuditTable(t, config, heap, toast).readRelation) }
+	if gap := auditGap(); gap != "" {
 		t.Fatalf("audit %s lacks autovacuum_enabled=false before the first application write", gap)
 	}
 	m, holder, key, _ := newAppFixtureOn(t, st)
@@ -322,7 +337,7 @@ func TestReadCollectionAuditPreventionPostgres18(t *testing.T) {
 	if err := st.Pool.QueryRow(t.Context(), `select count(*) from audit where kind='request.created' and request_id=$1::uuid`, req.ID).Scan(&written); err != nil || written != 1 {
 		t.Fatalf("request.created audit rows=%d for request %s: %v", written, req.ID, err)
 	}
-	if gap := readPreventionGap(readAuditTable(t, config, heap, toast).readRelation); gap != "" {
+	if gap := auditGap(); gap != "" {
 		t.Fatalf("audit %s lacks autovacuum_enabled=false after the request write", gap)
 	}
 	for _, option := range []struct{ part, enable, restore string }{
@@ -332,7 +347,7 @@ func TestReadCollectionAuditPreventionPostgres18(t *testing.T) {
 		if _, err := st.Pool.Exec(t.Context(), "alter table audit set ("+option.enable+")"); err != nil {
 			t.Fatal(err)
 		}
-		if gap := readPreventionGap(readAuditTable(t, config, heap, toast).readRelation); gap != option.part {
+		if gap := auditGap(); gap != option.part {
 			t.Fatalf("re-enabled audit %s option was not refused: gap=%q", option.part, gap)
 		}
 		if _, err := st.Pool.Exec(t.Context(), "alter table audit set ("+option.restore+")"); err != nil {
@@ -689,9 +704,9 @@ func readIsIndependentCollectionReason(reason string) bool {
 }
 
 // readWorkerOwnershipVerdict separates measured-worker ownership from the full
-// collection's validity. Independent actor or vacuum failures stay recorded in
-// Independent and keep CollectionValid false; a passing ownership control never
-// publishes the collection as valid performance evidence.
+// collection's validity. Independent actor, vacuum or ANALYZE failures stay
+// recorded in Independent and keep CollectionValid false; a passing ownership
+// control never publishes the collection as valid performance evidence.
 type readWorkerOwnershipVerdict struct {
 	Witnessed       int
 	Problems        []string
@@ -1522,6 +1537,19 @@ func TestReadCollectionParallelWorkerMixedCausality(t *testing.T) {
 					readJudgeAnalyze(c, 6752, 1, 16400, true, false))
 			},
 		},
+		{
+			name:        "worker_owned_while_undeclared_fixture_maintenance_invalidates_collection",
+			wantOwned:   true,
+			independent: []readFailure{{Reason: "ambiguous_fixture_vacuum", PID: 6755}, {Reason: "ambiguous_fixture_analyze", PID: 6756}},
+			change: func(c *readCollection) {
+				c.inventory.Relations = []readRelation{{Name: "read_owned", OID: 16400, Toast: 16403}}
+				c.observations[1].Vacuums = append(slices.Clone(c.observations[1].Vacuums), readVacuum{
+					PID: 6755, Datid: 1, Relid: 16501, Phase: "scanning heap", Catalog: false,
+				})
+				c.observations[1].Analyzes = append(slices.Clone(c.observations[1].Analyzes),
+					readJudgeAnalyze(c, 6756, 1, 16501, true, false))
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := readWorkerJudgeControl()
@@ -1562,8 +1590,7 @@ func TestReadCollectionParallelWorkerMixedCausality(t *testing.T) {
 				t.Fatalf("missing problem %q in %v", tc.wantProblemSub, verdict.Problems)
 			}
 			for _, f := range tc.independent {
-				if !readHasFailure(c.failures, f.Reason, f.PID, 0) || !readHasFailure(verdict.Independent, f.Reason, f.PID, 0) ||
-					readHasFailure(verdict.Defeating, f.Reason, f.PID, 0) {
+				if !readIndependentRetained(c, verdict, f.Reason, f.PID) {
 					t.Fatalf("independent cause %s pid=%d was not retained apart from ownership: failures=%+v independent=%+v defeating=%+v",
 						f.Reason, f.PID, c.failures, verdict.Independent, verdict.Defeating)
 				}
@@ -1609,8 +1636,7 @@ func TestReadCollectionAnalyzeClassification(t *testing.T) {
 		}
 		verdict := readAssessMeasuredWorkerOwnership(c, c.lifetimes[0], c.failures)
 		for _, reason := range reasons {
-			if !readHasFailure(c.failures, reason, pid, 0) || !readHasFailure(verdict.Independent, reason, pid, 0) ||
-				readHasFailure(verdict.Defeating, reason, pid, 0) {
+			if !readIndependentRetained(c, verdict, reason, pid) {
 				t.Fatalf("missing independent %s for pid=%d: failures=%+v independent=%+v defeating=%+v",
 					reason, pid, c.failures, verdict.Independent, verdict.Defeating)
 			}

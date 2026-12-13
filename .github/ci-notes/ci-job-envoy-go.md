@@ -113,10 +113,11 @@ The flag is a matrix object rather than `matrix.leg == 2` because `.github/scrip
 
 `hotReadFixtureOn` sets disposable heap and TOAST `autovacuum_enabled=false` before calling `newAppFixtureOn`, before even its launcher-credential and enrollment writes.
 This also suppresses automatic ANALYZE; it does not suppress explicit ANALYZE or anti-wraparound maintenance.
-The prevention inventory is `pending_memberships`, `pending_membership_entries`, `pending_membership_generations`, `credential_requests`, `requests`, `request_secrets`, `enrollments`, `credential_request_events`, `credential_request_dismissals`, `grants`, `broker_schema_migrations`, `launcher_credentials`, `proof_jtis` and `audit`.
-The accounting evidence list remains separate and unchanged.
-The migration table belongs in prevention because the selected baseline's reuse statement reads its migration-13 compatibility timestamp.
-`audit` belongs in prevention because the fixture's own request writer appends to it: each request that `Create` makes writes its `request.created` row there before anything is measured.
+The prevention inventory (`readPreventionRelations`) is `readFixtureRelations` plus `audit`: `pending_memberships`, `pending_membership_entries`, `pending_membership_generations`, `credential_requests`, `requests`, `request_secrets`, `enrollments`, `credential_request_events`, `credential_request_dismissals`, `grants`, `broker_schema_migrations`, `launcher_credentials`, `proof_jtis` and `audit`.
+The 13 declared observer relations (`readFixtureRelations`) omit `audit`, keeping it outside permitted measured-read dependencies so `dependencyGap` still refuses any measured read of `audit`, while any maintenance on `audit` still invalidates the collection as an undeclared fixture relation.
+The accounting evidence list (`accountingRelations`) remains separate and unchanged.
+The migration table belongs in both lists because the selected baseline's reuse statement reads its migration-13 compatibility timestamp.
+`audit` belongs in `readPreventionRelations` alone because the fixture's own request writer appends to it: each request that `Create` makes writes its `request.created` row there before anything is measured.
 Its `jsonb` detail gives it a TOAST table, so prevention sets both the heap and the TOAST option, as it does for every other table that has TOAST.
 The comparison still obtains its actual baseline SQL from `BASELINE_SHA` through `baselineReadQueries` and records each executed statement's SQL, bindings and fingerprint.
 A conservative catalog-name audit includes referenced user SQL function and view definitions; an undeclared relation or unsupported function language is a prerequisite failure, not permission to omit a dependency.
@@ -135,8 +136,9 @@ The small logical-envelope control uses the same early-prevention recipe.
 No production or shared-template setting changes.
 
 `TestReadCollectionAuditPreventionPostgres18` checks the `audit` part on a disposable store with the same prevention call.
-It names its target by its own catalog lookup of `audit`, not by the prevention list, so a list without `audit` fails the control rather than dropping its check.
-Before `newAppFixtureOn` writes anything, the read-only observer's startup inventory must show `autovacuum_enabled=false` on the `audit` heap and on its actual TOAST table.
+It names its target by its own catalog lookup of `audit`, not by `readPreventionRelations`, so a prevention list without `audit` fails the control rather than dropping its check.
+It opens the read-only observer with `readFixtureRelations` and checks that `audit` stays absent from the declared relations and rejected by `dependencyGap`, while a declared relation such as `credential_requests` is accepted.
+Before `newAppFixtureOn` writes anything, the observer's startup inventory must show `autovacuum_enabled=false` on the `audit` heap and on its actual TOAST table.
 The control then makes a real request, finds its `request.created` row and checks both options again.
 Re-enabling the heap option, or the TOAST option, makes the same check refuse.
 The control checks options only and claims no absence of automatic maintenance: such a claim would need a real positive witness on a separate unprotected control, and missing activity earns no pass.
@@ -259,8 +261,8 @@ The real measured-leader control assesses worker ownership separately from whole
 It verifies every witnessed measured worker's exact worker and leader incarnations, ordered observation bounds, active witness bound and observed server disappearance, and fails on any worker-specific, leader-lifetime or observer-premise failure.
 It logs any unrelated foreign-actor or vacuum failure with its original PID, relation and reason while keeping the collection invalid, and it never publishes a passing ownership control as valid performance data.
 The unmeasured-leader control requires rejection for each active worker's own PID.
-Deterministic sample controls cover startup NULL-to-active and never-active-NULL exits, shutdown missing-link continuity, other-leader NULL-state workers, gone leaders, PID reuse, startup link inconsistencies, invalid identities, database mismatch, changed leaders, lifecycle gates, ambiguous state, unresolved worker exits and mixed-observation regressions that fail if independent foreign-actor, catalog-vacuum or ANALYZE guards are suppressed, or if an ANALYZE on the measured leader or a measured worker stops defeating ownership.
-Deterministic ANALYZE controls cover owned, catalog, unresolved, unattributed, zero-database, NULL-database and other-database rows, and a NULL-state autovacuum worker decoded from the sample's JSON shape with both progress views empty.
+Deterministic sample controls cover startup NULL-to-active and never-active-NULL exits, shutdown missing-link continuity, other-leader NULL-state workers, gone leaders, PID reuse, startup link inconsistencies, invalid identities, database mismatch, changed leaders, lifecycle gates, ambiguous state, unresolved worker exits and mixed-observation regressions that fail if independent foreign-actor, catalog-vacuum, undeclared-relation vacuum or ANALYZE guards are suppressed, or if an ANALYZE on the measured leader or a measured worker stops defeating ownership.
+Deterministic ANALYZE controls cover owned, catalog, unresolved, unattributed, zero-database, NULL-database and other-database rows, and three NULL-state autovacuum worker variants decoded from the sample's JSON shape: both progress views empty, another database's ANALYZE row only, and the worker's own owned-relation ANALYZE row beside `ambiguous_backend_activity`.
 These controls grant no full-corpus or performance result.
 No lower-selection or physical-preservation credit, whether attributed to SQL, the fixture or both, is available before a paired full-corpus physical-state/backend-history report and parent review.
 

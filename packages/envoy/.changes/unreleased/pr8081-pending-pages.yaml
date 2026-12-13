@@ -35,12 +35,14 @@ body: |-
   controls still runs the full declared inventory.
 
   The pending-page accounting fixture sets autovacuum_enabled=false on the audit
-  table's heap and TOAST before its first write. Its read observer lists, once at
-  start, every table of the fixture schema with its heap and TOAST options, apart
-  from the relations it protects. The observer records ANALYZE progress beside
-  VACUUM progress as refusal evidence only: an ANALYZE in the fixture database, or
-  in an unknown one, invalidates the collection with a reason for a protected
-  relation, a system catalog, an unresolved relation or any other relation, and no
-  progress row or empty progress view accepts a backend. The full one-times and
-  tenfold accounting matrix runs before the package's parallel tests, within the
-  package's unchanged deadline.
+  table's heap and TOAST before its first write without making audit a declared
+  measured-read dependency. Its read observer lists, once at start, every table of
+  the fixture schema with its heap and TOAST options, apart from the relations it
+  protects. The observer records ANALYZE progress beside VACUUM progress as
+  refusal evidence only: an ANALYZE in an unknown database invalidates the
+  collection with an ambiguous-database reason, while an ANALYZE in the fixture
+  database invalidates it with a reason for a protected relation, a system
+  catalog, an unresolved relation, or any other relation, and no progress row or
+  empty progress view accepts a backend. The full one-times and tenfold accounting
+  matrix runs before the package's parallel tests; the package's deadline is
+  unchanged.

@@ -135,7 +135,8 @@ type readVacuum struct {
 // The sample classifies an ANALYZE row's relation against this database's
 // catalogs only for a row of this database. Another database's row, whose
 // relation OID can equal a fixture relation's, keeps Resolved and Catalog nil.
-// A NULL database stays nil, apart from a zero one.
+// A SQL NULL database stays nil in the logged observation; both nil and 0 are
+// refused as ambiguous_analyze_database.
 type readAnalyze struct {
 	PID      uint32
 	Datid    *uint32
@@ -210,14 +211,18 @@ type readCollection struct {
 // readPreventionGap names the parts of r that lack autovacuum_enabled=false:
 // "heap", "toast" (only where r has TOAST), "heap,toast", or "" for none.
 func readPreventionGap(r readRelation) string {
-	var gaps []string
-	if !slices.Contains(r.Options, "autovacuum_enabled=false") {
-		gaps = append(gaps, "heap")
+	heapGap := !slices.Contains(r.Options, "autovacuum_enabled=false")
+	toastGap := r.Toast != 0 && !slices.Contains(r.ToastOptions, "autovacuum_enabled=false")
+	switch {
+	case heapGap && toastGap:
+		return "heap,toast"
+	case heapGap:
+		return "heap"
+	case toastGap:
+		return "toast"
+	default:
+		return ""
 	}
-	if r.Toast != 0 && !slices.Contains(r.ToastOptions, "autovacuum_enabled=false") {
-		gaps = append(gaps, "toast")
-	}
-	return strings.Join(gaps, ",")
 }
 
 func startReadCollection(t testing.TB, config *pgx.ConnConfig, relations []string) *readCollection {
