@@ -20,6 +20,7 @@
 package testnats
 
 import (
+	"context"
 	"slices"
 	"sync"
 	"testing"
@@ -195,8 +196,11 @@ func leftByTheLastTest(s *server, found []Connection) (string, bool) {
 // wait with no cap: a test that truly leaves a connection open holds its test binary until 30 s
 // before the deadline and then fails at its leak check, a failure that names the connection, and
 // every later wait in that binary begins with that moment passed.
+// Scratch-only deadline seam for the repair's intentional-leak controls.
+var leakGiveUp func(testing.TB) context.Context = testwait.Context
+
 func settled(t testing.TB, read func() ([]Connection, error), armed map[uint64]bool) ([]Connection, error) {
-	end := testwait.Context(t)
+	end := leakGiveUp(t)
 	for {
 		left, err := opened(read, armed)
 		if (err == nil && len(left) == 0) || end.Err() != nil {

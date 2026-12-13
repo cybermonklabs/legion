@@ -1,5 +1,8 @@
-load("@rules_itest//:itest.bzl", "itest_service")
+load("@rules_itest//:itest.bzl", "itest_service", "service_test")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
+load("//bazel/go:services.bzl", "service_env")
 
 # The PostgreSQL 18 servers a Go test target's services start (rules_itest), each one its own
 # cluster on a port svcinit assigns, from the tree extensions.bzl merges for the host's CPU type;
@@ -153,4 +156,86 @@ filegroup(
     name = "all_files",
     srcs = glob(["**"]),
     visibility = ["//visibility:public"],
+)
+
+# Proof-only declarations of the control commit; the support above is unchanged. server_test and
+# part_test are the repair's (e0dbae73's) targets as they were.
+go_test(
+    name = "server_test",
+    size = "small",
+    srcs = ["//tools/testservices:server_test.go"],
+    importpath = "github.com/sjawhar/legion/tools/testservices",
+    services = [
+        "postgres",
+        "postgres_pg_stat",
+    ],
+    deps = [
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+go_test_part(
+    name = "part_test",
+    of = "server_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheURLNamesTheAssignedPort"]),
+    ],
+    services = ["postgres"],
+)
+
+# c-isolation: one assertion in two copies. The macro gives this copy block-network.
+go_test(
+    name = "isolation_blocked_test",
+    size = "small",
+    srcs = [
+        "//tools/testservices:isolation_test.go",
+        "//tools/testservices:server_test.go",
+    ],
+    args = [
+        "-test.run",
+        anchored(["TestPostgresNetworkIsolation"]),
+    ],
+    env = {"CONTROL_NETWORK": "blocked"},
+    importpath = "github.com/sjawhar/legion/tools/testservices",
+    services = ["postgres"],
+    deps = [
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+# The unblocked copy is a raw rules_itest service_test with the attributes the macro gave the
+# blocked copy's service_test (bazel/go/defs.bzl, _test): its _run test, which runs the same
+# _inner binary, the same service, data, env and args, and no block-network tag, which only the
+# macro (service_test_tags) adds. service_env is the macro's own reading of the service's URLs.
+service_test(
+    name = "isolation_unblocked_test",
+    size = "small",
+    args = [
+        "-test.run",
+        anchored(["TestPostgresNetworkIsolation"]),
+    ],
+    data = [
+        ":all_files",
+        "//:bazel_pins",
+    ],
+    env = service_env("service_test //bazel/postgres:isolation_unblocked_test", ["postgres"], {}) | {"CONTROL_NETWORK": "unblocked"},
+    services = ["//bazel/postgres:server"],
+    tags = [],
+    test = ":isolation_blocked_test_run",
+)
+
+# The stop checker of c-pg-support and c-own-servers. It reads the build events of the completed
+# control invocation (CONTROL_EVIDENCE_ROOT/bep.json) and, through them, that invocation's own
+# test.log, test.xml and undeclared outputs; it holds no captured fixture.
+sh_test(
+    name = "server_stop_test",
+    srcs = ["server_stop.test.sh"],
+    data = ["server_stop.py"],
+    env_inherit = [
+        "CONTROL_EVIDENCE_ROOT",
+        "CONTROL_TARGETS",
+    ],
 )

@@ -46,3 +46,18 @@ exports_files(
         "//.github/ci/jobs:__pkg__",
     ],
 )
+
+# Proof-only target of the control commit: the repair's two-server case on the runfiles start.
+# Its file builds only under its gotag, so the existing tests3_test and its container route stay
+# as they are.
+# gazelle:exclude control_weed_test.go
+go_test(
+    name = "tests3_weed_test",
+    srcs = ["control_weed_test.go"],
+    data = ["//bazel/seaweedfs:weed"],
+    embed = [":tests3"],
+    env = {"TESTS3_WEED": "$(rlocationpath //bazel/seaweedfs:weed)"},
+    gotags = ["control_weed"],
+    tags = ["block-network"],
+    deps = ["//packages/envoy/controlonly/lifecycle"],
+)
