@@ -1224,7 +1224,6 @@ func (w *workflowRuntime) refreshLive(ctx context.Context) error {
 	err := store.TransactScoped(read, w.pool, "read the live records", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		return w.refreshCacheRepositories(ctx, tx)
 	})
-
 	cancel()
 	if err != nil {
 		if ctx.Err() == nil {

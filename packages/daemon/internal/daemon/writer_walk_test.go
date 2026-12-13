@@ -53,6 +53,11 @@ var lifecycleTakes = map[string]bool{
 var walkedPaths = []string{"--", "*.go", ":!*_test.go", ":!**/testdata/**", ":!internal/treelock/**", ":!internal/testpg/**",
 	":!internal/store/scoped.go"}
 
+// testpgImport is the test-only database package, which production code must not import: its
+// TakeExclusive and Held stand a test's transaction in for the runner's (treelock.Held.MarkRunner).
+// Its Bazel target is testonly as well.
+const testpgImport = "github.com/sjawhar/legion/daemon/internal/testpg"
+
 // calleeName is call's callee as source text, "pkg.Name" or "Name", or "" for any other callee.
 func calleeName(call *ast.CallExpr) string {
 	switch fun := call.Fun.(type) {
@@ -70,7 +75,9 @@ func calleeName(call *ast.CallExpr) string {
 // barrier, and each problem: a call that takes the barrier inside a closure handed to a plain
 // transaction, which opens its own transaction around the take, outside the gate and the runner
 // (treelock refuses such a take at any depth, ErrNotRunner; the walk names the ones a closure makes
-// itself), and a mark of a held record as the runner's anywhere but in the runner.
+// itself), a mark of a held record as the runner's anywhere but in the runner, and an import of
+// testpg (or a package under it), whose TakeExclusive and Held mark a record as the runner's for a
+// test's own transaction.
 func walkLockSites(module string) ([]lockSite, []string, error) {
 	list := exec.Command("git", append([]string{"ls-files", "-z"}, walkedPaths...)...)
 	list.Dir = module
@@ -89,6 +96,12 @@ func walkLockSites(module string) ([]lockSite, []string, error) {
 		file, err := parser.ParseFile(fset, filepath.Join(module, path), nil, 0)
 		if err != nil {
 			return nil, nil, fmt.Errorf("parse %s: %w", path, err)
+		}
+		for _, spec := range file.Imports {
+			if imported := strings.Trim(spec.Path.Value, `"`); imported == testpgImport || strings.HasPrefix(imported, testpgImport+"/") {
+				wrapped = append(wrapped, fmt.Sprintf("%s:%d: imports internal/testpg, whose helpers forge the runner's mark",
+					path, fset.Position(spec.Pos()).Line))
+			}
 		}
 		for _, decl := range file.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
@@ -274,9 +287,10 @@ func TestEveryTreeWriterTakesTheBarrier(t *testing.T) {
 }
 
 // The walk's own control: a planted tree with one site through the runner, one wrapper that opens a
-// plain transaction around a treelifecycle call, and one mark of a held record as the runner's
-// outside the runner answers the first as a site and the other two as problems, and an empty tree
-// answers an error, not an empty list.
+// plain transaction around a treelifecycle call, one mark of a held record as the runner's outside
+// the runner, and one production file that imports testpg (whose TakeExclusive and Held mark the
+// record) answers the first as a site and the other three as problems, and an empty tree answers an
+// error, not an empty list.
 func TestTheWriterWalkSeesAPlainTransactionAroundALifecycleTake(t *testing.T) {
 	t.Parallel()
 	fixture := t.TempDir()
@@ -297,6 +311,8 @@ func TestTheWriterWalkSeesAPlainTransactionAroundALifecycleTake(t *testing.T) {
 			"\treturn treelock.Ensure(ctx, tx)\n}\n",
 		"internal/store/mark_site.go": "package store\nfunc mark(ctx context.Context) {\n" +
 			"\ttreelock.HeldOf(ctx).MarkRunner()\n}\n",
+		"internal/daemon/forged_site.go": "package daemon\nimport \"github.com/sjawhar/legion/daemon/internal/testpg\"\n" +
+			"func forged(ctx context.Context, tx pgx.Tx) error {\n\treturn testpg.TakeExclusive(ctx, tx)\n}\n",
 	} {
 		path := filepath.Join(fixture, name)
 		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
@@ -328,9 +344,10 @@ func TestTheWriterWalkSeesAPlainTransactionAroundALifecycleTake(t *testing.T) {
 		t.Errorf("sites = %q, want %q", got, want)
 	}
 	slices.Sort(wrapped)
-	if len(wrapped) != 2 ||
-		!strings.HasPrefix(wrapped[0], "internal/store/mark_site.go:3 mark: marks a held record as the runner's outside store.TransactScoped") ||
-		!strings.HasPrefix(wrapped[1], "internal/store/plain_site.go:4 Store.Plain: treelifecycle.ConfirmCleanup inside a closure Transact opens") {
-		t.Errorf("wrapped = %q, want the mark outside the runner and the plain transaction around ConfirmCleanup", wrapped)
+	if len(wrapped) != 3 ||
+		!strings.HasPrefix(wrapped[0], "internal/daemon/forged_site.go:2: imports internal/testpg, whose helpers forge the runner's mark") ||
+		!strings.HasPrefix(wrapped[1], "internal/store/mark_site.go:3 mark: marks a held record as the runner's outside store.TransactScoped") ||
+		!strings.HasPrefix(wrapped[2], "internal/store/plain_site.go:4 Store.Plain: treelifecycle.ConfirmCleanup inside a closure Transact opens") {
+		t.Errorf("wrapped = %q, want the testpg import, the mark outside the runner and the plain transaction around ConfirmCleanup", wrapped)
 	}
 }

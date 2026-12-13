@@ -3699,13 +3699,17 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 		if err != nil {
 			return err
 		}
-
+		// The boot's catch-up marks the event's Dispatch id beside its own (WithDispatchMark), so
+		// a later live delivery of the event is a duplicate. The id is marked already where the
+		// live delivery came first or an earlier generation's catch-up marked it, which is no
+		// error, and the answer is not read.
 		if mark, ok := ctx.Value(dispatchMarkKey{}).(string); ok {
 			if _, err := record.NewStore().MarkProcessed(ctx, tx, "dispatch", storetext.Text(mark)); err != nil {
 				return err
 			}
 		}
-
+		// A duplicate records its position too: it is acknowledged as applied, so its consumer is
+		// past it either way.
 		if err := recordStreamPosition(ctx, tx); err != nil {
 			return err
 		}
@@ -3731,7 +3735,14 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 		if err := settle(ctx, tx); err != nil {
 			return err
 		}
-
+		// A refused report of a production check leaves its event unmarked, so a report sent
+		// again — the same look and verdict, which is the same fact id its route mints (api's
+		// checkReport) — applies instead of being answered as one already received. Beside it, a
+		// fact is left unmarked only where its handler leaves it unspent (Result.Unspent). An
+		// unmarked refusal of any other kind would make a refused handoff apply on its next
+		// delivery, which those refusals exist to stop. Only an id this transaction marked is
+		// unmarked again: a PlanGiven applies whatever its mark (factApplies), and its mark from a
+		// give taken stays, for a release before, which reads the give as one applied.
 		_, report := fact.(CheckReport)
 		if firstSeen && ((report && result.Refusal != nil) || result.Unspent) {
 			if err := record.NewStore().ForgetProcessed(ctx, tx, source, eventID); err != nil {
@@ -3871,7 +3882,6 @@ func recordDuplicate(ctx context.Context, pool store.TxPool, source, eventID str
 		}
 		return closeReplayed(ctx, tx, record.IntakeAlreadyApplied)
 	})
-
 	if errors.Is(err, errFoundUnmarked) {
 		return false, nil
 	}

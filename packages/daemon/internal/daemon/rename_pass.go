@@ -333,7 +333,6 @@ func (p renamePass) write(ctx context.Context, issue, from, to string) (record.R
 		})
 		return nil
 	})
-
 	return written, err
 }
 
