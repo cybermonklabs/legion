@@ -123,11 +123,16 @@ type resourceRSS struct {
 	Baseline, Peak procStatus // the idle status after that reset; the status after export and held uploads
 	OOM            bool       // the reader's container was OOM-killed
 	Viable         bool       // every fixture reached the archive and every ordinary request succeeded
+	// CapStaged is whether at least one fill of the measured legacy rows' reads staged
+	// auditexport.FillFragments fragments, so the delta was measured with the cap's fragments
+	// staged (resourceLegacyFills).
+	CapStaged bool
 }
 
 // resourceRSSVerdict judges rss-delta. Only an observed OOM or growth over 65536 KiB fails. A
 // missing reset, baseline or peak is UNKNOWN; so is growth within the bound when the export did
-// not complete and serve.
+// not complete and serve, or when no fill of the measured legacy reads staged the cap's
+// FillFragments fragments.
 func resourceRSSVerdict(m resourceRSS) (auditStatus, string) {
 	if m.OOM {
 		return auditFail, "the reader was OOM-killed"
@@ -145,6 +150,8 @@ func resourceRSSVerdict(m resourceRSS) (auditStatus, string) {
 		return auditFail, "peak VmHWM minus idle VmRSS is over 65536 KiB"
 	case !m.Viable:
 		return auditUnknown, "the export did not complete with every ordinary request served"
+	case !m.CapStaged:
+		return auditUnknown, "no fill of the measured legacy reads staged the fill cap's fragments"
 	}
 	return auditPass, ""
 }
@@ -539,15 +546,17 @@ func TestAuditResourceRSSFailsOnlyOnObservedGrowthOrOOM(t *testing.T) {
 		m    resourceRSS
 		want auditStatus
 	}{
-		{"a valid reset with no readable peak", resourceRSS{ResetOK: true, Baseline: idle, Peak: noPeak, Viable: true}, auditUnknown},
-		{"a refused reset", resourceRSS{Baseline: idle, Peak: peak(120 << 10), Viable: true}, auditUnknown},
-		{"a baseline without VmRSS", resourceRSS{ResetOK: true, Baseline: procStatus{Has: map[string]bool{}}, Peak: peak(120 << 10), Viable: true}, auditUnknown},
+		{"a valid reset with no readable peak", resourceRSS{ResetOK: true, Baseline: idle, Peak: noPeak, Viable: true, CapStaged: true}, auditUnknown},
+		{"a refused reset", resourceRSS{Baseline: idle, Peak: peak(120 << 10), Viable: true, CapStaged: true}, auditUnknown},
+		{"a baseline without VmRSS", resourceRSS{ResetOK: true, Baseline: procStatus{Has: map[string]bool{}}, Peak: peak(120 << 10), Viable: true, CapStaged: true}, auditUnknown},
 		{"an OOM whose peak is unreadable", resourceRSS{ResetOK: true, Baseline: idle, Peak: noPeak, OOM: true}, auditFail},
-		{"growth over the bound", resourceRSS{ResetOK: true, Baseline: idle, Peak: peak(100<<10 + 64<<10 + 1), Viable: true}, auditFail},
+		{"growth over the bound", resourceRSS{ResetOK: true, Baseline: idle, Peak: peak(100<<10 + 64<<10 + 1), Viable: true, CapStaged: true}, auditFail},
 		{"growth over the bound in an export that did not complete", resourceRSS{ResetOK: true, Baseline: idle, Peak: peak(300 << 10)}, auditFail},
-		{"growth within the bound in an export that did not complete", resourceRSS{ResetOK: true, Baseline: idle, Peak: peak(110 << 10)}, auditUnknown},
-		{"a peak below the reset baseline", resourceRSS{ResetOK: true, Baseline: idle, Peak: peak(90 << 10), Viable: true}, auditUnknown},
-		{"growth at the bound in a served complete export", resourceRSS{ResetOK: true, Baseline: idle, Peak: peak(100<<10 + 64<<10), Viable: true}, auditPass},
+		{"growth over the bound with no fill staging the cap's fragments", resourceRSS{ResetOK: true, Baseline: idle, Peak: peak(300 << 10), Viable: true}, auditFail},
+		{"growth within the bound in an export that did not complete", resourceRSS{ResetOK: true, Baseline: idle, Peak: peak(110 << 10), CapStaged: true}, auditUnknown},
+		{"growth within the bound with no fill staging the cap's fragments", resourceRSS{ResetOK: true, Baseline: idle, Peak: peak(110 << 10), Viable: true}, auditUnknown},
+		{"a peak below the reset baseline", resourceRSS{ResetOK: true, Baseline: idle, Peak: peak(90 << 10), Viable: true, CapStaged: true}, auditUnknown},
+		{"growth at the bound in a served complete export", resourceRSS{ResetOK: true, Baseline: idle, Peak: peak(100<<10 + 64<<10), Viable: true, CapStaged: true}, auditPass},
 	} {
 		if got, why := resourceRSSVerdict(c.m); got != c.want {
 			t.Errorf("%s: %s (%s), want %s", c.name, got, why, c.want)

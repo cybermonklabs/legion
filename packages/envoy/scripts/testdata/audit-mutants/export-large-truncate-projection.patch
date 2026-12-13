@@ -2,12 +2,12 @@
 # must fail: complete-content
 --- a/packages/envoy/internal/cipher/store/audit_projection.go
 +++ b/packages/envoy/internal/cipher/store/audit_projection.go
-@@ -166,6 +166,9 @@
+@@ -278,6 +278,9 @@
  		}
  	}()
- 	n, done, err = p.fill(ctx, dst)
+ 	n, ended, err = p.fill(ctx, dst)
 +	if err == nil {
-+		done = true
++		ended = fillEndedRow
 +	}
  	if err != nil {
  		clear(dst)

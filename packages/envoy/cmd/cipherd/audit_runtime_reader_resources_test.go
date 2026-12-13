@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/audit"
+	"github.com/sjawhar/envoy/internal/cipher/auditexport"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest/pgrelay"
 	"github.com/sjawhar/envoy/internal/gcstest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -355,8 +356,11 @@ func runResourceFixtures(t *testing.T, in auditInputs, e *auditEvidence, selecte
 	resourceRecord(e, selected, "native-piece-bound", "complete-encoded-datarows", pieceStatus, pieceWhy, "every complete encoded native DataRow of a complete export <=524288 bytes", map[string]any{"rows": pieces, "max_bytes": maxRow, "complete": complete})
 	for i, b := range r.brokers {
 		peak, _ := b.Status(t)
-		status, why := resourceRSSVerdict(resourceRSS{ResetOK: resetOK[i], Baseline: baseline[i], Peak: peak, OOM: isolations[i].OOMKilled, Viable: drain.Complete && drain.Served})
-		resourceRecord(e, selected, "rss-delta", "reader-"+strconv.Itoa(i), status, why, "peak VmHWM minus warmed post-reset idle VmRSS <=65536 KiB through a complete export with every ordinary request served", map[string]any{"reset": resetOK[i], "baseline_kib": baseline[i].VmRSS, "peak_kib": peak.VmHWM, "delta_kib": peak.VmHWM - baseline[i].VmRSS, "oom": isolations[i].OOMKilled, "drain": drain})
+		// Each fill of the measured legacy rows this reader logged, with its fragments: the delta
+		// counts only with the fill cap's fragments staged.
+		legacyFills, capStaged := resourceLegacyFills(b.Log(), fs, published)
+		status, why := resourceRSSVerdict(resourceRSS{ResetOK: resetOK[i], Baseline: baseline[i], Peak: peak, OOM: isolations[i].OOMKilled, Viable: drain.Complete && drain.Served, CapStaged: capStaged})
+		resourceRecord(e, selected, "rss-delta", "reader-"+strconv.Itoa(i), status, why, "peak VmHWM minus warmed post-reset idle VmRSS <=65536 KiB through a complete export with every ordinary request served, with at least one fill of the measured legacy reads staging auditexport.FillFragments fragments", map[string]any{"reset": resetOK[i], "baseline_kib": baseline[i].VmRSS, "peak_kib": peak.VmHWM, "delta_kib": peak.VmHWM - baseline[i].VmRSS, "oom": isolations[i].OOMKilled, "drain": drain, "fill_fragments": auditexport.FillFragments, "legacy_fills": legacyFills, "cap_staged": capStaged})
 	}
 	// The compressible row tests a run's bound only when it is small when stored and far above the
 	// bound decoded, as read once the measured window is over.
@@ -545,6 +549,60 @@ func resourceRowPerRowServed(log string, identity audit.ProjectionIdentity) (fil
 		}
 	}
 	return fills, left
+}
+
+// resourceLegacyFills is each fill a reader logged of the measured legacy rows of fs, published as
+// published (auditFixtureLegacy128 and auditFixtureLegacyLarger), by fixture name, with its
+// fragments (exportFill), and whether at least one of them staged auditexport.FillFragments
+// fragments: rss-delta's precondition that the 64-MiB delta was measured with the cap's fragments
+// staged.
+func resourceLegacyFills(log string, fs []auditFixture, published []auditPublished) (map[string][]exportFill, bool) {
+	measured := map[string]bool{auditFixtureLegacy128().Name: true, auditFixtureLegacyLarger().Name: true}
+	byRow := exportLogFills(log)
+	fills := map[string][]exportFill{}
+	staged := false
+	for j, f := range fs {
+		if !measured[f.Name] || j >= len(published) {
+			continue
+		}
+		fills[f.Name] = byRow[published[j].Identity.AuditID]
+		for _, fill := range fills[f.Name] {
+			staged = staged || fill.Success && fill.Complete && fill.Fragments == auditexport.FillFragments
+		}
+	}
+	return fills, staged
+}
+
+func TestAuditResourceLegacyFillsRequireTheMeasuredCap(t *testing.T) {
+	t.Parallel()
+	legacy, other := auditFixtureLegacy128(), auditFixtureRewind()
+	published := []auditPublished{
+		{Identity: audit.ProjectionIdentity{AuditID: 11}},
+		{Identity: audit.ProjectionIdentity{AuditID: 12}},
+	}
+	line := func(id int64, fragments int, success bool) map[string]any {
+		return map[string]any{
+			"message": "audit projection fill", "audit_id": id, "read": 1, "fill": 2,
+			"bytes": exportFillCapBytes, "fragments": fragments, "ended": "buffer", "success": success,
+		}
+	}
+	for _, c := range []struct {
+		name    string
+		lines   []map[string]any
+		staged  bool
+		records int
+	}{
+		{"legacy stages cap", []map[string]any{line(11, auditexport.FillFragments, true)}, true, 1},
+		{"legacy stops below cap", []map[string]any{line(11, auditexport.FillFragments-1, true)}, false, 1},
+		{"another row stages cap", []map[string]any{line(12, auditexport.FillFragments, true)}, false, 0},
+		{"failed legacy fill", []map[string]any{line(11, auditexport.FillFragments, false)}, false, 1},
+		{"cap not observed", nil, false, 0},
+	} {
+		fills, staged := resourceLegacyFills(attributionLog(c.lines...), []auditFixture{legacy, other}, published)
+		if staged != c.staged || len(fills[legacy.Name]) != c.records || len(fills) != 1 {
+			t.Errorf("%s: staged=%t, fills=%+v; want staged=%t and %d legacy fills only", c.name, staged, fills, c.staged, c.records)
+		}
+	}
 }
 
 // resourceCompressibleRow reads the seeded compressible row as stored and decoded, once the

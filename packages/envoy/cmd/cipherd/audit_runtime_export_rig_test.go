@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -27,6 +28,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/audit"
+	"github.com/sjawhar/envoy/internal/cipher/auditexport"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest/pgrelay"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -1024,6 +1026,204 @@ func (r *exportRig) recordFillTimings(o *fillCPUObserver, after time.Time) {
 			"fills": fillTimings(relay.Transactions(), mine, samples, after), "reads": len(mine), "reads_failed": failed,
 		})
 	}
+}
+
+// exportFillCapBytes is the most bytes one fill of an oversized row stages: the stage's
+// auditexport.FillFragments fragments of 4 MiB.
+const exportFillCapBytes = auditexport.FillFragments * audit.ProjectionFragmentBytes
+
+// exportFill is one "audit projection fill" line a broker logged for a per-row projection, beside
+// the relay transaction that carried it. Read and Fill are the fill's read instance and number.
+// Start is the row offset it began at: the bytes its read's earlier successful fills returned.
+// Bytes, Fragments and Ended are the line's bytes, fragments (the 4-MiB fragments its bytes fall
+// in) and ended (row, buffer or time; empty on a failed fill). Seconds is its source transaction's
+// span from BEGIN to the Ready after its COMMIT or ROLLBACK, as the premise measures it
+// (premiseLongest); Joined is whether the relay carried a fill transaction whose DECLARE names the
+// same read and fill (exportJoinFills). Seconds is zero without one, or while its end is unseen.
+// Complete is whether the line carried each field its outcome needs: every line its audit id,
+// read, fill and success; a successful line also its bytes, fragments and one of the three ends.
+type exportFill struct {
+	Read      uint64  `json:"read"`
+	Fill      int     `json:"fill"`
+	Success   bool    `json:"success"`
+	Start     int64   `json:"start"`
+	Bytes     int64   `json:"bytes"`
+	Fragments int64   `json:"fragments"`
+	Ended     string  `json:"ended"`
+	Seconds   float64 `json:"seconds"`
+	Joined    bool    `json:"joined"`
+	Complete  bool    `json:"complete"`
+}
+
+// exportLogFills is every "audit projection fill" line of log, by audit id, each row's in log
+// order, with each read's Start counted from the row's first byte.
+func exportLogFills(log string) map[int64][]exportFill {
+	fills := map[int64][]exportFill{}
+	next := map[[2]int64]int64{}
+	for _, line := range recordsWith(log, "audit projection fill", nil) {
+		id, idOK := resourceLogInt(line, "audit_id")
+		read, readOK := resourceLogInt(line, "read")
+		fill, fillOK := resourceLogInt(line, "fill")
+		bytes, bytesOK := resourceLogInt(line, "bytes")
+		fragments, fragmentsOK := resourceLogInt(line, "fragments")
+		ended, endedOK := line["ended"].(string)
+		success, successOK := line["success"].(bool)
+		complete := idOK && id > 0 && readOK && read > 0 && fillOK && fill > 0 && successOK &&
+			(!success || bytesOK && fragmentsOK && endedOK && (ended == "row" || ended == "buffer" || ended == "time"))
+		at := [2]int64{id, read}
+		fills[id] = append(fills[id], exportFill{Read: uint64(read), Fill: int(fill), Success: success, Start: next[at], Bytes: bytes, Fragments: fragments, Ended: ended, Complete: complete})
+		if success {
+			next[at] += bytes
+		}
+	}
+	return fills
+}
+
+// exportJoinFills sets Seconds and Joined of each of fills, the lines of one broker process, from
+// txs, its relay's transactions, those that began at or after since, when that process started.
+// The sizing diagnosis paired a row's fill transactions and fill lines in order; the read and fill
+// label of each transaction's DECLARE (resourceProjectionLabel) joins the same pairs exactly.
+func exportJoinFills(fills []exportFill, txs []pgrelay.Transaction, since time.Time) {
+	carried := map[resourceFillKey]pgrelay.Transaction{}
+	for _, tx := range txs {
+		if tx.Begin.Before(since) {
+			continue
+		}
+		for _, s := range tx.Statements {
+			if strings.HasPrefix(sourceSQL(s.SQL), "declare "+auditFillCursor+" ") {
+				if key, ok := resourceProjectionLabel(s.SQL); ok {
+					carried[key] = tx
+				}
+				break
+			}
+		}
+	}
+	for i, f := range fills {
+		tx, ok := carried[resourceFillKey{Read: f.Read, Fill: f.Fill}]
+		fills[i].Joined = ok
+		if ok && !tx.End.IsZero() {
+			fills[i].Seconds = tx.End.Sub(tx.Begin).Seconds()
+		}
+	}
+}
+
+// exportFillCap reports whether f stays within the fill cap: at most auditexport.FillFragments
+// fragments, its bytes at most exportFillCapBytes.
+func exportFillCap(f exportFill) bool {
+	return f.Bytes <= exportFillCapBytes && f.Fragments <= auditexport.FillFragments
+}
+
+// exportRowFills is the fills one slot's broker logged for one row (exportFill).
+type exportRowFills struct {
+	Slot    int          `json:"slot"`
+	AuditID int64        `json:"audit_id"`
+	Fills   []exportFill `json:"fills"`
+}
+
+// judgeFillCap records, in name, every per-row fill each running broker of r logged, row by row,
+// with its source transaction's span (exportJoinFills): one informational evidence row,
+// <name>-fills, which judges nothing. It then judges fill-cap: every successful fill of every row
+// stays within the cap (exportFillCap), so each later fill of an oversized row stages at most
+// auditexport.FillFragments fragments. oversized are the rows the case made above the inline
+// bound: one that no broker logged a successful later fill of, fill 2 or after, is a missing
+// observation, UNKNOWN, unless a fill over the cap already fails the property. complete-content's
+// independent reconstruction stays the equality proof whatever the counts are.
+func (r *exportRig) judgeFillCap(name string, oversized ...int64) {
+	var rows, over, incomplete []exportRowFills
+	later := map[int64]bool{}
+	for slot, b := range r.brokers {
+		if !r.started[slot] || b == nil {
+			continue
+		}
+		byRow := exportLogFills(b.p.Log())
+		txs := r.relays[slot].Transactions()
+		for _, id := range slices.Sorted(maps.Keys(byRow)) {
+			fills := byRow[id]
+			exportJoinFills(fills, txs, r.startedAt[slot])
+			rows = append(rows, exportRowFills{Slot: slot, AuditID: id, Fills: fills})
+			var beyond, unreadable []exportFill
+			for _, f := range fills {
+				later[id] = later[id] || f.Success && f.Complete && f.Fill >= 2
+				if f.Success && !exportFillCap(f) {
+					beyond = append(beyond, f)
+				}
+				if !f.Complete || !f.Joined || f.Seconds <= 0 {
+					unreadable = append(unreadable, f)
+				}
+			}
+			if len(beyond) > 0 {
+				over = append(over, exportRowFills{Slot: slot, AuditID: id, Fills: beyond})
+			}
+			if len(unreadable) > 0 {
+				incomplete = append(incomplete, exportRowFills{Slot: slot, AuditID: id, Fills: unreadable})
+			}
+		}
+	}
+	r.x.e.record("", name+"-fills", auditPass, "information: each per-row fill of each row, its source transaction's seconds from BEGIN to the end of its COMMIT, its fragments and why it ended, joined to its fill line by read and fill, a record that judges nothing", map[string]any{"rows": rows})
+	unobserved := []int64{}
+	for _, id := range oversized {
+		if !later[id] {
+			unobserved = append(unobserved, id)
+		}
+	}
+	const expected = "every per-row fill of every oversized row stages at most auditexport.FillFragments 4-MiB fragments: its fragments at most FillFragments and its bytes at most FillFragments x 4 MiB"
+	observed := map[string]any{"cap_fragments": auditexport.FillFragments, "cap_bytes": exportFillCapBytes, "oversized": oversized, "without_later_fill": unobserved, "incomplete_lines": incomplete, "over_cap": over, "rows": rows}
+	if len(over) == 0 && (len(unobserved) > 0 || len(incomplete) > 0) {
+		r.x.unknownWith("fill-cap", name, expected, "a fill line or its transaction duration was missing, or no broker logged a later fill of an oversized row", observed)
+		return
+	}
+	r.x.judge("fill-cap", name, len(over) == 0, expected, observed)
+}
+
+// exportOrdinaryCommit is one ordinary row committed through conn in a transaction of its own
+// (exportCommitOrdinary): the row's cursor, read in that transaction by its own transaction ID,
+// and when its COMMIT was sent. Unproved names the stage of the write, COMMIT or read-back that
+// was not proved, "" when each was; nothing is timed from an unproved commit.
+type exportOrdinaryCommit struct {
+	Cursor   audit.Cursor
+	Sent     time.Time
+	Unproved string
+}
+
+// exportCommitOrdinary commits one ordinary audit row through conn, in one transaction that
+// inserts it as the rig's ordinary rows are (exportRig.append) and reads it back by its own
+// transaction ID. Sent is when that transaction's COMMIT was sent, no later than the commit itself,
+// answered only after the server acknowledged the COMMIT and pg_xact_status reads the transaction
+// ID committed, as the judged row's delivery is timed (exportJudgedFixture.commit). It runs on
+// conn alone, so a goroutine other than the test's may call it while the test reads through
+// r.db; it fails nothing.
+func exportCommitOrdinary(ctx context.Context, conn *pgx.Conn, label string) exportOrdinaryCommit {
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return exportOrdinaryCommit{Unproved: "begin"}
+	}
+	// A no-op once the COMMIT below is acknowledged.
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	var g, xid string
+	var id int64
+	if err := tx.QueryRow(ctx, `insert into audit(kind,actor,detail,facts)
+		select 'request.created','audit-runtime',jsonb_build_object('note',$1::text),'{}'::jsonb
+		returning source_generation::text,xact_id::text,id`, label).Scan(&g, &xid, &id); err != nil {
+		return exportOrdinaryCommit{Unproved: "insert"}
+	}
+	var own bool
+	if err := tx.QueryRow(ctx, "select xact_id = pg_current_xact_id() from audit where id = $1", id).Scan(&own); err != nil || !own {
+		return exportOrdinaryCommit{Unproved: "own-row"}
+	}
+	generation, gerr := audit.ParseSourceGeneration(g)
+	transaction, xerr := strconv.ParseUint(xid, 10, 64)
+	if gerr != nil || xerr != nil {
+		return exportOrdinaryCommit{Unproved: "identity"}
+	}
+	sent := time.Now()
+	if err := tx.Commit(ctx); err != nil {
+		return exportOrdinaryCommit{Unproved: "commit"}
+	}
+	var status *string
+	if err := conn.QueryRow(ctx, "select pg_xact_status($1::xid8)", xid).Scan(&status); err != nil || status == nil || *status != "committed" {
+		return exportOrdinaryCommit{Unproved: "xact-status"}
+	}
+	return exportOrdinaryCommit{Cursor: audit.Cursor{Generation: generation, Phase: audit.CursorXact, XactID: transaction, AuditID: id}, Sent: sent}
 }
 
 // assertPremise judges, on the relay of each slot this rig started a broker in, every source
