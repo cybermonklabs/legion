@@ -194,9 +194,6 @@ db="dispatch_tcr_$(date +%s)"
 createdb -h 127.0.0.1 -p "$port" -U legion_vlf "$db"
 export DATABASE_URL="$pg_url/$db?sslmode=disable"
 vlf_step install bun install --cwd "$work/src" --frozen-lockfile
-if [ -f "$work/src/packages/envoy/scripts/markdown-engine.sh" ]; then
-  vlf_step engine bash "$work/src/packages/envoy/scripts/markdown-engine.sh" "$work/src"
-fi
 vlf_step build go -C "$work/src/packages/envoy" build -o "$work/dispatch-e2e" ./cmd/dispatch
 [ "$FAILED" = 0 ] || fail "setup: a step failed; see $OUT/statuses"
 cd "$work/src/packages/dispatch"
