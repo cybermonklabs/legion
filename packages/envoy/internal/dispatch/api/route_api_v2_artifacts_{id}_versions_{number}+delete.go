@@ -22,7 +22,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"ARTIFACT_VERSION_DOCUMENT: a document's versions are its history; a file of an agent's conversation 400 " +
 			"ARTIFACT_AGENT_OWNED; a {number} that is no whole number from 1 to 2147483647 400 INVALID_VERSION; a " +
 			"number the file has no version of 404 VERSION_NOT_FOUND; a read-only token 403 READ_ONLY_TOKEN; a token " +
-			"that does not cover a private project 403 PROJECT_SCOPE; 404 ARTIFACT_NOT_FOUND.",
+			"held to another project, public or private, 403 PROJECT_SCOPE; 404 ARTIFACT_NOT_FOUND.",
 		Handler:  s.removeArtifactVersion,
 		Resource: "versions", Kind: kindItem, Key: "{number}",
 		Body:  requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},

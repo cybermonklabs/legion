@@ -68,8 +68,8 @@ func TestFileRemovalLoopRunsOnlyWithAFileStore(t *testing.T) {
 	}
 	testwait.Receive(t, "the wake of the owed removal's notification", loop.Wake)
 
-	// The fleet gate: a live process of a build before the removal, whose row names no
-	// file_removal.
+	// The fleet gate: a live process of a build before the removal, which writes no row in
+	// server_process_file_removal.
 	var earlier string
 	if err := database.Pool.QueryRow(ctx, `
 		insert into server_processes (instance, commit, signing_keys) values (gen_random_uuid(), 'earlier0commit', '{fingerprint}')

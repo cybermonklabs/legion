@@ -801,7 +801,7 @@ func TestFileDeletePasses(t *testing.T) {
 		content := []byte("Bytes an earlier build's upload could still name.\n")
 		_, sha := rig.owes(t, "gated.txt", content)
 		rig.store.forget(sha)
-		// A row as a build before the removal writes it: no file_removal, which reads 0.
+		// A row as a build before the removal writes it, with no row in server_process_file_removal.
 		var earlier string
 		if err := rig.database.Pool.QueryRow(ctx, `
 			insert into server_processes (instance, commit, signing_keys, heartbeat_at)

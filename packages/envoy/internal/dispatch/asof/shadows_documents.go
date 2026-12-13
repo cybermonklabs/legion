@@ -100,8 +100,8 @@ var artifactDeletedList = sqlList(artifactDeletedTypes)
 //
 // A file's delete and a version's delete append artifact.removed too, but write no row of
 // artifact_deletions, so neither enters this shadow. A file's mark is its present newest
-// version's at every cut (model.ArtifactMarkOf), and each version's own mark is its row's
-// present mark (createdByTheCut).
+// version's at every cut (model.ArtifactMarkOf), and each version's own mark is its present row
+// of artifact_version_deletions, read with no shadow (CutReadTables).
 func artifactDeletionsShadow(cut string) string {
 	return `select d.artifact_id as artifact_id,
 		case when mark.type = 'artifact.removed' then mark.created_at end as deleted_at,

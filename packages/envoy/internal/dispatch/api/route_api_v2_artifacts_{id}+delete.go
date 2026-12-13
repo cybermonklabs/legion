@@ -34,8 +34,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"/api/v2/artifacts/{id}/versions/{number} deletes one earlier version of a file. A second delete of a " +
 			"deleted document or file answers 204 and appends nothing. The issue's primary document and a document " +
 			"that plays a role are 409 ARTIFACT_NOT_DELETABLE, saying which; a file of an agent's conversation 400 " +
-			"ARTIFACT_AGENT_OWNED; a read-only token 403 READ_ONLY_TOKEN; a token that does not cover a private " +
-			"project 403 PROJECT_SCOPE; 404 ARTIFACT_NOT_FOUND.",
+			"ARTIFACT_AGENT_OWNED; a read-only token 403 READ_ONLY_TOKEN; a token held to another project, for a file " +
+			"or an image of any project, public or private, and a token that does not cover a private project, for a " +
+			"document, 403 PROJECT_SCOPE; 404 ARTIFACT_NOT_FOUND.",
 		Handler:  s.removeArtifactV2,
 		Resource: "artifacts", Kind: kindItem, Key: "{id}",
 		Body:  requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},

@@ -13,12 +13,13 @@
 //   - Its upload under a deleted file's name is the file's next version, and this build then reads
 //     the file live, with that version's bytes in the bucket and its deleted versions 410.
 //   - It takes no part in the order of an upload and a removal pass on one hash, so this build's
-//     pass deletes no object while that build's process is in the fleet (its registry row reads
-//     file_removal 0), and deletes it once that process has left.
+//     pass deletes no object while that build's process is in the fleet (the process has no row
+//     in server_process_file_removal), and deletes it once that process has left.
 //
 // Beside this tree built as the previous build (dispatch-two-builds-same), the previous build reads
-// the marks: it answers a deleted version 410 ARTIFACT_DELETED, and registers file_removal 1, so
-// the pass's gate has no earlier build to wait for and that row skips.
+// the marks: it answers a deleted version 410 ARTIFACT_DELETED, and registers a row in
+// server_process_file_removal, so the pass's gate has no earlier build to wait for and that row
+// skips.
 
 package main
 
@@ -151,20 +152,21 @@ func TestTwoBuildsAnEarlierBuildsUploadMakesADeletedFileLive(t *testing.T) {
 const removalGateWait = 5 * time.Second
 
 // TestTwoBuildsTheRemovalPassWaitsForTheEarlierBuild: while a process of the previous build is in
-// the fleet, its registry row at file_removal 0, this build's removal pass deletes no object: this
-// build deletes a file, and the bucket still holds its object, and the removal is still owed,
-// removalGateWait after the delete's commit woke the pass. Once the previous build has stopped,
-// which deregisters its process, the next pass removes it: this build deletes a second file, whose
-// commit wakes the pass, and both objects leave the bucket. Beside this tree built as the previous
-// build, which registers file_removal 1 and so leaves the gate nothing to wait for, the row skips.
+// the fleet, with no row in server_process_file_removal, this build's removal pass deletes no
+// object: this build deletes a file, and the bucket still holds its object, and the removal is
+// still owed, removalGateWait after the delete's commit woke the pass. Once the previous build has
+// stopped, which deregisters its process, the next pass removes it: this build deletes a second
+// file, whose commit wakes the pass, and both objects leave the bucket. Beside this tree built as
+// the previous build, which registers that row and so leaves the gate nothing to wait for, the row
+// skips.
 func TestTwoBuildsTheRemovalPassWaitsForTheEarlierBuild(t *testing.T) {
 	// Not parallel: it sets environment variables for the whole process (filestest.ServeS3).
 	builds := newTwoBuilds(t)
 	bucket, env := servedFileStore(t)
 	builds.startPrevious(t, env)
-	if removal := previousFileRemoval(t, builds); removal != 0 {
-		t.Skipf("the %s registers file_removal %d: it takes part in the order of an upload and a removal pass, as this build does, so the pass has no earlier build to wait for",
-			builds.previousName(), removal)
+	if previousFileRemoval(t, builds) {
+		t.Skipf("the %s registers a row in server_process_file_removal: it takes part in the order of an upload and a removal pass, as this build does, so the pass has no earlier build to wait for",
+			builds.previousName())
 	}
 	builds.startCurrent(t, env)
 	previous, current := builds.previous(), builds.current()
@@ -228,18 +230,21 @@ func requireServes(t *testing.T, builds *twoBuilds, p *dispatchProcess, path str
 	}
 }
 
-// previousFileRemoval waits for the registry row of the previous build's process and answers the
-// file_removal it registered: 0, the column's default, for a build before the delete of a file,
-// which writes no such column, and 1 for a build of it.
-func previousFileRemoval(t *testing.T, builds *twoBuilds) int {
+// previousFileRemoval waits for the registry row of the previous build's process and answers
+// whether that process also registered a row in server_process_file_removal: false for a build
+// before the delete of a file, which writes no such row, and true for a build of it. The lane
+// database holds the table whichever build is previous, since this tree migrated it forward
+// before either process starts (laneDatabase).
+func previousFileRemoval(t *testing.T, builds *twoBuilds) bool {
 	t.Helper()
-	var removal int
-	testwait.Until(t, "the "+builds.previousName()+"'s registry row (its file_removal, and its output)", func() (withOutput[int], bool) {
-		err := builds.database.Pool.QueryRow(context.Background(),
-			`select file_removal from server_processes where commit = $1`, builds.build.commit).Scan(&removal)
-		return readWith(removal, builds.previous().Output), err == nil
+	var registered bool
+	testwait.Until(t, "the "+builds.previousName()+"'s registry row (whether it registered a file removal row, and its output)", func() (withOutput[bool], bool) {
+		err := builds.database.Pool.QueryRow(context.Background(), `
+			select exists (select from server_process_file_removal f where f.instance = p.instance)
+			from server_processes p where p.commit = $1`, builds.build.commit).Scan(&registered)
+		return readWith(registered, builds.previous().Output), err == nil
 	})
-	return removal
+	return registered
 }
 
 // removalMade answers whether the removal of content's object is marked made

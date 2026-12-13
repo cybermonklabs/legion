@@ -236,8 +236,17 @@ func (s *server) deleteArtifactAs(w http.ResponseWriter, r *http.Request, suppli
 // ownerForArtifact names - the issue's history for an issue file, the file's own events for a
 // project file, whose row stays - and its payload is {artifact}, the file as it stood before the
 // delete, as a document's delete writes it; its actor and its time are who deleted it and when.
+//
+// The route's project check (withinProjectScope) lets a credential held to one project write a
+// public project's objects, a document's delete among them. The delete of a file or an image holds
+// such a credential to its own project's, public or private, and refuses it any other's 403
+// PROJECT_SCOPE, before the answer to a file already deleted, as removeArtifactVersion does.
 func (s *server) deleteFileAs(w http.ResponseWriter, r *http.Request, tx pgx.Tx, artifact model.Artifact, actor model.Actor) {
 	ctx := r.Context()
+	if caller, scoped := s.callerProject(r); scoped && caller != artifact.Project {
+		writeError(w, r, apicode.ProjectScope, "a project-scoped credential can delete files and images only in its own project")
+		return
+	}
 	if artifact.DeletedAt != nil {
 		w.WriteHeader(http.StatusNoContent)
 		return
@@ -268,8 +277,9 @@ func (s *server) deleteFileAs(w http.ResponseWriter, r *http.Request, tx pgx.Tx,
 // The refusals, in this order, read the row under that lock: a file of an agent's conversation 400
 // ARTIFACT_AGENT_OWNED (conversationFileRefusal); a document's version, live or deleted, 409
 // ARTIFACT_VERSION_DOCUMENT, decided by the artifact's kind, so a document whose earlier versions
-// hold a file's bytes is refused too; a {number} that is no whole number from 1 to 2147483647 400
-// INVALID_VERSION (parseVersionNumber); a number the file has no version of 404
+// hold a file's bytes is refused too; a credential held to one project other than the file's 403
+// PROJECT_SCOPE; a {number} that is no whole number from 1 to 2147483647
+// 400 INVALID_VERSION (parseVersionNumber); a number the file has no version of 404
 // VERSION_NOT_FOUND. A version already deleted is answered 204 with nothing written and no event
 // appended, the latest version of a deleted file among them. The latest live version of the file
 // is 409 ARTIFACT_VERSION_LATEST, which says to upload a new version first or to delete the whole
@@ -296,6 +306,10 @@ func (s *server) removeArtifactVersion(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.ArtifactVersionDocument, fmt.Sprintf(
 			"artifact %s (%s) is a document, whose versions are its history: only a version of a file or an image is deleted alone",
 			artifact.Slug, artifact.Name))
+		return
+	}
+	if caller, scoped := s.callerProject(r); scoped && caller != artifact.Project {
+		writeError(w, r, apicode.ProjectScope, "a project-scoped credential can delete files and images only in its own project")
 		return
 	}
 	number, valid := parseVersionNumber(r.PathValue("number"))
@@ -449,9 +463,8 @@ const deletedMarkStatement = `
 // lets go deletes it.
 //
 // It is set after the owner lock, which it leaves unbounded: every writer of the issue waits its
-// turn for that lock, and its holder writes and commits. It is five seconds, the bound the store's
-// rename pass gives a statement that waits on a row a request holds (repoRenameLockTimeout) and
-// the migration runner gives every migration (pgmigrate.LockTimeout), and not the 200 ms of a
+// turn for that lock, and its holder writes and commits. It is five seconds, the bound the
+// migration runner gives every migration (pgmigrate.LockTimeout), and not the 200 ms of a
 // search's progress read (embeddingProjectKeysFilledLockWait), whose answer that search can do
 // without. The delete waits on purpose for a room's own writer - a batch of browser updates, a
 // compaction, a snapshot - to let the room's lock go, so that the mark commits between two of the
