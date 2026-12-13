@@ -77,6 +77,7 @@ func TestMergeBotGroupSizesRender(t *testing.T) {
 }
 
 func TestMergeBotGateAbsentRendersAndRefusesInvalidValues(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		value, want string
 		refuse      bool
@@ -104,6 +105,7 @@ func TestMergeBotGateAbsentRendersAndRefusesInvalidValues(t *testing.T) {
 }
 
 func TestMergeBotCIRendersAndRefusesInvalidValues(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		value, want string
 		refuse      bool

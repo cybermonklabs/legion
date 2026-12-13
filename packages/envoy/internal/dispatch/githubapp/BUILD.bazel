@@ -61,6 +61,7 @@ go_test(
         "native_receipts_test.go",
         "poll_test.go",
         "pull_request_writes_test.go",
+        "queue_token_test.go",
         "ratereading_test.go",
         "real_github_test.go",
         "repository_token_cancel_test.go",
