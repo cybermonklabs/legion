@@ -2,6 +2,7 @@ api-proof-subtract-operations: a source control of h-v-api-accounting (loadtest/
 Owning case: J2 (J2/compound_and_concurrent).
 Changed behavior: a compound AddConsumer subtracts its operation from the answers of its requests, the last counted CONSUMER.INFO answer (internal/bus/refusal_reads.go, AddConsumer; jsapi.go, subtractAnswer).
 Required failing step: J2 lookup/create with concurrent native SDK work: exact delta
+The subtraction has no accounting report of its own, so the exact-delta step's fenced reconciliation of J2's valid closing cut sees one more CONSUMER.INFO answer report than counted answers.
 Expected clause: api-accounting.native-exact.
 The step names are those the native test's export writes (cmd/dispatch/jsapi_proof_export_test.go, its assertion records).
 Applied with git apply from the repository root of a separate jj workspace of the exact head, before compiling.

@@ -1,7 +1,8 @@
 api-proof-drop-late-refusal: a source control of h-v-api-accounting (loadtest/envoyload/COUNTERS.md, "The thirty proof controls").
 Owning case: J8 (J8/late_raw_refusal).
-Changed behavior: the bank drops a raw refusal's accounting once a cut has been copied since its attempt (internal/bus/jsapi.go, RawAttempt, RawAPIAttempt.Refused and cut).
+Changed behavior: the bank drops a raw refusal's accounting once a cut has been copied since its attempt (internal/bus/jsapi.go, RawAttempt, RawAPIAttempt.Refused and cut), while that counting site still reports the refusal's accounting.
 Required failing step: J8 late raw refusal: exact delta
+J8's closing cut stays valid, but the exact-delta step's fenced reconciliation sees the late refusal's report with no counted refusal.
 Expected clause: api-accounting.native-exact.
 The step names are those the native test's export writes (cmd/dispatch/jsapi_proof_export_test.go, its assertion records).
 Applied with git apply from the repository root of a separate jj workspace of the exact head, before compiling.
@@ -23,7 +24,7 @@ index e3f8949204..51c39545fb 100644
 @@ -518,6 +521,9 @@ func (b *JetStreamAPIBank) RawAttempt(caller JetStreamCaller, subject string) Ra
  	}
  	attempt := RawAPIAttempt{bank: b, family: familyOf(subject), caller: caller.raw()}
- 	b.countAttempt(attempt.family, originRaw, attempt.caller)
+ 	b.countAttempt(subject, attempt.family, originRaw, attempt.caller)
 +	b.mu.Lock()
 +	attempt.cuts = b.cuts
 +	b.mu.Unlock()
@@ -40,7 +41,7 @@ index e3f8949204..51c39545fb 100644
  
  // Answered counts the answer the request's boundary received, its payload and header, by its code
 @@ -550,10 +558,13 @@ func (a RawAPIAttempt) Refused(sendErr error) {
- 	observeAPI(b, "api-raw-refusal-before-accounting", a.family, originRaw, a.caller, codeNone)
+ 	observeAPI(b, "api-raw-refusal-before-accounting", "", a.family, originRaw, a.caller, codeNone)
  	if !apiCountsOff(b) {
  		b.mu.Lock()
 -		totals := &b.totals[a.family]
@@ -56,7 +57,7 @@ index e3f8949204..51c39545fb 100644
 +		}
  		b.mu.Unlock()
  	}
- 	observeAPI(b, "api-raw-refusal-accounted", a.family, originRaw, a.caller, codeNone)
+ 	observeAPI(b, "api-raw-refusal-accounted", "", a.family, originRaw, a.caller, codeNone)
 @@ -643,6 +654,7 @@ type jetStreamCut struct {
  func (b *JetStreamAPIBank) cut() jetStreamCut {
  	observeAPICutBeforeCopy(b)

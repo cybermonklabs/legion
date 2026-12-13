@@ -1,6 +1,7 @@
 # h-v-api-accounting's source control subtract-operations (COUNTERS.md, "The thirty proof
 # controls"), owned by J2/compound_and_concurrent: controls/api-proof-subtract-operations.patch, in
-# which a compound AddConsumer subtracts its operation from the answers of its requests. The executor
+# which a compound AddConsumer subtracts its operation from the answers of its requests with no report
+# of its own, so J2's valid closing cut fails its report reconciliation in the exact-delta step. The executor
 # api_accounting runs the unmodified native command, then the same command in a git worktree of the
 # exact head with the patch applied, never the harness's checkout. The control matches when the step
 # below fails in J2 while the unmodified command passed, so api-accounting.native-exact fails.

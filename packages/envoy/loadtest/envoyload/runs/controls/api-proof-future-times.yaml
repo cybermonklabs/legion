@@ -1,8 +1,8 @@
 # h-v-api-accounting's source control future-times (COUNTERS.md, "The thirty proof controls"), owned
-# by J9/cuts_and_lifetimes: controls/api-proof-future-times.patch, in which every process serves its
-# lifetime start and each cut's time an hour past its clock, beyond every independent host reading
-# taken after them. The executor api_accounting runs the unmodified native command, then the same
-# command in a git worktree of the exact head with the patch applied, never the harness's checkout.
+# by J9/cuts_and_lifetimes: only the restarted listener serves its lifetime start and each cut's
+# time an hour past its clock. Earlier lifetimes and the in-process coherent-cut bank retain their
+# actual times, so J9's restart host-clock bound rejects the shifted times. The executor runs the
+# unmodified native command, then the same command in an isolated worktree with the patch applied.
 # The control matches when the step below fails in J9 while the unmodified command passed, so
 # api-accounting.native-exact fails.
 checks: [h-v-api-accounting]
@@ -13,7 +13,7 @@ builds: []
 knobs:
   api_proof_control: controls/api-proof-future-times.patch
   api_proof_case: J9
-  api_proof_step: 'J9 coherent cuts: normal tuple time'
+  api_proof_step: 'J9 restart: host clock bound'
 external_test:
   source_commit: head
   argv: [go, test, -v, -count=1, -run, '^TestJetStreamRequestObservationsKeepTheirSourcesAndCuts$', ./cmd/dispatch]

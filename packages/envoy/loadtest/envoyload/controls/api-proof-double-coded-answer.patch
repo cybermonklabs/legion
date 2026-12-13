@@ -18,8 +18,8 @@ diff --git a/packages/envoy/internal/bus/jsapi.go b/packages/envoy/internal/bus/
  	"time"
  
  	"github.com/nats-io/nats.go"
-@@ -595,6 +596,11 @@
- 	observeAPI(b, "api-attempt-recorded", family, origin, caller, codeNone)
+@@ -596,7 +597,12 @@
+ 	observeAPI(b, "api-attempt-recorded", subject, family, origin, caller, codeNone)
  }
  
 +// apiFixtureCallMade is set by the first native call of the observation build's fixture
@@ -27,14 +27,14 @@ diff --git a/packages/envoy/internal/bus/jsapi.go b/packages/envoy/internal/bus/
 +// listener's start and Dispatch's readiness cut count as before and the run reaches its first case.
 +var apiFixtureCallMade atomic.Bool
 +
- // countAnswer counts an answer to a request of family from origin and caller, by its code.
- func (b *JetStreamAPIBank) countAnswer(family, origin uint8, caller JetStreamCaller, code uint16) {
- 	observeAPI(b, "api-answer-before-accounting", family, origin, caller, code)
-@@ -603,6 +609,11 @@
+ // countAnswer counts an answer to a request on subject ("" where the caller has none in hand) of
+ // family from origin and caller, by its code.
+ func (b *JetStreamAPIBank) countAnswer(subject string, family, origin uint8, caller JetStreamCaller, code uint16) {
+ 	observeAPI(b, "api-answer-before-accounting", subject, family, origin, caller, code)
+@@ -605,6 +611,10 @@
  		totals := &b.totals[family]
  		totals.answers++
  		wrapped := b.answers.add(answerKey{family: family, origin: origin, caller: uint8(caller), code: code})
-+		// The control counts every answer that carries a code a second time.
 +		if apiFixtureCallMade.Load() && code != codeNone {
 +			totals.answers++
 +			wrapped = b.answers.add(answerKey{family: family, origin: origin, caller: uint8(caller), code: code}) || wrapped

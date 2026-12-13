@@ -62,25 +62,27 @@ index e3f8949204..4cb415bd27 100644
 @@ -548,7 +558,7 @@ func (a RawAPIAttempt) Refused(sendErr error) {
  	}
  	b := a.bank
- 	observeAPI(b, "api-raw-refusal-before-accounting", a.family, originRaw, a.caller, codeNone)
+ 	observeAPI(b, "api-raw-refusal-before-accounting", "", a.family, originRaw, a.caller, codeNone)
 -	if !apiCountsOff(b) {
 +	if !apiCountsOff(b) && !b.uninstalled.Load() {
  		b.mu.Lock()
  		totals := &b.totals[a.family]
  		totals.refusals++
-@@ -584,7 +594,7 @@ func (b *JetStreamAPIBank) OperationReturnedError(caller JetStreamCaller, kind J
+@@ -585,8 +595,8 @@ func (b *JetStreamAPIBank) OperationReturnedError(caller JetStreamCaller, kind J
  
- // countAttempt counts an attempt of family from origin and caller.
- func (b *JetStreamAPIBank) countAttempt(family, origin uint8, caller JetStreamCaller) {
+ // countAttempt counts an attempt on subject of family from origin and caller.
+ func (b *JetStreamAPIBank) countAttempt(subject string, family, origin uint8, caller JetStreamCaller) {
+ 	observeAPIAttemptBeforeAccounting(b)
 -	if !apiCountsOff(b) {
 +	if !apiCountsOff(b) && !b.uninstalled.Load() {
  		b.mu.Lock()
  		totals := &b.totals[family]
  		totals.attempts++
-@@ -598,7 +608,7 @@ func (b *JetStreamAPIBank) countAttempt(family, origin uint8, caller JetStreamCa
- // countAnswer counts an answer to a request of family from origin and caller, by its code.
- func (b *JetStreamAPIBank) countAnswer(family, origin uint8, caller JetStreamCaller, code uint16) {
- 	observeAPI(b, "api-answer-before-accounting", family, origin, caller, code)
+@@ -599,8 +609,8 @@ func (b *JetStreamAPIBank) countAttempt(subject string, family, origin uint8, caller JetStreamCaller) {
+ // countAnswer counts an answer to a request on subject ("" where the caller has none in hand) of
+ // family from origin and caller, by its code.
+ func (b *JetStreamAPIBank) countAnswer(subject string, family, origin uint8, caller JetStreamCaller, code uint16) {
+ 	observeAPI(b, "api-answer-before-accounting", subject, family, origin, caller, code)
 -	if !apiCountsOff(b) {
 +	if !apiCountsOff(b) && !b.uninstalled.Load() {
  		b.mu.Lock()
@@ -100,6 +102,6 @@ index e3f8949204..4cb415bd27 100644
  	}
  	b.mu.Unlock()
 +	b.uninstalled.Store(false)
- 	observeAPI(b, "api-cut-copied", familyOther, originSDK, callerNone, codeNone)
+ 	observeAPI(b, "api-cut-copied", "", familyOther, originSDK, callerNone, codeNone)
  	return c
  }

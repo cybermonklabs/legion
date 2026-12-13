@@ -1,6 +1,7 @@
 # h-v-api-accounting's source control double-attempt (COUNTERS.md, "The thirty proof controls"),
 # owned by J1/coded_answers: controls/api-proof-double-attempt.patch, in which the bank counts every
-# API attempt twice; a wider load interval is no detection, so J1's exact delta must fail. The
+# API attempt twice from the first fixture call while reporting it once; startup remains unchanged.
+# The valid closing cut fails its report reconciliation in J1's exact-delta step. The
 # executor api_accounting runs the unmodified native command, then the same command in a git
 # worktree of the exact head with the patch applied, never the harness's checkout. The control
 # matches when the step below fails in J1 while the unmodified command passed, so
