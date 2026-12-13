@@ -347,7 +347,7 @@ func TestForcedOrderARegistrationAnsweredBeforeItsConsumerIsLedIsReadOnceItIs(t 
 	for _, srv := range r.Servers.Servers {
 		holds = append(holds, r.Hooks.Hold(testnats.MetaApply, testnats.OnServer(srv), testnats.Stream(Stream), replacement))
 	}
-	expire := expireHeldCreate(t, other, s)
+	expire := expireHeldCreate(t, other, s, holds)
 	if !forcedorder.InfoFindsAnUnappliedConsumer() {
 		aRegistrationWhoseHeldCandidateReadsAbsent(t, r, other, s, holds, expire)
 		return
@@ -361,10 +361,10 @@ func TestForcedOrderARegistrationAnsweredBeforeItsConsumerIsLedIsReadOnceItIs(t 
 		start, err := other.Ensure(ctx, s.id, []string{s.agent}, 0)
 		answered <- answer{start, err}
 	}()
+	expire()
 	for _, hold := range holds {
 		t.Logf("held %s", hold.Reached(t))
 	}
-	expire()
 	a := testwait.Receive(t, "the registration to settle its timed-out create with an info", answered)
 	if a.err != nil {
 		t.Fatalf("the other process's registration: %v", a.err)
@@ -398,7 +398,7 @@ func TestForcedOrderARegistrationAnsweredBeforeItsConsumerIsLedIsReadOnceItIs(t 
 // The name, freshTarget filters and freshConfig are the ordinary create's. Names.reserve saved
 // the start it passes to freshCreate in this record. That start must be inside the stored fixture
 // messages, so pastStreamEnd does not clamp it. A retry takes freshCreate's ordinary path.
-func expireHeldCreate(t *testing.T, consumers *SessionConsumers, session *pendingSession) func() {
+func expireHeldCreate(t *testing.T, consumers *SessionConsumers, session *pendingSession, holds []*testnats.Hold) func() {
 	t.Helper()
 	filters, err := freshTarget(session.id, []string{session.agent})
 	if err != nil {
@@ -410,15 +410,14 @@ func expireHeldCreate(t *testing.T, consumers *SessionConsumers, session *pendin
 	ctx, cancel := context.WithCancel(parent)
 	store := consumers.client.SelectionStore()
 	answered := make(chan error, 1)
-	// A failing control returns its error into the product's create, which the row would read only
-	// at its give-up, so the control also reports itself here and expire fails with its text.
-	failed := make(chan error, 1)
+	// A failed control never reaches the holds, so their notifications share its channel.
+	reached := make(chan error, len(holds)+1)
 	fail := func(err error) error {
-		select {
-		case failed <- err:
-		default:
-		}
+		reached <- err
 		return err
+	}
+	for _, hold := range holds {
+		testnats.SetOnReached(hold, func() { reached <- nil })
 	}
 	var taken atomic.Bool
 	consumers.SetCreateFault(func(name string) error {
@@ -448,23 +447,20 @@ func expireHeldCreate(t *testing.T, consumers *SessionConsumers, session *pendin
 	})
 	return func() {
 		t.Helper()
+		for range holds {
+			if err := testwait.Receive(t, "every member to hold the candidate's assignment", reached); err != nil {
+				t.Fatal(err)
+			}
+		}
 		select {
 		case err := <-answered:
 			t.Fatalf("control: the held create answered %v before its request clock moved", err)
 		default:
 		}
-		var control error
-		armed := untilOrEnded(t, "the held create's request timeout", func() bool {
-			select {
-			case control = <-failed:
-				return true
-			default:
-				return false
-			}
-		}, func() bool { return slices.ContainsFunc(fake.Armed(), end.Equal) })
-		if !armed {
-			t.Fatal(control)
-		}
+		testwait.Until(t, "the held create's request timeout", func() ([]time.Time, bool) {
+			armed := fake.Armed()
+			return armed, slices.ContainsFunc(armed, end.Equal)
+		})
 		fake.Set(end)
 		if err := testwait.Receive(t, "the held create's request to end on its clock", answered); !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("control: the held create answered %v, want its request's timeout", err)
@@ -494,6 +490,7 @@ func aRegistrationWhoseHeldCandidateReadsAbsent(t *testing.T, r *forcedRig, othe
 		start, err := other.Ensure(ctx, s.id, []string{s.agent}, 0)
 		answered <- answer{start, err}
 	}()
+	expire()
 	held := ""
 	for _, hold := range holds {
 		event := hold.Reached(t)
@@ -503,7 +500,6 @@ func aRegistrationWhoseHeldCandidateReadsAbsent(t *testing.T, r *forcedRig, othe
 		}
 		held = event.Consumer
 	}
-	expire()
 	type reservation struct {
 		Candidate string
 		Retired   []string
@@ -718,10 +714,23 @@ func aFullCap(t *testing.T, topo forcedTopology) {
 	if err != nil {
 		t.Fatalf("the registration right after the deregistration at a full cap: %v", err)
 	}
-	// The delivery read below drops every marker the rig published (delivered), the acked marker
-	// that is the floor among them, so it cannot see a start at the floor: the start is read here.
+	// delivered drops the acknowledged floor marker, so its exact set cannot detect a server start
+	// at that floor. The reported start can also differ from the configuration NATS actually stored.
 	if again.StartSeq != floor+1 {
 		t.Fatalf("the registration right after the deregistration at a full cap starts at %d, want %d: the deregistration's floor %d plus one", again.StartSeq, floor+1, floor)
+	}
+	name := forcedName(again, s.id)
+	var consumer *natsgo.ConsumerInfo
+	testwait.Until(t, "the server configuration of "+name, func() (error, bool) {
+		var err error
+		consumer, err = infoSend(ctx, storedMessageWait, func(attempt context.Context) (*natsgo.ConsumerInfo, error) {
+			return js.ConsumerInfo(Stream, name, natsgo.Context(attempt))
+		})
+		return err, err == nil
+	})
+	t.Logf("the server configuration of %s after re-registration = %+v; reported start %d, deregistration floor %d", name, consumer.Config, again.StartSeq, floor)
+	if consumer.Config.OptStartSeq != floor+1 {
+		t.Fatalf("the server configuration of %s starts at %d, want %d: the deregistration's floor %d plus one", name, consumer.Config.OptStartSeq, floor+1, floor)
 	}
 	got = delivered(t, r, s.agent, func(ctx context.Context) (*SessionPull, error) { return forcedPull(t, ctx, r.consumers, again, s.id) })
 	requireDelivered(t, got, later, "the consumer registered again at a full cap")
