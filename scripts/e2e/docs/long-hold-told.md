@@ -46,7 +46,9 @@ Each check keeps the implementer's turn running past Oh My Pi's wait for a strea
 No `PI_STREAM_FIRST_EVENT_TIMEOUT_MS` is set.
 At each read that relies on that stream, the check reads that the one request is still open at the stand-in, that the stand-in has kept no other request of the turn, and that the claim is still working (`stream-open`).
 
-The measurement it rests on was made on 2026-12-11 with the pinned Oh My Pi, `.omp-pin`'s `github:cybermonklabs/oh-my-pi@18.18.6-sami.20261209-063202`, whose archive's sha256 (`24648f638424…`) `packages/daemon/docker/worker.Dockerfile`'s `ARG OMP_SHA256` names, against an `anthropic-messages` stand-in, with `retry.enabled: false` and no `PI_STREAM_FIRST_EVENT_TIMEOUT_MS`:
+The measurement it rests on was made on 2026-12-11 with the Oh My Pi build `.omp-pin` pinned that day, `github:cybermonklabs/oh-my-pi@18.18.6-sami.20261209-063202`, whose archive's sha256 is `24648f638424fa30434a5c8ee8bbec5fd9525f885e9bd70764e4acfd24537bf1`, against an `anthropic-messages` stand-in, with `retry.enabled: false` and no `PI_STREAM_FIRST_EVENT_TIMEOUT_MS`.
+The build `.omp-pin` names now is unmeasured; each check verifies `stream-open` on the build its run installs.
+The command:
 
 ```sh
 omp --profile ping --model pingstand/pingstand-model --no-session -p "say ANSWERED"
