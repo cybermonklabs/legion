@@ -91,14 +91,15 @@ type Scope struct {
 	Resting *RestingRef
 	// Admits is a labelled issue whose Dispatch update the write applies: before it takes any
 	// lock, the take reads whether the record holds the issue, and where it does not answers
-	// ErrAdmission, so the write begins exclusive (its record is admission's).
+	// ErrAdmission, so the write begins exclusive (its record is admission's). It needs no read
+	// under the keys: a record that appears after this read is a stale positive, which only runs
+	// exclusive, and one that goes is no issue the scope resolves, so the take raises LGT03.
 	Admits string
-	// Moves is an issue whose labelled todo the write applies: before it takes any lock, the take
-	// reads whether the todo moves the issue, a child, out of its tree to a root of its own (its
-	// root missing, done or lingering: admission's orphan and hand-over), and where it does answers
-	// ErrTreeMove, so the write begins exclusive; it reads that again once it holds its keys, and
-	// ends a shared attempt with no write where it now does (ErrConditionFailed).
-	Moves string
+	// Moves is a Dispatch update that may move its issue between trees (MoveRef): before it takes
+	// any lock, the take reads whether it does, and where it does answers ErrTreeMove, so the write
+	// begins exclusive; it reads that again once it holds its keys, and ends a shared attempt with
+	// no write where it now does (ErrConditionFailed).
+	Moves *MoveRef
 	// ClaimsOfIssues are issues whose claims' trees the take holds, read before it: a claim fact
 	// writes its claim's rows, in the claim's tree, which for an operator tree's root is the
 	// operator tree, of no issue the record holds (withIssueClaims).
@@ -496,10 +497,10 @@ func Take(ctx context.Context, tx pgx.Tx, scope Scope) error {
 			return ErrConditionFailed
 		}
 	}
-	if scope.Moves != "" && scope.Kind == KindTrees {
+	if scope.Moves != nil && scope.Kind == KindTrees {
 		// As for an approval: the read before the take chose the scope, and the read under the
 		// keys decides; a move that a fact committed in between makes needs the exclusive barrier.
-		moves, err := issueMovesOut(ctx, tx, scope.Moves)
+		moves, err := issueMoves(ctx, tx, *scope.Moves)
 		if err != nil {
 			return err
 		}
@@ -525,7 +526,7 @@ func approvalOwesSlot(ctx context.Context, tx pgx.Tx, ref PullRequestRef) (bool,
 
 // startReads answers, before the take, the start error of a write that begins exclusive: an
 // update of a labelled issue the record does not hold (Scope.Admits, ErrAdmission), and a todo
-// that moves its issue out of its tree (Scope.Moves, ErrTreeMove).
+// that moves its issue between trees (Scope.Moves, ErrTreeMove).
 func startReads(ctx context.Context, tx pgx.Tx, scope Scope) error {
 	if scope.Admits != "" {
 		var recorded bool
@@ -536,8 +537,8 @@ func startReads(ctx context.Context, tx pgx.Tx, scope Scope) error {
 			return ErrAdmission
 		}
 	}
-	if scope.Moves != "" {
-		moves, err := issueMovesOut(ctx, tx, scope.Moves)
+	if scope.Moves != nil {
+		moves, err := issueMoves(ctx, tx, *scope.Moves)
 		if err != nil {
 			return err
 		}
@@ -548,18 +549,36 @@ func startReads(ctx context.Context, tx pgx.Tx, scope Scope) error {
 	return nil
 }
 
-// issueMovesOut is whether a labelled todo of issue moves it out of its tree to a root of its own,
-// as admission's orphan and hand-over re-admit it (admit's applyObservation): the issue is a child
-// of another tree (claim.IsTreeRoot, whose rule this package, which imports no package of the
-// daemon's, writes itself), was not already a labelled todo, and its tree's root is missing, done
-// or lingering (record.Issue.Lingers). It reads more widely than admission decides, which only
-// begins exclusive a todo that need not.
-func issueMovesOut(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
+// MoveRef is a Dispatch update of Issue that may move it between trees: it names the issue's
+// Dispatch parent ("" for none), the event's sequence (0 for none), whether it is a todo and
+// whether a labelled one, and whether it carries a re-read of the Dispatch chain of roots under the
+// issue (intake.DispatchIssue.Reread).
+type MoveRef struct {
+	Issue, Parent              string
+	Seq                        int64
+	Todo, LabelledTodo, Reread bool
+}
+
+// issueMoves is whether the update ref names moves its issue between trees, the cases admission
+// runs its own pass for in the fact (admit's applyFact: a re-read; a parent set, changed or
+// removed by an event the record has not applied, as record.Issue.Outdates reads an event's
+// sequence; a child first recorded under a live tree) and the ones it re-admits a child as a root
+// of its own (its orphan and hand-over: a labelled todo of a child, not already one, whose tree's
+// root is missing, done or lingering). It reads more widely than admission decides (no liveness),
+// which only begins exclusive an update that need not.
+func issueMoves(ctx context.Context, tx pgx.Tx, ref MoveRef) (bool, error) {
+	if ref.Reread {
+		return true, nil
+	}
 	var moves bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from issues c left join issues r on r.key = c.tree
-		where c.key = $1 and c.tree <> c.key and not (c.status = 'todo' and c.handed_over)
-			and (r.key is null or r.phase = 'done' or r.linger_until is not null))`, issue).Scan(&moves); err != nil {
-		return false, fmt.Errorf("read whether a todo of %s moves it out of its tree: %w", issue, err)
+	if err := tx.QueryRow(ctx, `select
+		exists (select 1 from issues c where c.key = $1 and ($5 = 0 or $5 > c.last_dispatch_seq) and coalesce(c.parent, '') <> $2)
+		or (not exists (select 1 from issues where key = $1) and $3 and $2 <> '' and exists (select 1 from issues where key = $2))
+		or ($4 and exists (select 1 from issues c left join issues r on r.key = c.tree
+			where c.key = $1 and c.tree <> c.key and not (c.status = 'todo' and c.handed_over)
+				and (r.key is null or r.phase = 'done' or r.linger_until is not null)))`,
+		ref.Issue, ref.Parent, ref.Todo, ref.LabelledTodo, ref.Seq).Scan(&moves); err != nil {
+		return false, fmt.Errorf("read whether an update of %s moves it between trees: %w", ref.Issue, err)
 	}
 	return moves, nil
 }
