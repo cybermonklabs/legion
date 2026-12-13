@@ -3550,13 +3550,14 @@ func insertTarget(tree *batchTree, op model.EditOp, field, anchor string, occurr
 // opens with such a node, with no empty link right before it in that markdown, is read as written
 // without the empty link too (pmdoc.WriteBudget.ReadBackUnguardedBlock, on budget, the write's):
 // the reader read that line as no block only by leaving part of it out, and the replace is refused
-// where that writing opens a block. A block that was already unreadable, or another block that is,
-// is no reason to refuse this replace. backs holds the read-back of each block it reads, which the
-// replace's other check of the same blocks shares (blockReadBacks).
+// where that writing opens a block. The blocks before the replace are read as they are written
+// both times: a block that was already unreadable, or another block that is, is no reason to
+// refuse this replace. backs holds the read-back of each block it reads, which the replace's other
+// check of the same blocks shares (blockReadBacks).
 func refuseUnreadableReplacement(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, with string, backs blockReadBacks, budget *pmdoc.WriteBudget) error {
 	_, unreadable, err := replacementBroke(before.Node(), after, found, backs.read)
 	if err == nil && unreadable == nil {
-		_, unreadable, err = replacementBroke(before.Node(), after, found, budget.ReadBackUnguardedBlock)
+		_, unreadable, err = replacementBrokeAs(before.Node(), after, found, backs.read, budget.ReadBackUnguardedBlock)
 	}
 	if err != nil || unreadable == nil {
 		return err

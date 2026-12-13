@@ -1566,6 +1566,125 @@ func TestAcceptSuggestionBesideABlockTheParserAlreadyRefuses(t *testing.T) {
 	}
 }
 
+// An accepted suggestion whose replacement opens a paragraph with an html node no empty link `[]()`
+// stands right before is read back as the document is written with no empty link before that node
+// as well, block by block and whole (refuseUnreadableAccept, refuseMisreadAccept). Where Go's reader
+// read the line as no block only by leaving part of it out - a tab after `</kbd>`, or a
+// `<span data-proof>` before `<i>`, which it takes as a mark's opening - the accept is refused on
+// replace_with, the document and the suggestion stay as they were. With the empty link written right
+// before the node, the accept is stored as the writer writes it. A block the parser already refuses
+// is not the accept's: beside one, the guarded accept is stored, and the unguarded one is refused by
+// the read-back of the block it changed; inside one, the accept is stored, since the block before it
+// is read as it is written and already failed.
+func TestAcceptSuggestionReadsHTMLItsReplacementOpensAParagraphWithAsWrittenWithoutTheEmptyLinkToo(t *testing.T) {
+	t.Parallel()
+	const span = `<span data-proof="comment"><i>`
+	const beside = "- Lead.\n\n  :::callout{#c1 kind=\"note\" title=\"T\"}\n  Gone.\n  :::\n\nIntro.\n\nBody.\n"
+	unreadableCallout := func(tree *pmdoc.Node) *pmdoc.Node {
+		pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+			if node.Type == "callout" {
+				node.Children = []*pmdoc.Node{{Type: "footnote_definition", Attrs: pmdoc.Attrs{
+					BlockID: pmdoc.Some("moved"), Core: pmdoc.FootnoteAttrs{Label: pmdoc.Some("n")},
+				}, Children: node.Children}}
+				return false
+			}
+			return true
+		})
+		return tree
+	}
+	// keptHTML reports whether doc holds a paragraph of the html node `</kbd>` alone, followed by the
+	// paragraph After.
+	keptHTML := func(doc *pmdoc.Node) bool {
+		kept := false
+		pmdoc.Walk(doc, func(node *pmdoc.Node) bool {
+			for index := 0; index+1 < len(node.Children); index++ {
+				paragraph, next := pmdoc.StripAnchorMarks(node.Children[index]), pmdoc.StripAnchorMarks(node.Children[index+1])
+				if paragraph.Type != "paragraph" || len(paragraph.Children) != 1 || next.Type != "paragraph" || pmdoc.TextContent(next) != "After" {
+					continue
+				}
+				if html, ok := paragraph.Children[0].Attrs.Core.(pmdoc.HTMLAttrs); ok && paragraph.Children[0].Type == "html" && html.Value.Value() == "</kbd>" {
+					kept = true
+				}
+			}
+			return !kept
+		})
+		return kept
+	}
+	for _, test := range []struct {
+		name, document, quote, with string
+		// unreadable puts a block the parser refuses first in the document, as a browser edit can.
+		unreadable bool
+		// stored is the text the accept stores, "" where it is refused. Where the document holds a
+		// block that does not read back, accepted says it is stored, keeping the top-level blocks of
+		// unchanged as they were.
+		stored    string
+		accepted  bool
+		unchanged []int
+	}{
+		{name: "a closing tag and a tab, and a paragraph", document: "Intro.\n\nBody.\n", with: "</kbd>\t\n\nAfter"},
+		{name: "a mark's span before a tag, and a paragraph", document: "Intro.\n\nBody.\n", with: span + "\n\nAfter"},
+		{name: "an empty link before a mark's span and a tag, and a paragraph", document: "Intro.\n\nBody.\n", with: "[]()" + span + "\n\nAfter"},
+		{name: "an empty link before a closing tag and a tab, and a paragraph", document: "Intro.\n\nBody.\n", with: "[]()</kbd>\t\n\nAfter", stored: "Intro.\n\n[]()</kbd>\n\nAfter\n"},
+		{name: "beside a block the parser refuses, a closing tag and a tab, and a paragraph", document: beside, unreadable: true, with: "</kbd>\t\n\nAfter"},
+		{name: "beside a block the parser refuses, an empty link before a closing tag and a tab, and a paragraph", document: beside, unreadable: true, with: "[]()</kbd>\t\n\nAfter", accepted: true, unchanged: []int{0, 1}},
+		{name: "inside a block the parser refuses, a closing tag and a tab, and a paragraph", document: beside, unreadable: true, quote: "Lead.", with: "</kbd>\t\n\nAfter", accepted: true, unchanged: []int{1, 2}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			seedServiceText(t, service, artifactID, test.document)
+			if test.unreadable {
+				editLiveTree(t, service, artifactID, unreadableCallout)
+			}
+			quote := test.quote
+			if quote == "" {
+				quote = "Body."
+			}
+			spec := MarkSpec{Kind: MarkSuggestion, ID: "s1", By: model.Actor{Kind: "session", ID: "s1"}}
+			if _, err := joinedMarkQuote(service, artifactID, spec, quote, nil); err != nil {
+				t.Fatal(err)
+			}
+			before := liveTree(t, service, artifactID)
+			beforeText, err := service.Text(context.Background(), artifactID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = joinedAcceptSuggestion(service, artifactID, "s1", test.with, model.Actor{Kind: "user", ID: "alice"})
+			after := liveTree(t, service, artifactID)
+			if test.stored == "" && !test.accepted {
+				var invalid *ErrInvalidOp
+				if !errors.As(err, &invalid) || invalid.Field != "replace_with" {
+					t.Fatalf("accept of %q = %v, want an invalid op on replace_with", test.with, err)
+				}
+				if !after.Equal(before) {
+					t.Fatal("the refused accept changed the live document or its suggestion")
+				}
+				if text, err := service.Text(context.Background(), artifactID); err != nil || text != beforeText {
+					t.Fatalf("after the refused accept the stored text is %q (%v), want %q", text, err, beforeText)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("accept of %q: %v", test.with, err)
+			}
+			if test.stored != "" {
+				if text, err := service.Text(context.Background(), artifactID); err != nil || text != test.stored {
+					t.Fatalf("after the accept the stored text is %q (%v), want %q", text, err, test.stored)
+				}
+				return
+			}
+			for _, index := range test.unchanged {
+				if !after.Children[index].Equal(before.Children[index]) {
+					t.Fatalf("the accept changed block %d, %#v, which it does not cover", index, before.Children[index])
+				}
+			}
+			if !keptHTML(after) {
+				t.Fatalf("after the accept the document holds %#v, want the html node </kbd> and After in place of %s", after.Children, quote)
+			}
+		})
+	}
+}
+
 // A footnote definition whose reference a browser edit removed reads back as itself, as the
 // browser editor keeps a definition nothing refers to, and an accept inside it stores.
 func TestAcceptSuggestionInAFootnoteDefinitionWhoseReferenceIsGone(t *testing.T) {

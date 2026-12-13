@@ -93,20 +93,22 @@ func insideAsk(at pmdoc.TextblockAt) bool {
 // refuseUnreadableAccept refuses an accept that leaves a document-level block it changed
 // unreadable (refuseAcceptBy), each block read as written and then, for a paragraph the
 // replacement's markdown opens with an html node no empty link stands right before, as written
-// without the empty link (pmdoc.WriteBudget.ReadBackUnguardedBlock, on budget, the accept's).
+// without the empty link (pmdoc.WriteBudget.ReadBackUnguardedBlock, on budget, the accept's). The
+// blocks before the accept are read as written both times, so one that was already unreadable is
+// no reason to refuse it either time.
 func refuseUnreadableAccept(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, match pmdoc.Range, at pmdoc.TextblockAt, with string, replacement *pmdoc.Node, backs blockReadBacks, budget *pmdoc.WriteBudget) error {
-	if err := refuseAcceptBy(before, after, found, match, at, with, replacement, backs.read); err != nil {
+	if err := refuseAcceptBy(before, after, found, match, at, with, replacement, backs.read, backs.read); err != nil {
 		return err
 	}
-	return refuseAcceptBy(before, after, found, match, at, with, replacement, budget.ReadBackUnguardedBlock)
+	return refuseAcceptBy(before, after, found, match, at, with, replacement, backs.read, budget.ReadBackUnguardedBlock)
 }
 
 func refuseReshapedAccept(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, match pmdoc.Range, at pmdoc.TextblockAt, with string, replacement *pmdoc.Node, backs blockReadBacks) error {
-	return refuseAcceptBy(before, after, found, match, at, with, replacement, backs.shape)
+	return refuseAcceptBy(before, after, found, match, at, with, replacement, backs.shape, backs.shape)
 }
 
-func refuseAcceptBy(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, match pmdoc.Range, at pmdoc.TextblockAt, with string, replacement *pmdoc.Node, check func(*pmdoc.Node) error) error {
-	_, broke, err := replacementBroke(before.Node(), after, found, check)
+func refuseAcceptBy(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, match pmdoc.Range, at pmdoc.TextblockAt, with string, replacement *pmdoc.Node, checkBefore, checkAfter func(*pmdoc.Node) error) error {
+	_, broke, err := replacementBrokeAs(before.Node(), after, found, checkBefore, checkAfter)
 	if err != nil || broke == nil {
 		return err
 	}
@@ -343,8 +345,16 @@ func (backs blockReadBacks) of(block *pmdoc.Node) pmdoc.BlockReadBack {
 // check's verdict; any other error from it, a panic (pmdoc.ErrPanic) among them, is no verdict on
 // either side, but pmdoc's bug, and is its error.
 func replacementBroke(before, after *pmdoc.Node, found matchBlocks, check func(*pmdoc.Node) error) (block int, broke, err error) {
+	return replacementBrokeAs(before, after, found, check, check)
+}
+
+// replacementBrokeAs is replacementBroke judging the blocks before with checkBefore and the blocks
+// after with checkAfter: a check that reads what the write's own markdown wrote otherwise
+// (pmdoc.WriteBudget.ReadBackUnguardedBlock) reads the blocks after alone, and the blocks before are
+// read as they are written.
+func replacementBrokeAs(before, after *pmdoc.Node, found matchBlocks, checkBefore, checkAfter func(*pmdoc.Node) error) (block int, broke, err error) {
 	for index := found.first; index <= found.last; index++ {
-		if err := check(before.Children[index]); err != nil {
+		if err := checkBefore(before.Children[index]); err != nil {
 			if !errors.Is(err, pmdoc.ErrSchema) {
 				return -1, nil, err
 			}
@@ -356,7 +366,7 @@ func replacementBroke(before, after *pmdoc.Node, found matchBlocks, check func(*
 	}
 	lastAfter := found.lastAfter(after)
 	for index := found.first; index <= lastAfter; index++ {
-		if broke = check(after.Children[index]); broke != nil {
+		if broke = checkAfter(after.Children[index]); broke != nil {
 			if !errors.Is(broke, pmdoc.ErrSchema) {
 				return -1, nil, broke
 			}

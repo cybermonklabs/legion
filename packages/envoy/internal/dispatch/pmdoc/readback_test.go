@@ -551,3 +551,34 @@ func TestAWriteReadsHTMLItsMarkdownOpensAParagraphWithAsWrittenWithoutTheEmptyLi
 		}
 	}
 }
+
+// A write's checks read the document it found as it is written: an id the write's markdown gives a
+// block of that document (WriteBudget.RenamedBlock) withholds no empty link from the block before
+// the write. Over a stored paragraph whose html node `</kbd>` reads back behind its empty link, the
+// paragraph a fragment's `</kbd>` and tab is read as, under that paragraph's id, is refused, rather
+// than excused because the paragraph before it would read back otherwise without its empty link.
+func TestAWriteReadsTheDocumentItFoundAsItIsWritten(t *testing.T) {
+	t.Parallel()
+	const held = "stored-paragraph"
+	before := &Node{Type: "doc", Children: []*Node{{
+		Type: "paragraph", Attrs: Attrs{BlockID: Some(held)}, Children: []*Node{{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some("</kbd>")}}}},
+	}}}
+	if err := RefuseMisreadDocument(before); err != nil {
+		t.Fatalf("the stored paragraph does not read back: %v", err)
+	}
+	budget := NewWriteBudget()
+	fragment, err := ParseFragment("</kbd>\t", false, budget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	written := fragment.Children[0]
+	budget.RenamedBlock(written.ID(), held)
+	written.SetID(held)
+	after := &Node{Type: "doc", Children: []*Node{written}}
+	if err := RefuseMisreadWrite(before, after, nil); err != nil {
+		t.Fatalf("the write read as it is written is refused: %v", err)
+	}
+	if err := RefuseMisreadWrite(before, after, budget); !errors.Is(err, ErrRenderingRefused) && !errors.Is(err, ErrMisreadRendering) {
+		t.Fatalf("the write of an unguarded `</kbd>` and tab over the stored paragraph = %v, want it refused", err)
+	}
+}

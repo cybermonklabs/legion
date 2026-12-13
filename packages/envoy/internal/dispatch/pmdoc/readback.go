@@ -181,8 +181,10 @@ func NewMisread(before, after *Node, written *WriteBudget) (string, error) {
 }
 
 // newMisread is NewMisread reading before and after back with their tables' spans adding at most
-// spanCells cells each, and with unguarded the renderer's (renderDocument), returning the zero
-// misread when there is none.
+// spanCells cells each, after with unguarded the renderer's (renderDocument), returning the zero
+// misread when there is none. before is read back as it is written whatever unguarded holds: it is
+// the document the write found, and unguarded names what the write's own markdown wrote, an id it
+// gave a block of before included (WriteBudget.RenamedBlock).
 func newMisread(before, after *Node, spanCells int, unguarded map[string]bool) (misread, error) {
 	backAfter, err := readBack(after, spanCells, unguarded)
 	if err != nil && !errors.Is(err, ErrSchema) {
@@ -192,7 +194,7 @@ func newMisread(before, after *Node, spanCells int, unguarded map[string]bool) (
 	if err == nil && readDifference(written, backAfter, skip{}) == "" {
 		return misread{}, nil
 	}
-	backBefore, beforeErr := readBack(before, spanCells, unguarded)
+	backBefore, beforeErr := readBack(before, spanCells, nil)
 	if beforeErr != nil && !errors.Is(beforeErr, ErrSchema) {
 		return misread{}, beforeErr
 	}

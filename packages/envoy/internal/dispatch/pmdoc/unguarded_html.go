@@ -97,7 +97,9 @@ func (b *WriteBudget) withholdsGuard(doc *Node, spanCells int) bool {
 // read back alone (ReadBackBlock's readBlockAlone) as it is written with no empty link before the
 // first html node of the write's unguarded paragraphs and headings, or nil where that writing is the
 // one ReadBackBlock reads. A check that reads each block a write changed alone (docs'
-// refuseUnreadableReplacement) reads it so too, and gives the cause the parser names.
+// refuseUnreadableReplacement) reads the blocks after the write so too, once they read back as they
+// are written, and gives the cause the parser names; it reads the blocks before the write as they
+// are written.
 func (b *WriteBudget) ReadBackUnguardedBlock(block *Node) error {
 	if b == nil || len(b.unguardedBlocks) == 0 {
 		return nil
@@ -114,8 +116,8 @@ func (b *WriteBudget) ReadBackUnguardedBlock(block *Node) error {
 }
 
 // writtenMisread is newMisread of before and after, and, where that finds none and written's
-// unguarded blocks are written otherwise with no empty link (withholdsGuard), newMisread of that
-// writing.
+// unguarded blocks are written otherwise with no empty link (withholdsGuard), newMisread of after in
+// that writing against before as it is written.
 func writtenMisread(before, after *Node, spanCells int, written *WriteBudget) (misread, error) {
 	found, err := newMisread(before, after, spanCells, nil)
 	if err != nil || found.reason != "" || !written.withholdsGuard(after, spanCells) {

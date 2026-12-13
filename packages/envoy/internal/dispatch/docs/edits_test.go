@@ -1578,25 +1578,20 @@ func TestApplyOperationReplaceKeepsHTMLThatOpensNoBlockWhereItLands(t *testing.T
 func TestWritesReadHTMLTheirMarkdownOpensAParagraphWithAsWrittenWithoutTheEmptyLinkToo(t *testing.T) {
 	t.Parallel()
 	const span = `<span data-proof="comment"><i>`
-	// The refusal of an insert is the document's read-back (pmdoc.RefuseMisreadWrite), and the
-	// refusal of a replacement the block's own, which names the HTML and advises keeping it inside a
-	// line (unreadableReason).
-	const insertRefusal, replaceRefusal = "block HTML is not accepted by Proof", "is HTML that opens a block where it lands"
 	for _, test := range []struct {
 		name, document string
 		op             model.EditOp
-		// writes is the document the write stores; where it is "", the write is refused on field,
-		// with a reason that says says.
-		writes, field, says string
+		// writes is the document the write stores, "" where it is refused on field.
+		writes, field string
 	}{
-		{name: "an insert of a closing tag and a tab", document: "Intro.\n\nBody.\n", op: model.EditOp{Op: "insert", After: "Intro.", Markdown: "</kbd>\t"}, field: "markdown", says: insertRefusal},
-		{name: "an insert of a mark's span before a tag", document: "Intro.\n\nBody.\n", op: model.EditOp{Op: "insert", After: "Intro.", Markdown: span}, field: "markdown", says: insertRefusal},
-		{name: "an insert of an empty link before a mark's span and a tag", document: "Intro.\n\nBody.\n", op: model.EditOp{Op: "insert", After: "Intro.", Markdown: "[]()" + span}, field: "markdown", says: insertRefusal},
+		{name: "an insert of a closing tag and a tab", document: "Intro.\n\nBody.\n", op: model.EditOp{Op: "insert", After: "Intro.", Markdown: "</kbd>\t"}, field: "markdown"},
+		{name: "an insert of a mark's span before a tag", document: "Intro.\n\nBody.\n", op: model.EditOp{Op: "insert", After: "Intro.", Markdown: span}, field: "markdown"},
+		{name: "an insert of an empty link before a mark's span and a tag", document: "Intro.\n\nBody.\n", op: model.EditOp{Op: "insert", After: "Intro.", Markdown: "[]()" + span}, field: "markdown"},
 		{name: "an insert of an empty link before a closing tag and a tab", document: "Intro.\n\nBody.\n", op: model.EditOp{Op: "insert", After: "Intro.", Markdown: "[]()</kbd>\t"}, writes: "Intro.\n\n[]()</kbd>\n\nBody.\n"},
-		{name: "an insert into a list item of a closing tag and a tab", document: "- Alpha\n- Bravo\n", op: model.EditOp{Op: "insert", After: "Alpha", Markdown: "</kbd>\t"}, field: "markdown", says: insertRefusal},
+		{name: "an insert into a list item of a closing tag and a tab", document: "- Alpha\n- Bravo\n", op: model.EditOp{Op: "insert", After: "Alpha", Markdown: "</kbd>\t"}, field: "markdown"},
 		{name: "an insert into a list item of an empty link before a closing tag", document: "- Alpha\n- Bravo\n", op: model.EditOp{Op: "insert", After: "Alpha", Markdown: "[]()</kbd>"}, writes: "- Alpha\n\n  []()</kbd>\n- Bravo\n"},
-		{name: "a replacement of a paragraph's text by a closing tag and a tab, and a paragraph", document: "Intro.\n\nBody.\n", op: model.EditOp{Op: "replace", Find: "Body.", With: "</kbd>\t\n\nAfter"}, field: "with", says: replaceRefusal},
-		{name: "a replacement of a paragraph's text by a mark's span before a tag, and a paragraph", document: "Intro.\n\nBody.\n", op: model.EditOp{Op: "replace", Find: "Body.", With: span + "\n\nAfter"}, field: "with", says: replaceRefusal},
+		{name: "a replacement of a paragraph's text by a closing tag and a tab, and a paragraph", document: "Intro.\n\nBody.\n", op: model.EditOp{Op: "replace", Find: "Body.", With: "</kbd>\t\n\nAfter"}, field: "with"},
+		{name: "a replacement of a paragraph's text by a mark's span before a tag, and a paragraph", document: "Intro.\n\nBody.\n", op: model.EditOp{Op: "replace", Find: "Body.", With: span + "\n\nAfter"}, field: "with"},
 		{name: "a replacement of a paragraph's text by an empty link before a closing tag and a tab, and a paragraph", document: "Intro.\n\nBody.\n", op: model.EditOp{Op: "replace", Find: "Body.", With: "[]()</kbd>\t\n\nAfter"}, writes: "Intro.\n\n[]()</kbd>\n\nAfter\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -1604,11 +1599,18 @@ func TestWritesReadHTMLTheirMarkdownOpensAParagraphWithAsWrittenWithoutTheEmptyL
 			if err != nil {
 				t.Fatal(err)
 			}
+			before, err := renderTree(tree)
+			if err != nil {
+				t.Fatal(err)
+			}
 			out, err := applyAlone(tree, test.op)
 			if test.writes == "" {
 				var invalid *ErrInvalidOp
-				if !errors.As(err, &invalid) || invalid.Field != test.field || !strings.Contains(invalid.Reason, test.says) {
-					t.Fatalf("%+v over %q = %v, want it refused on %s saying %q", test.op, test.document, err, test.field, test.says)
+				if !errors.As(err, &invalid) || invalid.Field != test.field {
+					t.Fatalf("%+v over %q = %v, want it refused on %s", test.op, test.document, err, test.field)
+				}
+				if after, err := renderTree(tree); err != nil || after != before {
+					t.Fatalf("the refused %+v left the document %q (%v), want %q", test.op, after, err, before)
 				}
 				return
 			}
@@ -1619,6 +1621,46 @@ func TestWritesReadHTMLTheirMarkdownOpensAParagraphWithAsWrittenWithoutTheEmptyL
 				t.Fatalf("%+v over %q stores %q (%v), want %q", test.op, test.document, markdown, err, test.writes)
 			}
 		})
+	}
+}
+
+// A replacement of whole blocks inside a block the parser already refuses is not refused for the
+// html its markdown opens a paragraph with and no empty link stands right before: the block before
+// the replace is read as it is written, and a block that already failed is no reason to refuse the
+// replace. The replace writes the html node `</kbd>` and the paragraph After in place of the text,
+// and the blocks it does not cover stay as they were.
+func TestAReplacementInsideABlockThatAlreadyFailsWritesHTMLItsMarkdownLeftUnguarded(t *testing.T) {
+	t.Parallel()
+	tree, err := parseInput("- Lead.\n\n  :::callout{#c1 kind=\"note\" title=\"T\"}\n  Gone.\n  :::\n\nIntro.\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if node.Type == "callout" {
+			node.Children = []*pmdoc.Node{{Type: "footnote_definition", Attrs: pmdoc.Attrs{
+				BlockID: pmdoc.Some("moved"), Core: pmdoc.FootnoteAttrs{Label: pmdoc.Some("n")},
+			}, Children: node.Children}}
+			return false
+		}
+		return true
+	})
+	if _, err := pmdoc.ReadBack(tree); err == nil {
+		t.Fatal("the footnote definition in a callout reads back; the test needs a document the parser refuses")
+	}
+	out, err := applyAlone(tree, model.EditOp{Op: "replace", Find: "Lead.", With: "</kbd>\t\n\nAfter"})
+	if err != nil {
+		t.Fatalf("replace inside the block the parser refuses: %v", err)
+	}
+	if !out.Children[1].Equal(tree.Children[1]) {
+		t.Fatal("the replace changed the paragraph after the list")
+	}
+	item := out.Children[0].Children[0]
+	if len(item.Children) < 2 || item.Children[0].Type != "paragraph" || len(item.Children[0].Children) != 1 || item.Children[0].Children[0].Type != "html" ||
+		pmdoc.TextContent(item.Children[1]) != "After" {
+		t.Fatalf("the item holds %#v, want the html node </kbd> and After in place of Lead.", item.Children)
+	}
+	if html, _ := item.Children[0].Children[0].Attrs.Core.(pmdoc.HTMLAttrs); html.Value.Value() != "</kbd>" {
+		t.Fatalf("the html node holds %#v, want </kbd>", html)
 	}
 }
 
