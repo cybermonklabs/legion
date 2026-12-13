@@ -60,8 +60,9 @@ func TestAnIssueBranchPushRunsOnItsTree(t *testing.T) {
 }
 
 // A push to a branch that is no issue's and that no issue links, main here, with an open recorded
-// pull request based on it, is a base push, which takes the barrier exclusive with
-// legion.apply_fact.
+// pull request based on it, is a base push whose first attempt, with no tree, finds that pull
+// request in its transaction (treelock.ErrConditionFailed), so the attempt that commits takes the
+// barrier exclusive with legion.apply_fact.
 func TestABasePushRunsExclusive(t *testing.T) {
 	// Not parallel: a daemon's boot sets the process's one fact scope (treelock.UseSerial).
 	r := newTreesRig(t, 2, phase.Implementing)
@@ -80,6 +81,9 @@ func TestABasePushRunsExclusive(t *testing.T) {
 	}
 	hold.let()
 	r.awaitApplied("github", push)
+	if got := r.fallbacks(); !slices.Equal(got, []string{"intake.BasePush (condition)"}) {
+		t.Fatalf("fallbacks %v; want the base push's one, for the pull requests based on main", got)
+	}
 }
 
 // A push to the branch of an issue the record does not hold writes nothing, since no recorded

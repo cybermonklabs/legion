@@ -4,6 +4,7 @@ go_library(
     name = "treelock",
     srcs = [
         "hooks.go",
+        "notree.go",
         "stats.go",
         "treelock.go",
     ],

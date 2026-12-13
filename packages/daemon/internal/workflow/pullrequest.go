@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // putPullRequest records pr and marks its issue moved where the write is news of the pull
@@ -517,8 +518,16 @@ func (e *Engine) ownOfTask(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 // phase the issue stands (mergeForwardLanded, dispatch://INFRA-4374 R1): the record keeps the new
 // head as the merge's, and the phase's worker is told. It is recorded before the phase's own
 // handling below, which goes on as it would for any move.
+//
+// A synchronize of a pull request the record does not hold writes nothing, so it takes no tree
+// (intake.ScopeOf, treelock.ForPullRequestIfRecorded); its read of the pull request here, in its
+// transaction, is the condition it holds no tree on, and finding the pull request recorded ends
+// the attempt (noTreeRecorded), so the synchronize runs again exclusive and applies.
 func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact intake.PullRequestSynchronized) (intake.Result, error) {
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
+	if err == nil {
+		err = noTreeRecorded(ctx, pr)
+	}
 	if err != nil || pr == nil || pr.State == record.PullRequestMerged {
 		return intake.Result{}, err
 	}
@@ -1348,8 +1357,17 @@ func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr, ap
 // its updated_at (a webhook's), places it before the run (the link read places its close the same
 // way, linkReadChangedAt) and says whether it repeats the close the record holds. A close with no
 // clock is of the run.
+//
+// A close of a pull request the record does not hold takes no tree (intake.ScopeOf), and finding
+// it recorded here ends the attempt (noTreeRecorded). One that an issue links but the record holds
+// no row of queues the read of its link for that issue (readUnrecordedLink), a tree the close holds
+// no key of, so with no tree held it runs again exclusive before that write
+// (treelock.ErrNeedsExclusive).
 func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestClosed) (intake.Result, error) {
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
+	if err == nil {
+		err = noTreeRecorded(ctx, pr)
+	}
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -1640,9 +1658,13 @@ func (e *Engine) holdsOpen(ctx context.Context, tx pgx.Tx, issue record.Issue, h
 
 // dequeued writes the daemon's one read of a pull request that GitHub reports left the merge
 // queue (intake.PullRequestDequeued, record.MergeQueueRead), while the issue stands in merging at
-// the head the event names (MergingAt).
+// the head the event names (MergingAt). A dequeue of a pull request the record does not hold takes
+// no tree (intake.ScopeOf), and finding it recorded here ends the attempt (noTreeRecorded).
 func (e *Engine) dequeued(ctx context.Context, tx pgx.Tx, fact intake.PullRequestDequeued) (intake.Result, error) {
 	pr, err := e.pullRequestRow(ctx, tx, fact.Repo, fact.Number)
+	if err == nil {
+		err = noTreeRecorded(ctx, pr)
+	}
 	if err != nil || pr == nil {
 		return intake.Result{}, err
 	}
@@ -1662,6 +1684,18 @@ func (e *Engine) dequeued(ctx context.Context, tx pgx.Tx, fact intake.PullReques
 	e.logOnCommit(ctx, "workflow: a pull request in merging left the merge queue; the daemon reads it from GitHub once",
 		"issue", issue.Key, "pullRequest", fact.Number, "head", fact.HeadSHA)
 	return intake.Result{}, nil
+}
+
+// noTreeRecorded is the end of the attempt of a synchronize, a close or a dequeue that holds no tree
+// (treelock.NoTree), which it holds because its pull request was not recorded when its take read
+// it (treelock.ForPullRequestIfRecorded), where pr, the fact's own read of the pull request in its
+// transaction, finds it recorded since: treelock.ErrConditionFailed, before the fact writes, so the
+// runner runs it again exclusive. It is nil under any other hold, and for no pull request.
+func noTreeRecorded(ctx context.Context, pr *record.PullRequest) error {
+	if pr != nil && treelock.NoTree(ctx) {
+		return treelock.ErrConditionFailed
+	}
+	return nil
 }
 
 // mergeQueueReadDone writes the message that tells the issue's merger its pull request left the

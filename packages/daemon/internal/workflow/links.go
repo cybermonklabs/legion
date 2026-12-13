@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // prName names a pull request with its repository, since an issue's set spans repositories.
@@ -148,6 +149,11 @@ func (e *Engine) readUnrecordedLink(ctx context.Context, tx pgx.Tx, repo string,
 	row, err := linkedRow(ctx, e.store, e.cfg.RepositoryRenames, tx, repo, number)
 	if err != nil || row != nil {
 		return err
+	}
+	// A close holds no tree where its pull request is not recorded (closed), and this read is of
+	// the linking issue's tree, so it runs again exclusive rather than write outside its keys.
+	if treelock.NoTree(ctx) {
+		return treelock.ErrNeedsExclusive
 	}
 	e.logOnCommit(ctx, "workflow: a linked pull request the record holds no row of yet is reported "+what+", and its link is read again",
 		"issue", link.Issue, "pullRequest", prName(link.Repo, link.Number))
