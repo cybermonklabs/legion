@@ -606,6 +606,7 @@ func runReading(ctx context.Context, mode string, m *proofManifest, capturesPath
 	script, gh := source, "gh"
 	arguments := summary.Arguments
 	var env []string
+	state := ""
 	mergeFloor := 0
 	switch mode {
 	case "proof":
@@ -637,8 +638,9 @@ func runReading(ctx context.Context, mode string, m *proofManifest, capturesPath
 			}
 		}
 		summary.Clock = frozen
+		state = cache + "-record"
 		// The pod's gh runs only as the first gh on PATH, so the recorded call gets the pod's PATH back.
-		env = append(os.Environ(), "CI_READING_NOW="+frozen, "CI_READING_RECORDING="+sessionPath, "CI_READING_RECORD_STATE="+cache+"-record", "CI_READING_REAL_PATH="+os.Getenv("PATH"))
+		env = append(os.Environ(), "CI_READING_NOW="+frozen, "CI_READING_RECORDING="+sessionPath, "CI_READING_RECORD_STATE="+state, "CI_READING_REAL_PATH="+os.Getenv("PATH"))
 		real, err := exec.LookPath("gh")
 		if err != nil {
 			return 1, err
@@ -667,7 +669,7 @@ func runReading(ctx context.Context, mode string, m *proofManifest, capturesPath
 	}
 	// The limit also bounds the window's merge inventory, which reads after the reader.
 	defer cancel()
-	run, env, err := runScript(readCtx, work, cache, script, arguments, shims, env, seed)
+	run, env, err := runScript(readCtx, work, cache, state, script, arguments, shims, env, seed)
 	limited := readCtx.Err() == context.DeadlineExceeded
 	if err != nil && !limited {
 		return -1, err
@@ -709,7 +711,7 @@ func runReading(ctx context.Context, mode string, m *proofManifest, capturesPath
 		}
 	}
 	if status == 0 && !limited {
-		if summary.Merges, err = windowMerges(readCtx, gh, env, summary.WindowStart, summary.WindowEnd, mergeFloor); err != nil {
+		if summary.Merges, err = windowMerges(readCtx, gh, state, env, summary.WindowStart, summary.WindowEnd, mergeFloor); err != nil {
 			if readCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil {
 				return status, fmt.Errorf("the reading's time limit ended during the window's merges into main; nothing is published")
 			}
@@ -722,7 +724,7 @@ func runReading(ctx context.Context, mode string, m *proofManifest, capturesPath
 			return status, err
 		}
 		env := append(childEnv(), "CI_READING_NOW="+summary.Clock, "CI_READING_SESSION="+index)
-		was, _, err := runScript(ctx, filepath.Join(scratch, "reading-original"), filepath.Join(scratch, "reading-original", "cache"), original, summary.Arguments, map[string]string{"dispatch": refuseDispatch, "gh": replayShim}, env, seed)
+		was, _, err := runScript(ctx, filepath.Join(scratch, "reading-original"), filepath.Join(scratch, "reading-original", "cache"), "", original, summary.Arguments, map[string]string{"dispatch": refuseDispatch, "gh": replayShim}, env, seed)
 		if err != nil {
 			return status, err
 		}
@@ -838,17 +840,6 @@ func ownGroup(cmd *exec.Cmd, state string) {
 	cmd.WaitDelay = 30 * time.Second
 }
 
-// recordState is the state directory a run's record-call shims commit under: the last
-// CI_READING_RECORD_STATE of env, the one exec passes, or "" when the run records nothing.
-func recordState(env []string) string {
-	for i := len(env) - 1; i >= 0; i-- {
-		if state, ok := strings.CutPrefix(env[i], "CI_READING_RECORD_STATE="); ok {
-			return state
-		}
-	}
-	return ""
-}
-
 // stoppedMark is the file of a recording's state directory that says the reading was stopped.
 const stoppedMark = "stopped"
 
@@ -893,8 +884,11 @@ func groupGone(group int, wait time.Duration) bool {
 
 // runScript runs a reader's bytes once over the window in dir, with its own cache, the shims
 // first on its PATH, and the train lines seeded at the Dispatch path its source names. It returns
-// the environment the run had, which the window's merges read with too.
-func runScript(ctx context.Context, dir, cache string, script []byte, arguments []string, shims map[string]string, env []string, seed []byte) (readingRun, []string, error) {
+// the environment the run had, which the window's merges read with too. state is the recording's
+// state directory, which only record mode passes: the run clears its stopped mark first, and the
+// run's stop writes it. Every other mode passes "", so a CI_READING_RECORD_STATE that env inherits
+// takes no lock and no mark in a recording the run does not own.
+func runScript(ctx context.Context, dir, cache, state string, script []byte, arguments []string, shims map[string]string, env []string, seed []byte) (readingRun, []string, error) {
 	bin := filepath.Join(dir, "bin")
 	for _, d := range []string{dir, bin, cache} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
@@ -922,7 +916,6 @@ func runScript(ctx context.Context, dir, cache string, script []byte, arguments 
 	// The last PATH in the environment is the one the run sees.
 	env = append(env, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	// A resumed recording starts with no stopped mark from the stop that ended the last one.
-	state := recordState(env)
 	if err := setStopped(state, false); err != nil {
 		return readingRun{}, nil, err
 	}
@@ -1246,7 +1239,8 @@ const mergedSearch = `query($q:String!,$after:String){rateLimit{remaining cost} 
 // concurrent CI changes are checked against it. With a floor, the proof's GraphQL floor, it reads
 // the points left from rate_limit before the first page and from each page's rateLimit after it,
 // and takes no page unless readerQueryPoints, the most a page may cost, still leave the floor.
-func windowMerges(ctx context.Context, gh string, env []string, start, end string, floor int) ([]windowMerge, error) {
+// state is runScript's: the recording's state directory in record mode, else "".
+func windowMerges(ctx context.Context, gh, state string, env []string, start, end string, floor int) ([]windowMerge, error) {
 	from, err := time.Parse(time.RFC3339, start)
 	if err != nil {
 		return nil, err
@@ -1259,7 +1253,7 @@ func windowMerges(ctx context.Context, gh string, env []string, start, end strin
 	if floor > 0 {
 		cmd := exec.CommandContext(ctx, gh, "api", "rate_limit", "--jq", ".resources.graphql.remaining")
 		cmd.Env = env
-		ownGroup(cmd, recordState(env))
+		ownGroup(cmd, state)
 		out, err := cmd.Output()
 		if err != nil {
 			return nil, fmt.Errorf("gh api rate_limit: %w", err)
@@ -1283,7 +1277,7 @@ func windowMerges(ctx context.Context, gh string, env []string, start, end strin
 			}
 			cmd := exec.CommandContext(ctx, gh, args...)
 			cmd.Env = env
-			ownGroup(cmd, recordState(env))
+			ownGroup(cmd, state)
 			out, err := cmd.Output()
 			if err != nil {
 				return fmt.Errorf("gh api graphql: %w", err)

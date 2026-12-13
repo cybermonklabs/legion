@@ -755,7 +755,7 @@ exec cat "$READER_HOLD"
 	defer cancel()
 	returned := make(chan error, 1)
 	go func() {
-		_, _, err := runScript(ctx, filepath.Join(root, "reading"), filepath.Join(root, "cache"), []byte("# stand-in\n"), nil, nil, env, nil)
+		_, _, err := runScript(ctx, filepath.Join(root, "reading"), filepath.Join(root, "cache"), "", []byte("# stand-in\n"), nil, nil, env, nil)
 		returned <- err
 	}()
 	isReady := make(chan error, 1)
@@ -955,5 +955,73 @@ func TestRecordLeavesOutACallThatFailsOnceTheStopIsMarked(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(state, callKey("gh", argv)+".next")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the call that failed once the stop was marked took an occurrence: %v", err)
+	}
+}
+
+func TestProofReadingLeavesAnInheritedRecordingStateUntouched(t *testing.T) {
+	// Not parallel: t.Setenv puts the reader and GitHub stand-ins first on PATH and hands the
+	// reading the state directory of a recording it does not own.
+	root := t.TempDir()
+	bin, state := filepath.Join(root, "bin"), filepath.Join(root, "record-state")
+	scratch, output := filepath.Join(root, "scratch"), filepath.Join(root, "output")
+	scanner := filepath.Join(root, ".github", "scripts")
+	for _, dir := range []string{bin, state, scratch, output, scanner} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(scanner, "check-private-names.sh"), []byte("exit 0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	python := `#!/bin/sh
+if [ "$2" = -c ]; then
+  printf '3.14.0\n'
+else
+  printf '# CI and merge-path reading of cybermonklabs/legion, 2026-12-01T00:00:00Z to 2026-12-02T00:00:00Z\n'
+fi
+`
+	// The job token's limits, then one merge-inventory page with the budget well above the floor.
+	gh := `#!/bin/sh
+case "$1 $2 $4" in
+  'api rate_limit .resources.core.limit, .resources.graphql.limit') printf '15000\n1000\n' ;;
+  'api rate_limit .resources.graphql.remaining') printf '1000\n' ;;
+  'api graphql '*) printf '{"data":{"rateLimit":{"remaining":999,"cost":1},"search":{"issueCount":1,"pageInfo":{"hasNextPage":false,"endCursor":"page1"},"nodes":[{"number":7,"mergedAt":"2026-12-01T00:00:01Z","baseRefName":"main"}]}}}\n' ;;
+  *) exit 2 ;;
+esac
+`
+	for name, source := range map[string]string{"python3": python, "gh": gh} {
+		if err := testexec.WriteFile(filepath.Join(bin, name), []byte(source), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("GITHUB_WORKSPACE", root)
+	t.Setenv("CI_READING_RECORD_STATE", state)
+	m := &proofManifest{Profile: "ci-reading-v18", Reading: &readingInput{End: "2026-12-02T00:00:00Z", Days: 1}}
+	status, err := runReading(context.Background(), "proof", m, "", "", scratch, readingOptions{}, &invocation{output: output})
+	entries, readErr := os.ReadDir(state)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	if len(names) != 0 {
+		t.Errorf("the proof reading wrote %q into the recording state it inherited; want no lock and no mark", names)
+	}
+	if err != nil || status != 0 {
+		t.Fatalf("the proof reading under an inherited recording state: status %d, %v", status, err)
+	}
+	raw, err := os.ReadFile(filepath.Join(output, "reading.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var summary readingSummary
+	if err := json.Unmarshal(raw, &summary); err != nil {
+		t.Fatal(err)
+	}
+	if want := []windowMerge{{Number: 7, MergedAt: "2026-12-01T00:00:01Z"}}; !slices.Equal(summary.Merges, want) {
+		t.Errorf("the reading's merges into main are %+v; want %+v", summary.Merges, want)
 	}
 }
