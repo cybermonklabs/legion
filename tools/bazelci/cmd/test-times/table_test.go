@@ -800,10 +800,10 @@ func (f *fixture) later(t *testing.T, edit func(*table)) (*table, string) {
 	return first, string(data)
 }
 
-func TestLaterTableKeepsEachHoldAndStartsNone(t *testing.T) {
+func TestALaterTableKeepsEachSlowRowAndMarksEveryNewlySlowOne(t *testing.T) {
 	f := newFixture(t)
 	f.standard()
-	// The pull request that made chain_test fast took its hold out of the table.
+	// The pull request that made chain_test fast set its slow to false in the table.
 	first, previous := f.later(t, func(prev *table) { prev.Targets["//s:chain_test"].Slow = false })
 	path := filepath.Join(filepath.Dir(f.artifacts), "previous.json")
 	f.write(path, previous)
@@ -814,11 +814,14 @@ func TestLaterTableKeepsEachHoldAndStartsNone(t *testing.T) {
 	if !reflect.DeepEqual(got.Runs.PR, []string{"210"}) {
 		t.Errorf("pr runs %v, want this table's own", got.Runs.PR)
 	}
-	if held := heldLabels(got); !reflect.DeepEqual(held, []string{"//d:one_test", "//e:alone_test", "//t:sampled_test"}) {
-		t.Errorf("the later table holds %v, want exactly the previous table's holds", held)
+	if slow := heldLabels(got); !reflect.DeepEqual(slow, []string{"//d:one_test", "//e:alone_test", "//s:chain_test", "//t:fast_test", "//t:sampled_test"}) {
+		t.Errorf("the later table's slow rows are %v, want the previous table's and each row its runs read above 600 s", slow)
+	}
+	if !strings.Contains(f.stdout, "marked slow each row read above 600 s on pull requests") {
+		t.Errorf("the report does not say a later table marks newly slow rows: %s", f.stdout)
 	}
 
-	// A hold stays with the evidence read before it, although the new runs hold no sample of it.
+	// A slow row stays with the evidence it was read from, although the new runs hold no sample of it.
 	sampled := got.Targets["//t:sampled_test"]
 	if !sampled.Slow || sampled.Placement != "pull_request" || sampled.PRP90S == nil || *sampled.PRP90S != 610 ||
 		sampled.PRSamples != 2 || !reflect.DeepEqual(sampled.PRRuns, []string{"200", "201"}) ||
@@ -827,22 +830,23 @@ func TestLaterTableKeepsEachHoldAndStartsNone(t *testing.T) {
 		sampled.PRSince != mainHead {
 		t.Errorf("sampled_test %+v", *sampled)
 	}
-	// A fast new sample ends no hold either: one_test keeps its pre-cut placement, the reading its
-	// hold was read at before the hold, and its owners.
+	// A fast new sample does not end a slow row either: one_test keeps its pre-cut placement, its
+	// owners' reading from before the cut, and its owners. Nothing expires a slow row.
 	one := got.Targets["//d:one_test"]
 	if !one.Slow || one.Placement != "pre-cut" || one.PRP90S == nil || *one.PRP90S != 823 || one.PRSamples != 3 ||
 		!reflect.DeepEqual(one.PRRuns, []string{"804", "801"}) || !reflect.DeepEqual(one.Owners, first.Targets["//d:one_test"].Owners) {
 		t.Errorf("one_test %+v", *one)
 	}
-	// A row never held is not held by a p90 above 600 s: fast_test runs on pull requests.
+	// A row first read above 600 s in a later table becomes slow from that reading: fast_test runs in
+	// merge groups from this table on, with the reading that placed it.
 	fast := got.Targets["//t:fast_test"]
-	if fast.Slow || fast.Placement != "pull_request" || fast.PRP90S == nil || *fast.PRP90S != 900 || !reflect.DeepEqual(fast.PRRuns, []string{"210"}) ||
+	if !fast.Slow || fast.Placement != "pull_request" || fast.PRP90S == nil || *fast.PRP90S != 900 || !reflect.DeepEqual(fast.PRRuns, []string{"210"}) ||
 		fast.PRSince != mainHead {
 		t.Errorf("fast_test %+v", *fast)
 	}
-	// A removed hold stays removed, whatever the new runs measure.
+	// A row made fast and then read above 600 s again is slow again, from the new reading.
 	chain := got.Targets["//s:chain_test"]
-	if chain.Slow || chain.Placement != "pull_request" || chain.PRP90S == nil || *chain.PRP90S != 800 {
+	if !chain.Slow || chain.Placement != "pull_request" || chain.PRP90S == nil || *chain.PRP90S != 800 {
 		t.Errorf("chain_test %+v", *chain)
 	}
 	// Packing is measured anew in every table.
@@ -860,8 +864,8 @@ func TestTheCheckoutsTableIsThePrevious(t *testing.T) {
 	if status != 0 {
 		t.Fatalf("status %d: %s", status, stderr)
 	}
-	if held := heldLabels(got); !reflect.DeepEqual(held, []string{"//d:one_test", "//e:alone_test", "//s:chain_test", "//t:sampled_test"}) {
-		t.Errorf("the later table holds %v, want the checkout's table's holds", held)
+	if slow := heldLabels(got); !reflect.DeepEqual(slow, []string{"//d:one_test", "//e:alone_test", "//s:chain_test", "//t:fast_test", "//t:sampled_test"}) {
+		t.Errorf("the later table's slow rows are %v, want the checkout's table's and fast_test, read above 600 s", slow)
 	}
 	if sampled := got.Targets["//t:sampled_test"]; sampled.PRP90S == nil || *sampled.PRP90S != 610 {
 		t.Errorf("sampled_test %+v", *sampled)

@@ -12,8 +12,8 @@ CI builds packages/daemon/docker/worker.Dockerfile through its Bazel target,
 `//packages/daemon:worker_image`, which builds that file with `docker buildx build` for linux/amd64 with the
 four build arguments and no push, tagged `x86_64` and `merge-group-placement`.
 A `test-x86_64` leg runs it where a change reaches its data on a merge group, schedule or applicable dispatch, not on a pull request.
-This is a placement, not a measured slow hold: the worker build and the real-cluster sandbox rigs that need a head-built image keep their merge-group and daily placement.
-The [selection rules](ci-job-targets.md#holds-and-placements) distinguish placements from holds.
+This is a placement, not a measured `slow` test: the worker build and the real-cluster sandbox rigs that need a head-built image keep their merge-group and daily placement.
+The [selection rules](ci-job-targets.md#slow-tests-and-placements) tell placements from slow tests.
 The Dockerfile's last step runs `legion probe-image` on the image it built, so a build that ends is a probed image.
 ci.yaml no longer calls worker-image.yaml: that workflow is the publishing build, which
 `release.yaml` calls on a push to main and a dispatch of worker-image.yaml runs on any branch, and

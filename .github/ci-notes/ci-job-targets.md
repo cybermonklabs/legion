@@ -24,10 +24,10 @@ Its `WORK_JOBS`, `TRAIN_PREFIX` and `TRAIN_ACTORS` declarations define the named
 | Route | Trigger | Selected population |
 | --- | --- | --- |
 | `pull_request` | Pull request | Impacted tests, except `slow` and `merge-group-placement` |
-| `group` | Merge group or authorized train dispatch | Impacted tests, including holds and placements, except `merge-group-excluded` |
+| `group` | Merge group or authorized train dispatch | Impacted tests, including `slow` and `merge-group-placement`, except `merge-group-excluded` |
 | `full` | Schedule or unnamed dispatch of main | Every eligible test; a dispatch, unlike the schedule, excludes `merge-group-excluded` |
 | `release` | Off-main dispatch naming only `two-builds-previous` | `release-comparison` tests, all in `test-x86_64` |
-| `named` | Dispatch naming a work job | That class's whole eligible population, including holds and placements; a native caller selects no Bazel tests |
+| `named` | Dispatch naming a work job | That class's whole eligible population, including `slow` and `merge-group-placement`; a native caller selects no Bazel tests |
 
 Every route excludes `native-envoy-go` targets because a retained native caller runs every test they contain.
 No route selects `ci-inner` tests directly: their wrappers run them.
@@ -72,18 +72,19 @@ Per-leg preparation facts describe the required Bun checkout, Playwright data, u
 The sole job output, `timeouts`, is read only by each leg's `timeout-minutes`, never by a condition.
 A measured family limit includes setup, and a longer target deadline plus setup raises that leg's limit within GitHub's cap.
 
-## Holds and placements
+## Slow tests and placements
 
-A pull request runs every reached test, however long it takes, unless an explicit hold or placement excludes it.
-`slow` places a measured slow test in merge groups rather than pull requests; it does not depend on a fix issue or expire when an issue closes.
-Its table row must carry `slow: true`, a pre-hold pull-request `pr_p90_s` above 600 seconds, the source `pr_runs` and `pr_samples`.
-`.github/scripts/ci-targets/targets.py#check_slow` refuses a tag without its hold, a hold without its tag or missing evidence.
-A test above 600 seconds without a hold still runs on pull requests.
+Pull requests run the fast checks and merge groups run the slow ones.
+A test whose pull-request 90th percentile is above 600 seconds is `slow`: it runs in merge groups, not on pull requests.
+That is its placement, not a stopgap: `slow` names no fix issue and does not expire.
+Its table row must carry `slow: true` with the readings it was measured at while it still ran on pull requests: a `pr_p90_s` above 600 seconds, the source `pr_runs` and `pr_samples`, which the row keeps as evidence.
+`.github/scripts/ci-targets/targets.py#check_slow` refuses a `slow` tag whose row is not slow, a slow row whose test lacks the tag, a slow row missing that evidence, and a `pull_request` row read above 600 seconds that is not slow.
 
-The change starting a hold adds the tag and row evidence together.
-A change to that placement removes the tag and sets the row's `slow` to false together.
-After the first table, measurement keeps existing placements and their evidence unchanged.
-A pre-cut hold carries over only when every prior owner was held with qualifying pre-hold readings and the target's own uncached `pack_s` exceeds 600 seconds.
+A row may become slow at any time from its pull-request readings: the change that marks it adds the tag and sets the row's `slow` together.
+`bazel run //tools/bazelci/cmd/test-times -- table` marks every `pull_request` row read above 600 seconds slow, in the first table and in every later one, and keeps each slow row of the table it follows with its readings, since a slow test runs on no pull request and gets no new sample.
+Making a slow test fast moves it back: that change brings readings at or under 600 seconds, sets the row's `slow` to false and removes the tag together.
+A `pre-cut` row has no pull-request readings of its own: its `pr_p90_s` is its work's owners' reading from before the cut.
+It is slow only when every prior owner was kept off pull requests at a qualifying reading and the target's own uncached `pack_s` exceeds 600 seconds.
 Before the first table, no test may carry `slow`; reached tests run on the draft and supply measurements.
 A pull-request sample must come from a completed success or failure leg in the current job form, not a cancellation, timeout or skipped job.
 
@@ -91,7 +92,7 @@ A pull-request sample must come from a completed success or failure leg in the c
 It preserves the placement of the two-build work and the worker image build.
 The real-cluster sandbox rigs that need a head-built image also keep their merge-group and daily placement.
 Nine targets have that placement; `slow` and `merge-group-placement` together are refused.
-The worker image is not a pull-request build; other image targets keep their own graph reach and any separately recorded holds.
+The worker image is not a pull-request build; other image targets keep their own graph reach and any slow rows.
 
 ## The comparison base
 

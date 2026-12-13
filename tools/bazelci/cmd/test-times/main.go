@@ -1,7 +1,7 @@
 // test-times writes .github/ci/test-times.json, the committed times table of the CI `targets` job:
 // it packs each test job's class population into the job's legs by each target's packing time,
-// records each hold that keeps a target off pull requests (`slow`) with the evidence it was read
-// from, and takes each leg's time limit from its family's measured limit.
+// marks slow each target that runs in merge groups rather than pull requests, with the evidence it
+// was read from, and takes each leg's time limit from its family's measured limit.
 //
 //	test-times table --pack-runs <ids> --pr-runs <ids> --base <start head> --artifacts <dir> [flags]
 //
@@ -55,14 +55,15 @@
 //     other targets run on pull requests, and the command prints
 //     `test-times: carried hold <hold> left unheld (<why>): <targets>` for them.
 //   - The measured slow placement (slow): a target runs in merge groups rather than pull
-//     requests, independently of fix issues. The first table, written with no previous one, holds a target whose
-//     pull-request p90 is above 600 s, or a pre-cut target every owner of which was held, whose
-//     reading before the hold is above 600 s and whose own pack_s is above 600 s. A later table
-//     keeps each hold of the previous one (--previous, or the table the checkout holds), with the
-//     placement fields it was read from, since a held target runs on no pull request and so gets
-//     no new sample; measurement never changes the placement. Only a change to the table does:
-//     that change sets its slow to false and takes its BUILD tag off together.
-//     A held target that no pack run executed refuses the table by name.
+//     requests, independently of fix issues, and nothing expires it. Every table marks slow a
+//     target whose pull-request p90 is above 600 s; the first table, written with no previous one,
+//     also marks a pre-cut target every owner of which was kept off pull requests, whose owners'
+//     reading from before then is above 600 s and whose own pack_s is above 600 s. A later table
+//     keeps each slow row of the previous one (--previous, or the table the checkout holds), with
+//     the placement fields it was read from, since a slow target runs on no pull request and so
+//     gets no new sample. Only a change to the table makes a slow target run on pull requests
+//     again: that change brings readings at or under 600 s, sets its slow to false and takes its
+//     BUILD tag off together. A slow target that no pack run executed refuses the table by name.
 //
 // The limits of each test job family (test-arm64, test-x86_64, test-browser) are 1.5 times the
 // largest measured leg of the family, from its job's start to its end (setup included, pickup

@@ -19,7 +19,8 @@ import (
 	"strings"
 )
 
-// slowSeconds is the pull-request 90th percentile above which the first table holds a target.
+// slowSeconds is the pull-request 90th percentile above which a target is slow, in every table: it
+// runs in merge groups, not on pull requests.
 const slowSeconds = 600
 
 // minLintHeads is the fewest heads whose samples place a lint check target from the cut's own
@@ -180,12 +181,12 @@ func report(w io.Writer, t *table, path, prior string) {
 			held++
 		}
 	}
-	fmt.Fprintf(w, "test-times: %d targets (%d placed by pull-request samples, %d by their work before the cut), %d held off pull requests; wrote %s\n",
+	fmt.Fprintf(w, "test-times: %d targets (%d placed by pull-request samples, %d by their work before the cut), %d slow, in merge groups only; wrote %s\n",
 		len(t.Targets), placed["pull_request"], placed["pre-cut"], held, path)
 	if prior == "" {
-		fmt.Fprintln(w, "test-times: no previous table, so the holds are the evidence's: this is the first table")
+		fmt.Fprintln(w, "test-times: no previous table, so every slow row is the evidence's: this is the first table")
 	} else {
-		fmt.Fprintf(w, "test-times: kept every hold of %s with the evidence it was read from; started and ended none\n", prior)
+		fmt.Fprintf(w, "test-times: kept every slow row of %s with the evidence it was read from, and marked slow each row read above %d s on pull requests\n", prior, slowSeconds)
 	}
 	keys := make([]string, 0, len(t.unheld))
 	for key := range t.unheld {
@@ -233,8 +234,8 @@ func buildTable(o options, d deps, warn io.Writer) (*table, error) {
 	if err != nil {
 		return nil, fmt.Errorf("--base %s: %w", o.base, err)
 	}
-	// The holds of the table this one follows. With none, this is the first table, whose holds come
-	// from the evidence; a later table keeps each hold and starts none.
+	// The slow rows of the table this one follows. With none, this is the first table. Each table
+	// marks slow a target read above 600 s on pull requests, and keeps each slow row it follows.
 	prev, err := readPrevious(o.previous)
 	if err != nil {
 		return nil, err
@@ -425,9 +426,9 @@ func buildTable(o options, d deps, warn io.Writer) (*table, error) {
 			Owners:     nonNil(owners),
 		}
 		if old := held[label]; old != nil {
-			// A held target runs on no pull request, so it gets no new sample, and no measurement may
-			// end its hold: the hold stays with the evidence read before it, until the pull request
-			// that makes the target fast takes the hold out of the table.
+			// A slow target runs on no pull request, so it gets no new sample: it stays slow with the
+			// evidence it was read from, and nothing expires it. Only the change that makes the
+			// target fast, with readings at or under 600 s, sets its slow to false in the table.
 			r.Placement, r.PRP90S, r.PRSamples, r.Owners, r.Slow = old.Placement, old.PRP90S, old.PRSamples, nonNil(old.Owners), true
 			r.PRRuns, r.PRHeads, r.PRProfiles, r.PRSince = nonNil(old.PRRuns), nonNil(old.PRHeads), nonNil(old.PRProfiles), old.PRSince
 			t.Targets[label] = r
@@ -465,7 +466,7 @@ func buildTable(o options, d deps, warn io.Writer) (*table, error) {
 			r.PRRuns = sortedRuns(r.PRRuns)
 			r.PRHeads = sortedUnique(r.PRHeads)
 			r.PRProfiles = sortedUnique(r.PRProfiles)
-			r.Slow = first && p90 > slowSeconds
+			r.Slow = p90 > slowSeconds
 		} else {
 			if len(owners) == 0 {
 				unowned = append(unowned, label)
