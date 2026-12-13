@@ -10,7 +10,7 @@ import (
 )
 
 func TestStagingFromFile(t *testing.T) {
-	base, err := os.ReadFile(filepath.Join("testdata", "staging", "drill-pass.json"))
+	base, err := os.ReadFile(filepath.Join("testdata", "staging", "synthetic-pass.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,8 +162,8 @@ func stagingOptions(r map[string]any) map[string]any {
 
 func TestStagingRecordedDrill(t *testing.T) {
 	for _, tc := range []fixtureCase{
-		{"recorded-drill-pass", 0, ""},
-		{"recorded-bep-replaced-by-attempt-2", 3, "attempt"},
+		{"drill-pass", 0, ""},
+		{"bep-replaced-by-attempt-2", 3, "attempt"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join("testdata", "staging", tc.name+".json")
@@ -172,6 +172,19 @@ func TestStagingRecordedDrill(t *testing.T) {
 			} else if err != nil {
 				t.Fatal(err)
 			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var origin struct {
+				Synthetic bool `json:"synthetic"`
+			}
+			if err := json.Unmarshal(data, &origin); err != nil {
+				t.Fatal(err)
+			}
+			if origin.Synthetic {
+				t.Fatal("recorded drill fixture is synthetic")
+			}
 			checkFixture(t, "staging", tc)
 		})
 	}
@@ -179,7 +192,7 @@ func TestStagingRecordedDrill(t *testing.T) {
 
 func TestStagingNamedFixtures(t *testing.T) {
 	for _, tc := range []fixtureCase{
-		{"drill-pass", 0, ""},
+		{"synthetic-pass", 0, ""},
 		{"empty", 3, "jobs"},
 		{"missing-job", 1, "test-x86_64 (2)"},
 		{"missing-leg", 1, "test-x86_64 (2)"},

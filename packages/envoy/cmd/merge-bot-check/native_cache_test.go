@@ -23,7 +23,7 @@ func TestStagingNativeCacheFromFile(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := readFixture[stagingRecord](t, "staging", "drill-pass")
+			r := readFixture[stagingRecord](t, "staging", "synthetic-pass")
 			if tc.change != nil {
 				tc.change(&r)
 			}

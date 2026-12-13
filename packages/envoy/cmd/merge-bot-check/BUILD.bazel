@@ -55,6 +55,6 @@ go_test(
 # Shared by the whole-process staging proof.
 # keep
 exports_files(
-    ["testdata/staging/drill-pass.json"],
+    ["testdata/staging/synthetic-pass.json"],
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
