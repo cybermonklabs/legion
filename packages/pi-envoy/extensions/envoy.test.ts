@@ -7156,6 +7156,28 @@ describe("envoy OMP extension", () => {
     }
   });
 
+  test("slack_post posts a new channel message when the call names no thread", async () => {
+    const rig = await slackPostRig({ ok: true, channel: "C00000000", ts: "1700000000.000200" });
+    try {
+      const result = await rig.tool.execute("", {
+        channel: "C00000000",
+        text: "Filed as ACME-12.",
+      });
+
+      expect(result.isError).not.toBe(true);
+      expect(result.content[0]?.text).toBe("posted 1700000000.000200 in C00000000");
+      expect(result.details).toStrictEqual({ channel: "C00000000", ts: "1700000000.000200" });
+      expect(rig.posts).toEqual([
+        {
+          authorization: "Bearer xoxb-granted",
+          body: { channel: "C00000000", text: "Filed as ACME-12." },
+        },
+      ]);
+    } finally {
+      rig.stop();
+    }
+  });
+
   test("slack_post surfaces Slack's refusal verbatim and posts once", async () => {
     const rig = await slackPostRig({ ok: false, error: "not_in_channel" });
     try {
@@ -17815,17 +17837,23 @@ console.log(JSON.stringify(args));
     process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
     const registrations: unknown[] = [];
     const replies: unknown[] = [];
-    const replyPosted = Promise.withResolvers<void>();
-    const calls: string[] = [];
+    const replyStarted = Promise.withResolvers<void>();
+    const releaseReply = Promise.withResolvers<void>();
+    const inbox = "_INBOX.btw";
+    const relayReplies = () =>
+      natsState.published
+        .filter((published) => published.subject === inbox)
+        .map(({ data }) => new TextDecoder().decode(data));
+    let receivedBeforeQuestion = false;
     globalThis.fetch = standInFetch(async (input, init) => {
       const path = new URL(input.toString()).pathname;
       if (path === "/v1/interests/subscribe") {
         registrations.push(JSON.parse(init?.body?.toString() ?? "{}"));
       }
       if (path === "/api/v1/messages/11111111-1111-4111-8111-111111111111/reply") {
-        calls.push(`fetch ${path}`);
         replies.push(JSON.parse(init?.body?.toString() ?? "{}"));
-        replyPosted.resolve();
+        replyStarted.resolve();
+        await releaseReply.promise;
       }
       return responseWithRegistration(input, init, {
         session_id: "ses_target",
@@ -17844,7 +17872,7 @@ console.log(JSON.stringify(args));
       {
         ...sessionContext("ses_target"),
         runEphemeralTurn: async ({ promptText }) => {
-          calls.push("runEphemeralTurn");
+          receivedBeforeQuestion = relayReplies().includes("received");
           asked.push(promptText);
           return { replyText: "Yes, ship it." };
         },
@@ -17852,7 +17880,6 @@ console.log(JSON.stringify(args));
     );
     const agent = natsState.controls.get("notifications.agent.ses_target");
     if (agent === undefined) throw new Error("agent subject was not subscribed");
-    natsState.onPublish = (subject) => calls.push(`publish ${subject}`);
     agent.push(
       JSON.stringify({
         event_id: "dispatch-btw",
@@ -17865,13 +17892,25 @@ console.log(JSON.stringify(args));
         payload: targetedDispatchPayload,
         trace_id: "dispatch-btw",
       }),
-      "_INBOX.btw"
+      inbox
     );
-    await replyPosted.promise;
+    try {
+      await settled("the targeted BTW's Dispatch reply request", replyStarted.promise);
+      expect(receivedBeforeQuestion).toBe(true);
+      // Receipt precedes the side turn, and completion waits for Dispatch's answer, not only the
+      // start of its request. Only this delivery's reply subject is read: other frames answer on
+      // their own subjects.
+      await settle();
+      expect(relayReplies()).toEqual(["received"]);
+    } finally {
+      releaseReply.resolve();
+    }
+    await until("the targeted BTW's relay completion", () => relayReplies().includes("done"));
 
     // The host sends the prompt as given, so the question goes out in the /btw wrapper.
     expect(asked).toEqual([expect.stringMatching(/^<btw>\n[\s\S]*\nCan this ship\?\n<\/btw>$/)]);
     expect(fixture.deliveries).toEqual([]);
+    expect(fixture.userMessages).toEqual([]);
     expect(replies).toEqual([
       {
         actor: { kind: "session", id: "ses_target" },
@@ -17880,14 +17919,7 @@ console.log(JSON.stringify(args));
       },
     ]);
     expect(registrations).toMatchObject([{ capabilities: ["aside", "btw", "steer"] }]);
-    // The frame reaches the session on its relay subject, which it answers `received` at decode;
-    // the BTW then goes straight to the ephemeral question and the Dispatch reply, and the
-    // relay's `done` follows once the attempt is recorded.
-    expect(calls).toEqual([
-      "publish _INBOX.btw",
-      "runEphemeralTurn",
-      "fetch /api/v1/messages/11111111-1111-4111-8111-111111111111/reply",
-    ]);
+    expect(relayReplies()).toEqual(["received", "done"]);
   });
 
   test("answers a targeted comment BTW through its supplied comment reply address", async () => {
