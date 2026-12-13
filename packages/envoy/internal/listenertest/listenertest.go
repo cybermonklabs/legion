@@ -6,10 +6,8 @@
 // that the census's process tests share (census.go). It is an ordinary package rather than a
 // _test.go file because cmd/listener is package main, whose test helpers no other package can
 // import, and the tests of cmd/listener, of cmd/dispatch and of the programs beside it (the probe)
-// start the same listener.
-//
-// Tests without a listener use OpenCIStore, OpenRoleRegistry and OpenSessionRegistry so their
-// buckets carry the same configuration as the listener's.
+// start the same listener. It also opens the listener's buckets for tests that run without a
+// listener (OpenCIStore, OpenRoleRegistry, OpenSessionRegistry).
 //
 // A package whose tests call Binary or Start runs them through cmdtest.Main (or cmdtest.Run), which
 // makes and removes the directory the binary is built into.
