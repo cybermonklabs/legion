@@ -1760,7 +1760,7 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	// move, which the next phase reads (leftItsPhase) and no later completion can make again,
 	// since a landed merge forward asks the reviewer for no new review.
 	if current {
-		refusal, fenced, err := e.mergedForwardRefusalOf(ctx, tx, *issue, fact.Role, reported, fact.Commit, pr)
+		refusal, fenced, err := e.mergedForwardRefusalOf(ctx, tx, *issue, s.walk.deployment(e.cfg.Deployment), fact.Role, reported, fact.Commit, pr)
 		if err != nil {
 			return intake.Result{}, err
 		}

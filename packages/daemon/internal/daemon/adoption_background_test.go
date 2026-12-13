@@ -422,7 +422,7 @@ func TestReviewProcessesProtectTheSharedCheckout(t *testing.T) {
 				rig := newBackgroundRig(t)
 				deployment := stepplan.Deployment{Roles: stepplan.BuiltinRoles()}
 				deployment.Roles[string(role)] = stepplan.RoleDef{Name: string(role), Type: stepplan.TypeReview}
-				rig.sup.deps.RoleCommits = deployment.CommitsInPhase
+				rig.sup.deps.RoleCommits = deployment.CommitsOf(nil)
 				token, err := claim.NewToken(rig.project, "LEGION-209", role)
 				if err != nil {
 					t.Fatal(err)

@@ -80,7 +80,7 @@ func TestMergeForwardReasonNamesTheChecksWithNoPass(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the row of %s, %s, does not decode: %v", tc.name, row.Payload, err)
 			}
-			said := read.(MergeForwardMessage).MessageOf("LEGION-208", PullRequest{Repo: "sjawhar/legion"}, (plan.Deployment{}).ReviewsRecordedHead(tc.message.Role))
+			said := read.(MergeForwardMessage).MessageOf("LEGION-208", PullRequest{Repo: "sjawhar/legion"}, (plan.Deployment{}).ReviewsRecordedHead(tc.message.Role, nil))
 			for _, check := range tc.message.Checks {
 				if !strings.Contains(said, strconv.Quote(check)) {
 					t.Errorf("%s reads %q, want it to name the check %s", tc.name, said, strconv.Quote(check))
@@ -103,7 +103,7 @@ func TestMergeForwardReasonNamesTheChecksWithNoPass(t *testing.T) {
 	if _, err := NewOutboxRow("LEGION-208", unnamed, time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC)); err != nil {
 		t.Fatalf("a row of required-check-not-green that names no check is refused: %v", err)
 	}
-	said := unnamed.MessageOf("LEGION-208", PullRequest{Repo: "sjawhar/legion"}, (plan.Deployment{}).ReviewsRecordedHead(unnamed.Role))
+	said := unnamed.MessageOf("LEGION-208", PullRequest{Repo: "sjawhar/legion"}, (plan.Deployment{}).ReviewsRecordedHead(unnamed.Role, nil))
 	// A message quotes each check it names (strconv.Quote) and nothing else, so one that names no
 	// check holds no double quote.
 	if strings.Contains(said, `"`) {

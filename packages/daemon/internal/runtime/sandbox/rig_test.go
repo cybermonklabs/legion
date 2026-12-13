@@ -357,7 +357,7 @@ func (s servingTokens) Token(_ context.Context, repo ghrepo.Repository) (string,
 // name the bundle's directories.
 func launchOf(t *testing.T, r *Runtime, spec runtime.SpawnSpec) launch {
 	t.Helper()
-	l, err := r.prepare(spec)
+	l, err := r.prepare(context.Background(), spec)
 	if err != nil {
 		t.Fatal(err)
 	}

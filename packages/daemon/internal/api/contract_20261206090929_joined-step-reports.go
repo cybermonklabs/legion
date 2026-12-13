@@ -18,9 +18,10 @@ package api
 // Together mark alone selects concurrent execution; older plugins can send the same per-role
 // completions and read the unchanged state and refusal shapes. No API floor changes.
 //
-// Deployment TypeReview roles review as the built-in reviewer does, in the issue's shared
-// workspace, and adopt no working copy for their phase tasks. Review-head reads carry the role and
-// the claim's token: they read the pull request of the task of the step the token's agent runs
+// The reviewer and each role of type review that the deployment or the issue's plan defines (the
+// plan's type decides for a name both define) review in the issue's shared workspace, and adopt
+// no working copy for their phase tasks. Review-head reads carry the role and the claim's token:
+// they read the pull request of the task of the step the token's agent runs
 // (Issue.StepOfClaimAgent), and only where that step runs as the role, or, where the token's agent
 // runs no step, the issue's pull request; the base tip is read for that same pull request.
 // A launch tells such a role that head and base as LEGION_REVIEW_HEAD and
@@ -33,9 +34,9 @@ package api
 const joinedStepReportsContract = 20261206090929
 
 // DaemonAPIReviewRoles is the first pod capability whose role-init prepares the recorded review
-// commits for every role the daemon tells LEGION_REVIEW_HEAD, the review roles a deployment defines
-// among them. It gates only those roles' starts; the project's general API floor and the built-in
-// reviewer stay unchanged.
+// commits for every role the daemon tells LEGION_REVIEW_HEAD, each role of type review that the
+// deployment or the issue's plan defines among them. It gates only those roles' starts; the
+// project's general API floor and the built-in reviewer stay unchanged.
 func DaemonAPIReviewRoles() int { return entryNumber(joinedStepReportsContract) }
 
 func init() {

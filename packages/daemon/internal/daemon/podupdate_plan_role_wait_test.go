@@ -11,9 +11,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -95,7 +97,10 @@ func TestTheWalkJudgesAKeyedStartOfARoleOfThePlanByItsSlotAlone(t *testing.T) {
 // checker's own slot, and a keyed agent's in the implementer's slot. The walk cannot read whether
 // the issue's plan defines the checker. The keyed start is judged by nothing in that reading, so it
 // adds no reason; the start in the checker's own slot needs no read, since its slot is its role, so
-// it is judged by its role as on any reading and gives its reason of runtime.DriftRoles.
+// it is judged by its role as on any reading and gives its reason of runtime.DriftRoles. The pod
+// lacks every review role's commits too, so the reading asks whether the checker is a review role
+// as well, through the same one read of its role, which fails: it gives no reason of the review
+// commits.
 //
 // The fault it guards: a failed read of a role's plan, made for a wait in another slot, hides the
 // waits of that role in its own slot, which no plan can change, so the round they would open waits
@@ -109,15 +114,84 @@ func TestAFailedReadOfARoleLeavesItsWaitsInItsOwnSlotJudged(t *testing.T) {
 		asked = append(asked, role)
 		return record.PlanRole{}, false, errors.New("the store did not answer")
 	}
-	plans := readPodPlanRoles(context.Background(), read, podUpdateIssue, waiting)
+	rt := lacksReviewCommitsToo{podRolesRuntime{podFacts: podFacts{lacks: map[claim.Role]string{checkerRole: podUpdatePod}}}}
+	// The supervision as the daemon composes it: its runtime, its reader of a role of a plan and
+	// the deployment's roles (newSupervision, openSupervision).
+	s := &supervision{log: quietLogger(), runtime: rt, supervisor: &supervisor{}, planRole: read, roles: config.Config{}.Deployment()}
+	plans := s.readPodPlanRoles(context.Background(), podUpdateIssue, waiting, nil)
 	if plans.err() == nil || !slices.Equal(asked, []claim.Role{checkerRole}) {
 		t.Fatalf("the reading asked the plan for %v and failed with %v, want one read of the checker, which fails", asked, plans.err())
 	}
-	rt := podRolesRuntime{podFacts: podFacts{lacks: map[claim.Role]string{checkerRole: podUpdatePod}}}
-	s := &supervision{log: quietLogger(), runtime: rt, supervisor: &supervisor{}}
 	want := runtime.DriftReasons{{Kind: runtime.DriftRoles, Text: waitingStartReason(own, checkerRole, checkerRole, runtime.PodLack{Role: true}, podUpdatePod)}}
 	if got := s.waitingStartDrift(podUpdateIssue, podUpdatePod, waiting, plans); !slices.Equal(got, want) {
 		t.Errorf("waitingStartDrift = %+v, want the reason of the start in the checker's own slot alone, %+v", got, want)
+	}
+}
+
+// lacksReviewCommitsToo is podRolesRuntime whose issue pod also lacks the role-init that prepares
+// the recorded review commits of every role but the built-in reviewer, as reviewCommitsRuntime's
+// does.
+type lacksReviewCommitsToo struct{ podRolesRuntime }
+
+func (r lacksReviewCommitsToo) PodLacksReviewCommits(issue string, role claim.Role) (string, runtime.DriftReason, bool) {
+	return reviewCommitsRuntime{pod: podUpdatePod}.PodLacksReviewCommits(issue, role)
+}
+
+// reviewCommitsRuntime is the fake runtime whose issue pod, pod, lacks the role-init that prepares
+// the recorded review commits of every role but the built-in reviewer (runtime.IssuePodReviewCommits),
+// which its caller has read is a review role, and lacks nothing else.
+type reviewCommitsRuntime struct {
+	*fake.Runtime
+	pod string
+}
+
+func (r reviewCommitsRuntime) PodLacksReviewCommits(_ string, role claim.Role) (string, runtime.DriftReason, bool) {
+	if role == claim.RoleReviewer {
+		return "", runtime.DriftReason{}, false
+	}
+	return r.pod, runtime.DriftReason{Kind: runtime.DriftRoles, Text: "review role " + string(role) + " lacks its review commits"}, true
+}
+
+// A start of a role of type review the issue's plan defines that waits on the issue's pod, which
+// lacks the role-init that prepares its recorded review commits, waits on it for that reason, as a
+// review role of the deployment does (readPodPlanRoles reads whether its role reviews a recorded
+// head on the issue, waitReasons). The plan's role of type testing over the deployment's review
+// role of its name gives no such reason, and on an issue whose plan defines neither role the
+// deployment's types decide. A read of the role's definition that fails gives no such reason and is
+// the reading's error.
+func TestAWaitingStartOfAPlanReviewRoleWaitsForThePodsReviewCommits(t *testing.T) {
+	t.Parallel()
+	var unread error
+	deployment, read := planRolesFixture(podUpdateIssue, map[claim.Role]stepplan.Type{"prober": stepplan.TypeReview},
+		map[claim.Role]stepplan.Type{"critic": stepplan.TypeReview, "prober": stepplan.TypeTesting}, &unread)
+	waiting := []record.WaitingStart{{Role: "critic", Slot: "critic"}, {Role: "prober", Slot: "prober"}}
+	s := &supervision{log: quietLogger(), runtime: reviewCommitsRuntime{Runtime: fake.NewRuntime(), pod: podUpdatePod}, supervisor: &supervisor{},
+		planRole: read, roles: deployment}
+	reasonOf := func(role string) runtime.DriftReason {
+		return runtime.DriftReason{Kind: runtime.DriftRoles, Text: "review role " + role + " lacks its review commits"}
+	}
+	for _, tc := range []struct {
+		issue string
+		want  runtime.DriftReasons
+	}{
+		{podUpdateIssue, runtime.DriftReasons{reasonOf("critic")}},
+		{"LEGION-999", runtime.DriftReasons{reasonOf("prober")}},
+	} {
+		plans := s.readPodPlanRoles(t.Context(), tc.issue, waiting, nil)
+		if err := plans.err(); err != nil {
+			t.Fatalf("the reading of %s failed: %v", tc.issue, err)
+		}
+		if got := s.waitingStartDrift(tc.issue, podUpdatePod, waiting, plans); !slices.Equal(got, tc.want) {
+			t.Errorf("the waiting starts of %s give %+v, want %+v", tc.issue, got, tc.want)
+		}
+	}
+	unread = errors.New("the store did not answer")
+	plans := s.readPodPlanRoles(t.Context(), podUpdateIssue, waiting, nil)
+	if err := plans.err(); !errors.Is(err, unread) {
+		t.Errorf("the reading with the plan unread failed with %v, want %v", err, unread)
+	}
+	if got := s.waitingStartDrift(podUpdateIssue, podUpdatePod, waiting, plans); len(got) != 0 {
+		t.Errorf("the waiting starts with the plan unread give %+v, want none", got)
 	}
 }
 

@@ -30,15 +30,23 @@ func joinRoot(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 // joinRootInOrder is joinRoot with either stored order of the tester and reviewer.
 func joinRootInOrder(t *testing.T, reviewerFirst bool) (*pgxpool.Pool, *Engine, record.Issue) {
 	t.Helper()
+	return joinRootWith(t, func(pool *pgxpool.Pool, key string, generation uint64) {
+		seedDefaultReviewJoin(t, pool, key, generation, reviewerFirst)
+	})
+}
+
+// joinRootWith is joinRoot with the plan seed writes for the root's key and generation, and
+// whatever else seed writes before the gate opens.
+func joinRootWith(t *testing.T, seed func(pool *pgxpool.Pool, key string, generation uint64)) (*pgxpool.Pool, *Engine, record.Issue) {
+	t.Helper()
 	pool := migratedPool(t)
 	engine := returnEngine()
 	root := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
 		Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
 	seedIssue(t, pool, root)
 	seedTreeLifecycle(t, pool, root.Key)
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
-		Branch: claim.IssueBranch(root.Key), HeadSHA: headOne, Failing: []string{}})
-	seedDefaultReviewJoin(t, pool, root.Key, root.Generation, reviewerFirst)
+	seedPR(t, pool, joinPullRequest(root.Key, headOne))
+	seed(pool, root.Key, root.Generation)
 	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	move(t, pool, engine, root.Key, TriggerPlannerCompleted, record.TaskPlace{}, record.PhaseRow{})
@@ -46,6 +54,12 @@ func joinRootInOrder(t *testing.T, reviewerFirst bool) (*pgxpool.Pool, *Engine, 
 		t.Fatalf("%s stands in %s after its planner, want implementing", root.Key, got.Phase)
 	}
 	return pool, engine, root
+}
+
+// joinPullRequest is the open pull request #42 of key a join root records, at head.
+func joinPullRequest(key, head string) record.PullRequest {
+	return record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion", Number: 42,
+		Branch: claim.IssueBranch(key), HeadSHA: head, Failing: []string{}}
 }
 
 // seedJoinedDefaultPlan writes a stored join without passing through public plan registration.
@@ -61,23 +75,32 @@ func seedDefaultReviewJoin(t *testing.T, pool *pgxpool.Pool, key string, generat
 	version := record.PlanVersion{Issue: key, Generation: generation, Source: record.PlanSourceDefault, GivenAt: stepClock}
 	task := record.PlanTask{Issue: key, Generation: generation, Task: plan.DefaultTask, BlockText: "The project's default steps.",
 		StepsByDefault: true, State: record.TaskWaiting}
+	steps := reviewJoinSteps(key, generation, plan.DefaultTask, reviewerFirst)
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().PutPlan(t.Context(), tx, version, []record.PlanTask{task}, steps)
+	})
+}
+
+// reviewJoinSteps is task's stored steps `planner implementer tester+reviewer acceptance:owner`,
+// the tester and the reviewer in either order, with extra, steps of the task's own, between the
+// join and the acceptance. The public plan loader takes no join, so the steps are written as the
+// store holds them.
+func reviewJoinSteps(key string, generation uint64, task string, reviewerFirst bool, extra ...record.PlanStep) []record.PlanStep {
 	steps := []record.PlanStep{
 		{Role: "planner", Type: plan.TypePlanning, Agent: "planner"},
 		{Role: "implementer", Type: plan.TypeImplementation, Agent: "implementer"},
 		{Role: "tester", Type: plan.TypeTesting, Agent: "tester"},
 		{Role: "reviewer", Type: plan.TypeReview, Agent: "reviewer"},
-		{Role: "acceptance", Type: plan.TypeReview, AgentKey: "owner"},
 	}
 	if reviewerFirst {
 		steps[2], steps[3] = steps[3], steps[2]
 	}
 	steps[3].Together = true
+	steps = append(append(steps, extra...), record.PlanStep{Role: "acceptance", Type: plan.TypeReview, AgentKey: "owner"})
 	for i := range steps {
-		steps[i].Issue, steps[i].Generation, steps[i].Task, steps[i].Position = key, generation, plan.DefaultTask, i+1
+		steps[i].Issue, steps[i].Generation, steps[i].Task, steps[i].Position = key, generation, task, i+1
 	}
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return record.NewStore().PutPlan(t.Context(), tx, version, []record.PlanTask{task}, steps)
-	})
+	return steps
 }
 
 // implementerPasses is the implementer's completion of key's implementing at head, with its
@@ -727,5 +750,86 @@ func TestProbeAHeldFinalJoinKeepsBothReports(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// roundSentencesOf counts the commit sentences and the entry sentences of the daemon's review round
+// task holds (reviewround.CommitLabel, reviewround.EntryLabel), each with the space before it.
+func roundSentencesOf(task string) (commits, entries int) {
+	return strings.Count(task, " "+reviewround.CommitLabel+": "), strings.Count(task, " "+reviewround.EntryLabel+": ")
+}
+
+// On stored `planner implementer tester+reviewer critic acceptance:owner` steps, critic a role of
+// the type review the plan defines and the deployment does not, each start of a review step names
+// its round once, by both facts a start carries (namingTheReviewRound): the start says its task
+// names its round (record.SuperviseRequest.RoundNamed), and its task holds each of the round's
+// sentences once. The reviewer of the join starts with the implementer's pass, at the join's phase
+// and as its own step's agent, its task ending with the round's two sentences; the critic starts
+// once the join passed, at the step's phase and as its step's agent, with no sentence in its first
+// round, and, after its fail returned the work to the implementer and the join passed again, with
+// the one sentence that names the commit its fail read. The critic's fail moves the task
+// back, which ends what the task kept of the join's reports (record's endsJoin), so the
+// implementer's second pass starts both steps of the join again (stepsToStart), each at an entry of
+// its round. A start is read by the entry it serves: the outbox keeps one pending start of the
+// issue but for the two steps of a join, so a start written while another is pending takes its row
+// (record.Store.EnqueueStart), and the reviewer's second start is written in place of its first.
+func TestAJoinBeforeAPlanReviewRoleNamesEachRoundOnce(t *testing.T) {
+	t.Parallel()
+	pool, engine, root := joinRootWith(t, func(pool *pgxpool.Pool, key string, generation uint64) {
+		steps := reviewJoinSteps(key, generation, "a", false, record.PlanStep{Role: "critic", Type: plan.TypeReview, Agent: "critic"})
+		seedPlanSteps(t, pool, key, generation, steps, record.PlanRole{Issue: key, Generation: generation,
+			Role: "critic", PlanVersion: 2, Type: plan.TypeReview, Prompt: "# Critic"})
+		seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, ReviewedHead: headEarlier})
+	})
+	if _, defined := engine.cfg.Deployment.Roles["critic"]; defined {
+		t.Fatal("the engine's deployment defines critic, want it a role of the plan alone")
+	}
+	pr := joinPullRequest(root.Key, headOne)
+
+	reviewerAgent, criticAgent := plan.Agent{Task: "a", Place: 4}.ID(), plan.Agent{Task: "a", Place: 5}.ID()
+	// startAt is role's latest start, which must serve entry, the entry of the round.
+	startAt := func(round string, role claim.Role, at phase.Phase, agent plan.AgentID, entry int64) record.SuperviseRequest {
+		t.Helper()
+		starts := roleStartsOf(t, pool, root.Key, role)
+		if len(starts) == 0 || starts[len(starts)-1].Entry != entry {
+			t.Fatalf("%s: the %s's starts = %+v, want the latest at entry %d", round, role, starts, entry)
+		}
+		start := starts[len(starts)-1]
+		if start.Phase != at || start.Agent != agent || !start.RoundNamed {
+			t.Fatalf("%s: the %s's start names phase %s and agent %q, round named %t; want %s, %q and the fact that its task names its round",
+				round, role, start.Phase, start.Agent, start.RoundNamed, at, agent)
+		}
+		return start
+	}
+	reviewerNamesItsRound := func(round string, entry int64) {
+		t.Helper()
+		start := startAt(round, claim.RoleReviewer, phase.Testing, reviewerAgent, entry)
+		if commits, entries := roundSentencesOf(start.Task); commits != 1 || entries != 1 {
+			t.Fatalf("%s: the reviewer's task holds %d commit and %d entry sentences, want each once: %q", round, commits, entries, start.Task)
+		}
+		if _, _, named := reviewround.Split(start.Task); !named {
+			t.Fatalf("%s: the reviewer's task does not end with the round's two sentences: %q", round, start.Task)
+		}
+	}
+
+	implementerPasses(t, pool, engine, root.Key, headOne, "implement-1")
+	reviewerNamesItsRound("round 1", 1)
+	testerReports(t, pool, engine, root.Key, "pass", headOne, "test-1", 0)
+	reviewerDecides(t, pool, engine, "approved", headOne, "Looks right.")
+	first := startAt("round 1", "critic", phase.Step, criticAgent, 1)
+	if commits, entries := roundSentencesOf(first.Task); commits != 0 || entries != 0 {
+		t.Fatalf("round 1: the critic's first task holds %d commit and %d entry sentences, want none: %q", commits, entries, first.Task)
+	}
+
+	reportsAtEntry(t, pool, engine, "critic-fail-1", root.Key, root.Generation, "critic", "fail", headOne, roleRowOf(t, pool, engine, root.Key, "critic").Entry)
+	pr.HeadSHA = headTwo
+	seedPR(t, pool, pr)
+	implementerPasses(t, pool, engine, root.Key, headTwo, "implement-2")
+	reviewerNamesItsRound("round 2", 2)
+	testerReports(t, pool, engine, root.Key, "pass", headTwo, "test-2", 0)
+	reviewerDecides(t, pool, engine, "approved", headTwo, "Still right.")
+	second := startAt("round 2", "critic", phase.Step, criticAgent, 2)
+	if commits, entries := roundSentencesOf(second.Task); commits != 1 || entries != 0 || strings.Count(second.Task, reviewedPartOf(headOne)) != 1 {
+		t.Fatalf("round 2: the critic's task holds %d commit and %d entry sentences, want the one naming %s and no entry: %q", commits, entries, headOne, second.Task)
 	}
 }

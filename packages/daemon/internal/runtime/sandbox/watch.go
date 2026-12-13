@@ -61,11 +61,13 @@ func (r *Runtime) adopt(locs []runtime.Locator) {
 }
 
 // forget drops the claim from the watch, whatever incarnation it held, and the session and the
-// Dispatch token its last launch named with it.
+// Dispatch token its last launch named with it, and what the runtime kept of that launch for its
+// pod's drift (reviewRoles).
 func (r *Runtime) forget(token claim.Token) {
 	r.mu.Lock()
 	delete(r.watch, token)
 	delete(r.sessions, token)
+	delete(r.reviewRoles, token)
 	live, moved := r.keepDispatchToken(token, "", false)
 	r.mu.Unlock()
 	r.logLiveDispatchTokens(live, moved)
