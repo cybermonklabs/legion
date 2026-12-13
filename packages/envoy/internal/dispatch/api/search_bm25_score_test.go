@@ -28,8 +28,9 @@ import (
 // far one 31 times in about 1,160. The text score reads one length for both and ranks the far
 // issue's 31 first; the index reads the far issue's 100 more tokens and ranks the near issue first.
 // The test holds the fixture to that, since a fixture both scores order alike cannot tell the two
-// reads apart, and then holds the whole body list to the order of the text scores, with the read's
-// own keys after the score (written_at desc, kind, id). The padding is distinct words because a
+// reads apart, and then holds the body list to the fixture's two issues and their two spec
+// documents, every match it holds, in the order of their text scores, with the read's own keys
+// after the score (written_at desc, kind, id). The padding is distinct words because a
 // tsvector keeps at most 256 positions of one lexeme, and the length counts those positions.
 //
 // Control: on the read that took a candidate's score from an ordered scan of searchBM25Index
@@ -46,8 +47,9 @@ func TestTheBM25ReadOrdersItsCandidatesByTheirTextScores(t *testing.T) {
 		}
 		return pad.String()
 	}
-	near := createInteractionIssue(t, handler, "ORRNEAR", "Survey near", strings.Repeat("orrery ", 30)+pad(1025)).Key
-	far := createInteractionIssue(t, handler, "ORRFAR", "Survey far", strings.Repeat("orrery ", 31)+pad(1120)).Key
+	nearIssue := createInteractionIssue(t, handler, "ORRNEAR", "Survey near", strings.Repeat("orrery ", 30)+pad(1025))
+	farIssue := createInteractionIssue(t, handler, "ORRFAR", "Survey far", strings.Repeat("orrery ", 31)+pad(1120))
+	near, far := nearIssue.Key, farIssue.Key
 	parameters := searchParameters{text: "orrery", limit: searchDefaultLimit,
 		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
 	drainSearchItems(t, ctx, database)
@@ -61,10 +63,9 @@ func TestTheBM25ReadOrdersItsCandidatesByTheirTextScores(t *testing.T) {
 	if err != nil {
 		t.Fatalf("run the bm25 read: %v", err)
 	}
-	var kinds, ids, body []string
+	var body []string
 	for at, list := range read.lists {
 		if list == searchListKeyword {
-			kinds, ids = append(kinds, read.kinds[at]), append(ids, read.ids[at])
 			body = append(body, read.kinds[at]+" "+read.ids[at])
 		}
 	}
@@ -108,10 +109,14 @@ func TestTheBM25ReadOrdersItsCandidatesByTheirTextScores(t *testing.T) {
 			text, index, far, near)
 	}
 
+	// The fixture's every match: each issue and its spec document, which holds the same words. The
+	// expected list is built from them and not from the read, so a candidate the read drops or
+	// repeats fails the test too.
 	rows, err := tx.Query(ctx, `select s.kind || ' ' || s.id from search_items s
 		  join unnest($1::text[], $2::text[]) as c(kind, id) on s.kind = c.kind and s.id = c.id
 		 order by bm25_text_bm25query_score(s.text, to_bm25query($3, `+store.QuoteLiteral(searchBM25Index)+`)), s.written_at desc, s.kind, s.id`,
-		kinds, ids, read.engine.ranked)
+		[]string{"issue", "issue", "document", "document"},
+		[]string{near, far, nearIssue.PrimaryArtifactID, farIssue.PrimaryArtifactID}, read.engine.ranked)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,8 +124,8 @@ func TestTheBM25ReadOrdersItsCandidatesByTheirTextScores(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(body, nearItem) || !slices.Contains(body, farItem) || !slices.Equal(body, want) {
-		t.Fatalf("the body list is %v, want both issues and the order of the candidates' text scores %v", body, want)
+	if len(want) != 4 || !slices.Equal(body, want) {
+		t.Fatalf("the body list is %v, want the fixture's two issues and two documents in the order of their text scores %v", body, want)
 	}
 }
 

@@ -251,10 +251,11 @@ func searchBM25NameQuery(p searchBM25Params) string { return "$" + strconv.Itoa(
 // 20 production searches that completed, spent two thirds of the read's time in that scan, hit 77%
 // more shared buffers in its median plan than the read that scores the texts, and answered 5 of
 // the 19 in another order or, for one, with other rows
-// (dispatch://INFRA-7302/artifact/bm25-read-diagnosis-md@v2): the index keeps
-// a float4 score, computed for an unspilled row from its exact document length, where the text
-// score uses a fieldnorm-rounded length, exact only through 40 tokens. Names are short, and the
-// title list scores them from their text on searchBM25NameIndex.
+// (dispatch://INFRA-7302/artifact/bm25-read-diagnosis-md@v2, which did not isolate what caused
+// each difference). The two scores also differ by construction: the index keeps a float4 score,
+// computed for an unspilled row from its exact document length, where the text score uses a
+// fieldnorm-rounded length, exact only through 40 tokens. Names are short, and the title list
+// scores them from their text on searchBM25NameIndex.
 //
 // While the all-kind index is missing, each body scan supplies its own kind's score from its
 // ordered scan (bm25_get_current_score), which is such an index score; a title-only candidate is
