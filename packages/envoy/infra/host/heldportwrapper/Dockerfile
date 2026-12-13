@@ -2,10 +2,13 @@
 # image BASE names, with this directory's wrapper as its envoy-listener and the real listener moved
 # to /usr/local/libexec/envoy-listener, where the wrapper executes it on the socket the test holds.
 # The user, entrypoint, healthcheck and curl stay the smoke image's. Build context is the repository
-# root, read through Dockerfile.dockerignore beside this file:
+# root, read through Dockerfile.dockerignore beside this file. Its build is the OCI archive of
+# //packages/envoy/infra/host/heldportwrapper:heldport_image_archive, which passes the archive of
+# //packages/envoy:smoke_image_archive as the local build context BASE names:
 #
-#   docker buildx build --load --build-arg BASE=legion-envoy-smoke:local \
-#     -t legion-envoy-smoke-heldport:local -f packages/envoy/infra/host/heldportwrapper/Dockerfile .
+#   bazel build //packages/envoy/infra/host/heldportwrapper:heldport_image_archive
+#
+# with the --repo_env values that pulumitest.HeldPortImage's message gives.
 ARG BASE
 
 FROM ${BASE} AS base

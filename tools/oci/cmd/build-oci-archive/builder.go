@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -24,7 +26,73 @@ var (
 	serverVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+([-+~][0-9A-Za-z.+~-]+)?$`)
 	// The image a docker-container builder runs, pinned by its digest.
 	pinnedImage = regexp.MustCompile(`^[^\s@]+@sha256:[0-9a-f]{64}$`)
+	builderName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 )
+
+// builderConfig is builder.json, which the repository rule @image_runtime_inputs writes from the
+// environment of the Bazel command: the buildx builder this program builds with (name), the
+// docker client's absolute path, the DOCKER_CONFIG directory that holds the builder's state, and
+// DOCKER_HOST, "" where the command had none.
+type builderConfig struct {
+	name, docker, dockerConfig, dockerHost string
+}
+
+// builderConfigKeys are builder.json's keys; the rule writes docker_host only where DOCKER_HOST
+// was set, and each other key always.
+var builderConfigKeys = []string{"builder", "docker", "docker_config", "docker_host"}
+
+// readBuilderConfig reads builder.json at path and holds each value to its form. An empty docker
+// or docker_config is what the rule writes when the command's environment had no docker on PATH,
+// or neither DOCKER_CONFIG nor HOME, so that a query or an analysis still works; a build refuses it.
+func readBuilderConfig(path string) (builderConfig, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return builderConfig{}, err
+	}
+	values, err := stringObject(data)
+	if err != nil {
+		return builderConfig{}, fmt.Errorf("builder.json %s %w", path, err)
+	}
+	for key := range values {
+		if !slices.Contains(builderConfigKeys, key) {
+			return builderConfig{}, fmt.Errorf("builder.json %s holds the key %q, which is none of %s", path, key, strings.Join(builderConfigKeys, ", "))
+		}
+	}
+	for _, key := range builderConfigKeys[:3] {
+		if _, ok := values[key]; !ok {
+			return builderConfig{}, fmt.Errorf("builder.json %s has no %s", path, key)
+		}
+	}
+	host, hasHost := values["docker_host"]
+	b := builderConfig{name: values["builder"], docker: values["docker"], dockerConfig: values["docker_config"], dockerHost: host}
+	switch {
+	case !builderName.MatchString(b.name):
+		return builderConfig{}, fmt.Errorf("builder.json %s names no buildx builder: %q", path, b.name)
+	case b.docker == "":
+		return builderConfig{}, fmt.Errorf("builder.json %s names no docker client: the Bazel command that wrote it found no docker on its PATH", path)
+	case !filepath.IsAbs(b.docker) || filepath.Clean(b.docker) != b.docker:
+		return builderConfig{}, fmt.Errorf("builder.json %s names the docker client %q, which is no clean absolute path", path, b.docker)
+	case b.dockerConfig == "":
+		return builderConfig{}, fmt.Errorf("builder.json %s names no docker_config: the Bazel command that wrote it had neither DOCKER_CONFIG nor HOME", path)
+	case !filepath.IsAbs(b.dockerConfig):
+		return builderConfig{}, fmt.Errorf("builder.json %s names the docker_config %q, which is no absolute path", path, b.dockerConfig)
+	case hasHost && host == "":
+		return builderConfig{}, fmt.Errorf("builder.json %s holds an empty docker_host", path)
+	}
+	return b, nil
+}
+
+// env is the whole environment of each program this one runs, then extra: PATH holds only the
+// docker client's directory, so that runtimeids resolves that same client, and DOCKER_CONFIG and
+// DOCKER_HOST reach the builder's state and daemon. Nothing of this process's environment, which
+// an action without the default shell environment leaves empty, reaches them.
+func (b builderConfig) env(extra ...string) []string {
+	env := []string{"PATH=" + filepath.Dir(b.docker), "DOCKER_CONFIG=" + b.dockerConfig}
+	if b.dockerHost != "" {
+		env = append(env, "DOCKER_HOST="+b.dockerHost)
+	}
+	return append(env, extra...)
+}
 
 // builderRecord is what docker buildx inspect says of a builder.
 type builderRecord struct {
@@ -35,14 +103,14 @@ type builderRecord struct {
 
 // inspectBuilder reads the builder's driver, BuildKit version and image from docker buildx inspect,
 // and refuses a BuildKit older than minimumBuildkit or one whose version it does not report.
-func inspectBuilder(ctx context.Context, dir, builder string) (builderRecord, error) {
-	output, err := process.Output(ctx, dir, nil, "docker", "buildx", "inspect", builder)
+func inspectBuilder(ctx context.Context, dir string, b builderConfig) (builderRecord, error) {
+	output, err := process.Output(ctx, dir, b.env(), b.docker, "buildx", "inspect", b.name)
 	if err != nil {
-		return builderRecord{}, fmt.Errorf("inspect the builder %s: %w", builder, err)
+		return builderRecord{}, fmt.Errorf("inspect the builder %s: %w", b.name, err)
 	}
 	record, err := parseInspect(string(output))
 	if err != nil {
-		return builderRecord{}, fmt.Errorf("the builder %s: %w", builder, err)
+		return builderRecord{}, fmt.Errorf("the builder %s: %w", b.name, err)
 	}
 	return record, nil
 }
@@ -131,8 +199,8 @@ func atLeast(version string, minimum [3]int) (bool, error) {
 }
 
 // buildxVersion is the version docker buildx version prints: github.com/docker/buildx <version> <commit>.
-func buildxVersion(ctx context.Context, dir string) (string, error) {
-	output, err := process.Output(ctx, dir, nil, "docker", "buildx", "version")
+func buildxVersion(ctx context.Context, dir string, b builderConfig) (string, error) {
+	output, err := process.Output(ctx, dir, b.env(), b.docker, "buildx", "version")
 	if err != nil {
 		return "", fmt.Errorf("read the buildx version: %w", err)
 	}
@@ -144,8 +212,8 @@ func buildxVersion(ctx context.Context, dir string) (string, error) {
 }
 
 // dockerServerVersion is the Docker daemon's version.
-func dockerServerVersion(ctx context.Context, dir string) (string, error) {
-	output, err := process.Output(ctx, dir, nil, "docker", "version", "--format", "{{.Server.Version}}")
+func dockerServerVersion(ctx context.Context, dir string, b builderConfig) (string, error) {
+	output, err := process.Output(ctx, dir, b.env(), b.docker, "version", "--format", "{{.Server.Version}}")
 	if err != nil {
 		return "", fmt.Errorf("read the Docker server version: %w", err)
 	}

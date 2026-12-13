@@ -76,8 +76,9 @@ jobs:
           context: .
           file: docker/Dockerfile
 YAML
-  # The stand-in bazel answers the check's queries from files under $STANDIN: `targets`, the image
-  # targets (one label a line, or the word fail), and `data`, the source files of their data; it
+  # The stand-in bazel answers the check's queries from files under $STANDIN: `targets`, the test
+  # image targets (one label a line, or the word fail), `data`, the source files of their data,
+  # `archives`, the oci_archive image targets, and `srcs`, the source files those declare; it
   # keeps each query it was asked in `queries`.
   mkdir -p "$root/.standin"
   cat > "$root/bazel-standin" <<'SH'
@@ -98,7 +99,9 @@ case $expression in
       exit 7
     fi
     cat "$STANDIN/targets" ;;
+  attr\(dockerfile,*) cat "$STANDIN/archives" ;;
   *'deps(labels(data,'*) cat "$STANDIN/data" ;;
+  *'deps(labels(srcs,'*) cat "$STANDIN/srcs" ;;
   *) echo "ERROR: the stand-in does not answer $expression" >&2; exit 2 ;;
 esac
 SH
@@ -106,6 +109,8 @@ SH
   echo '//:image' > "$root/.standin/targets"
   printf '%s\n' //:package.json //:packages/app/package.json //:packages/app/src/index.ts \
     //:packages/app/src/deep/nested.ts //:docker/Dockerfile //:.dockerignore > "$root/.standin/data"
+  : > "$root/.standin/archives"
+  : > "$root/.standin/srcs"
   echo "$root"
 }
 
@@ -2962,6 +2967,27 @@ check "a build whose image target declares every input passes" "$(is "$status" 0
 check "  held to the target's data under the merge group's trigger" "$(contains "$out" 'against .github/workflows/ci.yaml on.merge_group + jobs.worker-image.if (jobs.changes filter worker_image), whose Bazel answer is the data of //:image')"
 check "  found by the build's Dockerfile, each word of the target's args quoted or not" "$(contains "$(cat "$root/.standin/queries")" "attr(args, \"'?--file'?, '?docker/Dockerfile'?\[\],\]\", tests(//...))")"
 check "  and the target's data" "$(contains "$(cat "$root/.standin/queries")" 'kind("source file", deps(labels(data, //:image))) except kind("source file", deps(//:bazel_pins))')"
+
+echo "case: an oci_archive whose dockerfile is the build's is its image target"
+root=$(fixture bazel-archive)
+ci_router "$root"
+: > "$root/.standin/targets"
+echo '//:image_archive' > "$root/.standin/archives"
+cp "$root/.standin/data" "$root/.standin/srcs"
+run_check "$root"
+check "a build whose oci_archive declares every input passes" "$(is "$status" 0)"
+check "  held to the archive's inputs under the merge group's trigger" "$(contains "$out" 'against .github/workflows/ci.yaml on.merge_group + jobs.worker-image.if (jobs.changes filter worker_image), whose Bazel answer is the data of //:image_archive')"
+check "  found by its dockerfile, a label in any package above the file" "$(contains "$(cat "$root/.standin/queries")" 'attr(dockerfile, "//(:docker/Dockerfile|docker:Dockerfile)$", kind("oci_archive rule", //...))')"
+check "  and its srcs and dockerfile" "$(contains "$(cat "$root/.standin/queries")" 'kind("source file", deps(labels(srcs, //:image_archive) + labels(dockerfile, //:image_archive))) except kind("source file", deps(//:bazel_pins))')"
+
+root=$(fixture bazel-archive-undeclared)
+ci_router "$root"
+: > "$root/.standin/targets"
+echo '//:image_archive' > "$root/.standin/archives"
+grep -vxF -- '//:.dockerignore' "$root/.standin/data" > "$root/.standin/srcs"
+run_check "$root"
+check "an input the oci_archive does not declare fails" "$(is "$status" 1)"
+check "  and names it and the archive" "$(contains "$out" 'does not cover .dockerignore: .dockerignore is built into the image and no source file of the data of //:image_archive')"
 
 root=$(fixture bazel-undeclared)
 ci_router "$root"

@@ -442,9 +442,10 @@ IMAGE_FROM = {
         "the base-images step reads the FROM arguments of packages/envoy/docker/Dockerfile, "
         "which this check reads in that file"
     ),
-    (".github/workflows/ci-job-envoy-smoke.yaml", "ENVOY_SMOKE_IMAGE"): (
-        "the local tag the envoy-smoke job's own build loaded (the job sets it to "
-        "legion-envoy-smoke:<sha>); no registry holds it, so the run fetches nothing"
+    (".github/workflows/ci-job-envoy-smoke.yaml", "notices_image"): (
+        "the tag //tools/oci/cmd/load-oci-archive prints once it has loaded smoke-image.oci.tar, the "
+        "archive the job's own //packages/envoy:smoke_image_archive built, into the runner's Docker; "
+        "no registry holds it, so the run fetches nothing"
     ),
 }
 

@@ -30,18 +30,32 @@ go_test(
     ],
     data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
+        ":live_heldport_image",  # keep
         "//:go_work",  # keep
-        # The image the live tests run (ENVOY_SMOKE_HELD_PORT_IMAGE), which the envoy-smoke job
-        # builds before them (heldport_image): a change to an input of the image reaches these
-        # tests too.
-        "//packages/envoy/infra/host/heldportwrapper:heldport_image",  # keep
+        "//tools/oci/cmd/load-oci-archive",  # keep
     ],
     embed = [":host"],
+    # Paths from the workspace root, which pulumitest.HeldPortImage resolves among the runfiles at
+    # its live use alone: the archive is a runfile under --config=pulumilive only, and tools makes
+    # this target a with_tools_test, whose env cannot expand a location of the wrapped test's data.
+    env = {
+        "ENVOY_SMOKE_HELD_PORT_IMAGE_ARCHIVE": "packages/envoy/infra/host/heldportwrapper/heldport-image.oci.tar",
+        "LEGION_OCI_LOADER": "tools/oci/cmd/load-oci-archive/load-oci-archive_/load-oci-archive",
+    },  # keep
+    env_inherit = [
+        "LEGION_ID_DOCKER_SERVER",
+        "LEGION_ID_PULUMI",
+        "LEGION_ID_PULUMI_DOCKER_PLUGIN",
+        "LEGION_ID_SKOPEO",
+        "LEGION_RUNNER_TOOLS",
+    ],  # keep
     # Its live tests run the host go, Docker and Pulumi, with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
     ],  # keep
+    # pulumitest.Plugin builds the provider plugin with go: the declared SDK.
+    tools = ["go"],  # keep
     deps = [
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/internal/pulumitest",
@@ -55,6 +69,29 @@ go_test(
         "@com_github_pulumi_pulumi_sdk_v3//go/pulumi",
         "@com_github_stretchr_testify//require",
     ],
+)
+
+# --config=pulumilive, which sets the go build tag pulumilive that host_test's live tests build
+# under.
+# keep
+config_setting(
+    name = "pulumilive",
+    flag_values = {"@rules_go//go/config:tags": "pulumilive"},
+)
+
+# The held-port image the live tests run, and its metadata, under --config=pulumilive alone: the
+# default and race builds of host_test compile no live test, so they take no archive and build no
+# image.
+# keep
+filegroup(
+    name = "live_heldport_image",
+    srcs = select({
+        ":pulumilive": [
+            "//packages/envoy/infra/host/heldportwrapper:heldport-image.metadata.json",
+            "//packages/envoy/infra/host/heldportwrapper:heldport-image.oci.tar",
+        ],
+        "//conditions:default": [],
+    }),
 )
 
 # The provider plugin pulumitest.Plugin builds with the host go, as its sources

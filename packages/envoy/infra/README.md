@@ -6712,9 +6712,12 @@ The `natslive` tests run a real nats-server: those of `core` and `seed` from the
 images, on Docker, and those of `gcp` from helm and the NATS tools they `go install` first, which
 takes minutes on a cold cache.
 
-The `pulumilive` tests need the `pulumi` CLI, `ENVOY_SMOKE_HELD_PORT_IMAGE` and
-`ENVOY_INFRA_DOCKER_PLUGIN`; without them a test fails and prints the commands that build both.
-Keep `-count=1`: the test cache cannot see a rebuilt image behind a fixed tag.
+The `pulumilive` tests need the `pulumi` CLI, `ENVOY_SMOKE_HELD_PORT_IMAGE_ARCHIVE` (the
+held-port image's OCI archive, which `//packages/envoy/infra/host/heldportwrapper:heldport_image_archive`
+builds on `//packages/envoy:smoke_image_archive`), `LEGION_OCI_LOADER` (`//tools/oci/cmd/load-oci-archive`,
+which loads that archive into Docker under a tag of its config digest) and
+`ENVOY_INFRA_DOCKER_PLUGIN`; without them a test fails and prints the commands that build them.
+Keep `-count=1`: the test cache cannot see the Docker and Pulumi state the tests read.
 
 CI runs the unit and `natslive` tests and that proof in
 `.github/workflows/ci-job-envoy-infra-go.yaml` at the repository root, and the `pulumilive` tests

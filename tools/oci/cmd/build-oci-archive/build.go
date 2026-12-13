@@ -43,6 +43,10 @@ func build(ctx context.Context, o options, log io.Writer) error {
 	if err != nil {
 		return err
 	}
+	b, err := readBuilderConfig(o.builderConfig)
+	if err != nil {
+		return err
+	}
 	inputs, err := inputsSHA256(o.inputs)
 	if err != nil {
 		return err
@@ -66,18 +70,18 @@ func build(ctx context.Context, o options, log io.Writer) error {
 			return err
 		}
 	}
-	if err := requireMeasured(ctx, checkout, o.runtimeids, o.builder, id); err != nil {
+	if err := requireMeasured(ctx, checkout, o.runtimeids, b, id); err != nil {
 		return err
 	}
-	builder, err := inspectBuilder(ctx, checkout, o.builder)
+	builder, err := inspectBuilder(ctx, checkout, b)
 	if err != nil {
 		return err
 	}
-	buildx, err := buildxVersion(ctx, checkout)
+	buildx, err := buildxVersion(ctx, checkout, b)
 	if err != nil {
 		return err
 	}
-	server, err := dockerServerVersion(ctx, checkout)
+	server, err := dockerServerVersion(ctx, checkout, b)
 	if err != nil {
 		return err
 	}
@@ -90,7 +94,7 @@ func build(ctx context.Context, o options, log io.Writer) error {
 	defer os.RemoveAll(work)
 	archive := filepath.Join(work, "archive.tar")
 	args := []string{
-		"buildx", "build", "--builder", o.builder, "--file", o.dockerfile, "--provenance=false", "--sbom=false",
+		"buildx", "build", "--builder", b.name, "--file", o.dockerfile, "--provenance=false", "--sbom=false",
 		"--build-arg", "SOURCE_DATE_EPOCH=" + id["SOURCE_DATE_EPOCH"], "--build-arg", "DISPATCH_BUILD=" + id["DISPATCH_BUILD"],
 	}
 	for _, arg := range o.buildArgs {
@@ -101,7 +105,7 @@ func build(ctx context.Context, o options, log io.Writer) error {
 			"--build-context", o.baseName+"=oci-layout://"+baseLayout+"@"+base.Manifest.Digest)
 	}
 	args = append(args, "--output", "type=oci,dest="+archive+",rewrite-timestamp=true", o.context)
-	if err := process.Run(ctx, checkout, []string{"BUILDX_METADATA_PROVENANCE=disabled"}, log, "docker", args...); err != nil {
+	if err := process.Run(ctx, checkout, b.env("BUILDX_METADATA_PROVENANCE=disabled"), log, b.docker, args...); err != nil {
 		return fmt.Errorf("docker buildx build: %w", err)
 	}
 	image, err := ocilayout.Read(archive)

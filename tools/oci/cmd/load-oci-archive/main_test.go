@@ -36,8 +36,10 @@ type rig struct {
 	cat     string
 	archive string
 	image   ocitest.Image
-	// inspect is what docker image inspect prints, and info what docker info prints.
-	inspect, info string
+	// inspect is what docker image inspect prints once skopeo copied, and info what docker info
+	// prints. stale is what docker image inspect prints before the copy: an image an earlier load
+	// left under the tag, "" for a tag that names no image yet.
+	inspect, info, stale string
 	// capturedID and capturedLayers are the captured image's .Id and .RootFS.Layers.
 	capturedID     string
 	capturedLayers []string
@@ -107,12 +109,16 @@ func (r *rig) containerdInfo() string {
 
 // run writes the stand-ins and runs the program with args. Each stand-in answers only the exact
 // command line the program must run, records each call it takes, and fails any other call; docker
-// answers an inspect only after skopeo copied the archive.
+// answers an inspect with the loaded image only after skopeo copied the archive, and before it
+// with the stale image, or not at all where none is.
 func (r *rig) run(args ...string) outcome {
 	r.t.Helper()
 	path := func(name string) string { return filepath.Join(r.dir, name) }
 	writeFile(r.t, path("inspect"), r.inspect, 0o644)
 	writeFile(r.t, path("info"), r.info, 0o644)
+	if r.stale != "" {
+		writeFile(r.t, path("stale"), r.stale, 0o644)
+	}
 	calls, copied, cat := shellWord(path("calls")), shellWord(path("copied")), shellWord(r.cat)
 	// The two progress lines skopeo prints are synthetic.
 	writeFile(r.t, path("stubs/skopeo"), "#!/bin/sh\n"+
@@ -122,7 +128,11 @@ func (r *rig) run(args ...string) outcome {
 		"printf '%s\\n' 'Getting image source signatures' 'Writing manifest to image destination'\n", 0o755)
 	writeFile(r.t, path("stubs/docker"), "#!/bin/sh\n"+
 		"printf '%s\\n' \"docker $*\" >> "+calls+"\n"+
-		"if "+argChecks("image", "inspect", tag)+"; then [ -e "+copied+" ] || exit 84; exec "+cat+" "+shellWord(path("inspect"))+"; fi\n"+
+		"if "+argChecks("image", "inspect", tag)+"; then\n"+
+		"  [ -e "+copied+" ] && exec "+cat+" "+shellWord(path("inspect"))+"\n"+
+		"  [ -e "+shellWord(path("stale"))+" ] && exec "+cat+" "+shellWord(path("stale"))+"\n"+
+		"  exit 84\n"+
+		"fi\n"+
 		"if "+argChecks("info", "--format", "{{json .}}")+"; then exec "+cat+" "+shellWord(path("info"))+"; fi\n"+
 		"exit 89\n", 0o755)
 	r.t.Setenv("PATH", path("stubs"))
@@ -189,6 +199,23 @@ func TestAnArchiveThatIsMissingOrOfTwoImagesFailsBeforeTheCopy(t *testing.T) {
 			t.Fatalf("an archive of two images ran %q", calls)
 		}
 	})
+}
+
+// A tag that already names an image, an earlier build's under the same reference, is copied over:
+// the loader copies the archive before it reads the tag, never takes the image the tag held, and
+// the tag then names the archive's image. The stale image is the captured one, whose .Id is
+// another config's.
+func TestAStaleImageUnderTheTagIsReplacedByTheArchives(t *testing.T) {
+	r := newRig(t)
+	r.stale = r.inspect
+	r.inspect = r.asLoaded()
+	got := r.run(r.archive, tag)
+	if got.code != 0 || got.stdout != tag+"\n" {
+		t.Fatalf("run = %d, stdout %q, stderr %q; want 0 and the reference alone", got.code, got.stdout, got.stderr)
+	}
+	if calls := r.calls(); len(calls) == 0 || !strings.HasPrefix(calls[0], "skopeo copy ") {
+		t.Fatalf("the calls = %q; want the copy first, before the tag is read", calls)
+	}
 }
 
 // An image the daemon holds under the tag whose layers are not the archive config's diff_ids

@@ -1,5 +1,6 @@
 load("//bazel/go:defs.bzl", "all_files", "go_vet_darwin")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/oci:defs.bzl", "oci_archive")  # keep
 load("//bazel/sh:defs.bzl", "step_test")  # keep
 
 # This package's all_files, context_files and go_files (bazel/go/defs.bzl).
@@ -992,38 +993,20 @@ step_test(
     ],
 )
 
-# Job envoy-smoke: its step "Build the listener image the smoke test runs against"
-# (.github/workflows/ci-job-envoy-smoke.yaml), its image target, which runs that step's
-# build: loaded into the runner's Docker under the job's tag (--test_env=ENVOY_SMOKE_IMAGE), which
-# the smoke test and the held-port image read. The job publishes nothing, so this target is the
-# job's build; its unit runs it before the tests that read the image, which hold it in their data
-# (//packages/envoy/internal/smoke:smoke_test, and through the held-port image
-# //packages/envoy/infra/host:host_test), so a change to an input of the image reaches them too.
-# Its data are the Dockerfile, the .dockerignore and each COPY and bind-mounted source, a directory
-# by its tree. DISPATCH_BUILD and SOURCE_DATE_EPOCH come from the step's environment
-# (.github/actions/proof-values), so each value is an input of this target.
+# The listener image of job envoy-smoke, as the OCI archive that the job's legion-oci builder writes
+# (bazel/oci/defs.bzl), from the root context through its .dockerignore. Its srcs are each COPY and
+# bind-mounted source, a directory by its tree, with the runtime stage's apt locks, installer and
+# network probe named beside it. SOURCE_DATE_EPOCH, DISPATCH_BUILD and the builder's identities come
+# from @image_runtime_inputs, which the job fills with --repo_env before Bazel looks the action up.
+# The held-port image builds on this archive, and smoke_image and smoke_test hold it in their data,
+# so a change to an input of the image reaches each of them.
 # keep
-step_test(
-    name = "smoke_image",
-    timeout = "eternal",
-    command = [
-        "docker",
-        "buildx",
-        "build",
-        "--load",
-        "--provenance=false",
-        "--build-arg",
-        "DISPATCH_BUILD",
-        "--build-arg",
-        "SOURCE_DATE_EPOCH",
-        "--tag",
-        "$${ENVOY_SMOKE_IMAGE}",
-        "--file",
-        "packages/envoy/docker/Dockerfile",
-        ".",
-    ],
-    data = [
-        "docker/Dockerfile",
+oci_archive(
+    name = "smoke_image_archive",
+    srcs = [
+        "docker/apt/listener-runtime.amd64.lock",
+        "docker/apt/listener-runtime.arm64.lock",
+        "docker/netprobe.sh",
         # packages/envoy whole (COPY packages/envoy ./), docker/rds-global-bundle.pem and
         # internal/dispatch/pmdoc/schema/blocks.json among it.
         ":tree",
@@ -1042,18 +1025,54 @@ step_test(
         "//scripts:go-third-party-notices.sh",
         "//scripts:third-party-notices.ts",
     ],
+    out = "smoke-image.oci.tar",
+    builder_config = "@image_runtime_inputs//:builder.json",
+    context = ".",
+    dockerfile = "docker/Dockerfile",
+    identity = "@image_runtime_inputs//:identity.json",
+    metadata = "smoke-image.metadata.json",
+    tags = [
+        "no-cache",
+        "no-sandbox",
+        "requires-network",
+    ],
+    visibility = [
+        "//packages/envoy/infra/host/heldportwrapper:__pkg__",
+        "//packages/envoy/internal/smoke:__pkg__",
+    ],
+)
+
+# Job envoy-smoke: its step "Build the listener image the smoke test runs against"
+# (.github/workflows/ci-job-envoy-smoke.yaml), its image target: the loader puts the image of
+# smoke_image_archive into the runner's Docker under the job's tag (--test_env=ENVOY_SMOKE_IMAGE),
+# so the archive is built before the step can run. checkout.sh expands ${TEST_SRCDIR} only in an
+# argument, so bash execs the loader, which with the archive is a runfile and no file of the checkout.
+# keep
+step_test(
+    name = "smoke_image",
+    timeout = "eternal",
+    command = [
+        "bash",
+        "-c",
+        "exec \"$$0\" \"$$@\"",
+        "$${TEST_SRCDIR}/$(rlocationpath //tools/oci/cmd/load-oci-archive)",
+        "$${TEST_SRCDIR}/$(rlocationpath :smoke-image.oci.tar)",
+        "$${ENVOY_SMOKE_IMAGE}",
+    ],
+    data = [
+        ":smoke-image.metadata.json",
+        ":smoke-image.oci.tar",
+        "//tools/oci/cmd/load-oci-archive",
+    ],
     env_inherit = [
-        "DISPATCH_BUILD",
-        "SOURCE_DATE_EPOCH",
+        "LEGION_ID_DOCKER_SERVER",
+        "LEGION_ID_SKOPEO",
+        "LEGION_RUNNER_TOOLS",
     ],
     tags = [
         "no-sandbox",
         "requires-network",
         "x86_64",
-    ],
-    visibility = [
-        "//packages/envoy/infra/host/heldportwrapper:__pkg__",
-        "//packages/envoy/internal/smoke:__pkg__",
     ],
 )
 

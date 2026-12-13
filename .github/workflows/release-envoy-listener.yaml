@@ -190,7 +190,6 @@ jobs:
       OCI_ARCHIVE: envoy
       OCI_ARTIFACT: envoy-image-oci
       IMAGE_ARTIFACT: envoy-image-digest
-      ENVOY_SMOKE_IMAGE: legion-envoy-smoke:${{ github.sha }}
       DISPATCH_BUILD: ${{ github.sha }}.${{ github.run_id }}.${{ github.run_attempt }}
       # The runner VM is discarded after the job, so testcontainers' Ryuk reaper has nothing to
       # clean up, and its image (testcontainers/ryuk, on Docker Hub) would be one more registry
@@ -229,7 +228,7 @@ jobs:
       - name: Record the listener image's web build marker
         run: echo "DISPATCH_BUILD=$DISPATCH_BUILD" >> "$GITHUB_STEP_SUMMARY"
       # A step of its own, so a slow build fails nothing TestSmoke asserts; the publish step reuses
-      # its layers.
+      # its layers. It writes the image as the OCI archive the smoke test loads.
       # why: .github/ci-notes/release-envoy-listener.md#why-the-smoke-image-is-built-in-a-step-of-its-own
       - name: Build the listener image the smoke test runs against
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -241,16 +240,23 @@ jobs:
         with:
           context: .
           file: packages/envoy/docker/Dockerfile
-          load: true
+          outputs: type=oci,dest=${{ runner.temp }}/smoke-image.oci.tar
           provenance: false
           build-args: |
             LEGION_COMMIT=${{ github.sha }}
             DISPATCH_BUILD=${{ env.DISPATCH_BUILD }}
-          tags: ${{ env.ENVOY_SMOKE_IMAGE }}
+      # The loader the smoke test runs on that archive (testimage.Load), which copies it into the
+      # runner's Docker with the runner's skopeo.
+      - name: Build the OCI archive loader
+        run: go build -o "$RUNNER_TEMP/load-oci-archive" ./oci/cmd/load-oci-archive
+        working-directory: tools
       # 5m bounds the containers' start, the asserts and an unretried NATS pull; it is no build
       # budget.
       # why: .github/ci-notes/release-envoy-listener.md#what-the-smoke-tests-5-minute-bound-covers
       - name: Container smoke test (testcontainers)
+        env:
+          ENVOY_SMOKE_IMAGE_ARCHIVE: ${{ runner.temp }}/smoke-image.oci.tar
+          LEGION_OCI_LOADER: ${{ runner.temp }}/load-oci-archive
         run: go test -tags smoke -v -timeout 5m ./internal/smoke/
         working-directory: packages/envoy
       - id: build

@@ -11,22 +11,38 @@ go_test(
     data = [
         ":commands_go_srcs",  # keep
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
-        # The image the tests run (ENVOY_SMOKE_IMAGE), which the envoy-smoke job builds before
-        # them (//packages/envoy:smoke_image, in its smoke-image unit): a change to an input of the
-        # image reaches these tests too.
-        "//packages/envoy:smoke_image",  # keep
+        # The listener image the tests run, which testimage.Load loads with the loader: a change to
+        # an input of the image reaches these tests through the archive's bytes.
+        "//packages/envoy:smoke-image.metadata.json",  # keep
+        "//packages/envoy:smoke-image.oci.tar",  # keep
+        "//tools/oci/cmd/load-oci-archive",  # keep
     ],
+    # Paths from the workspace root, which testimage resolves among the runfiles: tools makes this
+    # target a with_tools_test, whose env cannot expand a location of the wrapped test's data.
+    env = {
+        "ENVOY_SMOKE_IMAGE_ARCHIVE": "packages/envoy/smoke-image.oci.tar",
+        "LEGION_OCI_LOADER": "tools/oci/cmd/load-oci-archive/load-oci-archive_/load-oci-archive",
+        "TESTCONTAINERS_RYUK_DISABLED": "true",
+    },  # keep
+    env_inherit = [
+        "LEGION_ID_DOCKER_SERVER",
+        "LEGION_ID_SKOPEO",
+        "LEGION_RUNNER_TOOLS",
+    ],  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
         "x86_64",
     ],  # keep
+    # cmdtest's build of the systemroots probe (rdsbundle_test.go) runs go: the declared SDK.
+    tools = ["go"],  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/testimage",
         "//packages/envoy/internal/testnats",
         "@com_github_docker_docker//api/types/container",
         "@com_github_nats_io_nats_go//:nats_go",

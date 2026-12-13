@@ -5,8 +5,11 @@
 //
 //   - identity.json (--identity) holds SOURCE_DATE_EPOCH, DISPATCH_BUILD and the builder's three
 //     premeasured identities (LEGION_ID_DOCKER_SERVER, LEGION_ID_BUILDX, LEGION_ID_BUILDKIT), each
-//     well formed, and tools/runtimeids (--runtimeids) must measure the builder (--builder) to those
-//     same three identities now;
+//     well formed, and tools/runtimeids (--runtimeids) must measure the builder to those same three
+//     identities now;
+//   - builder.json (--builder-config) names the builder, the docker client by its absolute path,
+//     DOCKER_CONFIG and, where set, DOCKER_HOST; every program this one runs gets an environment
+//     made of those alone, so the action needs neither HOME nor PATH nor any variable of its own;
 //   - docker buildx inspect must report BuildKit v0.13.0 or later;
 //   - with --base-archive, the base's metadata must name this build's SOURCE_DATE_EPOCH and
 //     DISPATCH_BUILD and the SHA-256 of the base archive's bytes; the base is extracted into a fresh
@@ -47,7 +50,7 @@ import (
 )
 
 const usage = `usage: build-oci-archive --checkout-marker <path> --dockerfile <path> --context <directory>
-    --identity <identity.json> --runtimeids <program> --builder <name> [--build-arg NAME=VALUE]...
+    --identity <identity.json> --runtimeids <program> --builder-config <builder.json> [--build-arg NAME=VALUE]...
     --inputs <file> --out <archive> --metadata <file>
     [--base-archive <archive> --base-metadata <file> --base-name <build context name>]
 --dockerfile and --context are paths from the root of the checkout, which is the directory of the
@@ -86,7 +89,7 @@ func execute(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 // the directory the program started in, since the commands it runs start in the checkout.
 type options struct {
 	checkoutMarker, dockerfile, context string
-	identity, runtimeids, builder       string
+	identity, runtimeids, builderConfig string
 	buildArgs                           []string
 	inputs, out, metadata               string
 	baseArchive, baseMetadata, baseName string
@@ -104,7 +107,6 @@ func (r *repeated) Set(value string) error {
 
 var (
 	buildArgName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-	builderName  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 	contextName  = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
 )
 
@@ -118,7 +120,7 @@ func parse(args []string) (options, error) {
 	flags.StringVar(&o.context, "context", "", "")
 	flags.StringVar(&o.identity, "identity", "", "")
 	flags.StringVar(&o.runtimeids, "runtimeids", "", "")
-	flags.StringVar(&o.builder, "builder", "", "")
+	flags.StringVar(&o.builderConfig, "builder-config", "", "")
 	flags.Var((*repeated)(&o.buildArgs), "build-arg", "")
 	flags.StringVar(&o.inputs, "inputs", "", "")
 	flags.StringVar(&o.out, "out", "", "")
@@ -134,7 +136,7 @@ func parse(args []string) (options, error) {
 	}
 	for _, required := range []struct{ name, value string }{
 		{"checkout-marker", o.checkoutMarker}, {"dockerfile", o.dockerfile}, {"context", o.context},
-		{"identity", o.identity}, {"runtimeids", o.runtimeids}, {"builder", o.builder},
+		{"identity", o.identity}, {"runtimeids", o.runtimeids}, {"builder-config", o.builderConfig},
 		{"inputs", o.inputs}, {"out", o.out}, {"metadata", o.metadata},
 	} {
 		if required.value == "" {
@@ -154,9 +156,6 @@ func parse(args []string) (options, error) {
 		if !filepath.IsLocal(local.value) {
 			return options{}, fmt.Errorf("--%s %s is no path inside the checkout", local.name, local.value)
 		}
-	}
-	if !builderName.MatchString(o.builder) {
-		return options{}, fmt.Errorf("--builder %q is no buildx builder name", o.builder)
 	}
 	if given == 3 && !contextName.MatchString(o.baseName) {
 		return options{}, fmt.Errorf("--base-name %q is no build context name (lower-case letters, digits, '.', '_' and '-')", o.baseName)
@@ -182,7 +181,7 @@ func parse(args []string) (options, error) {
 		}
 		seen[name] = true
 	}
-	for _, path := range []*string{&o.checkoutMarker, &o.identity, &o.runtimeids, &o.inputs, &o.out, &o.metadata, &o.baseArchive, &o.baseMetadata} {
+	for _, path := range []*string{&o.checkoutMarker, &o.identity, &o.runtimeids, &o.builderConfig, &o.inputs, &o.out, &o.metadata, &o.baseArchive, &o.baseMetadata} {
 		if *path == "" {
 			continue
 		}

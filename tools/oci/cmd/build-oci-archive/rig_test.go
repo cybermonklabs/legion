@@ -16,8 +16,9 @@ import (
 	"github.com/sjawhar/legion/tools/oci/internal/ocitest"
 )
 
-// Tests in this package are serial: each sets PATH and TMPDIR (t.Setenv), and the stand-ins they
-// write have no concurrent fork in this process (docs/testing/a-file-a-test-runs.md).
+// Tests in this package are serial: each sets PATH, HOME, TMPDIR and leakedVariable (t.Setenv), and
+// the stand-ins they write have no concurrent fork in this process
+// (docs/testing/a-file-a-test-runs.md).
 
 const (
 	builderUnderTest = "legion-oci"
@@ -26,6 +27,8 @@ const (
 	nativeBuildkitImage = "ghcr.io/cybermonklabs/legion/ci@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea"
 	// syntheticCommit is a DISPATCH_BUILD of the commit form.
 	syntheticCommit = "0123456789abcdef0123456789abcdef01234567"
+	// leakedVariable is set in the program's own environment, which no command it runs may get.
+	leakedVariable = "LEGION_TEST_PROGRAM_ENVIRONMENT"
 )
 
 // declaredInput separates a stable logical name from the file's location in the action.
@@ -35,8 +38,9 @@ type declaredInput struct {
 }
 
 // rig is one test's world: a checkout and the link an execroot holds to its .bazelrc,
-// identity.json and the inputs list, stand-in docker and runtimeids programs, an empty output
-// directory and an empty TMPDIR. A test sets the fields, and run writes each file from them.
+// identity.json, builder.json and the inputs list, stand-in docker and runtimeids programs, an
+// empty output directory and an empty TMPDIR. A test sets the fields, and run writes each file
+// from them.
 type rig struct {
 	t        *testing.T
 	dir      string
@@ -48,6 +52,9 @@ type rig struct {
 	// identity is what identity.json holds, unless identityJSON is not nil.
 	identity     map[string]string
 	identityJSON []byte
+	// builderConfig is what builder.json holds, unless builderConfigJSON is not nil.
+	builderConfig     map[string]string
+	builderConfigJSON []byte
 	// measured is what the stand-in runtimeids prints, by LEGION_ID_<name>.
 	measured map[string]string
 	// inspect is what the stand-in docker buildx inspect prints, and server docker version's answer.
@@ -93,6 +100,12 @@ func newRig(t *testing.T) *rig {
 			"LEGION_ID_DOCKER_SERVER": syntheticIdentity("DOCKER_SERVER"),
 			"LEGION_ID_BUILDX":        syntheticIdentity("BUILDX"),
 			"LEGION_ID_BUILDKIT":      syntheticIdentity("BUILDKIT"),
+		},
+		builderConfig: map[string]string{
+			"builder":       builderUnderTest,
+			"docker":        filepath.Join(dir, "stubs", "docker"),
+			"docker_config": filepath.Join(dir, "docker-config"),
+			"docker_host":   "unix:///run/synthetic/docker.sock",
 		},
 		measured:  map[string]string{},
 		inspect:   capture(t, "buildx-inspect-amd64.txt", "'docker' 'buildx' 'inspect' '--bootstrap'"),
@@ -144,7 +157,7 @@ func (r *rig) args(extra ...string) []string {
 		"--context", "packages/app",
 		"--identity", r.path("execroot", "identity.json"),
 		"--runtimeids", r.path("stubs", "runtimeids"),
-		"--builder", builderUnderTest,
+		"--builder-config", r.path("execroot", "builder.json"),
 		"--inputs", r.path("execroot", "inputs.json"),
 		"--out", r.out,
 		"--metadata", r.metadata,
@@ -155,8 +168,10 @@ func (r *rig) args(extra ...string) []string {
 	return append(args, extra...)
 }
 
-// run writes identity.json, the inputs list, the stand-ins and the archive the build writes from
-// the rig's fields, and runs the program with args.
+// run writes identity.json, builder.json, the inputs list, the stand-ins and the archive the build
+// writes from the rig's fields, and runs the program with args. The program's own PATH holds no
+// program, and HOME and leakedVariable are set: the stand-ins refuse an environment that is not
+// builder.json's alone.
 func (r *rig) run(args []string) outcome {
 	r.t.Helper()
 	identityJSON := r.identityJSON
@@ -164,6 +179,15 @@ func (r *rig) run(args []string) outcome {
 		identityJSON = r.identityJSONOf()
 	}
 	writeFile(r.t, r.path("execroot", "identity.json"), string(identityJSON), 0o644)
+	builderConfigJSON := r.builderConfigJSON
+	if builderConfigJSON == nil {
+		var err error
+		builderConfigJSON, err = json.Marshal(r.builderConfig)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+	}
+	writeFile(r.t, r.path("execroot", "builder.json"), string(builderConfigJSON), 0o644)
 	inputsJSON := r.inputsJSON
 	if inputsJSON == nil {
 		var err error
@@ -175,7 +199,9 @@ func (r *rig) run(args []string) outcome {
 	writeFile(r.t, r.path("execroot", "inputs.json"), string(inputsJSON), 0o644)
 	r.builtSHA256 = ocitest.Write(r.t, r.path("responses", "built.oci.tar"), r.built)
 	r.writeStandIns()
-	r.t.Setenv("PATH", r.path("stubs"))
+	r.t.Setenv("PATH", r.path("no-programs"))
+	r.t.Setenv("HOME", r.path("home"))
+	r.t.Setenv(leakedVariable, "the program's own environment")
 	r.t.Setenv("TMPDIR", r.path("tmp"))
 	workingDirectory, err := os.Getwd()
 	if err != nil {
@@ -199,7 +225,8 @@ func (r *rig) identityJSONOf() []byte {
 }
 
 // writeStandIns writes docker and runtimeids. Each answers only the exact command line the
-// program must run, records each call it takes, and fails any other call.
+// program must run in the environment builder.json makes, records each call it takes, and fails
+// any other call.
 func (r *rig) writeStandIns() {
 	var measured strings.Builder
 	for _, name := range []string{"BUILDKIT", "BUILDX", "DOCKER_SERVER"} {
@@ -212,11 +239,13 @@ func (r *rig) writeStandIns() {
 	cat := shellWord(r.cat)
 	writeFile(r.t, r.path("stubs", "runtimeids"), "#!/bin/sh\n"+
 		"printf '%s\\n' \"runtimeids $*\" >> "+calls+"\n"+
+		r.environmentChecks()+
 		"[ \"${BUILDX_BUILDER-}\" = "+shellWord(builderUnderTest)+" ] || exit 88\n"+
 		argChecks("DOCKER_SERVER", "BUILDX", "BUILDKIT")+" || exit 89\n"+
 		"exec "+cat+" "+shellWord(r.path("responses", "measured"))+"\n", 0o755)
 	writeFile(r.t, r.path("stubs", "docker"), "#!/bin/sh\n"+
 		"printf '%s\\n' \"docker $*\" >> "+calls+"\n"+
+		r.environmentChecks()+
 		"if "+argChecks("buildx", "inspect", builderUnderTest)+"; then exec "+cat+" "+shellWord(r.path("responses", "buildx-inspect"))+"; fi\n"+
 		"if "+argChecks("buildx", "version")+"; then exec "+cat+" "+shellWord(r.path("responses", "buildx-version"))+"; fi\n"+
 		"if "+argChecks("version", "--format", "{{.Server.Version}}")+"; then printf '%s\\n' "+shellWord(r.server)+"; exit 0; fi\n"+
@@ -234,6 +263,20 @@ func (r *rig) writeStandIns() {
 		"  exec "+cat+" "+shellWord(r.path("responses", "built.oci.tar"))+" > \"$dest\"\n"+
 		"fi\n"+
 		"exit 89\n", 0o755)
+}
+
+// environmentChecks is shell that exits 81 unless the stand-in's environment is the one
+// builder.json makes: PATH the docker client's directory, DOCKER_CONFIG and DOCKER_HOST as
+// builder.json names them, the second unset where it names none, and neither HOME nor
+// leakedVariable, which the program's own environment holds.
+func (r *rig) environmentChecks() string {
+	checks := "[ \"$PATH\" = " + shellWord(filepath.Dir(r.builderConfig["docker"])) + " ] || exit 81\n" +
+		"[ \"${DOCKER_CONFIG-}\" = " + shellWord(r.builderConfig["docker_config"]) + " ] || exit 81\n" +
+		"[ -z \"${HOME+set}\" ] && [ -z \"${" + leakedVariable + "+set}\" ] || exit 81\n"
+	if host, ok := r.builderConfig["docker_host"]; ok {
+		return checks + "[ \"${DOCKER_HOST-}\" = " + shellWord(host) + " ] || exit 81\n"
+	}
+	return checks + "[ -z \"${DOCKER_HOST+set}\" ] || exit 81\n"
 }
 
 // wantBuild is the build command line the stand-in docker takes: the plan's, with a * where a

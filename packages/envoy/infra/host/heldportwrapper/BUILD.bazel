@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/oci:defs.bzl", "oci_archive")  # keep
 load("//bazel/sh:defs.bzl", "step_test")  # keep
 
 go_library(
@@ -52,44 +53,68 @@ go_test(
     ],
 )
 
+# The held-port image of job envoy-smoke, as the OCI archive that the job's legion-oci builder
+# writes (bazel/oci/defs.bzl), from the root context through this Dockerfile's own
+# Dockerfile.dockerignore, on the smoke image: build-oci-archive extracts smoke_image_archive into
+# an OCI layout, checks it, and hands it to both FROM ${BASE} lines as the build context
+# legion-envoy-smoke-base. Its srcs are the .dockerignore and its one COPY source, packages/envoy by
+# its tree, which holds the wrapper's sources, both modules' go.mod and go.sum and the network
+# probe. host_test takes the archive under --config=pulumilive, and heldport_image always.
+# keep
+oci_archive(
+    name = "heldport_image_archive",
+    srcs = [
+        "Dockerfile.dockerignore",
+        "//packages/envoy:tree",
+    ],
+    out = "heldport-image.oci.tar",
+    base = "//packages/envoy:smoke_image_archive",
+    base_name = "legion-envoy-smoke-base",
+    builder_config = "@image_runtime_inputs//:builder.json",
+    context = ".",
+    dockerfile = "Dockerfile",
+    identity = "@image_runtime_inputs//:identity.json",
+    metadata = "heldport-image.metadata.json",
+    tags = [
+        "no-cache",
+        "no-sandbox",
+        "requires-network",
+    ],
+    visibility = ["//packages/envoy/infra/host:__pkg__"],
+)
+
 # Job envoy-smoke: its step "Build the held-port listener image the envoy-infra live tests run"
-# (.github/workflows/ci-job-envoy-smoke.yaml), its image target, which runs that step's
-# build: the root context through this Dockerfile's own Dockerfile.dockerignore, on the smoke
-# image (BASE), loaded into the runner's Docker under the job's tag
-# (--test_env=ENVOY_SMOKE_HELD_PORT_IMAGE). The unit runs it after the smoke image and before the
-# live tests that read it (//packages/envoy/infra/host:host_test, which holds it in its data). Its
-# data are the Dockerfile, its .dockerignore, its one COPY source (packages/envoy, by its tree)
-# and the smoke image it builds on.
+# (.github/workflows/ci-job-envoy-smoke.yaml), its image target: the loader puts the image of
+# heldport_image_archive into the runner's Docker under the job's tag
+# (--test_env=ENVOY_SMOKE_HELD_PORT_IMAGE), so the archive is built before the step can run. bash
+# execs the loader, as //packages/envoy:smoke_image does and for its reason.
 # keep
 step_test(
     name = "heldport_image",
     timeout = "long",
     command = [
-        "docker",
-        "buildx",
-        "build",
-        "--load",
-        "--provenance=false",
-        "--build-arg",
-        "BASE=$${ENVOY_SMOKE_IMAGE}",
-        "--tag",
+        "bash",
+        "-c",
+        "exec \"$$0\" \"$$@\"",
+        "$${TEST_SRCDIR}/$(rlocationpath //tools/oci/cmd/load-oci-archive)",
+        "$${TEST_SRCDIR}/$(rlocationpath :heldport-image.oci.tar)",
         "$${ENVOY_SMOKE_HELD_PORT_IMAGE}",
-        "--file",
-        "packages/envoy/infra/host/heldportwrapper/Dockerfile",
-        ".",
     ],
     data = [
-        "Dockerfile",
-        "Dockerfile.dockerignore",
-        "//packages/envoy:smoke_image",
-        "//packages/envoy:tree",
+        ":heldport-image.metadata.json",
+        ":heldport-image.oci.tar",
+        "//tools/oci/cmd/load-oci-archive",
+    ],
+    env_inherit = [
+        "LEGION_ID_DOCKER_SERVER",
+        "LEGION_ID_SKOPEO",
+        "LEGION_RUNNER_TOOLS",
     ],
     tags = [
         "no-sandbox",
         "requires-network",
         "x86_64",
     ],
-    visibility = ["//packages/envoy/infra/host:__pkg__"],
 )
 
 # The Dockerfile .github/scripts/check-ci-images.sh reads image references out of

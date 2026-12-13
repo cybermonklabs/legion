@@ -132,18 +132,22 @@ image: ghcr.io/cybermonklabs/legion/ci, the copy of moby/buildkit:buildx-stable-
 The docker job's smoke image build is a step of its own: what TestSmoke asserts is the container's
 behaviour, so a slow build must fail nothing. Inside the test it spent 256.60–289.47 s of
 `go test -timeout 5m` across ten runs while the five assertions measured 0.00 s each
-(docs/solutions/testing/a-container-build-inside-go-test-spends-the-tests-deadline.md). The test
-refuses to run without ENVOY_SMOKE_IMAGE rather than building one, so dropping that step turns the
-lane red instead of restoring that budget silently. `load: true` is Docker's documented
-test-before-push shape, and the only build form .github/scripts/check-image-trigger-paths.sh can
-read. Same Dockerfile, context, builder, LEGION_COMMIT and DISPATCH_BUILD as the docker job's
-publish step, so each leg smoke-tests the platform it hands over, natively, before docker_push
-pushes it, and the publish step reuses this build's layers from the same builder: the job builds
-the image once. DISPATCH_BUILD is `<commit>.<run_id>.<run_attempt>` for both builds, recorded in
-the step summary, so a publishing rerun with no source change still gets a distinct web entry
-chunk; the Dockerfile refuses an empty marker. The pull request's envoy-smoke job instead passes
-the checked-out commit's full ID and its commit timestamp as SOURCE_DATE_EPOCH, through
-.github/actions/proof-values. The runtime apt acquisition installs the SHA-256-verified closure of
+(docs/solutions/testing/a-container-build-inside-go-test-spends-the-tests-deadline.md). The step
+writes the image as an OCI archive (`outputs: type=oci`), and a step after it builds
+tools/oci/cmd/load-oci-archive with `go build`; the test gets both by their absolute paths,
+ENVOY_SMOKE_IMAGE_ARCHIVE and LEGION_OCI_LOADER, and loads the archive with the runner's skopeo
+under a tag of its config digest (packages/envoy/internal/testimage), the archive form the pull
+request's envoy-smoke job hands the same test. The test refuses to run without the archive rather
+than building one or taking an image under a tag, so dropping that step turns the lane red instead
+of restoring that budget silently. Same Dockerfile, context, builder, LEGION_COMMIT and
+DISPATCH_BUILD as the docker job's publish step, so each leg smoke-tests the platform it hands
+over, natively, before docker_push pushes it, and the publish step reuses this build's layers from
+the same builder: the job builds the image once. DISPATCH_BUILD is
+`<commit>.<run_id>.<run_attempt>` for both builds, recorded in the step summary, so a publishing
+rerun with no source change still gets a distinct web entry chunk; the Dockerfile refuses an empty
+marker. The pull request's envoy-smoke job instead passes the checked-out commit's full ID and its
+commit timestamp as SOURCE_DATE_EPOCH, through .github/actions/proof-values and @image_runtime_inputs.
+The runtime apt acquisition installs the SHA-256-verified closure of
 the bound amd64 and arm64 locks with scripts/apt-install-locked.sh and apt-lock-lib.sh, so both
 scripts are in this workflow's push paths, and every RUN that acquires nothing runs with
 `--network=none`.
