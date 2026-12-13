@@ -20,24 +20,24 @@ func judgeRoleMarkers(args []string) (verdict, error) {
 	for _, file := range []string{"early.json", "late.json", "live.json", "again.json"} {
 		var claims []claimEvidence
 		if err := readJSON(filepath.Join(*dir, file), &claims); err != nil {
-			return v, err
+			return v.setInvalid(err.Error()), nil
 		}
 		for _, claim := range claims {
 			if claim.Error != "" || claim.Claim.Sequence == 0 || claim.Claim.Claim.HolderSessionID != claim.Session || claim.Claim.Claim.ClientInstanceID != claim.Instance {
-				return verdict{invalid: "a real listener claim was not confirmed: " + claim.Error}, nil
+				return v.setInvalid("a real listener claim was not confirmed: " + claim.Error), nil
 			}
 			last = max(last, claim.Claim.Sequence)
 			if file == "early.json" || file == "late.json" {
 				if claim.ReleaseStarted == 0 || claim.Released < claim.ReleaseStarted || claim.MarkerReadEnded < claim.Released {
-					return verdict{invalid: "release and direct get are out of order"}, nil
+					return v.setInvalid("release and direct get are out of order"), nil
 				}
 				if claim.MarkerReadEnded-claim.ReleaseStarted >= int64(markerAge) {
-					return verdict{invalid: "the direct marker check overran its per-release 100-second window"}, nil
+					return v.setInvalid("the direct marker check overran its per-release 100-second window"), nil
 				}
 				if claim.MarkerError != "" {
 					v.fail("%s had no readable release marker inside its purge-age window: %s", claim.Claim.Key, claim.MarkerError)
 				} else if claim.Marker.Stored <= 0 || claim.Marker.Read-claim.Marker.Stored >= int64(markerAge) {
-					return verdict{invalid: "a release marker was read after its 100-second window"}, nil
+					return v.setInvalid("a release marker was read after its 100-second window"), nil
 				}
 				if claim.Marker.Sequence <= claim.Claim.Sequence || (claim.Marker.Operation != "DEL" && claim.Marker.Operation != "PURGE") {
 					v.fail("%s did not have its release marker before purge age", claim.Claim.Key)
@@ -51,43 +51,43 @@ func judgeRoleMarkers(args []string) (verdict, error) {
 		}
 	}
 	if len(released) != 10000 || len(live) != 4 {
-		return verdict{invalid: fmt.Sprintf("claimed/released %d roles and kept %d live claims; need 10000 and 4", len(released), len(live))}, nil
+		return v.setInvalid(fmt.Sprintf("claimed/released %d roles and kept %d live claims; need 10000 and 4", len(released), len(live))), nil
 	}
 	later := live[len(live)-1]
 	if later.Claim.Key != "refill-early-0" || later.Claim.Sequence <= released[0].Marker.Sequence {
-		return verdict{invalid: "the later same-key survivor was not planted after its marker"}, nil
+		return v.setInvalid("the later same-key survivor was not planted after its marker"), nil
 	}
 	lines, err := readProofLog(filepath.Join(*dir, "listener.log"))
 	if err != nil {
-		return v, err
+		return v.setInvalid(err.Error()), nil
 	}
 	pass, ok := rolePass(lines, newest+int64(markerAge))
 	if !ok {
-		return verdict{invalid: "no actual reaper/batch completion after every marker reached purge age"}, nil
+		return v.setInvalid("no actual reaper/batch completion after every marker reached purge age"), nil
 	}
 	if pass.Reason != "" {
-		return verdict{invalid: "role collector batch refused: " + pass.Reason}, nil
+		return v.setInvalid("role collector batch refused: " + pass.Reason), nil
 	}
 	for _, line := range lines {
 		if strings.Contains(line.msg, "role marker collection could not purge") {
-			return verdict{invalid: "role purge was refused; this is not an old-marker control"}, nil
+			return v.setInvalid("role purge was refused; this is not an old-marker control"), nil
 		}
 	}
 	var stream roleStreamEvidence
 	if err := readJSON(filepath.Join(*dir, "roles-final.json"), &stream); err != nil {
-		return v, err
+		return v.setInvalid(err.Error()), nil
 	}
 	if stream.Before.At <= pass.at || stream.Before.ServerTime.IsZero() || stream.Before.ServerTime.UnixNano() < newest+int64(markerAge) {
-		return verdict{invalid: "stream observation preceded the actual purge-age pass"}, nil
+		return v.setInvalid("stream observation preceded the actual purge-age pass"), nil
 	}
 	if stream.Before.Info.Config.Replicas != 3 || raftGroup(stream.Before.Info) == "" {
-		return verdict{invalid: "role bucket was not in the real three-member cluster"}, nil
+		return v.setInvalid("role bucket was not in the real three-member cluster"), nil
 	}
 	if stream.Before.Info.State.LastSeq != last || stream.After.Info.State.LastSeq != last {
-		return verdict{invalid: "the role bucket was written after releases and the later survivor claim"}, nil
+		return v.setInvalid("the role bucket was written after releases and the later survivor claim"), nil
 	}
 	if stream.Before.Info.State.Msgs != stream.After.Info.State.Msgs || uint64(len(stream.Messages)) != stream.After.Info.State.Msgs {
-		return verdict{invalid: "the final stream scan overlapped another purge or was incomplete"}, nil
+		return v.setInvalid("the final stream scan overlapped another purge or was incomplete"), nil
 	}
 	want := make(map[string]roleMessage, len(live))
 	for _, claim := range live {
@@ -98,7 +98,7 @@ func judgeRoleMarkers(args []string) (verdict, error) {
 	for _, message := range stream.Messages {
 		if message.Operation == "DEL" || message.Operation == "PURGE" {
 			if message.Stored <= 0 {
-				return verdict{invalid: "marker has no server stored time"}, nil
+				return v.setInvalid("marker has no server stored time"), nil
 			}
 			if stream.Before.ServerTime.UnixNano()-message.Stored >= int64(markerAge) {
 				old++

@@ -21,17 +21,19 @@
 //   - change makes the writes a resumed read replays after an outage (-phase outage), or writes two
 //     session records and purges the session stream below the last of them (-phase gap), and
 //     records each write's acknowledged revision;
-//   - claims claims roles through the listener's claim route and, with -release, releases each
-//     through the unsubscribe route, reading each claim and its marker back by a direct get;
+//   - claims claims roles through the listener's claim route and, with -release, releases them
+//     through unsubscribe, reading each claim and marker back by a direct get and stopping the
+//     release batch at its first missing marker so that the judge can report that failure;
 //   - surface asks the listener's session and interest lists until they hold exactly what a resume
 //     or restore phase expects, or its wait ends, and writes every answer;
 //   - await-role-pass waits in the listener's log for a role marker collection that ended after a
 //     cutoff or, from a listener build with no collector, two role reaper cycles after it;
 //   - read-roles writes every message of the role bucket's stream, markers included;
 //   - stream-snapshot writes a stream's snapshot to a directory with its SHA-256, and restore
-//     restores it from there after checking that hash;
-//   - delete-stream deletes one of the two restored fixture streams, and account-keeper adds a
-//     stream that prevents the last-stream directory cleanup while those two are replaced.
+//     restores it from there after checking that hash, only on a server a fixture provisioned;
+//   - delete-stream deletes one of the two restored fixture streams, only on a server a fixture
+//     provisioned, and account-keeper adds a stream that prevents the last-stream directory
+//     cleanup while those two are replaced.
 //
 // Every record belongs to a named set: session id ses_refill_<set>_<index>, title
 // "refill <set> <index> v<variant>" and directory /refill/<set>/v<variant>, in the session record

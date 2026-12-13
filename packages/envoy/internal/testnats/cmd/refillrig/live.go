@@ -12,6 +12,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -130,8 +131,9 @@ func runLiveState(args []string) error {
 	return writeJSON(*out, states)
 }
 
-// runChange makes the bounded outage writes or a real unfiltered sequence purge. Every put and
-// delete retains its server acknowledgement; the judge derives replay bounds from these revisions.
+// runChange makes the bounded outage writes or a real unfiltered sequence purge, and records each
+// acknowledged write with every bucket's stream state before and after them: the resume judge
+// counts each bucket's writes against those two states.
 func runChange(args []string) error {
 	flags := flag.NewFlagSet("change", flag.ContinueOnError)
 	url := flags.String("nats", "", "NATS URL")
@@ -230,6 +232,9 @@ func runDeleteStream(args []string) error {
 		return err
 	}
 	defer conn.Close()
+	if err := bustest.RequireFixtureServer(js); err != nil {
+		return err
+	}
 	return js.DeleteStream(*stream)
 }
 

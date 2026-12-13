@@ -231,9 +231,18 @@ run_live_case() {
   rm -rf "${run_dir}/stores"
 }
 
+# A release batch stops at the first release whose direct get found no marker (refillrig claims,
+# whose evidence carries marker_error only when it is set). That evidence is already the scenario's
+# FAIL, so it is judged before a later phase, such as the same-key claim, can turn the missing
+# release into a setup failure.
+live_marker_missing() {
+  grep -q '"marker_error":' "$1"
+}
+
 live_resume() {
   local seeded member failover_ns
   live_cluster || return
+  live_command "$fixturebuckets" -url "${cluster_urls%%,*}" -replicas 3 || return
   seeded=$(date +%s%N)
   live_command "$rig" seed -nats "$cluster_urls" -buckets sessions,interests,known \
     -sets base=20000 -create -replicas 3 || return
@@ -281,6 +290,7 @@ live_resume() {
 live_role_markers() {
   local cutoff monitors
   live_cluster || return
+  live_command "$fixturebuckets" -url "${cluster_urls%%,*}" -replicas 3 || return
   # Every claims command waits until each member's own copy of the role bucket has applied what
   # it is about to read past, and releases only claims each copy holds.
   monitors=$(IFS=,; printf '%s' "${cluster_monitor_urls[*]}")
@@ -291,10 +301,18 @@ live_role_markers() {
   live_setup_end=$(date +%s%N)
   live_command "$rig" claims -nats "$cluster_urls" -monitors "$monitors" -url "$listener_url" -set early \
     -count 5000 -release -out "${run_dir}/early.json" || return
+  if live_marker_missing "${run_dir}/early.json"; then
+    verdict role-markers "$(judge role-markers -dir "$run_dir")"
+    return
+  fi
   live_command "$rig" claims -nats "$cluster_urls" -monitors "$monitors" -url "$listener_url" -set live \
     -count 3 -out "${run_dir}/live.json" || return
   live_command "$rig" claims -nats "$cluster_urls" -monitors "$monitors" -url "$listener_url" -set late \
     -count 5000 -release -out "${run_dir}/late.json" || return
+  if live_marker_missing "${run_dir}/late.json"; then
+    verdict role-markers "$(judge role-markers -dir "$run_dir")"
+    return
+  fi
   live_command "$rig" claims -nats "$cluster_urls" -monitors "$monitors" -url "$listener_url" -set again \
     -count 1 -role refill-early-0 -out "${run_dir}/again.json" || return
   cutoff=$(jq -s '[.[][] | .marker.stored] | max + 100000000000' \
@@ -330,6 +348,7 @@ live_restore_restart() {
   live_spawn legacy "${run_dir}/legacy.log" "${tools}/bin/nats-server" -js -a "$nats_host" \
     -p "$legacy_port" -sd "${run_dir}/stores/legacy" || return
   live_wait_server legacy "${nats_host}:${legacy_port}" "${run_dir}/legacy.log" || return
+  live_command "$fixturebuckets" -url "nats://${nats_host}:${legacy_port}" -replicas 1 || return
   seeded=$(date +%s%N)
   live_command "$rig" seed -nats "nats://${nats_host}:${legacy_port}" -buckets sessions,interests \
     -sets restored=2 -create || return
@@ -345,8 +364,10 @@ live_restore_restart() {
   live_spawn head-nats "${run_dir}/nats.log" "$natsd_binary" -a "$nats_host" -p "$nats_port" \
     -m "$monitor" -store_dir "${run_dir}/stores/head" -c "${run_dir}/standalone.conf" || return
   live_wait_server head-nats "${nats_url#nats://}" "${run_dir}/nats.log" || return
+  live_command "$fixturebuckets" -url "$nats_url" -replicas 1 || return
   live_command "$rig" account-keeper -nats "$nats_url" || return
   for kind in sessions interests; do
+    live_command "$rig" delete-stream -nats "$nats_url" -stream "KV_envoy_${kind}" || return
     live_command "$rig" restore -nats "$nats_url" -stream "KV_envoy_${kind}" \
       -from "${run_dir}/snapshots/${kind}" -out "${run_dir}/first-${kind}.json" || return
   done

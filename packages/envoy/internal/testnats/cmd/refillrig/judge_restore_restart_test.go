@@ -11,11 +11,6 @@ import (
 	"time"
 )
 
-func writeJudgeSurface(t *testing.T, dir, name string, frame surfaceFrame) {
-	t.Helper()
-	writeJudgeJSON(t, dir, name, frame)
-}
-
 func writeJudgeLog(t *testing.T, dir, name string, records []resumeLogRecord) {
 	t.Helper()
 	var lines strings.Builder
@@ -101,7 +96,7 @@ func writeRestoreJudgeEvidence(t *testing.T, control bool) string {
 			{Time: base.Add(4 * time.Second).Format(time.RFC3339Nano), Msg: "session registry cache warm-up", Outcome: "completed", Entries: 2},
 			{Time: base.Add(4 * time.Second).Format(time.RFC3339Nano), Msg: "interest registry cache warm-up", Outcome: "completed", Entries: 2},
 		}
-		writeJudgeSurface(t, dir, "old-"+side+"-before.jsonl", makeFrame(false))
+		writeJudgeJSON(t, dir, "old-"+side+"-before.jsonl", makeFrame(false))
 		if control && side == "a" {
 			fmt.Fprintf(&events, "%d\tpause\told-a\t%d\t-\n%d\tdisconnected\told-a\t%d\t-\n%d\tcontinue\told-a\t%d\t-\n", at(7), pid, at(10), pid, at(11), pid)
 			for name, state := range map[string]string{"old-a.proc-start": "S", "old-a-pause.proc-stat": "T", "old-a-continue.proc-stat": "S"} {
@@ -118,10 +113,10 @@ func writeRestoreJudgeEvidence(t *testing.T, control bool) string {
 			frame.Sessions.Sets = map[string]string{"restored": "2:2", "surplus": "2:2", "catchup": "1:7"}
 			frame.Interests.Sets = frame.Sessions.Sets
 			frame.Sessions.Rows, frame.Interests.Rows = 11, 11
-			writeJudgeSurface(t, dir, "old-a-after.jsonl", frame)
+			writeJudgeJSON(t, dir, "old-a-after.jsonl", frame)
 		} else {
 			fmt.Fprintf(&events, "%d\texit\told-%s\t%d\t0\n%d\tstart\tnew-%s\t%d\t-\n", at(7), side, pid, at(11), side, pid+100)
-			writeJudgeSurface(t, dir, "new-"+side+"-after.jsonl", makeFrame(true))
+			writeJudgeJSON(t, dir, "new-"+side+"-after.jsonl", makeFrame(true))
 			writeJudgeLog(t, dir, "new-"+side+".log", []resumeLogRecord{
 				{Time: base.Add(12 * time.Second).Format(time.RFC3339Nano), Msg: "session registry cache warm-up", Outcome: "completed", Entries: 9},
 				{Time: base.Add(12 * time.Second).Format(time.RFC3339Nano), Msg: "interest registry cache warm-up", Outcome: "completed", Entries: 9},
@@ -147,7 +142,7 @@ func TestJudgeRestoreRestartKeepsFailuresBeforeInvalidEvidence(t *testing.T) {
 				t.Fatal(err)
 			}
 			frame.Sessions.End += int64(24 * time.Hour)
-			writeJudgeSurface(t, dir, "new-b-after.jsonl", frame)
+			writeJudgeJSON(t, dir, "new-b-after.jsonl", frame)
 		}},
 		{"later missing warm-up", "no first post-restore warm-up", false, func(t *testing.T, dir string) {
 			writeJudgeLog(t, dir, "new-b.log", nil)
@@ -158,7 +153,12 @@ func TestJudgeRestoreRestartKeepsFailuresBeforeInvalidEvidence(t *testing.T) {
 				t.Fatal(err)
 			}
 			frame.Sessions.Start -= int64(2 * time.Second)
-			writeJudgeSurface(t, dir, "new-b-after.jsonl", frame)
+			writeJudgeJSON(t, dir, "new-b-after.jsonl", frame)
+		}},
+		{"later unreadable observation", "new-b-after.jsonl", false, func(t *testing.T, dir string) {
+			if err := os.Remove(filepath.Join(dir, "new-b-after.jsonl")); err != nil {
+				t.Fatal(err)
+			}
 		}},
 		{"control fresh listener has wrong state", "fresh listener failed", true, func(t *testing.T, dir string) {
 			var frame surfaceFrame
@@ -166,7 +166,7 @@ func TestJudgeRestoreRestartKeepsFailuresBeforeInvalidEvidence(t *testing.T) {
 				t.Fatal(err)
 			}
 			frame.Interests.Rows++
-			writeJudgeSurface(t, dir, "new-b-after.jsonl", frame)
+			writeJudgeJSON(t, dir, "new-b-after.jsonl", frame)
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -177,7 +177,7 @@ func TestJudgeRestoreRestartKeepsFailuresBeforeInvalidEvidence(t *testing.T) {
 					t.Fatal(err)
 				}
 				frame.Sessions.Sets["restored"] = "2:2"
-				writeJudgeSurface(t, dir, "new-a-after.jsonl", frame)
+				writeJudgeJSON(t, dir, "new-a-after.jsonl", frame)
 			}
 			row.mutate(t, dir)
 			v, err := judgeRestoreRestart([]string{"-dir", dir})

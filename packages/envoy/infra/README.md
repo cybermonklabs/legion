@@ -134,8 +134,8 @@ A test or a dev rig that starts a listener on a NATS server of its own provision
 first, with the one fixture helper: `internal/bus/bustest` in Go (`Provision` or `ProvisionURL`, or
 a connection marked with `Connect`/`Fixture` for a store opened in the test's own process), and the
 `internal/testnats/cmd/fixturebuckets` command in a script, which refuses a server that is not on
-loopback. Provisioning marks the server (`ENVOY_TEST_FIXTURE`), and refillrig's commands that create
-or recreate a copied bucket refuse a server without that mark.
+loopback. Provisioning marks the server (`ENVOY_TEST_FIXTURE`), and refillrig's commands that create,
+recreate, restore or delete a copied bucket's stream refuse a server without that mark.
 
 The command, `envoy-infra`, writes a NATS user's nkey seed into a secret store and checks the seed
 stored there ([NATS seeds](#nats-seeds)), prints what the AWS components register for a program

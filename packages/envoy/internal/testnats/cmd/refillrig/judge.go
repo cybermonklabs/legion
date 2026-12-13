@@ -204,6 +204,13 @@ func (v *verdict) fail(format string, args ...any) {
 	v.problems = append(v.problems, fmt.Sprintf(format, args...))
 }
 
+func (v verdict) setInvalid(reason string) verdict {
+	if v.invalid == "" {
+		v.invalid = reason
+	}
+	return v
+}
+
 func (v *verdict) print() {
 	switch {
 	case len(v.problems) > 0:

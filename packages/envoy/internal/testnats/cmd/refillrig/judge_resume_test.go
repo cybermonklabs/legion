@@ -521,7 +521,6 @@ func TestJudgeResume(t *testing.T) {
 	}{
 		{"sessions from 20001 in failover is FAIL", "sessions", 20001, 1000},
 		{"interests from 20001 in failover is FAIL", "interests", 20001, 1000},
-		{"known replays a seeded record in failover is FAIL", "known", 20000, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			dir := writeResumeEvidence(t, func(f *resumeFixture) {

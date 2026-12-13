@@ -119,6 +119,11 @@ func TestJudgeRoleMarkersKeepsFailuresBeforeInvalidEvidence(t *testing.T) {
 			stream.Before.Info.Config.Replicas = 1
 			writeJudgeJSON(t, dir, "roles-final.json", stream)
 		}},
+		{"unreadable final stream", "roles-final.json", func(t *testing.T, dir string, _ []claimEvidence) {
+			if err := os.Remove(filepath.Join(dir, "roles-final.json")); err != nil {
+				t.Fatal(err)
+			}
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			dir := writeRoleMarkerEvidence(t)

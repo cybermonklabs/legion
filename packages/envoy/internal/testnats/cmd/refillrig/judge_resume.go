@@ -163,11 +163,7 @@ func judgeResume(args []string) (verdict, error) {
 			return verdict{invalid: err.Error()}, nil
 		}
 	}
-	setInvalid := func(reason string) {
-		if v.invalid == "" {
-			v.invalid = reason
-		}
-	}
+	setInvalid := func(reason string) { v = v.setInvalid(reason) }
 	for _, kind := range liveWatcherOrder {
 		name := liveWatchers[kind]
 		initial := warmReads(lines, name, 0, failover.At)
@@ -200,23 +196,16 @@ func judgeResume(args []string) (verdict, error) {
 			setInvalid("not one stable three-replica stream for " + kind)
 			continue
 		}
-		initialLast := seededLast
-		if kind == "roles" {
-			// seed-state.json excludes roles because the listener creates the role bucket; the
-			// resume-before surface proves all 1,000 pre-failover claims reached the role copy.
-			initialLast = before[kind].Info.State.LastSeq
-		}
 		for _, phase := range []struct {
 			name          string
 			from, to      int64
 			before, after streamEvidence
 			writes        []writeEvidence
 			full          bool
-			exactFrom     bool
 		}{
-			{"member failover", failover.At, pause.At, before[kind], after[kind], nil, false, false},
-			{"outage", resume.At, gapPause.At, outage.Before[kind], outage.After[kind], outage.Writes, false, true},
-			{"gap", gapResume.At, 0, gap.Before[kind], gap.After[kind], gap.Writes, kind == "sessions", true},
+			{"member failover", failover.At, pause.At, before[kind], after[kind], nil, false},
+			{"outage", resume.At, gapPause.At, outage.Before[kind], outage.After[kind], outage.Writes, false},
+			{"gap", gapResume.At, 0, gap.Before[kind], gap.After[kind], gap.Writes, kind == "sessions"},
 		} {
 			writes := uint64(0)
 			for _, write := range phase.writes {
@@ -244,23 +233,12 @@ func judgeResume(args []string) (verdict, error) {
 					v.fail("%s: %s read %s (%d entries), want resumed and no whole read", phase.name, name, read.outcome, read.entries)
 					continue
 				}
-				var bound uint64
-				if phase.exactFrom {
-					wantFrom := phase.before.Info.State.LastSeq + 1
-					if read.From != wantFrom {
-						v.fail("%s: %s from_revision %d, want observed last+1 (%d)", phase.name, name, read.From, wantFrom)
-						continue
-					}
-					bound = phase.after.Info.State.LastSeq + 1 - wantFrom
-				} else {
-					if read.From < initialLast+1 || read.From > phase.after.Info.State.LastSeq+1 {
-						v.fail("%s: %s from_revision %d is outside observed complete sequence %d and acknowledged last %d", phase.name, name, read.From, initialLast, phase.after.Info.State.LastSeq)
-						continue
-					}
-					// Earlier route writes can still be queued at disconnect. Their HTTP acknowledgements
-					// and the two stream states account for every sequence in this suffix.
-					bound = phase.after.Info.State.LastSeq + 1 - read.From
+				wantFrom := phase.before.Info.State.LastSeq + 1
+				if read.From != wantFrom {
+					v.fail("%s: %s from_revision %d, want observed last+1 (%d)", phase.name, name, read.From, wantFrom)
+					continue
 				}
+				bound := phase.after.Info.State.LastSeq + 1 - wantFrom
 				if uint64(read.entries+read.Markers) > bound {
 					v.fail("%s: %s replay delivered %d entries+markers, only %d acknowledged writes after %d", phase.name, name, read.entries+read.Markers, bound, read.From)
 				}
@@ -282,7 +260,7 @@ func judgeResume(args []string) (verdict, error) {
 	for _, phase := range []struct{ file, name string }{{"before-surface.jsonl", "resume-before"}, {"outage-surface.jsonl", "resume-after"}, {"gap-surface.jsonl", "gap"}} {
 		frame, err := readSurface(filepath.Join(*dir, phase.file))
 		if err != nil {
-			return v, err
+			return v.setInvalid(err.Error()), nil
 		}
 		if !sessionStillLive(trial.Seeded, frame.Sessions.End) {
 			setInvalid("seeded session records expired before the HTTP assertion")

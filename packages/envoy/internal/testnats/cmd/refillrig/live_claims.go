@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -88,6 +89,68 @@ func directRole(js nats.JetStreamContext, key string, accept func(roleMessage) b
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+func eachClaim(proofs []claimEvidence, work func(int, *claimEvidence) (bool, error)) {
+	jobs := make(chan int)
+	var stopped atomic.Bool
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for index := range jobs {
+				proof := &proofs[index]
+				if proof.Error != "" || stopped.Load() {
+					continue
+				}
+				stop, err := work(index, proof)
+				if err != nil {
+					proof.Error = err.Error()
+				}
+				if stop {
+					stopped.Store(true)
+				}
+			}
+		})
+	}
+	for index := range proofs {
+		if stopped.Load() {
+			break
+		}
+		jobs <- index
+	}
+	close(jobs)
+	wg.Wait()
+}
+
+// releaseClaims releases each claim through its process's unsubscribe route and confirms its
+// marker by a direct get. The first release whose marker its 10-second confirmation does not find
+// ends the batch: the releases in flight finish their confirmations and no later release is sent,
+// so a listener that leaves no marker reaches the judge's FAIL within one confirmation window
+// rather than one window for each role.
+func releaseClaims(client *http.Client, url string, js nats.JetStreamContext, proofs []claimEvidence) {
+	eachClaim(proofs, func(_ int, proof *claimEvidence) (bool, error) {
+		key := proof.Claim.Key
+		proof.ReleaseStarted = time.Now().UnixNano()
+		topic := contracts.RoleTopicPrefix + key
+		var answer listenerwire.UnsubscribeResponse
+		err := postJSONRoute(client, url, "/v1/interests/unsubscribe", listenerwire.UnsubscribeRequest{SessionID: proof.Session, Topics: []string{topic}, ClientInstanceID: proof.Instance}, &answer)
+		proof.Released = time.Now().UnixNano()
+		if err == nil && !slices.Contains(answer.Removed, topic) {
+			err = fmt.Errorf("release of %s did not remove its role topic: %v", key, answer.Removed)
+		}
+		if err != nil {
+			return false, err
+		}
+		proof.Marker, err = directRole(js, key, func(m roleMessage) bool {
+			return m.Sequence > proof.Claim.Sequence && (m.Operation == "DEL" || m.Operation == "PURGE")
+		})
+		proof.MarkerReadEnded = time.Now().UnixNano()
+		if err != nil {
+			proof.MarkerError = err.Error()
+			return true, nil
+		}
+		return false, nil
+	})
 }
 
 // replicaWait bounds the wait for every member's copy of the role bucket to apply what a claims
@@ -174,31 +237,7 @@ func runClaims(args []string) error {
 		return fmt.Sprintf("refill-%s-%d", *set, index)
 	}
 	proofs := make([]claimEvidence, *count)
-	// each runs work on every proof that has no error yet, on eight workers, and records the error
-	// work returns on its proof.
-	each := func(work func(index int, proof *claimEvidence) error) {
-		jobs := make(chan int)
-		var wg sync.WaitGroup
-		for range 8 {
-			wg.Go(func() {
-				for index := range jobs {
-					proof := &proofs[index]
-					if proof.Error != "" {
-						continue
-					}
-					if err := work(index, proof); err != nil {
-						proof.Error = err.Error()
-					}
-				}
-			})
-		}
-		for index := range *count {
-			jobs <- index
-		}
-		close(jobs)
-		wg.Wait()
-	}
-	each(func(index int, proof *claimEvidence) error {
+	eachClaim(proofs, func(index int, proof *claimEvidence) (bool, error) {
 		key := keyOf(index)
 		proof.Session, proof.Instance = sessionID(*set, index), "refill-"+*set
 		claim := listenerwire.RoleSetRequest{SessionID: proof.Session, Role: key, ClientInstanceID: proof.Instance}
@@ -206,12 +245,12 @@ func runClaims(args []string) error {
 		err := postJSONRoute(client, *url, "/v1/roles/set", claim, &answer)
 		proof.Claimed = time.Now().UnixNano()
 		if err != nil {
-			return err
+			return false, err
 		}
 		proof.Claim, err = directRole(js, key, func(m roleMessage) bool {
 			return m.Operation == "PUT" && m.Claim.HolderSessionID == proof.Session && m.Claim.ClientInstanceID == proof.Instance
 		})
-		return err
+		return false, err
 	})
 	claimed, newest := true, uint64(0)
 	for index := range proofs {
@@ -223,28 +262,7 @@ func runClaims(args []string) error {
 		waitErr = awaitReplicas(client, monitorURLs, newest, "before the releases")
 	}
 	if *release && claimed && waitErr == nil {
-		each(func(index int, proof *claimEvidence) error {
-			key := keyOf(index)
-			proof.ReleaseStarted = time.Now().UnixNano()
-			topic := contracts.RoleTopicPrefix + key
-			var answer listenerwire.UnsubscribeResponse
-			err := postJSONRoute(client, *url, "/v1/interests/unsubscribe", listenerwire.UnsubscribeRequest{SessionID: proof.Session, Topics: []string{topic}, ClientInstanceID: proof.Instance}, &answer)
-			proof.Released = time.Now().UnixNano()
-			if err == nil && !slices.Contains(answer.Removed, topic) {
-				err = fmt.Errorf("release of %s did not remove its role topic: %v", key, answer.Removed)
-			}
-			if err != nil {
-				return err
-			}
-			proof.Marker, err = directRole(js, key, func(m roleMessage) bool {
-				return m.Sequence > proof.Claim.Sequence && (m.Operation == "DEL" || m.Operation == "PURGE")
-			})
-			proof.MarkerReadEnded = time.Now().UnixNano()
-			if err != nil {
-				proof.MarkerError = err.Error()
-			}
-			return nil
-		})
+		releaseClaims(client, *url, js, proofs)
 	}
 	if err := writeJSON(*out, proofs); err != nil {
 		return err

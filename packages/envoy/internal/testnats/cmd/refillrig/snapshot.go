@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -86,11 +87,14 @@ func runRestore(args []string) error {
 	if digest != capture.SHA256 {
 		return fmt.Errorf("archive differs from capture digest")
 	}
-	conn, _, err := connect(*url)
+	conn, js, err := connect(*url)
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
+	if err := bustest.RequireFixtureServer(js); err != nil {
+		return err
+	}
 	proof := restoreEvidence{Started: time.Now().UnixNano(), SHA256: digest}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()

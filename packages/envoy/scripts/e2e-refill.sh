@@ -89,6 +89,7 @@ out_dir="${TMPDIR:-/tmp}/envoy-e2e-refill"
 during_refuse=""
 after_refuse=""
 restore_control=""
+restore_control_supplied=0
 while (($#)); do
   case "$1" in
     --help | -h)
@@ -109,7 +110,7 @@ while (($#)); do
         --out) out_dir=$2 ;;
         --during-refuse) during_refuse=$2 ;;
         --after-refuse) after_refuse=$2 ;;
-        --restore-control) restore_control=$2 ;;
+        --restore-control) restore_control=$2 restore_control_supplied=1 ;;
       esac
       shift 2
       ;;
@@ -134,7 +135,7 @@ case "$interrupt_by" in
     exit 2
     ;;
 esac
-if [[ -n "$restore_control" && ( "$scenario" != restore-restart || "$restore_control" != keep-old-process ) ]]; then
+if ((restore_control_supplied)) && [[ "$scenario" != restore-restart || "$restore_control" != keep-old-process ]]; then
   printf 'ERR: --restore-control keep-old-process requires --scenario restore-restart\n' >&2
   exit 2
 fi
@@ -272,9 +273,9 @@ say "listener: ${listener_binary}"
 say "natsd: ${natsd_binary}"
 
 # provision gives this run's NATS the buckets a listener copies and the fixture's marker stream
-# (fixturebuckets): no listener creates one of those buckets, and refillrig's
-# seed -create and recreate act only on a server a fixture provisioned. Every start on an emptied
-# store runs it before the listener starts.
+# (fixturebuckets): no listener creates one of those buckets, and refillrig's seed -create,
+# recreate, restore and delete-stream act only on a server a fixture provisioned. Every start on
+# an emptied store runs it before the listener starts.
 provision() {
   if ! "$fixturebuckets" -url "$nats_url" >>"${run_dir}/fixturebuckets.log" 2>&1; then
     say "ERR: fixturebuckets could not provision ${nats_url}; see ${run_dir}/fixturebuckets.log"
