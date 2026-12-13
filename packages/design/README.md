@@ -32,6 +32,9 @@ The twelve control families, each entry under `@legion/design/components/` excep
 | Empty states | `EmptyState` |
 | Dialogs | `ConfirmDialog`, and the dialog hook `@legion/design/shell/useDialog` (`useDialog`, `useCloseOnNavigation`, `useMediaQuery`) |
 
+`ConfirmDialog` keeps its confirm button focusable but unpressable while `busyLabel` is present, showing that label until the action settles.
+Its optional `problem` is shown above the buttons as an alert.
+
 `SplitButton` is a shared package control.
 `PeoplePicker` stays in Dispatch, under `DISPATCH_CONTROL` in `packages/dispatch/web/src/components/dispatch-controls.ts`.
 

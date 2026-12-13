@@ -1,8 +1,7 @@
 import { MultiSelect } from "@legion/design/components/MultiSelect";
 import { type ReactNode, useRef, useState } from "react";
-import { useAgents } from "../conversation/useAgents";
-import { useAgentText } from "../refs/AgentName";
-import { registeredAgent } from "../refs/agent-registry";
+import { useCachedAgentText } from "../refs/AgentName";
+import { registeredAgent, useAgentRows } from "../refs/agent-registry";
 
 interface AgentRecipientListProps {
   readonly disabled?: boolean;
@@ -24,8 +23,8 @@ export function AgentRecipientList({
   selected,
   triggerClassName,
 }: AgentRecipientListProps): ReactNode {
-  const { agents, isError, isPending, refetch } = useAgents(true, true);
-  const text = useAgentText();
+  const { agents, isError, isPending, refetch } = useAgentRows();
+  const text = useCachedAgentText();
   const [open, setOpen] = useState(false);
   const seen = useRef<Map<string, string> | null>(null);
   seen.current ??= new Map();

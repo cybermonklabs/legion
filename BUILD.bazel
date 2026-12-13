@@ -274,17 +274,6 @@ exports_files(
 # keep
 exports_files(
     [
-        ".github/workflows/cache-upload.yaml",
-    ],
-    visibility = [
-        "//tools/bazelci/cmd/bazel-sweep:__pkg__",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
         ".gitignore",
     ],
     visibility = [
@@ -894,12 +883,14 @@ filegroup(
         "//packages/envoy/infra:all_files",
         "//packages/envoy/infra/aws:all_files",
         "//packages/envoy/infra/aws/rendering:all_files",
+        "//packages/envoy/infra/buckets:all_files",
         "//packages/envoy/infra/cmd/envoy-infra:all_files",
         "//packages/envoy/infra/cmd/pulumi-resource-envoy-infra:all_files",
         "//packages/envoy/infra/core:all_files",
         "//packages/envoy/infra/gcp:all_files",
         "//packages/envoy/infra/host:all_files",
         "//packages/envoy/infra/host/heldportwrapper:all_files",
+        "//packages/envoy/infra/internal/flagerr:all_files",
         "//packages/envoy/infra/internal/natschart:all_files",
         "//packages/envoy/infra/internal/providers:all_files",
         "//packages/envoy/infra/internal/pulumitest:all_files",
@@ -1184,6 +1175,7 @@ filegroup(
         "//packages/envoy/internal/testcleanup:all_files",
         "//packages/envoy/internal/testnats:all_files",
         "//packages/envoy/internal/testnats/cmd/calloutd:all_files",
+        "//packages/envoy/internal/testnats/cmd/fixturebuckets:all_files",
         "//packages/envoy/internal/testnats/cmd/loopbackhost:all_files",
         "//packages/envoy/internal/testnats/cmd/natsd:all_files",
         "//packages/envoy/internal/testnats/cmd/refillrig:all_files",
@@ -1264,15 +1256,9 @@ filegroup(
         "//tests/models:all_files",
         "//tools:all_files",
         "//tools/bazelci/bep:all_files",
-        "//tools/bazelci/bucket:all_files",
-        "//tools/bazelci/bucket/bucketfake:all_files",
-        "//tools/bazelci/bytehours:all_files",
         "//tools/bazelci/cmd/bazel-cache:all_files",
         "//tools/bazelci/cmd/bazel-capture:all_files",
-        "//tools/bazelci/cmd/bazel-replay:all_files",
-        "//tools/bazelci/cmd/bazel-s3proxy:all_files",
         "//tools/bazelci/cmd/bazel-shards:all_files",
-        "//tools/bazelci/cmd/bazel-sweep:all_files",
         "//tools/bazelci/cmd/ci-test-results:all_files",
         "//tools/bazelci/cmd/runtime-inputs:all_files",
         "//tools/bazelci/configurations:all_files",
@@ -1281,7 +1267,6 @@ filegroup(
         "//tools/bazelci/inputidentity:all_files",
         "//tools/bazelci/internal/shell:all_files",
         "//tools/bazelci/runtimeinputs:all_files",
-        "//tools/bazelci/s3record:all_files",
         "//tools/internal/testcheckout:all_files",
         "//tools/models/cmd/models:all_files",
         "//tools/models/internal/buildjob:all_files",

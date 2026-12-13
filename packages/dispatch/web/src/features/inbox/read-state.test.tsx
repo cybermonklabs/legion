@@ -14,6 +14,7 @@ import { MemoryRouter } from "react-router-dom";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { statesOf } from "../../__tests__/registry-states";
 import { answerAgentStates, answerThreadReads } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { api, NetworkError } from "../../api/client";
@@ -367,7 +368,10 @@ test("an Agent thread is read by reply id, and moves no session read mark", asyn
   const viewport = installIntersectionObserver();
   const state = answerAgentStates().mockResolvedValue({ unread_replies: 0 });
   const threadMark = answerThreadReads().mockResolvedValue(undefined);
-  spy("listAgents", [session]);
+  restores.push(
+    spyOn(api, "listAgents").mockResolvedValue([session]),
+    spyOn(api, "listAgentStates").mockImplementation(statesOf([session]))
+  );
   spy("listAgentMessages", [
     {
       message: message("message-1", "Have a look at the build"),
