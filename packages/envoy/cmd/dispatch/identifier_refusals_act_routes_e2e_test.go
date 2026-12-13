@@ -327,7 +327,12 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 		}
 	case strings.Contains(pattern, "/artifacts/{id}") || strings.Contains(pattern, "/decisions/{block_id}/state"):
 		issue := actRowSeedIssue(t, env, "Document owner")
-		id, _ := actRowSeedIssueDoc(t, env, issue.Key, fmt.Sprintf("document-%d.md", env.Seq), "Original document.\n")
+		var id string
+		if entry.Method == http.MethodDelete && strings.HasSuffix(pattern, "/artifacts/{id}") {
+			id = actRowSeedEmptyIssueDoc(t, env, issue.Key, fmt.Sprintf("document-%d.md", env.Seq))
+		} else {
+			id, _ = actRowSeedIssueDoc(t, env, issue.Key, fmt.Sprintf("document-%d.md", env.Seq), "Original document.\n")
+		}
 		path = strings.ReplaceAll(path, "{key}", issue.Key)
 		switch {
 		case strings.Contains(pattern, "/blocks/") || strings.Contains(pattern, "/decisions/"):

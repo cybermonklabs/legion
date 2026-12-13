@@ -276,6 +276,7 @@ func actRowObserveRead(t *testing.T, stack *identifierRoleStack, entry identifie
 	}
 	clean := actRowBuildRead(t, env, entry, cleanForm, cred, cleanValue, nil)
 	dirty := actRowBuildRead(t, env, entry, form, cred, dirtyValue, nil)
+	clean.Credential, dirty.Credential = credPersonalPerson, credPersonalPerson
 	if cred != actRowCredPersonal {
 		clean.Credential, dirty.Credential = credBrokerPerson, credBrokerPerson
 	}

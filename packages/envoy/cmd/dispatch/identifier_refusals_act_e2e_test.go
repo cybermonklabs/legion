@@ -476,6 +476,25 @@ func actRowSeedIssueDoc(t *testing.T, env *identifierCaseEnv, issueKey, name, co
 	return out.Artifact.ID, out.Artifact.Slug
 }
 
+func actRowSeedEmptyIssueDoc(t *testing.T, env *identifierCaseEnv, issueKey, name string) string {
+	t.Helper()
+	body := actRowMustJSON(t, map[string]any{"name": name})
+	ans := actRowSendAs(t, env.Stack, credPersonCookie, http.MethodPost, "/api/v1/issues/"+issueKey+"/artifacts", body)
+	if ans.status != http.StatusCreated {
+		t.Fatalf("%s seed empty issue doc %s: status=%d body=%s", env.Stack.Role, name, ans.status, string(ans.body))
+	}
+	var out struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+	}
+	if err := json.Unmarshal(ans.body, &out); err != nil || out.Artifact.ID == "" {
+		t.Fatalf("%s decode seeded empty issue doc: err=%v body=%s", env.Stack.Role, err, string(ans.body))
+	}
+	actRowUpdateCase(env.Seq, env.Stack, func(r *actRowCaseRecord) { r.ArtifactID = out.Artifact.ID })
+	return out.Artifact.ID
+}
+
 func actRowSeedProjectDoc(t *testing.T, env *identifierCaseEnv, name, content string) (id, slug string) {
 	t.Helper()
 	env.Stack.ensureSeedProject(t, env.Project)

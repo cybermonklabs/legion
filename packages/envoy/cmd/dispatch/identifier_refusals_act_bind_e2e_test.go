@@ -548,6 +548,7 @@ func actRowBindDeliveriesForMessage(
 	for i := range lRows {
 		base := fmt.Sprintf("%s.deliveries[%d]", prefix, i)
 		actRowBindExactID(built, binder, lRoot, rRoot, base+".message_id", "messages.id", lMsgID, rMsgID)
+		actRowBindPersonActTokenID(ctx, lPool, rPool, lRoot, rRoot, built, binder, base+".requested_by.act.token_id")
 		if lRows[i].envelopeID != nil && rRows[i].envelopeID != nil {
 			actRowBindExactID(built, binder, lRoot, rRoot, base+".envelope_id", "message_deliveries.envelope_id",
 				*lRows[i].envelopeID, *rRows[i].envelopeID)
@@ -625,13 +626,15 @@ func actRowBindCreatedBroadcast(
 	}
 	actRowBindExactID(built, binder, lRoot, rRoot, "$.id", "broadcasts.id", lID, rID)
 	actRowBindExactTS(built, lRoot, rRoot, "$.created_at", "broadcasts.created_at", &lTS, &rTS, false)
+	actRowBindPersonActTokenID(ctx, lPool, rPool, lRoot, rRoot, built, binder, "$.author.act.token_id")
 
 	type recMsg struct {
 		id        string
+		target    string
 		createdAt time.Time
 	}
 	loadMsgs := func(pool *pgxpool.Pool, bID string) []recMsg {
-		rows, err := pool.Query(ctx, `SELECT id::text, created_at FROM messages WHERE broadcast_id = $1::uuid ORDER BY broadcast_position, id`, bID)
+		rows, err := pool.Query(ctx, `SELECT id::text, coalesce(target, ''), created_at FROM messages WHERE broadcast_id = $1::uuid ORDER BY broadcast_position, id`, bID)
 		if err != nil {
 			return nil
 		}
@@ -639,7 +642,7 @@ func actRowBindCreatedBroadcast(
 		var out []recMsg
 		for rows.Next() {
 			var m recMsg
-			if err := rows.Scan(&m.id, &m.createdAt); err == nil {
+			if err := rows.Scan(&m.id, &m.target, &m.createdAt); err == nil {
 				out = append(out, m)
 			}
 		}
@@ -654,8 +657,47 @@ func actRowBindCreatedBroadcast(
 		base := fmt.Sprintf("$.recipients[%d].message", i)
 		actRowBindExactID(built, binder, lRoot, rRoot, base+".id", "messages.id", lMsgs[i].id, rMsgs[i].id)
 		actRowBindExactID(built, binder, lRoot, rRoot, base+".broadcast_id", "broadcasts.id", lID, rID)
+		actRowBindPersonActTokenID(ctx, lPool, rPool, lRoot, rRoot, built, binder, base+".author.act.token_id")
+		actRowBindBroadcastReceipt(lMsgs[i].id, rMsgs[i].id, lMsgs[i].target, rMsgs[i].target, lRoot, rRoot, built, binder)
 		actRowBindExactTS(built, lRoot, rRoot, base+".created_at", "messages.created_at", &lMsgs[i].createdAt, &rMsgs[i].createdAt, false)
 		actRowBindDeliveriesForMessage(ctx, lPool, rPool, lMsgs[i].id, rMsgs[i].id, base, lRoot, rRoot, built, binder)
+	}
+}
+
+func actRowBindBroadcastReceipt(
+	lMsgID, rMsgID, lTarget, rTarget string, lRoot, rRoot any,
+	built *identifierBuiltRequest, binder *identifierIDBinder,
+) {
+	session, ok := strings.CutPrefix(lTarget, "session:")
+	if !ok || lTarget != rTarget {
+		return
+	}
+	lItems, lok := actRowReadArrayAt(lRoot, "$.write_recipients.items")
+	rItems, rok := actRowReadArrayAt(rRoot, "$.write_recipients.items")
+	if !lok || !rok || len(lItems) != len(rItems) {
+		return
+	}
+	for i := range lItems {
+		lItem, lok := lItems[i].(map[string]any)
+		rItem, rok := rItems[i].(map[string]any)
+		if !lok || !rok || lItem["kind"] != "session" || rItem["kind"] != "session" ||
+			lItem["id"] != session || rItem["id"] != session {
+			continue
+		}
+		prefix := fmt.Sprintf("$.write_recipients.items[%d].attempts", i)
+		lAttempts, lok := actRowReadArrayAt(lRoot, prefix)
+		rAttempts, rok := actRowReadArrayAt(rRoot, prefix)
+		if !lok || !rok || len(lAttempts) != len(rAttempts) {
+			continue
+		}
+		for j := range lAttempts {
+			lAttempt, lok := lAttempts[j].(map[string]any)
+			rAttempt, rok := rAttempts[j].(map[string]any)
+			if !lok || !rok || lAttempt["target"] != lTarget || rAttempt["target"] != rTarget {
+				continue
+			}
+			actRowBindExactID(built, binder, lRoot, rRoot, fmt.Sprintf("%s[%d].item_id", prefix, j), "messages.id", lMsgID, rMsgID)
+		}
 	}
 }
 
@@ -1101,5 +1143,139 @@ func TestActRowComparisonRejectsWrongRowBindings(t *testing.T) {
 			t.Fatal("substituting another valid minted token from agent_tokens unexpectedly passed")
 		}
 		t.Logf("rejected wrong minted token: %v", res.Differences)
+	})
+}
+
+func TestActRowBroadcastWriteBindingsRejectWrongRows(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	openPool := func() *pgxpool.Pool {
+		t.Helper()
+		database := storetest.Open(t)
+		pool, err := pgxpool.New(ctx, database.Pool.Config().ConnString())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(pool.Close)
+		return pool
+	}
+	leftPool, rightPool := openPool(), openPool()
+	type seeded struct {
+		broadcastID, messageID, otherMessageID, tokenID, otherTokenID string
+		at                                                            time.Time
+	}
+	seed := func(pool *pgxpool.Pool, tag string) seeded {
+		t.Helper()
+		row := seeded{at: time.Date(2026, 12, 13, 16, 0, 0, 0, time.UTC)}
+		if tag == "right" {
+			row.at = row.at.Add(time.Second)
+		}
+		for i, name := range []string{"idref-person", "unrelated-token"} {
+			sum := sha256.Sum256([]byte(tag + name))
+			var id string
+			if err := pool.QueryRow(ctx, `
+				INSERT INTO agent_tokens (owner, name, token_hash, prefix, scopes)
+				VALUES ($1, $2, $3, $4, ARRAY['person']) RETURNING id::text`,
+				idRefPersonEmail, name, sum[:], tag+name).Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			if i == 0 {
+				row.tokenID = id
+			} else {
+				row.otherTokenID = id
+			}
+		}
+		if err := pool.QueryRow(ctx, `
+			INSERT INTO broadcasts (author, body, delivery, created_at)
+			VALUES ('{"kind":"user","id":"ada@example.test"}', 'Binding broadcast', 'steer', $1)
+			RETURNING id::text`, row.at).Scan(&row.broadcastID); err != nil {
+			t.Fatal(err)
+		}
+		for i := range 2 {
+			var broadcastID *string
+			if i == 0 {
+				broadcastID = &row.broadcastID
+			}
+			var id string
+			if err := pool.QueryRow(ctx, `
+				INSERT INTO messages (author, body, target, broadcast_id, broadcast_position, created_at)
+				VALUES ('{"kind":"user","id":"ada@example.test"}', 'Binding message', $1, $2::uuid, 0, $3)
+				RETURNING id::text`, "session:"+actRowBroadcastTarget, broadcastID, row.at).Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			if i == 0 {
+				row.messageID = id
+				if _, err := pool.Exec(ctx, `
+					INSERT INTO message_deliveries (message_id, attempt, delivery, session_id, state, created_at)
+					VALUES ($1::uuid, 1, 'steer', $2, 'sent', $3)`, id, actRowBroadcastTarget, row.at); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				row.otherMessageID = id
+			}
+		}
+		return row
+	}
+	left, right := seed(leftPool, "left"), seed(rightPool, "right")
+	compare := func(rightTokenID, rightItemID string) identifierComparisonResult {
+		t.Helper()
+		encode := func(row seeded, tokenID, itemID string) []byte {
+			actor := map[string]any{"act": map[string]string{"token_id": tokenID}}
+			body, err := json.Marshal(map[string]any{
+				"id": row.broadcastID, "created_at": row.at.Format(time.RFC3339Nano), "author": actor,
+				"recipients": []any{map[string]any{"message": map[string]any{
+					"id": row.messageID, "broadcast_id": row.broadcastID, "author": actor,
+					"created_at": row.at.Format(time.RFC3339Nano),
+					"deliveries": []any{map[string]any{
+						"message_id": row.messageID, "created_at": row.at.Format(time.RFC3339Nano),
+						"requested_by": actor,
+					}},
+				}}},
+				"write_recipients": map[string]any{
+					"known": true, "event_ids": []int{},
+					"items": []any{map[string]any{
+						"kind": "session", "id": actRowBroadcastTarget, "state": "attempted",
+						"attempts": []any{map[string]any{
+							"item_id": itemID, "target": "session:" + actRowBroadcastTarget, "state": "sent",
+							"delivery": "steer", "session_id": actRowBroadcastTarget, "kept": false, "attempt": 1,
+						}},
+					}},
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return append(body, '\n')
+		}
+		lBody, rBody := encode(left, left.tokenID, left.messageID), encode(right, rightTokenID, rightItemID)
+		built := identifierBuiltRequest{}
+		binder := newIdentifierIDBinder()
+		entry := identifierInventoryEntry{Method: http.MethodPost, Pattern: "/api/v2/broadcasts"}
+		record := actRowCaseRecord{BroadcastBody: "Binding broadcast"}
+		actRowBindExplicit(t, entry, record, record, leftPool, rightPool, lBody, rBody, &built, binder)
+		return compareIdentifierAnswers(
+			identifierObservedAnswer{Method: http.MethodPost, Status: 201, Header: http.Header{"Content-Type": {"application/json"}}, Body: lBody, Window: identifierTimeWindow{Start: left.at, End: left.at}},
+			identifierObservedAnswer{Method: http.MethodPost, Status: 201, Header: http.Header{"Content-Type": {"application/json"}}, Body: rBody, Window: identifierTimeWindow{Start: right.at, End: right.at}},
+			identifierComparisonConfig{Mode: compareBToH, IDBinder: binder, IDPaths: built.IDPaths, TimestampPaths: built.TimestampPaths},
+		)
+	}
+	t.Run("matching-broadcast-write-passes", func(t *testing.T) {
+		if res := compare(right.tokenID, right.messageID); !res.Equal {
+			t.Fatalf("matching broadcast write failed: %v", res.Differences)
+		}
+	})
+	t.Run("wrong-actor-token-from-same-table-fails", func(t *testing.T) {
+		res := compare(right.otherTokenID, right.messageID)
+		if res.Equal {
+			t.Fatal("an unrelated personal token passed broadcast comparison")
+		}
+		t.Logf("rejected unrelated actor token: %v", res.Differences)
+	})
+	t.Run("receipt-item-from-unrelated-message-fails", func(t *testing.T) {
+		res := compare(right.tokenID, right.otherMessageID)
+		if res.Equal {
+			t.Fatal("an unrelated message passed broadcast receipt comparison")
+		}
+		t.Logf("rejected unrelated receipt item: %v", res.Differences)
 	})
 }
