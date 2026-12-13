@@ -112,7 +112,11 @@ func TestCaptureIdentifierClientsOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	admin, err := url.Parse(os.Getenv("DISPATCH_TEST_DATABASE_URL"))
-	if err != nil || admin.Hostname() != "127.0.0.1" {
+	host := ""
+	if err == nil {
+		host = admin.Hostname()
+	}
+	if err != nil || (host != "127.0.0.1" && host != "localhost" && host != "::1") {
 		t.Fatal("DISPATCH_TEST_DATABASE_URL must name the remote Job's loopback test server")
 	}
 	admin.Path = "/postgres"
@@ -219,6 +223,12 @@ func TestCaptureIdentifierClientsOnce(t *testing.T) {
 					_ = connection.Close()
 				}
 				if row.drop && upload && attempt > 1 {
+					mu.Lock()
+					exchanges = append(exchanges, map[string]any{
+						"method": r.Method, "path": r.URL.Path, "upload": true,
+						"forwarded": false, "connection_closed": true,
+					})
+					mu.Unlock()
 					closeAnswer()
 					return
 				}
@@ -307,19 +317,31 @@ func TestCaptureIdentifierClientsOnce(t *testing.T) {
 				keyDigests = append(keyDigests, captureDigest([]byte(keys[i])))
 				bodyDigests = append(bodyDigests, captureDigest(requests[i]))
 			}
+			safeArgs := make([]string, len(command.Args))
+			for i, arg := range command.Args {
+				if strings.ContainsRune(arg, '\r') {
+					safeArgs[i] = "<synthetic-lone-cr-value>"
+				} else {
+					safeArgs[i] = arg
+				}
+			}
+			outputHasKey := keys[0] != "" && strings.Contains(stdout.String()+stderr.String(), keys[0])
 			metadata := map[string]any{
 				"warning_commit": captureWarningCommit, "cli_commit": cliCommit,
 				"cli_source_baseline": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
 				"bun_version":         strings.TrimSpace(string(bunVersion)),
-				"command":             command.Args, "cwd": home,
-				"environment":     map[string]string{"DISPATCH_HOST": "omp", "DISPATCH_SESSION_ID": captureSession, "DISPATCH_URL": proxy.URL, "DISPATCH_TOKEN": "<synthetic credential, not recorded>"},
-				"request_fixture": row.name + ".request", "request_sha256": captureDigest(requests[0]),
+				"command":             safeArgs,
+				"command_argv_sha256": captureDigest([]byte(strings.Join(command.Args, "\x00"))),
+				"cwd":                 home,
+				"environment":         map[string]string{"DISPATCH_HOST": "omp", "DISPATCH_SESSION_ID": captureSession, "DISPATCH_URL": proxy.URL, "DISPATCH_TOKEN": "<synthetic credential, not recorded>"},
+				"request_fixture":     row.name + ".request", "request_sha256": captureDigest(requests[0]),
 				"content_type": requestType, "expected_parsed_shape": shape,
 				"stdout_fixture": row.name + ".stdout", "stdout_sha256": captureDigest(stdout.Bytes()),
 				"stderr_fixture": row.name + ".stderr", "stderr_sha256": captureDigest(stderr.Bytes()),
 				"stdout_content_type": "text/plain; charset=utf-8", "stderr_content_type": "text/plain; charset=utf-8",
 				"exit": exit, "upload_attempts": len(requests), "keys_nonempty_and_equal": keysEqual,
-				"key_sha256": keyDigests, "request_sha256_by_attempt": bodyDigests,
+				"output_contains_key": outputHasKey,
+				"key_sha256":          keyDigests, "request_sha256_by_attempt": bodyDigests,
 				"request_bytes_equal": bodiesEqual, "exchanges": exchanges,
 				"proxy_operation": "request body and Content-Type preserved; response compression disabled; no path rewrite",
 				"fault":           map[string]any{"first_accepted_answer_dropped_whole": row.drop, "later_upload_connections_closed_without_forwarding": row.drop},
