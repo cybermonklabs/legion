@@ -2,6 +2,7 @@ package record
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -11,9 +12,9 @@ import (
 )
 
 // reviewAssignmentFixture is an assignment of pull request number of acme/widgets at head to the
-// reviewer of issue, written by its tree's architect.
+// reviewer of issue, written by its tree's architect at the generation of issueFixture.
 func reviewAssignmentFixture(issue string, number int, head string) ReviewAssignment {
-	return ReviewAssignment{Issue: issue, Repo: "acme/widgets", Number: number, Head: head,
+	return ReviewAssignment{Issue: issue, Generation: 3, Repo: "acme/widgets", Number: number, Head: head,
 		AssignedBy: "legion-LEGION-301-architect", AssignedAt: time.Date(2026, 12, 13, 11, 0, 0, 0, time.UTC)}
 }
 
@@ -108,6 +109,39 @@ func TestEachClearOfAGenerationDeletesTheReviewAssignment(t *testing.T) {
 			})
 		})
 	}
+}
+
+// An assignment is bound to the generation it was authorized at: a write for a generation the issue
+// no longer stands at records nothing (ErrReviewAssignmentStale), and an assignment whose issue
+// moved to another generation without a clear reads none. The control reads the assignment at the
+// generation it names.
+func TestAReviewAssignmentIsOfItsGeneration(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	issue := issueFixture("LEGION-301")
+	assigned := reviewAssignmentFixture(issue.Key, 42, strings.Repeat("a", 40))
+	stale := reviewAssignmentFixture(issue.Key, 43, strings.Repeat("b", 40))
+	stale.Generation = issue.Generation - 1
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutIssue(ctx, tx, issue))
+		if err := records.PutReviewAssignment(ctx, tx, stale); !errors.Is(err, ErrReviewAssignmentStale) {
+			t.Fatalf("an assignment at generation %d of %s, which stands at %d = %v, want ErrReviewAssignmentStale", stale.Generation, issue.Key, issue.Generation, err)
+		}
+		if got := readReviewAssignment(t, records, tx, issue.Key); got != nil {
+			t.Fatalf("the stale assignment of %s was recorded: %+v", issue.Key, got)
+		}
+		must(t, records.PutReviewAssignment(ctx, tx, assigned))
+		if got := readReviewAssignment(t, records, tx, issue.Key); got == nil || !reflect.DeepEqual(*got, assigned) {
+			t.Fatalf("control: the assignment of %s at its generation = %+v, want %+v", issue.Key, got, assigned)
+		}
+		if _, err := tx.Exec(ctx, "update issues set generation = generation + 1 where key = $1", issue.Key); err != nil {
+			t.Fatal(err)
+		}
+		if got := readReviewAssignment(t, records, tx, issue.Key); got != nil {
+			t.Fatalf("the assignment of %s once it moved past generation %d = %+v, want none", issue.Key, assigned.Generation, got)
+		}
+	})
 }
 
 // An assignment that names no issue, repository, pull request, full head, architect or moment is

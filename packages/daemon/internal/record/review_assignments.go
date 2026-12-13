@@ -12,20 +12,27 @@ import (
 )
 
 // ReviewAssignment is the pull request an architect of Issue's tree assigned Issue's reviewer:
-// pull request Number of Repo at Head, a full commit ID, which Issue's reviewer launches on where
-// Issue records no pull request of its own (the daemon's recordedReviewPR). AssignedBy is the claim
-// of the architect that wrote it and AssignedAt when. The table review_assignments (migration
-// 20261213104702) holds one row for each issue, so a new assignment replaces the issue's last one
-// (PutReviewAssignment), and each clear of a generation that covers the issue deletes it
-// (runStatements): an assignment is of the run it was written in.
+// pull request Number of Repo at Head, a full commit ID, which Issue's reviewer launches on while
+// Issue records no open pull request of its own (the daemon's recordedReviewPR). Generation is
+// Issue's generation the architect's authority was read at, AssignedBy the claim of that architect
+// and AssignedAt when it wrote it. The table review_assignments (migration 20261213104702) holds
+// one row for each issue, so a new assignment replaces the issue's last one (PutReviewAssignment).
+// An assignment is of the run it was written in: the write records nothing where Issue left
+// Generation, the read answers none once it has, and each clear of a generation that covers the
+// issue deletes it (runStatements).
 type ReviewAssignment struct {
 	Issue      string
+	Generation uint64
 	Repo       string
 	Number     int
 	Head       string
 	AssignedBy string
 	AssignedAt time.Time
 }
+
+// ErrReviewAssignmentStale is an assignment whose issue no longer stands at the generation it was
+// authorized at (ReviewAssignment.Generation), which PutReviewAssignment records nothing for.
+var ErrReviewAssignmentStale = errors.New("the issue left the generation the assignment was authorized at")
 
 // PullRequest is the assignment as the pull request a reviewer's launch reads its commits from:
 // Repo's pull request Number at Head, of Issue.
@@ -44,26 +51,36 @@ func (s *Postgres) PutReviewAssignment(ctx context.Context, tx pgx.Tx, assigned 
 	case strings.TrimSpace(assigned.AssignedBy) == "" || assigned.AssignedAt.IsZero():
 		return fmt.Errorf("record the review assignment of %s: it names the architect that assigned it and when", assigned.Issue)
 	}
-	if _, err := tx.Exec(ctx, `insert into review_assignments (issue, repo, number, head, assigned_by, assigned_at)
-		values ($1, $2, $3, $4, $5, $6)
-		on conflict (issue) do update set repo = excluded.repo, number = excluded.number, head = excluded.head,
-			assigned_by = excluded.assigned_by, assigned_at = excluded.assigned_at`,
-		assigned.Issue, assigned.Repo, assigned.Number, assigned.Head, assigned.AssignedBy, assigned.AssignedAt.UTC()); err != nil {
+	// The issue's row is read for share, so a write that moves its generation waits for this one or
+	// this one for it, and the insert writes a row only while the issue stands at the generation.
+	tag, err := tx.Exec(ctx, `insert into review_assignments (issue, generation, repo, number, head, assigned_by, assigned_at)
+		select $1, $2, $3, $4, $5, $6, $7 from issues where key = $1 and generation = $2 for share
+		on conflict (issue) do update set generation = excluded.generation, repo = excluded.repo, number = excluded.number,
+			head = excluded.head, assigned_by = excluded.assigned_by, assigned_at = excluded.assigned_at`,
+		assigned.Issue, int64(assigned.Generation), assigned.Repo, assigned.Number, assigned.Head, assigned.AssignedBy, assigned.AssignedAt.UTC())
+	if err != nil {
 		return fmt.Errorf("record the review assignment of %s: %w", assigned.Issue, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("record the review assignment of %s at generation %d: %w", assigned.Issue, assigned.Generation, ErrReviewAssignmentStale)
 	}
 	return nil
 }
 
+// ReviewAssignmentOf reads issue's assignment, nil where it holds none or where the issue left the
+// generation the assignment was authorized at.
 func (s *Postgres) ReviewAssignmentOf(ctx context.Context, tx pgx.Tx, issue string) (*ReviewAssignment, error) {
 	assigned := ReviewAssignment{Issue: issue}
-	err := tx.QueryRow(ctx, `select repo, number, head, assigned_by, assigned_at from review_assignments where issue = $1`, issue).
-		Scan(&assigned.Repo, &assigned.Number, &assigned.Head, &assigned.AssignedBy, &assigned.AssignedAt)
+	var generation int64
+	err := tx.QueryRow(ctx, `select a.generation, a.repo, a.number, a.head, a.assigned_by, a.assigned_at from review_assignments a
+		join issues i on i.key = a.issue and i.generation = a.generation where a.issue = $1`, issue).
+		Scan(&generation, &assigned.Repo, &assigned.Number, &assigned.Head, &assigned.AssignedBy, &assigned.AssignedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read the review assignment of %s: %w", issue, err)
 	}
-	assigned.AssignedAt = assigned.AssignedAt.UTC()
+	assigned.Generation, assigned.AssignedAt = uint64(generation), assigned.AssignedAt.UTC()
 	return &assigned, nil
 }

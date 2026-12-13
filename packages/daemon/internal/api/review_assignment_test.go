@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -32,9 +33,11 @@ const (
 // reviewAssignGitHub answers acme/widgets' pull requests 42 and 43 at their heads, and the pull
 // requests the harness's records name (50 and 51) and acme/gadgets' 42 at sideHead, so that only
 // the route's own checks refuse those; each to the review App's token for acme alone
-// (handoffTokens' lease), and every other request with a 404.
-func reviewAssignGitHub(t *testing.T) string {
+// (handoffTokens' lease), and every other request with a 404. It runs during, where it is not nil,
+// once, inside the first read it answers: after the route's checks of the record, before its write.
+func reviewAssignGitHub(t *testing.T, during func()) string {
 	t.Helper()
+	var once sync.Once
 	heads := map[string]string{"/repos/acme/widgets/pulls/42": sideHead, "/repos/acme/widgets/pulls/43": nextSideHead,
 		"/repos/acme/widgets/pulls/50": sideHead, "/repos/acme/widgets/pulls/51": sideHead, "/repos/acme/gadgets/pulls/42": sideHead}
 	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -43,6 +46,9 @@ func reviewAssignGitHub(t *testing.T) string {
 		if r.Method != http.MethodGet || !known || !bearer || token != string(appauth.Review)+"-token-for-acme" {
 			http.NotFound(w, r)
 			return
+		}
+		if during != nil {
+			once.Do(during)
 		}
 		number := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
 		fmt.Fprintf(w, `{"number":%s,"state":"open","head":{"sha":%q},"base":{"ref":"main"}}`, number, head)
@@ -56,11 +62,22 @@ func reviewAssignGitHub(t *testing.T) string {
 // it, and whose GitHub is reviewAssignGitHub.
 func newReviewAssignHarness(t *testing.T) *harness {
 	t.Helper()
+	return newReviewAssignHarnessDuring(t, nil)
+}
+
+// newReviewAssignHarnessDuring is newReviewAssignHarness whose GitHub runs during with the
+// harness's pool, once, inside the route's GitHub read (reviewAssignGitHub).
+func newReviewAssignHarnessDuring(t *testing.T, during func(pool *store.Pool)) *harness {
+	t.Helper()
 	h := newHarness(t)
+	var hook func()
+	if during != nil {
+		hook = func() { during(h.store.Pool()) }
+	}
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject,
 		OperatorToken: testOperatorToken, Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(),
-		Record: record.NewStore(), Tokens: handoffTokens{}, GitHubAPI: reviewAssignGitHub(t),
+		Record: record.NewStore(), Tokens: handoffTokens{}, GitHubAPI: reviewAssignGitHub(t, hook),
 		Log: slog.New(slog.NewTextHandler(h.serverLog, nil)),
 	}).Handler
 	seedTree(t, h, "LEGION-208", "LEGION-209")
@@ -195,5 +212,60 @@ func TestAnAssignmentIsRefusedWhileTheIssuesOwnPullRequestIsOpen(t *testing.T) {
 	}
 	if got := reviewAssignmentOf(t, h, "LEGION-208"); got == nil || got.Number != 42 || got.Head != sideHead {
 		t.Fatalf("LEGION-208's assignment once its own pull request merged = %+v, want acme/widgets#42 at %s", got, sideHead)
+	}
+}
+
+// recordWrite runs fn in a transaction of pool, as another writer of the record would.
+func recordWrite(t *testing.T, pool *store.Pool, fn func(ctx context.Context, tx pgx.Tx, records record.Store) error) {
+	t.Helper()
+	records := record.NewStore()
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return fn(ctx, tx, records)
+	}); err != nil {
+		t.Errorf("write the record: %v", err)
+	}
+}
+
+// An assignment is of the generation its architect's authority was read at. A next change of
+// LEGION-209 (its generation's clear, as StartNextChange runs it, and the generation raised) that
+// lands while the route reads GitHub leaves no assignment for the new generation's reviewer to
+// read: the route refuses it, REVIEW_ASSIGNMENT_STALE. The control, with nothing landing during
+// the read, records the assignment.
+func TestAnAssignmentRacingANextChangeIsRefused(t *testing.T) {
+	nextChange := func(pool *store.Pool) {
+		recordWrite(t, pool, func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+			issue, err := records.Issue(ctx, tx, "LEGION-209")
+			if err != nil {
+				return err
+			}
+			if err := records.ClearChangeGeneration(ctx, tx, "LEGION-209", issue.Generation); err != nil {
+				return err
+			}
+			_, err = tx.Exec(ctx, "update issues set generation = generation + 1 where key = 'LEGION-209'")
+			return err
+		})
+	}
+	for _, tc := range []struct {
+		name   string
+		during func(*store.Pool)
+	}{{name: "control: nothing lands during the read"}, {name: "a next change lands during the read", during: nextChange}} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newReviewAssignHarnessDuring(t, tc.during)
+			architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+			recorder := h.request(http.MethodPost, reviewAssignRoute, map[string]any{"grantId": architect.grant(t), "issue": "LEGION-209",
+				"repo": "acme/widgets", "pullRequest": 42, "head": sideHead}, nil)
+			got := reviewAssignmentOf(t, h, "LEGION-209")
+			if tc.during == nil {
+				if recorder.Code != http.StatusOK || got == nil {
+					t.Fatalf("control: the route answered %d %s and LEGION-209's assignment is %+v; want 200 and the assignment", recorder.Code, recorder.Body, got)
+				}
+				return
+			}
+			if got != nil {
+				t.Fatalf("after a next change of LEGION-209 inside the route (answered %d %s), its new generation's reviewer reads the old run's assignment %+v",
+					recorder.Code, strings.TrimSpace(recorder.Body.String()), *got)
+			}
+			refused(t, recorder, http.StatusConflict, "REVIEW_ASSIGNMENT_STALE")
+		})
 	}
 }

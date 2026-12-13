@@ -312,7 +312,7 @@ func writeRecords(t *testing.T, pool *store.Pool, writes ...recordWrite) {
 // reviewer of issue.
 func assignReview(issue string, number int, head string) recordWrite {
 	return func(ctx context.Context, tx pgx.Tx, records record.Store) error {
-		return records.PutReviewAssignment(ctx, tx, record.ReviewAssignment{Issue: issue, Repo: "acme/widgets", Number: number,
+		return records.PutReviewAssignment(ctx, tx, record.ReviewAssignment{Issue: issue, Generation: 1, Repo: "acme/widgets", Number: number,
 			Head: head, AssignedBy: "legion-CAPTURE-1-architect", AssignedAt: time.Date(2026, 12, 13, 11, 0, 0, 0, time.UTC)})
 	}
 }

@@ -2,11 +2,14 @@
 -- reviewer of an issue (record's ReviewAssignment).
 --
 -- review_assignments holds one row for each issue: the pull request (repo, number) and its full
--- head that an architect of the issue's tree assigned the issue's reviewer, the claim of that
--- architect (assigned_by) and when (assigned_at). A reviewer's launch of an issue that records no
--- pull request of its own reads its commits from this row (the daemon's recordedReviewPR). A new
--- assignment replaces the row (record's PutReviewAssignment), and each clear of a generation that
--- covers the issue deletes it (record's runStatements), the clear of a next change among them.
+-- head that an architect of the issue's tree assigned the issue's reviewer, the issue's generation
+-- that architect's authority was read at (generation), the claim of that architect (assigned_by)
+-- and when (assigned_at). A reviewer's launch reads its commits from this row while the issue
+-- records no open pull request of its own and stands at that generation (the daemon's
+-- recordedReviewPR, record's ReviewAssignmentOf). A new assignment replaces the row (record's
+-- PutReviewAssignment), which writes nothing where the issue left that generation, and each clear
+-- of a generation that covers the issue deletes it (record's runStatements), the clear of a next
+-- change among them.
 --
 -- There is no down file. The way back is the transaction that ends this header, its last
 -- paragraph (migrations.WayBack). The release before reads no assignment, so its reviewer of an
@@ -21,6 +24,7 @@
 -- commit;
 create table review_assignments (
   issue text primary key references issues (key) on delete cascade,
+  generation bigint not null check (generation >= 0),
   repo text not null check (btrim(repo) <> ''),
   number integer not null check (number > 0),
   head text not null check (head ~ '^[0-9a-f]{40}$'),

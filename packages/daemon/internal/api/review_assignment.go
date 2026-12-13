@@ -52,10 +52,14 @@ const reviewAssignCaller = "review_assign"
 //     (pull_request_links) (PULL_REQUEST_RECORDED): that one's review is its issue's;
 //   - a pull request GitHub does not know (PULL_REQUEST_NOT_FOUND), one GitHub answers at another
 //     head (HEAD_NOT_CURRENT), and a read of it that fails (GITHUB_UNREAD), which the architect
-//     tries again.
+//     tries again;
+//   - an issue that left the generation its architect's authority was read at while the route read
+//     GitHub (REVIEW_ASSIGNMENT_STALE), a next change's among them: an assignment is of the run it
+//     was written in, so the architect of the new run assigns it again.
 //
 // The assignment is a record of its own, which no workflow decision reads, so the route applies no
-// fact. Each clear of a generation that covers the issue deletes it (record's runStatements).
+// fact. It is bound to the issue's generation (record.ReviewAssignment.Generation), and each clear
+// of a generation that covers the issue deletes it (record's runStatements).
 func (s *server) reviewAssign(w http.ResponseWriter, r *http.Request) {
 	var req ReviewAssignRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r,
@@ -91,11 +95,17 @@ func (s *server) reviewAssign(w http.ResponseWriter, r *http.Request) {
 	if !s.pullRequestAt(w, r, repository, req.PullRequest, req.Head) {
 		return
 	}
-	assigned := record.ReviewAssignment{Issue: issue.Key, Repo: repository.String(), Number: req.PullRequest, Head: req.Head,
-		AssignedBy: string(grant.Claim), AssignedAt: time.Now().UTC()}
-	if err := store.Transact(r.Context(), s.pool, func(ctx context.Context, tx pgx.Tx) error {
+	assigned := record.ReviewAssignment{Issue: issue.Key, Generation: issue.Generation, Repo: repository.String(), Number: req.PullRequest,
+		Head: req.Head, AssignedBy: string(grant.Claim), AssignedAt: time.Now().UTC()}
+	err = store.Transact(r.Context(), s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return s.records.PutReviewAssignment(ctx, tx, assigned)
-	}); err != nil {
+	})
+	if errors.Is(err, record.ErrReviewAssignmentStale) {
+		s.writeFailure(w, r, http.StatusConflict, "REVIEW_ASSIGNMENT_STALE", fmt.Sprintf(
+			"%s left generation %d, at which its architect was read, while the route read GitHub; nothing was recorded: assign it again", issue.Key, issue.Generation))
+		return
+	}
+	if err != nil {
 		s.logRequestFailure(r, err, "api: record a review assignment", "issue", issue.Key)
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not record the review assignment; nothing was recorded")
 		return
