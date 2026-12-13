@@ -29,6 +29,11 @@ This package has no `AGENTS.md`.
 The packages, by what they do, with paths under `internal/` unless a path says otherwise:
 
 - Entry and assembly: `cmd/legion`, the `legion` command; `daemon`, which opens the store, brings the schema forward, records the boot, supervises every role claim, serves the API and stops in the order the durable record needs; `config`, which loads `legion.yaml` and the `LEGION_*` environment.
+  Durable intake and subscription repair start after the listing, root catch-up and cutover repair, without waiting for the worker image probe.
+  Facts commit their pending effects while supervision waits for a passing probe verdict.
+  Claim restoration and orphan reconciliation follow that verdict; the settle restores held catch-ups and replays launch and terminal facts beside intake.
+  Hellos, restored claims' boot and registration watches, relaunches, the outbox, the API and Ready keep their gates until the settle ends.
+  A listener wake blocked by an unfinished release is accepted durably and applied later through the outbox, so the release cannot stall its source consumer.
 
 - Inputs: `api`, the daemon's HTTP surface and the wire shape of its state; `intake`, the one transactional path of facts.
 

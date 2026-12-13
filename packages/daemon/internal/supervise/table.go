@@ -1865,7 +1865,9 @@ func fillTable(t *builder) {
 	t.row(onMessageMarked, "a wake for a waiting message marks the claim: its paced wake goes to the message queue", messageMarked,
 		nil, slices.Concat(live, processless)...)
 
-	t.row(onRestoreReleased, "the hello gate is open: resume any held process watch", restoreReleased,
+	// The daemon posts RestoreReleased to every machine once hellos are admitted again, whatever
+	// state each claim reached during its boot, so every state takes it and none moves.
+	t.row(onRestoreReleased, "hellos are admitted again: arm the process watch a restored claim's build held", restoreReleased,
 		nil, slices.Concat(live, processless)...)
 
 	// A taken registration changes no state. Stale incarnations and an inline success already

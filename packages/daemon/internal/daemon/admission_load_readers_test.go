@@ -872,6 +872,84 @@ func readLoadLog(r io.Reader) (loadLog, error) {
 	return log, err
 }
 
+// The restart's own lines c-boot-intake's driver reads: its boot stages and the end of its settle.
+const (
+	loadBootStageMsg   = "legion workflow boot stage"
+	loadBootStartedMsg = "legion daemon started"
+)
+
+// loadBootLines is what c-boot-intake's driver has read of a restart's own log: where the log
+// stood, the unread start of a line not yet whole, and the restart's `outbox` and `consumers` boot
+// stages and `legion daemon started`, each zero until the log holds it.
+type loadBootLines struct {
+	offset                     int64
+	partial                    []byte
+	outbox, consumers, started time.Time
+}
+
+// observe reads written, the log's bytes after those read before, line by line, keeping a line
+// it does not complete for the next call, and calls keep with each whole line it took, unchanged.
+func (l *loadBootLines) observe(written []byte, keep func([]byte)) error {
+	unread := append(l.partial, written...)
+	end := bytes.LastIndexByte(unread, '\n') + 1
+	l.partial = slices.Clone(unread[end:])
+	for _, text := range bytes.Split(unread[:end], []byte("\n")) {
+		text = bytes.TrimSpace(text)
+		if len(text) == 0 || text[0] != '{' || !bytes.Contains(text, []byte(loadBootStageMsg)) && !bytes.Contains(text, []byte(loadBootStartedMsg)) {
+			continue
+		}
+		line, err := readLoadLine(text)
+		if err != nil {
+			return fmt.Errorf("read the restart's line %s: %w", text, err)
+		}
+		switch line.Msg {
+		case loadBootStartedMsg:
+			l.started = line.Time
+		case loadBootStageMsg:
+			var stage string
+			if err := line.field("stage", &stage); err != nil {
+				return err
+			}
+			switch stage {
+			case "outbox":
+				l.outbox = line.Time
+			case "consumers":
+				l.consumers = line.Time
+			default:
+				continue
+			}
+		default:
+			continue
+		}
+		keep(text)
+	}
+	return nil
+}
+
+// The restart's lines from the c-boot-intake smoke (testdata/admission-load/README.md), read in two
+// writes that split the consumers line, as the driver's reads of a log still being written can.
+func TestTheLoadRigReadsTheRestartsStageAndStartedLines(t *testing.T) {
+	t.Parallel()
+	raw := loadFixture(t, "restart-lines.jsonl")
+	var lines loadBootLines
+	split := bytes.IndexByte(raw, '\n') + 7
+	if err := lines.observe(raw[:split], func([]byte) {}); err != nil {
+		t.Fatal(err)
+	}
+	if lines.outbox.IsZero() || !lines.consumers.IsZero() || !lines.started.IsZero() {
+		t.Fatalf("after the first write, outbox %v, consumers %v, started %v: want only the outbox stage, the consumers line not yet whole",
+			lines.outbox, lines.consumers, lines.started)
+	}
+	if err := lines.observe(raw[split:], func([]byte) {}); err != nil {
+		t.Fatal(err)
+	}
+	if lines.outbox.Format(time.RFC3339Nano) != "2026-12-13T11:35:47.504205669Z" ||
+		lines.consumers.Format(time.RFC3339Nano) != "2026-12-13T11:35:47.633546258Z" ||
+		lines.started.Format(time.RFC3339Nano) != "2026-12-13T11:38:00.746166864Z" {
+		t.Fatalf("outbox %v, consumers %v, started %v: want the captured restart's three times", lines.outbox, lines.consumers, lines.started)
+	}
+}
+
 // The minute line here is hand-written from the spec's field list, unlike this file's captured
 // fixtures: no daemon at this commit writes it.
 func TestTheLoadRigReadsTreeMinuteLines(t *testing.T) {
