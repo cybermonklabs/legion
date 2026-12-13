@@ -1,8 +1,9 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  census,
   censusReport,
   changedReaders,
   liveClass,
@@ -10,6 +11,7 @@ import {
   type Reading,
   readRows,
   repliedBlockChanged,
+  rowTexts,
   type StoredText,
   Tally,
   textClasses,
@@ -41,6 +43,7 @@ const snapshotRow = {
   database: "dispatch",
   transaction_started: "2026-12-13T12:00:00Z",
   snapshot: "100:100:",
+  read_only: "on",
   counts,
 };
 const dataRows = [
@@ -66,6 +69,18 @@ describe("reading the database's rows", () => {
   test("a read that holds fewer rows of a source than its snapshot counted fails", () => {
     const cut = rowsFile("cut.txt", [snapshotRow, ...dataRows.filter((row) => row.k !== "ask")]);
     expect(() => readRows(cut, join(work, "b"))).toThrow(/ask 0 of 1/);
+  });
+
+  test("a read whose transaction was not read-only is refused", () => {
+    const writable = rowsFile("writable.txt", [{ ...snapshotRow, read_only: "off" }, ...dataRows]);
+    expect(() => readRows(writable, join(work, "d"))).toThrow(/not read-only/);
+  });
+
+  test("a priority's description is keyed by its node's kind and id, the table's key", () => {
+    const ids = ["priority", "goal"].flatMap((kind) =>
+      rowTexts({ k: "priority", kind, id: "p", md: "Ship it." }).map((text) => text.id)
+    );
+    expect(ids).toEqual(["priority/priority/p", "priority/goal/p"]);
   });
 
   test("a whole read gives each stored text once, an ask as its parts, and the snapshot", () => {
@@ -154,20 +169,48 @@ describe("the classes of a stored text", () => {
         { display: plainTree, split: { blocks }, shown: [{ ref: "SEED-1", code: false }] },
         {
           display: plainTree,
-          split: { refused: "mdengine: the call passed its CPU time limit" },
-          shown: [{ code: false, refused: "mdengine: the call passed its CPU time limit" }],
+          split: { refused: "the body is refused" },
+          shown: [{ code: false, refused: "the body is refused" }],
         },
         false
       )
     ).toEqual(["block starts or rows", "reference or mention moved into or out of code"]);
   });
 
-  test("an ask AskGate reads in one tree alone is an ask recognized, by AskGate's reader", () => {
+  test("a question block AskGate reads in one tree alone is an ask recognized", () => {
     const body: StoredText = { id: "message/m", source: "direct-message" };
-    const base: Reading = { display: plainTree, gateAsks: [] };
-    const corrected: Reading = { display: plainTree, gateAsks: [{ id: "window", text: "Which?" }] };
+    const base: Reading = { display: plainTree, gateBlocks: [] };
+    const corrected: Reading = {
+      display: plainTree,
+      gateBlocks: [{ id: "window", attributes: { id: "window" } }],
+    };
     expect(textClasses(body, base, corrected, false)).toEqual(["ask recognized or no longer"]);
-    expect(changedReaders(base, corrected)).toEqual(["askgate asks"]);
+    expect(changedReaders(base, corrected)).toEqual(["askgate question blocks"]);
+  });
+});
+
+describe("AskGate's question blocks", () => {
+  test("are read by their opening line, so a change to a block's body alone is none", () => {
+    const input = rowsFile("asks-in.jsonl", [
+      { id: "asked", md: ":::ask{#q}\nWhich one?\n:::\n" },
+      { id: "reworded", md: ":::ask{#q}\nWhich other one?\n:::\n" },
+      { id: "reopened", md: ':::ask{#q urgency="high"}\nWhich one?\n:::\n' },
+    ]);
+    const output = join(work, "asks-out.jsonl");
+    const reader = Bun.spawnSync([
+      "bun",
+      join(import.meta.dir, "..", "reading-change-census-asks.ts"),
+      input,
+      output,
+    ]);
+    expect(reader.exitCode).toBe(0);
+    const [asked, reworded, reopened] = readFileSync(output, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.stringify(JSON.parse(line).blocks));
+    expect(JSON.parse(asked)).toHaveLength(1);
+    expect(reworded).toBe(asked);
+    expect(reopened).not.toBe(asked);
   });
 });
 
@@ -231,13 +274,70 @@ describe("the report's completeness", () => {
     );
   });
 
+  test("a text the engine did not answer a Go read of in one tree is no reading, named by source and reader", () => {
+    const tally = new Tally();
+    const text: StoredText = { id: "comment/c", source: "issue-comment" };
+    const limit = { split: "mdengine: the call passed its CPU time limit" };
+    expect(tally.unreadBy(text, { display: plainTree }, { unread: limit })).toBe(true);
+    expect(tally.unreadBy(text, { display: plainTree }, { display: plainTree })).toBe(false);
+    const report = censusReport(snapshot, tally);
+    expect(report.complete).toBe(false);
+    expect(report.unknown).toContainEqual(
+      expect.objectContaining({
+        what: "issue-comment texts the engine did not answer Go's split read of",
+        items: 1,
+      })
+    );
+  });
+
+  test("names the replies and mentions it could not judge, where there are any", () => {
+    const tally = new Tally();
+    tally.replies.stale = 2;
+    tally.unresolved["issue-comment"] = 1;
+    const report = censusReport(snapshot, tally);
+    const named = new Map(report.unknown.map((one) => [one.what, one.items]));
+    expect(
+      named.get("replies whose block's indexed hash matches no block of the base's split")
+    ).toBe(2);
+    expect(named.get("issue-comment texts with a #id or a short id")).toBe(1);
+    expect(named.has("replies whose block has no block row the read found")).toBe(false);
+    expect(report.complete).toBe(true);
+  });
+
   test("an engine that throws on a text in one tree alone reads it otherwise", () => {
     const tree: PmNode = { type: "doc", content: [] };
     expect(
       changedReaders(
-        { engine: tree, engineReadOnly: tree, gateAsks: [] },
-        { engine: { error: "boom" }, engineReadOnly: tree, gateAsks: [] }
+        { engine: tree, engineReadOnly: tree, gateBlocks: [] },
+        { engine: { error: "boom" }, engineReadOnly: tree, gateBlocks: [] }
       )
     ).toEqual(["engine"]);
+  });
+});
+
+describe("a census run", () => {
+  const options = { printSql: false, json: false, base: "HEAD" };
+
+  test("without a change to compare is refused, since both trees would be the base", async () => {
+    await expect(
+      census({ ...options, rows: "rows.txt", work: join(work, "unchanged") })
+    ).rejects.toThrow(/--corrected or --corrected-patch is required/);
+  });
+
+  test("with its work directory outside $TMPDIR is refused, since that directory holds stored text", async () => {
+    const outside = join(tmpdir(), "..", "reading-change-census-outside");
+    await expect(
+      census({ ...options, corrected: "HEAD", rows: "rows.txt", work: outside })
+    ).rejects.toThrow(/not under \$TMPDIR/);
+  });
+
+  test("that fails removes the stored text it wrote", async () => {
+    const failed = join(work, "failed");
+    const rows = rowsFile("failing.txt", dataRows);
+    await expect(census({ ...options, corrected: "HEAD", rows, work: failed })).rejects.toThrow(
+      /no snapshot row/
+    );
+    expect(existsSync(join(failed, "texts.jsonl"))).toBe(false);
+    expect(existsSync(join(failed, "issues.txt"))).toBe(false);
   });
 });

@@ -11,25 +11,32 @@
 //     code, and each live document's tree as a room load folds its stored updates;
 //   - the browser editor's engine, editing and read-only, through pmdoc's `createMarkdownReader`
 //     (`reading-change-census-engine.ts`);
-//   - AskGate's ask reader, `newAsks` (packages/envoy-client/src/askgate-new-asks.ts), which reads
-//     each text as the whole text an artifact upload writes (`reading-change-census-asks.ts`).
+//   - AskGate's reader of question blocks, `questionBlocks` (envoy-client's src/markdown.ts), read
+//     as AskGate's `newAsks` reads an artifact upload's whole text; each block is compared by its
+//     id and the attributes its opening line writes, so a change to a block's body alone is no
+//     change of which asks are recognized (`reading-change-census-asks.ts`).
 //
 // Go's readers run the editor's engine bundle in V8 (packages/envoy/internal/dispatch/mdengine),
 // so each tree is the whole repository with its packages installed and its engine bundle built,
 // and every Go run is a cgo build (goEnvironment). The harnesses in this checkout, this file
-// among them, are copied into both trees, so both run the same harnesses.
+// among them, are copied into both trees, so both run the same harnesses. A text a Go reader's
+// engine did not answer in either tree (a limit, a throw, a panic) has no reading to compare: it
+// is in no class and no reader's count, and the report lists it as unknown exposure.
 //
 // ## Reading the database
 //
 // `--print-sql` prints one SELECT that returns every source as JSON rows, one a line under
 // `psql -At`. At read committed, PostgreSQL gives one statement one snapshot, so every source is
 // read as of one moment, Yjs state included; its first row records the transaction's start time,
-// the snapshot (pg_current_snapshot) and, read in the same statement, how many rows each source
-// holds. `--rows FILE` takes psql's output and refuses a file without that row, or one whose rows
-// fall short of its counts: a statement cancelled at its timeout prints no row, and fails the
-// census rather than counting part of it. Yjs updates that a room holds in memory and has not
-// stored, and edits that a tab holds and has not sent, are in no snapshot, and the report names
-// both as unknown exposure.
+// the snapshot (pg_current_snapshot), whether the transaction was read-only and, read in the same
+// statement, how many rows each source holds. `--rows FILE` takes psql's output and refuses a file
+// without that row, one whose transaction was not read-only, or one whose rows fall short of its
+// counts: a statement cancelled at its timeout prints no row, and fails the census rather than
+// counting part of it. Yjs updates that a room holds in memory and has not stored, and edits that
+// a tab holds and has not sent, are in no snapshot, and the report names both as unknown exposure.
+// The production read is:
+//
+//   PGOPTIONS='-c default_transaction_read_only=on' psql "$DSN" -X -At -v ON_ERROR_STOP=1 -f census.sql > rows.txt
 //
 // ## Running it
 //
@@ -39,8 +46,9 @@
 //   bun scripts/dispatch/reading-change-census.ts --seeded <seed.json> --server <postgres-url> \
 //     --base <rev> --corrected <rev> [--corrected-patch <file>] [--work <dir>] [--json]
 //
-// The work directory holds production text and stays under $TMPDIR; the report holds counts and
-// kinds only.
+// `--corrected` or `--corrected-patch` is required: without either, both trees are the base. The
+// work directory stands under $TMPDIR, and every file of it that holds stored text is removed when
+// the run ends, whether it passed or failed; the report holds counts and kinds only.
 import { createHash } from "node:crypto";
 import {
   appendFileSync,
@@ -53,7 +61,8 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { parseArgs } from "node:util";
 
@@ -72,6 +81,11 @@ const HARNESSES = [
 ] as const;
 /** How much stored text one shard of reader input holds: each reader takes a shard whole. */
 const SHARD_BYTES = 32 << 20;
+/** The work directory's files and directories that hold stored text, which a run removes as it
+ *  ends (census). */
+const TEXTS = "texts.jsonl";
+const ISSUES = "issues.txt";
+const SHARDS = "shards";
 
 export const SOURCES = [
   "document-version",
@@ -267,7 +281,8 @@ const PARTS = {
   },
   priority: {
     from: `public.priority_nodes p where p.attributes ? 'description'`,
-    row: `json_build_object('k', 'priority', 'id', p.id, 'md', p.attributes ->> 'description')`,
+    row: `json_build_object('k', 'priority', 'kind', p.kind, 'id', p.id,
+      'md', p.attributes ->> 'description')`,
   },
   live: {
     // A room load folds the updates at or below the head: the prune checkpoint's ceiling where a
@@ -315,6 +330,7 @@ export function censusSql(): string {
   return [
     `select json_build_object('k', 'snapshot', 'database', current_database(),`,
     `  'transaction_started', transaction_timestamp(), 'snapshot', pg_current_snapshot()::text,`,
+    `  'read_only', current_setting('transaction_read_only'),`,
     `  'counts', json_build_object(\n    ${counts}))::text`,
     ...rows.map((row) => `union all\n${row}`),
     ";",
@@ -394,7 +410,10 @@ export function rowTexts(row: Row): StoredText[] {
     case "review":
       return md === undefined ? [] : [{ id: `review/${id}`, source: "approval-reason", md }];
     case "priority":
-      return md === undefined ? [] : [{ id: `priority/${id}`, source: "priority-description", md }];
+      // priority_nodes is keyed by kind and id together.
+      return md === undefined
+        ? []
+        : [{ id: `priority/${String(row.kind)}/${id}`, source: "priority-description", md }];
     case "live":
       return [
         {
@@ -418,13 +437,14 @@ export interface Corpus {
 
 /**
  * Writes psql's rows of censusSql into the work directory: the texts as JSONL, the issue keys,
- * and the replied blocks. Refuses rows without the snapshot row, and rows that fall short of the
- * counts the statement read with them, so a cut or cancelled read fails the census.
+ * and the replied blocks. Refuses rows without the snapshot row, rows read in a transaction that
+ * was not read-only, and rows that fall short of the counts the statement read with them, so a
+ * cut or cancelled read fails the census.
  */
 export function readRows(rowsPath: string, work: string): Corpus {
   mkdirSync(work, { recursive: true });
-  const texts = join(work, "texts.jsonl");
-  const issues = join(work, "issues.txt");
+  const texts = join(work, TEXTS);
+  const issues = join(work, ISSUES);
   writeFileSync(texts, "");
   const keys: string[] = [];
   const replied: RepliedBlock[] = [];
@@ -433,6 +453,12 @@ export function readRows(rowsPath: string, work: string): Corpus {
   for (const row of jsonLines<Row>(rowsPath)) {
     if (row.k === "snapshot") {
       if (snapshot !== undefined) throw new Error(`${rowsPath} holds two snapshot rows`);
+      if (row.read_only !== "on") {
+        throw new Error(
+          `${rowsPath} was read in a transaction that was not read-only (transaction_read_only ` +
+            `${String(row.read_only)}): read it with PGOPTIONS='-c default_transaction_read_only=on'`
+        );
+      }
       snapshot = {
         database: String(row.database),
         transactionStarted: String(row.transaction_started),
@@ -483,6 +509,31 @@ interface TreeSpec {
 }
 
 /**
+ * The two trees a run compares: the base, and the base changed by a revision or a patch, since a
+ * census of the base against itself counts no change and calls itself complete. Refuses a work
+ * directory outside $TMPDIR, which holds stored text while the run lasts.
+ */
+function treeSpecs(options: RunOptions): [TreeSpec, TreeSpec] {
+  if (options.base === undefined) throw new Error("--base is required");
+  if (options.corrected === undefined && options.correctedPatch === undefined) {
+    throw new Error(
+      "--corrected or --corrected-patch is required: without either, both trees are the base"
+    );
+  }
+  const temporary = resolve(tmpdir());
+  const inside = relative(temporary, resolve(options.work));
+  if (inside === "" || inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) {
+    throw new Error(
+      `--work ${options.work} is not under $TMPDIR (${temporary}), and the work directory holds stored text`
+    );
+  }
+  return [
+    { name: "base", rev: options.base },
+    { name: "corrected", rev: options.corrected ?? options.base, patch: options.correctedPatch },
+  ];
+}
+
+/**
  * A tree of rev, from the repository this script stands in: its whole archive with patch applied
  * and this checkout's harnesses copied in, its packages installed, and the engine bundle its Go
  * readers embed built from its own sources.
@@ -520,8 +571,9 @@ export interface SplitBlock {
 }
 
 /**
- * What one tree's readers made of one text. A Go reader that answers an error records it as
- * `refused`, and a refused mention read as an entry of `shown`, so a refusal is compared too.
+ * What one tree's readers made of one text. A Go reader that answers a refusal records it as
+ * `refused`, and a refused mention read as an entry of `shown`, so a refusal is compared too; a
+ * Go reader the engine did not answer is named in `unread` instead, with no reading.
  */
 export interface Reading {
   readonly display?: PmNode | null;
@@ -531,13 +583,17 @@ export interface Reading {
   readonly split?: { blocks?: readonly SplitBlock[]; refused?: string };
   readonly check?: string;
   readonly shown?: readonly { ref?: string; code: boolean; refused?: string }[];
+  /** What the display tree's mention reads asked to resolve and the census does not: one for each
+   *  of its texts that holds a `#id`, and one for each short id. */
+  readonly unresolved?: number;
   readonly live?: { tree?: PmNode; refused?: string };
+  readonly unread?: Readonly<Record<string, string>>;
   readonly panic?: string;
-  /** The engine's readings, editing and read-only, and the asks AskGate reads, each its id and
-   *  its text. */
+  /** The engine's readings, editing and read-only, and AskGate's question blocks, each its id and
+   *  the attributes its opening line writes. */
   readonly engine?: PmNode | { error: string };
   readonly engineReadOnly?: PmNode | { error: string };
-  readonly gateAsks?: readonly { id: string | null; text: string }[];
+  readonly gateBlocks?: readonly { id: string | null; attributes: Record<string, string> }[];
 }
 
 interface Shard {
@@ -557,7 +613,7 @@ function writeShards(textsPath: string, work: string): Shard[] {
       updates: text.updates,
     })}\n`;
     if (shards.length === 0 || bytes >= SHARD_BYTES) {
-      const dir = join(work, "shards", String(shards.length).padStart(4, "0"));
+      const dir = join(work, SHARDS, String(shards.length).padStart(4, "0"));
       rmSync(dir, { recursive: true, force: true });
       mkdirSync(dir, { recursive: true });
       writeFileSync(join(dir, "go-in.jsonl"), "");
@@ -643,9 +699,9 @@ async function readShard(
       readings.set(line.id, { ...reading, engineReadOnly: engineReading(line.md_readonly) });
     }
   }
-  for (const line of jsonLines<{ id: string; asks: Reading["gateAsks"] }>(asks)) {
+  for (const line of jsonLines<{ id: string; blocks: Reading["gateBlocks"] }>(asks)) {
     const reading = readings.get(line.id);
-    if (reading !== undefined) readings.set(line.id, { ...reading, gateAsks: line.asks });
+    if (reading !== undefined) readings.set(line.id, { ...reading, gateBlocks: line.blocks });
   }
   return readings;
 }
@@ -771,7 +827,7 @@ export const READERS = [
   "go write",
   "engine",
   "engine read-only",
-  "askgate asks",
+  "askgate question blocks",
 ] as const;
 
 export type ReaderName = (typeof READERS)[number];
@@ -782,7 +838,7 @@ export function changedReaders(base: Reading, corrected: Reading): ReaderName[] 
   const changed: ReaderName[] = treePairs(base, corrected).flatMap(([left, right], index) =>
     tree(left) === tree(right) ? [] : [READERS[index]]
   );
-  if (!same(base.gateAsks, corrected.gateAsks)) changed.push("askgate asks");
+  if (!same(base.gateBlocks, corrected.gateBlocks)) changed.push("askgate question blocks");
   return changed;
 }
 
@@ -793,7 +849,7 @@ function typescriptMissing(base: Reading, corrected: Reading): boolean {
     (reading) =>
       reading.engine === undefined ||
       reading.engineReadOnly === undefined ||
-      reading.gateAsks === undefined
+      reading.gateBlocks === undefined
   );
 }
 
@@ -849,7 +905,7 @@ export function textClasses(
     reading.check?.startsWith("*itemblocks.DecisionBlock") === true;
   if (
     !same(base.asks, corrected.asks) ||
-    !same(base.gateAsks, corrected.gateAsks) ||
+    !same(base.gateBlocks, corrected.gateBlocks) ||
     card(base) !== card(corrected)
   ) {
     classes.add("ask recognized or no longer");
@@ -977,7 +1033,31 @@ export class Tally {
   readonly panics: Partial<Record<Source, number>> = {};
   readonly unreadable: Partial<Record<Source, number>> = {};
   readonly typescriptMissing: Partial<Record<Source, number>> = {};
+  /** Each Go reader the engine did not answer, by source: how many texts it read in neither or
+   *  only one of the trees. */
+  readonly unread: Partial<Record<Source, Record<string, number>>> = {};
+  /** Texts whose display tree holds a `#id` or a short id, which the census does not resolve. */
+  readonly unresolved: Partial<Record<Source, number>> = {};
+  /** Replies whose block's change is unknown: no block row was read for it, its text was not split
+   *  in both trees, or no block of the base's split holds its indexed hash. */
+  readonly replies = { unindexed: 0, unsplit: 0, stale: 0 };
   readonly readers: Partial<Record<ReaderName, number>> = {};
+
+  /** Counts each Go reader the engine did not answer for text in either tree, and reports whether
+   *  there was one: such a text has no reading to compare, so it is in no class and no reader's
+   *  count. */
+  unreadBy(text: StoredText, base: Reading, corrected: Reading): boolean {
+    const readers = new Set([
+      ...Object.keys(base.unread ?? {}),
+      ...Object.keys(corrected.unread ?? {}),
+    ]);
+    for (const reader of readers) {
+      const bySource = this.unread[text.source] ?? {};
+      bySource[reader] = (bySource[reader] ?? 0) + 1;
+      this.unread[text.source] = bySource;
+    }
+    return readers.size > 0;
+  }
 
   add(text: StoredText, key: string, classes: readonly ReadingClass[]): void {
     for (const name of classes) {
@@ -1025,7 +1105,7 @@ export function censusReport(snapshot: Snapshot, tally: Tally): CensusReport {
   for (const [source, count] of Object.entries(tally.typescriptMissing)) {
     unknown.push({
       what: `${source} texts a TypeScript reader gave no reading of`,
-      why: "the engine or AskGate's ask reader wrote no line for them in one of the trees",
+      why: "the engine or AskGate's question block reader wrote no line for them in one of the trees, so they are in no class and no reader's count",
       items: count,
     });
   }
@@ -1035,6 +1115,42 @@ export function censusReport(snapshot: Snapshot, tally: Tally): CensusReport {
       why: "no tree to read",
       items: count,
     });
+  }
+  for (const [source, readers] of Object.entries(tally.unread)) {
+    for (const [reader, count] of Object.entries(readers ?? {})) {
+      unknown.push({
+        what: `${source} texts the engine did not answer Go's ${reader} read of`,
+        why: "a read past the engine's CPU time or heap limit, a throw of its script or a build without it is no verdict on the text, so the text is in no class and no reader's count",
+        items: count,
+      });
+    }
+  }
+  for (const [source, count] of Object.entries(tally.unresolved)) {
+    unknown.push({
+      what: `${source} texts with a #id or a short id`,
+      why: "what one names depends on its document's question map and every item's id, which the census does not read, so a move of such a mention into or out of code is not counted",
+      items: count,
+    });
+  }
+  const replies: [number, string, string][] = [
+    [
+      tally.replies.unindexed,
+      "replies whose block has no block row the read found",
+      "the block index holds no current row of the block the reply names, so whether the change removes or rewords it is unknown",
+    ],
+    [
+      tally.replies.unsplit,
+      "replies whose block's text was not split in both trees",
+      "with no split of the text that holds the block, whether the change removes or rewords it is unknown",
+    ],
+    [
+      tally.replies.stale,
+      "replies whose block's indexed hash matches no block of the base's split",
+      "the block index does not hold the base's reading of that text, so whether the change removes or rewords the block is unknown",
+    ],
+  ];
+  for (const [count, what, why] of replies) {
+    if (count > 0) unknown.push({ what, why, items: count });
   }
   const bounds: Bound[] =
     tally.liveBound === 0
@@ -1060,7 +1176,8 @@ export function censusReport(snapshot: Snapshot, tally: Tally): CensusReport {
     complete:
       Object.keys(tally.panics).length === 0 &&
       Object.keys(tally.typescriptMissing).length === 0 &&
-      Object.keys(tally.unreadable).length === 0,
+      Object.keys(tally.unreadable).length === 0 &&
+      Object.keys(tally.unread).length === 0,
   };
 }
 
@@ -1128,24 +1245,35 @@ function parseArguments(argv: readonly string[]): RunOptions {
     base: values.base,
     corrected: values.corrected,
     correctedPatch: values["corrected-patch"],
-    work: values.work ?? join(process.env.TMPDIR ?? "/tmp", "reading-change-census"),
+    work: values.work ?? join(tmpdir(), "reading-change-census"),
     json: values.json === true,
   };
 }
 
+/**
+ * Reads options.rows in both trees and classes every text. Every file of the work directory that
+ * holds stored text is removed as the run ends, whether it passed or failed.
+ */
 export async function census(options: RunOptions): Promise<CensusReport> {
-  if (options.rows === undefined || options.base === undefined) {
-    throw new Error("--rows and --base are required, with --corrected or --corrected-patch");
+  if (options.rows === undefined) throw new Error("--rows is required");
+  const specs = treeSpecs(options);
+  try {
+    return await readAndClass(options.rows, options.work, specs);
+  } finally {
+    for (const name of [TEXTS, ISSUES, SHARDS]) {
+      rmSync(join(options.work, name), { recursive: true, force: true });
+    }
   }
+}
+
+async function readAndClass(
+  rows: string,
+  work: string,
+  specs: readonly [TreeSpec, TreeSpec]
+): Promise<CensusReport> {
+  const corpus = readRows(rows, work);
   const go = goEnvironment();
-  const corpus = readRows(options.rows, options.work);
-  const trees = await Promise.all([
-    prepareTree({ name: "base", rev: options.base }, options.work),
-    prepareTree(
-      { name: "corrected", rev: options.corrected ?? options.base, patch: options.correctedPatch },
-      options.work
-    ),
-  ]);
+  const trees = await Promise.all(specs.map((spec) => prepareTree(spec, work)));
   const tally = new Tally();
   const splits = new Map<
     string,
@@ -1161,7 +1289,7 @@ export async function census(options: RunOptions): Promise<CensusReport> {
       text.md === undefined ? text.id : createHash("sha256").update(text.md).digest("hex")
     );
   }
-  for (const shard of writeShards(corpus.texts, options.work)) {
+  for (const shard of writeShards(corpus.texts, work)) {
     const base = await readShard(shard, trees[0], "base", corpus.issues, go);
     const corrected = await readShard(shard, trees[1], "corrected", corpus.issues, go);
     for (const text of shard.texts) {
@@ -1173,11 +1301,15 @@ export async function census(options: RunOptions): Promise<CensusReport> {
         tally.panics[text.source] = (tally.panics[text.source] ?? 0) + 1;
         continue;
       }
+      if (tally.unreadBy(text, left, right)) continue;
       if (text.source === "live-document") {
         if (left.live?.tree === undefined)
           tally.unreadable[text.source] = (tally.unreadable[text.source] ?? 0) + 1;
         lives.push({ text, tree: left.live?.tree ?? null });
         continue;
+      }
+      if ((left.unresolved ?? 0) > 0 || (right.unresolved ?? 0) > 0) {
+        tally.unresolved[text.source] = (tally.unresolved[text.source] ?? 0) + 1;
       }
       const owner = text.id.startsWith("ask/") ? text.id.split("/").slice(0, 2).join("/") : text.id;
       if (left.split !== undefined && right.split !== undefined) {
@@ -1193,6 +1325,7 @@ export async function census(options: RunOptions): Promise<CensusReport> {
       }
       if (typescriptMissing(left, right)) {
         tally.typescriptMissing[text.source] = (tally.typescriptMissing[text.source] ?? 0) + 1;
+        continue;
       }
       for (const reader of changedReaders(left, right)) {
         tally.readers[reader] = (tally.readers[reader] ?? 0) + 1;
@@ -1211,13 +1344,18 @@ export async function census(options: RunOptions): Promise<CensusReport> {
     const block = replied.get(reply.node);
     const owner = block === undefined ? undefined : splits.get(block.owner);
     const changed =
-      block !== undefined &&
-      owner !== undefined &&
-      repliedBlockChanged(block, owner.base, owner.corrected) === true;
+      block === undefined || owner === undefined
+        ? undefined
+        : repliedBlockChanged(block, owner.base, owner.corrected);
+    if (block === undefined) tally.replies.unindexed += 1;
+    else if (owner === undefined) tally.replies.unsplit += 1;
+    else if (changed === undefined) tally.replies.stale += 1;
     tally.add(
       reply.text,
       reply.key,
-      changed ? [...reply.classes, "reply whose block is removed or reworded"] : reply.classes
+      changed === true
+        ? [...reply.classes, "reply whose block is removed or reworded"]
+        : reply.classes
     );
   }
   for (const live of lives) {
@@ -1263,19 +1401,21 @@ export function seedMismatches(report: CensusReport, seed: SeedExpectations): st
 
 /**
  * The seeded run: a database made on the server `options.server` names, migrated and seeded by
- * TestReadingCensusSeed from options.seeded in this checkout, read by censusSql in one read-only
- * transaction as the production read runs it, and classed; the database is dropped at the end.
- * The seed reads its Markdown through pmdoc and itemblocks, which run the engine, so it is a cgo
+ * TestReadingCensusSeed from options.seeded in this checkout, read by censusSql as the production
+ * read runs it, and classed; the database and the rows read from it are removed at the end. The
+ * seed reads its Markdown through pmdoc and itemblocks, which run the engine, so it is a cgo
  * build, and the engine bundle is built in this checkout first.
  */
 async function seededRun(options: RunOptions & { seeded: string }): Promise<number> {
   if (options.server === undefined) throw new Error("--seeded needs --server, a PostgreSQL URL");
+  treeSpecs(options);
   const go = goEnvironment();
   mkdirSync(options.work, { recursive: true });
   const database = `reading_census_seed_${process.pid}`;
   const target = new URL(options.server);
   target.pathname = `/${database}`;
   const log = (name: string) => join(options.work, `seeded-${name}.log`);
+  const rows = join(options.work, "rows.txt");
   await run(["bun", "run", "build:engine"], join(REPO, ENGINE_BUILD), log("engine"));
   await run(
     ["psql", options.server, "-X", "-q", "-c", `create database ${database}`],
@@ -1301,29 +1441,12 @@ async function seededRun(options: RunOptions & { seeded: string }): Promise<numb
       }
     );
     const sql = join(options.work, "census.sql");
-    const rows = join(options.work, "rows.txt");
     writeFileSync(sql, censusSql());
     await run(
-      [
-        "psql",
-        target.href,
-        "-X",
-        "-q",
-        "-w",
-        "-v",
-        "ON_ERROR_STOP=1",
-        "--single-transaction",
-        "-c",
-        "SET TRANSACTION READ ONLY",
-        "-A",
-        "-t",
-        "-f",
-        sql,
-        "-o",
-        rows,
-      ],
+      ["psql", target.href, "-X", "-At", "-v", "ON_ERROR_STOP=1", "-f", sql, "-o", rows],
       REPO,
-      log("read")
+      log("read"),
+      { PGOPTIONS: "-c default_transaction_read_only=on" }
     );
     const report = await census({ ...options, rows });
     if (options.json) console.log(JSON.stringify(report));
@@ -1335,6 +1458,7 @@ async function seededRun(options: RunOptions & { seeded: string }): Promise<numb
       console.error("seeded run: the report is incomplete, so the run does not pass");
     return mismatches.length === 0 && report.complete ? 0 : 1;
   } finally {
+    rmSync(rows, { force: true });
     await run(
       ["psql", options.server, "-X", "-q", "-c", `drop database if exists ${database}`],
       REPO,
