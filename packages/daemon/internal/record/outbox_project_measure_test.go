@@ -47,7 +47,7 @@ type outboxPlanCapture struct {
 	grown         *outboxPlanCapture
 }
 
-// captureProjectOutboxStatements is costly — it seeds and explains the 50,000-row fixture — so it
+// captureProjectOutboxStatements is costly — it seeds and explains the shared fixture — so it
 // is measured once and shared by the three statement tests, which run in parallel.
 var (
 	outboxCaptureOnce sync.Once
@@ -285,7 +285,7 @@ func measureProjectOutboxStatements(t *testing.T, holderOnly bool) {
 	if capture.instrumentFailed {
 		t.Error("the shared outbox plan capture reported an instrumentation failure")
 	}
-	t.Logf("PostgreSQL: %s; fixture source: %s; generated outbox rows=%d", capture.version, capture.fixtureSource, capture.rows-3)
+	t.Logf("PostgreSQL: %s; fixture source: %s; outbox rows=%d", capture.version, capture.fixtureSource, capture.rows)
 	for _, relation := range capture.relations {
 		t.Logf("relation=%s count=%d source=fixture", relation.name, relation.count)
 	}
@@ -350,19 +350,31 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 	t.Logf("building the shared outbox fixture at %dx", growth)
 	ctx := context.Background()
 	profile := readOutboxProductionProfile(t)
-	fixtureSource := "generate_series plus one notice, two held starts, one pause, two issues and two slots"
+	fixtureSource := "generate_series plus 5000 foreign held todos, one held and one publishable todo, " +
+		"one intake-gave-up notice, two held starts, one pause, two issues and two slots"
 	if profile != nil {
-		fixtureSource = "single-project " + profile.Shape + " production-count profile"
+		fixtureSource = "single-project " + profile.Shape + " production-count profile, including one held and one publishable todo"
 		if growth > 1 {
 			fixtureSource += fmt.Sprintf(", outbox grown %dx over the same issues", growth)
 		}
 	}
-	n := 50000
+	// Every capture holds five rows beside the generator's: one intake-gave-up notice, two starts
+	// and two todos. A production profile also takes its gate seed, pending-basis seed and state
+	// change from the generator's first three rows, so its cases need eight outbox rows in all.
+	const fixedOutboxRows, profileGeneratedRows = 5, 3
+	n, foreignHeldRows := 50000, 5000
 	projectKey, otherProject := "LEGION", "OTHR"
 	if profile != nil {
 		projectKey = strings.ToUpper(profile.Shape)
 		otherProject = projectKey
-		n = profile.selected().Outbox*growth - 3
+		requested := profile.selected().Outbox * growth
+		if requested < profileGeneratedRows+fixedOutboxRows {
+			t.Fatalf("the %s profile asks for %d outbox rows at %dx, and the capture's cases need at least %d: "+
+				"a gate seed, a pending-basis seed, a state change, an intake-gave-up notice, two starts, "+
+				"a held todo and a publishable todo", profile.Shape, requested, growth, profileGeneratedRows+fixedOutboxRows)
+		}
+		n = requested - fixedOutboxRows
+		foreignHeldRows = 0
 	} else if value := os.Getenv("LEGION_OUTBOX_PLAN_ROWS"); value != "" {
 		var err error
 		n, err = strconv.Atoi(value)
@@ -370,6 +382,7 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 			t.Fatalf("LEGION_OUTBOX_PLAN_ROWS must be an integer >= 50000: %q", value)
 		}
 	}
+	outboxRows := n + fixedOutboxRows + foreignHeldRows
 	issue, otherIssue := projectKey+"-100", otherProject+"-100"
 	if profile != nil {
 		otherIssue = projectKey + "-101"
@@ -407,6 +420,33 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 		seed.Close()
 		t.Fatal(err)
 	}
+	heldTodo, err := NewOutboxRow(issue, ControllerNotice{Kind: TodoNotice}, TodoHeldAt)
+	if err != nil {
+		seed.Close()
+		t.Fatal(err)
+	}
+	if foreignHeldRows > 0 {
+		// Match the growth regression: foreign held rows precede this project's held row.
+		_, err = seed.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+			select 'controller_notice', 'OTHR' || i || '-1', $1, 0, $2, '' from generate_series(1, $3::int) i`,
+			string(heldTodo.Payload), TodoHeldAt, foreignHeldRows)
+		if err != nil {
+			seed.Close()
+			t.Fatal(err)
+		}
+	}
+	if err := seed.QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+		values ($1,$2,$3,0,$4,'') returning id`,
+		string(heldTodo.Kind), heldTodo.Issue, string(heldTodo.Payload), heldTodo.NextAt).Scan(&heldTodo.ID); err != nil {
+		seed.Close()
+		t.Fatal(err)
+	}
+	if _, err := seed.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+		values ($1,$2,$3,0,now() - interval '1 hour','')`,
+		string(heldTodo.Kind), heldTodo.Issue, string(heldTodo.Payload)); err != nil {
+		seed.Close()
+		t.Fatal(err)
+	}
 	var pauseID int64
 	if err := seed.QueryRow(ctx, `insert into project_pauses (project, began_at, by_kind, reason)
 		values ($1, now() - interval '1 hour', 'operator', 'fixture') returning id`, projectKey).Scan(&pauseID); err != nil {
@@ -432,7 +472,7 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 		t.Fatal(err)
 	}
 	if profile != nil {
-		if err := profile.seed(ctx, seed, projectKey, n+3, growth); err != nil {
+		if err := profile.seed(ctx, seed, projectKey, outboxRows, growth); err != nil {
 			seed.Close()
 			t.Fatal(err)
 		}
@@ -447,7 +487,7 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 		seed.Close()
 		t.Fatal(err)
 	}
-	capture := &outboxPlanCapture{version: version, fixtureSource: fixtureSource, rows: n + 3, singleProject: profile != nil, growth: growth}
+	capture := &outboxPlanCapture{version: version, fixtureSource: fixtureSource, rows: outboxRows, singleProject: profile != nil, growth: growth}
 	for _, relation := range []string{"outbox", "issues", "slots", "claims", "project_pauses", "pod_resumes", "pending_task_deliveries", "issue_releases"} {
 		var count int64
 		if err := seed.QueryRow(ctx, "select count(*) from "+pgx.Identifier{relation}.Sanitize()).Scan(&count); err != nil {
@@ -554,7 +594,14 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 			_, e := s.ControllerNoticesPending(ctx, tx, projectKey, TickNotice, []string{issue}, "")
 			return e
 		}, []outboxStatementPlan{project}},
-		{"HeldTodoWake", func(tx pgx.Tx) error { _, _, e := HeldTodoWake(ctx, tx, projectKey); return e }, []outboxStatementPlan{project}},
+		{"HeldTodoWake", func(tx pgx.Tx) error {
+			row, covered, err := HeldTodoWake(ctx, tx, projectKey)
+			if err == nil && (row.ID != heldTodo.ID || row.Issue != heldTodo.Issue || !row.NextAt.Equal(TodoHeldAt) || !covered) {
+				return fmt.Errorf("held todo wake = %+v, covered=%t; want row %d for %s at %s, covered",
+					row, covered, heldTodo.ID, heldTodo.Issue, TodoHeldAt)
+			}
+			return err
+		}, []outboxStatementPlan{project}},
 		{"OwedStarts", func(tx pgx.Tx) error {
 			rows, e := s.OwedStarts(ctx, tx, projectKey)
 			if e == nil && (len(rows) != 1 || rows[0].Issue != issue) {
