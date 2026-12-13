@@ -740,6 +740,13 @@ type MessageMarked struct {
 	At    time.Time
 }
 
+// RestoreReleased is the daemon's word that it admits hellos again after its boot's restore
+// (Deps.RestorePending). A restored claim's boot interval and registration deadline wait for it,
+// so the claim is not charged for a hello the daemon itself held back. Every state takes it.
+type RestoreReleased struct {
+	Claim claim.Token
+}
+
 // SignOffMarked is the daemon's word that the merger's start the move into merging owes after the
 // owner's sign-off reached this claim: the outbox runs a start row that carries the sign-off's mark
 // (record.SuperviseRequest.AfterSignOff). Row, At and Entry are the mark the store holds once the
@@ -1102,6 +1109,7 @@ func (RequestCompact) isEvent()       {}
 func (CompactEnded) isEvent()         {}
 func (ResumePause) isEvent()          {}
 func (MessageMarked) isEvent()        {}
+func (RestoreReleased) isEvent()      {}
 func (SignOffMarked) isEvent()        {}
 func (PodSessionTaken) isEvent()      {}
 
@@ -1182,6 +1190,7 @@ const (
 	onMessageMarked   eventKind = "message_marked"
 	onSignOffMarked   eventKind = "sign_off_marked"
 	onPodSessionTaken eventKind = "pod_session_taken"
+	onRestoreReleased eventKind = "restore_released"
 
 	timerPrefix eventKind = "timer:"
 )
@@ -1272,6 +1281,8 @@ func kindOf(ev Event) eventKind {
 		return onResumePause
 	case MessageMarked:
 		return onMessageMarked
+	case RestoreReleased:
+		return onRestoreReleased
 	case SignOffMarked:
 		return onSignOffMarked
 	case PodSessionTaken:
@@ -1852,6 +1863,9 @@ func fillTable(t *builder) {
 	// (WakeQueue), so every state takes it and none moves: a wake that waits in the pacing's second
 	// queue moves to the first, and nothing else changes.
 	t.row(onMessageMarked, "a wake for a waiting message marks the claim: its paced wake goes to the message queue", messageMarked,
+		nil, slices.Concat(live, processless)...)
+
+	t.row(onRestoreReleased, "the hello gate is open: resume any held process watch", restoreReleased,
 		nil, slices.Concat(live, processless)...)
 
 	// A taken registration changes no state. Stale incarnations and an inline success already

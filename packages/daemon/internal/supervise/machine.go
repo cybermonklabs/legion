@@ -1314,6 +1314,9 @@ type ClaimView struct {
 	// daemon's delivery wake reads it to hold a row until the turn of a launch that waits over no
 	// process (internal/daemon's wakeForDelivery).
 	WakeWaiting *WakeWaiting
+	// RegistrationDue is when the armed registration deadline fires, zero while none is armed:
+	// the deadline the machine holds, for a reader that may not wait on its lock.
+	RegistrationDue time.Time
 }
 
 // treeRoot is whether the claim is its tree's root claim (claim.IsTreeArchitect), which ends only
@@ -1466,6 +1469,10 @@ type Deps struct {
 	Log      *slog.Logger
 	Limits   Limits
 	Timeouts Timeouts
+	// RestorePending reports whether the daemon still holds every hello back while it restores its
+	// claims. While it does, no hello can meet a restored claim's boot interval or registration
+	// deadline, so build holds both until RestoreReleased. nil holds nothing.
+	RestorePending func() bool
 	// ControllerSessionMaxAge is `controller_session_max_age_hours`: the age, read from its id (a
 	// UUIDv7), past which the project controller's recorded session is forgotten by a relaunch the
 	// daemon makes, so that relaunch spawns a fresh agent (replaceAgedSession,
@@ -4005,6 +4012,7 @@ func StoredClaim(c Claim) Claim {
 func (m *Machine) publish() {
 	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping, SendInFlight: m.send != nil},
 		bootRelaunchOwed: m.bootRelaunchOwed}
+	view.RegistrationDue = m.timers[TimerRegistration].due
 	if w := m.pacedWake(); w != nil {
 		view.place, view.WakeWaiting = w.place, &WakeWaiting{Kind: w.kind}
 	} else if m.waitsOutLaunchFailures() {
@@ -8058,6 +8066,8 @@ func claimOf(ev Event) claim.Token {
 	case ResumePause:
 		return ev.Claim
 	case MessageMarked:
+		return ev.Claim
+	case RestoreReleased:
 		return ev.Claim
 	case SignOffMarked:
 		return ev.Claim

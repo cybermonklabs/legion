@@ -159,6 +159,7 @@ func samples(t *testing.T) map[string][]Event {
 		"ResumePause":          {ResumePause{}},
 		"CompactEnded":         {CompactEnded{}},
 		"MessageMarked":        {MessageMarked{}},
+		"RestoreReleased":      {RestoreReleased{}},
 		"SignOffMarked":        {SignOffMarked{}},
 		"PodSessionTaken":      {PodSessionTaken{}},
 	}

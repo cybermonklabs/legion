@@ -388,6 +388,10 @@ func (m *Machine) retryLaunchAtProbe(ctx context.Context, kind WakeKind, relaunc
 	return errors.Join(err, m.persist(ctx))
 }
 
+func restoreReleased(_ *Machine, _ context.Context, _ Event) error {
+	return nil
+}
+
 // watchAgain arms again what watches the process the claim records, where that is not armed: the
 // timers the claim's state calls for, which are the ones a restart reading this claim back from
 // the store would arm for it (NewMachine), and the bound an outstanding prompt waits for its turn
