@@ -421,6 +421,7 @@ func TestABrowserAppendOnAClosedIssueIsRefusedWithoutItsNotification(t *testing.
 	var failed atomic.Bool
 	service.beforeFailedEviction = func(string) { failed.Store(true) }
 	alice := connectWithScope(t, server.URL, artifactID, "alice", "read-write", "before\n")
+	alicesRoom := service.srv.GetDoc(artifactID)
 
 	writeIssueClosedAgo(t, database, "DOC-1", closeMargin+30*time.Second)
 	// The connect stored nothing: alice's copy held nothing her room lacked, and a transaction
@@ -435,6 +436,10 @@ func TestABrowserAppendOnAClosedIssueIsRefusedWithoutItsNotification(t *testing.
 	if failed.Load() {
 		t.Fatal("the refusal failed the room rather than closing it for its issue")
 	}
+	// Alice's socket ends as the room closes for its issue, before ygo has taken that room out of
+	// its map: a browser that dials meanwhile joins the closing room and is closed with it. So the
+	// reconnect waits for that room to have gone (waitForRoomGone), and loads a room of its own.
+	waitForRoomGone(t, service, artifactID, "DOC-1", alicesRoom)
 	connectWithScope(t, server.URL, artifactID, "alice", "readonly", "before\n")
 }
 
