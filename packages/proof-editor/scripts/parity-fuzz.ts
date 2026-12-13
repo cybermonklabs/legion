@@ -547,7 +547,7 @@ interface Family {
 
 const settings = options();
 const patchedAt = locate(packageDirectory);
-const oracleAt = installOracle(settings.oracle, dependencyTree(packageDirectory));
+const oracleAt = installOracle(settings.oracle, dependencyTree(patchedAt));
 patchState(patchedAt, true);
 patchState(oracleAt, false);
 console.log(`patched: ${dirname(dirname(patchedAt.micromark))}`);
