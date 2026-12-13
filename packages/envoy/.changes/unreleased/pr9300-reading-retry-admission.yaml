@@ -1,10 +1,10 @@
 kind: Fixed
 body: |-
-  Dispatch's INSERT_DOES_NOT_FIT refusal no longer suggests retrying an insert or move before
-  an ask's readings when that retry would introduce a reading in an ask with no answer. The
-  refusal keeps the placement error and operation index, explains why the retry is refused,
-  and omits other anchors that the same admission cause would also reject.
-  An answered ask keeps the same retry advice.
+  Dispatch's INSERT_DOES_NOT_FIT refusal suggests retry anchors for an insert or move only after trying the identical batch with that anchor, through the same write, tree and document-service validation as the final write.
+  This covers anchors before a decision's or an ask's readings and anchors on the containing block itself.
+  The shared validation includes rendered size, stored-text/readback checks, CI-check text rules, block pointers and issue ties, recorded CI-check rules, and ask-answer rules.
+  A retry with a pointer to a missing block or a new reading in an unanswered ask is no longer recommended.
+  If no anchor passes, the refusal keeps its placement error and operation index and gives the first anchor's refusal cause.
 time: 2026-12-13T03:37:20Z
 custom:
   Issue: pr9300

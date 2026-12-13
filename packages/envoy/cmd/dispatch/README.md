@@ -7753,9 +7753,18 @@ The [reference reads](../../internal/dispatch/api/references.go) check that the 
 - `400 INSERT_DOES_NOT_FIT`
 
   An `insert` writes markdown, or a `move` lands a block, that the block it lands in cannot hold where the anchor puts it: a `requirement`, a `check` or a `plan_task` holds paragraphs alone, an `ask` the paragraphs of its question and then one bullet list of options, and a list item opens with its text, so no other block stands before it; nothing in the batch is written.
-  The message names the operation, the anchor, the block it lands in and its id, its rule and what breaks it, and the anchor on that block itself that lands the markdown or the moved block outside it instead: `operation 0: insert after "block:<id>" lands inside the requirement block "r1", whose content rule, paragraph+, cannot hold a heading there; …`, and for a `move` `operation 0: move after "block:<id>" lands inside the requirement block "r1", whose content rule, paragraph+, cannot hold a heading there; anchor the move on the requirement block itself (after: "block:r1") to land the block beside it`.
-  Where the markdown or the block lands after a reading of a `decision` or an `ask` and would fit ahead of its readings, the message names the first reading in place of the rule, since the readings stand last, with the `before:` anchor on that reading, which writes it ahead of them, and the anchor on the block itself; where the same edit on that `before:` anchor would be refused too, as markdown that puts an `ask` over its length limit or introduces a reading in an ask that holds no answer is, the message says why in place of that anchor; where it lands inside a reading, the anchor the message names is the one on the `decision` or `ask` holding that reading, since an anchor on the reading lands among the readings.
-  An admission refusal for an unanswered ask's reading also omits the outside-block anchor when moving the fragment there would keep that reading in the same unanswered ask.
+  The message names the operation, the anchor, the block it lands in and its id, its rule and what breaks it: `operation 0: insert after "block:<id>" lands inside the requirement block "r1", whose content rule, paragraph+, cannot hold a heading there; …`.
+  It can suggest anchoring on that block itself to land the markdown or the moved block outside it instead: `anchor the move on the requirement block itself (after: "block:r1") to land the block beside it`.
+  Where the markdown or the block lands after a reading of a `decision` or an `ask` and would fit ahead of its readings, the message names the first reading in place of the rule, since the readings stand last.
+  The possible retries are the `before:` anchor on that first reading and the anchor on the `decision` or `ask` itself.
+  Where the edit lands inside a reading, the possible retry is on the `decision` or `ask` holding that reading, since an anchor on the reading lands among the readings.
+  Dispatch tries the identical batch at each possible anchor, changing only that `insert` or `move` anchor and parsing its markdown where the retry lands.
+  Each trial runs the operation's write and tree checks and the same document-service validation as the final write: rendered size, stored-text/readback checks, CI-check text rules, block pointers and issue ties, recorded CI-check rules, and ask-answer rules.
+  Only an anchor whose trial passes is offered, so the identical batch at that anchor is accepted under unchanged document and store state.
+  If no anchor passes, the refusal keeps `INSERT_DOES_NOT_FIT` and its `operation N:` prefix, offers no anchor, and gives the cause of the first anchor's refusal.
+  A check whose `serves` points to a missing block, for example, gets no anchor whose retry the pointer rule refuses.
+  Database and read errors propagate as errors rather than placement advice.
+  Successful edits run no anchor trials.
   Markdown holding a reading is read where it lands, so a reading inserted beside a reading of a `decision` or an `ask` lands among its readings; where that block's rule cannot hold such markdown there, the message names no anchor outside the block, since a reading stands nowhere outside a `decision` or an `ask`.
 
 - `400 TABLE_WIDTH`

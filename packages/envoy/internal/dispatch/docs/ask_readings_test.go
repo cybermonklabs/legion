@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -137,21 +138,7 @@ func TestAnInsertRetryBeforeAskReadingsRespectsAnswerState(t *testing.T) {
 						settleCurrentGeneration(t, service, artifactID)
 					}
 					beforeTree := liveTree(t, service, artifactID)
-					before, err := renderTree(beforeTree)
-					if err != nil {
-						t.Fatal(err)
-					}
-					beforeAsk := blockAskOn(t, service, artifactID, "a2")
-					requireUnchanged := func(t *testing.T) {
-						t.Helper()
-						if after := liveTree(t, service, artifactID); !after.Equal(beforeTree) {
-							got, err := renderTree(after)
-							t.Fatalf("a refused batch changed the document from %q to %q (%v)", before, got, err)
-						}
-						if after := blockAskOn(t, service, artifactID, "a2"); !reflect.DeepEqual(after, beforeAsk) {
-							t.Fatalf("a refused batch changed the ask from %+v to %+v", beforeAsk, after)
-						}
-					}
+					requireUnchanged := unchangedAskDocument(t, service, artifactID, "a2")
 					const tentative = "Tentative batch context."
 					ops := []model.EditOp{{Op: "insert", After: "end", Markdown: tentative}}
 					if path.table {
@@ -167,13 +154,12 @@ func TestAnInsertRetryBeforeAskReadingsRespectsAnswerState(t *testing.T) {
 					if path.guarded {
 						precondition = liveDocumentToken(t, service, artifactID)
 					}
-					_, err = joinedApplyOps(service, artifactID, ops, actor, precondition)
+					_, err := joinedApplyOps(service, artifactID, ops, actor, precondition)
 					var refusal *ErrInsertDoesNotFit
 					if !errors.As(err, &refusal) {
 						t.Fatalf("the first edit = %T %v, want the placement refusal", err, err)
 					}
-					if refusal.operation == nil || *refusal.operation != index || refusal.Op != "insert" ||
-						refusal.Field != "after" || refusal.Anchor != "block:r1" || refusal.ReadingID != "r1" {
+					if refusal.Op != "insert" || refusal.Field != "after" || refusal.Anchor != "block:r1" || refusal.ReadingID != "r1" {
 						t.Fatalf("the placement refusal = %+v, want insert after r1 at operation %d", refusal, index)
 					}
 					if !strings.Contains(err.Error(), fmt.Sprintf("operation %d:", index)) {
@@ -227,27 +213,37 @@ func TestAnInsertRetryBeforeAskReadingsRespectsAnswerState(t *testing.T) {
 							t.Fatalf("the admitted full batch did not delete its table row: %q", after)
 						}
 					}
-					if !path.guarded && !answered {
+					if !answered && (!path.guarded || path.table) {
 						t.Run("read_error", func(t *testing.T) {
-							_, placementErr := applyBatch(newBatchTree(beforeTree), ops, nil, "")
-							var placement *ErrInsertDoesNotFit
-							if !errors.As(placementErr, &placement) {
-								t.Fatalf("prepare a retry candidate: %v", placementErr)
-							}
 							ctx := context.Background()
 							tx, err := service.store.Pool.Begin(ctx)
 							if err != nil {
 								t.Fatal(err)
 							}
+							defer tx.Rollback(ctx)
+							joined, ledger := service.Join(ctx, tx)
+							defer ledger.Discard()
+							if _, err := service.joinLiveWrite(joined, ledger, artifactID); err != nil {
+								t.Fatal(err)
+							}
+							if _, err := service.docTree(joined, artifactID); err != nil {
+								t.Fatal(err)
+							}
 							if err := tx.Rollback(ctx); err != nil {
 								t.Fatal(err)
 							}
-							err = qualifyReadingRetry(ctx, tx, artifactID, beforeTree, placementErr)
-							var admission *ErrInvalidAskBlock
-							var refused *ErrInsertDoesNotFit
-							if !errors.Is(err, pgx.ErrTxClosed) || errors.As(err, &admission) || errors.As(err, &refused) {
-								t.Fatalf("the candidate's failed admission read = %T %v, want the transaction read error", err, err)
+							if path.table {
+								_, err = service.prevalidateLiveOperations(joined, tx, artifactID, ops, precondition, actor)
+							} else {
+								_, err = service.ApplyOps(joined, artifactID, ops, actor, nil)
 							}
+							var admission *ErrInvalidAskBlock
+							var placement *ErrInsertDoesNotFit
+							if !errors.Is(err, pgx.ErrTxClosed) || errors.As(err, &admission) || errors.As(err, &placement) ||
+								!strings.Contains(err.Error(), "read the asks of document") {
+								t.Fatalf("the retry's failed store read = %T %v, want its read error without placement advice", err, err)
+							}
+							requireUnchanged(t)
 						})
 					}
 					t.Run("move_after_decision_reading", func(t *testing.T) {
@@ -256,16 +252,7 @@ func TestAnInsertRetryBeforeAskReadingsRespectsAnswerState(t *testing.T) {
 							t.Fatalf("prepare a decision holding a reading: %v", err)
 						}
 						beforeMove := liveTree(t, service, artifactID)
-						beforeMoveAsk := blockAskOn(t, service, artifactID, "a2")
-						requireMoveUnchanged := func(t *testing.T) {
-							t.Helper()
-							if !liveTree(t, service, artifactID).Equal(beforeMove) {
-								t.Fatal("a refused move batch changed the document")
-							}
-							if after := blockAskOn(t, service, artifactID, "a2"); !reflect.DeepEqual(after, beforeMoveAsk) {
-								t.Fatalf("a refused move batch changed the ask from %+v to %+v", beforeMoveAsk, after)
-							}
-						}
+						requireMoveUnchanged := unchangedAskDocument(t, service, artifactID, "a2")
 						// The earlier insert puts a reading in a2, so every place the move could take
 						// still introduces that reading, which only an answered a2 admits.
 						moveOps := append(slices.Clone(ops[:index]),
@@ -277,7 +264,7 @@ func TestAnInsertRetryBeforeAskReadingsRespectsAnswerState(t *testing.T) {
 						}
 						_, err := joinedApplyOps(service, artifactID, moveOps, actor, precondition)
 						var placement *ErrInsertDoesNotFit
-						if !errors.As(err, &placement) || placement.operation == nil || *placement.operation != moveIndex ||
+						if !errors.As(err, &placement) ||
 							placement.Op != "move" || placement.ReadingID != "r6" || placement.HolderID != "d5" ||
 							!strings.Contains(err.Error(), fmt.Sprintf("operation %d:", moveIndex)) {
 							t.Fatalf("the move's placement refusal = %T %v, want a move after r6 in d5 at operation %d", err, err, moveIndex)
@@ -297,13 +284,12 @@ func TestAnInsertRetryBeforeAskReadingsRespectsAnswerState(t *testing.T) {
 							if err != nil {
 								t.Fatalf("read the admitted move batch from the store: %v", err)
 							}
-							rendered, err := renderTree(stored)
-							if err != nil {
-								t.Fatal(err)
-							}
-							if !strings.Contains(rendered, "We move on Monday.\n\nTail.\n\n:::reading{#r6}") ||
+							held := blockByID(stored, "d5")
+							tail := blockIDOfText(t, beforeMove, "Tail.")
+							if held == nil || len(held.Children) != 3 || held.Children[1].ID() != tail ||
+								!slices.Equal(closingReadings(held), []askReading{{ask: "d5", reading: "r6", kind: "reading"}}) ||
 								!slices.Contains(closingReadings(firstAsk(stored)), askReading{ask: "a2", reading: "r5", kind: "reading"}) {
-								t.Fatalf("the admitted move batch did not store the moved block and the reading: %q", rendered)
+								t.Fatalf("the admitted move batch did not store Tail before r6 and r5 in a2: %+v", stored)
 							}
 							return
 						}
@@ -329,7 +315,7 @@ func TestAnInsertRetryBeforeAskReadingsRespectsAnswerState(t *testing.T) {
 							if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "insert", After: "end", Markdown: decision}}, actor, nil); err != nil {
 								t.Fatalf("prepare a decision holding a reading: %v", err)
 							}
-							beforeNested := liveTree(t, service, artifactID)
+							requireNestedUnchanged := unchangedAskDocument(t, service, artifactID, "a2")
 							const nestedAsk = "::::ask{#nested urgency=\"med\" multiple=\"false\"}\nWhat happens next?\n\n:::reading{#r9}\nThe agent reads the next step.\n:::\n::::"
 							nestedOps := slices.Clone(ops)
 							nestedOps[index].After, nestedOps[index].Markdown = "block:r7", nestedAsk
@@ -338,7 +324,7 @@ func TestAnInsertRetryBeforeAskReadingsRespectsAnswerState(t *testing.T) {
 							}
 							_, err := joinedApplyOps(service, artifactID, nestedOps, actor, precondition)
 							var placement *ErrInsertDoesNotFit
-							if !errors.As(err, &placement) || placement.operation == nil || *placement.operation != index ||
+							if !errors.As(err, &placement) || !strings.Contains(err.Error(), fmt.Sprintf("operation %d:", index)) ||
 								placement.ReadingID != "r7" || placement.HolderID != "d1" || placement.StandsInside != "" {
 								t.Fatalf("the nested ask's placement refusal = %T %v, want operation %d in d1 without a parent-only block", err, err, index)
 							}
@@ -350,19 +336,7 @@ func TestAnInsertRetryBeforeAskReadingsRespectsAnswerState(t *testing.T) {
 								strings.Contains(err.Error(), `(after: "block:d1")`) || !strings.Contains(err.Error(), admission.Error()) {
 								t.Fatalf("the emitted refusal offers an anchor the nested ask's admission cause also rejects: %v", err)
 							}
-							requireNestedUnchanged := func() {
-								t.Helper()
-								if !liveTree(t, service, artifactID).Equal(beforeNested) {
-									t.Fatal("the refused nested ask batch changed the document")
-								}
-								if after := blockAskOn(t, service, artifactID, "a2"); !reflect.DeepEqual(after, beforeAsk) {
-									t.Fatalf("the refused nested ask batch changed the original ask from %+v to %+v", beforeAsk, after)
-								}
-								if count := asksOn(t, service, artifactID); count != 1 {
-									t.Fatalf("the refused nested ask batch left %d asks, want only the original ask", count)
-								}
-							}
-							requireNestedUnchanged()
+							requireNestedUnchanged(t)
 							for _, anchor := range []struct{ before, after string }{
 								{before: "block:r7"},
 								{after: "block:d1"},
@@ -373,13 +347,368 @@ func TestAnInsertRetryBeforeAskReadingsRespectsAnswerState(t *testing.T) {
 								if !errors.As(err, &admission) {
 									t.Fatalf("the nested ask batch at %+v = %T %v, want admission refusal", anchor, err, err)
 								}
-								requireNestedUnchanged()
+								requireNestedUnchanged(t)
 							}
 						})
 					}
 				})
 			}
 		})
+	}
+}
+
+func TestPlacementAdviceChecksEveryRetriedBatchAgainstTheStore(t *testing.T) {
+	t.Parallel()
+	for _, path := range []struct {
+		name    string
+		guarded bool
+		table   bool
+	}{
+		{name: "unguarded"},
+		{name: "guarded", guarded: true},
+		{name: "guarded_table_prevalidation", guarded: true, table: true},
+	} {
+		t.Run(path.name, func(t *testing.T) {
+			for _, operation := range []string{"insert", "move", "later_pointer", "requirement", "inside_reading"} {
+				t.Run(operation, func(t *testing.T) {
+					for _, valid := range []bool{false, true} {
+						name, target := "missing_pointer", "missing"
+						if valid {
+							name, target = "held_pointer", "r13"
+						}
+						t.Run(name, func(t *testing.T) {
+							for _, anchor := range []struct{ field, id string }{
+								{field: "before", id: "r1"},
+								{field: "after", id: "d1"},
+							} {
+								if operation == "requirement" && anchor.field == "before" ||
+									operation == "inside_reading" && anchor.field == "before" {
+									continue
+								}
+								t.Run(anchor.field, func(t *testing.T) {
+									service, _ := newTestService(t)
+									service.settle = time.Hour
+									document := createIssueDocument(t, service.store, 2, "# Initial")
+									ctx := context.Background()
+									if _, err := service.store.Pool.Exec(ctx, `
+										update artifacts set slug = 'spec', is_primary = true where id = $1;
+									`, document); err != nil {
+										t.Fatal(err)
+									}
+									const spec = ":::requirement{#r13}\nThe read succeeds.\n:::\n\n" +
+										"::::decision{#d1}\nWe ship on Friday.\n\n:::reading{#r1}\nThe agent reads it as Friday.\n:::\n::::\n\nRepeated.\n\nRepeated.\n"
+									markdown := spec
+									if path.table {
+										markdown = "| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n\n" + markdown
+									}
+									seedServiceText(t, service, document, markdown)
+									settleCurrentGeneration(t, service, document)
+									prior := liveTree(t, service, document)
+									stored, err := service.storedTree(ctx, document)
+									if err != nil {
+										t.Fatal(err)
+									}
+									var updates int
+									if err := service.store.Pool.QueryRow(ctx, `select count(*) from doc_updates where artifact_id = $1`, document).Scan(&updates); err != nil {
+										t.Fatal(err)
+									}
+									unchanged := func(t *testing.T) {
+										t.Helper()
+										after, err := service.storedTree(ctx, document)
+										if err != nil || !after.Equal(stored) || !liveTree(t, service, document).Equal(prior) {
+											t.Fatalf("a refused batch changed the live or stored document: %v", err)
+										}
+										var count int
+										if err := service.store.Pool.QueryRow(ctx, `select count(*) from doc_updates where artifact_id = $1`, document).Scan(&count); err != nil || count != updates {
+											t.Fatalf("a refused batch changed update count %d to %d: %v", updates, count, err)
+										}
+									}
+									check := fmt.Sprintf(":::check{#k9 serves=\"dispatch://DOC-2/spec#b-%s\" surface=\"cli\" run=\"go test ./x\" when=\"before_merge\"}\nProves it.\n:::", target)
+									first := 0
+									ops := []model.EditOp{{Op: "insert", After: "Repeated.", Occurrence: &first, Markdown: "Tentative batch context."}}
+									if path.table {
+										ops = append(ops, model.EditOp{Op: "delete_row", Block: prior.Children[0].ID(), Index: []byte("1")})
+									}
+									index := len(ops)
+									switch operation {
+									case "move":
+										ops = append(ops, model.EditOp{Op: "insert", After: "end", Markdown: check})
+										index = len(ops)
+										ops = append(ops, model.EditOp{Op: "move", Block: "k9", After: "block:r1"})
+									case "later_pointer":
+										second := 1
+										ops = append(ops, model.EditOp{Op: "insert", After: "block:r1", Markdown: "Lands ahead."},
+											model.EditOp{Op: "insert", After: "Repeated.", Occurrence: &second, Markdown: check})
+									case "requirement":
+										ops = append(ops, model.EditOp{Op: "insert", After: "block:" + blockIDOfText(t, prior, "The read succeeds."), Markdown: check})
+									case "inside_reading":
+										ops = append(ops, model.EditOp{Op: "insert", After: "block:" + blockIDOfText(t, prior, "The agent reads it as Friday."), Markdown: check})
+									default:
+										ops = append(ops, model.EditOp{Op: "insert", After: "block:r1", Markdown: check})
+									}
+									var precondition *model.EditPrecondition
+									if path.guarded {
+										precondition = liveDocumentToken(t, service, document)
+									}
+									actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+									_, err = joinedApplyOps(service, document, ops, actor, precondition)
+									var placement *ErrInsertDoesNotFit
+									if !errors.As(err, &placement) || !strings.Contains(err.Error(), fmt.Sprintf("operation %d:", index)) {
+										t.Fatalf("the original batch lost its placement refusal or index %d: %v", index, err)
+									}
+									unchanged(t)
+									offered := namedAnchor.FindAllStringSubmatch(err.Error(), -1)
+									if valid {
+										want := 2
+										if operation == "requirement" || operation == "inside_reading" {
+											want = 1
+										}
+										if len(offered) != want {
+											t.Fatalf("valid pointer lost its %d usable anchors: %v", want, err)
+										}
+									} else if len(offered) != 0 || !strings.Contains(err.Error(), "block pointer refused") {
+										t.Fatalf("invalid pointer received placement advice or lost its cause: %v", err)
+									}
+									id := anchor.id
+									if operation == "requirement" {
+										id = "r13"
+									}
+									if valid && !strings.Contains(err.Error(), fmt.Sprintf("(%s: %q)", anchor.field, "block:"+id)) {
+										t.Fatalf("the refusal did not offer the retry being tested: %v", err)
+									}
+									retry := slices.Clone(ops)
+									retry[index].Before, retry[index].After = "", ""
+									if anchor.field == "before" {
+										retry[index].Before = "block:" + id
+									} else {
+										retry[index].After = "block:" + id
+									}
+									_, err = joinedApplyOps(service, document, retry, actor, precondition)
+									if !valid {
+										if !errors.Is(err, pmdoc.ErrBlockPointer) {
+											t.Fatalf("the direct retry lost the pointer refusal: %v", err)
+										}
+										unchanged(t)
+										return
+									}
+									if err != nil {
+										t.Fatalf("the identical full batch at its offered anchor was refused: %v", err)
+									}
+									after, err := service.storedTree(ctx, document)
+									if err != nil {
+										t.Fatal(err)
+									}
+									held := blockByID(after, "k9")
+									if held == nil || held.Type != "check" || !strings.Contains(pmdoc.TextContent(after), "Tentative batch context.") {
+										t.Fatal("the admitted retry did not store its check and earlier operation")
+									}
+									repeated := slices.IndexFunc(after.Children, func(block *pmdoc.Node) bool { return pmdoc.TextContent(block) == "Repeated." })
+									if repeated < 0 || repeated+1 >= len(after.Children) || pmdoc.TextContent(after.Children[repeated+1]) != "Tentative batch context." {
+										t.Fatal("the admitted retry lost the earlier operation's occurrence")
+									}
+									if operation == "later_pointer" {
+										last := len(after.Children) - 1
+										if last < 1 || after.Children[last].ID() != "k9" || pmdoc.TextContent(after.Children[last-1]) != "Repeated." {
+											t.Fatal("the admitted retry lost the later operation's occurrence or order")
+										}
+									}
+									decision := blockByID(after, "d1")
+									if anchor.field == "before" {
+										wanted := "k9"
+										if operation == "later_pointer" {
+											wanted = blockIDOfText(t, after, "Lands ahead.")
+										}
+										if decision == nil || len(decision.Children) != 3 || decision.Children[1].ID() != wanted ||
+											!slices.Equal(closingReadings(decision), []askReading{{ask: "d1", reading: "r1", kind: "reading"}}) {
+											t.Fatal("the admitted retry did not store its block ahead of r1")
+										}
+									} else {
+										at := slices.IndexFunc(after.Children, func(block *pmdoc.Node) bool { return block.ID() == id })
+										wanted := "k9"
+										if operation == "later_pointer" {
+											wanted = blockIDOfText(t, after, "Lands ahead.")
+										}
+										if at < 0 || at+1 >= len(after.Children) || after.Children[at+1].ID() != wanted {
+											t.Fatal("the admitted holder retry did not store its block beside the holder")
+										}
+									}
+									if path.table && pmdoc.TextContent(after.Children[0]) == pmdoc.TextContent(prior.Children[0]) {
+										t.Fatal("the admitted retry did not store its table deletion")
+									}
+								})
+							}
+						})
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestPlacementQualificationKeepsItsWrappedRefusal(t *testing.T) {
+	t.Parallel()
+	for _, admitted := range []bool{false, true} {
+		t.Run(fmt.Sprint(admitted), func(t *testing.T) {
+			service, document := newTestService(t)
+			service.settle = time.Hour
+			seedServiceText(t, service, document, "::::decision{#d1}\nWe ship.\n\n:::reading{#r1}\nThe agent reads it as Friday.\n:::\n::::")
+			settleCurrentGeneration(t, service, document)
+			prior := liveTree(t, service, document)
+			fragment := "More context."
+			if !admitted {
+				fragment = "::::ask{#a9 urgency=\"med\" multiple=\"false\"}\nWhat next?\n\n:::reading{#r9}\nThe agent reads the next step.\n:::\n::::"
+			}
+			ops := []model.EditOp{{Op: "insert", After: "end", Markdown: "Earlier context."},
+				{Op: "insert", After: "block:r1", Markdown: fragment}}
+			var wrapped error
+			err := joinedWrite(service, func(ctx context.Context) error {
+				return service.applyLiveOperation(ctx, document, model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, liveWriteOptions{},
+					func(_ *crdt.Doc, current pmdoc.ValidDocument, _ func(func(*crdt.Transaction))) error {
+						_, err := applyBatch(validatedBatchTree(current), ops, nil, "")
+						wrapped = errors.Join(errors.New("batch context"), err)
+						return wrapped
+					})
+			})
+			if err != wrapped || !strings.Contains(err.Error(), "operation 1:") || !strings.Contains(err.Error(), "batch context") {
+				t.Fatalf("the qualified refusal lost its wrapper or emitted index: %v", err)
+			}
+			anchors := namedAnchor.FindAllStringSubmatch(err.Error(), -1)
+			if admitted && len(anchors) != 2 || !admitted && (len(anchors) != 0 || !strings.Contains(err.Error(), "no answer yet")) {
+				t.Fatalf("the emitted wrapper retained stale placement advice: %v", err)
+			}
+			if !liveTree(t, service, document).Equal(prior) {
+				t.Fatal("a refused wrapped batch changed the document")
+			}
+		})
+	}
+}
+
+func TestPlacementAdviceRespectsBlockGuardCoverage(t *testing.T) {
+	t.Parallel()
+	service, document := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, document, "::::decision{#d1}\nWe ship.\n\n:::reading{#r1}\nThe agent reads it as Friday.\n:::\n::::")
+	settleCurrentGeneration(t, service, document)
+	prior := liveTree(t, service, document)
+	blocks, err := service.Blocks(context.Background(), document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard := &model.EditPrecondition{}
+	for _, block := range blocks {
+		if block.ID == "r1" {
+			guard.Blocks = append(guard.Blocks, model.EditBlockPrecondition{ID: block.ID, Token: block.Token})
+		}
+	}
+	if len(guard.Blocks) != 1 {
+		t.Fatal("the reading has no block guard")
+	}
+	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	ops := []model.EditOp{{Op: "insert", After: "block:r1", Markdown: "More context."}}
+	_, err = joinedApplyOps(service, document, ops, actor, guard)
+	var placement *ErrInsertDoesNotFit
+	if !errors.As(err, &placement) || !strings.Contains(err.Error(), "operation 0:") ||
+		!strings.Contains(err.Error(), `(before: "block:r1")`) || strings.Contains(err.Error(), `(after: "block:d1")`) {
+		t.Fatalf("the refusal did not retain only the covered retry: %v", err)
+	}
+	if !liveTree(t, service, document).Equal(prior) {
+		t.Fatal("a refused guarded batch changed the document")
+	}
+	ops[0].After = "block:d1"
+	_, err = joinedApplyOps(service, document, ops, actor, guard)
+	var uncovered *ErrInvalidPrecondition
+	if !errors.As(err, &uncovered) || !liveTree(t, service, document).Equal(prior) {
+		t.Fatalf("the uncovered holder retry was not refused without writing: %v", err)
+	}
+	ops[0].After, ops[0].Before = "", "block:r1"
+	if _, err := joinedApplyOps(service, document, ops, actor, guard); err != nil {
+		t.Fatalf("the offered covered retry was refused: %v", err)
+	}
+	stored, err := service.storedTree(context.Background(), document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := blockByID(stored, "d1")
+	if held == nil || len(held.Children) != 3 || pmdoc.TextContent(held.Children[1]) != "More context." ||
+		!slices.Equal(closingReadings(held), []askReading{{ask: "d1", reading: "r1", kind: "reading"}}) {
+		t.Fatal("the covered retry did not store its paragraph before r1")
+	}
+}
+
+func TestPlacementAdviceDoesNotRecordDroppedAnsweredAsks(t *testing.T) {
+	t.Parallel()
+	for _, person := range []bool{false, true} {
+		for _, anchor := range []struct{ field, id string }{{field: "before", id: "r1"}, {field: "after", id: "d1"}} {
+			t.Run(fmt.Sprintf("person_%t/%s", person, anchor.field), func(t *testing.T) {
+				service, document := seedIndexedShipAsk(t, "a2")
+				answerBlockAsk(t, service, document)
+				actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+				const decision = "::::decision{#d1}\nWe ship.\n\n:::reading{#r1}\nThe agent reads it as Friday.\n:::\n::::"
+				if _, err := joinedApplyOps(service, document, []model.EditOp{{Op: "insert", After: "end", Markdown: decision}}, actor, nil); err != nil {
+					t.Fatal(err)
+				}
+				settleCurrentGeneration(t, service, document)
+				if person {
+					actor = model.Actor{Kind: "user", ID: "alice"}
+				}
+				unchanged := unchangedAskDocument(t, service, document, "a2")
+				ops := []model.EditOp{{Op: "insert", After: "block:r1", Markdown: "More context."}, {Op: "delete", Block: "a2"}}
+				_, err := joinedApplyOps(service, document, ops, actor, nil)
+				var placement *ErrInsertDoesNotFit
+				if !errors.As(err, &placement) || !strings.Contains(err.Error(), "operation 0:") {
+					t.Fatalf("the original batch lost its placement refusal: %v", err)
+				}
+				unchanged(t)
+				offered := namedAnchor.FindAllStringSubmatch(err.Error(), -1)
+				if person && len(offered) != 2 || !person && len(offered) != 0 {
+					t.Fatalf("the advice ignored the original caller's answered-ask protection: %v", err)
+				}
+				ops[0].Before, ops[0].After = "", ""
+				if anchor.field == "before" {
+					ops[0].Before = "block:" + anchor.id
+				} else {
+					ops[0].After = "block:" + anchor.id
+				}
+				_, err = joinedApplyOps(service, document, ops, actor, nil)
+				if !person {
+					var protected *ErrAnsweredAskKept
+					if !errors.As(err, &protected) {
+						t.Fatalf("the direct retry lost the answered-ask refusal: %v", err)
+					}
+					unchanged(t)
+					return
+				}
+				if err != nil {
+					t.Fatalf("the person's offered retry was refused: %v", err)
+				}
+				stored, err := service.storedTree(context.Background(), document)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if blockByID(stored, "a2") != nil || !strings.Contains(pmdoc.TextContent(stored), "More context.") {
+					t.Fatal("the person's admitted retry did not store its insertion and removal")
+				}
+			})
+		}
+	}
+}
+
+func unchangedAskDocument(t *testing.T, service *Service, artifactID, askBlock string) func(*testing.T) {
+	t.Helper()
+	before := liveTree(t, service, artifactID)
+	beforeAsk := blockAskOn(t, service, artifactID, askBlock)
+	count := asksOn(t, service, artifactID)
+	return func(t *testing.T) {
+		t.Helper()
+		if after := liveTree(t, service, artifactID); !after.Equal(before) {
+			t.Fatal("a refused batch changed the document")
+		}
+		if after := blockAskOn(t, service, artifactID, askBlock); !reflect.DeepEqual(after, beforeAsk) {
+			t.Fatalf("a refused batch changed the ask from %+v to %+v", beforeAsk, after)
+		}
+		if after := asksOn(t, service, artifactID); after != count {
+			t.Fatalf("a refused batch changed the ask count from %d to %d", count, after)
+		}
 	}
 }
 

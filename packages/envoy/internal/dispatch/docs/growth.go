@@ -81,11 +81,15 @@ type growth struct {
 // then still refused when the live state it leaves could not be decoded (refuseUndecodable, the
 // first step of the operation's record, recordLiveOperation).
 func refuseGrowth(g growth) error {
-	if err := g.margin.refusal(); err != nil {
-		return err
+	if g.margin != nil {
+		if err := g.margin.refusal(); err != nil {
+			return err
+		}
 	}
-	if err := g.anchors.refusal(); err != nil {
-		return err
+	if g.anchors.after != nil {
+		if err := g.anchors.refusal(); err != nil {
+			return err
+		}
 	}
 	if !g.unchanged && !g.serverState() {
 		if err := weighRendering(g.before, g.after); err != nil {
