@@ -345,6 +345,9 @@ test("an ask whose first read failed reads again when it is asked again, with no
 test("an ask's retry after its first attempt failed reads again rather than take its thread's answer", async () => {
   const sent: string[][] = [];
   const busy = { code: "DATABASE_BUSY", error: "the database is busy" };
+  // An earlier row's loader can leave its zero-delay flush timer on the real clock. Installed over
+  // it, the fake clock fires this row's flush one jump late, so one real turn lets it fire first.
+  await afterTheLoadersTurn();
   // The fake clock goes in before the loader opens, so its flush timer is the clock's to move.
   jest.useFakeTimers();
   const { client, path, target, thread } = gatheredAskReads({
@@ -778,4 +781,6 @@ test("closing a page sends its reads despite a document pause and a reader's hol
   expect(reads.sent).toEqual([[comment(1)]]);
   drawn();
   held();
+  // Each release schedules a flush; it fires in this row rather than on the clock of the next.
+  await afterTheLoadersTurn();
 });
