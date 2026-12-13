@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -437,18 +438,25 @@ func TestKeyValueWithinWithStreamMessageReadsSendsNoDirectGet(t *testing.T) {
 
 // The first publish keeps its caller's wait, not the resend limit. The proxy holds only replies:
 // this put is the sole request in flight, and an independent connection observes it already stored.
-// The real RequestTimeout + one second hold tests the production ten-second constant, not a
-// shortened noStreamWait.
+// A witnessed client-clock move through RequestTimeout + one second tests the production
+// ten-second constant, not a shortened noStreamWait, while the caller's real bound stays live.
 func TestABoundWriteAnsweredAfterTheResendLimitButInsideItsCallersDeadlineIsStored(t *testing.T) {
 	t.Parallel()
 	const bucket = "kv_within_delayed_ack"
 	uri := testnats.URL(t)
 	proxy := testnats.StartProxy(t, uri)
-	kv := withinBucket(t, proxy.URL(), bucket, nil)
+	fake := movedAtTheGiveUp(t, clocktest.New(time.Now()))
+	kv := withinBucket(t, proxy.URL(), bucket, nil, answered(t,
+		WithClock(fake),
+		WithWriteDeadline(UntilGiveUp(t)),
+	)...)
 	if kv.noStreamWait != 0 {
 		t.Fatalf("noStreamWait = %s, want the production default", kv.noStreamWait)
 	}
-	observer := testnats.Connect(t, uri)
+	observer, err := testnats.AwaitConnectSeed(t, uri, "", nats.FlusherTimeout(UntilGiveUp(t)))
+	if err != nil {
+		t.Fatalf("connect the observer: %v", err)
+	}
 	t.Cleanup(observer.Close)
 	js, err := observer.JetStream(testnats.MaxWait(t))
 	if err != nil {
@@ -462,6 +470,10 @@ func TestABoundWriteAnsweredAfterTheResendLimitButInsideItsCallersDeadlineIsStor
 	defer cancel()
 	proxy.FreezeServerReplies()
 	defer proxy.Restore()
+	start := fake.Now()
+	callerDeadline, _ := caller.Deadline()
+	firstSendBy := start.Add(time.Until(callerDeadline.Add(-noStreamMargin)))
+	heldThrough := start.Add(RequestTimeout + time.Second)
 	done := make(chan error, 1)
 	go func() {
 		_, err := kv.PutWithin(caller, "delayed", []byte("stored"))
@@ -471,12 +483,35 @@ func TestABoundWriteAnsweredAfterTheResendLimitButInsideItsCallersDeadlineIsStor
 		entry, err := raw.Get("delayed")
 		return err, err == nil && string(entry.Value()) == "stored"
 	})
-	hold := time.NewTimer(RequestTimeout + time.Second)
-	defer hold.Stop()
-	select {
-	case <-hold.C:
-	case <-caller.Done():
+	// Setup releases its bounds. A connection-life check, if one was started, is separate:
+	// its first tick is due at start + lifeCheckEvery and only reads the live connection.
+	// Require a distinct first-send arm past the move, not just any timer on the client clock.
+	armed := fake.AwaitArmedWhere(t, "the first send's caller bound beyond the resend limit, apart from a connection-life check", func(armed []time.Time) bool {
+		firstSends, lifeChecks := 0, 0
+		for _, at := range armed {
+			switch {
+			case at.Equal(start.Add(lifeCheckEvery)):
+				lifeChecks++
+			case at.After(heldThrough) && !at.After(firstSendBy):
+				firstSends++
+			default:
+				return false
+			}
+		}
+		return firstSends == 1 && lifeChecks <= 1
+	})
+	firstSendAt := armed[len(armed)-1]
+	fake.Advance(RequestTimeout + time.Second)
+	if caller.Err() != nil {
 		t.Fatalf("a bound put answered after the resend limit: caller ended while holding its reply: %v", caller.Err())
+	}
+	if pending := fake.Armed(); !slices.ContainsFunc(pending, firstSendAt.Equal) {
+		t.Fatalf("the first send's caller bound at %v ended while its acknowledgement was held (armed: %v)", firstSendAt, pending)
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("a bound put answered before its held acknowledgement was released: %v", err)
+	default:
 	}
 	proxy.Restore()
 	if err := testwait.Receive(t, "the delayed put's acknowledgement", done); err != nil {
@@ -487,71 +522,74 @@ func TestABoundWriteAnsweredAfterTheResendLimitButInsideItsCallersDeadlineIsStor
 	}
 }
 
-// A scripted no-stream send checks deadline identities, not elapsed-time tolerances. The short
-// resend span uses its real context timer; a retry waits for that context's end and answers
-// no-stream, so the loop must stop instead of starting another send. A delayed first stream read
-// may consume the whole span without any retry, which is also within the same policy.
+// A scripted no-stream send checks deadline identities, not elapsed-time tolerances. Only bucket
+// setup uses real I/O; the scripted sends and stream reads run in a testwait.Bubble. A retry waits
+// for its context's end and answers no-stream, so the loop must stop instead of starting another
+// send. The policy still permits a first stream read to consume the span without any retry.
 func TestABoundWriteNoStreamTakesStopsAtTheResendLimitUnderALongCaller(t *testing.T) {
 	t.Parallel()
 	base := withinBucket(t, testnats.URL(t), "kv_within_retry_limit", nil)
 	for _, withDeadline := range []bool{true, false} {
 		t.Run(fmt.Sprintf("caller deadline %t", withDeadline), func(t *testing.T) {
-			caller, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			if withDeadline {
-				var end context.CancelFunc
-				caller, end = context.WithTimeout(caller, time.Hour)
-				defer end()
-			}
-			kv := base
-			kv.noStreamWait = time.Second
-			var firstEntered, retryDeadline time.Time
-			before := time.Now()
-			reads := 0
-			var mu sync.Mutex
-			badSpan := ""
-			kv.streams = streamReadFunc{stream: func(span context.Context, _ string) (jetstream.Stream, error) {
-				mu.Lock()
-				defer mu.Unlock()
-				reads++
-				deadline, ok := span.Deadline()
-				if !ok || deadline.Before(before.Add(kv.noStreamLimit())) || deadline.After(firstEntered.Add(kv.noStreamLimit())) {
-					badSpan = fmt.Sprintf("retry span ends at %v (present %t), want the limit from the first send's start", deadline, ok)
-					cancel()
+			testwait.Bubble(t, func(t testing.TB) {
+				caller, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				if withDeadline {
+					var end context.CancelFunc
+					caller, end = context.WithTimeout(caller, time.Hour)
+					defer end()
 				}
-				retryDeadline = deadline.Add(-noStreamMargin)
-				return nil, nil
-			}}
-			sends := 0
-			_, err := writtenWithin(kv, caller, nil, func(given context.Context) (int, error) {
-				sends++
-				deadline, ok := given.Deadline()
-				if sends == 1 {
-					firstEntered = time.Now()
-					if callerDeadline, bounded := caller.Deadline(); bounded {
-						if !ok || !deadline.Equal(callerDeadline.Add(-noStreamMargin)) {
-							t.Errorf("first send ends at %v (present %t), want only its caller's deadline less noStreamMargin", deadline, ok)
-						}
-					} else if given != caller {
-						t.Error("a first send without a caller deadline did not keep its caller context")
-					}
-				} else {
+				kv := base
+				kv.owner = nil // The scripted work reads no client or clock created outside the bubble.
+				kv.noStreamWait = time.Second
+				var firstEntered, retryDeadline time.Time
+				before := time.Now()
+				reads := 0
+				var mu sync.Mutex
+				badSpan := ""
+				kv.streams = streamReadFunc{stream: func(span context.Context, _ string) (jetstream.Stream, error) {
 					mu.Lock()
-					retryEnd := retryDeadline
-					mu.Unlock()
-					if !ok || !deadline.Equal(retryEnd) || sends > 2 {
-						t.Errorf("want the resend limit to end the no-stream loop before the caller's deadline: send %d ends at %v, want %v", sends, deadline, retryEnd)
+					defer mu.Unlock()
+					reads++
+					deadline, ok := span.Deadline()
+					if !ok || deadline.Before(before.Add(kv.noStreamLimit())) || deadline.After(firstEntered.Add(kv.noStreamLimit())) {
+						badSpan = fmt.Sprintf("retry span ends at %v (present %t), want the limit from the first send's start", deadline, ok)
 						cancel()
 					}
-					<-given.Done()
+					retryDeadline = deadline.Add(-noStreamMargin)
+					return nil, nil
+				}}
+				sends := 0
+				_, err := writtenWithin(kv, caller, nil, func(given context.Context) (int, error) {
+					sends++
+					deadline, ok := given.Deadline()
+					if sends == 1 {
+						firstEntered = time.Now()
+						if callerDeadline, bounded := caller.Deadline(); bounded {
+							if !ok || !deadline.Equal(callerDeadline.Add(-noStreamMargin)) {
+								t.Errorf("first send ends at %v (present %t), want only its caller's deadline less noStreamMargin", deadline, ok)
+							}
+						} else if given != caller {
+							t.Error("a first send without a caller deadline did not keep its caller context")
+						}
+					} else {
+						mu.Lock()
+						retryEnd := retryDeadline
+						mu.Unlock()
+						if !ok || !deadline.Equal(retryEnd) || sends > 2 {
+							t.Errorf("want the resend limit to end the no-stream loop before the caller's deadline: send %d ends at %v, want %v", sends, deadline, retryEnd)
+							cancel()
+						}
+						<-given.Done()
+					}
+					return sends, jetstream.ErrNoStreamResponse
+				})
+				mu.Lock()
+				defer mu.Unlock()
+				if !errors.Is(err, jetstream.ErrNoStreamResponse) || reads == 0 || caller.Err() != nil || badSpan != "" {
+					t.Fatalf("want the resend limit to end the no-stream loop before the caller's deadline: answer %v after %d sends and %d stream reads, caller %v; %s", err, sends, reads, caller.Err(), badSpan)
 				}
-				return sends, jetstream.ErrNoStreamResponse
 			})
-			mu.Lock()
-			defer mu.Unlock()
-			if !errors.Is(err, jetstream.ErrNoStreamResponse) || reads == 0 || caller.Err() != nil || badSpan != "" {
-				t.Fatalf("want the resend limit to end the no-stream loop before the caller's deadline: answer %v after %d sends and %d stream reads, caller %v; %s", err, sends, reads, caller.Err(), badSpan)
-			}
 		})
 	}
 }

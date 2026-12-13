@@ -12,6 +12,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // refusedOn is call, a request kv makes once in a while of its bucket's stream (a read of the
@@ -80,9 +82,12 @@ func writtenOn[T any](kv KeyValue, subjects func() []string, send func() (T, err
 // writtenWithin is writtenOn for a write through the jetstream handle under its caller's context
 // (CreateWithin, UpdateWithin, PutWithin, DeleteWithin). The first send keeps caller's wait,
 // ending noStreamMargin before caller's deadline when it has one, and at once when caller is
-// canceled. Only a first answer of "no response from stream" arms a retry span: kv's noStreamLimit
-// from the first send's start, or caller's deadline when sooner (noStreamDeadlineFrom). Retry
-// sends end noStreamMargin before that span. nats.go sends no request once its context has ended,
+// canceled. With a non-real owning client clock, that same bound also ends once its remaining
+// duration passes on that clock, without changing the deadline the send sees or dropping its
+// real-clock bound. A real client adds no bound. Only a first answer of "no response from stream"
+// arms a retry span: kv's noStreamLimit from the first send's start, or caller's deadline when
+// sooner (noStreamDeadlineFrom). Retry sends end noStreamMargin before that span. nats.go sends
+// no request once its context has ended,
 // its own sends again included (nats.go v1.55.0 jetstream/publish.go:281-287). So while the lag of
 // a deadline's timer stays under noStreamMargin, no part of a write its caller has given up on is
 // sent after caller's deadline, and none after caller canceled; a request already on the wire
@@ -94,6 +99,16 @@ func writtenWithin[T any](kv KeyValue, caller context.Context, subjects func() [
 	if callerDeadline, ok := caller.Deadline(); ok {
 		var cancelFirst context.CancelFunc
 		firstCtx, cancelFirst = context.WithDeadline(caller, callerDeadline.Add(-noStreamMargin))
+		if clientClock := kv.owner.ownClock(); clientClock != clock.Real() {
+			end, _ := firstCtx.Deadline()
+			var cancelClock context.CancelFunc
+			firstCtx, cancelClock = clientClock.WithTimeout(firstCtx, time.Until(end))
+			cancelReal := cancelFirst
+			cancelFirst = func() {
+				cancelClock()
+				cancelReal()
+			}
+		}
 		defer cancelFirst()
 	}
 	return refusedAfterOn(kv, subjects, func() (T, error) {

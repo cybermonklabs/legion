@@ -3,7 +3,7 @@
 A test of `packages/envoy/internal/bus` waits out no duration of the bus's own code that it depends on.
 The two exceptions are `pause(bucketAppliedInterval)` and the per-try real-clock bound of `resentWriteWait`, described below.
 
-Each other timer of the bus's own code that a test depends on runs on a clock that the test gives its client.
+Each other timer of the bus's own code that a test depends on runs on a clock that the test gives its client, or in `testwait.Bubble` over work with no real I/O.
 The test uses `clock.Clock`, which `clocktest` fakes.
 A test that needs a timer to expire moves that clock after the code has armed the timer.
 The clock options are `WithClock`, `WithDialClock`, `WithStartClock`, `WithKeepClock`, `WithPullClock`, `WithStreamSubjectsRefreshClock`, `WithWindowClock` and `WithPublishAcknowledgementClock`.
@@ -72,6 +72,30 @@ Synchronous stored publishes pass `nats.RetryAttempts(0)` after the caller's opt
 The SDK's default `PublishMsg` retry loop therefore does not run on that path.
 The bus owns resends through `sentAgainWhileNoStream`, including the stream and assignment reads and `pause(noStreamPause(...))`.
 The SDK retry defaults do not describe those waits or supply an exception for them.
+
+The no-stream retry spans of `writtenOn` and `writtenWithin`, their retry-send bounds and `pause(noStreamPause(...))` stay on the time package's clock.
+They do not follow the owning client's `WithClock`.
+`TestABoundWriteNoStreamTakesStopsAtTheResendLimitUnderALongCaller` creates its real bucket outside `testwait.Bubble`.
+Inside each bubble, its copied handle has no owner, and every send and stream read is scripted.
+`limitedRead` uses `Bounded` with a nil connection, and the stream callback returns no error, so no connection wait or `STREAM.NAMES` lookup performs I/O.
+All assertion timestamps come from inside the bubble.
+The row keeps its first-send and retry deadline identities, original no-deadline caller, no-stream error, live caller, read check and one-or-two-send policy.
+
+The first send of `writtenWithin` keeps its caller's deadline less `noStreamMargin` on the real clock.
+On a non-real owning client clock, that same bound also ends when its remaining duration passes on the client's clock.
+The context still reports the original real deadline, even when the client clock uses another epoch.
+A real client adds no context, timer or goroutine, and a caller without a deadline still reaches the first send unchanged.
+The retry span and error classification do not change.
+
+`TestABoundWriteAnsweredAfterTheResendLimitButInsideItsCallersDeadlineIsStored` retains real NATS and proxy I/O and the production-default `noStreamWait`.
+Its bucket client takes `answered`, a stationary `movedAtTheGiveUp` fake through `WithClock`, and `WithWriteDeadline(UntilGiveUp(t))`.
+Its independent raw observer takes `nats.FlusherTimeout(UntilGiveUp(t))` before construction and `testnats.MaxWait(t)` on its legacy context.
+The caller keeps its long real deadline, and the observer must see the stored value while the proxy holds its acknowledgement.
+Before moving the client clock through `RequestTimeout + time.Second`, the row witnesses a distinct first-send bound after that move and no later than the caller's bound.
+The arm witness accounts separately for an optional connection-life check at `lifeCheckEvery`.
+That check only reads the live connection, and its next period falls beyond the move.
+After the move, the caller must still be live, the first-send bound must remain armed, and the write must still await its held acknowledgement.
+Only then does the row release the proxy and require the successful acknowledgement and final stored value.
 
 The connect timeout (`Options.Timeout`) defaults to `connectTimeout` (5 s) on a bus connection, or nats.go's `DefaultTimeout` (2 s) on a raw connection.
 It runs on the real clock and can end a dial or handshake on correct code.
