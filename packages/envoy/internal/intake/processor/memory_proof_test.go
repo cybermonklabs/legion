@@ -1761,7 +1761,7 @@ func (c *memoryProofComponent) calibrate(ctx context.Context, count int, omitted
 	}
 	clk := c.newClock()
 	defer c.keepClock(clk)
-	l, err := lease.New(lease.Config{State: state.Legacy(), Name: held.LeaseName, Holder: "memory-proof-calibration", Term: held.LeaseTerm, Clock: clk})
+	l, err := lease.New(lease.Config{State: state, Name: held.LeaseName, Holder: "memory-proof-calibration", Term: held.LeaseTerm, Clock: clk})
 	if err != nil {
 		return read, err
 	}
@@ -3177,12 +3177,21 @@ func memoryProofAccount(t *testing.T, fills []memoryProofReading, decode map[str
 	pendingDrainReplies := uint64(64 << 10)
 	terms = append(terms, accountingTerm{"pending CI drain outstanding JetStream replies", "conservative 64 KiB bound for fetch control frames, publish ack, AckSync, consumer info and pending-body delete replies", pendingDrainReplies})
 	// Admin streaming walks through VisitStoredKeys (one 100,000-subject page at a time), reads
-	// one record from the leader, and encodes one JSON NDJSON line whose 512 KiB binary body
-	// base64-encodes to 699,052 B (charged twice for encoder buffer + escaping/write copy).
+	// one record from the leader (at most stores.LargestMessage = 1 MiB encoded in KV), and
+	// json.Marshals one JSON array element. An inline 512 KiB Body base64-encodes to 699,052 B
+	// while remaining non-body string metadata in a LargestMessage record (up to encoded -
+	// delivery.InlineLimit) can expand up to 6x under HTML/control escaping (\u003c). Because
+	// json.Marshal grows its internal bytes.Buffer by doubling (up to 2x output capacity) and
+	// copies into a returned []byte before releasing the encoder, charge 3x the worst-case JSON
+	// element length (buffer growth + returned slice) plus a 64 KiB HTTP writer/framing reserve.
 	const adminBase64Body = ((delivery.InlineLimit + 2) / 3) * 4
-	adminStream := held.StoredKeyPageMemoryBound(100000) + ((encoded*4 + 2) / 3) + encoded + materialized + 2*(adminBase64Body+16384)
-	terms = append(terms, accountingTerm{"admin streamed held listing transient", "one 100,000-subject VisitStoredKeys page, one leader reply, one decoded/materialized record and twice the base64 JSON output buffer for encoder/escaping/write lifetimes", adminStream})
-	// stacks, runtime system memory and non-heap reserves separately.
+	adminMaxJSONMeta := uint64(0)
+	if encoded > delivery.InlineLimit {
+		adminMaxJSONMeta = (encoded - delivery.InlineLimit) * 6
+	}
+	adminMaxJSONElement := uint64(adminBase64Body) + adminMaxJSONMeta + (64 << 10)
+	adminStream := held.StoredKeyPageMemoryBound(100000) + ((encoded*4 + 2) / 3) + encoded + materialized + 3*adminMaxJSONElement
+	terms = append(terms, accountingTerm{"admin streamed held listing transient", "one 100,000-subject VisitStoredKeys page, one leader reply, one decoded/materialized record and 3x worst-case JSON array element (base64 body + 6x escaped non-body metadata + 64 KiB framing) for json.Marshal doubling buffer and returned slice lifetimes", adminStream})
 	var heap uint64
 	for _, term := range terms {
 		heap += term.Bytes

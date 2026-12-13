@@ -3,6 +3,7 @@
 package sweep_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -12,8 +13,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/stretchr/testify/require"
-
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
 	"github.com/sjawhar/envoy/internal/intake/lease"
@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/intake/sweep"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/stretchr/testify/require"
 )
 
 // otherProcess is the rig as a second process sees it: its stores opened on a NATS connection of
@@ -87,15 +88,15 @@ func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { retur
 // cuttable is a process's handle of envoy_intake_state whose writes fail once its connection is
 // cut, as a process cut from NATS meets them: its lease's renewal fails.
 type cuttable struct {
-	natsgo.KeyValue
+	jetstream.KeyValue
 	cut atomic.Bool
 }
 
-func (c *cuttable) Update(key string, value []byte, last uint64) (uint64, error) {
+func (c *cuttable) Update(ctx context.Context, key string, value []byte, last uint64) (uint64, error) {
 	if c.cut.Load() {
 		return 0, errors.New("the process's NATS connection is cut")
 	}
-	return c.KeyValue.Update(key, value, last)
+	return c.KeyValue.Update(ctx, key, value, last)
 }
 
 // Two processes never sweep one hook at once (R12): each sweeper runs in a process of its own, on
@@ -156,8 +157,8 @@ func TestTwoProcessesNeverSweepOneHookAtOnce(t *testing.T) {
 		holder := rig.otherProcess(t)
 		holderProxy := holder.serve(log)
 		holderProxy.holdRedelivery = make(chan struct{})
-		state := &cuttable{KeyValue: holder.state.Legacy()}
-		held, err := lease.New(lease.Config{State: state, Name: sweep.LeaseName(rig.hook), Holder: "processor-a", Term: sweep.LeaseTerm, Clock: rig.clock})
+		state := &cuttable{KeyValue: holder.state.WatchHandle()}
+		held, err := lease.New(lease.Config{State: bus.NewKeyValue(holder.state.Legacy(), state, holder.state.Streams()), Name: sweep.LeaseName(rig.hook), Holder: "processor-a", Term: sweep.LeaseTerm, Clock: rig.clock})
 		require.NoError(t, err)
 		holding := holder.sweeperThrough(t, "processor-a", calls.through("processor-a", holderProxy), held)
 

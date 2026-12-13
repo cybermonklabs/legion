@@ -92,7 +92,7 @@ func exerciseIndependentHeldReads(t *testing.T, server *heldServer) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			l, err := lease.New(lease.Config{State: state.Legacy(), Name: held.LeaseName + "." + bus.SenderToken(t.Name()), Holder: t.Name(), Term: held.LeaseTerm, Clock: clk})
+			l, err := lease.New(lease.Config{State: state, Name: held.LeaseName + "." + bus.SenderToken(t.Name()), Holder: t.Name(), Term: held.LeaseTerm, Clock: clk})
 			if err != nil {
 				t.Fatal(err)
 			}

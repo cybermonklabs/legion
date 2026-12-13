@@ -12,7 +12,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
-
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -145,7 +145,14 @@ func useKV(t *testing.T, s *Store, wrap func(natsgo.KeyValue) natsgo.KeyValue) {
 	old := s.watch()
 	kv := old.KV()
 	old.End(testwait.Context(t))
-	wrapped := bus.NewKeyValue(wrap(kv.Legacy()), kv.WatchHandle(), kv.Streams())
+	legacy := wrap(kv.Legacy())
+	watch := kv.WatchHandle()
+	if w, ok := legacy.(interface {
+		Watching(jetstream.KeyValue) jetstream.KeyValue
+	}); ok {
+		watch = w.Watching(watch)
+	}
+	wrapped := bus.NewKeyValue(legacy, watch, kv.Streams())
 	s.openMu.Lock()
 	s.watcher = kvwatch.New(storeName, wrapped, cache{s}, kvwatch.WithLogger(s.log))
 	s.watcher.Start()

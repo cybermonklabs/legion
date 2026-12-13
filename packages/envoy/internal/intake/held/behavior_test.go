@@ -57,7 +57,7 @@ func timerWithMetrics(t *testing.T, rig *proctest.Rig, store *held.Store, clk *c
 	t.Cleanup(client.Close)
 	kv, err := bus.OpenKeyValue(t.Context(), client.Connection(), client.JS(), bus.IntakeStateBucket)
 	require.NoError(t, err)
-	l, err := lease.New(lease.Config{State: kv.Legacy(), Name: held.LeaseName, Holder: t.Name(), Term: held.LeaseTerm, Clock: clk})
+	l, err := lease.New(lease.Config{State: kv, Name: held.LeaseName, Holder: t.Name(), Term: held.LeaseTerm, Clock: clk})
 	require.NoError(t, err)
 	reg := metrics.New()
 	timer, err := held.NewTimer(held.TimerConfig{Store: store, Lease: l, Clock: clk, Publish: publish, Logger: slog.New(slog.NewJSONHandler(rig.Logs, nil)), Metrics: reg})

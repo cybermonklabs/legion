@@ -67,7 +67,7 @@ func TestHeldWorkersBlockedAtAdmissionRemainUnstartedAndAdmitOldestDueFirst(t *t
 	t.Cleanup(client.Close)
 	stateKV, err := bus.OpenKeyValue(t.Context(), client.Connection(), client.JS(), bus.IntakeStateBucket)
 	require.NoError(t, err)
-	l, err := lease.New(lease.Config{State: stateKV.Legacy(), Name: held.LeaseName, Holder: t.Name(), Term: held.LeaseTerm, Clock: clk})
+	l, err := lease.New(lease.Config{State: stateKV, Name: held.LeaseName, Holder: t.Name(), Term: held.LeaseTerm, Clock: clk})
 	require.NoError(t, err)
 	reg := metrics.New()
 	timer, err := held.NewTimer(held.TimerConfig{
@@ -187,7 +187,7 @@ func TestANewOlderHeldClaimCannotDeadlockBehindYoungerGrantedTickets(t *testing.
 	require.NoError(t, err)
 	state, err := bus.OpenKeyValue(t.Context(), client.Connection(), client.JS(), bus.IntakeStateBucket)
 	require.NoError(t, err)
-	l, err := lease.New(lease.Config{State: state.Legacy(), Name: held.LeaseName, Holder: t.Name(), Term: held.LeaseTerm, Clock: clk})
+	l, err := lease.New(lease.Config{State: state, Name: held.LeaseName, Holder: t.Name(), Term: held.LeaseTerm, Clock: clk})
 	require.NoError(t, err)
 	gate := admission.NewGate(admission.HeldGitHubLimit)
 	gate.Pause()

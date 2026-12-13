@@ -272,7 +272,7 @@ func TestTheProcessorLeavesHalfOfEachInstallation(t *testing.T) {
 		other := proctest.NewFakeGitHub(t, r.clock.Now)
 		var fakes []*proctest.FakeGitHub
 		for i, fake := range []*proctest.FakeGitHub{r.github, other} {
-			held, err := lease.New(lease.Config{State: r.state.Legacy(), Name: reads.LeaseName, Holder: "process-" + strconv.Itoa(i), Term: reads.LeaseTerm, Clock: r.clock})
+			held, err := lease.New(lease.Config{State: r.state, Name: reads.LeaseName, Holder: "process-" + strconv.Itoa(i), Term: reads.LeaseTerm, Clock: r.clock})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -365,7 +365,7 @@ func TestTheReadsTheReconcileAndTheSweepShareOneBackoff(t *testing.T) {
 		t.Fatal(err)
 	}
 	hook := proctest.FirstApp.Hook
-	held, err := lease.New(lease.Config{State: r.state.Legacy(), Name: sweep.LeaseName(hook), Holder: "sweeping", Term: sweep.LeaseTerm, Clock: r.clock})
+	held, err := lease.New(lease.Config{State: r.state, Name: sweep.LeaseName(hook), Holder: "sweeping", Term: sweep.LeaseTerm, Clock: r.clock})
 	if err != nil {
 		t.Fatal(err)
 	}

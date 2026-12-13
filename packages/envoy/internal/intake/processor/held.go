@@ -22,7 +22,7 @@ func (p *Processor) openHeld() error {
 	if err != nil {
 		return err
 	}
-	l, err := lease.New(lease.Config{State: p.buckets.state.Legacy(), Name: held.LeaseName, Holder: p.config.Holder, Term: held.LeaseTerm, Clock: p.config.Clock})
+	l, err := lease.New(lease.Config{State: p.buckets.state, Name: held.LeaseName, Holder: p.config.Holder, Term: held.LeaseTerm, Clock: p.config.Clock})
 	if err != nil {
 		return err
 	}

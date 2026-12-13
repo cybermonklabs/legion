@@ -203,7 +203,7 @@ func (r *sweepRig) serve(log *hookLog) *standIn {
 // lease is holder's lease of the rig's hook's sweep.
 func (r *sweepRig) lease(t *testing.T, holder string) *lease.Lease {
 	t.Helper()
-	held, err := lease.New(lease.Config{State: r.state.Legacy(), Name: sweep.LeaseName(r.hook), Holder: holder, Term: sweep.LeaseTerm, Clock: r.clock})
+	held, err := lease.New(lease.Config{State: r.state, Name: sweep.LeaseName(r.hook), Holder: holder, Term: sweep.LeaseTerm, Clock: r.clock})
 	require.NoError(t, err, "make %s's lease", holder)
 	return held
 }

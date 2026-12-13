@@ -1319,13 +1319,18 @@ func (e legacyNamed) Unwrap() []error { return e.errs }
 // and never of nats.ErrKeyExists. A publish's 10164 nats.go names nothing, so it is matched by its
 // code.
 func IsCASConflict(err error) bool {
-	return errors.Is(err, nats.ErrKeyExists) || errors.Is(err, nats.ErrKeyRevisionMismatch) || errors.Is(err, wrongLastSequenceReplicated)
+	return errors.Is(err, nats.ErrKeyExists) || errors.Is(err, nats.ErrKeyRevisionMismatch) || errors.Is(err, wrongLastSequenceReplicated) ||
+		errors.Is(err, jetstream.ErrKeyExists) || errors.Is(err, jetstreamWrongLastSequence) || errors.Is(err, jetstreamWrongLastSequenceReplicated)
 }
 
 // wrongLastSequenceReplicated is JetStream's wrong last sequence as the leader of a replicated
 // stream answers a write that met another write of its subject still being replicated: error
 // 10164, which nats.APIError's Is matches by code.
-var wrongLastSequenceReplicated = &nats.APIError{Code: 400, ErrorCode: nats.JSErrCodeStreamWrongLastSequenceConstant}
+var (
+	wrongLastSequenceReplicated          = &nats.APIError{Code: 400, ErrorCode: nats.JSErrCodeStreamWrongLastSequenceConstant}
+	jetstreamWrongLastSequence           = &jetstream.APIError{Code: 400, ErrorCode: jetstream.JSErrCodeStreamWrongLastSequence}
+	jetstreamWrongLastSequenceReplicated = &jetstream.APIError{Code: 400, ErrorCode: jetstream.ErrorCode(nats.JSErrCodeStreamWrongLastSequenceConstant)}
+)
 
 // Delete writes a delete marker of key, at the revision a nats.LastRevision among opts names and
 // at none without one. A marked handle sends its delete with no option alone, and refuses one given

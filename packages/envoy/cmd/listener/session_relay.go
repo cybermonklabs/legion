@@ -945,12 +945,6 @@ func (m *sessionRelays) setOwned(owned bool) {
 	if m == nil {
 		return
 	}
-	if owned {
-		m.sweep.bindingGained()
-	} else {
-		m.sweep.bindingLost()
-	}
-	m.logger.Info("session relays follow the durable binding", slog.Bool("relaying", owned))
 	m.eventsMu.Lock()
 	if m.owned.Swap(owned) == owned {
 		m.eventsMu.Unlock()
@@ -963,6 +957,11 @@ func (m *sessionRelays) setOwned(owned bool) {
 		m.ownedBind = m.bindings.evidence()
 	}
 	m.eventsMu.Unlock()
+	if owned {
+		m.sweep.bindingGained()
+	} else {
+		m.sweep.bindingLost()
+	}
 	m.logger.Info("session relays follow the durable binding", slog.Bool("relaying", owned))
 	m.signal()
 }

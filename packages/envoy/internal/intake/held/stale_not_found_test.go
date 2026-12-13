@@ -210,7 +210,7 @@ func TestStaleNotFoundPreservesNewerHeldScheduling(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			l, err := lease.New(lease.Config{State: state.Legacy(), Name: LeaseName, Holder: t.Name(), Term: LeaseTerm, Clock: clk})
+			l, err := lease.New(lease.Config{State: state, Name: LeaseName, Holder: t.Name(), Term: LeaseTerm, Clock: clk})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -419,7 +419,7 @@ func TestStaleNotFoundPreservesNewerHeldScheduling(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				l, err := lease.New(lease.Config{State: stateKV.Legacy(), Name: LeaseName, Holder: t.Name(), Term: LeaseTerm, Clock: clk})
+				l, err := lease.New(lease.Config{State: stateKV, Name: LeaseName, Holder: t.Name(), Term: LeaseTerm, Clock: clk})
 				if err != nil {
 					t.Fatal(err)
 				}

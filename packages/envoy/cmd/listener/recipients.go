@@ -245,13 +245,6 @@ func (j recipientJudgment) filtered(sessionID, topic string) bool {
 	return fact.takes && (!fact.private || j.holders.Keeps(sessionID, topic))
 }
 
-// newRecipientJudgment is the judgment of a message on subject, with holders the claims read of
-// the controller notice lane subject is (store.Registry.ReadLaneHolders), nil for a subject that
-// is no lane.
-func newRecipientJudgment(subject string, holders store.LaneHolders) recipientJudgment {
-	return recipientJudgment{holders: holders, subject: subject, literal: !bus.OverlapsPrivateStreamSubject(subject) && filterTakes(subject)}
-}
-
 // eachRecipient walks the candidates of a message on the judgment's subject, the known-session
 // records whose topics match it (session.KnownSessions.MatchEach) and then the interest rows of
 // every machine whose topics match it (store.Registry.MatchAllMachines), and calls visit, when

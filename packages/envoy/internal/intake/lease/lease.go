@@ -20,7 +20,7 @@ func Key(name string) string { return "lease." + name }
 // Config describes one process's lease. State must be opened on the processor's
 // client with stream message reads enabled. Holder must identify this process.
 type Config struct {
-	State  nats.KeyValue
+	State  bus.KeyValue
 	Name   string
 	Holder string
 	Term   time.Duration
@@ -41,7 +41,7 @@ type Lease struct {
 }
 
 func New(config Config) (*Lease, error) {
-	if config.State == nil || config.Name == "" || config.Holder == "" || config.Term <= 0 {
+	if config.State.Legacy() == nil || config.Name == "" || config.Holder == "" || config.Term <= 0 {
 		return nil, errors.New("intake lease: state, name, holder and a positive term are required")
 	}
 	if config.Clock == nil {
@@ -94,14 +94,14 @@ func (l *Lease) take(ctx context.Context, renewing bool) (bool, error) {
 		return false, err
 	}
 	var revision uint64
-	revision, answered, err = bus.Bounded(ctx, nil, func() (uint64, error) {
+	revision, answered, err = bus.Bounded(ctx, l.config.State.Conn(), func() (uint64, error) {
 		if err := ctx.Err(); err != nil {
 			return 0, cancellationError(ctx, err)
 		}
 		if last == 0 {
-			return l.config.State.Create(Key(l.config.Name), data)
+			return l.config.State.CreateWithin(ctx, Key(l.config.Name), data)
 		}
-		return l.config.State.Update(Key(l.config.Name), data, last)
+		return l.config.State.UpdateWithin(ctx, Key(l.config.Name), data, last)
 	})
 	if !answered {
 		return false, cancellationError(ctx, err)
@@ -191,8 +191,8 @@ func (l *Lease) Release(ctx context.Context) error {
 		return err
 	}
 	last := l.revision
-	_, _, err = bus.Bounded(ctx, nil, func() (uint64, error) {
-		return l.config.State.Update(Key(l.config.Name), data, last)
+	_, _, err = bus.Bounded(ctx, l.config.State.Conn(), func() (uint64, error) {
+		return l.config.State.UpdateWithin(ctx, Key(l.config.Name), data, last)
 	})
 	if errors.Is(err, nats.ErrKeyExists) {
 		err = nil

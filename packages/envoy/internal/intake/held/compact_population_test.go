@@ -36,7 +36,7 @@ func exerciseWholeDuePopulation(t *testing.T, server *heldServer) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l, err := lease.New(lease.Config{State: state.Legacy(), Name: held.LeaseName + ".population", Holder: t.Name(), Term: held.LeaseTerm, Clock: clk})
+	l, err := lease.New(lease.Config{State: state, Name: held.LeaseName + ".population", Holder: t.Name(), Term: held.LeaseTerm, Clock: clk})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +111,7 @@ func exerciseAttemptIdentityValidation(t *testing.T, server *heldServer) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l, err := lease.New(lease.Config{State: state.Legacy(), Name: held.LeaseName + ".identity", Holder: t.Name(), Term: held.LeaseTerm, Clock: clk})
+	l, err := lease.New(lease.Config{State: state, Name: held.LeaseName + ".identity", Holder: t.Name(), Term: held.LeaseTerm, Clock: clk})
 	if err != nil {
 		t.Fatal(err)
 	}

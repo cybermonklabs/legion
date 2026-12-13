@@ -29,7 +29,7 @@ func (p *Processor) openSweeps(planned []hooks.Hook, transport http.RoundTripper
 	}
 	records := p.buckets.redelivery.MarkedBy(bus.IntakeProcessorMark)
 	for _, hook := range planned {
-		held, err := lease.New(lease.Config{State: p.buckets.state.Legacy(), Name: sweep.LeaseName(hook), Holder: p.config.Holder, Term: sweep.LeaseTerm, Clock: p.config.Clock})
+		held, err := lease.New(lease.Config{State: p.buckets.state, Name: sweep.LeaseName(hook), Holder: p.config.Holder, Term: sweep.LeaseTerm, Clock: p.config.Clock})
 		if err != nil {
 			return fmt.Errorf("intake processor: the lease of %s's sweep: %w", hook, err)
 		}

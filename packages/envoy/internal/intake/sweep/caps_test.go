@@ -51,7 +51,7 @@ func TestAGUIDOverItsCapWritesNoKey(t *testing.T) {
 			state, records := open(bus.IntakeStateBucket), open(bus.WebhookRedeliveryBucket)
 			clock := clocktest.New(at)
 			hook := hooks.Hook{Kind: hooks.App, Owner: "example-app", ID: "500000001", AppID: "900000001", Profile: "example-app-hook", Installations: map[string]int64{"example": 123}}
-			held, err := lease.New(lease.Config{State: state.Legacy(), Name: LeaseName(hook), Holder: "caps-test", Term: LeaseTerm, Clock: clock})
+			held, err := lease.New(lease.Config{State: state, Name: LeaseName(hook), Holder: "caps-test", Term: LeaseTerm, Clock: clock})
 			require.NoError(t, err)
 			attempt := delivery{ID: 7001, GUID: guid, DeliveredAt: at.Add(-time.Hour), Status: "ERROR", StatusCode: http.StatusBadGateway, Event: "push"}
 			server := githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {

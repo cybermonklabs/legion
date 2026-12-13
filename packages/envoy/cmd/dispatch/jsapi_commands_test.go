@@ -57,6 +57,8 @@ var exemptCommands = map[string]string{
 	"github.com/sjawhar/envoy/cmd/envoy-probe":                       "it makes no JetStream API request (bus.Dial, a core subscription and receipt publishes), which its own recorder row, TestTheProbeMakesNoJetStreamAPIRequest, proves",
 	"github.com/sjawhar/envoy/cmd/cipherd":                           "its NATS auth service connects with bus.Dial and is core only",
 	"github.com/sjawhar/envoy/cmd/dispatch-grant":                    "it renders a grant and connects to nothing",
+	"github.com/sjawhar/envoy/cmd/intake-processor":                  "webhook intake's private processor keeps its closed settings table and fixed bus.IntakeProcessorInbox prefix, and serves intake's own declared metrics without a JetStream API counter bank",
+	"github.com/sjawhar/envoy/cmd/intake-receiver":                   "webhook intake's public receiver keeps its closed settings table and fixed bus.IntakeReceiverInbox prefix, and connects with bus.Dial without a JetStream API counter bank",
 	"github.com/sjawhar/envoy/infra/cmd/envoy-infra":                 "it renders grants, settings and subjects from internal/bus and connects to no NATS; consumer-name administration is no command mode of it",
 	"github.com/sjawhar/envoy/infra/cmd/pulumi-resource-envoy-infra": "the Pulumi plugin renders the same grants, settings and subjects and connects to no NATS",
 }

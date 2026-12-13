@@ -117,7 +117,9 @@ func (c *Client) ReconnectWorkDone() bool {
 }
 
 // RequestOutcomeForTest gives the external window tests the production reply classifier.
-var RequestOutcomeForTest = requestOutcome
+func RequestOutcomeForTest(subject string, reply *nats.Msg) (bool, error) {
+	return requestOutcome(subject, reply, nil)
+}
 
 // ExpectedStreamMismatch gives the external window tests the server refusal matched by the bus.
 var ExpectedStreamMismatch = expectedStreamMismatch

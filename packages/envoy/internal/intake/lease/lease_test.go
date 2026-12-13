@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/intake/lease"
@@ -26,7 +27,12 @@ func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
 func leases(t *testing.T) (*clocktest.Fake, *lease.Lease, *lease.Lease) {
 	t.Helper()
 	conn := testnats.Connect(t, testnats.URL(t))
-	state := testnats.CreateKeyValueOn(t, conn, &nats.KeyValueConfig{Bucket: bus.IntakeStateBucket, Storage: nats.FileStorage})
+	raw := testnats.CreateKeyValueOn(t, conn, &nats.KeyValueConfig{Bucket: bus.IntakeStateBucket, Storage: nats.FileStorage})
+	js, err := jetstream.New(conn)
+	require.NoError(t, err)
+	watchKV, err := js.KeyValue(t.Context(), bus.IntakeStateBucket)
+	require.NoError(t, err)
+	state := bus.NewKeyValue(raw, watchKV, js)
 	clk := clocktest.New(time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC))
 	makeLease := func(holder string) *lease.Lease {
 		l, err := lease.New(lease.Config{State: state, Name: "sweep.app.example", Holder: holder, Term: time.Minute, Clock: clk})
@@ -143,10 +149,14 @@ func blockedRenewal(t *testing.T, renewalErr error) (*clocktest.Fake, *lease.Lea
 	t.Helper()
 	conn := testnats.Connect(t, testnats.URL(t))
 	kv := testnats.CreateKeyValueOn(t, conn, &nats.KeyValueConfig{Bucket: bus.IntakeStateBucket, Storage: nats.FileStorage})
+	js, err := jetstream.New(conn)
+	require.NoError(t, err)
+	watchKV, err := js.KeyValue(t.Context(), bus.IntakeStateBucket)
+	require.NoError(t, err)
 	state := &renewalGet{KeyValue: kv, entered: make(chan struct{}), release: make(chan struct{}), returned: make(chan struct{}), err: renewalErr}
 	t.Cleanup(func() { state.unblock.Do(func() { close(state.release) }) })
 	clk := clocktest.New(time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC))
-	held, err := lease.New(lease.Config{State: state, Name: "sweep.app.example", Holder: "first", Term: time.Minute, Clock: clk})
+	held, err := lease.New(lease.Config{State: bus.NewKeyValue(state, watchKV, js), Name: "sweep.app.example", Holder: "first", Term: time.Minute, Clock: clk})
 	require.NoError(t, err)
 	return clk, held, state
 }

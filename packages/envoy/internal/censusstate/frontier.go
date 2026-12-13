@@ -178,7 +178,7 @@ func (s *Store) commitFrontier(ctx context.Context, at FrontierRead, next Fronti
 	if err != nil {
 		return FrontierCommit{}, err
 	}
-	revision, answered, err := bus.BoundedOn(ctx, kv, func() (uint64, error) { return kv.Update(FrontierKey, value, at.Revision) })
+	revision, answered, err := bus.BoundedOn(ctx, kv, func() (uint64, error) { return kv.UpdateWithin(ctx, FrontierKey, value, at.Revision) })
 	switch {
 	case answered && err == nil:
 		s.put(w, epoch, FrontierKey, row{epoch: epoch, revision: revision, frontier: &next})

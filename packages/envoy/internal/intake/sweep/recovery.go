@@ -92,7 +92,7 @@ func (s *Sweeper) recoverIndex(ctx context.Context, listed map[string][]delivery
 	}
 	marker, err := json.Marshal(indexMarker{At: now})
 	if err == nil {
-		_, err = s.config.Records.Put(indexKey, marker)
+		_, err = s.config.Records.PutWithin(ctx, indexKey, marker)
 	}
 	if err != nil {
 		s.logger.Warn("intake sweep recovery marker not written; the pass stays incomplete", "error", err.Error())

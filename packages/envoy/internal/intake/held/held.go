@@ -334,7 +334,7 @@ func (s *Store) Hold(ctx context.Context, d delivery.Delivery, reason string) (b
 	}
 	s.beginWrite(id)
 	defer s.endWrite(id)
-	revision, _, err := bus.Bounded(ctx, s.kv.Conn(), func() (uint64, error) { return s.kv.Create(key, data) })
+	revision, _, err := bus.Bounded(ctx, s.kv.Conn(), func() (uint64, error) { return s.kv.CreateWithin(ctx, key, data) })
 	if errors.Is(err, nats.ErrKeyExists) {
 		return false, nil
 	}
@@ -895,7 +895,7 @@ func (s *Store) retry(ctx context.Context, r storedRecord) error {
 	if err != nil {
 		return err
 	}
-	revision, _, err := bus.Bounded(ctx, s.kv.Conn(), func() (uint64, error) { return s.kv.Update(r.key, data, r.revision) })
+	revision, _, err := bus.Bounded(ctx, s.kv.Conn(), func() (uint64, error) { return s.kv.UpdateWithin(ctx, r.key, data, r.revision) })
 	if err != nil {
 		return err
 	}
@@ -908,7 +908,7 @@ func (s *Store) remove(ctx context.Context, key string, revision uint64) error {
 	id, _ := identify(key)
 	s.beginWrite(id)
 	defer s.endWrite(id)
-	_, _, err := bus.Bounded(ctx, s.kv.Conn(), func() (struct{}, error) { return struct{}{}, s.kv.DeleteExact(key, revision) })
+	_, _, err := bus.Bounded(ctx, s.kv.Conn(), func() (struct{}, error) { return struct{}{}, s.kv.DeleteExactWithin(ctx, key, revision) })
 	if err != nil {
 		return err
 	}
@@ -939,7 +939,7 @@ func (s *Store) SetNextTry(ctx context.Context, receipt delivery.Identity, nextT
 	if err != nil {
 		return err
 	}
-	revision, _, err := bus.Bounded(ctx, s.kv.Conn(), func() (uint64, error) { return s.kv.Update(key, data, r.revision) })
+	revision, _, err := bus.Bounded(ctx, s.kv.Conn(), func() (uint64, error) { return s.kv.UpdateWithin(ctx, key, data, r.revision) })
 	if err != nil {
 		return err
 	}

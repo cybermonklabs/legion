@@ -4183,13 +4183,22 @@ func (c *Client) sendStored(ctx context.Context, caller JetStreamCaller, msg *na
 	sentAgain := func() (time.Time, *nats.Msg, *nats.PubAck, error) {
 		var first time.Time
 		var last *nats.Msg
+		var prevAck *nats.PubAck
+		var prevErr error
+		var prevLive bool
+		attempts := 0
 		ack, err := sentAgainWhileNoStream(ctx, func() (*nats.PubAck, error) {
+			if attempts > 0 {
+				observe(prevAck, prevErr, prevLive)
+			}
+			attempts++
 			live = ctx.Err() == nil
 			sentAt, sent, ack, err := send()
 			if first.IsZero() {
 				first = sentAt
 			}
 			last = sent
+			prevAck, prevErr, prevLive = ack, err, live
 			return ack, err
 		}, willNotTake)
 		return first, last, ack, err

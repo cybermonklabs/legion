@@ -175,7 +175,7 @@ func (j *nativeHoldJS) Update(ctx context.Context, key string, value []byte, las
 	}
 	close(j.kv.arrived)
 	<-j.kv.release
-	revision, err := j.KeyValue.Update(ctx, key, value, last)
+	revision, err := j.KeyValue.Update(context.WithoutCancel(ctx), key, value, last)
 	j.kv.answered <- err
 	return revision, err
 }
@@ -186,7 +186,7 @@ func (j *nativeHoldJS) Delete(ctx context.Context, key string, opts ...jetstream
 	}
 	close(j.kv.arrived)
 	<-j.kv.release
-	err := j.KeyValue.Delete(ctx, key, opts...)
+	err := j.KeyValue.Delete(context.WithoutCancel(ctx), key, opts...)
 	j.kv.answered <- err
 	return err
 }

@@ -72,7 +72,7 @@ func (p *Processor) openReads() error {
 		return fmt.Errorf("intake processor: %w", err)
 	}
 	leaseOf := func(name string) (*lease.Lease, error) {
-		return lease.New(lease.Config{State: p.buckets.state.Legacy(), Name: name, Holder: p.config.Holder, Term: reads.LeaseTerm, Clock: p.config.Clock})
+		return lease.New(lease.Config{State: p.buckets.state, Name: name, Holder: p.config.Holder, Term: reads.LeaseTerm, Clock: p.config.Clock})
 	}
 	readsLease, err := leaseOf(reads.LeaseName)
 	if err != nil {

@@ -198,9 +198,9 @@ func (s *Sweeper) writeCursor(ctx context.Context, at time.Time, revision uint64
 		return false, err
 	}
 	if revision == 0 {
-		_, err = s.config.Records.Create(cursorKey, data)
+		_, err = s.config.Records.CreateWithin(ctx, cursorKey, data)
 	} else {
-		_, err = s.config.Records.Update(cursorKey, data, revision)
+		_, err = s.config.Records.UpdateWithin(ctx, cursorKey, data, revision)
 	}
 	if err != nil {
 		s.logger.Warn("intake sweep cursor not written; the next pass lists from the cursor before", "error", err.Error())
@@ -250,9 +250,9 @@ func (s *Sweeper) writeRecord(ctx context.Context, guid string, next *record, re
 	}
 	var written uint64
 	if revision == 0 {
-		written, err = s.config.Records.Create(RecordKey(guid), data)
+		written, err = s.config.Records.CreateWithin(ctx, RecordKey(guid), data)
 	} else {
-		written, err = s.config.Records.Update(RecordKey(guid), data, revision)
+		written, err = s.config.Records.UpdateWithin(ctx, RecordKey(guid), data, revision)
 	}
 	switch {
 	case bus.IsCASConflict(err):

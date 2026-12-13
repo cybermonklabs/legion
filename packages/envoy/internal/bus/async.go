@@ -631,7 +631,7 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 		// loss or the deadline still counts.
 		drained := func() (bool, error) {
 			for len(replies) > 0 {
-				if settled, err := requestOutcome(subject, <-replies); settled {
+				if settled, err := requestOutcome(subject, <-replies, &observation); settled {
 					return true, err
 				}
 			}
@@ -702,7 +702,7 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 					flushSettled()
 				}
 			case reply := <-replies:
-				if settled, err := requestOutcome(subject, reply); settled {
+				if settled, err := requestOutcome(subject, reply, &observation); settled {
 					replied = true
 					return err
 				}
@@ -779,12 +779,15 @@ func acknowledgement(reply *nats.Msg) (replyAck, bool) {
 // requestOutcome settles only on JetStream replies. A successful acknowledgement must name
 // Stream and a sequence, a duplicate's included. A refusal settles the request with its error;
 // nats-server 2.15.1 records no id for a message its stream refused.
-func requestOutcome(subject string, reply *nats.Msg) (bool, error) {
+func requestOutcome(subject string, reply *nats.Msg, observation *PublishObservation) (bool, error) {
 	ack, ok := acknowledgement(reply)
 	if !ok || (ack.Error == nil && ack.Sequence == 0) {
 		return false, nil
 	}
 	if ack.Error != nil {
+		if observation != nil {
+			observation.Refused, observation.Err = true, ack.Error
+		}
 		if errors.Is(ack.Error, expectedStreamMismatch) {
 			return true, fmt.Errorf("bus: request to %q: expected stream %q: %w", subject, Stream, ack.Error)
 		}
@@ -792,6 +795,10 @@ func requestOutcome(subject string, reply *nats.Msg) (bool, error) {
 	}
 	if ack.Stream != Stream {
 		return true, fmt.Errorf("bus: request to %q: expected stream %q, acknowledged by %q", subject, Stream, ack.Stream)
+	}
+	if observation != nil {
+		observation.Ack = StoredAck{Sequence: ack.Sequence, Duplicate: ack.Duplicate}
+		observation.Acknowledged = true
 	}
 	return true, nil
 }

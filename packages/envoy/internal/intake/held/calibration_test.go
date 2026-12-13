@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
@@ -159,7 +160,16 @@ func serveHeldCalibration(t *testing.T, conn *nats.Conn, proxy *testnats.Proxy) 
 		return err
 	}
 	kv := testnats.CreateKeyValueOn(t, conn, &nats.KeyValueConfig{Bucket: bus.IntakeHeldBucket, Storage: nats.FileStorage, History: 1, MaxBytes: 2500 << 20})
-	state := testnats.CreateKeyValueOn(t, conn, &nats.KeyValueConfig{Bucket: bus.IntakeStateBucket, Storage: nats.FileStorage, History: 1})
+	stateRaw := testnats.CreateKeyValueOn(t, conn, &nats.KeyValueConfig{Bucket: bus.IntakeStateBucket, Storage: nats.FileStorage, History: 1})
+	stateJS, err := jetstream.New(conn)
+	if err != nil {
+		return err
+	}
+	stateWatch, err := stateJS.KeyValue(t.Context(), bus.IntakeStateBucket)
+	if err != nil {
+		return err
+	}
+	state := bus.NewKeyValue(stateRaw, stateWatch, stateJS)
 	peer, err := lease.New(lease.Config{State: state, Name: held.LeaseName, Holder: "external-peer", Term: held.LeaseTerm})
 	if err != nil {
 		return err
@@ -430,7 +440,7 @@ func measureHeldCalibration(ctx context.Context, role string) (calibrationRead, 
 		return read, err
 	}
 	clk := clocktest.New(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
-	l, err := lease.New(lease.Config{State: state.Legacy(), Name: held.LeaseName, Holder: "calibration", Term: held.LeaseTerm, Clock: clk})
+	l, err := lease.New(lease.Config{State: state, Name: held.LeaseName, Holder: "calibration", Term: held.LeaseTerm, Clock: clk})
 	if err != nil {
 		return read, err
 	}
