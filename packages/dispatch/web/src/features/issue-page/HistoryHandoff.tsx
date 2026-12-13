@@ -266,6 +266,7 @@ function HandoffFields({
           markdown={body.body}
           surface="issue-page-history-handoff-body"
           tree={trees !== undefined && Object.hasOwn(trees, "") ? trees[""] : undefined}
+          wholeText
         />
       </div>
     );
@@ -304,6 +305,7 @@ function HandoffFields({
                     tree={
                       trees !== undefined && Object.hasOwn(trees, path) ? trees[path] : undefined
                     }
+                    wholeText
                   />
                 </div>
               ) : row.shape === "json" ? (
