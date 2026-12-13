@@ -214,7 +214,11 @@ func compatDecisionRead(t *testing.T, p *dispatchProcess, issue string) displaym
 func compatDecisionKeep(t *testing.T, builds *twoBuilds, previous, current *dispatchProcess, row compatSpelling) {
 	t.Helper()
 	issue, _ := createDocument(t, previous, "SCP", "Kept decision "+row.name, "A kept decision.\n")
-	markdown := "::::::::decision{#compat-decision}\n" + row.old + "\nKept content before change.[^keep]\n::::::::\n\n[^keep]: Note.\n\nAn unrelated paragraph.\n"
+	body, definitions := row.old, ""
+	if before, after, held := strings.Cut(body, "\n\n[^"); held {
+		body, definitions = before+"\n", "[^"+after+"\n"
+	}
+	markdown := "::::::::decision{#compat-decision}\n" + body + "\nKept content before change.[^keep]\n::::::::\n\n" + definitions + "[^keep]: Note.\n\nAn unrelated paragraph.\n"
 	answer := previous.send(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", jsonBody(t, map[string]any{
 		"name": "choices.md", "content": markdown, "actor": typedNodesActor(),
 	}), agentBearer())
