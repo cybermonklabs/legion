@@ -276,7 +276,9 @@ These interfaces let targets opt into ownership; their availability does not mea
 `//scripts/sessions:bun_test`, `//packages/envoy/scripts:database_skips_test`, `//packages/envoy/scripts:callout_check_stack_test` and `//scripts:stage1_skeleton_test` own PostgreSQL through this interface.
 Sessions keeps its no-install Bun selection and non-C collation.
 Database-skips maps both native database variables to one server and keeps its real overlays and checkout/worktree controls.
-Callout-check retains its own authenticated NATS stack and receives eight declared Bazel-built executables through `dev-stack.sh --binaries`.
+Callout-check retains its own authenticated NATS stack and receives nine declared Bazel-built executables through `dev-stack.sh --binaries`.
+`fixturebuckets` provisions an unauthenticated bootstrap incarnation before authenticated NATS starts on the same persistent store.
+Both incarnations retain lifecycle receipts and the same claim-directory rules.
 Its launcher also passes `--nats-claim-dir "$TEST_TMPDIR/callout-claims"` through `callout-check.sh` to `dev-stack.sh`, which gives natsd `-claim-dir` with that path.
 The target owns this private registry; the stack retains its `-claim-for` claim across restarts and removes only records naming its own PID after its final NATS process stops, including a forced stop.
 It leaves the directory and any other process's claims intact for their owner to remove.
