@@ -9,6 +9,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
+type PersonOrderPlacement struct {
+	Head string
+	Next bool
+	Link string
+}
+
 // Input is one pass of the merge window that judged a repository, as the bot reads it. It holds
 // every fact the group is decided from, so Build reads no database and no GitHub and asks no
 // clock: the caller, which runs inside the window's lease right after the window evaluates
@@ -23,15 +29,16 @@ import (
 // was not read, and the bot takes no such pull request. Size is the repository's configured
 // maximum group size N for this pass.
 type Input struct {
-	Repo       string
-	ID         uuid.UUID
-	Now        time.Time
-	Mode       string
-	Snapshot   mergewindow.Snapshot
-	Evaluation mergewindow.Evaluation
-	Results    map[int]IssueResults
-	Size       int
-	Excluded   map[int][]string // number -> excluded heads
+	Repo         string
+	ID           uuid.UUID
+	Now          time.Time
+	Mode         string
+	Snapshot     mergewindow.Snapshot
+	Evaluation   mergewindow.Evaluation
+	Results      map[int]IssueResults
+	Size         int
+	PersonOrders map[int]PersonOrderPlacement
+	Excluded     map[int][]string // number -> excluded heads
 }
 
 // Build is the group the bot would build at this pass: the first Size ready pull requests of the
@@ -65,6 +72,9 @@ func Build(in Input) Group {
 	}
 	byHeadRef := headRefs(in.Snapshot.PullRequests)
 	ordered := Order(in.Evaluation.Admissions, in.Snapshot.PullRequests)
+	if in.Mode == ModeLand {
+		ordered = placePersonOrders(in, ordered, prs)
+	}
 	admitted := make(map[int]mergewindow.Admission, len(ordered))
 	for _, a := range ordered {
 		admitted[a.Number] = a
@@ -86,6 +96,11 @@ func Build(in Input) Group {
 		if !held {
 			left(LeftOut{Reason: LeftOutNotJudged})
 			return
+		}
+		if in.Mode == ModeLand && admission.Kind == mergewindow.Held {
+			if order, ok := in.PersonOrders[admission.Number]; ok && order.Head == pr.Head {
+				admission.Kind = mergewindow.Free
+			}
 		}
 		readiness := Ready(pr, admission, in.Results[admission.Number], in.Snapshot.RequiredChecks, in.Snapshot.DefaultBranch, in.Snapshot.ApprovalCheck)
 		if !readiness.Ready {
@@ -121,7 +136,20 @@ func Build(in Input) Group {
 			return
 		}
 		member[pr.Number] = true
-		group.Members = append(group.Members, Member{Number: pr.Number, Head: pr.Head, Rank: pr.Rank, Lower: lower})
+		m := Member{Number: pr.Number, Head: pr.Head, Rank: pr.Rank, Lower: lower}
+		if order, ok := in.PersonOrders[pr.Number]; ok && order.Head == pr.Head && in.Mode == ModeLand {
+			m.OrderLink = order.Link
+			for _, h := range in.Evaluation.Heads {
+				for _, v := range h.PullRequests {
+					if v.Number == pr.Number {
+						for _, holder := range v.Holders {
+							m.OrderHolders = append(m.OrderHolders, holder.Number)
+						}
+					}
+				}
+			}
+		}
+		group.Members = append(group.Members, m)
 	}
 	for _, admission := range ordered {
 		judge(admission)

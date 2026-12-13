@@ -48,6 +48,10 @@ func (b *Bot) stagingReadyAtConclusion(ctx context.Context, s Staging) (ready, j
 			return false, true
 		}
 		admission := seen.evaluation.Admissions[index]
+		admission, err = b.personOrderAdmission(ctx, s.Repo, seen, admission)
+		if err != nil {
+			return false, true
+		}
 		results := IssueResults{Read: true}
 		if !Ready(pr, admission, results, seen.snapshot.RequiredChecks, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck).Ready {
 			return false, true
