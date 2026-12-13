@@ -357,7 +357,9 @@ kinds as (select * from (
     join artifacts a on a.id = (case when pg_input_is_valid(b.id, 'uuid') then (b.id)::uuid end)
     left join issues i on i.key = a.issue_key
     join projects p on p.key = a.project_key
-   where b.kind = 'document' and a.kind = 'doc' and ($2 = '' or a.project_key = $2) and /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (a.project_key)), false), false) is not null)
+   where b.kind = 'document' and a.kind = 'doc'
+     and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
+     and ($2 = '' or a.project_key = $2) and /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (a.project_key)), false), false) is not null)
   union all
   select 'comment' as kind, b.list, c.issue_key, c.artifact_id, coalesce(c.artifact_id, (c.anchor->>'artifact_id')::uuid), c.id::text, null::text,
          null::text, null::text[],
@@ -687,7 +689,9 @@ counted as (select (select count(*) from (select 1 from search_items s
 	    join projects p on p.key = a.project_key
 	    join document_search d on d.artifact_id = a.id
 	    join artifact_versions v on v.artifact_id = a.id and v.number = d.number
-	    where a.id = (case when pg_input_is_valid(s.id, 'uuid') then (s.id)::uuid end) and a.kind = 'doc' and ($2 = '' or a.project_key = $2) and /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce(($17::jsonb->>'all')::boolean, false) or ($17::jsonb->'sees') ? (a.project_key)), false), false) is not null) offset 0)
+	    where a.id = (case when pg_input_is_valid(s.id, 'uuid') then (s.id)::uuid end) and a.kind = 'doc'
+	      and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
+	      and ($2 = '' or a.project_key = $2) and /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce(($17::jsonb->>'all')::boolean, false) or ($17::jsonb->'sees') ? (a.project_key)), false), false) is not null) offset 0)
 	  when 'comment' then exists (select from comments c
 	    left join issues i on i.key = c.issue_key
 	    left join artifacts a on a.id = c.artifact_id

@@ -151,8 +151,9 @@ meaning_document_candidates as (
                   with document_row as materialized (
                     select a.id, a.issue_key, a.slug, a.name, p.key as owner_project
                       from artifacts a
+                      left join artifact_deletions ad on ad.artifact_id = a.id
                       join meaning_projects p on p.key = a.project_key, q
-                     where a.id = (case when split_part(e.id, '#', 1) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(e.id, '#', 1))::uuid end) and a.kind = 'doc'
+                     where a.id = (case when split_part(e.id, '#', 1) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(e.id, '#', 1))::uuid end) and a.kind = 'doc' and ad.deleted_at is null
                        and a.ref_key not in (
                    select item_node.id from graph_nodes item_node
                     where item_node.kind = 'artifact' and /* visibility predicate: artifact */item_node.visibility <> 'project'
@@ -616,7 +617,8 @@ kinds as (select * from (
     join artifacts a on a.id = v.artifact_id
     left join issues i on i.key = a.issue_key
     join projects p on p.key = a.project_key, q
-   where a.kind = 'doc' and v.search @@ q.tsq and ($2 = '' or p.key = $2) and /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (p.key)), false), false) is not null) and v.created_at <= '2026-11-24T13:41:25.812227Z'::timestamptz
+   where a.kind = 'doc' and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
+     and v.search @@ q.tsq and ($2 = '' or p.key = $2) and /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (p.key)), false), false) is not null) and v.created_at <= '2026-11-24T13:41:25.812227Z'::timestamptz
      and (q.status_filter = '' or i.status = q.status_filter)
      and (q.author_filter = '' or a.created_by->>'id' = q.author_filter)
      and (q.updated_since is null or v.created_at >= q.updated_since)
@@ -633,7 +635,8 @@ kinds as (select * from (
                          order by n.number desc limit 1) v
     left join issues i on i.key = a.issue_key
     join projects p on p.key = a.project_key, q
-   where a.kind = 'doc' and d.created_at > '2026-11-24T13:41:25.812227Z'::timestamptz and v.search @@ q.tsq and ($2 = '' or p.key = $2) and /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (p.key)), false), false) is not null)
+   where a.kind = 'doc' and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
+     and d.created_at > '2026-11-24T13:41:25.812227Z'::timestamptz and v.search @@ q.tsq and ($2 = '' or p.key = $2) and /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (p.key)), false), false) is not null)
      and (q.status_filter = '' or i.status = q.status_filter)
      and (q.author_filter = '' or a.created_by->>'id' = q.author_filter)
      and (q.updated_since is null or v.created_at >= q.updated_since)

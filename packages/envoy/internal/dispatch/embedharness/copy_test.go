@@ -379,15 +379,16 @@ func copyCurrentSet(ctx context.Context, database *store.Store) (vectorsets.Set,
 	return vectorsets.Set{Store: vectorsets.EmbeddingsStore, Identity: identity, TextVersion: itemblocks.TextOne, Dimension: embed.DefaultDimension}, true, nil
 }
 
-// corpusItems is every item of the corpus that stands, as SQL: every issue, document and ask, every
-// comment not deleted, and every message on an issue and not deleted, each with its kind, its id
-// as a search answer gives it, and the project search's arms narrow it to, as itemFacts reads it.
+// corpusItems is every item of the corpus that stands, as SQL: every issue and ask, every document
+// and comment not deleted, and every message on an issue and not deleted, each with its kind, its
+// id as a search answer gives it, and the project search's arms narrow it to, as itemFacts reads it.
 // The random sample is drawn from it (randomItems) and the nearest items are read from it
 // (nearestItems), so both parts of the sample are of one corpus.
 const corpusItems = `
 	select 'issue' as kind, i.key as id, i.project_key as project from issues i
 	union all
 	select 'document', a.id::text, a.project_key from artifacts a where a.kind = 'doc'
+	  and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
 	union all
 	select 'comment', c.id::text, coalesce(i.project_key, d.project_key, '')
 	from comments c
@@ -515,8 +516,8 @@ type rowQuerier interface {
 // the bm25 read answers it, and a comment's or an ask's created_at. The page orders hits of one
 // score by that time and the meaning list rows of one similarity, the newest first; a saved run
 // holds no time, so the harness reads it here (Fuse). A message on no issue is left out, as
-// search's message arm lists none, and so is an item the copy no longer holds. One statement reads
-// every kind, through querier.
+// search's message arm lists none, and so is an item the copy no longer holds or a deleted document.
+// One statement reads every kind, through querier.
 func itemFacts(ctx context.Context, querier rowQuerier, items []Item) (facts map[Item]RankedItem, times map[Item]time.Time, err error) {
 	ids := map[string][]string{}
 	for _, item := range items {
@@ -531,6 +532,7 @@ func itemFacts(ctx context.Context, querier rowQuerier, items []Item) (facts map
 		left join issues i on i.key = a.issue_key
 		left join search_items s on s.kind = 'document' and s.id = a.id::text
 		where a.id = any($2::uuid[]) and a.kind = 'doc'
+		  and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
 		union all
 		select '`+KindComment+`', c.id::text, coalesce(i.project_key, d.project_key, ''), coalesce(c.issue_key, ''), coalesce(i.updated_at, c.created_at)
 		from comments c

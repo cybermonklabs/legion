@@ -855,3 +855,58 @@ func TestHarnessFusionIsTheHeadsFusion(t *testing.T) {
 		})
 	}
 }
+
+func TestHarnessLeavesDeletedDocumentsOutOfItsCorpus(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, itemblocks.TextTwo, 1024)
+	request[written](t, w, http.MethodPost, "/api/v1/projects",
+		map[string]string{"key": "DELS", "name": "Document corpus"}, http.StatusCreated)
+	document := request[written](t, w, http.MethodPost, "/api/v1/projects/DELS/artifacts",
+		map[string]string{"name": "Field notes", "content": "# Field notes\n\nThe keeper counts the burrows.\n"}, http.StatusCreated)
+	w.index(t)
+	item := Item{Kind: KindDocument, ID: document.Artifact.ID}
+	set := *w.sets.State().Current
+	set.Identity = w.embedder.Identity()
+	vectors, err := w.embedder.Embed(t.Context(), []string{"keeper"}, embed.InputQuery)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func(when string, want bool) {
+		t.Helper()
+		sample, err := randomItems(t.Context(), w.rig.database, defaultSeed, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if found := slices.Contains(sample, item); found != want {
+			t.Errorf("%s: random sample holds the document %t, want %t: %v", when, found, want, sample)
+		}
+		nearest, _, err := nearestItems(t.Context(), w.rig.database, set, []RankedQuery{{Vector: vectors[0]}}, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if found := slices.Contains(nearest[0], item); found != want {
+			t.Errorf("%s: nearest items hold the document %t, want %t: %v", when, found, want, nearest[0])
+		}
+		facts, times, err := itemFacts(t.Context(), w.rig.database.Pool, []Item{item})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, found := facts[item]; found != want {
+			t.Errorf("%s: item facts hold the document %t, want %t: %v", when, found, want, facts)
+		}
+		if _, found := times[item]; found != want {
+			t.Errorf("%s: item times hold the document %t, want %t: %v", when, found, want, times)
+		}
+	}
+	read("before the delete", true)
+	sent := httptest.NewRequest(http.MethodDelete, "/api/v1/artifacts/"+item.ID, nil)
+	sent.Header.Set("X-Dispatch-User", "alice")
+	deleted := httptest.NewRecorder()
+	w.handler.ServeHTTP(deleted, sent)
+	if deleted.Code != http.StatusNoContent {
+		t.Fatalf("delete the document: status=%d body=%s", deleted.Code, deleted.Body.String())
+	}
+	read("after the delete", false)
+	request[model.Artifact](t, w, http.MethodPost, "/api/v1/artifacts/"+item.ID+"/restores", nil, http.StatusOK)
+	read("after the restore without reindexing", true)
+}

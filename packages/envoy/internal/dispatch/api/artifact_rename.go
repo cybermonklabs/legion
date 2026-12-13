@@ -115,9 +115,9 @@ func (s *server) renameArtifactTo(w http.ResponseWriter, r *http.Request, actor 
 		return model.Artifact{}, false
 	}
 	// The statement that writes the name marks, for every live set of the new store at text
-	// version 2, each passage whose context names the document (RC1 of dispatch://INFRA-5538):
-	// the document's own windows, and those of the comments and asks on it, which stand on a
-	// project document (embedding_window_owners_of_document, migration 20261130135509). A mark
+	// version 2, each passage whose context names the document: its own windows and those of the
+	// comments and asks on it, which stand on a project document
+	// (embedding_window_owners_of_document, migration 20261130135509). A mark
 	// already there takes a new generation, so a window write that read it before this rename
 	// leaves it for the next. The marks are inserted in the mark order every statement takes them
 	// in, (set_id, kind, owner_key) (the migration's header, embedding_windows_owed), so this
@@ -125,14 +125,19 @@ func (s *server) renameArtifactTo(w http.ResponseWriter, r *http.Request, actor 
 	// Nothing is marked for a set at text version 1, the embeddings store's among them, whose text
 	// names a document only in its own windows, which main does not mark on a rename either: the
 	// current set's live answers do not move at the merge. The marks are a common table expression
-	// of the update, so the transaction's write phase is the statements it was before.
+	// of the statement that writes the name, so the transaction's write phase is the statements it
+	// was before.
 	//
 	// Nothing is marked where the name does not change either, as the retitle marks nothing for a
 	// title that does not change (embeddings_enqueue_issue): a correction of the letter case of a
 	// title reaches this statement, and so does a PATCH that sends the name the document holds,
 	// and marking every passage of the document again would have each of them windowed and
-	// embedded for the text it already holds. The name the marks are compared with is read from
-	// the row this statement is about to write, before the write, as one InitPlan.
+	// embedded for the text it already holds. The name the marks are compared with is read in the
+	// statement's one snapshot, which no common table expression of it sees the update in, so it
+	// is the name the row held before the write.
+	//
+	// The renamed row is read through a common table expression named as the table, so the mark
+	// joins it as it joins every read of a row (docs.ArtifactDeletionJoin).
 	renamed, err := docs.ScanArtifact(tx.QueryRow(r.Context(), `
 		with owed as (
 			insert into embedding_windows_owed (set_id, kind, owner_key)
@@ -142,9 +147,9 @@ func (s *server) renameArtifactTo(w http.ResponseWriter, r *http.Request, actor 
 			  and $2 is distinct from (select a.name from artifacts a where a.id = $1)
 			order by s.id, o.kind, o.owner_key
 			on conflict (set_id, kind, owner_key) do update set generation = default
-		)
-		update artifacts set name = $2 where id = $1
-		returning `+docs.ArtifactColumns, artifact.ID, name))
+		),
+		renamed as (update artifacts set name = $2 where id = $1 returning *)
+		select `+docs.ArtifactColumns+` from renamed artifacts`+docs.ArtifactDeletionJoin, artifact.ID, name))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Artifact{}, false
