@@ -981,6 +981,7 @@ func r4NativeCaseOutputsAccessLog(t *testing.T, h *identifierRefusalsHarness) {
 	)
 
 	type accObs struct {
+		matchedAns    httpAnswer
 		matchedLine   parsedAccessLine
 		unmatchedLine parsedAccessLine
 		matchedLogs   []string
@@ -1019,11 +1020,14 @@ func r4NativeCaseOutputsAccessLog(t *testing.T, h *identifierRefusalsHarness) {
 
 		start := time.Now().UTC()
 		uaMatched := "r4-d13-matched-ua"
-		_, _, matchedLogs := eph.Stack.sendBuilt(t, identifierBuiltRequest{
+		matchedAns, _, matchedLogs := eph.Stack.sendBuilt(t, identifierBuiltRequest{
 			Method: http.MethodGet, Path: "/api/v1/issues/" + issueKey + "/artifacts/" + url.PathEscape(badName),
 			Credential: credPersonalPerson, UserAgent: uaMatched,
 		})
 		matched := r4NativeFindAccessLine(t, matchedLogs, uaMatched)
+		if matched.Bytes != len(matchedAns.body) {
+			t.Errorf("%s matched access log bytes=%d, want exact response length %d", role, matched.Bytes, len(matchedAns.body))
+		}
 
 		uaUnmatched := "r4-d13-unmatched-ua"
 		_, _, unmLogs := eph.Stack.sendBuilt(t, identifierBuiltRequest{
@@ -1050,6 +1054,7 @@ func r4NativeCaseOutputsAccessLog(t *testing.T, h *identifierRefusalsHarness) {
 		}
 
 		return accObs{
+			matchedAns:    matchedAns,
 			matchedLine:   matched,
 			unmatchedLine: unmatched,
 			matchedLogs:   matchedLogs,
@@ -1088,6 +1093,15 @@ func r4NativeCaseOutputsAccessLog(t *testing.T, h *identifierRefusalsHarness) {
 				LogRunScopedAttrs: map[string]func(left, right string) error{
 					"matched.host":   func(_, _ string) error { return nil },
 					"unmatched.host": func(_, _ string) error { return nil },
+					// RFC3339Nano timestamps in the JSON body trim trailing fractional zeros, shifting length by 1 byte across runs; bind each side to its own observed HTTP body length.
+					"matched.bytes": func(left, right string) error {
+						wantL := strconv.Itoa(len(bOut.matchedAns.body))
+						wantR := strconv.Itoa(len(hOut.matchedAns.body))
+						if left != wantL || right != wantR {
+							return fmt.Errorf("matched bytes mismatch: left=%q (want %q) right=%q (want %q)", left, wantL, right, wantR)
+						}
+						return nil
+					},
 				},
 			})
 	}
@@ -1121,91 +1135,175 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 
 	probe := func(t *testing.T, role string, input identifierRoleInput) kpObs {
 		t.Helper()
-		eph := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{
-			Role:  role + "-d11",
-			Input: input,
-			Rig:   h.Rig,
-		})
-		defer eph.stop(t)
+		var (
+			eph           *r4NativeEphemeralStack
+			issueKey      string
+			askID         string
+			reusedBadPath string
+			editPath      string
+			editBody      []byte
+			storedDocPath string
+		)
+		if h.Inputs.Mode == idRefModeComplete {
+			upgradeDB := storetest.Empty(t)
+			wEph := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{
+				Role:        "W-d11-" + role,
+				Input:       h.Inputs.Warning,
+				Rig:         h.Rig,
+				DatabaseURL: upgradeDB,
+			})
+			issueKey = r4NativeCreateIssue(t, wEph.Stack, "D11 key paths "+role)
+			askBody, _ := json.Marshal(map[string]any{"question": "D11 key paths ask?"})
+			askAns, _, _ := wEph.Stack.sendBuilt(t, identifierBuiltRequest{
+				Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/asks", Body: string(askBody),
+				Credential: credPersonCookie, UserAgent: h.nextUserAgent("d11-ask-w-" + role),
+			})
+			if askAns.status != http.StatusCreated {
+				t.Fatalf("W D11 create ask status=%d", askAns.status)
+			}
+			var askOut struct {
+				ID string `json:"id"`
+			}
+			_ = json.Unmarshal(askAns.body, &askOut)
+			askID = askOut.ID
 
-		issueKey := r4NativeCreateIssue(t, eph.Stack, "D11 key paths "+role)
-		askBody, _ := json.Marshal(map[string]any{"question": "D11 key paths ask?"})
-		askAns, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
-			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/asks", Body: string(askBody),
-			Credential: credPersonCookie, UserAgent: h.nextUserAgent("d11-ask-" + role),
-		})
-		if askAns.status != http.StatusCreated {
-			t.Fatalf("%s D11 create ask status=%d", role, askAns.status)
-		}
-		var askOut struct {
-			ID string `json:"id"`
-		}
-		_ = json.Unmarshal(askAns.body, &askOut)
+			follAns, _, _ := wEph.Stack.sendBuilt(t, identifierBuiltRequest{
+				Method: http.MethodPut, Path: "/api/v2/asks/" + askID + "/followers/" + url.PathEscape(badSess),
+				Credential: credPersonCookie, IdempotencyKey: reusedK,
+				UserAgent: h.nextUserAgent("d11-foll-w-" + role),
+			})
+			if follAns.status < 200 || follAns.status >= 300 {
+				t.Fatalf("W D11 seed keyed v2 follower status=%d", follAns.status)
+			}
+			if err := wEph.Stack.Pool.QueryRow(context.Background(), `SELECT path FROM request_keys WHERE idempotency_key = $1`, reusedK).Scan(&reusedBadPath); err != nil {
+				t.Fatalf("W D11 read stored reused request_key: %v", err)
+			}
+			if !r4NativeHoldsLoneCR(reusedBadPath) {
+				t.Fatalf("W D11 expected reused request_keys.path to hold decoded lone CR")
+			}
 
-		// Seed a committed follower request_keys row then rewrite its path to hold decoded lone CR (works in both complete and production modes).
-		follAns, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
-			Method: http.MethodPut, Path: "/api/v2/asks/" + askOut.ID + "/followers/clean-d11-seed",
-			Credential: credPersonCookie, IdempotencyKey: reusedK,
-			UserAgent: h.nextUserAgent("d11-foll-" + role),
-		})
-		if follAns.status < 200 || follAns.status >= 300 {
-			t.Fatalf("%s seed keyed v2 follower status=%d", role, follAns.status)
-		}
-		reusedBadPath := "/api/v2/asks/" + askOut.ID + "/followers/" + badSess
-		if _, err := eph.Stack.Pool.Exec(context.Background(),
-			`UPDATE request_keys SET path = $1 WHERE idempotency_key = $2`, reusedBadPath, reusedK); err != nil {
-			t.Fatalf("%s rewrite request_keys.path for KEY_REUSED: %v", role, err)
-		}
+			upBody, _ := json.Marshal(map[string]any{
+				"name":    docName,
+				"content": "# Original D11\n",
+				"actor":   map[string]string{"kind": "session", "id": idRefSharedAgentSess},
+			})
+			upAns, _, _ := wEph.Stack.sendBuilt(t, identifierBuiltRequest{
+				Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/artifacts", Body: string(upBody),
+				Credential: credPersonalPerson, UserAgent: h.nextUserAgent("d11-doc-w-" + role),
+			})
+			if upAns.status != http.StatusCreated {
+				t.Fatalf("W D11 upload lone-CR filename doc status=%d", upAns.status)
+			}
+			editPath = "/api/v1/issues/" + issueKey + "/artifacts/" + url.PathEscape(docName) + "/versions"
+			editBody, _ = json.Marshal(map[string]any{
+				"summary": "Edited D11",
+				"actor":   map[string]string{"kind": "session", "id": idRefSharedAgentSess},
+			})
+			firstEdit, _, _ := wEph.Stack.sendBuilt(t, identifierBuiltRequest{
+				Method: http.MethodPost, Path: editPath, Body: string(editBody),
+				Credential: credPersonalPerson, IdempotencyKey: commitK,
+				UserAgent: h.nextUserAgent("d11-commit1-w-" + role),
+			})
+			if firstEdit.status < 200 || firstEdit.status >= 300 {
+				t.Fatalf("W D11 commit legacy filename version status=%d", firstEdit.status)
+			}
+			if err := wEph.Stack.Pool.QueryRow(context.Background(), `SELECT path FROM request_keys WHERE idempotency_key = $1`, commitK).Scan(&storedDocPath); err != nil {
+				t.Fatalf("W D11 read stored committed request_key: %v", err)
+			}
+			if !r4NativeHoldsLoneCR(storedDocPath) {
+				t.Fatalf("W D11 expected committed request_keys.path to hold decoded lone CR")
+			}
+			wEph.stop(t)
 
-		// Seed document then rename in DB to lone-CR filename so commitK commits a real keyed write against it.
-		upBody, _ := json.Marshal(map[string]any{
-			"name":    "d11-seed-doc.md",
-			"content": "# Original D11\n",
-			"actor":   map[string]string{"kind": "session", "id": idRefSharedAgentSess},
-		})
-		upAns, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
-			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/artifacts", Body: string(upBody),
-			Credential: credPersonalPerson, UserAgent: h.nextUserAgent("d11-doc-" + role),
-		})
-		if upAns.status != http.StatusCreated {
-			t.Fatalf("%s seed doc status=%d", role, upAns.status)
-		}
-		if _, err := eph.Stack.Pool.Exec(context.Background(),
-			`UPDATE artifacts SET name = $1, slug = $1 WHERE issue_key = $2 AND name = 'd11-seed-doc.md'`,
-			docName, issueKey); err != nil {
-			t.Fatalf("%s rewrite artifact name for KEY_COMMITTED: %v", role, err)
+			eph = r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{
+				Role:            role + "-d11",
+				Input:           input,
+				Rig:             h.Rig,
+				DatabaseURL:     upgradeDB,
+				SkipSeedProject: true,
+			})
+			defer eph.stop(t)
+		} else {
+			eph = r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{
+				Role:  role + "-d11",
+				Input: input,
+				Rig:   h.Rig,
+			})
+			defer eph.stop(t)
+
+			issueKey = r4NativeCreateIssue(t, eph.Stack, "D11 key paths "+role)
+			askBody, _ := json.Marshal(map[string]any{"question": "D11 key paths ask?"})
+			askAns, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
+				Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/asks", Body: string(askBody),
+				Credential: credPersonCookie, UserAgent: h.nextUserAgent("d11-ask-" + role),
+			})
+			if askAns.status != http.StatusCreated {
+				t.Fatalf("%s D11 create ask status=%d", role, askAns.status)
+			}
+			var askOut struct {
+				ID string `json:"id"`
+			}
+			_ = json.Unmarshal(askAns.body, &askOut)
+			askID = askOut.ID
+
+			follAns, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
+				Method: http.MethodPut, Path: "/api/v2/asks/" + askID + "/followers/clean-d11-seed",
+				Credential: credPersonCookie, IdempotencyKey: reusedK,
+				UserAgent: h.nextUserAgent("d11-foll-" + role),
+			})
+			if follAns.status < 200 || follAns.status >= 300 {
+				t.Fatalf("%s seed keyed v2 follower status=%d", role, follAns.status)
+			}
+			reusedBadPath = "/api/v2/asks/" + askID + "/followers/" + badSess
+			if _, err := eph.Stack.Pool.Exec(context.Background(),
+				`UPDATE request_keys SET path = $1 WHERE idempotency_key = $2`, reusedBadPath, reusedK); err != nil {
+				t.Fatalf("%s rewrite request_keys.path for KEY_REUSED: %v", role, err)
+			}
+
+			upBody, _ := json.Marshal(map[string]any{
+				"name":    "d11-seed-doc.md",
+				"content": "# Original D11\n",
+				"actor":   map[string]string{"kind": "session", "id": idRefSharedAgentSess},
+			})
+			upAns, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
+				Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/artifacts", Body: string(upBody),
+				Credential: credPersonalPerson, UserAgent: h.nextUserAgent("d11-doc-" + role),
+			})
+			if upAns.status != http.StatusCreated {
+				t.Fatalf("%s seed doc status=%d", role, upAns.status)
+			}
+			if _, err := eph.Stack.Pool.Exec(context.Background(),
+				`UPDATE artifacts SET name = $1 WHERE issue_key = $2 AND name = 'd11-seed-doc.md'`,
+				docName, issueKey); err != nil {
+				t.Fatalf("%s rewrite artifact name for KEY_COMMITTED: %v", role, err)
+			}
+			editPath = "/api/v1/issues/" + issueKey + "/artifacts/" + url.PathEscape(docName) + "/versions"
+			editBody, _ = json.Marshal(map[string]any{
+				"summary": "Edited D11",
+				"actor":   map[string]string{"kind": "session", "id": idRefSharedAgentSess},
+			})
+			firstEdit, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
+				Method: http.MethodPost, Path: editPath, Body: string(editBody),
+				Credential: credPersonalPerson, IdempotencyKey: commitK,
+				UserAgent: h.nextUserAgent("d11-commit1-" + role),
+			})
+			if firstEdit.status < 200 || firstEdit.status >= 300 {
+				t.Fatalf("%s D11 commit legacy filename version status=%d", role, firstEdit.status)
+			}
+			if err := eph.Stack.Pool.QueryRow(context.Background(), `SELECT path FROM request_keys WHERE idempotency_key = $1`, commitK).Scan(&storedDocPath); err != nil {
+				t.Fatalf("%s read stored committed request_key: %v", role, err)
+			}
 		}
 
 		reusedBefore := r4NativeRequestKeyDigest(t, eph.Stack, reusedK)
 		start := time.Now().UTC()
 		reusedAns, reusedObs, reusedLogs := r4NativeSendObserved(t, eph.Stack, identifierBuiltRequest{
-			Method: http.MethodPut, Path: "/api/v2/asks/" + askOut.ID + "/followers/clean-d11-other",
+			Method: http.MethodPut, Path: "/api/v2/asks/" + askID + "/followers/clean-d11-other",
 			Credential: credPersonalPerson, IdempotencyKey: reusedK,
 			UserAgent: h.nextUserAgent("d11-reused-" + role),
 		})
 		if reusedAfter := r4NativeRequestKeyDigest(t, eph.Stack, reusedK); reusedAfter != reusedBefore {
 			t.Errorf("%s KEY_REUSED mutated stored request_keys row", role)
-		}
-
-		editPath := "/api/v1/issues/" + issueKey + "/artifacts/" + url.PathEscape(docName) + "/versions"
-		editBody, _ := json.Marshal(map[string]any{
-			"summary": "Edited D11",
-			"actor":   map[string]string{"kind": "session", "id": idRefSharedAgentSess},
-		})
-		firstEdit, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
-			Method: http.MethodPost, Path: editPath, Body: string(editBody),
-			Credential: credPersonalPerson, IdempotencyKey: commitK,
-			UserAgent: h.nextUserAgent("d11-commit1-" + role),
-		})
-		if firstEdit.status < 200 || firstEdit.status >= 300 {
-			t.Fatalf("%s D11 commit legacy filename version status=%d", role, firstEdit.status)
-		}
-		var storedDocPath string
-		if err := eph.Stack.Pool.QueryRow(context.Background(), `SELECT path FROM request_keys WHERE idempotency_key = $1`, commitK).Scan(&storedDocPath); err != nil {
-			t.Fatalf("%s read stored committed request_key: %v", role, err)
-		}
-		if !r4NativeHoldsLoneCR(storedDocPath) {
-			t.Fatalf("%s expected stored request_keys.path to hold decoded lone CR", role)
 		}
 		if _, err := eph.Stack.Pool.Exec(context.Background(),
 			`UPDATE request_keys SET status = NULL, headers = NULL, response = NULL, leased_at = now() - interval '1 hour' WHERE idempotency_key = $1`,
@@ -1963,15 +2061,7 @@ func r4NativeCaseOutputsOutboxHolder(t *testing.T, h *identifierRefusalsHarness)
 		// Seed a role claim with a lone-CR holder whose session entry is absent/lapsed so
 		// outbox/role.go logs "a role's holder is not answering", outbox/publisher.go logs
 		// "event waits for its role's holder", and events.publish_error is written unconditionally.
-		r4NativePutKVJSON(t, s.Probes.NATSJetStream, "envoy_roles", roleName, map[string]any{
-			"holder_session_id":   holderID,
-			"claimed_at":          time.Now().UnixMilli(),
-			"previous_session_id": "",
-		})
-
 		issueKey := r4NativeCreateIssue(t, s, "D32 outbox holder "+s.Role)
-		start := time.Now().UTC()
-		beforeLen := len(s.Process.Output.String())
 		routeBody, _ := json.Marshal(map[string]any{"route": "role:" + roleName})
 		rAns, _, _ := s.sendBuilt(t, identifierBuiltRequest{
 			Method: http.MethodPatch, Path: "/api/v1/issues/" + issueKey, Body: string(routeBody),
@@ -1980,6 +2070,19 @@ func r4NativeCaseOutputsOutboxHolder(t *testing.T, h *identifierRefusalsHarness)
 		if rAns.status != http.StatusOK {
 			t.Fatalf("%s D32 set issue route status=%d", s.Role, rAns.status)
 		}
+		r4NativeWaitUntil(t, 10*time.Second, s.Role+" D32 issue.updated published before seeding lone-CR holder", func() bool {
+			var pub bool
+			return s.Pool.QueryRow(context.Background(),
+				`SELECT published_at IS NOT NULL FROM events WHERE issue_key = $1 AND type = 'issue.updated' ORDER BY id DESC LIMIT 1`,
+				issueKey).Scan(&pub) == nil && pub
+		})
+		r4NativePutKVJSON(t, s.Probes.NATSJetStream, "envoy_roles", roleName, map[string]any{
+			"holder_session_id":   holderID,
+			"claimed_at":          time.Now().UnixMilli(),
+			"previous_session_id": "",
+		})
+		start := time.Now().UTC()
+		beforeLen := len(s.Process.Output.String())
 		cmtBody, _ := json.Marshal(map[string]any{"body": "D32 outbox event on role-routed issue"})
 		cAns, _, _ := s.sendBuilt(t, identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/comments", Body: string(cmtBody),

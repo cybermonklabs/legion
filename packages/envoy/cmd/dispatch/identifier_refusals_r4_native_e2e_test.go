@@ -1479,28 +1479,26 @@ func r4NativeCaseSlotDSend(t *testing.T, h *identifierRefusalsHarness) {
 				Rig:   h.Rig,
 			})
 			defer eph.stop(t)
-			if reg := r4NativeRegisterSession(t, eph.Stack, cleanSid, map[string]any{"capabilities": []string{"aside"}}); reg.status != http.StatusOK {
-				t.Fatalf("%s register clean session status=%d", role, reg.status)
-			}
 			r4NativePutKVJSON(t, eph.Stack.Probes.NATSJetStream, "envoy_roles", dispRole, map[string]any{
-				"holder_session_id":   cleanSid,
+				"holder_session_id":   holderID,
 				"claimed_at":          time.Now().UnixMilli(),
-				"previous_session_id": "",
+				"previous_session_id": cleanSid,
 			})
 			issueKey := r4NativeCreateIssue(t, eph.Stack, "Slot D Dispatch send "+role)
 
-			var moved atomic.Bool
+			// Answer preflight GET /v1/roles with the unregistered prior holder so Dispatch sends a
+			// role-marked POST /v1/messages/send straight to the real native listener, which resolves
+			// the moved role to holderID and returns 404 RoleRefusal without session-cache lag.
 			eph.ListenerProxy.SetIntercept(func(w http.ResponseWriter, r *http.Request) bool {
-				if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send" && moved.CompareAndSwap(false, true) {
-					_ = r4NativeListenerCall(t, eph.Stack.DirectHTTP, http.MethodDelete, eph.Stack.Listener.url("/v1/sessions/"+cleanSid), idRefListenerAPIToken, nil)
-					if kv, err := eph.Stack.Probes.NATSJetStream.KeyValue("envoy_sessions"); err == nil {
-						_ = kv.Delete(cleanSid)
-					}
-					r4NativePutKVJSON(t, eph.Stack.Probes.NATSJetStream, "envoy_roles", dispRole, map[string]any{
-						"holder_session_id":   holderID,
-						"claimed_at":          time.Now().UnixMilli(),
-						"previous_session_id": cleanSid,
+				if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/roles/"+dispRole) {
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"role":         dispRole,
+						"holder":       cleanSid,
+						"holder_state": "live",
+						"capabilities": []string{"aside"},
 					})
+					return true
 				}
 				return false
 			})
@@ -1855,28 +1853,25 @@ func r4NativeCaseTargetReadMovedRoleSend(t *testing.T, h *identifierRefusalsHarn
 						return ans.status == http.StatusNotFound || ans.status == http.StatusOK
 					})
 				}
-				if reg := r4NativeRegisterSession(t, eph.Stack, cleanSid, map[string]any{"capabilities": []string{"aside"}}); reg.status != http.StatusOK {
-					t.Fatalf("%s register clean session status=%d", role, reg.status)
-				}
 				r4NativePutKVJSON(t, eph.Stack.Probes.NATSJetStream, "envoy_roles", roleName, map[string]any{
-					"holder_session_id":   cleanSid,
+					"holder_session_id":   holderID,
 					"claimed_at":          time.Now().UnixMilli(),
-					"previous_session_id": "",
+					"previous_session_id": cleanSid,
 				})
 				var armed atomic.Bool
 				var firedCh <-chan struct{}
 				eph.ListenerProxy.SetIntercept(func(w http.ResponseWriter, r *http.Request) bool {
-					if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send" && armed.CompareAndSwap(false, true) {
-						// Drop cleanSid from the session store before forwarding so native send enters the moved-role RefreshFromLeader path.
-						_ = r4NativeListenerCall(t, eph.Stack.DirectHTTP, http.MethodDelete, eph.Stack.Listener.url("/v1/sessions/"+cleanSid), idRefListenerAPIToken, nil)
-						if kv, err := eph.Stack.Probes.NATSJetStream.KeyValue("envoy_sessions"); err == nil {
-							_ = kv.Delete(cleanSid)
-						}
-						r4NativePutKVJSON(t, eph.Stack.Probes.NATSJetStream, "envoy_roles", roleName, map[string]any{
-							"holder_session_id":   holderID,
-							"claimed_at":          time.Now().UnixMilli(),
-							"previous_session_id": cleanSid,
+					if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/roles/"+roleName) {
+						w.Header().Set("Content-Type", "application/json")
+						_ = json.NewEncoder(w).Encode(map[string]any{
+							"role":         roleName,
+							"holder":       cleanSid,
+							"holder_state": "live",
+							"capabilities": []string{"aside"},
 						})
+						return true
+					}
+					if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send" && armed.CompareAndSwap(false, true) {
 						firedCh = natsProxy.ArmCutAfter(makeClaimMatcher(roleName), 2)
 					}
 					return false
@@ -2103,12 +2098,6 @@ func r4NativeCaseTargetReadHolderBucketOpen(t *testing.T, h *identifierRefusalsH
 		})
 		defer eph.stop(t)
 
-		r4NativePutKVJSON(t, eph.Stack.Probes.NATSJetStream, "envoy_roles", roleName, map[string]any{
-			"holder_session_id":   holderID,
-			"claimed_at":          time.Now().UnixMilli(),
-			"previous_session_id": "",
-		})
-
 		issueKey := r4NativeCreateIssue(t, eph.Stack, "D09 holder bucket open "+role)
 		routeBody, _ := json.Marshal(map[string]any{"route": "role:" + roleName})
 		routeAns, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
@@ -2121,7 +2110,18 @@ func r4NativeCaseTargetReadHolderBucketOpen(t *testing.T, h *identifierRefusalsH
 		if routeAns.status != http.StatusOK {
 			t.Fatalf("%s D09 set issue route status=%d", role, routeAns.status)
 		}
-
+		// Wait for issue.updated to publish while roleName is unclaimed so KV_envoy_sessions has not been opened yet.
+		r4NativeWaitUntil(t, 10*time.Second, role+" D09 issue.updated published before seeding role claim", func() bool {
+			var pub bool
+			return eph.Stack.Pool.QueryRow(context.Background(),
+				`SELECT published_at IS NOT NULL FROM events WHERE issue_key = $1 AND type = 'issue.updated' ORDER BY id DESC LIMIT 1`,
+				issueKey).Scan(&pub) == nil && pub
+		})
+		r4NativePutKVJSON(t, eph.Stack.Probes.NATSJetStream, "envoy_roles", roleName, map[string]any{
+			"holder_session_id":   holderID,
+			"claimed_at":          time.Now().UnixMilli(),
+			"previous_session_id": "",
+		})
 		// Withhold the session bucket's STREAM.INFO open past Buckets.within's 2-second bound while other publishes still complete.
 		held := dispNATSProxy.Withhold("$JS.API.STREAM.INFO.KV_envoy_sessions", "")
 		defer held.Release()

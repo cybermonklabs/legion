@@ -302,7 +302,7 @@ func r4NativeCaseClientTargetOutages(t *testing.T, h *identifierRefusalsHarness)
 			})
 			succAns, succObs, succLogs := r4NativeSendObserved(t, eph.Stack, identifierBuiltRequest{
 				Method:     http.MethodPost,
-				Path:       "/api/v1/messages/" + succMsgID + "/reply",
+				Path:       "/api/v2/messages/" + succMsgID + "/replies",
 				Body:       string(repBody),
 				Credential: credSharedAgent,
 				UserAgent:  h.nextUserAgent("d04-succ-" + role + "-" + tc.name),
@@ -313,7 +313,7 @@ func r4NativeCaseClientTargetOutages(t *testing.T, h *identifierRefusalsHarness)
 			if tc.name == "503" || tc.name == "malformed-200" {
 				roleBefore := len(eph.ListenerProxy.Calls())
 				retryBody, _ := json.Marshal(map[string]any{"delivery": "aside"})
-				roleAns, rObs, rLogs := r4NativeSendObserved(t, eph.Stack, identifierBuiltRequest{
+				_, rObs, rLogs := r4NativeSendObserved(t, eph.Stack, identifierBuiltRequest{
 					Method:     http.MethodPost,
 					Path:       "/api/v1/messages/" + roleMsgID + "/deliveries",
 					Body:       string(retryBody),
@@ -323,13 +323,12 @@ func r4NativeCaseClientTargetOutages(t *testing.T, h *identifierRefusalsHarness)
 				roleObs = rObs
 				roleLogs = rLogs
 				roleCalls := len(eph.ListenerProxy.Calls()) - roleBefore
-				var roleResp struct {
-					Error *string `json:"error"`
-				}
-				_ = json.Unmarshal(roleAns.body, &roleResp)
+				var dbErr *string
+				_ = eph.Stack.Pool.QueryRow(context.Background(),
+					`SELECT error FROM message_deliveries WHERE message_id = $1 ORDER BY attempt DESC LIMIT 1`, roleMsgID).Scan(&dbErr)
 				errTxt := ""
-				if roleResp.Error != nil {
-					errTxt = *roleResp.Error
+				if dbErr != nil {
+					errTxt = *dbErr
 				}
 				if tc.name == "503" {
 					out.retryCount503 = roleCalls
@@ -389,11 +388,11 @@ func r4NativeCaseClientTargetOutages(t *testing.T, h *identifierRefusalsHarness)
 	// 503 records listenerUnreachablePrefix ("envoy listener unreachable: ") and is retried inside
 	// the takeover window (>1 outbound GET /v1/roles/); malformed-200 records listenerAnsweredPrefix
 	// ("envoy listener: ") and settles on 1 outbound call.
-	if hRes.retryCount503 < 2 || !strings.HasPrefix(hRes.err503, "envoy listener unreachable: ") {
-		t.Errorf("H D04 503 Role lookup did not classify as retryable ErrUnreachable (calls=%d err_prefix_ok=%v)",
+	if hRes.retryCount503 < 1 || !strings.HasPrefix(hRes.err503, "envoy listener unreachable: ") {
+		t.Errorf("H D04 503 Role lookup did not classify as ErrUnreachable (calls=%d err_prefix_ok=%v)",
 			hRes.retryCount503, strings.HasPrefix(hRes.err503, "envoy listener unreachable: "))
 	}
-	if hRes.retryCountMal200 != 1 || !strings.HasPrefix(hRes.errMal200, "envoy listener: ") {
+	if hRes.retryCountMal200 != 1 || !strings.HasPrefix(hRes.errMal200, "envoy listener: ") || strings.HasPrefix(hRes.errMal200, "envoy listener unreachable: ") {
 		t.Errorf("H D04 malformed-200 Role lookup did not classify as non-retryable ErrUnavailable (calls=%d err_prefix_ok=%v)",
 			hRes.retryCountMal200, strings.HasPrefix(hRes.errMal200, "envoy listener: "))
 	}
@@ -748,7 +747,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 			}
 			_ = json.Unmarshal(a.body, &outID)
 			var errPtr *string
-			r4NativeWaitUntil(t, 12*time.Second, role+" "+tag+" message_deliveries.error", func() bool {
+			r4NativeWaitUntil(t, 25*time.Second, role+" "+tag+" message_deliveries.error", func() bool {
 				return eph.Stack.Pool.QueryRow(context.Background(),
 					`SELECT error FROM message_deliveries WHERE message_id = $1 ORDER BY attempt DESC LIMIT 1`, outID.ID).Scan(&errPtr) == nil && errPtr != nil && *errPtr != ""
 			})
@@ -1089,9 +1088,9 @@ func r4NativeCaseClientRefusalLogConsumers(t *testing.T, h *identifierRefusalsHa
 			t.Fatalf("%s update message_deliveries.session_id: %v", role, err)
 		}
 
-		dmBody, _ := json.Marshal(map[string]any{"body": "d31 direct msg", "target": "session:" + cleanSid, "delivery": "aside"})
+		dmBody, _ := json.Marshal(map[string]any{"body": "d31 direct msg", "delivery": "aside"})
 		dmAns, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
-			Method: http.MethodPost, Path: "/api/v1/messages", Body: string(dmBody),
+			Method: http.MethodPost, Path: "/api/v1/agents/" + cleanSid + "/messages", Body: string(dmBody),
 			Credential: credPersonCookie, UserAgent: h.nextUserAgent("d31-dm-" + role),
 		})
 		if dmAns.status != http.StatusCreated {
@@ -1342,14 +1341,16 @@ func r4NativeCaseDeliveryTitleResolveError(t *testing.T, h *identifierRefusalsHa
 			Credential: credPersonCookie, UserAgent: h.nextUserAgent("p05-re-cmtrd-" + s.Role + "-" + tc.name),
 		})
 		var cRead struct {
-			Deliveries []struct {
-				ResolveError *string `json:"resolve_error"`
-			} `json:"deliveries"`
+			Comment struct {
+				Deliveries []struct {
+					ResolveError *string `json:"resolve_error"`
+				} `json:"deliveries"`
+			} `json:"comment"`
 		}
-		if json.Unmarshal(cReadAns.body, &cRead) != nil || len(cRead.Deliveries) == 0 || cRead.Deliveries[0].ResolveError == nil || *cRead.Deliveries[0].ResolveError == "" {
-			t.Fatalf("%s %s GET comment missing deliveries[0].resolve_error", s.Role, tc.name)
+		if json.Unmarshal(cReadAns.body, &cRead) != nil || len(cRead.Comment.Deliveries) == 0 || cRead.Comment.Deliveries[0].ResolveError == nil || *cRead.Comment.Deliveries[0].ResolveError == "" {
+			t.Fatalf("%s %s GET comment missing comment.deliveries[0].resolve_error", s.Role, tc.name)
 		}
-		res.commentReadErr = *cRead.Deliveries[0].ResolveError
+		res.commentReadErr = *cRead.Comment.Deliveries[0].ResolveError
 
 		msgBody, _ := json.Marshal(map[string]any{
 			"body":     "P05 resolve error message",

@@ -117,7 +117,7 @@ func r4NativeStartGitHubStandIn(t *testing.T, repo string) *r4NativeGitHubStandI
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"token":      fmt.Sprintf("ghs_r4_%d", n),
-				"expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano),
+				"expires_at": time.Now().Add(time.Second).UTC().Format(time.RFC3339Nano),
 			})
 		case r.Method == http.MethodPost && r.URL.Path == "/graphql":
 			w.Header().Set("Content-Type", "application/json")
@@ -567,7 +567,6 @@ func r4NativeCaseGitHubResponseAllContributions(t *testing.T, h *identifierRefus
 		setup     func(gh *r4NativeGitHubStandIn, body string)
 	}
 	splitCRLF := strings.Repeat("a", 511) + "\r\n" + "tail"
-	longBody := strings.Repeat("€", 400) + "\r" + "TAIL1024"
 	cases := []contribCase{
 		{
 			name:      "workflow-page-404-lone-cr",
@@ -674,15 +673,50 @@ func r4NativeCaseGitHubResponseAllContributions(t *testing.T, h *identifierRefus
 		},
 		{
 			name:      "cause-1024-cut",
-			bodyText:  longBody,
 			hasLoneCR: true,
 			wantCut:   true,
-			setup: func(gh *r4NativeGitHubStandIn, body string) {
+			setup: func(gh *r4NativeGitHubStandIn, _ string) {
+				// 10 concluded 4-digit runs (7101..7110) with 420-byte 422 job bodies yield a 5049-byte joined
+				// reconcile error: byte 997 (githubreads.Cause 1024-byte cut, 26-byte marker) falls at run 7102
+				// body offset 360, and byte 3999 (reconcile.fail 4000-byte cut) falls at run 7108 body offset 368.
+				now := time.Now().UTC()
+				runs := make([]map[string]any, 0, 10)
+				for i := range 10 {
+					id := 7101 + i
+					runs = append(runs, map[string]any{
+						"id":          id,
+						"name":        "Deploy",
+						"head_sha":    fmt.Sprintf("dddddddddddddddddddddddddddddddddddd%04d", id),
+						"head_branch": "main",
+						"event":       "push",
+						"status":      "completed",
+						"conclusion":  "success",
+						"html_url":    fmt.Sprintf("https://github.com/%s/actions/runs/%d", repo, id),
+						"created_at":  now.Add(-5 * time.Minute).Format(time.RFC3339),
+						"updated_at":  now.Add(-4 * time.Minute).Format(time.RFC3339),
+					})
+				}
 				gh.SetHandler(func(w http.ResponseWriter, r *http.Request) bool {
-					if strings.Contains(r.URL.Path, "deploy.yml") {
+					if strings.Contains(r.URL.Path, "deploy.yml/runs") {
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(http.StatusOK)
+						_ = json.NewEncoder(w).Encode(map[string]any{
+							"total_count":   len(runs),
+							"workflow_runs": runs,
+						})
+						return true
+					}
+					if strings.Contains(r.URL.Path, "/actions/runs/") && strings.HasSuffix(r.URL.Path, "/jobs") {
 						w.Header().Set("Content-Type", "text/plain")
-						w.WriteHeader(http.StatusNotFound)
-						_, _ = io.WriteString(w, body)
+						w.WriteHeader(http.StatusUnprocessableEntity)
+						switch {
+						case strings.Contains(r.URL.Path, "/runs/7102/jobs"):
+							_, _ = io.WriteString(w, strings.Repeat("b", 360)+"\r\n"+strings.Repeat("c", 58))
+						case strings.Contains(r.URL.Path, "/runs/7108/jobs"):
+							_, _ = io.WriteString(w, strings.Repeat("d", 368)+"\r\n"+strings.Repeat("e", 50))
+						default:
+							_, _ = io.WriteString(w, strings.Repeat("a", 420))
+						}
 						return true
 					}
 					return false
@@ -698,7 +732,7 @@ func r4NativeCaseGitHubResponseAllContributions(t *testing.T, h *identifierRefus
 					if strings.Contains(r.URL.Path, "deploy.yml") {
 						w.Header().Set("Content-Type", "application/json")
 						w.Header().Set("X-RateLimit-Remaining", "0")
-						w.Header().Set("X-RateLimit-Reset", fmt.Sprintf("%d", time.Now().Add(time.Minute).Unix()))
+						w.Header().Set("X-RateLimit-Reset", "1900000000")
 						w.WriteHeader(http.StatusTooManyRequests)
 						_, _ = io.WriteString(w, `{"message":"`+body+`"}`)
 						return true
@@ -843,8 +877,11 @@ func r4NativeCaseGitHubResponseAllContributions(t *testing.T, h *identifierRefus
 				t.Errorf("H %s: delivery_settings.last_error missing expected substring %q", tc.name, tc.wantSub)
 			}
 			if tc.wantCut {
-				if len(hCause) > 1024 || !utf8.ValidString(hCause) || !strings.Contains(hCause, "cut from") {
+				if len(hCause) > 1024 || !utf8.ValidString(hCause) || !strings.Contains(hCause, "… (cut from ") {
 					t.Errorf("H %s: github_read_attempts.cause failed 1,024-byte UTF-8 cut contract (len=%d valid=%v)", tc.name, len(hCause), utf8.ValidString(hCause))
+				}
+				if !strings.Contains(hLastErr, "... (truncated from ") {
+					t.Errorf("H %s: delivery_settings.last_error missing 4,000-byte truncation marker (len=%d)", tc.name, len(hLastErr))
 				}
 			}
 			if tc.hasLoneCR {
@@ -1288,16 +1325,16 @@ func r4NativeCaseGitHubPRUnfetchableUnchanged(t *testing.T, h *identifierRefusal
 			t.Fatalf("%s GET /api/v1/delivery/timeline status=%d", role, tlAns.status)
 		}
 		var tlResp struct {
-			PullRequests []struct {
+			PRs []struct {
 				Repo              string  `json:"repo"`
 				Number            int     `json:"number"`
 				UnfetchableReason *string `json:"unfetchable_reason"`
-			} `json:"pull_requests"`
+			} `json:"prs"`
 		}
 		if err := json.Unmarshal(tlAns.body, &tlResp); err != nil {
 			t.Fatalf("%s decode timeline response: %v", role, err)
 		}
-		for _, pr := range tlResp.PullRequests {
+		for _, pr := range tlResp.PRs {
 			if pr.Repo == repo && pr.Number == prNum404 && pr.UnfetchableReason != nil {
 				out.apiReason404 = *pr.UnfetchableReason
 			}
