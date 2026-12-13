@@ -135,3 +135,61 @@ func TestPruningPreservesConsumedTypesAndDuplicates(t *testing.T) {
 		}
 	}
 }
+
+func TestIterativeDecodeHandlesDeepNestingAndTreeSemantics(t *testing.T) {
+	t.Parallel()
+	// 4,500 alternating object/array pairs (depth 9,004 <= maxDepth 10,000) with a display leaf
+	// and a discarded duplicate key overwriting a prior container.
+	const depth = 4500
+	var sb bytes.Buffer
+	sb.WriteString(`{"type":"event_callback","event":{"type":"message","blocks":[`)
+	for range depth {
+		sb.WriteString(`{"a":[`)
+	}
+	sb.WriteString(`{"text":"hello","drop":"ignored","k":{"nested":1},"k":42}`)
+	for range depth {
+		sb.WriteString(`]}`)
+	}
+	sb.WriteString(`]}}`)
+	got, err := Decode(sb.Bytes(), "slack", "")
+	if err != nil {
+		t.Fatalf("deep Slack decode failed: %v", err)
+	}
+	cur := got["event"].(map[string]any)["blocks"].([]any)[0]
+	for range depth {
+		cur = cur.(map[string]any)["a"].([]any)[0]
+	}
+	leaf := cur.(map[string]any)
+	if leaf["text"] != "hello" {
+		t.Fatalf("leaf text = %#v, want hello", leaf["text"])
+	}
+	if _, ok := leaf["drop"]; ok {
+		t.Fatalf("non-display string retained: %#v", leaf)
+	}
+	if _, ok := leaf["k"]; ok {
+		t.Fatalf("discarded last duplicate did not erase prior container: %#v", leaf)
+	}
+
+	// 5,000-deep complete-node subtree (pull_request_review_comment comment.line*).
+	var gb bytes.Buffer
+	gb.WriteString(`{"action":"created","comment":{"line":`)
+	for range depth {
+		gb.WriteString(`[`)
+	}
+	gb.WriteString(`{"v":true}`)
+	for range depth {
+		gb.WriteString(`]`)
+	}
+	gb.WriteString(`}}`)
+	ggot, err := Decode(gb.Bytes(), "github", "pull_request_review_comment")
+	if err != nil {
+		t.Fatalf("deep complete-node decode failed: %v", err)
+	}
+	gcur := ggot["comment"].(map[string]any)["line"]
+	for range depth {
+		gcur = gcur.([]any)[0]
+	}
+	if gcur.(map[string]any)["v"] != true {
+		t.Fatalf("deep complete-node leaf = %#v, want true", gcur)
+	}
+}

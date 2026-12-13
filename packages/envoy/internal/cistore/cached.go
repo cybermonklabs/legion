@@ -3,6 +3,7 @@ package cistore
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"unique"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -24,15 +25,17 @@ type cachedRecord struct {
 	// stored is when the bucket stored that record, in Unix milliseconds on the server's clock, and
 	// 0 where the entry named no time: the bucket's MaxAge expires the record from the bucket with
 	// no marker, and the copy drops the row for it (Store.expired).
-	stored         int64
-	Generation     uint64
-	LastEventAt    int64
+	stored        int64
+	Generation    uint64
+	LastEventAt   int64
+	Schema        int
+	Claim         *SettlementClaim
+	VerifiedRev   uint64
+	VerifyRetryAt int64
+	// snapshot is the record's State.Hash, as its bytes.
+	snapshot       [sha256.Size]byte
 	SettledEmitted bool
 	Overflowed     bool
-	Schema         int
-	Claim          *SettlementClaim
-	VerifiedRev    uint64
-	VerifyRetryAt  int64
 	// ready is settlementReady of the record.
 	ready bool
 	// waiting is waitsOnAnEnd of a record a webhook wrote (State.Webhook): it holds a check run
@@ -47,8 +50,6 @@ type cachedRecord struct {
 	// resettled says the record's snapshot matches its verified SettledHash (resettles), so a
 	// store with verify on settles it again without a verify request.
 	resettled bool
-	// snapshot is the record's State.Hash, as its bytes.
-	snapshot [sha256.Size]byte
 }
 
 // cachedOf is the row of st, the record at revision. It spells the snapshot in hex only for a
@@ -59,8 +60,11 @@ func cachedOf(st State, revision uint64) cachedRecord {
 	if st.VerifyStopped != "" || st.SettledHash != "" {
 		hash = hex.EncodeToString(snapshot[:])
 	}
+	head := st.head()
+	head.Owner = unique.Make(head.Owner).Value()
+	head.Repo = unique.Make(head.Repo).Value()
 	return cachedRecord{
-		CIHead:         st.head(),
+		CIHead:         head,
 		Revision:       revision,
 		Generation:     st.Generation,
 		LastEventAt:    st.LastEventAt,

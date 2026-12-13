@@ -254,10 +254,12 @@ type Processor struct {
 	fullStores map[string]bool
 
 	// The timer and intake path share this store and its current gauge snapshot.
-	heldStore   *held.Store
-	heldTimer   *held.Timer
-	routeBounds map[delivery.Route]int
-	heldFull    map[delivery.Route]int
+	heldStore       *held.Store
+	heldTimer       *held.Timer
+	routeBounds     map[delivery.Route]int
+	routeByteBounds map[delivery.Route]int
+	heldFull        map[delivery.Route]int
+	heldFullBytes   map[delivery.Route]int
 
 	reclaimMu     sync.Mutex
 	firstListed   map[string]time.Time
@@ -344,26 +346,28 @@ func New(config Config) (*Processor, error) {
 		return nil, fmt.Errorf("intake processor: %w", err)
 	}
 	p := &Processor{
-		config:        config,
-		buckets:       b,
-		bodies:        store,
-		pendingBodies: pendingStore,
-		admission:     admission.New(),
-		ci:            config.CI,
-		processed:     config.Metrics.NewCounter(ProcessedMetric, "Deliveries the intake processor acknowledged, by route and outcome."),
-		lateCopies:    config.Metrics.NewCounter(LateCopiesMetric, "Copies the intake processor took more than 72 hours after they were stored, by hook."),
-		unlistedHooks: config.Metrics.NewCounter(UnlistedHookMetric, "Stored deliveries whose hook is not on the intake processor's hook list, by hook."),
-		storeFull:     config.Metrics.NewCounter(StoreFullMetric, "Writes of the intake processor a full store refused, by store."),
-		legacyHeld:    config.Metrics.NewGauge(legacyHeldMetric, "CI records a head-gated listener left unsettled that the summary loop's last pass held back"),
-		failures:      newFailureLines(failuresKept, LateCopyAge),
-		fullStores:    map[string]bool{},
-		routeBounds:   map[delivery.Route]int{},
-		heldFull:      map[delivery.Route]int{},
-		firstListed:   map[string]time.Time{},
-		pendingListed: map[string]time.Time{},
-		draining:      make(chan struct{}),
-		started:       make(chan struct{}),
-		done:          make(chan struct{}),
+		config:          config,
+		buckets:         b,
+		bodies:          store,
+		pendingBodies:   pendingStore,
+		admission:       admission.New(),
+		ci:              config.CI,
+		processed:       config.Metrics.NewCounter(ProcessedMetric, "Deliveries the intake processor acknowledged, by route and outcome."),
+		lateCopies:      config.Metrics.NewCounter(LateCopiesMetric, "Copies the intake processor took more than 72 hours after they were stored, by hook."),
+		unlistedHooks:   config.Metrics.NewCounter(UnlistedHookMetric, "Stored deliveries whose hook is not on the intake processor's hook list, by hook."),
+		storeFull:       config.Metrics.NewCounter(StoreFullMetric, "Writes of the intake processor a full store refused, by store."),
+		legacyHeld:      config.Metrics.NewGauge(legacyHeldMetric, "CI records a head-gated listener left unsettled that the summary loop's last pass held back"),
+		failures:        newFailureLines(failuresKept, LateCopyAge),
+		fullStores:      map[string]bool{},
+		routeBounds:     map[delivery.Route]int{},
+		routeByteBounds: map[delivery.Route]int{},
+		heldFull:        map[delivery.Route]int{},
+		heldFullBytes:   map[delivery.Route]int{},
+		firstListed:     map[string]time.Time{},
+		pendingListed:   map[string]time.Time{},
+		draining:        make(chan struct{}),
+		started:         make(chan struct{}),
+		done:            make(chan struct{}),
 	}
 	if err := p.openHeld(); err != nil {
 		return nil, err

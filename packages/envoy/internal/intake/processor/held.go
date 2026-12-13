@@ -91,16 +91,18 @@ func (p *Processor) publishHeld(ctx context.Context, d delivery.Delivery) error 
 	return errors.Join(refusal, err)
 }
 
-func (p *Processor) heldBucketFull(route delivery.Route, err error, newDelivery bool) {
+func (p *Processor) heldBucketFull(route delivery.Route, err error, newDelivery bool, msgSize int) {
 	p.storeFull.Inc([2]string{"store", bus.IntakeHeldBucket})
 	p.fullMu.Lock()
 	first := !p.fullStores[bus.IntakeHeldBucket]
 	p.fullStores[bus.IntakeHeldBucket] = true
 	if newDelivery {
 		p.heldFull[route]++
+		p.heldFullBytes[route] += msgSize
 	}
 	bound := p.routeBounds[route]
-	stopped := newDelivery && bound > 0 && p.heldFull[route] >= bound
+	byteBound := p.routeByteBounds[route]
+	stopped := newDelivery && ((bound > 0 && p.heldFull[route] >= bound) || (byteBound > 0 && byteBound-p.heldFullBytes[route] < prefetchFloor))
 	p.fullMu.Unlock()
 	if first {
 		p.config.Logger.Error(StoreFullLine, slog.String("store", bus.IntakeHeldBucket), slog.String("route", string(route)), slog.String("error", err.Error()),

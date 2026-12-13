@@ -24,10 +24,100 @@ import (
 
 // pullWait is how long one pull waits for a delivery before it asks again, so a stop is seen
 // within it; pullBatch is the most deliveries one pull asks for.
+//
+// The local prefetch bounds cap unacknowledged deliveries held before materialization admission,
+// independent of the server durable's MaxAckPending ceiling. Each byte budget is a multiple of
+// prefetchFloor so a stream-maximum delivery always fits once one slot is free.
 const (
-	pullWait  = 5 * time.Second
-	pullBatch = 100
+	pullWait            = 5 * time.Second
+	pullBatch           = 100
+	GitHubPrefetchLimit = 32
+	SlackPrefetchLimit  = 16
+	prefetchFloor       = stores.LargestMessage + (8 << 10)
+	GitHubPrefetchBytes = 8 * prefetchFloor
+	SlackPrefetchBytes  = 4 * prefetchFloor
 )
+
+func routePrefetchBounds(route delivery.Route) (msgs, bytes int) {
+	if route == delivery.Slack {
+		return SlackPrefetchLimit, SlackPrefetchBytes
+	}
+	return GitHubPrefetchLimit, GitHubPrefetchBytes
+}
+
+// prefetchBudget bounds live prefetched deliveries per route by both message count and wire bytes.
+type prefetchBudget struct {
+	mu       sync.Mutex
+	wake     chan struct{}
+	maxMsgs  int
+	maxBytes int
+	inMsgs   int
+	inBytes  int
+}
+
+func newPrefetchBudget(maxMsgs, maxBytes int) *prefetchBudget {
+	return &prefetchBudget{
+		wake:     make(chan struct{}, 1),
+		maxMsgs:  maxMsgs,
+		maxBytes: maxBytes,
+	}
+}
+
+func (b *prefetchBudget) notify() {
+	select {
+	case b.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (b *prefetchBudget) reserve(ctx context.Context) (asked, maxBytes int, err error) {
+	for {
+		b.mu.Lock()
+		availMsgs := b.maxMsgs - b.inMsgs
+		availBytes := b.maxBytes - b.inBytes
+		if availMsgs > 0 && availBytes >= prefetchFloor {
+			asked = min(availMsgs, pullBatch)
+			maxBytes = availBytes
+			b.inMsgs += asked
+			b.inBytes += maxBytes
+			b.mu.Unlock()
+			return asked, maxBytes, nil
+		}
+		b.mu.Unlock()
+		select {
+		case <-b.wake:
+		case <-ctx.Done():
+			return 0, 0, ctx.Err()
+		}
+	}
+}
+
+func (b *prefetchBudget) settle(asked, reservedBytes int, msgs []*nats.Msg) []int {
+	sizes := make([]int, len(msgs))
+	usedBytes := 0
+	for i, msg := range msgs {
+		size := max(1, msg.Size())
+		sizes[i] = size
+		usedBytes += size
+	}
+	b.mu.Lock()
+	b.inMsgs -= asked - len(msgs)
+	b.inBytes -= reservedBytes
+	b.inBytes += usedBytes
+	if b.maxMsgs-b.inMsgs > 0 && b.maxBytes-b.inBytes >= prefetchFloor {
+		b.notify()
+	}
+	b.mu.Unlock()
+	return sizes
+}
+
+func (b *prefetchBudget) release(size int) {
+	b.mu.Lock()
+	b.inMsgs--
+	b.inBytes -= size
+	b.notify()
+	b.mu.Unlock()
+}
 
 // defaultMentionTrigger is the listener's mention trigger where ENVOY_GITHUB_MENTION_TRIGGER is
 // empty (webhook.GitHubHandler).
@@ -91,33 +181,29 @@ func (p *Processor) pullFrom(ctx, work context.Context, route delivery.Route, ci
 	if ackWait <= 0 {
 		ackWait = stores.AckWait
 	}
-	slots := make(chan struct{}, max(1, info.Config.MaxAckPending))
+	maxMsgs, maxBytes := routePrefetchBounds(route)
+	limit := min(max(1, info.Config.MaxAckPending), maxMsgs)
+	budget := newPrefetchBudget(limit, maxBytes)
 	p.fullMu.Lock()
-	p.routeBounds[route] = cap(slots)
+	p.routeBounds[route] = limit
+	p.routeByteBounds[route] = maxBytes
 	p.fullMu.Unlock()
 	for {
-		select {
-		case slots <- struct{}{}:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-		asked := 1
-		for asked < pullBatch && len(slots) < cap(slots) {
-			slots <- struct{}{}
-			asked++
+		asked, byteBudget, err := budget.reserve(ctx)
+		if err != nil {
+			return err
 		}
 		waiting, cancel := context.WithTimeout(ctx, pullWait)
-		msgs, err := sub.Fetch(asked, nats.Context(waiting))
+		msgs, err := sub.Fetch(asked, nats.PullMaxBytes(byteBudget), nats.Context(waiting))
 		cancel()
-		for range asked - len(msgs) {
-			<-slots
-		}
-		for _, msg := range msgs {
+		sizes := budget.settle(asked, byteBudget, msgs)
+		for i, msg := range msgs {
+			size := sizes[i]
 			handling.Add(1)
 			go func() {
 				defer handling.Done()
-				defer func() { <-slots }()
-				p.handle(work, route, msg, ci, ackWait)
+				defer budget.release(size)
+				p.handle(work, route, msg, size, ci, ackWait)
 			}()
 		}
 		switch {
@@ -141,10 +227,11 @@ func retryBackoff(tries int) time.Duration {
 
 // handling is one delivery the processor holds, from its take to its acknowledgement.
 type handling struct {
-	p     *Processor
-	route delivery.Route
-	msg   *nats.Msg
-	ci    CIRecorder
+	p       *Processor
+	route   delivery.Route
+	msg     *nats.Msg
+	msgSize int
+	ci      CIRecorder
 	// read says the delivery has been read whole once, so its age was judged (lateCopy).
 	read bool
 	// fullHeld is true after this delivery first met the full held bucket.
@@ -167,10 +254,10 @@ type handling struct {
 // again after a backoff (retryBackoff), with no age limit, and sending a progress acknowledgement
 // each third of the durable's acknowledgement wait meanwhile, so the durable does not give the
 // delivery again while it is in hand. A ctx that ends leaves it unacknowledged.
-func (p *Processor) handle(ctx context.Context, route delivery.Route, msg *nats.Msg, ci CIRecorder, ackWait time.Duration) {
+func (p *Processor) handle(ctx context.Context, route delivery.Route, msg *nats.Msg, msgSize int, ci CIRecorder, ackWait time.Duration) {
 	stop := keepInProgress(msg, ackWait)
 	defer stop()
-	h := &handling{p: p, route: route, msg: msg, ci: ci}
+	h := &handling{p: p, route: route, msg: msg, msgSize: msgSize, ci: ci}
 	for tries := 1; ; tries++ {
 		if h.try(ctx) == nil || ctx.Err() != nil {
 			return
@@ -532,7 +619,7 @@ func (h *handling) hold(ctx context.Context, d delivery.Delivery, refusal error)
 	_, err := p.heldStore.Hold(ctx, d, heldReason(refusal))
 	if err != nil {
 		if stores.Full(err) {
-			p.heldBucketFull(d.Route, err, !h.fullHeld)
+			p.heldBucketFull(d.Route, err, !h.fullHeld, h.msgSize)
 			h.fullHeld = true
 		}
 		p.config.Logger.Warn("intake hold failed", slog.String("route", string(d.Route)), slog.String("delivery", receiptLabel(d)),
@@ -542,6 +629,7 @@ func (h *handling) hold(ctx context.Context, d delivery.Delivery, refusal error)
 	if h.fullHeld {
 		p.fullMu.Lock()
 		p.heldFull[d.Route]--
+		p.heldFullBytes[d.Route] -= h.msgSize
 		p.fullMu.Unlock()
 		h.fullHeld = false
 	}

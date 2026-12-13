@@ -137,11 +137,7 @@ func decode(s *scanner, n *node) (any, bool) {
 	c := s.body[s.pos]
 	switch n.mode {
 	case complete:
-		start := s.pos
-		skipKnown(s)
-		var value any
-		_ = json.Unmarshal(s.body[start:s.pos], &value)
-		return value, true
+		return decodeIterative(s, false), true
 	case present:
 		skipKnown(s)
 		if c == 'n' {
@@ -188,15 +184,11 @@ func decode(s *scanner, n *node) (any, bool) {
 		}
 		return compactPullRequests(s, n.mode), true
 	case slackTree:
-		switch c {
-		case '{':
-			return decodeObject(s, n), true
-		case '[':
-			return decodeTreeArray(s), true
-		default:
+		if c != '{' && c != '[' {
 			skipKnown(s)
 			return nil, false
 		}
+		return decodeIterative(s, true), true
 	}
 	panic("selective: invalid table")
 }
@@ -322,22 +314,119 @@ func decodeArray(s *scanner, n *node) []any {
 	return out
 }
 
-// Recursive Slack arrays use one forward pass. Counting every nested array's
-// subtree first would make a deeply nested display tree quadratic.
-func decodeTreeArray(s *scanner) []any {
-	out := make([]any, 0)
-	s.pos++
-	s.space()
-	for s.body[s.pos] != ']' {
-		value, _ := decode(s, treeNode)
-		out = append(out, value)
-		s.space()
-		if s.body[s.pos] == ']' {
-			break
-		}
-		s.pos++
-		s.space()
+// decodeIterative decodes either a complete JSON subtree (treeOnly=false) or a Slack display tree
+// (treeOnly=true) using an explicit heap stack so 10,000-deep inputs never grow goroutine stacks.
+func decodeIterative(s *scanner, treeOnly bool) any {
+	type frame struct {
+		isObj bool
+		obj   map[string]any
+		arr   []any
+		key   string
 	}
-	s.pos++
-	return out
+	var stack []frame
+	pushValue := func(val any, keep bool) (done any, finished bool) {
+		for len(stack) > 0 {
+			top := &stack[len(stack)-1]
+			if top.isObj {
+				if keep {
+					top.obj[top.key] = val
+				} else if len(top.obj) > 0 {
+					delete(top.obj, top.key)
+				}
+				s.space()
+				if s.body[s.pos] == '}' {
+					s.pos++
+					val = top.obj
+					keep = true
+					stack = stack[:len(stack)-1]
+					continue
+				}
+				s.pos++ // ','
+				return nil, false
+			}
+			top.arr = append(top.arr, val)
+			s.space()
+			if s.body[s.pos] == ']' {
+				s.pos++
+				val = top.arr
+				keep = true
+				stack = stack[:len(stack)-1]
+				continue
+			}
+			s.pos++ // ','
+			return nil, false
+		}
+		return val, true
+	}
+
+	for {
+		// If the top frame is an object, read its next member key before decoding its value.
+		if len(stack) > 0 && stack[len(stack)-1].isObj {
+			top := &stack[len(stack)-1]
+			s.space()
+			start := s.pos
+			s.stringEnd()
+			top.key = decodedString(s.body[start:s.pos])
+			s.space()
+			s.pos++ // ':'
+		}
+		s.space()
+		c := s.body[s.pos]
+		switch c {
+		case '{':
+			s.pos++
+			s.space()
+			if s.body[s.pos] == '}' {
+				s.pos++
+				if done, ok := pushValue(make(map[string]any), true); ok {
+					return done
+				}
+				continue
+			}
+			stack = append(stack, frame{isObj: true, obj: make(map[string]any)})
+		case '[':
+			s.pos++
+			s.space()
+			if s.body[s.pos] == ']' {
+				s.pos++
+				if done, ok := pushValue(make([]any, 0), true); ok {
+					return done
+				}
+				continue
+			}
+			stack = append(stack, frame{isObj: false, arr: make([]any, 0)})
+		default:
+			start := s.pos
+			skipKnown(s)
+			raw := s.body[start:s.pos]
+			if treeOnly {
+				keep := false
+				var val any
+				if len(stack) > 0 && stack[len(stack)-1].isObj && c == '"' && displayKey(nil, stack[len(stack)-1].key) {
+					val = decodedString(raw)
+					keep = true
+				}
+				if done, ok := pushValue(val, keep); ok {
+					return done
+				}
+				continue
+			}
+			var val any
+			switch c {
+			case '"':
+				val = decodedString(raw)
+			case 'n':
+				val = nil
+			case 't':
+				val = true
+			case 'f':
+				val = false
+			default:
+				val, _ = strconv.ParseFloat(string(raw), 64)
+			}
+			if done, ok := pushValue(val, true); ok {
+				return done
+			}
+		}
+	}
 }
