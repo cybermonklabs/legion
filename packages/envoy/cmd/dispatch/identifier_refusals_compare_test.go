@@ -101,6 +101,7 @@ type identifierTimestampBinding struct {
 	LeftExpected    time.Time
 	RightExpected   time.Time
 	ImmutableReplay bool
+	Preexisting     bool
 }
 
 type identifierBindingRecord struct {
@@ -110,6 +111,7 @@ type identifierBindingRecord struct {
 }
 
 type identifierObservedAnswer struct {
+	Method     string
 	Status     int
 	Header     http.Header
 	Body       []byte
@@ -202,8 +204,10 @@ func compareIdentifierAnswers(left, right identifierObservedAnswer, cfg identifi
 	}
 
 	compareStatus(left, right, cfg, &res)
-	compareHeaders(left, right, cfg, &res)
+	bodyDifferences := len(res.Differences)
 	compareBodies(left, right, cfg, &res)
+	bodyEqual := len(res.Differences) == bodyDifferences
+	compareHeaders(left, right, cfg, bodyEqual, &res)
 	compareStorageSnapshots(left.Storage, right.Storage, cfg, &res)
 	compareEffectCounters(left.Effects, right.Effects, &res)
 
@@ -226,7 +230,7 @@ func compareStatus(left, right identifierObservedAnswer, cfg identifierCompariso
 	res.Differences = append(res.Differences, fmt.Sprintf("status mismatch: left=%d right=%d", left.Status, right.Status))
 }
 
-func compareHeaders(left, right identifierObservedAnswer, cfg identifierComparisonConfig, res *identifierComparisonResult) {
+func compareHeaders(left, right identifierObservedAnswer, cfg identifierComparisonConfig, bodyEqual bool, res *identifierComparisonResult) {
 	verifyContentLength("left", left, res)
 	verifyContentLength("right", right, res)
 	verifyHTTPDate("left", left, res)
@@ -284,12 +288,16 @@ func compareHeaders(left, right identifierObservedAnswer, cfg identifierComparis
 			}
 			if lPresent {
 				if !slices.Equal(lVals, rVals) {
-					if cfg.Mode == compareBToH && len(cfg.R4Permissions) == 0 {
-						res.Differences = append(res.Differences, fmt.Sprintf("%s value mismatch: left=%v right=%v", path, lVals, rVals))
+					if strings.EqualFold(left.Method, http.MethodHead) || strings.EqualFold(right.Method, http.MethodHead) {
+						res.Differences = append(res.Differences, fmt.Sprintf("%s value mismatch on HEAD: left=%v right=%v", path, lVals, rVals))
+						continue
+					}
+					if !bodyEqual || len(left.Body) == len(right.Body) {
+						res.Differences = append(res.Differences, fmt.Sprintf("%s value mismatch not derived from compared bodies: left=%v right=%v", path, lVals, rVals))
 						continue
 					}
 					res.Bindings = append(res.Bindings, identifierBindingRecord{
-						Path: path, Kind: "content-length", Source: "exact-wire-bytes",
+						Path: path, Kind: "derived-content-length", Source: "compared-body-bindings-and-exact-wire-bytes",
 					})
 				}
 			}
@@ -327,9 +335,52 @@ func compareHeaders(left, right identifierObservedAnswer, cfg identifierComparis
 			continue
 		}
 		if !slices.Equal(lVals, rVals) {
-			res.Differences = append(res.Differences, fmt.Sprintf("%s value mismatch: left=%v right=%v", path, lVals, rVals))
+			if records, ok := compareIdentifierHeaderTokens(path, lVals, rVals, cfg.IDBinder); ok {
+				res.Bindings = append(res.Bindings, records...)
+			} else {
+				res.Differences = append(res.Differences, fmt.Sprintf("%s value mismatch: left=%v right=%v", path, lVals, rVals))
+			}
 		}
 	}
+}
+
+func compareIdentifierHeaderTokens(path string, left, right []string, binder *identifierIDBinder) ([]identifierBindingRecord, bool) {
+	if binder == nil || len(left) != len(right) {
+		return nil, false
+	}
+	var records []identifierBindingRecord
+	isToken := func(c byte) bool {
+		return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.'
+	}
+	for i, value := range left {
+		var normalized strings.Builder
+		for start := 0; start < len(value); {
+			end := start + 1
+			if !isToken(value[start]) {
+				normalized.WriteByte(value[start])
+				start = end
+				continue
+			}
+			for end < len(value) && isToken(value[end]) {
+				end++
+			}
+			token := value[start:end]
+			replacement, bound := binder.leftToRight[token]
+			if bound && binder.leftSource[token] != "" {
+				normalized.WriteString(replacement)
+				records = append(records, identifierBindingRecord{
+					Path: fmt.Sprintf("%s[%d]", path, i), Kind: "id-bijection", Source: binder.leftSource[token],
+				})
+			} else {
+				normalized.WriteString(token)
+			}
+			start = end
+		}
+		if normalized.String() != right[i] {
+			return nil, false
+		}
+	}
+	return records, len(records) > 0
 }
 
 func headerValuesCanonical(h http.Header, canonical string) ([]string, bool) {
@@ -354,8 +405,14 @@ func verifyContentLength(side string, obs identifierObservedAnswer, res *identif
 		return
 	}
 	parsed, err := strconv.Atoi(strings.TrimSpace(vals[0]))
-	if err != nil {
+	if err != nil || parsed < 0 {
 		res.Differences = append(res.Differences, fmt.Sprintf("%s header:Content-Length %q invalid: %v", side, vals[0], err))
+		return
+	}
+	if strings.EqualFold(obs.Method, http.MethodHead) {
+		if len(obs.Body) != 0 {
+			res.Differences = append(res.Differences, fmt.Sprintf("%s HEAD response carried %d body bytes, want 0", side, len(obs.Body)))
+		}
 		return
 	}
 	if parsed != len(obs.Body) {
@@ -817,6 +874,16 @@ func compareTimestampValue(path string, left, right any, lWin, rWin identifierTi
 	}
 	if !bind.RightExpected.IsZero() && !rt.Equal(bind.RightExpected) {
 		res.Differences = append(res.Differences, fmt.Sprintf("%s right timestamp %s does not match source column %s (%s)", path, rs, bind.SourceColumn, bind.RightExpected.Format(time.RFC3339Nano)))
+		return
+	}
+	if bind.Preexisting {
+		if bind.SourceColumn == "" || bind.LeftExpected.IsZero() || bind.RightExpected.IsZero() {
+			res.Differences = append(res.Differences, fmt.Sprintf("%s preexisting timestamp requires both source-column values", path))
+			return
+		}
+		res.Bindings = append(res.Bindings, identifierBindingRecord{
+			Path: path, Kind: "preexisting-timestamp", Source: bind.SourceColumn,
+		})
 		return
 	}
 	if !lWin.contains(lt) {
@@ -1376,6 +1443,143 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 		)
 		if res.Equal {
 			t.Fatal("changed immutable replay timestamp must fail comparison instead of rebinding")
+		}
+	})
+
+	t.Run("preexisting-timestamps-bind-to-columns-not-request-window", func(t *testing.T) {
+		seededLeft := leftTime.Add(-time.Hour)
+		seededRight := rightTime.Add(-2 * time.Hour)
+		leftBody := fmt.Sprintf("{\"created_at\":%q}\n", seededLeft.Format(time.RFC3339Nano))
+		rightBody := fmt.Sprintf("{\"created_at\":%q}\n", seededRight.Format(time.RFC3339Nano))
+		binding := identifierTimestampBinding{
+			SourceColumn:  "issues.created_at",
+			LeftExpected:  seededLeft,
+			RightExpected: seededRight,
+			Preexisting:   true,
+		}
+		compare := func(b identifierTimestampBinding) identifierComparisonResult {
+			return compareIdentifierAnswers(
+				makeObs(leftBody, leftTime, nil),
+				makeObs(rightBody, rightTime, nil),
+				identifierComparisonConfig{
+					Mode:           compareBToH,
+					TimestampPaths: map[string]identifierTimestampBinding{"$.created_at": b},
+				},
+			)
+		}
+		if result := compare(binding); !result.Equal {
+			t.Fatalf("seeded timestamps matching source columns must pass: %v", result.Differences)
+		}
+		fresh := binding
+		fresh.Preexisting = false
+		if result := compare(fresh); result.Equal {
+			t.Fatal("fresh timestamps outside their request windows must fail")
+		}
+		mismatched := binding
+		mismatched.RightExpected = seededRight.Add(time.Second)
+		if result := compare(mismatched); result.Equal {
+			t.Fatal("preexisting timestamp differing from its source column must fail")
+		}
+		for _, missing := range []identifierTimestampBinding{
+			{SourceColumn: "issues.created_at", LeftExpected: seededLeft, Preexisting: true},
+			{SourceColumn: "issues.created_at", RightExpected: seededRight, Preexisting: true},
+			{LeftExpected: seededLeft, RightExpected: seededRight, Preexisting: true},
+		} {
+			if result := compare(missing); result.Equal {
+				t.Fatal("preexisting timestamp without both source values and column must fail")
+			}
+		}
+	})
+
+	t.Run("headers-use-only-source-bound-complete-id-tokens", func(t *testing.T) {
+		leftID := "11111111-1111-4111-8111-111111111111"
+		rightID := "22222222-2222-4222-8222-222222222222"
+		binder := newIdentifierIDBinder()
+		if err := binder.BindPair(leftID, rightID, "tasks.id"); err != nil {
+			t.Fatal(err)
+		}
+		body := "{\"ok\":true}\n"
+		left := makeObs(body, leftTime, nil)
+		right := makeObs(body, rightTime, nil)
+		for _, name := range []string{"Link", "Location", "X-Resource"} {
+			left.Header.Set(name, "</api/v2/tasks/"+leftID+">; rel=\"successor-version\"")
+			right.Header.Set(name, "</api/v2/tasks/"+rightID+">; rel=\"successor-version\"")
+		}
+		cfg := identifierComparisonConfig{Mode: compareBToH, IDBinder: binder}
+		if result := compareIdentifierAnswers(left, right, cfg); !result.Equal {
+			t.Fatalf("source-bound IDs in headers must compare: %v", result.Differences)
+		}
+		if result := compareIdentifierAnswers(left, right, identifierComparisonConfig{Mode: compareBToH}); result.Equal {
+			t.Fatal("unbound header IDs must fail")
+		}
+		right.Header.Set("Link", "</api/v2/tasks/"+rightID+">; rel=\"changed\"")
+		if result := compareIdentifierAnswers(left, right, cfg); result.Equal {
+			t.Fatal("header bytes outside bound tokens must stay exact")
+		}
+		left.Header.Set("Link", "</api/v2/tasks/prefix-"+leftID+">")
+		right.Header.Set("Link", "</api/v2/tasks/prefix-"+rightID+">")
+		if result := compareIdentifierAnswers(left, right, cfg); result.Equal {
+			t.Fatal("a bound ID appearing only inside a larger token must fail")
+		}
+	})
+
+	t.Run("content-length-difference-derived-from-bound-body", func(t *testing.T) {
+		lt := baseTime.Add(120 * time.Millisecond)
+		rt := baseTime.Add(123456789 * time.Nanosecond)
+		leftBody := fmt.Sprintf("{\"created_at\":%q}\n", lt.Format(time.RFC3339Nano))
+		rightBody := fmt.Sprintf("{\"created_at\":%q}\n", rt.Format(time.RFC3339Nano))
+		left := makeObs(leftBody, leftTime, nil)
+		right := makeObs(rightBody, rightTime, nil)
+		cfg := identifierComparisonConfig{
+			Mode: compareBToH,
+			TimestampPaths: map[string]identifierTimestampBinding{
+				"$.created_at": {SourceColumn: "issues.created_at", LeftExpected: lt, RightExpected: rt},
+			},
+		}
+		result := compareIdentifierAnswers(left, right, cfg)
+		if !result.Equal {
+			t.Fatalf("exact wire lengths derived from bound timestamps must pass: %v", result.Differences)
+		}
+		if !slices.ContainsFunc(result.Bindings, func(b identifierBindingRecord) bool {
+			return b.Path == "header:Content-Length" && b.Kind == "derived-content-length"
+		}) {
+			t.Fatal("derived content length must be audited")
+		}
+		if result := compareIdentifierAnswers(left, right, identifierComparisonConfig{Mode: compareBToH}); result.Equal {
+			t.Fatal("length difference from an unexplained body value must fail")
+		}
+		right.Header.Set("Content-Length", strconv.Itoa(len(rightBody)-1))
+		if result := compareIdentifierAnswers(left, right, cfg); result.Equal {
+			t.Fatal("bound body does not permit an incorrect wire length")
+		}
+	})
+
+	t.Run("head-content-length-requires-zero-body-and-equal-length", func(t *testing.T) {
+		headObs := func(ts time.Time, length string, body []byte) identifierObservedAnswer {
+			return identifierObservedAnswer{
+				Method: http.MethodHead,
+				Status: http.StatusOK,
+				Header: http.Header{
+					"Content-Type":   {"application/json"},
+					"Content-Length": {length},
+					"Date":           {ts.UTC().Format(http.TimeFormat)},
+				},
+				Body:       body,
+				Window:     window,
+				ServerTime: ts,
+			}
+		}
+		if res := compareIdentifierAnswers(headObs(leftTime, "128", nil), headObs(rightTime, "128", nil), identifierComparisonConfig{Mode: compareBToH}); !res.Equal {
+			t.Fatalf("matching HEAD responses with empty body must pass: %v", res.Differences)
+		}
+		if res := compareIdentifierAnswers(headObs(leftTime, "128", nil), headObs(rightTime, "128", []byte("x")), identifierComparisonConfig{Mode: compareBToH}); res.Equal {
+			t.Fatal("HEAD response carrying body bytes must fail")
+		}
+		if res := compareIdentifierAnswers(headObs(leftTime, "128", nil), headObs(rightTime, "129", nil), identifierComparisonConfig{Mode: compareBToH}); res.Equal {
+			t.Fatal("HEAD responses advertising different lengths must fail")
+		}
+		if res := compareIdentifierAnswers(headObs(leftTime, "-1", nil), headObs(rightTime, "-1", nil), identifierComparisonConfig{Mode: compareBToH}); res.Equal {
+			t.Fatal("negative HEAD Content-Length must fail")
 		}
 	})
 

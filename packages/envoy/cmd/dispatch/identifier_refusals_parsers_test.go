@@ -645,6 +645,7 @@ type identifierInventoryEntry struct {
 	Effects      []string                    `json:"effects"`
 	Control      *identifierInventoryControl `json:"control"`
 	NoControl    string                      `json:"noControl"`
+	Unreachable  bool                        `json:"unreachable"`
 	AnsweredBy   map[string]string           `json:"answeredBy"`
 	Compat       []identifierInventoryCompat `json:"compat"`
 	Ordinary     identifierInventoryOrdinary `json:"ordinary"`
@@ -706,6 +707,9 @@ func isKnownIdentifierForm(form string) bool {
 }
 
 func classifyIdentifierForm(entry identifierInventoryEntry, byID map[string]identifierInventoryEntry, form string) (identifierFormSpec, error) {
+	if entry.Unreachable {
+		return identifierFormSpec{}, fmt.Errorf("entry %s is marked unreachable (%s) and must not register request forms", entry.ID, entry.NoControl)
+	}
 	canonical := form
 	if form == "lone-cr" {
 		if entry.Control == nil || entry.Control.Form == "" {
@@ -784,6 +788,9 @@ func classifyIdentifierForm(entry identifierInventoryEntry, byID map[string]iden
 }
 
 func requiredFormsForEntry(entry identifierInventoryEntry) []string {
+	if entry.Unreachable {
+		return nil
+	}
 	var forms []string
 	add := func(f string) {
 		if f != "" && !slices.Contains(forms, f) {
@@ -1221,6 +1228,21 @@ func TestIdentifierRefusalParsersReadCapturedOutput(t *testing.T) {
 		wantReq := []string{"leading", "trailing", "only", "interior", "ordinary", "lf", "crlf"}
 		if !slices.Equal(gotReq, wantReq) {
 			t.Fatalf("requiredFormsForEntry=%v, want %v", gotReq, wantReq)
+		}
+	})
+
+	t.Run("unreachable-inventory-entry-is-not-a-request-case", func(t *testing.T) {
+		var entry identifierInventoryEntry
+		if err := json.Unmarshal([]byte(`{"id":"unreachable-session-branch","unreachable":true,"noControl":"Scope gates reject every caller before the branch."}`), &entry); err != nil {
+			t.Fatal(err)
+		}
+		if !entry.Unreachable || entry.NoControl == "" {
+			t.Fatal("unreachable metadata and its reason must survive inventory decoding")
+		}
+		for _, form := range []string{"ordinary", "lf", "crlf"} {
+			if _, err := classifyIdentifierForm(entry, nil, form); err == nil {
+				t.Fatalf("unreachable entry must reject request builder form %s", form)
+			}
 		}
 	})
 }

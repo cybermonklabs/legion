@@ -231,6 +231,7 @@ go_test(
         "identifier_refusals_e2e_test.go",
         "identifier_refusals_labels_e2e_test.go",
         "identifier_refusals_parsers_test.go",
+        "identifier_refusals_r4_nats_e2e_test.go",
         "issue_ask_repair_test.go",
         "issue_create_clients_e2e_test.go",
         "issue_create_receiver_e2e_test.go",
