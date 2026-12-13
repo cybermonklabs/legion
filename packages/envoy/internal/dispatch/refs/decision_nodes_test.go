@@ -775,6 +775,13 @@ func TestBothTypedPlansOwnOnlyTrustedSessionAuthorFacts(t *testing.T) {
 			retained := parentDatabase(t)
 			name := fmt.Sprintf("RET%d", index)
 			document := newParentDocument(t, retained, name, "notes")
+			// The document's node, as its upload writes it (docs.QueueNewArtifact): d1's part_of ends
+			// there, and the writer reads the parents the store holds through it.
+			if err := pgx.BeginFunc(ctx, retained.Pool, func(tx pgx.Tx) error {
+				return graphstore.Write(ctx, tx, []graphstore.Node{graphstore.ArtifactNode(document.refKey, parentProject(name), "", model.Actor{Kind: "user", ID: owner}, time.Now().UTC())}, nil)
+			}); err != nil {
+				t.Fatalf("write the document's node: %v", err)
+			}
 			hidden := model.Actor{Kind: "session", ID: "ses_retained"}
 			version := renderTypedVersion(t, ":::decision{#d1}\nWe chose Postgres.\n:::\n")
 			indexWhole(t, retained, document, 1, version, document.writeVersion(t, 1, version.markdown, hidden))
