@@ -147,6 +147,25 @@ function sublistOnMarkerLineAfterTable(
   };
 }
 
+/** Whether `list`, written in a tight list item on the line right after a table, writes its first
+ *  item as a lone `-`: a bullet list whose first item, not a task, holds only an empty paragraph,
+ *  after a table that no paragraph of words stands right before (`beforeTable`). A lone `-` ends a
+ *  standalone table in older readers, where `*` and `+` become refused body rows; after a
+ *  paragraph of words `-` would underline it instead. */
+export function hyphenEndsTable(
+  list: Block & { readonly children?: readonly (Block & { readonly checked?: unknown })[] },
+  beforeTable: Block | undefined
+): boolean {
+  const first = list.children?.[0];
+  return (
+    list.ordered !== true &&
+    first !== undefined &&
+    typeof first.checked !== "boolean" &&
+    holdsOnlyAnEmptyParagraph(first) &&
+    (beforeTable?.type !== "paragraph" || !beforeTable.children?.length)
+  );
+}
+
 /** A table continuation needs a blank line, so the item already reads spread. Write its other
  *  gaps as spread on the first pass too, without changing the document handed to the writer. */
 function spreadTableItems(
@@ -182,17 +201,7 @@ const list: Handle = (node, parent, state, info) => {
     siblings[index] === node &&
     siblings[index - 1]?.type === "table";
   const shaped = spreadTableItems(afterTable ? sublistOnMarkerLineAfterTable(node) : node);
-  const beforeTable = afterTable ? siblings[index - 2] : undefined;
-  const first = shaped.children[0];
-  // A lone `-` ends a standalone table in older readers; `*` and `+` become refused body rows.
-  // A preceding paragraph would instead be underlined by `-`.
-  const hyphen =
-    afterTable &&
-    shaped.ordered !== true &&
-    first !== undefined &&
-    typeof first.checked !== "boolean" &&
-    holdsOnlyAnEmptyParagraph(first as Block) &&
-    (beforeTable?.type !== "paragraph" || !beforeTable.children?.length);
+  const hyphen = afterTable && hyphenEndsTable(shaped, siblings[index - 2]);
   const bullet = state.options.bullet;
   const increment = state.options.incrementListMarker;
   if (hyphen) state.options.bullet = "-";

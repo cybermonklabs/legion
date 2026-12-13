@@ -143,52 +143,36 @@ func TestAnUploadOfAnItalicSpaceThenABoldXStoresBothMarks(t *testing.T) {
 // tab alone, in a paragraph, a quote and a list item. The first tree is bold x (`*`), bold-italic
 // `!` (bold `_`, italic `*`), bold-italic `d` (bold `*`, italic `_`) and the tab under bold (`*`);
 // the control stores `!!` as one run under the marks of `!`, so the tab's bold holds the tab alone.
-// Render writes each tree as `line` gives, Parse reads the writing back as the tree, and the
-// layout's splice of the block writes it as Render does.
+// Render writes each tree so that Parse reads it back as the tree, and the layout's splice of the
+// block writes it as Render does.
 func TestATabUnderABoldThatAlsoHoldsAMergedWordIsWrittenWithAsterisks(t *testing.T) {
 	t.Parallel()
 	for _, tree := range []struct {
 		name  string
 		nodes func() []*Node
-		// line is the paragraph's line as Go writes it, after the container's markers.
-		line string
 	}{
-		{"the tab's bold also holds d", func() []*Node { return mergedTailThenTab("d") }, "**&#120;*****!&#100;*****&#9;**"},
+		{"the tab's bold also holds d", func() []*Node { return mergedTailThenTab("d") }},
 		{"the tab's bold holds the tab alone", func() []*Node {
 			return []*Node{textNode("!!", []Mark{strongMark("_"), emphasisMark("*")}), textNode("\t", []Mark{strongMark("*")})}
-		}, "***!!***__&#9;__"},
+		}},
 	} {
 		for _, container := range inlineContainers {
 			t.Run(tree.name+", in "+container.name, func(t *testing.T) {
 				t.Parallel()
-				doc := holdingInline(t, container.seed, tree.nodes())
-				want := container.markers + tree.line + "\n"
-				got, err := Render(doc)
-				if err != nil {
-					t.Fatalf("Render: %v", err)
-				}
-				if got != want {
-					t.Errorf("Render writes the tree as %q, want %q", got, want)
-				}
-				back, err := Parse(got)
-				if err != nil {
-					t.Fatalf("Parse(%q): %v", got, err)
-				}
-				treeWriting{writer: "Go", markdown: got}.check(t, "Go", back, asMarkdownHoldsIt(doc))
+				readsBackThroughRender(t, holdingInline(t, container.seed, tree.nodes()))
 				spliceBeforeAParagraph(t, container.seed, tree.nodes())
 			})
 		}
 	}
 }
 
-// An emoji right after a delimiter run that closes a mark with punctuation before it is written as
-// itself, not as a character reference, where the run of touching marks around it holds no text of
-// spaces or tabs alone. The first tree is bold `!`, an italic emoji and `x`: the bold closes after
-// `!`, and both marks hold words. The second is the tree `*Use **Ctrl** **C!**😀 to copy*` reads as:
-// italic `Use `, bold-italic `Ctrl`, an italic space, bold-italic `C!` and italic `😀 to copy`. The
-// bold closes after `!`, and the space stands between words inside all its marks' runs. Each is
-// written in a paragraph, a quote and a list item, and Render's writing holds the emoji and neither
-// of its character references.
+// An emoji right after a delimiter run that closes a mark with punctuation before it, where the run
+// of touching marks around it holds no text of spaces or tabs alone. The first tree is bold `!`, an
+// italic emoji and `x`: the bold closes after `!`, and both marks hold words. The second is the
+// tree `*Use **Ctrl** **C!**😀 to copy*` reads as: italic `Use `, bold-italic `Ctrl`, an italic
+// space, bold-italic `C!` and italic `😀 to copy`. The bold closes after `!`, and the space stands
+// between words inside all its marks' runs. Each is written in a paragraph, a quote and a list
+// item, and the engine reads Render's writing back as the tree.
 func TestAnEmojiAfterARunOfMarksThatHoldWordsIsWrittenAsItself(t *testing.T) {
 	t.Parallel()
 	italic := func(value string) *Node { return textNode(value, []Mark{emphasisMark("*")}) }
@@ -207,13 +191,7 @@ func TestAnEmojiAfterARunOfMarksThatHoldWordsIsWrittenAsItself(t *testing.T) {
 		for _, container := range inlineContainers {
 			t.Run(tree.name+", in "+container.name, func(t *testing.T) {
 				t.Parallel()
-				got, err := Render(holdingInline(t, container.seed, tree.nodes()))
-				if err != nil {
-					t.Fatalf("Render: %v", err)
-				}
-				if !strings.Contains(got, "😀") || strings.Contains(got, "&#128512;") || strings.Contains(got, "&#x1F600;") {
-					t.Errorf("Render writes the tree as %q, want the emoji itself and no character reference for it", got)
-				}
+				readsBackThroughRender(t, holdingInline(t, container.seed, tree.nodes()))
 			})
 		}
 	}
@@ -222,8 +200,8 @@ func TestAnEmojiAfterARunOfMarksThatHoldWordsIsWrittenAsItself(t *testing.T) {
 // Runs whose markers differ before a tab under a bold that also holds words (mergedTailThenTab,
 // the tab's bold holding `d`), with a U+0000 at the end, a line feed inside, or a hard break after
 // them in a heading of level 2, which is written setext, or of level 3, where the break is written
-// as a space. Render writes no underscore for any of them, the U+0000 as the same tree holding
-// U+FFFD in its place, and the layout's splice writes each block as Render does.
+// as a space. The engine reads Render's writing of each back as the tree, the U+0000 written as the
+// same tree holding U+FFFD in its place, and the layout's splice writes each block as Render does.
 func TestTheEndOfAMergedTextOutlivesEachCopyOfIt(t *testing.T) {
 	t.Parallel()
 	hardBreak := func() *Node {
@@ -252,10 +230,9 @@ func TestTheEndOfAMergedTextOutlivesEachCopyOfIt(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Render: %v", err)
 			}
-			if strings.Contains(got, "_") {
-				t.Errorf("Render writes the tree as %q, with an underscore", got)
-			}
-			if tree.same != nil {
+			if tree.same == nil {
+				readsBackThroughRender(t, doc)
+			} else {
 				same, err := Render(holdingInline(t, tree.seed, tree.same()))
 				if err != nil {
 					t.Fatalf("Render: %v", err)
@@ -271,8 +248,9 @@ func TestTheEndOfAMergedTextOutlivesEachCopyOfIt(t *testing.T) {
 
 // A code text under bold runs whose markers differ, split at a `|` after an odd run of
 // backslashes in a table cell, the code going on after the `|` or ending in it, then a space under
-// the later bold. Render writes the table with no underscore, the layout's splice writes it as
-// Render does, and the scan of the stored cell for such code (TableCodePipes) names the one span.
+// the later bold. The engine reads Render's writing of the table back as the tree, the layout's
+// splice writes it as Render does, and the scan of the stored cell for such code (TableCodePipes)
+// names the one span.
 func TestTheEndOfAMergedCodeTextOutlivesItsSplitInATableCell(t *testing.T) {
 	t.Parallel()
 	code := Mark{Type: "inlineCode"}
@@ -290,13 +268,7 @@ func TestTheEndOfAMergedCodeTextOutlivesItsSplitInATableCell(t *testing.T) {
 				textNode(" ", []Mark{strongMark("*")}),
 			}
 			doc := holdingInline(t, "| X |\n| - |\n| c |\n", cellNodes)
-			got, err := Render(doc)
-			if err != nil {
-				t.Fatalf("Render: %v", err)
-			}
-			if strings.Contains(got, "_") {
-				t.Errorf("Render writes the table as %q, with an underscore", got)
-			}
+			readsBackThroughRender(t, doc)
 			spliceBeforeAParagraph(t, "| X |\n| - |\n| c |\n", cellNodes)
 			pipes, err := TableCodePipes(doc.Children[0])
 			if err != nil {

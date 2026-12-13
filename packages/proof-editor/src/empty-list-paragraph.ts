@@ -3,6 +3,7 @@ import type { Node as ProseMirrorNode } from "@milkdown/prose/model";
 import type { Options as RemarkStringifyOptions } from "remark-stringify";
 
 import { withBlockIdSpec } from "./editor/schema/block-ids";
+import { hyphenEndsTable } from "./written-values";
 
 /** A remark-stringify `join` rule. */
 type Join = NonNullable<RemarkStringifyOptions["join"]>[number];
@@ -402,6 +403,17 @@ function continuesTable(block: FlowNode): boolean {
 }
 
 /**
+ * Whether `list`, right after the table `table` in the list item `parent`, is written with a lone
+ * `-` (`hyphenEndsTable` in ./written-values.ts) in a tight item, which ends the table where it
+ * stands and keeps the item tight, so it takes no blank line.
+ */
+function standsAloneAfterTable(list: FlowNode, table: FlowNode, parent: FlowNode): boolean {
+  if (list.type !== "list" || parent.type !== "listItem" || parent.spread === true) return false;
+  const at = (parent.children as readonly FlowNode[]).indexOf(table);
+  return hyphenEndsTable(list, at > 0 ? parent.children[at - 1] : undefined);
+}
+
+/**
  * remark-stringify `join` rule for the lines between a list item's blocks.
  * remark writes a tight item's blocks on consecutive lines and a spread item's with one blank line
  * between them, and always one between two paragraphs (`joinDefaults` in mdast-util-to-markdown).
@@ -471,7 +483,8 @@ function continuesTable(block: FlowNode): boolean {
  * or a list whatever its first line holds (`opensAfterContainer`).
  *
  * Between a table and a block whose first line would read back as more of the table on the line
- * right after its last row (`continuesTable`), it writes one blank line.
+ * right after its last row (`continuesTable`), it writes one blank line, but before a list whose
+ * first item is written as a lone `-` (`standsAloneAfterTable`), which ends the table itself.
  * A spread item writes that blank line already, so the rule changes a tight one alone, which then
  * reads back spread.
  * `./lib` and `./lib-headless` install it.
@@ -482,7 +495,9 @@ export const nonInterruptingSublistJoin: Join = (left, right, parent) => {
     if (parent.children[0] === left) return 0;
     return;
   }
-  if (left.type === "table" && continuesTable(right)) return 1;
+  if (left.type === "table" && continuesTable(right) && !standsAloneAfterTable(right, left, parent)) {
+    return 1;
+  }
   if (left.type === "blockquote" && right.type === "blockquote") return 1;
   if (
     (left.type === "blockquote" || left.type === "list") &&
