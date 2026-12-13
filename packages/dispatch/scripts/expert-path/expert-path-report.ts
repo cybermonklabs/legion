@@ -6,7 +6,7 @@ import {
   collectSend,
   matchDeliveryRequests,
 } from "./expert-path-delivery";
-import { DAY, inWindow, TimingError } from "./expert-path-inputs";
+import { DAY, fail, inWindow, stamp, TimingError, timestamp } from "./expert-path-inputs";
 import {
   collectNamedPresses,
   collectRequestParts,
@@ -18,6 +18,7 @@ import {
   COHORTS,
   type Cohort,
   type Collect,
+  deploymentSpan,
   figureRank,
   type HasPart,
   holdsBoundRuns,
@@ -25,14 +26,20 @@ import {
   MINIMUM,
   OVER_BOUND,
   PRIMARY,
+  perBuildLabel,
   REQUEST_TIMING,
   type ReportRow,
+  type RequestDelivery,
   rowKey,
+  rowServer,
   type Sample,
+  type Selection,
   STEP_IDS,
   STEPS,
   type Step,
   type Summary,
+  selectionLabel,
+  UNATTRIBUTED_BUILD,
 } from "./expert-path-schema";
 
 interface Series {
@@ -41,6 +48,12 @@ interface Series {
   build: string;
   samples: Sample[];
   window: Inputs["window"];
+  source: string;
+}
+
+interface BuildShare {
+  label: string;
+  server: string | undefined;
   source: string;
 }
 
@@ -63,46 +76,83 @@ function missingStep(step: Step, withRum: boolean): string {
     : "No historical browser clock for the press, request or visible result. Named RUM actions add these measurements";
 }
 
-function summaryRow(
+// A line from a pod whose build the deployment file does not give, or from outside its build's
+// serving span, counts for no build. Inside the selected window it refuses the record, since
+// the deployments given do not describe what served then.
+function admitted<T extends { pod: string | undefined }>(
+  rows: Iterable<T>,
+  at: (row: T) => number,
+  line: string,
+  input: Inputs,
+  selection: Selection
+): T[] {
+  const kept: T[] = [];
+  for (const row of rows) {
+    const server = rowServer(selection, row);
+    const deployment = selection.deployments.find((given) => given.server === server);
+    const time = at(row);
+    if (
+      server === undefined ||
+      (deployment !== undefined &&
+        time >= deployment.since &&
+        (deployment.until === undefined || time < deployment.until))
+    ) {
+      kept.push(row);
+      continue;
+    }
+    if (!inWindow(time, input.window)) continue;
+    fail(
+      deployment === undefined
+        ? `${line} at ${stamp(time)} came from pod ${row.pod}, which ran server build ${server}. The deployment file gives no deployment of that build.`
+        : `${line} at ${stamp(time)} came from pod ${row.pod} of server build ${server}, outside that build's serving span, ${deploymentSpan(deployment)}.`
+    );
+  }
+  return kept;
+}
+
+// A post-roll step's window grows one completed UTC day at a time until the step's Whole step
+// holds at least 20 events of each cohort, or the selected window ends. Every row of the step,
+// in both cohorts and for each build, reads that one window.
+function stepWindowEnd(whole: Series | undefined, input: Inputs): number {
+  const { from, to } = whole?.window ?? input.window;
+  if (whole === undefined || input.selection === undefined) return to;
+  for (let day = from + DAY; day < to; day += DAY) {
+    const before = whole.samples.filter((sample) => inWindow(sample.at, { from, to: day }));
+    const configured = before.filter((sample) => sample.login === input.login);
+    if (before.length >= MINIMUM && configured.length >= MINIMUM) return day;
+  }
+  return to;
+}
+
+function windowSamples(
   series: Series,
   cohort: Cohort,
-  input: Inputs
-): { row: ReportRow; p90Sample?: Sample } {
-  const samples = series.samples.filter(
-    (sample) =>
-      inWindow(sample.at, series.window) && (cohort === "all" || sample.login === input.login)
+  input: Inputs,
+  stepEnd: number
+): { sorted: Sample[]; window: Inputs["window"] } {
+  const window = { from: series.window.from, to: Math.min(series.window.to, stepEnd) };
+  const sorted = series.samples.filter(
+    (sample) => inWindow(sample.at, window) && (cohort === "all" || sample.login === input.login)
   );
-  const { from, to } = series.window;
-  let end = to;
-  if (input.build !== undefined) {
-    for (let day = from + DAY; day < to; day += DAY) {
-      if (samples.filter((sample) => sample.at < day).length >= MINIMUM) {
-        end = day;
-        break;
-      }
-    }
-  }
   // A run over the bound ranks above every measured one, whatever its `ms`.
-  const sorted = (end === to ? samples : samples.filter((sample) => sample.at < end)).sort(
-    (a, b) => {
-      const order = (a.overBound ? 1 : 0) - (b.overBound ? 1 : 0) || a.ms - b.ms || a.at - b.at;
-      if (order) return order;
-      const aRef = Array.isArray(a.evidence) ? a.evidence[0] : a.evidence;
-      const bRef = Array.isArray(b.evidence) ? b.evidence[0] : b.evidence;
-      return (aRef?.id ?? "").localeCompare(bRef?.id ?? "");
-    }
-  );
+  sorted.sort((a, b) => {
+    const order = (a.overBound ? 1 : 0) - (b.overBound ? 1 : 0) || a.ms - b.ms || a.at - b.at;
+    if (order) return order;
+    const aRef = Array.isArray(a.evidence) ? a.evidence[0] : a.evidence;
+    const bRef = Array.isArray(b.evidence) ? b.evidence[0] : b.evidence;
+    return (aRef?.id ?? "").localeCompare(bRef?.id ?? "");
+  });
+  return { sorted, window };
+}
+
+function rankedRow(
+  base: Omit<ReportRow, "count">,
+  sorted: readonly Sample[],
+  withRum: boolean
+): { row: ReportRow; p90Sample?: Sample } {
   const count = sorted.length;
-  const row: ReportRow = {
-    step: series.step,
-    part: series.part,
-    cohort,
-    build: series.build,
-    window: { from, to: end },
-    count,
-    source: series.source,
-  };
-  if (input.build !== undefined && holdsBoundRuns(series.step, series.part)) {
+  const row: ReportRow = { ...base, count };
+  if (withRum && holdsBoundRuns(row.step, row.part)) {
     row.overBound = sorted.filter((sample) => sample.overBound).length;
   }
   if (sorted[0]?.requestTiming !== undefined) {
@@ -144,33 +194,66 @@ function summaryRow(
   };
 }
 
+// With several deployments, each row is followed by its share of each build, and by the share
+// whose build cannot be read: those rows split the row's samples, in its window.
+function buildShares(selection: Selection | undefined): BuildShare[] {
+  if (selection === undefined || selection.deployments.length < 2) return [];
+  return [
+    ...selection.deployments.map((deployment) => ({
+      label: perBuildLabel(deployment),
+      server: deployment.server,
+      source: "The row above, for the events and lines of this build alone",
+    })),
+    {
+      label: UNATTRIBUTED_BUILD,
+      server: undefined,
+      source: "The row above, for the events and lines whose build cannot be read",
+    },
+  ];
+}
+
 function summarize(groups: ReadonlyMap<string, Series>, input: Inputs): ReportRow[] {
   const reviewed = new Map(input.reviewed?.map((cause) => [cause.row, cause]));
+  const withRum = input.selection !== undefined;
+  const shares = buildShares(input.selection);
   const missingCauses: string[] = [];
   const rows: ReportRow[] = [];
+  const add = ({ row, p90Sample }: { row: ReportRow; p90Sample?: Sample }) => {
+    rows.push(row);
+    if (p90Sample === undefined) return;
+    const { evidence } = p90Sample;
+    const ranked = (Array.isArray(evidence) ? evidence : [evidence]).map(({ id, url }) => ({
+      id,
+      url: url?.(),
+    }));
+    row.rankedSample = ranked;
+    const { title, target } = STEPS[row.step];
+    if (row.p90 === undefined || figureRank(row.p90) <= target) return;
+    const cause = reviewed.get(rowKey(row));
+    const sample = ranked.map((ref) => ref.id).join(",");
+    const linkedCause = cause?.sample === sample ? formatReviewedCause(cause) : undefined;
+    if (linkedCause !== undefined) {
+      row.cause = linkedCause;
+    } else {
+      missingCauses.push(
+        `${title}: p90 exceeds ${target} ms without a reviewed cause for ${rowKey(row)}. Ranked sample: ${sample}. ${ranked.flatMap((ref) => ref.url ?? []).join(" ")}`.trim()
+      );
+    }
+  };
   for (const step of STEP_IDS) {
-    for (const group of groups.values()) {
-      if (group.step !== step) continue;
+    const series = [...groups.values()].filter((group) => group.step === step);
+    const end = stepWindowEnd(
+      series.find((group) => group.part === PRIMARY),
+      input
+    );
+    for (const group of series) {
       for (const cohort of COHORTS) {
-        const { row, p90Sample } = summaryRow(group, cohort, input);
-        rows.push(row);
-        if (p90Sample === undefined) continue;
-        const { evidence } = p90Sample;
-        const ranked = (Array.isArray(evidence) ? evidence : [evidence]).map(({ id, url }) => ({
-          id,
-          url: url?.(),
-        }));
-        row.rankedSample = ranked;
-        if (row.p90 === undefined || figureRank(row.p90) <= STEPS[step].target) continue;
-        const cause = reviewed.get(rowKey(row));
-        const sample = ranked.map((ref) => ref.id).join(",");
-        const linkedCause = cause?.sample === sample ? formatReviewedCause(cause) : undefined;
-        if (linkedCause !== undefined) {
-          row.cause = linkedCause;
-        } else {
-          missingCauses.push(
-            `${STEPS[step].title}: p90 exceeds ${STEPS[step].target} ms without a reviewed cause for ${rowKey(row)}. Ranked sample: ${sample}. ${ranked.flatMap((ref) => ref.url ?? []).join(" ")}`.trim()
-          );
+        const { sorted, window } = windowSamples(group, cohort, input, end);
+        const base = { step, part: group.part, cohort, window };
+        add(rankedRow({ ...base, build: group.build, source: group.source }, sorted, withRum));
+        for (const { label, server, source } of shares) {
+          const own = sorted.filter((sample) => sample.server === server);
+          add(rankedRow({ ...base, build: label, source }, own, withRum));
         }
       }
     }
@@ -180,16 +263,34 @@ function summarize(groups: ReadonlyMap<string, Series>, input: Inputs): ReportRo
   return rows;
 }
 
-export function makeReport(
-  input: Inputs,
-  requestDeliveries = matchDeliveryRequests(
-    input.requests,
-    input.requestWindow ?? input.window,
-    input.build
-  )
-): Summary {
+/** `requestDeliveries` lets a historical read pass the pairs it matched while it scanned its log
+ *  file. A post-roll read matches them here, from the lines left once lines of builds not given
+ *  are refused. */
+export function makeReport(input: Inputs, requestDeliveries?: readonly RequestDelivery[]): Summary {
+  const { selection } = input;
+  const scoped: Inputs =
+    selection === undefined
+      ? input
+      : {
+          ...input,
+          requests: admitted(input.requests, (row) => row.at, "A request", input, selection),
+          listeners: admitted(
+            input.listeners,
+            (row) => timestamp(row.completedAt) ?? Number.NaN,
+            "A listener Send",
+            input,
+            selection
+          ),
+        };
+  const assets =
+    selection === undefined
+      ? undefined
+      : new Set(selection.deployments.map(({ browser }) => browser));
+  const pairs =
+    requestDeliveries ??
+    matchDeliveryRequests(scoped.requests, scoped.requestWindow ?? scoped.window, assets);
   const series = new Map<string, Series>();
-  const collect: Collect = (step, part, build, source, sample, window = input.window) => {
+  const collect: Collect = (step, part, build, source, sample, window = scoped.window) => {
     const key = `${step}\n${part}\n${build}`;
     let group = series.get(key);
     if (!group) {
@@ -205,27 +306,27 @@ export function makeReport(
     return false;
   };
 
-  const primaryBuild = input.build ?? CLOCK_UNKNOWN;
+  const primaryBuild = selection === undefined ? CLOCK_UNKNOWN : selectionLabel(selection);
   for (const step of STEP_IDS)
-    collect(step, PRIMARY, primaryBuild, missingStep(step, input.build !== undefined));
+    collect(step, PRIMARY, primaryBuild, missingStep(step, selection !== undefined));
 
-  const historicalAskAnswers = collectRequestParts(input, collect, hasPart);
-  const deliveryLogs = collectDeliveryLogs(input, requestDeliveries, collect);
+  const historicalAskAnswers = collectRequestParts(scoped, collect, hasPart);
+  const deliveryLogs = collectDeliveryLogs(scoped, pairs, collect);
   const { deliveries, journal, transcript, transcriptHosts } = collectJournalDelivery(
-    input,
+    scoped,
     collect
   );
-  const marks = input.marks.filter(
-    (mark) => mark.build === input.build && inWindow(mark.at, input.window)
+  const marks = scoped.marks.filter(
+    (mark) => assets?.has(mark.build) === true && inWindow(mark.at, scoped.window)
   );
-  const namedPresses = collectNamedPresses(input, marks, collect);
-  ensurePressServerParts(input, collect, hasPart);
-  const send = collectSend(input, marks, deliveries, collect);
-  collectFirstScreens(input, marks, collect);
-  const display = collectDisplay(input, marks, collect);
+  const namedPresses = collectNamedPresses(scoped, marks, collect);
+  ensurePressServerParts(scoped, collect, hasPart);
+  const send = collectSend(scoped, marks, deliveries, collect);
+  collectFirstScreens(scoped, marks, collect);
+  const display = collectDisplay(scoped, marks, collect);
 
   return {
-    rows: summarize(series, input),
+    rows: summarize(series, scoped),
     coverage: {
       historicalAskAnswers,
       deliveryLogs,

@@ -6,16 +6,27 @@ import {
   fail,
   issuePattern,
   loginPattern,
+  parseJSON,
+  podPattern,
   type RumScope,
+  record,
   stamp,
   TimingError,
   text,
   timestamp,
   uuidPattern,
+  type Window,
 } from "./expert-path-inputs";
 import { checkRecord, md, renderReport, validEvidence } from "./expert-path-record";
 import { makeReport } from "./expert-path-report";
-import { HISTORICAL_MODE, MINIMUM } from "./expert-path-schema";
+import {
+  type Deployment,
+  deploymentSpan,
+  HISTORICAL_MODE,
+  MINIMUM,
+  type Selection,
+  UNATTRIBUTED_BUILD,
+} from "./expert-path-schema";
 import {
   file,
   type Logging,
@@ -29,8 +40,9 @@ const HELP = `Usage: bun packages/dispatch/scripts/expert-path/expert-path-timin
 
 Common: --login LOGIN --issue-a KEY --issue-b KEY [--causes FILE]
 Historical: --from UTC --to UTC [--logs-from UTC]
-Post-roll: --rum --browser-build /assets/index-*.js --server-build SHA --merge SHA
-           --fleet-since UTC --release-proof HTTPS_URL [--fleet-until UTC] [--to UTC_MIDNIGHT]
+Post-roll: --rum --merge SHA --deployments FILE [--to UTC_MIDNIGHT]
+           One deployment can instead be given as --browser-build /assets/index-*.js
+           --server-build SHA --fleet-since UTC --release-proof HTTPS_URL [--fleet-until UTC]
            RUM scope: --rum-site SITE --rum-application ID --rum-environment ENV
 Logs: --log-file FILE (Dispatch request and Envoy listener logs), or
       --logging-project PROJECT --logging-location REGION --logging-bucket BUCKET
@@ -40,7 +52,7 @@ Transcripts: --tq (requires --dispatch-url)
 
 Read credentials: DISPATCH_TOKEN_FILE or DISPATCH_TOKEN for the event journal and historical issue ask lists.
 DATADOG_DISPATCH_RUM_READ is required only with --rum. --check-record reads only FILE or stdin (-).
-See the Dispatch README for explicit environment settings and source query commands.
+See the Dispatch README for the deployment file, explicit environment settings and source query commands.
 `;
 
 const stringFlags = [
@@ -62,6 +74,7 @@ const stringFlags = [
   "rum-site",
   "rum-application",
   "rum-environment",
+  "deployments",
   "server-build",
   "browser-build",
   "fleet-since",
@@ -71,6 +84,17 @@ const stringFlags = [
 ] as const;
 type Flag = (typeof stringFlags)[number];
 const part = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
+// Cloud Logging names its own buckets and views with a leading underscore, such as `_Default`.
+const logStore = /^_?[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
+const singleDeploymentFlags = [
+  "server-build",
+  "browser-build",
+  "fleet-since",
+  "fleet-until",
+  "release-proof",
+] as const;
+const manifestFields = ["deployments", "podBuilds", "rumEvidence"];
+const deploymentFields = ["server", "browser", "since", "until", "recordedAt", "proof"];
 const inputEnv: Partial<Record<Flag, string>> = {
   "logging-project": "LOGGING_PROJECT",
   "logging-location": "LOGGING_LOCATION",
@@ -82,10 +106,121 @@ const inputEnv: Partial<Record<Flag, string>> = {
   "rum-environment": "DISPATCH_RUM_ENV",
 };
 
-function args(
+function readDeployments(source: string): Selection {
+  const manifest = record(parseJSON(source, "The deployment file"));
+  const listed = manifest?.deployments;
+  const pods = record(manifest?.podBuilds ?? {});
+  let rumEvidence: string | undefined;
+  if (
+    manifest === undefined ||
+    Object.keys(manifest).some((key) => !manifestFields.includes(key)) ||
+    !Array.isArray(listed) ||
+    listed.length === 0 ||
+    pods === undefined
+  ) {
+    fail(
+      'The deployment file needs a "deployments" list, and may give a "podBuilds" object and a "rumEvidence" link.'
+    );
+  }
+  if (manifest.rumEvidence !== undefined) {
+    if (typeof manifest.rumEvidence !== "string" || !validEvidence(manifest.rumEvidence))
+      fail("Set rumEvidence in the deployment file to an HTTPS link.");
+    rumEvidence = manifest.rumEvidence;
+  }
+  const deployments = listed.map((item, i): Deployment => {
+    const entry = record(item);
+    const name = `Deployment ${i + 1} of the deployment file`;
+    if (entry === undefined || Object.keys(entry).some((key) => !deploymentFields.includes(key)))
+      fail(`${name} may give only ${deploymentFields.join(", ")}.`);
+    const time = (key: string) =>
+      entry[key] === undefined
+        ? undefined
+        : (timestamp(entry[key]) ?? fail(`${name} needs ${key} as a UTC timestamp.`));
+    const since = time("since") ?? fail(`${name} needs since as a UTC timestamp.`);
+    const until = time("until");
+    const proof = entry.proof;
+    if (until !== undefined && until <= since) fail(`${name} ends before it starts.`);
+    if (typeof proof !== "string" || !validEvidence(proof))
+      fail(`${name} needs proof as an HTTPS link to its release and serving evidence.`);
+    return {
+      server:
+        text(entry.server, commitPattern) ?? fail(`${name} needs server as a 40-digit commit.`),
+      browser:
+        text(entry.browser, assetPattern) ??
+        fail(`${name} needs browser as its exact /assets/index-*.js asset.`),
+      since,
+      until,
+      recordedAt: time("recordedAt"),
+      proof,
+    };
+  });
+  const servers = new Set<string>();
+  for (const { server } of deployments) {
+    if (servers.has(server)) fail(`Give server build ${server} as one deployment, not two.`);
+    servers.add(server);
+  }
+  const podBuilds = new Map<string, string>();
+  for (const [pod, server] of Object.entries(pods)) {
+    const build = text(server, commitPattern);
+    if (!podPattern.test(pod) || build === undefined)
+      fail("Each podBuilds entry maps a Kubernetes pod name to a 40-digit server commit.");
+    podBuilds.set(pod, build);
+  }
+  return { deployments, podBuilds, rumEvidence };
+}
+
+// Every moment of the window falls inside a deployment, and every deployment serves in it.
+function checkCoverage({ deployments }: Selection, { from, to }: Window, now: number): void {
+  let covered = from;
+  for (const deployment of [...deployments].sort((a, b) => a.since - b.since)) {
+    const end = deployment.until ?? now;
+    if (deployment.since >= to || end <= from) {
+      fail(
+        `Server build ${deployment.server}, which served from ${deploymentSpan(deployment)}, serves no moment of the selected window, ${stamp(from)} to ${stamp(to)}.`
+      );
+    }
+    if (deployment.since > covered) {
+      fail(
+        `No deployment given serves from ${stamp(covered)} to ${stamp(deployment.since)}. Give deployments that leave no gap in the selected window.`
+      );
+    }
+    covered = Math.max(covered, end);
+  }
+}
+
+function deploymentLines(
+  { deployments, rumEvidence }: Selection,
+  merge: string,
+  window: Window
+): string[] {
+  const now = Date.now();
+  return [
+    `Each server build below contains merge ${merge}, as \`git merge-base --is-ancestor\` showed on the runner. Each deployment runs from its first serving process to its last one's shutdown, as production's metadata gives them.`,
+    rumEvidence === undefined
+      ? "The deployment file gives no evidence of which serving intervals had RUM's settings."
+      : `[Evidence of which serving intervals had RUM's settings](<${rumEvidence}>), which names each setting's presence and no value.`,
+    "",
+    ...deployments.map((deployment) => {
+      const { server, browser, since, until, recordedAt, proof } = deployment;
+      const recorded =
+        recordedAt === undefined
+          ? "Deploy record time unknown."
+          : `Deploy recorded at ${stamp(recordedAt)}.`;
+      return `- Server build ${server}, browser asset ${md(browser)}: served from ${deploymentSpan(deployment)}; in the selected window from ${stamp(Math.max(since, window.from))} to ${stamp(Math.min(until ?? now, window.to))}. ${recorded} [Release and serving proof](<${proof}>).`;
+    }),
+    "",
+    ...(deployments.length > 1
+      ? [
+          `Each row is followed by its share for each server build, and by the share of events and lines whose build cannot be read (${UNATTRIBUTED_BUILD}). A RUM event counts for the deployment of its browser asset. A server or listener line counts for the build of the pod that wrote it, as the deployment file's pod map gives it. No row counts by its time alone.`,
+        ]
+      : []),
+  ];
+}
+
+async function args(
   argv: string[],
   now: number
-): (ReadOptions & { mode: "read" }) | { mode: "help" } | { mode: "check"; path: string } {
+): Promise<(ReadOptions & { mode: "read" }) | { mode: "help" } | { mode: "check"; path: string }> {
   const options = {
     ...Object.fromEntries(stringFlags.map((name) => [name, { type: "string" as const }])),
     help: { type: "boolean" as const, short: "h" },
@@ -128,8 +263,8 @@ function args(
       ? {
           project: need("logging-project", part),
           location: need("logging-location", part),
-          bucket: need("logging-bucket", part),
-          view: need("logging-view", part),
+          bucket: need("logging-bucket", logStore),
+          view: need("logging-view", logStore),
           namespace:
             get("logging-namespace") === undefined ? "dispatch" : need("logging-namespace", part),
         }
@@ -165,44 +300,61 @@ function args(
   if (values.rum) {
     if (origin === undefined || !values.tq) fail("Use --dispatch-url and --tq with --rum.");
     if (values.from !== undefined || values["logs-from"] !== undefined) {
-      fail("Use --fleet-since, not --from or --logs-from, with --rum.");
+      fail("Use the deployments' serving spans, not --from or --logs-from, with --rum.");
     }
     const site = need("rum-site", part);
     if (!Object.hasOwn(sites, site)) fail("Set --rum-site to a supported Datadog site.");
+    const manifest = values.deployments;
+    let selection: Selection;
+    if (typeof manifest === "string") {
+      if (singleDeploymentFlags.some((name) => values[name] !== undefined))
+        fail("Use --deployments or the single-deployment flags, not both.");
+      selection = readDeployments(await file(manifest, "the deployment file"));
+    } else {
+      const proof = get("release-proof");
+      if (proof === undefined || !validEvidence(proof))
+        fail("Use --release-proof with an HTTPS link to the deployed release and asset evidence.");
+      const since = when("fleet-since");
+      const until = values["fleet-until"] === undefined ? undefined : when("fleet-until");
+      if (until !== undefined && until <= since) fail("Set --fleet-until after --fleet-since.");
+      selection = {
+        deployments: [
+          {
+            server: need("server-build", commitPattern),
+            browser: need("browser-build", assetPattern),
+            since,
+            until,
+            recordedAt: undefined,
+            proof,
+          },
+        ],
+        podBuilds: new Map(),
+      };
+    }
     rum = {
       site,
       application: need("rum-application", uuidPattern),
       environment: need("rum-environment", /^[a-z0-9][a-z0-9_.-]*$/),
-      build: need("browser-build", assetPattern),
+      builds: [...new Set(selection.deployments.map(({ browser }) => browser))],
     };
-    const since = when("fleet-since");
-    const proof = get("release-proof");
-    if (proof === undefined || !validEvidence(proof))
-      fail("Use --release-proof with an HTTPS link to the deployed release and asset evidence.");
-    provenance = {
-      since,
-      proof,
-      server: need("server-build", commitPattern),
-      merge: need("merge", commitPattern),
-    };
-    from = Math.ceil(since / DAY) * DAY;
-    const fleetUntil = values["fleet-until"] === undefined ? now : when("fleet-until");
-    const lastFullDayEnd = Math.floor(Math.min(now, fleetUntil) / DAY) * DAY;
+    provenance = { merge: need("merge", commitPattern), selection };
+    const { deployments } = selection;
+    from = Math.ceil(Math.min(...deployments.map(({ since }) => since)) / DAY) * DAY;
+    const spanEnd = Math.min(now, Math.max(...deployments.map(({ until }) => until ?? now)));
+    const lastFullDayEnd = Math.floor(spanEnd / DAY) * DAY;
     to = values.to === undefined ? Math.min(lastFullDayEnd, from + 7 * DAY) : when("to");
     if (to % DAY !== 0 || to > lastFullDayEnd || to > from + 7 * DAY || to <= from) {
-      fail("Select one to seven completed UTC days within the proved deployment window.");
+      fail("Select one to seven completed UTC days within the deployments' joined span.");
     }
+    checkCoverage(selection, { from, to }, now);
   } else {
     if (
       [
         "rum-site",
         "rum-application",
         "rum-environment",
-        "server-build",
-        "browser-build",
-        "fleet-since",
-        "fleet-until",
-        "release-proof",
+        "deployments",
+        ...singleDeploymentFlags,
         "merge",
       ].some((name) => values[name] !== undefined)
     ) {
@@ -233,7 +385,7 @@ function args(
 }
 
 async function run(argv: string[]): Promise<string> {
-  const opts = args(argv, Date.now());
+  const opts = await args(argv, Date.now());
   if (opts.mode === "help") return HELP;
   if (opts.mode === "check") {
     checkRecord(
@@ -248,14 +400,17 @@ async function run(argv: string[]): Promise<string> {
     `Request-log reading window: ${stamp(requestReadWindow.from)} to ${stamp(requestReadWindow.to)} (end exclusive).`,
     `Configured login: ${md(opts.login)}. The all-people cohort includes this login.`,
     `Issue A: ${opts.issues[0]}. Issue B: ${opts.issues[1]}.`,
+    "Real use only: a RUM event counts only from the selected RUM application, environment and assets, and names its signed-in login. A request line counts only with caller_kind user, or session for an accept. A delivery counts only from a Send a person made as themself (actor kind user, acting for no one) to one session directly, and from that session's first-attempt accept as its user turn. No field marks a probe account or a synthetic session, so these figures depend on there being none, as a person decided.",
     opts.rum === undefined
       ? HISTORICAL_MODE
-      : `Post-roll mode. Exact browser asset: ${md(opts.rum.build)}. Each part widens by completed UTC day until the cohort has ${MINIMUM} events or the selected window ends.`,
-    opts.provenance !== undefined
-      ? `Server build: ${opts.provenance.server}. Contains merge ${opts.provenance.merge}. Fleet since ${stamp(opts.provenance.since)}. [Release and asset proof](<${opts.provenance.proof}>).`
-      : fleet === undefined
-        ? "Fleet commit: no deployment announcement in the selected inputs."
-        : `Newest fleet announcement in scope: ${fleet.commit} at ${stamp(fleet.at)}. The announcement does not label an older request or a request with no asset.`,
+      : `Post-roll mode. Exact browser assets: ${opts.rum.builds.map(md).join(", ")}. Each step's window starts at the first completed UTC day the deployments cover and grows by completed UTC day until the step's whole step holds ${MINIMUM} events of each cohort or the selected window ends. Every row of the step reads that window.`,
+    ...(opts.provenance !== undefined
+      ? deploymentLines(opts.provenance.selection, opts.provenance.merge, opts.window)
+      : [
+          fleet === undefined
+            ? "Fleet commit: no deployment announcement in the selected inputs."
+            : `Newest fleet announcement in scope: ${fleet.commit} at ${stamp(fleet.at)}. The announcement does not label an older request or a request with no asset.`,
+        ]),
     ...(opts.origin === undefined ? ["No event journal selected."] : []),
     ...(input.transcript === undefined ? ["No transcript metadata source selected."] : []),
   ];

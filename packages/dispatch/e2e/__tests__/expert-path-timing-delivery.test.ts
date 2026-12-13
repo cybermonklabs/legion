@@ -13,7 +13,6 @@ import { checkRecord, renderReport } from "../../scripts/expert-path/expert-path
 import { makeReport } from "../../scripts/expert-path/expert-path-report";
 import {
   allSteps,
-  build,
   cli,
   deliveryLogs,
   deliveryParts,
@@ -28,6 +27,7 @@ import {
   readFlags,
   required,
   scope,
+  selection,
   slogLine,
   userTurn,
   uuid,
@@ -263,7 +263,7 @@ test("a keyed replay cannot time delivery when the original Send is outside the 
         window,
         login,
         issues,
-        build,
+        selection,
         events: [],
         marks: [],
         sources: evidence,
@@ -330,7 +330,7 @@ test("delivery log coverage counts absent, invalid, and unjoined evidence withou
     window,
     login,
     issues,
-    build,
+    selection,
     requests,
     listeners,
     events: [],

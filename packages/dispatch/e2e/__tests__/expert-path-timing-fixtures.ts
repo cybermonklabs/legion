@@ -13,7 +13,12 @@ import {
   stamp,
   type Turn,
 } from "../../scripts/expert-path/expert-path-inputs";
-import type { ReportRow, Step } from "../../scripts/expert-path/expert-path-schema";
+import type {
+  Deployment,
+  ReportRow,
+  Selection,
+  Step,
+} from "../../scripts/expert-path/expert-path-schema";
 import { AGENT_LIVE_PATH, ISSUE_PATH } from "../../web/src/app-route-paths";
 
 export const window = {
@@ -27,8 +32,21 @@ export const build = "/assets/index-Example.js";
 export const scope = {
   application: "12345678-0000-4000-8000-123456789abc",
   environment: "sample",
-  build,
+  builds: [build],
   site: "datadoghq.com",
+};
+export const selection: Selection = {
+  deployments: [
+    {
+      server: "2".repeat(40),
+      browser: build,
+      since: window.from,
+      until: undefined,
+      recordedAt: undefined,
+      proof: "https://release.example.test/proof",
+    },
+  ],
+  podBuilds: new Map(),
 };
 export const live = AGENT_LIVE_PATH;
 export const issue = ISSUE_PATH;
@@ -61,7 +79,10 @@ export function markEnvelope(
     type: "rum",
     id,
     attributes: {
-      tags: [`env:${scope.environment}`, `version:${build.toLowerCase()}`],
+      tags: [
+        `env:${scope.environment}`,
+        `version:${String(context.web_build ?? build).toLowerCase()}`,
+      ],
       timestamp: stamp(at),
       attributes: {
         type: "action",
@@ -198,7 +219,8 @@ export function pressServerBase(step: (typeof namedPresses)[number][0]): number 
 
 export function pressExamples(
   n: number,
-  inboxRoute: (typeof inboxPressRoutes)[number] = ROUTES.ask
+  inboxRoute: (typeof inboxPressRoutes)[number] = ROUTES.ask,
+  asset = build
 ) {
   const at = window.from + 5000 * n;
   return namedPresses.flatMap(
@@ -216,6 +238,7 @@ export function pressExamples(
       const serverMs = send ? 80 : pressServerBase(step) + n;
       const pressView = view === "/" && n % 2 === 0 ? "/credentials/*" : view;
       const mark = markEnvelope(`${step}-${n}`, at + offset + n, name, pressView, user, {
+        web_build: asset,
         issue_key: key,
         request_id: requestId,
         request_route: route,
@@ -249,7 +272,7 @@ export function pressExamples(
                 .replace("{key}", key ?? required(issues[n % 2]))
                 .replace("{session_id}", `session-${n}`),
               elapsed_ms: serverMs,
-              web_build: build,
+              web_build: asset,
               request_id: requestId,
               message_id: send ? uuid(n) : undefined,
             },
@@ -345,7 +368,7 @@ export function allSteps() {
     window,
     login,
     issues,
-    build,
+    selection,
     requests,
     askIssues,
     listeners: [],
@@ -359,6 +382,48 @@ export function allSteps() {
       unknown: new Set<string>(),
       unknownWarning: false,
     },
+  };
+}
+
+export const otherBuild = "/assets/index-Second.js";
+export const servers = ["a".repeat(40), "b".repeat(40)] as const;
+export const pods = ["dispatch-5d4f8c7b9-first", "dispatch-6e5a9d8c1-second"] as const;
+
+type Span = Pick<Deployment, "since" | "until">;
+
+function deployment(span: Span, server: string, browser: string): Deployment {
+  return {
+    ...span,
+    server,
+    browser,
+    recordedAt: undefined,
+    proof: "https://release.example.test/proof",
+  };
+}
+
+/** allSteps() served by two deployments. Each RUM event's asset and each request line's pod name
+ *  the deployment that `second` picks for its fixture number, whatever the event's time. */
+export function twoBuilds([first, later]: readonly [Span, Span], second: (n: number) => boolean) {
+  const input = allSteps();
+  const picked = (at: number) => second(Math.floor((at - window.from) / 5000));
+  return {
+    ...input,
+    selection: {
+      deployments: [
+        deployment(first, servers[0], build),
+        deployment(later, servers[1], otherBuild),
+      ],
+      podBuilds: new Map([
+        [pods[0], servers[0]],
+        [pods[1], servers[1]],
+      ]),
+    },
+    marks: input.marks.map((mark) => (picked(mark.at) ? { ...mark, build: otherBuild } : mark)),
+    requests: input.requests.map((row) =>
+      picked(row.at)
+        ? { ...row, pod: pods[1], build: row.build === undefined ? undefined : otherBuild }
+        : { ...row, pod: pods[0] }
+    ),
   };
 }
 

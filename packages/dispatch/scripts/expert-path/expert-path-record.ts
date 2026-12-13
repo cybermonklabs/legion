@@ -3,6 +3,7 @@ import { stamp, TimingError, timestamp } from "./expert-path-inputs";
 import {
   BOUND,
   BUILD_UNKNOWN,
+  boundRows,
   COHORTS,
   type Cohort,
   type Coverage,
@@ -12,9 +13,9 @@ import {
   DRAW_BOUND_PART,
   type Figure,
   figureRank,
-  holdsBoundRuns,
   MINIMUM,
   OVER_BOUND,
+  PER_BUILD_LABEL,
   PRESS_REQUEST_PART,
   PRESS_SERVER_PARTS,
   PRESS_STEPS,
@@ -28,8 +29,11 @@ import {
   STEP_IDS,
   STEPS,
   type Step,
+  type StepKind,
   type Summary,
+  stepKind,
   TURN_PART,
+  UNATTRIBUTED_BUILD,
 } from "./expert-path-schema";
 
 // The cell of a figure at a rank a run over the bound holds, the cell of a median at least a
@@ -178,34 +182,116 @@ function formatCoverage(coverage: Coverage): string[] {
   return notes;
 }
 
-function partAllowed(step: Step, part: string): boolean {
-  if (part === PRIMARY) return true;
+interface StepRule {
+  title: string;
+  target: number;
+  kind: StepKind;
+  serverParts: readonly string[];
+  requestParts: readonly string[];
+}
+
+/** The steps a record of one format holds, and whether it splits delivery by its request log. */
+interface RecordFormat {
+  steps: Readonly<Record<string, StepRule>>;
+  deliverySplit: boolean;
+}
+
+/** A row as a record holds it, which can name a step of an earlier format. */
+type CheckedRow = Omit<ReportRow, "step"> & { step: string };
+
+function currentRule(step: Step): StepRule {
   const pressParts: Readonly<Partial<Record<Step, Readonly<Record<string, string>>>>> =
     PRESS_SERVER_PARTS;
-  const serverParts = pressParts[step];
-  if (serverParts !== undefined) {
-    return (
-      part === DRAW_BOUND_PART ||
-      part === PRESS_REQUEST_PART ||
-      Object.hasOwn(PRESS_TIMING_FIELDS, part) ||
-      Object.values(serverParts).includes(part)
-    );
+  return {
+    ...STEPS[step],
+    kind: stepKind(step),
+    serverParts: Object.values(pressParts[step] ?? {}),
+    requestParts: Object.values(REQUEST_PARTS).flatMap(([first, label]) =>
+      first === step ? [label] : []
+    ),
+  };
+}
+
+const CURRENT: RecordFormat = {
+  steps: Object.fromEntries(STEP_IDS.map((step) => [step, currentRule(step)])),
+  deliverySplit: true,
+};
+
+function earlierPress(title: string, serverParts: readonly string[] = []): StepRule {
+  return {
+    title,
+    target: STEPS["inbox-open"].target,
+    kind: "press",
+    serverParts,
+    requestParts: [],
+  };
+}
+
+const SHARED_STEPS = Object.fromEntries(
+  Object.entries(CURRENT.steps).filter(([, { kind }]) => kind !== "press")
+);
+
+// Records published before the current format still check, each against the steps it held.
+// Format 3 gave one answer row and one comment row for both issues. The first record, which
+// carried no format line, timed presses whose result waits for no read, and no delivery split.
+const FORMATS = new Map<string | undefined, RecordFormat>([
+  [
+    undefined,
+    {
+      steps: {
+        ...SHARED_STEPS,
+        "inbox-filter": earlierPress("Inbox Filter"),
+        "issue-a-details": earlierPress("Issue A Details"),
+        "issue-b-details": earlierPress("Issue B Details"),
+        "live-help": earlierPress("Agent live Help"),
+      },
+      deliverySplit: false,
+    },
+  ],
+  [
+    "3",
+    {
+      steps: {
+        ...SHARED_STEPS,
+        "inbox-open": currentRule("inbox-open"),
+        "issue-answer": earlierPress("Issue answer ask", currentRule("issue-a-answer").serverParts),
+        "issue-comment": earlierPress(
+          "Issue post comment",
+          currentRule("issue-a-comment").serverParts
+        ),
+        "live-send": currentRule("live-send"),
+      },
+      deliverySplit: true,
+    },
+  ],
+  ["4", CURRENT],
+  ["5", CURRENT],
+]);
+
+function partAllowed({ kind, serverParts, requestParts }: StepRule, part: string): boolean {
+  if (part === PRIMARY) return true;
+  switch (kind) {
+    case "press":
+      return (
+        part === DRAW_BOUND_PART ||
+        part === PRESS_REQUEST_PART ||
+        Object.hasOwn(PRESS_TIMING_FIELDS, part) ||
+        serverParts.includes(part)
+      );
+    case "delivery":
+      return (
+        DELIVERY_SPLIT_PARTS.has(part) ||
+        part === DATABASE_PART ||
+        part === TURN_PART ||
+        Object.values(SEND_PARTS).some((label) => label === part)
+      );
+    case "display":
+      return (
+        part === DRAW_BOUND_PART || Object.values(DISPLAY_PARTS).some((label) => label === part)
+      );
+    case "first":
+      return part === DRAW_BOUND_PART || requestParts.includes(part);
   }
-  if (step === "delivery") {
-    return (
-      DELIVERY_SPLIT_PARTS.has(part) ||
-      part === DATABASE_PART ||
-      part === TURN_PART ||
-      Object.values(SEND_PARTS).some((label) => label === part)
-    );
-  }
-  if (step === "display") {
-    return part === DRAW_BOUND_PART || Object.values(DISPLAY_PARTS).some((label) => label === part);
-  }
-  return (
-    (step.endsWith("-first") && part === DRAW_BOUND_PART) ||
-    Object.values(REQUEST_PARTS).some(([firstStep, label]) => firstStep === step && label === part)
-  );
 }
 
 // A median at least a value is the mean of a measured lower middle run and the bound, read so only
@@ -217,35 +303,94 @@ function validFigure(figure: Figure, median: boolean): boolean {
   return median && figure.atLeast >= PRESS_LIMIT_MS / 2 && figure.atLeast < PRESS_LIMIT_MS;
 }
 
+function isBuildShare(build: string): boolean {
+  return build === UNATTRIBUTED_BUILD || PER_BUILD_LABEL.test(build);
+}
+
 function requiredBuildRows(
   keys: ReadonlySet<string>,
-  step: Step,
+  [step, { title }]: readonly [string, StepRule],
   part: string,
   builds: Iterable<string>
 ): void {
   for (const cohort of COHORTS) {
     for (const build of builds) {
       if (!keys.has(rowKey({ step, part, cohort, build }))) {
-        throw new TimingError(
-          `${STEPS[step].title}: missing ${part} row for ${cohortLabel(cohort)}.`
-        );
+        throw new TimingError(`${title}: missing ${part} row for ${cohortLabel(cohort)}.`);
       }
     }
   }
 }
 
-export function validateRows(rows: readonly ReportRow[]): void {
+// The per-build rows of a record of several deployments split the row before them: one row for
+// each server build the record names and one for lines and events whose build cannot be read,
+// each in that row's window, with counts and runs over the bound that add up to that row's.
+function validateBuildShares(rows: readonly CheckedRow[], format: RecordFormat): void {
+  const shares = rows.filter((row) => isBuildShare(row.build));
+  if (shares.length === 0) return;
+  const labels = [
+    ...new Set(shares.flatMap(({ build }) => (build === UNATTRIBUTED_BUILD ? [] : [build]))),
+    UNATTRIBUTED_BUILD,
+  ];
+  if (labels.length < 3) {
+    throw new TimingError("Timing table: per-build rows need at least two server builds.");
+  }
+  const wholes = rows.filter((row) => !isBuildShare(row.build));
+  const seen = new Set<string>();
+  for (const whole of wholes) {
+    const title = format.steps[whole.step]?.title ?? "Timing table";
+    const key = rowKey({ ...whole, build: "" });
+    if (seen.has(key)) {
+      throw new TimingError(`${title}: two ${whole.part} rows split by build.`);
+    }
+    seen.add(key);
+    const cohort = cohortLabel(whole.cohort);
+    const own = shares.filter(
+      (row) => row.step === whole.step && row.part === whole.part && row.cohort === whole.cohort
+    );
+    if (
+      own.length !== labels.length ||
+      labels.some((label) => !own.some((row) => row.build === label))
+    ) {
+      throw new TimingError(
+        `${title}: the ${whole.part} row for ${cohort} needs one per-build row for each server build and one unattributed row.`
+      );
+    }
+    if (
+      own.some(({ window }) => window.from !== whole.window.from || window.to !== whole.window.to)
+    ) {
+      throw new TimingError(
+        `${title}: a per-build ${whole.part} row for ${cohort} names another window than its row.`
+      );
+    }
+    const count = own.reduce((sum, row) => sum + row.count, 0);
+    const overBound = own.reduce((sum, row) => sum + (row.overBound ?? 0), 0);
+    if (count !== whole.count || overBound !== (whole.overBound ?? 0)) {
+      throw new TimingError(
+        `${title}: the per-build ${whole.part} rows for ${cohort} do not add up to their row.`
+      );
+    }
+  }
+  if (shares.length !== wholes.length * labels.length) {
+    throw new TimingError("Timing table: a per-build row splits no row.");
+  }
+}
+
+export function validateRows(rows: readonly CheckedRow[], format = CURRENT): void {
   const keys = new Set<string>();
   const splitBuilds = new Set<string>();
+  const steps = Object.entries(format.steps);
   for (const row of rows) {
-    const { title: name, target } = STEPS[row.step];
-    if (!partAllowed(row.step, row.part)) {
+    const rule = format.steps[row.step];
+    if (rule === undefined) throw new TimingError("Timing table: invalid row.");
+    const { title: name, target } = rule;
+    if (!partAllowed(rule, row.part)) {
       throw new TimingError(`${name}: invalid timing part.`);
     }
     const key = rowKey(row);
     if (keys.has(key)) throw new TimingError(`${name}: duplicate timing row.`);
     keys.add(key);
-    if (row.step === "delivery" && DELIVERY_SPLIT_PARTS.has(row.part)) splitBuilds.add(row.build);
+    if (rule.kind === "delivery" && DELIVERY_SPLIT_PARTS.has(row.part)) splitBuilds.add(row.build);
     if (
       !Number.isSafeInteger(row.count) ||
       row.count < 0 ||
@@ -321,55 +466,60 @@ export function validateRows(rows: readonly ReportRow[]): void {
       }
     }
   }
-  for (const step of STEP_IDS) {
+  for (const [step, { title }] of steps) {
     for (const cohort of COHORTS) {
       const whole = rows.filter(
-        (row) => row.step === step && row.part === PRIMARY && row.cohort === cohort
+        (row) =>
+          row.step === step &&
+          row.part === PRIMARY &&
+          row.cohort === cohort &&
+          !isBuildShare(row.build)
       );
       if (whole.length !== 1) {
         throw new TimingError(
-          `${STEPS[step].title}: ${whole.length === 0 ? "missing" : "duplicate"} timing row for ${cohortLabel(cohort)}.`
+          `${title}: ${whole.length === 0 ? "missing" : "duplicate"} timing row for ${cohortLabel(cohort)}.`
         );
       }
     }
   }
-  const requiredParts = [
-    ...Object.values(REQUEST_PARTS),
-    ["delivery", DATABASE_PART],
-    ["delivery", TURN_PART],
-  ] as const;
-  for (const [step, part] of requiredParts) {
-    for (const cohort of COHORTS) {
-      if (!rows.some((row) => row.step === step && row.part === part && row.cohort === cohort)) {
-        throw new TimingError(
-          `${STEPS[step].title}: missing ${part} row for ${cohortLabel(cohort)}.`
-        );
+  for (const [step, { title, kind, requestParts }] of steps) {
+    const required = kind === "delivery" ? [DATABASE_PART, TURN_PART] : requestParts;
+    for (const part of required) {
+      for (const cohort of COHORTS) {
+        if (!rows.some((row) => row.step === step && row.part === part && row.cohort === cohort)) {
+          throw new TimingError(`${title}: missing ${part} row for ${cohortLabel(cohort)}.`);
+        }
       }
     }
   }
-  for (const step of PRESS_STEPS) {
-    for (const part of Object.values(PRESS_SERVER_PARTS[step])) {
+  for (const entry of steps) {
+    const [step, { title, serverParts }] = entry;
+    for (const part of serverParts) {
       const builds = new Set(
         rows.filter((row) => row.step === step && row.part === part).map((row) => row.build)
       );
       if (builds.size === 0) {
-        throw new TimingError(`${STEPS[step].title}: missing ${part} row.`);
+        throw new TimingError(`${title}: missing ${part} row.`);
       }
-      requiredBuildRows(keys, step, part, builds);
+      requiredBuildRows(keys, entry, part, builds);
     }
   }
-  for (const part of DELIVERY_SPLIT_PARTS) {
-    requiredBuildRows(
-      keys,
-      "delivery",
-      part,
-      splitBuilds.size === 0 ? [BUILD_UNKNOWN] : splitBuilds
-    );
+  const delivery = steps.find(([, { kind }]) => kind === "delivery");
+  if (format.deliverySplit && delivery !== undefined) {
+    for (const part of DELIVERY_SPLIT_PARTS) {
+      requiredBuildRows(
+        keys,
+        delivery,
+        part,
+        splitBuilds.size === 0 ? [BUILD_UNKNOWN] : splitBuilds
+      );
+    }
   }
+  validateBuildShares(rows, format);
 }
 
 const FORMAT_PREFIX = "Timing report format:";
-const FORMAT = `${FORMAT_PREFIX} 4.`;
+const FORMAT = `${FORMAT_PREFIX} 5.`;
 const HEADER =
   "| Step | Part | Cohort | Browser asset | UTC window (end exclusive) | Count | Median (ms) | p90 (ms) | Max (ms) | Source | Cause |";
 const DASH = "—";
@@ -427,7 +577,8 @@ export function renderReport(
   return lines.join("\n");
 }
 
-// Read the same table that renderReport writes. The CLI uses this to check a published record.
+// Read the same table that renderReport writes, or one of an earlier format that a published
+// record holds. The CLI uses this to check a published record.
 export function checkRecord(markdown: string): void {
   const lines = markdown.split(/\r?\n/);
   const header = lines.findIndex(
@@ -438,10 +589,12 @@ export function checkRecord(markdown: string): void {
   const markers = prelude
     .map((line) => line.trim())
     .filter((line) => line.startsWith(FORMAT_PREFIX));
-  if (markers.length !== 1 || markers[0] !== FORMAT) {
+  const version = /^Timing report format: (\d+)\.$/.exec(markers[0] ?? "")?.[1];
+  const format = FORMATS.get(version);
+  if (markers.length > 1 || (markers.length === 1 && version === undefined) || !format) {
     throw new TimingError("Unsupported timing report format.");
   }
-  const rows: ReportRow[] = [];
+  const rows: CheckedRow[] = [];
   for (let i = header + 2; lines[i]?.trimStart().startsWith("|"); ++i) {
     const cells =
       lines[i]
@@ -449,12 +602,14 @@ export function checkRecord(markdown: string): void {
         .slice(1, -1)
         .map((value) => value.trim()) ?? [];
     const [title, part, label, build, span, n, median, p90, max, source, cause] = cells;
-    const step = STEP_IDS.find((id) => STEPS[id].title === title);
+    const [step, rule] =
+      Object.entries(format.steps).find(([, each]) => each.title === title) ?? [];
     const cohort = COHORTS.find((id) => cohortLabel(id) === label);
     const [from, to] = span?.split(" to ").map(timestamp) ?? [];
     if (
       cells.length !== 11 ||
       step === undefined ||
+      rule === undefined ||
       cohort === undefined ||
       from === undefined ||
       to === undefined ||
@@ -463,9 +618,7 @@ export function checkRecord(markdown: string): void {
       source === undefined ||
       !/^\d+$/.test(n ?? "")
     ) {
-      throw new TimingError(
-        `${step === undefined ? "Timing table" : STEPS[step].title}: invalid row.`
-      );
+      throw new TimingError(`${rule?.title ?? "Timing table"}: invalid row.`);
     }
     const figure = (cell: string | undefined): Figure | undefined => {
       if (cell === DASH) return undefined;
@@ -479,12 +632,10 @@ export function checkRecord(markdown: string): void {
     const runs = BOUND_RUNS_PATTERN.exec(source)?.[1];
     if (source.includes(BOUND_RUNS)) {
       if (runs === undefined)
+        throw new TimingError(`${rule.title}: invalid count of runs over the ${BOUND} bound.`);
+      if (!boundRows(rule.kind, part))
         throw new TimingError(
-          `${STEPS[step].title}: invalid count of runs over the ${BOUND} bound.`
-        );
-      if (!holdsBoundRuns(step, part))
-        throw new TimingError(
-          `${STEPS[step].title}: the ${part} row cannot hold runs over the ${BOUND} bound.`
+          `${rule.title}: the ${part} row cannot hold runs over the ${BOUND} bound.`
         );
     }
     rows.push({
@@ -502,5 +653,5 @@ export function checkRecord(markdown: string): void {
       cause: cause === DASH ? undefined : cause,
     });
   }
-  validateRows(rows);
+  validateRows(rows, format);
 }

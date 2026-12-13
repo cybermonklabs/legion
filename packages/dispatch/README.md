@@ -461,6 +461,7 @@ metadata read access. Set `DISPATCH_TOKEN_FILE` to the pod's Dispatch agent bear
 Set `DISPATCH_HTTPS_ORIGIN` to the deployment's HTTPS origin.
 The reader refuses a pod's plain-HTTP service address.
 Set `LOGGING_PROJECT`, `LOGGING_LOCATION`, `LOGGING_BUCKET` and `LOGGING_VIEW` to its request log view.
+Cloud Logging's own bucket and view names, such as `_Default`, are accepted.
 These values also have corresponding CLI flags.
 Use `--logging-namespace` if the namespace is not `dispatch`.
 
@@ -486,7 +487,7 @@ A capped query lists the inclusive cutoff and counts only rows kept for projecti
 The reader refuses the report if the upper bound cannot move earlier or a group needs more than 128 reads.
 
 For the post-roll delivery report, the reader joins a unique successful Send and a committed first-attempt accept by message ID and target session.
-The Send must match the selected browser asset.
+The Send must match one of the selected browser assets.
 The accept's logged `message_id` marks a commit. A successful response without that field does not prove a new accept.
 The reader uses the Send's `envoy_envelope_id` to look up listener records at project scope, outside the request log view.
 It reads only accepted `listener send` entries from `envoy-listener` in the selected namespace (`dispatch` by default).
@@ -569,25 +570,85 @@ It logs one startup warning with the affected setting names, not their values.
 If all four settings and the test override are empty, Dispatch disables RUM without a warning.
 If the page has no RUM configuration, correct the settings and restart the Dispatch pods before measuring.
 
-Count the first full UTC day from the start of the first Dispatch pod that serves the RUM configuration.
-Confirm the deployed release contains the merge and serves the exact browser asset.
+A post-roll read covers one or more deployments of production's Dispatch, which a deployment file gives.
+Each deployment names its server build, its exact browser asset and when it served.
+`since` is the start of its first serving process and `until` the shutdown of its last one, both read from production's metadata.
+The time `dispatch deploys` recorded is not that span; give it as `recordedAt` where it is known, and the record prints it beside the span, or says it is unknown.
+Deployments may overlap during a rollout, but every moment of the selected window must fall inside one of them.
+The reader refuses a gap, naming the time it leaves uncovered, and refuses a deployment that serves no moment of the window.
+It checks with `git merge-base --is-ancestor` that each server build contains `--merge`, so the runner needs every commit locally, and it names a build that does not.
 Set `DISPATCH_RUM_SITE`, `DISPATCH_RUM_APPLICATION_ID` and `DISPATCH_RUM_ENV` to the deployment settings.
-The runner needs both commit objects locally to check merge ancestry.
-Supply a release link that shows the asset and the server commit.
-Use `--fleet-until` if another server build or asset replaced the one under test.
-Run after at least one full UTC day:
+
+This deployment file reads UTC day 2026-12-12, during which a rollout replaced one build with another.
+Production recorded the deploy of `6cece6d2` at 01:58:02Z, but the processes of both builds served from 02:00:59Z until the last `abc7d87c` process shut down at 02:06:35Z.
+Replace each placeholder with the pod names, proof links and evidence link of the deployment you read:
+
+```json
+{
+  "deployments": [
+    {
+      "server": "abc7d87cc9895afeb52951022a883f3075caaa26",
+      "browser": "/assets/index-Z-Xiwe_1.js",
+      "since": "2026-12-11T11:32:40.565Z",
+      "until": "2026-12-12T02:06:35.222Z",
+      "recordedAt": "2026-12-11T11:31:30Z",
+      "proof": "https://dispatch.internal.example/<release and serving proof of abc7d87c>"
+    },
+    {
+      "server": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "browser": "/assets/index-DokxzH2V.js",
+      "since": "2026-12-12T02:00:59.058Z",
+      "recordedAt": "2026-12-12T01:58:02Z",
+      "proof": "https://dispatch.internal.example/<release and serving proof of 6cece6d2>"
+    }
+  ],
+  "podBuilds": {
+    "dispatch-<replicaset>-<pod>": "abc7d87cc9895afeb52951022a883f3075caaa26",
+    "dispatch-<other replicaset>-<pod>": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+  },
+  "rumEvidence": "https://dispatch.internal.example/<RUM settings evidence>"
+}
+```
+
+A deployment that still serves gives no `until`.
+`podBuilds` maps each serving pod's name, `resource.labels.pod_name` in Cloud Logging, to the commit its NATS identity line names (`msg="envoy nats connected"` with `name="dispatch legion@<commit>"`).
+`rumEvidence`, which the file may leave out, links the evidence of which serving intervals had RUM's settings, from the merge's first serving process through the first day read; it names each setting's presence and never its value.
+Run after the last day of the window ends:
 
 ```bash
 agent-secrets --ttl 900s --reason "Read Dispatch RUM timings for $TRACKING_ISSUE" \
   DATADOG_DISPATCH_RUM_READ -- bun packages/dispatch/scripts/expert-path/expert-path-timing.ts \
   --login "$EXPERT_LOGIN" --issue-a "$ISSUE_A" --issue-b "$ISSUE_B" \
-  --rum --browser-build "$BROWSER_ASSET" --server-build "$DEPLOYED_SHA" --merge "$MERGE_SHA" \
-  --fleet-since "$RUM_ENABLED_POD_STARTED_AT" --release-proof "$RELEASE_PROOF" \
+  --rum --merge "$MERGE_SHA" --deployments "$DEPLOYMENTS_FILE" --to 2026-12-13T00:00:00Z \
   --dispatch-url "$DISPATCH_HTTPS_ORIGIN" --tq >"$RECORD"
 ```
 
-The reader widens each cohort's reading by whole UTC days, up to seven. A row with fewer
-than 20 events gives its count only.
+One deployment can still be given with `--browser-build`, `--server-build`, `--fleet-since`, `--release-proof` and, when another build replaced it, `--fleet-until`; it reads as a deployment file of that one deployment does.
+
+The window starts at the first completed UTC day the deployments cover.
+Each step's window grows one completed UTC day at a time, up to seven, until the step's whole step holds 20 events of each cohort.
+Every row of that step, in both cohorts and for each build, reads the step's window.
+A row with fewer than 20 events gives its count only.
+
+Each row counts for the build that wrote it, never by time alone.
+A RUM event counts for the deployment of its browser asset.
+A request or listener line counts for the build of the pod that wrote it, as `podBuilds` gives it.
+A line with no pod, such as a plain slog line, a line from a pod that `podBuilds` does not name, and a RUM event whose asset two deployments name count in the whole row and as unattributed.
+The listener's pods log no commit, so their lines count as unattributed unless metadata names their build.
+A line from a pod of a build the file does not give, or from outside its build's span, refuses the record when it falls in the window, naming the pod, the build and the time.
+Outside the window, in the extra seconds the reader reads to join a press or an accept, such a line counts for no build.
+
+With two or more deployments, each row is followed by one row for each server build (`Server <commit>, asset <asset>`) and one `Unattributed server build` row.
+They split that row's events in its window, so their counts add up to its count.
+A build's row gives figures only from 20 events of its cohort in that build.
+A per-build row whose p90 exceeds its target needs a reviewed cause of its own, as any row does.
+
+Every count is of real use.
+A RUM event counts only from the selected RUM application, environment and assets, and names the login it signed in with.
+A request line counts only with `caller_kind=user`, or `session` for an accept.
+A delivery counts only from a Send that a person made as themself (actor kind `user`, acting for no one) to one session directly, and from that session's first-attempt accept as its user turn.
+No field marks a probe account or a synthetic session, so the figures depend on there being none, as a person decided.
+The record names no login other than the configured one.
 
 `dispatch.first-screen` measures the Inbox, issue page and agent live view.
 On the Inbox it times the first visible paint of the list or the open row's owner line.
@@ -774,7 +835,7 @@ The report counts missing and malformed accept timings, inconsistent order, and 
 An unavailable part gives no reading. These parts do not change the journal or transcript series or the whole-step rule.
 Current reports require all five delivery parts and every named press's server parts for
 both cohorts, even when the count is zero.
-Current reports use `Timing report format: 4.` in the same Markdown table.
+Current reports use `Timing report format: 5.` in the same Markdown table.
 
 Display uses the live frame's `publishedAt` stamp from the session and `relayedAt` stamp from Dispatch.
 Both are epoch milliseconds. Subtract `publishedAt` from `relayedAt`.
@@ -852,7 +913,12 @@ dispatch doc-read --issue "$RECORD_ISSUE" --artifact "$RECORD_SLUG" |
   bun packages/dispatch/scripts/expert-path/expert-path-timing.ts --check-record -
 ```
 
-`--check-record` validates timing report format 4 for both historical and post-roll reports.
+`--check-record` validates timing report format 5 for both historical and post-roll reports, and each format a published record holds.
+Format 4 has no per-build rows.
+Format 3 has one answer row and one comment row for both issues, `Issue answer ask` and `Issue post comment`.
+A record with no format line is the first record: it has no press server parts and no delivery split, and times `Inbox Filter`, `Issue A Details`, `Issue B Details` and `Agent live Help`.
+Each record must hold every row its own format requires.
+In format 5, the per-build rows of each row must name every server build the record names and the unattributed share, in that row's window, with counts and runs over the bound that add up to that row's.
 It reads an `over 15 s` figure, an `at least <n> ms` median and the count of runs over the bound,
 and a row without that count counts none, so a record written before the bound marks still validates.
 It refuses a figure whose kind disagrees with that count, with the runs over the bound ranked on top:

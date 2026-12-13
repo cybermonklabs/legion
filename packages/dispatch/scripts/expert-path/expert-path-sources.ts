@@ -49,13 +49,16 @@ import {
   type Window,
 } from "./expert-path-inputs";
 import { validEvidence } from "./expert-path-record";
-import type {
-  Evidence,
-  EvidenceSources,
-  Inputs,
-  RequestDelivery,
-  ReviewedCause,
-  Transcript,
+import {
+  type Deployment,
+  deploymentSpan,
+  type Evidence,
+  type EvidenceSources,
+  type Inputs,
+  type RequestDelivery,
+  type ReviewedCause,
+  type Selection,
+  type Transcript,
 } from "./expert-path-schema";
 
 export const sites: Readonly<Record<string, string>> = {
@@ -195,7 +198,7 @@ export interface ReadOptions {
   origin: string | undefined;
   withTq: boolean;
   rum: RumScope | undefined;
-  provenance: { server: string; merge: string; since: number; proof: string } | undefined;
+  provenance: { merge: string; selection: Selection } | undefined;
   causes: string | undefined;
 }
 
@@ -238,6 +241,33 @@ async function readCommand(argv: string[], source: string, keepWarnings = false)
   return fail(`${source} failed. Check the tool and its read access.`);
 }
 
+// Exit 1 is git's answer that the merge is not an ancestor; any other failure leaves it unknown.
+async function holdsMerge(merge: string, deployment: Deployment): Promise<void> {
+  const { server } = deployment;
+  let exit: number | undefined;
+  try {
+    exit = await Bun.spawn(["git", "merge-base", "--is-ancestor", merge, server], {
+      stdin: "ignore",
+      stdout: "ignore",
+      stderr: "ignore",
+      env: childEnvironment("git"),
+      signal: AbortSignal.timeout(120_000),
+    }).exited;
+  } catch {
+    // The refusal below names the build, never the tool's output.
+  }
+  if (exit === 1) {
+    fail(
+      `Server build ${server}, which served from ${deploymentSpan(deployment)}, does not contain merge ${merge}.`
+    );
+  }
+  if (exit !== 0) {
+    fail(
+      `Cannot check whether server build ${server} contains merge ${merge}. The runner needs both commits locally.`
+    );
+  }
+}
+
 async function readAPI(
   url: URL,
   request: RequestInit & { proxy?: false },
@@ -266,7 +296,7 @@ const LISTENER_ID_BATCH = 50;
 const LISTENER_LOG_CAP = 100;
 const LISTENER_READ_CAP = 128;
 const LISTENER_FORMAT =
-  "--format=json(timestamp,insertId,jsonPayload.time,jsonPayload.msg,jsonPayload.event_id,jsonPayload.target_session,jsonPayload.source,jsonPayload.outcome,jsonPayload.status)";
+  "--format=json(timestamp,insertId,resource.labels.pod_name,jsonPayload.time,jsonPayload.msg,jsonPayload.event_id,jsonPayload.target_session,jsonPayload.source,jsonPayload.outcome,jsonPayload.status)";
 const PAGE = 1000;
 const OVERLAP = 600_000;
 function logWindow({ from, to }: Window): string {
@@ -727,7 +757,11 @@ function rumQuery(scope: RumScope, mark?: Mark): string {
   const custom = mark === undefined ? " @action.type:custom" : "";
   const id = mark?.action ? ` @action.id:${mark.action}` : "";
   const request = mark?.requestId ? ` @context.request_id:${mark.requestId}` : "";
-  return `@type:action${custom} @application.id:${scope.application} env:${scope.environment} version:${JSON.stringify(scope.build.toLowerCase())} @context.web_build:${JSON.stringify(scope.build)} @action.target.name:${action}${id}${request}`;
+  const builds = mark === undefined ? scope.builds : [mark.build];
+  const [open, close] = builds.length > 1 ? ["(", ")"] : ["", ""];
+  const versions = builds.map((build) => JSON.stringify(build.toLowerCase())).join(" OR ");
+  const assets = builds.map((build) => JSON.stringify(build)).join(" OR ");
+  return `@type:action${custom} @application.id:${scope.application} env:${scope.environment} version:${open}${versions}${close} @context.web_build:${open}${assets}${close} @action.target.name:${action}${id}${request}`;
 }
 
 function rumLink(scope: RumScope, window: Window, mark?: Mark): URL {
@@ -884,7 +918,8 @@ async function readCauses(path?: string): Promise<ReviewedCause[]> {
 
 interface SourceInputs {
   input: Inputs;
-  pairs: RequestDelivery[];
+  // A post-roll read matches its pairs in makeReport, once lines from builds not given are refused.
+  pairs: RequestDelivery[] | undefined;
   queries: string[];
   requestReadWindow: Window;
   fleet: FleetAnnouncement | undefined;
@@ -893,10 +928,8 @@ interface SourceInputs {
 export async function readSourceInputs(opts: ReadOptions): Promise<SourceInputs> {
   const reviewed = await readCauses(opts.causes);
   if (opts.provenance) {
-    await readCommand(
-      ["git", "merge-base", "--is-ancestor", opts.provenance.merge, opts.provenance.server],
-      "Local verification that the server build contains the merge"
-    );
+    const { merge, selection } = opts.provenance;
+    for (const deployment of selection.deployments) await holdsMerge(merge, deployment);
   }
   const queries: string[] = [];
   const marks = opts.rum === undefined ? [] : await readRum(opts.rum, opts.window, queries);
@@ -961,7 +994,11 @@ export async function readSourceInputs(opts: ReadOptions): Promise<SourceInputs>
       mayReadAskLists &&
       collected.some((row) => row.askId !== undefined && inWindow(row.at, opts.requestWindow));
   } else return fail("Select a request log source.");
-  const pairs = matchDeliveryRequests(deliveryRequests, opts.requestWindow, opts.rum?.build);
+  const assets =
+    opts.provenance === undefined
+      ? undefined
+      : new Set(opts.provenance.selection.deployments.map(({ browser }) => browser));
+  const pairs = matchDeliveryRequests(deliveryRequests, opts.requestWindow, assets);
   if (opts.logging !== undefined) {
     // A listener can log completion after the acceptance request starts or the Send exits.
     const listenerWindow = {
@@ -1002,7 +1039,7 @@ export async function readSourceInputs(opts: ReadOptions): Promise<SourceInputs>
       requestWindow: opts.requestWindow,
       login: opts.login,
       issues: opts.issues,
-      build: opts.rum?.build,
+      selection: opts.provenance?.selection,
       requests,
       askIssues,
       listeners,
@@ -1013,7 +1050,7 @@ export async function readSourceInputs(opts: ReadOptions): Promise<SourceInputs>
       sources: evidenceSources(opts),
       reviewed,
     },
-    pairs,
+    pairs: opts.provenance === undefined ? pairs : undefined,
     queries,
     requestReadWindow,
     fleet,

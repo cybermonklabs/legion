@@ -5,6 +5,7 @@ import {
   type Mark,
   type RequestRow,
   ROUTES,
+  stamp,
   type Turn,
   type Window,
 } from "./expert-path-inputs";
@@ -141,12 +142,72 @@ export interface Transcript {
   unknownWarning: boolean;
 }
 
+/** One deployment of production's Dispatch: from its first serving process to its last one's
+ *  shutdown, read from production's metadata, with the time `dispatch deploys` recorded when
+ *  that is known. */
+export interface Deployment {
+  server: string;
+  browser: string;
+  since: number;
+  until: number | undefined;
+  recordedAt: number | undefined;
+  proof: string;
+}
+
+/** The post-roll read's deployments, the server build of each pod that production's metadata
+ *  names, and the link to the evidence of which serving intervals had RUM's settings. */
+export interface Selection {
+  deployments: readonly Deployment[];
+  podBuilds: ReadonlyMap<string, string>;
+  rumEvidence?: string | undefined;
+}
+
+export const UNATTRIBUTED_BUILD = "Unattributed server build";
+export const PER_BUILD_LABEL = /^Server [0-9a-f]{40}, asset \S+$/;
+
+export function perBuildLabel({ server, browser }: Deployment): string {
+  return `Server ${server}, asset ${browser}`;
+}
+
+/** A deployment's serving span as a record and a refusal name it. */
+export function deploymentSpan({ since, until }: Deployment): string {
+  return `${stamp(since)} to ${until === undefined ? "the time of the read" : stamp(until)}`;
+}
+
+/** The Browser asset cell of a post-roll row that counts every selected deployment. */
+export function selectionLabel({ deployments }: Selection): string {
+  return [...new Set(deployments.map(({ browser }) => browser))].join(", ");
+}
+
+/** A RUM event counts for the deployment of its browser asset, and for none when two
+ *  deployments name that asset. */
+export function markServer(selection: Selection | undefined, mark: Mark): string | undefined {
+  const named = selection?.deployments.filter(({ browser }) => browser === mark.build) ?? [];
+  return named.length === 1 ? named[0]?.server : undefined;
+}
+
+/** A server or listener line counts for the server build of the pod that wrote it. */
+export function rowServer(
+  selection: Selection | undefined,
+  { pod }: Pick<RequestRow, "pod">
+): string | undefined {
+  return pod === undefined ? undefined : selection?.podBuilds.get(pod);
+}
+
+/** A sample read from several lines and events counts for a build only when each of them
+ *  names that build. */
+export function agreeingServer(...servers: (string | undefined)[]): string | undefined {
+  const [first] = servers;
+  return first !== undefined && servers.every((server) => server === first) ? first : undefined;
+}
+
 export interface Inputs {
   window: Window;
   requestWindow?: Window;
   login: string;
   issues: readonly [string, string];
-  build?: string | undefined;
+  // A post-roll read's deployments; a historical read has none.
+  selection?: Selection | undefined;
   // Collectors may scan requests more than once.
   requests: Iterable<RequestRow>;
   askIssues?: ReadonlyMap<string, string> | undefined;
@@ -183,6 +244,8 @@ export interface Sample {
   overBound?: true;
   // A zero mask still marks a request sample, just without either measurement.
   requestTiming?: number;
+  // The server build whose per-build rows count this sample; none when its build cannot be read.
+  server?: string | undefined;
   evidence: Evidence | Evidence[];
 }
 
@@ -204,11 +267,23 @@ export function figureRank(figure: Figure): number {
   return typeof figure === "number" ? figure : figure.atLeast;
 }
 
+export type StepKind = "first" | "press" | "delivery" | "display";
+
+export function stepKind(step: Step): StepKind {
+  if (step === "delivery" || step === "display") return step;
+  return PRESS_STEPS.some((id) => id === step) ? "press" : "first";
+}
+
 /** In a RUM read, the rows a run over the bound can reach: the whole step of a first screen or a
  *  named press, and a named press's browser request. */
+export function boundRows(kind: StepKind, part: string): boolean {
+  return part === PRIMARY
+    ? kind === "press" || kind === "first"
+    : part === PRESS_REQUEST_PART && kind === "press";
+}
+
 export function holdsBoundRuns(step: Step, part: string): boolean {
-  const press = PRESS_STEPS.some((id) => id === step);
-  return part === PRIMARY ? press || step.endsWith("-first") : part === PRESS_REQUEST_PART && press;
+  return boundRows(stepKind(step), part);
 }
 
 export type Collect = (
@@ -241,7 +316,7 @@ export interface ReportRow {
   rankedSample?: readonly { id: string; url: string | undefined }[];
 }
 
-export function rowKey(row: Pick<ReportRow, "step" | "part" | "cohort" | "build">): string {
+export function rowKey(row: { step: string; part: string; cohort: Cohort; build: string }): string {
   return `${row.step} / ${row.part} / ${row.cohort} / ${row.build}`;
 }
 

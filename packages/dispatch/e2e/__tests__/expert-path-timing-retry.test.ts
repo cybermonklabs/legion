@@ -496,6 +496,5 @@ if (process.argv.slice(2).join(" ") !== "merge-base --is-ancestor ${merge} ${ser
   ]) {
     expect(run.stdout).toContain(note);
   }
-  expect(run.stdout).toContain("Timing report format: 4.");
   checkRecord(run.stdout);
 });
