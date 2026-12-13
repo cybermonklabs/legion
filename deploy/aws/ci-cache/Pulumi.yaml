@@ -273,7 +273,7 @@ resources:
   # .github/actions/setup-bazel starts sends the bucket what each job's Bazel builds. A job inside a
   # called workflow carries the called file's job_workflow_ref, and ci.yaml keeps its shards in
   # called files to stay under GitHub's size limit for a workflow file. A fork's run gets no secret
-  # and no OIDC token. cache-upload.yaml at main keeps its place until that uploader is removed.
+  # and no OIDC token. The retired cache-upload.yaml at main remains in the unchanged trust policy.
   writer:
     type: aws:iam:Role
     properties:
@@ -478,8 +478,8 @@ resources:
     options:
       provider: ${aws}
 
-  # The Actions secrets that ci.yaml's jobs and cache-upload.yaml read, all but
-  # LEGION_CACHE_READER_ROLE (the reader role above). They are secrets, not variables:
+  # The Actions secrets that ci.yaml's jobs read, all but LEGION_CACHE_READER_ROLE
+  # (the reader role above). They are secrets, not variables:
   # GitHub masks a secret's value in this public repository's run logs and prints a variable's in
   # plain text, and these values name the account, the bucket and the roles.
   secret-bucket:
