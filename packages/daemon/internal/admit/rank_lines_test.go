@@ -2,7 +2,6 @@ package admit
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -504,14 +503,30 @@ func TestATakeWhoseCommitOutcomeIsUnknownWritesItsTakenLineOnceTheStoreSaysItCom
 	}
 	taken[0].WantKeys(t, "time", "level", "msg", "project", "askId", "takenAt", "decision", "deadline")
 	taken[0].WantValues(t, map[string]any{"project": testProject, "askId": float64(ask.ID), "takenAt": testlog.JSONTime(fixedNow),
-		"deadline": testlog.JSONTime(stored.Decision.Deadline())})
-	encoded, err := json.Marshal(rankDecisionViewOf(*stored.Decision))
-	if err != nil {
-		t.Fatal(err)
+		"deadline": testlog.JSONTime(fixedNow.Add(record.HiddenRankTTL))})
+	// The expected decision is built from the answer the test served and the ask it answered, never
+	// from the line's own serializer, so a fault there cannot move the written and the expected
+	// decision together.
+	keys := []string{"project", "rank_order", "bands"}
+	want := map[string]any{"project": answer.Project, "rank_order": string(answer.Setting), "bands": jsonBands(answer.Bands),
+		"hidden_inputs": true, "read_at": testlog.JSONTime(answer.ReadAt), "requested_at": testlog.JSONTime(fixedNow),
+		"waiting": testlog.JSONStrings(ask.Waiting), "returned": testlog.JSONStrings(ask.Returned)}
+	if answer.First != "" {
+		keys, want["first"] = append(keys, "first"), answer.First
 	}
-	var want map[string]any
-	if err := json.Unmarshal(encoded, &want); err != nil {
-		t.Fatal(err)
+	holders := make([]any, len(answer.Holders))
+	for i, holder := range answer.Holders {
+		holders[i] = map[string]any{"issue": holder.Issue, "below_first": holder.BelowFirst}
 	}
-	taken[0].Object(t, "decision").WantValues(t, want)
+	issues, projects := map[string]any{}, map[string]any{}
+	for key, seq := range answer.ReadSet.Issues {
+		issues[key] = float64(seq)
+	}
+	for key, seq := range answer.ReadSet.Projects {
+		projects[key] = float64(seq)
+	}
+	want["holders"], want["read_set"] = holders, map[string]any{"issues": issues, "projects": projects}
+	decision := taken[0].Object(t, "decision")
+	decision.WantKeys(t, append(keys, "holders", "read_set", "hidden_inputs", "read_at", "requested_at", "waiting", "returned")...)
+	decision.WantValues(t, want)
 }
