@@ -108,6 +108,18 @@ var searchSnippetLink = regexp.MustCompile(`\[[^\[\]\n]*\]\(` + notSpaceOrParen 
 // that cut link to its words would drop the destination, and the match with it
 // (TestASearchSnippetKeepsAMatchACutLinksDestinationHolds). The sentinels are counted, not read.
 //
+// An answer whose first byte is a byte of the source past its first, as a cut from a later
+// paragraph, a code block's lines or a run of blocks (below) can be, is a piece of the source, and
+// is spelled as one before it is read (PieceMarkdown): where it starts with U+FEFF, with one line
+// feed in front of it, after the balancer. A reader of a whole text, the display read among them,
+// drops a U+FEFF at the text's first byte as a byte order mark, so a later paragraph that opens
+// with the character and then `# words`, answered as it stands, would lose that character and read
+// as a heading, where the source reads a paragraph whose text starts with it. The line feed is no
+// byte of the source and maps to none. Neither an answer that starts at the source's first byte,
+// as the whole source does, nor a headline found nowhere in its source is spelled so: a U+FEFF at
+// the source's first byte is its own byte order mark, and the headline's place in its text is
+// unknown.
+//
 // An answer draws code only where its source draws code, byte for byte. The answer is read as a
 // reader is shown it, its sentinels in, by the display read's own driver in mode, the mode the
 // hit's snippet is read in, which says where it draws code (readDisplayPlaces): the bytes the
@@ -295,6 +307,9 @@ func searchSnippet(headline, source, start, stop string, read func(markdown stri
 			pieces = composedPieces(kept, pieces)
 		}
 	}
+	// An answer cut from past the source's first byte is a piece of the source, read and answered
+	// as one (pieceSpelled), after the balancer, which reads the cut as it stands.
+	answer, pieces = pieceSpelled(answer, pieces)
 	// The three reads: the source, before the answer where the code-block branch reads it and
 	// else where the answer draws some code or marks fewer matches than the headline; the answer;
 	// and the run, where the answer draws code where the source draws none or marks fewer matches
@@ -308,8 +323,8 @@ func searchSnippet(headline, source, start, stop string, read func(markdown stri
 		return answer
 	}
 	if from, to = held.run(source, from, to); from > 0 || to < len(source) {
-		run := source[from:at] + headline + source[end:to]
-		if ran := read(run); ran.marks >= held.marks && !held.drawsOutside(ran, setBack.pieces(nil, 0, from, to), nil) {
+		run, runPieces := pieceSpelled(source[from:at]+headline+source[end:to], setBack.pieces(nil, 0, from, to))
+		if ran := read(run); ran.marks >= held.marks && !held.drawsOutside(ran, runPieces, nil) {
 			return run
 		}
 	}

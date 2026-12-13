@@ -34,7 +34,7 @@ func DefinedFootnoteLabels(markdown string) []string {
 	if !strings.Contains(markdown, "[^") {
 		return nil
 	}
-	doc, err := parseUnstamped(LineFeeds(markdown), fromStart, true, NewWriteBudget())
+	doc, err := parseMarkdown(blockReader, LineFeeds(markdown), fromStart, keepLeadingMark, true, "", NewWriteBudget(), nil)
 	if err != nil {
 		return nil
 	}

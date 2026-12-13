@@ -26,13 +26,17 @@ import (
 // the run reads back as written (inlineWithEscapes), so a parser change that moves what a run
 // reads back as moves what the renderer writes of it, and raises this number too.
 //
-// Version 10 writes a text `<` that opens no tag and no autolink, and a backtick that no other
+// Version 11 writes a text `<` that opens no tag and no autolink, and a backtick that no other
 // backtick closes, with no backslash before it; a typed block's attribute with its `<`, `>` and `&`
 // as themselves wherever neither reader would read another character there; a bold or italic span
 // that runs across text whose link mark changes with the emphasis outside the link, where written
 // inside it a space beside its delimiter run is a character reference; and a hard break that ends
-// a textblock as nothing. Earlier builds with these writings used lower stamps, including 8 and 9,
-// so a rendering stamped 8 or 9 may or may not hold them.
+// a textblock as nothing. Earlier builds with these writings used lower stamps, including 8, 9
+// and 10, so a rendering stamped with one of those may or may not hold them.
+//
+// Version 10 writes a U+FEFF a text starts with as the reference `&#xFEFF;` where it would be the
+// rendering's first character, since the parser now drops a U+FEFF a whole text starts with as a
+// byte order mark (text.WithoutLeadingMark), as the browser editor's parser does.
 //
 // Version 9 writes a lone carriage return in code, raw HTML and front matter as a line feed, where
 // every reader of stored text reads it as a line ending.
@@ -58,7 +62,7 @@ import (
 // Version 4 writes each blank line between two items of a list once; versions 1 and 3 wrote two
 // lines for each blank line they counted there, the first carrying its containers' prefix with the
 // space after it. Version 2 was that change alone, on a build without version 3's.
-const RendererVersion = 10
+const RendererVersion = 11
 
 type renderer struct {
 	b                bytes.Buffer

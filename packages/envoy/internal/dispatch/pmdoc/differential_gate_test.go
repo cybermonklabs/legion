@@ -13,10 +13,9 @@ package pmdoc
 // document Go cannot hold.
 //
 // With no base (PMDOC_DIFF_NO_BASE=1, which gen/differential.sh sets under the no-base fact
-// CI_COMPARISON_KIND=none, .github/ci-notes/ci.md#the-commit-a-change-is-measured-against) there
-// is no base revision: the comparison reads the head's dump alone and judges each document by
-// every gate and report but those of flagAgainstBase, which compare the head with the base and
-// which it prints as NO-BASE lines that judge nothing.
+// CI_COMPARISON_KIND=none) there is no base revision: the comparison reads the head's dump alone
+// and judges each document by every gate and report but those of flagAgainstBase, which compare
+// the head with the base and which it prints as NO-BASE lines that judge nothing.
 
 import (
 	"bufio"

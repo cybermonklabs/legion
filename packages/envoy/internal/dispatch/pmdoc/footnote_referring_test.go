@@ -17,6 +17,7 @@ func TestTheFootnoteLabelsMarkdownDefinesAreTheDefinitionsItsParseHolds(t *testi
 	}{
 		{"a definition", "[^1]: Each range is a note.\n", []string{"1"}},
 		{"a definition after a paragraph referring to it", "It happens.[^1]\n\n[^1]: Each range is a note.\n", []string{"1"}},
+		{"a leading byte order mark stays fragment text", "\ufeff[^first]: Not a definition.\n\n[^later]: A definition.\n", []string{"later"}},
 		{"two definitions and a repeat, in order", "[^b]: Second.\n\n[^a]: First.\n\n[^b]: Again.\n", []string{"b", "a"}},
 		{"a definition line in a fenced code block", "```\n[^1]: Each range is a note.\n```\n", nil},
 		{"a definition line in a fenced code block in a quote", "> ```\n> [^1]: Each range is a note.\n> ```\n", nil},
