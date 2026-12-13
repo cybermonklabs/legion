@@ -478,12 +478,24 @@ func (s specs) reviewerEnvironment(ctx context.Context, c supervise.Claim, spec 
 	}, nil
 }
 
+// recordedReviewPR is the pull request whose commits issue's reviewer reviews, nil where there is
+// none: issue's own pull request, else the pull request its tree's architect assigned its reviewer
+// (record.ReviewAssignment), read in one read-only transaction. Both reviewHead and reviewCommits
+// read it, so the head that fences delivery is the head the launch reviews.
 func (w *workflowRuntime) recordedReviewPR(ctx context.Context, issue string) (*record.PullRequest, error) {
 	var pr *record.PullRequest
 	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		pr, err = w.records.PullRequest(ctx, tx, issue)
-		return err
+		if pr, err = w.records.PullRequest(ctx, tx, issue); err != nil || pr != nil {
+			return err
+		}
+		assigned, err := w.records.ReviewAssignmentOf(ctx, tx, issue)
+		if err != nil || assigned == nil {
+			return err
+		}
+		assignedPR := assigned.PullRequest()
+		pr = &assignedPR
+		return nil
 	})
 	if err != nil {
 		return nil, fmt.Errorf("read the pull request of %s: %w", issue, err)
@@ -506,7 +518,7 @@ func (w *workflowRuntime) reviewCommits(ctx context.Context, issue string) (head
 		return "", "", err
 	}
 	if pr == nil {
-		return "", "", fmt.Errorf("no pull request is recorded for %s", issue)
+		return "", "", fmt.Errorf("no pull request is recorded for %s, and no review of a pull request is assigned to it", issue)
 	}
 	base, err = w.readReviewBase(ctx, *pr)
 	return pr.HeadSHA, base, err

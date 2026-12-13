@@ -3688,6 +3688,10 @@ func runStatements(where, phases string) []string {
 		// which is owed until it lands. Each link keeps its refusal, which is a fact of the pull
 		// request and not of the run.
 		"update pull_request_links set told_at = null, cleared_read = false where (told_at is not null or cleared_read) and " + where,
+		// An architect's assignment of a pull request to the issue's reviewer is of the run it was
+		// written in (ReviewAssignment), so it goes with the run: the next run's reviewer reviews its
+		// own pull request, or what its architect assigns it again.
+		"delete from review_assignments where " + where,
 		// The step goes from each row below, and a role keeps a row for each step it ran, the
 		// implementer one for its retro beside them, so the rows of one role fold first into the one
 		// PhaseRowOf picks, the first in phaseRowNowOrder: the highest entry, the number the role's

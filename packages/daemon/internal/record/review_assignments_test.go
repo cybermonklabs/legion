@@ -1,0 +1,152 @@
+package record
+
+import (
+	"context"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// reviewAssignmentFixture is an assignment of pull request number of acme/widgets at head to the
+// reviewer of issue, written by its tree's architect.
+func reviewAssignmentFixture(issue string, number int, head string) ReviewAssignment {
+	return ReviewAssignment{Issue: issue, Repo: "acme/widgets", Number: number, Head: head,
+		AssignedBy: "legion-LEGION-301-architect", AssignedAt: time.Date(2026, 12, 13, 11, 0, 0, 0, time.UTC)}
+}
+
+// readReviewAssignment is issue's assignment as the store reads it back, nil where it holds none.
+func readReviewAssignment(t *testing.T, records *Postgres, tx pgx.Tx, issue string) *ReviewAssignment {
+	t.Helper()
+	assigned, err := records.ReviewAssignmentOf(context.Background(), tx, issue)
+	must(t, err)
+	return assigned
+}
+
+// An issue holds one assignment: the newest replaces the one before it, and the assignment of
+// another issue is that issue's alone. An issue with none reads none.
+func TestAReviewAssignmentReplacesTheIssuesLastOne(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	issue, other := issueFixture("LEGION-301"), issueFixture("LEGION-302")
+	first := reviewAssignmentFixture(issue.Key, 42, strings.Repeat("a", 40))
+	second := reviewAssignmentFixture(issue.Key, 43, strings.Repeat("b", 40))
+	second.AssignedAt = first.AssignedAt.Add(time.Hour)
+	others := reviewAssignmentFixture(other.Key, 44, strings.Repeat("c", 40))
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, records.PutIssue(ctx, tx, other))
+		if got := readReviewAssignment(t, records, tx, issue.Key); got != nil {
+			t.Fatalf("the assignment of %s before any = %+v, want none", issue.Key, got)
+		}
+		must(t, records.PutReviewAssignment(ctx, tx, first))
+		must(t, records.PutReviewAssignment(ctx, tx, others))
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		if got := readReviewAssignment(t, records, tx, issue.Key); got == nil || !reflect.DeepEqual(*got, first) {
+			t.Fatalf("the assignment of %s = %+v, want %+v", issue.Key, got, first)
+		}
+		must(t, records.PutReviewAssignment(ctx, tx, second))
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		if got := readReviewAssignment(t, records, tx, issue.Key); got == nil || !reflect.DeepEqual(*got, second) {
+			t.Fatalf("the assignment of %s after a second = %+v, want the second alone, %+v", issue.Key, got, second)
+		}
+		if got := readReviewAssignment(t, records, tx, other.Key); got == nil || !reflect.DeepEqual(*got, others) {
+			t.Fatalf("the assignment of %s = %+v, want its own, %+v", other.Key, got, others)
+		}
+	})
+	if got := first.PullRequest(); !reflect.DeepEqual(got, PullRequest{Issue: issue.Key, Repo: "acme/widgets", Number: 42, HeadSHA: first.Head}) {
+		t.Fatalf("the pull request of the first assignment = %+v, want acme/widgets#42 of %s at its head", got, issue.Key)
+	}
+}
+
+// An assignment is of the run it was written in: each clear of a generation that covers its issue
+// deletes it, the clear of a next change among them, and leaves another issue's assignment as it
+// stands.
+func TestEachClearOfAGenerationDeletesTheReviewAssignment(t *testing.T) {
+	ctx := context.Background()
+	records := NewStore()
+	for _, tc := range []struct {
+		name  string
+		clear func(tx pgx.Tx, issue Issue) error
+	}{
+		{name: "the clear of a next change", clear: func(tx pgx.Tx, issue Issue) error {
+			return records.ClearChangeGeneration(ctx, tx, issue.Key, issue.Generation)
+		}},
+		{name: "the clear of the issue's generation", clear: func(tx pgx.Tx, issue Issue) error {
+			_, err := records.ClearGeneration(ctx, tx, issue, forgetNothing)
+			return err
+		}},
+		{name: "the clear of the tree's generation", clear: func(tx pgx.Tx, issue Issue) error {
+			_, err := records.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, forgetNothing)
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := migratedStore(t)
+			issue, other := issueFixture("LEGION-301"), issueFixture("LEGION-302")
+			assigned := reviewAssignmentFixture(issue.Key, 42, strings.Repeat("a", 40))
+			others := reviewAssignmentFixture(other.Key, 44, strings.Repeat("c", 40))
+			inTx(t, st, func(tx pgx.Tx) {
+				must(t, records.PutIssue(ctx, tx, issue))
+				must(t, records.PutIssue(ctx, tx, other))
+				must(t, records.PutReviewAssignment(ctx, tx, assigned))
+				must(t, records.PutReviewAssignment(ctx, tx, others))
+			})
+			inTx(t, st, func(tx pgx.Tx) { must(t, tc.clear(tx, issue)) })
+			inTx(t, st, func(tx pgx.Tx) {
+				if got := readReviewAssignment(t, records, tx, issue.Key); got != nil {
+					t.Fatalf("the assignment of %s after %s = %+v, want none", issue.Key, tc.name, got)
+				}
+				if got := readReviewAssignment(t, records, tx, other.Key); got == nil || !reflect.DeepEqual(*got, others) {
+					t.Fatalf("the assignment of %s after %s of %s = %+v, want its own, %+v", other.Key, tc.name, issue.Key, got, others)
+				}
+			})
+		})
+	}
+}
+
+// An assignment that names no issue, repository, pull request, full head, architect or moment is
+// refused before anything is written, so the issue's assignment stands as it was.
+func TestAnIncompleteReviewAssignmentIsRefused(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	issue := issueFixture("LEGION-301")
+	standing := reviewAssignmentFixture(issue.Key, 42, strings.Repeat("a", 40))
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, records.PutReviewAssignment(ctx, tx, standing))
+	})
+	for _, tc := range []struct {
+		name  string
+		spoil func(*ReviewAssignment)
+	}{
+		{name: "no issue", spoil: func(a *ReviewAssignment) { a.Issue = "" }},
+		{name: "no repository", spoil: func(a *ReviewAssignment) { a.Repo = " " }},
+		{name: "no pull request", spoil: func(a *ReviewAssignment) { a.Number = 0 }},
+		{name: "a short head", spoil: func(a *ReviewAssignment) { a.Head = strings.Repeat("b", 12) }},
+		{name: "an upper-case head", spoil: func(a *ReviewAssignment) { a.Head = strings.Repeat("B", 40) }},
+		{name: "no architect", spoil: func(a *ReviewAssignment) { a.AssignedBy = "" }},
+		{name: "no moment", spoil: func(a *ReviewAssignment) { a.AssignedAt = time.Time{} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			refused := reviewAssignmentFixture(issue.Key, 43, strings.Repeat("b", 40))
+			tc.spoil(&refused)
+			inTx(t, st, func(tx pgx.Tx) {
+				if err := records.PutReviewAssignment(ctx, tx, refused); err == nil {
+					t.Fatalf("an assignment with %s = nil error, want a refusal", tc.name)
+				}
+			})
+			inTx(t, st, func(tx pgx.Tx) {
+				if got := readReviewAssignment(t, records, tx, issue.Key); got == nil || !reflect.DeepEqual(*got, standing) {
+					t.Fatalf("the assignment of %s after one with %s = %+v, want the one standing, %+v", issue.Key, tc.name, got, standing)
+				}
+			})
+		})
+	}
+}

@@ -3636,6 +3636,25 @@ export const LegionChildRequest = z.strictObject({
   issue: nonEmptyString,
 });
 
+/** `api.ReviewAssignRequest`, an architect's assignment of a pull request to the reviewer of an
+ * issue of its tree (`POST /legion/v1/reviews/assign`, entry 20261213110235, review-assignment): its
+ * grant; `issue`, the reviewer's issue; `repo`, that issue's own repository; `pullRequest`, the
+ * number; and `head`, the full commit ID the reviewer reviews. The daemon records it in place of
+ * the issue's last one, and while the issue records no pull request of its own, its reviewer
+ * launches at that head. It takes an architect of the issue's tree alone (`ARCHITECT_REQUIRED`,
+ * `ISSUE_OUTSIDE_TREE`), and refuses a head that is no full commit ID (`INVALID_HEAD`), a
+ * repository other than the issue's (`REVIEW_REPOSITORY_MISMATCH`), a pull request an issue records
+ * or links (`PULL_REQUEST_RECORDED`), one GitHub does not know (`PULL_REQUEST_NOT_FOUND`) or answers
+ * at another head (`HEAD_NOT_CURRENT`), and a failed GitHub read (`GITHUB_UNREAD`). It answers the
+ * empty object. */
+export const LegionReviewAssignRequest = z.strictObject({
+  grantId: nonEmptyString,
+  issue: nonEmptyString,
+  repo: nonEmptyString,
+  pullRequest: z.number().int().positive(),
+  head: z.string().regex(/^[0-9a-f]{40}$/),
+});
+
 /** `api.PlanRegisterRequest`, register_plan (contract 219): the owner of an issue, an architect of
  * the issue's tree, gives Legion the plan in version `version` of the document
  * `artifactId` of the issue, which the daemon reads from Dispatch at that version. The issue may be

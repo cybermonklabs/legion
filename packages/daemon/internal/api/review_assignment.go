@@ -1,0 +1,179 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/reviewround"
+	"github.com/sjawhar/legion/daemon/internal/store"
+)
+
+// ReviewAssignRequest is an architect's assignment of a pull request to the reviewer of an issue
+// of its tree (assign_review): the reviewer of Issue reviews pull request PullRequest of Repo, the
+// issue's own repository, at Head, the full commit ID.
+type ReviewAssignRequest struct {
+	GrantID     string `json:"grantId"`
+	Issue       string `json:"issue"`
+	Repo        string `json:"repo"`
+	PullRequest int    `json:"pullRequest"`
+	Head        string `json:"head"`
+}
+
+// reviewAssignCaller is the caller kind of reviewAssign's GitHub calls, which the daemon's rate
+// reading counts its calls on each installation by.
+const reviewAssignCaller = "review_assign"
+
+// reviewAssign records the pull request and head an architect assigns the reviewer of an issue of
+// its tree (record.ReviewAssignment), which a launch of that reviewer reviews while the issue
+// records no pull request of its own (the daemon's recordedReviewPR), and answers the empty
+// object. It replaces the issue's last assignment. A process the reviewer runs at another head is
+// started again at the assigned one at the end of its turn, and before the daemon hands it a task
+// or a message the daemon holds for it (supervise's reviewHeadHolds); a message an architect sends
+// the reviewer through Envoy reaches the process it runs then. It refuses, recording nothing:
+//   - a grant that is no architect's (ARCHITECT_REQUIRED), the reviewer's own among them, so no
+//     reviewer chooses its own commits, and an architect of another tree (ISSUE_OUTSIDE_TREE);
+//   - a head that is no full commit ID (INVALID_HEAD), and no pull request (INVALID_PULL_REQUEST);
+//   - a repository other than the issue's own (REVIEW_REPOSITORY_MISMATCH): the reviewer reads
+//     the commits in the issue's shared workspace, whose clone fetches from that repository;
+//   - a pull request a record names, an issue's own (pull_requests) or one an issue links
+//     (pull_request_links) (PULL_REQUEST_RECORDED): that one's review is its issue's;
+//   - a pull request GitHub does not know (PULL_REQUEST_NOT_FOUND), one GitHub answers at another
+//     head (HEAD_NOT_CURRENT), and a read of it that fails (GITHUB_UNREAD), which the architect
+//     tries again.
+//
+// The assignment is a record of its own, which no workflow decision reads, so the route applies no
+// fact. Each clear of a generation that covers the issue deletes it (record's runStatements).
+func (s *server) reviewAssign(w http.ResponseWriter, r *http.Request) {
+	var req ReviewAssignRequest
+	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r,
+		field{"grantId", req.GrantID}, field{"issue", req.Issue}, field{"repo", req.Repo}, field{"head", req.Head}) {
+		return
+	}
+	switch {
+	case !claim.IsIssueKey(req.Issue):
+		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_ISSUE", "issue is not an issue key")
+		return
+	case req.PullRequest < 1:
+		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_PULL_REQUEST", "pullRequest must be the number of the pull request the reviewer reviews")
+		return
+	case !reviewround.IsHead(req.Head):
+		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_HEAD", fmt.Sprintf(
+			"head %q is no full commit ID: name the pull request's head as GitHub spells it, 40 lower-case hexadecimal characters; nothing was recorded", req.Head))
+		return
+	}
+	grant, issue, ok := s.architectForIssue(w, r, req.GrantID, req.Issue)
+	if !ok {
+		return
+	}
+	repository, err := ghrepo.Parse("repo", req.Repo)
+	if err != nil || (!strings.EqualFold(req.Repo, issue.Repo) && !strings.EqualFold(req.Repo, issue.GitHubRepo)) {
+		s.writeFailure(w, r, http.StatusConflict, "REVIEW_REPOSITORY_MISMATCH", fmt.Sprintf(
+			"%s is not the repository of %s, %s: its reviewer reads the commits in %s's workspace, which holds that repository alone; nothing was recorded",
+			req.Repo, issue.Key, issue.Repo, issue.Key))
+		return
+	}
+	if named, ok := s.pullRequestNamed(w, r, repository, req.PullRequest); !ok || named {
+		return
+	}
+	if !s.pullRequestAt(w, r, repository, req.PullRequest, req.Head) {
+		return
+	}
+	assigned := record.ReviewAssignment{Issue: issue.Key, Repo: repository.String(), Number: req.PullRequest, Head: req.Head,
+		AssignedBy: string(grant.Claim), AssignedAt: time.Now().UTC()}
+	if err := store.Transact(r.Context(), s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return s.records.PutReviewAssignment(ctx, tx, assigned)
+	}); err != nil {
+		s.logRequestFailure(r, err, "api: record a review assignment", "issue", issue.Key)
+		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not record the review assignment; nothing was recorded")
+		return
+	}
+	s.log.Info("api: an architect assigned a review", "issue", issue.Key, "repo", assigned.Repo,
+		"pullRequest", assigned.Number, "head", assigned.Head, "architect", assigned.AssignedBy)
+	s.writeAnswer(w, r, AnswerEmptyObject, http.StatusOK, EmptyResponse{})
+}
+
+// pullRequestNamed refuses PULL_REQUEST_RECORDED for pull request number of repository where a
+// record names it, an issue's own or an issue's link, and says whether it refused; ok is false
+// where the read failed, which it answers itself.
+func (s *server) pullRequestNamed(w http.ResponseWriter, r *http.Request, repository ghrepo.Repository, number int) (named, ok bool) {
+	var holder string
+	err := store.TransactWith(r.Context(), s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		row, err := s.records.PullRequestRowByNumber(ctx, tx, repository.String(), number)
+		if err != nil || row != nil {
+			if row != nil {
+				holder = row.Issue + "'s pull request"
+			}
+			return err
+		}
+		link, err := s.records.PullRequestLinkOf(ctx, tx, repository.String(), number)
+		if link != nil {
+			holder = "a pull request " + link.Issue + " links"
+		}
+		return err
+	})
+	if err != nil {
+		s.logRequestFailure(r, err, "api: read the records of a pull request a review is assigned", "repo", repository.String(), "pullRequest", number)
+		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the records of the pull request; nothing was recorded")
+		return false, false
+	}
+	if holder != "" {
+		s.writeFailure(w, r, http.StatusConflict, "PULL_REQUEST_RECORDED", fmt.Sprintf(
+			"%s#%d is %s, which that issue's own reviewer reviews; nothing was recorded", repository, number, holder))
+		return true, true
+	}
+	return false, true
+}
+
+// pullRequestAt reads pull request number of repository from GitHub, on the review App's
+// installation of the owner GitHub serves the repository under now (serving), and says whether
+// GitHub answers it at head, answering the refusal itself where it does not.
+func (s *server) pullRequestAt(w http.ResponseWriter, r *http.Request, repository ghrepo.Repository, number int, head string) bool {
+	if s.tokens == nil {
+		s.writeFailure(w, r, http.StatusInternalServerError, "GITHUB_TOKEN_SOURCE_UNAVAILABLE", "GitHub token source is unavailable")
+		return false
+	}
+	ctx := githubrate.WithCaller(r.Context(), reviewAssignCaller)
+	serving := s.serving(repository)
+	unread := func(err error) bool {
+		s.logRequestFailure(r, err, "api: read a pull request a review is assigned", "repo", repository.String(), "pullRequest", number)
+		s.writeFailure(w, r, http.StatusBadGateway, "GITHUB_UNREAD", fmt.Sprintf(
+			"could not read %s#%d from GitHub (%v); nothing was recorded: assign it again", repository, number, err))
+		return false
+	}
+	lease, err := s.tokens.Token(ctx, appauth.Review, serving.Owner())
+	if err != nil {
+		return unread(fmt.Errorf("mint the review App token for %s: %w", serving, err))
+	}
+	github := githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(s.githubAPI, serving)}
+	var pull githubrest.PullRequest
+	if err := github.Get(ctx, fmt.Sprintf("/pulls/%d", number), &pull); err != nil {
+		var answer *githubrest.Answer
+		if errors.As(err, &answer) && answer.Status == http.StatusNotFound {
+			s.writeFailure(w, r, http.StatusNotFound, "PULL_REQUEST_NOT_FOUND", fmt.Sprintf(
+				"GitHub knows no pull request %s#%d; nothing was recorded", repository, number))
+			return false
+		}
+		return unread(err)
+	}
+	if pull.Number != number {
+		return unread(fmt.Errorf("GitHub answered pull request #%d", pull.Number))
+	}
+	if pull.Head.SHA != head {
+		s.writeFailure(w, r, http.StatusConflict, "HEAD_NOT_CURRENT", fmt.Sprintf(
+			"GitHub answers %s#%d at head %s, not %s; nothing was recorded: assign the head the reviewer is to review, which GitHub answers",
+			repository, number, pull.Head.SHA, head))
+		return false
+	}
+	return true
+}
