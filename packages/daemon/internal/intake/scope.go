@@ -79,25 +79,34 @@ func ScopeOf(fact Fact) treelock.Scope {
 		}
 		return treelock.ForPullRequestHead(f.Repo, f.Branch, f.BaseRepository())
 	case ListenerWake:
-		if f.Kind == ListenerWakeRole {
+		switch f.Kind {
+		case ListenerWakeRole:
 			return treelock.ForClaims(f.Role)
+		case ListenerWakeAgent, ListenerWakeFollowed:
+			// DESIGN prototype: the full design resolves the session to its claim's tree
+			// (optional, as ForClaims); None stands for a session this daemon never held.
+			return treelock.None()
 		}
 		return treelock.Exclusive()
 	case CatchUpApplied:
 		// Its own transaction runs admission's promotion pass (admit's passFact), which reads the
 		// whole project.
 		return treelock.Exclusive()
-	case DispatchArtifact:
-		// Its handler reads every step of another root that rests on the document (workflow's
-		// basisArtifact), across the project.
+	case Handover, ReparentRead, TaskConfirmed:
+		// DESIGN prototype: a move between trees, and a fact whose transaction runs a pass.
 		return treelock.Exclusive()
-	case DispatchIssue:
-		if f.ShowsLeave() {
-			// A cue: its handler reads every step of another root that rests on the issue
-			// (workflow's readBasisOnCue), across the project.
-			return treelock.Exclusive()
+	case GateRegistered:
+		// DESIGN prototype: the registration holds its basis ancestor's tree too.
+		if f.Basis != nil && f.Basis.Issue != "" && f.Basis.Issue != f.Issue {
+			return treelock.Scope{Kind: treelock.KindTrees, Issues: []string{f.Issue}, OptionalIssues: []string{f.Basis.Issue}}
 		}
-		return treelock.ForIssues(f.Key)
+		return treelock.ForIssues(f.Issue)
+	case DispatchArtifact:
+		// DESIGN prototype: the basis read is guarded by the artifact's issue's tree.
+		return treelock.ForIssueIfRecorded(f.Key)
+	case DispatchIssue:
+		// DESIGN prototype: the leave cue's read is guarded by the issue's own tree.
+		return treelock.ForIssueIfRecorded(f.Key)
 	}
 	if issue, ok := IssueOf(fact); ok {
 		return treelock.ForIssues(issue)

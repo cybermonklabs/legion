@@ -466,6 +466,32 @@ func ProjectReadOfBase(ctx context.Context, repo, branch string) error {
 	return ProjectRead(ctx)
 }
 
+// ProjectReadOfAncestors (DESIGN prototype) guards a read of the steps of every tree that rest on
+// or wait on ancestors (record's GatesRestingOn, GatesByPendingAsk, GatesForBasisArtifact): nil
+// where every ancestor is recorded in a tree the held scope holds, since every writer of a step
+// resting on an ancestor holds that ancestor's tree key; ProjectRead otherwise. The full design
+// also accepts an unrecorded ancestor whose own key the scope holds.
+func ProjectReadOfAncestors(ctx context.Context, tx pgx.Tx, ancestors ...string) error {
+	h := HeldOf(ctx)
+	if len(ancestors) == 0 || h == nil || h.taken == nil || h.taken.kind == KindExclusive || h.taken.unfenced {
+		return ProjectRead(ctx)
+	}
+	if h.taken.kind == KindTrees && len(h.taken.roots) > 0 {
+		var covered int
+		if err := tx.QueryRow(ctx, "select count(distinct key) from issues where key = any($1::text[]) and tree = any($2::text[])",
+			ancestors, h.taken.roots).Scan(&covered); err != nil {
+			return err
+		}
+		distinct := slices.Clone(ancestors)
+		slices.Sort(distinct)
+		if covered == len(slices.Compact(distinct)) {
+			return nil
+		}
+	}
+	h.noteRefusal(fmt.Sprintf("ProjectReadOfAncestors %v outside %v", ancestors, h.taken.roots))
+	return ErrNeedsExclusive
+}
+
 // AllowProjectRead is ctx under which ProjectRead allows a project-wide read for reason, which the
 // context keeps. It has one named use, the repository-cache refresh (M7), whose caller the
 // claimwalk test lists with this reason; a read with no reason is a programming error.

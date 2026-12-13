@@ -429,7 +429,14 @@ func SupersededSetBacks(ctx context.Context, store Store, tx pgx.Tx, key string,
 // (ReassertStatusRow), oldest first, read in key's own project (claim.ProjectOfKey).
 func eachSetBack(ctx context.Context, store Store, tx pgx.Tx, key string, each func(id int64, write StatusWrite)) error {
 	project := claim.ProjectOfKey(key)
-	rows, err := store.PendingStatusWrites(ctx, tx, project)
+	var rows []OutboxRow
+	var err error
+	if _, keyed := store.(*Postgres); keyed {
+		// DESIGN prototype: the set-backs of key alone, a keyed read of key's own rows.
+		rows, err = pendingStatusWritesOf(ctx, tx, project, key)
+	} else {
+		rows, err = store.PendingStatusWrites(ctx, tx, project)
+	}
 	if err != nil {
 		return fmt.Errorf("read the pending status writes of %s: %w", project, err)
 	}
