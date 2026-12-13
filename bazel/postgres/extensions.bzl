@@ -226,7 +226,7 @@ def _postgres_impl(module_ctx):
             postgresql_url = _POSTGRESQL.format(version = "18.7.0", cpu = cpu),
             postgresql_sha256 = archive.postgresql_sha256,
             postgresql_strip_prefix = "postgresql-18.7.0-%s-unknown-linux-gnu" % cpu,
-            pgvector_url = _PGVECTOR.format(subdir = archive.pgvector_subdir, package = archive.pgvector_package),
+            pgvector_url = "",
             pgvector_sha256 = archive.pgvector_sha256,
             pgvector_package = archive.pgvector_package,
             pg_textsearch_url = _PGTEXTSEARCH.format(arch = archive.deb_arch),
