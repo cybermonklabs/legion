@@ -130,3 +130,34 @@ func TestAnExclusiveWriteToAnotherProjectsTreeWaitsForThatProjectsSharedFact(t *
 		t.Fatalf("LEGION's operation ran %d times, want 2: refused once by the fence, then holding BET's barrier", attempts)
 	}
 }
+
+// A row of no tree, such as the controller's claim (its tree ”) or a tree lifecycle opened for it,
+// is of no project's tree, so the cross-project fence does not read a project from it: an exclusive
+// operation of LEGION writes it on its first attempt, holding LEGION's barrier alone. Control: the
+// fence reading the project of tree ” as ” refuses the first attempt (LGT04 with detail ”), and
+// the operation runs again holding a barrier of the project ”.
+func TestAnExclusiveWriteOfARowOfNoTreeRunsOnce(t *testing.T) {
+	t.Parallel()
+	legion, _ := twoProjectStores(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	var attempts int
+	var barriers []string
+	if err := TransactScoped(ctx, legion.Pool(), "LEGION's exclusive operation", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		attempts++
+		if _, err := tx.Exec(ctx, `insert into tree_lifecycles (project, tree, epoch, authority) values ('legion', '', 1, 'operator')`); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `select coalesce(array_agg(p.name order by p.name), '{}') from pg_locks l
+			join unnest(array['LEGION', '']) p(name) on l.objid::int = hashtext(p.name)
+			where l.pid = pg_backend_pid() and l.locktype = 'advisory' and l.classid = 1208004 and l.granted`).Scan(&barriers)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 1 {
+		t.Fatalf("LEGION's operation ran %d times, want 1: a row of no tree is of no other project", attempts)
+	}
+	if !slices.Equal(barriers, []string{"LEGION"}) {
+		t.Fatalf("LEGION's operation held the barriers of %q, want LEGION's alone", barriers)
+	}
+}
