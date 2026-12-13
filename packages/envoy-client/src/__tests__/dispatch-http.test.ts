@@ -3591,8 +3591,8 @@ test("held writes preserve attempt reasons and session counts without changing a
   expect(requests.map(({ url }) => new URL(url).pathname)).toEqual([
     "/api/v1/messages/message/deliveries/1/held-reports",
     "/api/v1/messages/message/deliveries/1/held-reports",
-    "/api/v1/sessions/session-1/held-reports",
-    "/api/v1/sessions/session-1/held-reports",
+    "/api/v1/agents/session-1/held-reports",
+    "/api/v1/agents/session-1/held-reports",
   ]);
   expect(requests.map(requestBody)).toEqual([
     { actor, held: true, reason: "record_unsaved" },

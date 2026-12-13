@@ -3412,7 +3412,7 @@ export class DispatchClient {
   }> {
     return this.#write(
       "POST",
-      ["api", "v1", "sessions", sessionId, "held-reports"],
+      ["api", "v1", "agents", sessionId, "held-reports"],
       WRITE_ROWS.setSessionHeld,
       input
     );

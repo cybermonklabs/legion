@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/sessions/{session_id}/held-reports", Auth: authBearer,
+		Method: http.MethodPost, Pattern: "/agents/{session_id}/held-reports", Auth: authBearer,
 		Description: "Only a session reports its own held count and reason. A positive count requires record_unsaved or behind_undecided; count=0 clears both. Answers the session's held_count and held_reason. Both agents reads replay this state beside the listener's session state. Another session is 403 HELD_FORBIDDEN and changes nothing; an invalid count or reason is 400 HELD_INPUT.",
 		Handler:     s.recordSessionHeld,
 		Resource:    "held-reports", Kind: kindCollection,

@@ -128,7 +128,7 @@ func TestSessionHeldCountWriteReadClear(t *testing.T) {
 		if count != 0 {
 			input["reason"] = "record_unsaved"
 		}
-		r := bearerRequest(t, world.handler, http.MethodPost, "/api/v1/sessions/s1/held-reports", input)
+		r := bearerRequest(t, world.handler, http.MethodPost, "/api/v1/agents/s1/held-reports", input)
 		if r.Code != http.StatusOK {
 			t.Fatalf("held count %d: %d %s", count, r.Code, r.Body.String())
 		}
@@ -142,7 +142,7 @@ func TestSessionHeldCountWriteReadClear(t *testing.T) {
 		}
 	}
 	before := heldAgentRead(t, world)
-	wrong := bearerRequest(t, world.handler, http.MethodPost, "/api/v1/sessions/s1/held-reports", map[string]any{
+	wrong := bearerRequest(t, world.handler, http.MethodPost, "/api/v1/agents/s1/held-reports", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s1"}, "count": -1, "reason": "record_unsaved",
 	})
 	if wrong.Code != http.StatusBadRequest {
@@ -157,7 +157,7 @@ func TestSessionHeldRefusesAnotherSessionWithoutChanges(t *testing.T) {
 	t.Parallel()
 	world := newWriteReceiptWorld(t)
 	before := heldAgentRead(t, world)
-	r := bearerRequest(t, world.handler, http.MethodPost, "/api/v1/sessions/s1/held-reports", map[string]any{
+	r := bearerRequest(t, world.handler, http.MethodPost, "/api/v1/agents/s1/held-reports", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s2"}, "count": 17, "reason": "record_unsaved",
 	})
 	if r.Code != http.StatusForbidden || decodeBody[map[string]any](t, r)["code"] != "HELD_FORBIDDEN" {

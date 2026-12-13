@@ -304,7 +304,7 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "setSessionHeld",
-    route: "POST /api/v1/sessions/{session_id}/held-reports",
+    route: "POST /api/v1/agents/{session_id}/held-reports",
     call: (client) =>
       client.setSessionHeld("session-1", { actor, count: 17, reason: "record_unsaved" }),
   },
