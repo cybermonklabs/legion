@@ -1896,8 +1896,8 @@ func LinkRead(project, issue, repo string, pull githubrest.PullRequest) (PullReq
 	}
 	id := fmt.Sprintf("link-read:%s:%s:%s#%d:%s:%s:%s", project, issue, repo, pull.Number, state, pull.Head.SHA, pull.UpdatedAt.UTC().Format(time.RFC3339Nano))
 	if pull.Draft {
-		// A ready read keeps the id the release before Draft gave it, and a draft read takes a new
-		// one, so the boot's read of a draft linked before that release is applied, not a duplicate.
+		// Replaying an answer processed before draft tracking must not hide its flag;
+		// ready answers retain their existing identity.
 		id += ":draft"
 	}
 	return fact, id

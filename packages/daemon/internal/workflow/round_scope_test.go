@@ -170,10 +170,26 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 		approveOwn(t, apply)
 		complete(t, apply)
 		stillOpen(t, pool, root.Key, phase.Reviewing, "L1 is ready again with its required review request open")
-		told := reviewStuckNotices(t, pool)
-		if len(told) == 0 || !strings.Contains(told[len(told)-1].Reason, linkedPR) || strings.Contains(told[len(told)-1].Reason, "acme/deploy#7001") {
-			t.Fatalf("the ready round's stuck notices = %+v, want ready L1 named and draft L2 left out", told)
+		own := storedPullRequest(t, pool, root.Repo, 42)
+		linked := storedPullRequest(t, pool, deployLink.Repo, deployLink.Number)
+		draft := storedPullRequest(t, pool, second.Repo, second.Number)
+		if own == nil || linked == nil || draft == nil || linked.Draft || !draft.Draft ||
+			!approvalStands(*linked) || linked.Mergeability != record.MergeabilityMergeable ||
+			linked.MergeState != record.MergeStateBlocked || linked.ReviewsRequested == nil ||
+			*linked.ReviewsRequested != 1 || linked.HeadChecks != record.HeadChecksConcluded {
+			t.Fatalf("after ready_for_review: own %+v, ready linked %+v, draft %+v; want only L1's required-review gate holding", own, linked, draft)
 		}
+		issue := issueRecord(t, pool, root.Key)
+		r := engine.reviewRound(*issue, reviewerRow(t, pool),
+			roundPulls{own: own, others: []record.PullRequest{*linked, *draft}})
+		if r.outcome != roundStuck || !r.waitsOnMergeState || r.other == nil || !engine.samePullRequest(*r.other, *linked) {
+			t.Fatalf("after ready_for_review the stored round is %+v, want ready L1 stuck on its merge state", r)
+		}
+		mustSpend(t, "only L1's required review request is cleared", apply("clear-linked-gate", intake.PullRequestMergeability{
+			Repo: deployLink.Repo, Number: deployLink.Number, HeadSHA: reviewLinkedHead, Base: "main",
+			Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean,
+			ReviewsRequested: new(0), HeadChecks: record.HeadChecksConcluded, ReadAt: linkedAt.Add(5 * time.Minute)}))
+		accepted(t, pool, "only L1's required review request is cleared")
 	})
 
 	t.Run("case 4: changes requested on a draft stay stored without rejecting the round", func(t *testing.T) {

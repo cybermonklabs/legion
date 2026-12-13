@@ -559,10 +559,15 @@ func (e *Engine) push(ctx context.Context, tx pgx.Tx, fact intake.Push) (intake.
 	if err != nil {
 		return intake.Result{}, err
 	}
-	for at := range prs {
-		if err := e.pushedTo(ctx, tx, fact, &prs[at]); err != nil {
-			return intake.Result{}, err
+	if err := e.settleRoundsAfter(ctx, tx, func(ctx context.Context) error {
+		for at := range prs {
+			if err := e.pushedTo(ctx, tx, fact, &prs[at]); err != nil {
+				return err
+			}
 		}
+		return nil
+	}); err != nil {
+		return intake.Result{}, err
 	}
 	if _, isIssueBranch := claim.BranchIssue(fact.Branch); !isIssueBranch {
 		return e.basePush(ctx, tx, intake.BasePush{Repo: fact.BaseRepository(), Branch: fact.Branch, After: fact.After})
@@ -637,13 +642,14 @@ func (e *Engine) recordDraft(ctx context.Context, tx pgx.Tx, repo string, number
 // its pull requests - a push, the head it left arriving, GitHub's merge state, the merge - with by
 // the fact's summary. pr is the pull request as the fact left it, and prior is the pull request as
 // the fact found it. An issue outside reviewing has no round to re-ask, and nothing is read for it.
+// Inside settleRoundsAfter, the round is recorded once for that hold to settle.
 func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, prior record.PullRequest, by string) error {
 	issue := s.issue
 	if issue.Phase != phase.Reviewing {
 		return nil
 	}
-	bootRounds, _ := ctx.Value(bootRoundsKey{}).(*[]bootRound)
-	if bootRounds != nil && slices.ContainsFunc(*bootRounds, func(pending bootRound) bool {
+	held, _ := ctx.Value(heldRoundsKey{}).(*[]heldRound)
+	if held != nil && slices.ContainsFunc(*held, func(pending heldRound) bool {
 		return pending.scope.issue.Key == issue.Key && pending.scope.walk.Task == s.walk.Task
 	}) {
 		return nil
@@ -657,12 +663,62 @@ func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 		return err
 	}
 	before := e.reviewRound(issue, reviewer, e.withPull(pulls, prior))
-	if bootRounds != nil {
-		*bootRounds = append(*bootRounds, bootRound{scope: s, before: before, by: by})
+	if held != nil {
+		*held = append(*held, heldRound{scope: s, before: before, by: by})
 		return nil
 	}
 	_, err = e.settleRound(ctx, tx, s, reviewer, pulls, before, by)
 	return err
+}
+
+// heldRound is a round a re-ask reached while settleRoundsAfter held settlement back: the round as
+// it stood before the first observation that reached it, and that observation's summary.
+type heldRound struct {
+	scope  TaskScope
+	before round
+	by     string
+}
+
+type heldRoundsKey struct{}
+
+// settleRoundsAfter runs apply, which records several observations of one fact, holding back each
+// round re-ask they cause, then settles each round they reached once on the record apply left. A
+// round judged between two observations of one fact would judge old and new flags together, and
+// once it left reviewing the later observation could no longer re-ask it. Inside an outer hold,
+// that hold settles.
+func (e *Engine) settleRoundsAfter(ctx context.Context, tx pgx.Tx, apply func(context.Context) error) error {
+	if _, outer := ctx.Value(heldRoundsKey{}).(*[]heldRound); outer {
+		return apply(ctx)
+	}
+	var rounds []heldRound
+	if err := apply(context.WithValue(ctx, heldRoundsKey{}, &rounds)); err != nil {
+		return err
+	}
+	for _, pending := range rounds {
+		s, err := e.scopeAgain(ctx, tx, pending.scope)
+		if err != nil {
+			return err
+		}
+		if s.issue.Phase != phase.Reviewing {
+			continue
+		}
+		reviewer, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
+		if err != nil {
+			return err
+		}
+		own, err := e.scopePullRequestRow(ctx, tx, s)
+		if err != nil {
+			return err
+		}
+		pulls, err := e.roundPullsOn(ctx, tx, s, own)
+		if err != nil {
+			return err
+		}
+		if _, err := e.settleRound(ctx, tx, s, reviewer, pulls, pending.before, pending.by); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // merged records the pull request merged, with its merge commit, whatever the issue's phase, and,
@@ -1516,19 +1572,25 @@ func (e *Engine) taskBranches(ctx context.Context, tx pgx.Tx, issue record.Issue
 // which the close of the last open pull request of its set that held its close queued
 // (intake.PullRequestBranchReadDone, record.PullRequestBranchRead; dispatch://INFRA-5910 D5, R2 of
 // dispatch://INFRA-4091). Each pull request the read found open is recorded first, as its opened
-// would record it (pullRequestOpened), a reopen where the record holds it closed. Then if any open
-// pull request holds the close (openOthers), the architect gets `pr-closed-others-open`, no
+// would record it (pullRequestOpened), a reopen where the record holds it closed, and a round those
+// opens re-ask is settled once all of them are recorded (settleRoundsAfter).
+// If any open pull request holds the close (openOthers), the architect gets `pr-closed-others-open`, no
 // `pr-closed-unmerged` is sent, and nothing moves; otherwise lastClosed decides the close.
 func (e *Engine) pullRequestBranchRead(ctx context.Context, tx pgx.Tx, fact intake.PullRequestBranchReadDone) (intake.Result, error) {
-	for _, opened := range fact.Open {
-		recorded, err := e.pullRequestRow(ctx, tx, opened.Repo, opened.Number)
-		if err != nil {
-			return intake.Result{}, err
+	if err := e.settleRoundsAfter(ctx, tx, func(ctx context.Context) error {
+		for _, opened := range fact.Open {
+			recorded, err := e.pullRequestRow(ctx, tx, opened.Repo, opened.Number)
+			if err != nil {
+				return err
+			}
+			opened.Reopened = recorded != nil && recorded.State == record.PullRequestClosed
+			if _, err := e.pullRequestOpened(ctx, tx, opened); err != nil {
+				return err
+			}
 		}
-		opened.Reopened = recorded != nil && recorded.State == record.PullRequestClosed
-		if _, err := e.pullRequestOpened(ctx, tx, opened); err != nil {
-			return intake.Result{}, err
-		}
+		return nil
+	}); err != nil {
+		return intake.Result{}, err
 	}
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {

@@ -149,15 +149,6 @@ func (e *Engine) awaitsBoot(ctx context.Context, tx pgx.Tx) (bool, error) {
 	return !applied, nil
 }
 
-// A boot's link reads must not settle a round against a mix of old and new observations.
-type bootRound struct {
-	scope  TaskScope
-	before round
-	by     string
-}
-
-type bootRoundsKey struct{}
-
 // takeBootLinks applies the boot's read of each running issue's links from Dispatch
 // (fact.Links.Issues) and of each linked pull request from GitHub (fact.Links.Reads) before
 // sweepMerged judges any close (dispatch://INFRA-5910 decision 9): a link added or removed while
@@ -199,12 +190,15 @@ func (e *Engine) takeBootLinks(ctx context.Context, tx pgx.Tx, fact intake.Daemo
 		}
 		updated = append(updated, key)
 	}
-	var rounds []bootRound
-	readCtx := context.WithValue(ctx, bootRoundsKey{}, &rounds)
-	for _, r := range boot.Reads {
-		if _, err := e.pullRequestLinkRead(readCtx, tx, r); err != nil {
-			return err
+	if err := e.settleRoundsAfter(ctx, tx, func(ctx context.Context) error {
+		for _, r := range boot.Reads {
+			if _, err := e.pullRequestLinkRead(ctx, tx, r); err != nil {
+				return err
+			}
 		}
+		return nil
+	}); err != nil {
+		return err
 	}
 	// Any link whose read the boot could not complete (for example a transient GitHub error) is
 	// queued for the outbox executor so it is read on backoff rather than left unread until the
@@ -237,30 +231,6 @@ func (e *Engine) takeBootLinks(ctx context.Context, tx pgx.Tx, fact intake.Daemo
 			if err := e.enqueue(ctx, tx, key, record.PullRequestLinkRead{Repo: link.Repo, Number: link.Number}); err != nil {
 				return err
 			}
-		}
-	}
-	for _, pending := range rounds {
-		s, err := e.scopeAgain(ctx, tx, pending.scope)
-		if err != nil {
-			return err
-		}
-		if s.issue.Phase != phase.Reviewing {
-			continue
-		}
-		reviewer, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
-		if err != nil {
-			return err
-		}
-		own, err := e.scopePullRequestRow(ctx, tx, s)
-		if err != nil {
-			return err
-		}
-		pulls, err := e.roundPullsOn(ctx, tx, s, own)
-		if err != nil {
-			return err
-		}
-		if _, err := e.settleRound(ctx, tx, s, reviewer, pulls, pending.before, pending.by); err != nil {
-			return err
 		}
 	}
 	return nil

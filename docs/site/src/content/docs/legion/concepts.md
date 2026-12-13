@@ -619,7 +619,7 @@ Legion uses GitHub's own review mechanisms rather than labels:
   nor its review holds or rejects the round.
   GitHub's draft and ready-for-review events, and the daemon's read of each link, supply that flag;
   marking a linked pull request ready while the round is in reviewing brings it back into the round.
-  At boot, the daemon records the complete linked pull request snapshot before deciding the round.
+  A boot's read of the issues' links, a read of a task's branches and a push to a branch each record every pull request they report before the round is decided.
   A plain comment decides nothing, and the architect is told when the round is stuck.
   The daemon hears of a review from GitHub's webhook, and it also reads the pull request's reviews
   with the implement App at its own start and after every handoff of the issue, so a review whose
