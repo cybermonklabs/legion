@@ -147,6 +147,11 @@ func runPlan(args []string, stdout, stderr io.Writer, d dependencies) int {
 		fmt.Fprintln(stderr, scopeErr)
 		return 2
 	}
+	probe, probeErr := containerProbeRequested(*event, *eventPath)
+	if probeErr != nil {
+		fmt.Fprintln(stderr, probeErr)
+		return 2
+	}
 	baseGiven := false
 	flags.Visit(func(f *flag.Flag) { baseGiven = baseGiven || f.Name == "base" })
 	if flags.NArg() != 0 || *catalog == "" || *workflow == "" || *out == "" || (*mode != "head" && *mode != "merged-range") || (*noBase && (baseGiven || *event != "")) || (*quality && *event != "") || (!*noBase && *base == "" && !deep) {
@@ -229,6 +234,13 @@ func runPlan(args []string, stdout, stderr io.Writer, d dependencies) int {
 			p.Outputs["pull_request_legs"] = ""
 		} else {
 			err = p.applyPlacement()
+		}
+	}
+	if err == nil && probe {
+		if placementErr != nil {
+			err = fmt.Errorf("browser container probe refuses incomplete placement")
+		} else {
+			err = prepareContainerProbe(p)
 		}
 	}
 	if err == nil {
