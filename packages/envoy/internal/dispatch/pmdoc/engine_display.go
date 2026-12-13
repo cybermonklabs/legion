@@ -96,11 +96,11 @@ func readForDisplay(markdown string, mode DisplayMode, syntax, lines bool) (read
 
 // displayEngineRead reads text, which holds line feeds alone and no U+0000, through the engine
 // under policy, with its front matter, by the document service's one read (readMarkdown): the tree
-// the engine draws, its table rows as the engine read them and its elements weighed on a fresh
-// write budget, and, where syntax asks for it, the syntax tree with its places in text. A read the
-// engine refuses answers its refusal, which the caller draws as literal text.
+// the engine draws, with its table rows settled as a stored document's, and its elements weighed on
+// a fresh write budget. Where syntax asks for it, the syntax tree keeps its places in text. A read
+// the engine refuses answers its refusal, which the caller draws as literal text.
 func displayEngineRead(text string, policy mdengine.ReadPolicy, syntax bool) (*Node, *mdengine.SyntaxNode, error) {
-	reading, err := readMarkdown(text, readOptions{policy: policy, frontmatter: true, budget: NewWriteBudget(), syntax: syntax})
+	reading, err := readMarkdown(text, readOptions{policy: policy, frontmatter: true, budget: NewWriteBudget(), syntax: syntax, settleTables: true})
 	if err != nil {
 		return nil, nil, err
 	}
