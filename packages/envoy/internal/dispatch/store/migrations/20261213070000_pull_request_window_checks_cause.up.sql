@@ -2,7 +2,8 @@
 --
 -- An answer of a head's checks takes that head's reason (checks@<head> in
 -- pull_request_window_facts.unread_causes) out of the pull request's facts row. A checks row is
--- answered where it is inserted with unread false, or where its unread goes from true to false.
+-- answered where it is inserted with unread false, or where a write of its unread leaves it false:
+-- a settlement that reads an unread row, or that writes a read row again for a changed view.
 -- A mark of the row unread takes nothing out: this release's read of a CI record that fails or
 -- finds none stores its fresh reason first (WindowReconcile.keepChecksFailure), and then marks
 -- the row. Only the answered head's reason goes; the reasons of other heads and every other
@@ -41,4 +42,4 @@ create constraint trigger pull_request_window_checks_cause_insert after insert o
     for each row when (not new.unread) execute function pull_request_window_checks_cause();
 create constraint trigger pull_request_window_checks_cause_update after update of unread on pull_request_window_checks
     deferrable initially deferred
-    for each row when (old.unread and not new.unread) execute function pull_request_window_checks_cause();
+    for each row when (not new.unread) execute function pull_request_window_checks_cause();

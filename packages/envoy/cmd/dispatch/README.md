@@ -5155,7 +5155,7 @@ Older builds still name only the preceding columns.
 A `BEFORE UPDATE OF unread` trigger removes the stored reason of each fact whose unread membership changes while `unread_causes` stays unchanged.
 It preserves reasons for unchanged facts and null causes, so an older build's answer followed by its later unread mark cannot restore a reason from before that answer, even after a head move.
 
-Migration `20261213070000_pull_request_window_checks_cause` removes a head's `checks@<head>` reason when either build answers that head's checks: a checks row is inserted with `unread = false`, or its `unread` changes from true to false.
+Migration `20261213070000_pull_request_window_checks_cause` removes a head's `checks@<head>` reason when either build answers that head's checks: a checks row is inserted with `unread = false`, or a write of its `unread` leaves it false, as a settlement that reads an unread row or writes a read row again for a changed view does.
 It clears no other head's reason and clears nothing when checks become unread.
 Its triggers are deferred to the answer's commit, so they also remove a reason that a failed read stored while the answer's transaction was still open; the failed read's fence covers an answer that committed after the read began and before its reason write.
 The triggers lock the facts row after the checks row and leave the facts row's clock unchanged.

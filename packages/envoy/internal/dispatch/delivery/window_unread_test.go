@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // windowUnreadWay is one way a read of the window reconcile leaves facts of acme/widgets#number
@@ -453,6 +454,22 @@ func precedingChecksAnswerIn(t *testing.T, tx pgx.Tx, number int, head string) {
 	}
 }
 
+// precedingChecksRewriteIn is the earlier build's write of #number's read checks row at head for
+// a settlement whose view changed: one more check passed. It holds the row locked until tx ends.
+func precedingChecksRewriteIn(ctx context.Context, tx pgx.Tx, number int, head string) error {
+	changed := cistore.State{Generation: windowGreenRecord.Generation + 1, Checks: maps.Clone(windowGreenRecord.Checks)}
+	changed.Checks["lint"] = cistore.Check{Name: "lint", CheckRunID: 3, Status: "completed", Conclusion: "success"}
+	view := cistore.SummaryOf(changed)
+	encoded, err := json.Marshal(view)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `
+		update pull_request_window_checks set settlement = $4, failed_checks = $5, unread = false, updated_at = now()
+		where repo = $1 and number = $2 and head_sha = $3`, "acme/widgets", number, head, encoded, view.FailedChecks())
+	return err
+}
+
 func precedingChecksMark(t *testing.T, r *WindowReconcile, number int, head string) {
 	t.Helper()
 	var started time.Time
@@ -792,17 +809,21 @@ func TestWindowReconcileRecordsAndLogsEachUnreadCause(t *testing.T) {
 	// of that read, whichever commits first: committed before the read's reason write (the fence on
 	// that write), or still open across it and committed after (the checks triggers, deferred to
 	// the settlement's commit). The unread row is one the preceding release marked, so it holds no
-	// reason before the read. The open settlement runs the preceding release's statements in a
-	// transaction the row commits itself, so the order does not rest on timing.
+	// reason before the read. A read row is written again only for a changed view, and its open
+	// rewrite holds the row the read's unread mark then waits on, so that settlement commits once
+	// the mark waits. The open settlement runs the preceding release's statements in a transaction
+	// the row commits itself, so the order does not rest on timing.
 	for _, settle := range []struct {
-		name      string
-		unreadRow bool
-		open      bool
+		name string
+		row  string // "" for no checks row before the read, else "unread" or "read"
+		open bool
 	}{
-		{"inserts the head's checks row and commits before the reason write", false, false},
-		{"answers the head's unread checks row and commits before the reason write", true, false},
-		{"inserts the head's checks row and commits after the reason write", false, true},
-		{"answers the head's unread checks row and commits after the reason write", true, true},
+		{"inserts the head's checks row and commits before the reason write", "", false},
+		{"answers the head's unread checks row and commits before the reason write", "unread", false},
+		{"rewrites the head's read checks row with a changed view and commits before the reason write", "read", false},
+		{"inserts the head's checks row and commits after the reason write", "", true},
+		{"answers the head's unread checks row and commits after the reason write", "unread", true},
+		{"rewrites the head's read checks row with a changed view and commits after the reason write", "read", true},
 	} {
 		t.Run("a settlement during a CI record read that fails "+settle.name, func(t *testing.T) {
 			t.Parallel()
@@ -810,34 +831,73 @@ func TestWindowReconcileRecordsAndLogsEachUnreadCause(t *testing.T) {
 			ci := &windowTestCI{present: true}
 			r, _ := newWindowTestReconcile(t, ci)
 			readFails := errors.New("the CI record could not be read")
-			if settle.unreadRow {
+			if settle.row != "" {
 				if err := r.Pass(ctx); err != nil {
 					t.Fatalf("the pass that reads head-7's CI record: %v", err)
 				}
+			}
+			if settle.row == "unread" {
 				precedingChecksMark(t, r, 7, "head-7")
 			}
 			ci.set(cistore.State{}, false, readFails)
-			var open pgx.Tx
+			answer := func(tx pgx.Tx) error {
+				if settle.row == "read" {
+					return precedingChecksRewriteIn(ctx, tx, 7, "head-7")
+				}
+				precedingChecksAnswerIn(t, tx, 7, "head-7")
+				return nil
+			}
+			opened := make(chan pgx.Tx, 1)
 			ci.during = func() {
-				if !settle.open {
+				if !settle.open && settle.row != "read" {
 					recordGreenSettlement(t, ctx, r.pool, 7, "head-7")
 					return
 				}
 				tx, err := r.pool.Begin(ctx)
 				if err != nil {
-					t.Fatal(err)
+					t.Error(err)
+					return
 				}
-				open = tx
 				t.Cleanup(func() { rollbackOnItsOwnContext(context.Background(), tx) })
-				precedingChecksAnswerIn(t, tx, 7, "head-7")
+				if err := answer(tx); err != nil {
+					t.Errorf("the settlement's answer of head-7's checks: %v", err)
+					return
+				}
+				if !settle.open {
+					if err := tx.Commit(ctx); err != nil {
+						t.Errorf("commit the settlement: %v", err)
+					}
+					return
+				}
+				opened <- tx
 			}
-			if err := r.Pass(ctx); err != nil {
+			// Only the open rewrite's pass waits on the settlement, so only that pass runs on a
+			// goroutine of its own; the others run on the test's, where its helpers may stop it.
+			passed := make(chan error, 1)
+			if settle.open && settle.row == "read" {
+				go func() { passed <- r.Pass(ctx) }()
+				open := testwait.Receive(t, "the settlement's open rewrite of head-7's read checks row", opened)
+				testwait.Until(t, "the read's unread mark waiting on the settlement's row", func() (int, bool) {
+					var waiting int
+					if err := r.pool.QueryRow(ctx, `
+						select count(*) from pg_stat_activity
+						where datname = current_database() and wait_event_type = 'Lock'
+							and query like '%update pull_request_window_checks set unread = true%'`).Scan(&waiting); err != nil {
+						t.Fatal(err)
+					}
+					return waiting, waiting > 0
+				})
+				if err := open.Commit(ctx); err != nil {
+					t.Fatalf("commit the settlement: %v", err)
+				}
+			} else {
+				passed <- r.Pass(ctx)
+			}
+			if err := testwait.Receive(t, "the pass whose CI record read fails during the settlement", passed); err != nil {
 				t.Fatalf("the pass whose CI record read fails during the settlement: %v", err)
 			}
-			if settle.open {
-				if open == nil {
-					t.Fatal("the pass made no CI record read")
-				}
+			if settle.open && settle.row != "read" {
+				open := testwait.Receive(t, "the settlement's open answer of head-7's checks", opened)
 				if err := open.Commit(ctx); err != nil {
 					t.Fatalf("commit the settlement: %v", err)
 				}
