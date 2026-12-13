@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 )
 
 // architectureSourcesPerRepoVersion is the migration that lets a project hold one architecture
@@ -102,17 +103,17 @@ func TestMigrationKeepsAProjectsOneSourceAndItsComponents(t *testing.T) {
 	if _, err := store.Pool.Exec(ctx, `
 		insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
 		values ('CORE', 'acme/infra', 'release', 7, '{"kind":"user","id":"alice"}')
-	`); !ReadSQLState(err).Is(pgerrcode.UniqueViolation) {
+	`); !sqlstate.ReadSQLState(err).Is(pgerrcode.UniqueViolation) {
 		t.Fatalf("acme/infra a second time in CORE: %v, want unique_violation", err)
 	}
 	if _, err := store.Pool.Exec(ctx, `
 		insert into components (project_key, id, title, prose, snapshot_id, source_id) values ('CORE', 'ghost', 'Ghost', '', 500, 99)
-	`); !ReadSQLState(err).Is(pgerrcode.ForeignKeyViolation) {
+	`); !sqlstate.ReadSQLState(err).Is(pgerrcode.ForeignKeyViolation) {
 		t.Fatalf("a component naming no source of CORE: %v, want foreign_key_violation", err)
 	}
 	if _, err := store.Pool.Exec(ctx, `
 		insert into components (project_key, id, title, prose, snapshot_id) values ('CORE', 'unnamed', 'Unnamed', '', 500)
-	`); !ReadSQLState(err).Is(pgerrcode.NotNullViolation) {
+	`); !sqlstate.ReadSQLState(err).Is(pgerrcode.NotNullViolation) {
 		t.Fatalf("a component naming no source_id: %v, want not_null_violation (no default stands in for it)", err)
 	}
 	if _, err := store.Pool.Exec(ctx, `

@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -103,13 +104,13 @@ func TestABootOnAServerThatCannotLoadPgTextsearchSaysWhatItNeeds(t *testing.T) {
 		{
 			name:     "extension files missing",
 			variable: "DISPATCH_TEST_NO_TEXTSEARCH_DATABASE_URL",
-			sqlstate: "SQLSTATE " + pgerrcode.FeatureNotSupported,
+			sqlstate: pgerrcode.FeatureNotSupported,
 			postgres: "is not available",
 		},
 		{
 			name:     "library not preloaded",
 			variable: "DISPATCH_TEST_TEXTSEARCH_NOT_PRELOADED_DATABASE_URL",
-			sqlstate: "SQLSTATE " + pgerrcode.RaiseException,
+			sqlstate: pgerrcode.RaiseException,
 			postgres: "pg_textsearch library not loaded",
 		},
 	} {
@@ -125,7 +126,10 @@ func TestABootOnAServerThatCannotLoadPgTextsearchSaysWhatItNeeds(t *testing.T) {
 			if code := process.Cmd.ProcessState.ExitCode(); code != 1 {
 				t.Errorf("the boot exited %d, want 1:\n%s", code, output)
 			}
-			for _, want := range [...]string{"dispatch: migrate database", "pg_textsearch", row.sqlstate, row.postgres,
+			if !sqlstate.TextNamesSQLState(output, row.sqlstate) {
+				t.Errorf("the boot's refusal did not name SQLSTATE %s:\n%s", row.sqlstate, output)
+			}
+			for _, want := range [...]string{"dispatch: migrate database", "pg_textsearch", row.postgres,
 				"shared_preload_libraries", "cloudsql.enable_pg_textsearch"} {
 				if !strings.Contains(output, want) {
 					t.Errorf("the boot's refusal did not name %q:\n%s", want, output)

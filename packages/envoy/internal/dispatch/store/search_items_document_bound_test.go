@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
 )
 
@@ -36,7 +37,7 @@ func TestSearchTableKeepsADocumentsWholeVectorBesideItsName(t *testing.T) {
 		switch {
 		case err == nil:
 			return true
-		case ReadSQLState(err).Is(pgerrcode.ProgramLimitExceeded):
+		case sqlstate.ReadSQLState(err).Is(pgerrcode.ProgramLimitExceeded):
 			return false
 		}
 		t.Fatalf("make a vector: %v", err)

@@ -13,12 +13,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 )
 
 // duplicateTitleWordsSQL is the lateral, words, that reads a candidate's title as the issues
@@ -665,7 +665,7 @@ func nearCopyBoundHit(err error) bool {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return true
 	}
-	return store.ReadSQLState(err).Is(pgerrcode.QueryCanceled)
+	return sqlstate.ReadSQLState(err).Is(pgerrcode.QueryCanceled)
 }
 
 // nearCopyNotMadeReason reports why the check did not answer, or returns empty if it answered.

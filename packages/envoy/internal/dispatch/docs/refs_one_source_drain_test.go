@@ -8,8 +8,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -103,7 +105,7 @@ func TestTheOneSourceDrainDoesNotLogCountsOnFailure(t *testing.T) {
 	}
 	failedLog := logs.String()
 	if lines := linesHolding(failedLog, "dispatch: refs one-source reconciliation"); !strings.Contains(lines, "level=ERROR") ||
-		!strings.Contains(lines, "42P01") {
+		!sqlstate.TextNamesSQLState(lines, pgerrcode.UndefinedTable) {
 		t.Errorf("failed pass logged\n%s\nwant an error for the missing queue", failedLog)
 	}
 	if lines := linesHolding(failedLog, "dispatch: refs one-source index"); lines != "" {

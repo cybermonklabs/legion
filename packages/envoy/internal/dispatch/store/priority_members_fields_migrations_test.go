@@ -7,8 +7,9 @@ import (
 	"testing"
 
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -416,7 +417,7 @@ func requirePriorityMembersMigrationsBesideWrites(t *testing.T, ctx context.Cont
 
 	close(attempted)
 	for a := range attempted {
-		switch state := ReadSQLState(a.err); {
+		switch state := sqlstate.ReadSQLState(a.err); {
 		case a.err == nil:
 			t.Logf("%s applied on attempt %d beside the writes", a.name, a.number)
 		case state.Is(pgerrcode.DeadlockDetected):
@@ -440,7 +441,7 @@ func requirePriorityMembersMigrationsBesideWrites(t *testing.T, ctx context.Cont
 	}
 	for _, s := range steps {
 		switch {
-		case ReadSQLState(s.err).Is(pgerrcode.DeadlockDetected):
+		case sqlstate.ReadSQLState(s.err).Is(pgerrcode.DeadlockDetected):
 			t.Errorf("%s deadlocked (%s) with the migrations: %v", s.name, pgerrcode.DeadlockDetected, s.err)
 		case s.err != nil:
 			t.Errorf("%s: %v", s.name, s.err)

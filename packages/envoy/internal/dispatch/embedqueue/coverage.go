@@ -11,10 +11,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
@@ -938,7 +938,7 @@ func CoverageStatementTimeout() string {
 // coverageStatementTimeout's doing, or an operator's pg_cancel_backend, which counted nothing
 // either. A caller whose own context ended gets the error of that, not a timeout of the server's.
 func coverageFailed(ctx context.Context, err error) error {
-	if store.ReadCancellation(ctx, err) == store.TimedOut {
+	if sqlstate.ReadCancellation(ctx, err) == sqlstate.TimedOut {
 		return fmt.Errorf("search coverage: %w: %w", ErrCoverageTimedOut, err)
 	}
 	return fmt.Errorf("search coverage: %w", err)

@@ -2,12 +2,10 @@ package embedqueue
 
 import (
 	"context"
-	"errors"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
-
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -35,8 +33,7 @@ func TestPrimaryVersionInsertAndIssueUpdateUseOneLockOrder(t *testing.T) {
 	requireWrite := func(what string, err error) {
 		t.Helper()
 		if err != nil {
-			var server *pgconn.PgError
-			errors.As(err, &server)
+			server := sqlstate.ReadSQLState(err).PgError()
 			t.Fatalf("%s: %v\nPostgreSQL error: %#v", what, err, server)
 		}
 	}

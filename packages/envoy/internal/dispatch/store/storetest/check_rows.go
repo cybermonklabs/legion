@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -103,7 +104,7 @@ func HoldCheckRows(t testing.TB, db *store.Store, constraint string, rows []Chec
 		}
 		accepted := insertErr == nil
 		if !accepted {
-			state := store.ReadSQLState(insertErr)
+			state := sqlstate.ReadSQLState(insertErr)
 			if !state.Is(pgerrcode.CheckViolation) || state.PgError().ConstraintName != constraint {
 				t.Fatalf("check %s %s: unexpected insert error: %v", constraint, row.Name, insertErr)
 			}

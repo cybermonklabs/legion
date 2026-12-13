@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 )
 
 // IssueSessionsFillBatch is how many rows of events one batch of FillIssueSessions reads when
@@ -185,13 +186,13 @@ func (s *Store) tryFillIssueSessionsBatch(ctx context.Context, batchSize int) (r
 	defer tx.Rollback(ctx)
 
 	if _, err := tx.Exec(ctx, `lock table events in access share mode nowait`); err != nil {
-		if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+		if sqlstate.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 			return 0, false, false, nil
 		}
 		return 0, false, false, fmt.Errorf("lock events for an issue_sessions fill batch: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `lock table issue_sessions in exclusive mode nowait`); err != nil {
-		if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+		if sqlstate.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 			return 0, false, false, nil
 		}
 		return 0, false, false, fmt.Errorf("lock issue_sessions for a fill batch: %w", err)

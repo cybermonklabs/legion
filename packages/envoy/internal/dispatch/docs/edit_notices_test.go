@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -786,7 +787,7 @@ func TestEditNoticeSweepDuringSettlement(t *testing.T) {
 	if !slices.Equal(edits[0].payload.Editors, []string{alice.ID, bob.ID}) || !edits[0].actor.SameAs(bob) {
 		t.Errorf("the notice names %v, by %+v; want alice and bob, by bob", edits[0].payload.Editors, edits[0].actor)
 	}
-	if logged := logs.String(); store.TextNamesSQLState(logged, pgerrcode.DeadlockDetected) || strings.Contains(logged, "deadlock detected") {
+	if logged := logs.String(); sqlstate.TextNamesSQLState(logged, pgerrcode.DeadlockDetected) || strings.Contains(logged, "deadlock detected") {
 		t.Fatalf("the settlement and the sweep logged a deadlock:\n%s", logged)
 	}
 }

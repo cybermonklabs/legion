@@ -20,19 +20,20 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/awareness"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -2659,7 +2660,7 @@ func (s *Service) lockSettlementCursor(ctx context.Context, tx pgx.Tx, room stri
 	wait.Queue(`select set_config('lock_timeout', '100ms', true)`)
 	wait.Queue(`select pg_advisory_xact_lock(hashtext($1))`, room)
 	err = savepoint.SendBatch(ctx, wait).Close()
-	if store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+	if sqlstate.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 		if err := savepoint.Rollback(ctx); err != nil {
 			return fmt.Errorf("leave the document cursor lock's wait during shutdown: %w", err)
 		}

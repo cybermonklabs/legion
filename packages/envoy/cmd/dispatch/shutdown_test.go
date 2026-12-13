@@ -53,6 +53,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -2190,7 +2191,7 @@ func (p *dispatchProcess) exitCause() string {
 	}
 	lines := strings.Split(output, "\n")
 	for _, line := range lines {
-		if store.TextNamesSQLState(line, pgerrcode.TooManyConnections) {
+		if sqlstate.TextNamesSQLState(line, pgerrcode.TooManyConnections) {
 			return connectionRefusalCause(line, p.databaseURL, p.budget)
 		}
 	}

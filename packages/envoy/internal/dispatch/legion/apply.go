@@ -17,7 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 )
 
 // callRead is the read a message that project's cursor finishes unapplied as a message of a store
@@ -210,7 +210,7 @@ func (in *Intake) readRefused(ctx context.Context, attempt *messageAttempt) (out
 // integrity constraint violation. nil for every other error, a lost connection, a lock timeout
 // or a statement a trigger raised among them, which a retry may write.
 func refusedForGood(err error) *pgconn.PgError {
-	s := store.ReadSQLState(err)
+	s := sqlstate.ReadSQLState(err)
 	if s.DataException() || s.IntegrityConstraintViolation() {
 		return s.PgError()
 	}

@@ -4,19 +4,21 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math/rand/v2"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store/internal/txrecord"
 	"github.com/sjawhar/envoy/internal/dispatch/store/internal/txsample"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"math/rand/v2"
 )
 
 type observedConn struct{ conn *pgx.Conn }
@@ -67,15 +69,13 @@ func runObserved(ctx context.Context, census *txrecord.Census, conn *pgx.Conn, s
 }
 
 func answerOf(err error) string {
-	var pgErr *pgconn.PgError
-	switch {
-	case err == nil:
+	if err == nil {
 		return ""
-	case errors.As(err, &pgErr):
-		return pgErr.Code
-	default:
-		return err.Error()
 	}
+	if pgErr := sqlstate.ReadSQLState(err).PgError(); pgErr != nil {
+		return pgErr.Code
+	}
+	return err.Error()
 }
 
 // connectBeside opens a connection of the test's own to database's database, outside its pools.
@@ -123,7 +123,7 @@ func TestACensusOfATransactionThatSetsItsOwnStatementTimeoutChangesNothingInIt(t
 		return runObserved(t.Context(), census, InnerConnForTest(tx), statements...)
 	}
 	want := run(t, nil)
-	if !slices.Equal(want, []string{"", "57014", "25P02"}) {
+	if !slices.Equal(want, []string{"", pgerrcode.QueryCanceled, pgerrcode.InFailedSQLTransaction}) {
 		t.Fatalf("with no census the statements %q answered %q, want the timeout and then the aborted transaction", statements, want)
 	}
 	check := func(tb testing.TB, sample func(context.Context, *pgx.Conn) (bool, []txrecord.Lock, error)) {
@@ -279,7 +279,7 @@ func TestACensusOfABatchChargesEachItemItsOwnLocksAndKeepsItsTransaction(t *test
 			return count
 		}
 		pipelined := answerOf(database.Pool.pool.SendBatch(ctx, queue(statements...)).Close())
-		if pipelined != "23505" || rows() != 0 {
+		if !sqlstate.SQLStateOf(pipelined).Is(pgerrcode.UniqueViolation) || rows() != 0 {
 			t.Fatalf("the pipelined batch closed %q leaving %d rows, want the unique violation and none", pipelined, rows())
 		}
 		var log censusLog

@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -16,8 +15,10 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/legionclaim"
+	"math/rand/v2"
 )
 
 // putRoleHoldersAs sends PUT /api/v1/issues/{key}/role-holders over the deployment's bearer, the
@@ -868,7 +869,7 @@ func TestTheRoleHoldersTableChecksTheRoleGrammar(t *testing.T) {
 		}
 	}
 	for _, role := range []string{"controller", "Checker", "c" + strings.Repeat("h", 32)} {
-		if err := insert(role, "ses-x"); !store.ReadSQLState(err).Is(pgerrcode.CheckViolation) {
+		if err := insert(role, "ses-x"); !sqlstate.ReadSQLState(err).Is(pgerrcode.CheckViolation) {
 			t.Errorf("the table answered the role %q with %v, want its check refusing it (%s)", role, err, pgerrcode.CheckViolation)
 		}
 	}

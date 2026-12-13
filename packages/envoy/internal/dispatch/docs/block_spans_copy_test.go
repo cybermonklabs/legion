@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"math/rand/v2"
 	"regexp"
 	"slices"
 	"strconv"
@@ -17,20 +16,23 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/blocktexttest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"math/rand/v2"
 )
 
 // blockTextsRuleOff is TestTheBlockTextRuleHoldsTheStatedBytesPerItem's negative control: the
@@ -1947,9 +1949,8 @@ func TestACopyBatchThatPausesBetweenStatementsReleasesItsLockWithinTheBound(t *t
 			_, err := tx.Exec(context.WithoutCancel(ctx), `select pg_sleep($1)`, pause.Seconds())
 			return err
 		}, func(err error) bool {
-			var pgErr *pgconn.PgError
-			return errors.As(err, &pgErr) && pgErr.Code == "57014"
-		}, "the server's statement_timeout (57014)", false},
+			return sqlstate.ReadSQLState(err).Is(pgerrcode.QueryCanceled)
+		}, "the server's statement_timeout (" + pgerrcode.QueryCanceled + ")", false},
 		{"a pause inside one statement past the batch's Go deadline", func(ctx context.Context, tx pgx.Tx) error {
 			_, err := tx.Exec(ctx, `select pg_sleep($1)`, pause.Seconds())
 			return err
@@ -2089,11 +2090,11 @@ func TestACopyBatchThatWaitsOnTheOwnerRowReleasesItsLockWithinTheBound(t *testin
 		name string
 		// deadline is the batch's Go deadline, 0 for copyBatchDeadline, and ends what the tick's
 		// line must say ended the wait.
-		deadline time.Duration
-		ends     *regexp.Regexp
+		deadline      time.Duration
+		allowDeadline bool
 	}{
-		{"the batch's own bounds", 0, regexp.MustCompile(`context deadline exceeded|SQLSTATE (57014|55P03)`)},
-		{"a Go deadline past the server's bounds", 10 * time.Second, regexp.MustCompile(`SQLSTATE (57014|55P03)`)},
+		{"the batch's own bounds", 0, true},
+		{"a Go deadline past the server's bounds", 10 * time.Second, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -2168,8 +2169,9 @@ func TestACopyBatchThatWaitsOnTheOwnerRowReleasesItsLockWithinTheBound(t *testin
 			if ended.Stage != copyStageRolledBack || rolledBack > 600*time.Millisecond {
 				t.Errorf("the batch that waited on the owner's row ended %q %s after its tick began, want it rolled back within 600ms", ended.Stage, rolledBack)
 			}
-			if !row.ends.MatchString(line) {
-				t.Errorf("the tick's line says the wait ended with %q, want %s", line, row.ends)
+			if !sqlstate.TextNamesSQLState(line, pgerrcode.QueryCanceled, pgerrcode.LockNotAvailable) &&
+				!(row.allowDeadline && strings.Contains(line, "context deadline exceeded")) {
+				t.Errorf("the tick's line says the wait ended with %q, want a server timeout (or caller deadline: %t)", line, row.allowDeadline)
 			}
 			if !owedOf(t, database, document.ID) {
 				t.Error("the document is owed nothing after its batch rolled back")
@@ -4493,8 +4495,7 @@ func contractCensus(t *testing.T, database *store.Store) int64 {
 // requireRefusedBy fails t unless err is Postgres refusing a write on constraint.
 func requireRefusedBy(t *testing.T, err error, constraint string) {
 	t.Helper()
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.ConstraintName != constraint {
+	if pgErr := sqlstate.ReadSQLState(err).PgError(); pgErr == nil || pgErr.ConstraintName != constraint {
 		t.Fatalf("the contract migration answered %v, want it refused by %s", err, constraint)
 	}
 }

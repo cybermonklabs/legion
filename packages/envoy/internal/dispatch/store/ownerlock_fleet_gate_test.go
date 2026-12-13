@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -187,7 +188,7 @@ func pauseFleetReadsAt(t *testing.T, s *Store, instance string) (role string, pa
 	ctx := context.Background()
 	role = "fleet_read_pause_" + randomDatabaseSuffix(t)
 	if _, err := s.Pool.Exec(ctx, "create role "+role+" nologin"); err != nil {
-		if ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+		if sqlstate.ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 			testdb.SkipOutsideCI(t, "the test server's login cannot create the role the fleet read's pause runs as (it needs CREATEROLE or superuser): %v", err)
 		}
 		t.Fatalf("create the fleet read's pause role: %v", err)

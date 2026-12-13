@@ -15,9 +15,10 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/internal/sqlclass"
 	"github.com/sjawhar/envoy/internal/dispatch/store/internal/txrecord"
@@ -43,7 +44,7 @@ func SerializationFailure(ctx context.Context, db interface {
 	}
 	const statement = "select 21"
 	fault := store.ConflictFault{
-		SQLState: "40001", Place: store.BeforeStatement,
+		SQLState: pgerrcode.SerializationFailure, Place: store.BeforeStatement,
 		Transaction: attempt.WritingTransactions() + 1, Statement: statement,
 	}
 	if err := attempt.SetConflictFault(fault); err != nil {

@@ -54,6 +54,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -3538,7 +3539,7 @@ func requireTheServerEndsTheRead(t *testing.T, database *store.Store, table, cod
 		t.Errorf("the read of %s ran under %s = %q; want a bound above 0 and shorter than the client's deadline, %v, so that the server ends the read first",
 			table, traced.setting, traced.value, bounds.client)
 	}
-	state := store.ReadSQLState(err)
+	state := sqlstate.ReadSQLState(err)
 	if !state.Is(code) || !strings.Contains(state.PgError().Message, "due to "+timeout) {
 		t.Errorf("the read of %s ended with %v; want Postgres's own error %s, canceling the statement due to %s", table, err, code, timeout)
 	}

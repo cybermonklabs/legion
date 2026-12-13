@@ -9,12 +9,13 @@ import (
 	"slices"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -415,7 +416,7 @@ func refusedStatement(ctx context.Context, err error) bool {
 	if ctx.Err() != nil || errors.As(err, &connect) {
 		return false
 	}
-	s := store.ReadSQLState(err)
+	s := sqlstate.ReadSQLState(err)
 	return s.PgError() != nil &&
 		!(s.ConnectionException() || s.TransactionRollback() || s.InsufficientResources() ||
 			s.OperatorIntervention() || s.SystemError())

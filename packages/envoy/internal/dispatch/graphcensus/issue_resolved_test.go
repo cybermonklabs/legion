@@ -10,10 +10,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -202,7 +203,7 @@ func TestIssueResolvedEqualsTheWalkAfterEveryWriteKind(t *testing.T) {
 		t.Fatalf("fire issue_resolved's update trigger at once after an event's update under REPEATABLE READ (the update queued it): %v", err)
 	}
 	err = eventTx.Commit(ctx)
-	if err == nil || !store.ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) || !strings.Contains(err.Error(), "issues_priority_members_pair") {
+	if err == nil || !sqlstate.ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) || !strings.Contains(err.Error(), "issues_priority_members_pair") {
 		t.Fatalf("commit an event's update under REPEATABLE READ = %v, want SQLSTATE %s from issues_priority_members_pair", err, pgerrcode.ObjectNotInPrerequisiteState)
 	}
 	priorityTx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
@@ -214,7 +215,7 @@ func TestIssueResolvedEqualsTheWalkAfterEveryWriteKind(t *testing.T) {
 		t.Fatalf("a priority write under REPEATABLE READ: %v", err)
 	}
 	err = priorityTx.Commit(ctx)
-	if err == nil || !store.ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) || !strings.Contains(err.Error(), "READ COMMITTED") {
+	if err == nil || !sqlstate.ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) || !strings.Contains(err.Error(), "READ COMMITTED") {
 		t.Fatalf("commit a priority write under REPEATABLE READ = %v, want SQLSTATE %s naming READ COMMITTED", err, pgerrcode.ObjectNotInPrerequisiteState)
 	}
 	requireIssueResolvedEqual(t, database, "after the refused REPEATABLE READ priority write")

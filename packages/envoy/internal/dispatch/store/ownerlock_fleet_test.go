@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math/rand/v2"
 	"slices"
 	"strings"
 	"sync"
@@ -14,8 +13,10 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
+	"math/rand/v2"
 )
 
 // The owner lock beside an earlier build (OwnerLockProtocol). A build before this one serialises
@@ -114,7 +115,7 @@ func ownerRowHeld(t *testing.T, s *Store, owner Owner) bool {
 	switch {
 	case err == nil:
 		return false
-	case ReadSQLState(err).Is(pgerrcode.LockNotAvailable):
+	case sqlstate.ReadSQLState(err).Is(pgerrcode.LockNotAvailable):
 		return true
 	}
 	t.Fatalf("probe the row of %s: %v", owner.LockKey(), err)
@@ -590,7 +591,7 @@ func (l *raceLedger) record(t *testing.T, role string, err error, touched []Owne
 		tally = &gateRaceTally{}
 		l.tallies[role] = tally
 	}
-	state := ReadSQLState(err)
+	state := sqlstate.ReadSQLState(err)
 	switch {
 	case err == nil:
 		tally.commits++

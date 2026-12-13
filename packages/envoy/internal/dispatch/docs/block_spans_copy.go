@@ -34,10 +34,12 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -2235,8 +2237,7 @@ func copyWrites(step string) bool {
 // (57014), a transaction over transaction_timeout (25P04), or one idle between two statements past
 // idle_in_transaction_session_timeout (25P03).
 func serverEndedOnTime(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && (pgErr.Code == "57014" || pgErr.Code == "25P04" || pgErr.Code == "25P03")
+	return sqlstate.ReadSQLState(err).Is(pgerrcode.QueryCanceled, sqlstate.TransactionTimeout, pgerrcode.IdleInTransactionSessionTimeout)
 }
 
 // connectionLost reports an error of a connection the server closed or the network lost: its end

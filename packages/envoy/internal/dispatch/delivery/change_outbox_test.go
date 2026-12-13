@@ -17,11 +17,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -112,7 +113,7 @@ func rowLockedByAnother(t *testing.T, ctx context.Context, pool *store.Pool, que
 	switch {
 	case err == nil:
 		return false
-	case store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable):
+	case sqlstate.ReadSQLState(err).Is(pgerrcode.LockNotAvailable):
 		return true
 	default:
 		t.Fatalf("probe the row's lock: %v", err)
@@ -124,7 +125,7 @@ func rowLockedByAnother(t *testing.T, ctx context.Context, pool *store.Pool, que
 func requireNotDeadlocked(t *testing.T, what string, err error) {
 	t.Helper()
 	switch {
-	case store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected):
+	case sqlstate.ReadSQLState(err).Is(pgerrcode.DeadlockDetected):
 		t.Errorf("%s deadlocked (SQLSTATE %s): %v", what, pgerrcode.DeadlockDetected, err)
 	case err != nil:
 		t.Errorf("%s: %v", what, err)

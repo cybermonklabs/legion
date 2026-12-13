@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -118,7 +119,7 @@ func TestAnEarlierBuildsRegistrationWaitsForTheGateNoLongerThanItsBound(t *testi
 		if !ended {
 			err = testwait.Receive(t, which+" to be refused at its bound on the gate", registered)
 		}
-		state := ReadSQLState(err)
+		state := sqlstate.ReadSQLState(err)
 		if !state.Is(pgerrcode.LockNotAvailable) || !strings.Contains(state.PgError().Where, "owner_lock_legacy_registration") {
 			t.Fatalf("%s behind a transaction holding the gate past the bound ended with %v, want %s lock_not_available inside owner_lock_legacy_registration", which, err, pgerrcode.LockNotAvailable)
 		}

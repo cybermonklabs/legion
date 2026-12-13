@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
@@ -48,10 +49,10 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 		_, artifact := issue(t, "Edit refused before the first write")
 		path := "/api/v1/artifacts/" + artifact + "/edits"
 		before := readAttemptDocument(t, database, artifact)
-		fault := armBinaryConflict(t, process, http.MethodPost, path, "40001", 1, 1, "before_first_write")
+		fault := armBinaryConflict(t, process, http.MethodPost, path, pgerrcode.SerializationFailure, 1, 1, "before_first_write")
 		const key = "first-write-edit"
 		answer := process.send(t, http.MethodPost, path, editBody, asKeyed(dispatchTestLogin, key))
-		requireRetriedBinaryWrite(t, process, http.MethodPost, path, "40001", "", fault, http.StatusOK)
+		requireRetriedBinaryWrite(t, process, http.MethodPost, path, pgerrcode.SerializationFailure, "", fault, http.StatusOK)
 		requireBinaryAnswer(t, answer, http.StatusOK)
 		requireAttemptDocument(t, readAttemptDocument(t, database, artifact), before.versions+1, edited)
 		var marked int
@@ -69,10 +70,10 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 		browser := process.openEditor(t, artifact, "Before the edit.\n")
 		holdFailedRoomRecovery(t, process, artifact, roomRecoveryHold)
 		defer holdFailedRoomRecovery(t, process, artifact, 0)
-		fault := armBinaryConflict(t, process, http.MethodPost, path, "40001", 1, 1, "commit")
+		fault := armBinaryConflict(t, process, http.MethodPost, path, pgerrcode.SerializationFailure, 1, 1, "commit")
 		answer := process.send(t, http.MethodPost, path, editBody, asKeyed(dispatchTestLogin, "commit-edit"))
 		requireBinaryAnswer(t, answer, http.StatusOK)
-		attempts := requireRetriedBinaryWrite(t, process, http.MethodPost, path, "40001", "commit", fault, http.StatusOK)
+		attempts := requireRetriedBinaryWrite(t, process, http.MethodPost, path, pgerrcode.SerializationFailure, "commit", fault, http.StatusOK)
 		rooms := attempts[0].Rooms
 		if len(rooms) != 1 || rooms[0].ArtifactID != artifact || rooms[0].Generation == 0 || rooms[0].FailedAt.IsZero() ||
 			rooms[0].RecoveredAt.Sub(rooms[0].FailedAt) < roomRecoveryHold || attempts[1].StartedAt.Before(rooms[0].RecoveredAt) {
@@ -96,15 +97,15 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 		requireAttemptDocument(t, latest, before.versions+2, withBrowserEdit)
 	})
 
-	t.Run("c_daemon_status_patch_40P01", func(t *testing.T) {
+	t.Run("c_daemon_status_patch_"+pgerrcode.DeadlockDetected, func(t *testing.T) {
 		key, _ := issue(t, "Daemon status patch")
 		path := "/api/v1/issues/" + key
 		var sequence int64
 		readAttemptSQL(t, database.Pool, `select last_seq from issues where key = $1`, []any{key}, &sequence)
-		fault := armBinaryConflict(t, process, http.MethodPatch, path, "40P01", 1, 1, "before_first_write")
+		fault := armBinaryConflict(t, process, http.MethodPatch, path, pgerrcode.DeadlockDetected, 1, 1, "before_first_write")
 		answer := process.send(t, http.MethodPatch, path, daemonStatusBody(t, key, sequence), daemonStatusHeaders())
 		requireBinaryAnswer(t, answer, http.StatusOK)
-		requireRetriedBinaryWrite(t, process, http.MethodPatch, path, "40P01", "statement", fault, http.StatusOK)
+		requireRetriedBinaryWrite(t, process, http.MethodPatch, path, pgerrcode.DeadlockDetected, "statement", fault, http.StatusOK)
 		requireAttemptIssueStatus(t, database, key, "in_progress")
 		requireAttemptEvents(t, database, key, "issue.updated", 1)
 	})
@@ -113,9 +114,9 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 		claimed, _ := issue(t, "Release a claim")
 		claimPath := "/api/v1/issues/" + claimed + "/claim"
 		process.call(t, http.MethodPost, claimPath, `{}`, http.StatusOK)
-		fault := armBinaryConflict(t, process, http.MethodDelete, claimPath, "40001", 1, 1, "before_first_write")
+		fault := armBinaryConflict(t, process, http.MethodDelete, claimPath, pgerrcode.SerializationFailure, 1, 1, "before_first_write")
 		process.call(t, http.MethodDelete, claimPath, `{}`, http.StatusOK)
-		requireRetriedBinaryWrite(t, process, http.MethodDelete, claimPath, "40001", "", fault, http.StatusOK)
+		requireRetriedBinaryWrite(t, process, http.MethodDelete, claimPath, pgerrcode.SerializationFailure, "", fault, http.StatusOK)
 		var cleared bool
 		readAttemptSQL(t, database.Pool, `select claimed_by is null and claimed_at is null from issues where key = $1`, []any{claimed}, &cleared)
 		if !cleared {
@@ -125,12 +126,12 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 
 		patched, _ := issue(t, "Patch a title through v2")
 		patchPath := "/api/v2/issues/" + patched
-		fault = armBinaryConflict(t, process, http.MethodPatch, patchPath, "40001", 1, 1, "before_first_write")
+		fault = armBinaryConflict(t, process, http.MethodPatch, patchPath, pgerrcode.SerializationFailure, 1, 1, "before_first_write")
 		const title = "Patched through v2"
 		answer := process.send(t, http.MethodPatch, patchPath, encodedBody(t, map[string]string{"title": title}),
 			asKeyed(dispatchTestLogin, "v2-title"))
 		requireBinaryAnswer(t, answer, http.StatusOK)
-		requireRetriedBinaryWrite(t, process, http.MethodPatch, patchPath, "40001", "statement", fault, http.StatusOK)
+		requireRetriedBinaryWrite(t, process, http.MethodPatch, patchPath, pgerrcode.SerializationFailure, "statement", fault, http.StatusOK)
 		var storedTitle string
 		readAttemptSQL(t, database.Pool, `select title from issues where key = $1`, []any{patched}, &storedTitle)
 		if storedTitle != title {
@@ -140,7 +141,7 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 
 		uploaded, _ := issue(t, "Upload a file larger than one MiB")
 		uploadPath := "/api/v1/issues/" + uploaded + "/artifacts"
-		fault = armBinaryConflict(t, process, http.MethodPost, uploadPath, "40001", 1, 1, "before_first_write")
+		fault = armBinaryConflict(t, process, http.MethodPost, uploadPath, pgerrcode.SerializationFailure, 1, 1, "before_first_write")
 		const filename = "large.bin"
 		file := bytes.Repeat([]byte{0, 1, 3, 7}, (1<<18)+1)
 		body, contentType, err := apitest.MultipartUpload(map[string]string{"name": filename}, filename, "application/octet-stream", file)
@@ -151,7 +152,7 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 		headers.Set("Content-Type", contentType)
 		answer = process.send(t, http.MethodPost, uploadPath, body.String(), headers)
 		requireBinaryAnswer(t, answer, http.StatusCreated)
-		requireRetriedBinaryWrite(t, process, http.MethodPost, uploadPath, "40001", "", fault, http.StatusCreated)
+		requireRetriedBinaryWrite(t, process, http.MethodPost, uploadPath, pgerrcode.SerializationFailure, "", fault, http.StatusCreated)
 		var receipt struct {
 			Artifact struct{ ID string } `json:"artifact"`
 		}
@@ -176,13 +177,13 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 		const requestKey = "start-after-exhaustion"
 		const body = `{"status":"in_progress"}`
 		headers := asKeyed(dispatchTestLogin, requestKey)
-		fault := armBinaryConflict(t, process, http.MethodPost, path, "40001", "every", 1, "before_first_write")
+		fault := armBinaryConflict(t, process, http.MethodPost, path, pgerrcode.SerializationFailure, "every", 1, "before_first_write")
 		answer := process.send(t, http.MethodPost, path, body, headers)
 		requireBinaryWriteConflict(t, answer, requestKey)
 		attempts := readBinaryWriteAttempts(t, process, http.MethodPost, path)
 		requireBinaryAttemptRequest(t, attempts, "", 3)
 		for _, attempt := range attempts {
-			attempt.requireConflict(t, "40001", "statement", fault)
+			attempt.requireConflict(t, pgerrcode.SerializationFailure, "statement", fault)
 		}
 		if row := readBinaryKey(t, database, requestKey); row.rows != 0 {
 			t.Fatalf("exhaustion left %+v under the key, want no row", row)
@@ -217,12 +218,12 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 		const requestKey = "resume-after-a-committed-step"
 		const body = `{"status":"in_progress","include_children":true}`
 		headers := asKeyed(dispatchTestLogin, requestKey)
-		fault := armBinaryConflict(t, process, http.MethodPost, path, "40001", 1, 2, "before_first_write")
+		fault := armBinaryConflict(t, process, http.MethodPost, path, pgerrcode.SerializationFailure, 1, 2, "before_first_write")
 		answer := process.send(t, http.MethodPost, path, body, headers)
 		requireBinaryAnswer(t, answer, http.StatusInternalServerError)
 		first := readBinaryWriteAttempts(t, process, http.MethodPost, path)
 		requireBinaryAttemptRequest(t, first, "", 1)
-		first[0].requireConflict(t, "40001", "statement", fault)
+		first[0].requireConflict(t, pgerrcode.SerializationFailure, "statement", fault)
 		requireBinaryStatusChanges(t, answer, parent)
 		if first[0].WritingTransactions != 2 {
 			t.Fatalf("the trace has %d writing transactions, want the committed parent and the refused child", first[0].WritingTransactions)
@@ -235,7 +236,7 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 		requireAttemptEvents(t, database, child.Key, "issue.updated", 0)
 
 		clearBinaryConflict(t, process, fault)
-		fault = armBinaryConflict(t, process, http.MethodPost, path, "40001", "every", 1, "before_first_write")
+		fault = armBinaryConflict(t, process, http.MethodPost, path, pgerrcode.SerializationFailure, "every", 1, "before_first_write")
 		answer = process.send(t, http.MethodPost, path, body, headers)
 		requireBinaryWriteConflict(t, answer, requestKey)
 		requireBinaryStatusChanges(t, answer, parent)
@@ -245,7 +246,7 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 		}
 		requireBinaryAttemptRequest(t, all[1:], first[0].RequestID, 3)
 		for _, attempt := range all[1:] {
-			attempt.requireConflict(t, "40001", "statement", fault)
+			attempt.requireConflict(t, pgerrcode.SerializationFailure, "statement", fault)
 		}
 		if kept := readBinaryKey(t, database, requestKey); kept.rows != 1 || kept.recovery != point.recovery || !slices.Equal(kept.steps, point.steps) {
 			t.Fatalf("resumed conflicts left recovery %+v, want unchanged recovery %+v", kept, point)
@@ -286,7 +287,7 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 				browser := process.openEditor(t, artifact, "Before the edit.\n")
 				holdFailedRoomRecovery(t, process, artifact, roomRecoveryHold)
 				defer holdFailedRoomRecovery(t, process, artifact, 0)
-				fault := armBinaryConflict(t, process, http.MethodPost, path, "40001", 1, 1, "commit")
+				fault := armBinaryConflict(t, process, http.MethodPost, path, pgerrcode.SerializationFailure, 1, 1, "commit")
 				headers := asUser(dispatchTestLogin)
 				if edit.requestKey != "" {
 					headers = asKeyed(dispatchTestLogin, edit.requestKey)
@@ -302,7 +303,7 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 						return attempts, false
 					}
 					requireBinaryAttemptRequest(t, attempts, "", 1)
-					attempts[0].requireConflict(t, "40001", "commit", fault)
+					attempts[0].requireConflict(t, pgerrcode.SerializationFailure, "commit", fault)
 					return attempts, true
 				})
 				answer := closeWriteAndReadBinaryAnswer(t, conn)
@@ -333,7 +334,7 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 				waitForSettlementOwed(t, database, artifact, false)
 				before := readAttemptDocument(t, database, artifact)
 				holder := lockIssue(t, database, key)
-				fault := armBinaryConflict(t, process, http.MethodPost, path, "40001", 1, 1, "commit")
+				fault := armBinaryConflict(t, process, http.MethodPost, path, pgerrcode.SerializationFailure, 1, 1, "commit")
 				headers := asUser(dispatchTestLogin)
 				if edit.requestKey != "" {
 					headers = asKeyed(dispatchTestLogin, edit.requestKey)
@@ -367,7 +368,7 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 					}
 				} else {
 					requireBinaryWriteConflict(t, answer, edit.requestKey)
-					attempts[0].requireConflict(t, "40001", "commit", fault)
+					attempts[0].requireConflict(t, pgerrcode.SerializationFailure, "commit", fault)
 					if row := readBinaryKey(t, database, edit.requestKey); row.rows != 0 {
 						t.Fatalf("the half-closed edit left %+v under the key, want no row", row)
 					}
@@ -385,7 +386,7 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 			path := "/api/v1/issues/" + parent + "/status-change"
 			const requestKey = "half-closed-status-change"
 			const body = `{"status":"in_progress","include_children":true}`
-			fault := armBinaryConflict(t, process, http.MethodPost, path, "40001", 1, 2, "before_first_write")
+			fault := armBinaryConflict(t, process, http.MethodPost, path, pgerrcode.SerializationFailure, 1, 2, "before_first_write")
 			conn := sendBinaryHalfCloseRequest(t, process, http.MethodPost, path, body, "write-attempts-half-close-status-change",
 				asKeyed(dispatchTestLogin, requestKey))
 			// The keyed handler runs on a detached context, so it can commit the parent
@@ -395,7 +396,7 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 			requireBinaryStatusChanges(t, answer, parent)
 			attempts := readBinaryWriteAttempts(t, process, http.MethodPost, path)
 			requireBinaryAttemptRequest(t, attempts, "", 1)
-			attempts[0].requireConflict(t, "40001", "statement", fault)
+			attempts[0].requireConflict(t, pgerrcode.SerializationFailure, "statement", fault)
 			if point := readBinaryKey(t, database, requestKey); point.rows != 1 || point.recovery == "" || !slices.Equal(point.steps, []string{parent}) {
 				t.Fatalf("the half-closed status change kept %+v, want a recovery point for %s alone", point, parent)
 			}

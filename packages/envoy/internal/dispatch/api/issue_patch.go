@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -24,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -1561,8 +1561,7 @@ func changedLinkURLs(before, after []model.ExternalLink) []string {
 // refused: the one its detail names ("Key (url)=(<url>) already exists."), else the request's
 // URLs joined, where Postgres names none.
 func takenExternalLink(err error, urls []string) string {
-	var pgError *pgconn.PgError
-	if errors.As(err, &pgError) {
+	if pgError := sqlstate.ReadSQLState(err).PgError(); pgError != nil {
 		if url, found := strings.CutPrefix(pgError.Detail, "Key (url)=("); found {
 			if url, found = strings.CutSuffix(url, ") already exists."); found {
 				return url

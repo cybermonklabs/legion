@@ -72,6 +72,9 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 
 - `internal/dispatch/text` is a leaf: it imports no other package of the server.
 
+- `internal/dispatch/sqlstate` is the shared PostgreSQL error classifier.
+  It is a leaf that imports no Dispatch package, so both `store` and `versions` can use it without an import cycle.
+
 - An ask waits on its explicit recipient, else its issue's assignee, else the project's default assignee, until somebody hands it to another person (`internal/dispatch/api/ask_asked_of.go`).
 
 - Dispatch delivers a comment's role mention to its holder and retries undelivered mentions (`internal/dispatch/api/comment_delivery.go`).

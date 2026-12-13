@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 )
 
 // checkResultsNoRoleVersion is the migration that lets check_results.role hold the empty string,
@@ -43,7 +44,7 @@ func TestACheckResultTakesNoRoleOnlyAfter20261128161114(t *testing.T) {
 	if err := insertCheckResultRole(ctx, store, "tester"); err != nil {
 		t.Fatalf("a tester's result before the migration: %v", err)
 	}
-	if err := insertCheckResultRole(ctx, store, ""); !ReadSQLState(err).Is(pgerrcode.CheckViolation) {
+	if err := insertCheckResultRole(ctx, store, ""); !sqlstate.ReadSQLState(err).Is(pgerrcode.CheckViolation) {
 		t.Fatalf("a result with no role before the migration: %v, want SQLSTATE %s from the role check", err, pgerrcode.CheckViolation)
 	}
 
@@ -59,7 +60,7 @@ func TestACheckResultTakesNoRoleOnlyAfter20261128161114(t *testing.T) {
 	}
 	for _, role := range []string{"Tester", "tester!", "a-very-long-role-name-of-thirty-three"} {
 		err := insertCheckResultRole(ctx, store, role)
-		state := ReadSQLState(err)
+		state := sqlstate.ReadSQLState(err)
 		if !state.Is(pgerrcode.CheckViolation) || state.PgError().ConstraintName != "check_results_role_check" {
 			t.Errorf("a result with role %q after the migration: %v, want SQLSTATE %s from check_results_role_check", role, err, pgerrcode.CheckViolation)
 		}

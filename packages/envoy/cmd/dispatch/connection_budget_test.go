@@ -18,11 +18,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/testlimits"
 )
@@ -327,12 +327,12 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 
 // outOfConnections reports whether a Dispatch process's output shows Postgres refusing it a
 // connection because the server had no slot left for it: pgx's error for that, which ends in its
-// SQLSTATE (pgerrcode.TooManyConnections, read with store.TextNamesSQLState), or Postgres's
+// SQLSTATE (pgerrcode.TooManyConnections, read with sqlstate.TextNamesSQLState), or Postgres's
 // message that the remaining slots are reserved, in whatever form the output carries it. The
 // digits 53300 alone are no such sign, since a timestamp's nanoseconds, a port, an id or a count
 // can hold them.
 func outOfConnections(output string) bool {
-	return store.TextNamesSQLState(output, pgerrcode.TooManyConnections) || strings.Contains(output, "remaining connection slots")
+	return sqlstate.TextNamesSQLState(output, pgerrcode.TooManyConnections) || strings.Contains(output, "remaining connection slots")
 }
 
 // outOfConnections, which the budget row's guard calls, reads a connection Postgres refused for

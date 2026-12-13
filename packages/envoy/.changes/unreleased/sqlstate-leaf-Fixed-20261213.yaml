@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Dispatch shares one PostgreSQL error classifier between its store, stored-version
+  accessor and other server packages. Transaction retries, corruption errors and
+  timeout diagnostics use that classifier, including transaction_timeout.
+time: 2026-12-13T01:32:37Z
+custom:
+  Issue: sqlstate-leaf

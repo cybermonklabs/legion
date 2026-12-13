@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 )
 
 // agentTokenExpiryVersion is the migration that gives each personal token an expiry.
@@ -76,8 +77,8 @@ func TestTheExpiryMigrationGivesEachTokenNinetyDaysAndAnOldMintTheDefault(t *tes
 
 		_, err := store.Pool.Exec(ctx, `insert into `+table.table+` (owner, name, token_hash, prefix, scopes, expires_at)
 			values ('alice', 'a null expiry', $1, 'probe', $2, null)`, []byte(table.table+" a null expiry"), table.scopes)
-		if !ReadSQLState(err).Is(pgerrcode.NotNullViolation) {
-			t.Errorf("an insert into %s naming a null expiry: %v, want SQLSTATE 23502 (not null)", table.table, err)
+		if !sqlstate.ReadSQLState(err).Is(pgerrcode.NotNullViolation) {
+			t.Errorf("an insert into %s naming a null expiry: %v, want SQLSTATE "+pgerrcode.NotNullViolation+" (not null)", table.table, err)
 		}
 	}
 }

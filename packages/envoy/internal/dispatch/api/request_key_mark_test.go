@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
-
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -103,7 +103,7 @@ func TestTheMarkReadsTheTransactionsRecord(t *testing.T) {
 		// Work the handler hands off (detachedFrom) carries no attempt: its write commits while
 		// the handler runs and still marks nothing, whatever context its commit is given.
 		{name: "no-attempt", inserted: true, noAttempt: true, run: write},
-		{name: "failed-outer-commit", sqlState: "23503", run: func(ctx context.Context, tx pgx.Tx, id int) error {
+		{name: "failed-outer-commit", sqlState: pgerrcode.ForeignKeyViolation, run: func(ctx context.Context, tx pgx.Tx, id int) error {
 			if err := write(ctx, tx, id); err != nil {
 				return err
 			}
@@ -219,8 +219,7 @@ func TestTheMarkReadsTheTransactionsRecord(t *testing.T) {
 					t.Fatalf("old holder's commit = %v, want %v", commitErr, errRequestKeyTakenOver)
 				}
 			case row.sqlState != "":
-				var pg *pgconn.PgError
-				if !errors.As(commitErr, &pg) || pg.Code != row.sqlState {
+				if !sqlstate.ReadSQLState(commitErr).Is(row.sqlState) {
 					t.Fatalf("commit = %v, want SQLSTATE %s", commitErr, row.sqlState)
 				}
 			default:

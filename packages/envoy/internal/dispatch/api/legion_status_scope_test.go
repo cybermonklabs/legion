@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -1076,7 +1077,7 @@ func TestNoMintHoldsLegionStatus(t *testing.T) {
 				insert into agent_tokens (owner, name, token_hash, prefix, scopes)
 				values ($1, $2, $3, $4, $5)
 			`, brokerTestPerson, "straight", hash[:], plaintext[len("dsp_"):len("dsp_")+agentTokenPrefixLength], scopes)
-			state := store.ReadSQLState(err)
+			state := sqlstate.ReadSQLState(err)
 			if !state.Is(pgerrcode.CheckViolation) || state.PgError().ConstraintName != "agent_tokens_scopes_check" {
 				t.Errorf("an insert of a token holding %q: %v, want SQLSTATE %s naming agent_tokens_scopes_check", scopes, err, pgerrcode.CheckViolation)
 			}

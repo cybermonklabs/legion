@@ -23,15 +23,16 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -1272,7 +1273,7 @@ func requireTheForeignKeyRefusesInsideTheStatement(t *testing.T, ctx context.Con
 		insert into comments (issue_key, author, body, node_kind, node_address)
 		values ($1, '{"kind":"user","id":"alice"}', 'A row whose node was never written.', $2, gen_random_uuid()::text)
 	`, run.issue, graphstore.KindComment)
-	if !store.ReadSQLState(err).Is(pgerrcode.ForeignKeyViolation) {
+	if !sqlstate.ReadSQLState(err).Is(pgerrcode.ForeignKeyViolation) {
 		t.Fatalf("the insert of a row naming no node answered %v, want the foreign key's %s", err, pgerrcode.ForeignKeyViolation)
 	}
 	if _, err := tx.Exec(ctx, `select 1`); err == nil {

@@ -9,10 +9,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -530,14 +532,14 @@ func TestARefusalIsRecordedWherePostgresReturnsIt(t *testing.T) {
 		fault store.ConflictFault
 		run   func(context.Context, pgx.Tx) error
 	}{
-		{"Exec", store.AtStatement, store.ConflictFault{SQLState: "40001", Place: store.BeforeStatement, Statement: "conflict target"}, func(c context.Context, tx pgx.Tx) error { _, err := tx.Exec(c, match); return err }},
-		{"batch", store.AtBatchItem, store.ConflictFault{SQLState: "40001", Place: store.BeforeStatement, Statement: "conflict target"}, func(c context.Context, tx pgx.Tx) error {
+		{"Exec", store.AtStatement, store.ConflictFault{SQLState: pgerrcode.SerializationFailure, Place: store.BeforeStatement, Statement: "conflict target"}, func(c context.Context, tx pgx.Tx) error { _, err := tx.Exec(c, match); return err }},
+		{"batch", store.AtBatchItem, store.ConflictFault{SQLState: pgerrcode.SerializationFailure, Place: store.BeforeStatement, Statement: "conflict target"}, func(c context.Context, tx pgx.Tx) error {
 			var b pgx.Batch
 			b.Queue("select 77")
 			b.Queue(match)
 			return tx.SendBatch(c, &b).Close()
 		}},
-		{"Rows.Err", store.AtRowRead, store.ConflictFault{SQLState: "40001", Place: store.BeforeStatement, Statement: "conflict target"}, func(c context.Context, tx pgx.Tx) error {
+		{"Rows.Err", store.AtRowRead, store.ConflictFault{SQLState: pgerrcode.SerializationFailure, Place: store.BeforeStatement, Statement: "conflict target"}, func(c context.Context, tx pgx.Tx) error {
 			rows, err := tx.Query(c, match)
 			if err != nil {
 				return fmt.Errorf("Query, before reading the row: %w", err)
@@ -546,9 +548,9 @@ func TestARefusalIsRecordedWherePostgresReturnsIt(t *testing.T) {
 			}
 			return rows.Err()
 		}},
-		{"QueryRow", store.AtRowRead, store.ConflictFault{SQLState: "40001", Place: store.BeforeStatement, Statement: "conflict target"}, func(c context.Context, tx pgx.Tx) error { return tx.QueryRow(c, match).Scan(new(int)) }},
-		{"COMMIT", store.AtCommit, store.ConflictFault{SQLState: "40001", Place: store.CommitConflict}, func(c context.Context, tx pgx.Tx) error { execute(t, c, tx, writeItem, 1); return tx.Commit(c) }},
-		{"before second transaction writes", store.AtStatement, store.ConflictFault{SQLState: "40P01", Place: store.BeforeFirstWrite, Transaction: 2}, func(c context.Context, tx pgx.Tx) error {
+		{"QueryRow", store.AtRowRead, store.ConflictFault{SQLState: pgerrcode.SerializationFailure, Place: store.BeforeStatement, Statement: "conflict target"}, func(c context.Context, tx pgx.Tx) error { return tx.QueryRow(c, match).Scan(new(int)) }},
+		{"COMMIT", store.AtCommit, store.ConflictFault{SQLState: pgerrcode.SerializationFailure, Place: store.CommitConflict}, func(c context.Context, tx pgx.Tx) error { execute(t, c, tx, writeItem, 1); return tx.Commit(c) }},
+		{"before second transaction writes", store.AtStatement, store.ConflictFault{SQLState: pgerrcode.DeadlockDetected, Place: store.BeforeFirstWrite, Transaction: 2}, func(c context.Context, tx pgx.Tx) error {
 			execute(t, c, tx, writeItem, 1)
 			if err := tx.Rollback(c); err != nil {
 				return err
@@ -564,12 +566,11 @@ func TestARefusalIsRecordedWherePostgresReturnsIt(t *testing.T) {
 				t.Fatal(err)
 			}
 			err := row.run(c, begin(t, c, database.Pool))
-			var pg *pgconn.PgError
-			if !errors.As(err, &pg) || pg.Code != row.fault.SQLState {
+			if !sqlstate.ReadSQLState(err).Is(row.fault.SQLState) {
 				t.Fatalf("got %v, want PostgreSQL %s", err, row.fault.SQLState)
 			}
 			got := a.Refusals()
-			if len(got) != 1 || got[0].Place != row.place || got[0].SQLState != row.fault.SQLState {
+			if len(got) != 1 || got[0].Place != row.place || !sqlstate.SQLStateOf(got[0].SQLState).Is(row.fault.SQLState) {
 				t.Fatalf("refusals = %+v, want one %s at %s", got, row.fault.SQLState, row.place)
 			}
 			if durable, why := a.Durable(); durable {
@@ -587,8 +588,7 @@ func TestACommitWithNoAnswerIsRecordedDurable(t *testing.T) {
 	tx := begin(t, c, p)
 	execute(t, c, tx, writeItem, 1)
 	err := tx.Commit(c)
-	var pg *pgconn.PgError
-	if err == nil || errors.As(err, &pg) || errors.Is(err, pgx.ErrTxCommitRollback) {
+	if err == nil || sqlstate.ReadSQLState(err).PgError() != nil || errors.Is(err, pgx.ErrTxCommitRollback) {
 		t.Fatalf("commit = %v, want a lost answer", err)
 	}
 	if durable, why := a.Durable(); !durable || !slices.Equal(why, []string{"commit has no answer"}) {

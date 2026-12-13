@@ -10,9 +10,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -186,7 +187,7 @@ func TestPriorityMembersKeepTheirIssueFieldsAfterEveryWriteKind(t *testing.T) {
 		t.Fatalf("status move under REPEATABLE READ: %v", err)
 	}
 	err = rrStatus.Commit(ctx)
-	if err == nil || !store.ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) || !strings.Contains(err.Error(), "READ COMMITTED") {
+	if err == nil || !sqlstate.ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) || !strings.Contains(err.Error(), "READ COMMITTED") {
 		t.Fatalf("commit a status move under REPEATABLE READ = %v, want SQLSTATE %s naming READ COMMITTED", err, pgerrcode.ObjectNotInPrerequisiteState)
 	}
 	requirePriorityMembersEqual(t, database, "after a refused REPEATABLE READ status move")
@@ -210,7 +211,7 @@ func TestPriorityMembersKeepTheirIssueFieldsAfterEveryWriteKind(t *testing.T) {
 		t.Fatalf("event-append update under REPEATABLE READ: %v", err)
 	}
 	err = rrAppend.Commit(ctx)
-	if err == nil || !store.ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) || !strings.Contains(err.Error(), "READ COMMITTED") {
+	if err == nil || !sqlstate.ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) || !strings.Contains(err.Error(), "READ COMMITTED") {
 		t.Fatalf("commit an event append under REPEATABLE READ = %v, want SQLSTATE %s naming READ COMMITTED", err, pgerrcode.ObjectNotInPrerequisiteState)
 	}
 	// An update that names no value the table stores fires no trigger and commits under

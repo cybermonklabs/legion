@@ -17,9 +17,10 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/pgmigrate/gitfs"
 	"github.com/sjawhar/envoy/internal/testbaseline"
@@ -1164,11 +1165,11 @@ func seedRows(ctx context.Context, conn *pgx.Conn, table *seedTable, logf func(f
 				_, err := savepoint.Exec(ctx, statement, args...)
 				return err
 			})
-			var refusal *pgconn.PgError
-			if err != nil && landed > 0 && errors.As(err, &refusal) && (refusal.Code == "23505" || refusal.Code == "23514") &&
-				refusal.ConstraintName != "" && refusal.SchemaName == table.schema && refusal.TableName == table.relname {
+			state := sqlstate.ReadSQLState(err)
+			if err != nil && landed > 0 && state.Is(pgerrcode.UniqueViolation, pgerrcode.CheckViolation) &&
+				state.PgError().ConstraintName != "" && state.PgError().SchemaName == table.schema && state.PgError().TableName == table.relname {
 				logf("seed: %s drops its row %d, which the constraint %s refuses once an earlier row of the table has landed: %v",
-					table.name, ordinal, refusal.ConstraintName, err)
+					table.name, ordinal, state.PgError().ConstraintName, err)
 				continue
 			}
 			if err != nil {
@@ -1189,8 +1190,7 @@ func seedRows(ctx context.Context, conn *pgx.Conn, table *seedTable, logf func(f
 	if ordinal > 0 {
 		at = fmt.Sprintf("in its row %d", ordinal)
 	}
-	var refusal *pgconn.PgError
-	if errors.As(err, &refusal) {
+	if refusal := sqlstate.ReadSQLState(err).PgError(); refusal != nil {
 		named := ""
 		if refusal.ConstraintName != "" {
 			named += "; the constraint is " + refusal.ConstraintName
@@ -1408,15 +1408,17 @@ func requireSeedRows(t *testing.T, store *Store, want map[string]int) {
 	}
 }
 
-// requireSeedError fails t unless seeded, the seed's error, is not nil and its text holds each of
-// want.
-func requireSeedError(t *testing.T, seeded error, want ...string) {
+// requireSeedError checks the refusal's code, when supplied, and its independent diagnostic fields.
+func requireSeedError(t *testing.T, seeded error, code string, want ...string) {
 	t.Helper()
 	if seeded == nil {
 		t.Errorf("the seed answers no error, want one that names %q", want)
 		return
 	}
 	t.Logf("the seed's error: %v", seeded)
+	if code != "" && !sqlstate.TextNamesSQLState(seeded.Error(), code) {
+		t.Errorf("the seed's error does not name SQLSTATE %s:\n%v", code, seeded)
+	}
 	for _, text := range want {
 		if !strings.Contains(seeded.Error(), text) {
 			t.Errorf("the seed's error does not name %q:\n%v", text, seeded)
@@ -1424,11 +1426,12 @@ func requireSeedError(t *testing.T, seeded error, want ...string) {
 	}
 }
 
-// requireSeedLine fails t unless one line of lines, the seed's log, holds each of want.
-func requireSeedLine(t *testing.T, lines []string, want ...string) {
+// requireSeedLine checks the code and independent fields on the same diagnostic line.
+func requireSeedLine(t *testing.T, lines []string, code string, want ...string) {
 	t.Helper()
 	for _, line := range lines {
-		if !slices.ContainsFunc(want, func(text string) bool { return !strings.Contains(line, text) }) {
+		if (code == "" || sqlstate.TextNamesSQLState(line, code)) &&
+			!slices.ContainsFunc(want, func(text string) bool { return !strings.Contains(line, text) }) {
 			return
 		}
 	}
@@ -1501,7 +1504,7 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 			t.Errorf("the seed refuses: %v", seeded)
 		}
 		requireSeedRows(t, store, map[string]int{"seed_probe_filled": 1})
-		requireSeedLine(t, lines, "seed: seed_probe_filled already holds 1 row(s)", "the seed writes it none")
+		requireSeedLine(t, lines, "", "seed: seed_probe_filled already holds 1 row(s)", "the seed writes it none")
 	})
 
 	// The shape of issue_sessions_fill: a singleton key that defaults to true and must be true, so
@@ -1514,8 +1517,8 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 			t.Errorf("the seed refuses: %v", seeded)
 		}
 		requireSeedRows(t, store, map[string]int{"seed_probe_singleton": 1})
-		requireSeedLine(t, lines, "seed: seed_probe_singleton drops its row 2,", "the constraint seed_probe_singleton_pkey", "(SQLSTATE 23505)")
-		requireSeedLine(t, lines, "seed: seed_probe_singleton is left with the one row the seed wrote into it",
+		requireSeedLine(t, lines, pgerrcode.UniqueViolation, "seed: seed_probe_singleton drops its row 2,", "the constraint seed_probe_singleton_pkey")
+		requireSeedLine(t, lines, "", "seed: seed_probe_singleton is left with the one row the seed wrote into it",
 			"compared on that row alone, with no null row for its nullable columns")
 	})
 
@@ -1528,8 +1531,8 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 			t.Errorf("the seed refuses: %v", seeded)
 		}
 		requireSeedRows(t, store, map[string]int{"seed_probe_check": 1})
-		requireSeedLine(t, lines, "seed: seed_probe_check drops its row 2,", "the constraint seed_probe_check_id_check", "(SQLSTATE 23514)")
-		requireSeedLine(t, lines, "seed: seed_probe_check is left with the one row the seed wrote into it")
+		requireSeedLine(t, lines, pgerrcode.CheckViolation, "seed: seed_probe_check drops its row 2,", "the constraint seed_probe_check_id_check")
+		requireSeedLine(t, lines, "", "seed: seed_probe_check is left with the one row the seed wrote into it")
 	})
 
 	// seedRows drops a refused row only while the table already holds a row: a check constraint
@@ -1537,7 +1540,7 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 	t.Run("a first row that a check constraint refuses fails the table naming the constraint", func(t *testing.T) {
 		t.Parallel()
 		store, lines, seeded := seedProbe(t, "create table seed_probe_first_check (n integer not null check (n < 0))")
-		requireSeedError(t, seeded, "seed_probe_first_check holds no row after the seed: seed_probe_first_check refuses the seed in its row 1: ",
+		requireSeedError(t, seeded, "", "seed_probe_first_check holds no row after the seed: seed_probe_first_check refuses the seed in its row 1: ",
 			"the constraint is seed_probe_first_check_n_check")
 		requireSeedRows(t, store, map[string]int{"seed_probe_first_check": 0})
 		requireNoSeedLine(t, lines, "seed_probe_first_check drops")
@@ -1555,6 +1558,7 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 		reason, table string
 		statements    []string
 		rows          map[string]int
+		code          string
 		refusal       []string
 	}{
 		{
@@ -1564,7 +1568,8 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 				"create table seed_probe_null (n integer not null default nullif(nextval('seed_probe_null_n'), 2), note text not null)",
 			},
 			rows:    map[string]int{"seed_probe_null": 0},
-			refusal: []string{`null value in column "n"`, "(SQLSTATE 23502)"},
+			code:    pgerrcode.NotNullViolation,
+			refusal: []string{`null value in column "n"`},
 		},
 		{
 			reason: "a foreign key", table: "seed_probe_fk_child",
@@ -1574,7 +1579,8 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 				"create table seed_probe_fk_child (parent_id integer not null default nextval('seed_probe_fk_child_parent_id') references seed_probe_fk_parent (id))",
 			},
 			rows:    map[string]int{"seed_probe_fk_parent": 2, "seed_probe_fk_child": 0},
-			refusal: []string{"(SQLSTATE 23503)", "the constraint is seed_probe_fk_child_parent_id_fkey"},
+			code:    pgerrcode.ForeignKeyViolation,
+			refusal: []string{"the constraint is seed_probe_fk_child_parent_id_fkey"},
 		},
 		{
 			reason: "a trigger that raises", table: "seed_probe_raise",
@@ -1591,7 +1597,8 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 				"create trigger seed_probe_raise_one_row before insert on seed_probe_raise for each row execute function seed_probe_raise_one_row()",
 			},
 			rows:    map[string]int{"seed_probe_raise": 0},
-			refusal: []string{"seed_probe_raise takes one row (SQLSTATE P0001)"},
+			code:    pgerrcode.RaiseException,
+			refusal: []string{"seed_probe_raise takes one row"},
 		},
 		{
 			reason: "a trigger that raises a check violation", table: "seed_probe_raise_check",
@@ -1608,7 +1615,8 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 				"create trigger seed_probe_raise_check_one_row before insert on seed_probe_raise_check for each row execute function seed_probe_raise_check_one_row()",
 			},
 			rows:    map[string]int{"seed_probe_raise_check": 0},
-			refusal: []string{"seed_probe_raise_check takes one row (SQLSTATE 23514)"},
+			code:    pgerrcode.CheckViolation,
+			refusal: []string{"seed_probe_raise_check takes one row"},
 		},
 		{
 			reason: "a trigger's insert that another table's key refuses", table: "seed_probe_other_b_source",
@@ -1624,7 +1632,8 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 				"create trigger seed_probe_other_b_source_fills_a after insert on seed_probe_other_b_source for each row execute function seed_probe_other_b_source_fills_a()",
 			},
 			rows:    map[string]int{"seed_probe_other_b_source": 0, "seed_probe_other_a_target": 2},
-			refusal: []string{"(SQLSTATE 23505)", "the constraint is seed_probe_other_a_target_pkey"},
+			code:    pgerrcode.UniqueViolation,
+			refusal: []string{"the constraint is seed_probe_other_a_target_pkey"},
 		},
 		{
 			reason: "a trigger's insert that the key of a table of its name in another schema refuses", table: "seed_probe_twin",
@@ -1641,16 +1650,17 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 				"create trigger seed_probe_twin_fills_other after insert on seed_probe_twin for each row execute function seed_probe_twin_fills_other()",
 			},
 			rows:    map[string]int{"seed_probe_twin": 0, "seed_probe_twin_other.seed_probe_twin": 2},
-			refusal: []string{"(SQLSTATE 23505)", "the constraint is seed_probe_twin_pkey"},
+			code:    pgerrcode.UniqueViolation,
+			refusal: []string{"the constraint is seed_probe_twin_pkey"},
 		},
 	} {
 		t.Run("a second row refused by "+refused.reason+" fails the table", func(t *testing.T) {
 			t.Parallel()
 			store, lines, seeded := seedProbe(t, refused.statements...)
-			requireSeedError(t, seeded, append([]string{refused.table + " holds no row after the seed: " + refused.table + " refuses the seed in its row 2: "},
+			requireSeedError(t, seeded, refused.code, append([]string{refused.table + " holds no row after the seed: " + refused.table + " refuses the seed in its row 2: "},
 				refused.refusal...)...)
 			requireSeedRows(t, store, refused.rows)
-			requireSeedLine(t, lines, "seed: "+refused.table+" refuses the seed in its row 2: ")
+			requireSeedLine(t, lines, "", "seed: "+refused.table+" refuses the seed in its row 2: ")
 			requireNoSeedLine(t, lines, refused.table+" drops")
 		})
 	}
@@ -1671,8 +1681,8 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 			end
 			$$`,
 			"create trigger seed_probe_named_raise_one_row before insert on seed_probe_named_raise for each row execute function seed_probe_named_raise_one_row()")
-		requireSeedError(t, seeded, "seed_probe_named_raise holds no row after the seed: seed_probe_named_raise refuses the seed in its row 2: ",
-			"seed_probe_named_raise takes one row (SQLSTATE 23505)")
+		requireSeedError(t, seeded, pgerrcode.UniqueViolation, "seed_probe_named_raise holds no row after the seed: seed_probe_named_raise refuses the seed in its row 2: ",
+			"seed_probe_named_raise takes one row")
 		requireSeedRows(t, store, map[string]int{"seed_probe_named_raise": 0})
 		requireNoSeedLine(t, lines, "seed_probe_named_raise drops")
 	})
@@ -1693,7 +1703,7 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 			end
 			$$`,
 			"create constraint trigger seed_probe_deferred_one_row after insert on seed_probe_deferred deferrable initially deferred for each row execute function seed_probe_deferred_one_row()")
-		requireSeedError(t, seeded, "seed_probe_deferred holds no row after the seed: seed_probe_deferred refuses the seed at its commit", "(SQLSTATE 23505)")
+		requireSeedError(t, seeded, pgerrcode.UniqueViolation, "seed_probe_deferred holds no row after the seed: seed_probe_deferred refuses the seed at its commit")
 		requireSeedRows(t, store, map[string]int{"seed_probe_deferred": 0})
 		requireNoSeedLine(t, lines, "seed_probe_deferred drops")
 	})
@@ -1701,10 +1711,10 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 	t.Run("an empty table with a column of a type the seed does not know still fails", func(t *testing.T) {
 		t.Parallel()
 		store, lines, seeded := seedProbe(t, "create table seed_probe_unknown (at point not null)")
-		requireSeedError(t, seeded, "seed_probe_unknown holds no row after the seed: seed_probe_unknown refuses the seed in its row 1: ",
+		requireSeedError(t, seeded, "", "seed_probe_unknown holds no row after the seed: seed_probe_unknown refuses the seed in its row 1: ",
 			"seed_probe_unknown.at is of type point")
 		requireSeedRows(t, store, map[string]int{"seed_probe_unknown": 0})
-		requireSeedLine(t, lines, "seed: seed_probe_unknown refuses the seed in its row 1: ", "of type point")
+		requireSeedLine(t, lines, "", "seed: seed_probe_unknown refuses the seed in its row 1: ", "of type point")
 	})
 
 	// The order rule: seed_probe_order_c_source's insert trigger fills seed_probe_order_a_filled,
@@ -1730,7 +1740,7 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 			t.Errorf("the seed refuses: %v", seeded)
 		}
 		requireSeedRows(t, store, map[string]int{"seed_probe_order_a_filled": 2, "seed_probe_order_b_parent": 2, "seed_probe_order_c_source": 2})
-		requireSeedLine(t, lines, "seed: seed_probe_order_a_filled already holds 2 row(s)")
+		requireSeedLine(t, lines, "", "seed: seed_probe_order_a_filled already holds 2 row(s)")
 	})
 
 	// The order counts only the insert triggers that pg_trigger marks not tgisinternal
@@ -1785,7 +1795,7 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 			t.Errorf("the seed refuses: %v", seeded)
 		}
 		requireSeedRows(t, store, map[string]int{"seed_probe_tier_a_filled": 2, "seed_probe_tier_b_source": 2, "seed_probe_tier_c_child": 2})
-		requireSeedLine(t, lines, "seed: seed_probe_tier_a_filled already holds 2 row(s)")
+		requireSeedLine(t, lines, "", "seed: seed_probe_tier_a_filled already holds 2 row(s)")
 	})
 
 	// The order counts only the triggers whose tgtype has the INSERT bit (seedTables): a filled
@@ -1813,7 +1823,7 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 			t.Errorf("the seed refuses: %v", seeded)
 		}
 		requireSeedRows(t, store, map[string]int{"seed_probe_upd_a_filled": 2, "seed_probe_upd_b_source": 2})
-		requireSeedLine(t, lines, "seed: seed_probe_upd_a_filled already holds 2 row(s)")
+		requireSeedLine(t, lines, "", "seed: seed_probe_upd_a_filled already holds 2 row(s)")
 	})
 
 	// The judgment at the end: seed_probe_late_a_filled and seed_probe_late_b_source each have an
@@ -1843,7 +1853,7 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 			t.Errorf("the seed refuses: %v", seeded)
 		}
 		requireSeedRows(t, store, map[string]int{"seed_probe_late_a_filled": 2, "seed_probe_late_b_source": 2})
-		requireSeedLine(t, lines, "seed: seed_probe_late_a_filled refuses the seed in its row 1: ", "of type xid8",
+		requireSeedLine(t, lines, "", "seed: seed_probe_late_a_filled refuses the seed in its row 1: ", "of type xid8",
 			"judged on its rows once every table is written")
 	})
 }

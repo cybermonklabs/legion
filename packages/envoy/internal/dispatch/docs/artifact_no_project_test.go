@@ -3,11 +3,10 @@ package docs
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -23,9 +22,9 @@ func TestDocumentOwnerReadsServeARowWithNoProject(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	issueDocument := createDocument(t, database, "# Notes\n\nThe plan stands.\n")
-	var pgErr *pgconn.PgError
-	if _, err := database.Pool.Exec(ctx, `update artifacts set project_key = null where id = $1`, issueDocument); !errors.As(err, &pgErr) || pgErr.ConstraintName != "artifacts_one_owner" {
-		t.Fatalf("nulling an issue document's project = %v, want artifacts_one_owner to refuse it", err)
+	_, ownerErr := database.Pool.Exec(ctx, `update artifacts set project_key = null where id = $1`, issueDocument)
+	if pgErr := sqlstate.ReadSQLState(ownerErr).PgError(); pgErr == nil || pgErr.ConstraintName != "artifacts_one_owner" {
+		t.Fatalf("nulling an issue document's project = %v, want artifacts_one_owner to refuse it", ownerErr)
 	}
 	const session = "session-0123456789abcdef"
 	var conversationFile string

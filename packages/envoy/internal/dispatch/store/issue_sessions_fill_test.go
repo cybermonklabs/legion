@@ -10,9 +10,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -801,7 +802,7 @@ func TestTheTriggersWaitForAFillBatch(t *testing.T) {
 		}
 		defer probe.Rollback(context.Background())
 		_, err = probe.Exec(ctx, `lock table issue_sessions in exclusive mode nowait`)
-		if !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+		if !sqlstate.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 			t.Fatalf("lock table issue_sessions exclusive nowait (%s) = %v, want SQLSTATE %s", why, err, pgerrcode.LockNotAvailable)
 		}
 	}

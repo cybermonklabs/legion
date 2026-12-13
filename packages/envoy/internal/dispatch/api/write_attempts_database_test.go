@@ -13,13 +13,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	pgstate "github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -77,7 +79,7 @@ func TestAReadWorkerStillRunningStopsASecondAttempt(t *testing.T) {
 		rig.server.goReadWorker(read, func() { close(started); <-release; close(readEnded) })
 		testwait.Receive(t, "the read worker to start before the handler gives up waiting", started)
 		stop()
-		if err := attempt.SetConflictFault(store.ConflictFault{SQLState: "40001", Place: store.BeforeFirstWrite}); err != nil {
+		if err := attempt.SetConflictFault(store.ConflictFault{SQLState: pgerrcode.SerializationFailure, Place: store.BeforeFirstWrite}); err != nil {
 			t.Fatal(err)
 		}
 		rig.server.writeHandlerError(w, r, write(ctx, nil))
@@ -86,7 +88,7 @@ func TestAReadWorkerStillRunningStopsASecondAttempt(t *testing.T) {
 	_, reasons := attempt.Durable()
 	conflicts := attempt.Refusals()
 	if response.Code != 500 || fmt.Sprint(reasons) != "[launch: goReadWorker]" ||
-		len(conflicts) != 1 || conflicts[0].SQLState != "40001" || len(rig.writes(t)) != 0 {
+		len(conflicts) != 1 || !pgstate.SQLStateOf(conflicts[0].SQLState).Is(pgerrcode.SerializationFailure) || len(rig.writes(t)) != 0 {
 		t.Fatalf("while the worker runs: status %d, reasons %q, conflicts %v", response.Code, reasons, conflicts)
 	}
 	letGo()
@@ -98,17 +100,17 @@ func TestTheCauseOfAnAttemptsAnswerDecidesARetry(t *testing.T) {
 	t.Run("optional claim read", func(t *testing.T) {
 		handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{testHooks: true})
 		path := "/api/v1/issues/" + claimIssueKey(t, handler, "todo") + "/claim"
-		id := armTestConflict(t, handler, http.MethodPost, path, "40001", 1, store.BeforeStatement, 0, legionManagedStatusSQL)
+		id := armTestConflict(t, handler, http.MethodPost, path, pgerrcode.SerializationFailure, 1, store.BeforeStatement, 0, legionManagedStatusSQL)
 		response := dispatchRequest(t, handler, http.MethodPost, path, map[string]any{}, "alice")
 		trace := readTestAttempts(t, handler, http.MethodPost, path)
-		if response.Code != 200 || len(trace) != 1 || trace[0].CaseID != id || trace[0].SQLState != "40001" || trace[0].Place != store.AtRowRead {
+		if response.Code != 200 || len(trace) != 1 || trace[0].CaseID != id || !pgstate.SQLStateOf(trace[0].SQLState).Is(pgerrcode.SerializationFailure) || trace[0].Place != store.AtRowRead {
 			t.Fatalf("claim answered %d %s; attempts: %+v", response.Code, response.Body.String(), trace)
 		}
 	})
 	t.Run("message reply answers the read as not found", func(t *testing.T) {
 		handler, _, root, reply, _ := directConversationOn(t, "alice", testServerOptions{testHooks: true})
 		path := "/api/v1/messages/" + root.ID + "/reply"
-		id := armTestConflict(t, handler, http.MethodPost, path, "40001", 1, store.BeforeStatement, 0,
+		id := armTestConflict(t, handler, http.MethodPost, path, pgerrcode.SerializationFailure, 1, store.BeforeStatement, 0,
 			"from message_deliveries where message_id = $1 and attempt = $2 for update")
 		response := reply("I am looking into it.")
 		trace := readTestAttempts(t, handler, http.MethodPost, path)
@@ -126,7 +128,7 @@ func TestTheCauseOfAnAttemptsAnswerDecidesARetry(t *testing.T) {
 				}
 				ctx := r.Context()
 				attempt := store.AttemptFrom(ctx)
-				if err := attempt.SetConflictFault(store.ConflictFault{SQLState: "40001", Place: store.BeforeStatement, Statement: "select 21"}); err != nil {
+				if err := attempt.SetConflictFault(store.ConflictFault{SQLState: pgerrcode.SerializationFailure, Place: store.BeforeStatement, Statement: "select 21"}); err != nil {
 					t.Fatal(err)
 				}
 				tx, err := rig.database.Pool.Begin(ctx)
@@ -136,14 +138,14 @@ func TestTheCauseOfAnAttemptsAnswerDecidesARetry(t *testing.T) {
 				defer tx.Rollback(ctx)
 				var n int
 				err = tx.QueryRow(ctx, "select 21").Scan(&n)
-				if got := attempt.Refusals(); len(got) != 1 || got[0].SQLState != "40001" {
+				if got := attempt.Refusals(); len(got) != 1 || !pgstate.SQLStateOf(got[0].SQLState).Is(pgerrcode.SerializationFailure) {
 					t.Fatalf("read did not report the expected conflict: %v (%v)", got, err)
 				}
 				switch result {
 				case "wrapped cause":
 					rig.server.writeHandlerError(w, r, fmt.Errorf("read a row: %w", err))
 				case "same SQLSTATE from elsewhere":
-					rig.server.writeHandlerError(w, r, &pgconn.PgError{Code: "40001"})
+					rig.server.writeHandlerError(w, r, &pgconn.PgError{Code: pgerrcode.SerializationFailure})
 				default:
 					rig.server.writeHandlerError(w, r, errors.New("unrelated failure"))
 				}
@@ -198,7 +200,7 @@ func TestAConflictRunsAgainOnlyWhileNothingIsDurable(t *testing.T) {
 					store.AttemptFrom(ctx).RecordLaunch("detached work")
 					rig.server.detached.Go(func() {})
 				case "rollback":
-					if err := store.AttemptFrom(ctx).SetConflictFault(store.ConflictFault{SQLState: "40001", Place: store.CommitConflict}); err != nil {
+					if err := store.AttemptFrom(ctx).SetConflictFault(store.ConflictFault{SQLState: pgerrcode.SerializationFailure, Place: store.CommitConflict}); err != nil {
 						t.Fatal(err)
 					}
 					if err := write(ctx, nil); err == nil {
@@ -209,8 +211,7 @@ func TestAConflictRunsAgainOnlyWhileNothingIsDurable(t *testing.T) {
 					}
 				}
 				err := storetest.SerializationFailure(ctx, rig.database.Pool)
-				var conflict *pgconn.PgError
-				if !errors.As(err, &conflict) || conflict.Code != "40001" {
+				if !pgstate.ReadSQLState(err).Is(pgerrcode.SerializationFailure) {
 					t.Fatalf("expected a PostgreSQL serialization failure after %s, got %v", action, err)
 				}
 				rig.server.writeHandlerError(w, r, err)
@@ -241,7 +242,7 @@ func TestAConflictRunsAgainOnlyWhileNothingIsDurable(t *testing.T) {
 		requireCreatedIssue(t, createIssueRequest(t, handler, body))
 		const path = "/api/v1/issues"
 		before := len(readTestAttempts(t, handler, http.MethodPost, path))
-		id := armTestConflict(t, handler, http.MethodPost, path, "40001", 1, store.BeforeFirstWrite, 1, "")
+		id := armTestConflict(t, handler, http.MethodPost, path, pgerrcode.SerializationFailure, 1, store.BeforeFirstWrite, 1, "")
 		tx, err := database.Pool.Begin(t.Context())
 		if err != nil {
 			t.Fatal(err)
@@ -387,7 +388,7 @@ func TestAConflictThatRunsOutOfAttemptsAnswersWriteConflict(t *testing.T) {
 		issue := createTestIssue(t, handler, "RCV", "Retried status change")
 		path := "/api/v1/issues/" + issue + "/status-change"
 		body := map[string]any{"status": "in_progress"}
-		armTestConflict(t, handler, http.MethodPost, path, "40P01", "every", store.BeforeFirstWrite, 1, "")
+		armTestConflict(t, handler, http.MethodPost, path, pgerrcode.DeadlockDetected, "every", store.BeforeFirstWrite, 1, "")
 		for _, mark := range []bool{false, true} {
 			key := "past-recovery"
 			var point any = statusChangeRecovery{Changed: []statusChangeEntry{{Key: "OTHER-1", Status: "done"}}}
@@ -457,10 +458,10 @@ func TestTheConflictHookFailsTheTransactionItNames(t *testing.T) {
 		}
 		mux.ServeHTTP(w, r)
 	})
-	id := armTestConflict(t, handler, http.MethodPost, path, "40P01", "every", store.CommitConflict, 2, "")
+	id := armTestConflict(t, handler, http.MethodPost, path, pgerrcode.DeadlockDetected, "every", store.CommitConflict, 2, "")
 	response := dispatchRequest(t, handler, http.MethodPost, path, nil, "alice")
 	trace := readTestAttempts(t, handler, http.MethodPost, path)
-	if response.Code != 500 || len(trace) != 1 || trace[0].CaseID != id || trace[0].WritingTransactions != 2 || trace[0].SQLState != "40P01" || trace[0].Place != store.AtCommit {
+	if response.Code != 500 || len(trace) != 1 || trace[0].CaseID != id || trace[0].WritingTransactions != 2 || !pgstate.SQLStateOf(trace[0].SQLState).Is(pgerrcode.DeadlockDetected) || trace[0].Place != store.AtCommit {
 		t.Fatalf("answer=%d %s, trace=%+v", response.Code, response.Body.String(), trace)
 	}
 	var rows []string
@@ -490,7 +491,7 @@ func TestAFailedAttemptsLedgerAndSlotAreReleasedBeforeTheNextJoins(t *testing.T)
 	document := issue.PrimaryArtifactID
 	connectBrowserPeer(t, deps.Docs.(*docs.Service), document)
 	path := "/api/v1/artifacts/" + document + "/edits"
-	id := armTestConflict(t, handler, http.MethodPost, path, "40001", 1, store.CommitConflict, 1, "")
+	id := armTestConflict(t, handler, http.MethodPost, path, pgerrcode.SerializationFailure, 1, store.CommitConflict, 1, "")
 	hold := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/_test/recovery-holds", map[string]any{"artifact_id": document, "delay_ms": 50}, "alice")
 	if hold.Code != 204 {
 		t.Fatalf("hold room recovery: %d %s", hold.Code, hold.Body.String())
@@ -521,7 +522,7 @@ func TestAnotherWritesCommitConflictDoesNotRetryThisWrite(t *testing.T) {
 	connectBrowserPeer(t, service, document)
 	firstPath := "/api/v1/artifacts/" + document + "/edits"
 	secondPath := "/api/v2/artifacts/" + document + "/edits"
-	id := armTestConflict(t, handler, http.MethodPost, firstPath, "40001", 1, store.CommitConflict, 1, "")
+	id := armTestConflict(t, handler, http.MethodPost, firstPath, pgerrcode.SerializationFailure, 1, store.CommitConflict, 1, "")
 	evicting := make(chan struct{})
 	release, recoverRoom := heldUntilReleased(t)
 	if err := service.HoldFailedEviction(document, func() {
@@ -566,7 +567,7 @@ func TestAnotherWritesCommitConflictDoesNotRetryThisWrite(t *testing.T) {
 	recoverRoom()
 	testwait.Receive(t, "the first writer to return after room recovery", done)
 	trace = readTestAttempts(t, handler, http.MethodPost, firstPath)
-	if first.Code != 200 || len(trace) != 2 || trace[0].CaseID != id || trace[0].SQLState != "40001" || trace[0].Place != store.AtCommit {
+	if first.Code != 200 || len(trace) != 2 || trace[0].CaseID != id || !pgstate.SQLStateOf(trace[0].SQLState).Is(pgerrcode.SerializationFailure) || trace[0].Place != store.AtCommit {
 		t.Errorf("first writer: %d %s; attempts %+v", first.Code, first.Body.String(), trace)
 	}
 }
@@ -655,7 +656,7 @@ func TestOnlyTheWriteConflictThatReachesTheClientLogsAnError(t *testing.T) {
 					}
 					return true
 				})
-				if record.Level == slog.LevelWarn && sqlstate == "40001" {
+				if record.Level == slog.LevelWarn && pgstate.SQLStateOf(sqlstate).Is(pgerrcode.SerializationFailure) {
 					warnings++
 				}
 				if record.Level == slog.LevelError {
@@ -691,13 +692,13 @@ func TestAConditionalEditAdmittedByAFailedAttemptIsAdmittedAgain(t *testing.T) {
 	document := issue.PrimaryArtifactID
 	read := readDocumentPrecondition(t, handler, document)
 	path := "/api/v1/artifacts/" + document + "/edits"
-	armTestConflict(t, handler, http.MethodPost, path, "40001", 1, store.BeforeFirstWrite, 1, "")
+	armTestConflict(t, handler, http.MethodPost, path, pgerrcode.SerializationFailure, 1, store.BeforeFirstWrite, 1, "")
 	updates, versions, _ := documentMutationCounts(t, database, document)
 	reply := keyedRequest(t, handler, http.MethodPost, path, map[string]any{
 		"precondition": map[string]string{"document": read.Token}, "ops": []map[string]string{{"op": "replace", "find": "before", "with": "after"}},
 	}, "alice", "conditional")
 	trace := readTestAttempts(t, handler, http.MethodPost, path)
-	if reply.Code != 200 || len(trace) != 2 || trace[0].SQLState != "40001" || len(trace[0].DurableReasons) != 0 || trace[1].Status != 200 {
+	if reply.Code != 200 || len(trace) != 2 || !pgstate.SQLStateOf(trace[0].SQLState).Is(pgerrcode.SerializationFailure) || len(trace[0].DurableReasons) != 0 || trace[1].Status != 200 {
 		t.Fatalf("conditional edit: %d %s, trace %+v", reply.Code, reply.Body.String(), trace)
 	}
 	if u, v, _ := documentMutationCounts(t, database, document); u != updates+1 || v != versions+1 {

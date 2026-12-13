@@ -3,7 +3,6 @@ package refs
 import (
 	"context"
 	"fmt"
-	"math/rand/v2"
 	"reflect"
 	"slices"
 	"sort"
@@ -14,14 +13,16 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"math/rand/v2"
 )
 
 // mainClosureQuery is main's closure statement at commit d36289cb84b1, the eight-hop walk the
@@ -315,7 +316,7 @@ const untimedAnalyze = "analyze, timing off, format json"
 // queryCanceled is whether err is a statement Postgres cancelled, as statement_timeout does
 // (SQLSTATE 57014).
 func queryCanceled(err error) bool {
-	return store.ReadSQLState(err).Is(pgerrcode.QueryCanceled)
+	return sqlstate.ReadSQLState(err).Is(pgerrcode.QueryCanceled)
 }
 
 // lineDiff says, of two sorted lists, how many lines each holds that the other does not, and the

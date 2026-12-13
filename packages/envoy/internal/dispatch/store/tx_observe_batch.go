@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store/internal/txrecord"
 )
 
@@ -100,8 +101,7 @@ func (b *sampledBatch) itemFailed(err error) {
 // fromTheItem reports whether err, read from an item's rows, is the item's own failure rather than
 // a client's: the database's refusal, or a connection that is gone. A scan's error is the client's.
 func (b *sampledBatch) fromTheItem(err error) bool {
-	var refusal *pgconn.PgError
-	return errors.As(err, &refusal) || b.tx.Conn().IsClosed()
+	return sqlstate.ReadSQLState(err).PgError() != nil || b.tx.Conn().IsClosed()
 }
 
 func (b *sampledBatch) closeRows() {

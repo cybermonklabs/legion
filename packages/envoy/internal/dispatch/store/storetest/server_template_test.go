@@ -12,8 +12,9 @@ import (
 	"testing"
 
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -96,7 +97,7 @@ func TestOpenHandsATestOnlyItsOwnClone(t *testing.T) {
 		_ = conn.Close(ctx)
 		t.Fatalf("a connection to the template %s was let in; want it refused", template)
 	}
-	state := store.ReadSQLState(err)
+	state := sqlstate.ReadSQLState(err)
 	if !state.Is(pgerrcode.ObjectNotInPrerequisiteState) {
 		t.Fatalf("a connection to the template %s failed on %v; want Postgres's refusal of a database that allows no connections (SQLSTATE %s)", template, err, pgerrcode.ObjectNotInPrerequisiteState)
 	}

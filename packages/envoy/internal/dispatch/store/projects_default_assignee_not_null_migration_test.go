@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 )
 
 // projectsDefaultAssigneeNotNullVersion fills every project's default assignee from the login
@@ -56,7 +57,7 @@ func TestTheDefaultAssigneeBackfillFillsEveryProject(t *testing.T) {
 		}
 	}
 
-	if _, err := store.Pool.Exec(ctx, `insert into projects (key, name) values ('NODEF', 'No default')`); !ReadSQLState(err).Is(pgerrcode.NotNullViolation) {
+	if _, err := store.Pool.Exec(ctx, `insert into projects (key, name) values ('NODEF', 'No default')`); !sqlstate.ReadSQLState(err).Is(pgerrcode.NotNullViolation) {
 		t.Fatalf("a project inserted with no default: %v, want not_null_violation", err)
 	}
 }

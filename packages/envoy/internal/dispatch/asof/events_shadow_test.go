@@ -6,10 +6,11 @@ import (
 	"testing"
 
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -293,7 +294,7 @@ func TestAWriteThatBindPassesIsRefusedAtTheCutByTheDatabase(t *testing.T) {
 	const write = "select nextval('asof_written')"
 	refused := func(t *testing.T, what string, err error) {
 		t.Helper()
-		if !store.ReadSQLState(err).Is(pgerrcode.ReadOnlySQLTransaction) {
+		if !sqlstate.ReadSQLState(err).Is(pgerrcode.ReadOnlySQLTransaction) {
 			t.Errorf("%s: %v, want PostgreSQL's refusal of a write in a read-only transaction (%s)", what, err, pgerrcode.ReadOnlySQLTransaction)
 		}
 	}

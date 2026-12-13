@@ -1,4 +1,4 @@
-package store
+package sqlstate
 
 import (
 	"context"
@@ -16,7 +16,7 @@ func TestSQLStateIsComparesTheNamedCode(t *testing.T) {
 	t.Parallel()
 	codes := []string{
 		pgerrcode.UniqueViolation, pgerrcode.InvalidTextRepresentation, pgerrcode.UndefinedTable,
-		pgerrcode.InsufficientPrivilege, pgerrcode.LockNotAvailable, pgerrcode.ObjectInUse, pgerrcode.QueryCanceled,
+		pgerrcode.InsufficientPrivilege, pgerrcode.LockNotAvailable, pgerrcode.ObjectInUse, pgerrcode.QueryCanceled, TransactionTimeout,
 	}
 	pgErr := &pgconn.PgError{Code: pgerrcode.QueryCanceled}
 	type row struct {

@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -231,7 +232,7 @@ func TestCarriesVersionMigrationRefusesUnreadableStoredApprovals(t *testing.T) {
 
 	before := storedApprovals(t, database)
 	err := database.MigrateSet(ctx, migrationsThrough(t, asksApprovedCarriesVersionVersion))
-	if !ReadSQLState(err).Is(pgerrcode.CheckViolation) {
+	if !sqlstate.ReadSQLState(err).Is(pgerrcode.CheckViolation) {
 		t.Fatalf("the migration over ten unreadable requests answered %v, want its refusal (SQLSTATE %s)", err, pgerrcode.CheckViolation)
 	}
 	refusal := err.Error()
@@ -307,7 +308,7 @@ func TestCarriesVersionMigrationMeasuresTheWholeAsksRelationAgainstItsBound(t *t
 	err := database.MigrateSet(ctx, carriesVersionMigrationsWithLimit(t, sizes.total-1))
 	wantBytes := fmt.Sprintf("asks is %d bytes by pg_total_relation_size", sizes.total)
 	wantLimit := fmt.Sprintf("above the %d bytes", sizes.total-1)
-	if !ReadSQLState(err).Is(pgerrcode.ProgramLimitExceeded) || !strings.Contains(err.Error(), wantBytes) || !strings.Contains(err.Error(), wantLimit) {
+	if !sqlstate.ReadSQLState(err).Is(pgerrcode.ProgramLimitExceeded) || !strings.Contains(err.Error(), wantBytes) || !strings.Contains(err.Error(), wantLimit) {
 		t.Fatalf("the migration over asks of %+v under a bound one byte below its whole answered %v, want its refusal (SQLSTATE %s) saying %q and %q", sizes, err, pgerrcode.ProgramLimitExceeded, wantBytes, wantLimit)
 	}
 	requireCarriesVersionMigrationLeftNothing(t, database, before)
@@ -438,7 +439,7 @@ func TestCarriesVersionMigrationRefusesARealAsksTableAboveOneGiB(t *testing.T) {
 	err = database.MigrateSet(ctx, migrationsThrough(t, asksApprovedCarriesVersionVersion))
 	wantBytes := fmt.Sprintf("asks is %d bytes by pg_total_relation_size", sizes.total)
 	wantLimit := fmt.Sprintf("above the %d bytes", asksBackfillLimit)
-	if !ReadSQLState(err).Is(pgerrcode.ProgramLimitExceeded) || !strings.Contains(err.Error(), wantBytes) || !strings.Contains(err.Error(), wantLimit) {
+	if !sqlstate.ReadSQLState(err).Is(pgerrcode.ProgramLimitExceeded) || !strings.Contains(err.Error(), wantBytes) || !strings.Contains(err.Error(), wantLimit) {
 		t.Fatalf("the migration over asks of %+v answered %v, want its refusal (SQLSTATE %s) saying %q and %q", sizes, err, pgerrcode.ProgramLimitExceeded, wantBytes, wantLimit)
 	}
 	requireCarriesVersionMigrationLeftNothing(t, database, before)

@@ -18,14 +18,15 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -398,7 +399,7 @@ func TestSearchReturnsMarkedKeywordHitsAfterMeaningTimeout(t *testing.T) {
 		t.Fatalf("search after meaning timeout: degraded=%q results=%+v, want meaning_timeout and %s",
 			result.Degraded, result.Results, issue.Key)
 	}
-	if !store.TextNamesSQLState(logged.String(), pgerrcode.QueryCanceled) {
+	if !sqlstate.TextNamesSQLState(logged.String(), pgerrcode.QueryCanceled) {
 		t.Fatalf("search did not log the original PostgreSQL timeout: %s", logged.String())
 	}
 }

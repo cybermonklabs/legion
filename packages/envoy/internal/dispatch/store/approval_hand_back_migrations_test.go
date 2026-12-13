@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -96,7 +97,7 @@ func TestMigrate0064To0066RecordApprovalHandBacks(t *testing.T) {
 				)
 			)
 		`, requested)
-		state := ReadSQLState(err)
+		state := sqlstate.ReadSQLState(err)
 		if !state.Is(pgerrcode.CheckViolation) || state.PgError().ConstraintName != "asks_approval_kind_check" {
 			t.Fatalf("requested_version %s error = %v, want asks_approval_kind_check", requested, err)
 		}
@@ -138,7 +139,7 @@ func TestMigrate0064To0066RecordApprovalHandBacks(t *testing.T) {
 			pgerrcode.ForeignKeyViolation, "asks_handed_back_reply_id_fkey"},
 	} {
 		_, err := store.Pool.Exec(ctx, refused.sql)
-		state := ReadSQLState(err)
+		state := sqlstate.ReadSQLState(err)
 		if !state.Is(refused.code) || state.PgError().ConstraintName != refused.constraint {
 			t.Fatalf("handed_back_reply_id on %s: error = %v, want %s", refused.name, err, refused.constraint)
 		}

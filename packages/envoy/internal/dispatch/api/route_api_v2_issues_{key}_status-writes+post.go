@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -122,7 +123,7 @@ func queueWriteID(ledger *docs.Ledger, writeID, key string) error {
 // a UUID a row already holds (queueWriteID): the unique violation of the table's primary key, told
 // by the key's name. It is err itself for any other error.
 func writeIDTaken(err error, writeID string) error {
-	state := store.ReadSQLState(err)
+	state := sqlstate.ReadSQLState(err)
 	if state.Is(pgerrcode.UniqueViolation) && state.PgError().ConstraintName == writeIDsKey {
 		return errorf(apicode.WriteIDTaken, "write_id %s is carried by an event already, on this issue or another: "+
 			"Dispatch stores a UUID on at most one event, so this write wrote nothing", writeID)

@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 )
 
 // progressRowGone wraps err in sentinel where it is one of the two absences of a fill's progress
@@ -15,7 +16,7 @@ import (
 // answer through it, each with its own sentinel (ErrEmbeddingProjectKeyProgressGone,
 // ErrSearchItemsFillGone, ErrPriorityMembersProgressGone, ErrIssueResolvedProgressGone).
 func progressRowGone(sentinel, err error) error {
-	if errors.Is(err, pgx.ErrNoRows) || ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
+	if errors.Is(err, pgx.ErrNoRows) || sqlstate.ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
 		return fmt.Errorf("%w: %w", sentinel, err)
 	}
 	return err

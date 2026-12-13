@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -62,7 +63,7 @@ func TestAnInterruptedAsksPassReportsWhatItCommittedAndNoUncountedRemaining(t *t
 
 	interrupted := &logtest.Recorder{}
 	err := NewDecisionStep(database, catchUpCommit, slog.New(interrupted)).Boot(testwait.Context(t))
-	if !store.ReadSQLState(err).Is(pgerrcode.RaiseException) {
+	if !sqlstate.ReadSQLState(err).Is(pgerrcode.RaiseException) {
 		t.Fatalf("the boot whose second ask batch fails answered %v, want that batch's failure", err)
 	}
 	marked, owed := countAskMarks(t, database)

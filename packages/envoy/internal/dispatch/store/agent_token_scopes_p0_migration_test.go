@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 )
 
 // agentTokenScopesP0Version is the migration that lets agent_tokens.scopes hold p0
@@ -82,12 +83,12 @@ func TestTheP0MigrationKeepsEveryStoredTokensScopesAndTakesP0(t *testing.T) {
 		"read and p0":             {"read", "p0"},
 	} {
 		err := insertAgentTokenRow(ctx, store, "agent_tokens", name, scopes)
-		state := ReadSQLState(err)
+		state := sqlstate.ReadSQLState(err)
 		if !state.Is(pgerrcode.CheckViolation) || state.PgError().ConstraintName != "agent_tokens_scopes_check" {
 			t.Errorf("an insert of a token holding %s (%q): %v, want SQLSTATE %s naming agent_tokens_scopes_check", name, scopes, err, pgerrcode.CheckViolation)
 		}
 	}
-	if err := insertAgentTokenRow(ctx, store, "agent_read_tokens", "read and p0", []string{"read", "p0"}); !ReadSQLState(err).Is(pgerrcode.CheckViolation) {
+	if err := insertAgentTokenRow(ctx, store, "agent_read_tokens", "read and p0", []string{"read", "p0"}); !sqlstate.ReadSQLState(err).Is(pgerrcode.CheckViolation) {
 		t.Errorf("an insert of a read-only token holding read and p0: %v, want SQLSTATE %s", err, pgerrcode.CheckViolation)
 	}
 }

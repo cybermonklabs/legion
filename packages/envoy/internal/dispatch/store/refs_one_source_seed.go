@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 )
 
 // RefsOneSourceSeedBatch is how many sources one call of WalkRefsOneSourceSeed takes of the kind
@@ -209,7 +210,7 @@ func RefsOneSourceSeedProgress(ctx context.Context, pool *Pool) (string, bool, e
 // IsRefsOneSourceSeedGiveWay reports a lock or statement timeout from WalkRefsOneSourceSeed.
 // A caller with a cancelled context should handle that first.
 func IsRefsOneSourceSeedGiveWay(err error) bool {
-	return ReadSQLState(err).Is(pgerrcode.LockNotAvailable, pgerrcode.QueryCanceled)
+	return sqlstate.ReadSQLState(err).Is(pgerrcode.LockNotAvailable, pgerrcode.QueryCanceled)
 }
 
 // WalkRefsOneSourceSeed runs one batch of the seed of 20261203001000's refs_one_source_owed: it

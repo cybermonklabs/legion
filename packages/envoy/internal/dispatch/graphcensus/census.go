@@ -8,10 +8,11 @@ import (
 	"strings"
 
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
@@ -471,7 +472,7 @@ func openCensusSnapshot(ctx context.Context, conn *pgx.Conn, sizing bool, hooks 
 		if held && !hooks.lockOff {
 			if err := store.LockForSnapshot(ctx, tx, history); err != nil {
 				_ = tx.Rollback(ctx)
-				if attempt > 0 || !store.ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
+				if attempt > 0 || !sqlstate.ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
 					return nil, "", fmt.Errorf("lock %s for the census snapshot: %w", history, err)
 				}
 				continue

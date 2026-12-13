@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -116,13 +117,13 @@ func TestAKeyedCloseThatSettlesFirstRunsAgainAfterItsOwnConflict(t *testing.T) {
 				path, body := route.path(key), route.body(t, key)
 				idempotencyKey := "close-after-its-settlement-" + name
 				headers := asKeyed(dispatchTestLogin, idempotencyKey)
-				fault := armBinaryConflict(t, process, route.method, path, "40001", 1, 1, "before_first_write")
+				fault := armBinaryConflict(t, process, route.method, path, pgerrcode.SerializationFailure, 1, 1, "before_first_write")
 				first := process.send(t, route.method, path, body, headers)
 				clearBinaryConflict(t, process, fault)
 				requireBinaryAnswer(t, first, http.StatusOK)
 
 				// The fault fired in the first attempt, which the request ran again.
-				attempts := requireRetriedBinaryWrite(t, process, route.method, path, "40001", "", fault, http.StatusOK)
+				attempts := requireRetriedBinaryWrite(t, process, route.method, path, pgerrcode.SerializationFailure, "", fault, http.StatusOK)
 				if attempts[0].WritingTransactions != 1 || len(attempts[0].DurableReasons) != 0 {
 					t.Fatalf("the first attempt counted %d writing transactions and was made durable by %q; want the close's own "+
 						"transaction alone, refused, and nothing durable: the settlement's commit is no write of the attempt",

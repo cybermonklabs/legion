@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -876,7 +877,7 @@ func TestSearchTableReadsTextAsTodaysVectors(t *testing.T) {
 	store := openMigratedTestStore(t, latestVersion)
 	f := seedSearchItems(t, store)
 	long := searchtest.DistinctWords(120_000, "\n")
-	if _, err := store.Pool.Exec(ctx, `select to_tsvector('english', $1)`, long); !ReadSQLState(err).Is(pgerrcode.ProgramLimitExceeded) {
+	if _, err := store.Pool.Exec(ctx, `select to_tsvector('english', $1)`, long); !sqlstate.ReadSQLState(err).Is(pgerrcode.ProgramLimitExceeded) {
 		t.Fatalf("to_tsvector of the long text = %v, want %s string is too long for tsvector: the text must pass the limit", err, pgerrcode.ProgramLimitExceeded)
 	}
 	longComment := seedSearchItemsRow(t, store, "a comment past the vector limit",

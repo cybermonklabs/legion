@@ -11,10 +11,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -173,7 +174,7 @@ func TestAnAskBlockWhoseIDIsPastTheBoundSettles(t *testing.T) {
 	})
 	settleCurrentGeneration(t, service, original)
 	for line := range strings.Lines(logs.String()) {
-		if store.TextNamesSQLState(line, pgerrcode.ProgramLimitExceeded) {
+		if sqlstate.TextNamesSQLState(line, pgerrcode.ProgramLimitExceeded) {
 			t.Fatalf("the settlement of the long-id ask block failed: %.400s", line)
 		}
 	}
@@ -201,7 +202,7 @@ func TestAnAskBlockWhoseIDIsPastTheBoundSettles(t *testing.T) {
 	}
 	requireCopiedStates(t, service, copied, copiedFrom(t, service, ask.ID, original))
 	for line := range strings.Lines(logs.String()) {
-		if store.TextNamesSQLState(line, pgerrcode.ProgramLimitExceeded) {
+		if sqlstate.TextNamesSQLState(line, pgerrcode.ProgramLimitExceeded) {
 			t.Fatalf("a settlement failed on an index key past its limit: %.400s", line)
 		}
 	}
