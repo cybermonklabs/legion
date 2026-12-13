@@ -222,8 +222,9 @@ export function throughListArrow(box: ListBox): (page: Page) => Promise<TypedRun
     const run = await typeThroughList(field, [
       {
         keys: opened,
+        // Read every 16 ms, as `shows` reads: the wait sits inside the claimed run.
         until: async () => {
-          await expect.poll(() => pickerRows(list)).toEqual(DOOR_ROWS["@"]);
+          await expect.poll(() => pickerRows(list), { intervals: [16] }).toEqual(DOOR_ROWS["@"]);
           await page.keyboard.press("ArrowDown");
         },
       },

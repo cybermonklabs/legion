@@ -27,7 +27,8 @@
  *   already holds what the host draws next, and a paste whose line breaks the host rewrites stays
  *   one step.
  * - The run ends at an arrow key, Home, End, Page Up or Page Down that is no input method's key
- *   (`inputMethodKey`), at a pointer press, at a change of focus - another element taking the
+ *   (`inputMethodKey`) and whose default no listener prevents, as an open picker prevents its
+ *   arrows' (`caretKey`), at a pointer press, at a change of focus - another element taking the
  *   focus, though the box takes it back in the same task - and before an input whose selection
  *   differs from where the box's last change left it, as after Select All, except while an input
  *   method composes.
@@ -333,8 +334,6 @@ class BoxHistory {
     }
   }
 
-  /** Ends the typed run at the caret key pressed before the event being heard, unless a listener
-   *  took that key. */
   private endCaretKey(): void {
     const key = this.caretKey;
     this.caretKey = undefined;

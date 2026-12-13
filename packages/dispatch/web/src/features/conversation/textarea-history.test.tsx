@@ -250,7 +250,6 @@ test("an arrow key ends the typed run, though the caret comes back where it was"
   expect(box().value).toBe("");
 });
 
-// An open picker takes its arrow keys and prevents their default, so the caret stays where it was.
 test("an arrow key a listener takes, as an open picker does, does not end the typed run", async () => {
   const user = userEvent.setup();
   render(<Page />);
