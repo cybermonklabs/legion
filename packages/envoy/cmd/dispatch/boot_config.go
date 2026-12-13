@@ -69,6 +69,8 @@ type bootConfig struct {
 	MergeBotGroupSizes mergebot.GroupSizes
 	// MergeBotRetryRecord is off unless identical-input retries are explicitly enabled.
 	MergeBotRetryRecord string
+	// MergeBotGateAbsentAllow permits an absent or legacy gate publication.
+	MergeBotGateAbsentAllow bool
 	// MergeWindowApprovalCheck is DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and
 	// DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID, the approval check whose run by that App is approval
 	// in a repository whose rules require it, as the window's evaluator judges

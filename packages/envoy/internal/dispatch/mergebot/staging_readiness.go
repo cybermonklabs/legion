@@ -52,6 +52,9 @@ func (b *Bot) stagingReadyAtConclusion(ctx context.Context, s Staging) (ready, j
 		if !Ready(pr, admission, results, seen.snapshot.RequiredChecks, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck).Ready {
 			return false, true
 		}
+		if pr.Rank.HasIssue && !b.designGateReady(ctx, s.Repo, pr.Rank.IssueKey, member) {
+			return false, true
+		}
 		if pr.Rank.HasIssue {
 			if b.Results == nil {
 				return false, true
@@ -70,4 +73,24 @@ func (b *Bot) stagingReadyAtConclusion(ctx context.Context, s Staging) (ready, j
 		}
 	}
 	return true, true
+}
+
+func (b *Bot) designGateReady(ctx context.Context, repo, issue string, member Member) bool {
+	if issue == "" {
+		return false
+	}
+	open, published, openPresent, err := b.Stagings.DesignGate(ctx, issue)
+	if err != nil {
+		b.log().Warn("dispatch: merge bot: read design gate", "repo", repo, "issue", issue, "error", err)
+		return false
+	}
+	if !published || !openPresent {
+		if b.GateAbsentAllow {
+			b.log().Warn("dispatch: merge bot: admit head without a published design-gate verdict",
+				"repo", repo, "issue", issue, "number", member.Number, "head", member.Head)
+			return true
+		}
+		return false
+	}
+	return open != nil && *open
 }

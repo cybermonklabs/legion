@@ -130,22 +130,23 @@ const GitHubCaller = "merge_bot"
 // from mergewindow.BaseHeads; acceptance at an earlier head needs a clean-base-merge-only proof.
 // A failed read is not ready. Now is the bot's time, time.Now when nil.
 type Bot struct {
-	Modes         Modes
-	GroupSizes    GroupSizes
-	Store         BotStore
-	GitHub        GitHubReads
-	Stagings      StagingStore
-	StagingGitHub StagingReads
-	TreeChecks    TreeCheckStore
-	TreeGitHub    TreeCheckReads
-	Results       func(ctx context.Context, issueKey, head, repo, base string) (IssueResults, error)
-	Log           *slog.Logger
-	Now           func() time.Time
-	Builder       StagingBuilder
-	Tokens        StagingTokens
-	Teller        Teller
-	Flaky         FlakyRecord
-	Writes        LandWrites
+	Modes           Modes
+	GroupSizes      GroupSizes
+	GateAbsentAllow bool
+	Store           BotStore
+	GitHub          GitHubReads
+	Stagings        StagingStore
+	StagingGitHub   StagingReads
+	TreeChecks      TreeCheckStore
+	TreeGitHub      TreeCheckReads
+	Results         func(ctx context.Context, issueKey, head, repo, base string) (IssueResults, error)
+	Log             *slog.Logger
+	Now             func() time.Time
+	Builder         StagingBuilder
+	Tokens          StagingTokens
+	Teller          Teller
+	Flaky           FlakyRecord
+	Writes          LandWrites
 	// TimeoutClock controls only GitHub read deadlines, not logical ages or
 	// polling. Nil uses the real clock and OutcomeReadTimeout.
 	TimeoutClock clock.Timeouts
