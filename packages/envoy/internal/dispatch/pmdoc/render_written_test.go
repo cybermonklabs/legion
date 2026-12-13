@@ -54,7 +54,7 @@ func oracleWriteNulsAsReplacement(node *Node) {
 func oracleWriteLineBreaksIn(node *Node) {
 	switch node.Type {
 	case "paragraph", "heading":
-		node.Children = writtenLineBreaks(node.Children)
+		node.Children = writtenLineBreaks(node.Children, nil)
 	case "code_block":
 	default:
 		for _, child := range node.Children {

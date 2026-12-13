@@ -206,18 +206,19 @@ func TestInlineHTMLOnALineNoHardBreakOpensIsWrittenAsItIs(t *testing.T) {
 	}
 }
 
-// In a heading of level 1 or 2 that holds a hard break, which both writers write setext, its lines
-// as a paragraph's, each writer writes a hard break before inline HTML as in a paragraph
-// (htmlOnBreakLines): a backslash and a line ending, then the HTML, four columns in where Go's
-// reader would refuse its line at the line's start, and each later line of the HTML judged by the
-// paragraph's rule. Each tree holds the text `x`, a hard break and `<div>`, on which both readers
-// open a block of HTML at a line's start; HTML whose second line, `- y`, opens a list there, so
-// both writers write that line four columns in and the line after it bare; or `<meta\ta="b">`, on
-// which goldmark opens one where nothing follows the tag on its line, as the underline on the next
-// line does not. Go writes the underline `===` or `---`, the browser editor as long as the
-// heading's last line. Go reads both writings back as the tree, each later line of the HTML
-// without its leading spaces. tests/hard-break-before-html.test.ts in packages/proof-editor pins
-// the same bytes for the browser editor's writers and has its engine read both writings back.
+// In a heading of level 1 or 2 that holds a hard break before another inline node, which both
+// writers write setext, its lines as a paragraph's, each writer writes a hard break before inline
+// HTML as in a paragraph (htmlOnBreakLines): a backslash and a line ending, then the HTML, four
+// columns in where Go's reader would refuse its line at the line's start, and each later line of
+// the HTML judged by the paragraph's rule. Each tree holds the text `x`, a hard break and `<div>`,
+// on which both readers open a block of HTML at a line's start; HTML whose second line, `- y`,
+// opens a list there, so both writers write that line four columns in and the line after it bare;
+// or `<meta\ta="b">`, on which goldmark opens one where nothing follows the tag on its line, as the
+// underline on the next line does not. Go writes the underline `===` or `---`, the browser editor
+// as long as the heading's last line. Go reads both writings back as the tree, each later line of
+// the HTML without its leading spaces. tests/hard-break-before-html.test.ts in
+// packages/proof-editor pins the same bytes for the browser editor's writers and has its engine
+// read both writings back.
 func TestBothWritersKeepAHardBreakBeforeInlineHTMLInASetextHeadingAsInAParagraph(t *testing.T) {
 	t.Parallel()
 	// markdown reads as the heading, whose text the row's nodes replace; goWrites and editorWrites
