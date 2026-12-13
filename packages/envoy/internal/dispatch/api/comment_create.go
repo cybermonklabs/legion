@@ -1014,6 +1014,14 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if fixture != nil && fixture.Reply != nil {
+		block, err := s.restoreFixtureCommentReply(r.Context(), tx, actor, owner, threadTarget, fixture)
+		if err != nil {
+			s.writeHandlerError(w, r, fixtureReplyRefusal("comment", fixture.ID, fixture.SourceID, err))
+			return
+		}
+		threadTarget.ReplyBlock, threadTarget.Answers = block, fixture.Answers
+	}
 	if input.Turn != nil {
 		if threadTarget.AskID == nil {
 			writeError(w, r, apicode.TurnRequiresAsk, "turn is only valid on a reply to an ask")
@@ -1072,6 +1080,9 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		ReplyTo: input.ReplyTo, Answers: threadTarget.Answers, AskID: input.AskID, Turn: turn, Suggestion: suggestion,
 		Mentions: mentions, Deliveries: []model.CommentDelivery{}, RepliesToBlock: threadTarget.ReplyBlock.nodeID(),
 	}
+	if fixture != nil && fixture.EditedAt != nil {
+		comment.EditedAt = new(timestampValue(*fixture.EditedAt))
+	}
 	if threadTarget.ReplyBlock != nil {
 		// The comment's insert is queued, so the read that gives a stored reply its block finds
 		// nothing yet: the block read in the read phase is carried here instead, and the insert
@@ -1092,6 +1103,12 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		// A fixture's row takes its source creation time in place of the clock: fixture.validate
 		// checked that time's freshness and order under this same owner lock (queueCommentRow).
 		reads.createdAt = fixture.CreatedAt
+		if fixture.BlockIDs != nil {
+			if reads.item.index, err = reads.item.index.WithFixtureBlockIDs(fixture.BlockIDs); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+		}
 	}
 	stored, err := queueCommentRow(r.Context(), tx, ledger, &comment, visibility, projectionKind, reads)
 	if err != nil {
@@ -1517,10 +1534,10 @@ func queueCommentRow(
 	quote, occurrence := replyQuote(comment.ReplyBlock)
 	if err := queueExec(ledger, `
 		insert into comments (id, issue_key, artifact_id, author, body, anchor, reply_to, ask_id, turn, suggestion, replies_to_block,
-		                      replies_to_quote, replies_to_occurrence, answers, node_kind, node_address, created_at)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+		                      replies_to_quote, replies_to_occurrence, answers, node_kind, node_address, created_at, edited_at)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18::timestamptz)
 	`, comment.ID, comment.IssueKey, comment.ArtifactID, author, comment.Body, anchor, comment.ReplyTo, comment.AskID, comment.Turn,
-		suggestion, comment.RepliesToBlock, quote, occurrence, comment.Answers, nodeKind, nodeAddress, comment.CreatedAt); err != nil {
+		suggestion, comment.RepliesToBlock, quote, occurrence, comment.Answers, nodeKind, nodeAddress, comment.CreatedAt, comment.EditedAt); err != nil {
 		return commentStoreWrite{}, err
 	}
 	return stored, nil

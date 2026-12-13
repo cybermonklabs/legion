@@ -72,6 +72,13 @@ body: |-
   Artifact-import settlement starts only after the import transaction commits, preserving the
   copy-lock order. Fixture ask receipts include their historical opened_event_id as a required
   value on API v2. The review-writer inventory includes the fixture approval path.
+  Comment and message fixture hooks can restore a historical reply's quoted block. A quoted
+  comment or message carries its source /blocks inventory, which the hook binds to the verified
+  source body and keeps as the copy's canonical block ids. The reply carries its source reply
+  block (the shaped read's text tree is ignored) and the quoted post's inventory. It keeps the
+  stored quote, occurrence and source answers, including null, without a current-text quote
+  search. Comment and message imports keep the source's visible edited_at. Removed blocks,
+  deleted posts, ask parts, missing inventories and unmapped owners are refused before writing.
 time: 2026-12-12T04:13:43Z
 custom:
     Issue: pr9130

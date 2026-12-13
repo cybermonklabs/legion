@@ -462,8 +462,8 @@
 // The import never sends: it appends no event, opens no delivery attempt, keeps no recovery point
 // for a keyed request and calls no listener, for a targeted root or a body that mentions a session
 // too, so no publication, delivery sweep or repeat delivers the copy later. A targeted root keeps
-// its target with no attempt. The source's delivery attempts, edits, deletion and quoted reply
-// block are not imported. Both test-hook switches and authentication are required before body
+// its target with no attempt. The source's delivery attempts and deletion are not imported. Both
+// test-hook switches and authentication are required before body
 // decoding. The hook returns 201 with the stored message, source and target identities,
 // allocation and create lists, source and stored body digests and unresolved references.
 //

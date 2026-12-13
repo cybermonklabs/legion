@@ -388,7 +388,7 @@ func TestFixtureMessageImportRefusesInvalidMetadataAndUnknownMembersAtomically(t
 		{"delivery mode", func(b map[string]any) { message(b)["delivery"] = "steer" }, apicode.InvalidJSON},
 		{"urgency", func(b map[string]any) { message(b)["urgency"] = "high" }, apicode.InvalidJSON},
 		{"quoted block", func(b map[string]any) { message(b)["in_reply_to_block"] = "b1" }, apicode.InvalidJSON},
-		{"edit", func(b map[string]any) { message(b)["edited_at"] = "2026-03-05T09:30:00Z" }, apicode.InvalidJSON},
+		{"edit before creation", func(b map[string]any) { message(b)["edited_at"] = "2026-03-03T09:30:00Z" }, apicode.ArtifactInput},
 		{"nested actor", func(b map[string]any) { message(b)["author"].(map[string]any)["unexpected"] = true }, apicode.InvalidJSON},
 		{"nested map", func(b map[string]any) { b["ids"].([]any)[0].(map[string]any)["unexpected"] = true }, apicode.InvalidJSON},
 	} {

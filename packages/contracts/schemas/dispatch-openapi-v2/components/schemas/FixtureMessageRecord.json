@@ -7,6 +7,13 @@
       "format": "date-time",
       "type": "string"
     },
+    "edited_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "id": {
       "type": "string"
     },
@@ -14,6 +21,36 @@
       "type": [
         "null",
         "string"
+      ]
+    },
+    "reply_block": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/ReplyBlockWithTrees"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "reply_parent_blocks": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/ItemBlocks"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "source_blocks": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/ItemBlocks"
+        },
+        {
+          "type": "null"
+        }
       ]
     },
     "source_body": {

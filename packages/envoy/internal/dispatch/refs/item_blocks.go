@@ -337,12 +337,34 @@ func TombstoneItem(b *store.WriteBatch, kind ItemKind, itemID string) error {
 // those blocks hold; for an ask, also the targets of its own references, read beside them
 // (HeldRefs).
 type ItemIndex struct {
-	state    itemState
-	stored   []itemblocks.Stored
-	excerpts map[string]string
-	held     []itemBlockLink
-	refs     []Target
-	refsRead bool
+	state      itemState
+	stored     []itemblocks.Stored
+	excerpts   map[string]string
+	held       []itemBlockLink
+	refs       []Target
+	refsRead   bool
+	fixtureIDs []string
+}
+
+// WithFixtureBlockIDs preserves identities explicitly supplied by a source inventory. Aligning
+// equal text cannot recover those identities, and an existing index is not a fixture scaffold.
+func (index ItemIndex) WithFixtureBlockIDs(ids []string) (ItemIndex, error) {
+	if index.state.indexed || len(index.stored) != 0 {
+		return ItemIndex{}, fmt.Errorf("fixture block identities require a never-indexed item")
+	}
+	seen := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		number, ok := blockNumber(id)
+		if !ok || number < 1 || seen[id] {
+			return ItemIndex{}, fmt.Errorf("fixture block id %q is invalid or repeated", id)
+		}
+		seen[id] = true
+		if number >= index.state.nextBlock {
+			index.state.nextBlock = number + 1
+		}
+	}
+	index.fixtureIDs = ids
+	return index, nil
 }
 
 // itemBlockLink is one stored block mention of an item: the block holding it, the edge kind and
@@ -606,7 +628,15 @@ func planItemBlocks(
 	}
 
 	next := source.blocks
-	ids, counter, err := source.ids(stored, next, state.revision, counter)
+	var ids []string
+	if index.fixtureIDs != nil {
+		if len(index.fixtureIDs) != len(next) {
+			return ItemIndexing{}, fmt.Errorf("fixture inventory has %d blocks but copied body has %d", len(index.fixtureIDs), len(next))
+		}
+		ids = index.fixtureIDs
+	} else {
+		ids, counter, err = source.ids(stored, next, state.revision, counter)
+	}
 	if err != nil {
 		return ItemIndexing{}, err
 	}

@@ -29,11 +29,38 @@
       "format": "date-time",
       "type": "string"
     },
+    "edited_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "handed_back": {
       "type": "boolean"
     },
     "id": {
       "type": "string"
+    },
+    "reply_block": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/ReplyBlockWithTrees"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "reply_parent_blocks": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/ItemBlocks"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "reply_to": {
       "type": [
@@ -55,6 +82,16 @@
       "anyOf": [
         {
           "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "source_blocks": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/ItemBlocks"
         },
         {
           "type": "null"

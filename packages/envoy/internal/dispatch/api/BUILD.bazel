@@ -1223,6 +1223,7 @@ go_test(
         "fixture_import_test.go",
         "fixture_issue_create_test.go",
         "fixture_message_import_test.go",
+        "fixture_reply_restore_test.go",
         "fixture_result_import_test.go",
         "fixture_shared_test.go",
         "forward_merges_error_redaction_test.go",
