@@ -200,8 +200,18 @@ func typeScope(fact Fact) treelock.Scope {
 			Resting: &treelock.RestingRef{Artifacts: []string{f.ArtifactID}}}
 	case DispatchAskClosed:
 		// A request's close ends the steps pending on it, of any tree (GatesByPendingAsk): it holds
-		// their trees, read before its take.
-		return treelock.Scope{Kind: treelock.KindTrees, Issues: []string{f.Key}, Resting: &treelock.RestingRef{Asks: []string{f.Ask}}}
+		// their trees, read before its take, and its root's tree where the record holds the root.
+		return treelock.Scope{Kind: treelock.KindTrees, OptionalIssues: []string{f.Key}, Resting: &treelock.RestingRef{Asks: []string{f.Ask}}}
+	case DispatchAskOpened:
+		return treelock.ForIssueIfRecorded(f.Key)
+	case DispatchAskRestored:
+		return treelock.ForIssueIfRecorded(f.Key)
+	case DispatchAskReply:
+		return treelock.ForIssueIfRecorded(f.Key)
+	case DispatchApprovalMoved:
+		// An ask's events write only its root's mirror row, and nothing where the record holds no
+		// root (workflow's recordedRoot): no tree there.
+		return treelock.ForIssueIfRecorded(f.Key)
 	case DispatchIssue:
 		var scope treelock.Scope
 		if !f.HandedOver {

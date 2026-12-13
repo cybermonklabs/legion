@@ -5198,6 +5198,17 @@ func (s *Postgres) Slots(ctx context.Context, tx pgx.Tx) ([]Slot, error) {
 	return slots, nil
 }
 
+// HoldsSlot is whether issue holds a slot, read by its own key: no project read, so a fact of one
+// tree may ask it under that tree's key (WaitsForSlot). Every slot is written under the exclusive
+// barrier (admission's grants and releases), so a shared reader sees a settled row.
+func (s *Postgres) HoldsSlot(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
+	var holds bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from slots where issue = $1)`, issue).Scan(&holds); err != nil {
+		return false, fmt.Errorf("read whether %s holds a slot: %w", issue, err)
+	}
+	return holds, nil
+}
+
 // MarkSlotWait writes or deletes issue's row of slot_waits (Slot.WaitsSince): the insert keeps a
 // row that stands, so a wait keeps the moment it began across every pass that reads it again, and
 // a holder holding no slot has no row to write, since the row references the slot's and goes
