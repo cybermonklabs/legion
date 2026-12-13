@@ -16,24 +16,20 @@ import (
 // the bytes it writes for that paragraph under one of the marks the editor writes as a span, and
 // unmarked gives the bytes it writes for the same paragraph without the mark. Reading is what
 // both readers read back from each row: its texts, which of them carry the span's mark, and each
-// text's other marks. UnmarkedReading is what they read back from the unmarked paragraph, and
-// control says whether that is literal text or a link. A row of a full address (control "link")
-// gives main's bytes too, which wrote the text under a span as it is. Each shape is a paragraph
-// wholly under the span whose middle text holds a link, a code span or a strong, which the writer
-// writes inside the span as it writes them without the mark, with the same rows and readings.
+// text's other marks. UnmarkedReading is what they read back from the unmarked paragraph. Each
+// shape is a paragraph wholly under the span whose middle text holds a link, a code span or a
+// strong, which the writer writes inside the span as it writes them without the mark, with the
+// same rows and readings.
 type spanEscapeFixture struct {
 	Marks []spanEscapeMark `json:"marks"`
 	Cases []struct {
 		Name            string          `json:"name"`
-		Character       string          `json:"character"`
-		Control         string          `json:"control"`
 		UnmarkedReading []spanEscapeRun `json:"unmarkedReading"`
 		Reading         []spanEscapeRun `json:"reading"`
 		Unmarked        string          `json:"unmarked"`
 		Rows            []struct {
 			Mark     string `json:"mark"`
 			Markdown string `json:"markdown"`
-			Main     string `json:"main"`
 		} `json:"rows"`
 	} `json:"cases"`
 	Nested []struct {
@@ -77,11 +73,6 @@ type spanEscapeRun struct {
 type spanEscapeRunMark struct {
 	Type  string         `json:"type"`
 	Attrs map[string]any `json:"attrs"`
-}
-
-// linked says whether run is a link.
-func (run spanEscapeRun) linked() bool {
-	return slices.ContainsFunc(run.Marks, func(mark spanEscapeRunMark) bool { return mark.Type == "link" })
 }
 
 // describe is describeMark of the mark, decoded as this reader decodes the browser editor's JSON.
@@ -208,8 +199,9 @@ func spanEscapeReading(reading []spanEscapeRun, mark spanEscapeMark) []string {
 // text `**Zed**`, not bold `Zed`. A comment, a suggestion and an ask are read as the mark with
 // their id, author and kind; authorship, a flag and an approval as the inline HTML of their two
 // tags, the opening one with every attribute it was written with, around that text. A full
-// address under the mark reads as the same link as main's bytes for it do, and as the same
-// paragraph without the mark does: the escape the writer adds to it keeps no link from forming.
+// address under the mark reads as the same plain text as the paragraph without the mark does: the
+// empty link the writer puts inside it keeps a link from forming
+// (packages/proof-editor/src/plain-addresses.ts).
 func TestSpanEscapeReadsBackUnderEachMark(t *testing.T) {
 	t.Parallel()
 	fixture := readSpanEscapeFixture(t)
@@ -219,10 +211,6 @@ func TestSpanEscapeReadsBackUnderEachMark(t *testing.T) {
 			if got, want := readSpanEscapeParagraph(t, row.Unmarked), spanEscapeReading(row.UnmarkedReading, spanEscapeMark{}); !slices.Equal(got, want) {
 				t.Errorf("the unmarked control %q reads as %q, want %q", row.Unmarked, got, want)
 			}
-			linked := slices.ContainsFunc(row.UnmarkedReading, func(run spanEscapeRun) bool { return run.linked() && strings.Contains(run.Text, row.Character) })
-			if want := map[bool]string{false: "literal", true: "link"}[linked]; row.Control != want {
-				t.Errorf("control %q, but the unmarked control reads back as %s", row.Control, want)
-			}
 			if len(row.Rows) != len(fixture.Marks) {
 				t.Fatalf("%d rows, want one for each of the %d marks", len(row.Rows), len(fixture.Marks))
 			}
@@ -231,15 +219,6 @@ func TestSpanEscapeReadsBackUnderEachMark(t *testing.T) {
 				want := spanEscapeReading(row.Reading, mark)
 				if got := readSpanEscapeParagraph(t, marked.Markdown); !slices.Equal(got, want) {
 					t.Errorf("%s: %q reads as %q, want %q", marked.Mark, marked.Markdown, got, want)
-				}
-				if row.Control != "link" {
-					continue
-				}
-				if !slices.ContainsFunc(row.Reading, func(run spanEscapeRun) bool { return run.Marked && run.linked() }) {
-					t.Errorf("%s: the full address reads back with no link under the mark", marked.Mark)
-				}
-				if got := readSpanEscapeParagraph(t, marked.Main); !slices.Equal(got, want) {
-					t.Errorf("%s: main's %q reads as %q, want %q, as the head's %q", marked.Mark, marked.Main, got, want, marked.Markdown)
 				}
 			}
 		})

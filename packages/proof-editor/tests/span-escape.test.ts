@@ -33,7 +33,6 @@ interface SpanCase {
   readonly marked: string;
   readonly after: string;
   readonly link?: { readonly text: string; readonly href: string };
-  readonly control: "literal" | "link";
   readonly unmarked: string;
   readonly unmarkedReading: readonly Reading[];
   readonly reading: readonly Reading[];
@@ -178,10 +177,11 @@ function cutAtSpan(markdown: string, mark: SpanMark) {
 // The bytes `control`, the row's unmarked paragraph, writes for the span's words in place: the
 // words are the marked runs of the row's reading, and the runs before them give where they start.
 // Each unit of the control stands for one character: a backslash escape of ASCII punctuation, a
-// numeric character reference, or the character as it is. The units are read up to the words'
-// start and then across the words. Inside the span, a backslash that ends those bytes by an odd
-// run takes one more, so that it does not escape the closing tag's `<`: the one byte the span may
-// add to its words.
+// numeric character reference, or the character as it is; the empty link `[]()` that the writer
+// puts inside a plain address stands for none. The units are read up to the words' start and then
+// across the words. Inside the span, a backslash that ends those bytes by an odd run takes one
+// more, so that it does not escape the closing tag's `<`: the one byte the span may add to its
+// words.
 function controlInside(row: SpanCase, control: string): string {
   const first = row.reading.findIndex((run) => run.marked);
   const start = row.reading
@@ -197,7 +197,9 @@ function controlInside(row: SpanCase, control: string): string {
   const readUpTo = (length: number) => {
     while (read.length < length && at < control.length) {
       const reference = /^&#(?:x([0-9a-f]+)|([0-9]+));/i.exec(control.slice(at));
-      if (control[at] === "\\" && /[!-/:-@[-`{-~]/.test(control[at + 1] ?? "")) {
+      if (control.startsWith("[]()", at)) {
+        at += 4;
+      } else if (control[at] === "\\" && /[!-/:-@[-`{-~]/.test(control[at + 1] ?? "")) {
         read += control[at + 1];
         at += 2;
       } else if (reference) {
@@ -352,7 +354,6 @@ for (const row of [...fixture.cases, ...fixture.contexts]) {
       expected(row.unmarkedReading)
     );
     expect(row.rows.map((marked) => marked.mark)).toEqual(fixture.marks.map((mark) => mark.mark));
-    expect(row.control).toBe(row.name.startsWith("full-") ? "link" : "literal");
     // A space at a span's edge stays inside the span: space-start's two leading spaces are under it.
     expect(
       row.reading
@@ -380,13 +381,6 @@ for (const row of [...fixture.cases, ...fixture.contexts]) {
         runs(engine.parseMarkdown(written.replace(/\r\n?/g, "\n"))),
         `${row.name}/${mark.mark}`
       ).toEqual(reading);
-      if (row.control === "link") {
-        expect(
-          row.reading.some((run) => run.marked && run.marks?.some((held) => held.type === "link"))
-        ).toBe(true);
-        expect(marked.main).toBe(`${row.before}${mark.openTag}${row.marked}</span>${row.after}\n`);
-        expect(runs(engine.parseMarkdown(marked.main ?? ""))).toEqual(reading);
-      }
       if (row.name === "star" && mark.mark === "proofAuthored") {
         const text = engine.parseMarkdown(written).firstChild?.child(1);
         expect(text?.text).toBe("**Zed**");
@@ -423,7 +417,7 @@ for (const shape of fixture.shapes) {
   });
 }
 
-test("live: each input under each mark keeps its escapes and reads back literally or as the same full-address link", async () => {
+test("live: each input under each mark keeps its escapes and reads back literally", async () => {
   await withMarksEditor(
     "",
     ({ handle }) => {

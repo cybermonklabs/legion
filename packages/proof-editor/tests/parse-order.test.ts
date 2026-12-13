@@ -18,6 +18,7 @@ import { accept, suggestReplace } from "proof-sdk-upstream/src/editor/plugins/ma
 import remarkParse from "remark-parse";
 import remarkStringify from "remark-stringify";
 import { createHeadlessProof } from "../src/lib-headless.js";
+import { remarkPlainAddresses } from "../src/plain-addresses.js";
 import { remarkWholeCharacterReferences } from "../src/whole-character-references.js";
 import { remarkWithoutEmptyTexts } from "../src/without-empty-texts.js";
 import { blocks, serverBlockSchema } from "./block-schema-fixture";
@@ -197,6 +198,7 @@ test("headless serializeProcessor syntax extensions follow the parser plugin ord
     remarkStringify,
     remarkWithoutEmptyTexts,
     remarkWholeCharacterReferences,
+    remarkPlainAddresses,
   ]);
 
   expect(

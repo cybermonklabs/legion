@@ -62,7 +62,6 @@
       "before": "Alpha ",
       "marked": "Zed\rMore",
       "after": "Bravo",
-      "control": "literal",
       "unmarkedReading": [
         {
           "text": "Alpha Zed\rMoreBravo"
@@ -114,7 +113,6 @@
       "before": "Alpha ",
       "marked": "**Zed**",
       "after": "Bravo",
-      "control": "literal",
       "unmarkedReading": [
         {
           "text": "Alpha **Zed**Bravo"
@@ -166,7 +164,6 @@
       "before": "Alpha ",
       "marked": "__Zed__",
       "after": "Bravo",
-      "control": "literal",
       "unmarkedReading": [
         {
           "text": "Alpha __Zed__Bravo"
@@ -218,7 +215,6 @@
       "before": "Alpha ",
       "marked": "`Zed`",
       "after": "Bravo",
-      "control": "literal",
       "unmarkedReading": [
         {
           "text": "Alpha `Zed`Bravo"
@@ -270,7 +266,6 @@
       "before": "Alpha ",
       "marked": "~~Zed~~",
       "after": "Bravo",
-      "control": "literal",
       "unmarkedReading": [
         {
           "text": "Alpha ~~Zed~~Bravo"
@@ -322,7 +317,6 @@
       "before": "Alpha ",
       "marked": "[Zed](u)",
       "after": "Bravo",
-      "control": "literal",
       "unmarkedReading": [
         {
           "text": "Alpha [Zed](u)Bravo"
@@ -374,7 +368,6 @@
       "before": "Alpha ",
       "marked": "Zed](x)",
       "after": "Bravo",
-      "control": "literal",
       "unmarkedReading": [
         {
           "text": "Alpha Zed](x)Bravo"
@@ -430,7 +423,6 @@
         "text": "Zed",
         "href": "https://example.com"
       },
-      "control": "literal",
       "unmarkedReading": [
         {
           "text": "Alpha !"
@@ -503,7 +495,6 @@
       "before": "",
       "marked": "# Zed",
       "after": "",
-      "control": "literal",
       "unmarkedReading": [
         {
           "text": "# Zed"
@@ -549,7 +540,6 @@
       "before": "",
       "marked": "+ Zed",
       "after": "",
-      "control": "literal",
       "unmarkedReading": [
         {
           "text": "+ Zed"
@@ -595,7 +585,6 @@
       "before": "",
       "marked": "- Zed",
       "after": "",
-      "control": "literal",
       "unmarkedReading": [
         {
           "text": "- Zed"
@@ -641,7 +630,6 @@
       "before": "",
       "marked": "= Zed",
       "after": "",
-      "control": "literal",
       "unmarkedReading": [
         {
           "text": "= Zed"
@@ -687,7 +675,6 @@
       "before": "",
       "marked": "> Zed",
       "after": "",
-      "control": "literal",
       "unmarkedReading": [
         {
           "text": "> Zed"
@@ -733,7 +720,6 @@
       "before": "",
       "marked": "| Zed",
       "after": "",
-      "control": "literal",
       "unmarkedReading": [
         {
           "text": "| Zed"
@@ -779,7 +765,6 @@
       "before": "",
       "marked": "1. Zed",
       "after": "",
-      "control": "literal",
       "unmarkedReading": [
         {
           "text": "1. Zed"
@@ -825,7 +810,6 @@
       "before": "Alpha ",
       "marked": "w.Zed",
       "after": " Bravo",
-      "control": "literal",
       "unmarkedReading": [
         {
           "text": "Alpha w.Zed Bravo"
@@ -877,7 +861,6 @@
       "before": "",
       "marked": "1) Zed",
       "after": "",
-      "control": "literal",
       "unmarkedReading": [
         {
           "text": "1) Zed"
@@ -923,7 +906,6 @@
       "before": "Alpha ",
       "marked": "&amp;",
       "after": " Bravo",
-      "control": "literal",
       "unmarkedReading": [
         {
           "text": "Alpha &amp; Bravo"
@@ -975,7 +957,6 @@
       "before": "Alpha ",
       "marked": "<Zed>",
       "after": " Bravo",
-      "control": "literal",
       "unmarkedReading": [
         {
           "text": "Alpha <Zed> Bravo"
@@ -1027,7 +1008,6 @@
       "before": "Alpha ",
       "marked": ":Zed",
       "after": " Bravo",
-      "control": "literal",
       "unmarkedReading": [
         {
           "text": "Alpha :Zed Bravo"
@@ -1079,7 +1059,6 @@
       "before": "Alpha ",
       "marked": "p:/Zed",
       "after": " Bravo",
-      "control": "literal",
       "unmarkedReading": [
         {
           "text": "Alpha p:/Zed Bravo"
@@ -1131,7 +1110,6 @@
       "before": "",
       "marked": ":::Zed",
       "after": "",
-      "control": "literal",
       "unmarkedReading": [
         {
           "text": ":::Zed"
@@ -1177,7 +1155,6 @@
       "before": "Alpha ",
       "marked": "a@b",
       "after": " Bravo",
-      "control": "literal",
       "unmarkedReading": [
         {
           "text": "Alpha a@b Bravo"
@@ -1229,25 +1206,9 @@
       "before": "Alpha ",
       "marked": "http://zed.com",
       "after": " Bravo",
-      "control": "link",
       "unmarkedReading": [
         {
-          "text": "Alpha "
-        },
-        {
-          "text": "http://zed.com",
-          "marks": [
-            {
-              "type": "link",
-              "attrs": {
-                "href": "http://zed.com",
-                "title": null
-              }
-            }
-          ]
-        },
-        {
-          "text": " Bravo"
+          "text": "Alpha http://zed.com Bravo"
         }
       ],
       "reading": [
@@ -1256,51 +1217,42 @@
         },
         {
           "text": "http://zed.com",
-          "marked": true,
-          "marks": [
-            {
-              "type": "link",
-              "attrs": {
-                "href": "http://zed.com",
-                "title": null
-              }
-            }
-          ]
+          "marked": true
         },
         {
           "text": " Bravo"
         }
       ],
-      "unmarked": "Alpha http\\://zed.com Bravo\n",
+      "unmarked": "Alpha h[]()ttp\\://zed.com Bravo\n",
       "rows": [
         {
           "mark": "proofAuthored",
-          "markdown": "Alpha <span data-proof=\"authored\" data-by=\"human:alice\">http\\://zed.com</span> Bravo\n",
+          "markdown": "Alpha <span data-proof=\"authored\" data-by=\"human:alice\">h[]()ttp\\://zed.com</span> Bravo\n",
           "main": "Alpha <span data-proof=\"authored\" data-by=\"human:alice\">http://zed.com</span> Bravo\n"
         },
         {
           "mark": "proofFlagged",
-          "markdown": "Alpha <span data-proof=\"flagged\" data-id=\"f1\" data-by=\"human:alice\">http\\://zed.com</span> Bravo\n",
+          "markdown": "Alpha <span data-proof=\"flagged\" data-id=\"f1\" data-by=\"human:alice\">h[]()ttp\\://zed.com</span> Bravo\n",
           "main": "Alpha <span data-proof=\"flagged\" data-id=\"f1\" data-by=\"human:alice\">http://zed.com</span> Bravo\n"
         },
         {
           "mark": "proofApproved",
-          "markdown": "Alpha <span data-proof=\"approved\" data-id=\"p1\" data-by=\"human:alice\">http\\://zed.com</span> Bravo\n",
+          "markdown": "Alpha <span data-proof=\"approved\" data-id=\"p1\" data-by=\"human:alice\">h[]()ttp\\://zed.com</span> Bravo\n",
           "main": "Alpha <span data-proof=\"approved\" data-id=\"p1\" data-by=\"human:alice\">http://zed.com</span> Bravo\n"
         },
         {
           "mark": "proofComment",
-          "markdown": "Alpha <span data-proof=\"comment\" data-id=\"c1\" data-by=\"human:alice\">http\\://zed.com</span> Bravo\n",
+          "markdown": "Alpha <span data-proof=\"comment\" data-id=\"c1\" data-by=\"human:alice\">h[]()ttp\\://zed.com</span> Bravo\n",
           "main": "Alpha <span data-proof=\"comment\" data-id=\"c1\" data-by=\"human:alice\">http://zed.com</span> Bravo\n"
         },
         {
           "mark": "proofSuggestion",
-          "markdown": "Alpha <span data-proof=\"suggestion\" data-id=\"s1\" data-by=\"human:alice\" data-kind=\"replace\">http\\://zed.com</span> Bravo\n",
+          "markdown": "Alpha <span data-proof=\"suggestion\" data-id=\"s1\" data-by=\"human:alice\" data-kind=\"replace\">h[]()ttp\\://zed.com</span> Bravo\n",
           "main": "Alpha <span data-proof=\"suggestion\" data-id=\"s1\" data-by=\"human:alice\" data-kind=\"replace\">http://zed.com</span> Bravo\n"
         },
         {
           "mark": "dispatchAsk",
-          "markdown": "Alpha <span data-dispatch=\"ask\" data-id=\"a1\" data-by=\"human:alice\">http\\://zed.com</span> Bravo\n",
+          "markdown": "Alpha <span data-dispatch=\"ask\" data-id=\"a1\" data-by=\"human:alice\">h[]()ttp\\://zed.com</span> Bravo\n",
           "main": "Alpha <span data-dispatch=\"ask\" data-id=\"a1\" data-by=\"human:alice\">http://zed.com</span> Bravo\n"
         }
       ]
@@ -1311,25 +1263,9 @@
       "before": "Alpha ",
       "marked": "www.zed.com",
       "after": " Bravo",
-      "control": "link",
       "unmarkedReading": [
         {
-          "text": "Alpha "
-        },
-        {
-          "text": "www.zed.com",
-          "marks": [
-            {
-              "type": "link",
-              "attrs": {
-                "href": "http://www.zed.com",
-                "title": null
-              }
-            }
-          ]
-        },
-        {
-          "text": " Bravo"
+          "text": "Alpha www.zed.com Bravo"
         }
       ],
       "reading": [
@@ -1338,51 +1274,42 @@
         },
         {
           "text": "www.zed.com",
-          "marked": true,
-          "marks": [
-            {
-              "type": "link",
-              "attrs": {
-                "href": "http://www.zed.com",
-                "title": null
-              }
-            }
-          ]
+          "marked": true
         },
         {
           "text": " Bravo"
         }
       ],
-      "unmarked": "Alpha www\\.zed.com Bravo\n",
+      "unmarked": "Alpha w[]()ww\\.zed.com Bravo\n",
       "rows": [
         {
           "mark": "proofAuthored",
-          "markdown": "Alpha <span data-proof=\"authored\" data-by=\"human:alice\">www\\.zed.com</span> Bravo\n",
+          "markdown": "Alpha <span data-proof=\"authored\" data-by=\"human:alice\">w[]()ww\\.zed.com</span> Bravo\n",
           "main": "Alpha <span data-proof=\"authored\" data-by=\"human:alice\">www.zed.com</span> Bravo\n"
         },
         {
           "mark": "proofFlagged",
-          "markdown": "Alpha <span data-proof=\"flagged\" data-id=\"f1\" data-by=\"human:alice\">www\\.zed.com</span> Bravo\n",
+          "markdown": "Alpha <span data-proof=\"flagged\" data-id=\"f1\" data-by=\"human:alice\">w[]()ww\\.zed.com</span> Bravo\n",
           "main": "Alpha <span data-proof=\"flagged\" data-id=\"f1\" data-by=\"human:alice\">www.zed.com</span> Bravo\n"
         },
         {
           "mark": "proofApproved",
-          "markdown": "Alpha <span data-proof=\"approved\" data-id=\"p1\" data-by=\"human:alice\">www\\.zed.com</span> Bravo\n",
+          "markdown": "Alpha <span data-proof=\"approved\" data-id=\"p1\" data-by=\"human:alice\">w[]()ww\\.zed.com</span> Bravo\n",
           "main": "Alpha <span data-proof=\"approved\" data-id=\"p1\" data-by=\"human:alice\">www.zed.com</span> Bravo\n"
         },
         {
           "mark": "proofComment",
-          "markdown": "Alpha <span data-proof=\"comment\" data-id=\"c1\" data-by=\"human:alice\">www\\.zed.com</span> Bravo\n",
+          "markdown": "Alpha <span data-proof=\"comment\" data-id=\"c1\" data-by=\"human:alice\">w[]()ww\\.zed.com</span> Bravo\n",
           "main": "Alpha <span data-proof=\"comment\" data-id=\"c1\" data-by=\"human:alice\">www.zed.com</span> Bravo\n"
         },
         {
           "mark": "proofSuggestion",
-          "markdown": "Alpha <span data-proof=\"suggestion\" data-id=\"s1\" data-by=\"human:alice\" data-kind=\"replace\">www\\.zed.com</span> Bravo\n",
+          "markdown": "Alpha <span data-proof=\"suggestion\" data-id=\"s1\" data-by=\"human:alice\" data-kind=\"replace\">w[]()ww\\.zed.com</span> Bravo\n",
           "main": "Alpha <span data-proof=\"suggestion\" data-id=\"s1\" data-by=\"human:alice\" data-kind=\"replace\">www.zed.com</span> Bravo\n"
         },
         {
           "mark": "dispatchAsk",
-          "markdown": "Alpha <span data-dispatch=\"ask\" data-id=\"a1\" data-by=\"human:alice\">www\\.zed.com</span> Bravo\n",
+          "markdown": "Alpha <span data-dispatch=\"ask\" data-id=\"a1\" data-by=\"human:alice\">w[]()ww\\.zed.com</span> Bravo\n",
           "main": "Alpha <span data-dispatch=\"ask\" data-id=\"a1\" data-by=\"human:alice\">www.zed.com</span> Bravo\n"
         }
       ]
@@ -1393,25 +1320,9 @@
       "before": "Alpha ",
       "marked": "zed@zed.com",
       "after": " Bravo",
-      "control": "link",
       "unmarkedReading": [
         {
-          "text": "Alpha "
-        },
-        {
-          "text": "zed@zed.com",
-          "marks": [
-            {
-              "type": "link",
-              "attrs": {
-                "href": "mailto:zed@zed.com",
-                "title": null
-              }
-            }
-          ]
-        },
-        {
-          "text": " Bravo"
+          "text": "Alpha zed@zed.com Bravo"
         }
       ],
       "reading": [
@@ -1420,51 +1331,42 @@
         },
         {
           "text": "zed@zed.com",
-          "marked": true,
-          "marks": [
-            {
-              "type": "link",
-              "attrs": {
-                "href": "mailto:zed@zed.com",
-                "title": null
-              }
-            }
-          ]
+          "marked": true
         },
         {
           "text": " Bravo"
         }
       ],
-      "unmarked": "Alpha zed\\@zed.com Bravo\n",
+      "unmarked": "Alpha zed[]()@zed.com Bravo\n",
       "rows": [
         {
           "mark": "proofAuthored",
-          "markdown": "Alpha <span data-proof=\"authored\" data-by=\"human:alice\">zed\\@zed.com</span> Bravo\n",
+          "markdown": "Alpha <span data-proof=\"authored\" data-by=\"human:alice\">zed[]()@zed.com</span> Bravo\n",
           "main": "Alpha <span data-proof=\"authored\" data-by=\"human:alice\">zed@zed.com</span> Bravo\n"
         },
         {
           "mark": "proofFlagged",
-          "markdown": "Alpha <span data-proof=\"flagged\" data-id=\"f1\" data-by=\"human:alice\">zed\\@zed.com</span> Bravo\n",
+          "markdown": "Alpha <span data-proof=\"flagged\" data-id=\"f1\" data-by=\"human:alice\">zed[]()@zed.com</span> Bravo\n",
           "main": "Alpha <span data-proof=\"flagged\" data-id=\"f1\" data-by=\"human:alice\">zed@zed.com</span> Bravo\n"
         },
         {
           "mark": "proofApproved",
-          "markdown": "Alpha <span data-proof=\"approved\" data-id=\"p1\" data-by=\"human:alice\">zed\\@zed.com</span> Bravo\n",
+          "markdown": "Alpha <span data-proof=\"approved\" data-id=\"p1\" data-by=\"human:alice\">zed[]()@zed.com</span> Bravo\n",
           "main": "Alpha <span data-proof=\"approved\" data-id=\"p1\" data-by=\"human:alice\">zed@zed.com</span> Bravo\n"
         },
         {
           "mark": "proofComment",
-          "markdown": "Alpha <span data-proof=\"comment\" data-id=\"c1\" data-by=\"human:alice\">zed\\@zed.com</span> Bravo\n",
+          "markdown": "Alpha <span data-proof=\"comment\" data-id=\"c1\" data-by=\"human:alice\">zed[]()@zed.com</span> Bravo\n",
           "main": "Alpha <span data-proof=\"comment\" data-id=\"c1\" data-by=\"human:alice\">zed@zed.com</span> Bravo\n"
         },
         {
           "mark": "proofSuggestion",
-          "markdown": "Alpha <span data-proof=\"suggestion\" data-id=\"s1\" data-by=\"human:alice\" data-kind=\"replace\">zed\\@zed.com</span> Bravo\n",
+          "markdown": "Alpha <span data-proof=\"suggestion\" data-id=\"s1\" data-by=\"human:alice\" data-kind=\"replace\">zed[]()@zed.com</span> Bravo\n",
           "main": "Alpha <span data-proof=\"suggestion\" data-id=\"s1\" data-by=\"human:alice\" data-kind=\"replace\">zed@zed.com</span> Bravo\n"
         },
         {
           "mark": "dispatchAsk",
-          "markdown": "Alpha <span data-dispatch=\"ask\" data-id=\"a1\" data-by=\"human:alice\">zed\\@zed.com</span> Bravo\n",
+          "markdown": "Alpha <span data-dispatch=\"ask\" data-id=\"a1\" data-by=\"human:alice\">zed[]()@zed.com</span> Bravo\n",
           "main": "Alpha <span data-dispatch=\"ask\" data-id=\"a1\" data-by=\"human:alice\">zed@zed.com</span> Bravo\n"
         }
       ]
@@ -1475,7 +1377,6 @@
       "before": "Alpha ",
       "marked": "\\*Zed",
       "after": " Bravo",
-      "control": "literal",
       "unmarkedReading": [
         {
           "text": "Alpha \\*Zed Bravo"
@@ -1527,7 +1428,6 @@
       "before": "Alpha ",
       "marked": "Zed\\",
       "after": "",
-      "control": "literal",
       "unmarkedReading": [
         {
           "text": "Alpha Zed\\"
@@ -1576,7 +1476,6 @@
       "before": "Alpha ",
       "marked": "Zed\\",
       "after": "Bravo",
-      "control": "literal",
       "unmarkedReading": [
         {
           "text": "Alpha Zed\\Bravo"
@@ -1628,7 +1527,6 @@
       "before": "",
       "marked": "\tZed",
       "after": "",
-      "control": "literal",
       "unmarkedReading": [
         {
           "text": "\tZed"
@@ -1674,7 +1572,6 @@
       "before": "Alpha ",
       "marked": "Zed\t",
       "after": "",
-      "control": "literal",
       "unmarkedReading": [
         {
           "text": "Alpha Zed\t"
@@ -1723,7 +1620,6 @@
       "before": "",
       "marked": "  Zed",
       "after": "",
-      "control": "literal",
       "unmarkedReading": [
         {
           "text": "  Zed"
@@ -2533,7 +2429,6 @@
       "before": "AT&",
       "marked": "T*",
       "after": " rocks",
-      "control": "literal",
       "unmarkedReading": [
         {
           "text": "AT&T* rocks"
@@ -2591,7 +2486,6 @@
       "before": "see p:",
       "marked": "/Zed*",
       "after": " Bravo",
-      "control": "literal",
       "unmarkedReading": [
         {
           "text": "see p:/Zed* Bravo"
@@ -2649,7 +2543,6 @@
       "before": "a <",
       "marked": "b*",
       "after": " c",
-      "control": "literal",
       "unmarkedReading": [
         {
           "text": "a <b* c"
@@ -7316,7 +7209,7 @@
           }
         ]
       },
-      "rendered_by_milkdown": "Alpha http\\://zed.com Bravo\n\nAlpha <span data-proof=\"authored\" data-by=\"human:alice\">http\\://zed.com</span> Bravo\n\nAlpha <span data-proof=\"flagged\" data-id=\"f1\" data-by=\"human:alice\">http\\://zed.com</span> Bravo\n\nAlpha <span data-proof=\"approved\" data-id=\"p1\" data-by=\"human:alice\">http\\://zed.com</span> Bravo\n\nAlpha <span data-proof=\"comment\" data-id=\"c1\" data-by=\"human:alice\">http\\://zed.com</span> Bravo\n\nAlpha <span data-proof=\"suggestion\" data-id=\"s1\" data-by=\"human:alice\" data-kind=\"replace\">http\\://zed.com</span> Bravo\n\nAlpha <span data-dispatch=\"ask\" data-id=\"a1\" data-by=\"human:alice\">http\\://zed.com</span> Bravo\n"
+      "rendered_by_milkdown": "Alpha h[]()ttp\\://zed.com Bravo\n\nAlpha <span data-proof=\"authored\" data-by=\"human:alice\">h[]()ttp\\://zed.com</span> Bravo\n\nAlpha <span data-proof=\"flagged\" data-id=\"f1\" data-by=\"human:alice\">h[]()ttp\\://zed.com</span> Bravo\n\nAlpha <span data-proof=\"approved\" data-id=\"p1\" data-by=\"human:alice\">h[]()ttp\\://zed.com</span> Bravo\n\nAlpha <span data-proof=\"comment\" data-id=\"c1\" data-by=\"human:alice\">h[]()ttp\\://zed.com</span> Bravo\n\nAlpha <span data-proof=\"suggestion\" data-id=\"s1\" data-by=\"human:alice\" data-kind=\"replace\">h[]()ttp\\://zed.com</span> Bravo\n\nAlpha <span data-dispatch=\"ask\" data-id=\"a1\" data-by=\"human:alice\">h[]()ttp\\://zed.com</span> Bravo\n"
     },
     {
       "name": "span-escape-full-www",
@@ -7524,7 +7417,7 @@
           }
         ]
       },
-      "rendered_by_milkdown": "Alpha www\\.zed.com Bravo\n\nAlpha <span data-proof=\"authored\" data-by=\"human:alice\">www\\.zed.com</span> Bravo\n\nAlpha <span data-proof=\"flagged\" data-id=\"f1\" data-by=\"human:alice\">www\\.zed.com</span> Bravo\n\nAlpha <span data-proof=\"approved\" data-id=\"p1\" data-by=\"human:alice\">www\\.zed.com</span> Bravo\n\nAlpha <span data-proof=\"comment\" data-id=\"c1\" data-by=\"human:alice\">www\\.zed.com</span> Bravo\n\nAlpha <span data-proof=\"suggestion\" data-id=\"s1\" data-by=\"human:alice\" data-kind=\"replace\">www\\.zed.com</span> Bravo\n\nAlpha <span data-dispatch=\"ask\" data-id=\"a1\" data-by=\"human:alice\">www\\.zed.com</span> Bravo\n"
+      "rendered_by_milkdown": "Alpha w[]()ww\\.zed.com Bravo\n\nAlpha <span data-proof=\"authored\" data-by=\"human:alice\">w[]()ww\\.zed.com</span> Bravo\n\nAlpha <span data-proof=\"flagged\" data-id=\"f1\" data-by=\"human:alice\">w[]()ww\\.zed.com</span> Bravo\n\nAlpha <span data-proof=\"approved\" data-id=\"p1\" data-by=\"human:alice\">w[]()ww\\.zed.com</span> Bravo\n\nAlpha <span data-proof=\"comment\" data-id=\"c1\" data-by=\"human:alice\">w[]()ww\\.zed.com</span> Bravo\n\nAlpha <span data-proof=\"suggestion\" data-id=\"s1\" data-by=\"human:alice\" data-kind=\"replace\">w[]()ww\\.zed.com</span> Bravo\n\nAlpha <span data-dispatch=\"ask\" data-id=\"a1\" data-by=\"human:alice\">w[]()ww\\.zed.com</span> Bravo\n"
     },
     {
       "name": "span-escape-full-email",
@@ -7732,7 +7625,7 @@
           }
         ]
       },
-      "rendered_by_milkdown": "Alpha zed\\@zed.com Bravo\n\nAlpha <span data-proof=\"authored\" data-by=\"human:alice\">zed\\@zed.com</span> Bravo\n\nAlpha <span data-proof=\"flagged\" data-id=\"f1\" data-by=\"human:alice\">zed\\@zed.com</span> Bravo\n\nAlpha <span data-proof=\"approved\" data-id=\"p1\" data-by=\"human:alice\">zed\\@zed.com</span> Bravo\n\nAlpha <span data-proof=\"comment\" data-id=\"c1\" data-by=\"human:alice\">zed\\@zed.com</span> Bravo\n\nAlpha <span data-proof=\"suggestion\" data-id=\"s1\" data-by=\"human:alice\" data-kind=\"replace\">zed\\@zed.com</span> Bravo\n\nAlpha <span data-dispatch=\"ask\" data-id=\"a1\" data-by=\"human:alice\">zed\\@zed.com</span> Bravo\n"
+      "rendered_by_milkdown": "Alpha zed[]()@zed.com Bravo\n\nAlpha <span data-proof=\"authored\" data-by=\"human:alice\">zed[]()@zed.com</span> Bravo\n\nAlpha <span data-proof=\"flagged\" data-id=\"f1\" data-by=\"human:alice\">zed[]()@zed.com</span> Bravo\n\nAlpha <span data-proof=\"approved\" data-id=\"p1\" data-by=\"human:alice\">zed[]()@zed.com</span> Bravo\n\nAlpha <span data-proof=\"comment\" data-id=\"c1\" data-by=\"human:alice\">zed[]()@zed.com</span> Bravo\n\nAlpha <span data-proof=\"suggestion\" data-id=\"s1\" data-by=\"human:alice\" data-kind=\"replace\">zed[]()@zed.com</span> Bravo\n\nAlpha <span data-dispatch=\"ask\" data-id=\"a1\" data-by=\"human:alice\">zed[]()@zed.com</span> Bravo\n"
     },
     {
       "name": "span-escape-backslash-punct",
