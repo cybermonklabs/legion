@@ -44,6 +44,16 @@ interface OpenTable {
   written: number;
 }
 
+/** The padding refusal of a read: how many tables it has read up to the last one past the
+ *  write's padding, the cells all of them would add, and that last table's written and padded
+ *  cells, which pmdoc's `WriteBudget.add` names. */
+export interface PaddingRefusal {
+  readonly tables: number;
+  readonly cells: number;
+  readonly written: number;
+  readonly implied: number;
+}
+
 type CountBlock = (kind: string, at: number, units: number, parser?: ParseContext) => void;
 type CountInline = (
   events: readonly Event[],
@@ -57,6 +67,7 @@ interface WeighedRead {
   readonly inline: CountInline | undefined;
   readonly matched: ((units: number, context: GuardContext) => void) | undefined;
   refusal: Error | undefined;
+  readonly padding: () => PaddingRefusal | undefined;
 }
 
 let weighed: WeighedRead | undefined;
@@ -78,7 +89,9 @@ export function weighing<T>(
   const reached = new Map<string, number>();
   const inlineCounts = new WeakMap<GuardContext, InlineCount>();
   let table: OpenTable | undefined;
+  let tables = 0;
   let padding = 0;
+  let refused: PaddingRefusal | undefined;
   // The guard bounds the parse work of the whole write: the nodes all its parses make stay within
   // twice its limit, so a read late in a write starts from the nodes its earlier reads made, not
   // from what its weight has left.
@@ -112,15 +125,20 @@ export function weighing<T>(
   };
   // A table counts every row, the head's included, at the delimiter row's width once it ends,
   // after each of its lines was charged, since the service pads each short row to that width. A
-  // table whose padding takes the write past the cells its tables may add counts no more: the
-  // service refuses that padding (WriteBudget.add in pmdoc) before it makes one of those cells,
-  // and every later table's with it, unless the guard stops the parse first.
+  // table whose padding takes the write past the cells its tables may add counts no more, nor
+  // does any table after it: the read refuses that padding once the tree is weighed, before one
+  // of those cells is made, unless the guard stops the parse first.
   const closeTable = (): void => {
     if (table === undefined) return;
     const { at, width, header, rows, bodyRows, written } = table;
     table = undefined;
-    padding += (bodyRows + 1) * width - written;
-    if (padding > budget.padding) return;
+    tables++;
+    const implied = (bodyRows + 1) * width;
+    padding += implied - written;
+    if (padding > budget.padding) {
+      refused = { tables, cells: padding, written, implied };
+      return;
+    }
     const charged = rows + (header ? 1 : 0);
     const passing = Math.floor((guard - blocks - inlines) / width);
     if (passing < charged) {
@@ -311,6 +329,7 @@ export function weighing<T>(
     inline: early ? inline : undefined,
     matched: early ? matched : undefined,
     refusal: undefined,
+    padding: () => refused,
   };
   try {
     return { result: read(), nodes: blocks + inlines };
@@ -356,6 +375,10 @@ export function afterElementWeight(check: () => void): void {
     }
     read.refusal = error;
   }
+}
+
+export function refusedPadding(): PaddingRefusal | undefined {
+  return weighed?.padding();
 }
 
 export function waitingRefusal(): Error | undefined {

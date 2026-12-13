@@ -243,6 +243,14 @@ func readEngineSource(markdown string, options readOptions, placeholder byte) (e
 	}
 	result, err := readShared(e, source, policy, options.syntax)
 	if err != nil {
+		if padding, ok := paddingRefused(err); ok {
+			// The engine counted the read's tables and their cells up to the last table past what
+			// the write's tables may add; the budget is moved to just before that table so the
+			// refusal names it with the write's totals, as a read of the tree would.
+			options.budget.tables += padding.Tables - 1
+			options.budget.cells += padding.Cells - (padding.Implied - padding.Written)
+			return engineReading{}, options.budget.add(tablePadding{written: padding.Written, implied: padding.Implied})
+		}
 		if at, stopped, ok := elementsPassedAt(err); ok {
 			if inserted >= 0 && at > inserted {
 				at--
@@ -318,6 +326,21 @@ func elementsPassedAt(err error) (at int, stopped, ok bool) {
 		return 0, false, false
 	}
 	return passed.At, passed.Stopped, true
+}
+
+// enginePadding is the engine's refusal of a read's table padding (mdengine.ReadPolicy.Elements).
+type enginePadding struct {
+	Tables, Cells, Written, Implied int
+}
+
+// paddingRefused is the padding the engine refused, where err is that refusal.
+func paddingRefused(err error) (enginePadding, bool) {
+	var refusal *mdengine.Refusal
+	var padding enginePadding
+	if !errors.As(err, &refusal) || refusal.Kind != "tablePadding" || json.Unmarshal([]byte(refusal.Message), &padding) != nil {
+		return enginePadding{}, false
+	}
+	return padding, true
 }
 
 // opensFrontMatter reports whether markdown, past a byte-order mark, opens with a line the engine

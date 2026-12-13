@@ -213,7 +213,10 @@ function readPadding(markdown: string, padding: number, limit = 65_536): EngineA
 const paddingBomb = `${"| header ".repeat(500)}|\n${"| --- ".repeat(500)}|\n${"| body |\n".repeat(500)}`;
 
 test("a table whose padding the write refuses leaves the guard to the rest of the parse", () => {
-  expect(readPadding(paddingBomb, 249_499)).toHaveProperty("doc");
+  expect(refusal(readPadding(paddingBomb, 249_499))).toEqual({
+    message: JSON.stringify({ tables: 1, cells: 249_500, written: 1_000, implied: 250_500 }),
+    kind: "tablePadding",
+  });
   expect(JSON.parse(refusal(readPadding(paddingBomb, 249_500)).message).stopped).toBe(true);
   const items = "- x\n".repeat(70_000);
   const stopped = refusal(readPadding(`${items}\n${paddingBomb}`, 10_000));
@@ -233,7 +236,9 @@ test.each(["| x |", "x", "|", "||", "x | y", "| x || z |", "| x\\|y |", "| x | y
       ?.content;
     expect(rows?.length).toBe(401);
     const padding = (rows ?? []).reduce((sum, each) => sum + 40 - (each.content?.length ?? 0), 0);
-    expect(readPadding(markdown, padding - 1, 6_000)).toHaveProperty("doc");
+    const refused = refusal(readPadding(markdown, padding - 1, 6_000));
+    expect(refused.kind).toBe("tablePadding");
+    expect(JSON.parse(refused.message).cells).toBe(padding);
     expect(JSON.parse(refusal(readPadding(markdown, padding, 6_000)).message).stopped).toBe(true);
   }
 );

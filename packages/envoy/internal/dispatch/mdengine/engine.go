@@ -134,6 +134,11 @@ type ReadPolicy struct {
 	// block or attention match needs the whole Markdown, and answers an earlier nesting refusal.
 	// Otherwise it answers a
 	// Refusal whose Message is {"at": the byte offset where the parse stopped, "stopped": true}.
+	// A read whose tables would pad their short rows with more empty cells than the write may
+	// still add (ElementBudget.Padding) is refused once it is weighed, before its document is built
+	// and ahead of a schema refusal: a Refusal of the kind "tablePadding" whose Message is
+	// {"tables": the tables read up to the last one past it, "cells": the cells all of them would
+	// add, "written" and "implied": that last table's written cells and its cells once padded}.
 	// pmdoc's write budget reads with it.
 	Elements *ElementBudget `json:"elements,omitempty"`
 }
@@ -142,8 +147,9 @@ type ReadPolicy struct {
 // the server wrote ahead of the caller's text (which make none), the write's whole element limit,
 // how many nodes the write's earlier parses already counted against the parse guard, and how many
 // empty cells the write's tables may still add to their short rows. A table whose padding passes
-// Padding counts nothing toward the guard, so pmdoc's padding refusal names it unless the guard
-// stops the parse elsewhere.
+// Padding counts nothing toward the guard, nor does any table after it, so the read refuses the
+// padding (the "tablePadding" refusal of ReadPolicy.Elements) unless the guard stops the parse
+// elsewhere.
 type ElementBudget struct {
 	Remaining int `json:"remaining"`
 	Server    int `json:"server"`
