@@ -2889,8 +2889,11 @@ const BASIS_AWAITING = {
 };
 
 // Control: replace recordedGates' return statement with `return []`. Each row then loses the
-// gate record whose document, approved version or basis the run must reconstruct.
-const RECORDED_GATES: [string, readonly string[], WorldGate[], CatchUpStaging["approvals"]?][] = [
+// gate record whose document, approved version or basis the run must reconstruct. Every row holds
+// all four members, its approvals undefined where it stages none: bun's test.each reads a callback
+// with a parameter beyond a row's members as one that waits for a done callback.
+type RecordedGatesRow = [string, readonly string[], WorldGate[], CatchUpStaging["approvals"]];
+const RECORDED_GATES: RecordedGatesRow[] = [
   [
     "criteria beside spec",
     SPEC_AND_CRITERIA,
@@ -2905,40 +2908,40 @@ const RECORDED_GATES: [string, readonly string[], WorldGate[], CatchUpStaging["a
         open: false,
       },
     ],
+    undefined,
   ],
   [
     "an approved version other than the latest",
     ["gates[1]{step,gated,artifact,version,approved,open}:", "  spec,true,art-1,3,2,false"],
     [{ step: "spec", gated: true, artifact: "art-1", version: 3, approved: 2, open: false }],
+    undefined,
   ],
-  ...[false, true].map<[string, readonly string[], WorldGate[], CatchUpStaging["approvals"]?]>(
-    (pending) => [
-      pending ? "a pending basis" : "an approved basis",
-      basisGates(pending),
-      [
-        {
-          step: "spec",
-          gated: true,
-          artifact: "art-1",
-          version: 3,
-          open: !pending,
-          ...(pending ? { pending: true } : {}),
-          basis: {
-            issue: "DEMO-0",
-            artifact: "art-0",
-            version: 2,
-            ...(pending
-              ? { ask: "ask-1" }
-              : {
-                  approver: "user:rig",
-                  approved_at: "2026-11-29T00:00:00Z",
-                }),
-          },
+  ...[false, true].map<RecordedGatesRow>((pending) => [
+    pending ? "a pending basis" : "an approved basis",
+    basisGates(pending),
+    [
+      {
+        step: "spec",
+        gated: true,
+        artifact: "art-1",
+        version: 3,
+        open: !pending,
+        ...(pending ? { pending: true } : {}),
+        basis: {
+          issue: "DEMO-0",
+          artifact: "art-0",
+          version: 2,
+          ...(pending
+            ? { ask: "ask-1" }
+            : {
+                approver: "user:rig",
+                approved_at: "2026-11-29T00:00:00Z",
+              }),
         },
-      ],
-      pending ? BASIS_AWAITING : undefined,
-    ]
-  ),
+      },
+    ],
+    pending ? BASIS_AWAITING : undefined,
+  ]),
 ];
 test.each(RECORDED_GATES)(
   "rebuild stages a root catch-up with %s as its recorded gates",
