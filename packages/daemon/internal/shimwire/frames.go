@@ -1443,17 +1443,22 @@ func (f AdoptWorkingCopy) Validate() error {
 }
 
 // Validate refuses an adoption's answer the daemon could not act on: one answering no request, a
-// refusal with no reason, and one naming an edits commit that is not a commit id (commitIDShape).
-// The edits commits come from the jj of the pod, which the pod's agent controls, and the daemon
-// writes them into the claim's record and into the prompt it sends the role, so it reads no other
-// shape from them. A refusal's commits are read as a success's are, and are checked the same way.
-// No number of commits is refused: the answer carries no count of the commits it would leave out.
+// refusal with no reason, one naming more than MaxWorkspaceWorkCommits edits commits, and one
+// naming an edits commit that is not a commit id (commitIDShape). The edits commits come from the
+// jj of the pod, which the pod's agent controls, and the daemon writes them into the claim's record
+// and into the prompt it sends the role, so it reads no other shape from them and no longer list. A
+// refusal's commits are read as a success's are, and are checked the same way. The limit is the
+// workspace read's for the same kind of list: one `jj workspace update-stale` adds at most one
+// commit and an adoption runs at most three rounds, so only a jj holding many divergent copies of
+// the working-copy change names more, and those commits stay in jj and in the shim's log line.
 func (f AdoptWorkingCopyResult) Validate() error {
 	switch {
 	case f.ID == "":
 		return fmt.Errorf("%w: adopt-working-copy-result carries no id", ErrMalformedFrame)
 	case !f.OK && f.Error == "":
 		return fmt.Errorf("%w: adopt-working-copy-result refuses without a reason", ErrMalformedFrame)
+	case len(f.EditsCommits) > MaxWorkspaceWorkCommits:
+		return fmt.Errorf("%w: adopt-working-copy-result names %d edits commits, limit %d", ErrMalformedFrame, len(f.EditsCommits), MaxWorkspaceWorkCommits)
 	}
 	for i, commit := range f.EditsCommits {
 		if !commitIDShape.MatchString(commit) {

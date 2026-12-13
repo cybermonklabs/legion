@@ -439,9 +439,9 @@ func (c *Conn) Shutdown(ctx context.Context) error {
 // no jj command had recorded, on a refusal as on a success, and the adoption answers them beside
 // the error; an answer with no such field, a shim of an earlier release's, names none. An answer
 // the daemon could not act on (shimwire.AdoptWorkingCopyResult.Validate), such as one naming a
-// commit that is not a commit id, is the shim's refusal with the check's reason and no commits:
-// the shim did answer, so the connection stays open and the caller reads it as any other refusal
-// of the adoption.
+// commit that is not a commit id or more than shimwire.MaxWorkspaceWorkCommits commits, is the
+// shim's refusal with the check's reason and no commits: the shim did answer, so the connection
+// stays open and the caller reads it as any other refusal of the adoption.
 func (c *Conn) AdoptWorkingCopy(ctx context.Context, identity runtime.GitIdentity, branch string, timeout time.Duration) (runtime.Adoption, error) {
 	id := rand.Text()
 	frame := shimwire.AdoptWorkingCopy{ID: id, JJUser: identity.Name, JJEmail: identity.Email, TimeoutMs: int(timeout.Milliseconds()), Branch: branch}

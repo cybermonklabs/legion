@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -350,8 +351,8 @@ func TestAnAdoptWorkingCopyResultCarriesItsEditsCommitsAndAnOlderFrameReadsAsNon
 // an answer that names something other than a commit id is refused by name, on a success and on a
 // refusal alike: an empty id, an id of 39 or of 41 digits, one in upper case, one holding a
 // character that is no hexadecimal digit and one holding a newline are each ErrMalformedFrame,
-// wherever in the list they stand. No list, an empty list and lists of 20 and of 21 ids pass: the
-// answer carries no count of the commits it would leave out, so no number of commits is refused.
+// wherever in the list they stand. No list, an empty list and a list of MaxWorkspaceWorkCommits
+// (20) ids pass, and a list of 21 is ErrMalformedFrame whose reason names the count and the limit.
 // An answer to no request and a refusal with no reason are refused too.
 func TestAnAdoptWorkingCopyResultHoldsOnlyCommitIDs(t *testing.T) {
 	t.Parallel()
@@ -367,12 +368,16 @@ func TestAnAdoptWorkingCopyResultHoldsOnlyCommitIDs(t *testing.T) {
 		for list, commits := range map[string][]string{
 			"no list":       nil,
 			"an empty list": {},
-			"20 ids":        commitIDs(20),
-			"21 ids":        commitIDs(21),
+			"20 ids":        commitIDs(MaxWorkspaceWorkCommits),
 		} {
 			if err := naming(commits).Validate(); err != nil {
 				t.Errorf("%s naming %s: Validate = %v, want nil", answer, list, err)
 			}
+		}
+		over := MaxWorkspaceWorkCommits + 1
+		if err := naming(commitIDs(over)).Validate(); !errors.Is(err, ErrMalformedFrame) ||
+			!strings.Contains(err.Error(), strconv.Itoa(over)) || !strings.Contains(err.Error(), strconv.Itoa(MaxWorkspaceWorkCommits)) {
+			t.Errorf("%s naming %d ids: Validate = %v, want ErrMalformedFrame naming %d and the limit %d", answer, over, err, over, MaxWorkspaceWorkCommits)
 		}
 		for offence, named := range map[string]string{
 			"an empty id":                    "",
