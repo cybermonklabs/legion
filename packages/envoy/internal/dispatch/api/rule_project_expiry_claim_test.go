@@ -67,9 +67,16 @@ func TestExpiryClaimProofControls(t *testing.T) {
 	inventory := openRuleProjectInventory(t)
 	proof := expiryClaimProof(t, inventory)
 	var actual sourcetest.Statement
+	var executable []sourcetest.Statement
 	for statement := range projectStatements(t, false) {
-		if statement.Path == expiryClaimProofPath && statement.Value == "expiryClaimQuery" {
+		if statement.Path != expiryClaimProofPath {
+			continue
+		}
+		if statement.Value == "expiryClaimQuery" {
 			actual = statement
+		}
+		if statement.Function == "claimExpiredCopies" {
+			executable = append(executable, statement)
 		}
 	}
 	if actual.SQL == "" {
@@ -77,6 +84,24 @@ func TestExpiryClaimProofControls(t *testing.T) {
 	}
 	if matched, problems := proof(actual); !matched || len(problems) != 0 {
 		t.Fatalf("actual expiry claim: matched=%t problems=%v", matched, problems)
+	}
+	sawClaimSend, sawScalarArgument := false, false
+	for _, statement := range executable {
+		matched, problems := proof(statement)
+		if statement.SQL == actual.SQL {
+			sawClaimSend = true
+			if !matched || len(problems) != 0 {
+				t.Fatalf("executable expiry claim: matched=%t problems=%v", matched, problems)
+			}
+		} else {
+			sawScalarArgument = true
+			if matched {
+				t.Fatalf("a scalar claim argument acquired the SQL proof: %q", statement.SQL)
+			}
+		}
+	}
+	if !sawClaimSend || !sawScalarArgument {
+		t.Fatalf("claim inventory is incomplete: executable send=%t scalar argument=%t", sawClaimSend, sawScalarArgument)
 	}
 	for _, control := range []struct{ name, before, after string }{
 		{"blocking_candidate", "for update of pending skip locked", "for update of pending"},
@@ -256,9 +281,11 @@ func TestExpiryClaimSystemPoolControls(t *testing.T) {
 		guard.reached[fn] = true
 	}
 	guard.traceOwnerHandles()
-	if problems := expiryClaimSystemPoolProblems(t, graph, guard); len(problems) != 0 {
-		t.Fatal(problems)
-	}
+	t.Run("unrelated_by_value_resolver_copy", func(t *testing.T) {
+		if problems := expiryClaimSystemPoolProblems(t, graph, guard); len(problems) != 0 {
+			t.Fatal(problems)
+		}
+	})
 	for _, control := range []struct{ name, replacement string }{
 		{"request_pool_alternative", "requestPool"},
 		{"borrowed_transaction_alternative", "tx"},
@@ -285,15 +312,85 @@ func TestExpiryClaimSystemPoolControls(t *testing.T) {
 			sourcetest.RequireControl(t, control.name, expiryClaimSystemPoolProblems(t, graph, &changed))
 		})
 	}
+	constructor := guard.objects[graph.named["outbox.New"]]
+	publisher := graph.info.Uses[guard.sites[constructor][0].call.Args[0].(*ast.Ident)].(*types.Var)
+	storeField := expiryClaimField(graph, "Deps", "Store")
+	var resolver guardStore
+	for _, write := range guard.stores[storeField] {
+		if write.fn != graph.named["main.startupState.roleHolderDeps"] {
+			if resolver.fn != nil {
+				t.Fatal("more than one resolver Store writer")
+			}
+			resolver = write
+		}
+	}
+	if resolver.fn == nil {
+		t.Fatal("the unrelated resolver Store writer was not resolved")
+	}
+	copyAssignment, ok := resolver.fn.body.List[0].(*ast.AssignStmt)
+	if !ok || len(copyAssignment.Lhs) != 1 || len(copyAssignment.Rhs) != 1 {
+		t.Fatal("the resolver's value copy was not resolved")
+	}
+	copyName := copyAssignment.Lhs[0].(*ast.Ident)
+	copied := graph.info.Defs[copyName].(*types.Var)
+	captured := graph.info.Uses[copyAssignment.Rhs[0].(*ast.Ident)].(*types.Var)
+	for _, control := range []struct {
+		name   string
+		change func(*lockGraph, *keyedWriteGuard)
+	}{
+		{"publisher_store_mutation", func(_ *lockGraph, changed *keyedWriteGuard) {
+			changed.stores[storeField] = append(slices.Clone(guard.stores[storeField]),
+				guardStore{fn: graph.named["main.startupState.startOutbox"], value: resolver.value, result: -1})
+		}},
+		{"publisher_dependency_escape", func(changed *lockGraph, _ *keyedWriteGuard) {
+			changed.info.Uses[ast.NewIdent("escapedPublisher")] = publisher
+		}},
+		{"resolver_copy_escape", func(changed *lockGraph, _ *keyedWriteGuard) {
+			changed.info.Uses[ast.NewIdent("escapedResolver")] = copied
+		}},
+		{"resolver_source_escape", func(changed *lockGraph, _ *keyedWriteGuard) {
+			changed.info.Uses[ast.NewIdent("escapedSource")] = captured
+		}},
+		{"resolver_pointer_copy", func(changed *lockGraph, _ *keyedWriteGuard) {
+			changed.info.Types[copyAssignment.Rhs[0]] = types.TypeAndValue{Type: types.NewPointer(captured.Type())}
+		}},
+		{"resolver_copy_reassigned", func(_ *lockGraph, changed *keyedWriteGuard) {
+			changed.stores[copied] = append(slices.Clone(guard.stores[copied]),
+				guardStore{fn: resolver.fn, value: copyAssignment.Rhs[0], result: -1})
+		}},
+		{"resolver_writer_function_missing", func(_ *lockGraph, changed *keyedWriteGuard) {
+			changed.stores[storeField] = append(slices.Clone(guard.stores[storeField]),
+				guardStore{value: resolver.value, result: -1})
+		}},
+		{"resolver_writer_body_missing", func(_ *lockGraph, changed *keyedWriteGuard) {
+			changed.stores[storeField] = append(slices.Clone(guard.stores[storeField]),
+				guardStore{fn: &lockFunction{}, value: resolver.value, result: -1})
+		}},
+	} {
+		t.Run(control.name, func(t *testing.T) {
+			changedGraph := *graph
+			info := *graph.info
+			info.Uses, info.Types = maps.Clone(graph.info.Uses), maps.Clone(graph.info.Types)
+			changedGraph.info = &info
+			changed := *guard
+			changed.graph = &changedGraph
+			changed.stores = maps.Clone(guard.stores)
+			control.change(&changedGraph, &changed)
+			sourcetest.RequireControl(t, control.name, expiryClaimSystemPoolProblems(t, &changedGraph, &changed))
+		})
+	}
 }
 
 func expiryClaimProof(t *testing.T, inventory *ruleProjectInventory) func(s sourcetest.Statement) (bool, []string) {
 	t.Helper()
-	problems := expiryClaimSourceProblems(t, copyLockGraph(t))
+	graph := copyLockGraph(t)
+	problems := expiryClaimSourceProblems(t, graph)
+	claimSQL := sourcetest.SQLWhitespace.ReplaceAllString(strings.ToLower(graph.constants["outbox.expiryClaimQuery"]), " ")
 	problems = append(problems, expiryClaimSchemaProblems(readExpiryClaimSchema(t, inventory))...)
 	return func(statement sourcetest.Statement) (bool, []string) {
 		if statement.Path != expiryClaimProofPath ||
-			!(statement.Function == "" && statement.Value == "expiryClaimQuery" || statement.Function == "claimExpiredCopies" && statement.Value == "") {
+			!(statement.Function == "" && statement.Value == "expiryClaimQuery" ||
+				statement.Function == "claimExpiredCopies" && statement.Value == "" && statement.SQL == claimSQL) {
 			return false, nil
 		}
 		out := slices.Clone(problems)
@@ -528,12 +625,7 @@ func expiryClaimSystemPoolProblems(t *testing.T, graph *lockGraph, guard *keyedW
 	}`)) {
 		problems = append(problems, "outbox dependency builder no longer preserves the supplied store")
 	}
-	var newObject *types.Func
-	for object, fn := range graph.declared {
-		if fn == constructor {
-			newObject = object
-		}
-	}
+	newObject, helperObject := guard.objects[constructor], guard.objects[helper]
 	sites := guard.sites[newObject]
 	if len(sites) != 1 || sites[0].fn != startup || len(sites[0].call.Args) != 1 {
 		return append(problems, "outbox has an unreviewed constructor consumer")
@@ -546,6 +638,53 @@ func expiryClaimSystemPoolProblems(t *testing.T, graph *lockGraph, guard *keyedW
 	for identifier, object := range graph.info.Uses {
 		if object == newObject && identifier != allowedReference.Sel {
 			problems = append(problems, "outbox constructor escapes through an unreviewed reference")
+		}
+	}
+	storeField := expiryClaimField(graph, "Deps", "Store")
+	dependenciesField := expiryClaimField(graph, "Outbox", "deps")
+	if storeField == nil || dependenciesField == nil || helperObject == nil || newObject == nil {
+		return append(problems, "outbox dependencies have unresolved typed fields or builders")
+	}
+	depsType := dependenciesField.Type()
+	if _, value := depsType.Underlying().(*types.Struct); !value ||
+		namedTypeOf(depsType) != "github.com/sjawhar/envoy/internal/dispatch/outbox.Deps" ||
+		newObject.Signature().Params().Len() != 1 || !types.Identical(newObject.Signature().Params().At(0).Type(), depsType) ||
+		helperObject.Signature().Params().Len() != 1 || !types.Identical(helperObject.Signature().Params().At(0).Type(), storeField.Type()) ||
+		helperObject.Signature().Results().Len() != 1 || !types.Identical(helperObject.Signature().Results().At(0).Type(), depsType) {
+		return append(problems, "outbox construction no longer copies the typed dependency value")
+	}
+	publisherReference, ok := newCall.Args[0].(*ast.Ident)
+	if !ok {
+		return append(problems, "outbox constructor's dependencies are not a local value")
+	}
+	publisher, ok := graph.info.Uses[publisherReference].(*types.Var)
+	if !ok || publisher.Parent() == publisher.Pkg().Scope() || !types.Identical(publisher.Type(), depsType) {
+		return append(problems, "outbox constructor's dependencies are not a separate typed local value")
+	}
+	publisherUses := map[*ast.Ident]bool{publisherReference: true}
+	ast.Inspect(startup.body, func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.AssignStmt:
+			for _, target := range node.Lhs {
+				selector, ok := target.(*ast.SelectorExpr)
+				if !ok {
+					continue
+				}
+				reference, ok := selector.X.(*ast.Ident)
+				selection := graph.info.Selections[selector]
+				if ok && graph.info.Uses[reference] == publisher && selection != nil &&
+					selection.Kind() == types.FieldVal && selection.Obj() != storeField && len(selection.Index()) == 1 && !selection.Indirect() {
+					publisherUses[reference] = true
+				}
+			}
+		}
+		return true
+	})
+	for reference, object := range graph.info.Uses {
+		if object == publisher && !publisherUses[reference] {
+			problems = append(problems, "publisher dependencies escape their direct field writes and constructor")
 		}
 	}
 	stored := func(expression ast.Expr) (guardStore, bool) {
@@ -749,9 +888,75 @@ func expiryClaimSystemPoolProblems(t *testing.T, graph *lockGraph, guard *keyedW
 			problems = append(problems, contract.name+": no longer constructs a fresh system pool")
 		}
 	}
+	resolverShape := priorityPageSourceShape(expiryClaimBody(t, `{
+		deps := recipientDeps
+		deps.Store = system
+		return outbox.SelectWriteDestinations(ctx, deps, ids)
+	}`))
+	isolatedResolverCopy := func(write guardStore) bool {
+		if write.fn == nil || write.fn.body == nil || write.result != -1 || priorityPageSourceShape(write.fn.body) != resolverShape {
+			return false
+		}
+		copy := write.fn.body.List[0].(*ast.AssignStmt)
+		mutation := write.fn.body.List[1].(*ast.AssignStmt)
+		target := mutation.Lhs[0].(*ast.SelectorExpr)
+		local, localOK := graph.info.Defs[copy.Lhs[0].(*ast.Ident)].(*types.Var)
+		source, sourceOK := graph.info.Uses[copy.Rhs[0].(*ast.Ident)].(*types.Var)
+		selection := graph.info.Selections[target]
+		if !localOK || !sourceOK || local.Parent() == local.Pkg().Scope() || source.Parent() == source.Pkg().Scope() ||
+			!types.Identical(local.Type(), depsType) || !types.Identical(source.Type(), depsType) ||
+			!types.Identical(graph.info.TypeOf(copy.Rhs[0]), depsType) ||
+			selection == nil || selection.Kind() != types.FieldVal || selection.Obj() != storeField || selection.Indirect() ||
+			graph.info.Uses[target.X.(*ast.Ident)] != local || mutation.Rhs[0] != write.value {
+			return false
+		}
+		localStores := guard.stores[local]
+		if len(localStores) != 1 || localStores[0].fn != write.fn || localStores[0].result != -1 || localStores[0].value != copy.Rhs[0] {
+			return false
+		}
+		origin, ok := stored(copy.Rhs[0])
+		if !ok || origin.result != -1 {
+			return false
+		}
+		producer, ok := origin.value.(*ast.CallExpr)
+		if !ok || producer == build || calledFunctionName(graph, producer) != helper.name || len(producer.Args) != 1 {
+			return false
+		}
+		found := false
+		for _, site := range guard.sites[helperObject] {
+			if site.fn == origin.fn && site.call == producer && site.shift == 0 {
+				found = true
+			}
+		}
+		if !found {
+			return false
+		}
+		send := write.fn.body.List[2].(*ast.ReturnStmt).Results[0].(*ast.CallExpr)
+		resolver := guard.objects[graph.named["outbox.SelectWriteDestinations"]]
+		callee, shift := guard.namedCallee(send)
+		if resolver == nil || callee != resolver || shift != 0 || resolver.Signature().Params().Len() != 3 ||
+			!types.Identical(resolver.Signature().Params().At(1).Type(), depsType) ||
+			graph.info.Uses[send.Args[1].(*ast.Ident)] != local {
+			return false
+		}
+		found = false
+		for _, site := range guard.sites[resolver] {
+			if site.fn == write.fn && site.call == send && site.shift == 0 {
+				found = true
+			}
+		}
+		if !found {
+			return false
+		}
+		for reference, object := range graph.info.Uses {
+			if object == local && reference != target.X && reference != send.Args[1] ||
+				object == source && reference != copy.Rhs[0] {
+				return false
+			}
+		}
+		return true
+	}
 	storeCopies, dependencyCopies := 0, 0
-	storeField := expiryClaimField(graph, "Deps", "Store")
-	dependenciesField := expiryClaimField(graph, "Outbox", "deps")
 	for variable, writes := range guard.stores {
 		if variable != storeField && variable != dependenciesField {
 			continue
@@ -759,9 +964,14 @@ func expiryClaimSystemPoolProblems(t *testing.T, graph *lockGraph, guard *keyedW
 		for _, write := range writes {
 			switch variable {
 			case storeField:
-				storeCopies++
-				if write.fn != helper || types.ExprString(write.value) != "database" {
-					problems = append(problems, "outbox Store has an unreviewed writer")
+				if write.fn == helper {
+					storeCopies++
+					reference, ok := write.value.(*ast.Ident)
+					if !ok || write.result != -1 || graph.info.Uses[reference] != helperObject.Signature().Params().At(0) {
+						problems = append(problems, "outbox dependency builder has an unreviewed Store source")
+					}
+				} else if !isolatedResolverCopy(write) {
+					problems = append(problems, "outbox Store has an unreviewed writer or escaping dependency copy")
 				}
 			case dependenciesField:
 				dependencyCopies++

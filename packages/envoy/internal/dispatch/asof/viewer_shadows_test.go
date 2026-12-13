@@ -39,6 +39,7 @@ var shadowKeyTables = map[string][]string{
 	"message_deliveries":       {"message_deliveries", "messages"},
 	"artifacts":                {"artifacts", "artifact_retirements"},
 	"artifact_retirements":     {"artifact_retirements", "artifacts"},
+	"artifact_deletions":       {"artifact_deletions"},
 	"artifact_versions":        {"artifact_versions"},
 	"artifact_reviews":         {"artifact_reviews"},
 	"check_results":            {"check_results"},

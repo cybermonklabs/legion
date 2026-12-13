@@ -1781,6 +1781,7 @@ go_test(
         "routes_v2_tour_threads_test.go",
         "routes_versions_test.go",
         "rule_project_arrival_races_test.go",
+        "rule_project_artifact_deletions_test.go",
         "rule_project_block_cascades_test.go",
         "rule_project_block_races_test.go",
         "rule_project_bm25_calls_test.go",

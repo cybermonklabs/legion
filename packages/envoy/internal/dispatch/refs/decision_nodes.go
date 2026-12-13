@@ -524,6 +524,7 @@ func PlanDecisionNodes(ctx context.Context, q store.Queryer, index BlockIndex, a
 			return DecisionIndexing{}, err
 		}
 	}
+	facts.markActorAuthors(&plan.stated)
 	plan.stated.Tuples = append(plan.stated.Tuples, beside.Tuples...)
 	return plan, nil
 }

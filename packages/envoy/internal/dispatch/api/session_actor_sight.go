@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/deliverymask"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -45,15 +47,18 @@ import (
 // No stored row, event, kept answer or published value is written: each reduction makes a copy.
 //
 // The sight is the delivery mask's (hiddenDeliverySessions): one statement for the sessions an
-// answer names, through the request store under the request's viewer. A read that cannot read it
-// is refused; the answer of a write that has committed is reduced for every session it names
-// instead, and logged (hiddenDeliverySessionsOfAnswer).
+// answer names, through the request store under the request's viewer, or through the transaction
+// the route holds while it writes the answer (answerOn). A read that cannot read it is refused; the
+// answer of a write that has committed is reduced for every session it names instead, and logged
+// (hiddenDeliverySessionsOfAnswer).
 
 // answerSight is the request a route's answer is written for, which WriteJSON reads its viewer
-// and store from.
+// and store from, and held, the transaction the route holds while it writes that answer, where it
+// writes it on one (answerOn).
 type answerSight struct {
 	server  *server
 	request *http.Request
+	held    pgx.Tx
 }
 
 // sightWriter is the writer sightedAnswers hands the layers inside it, which carries the sight of
@@ -102,15 +107,43 @@ func (s *server) sightedAnswers(handler http.HandlerFunc) http.HandlerFunc {
 // mask is body as the sight's viewer reads it (maskAnswerActors), read on a copy of the request's
 // context its cancel does not end, so an answer a keyed write finishes for a client that left
 // reads the same sight. The answer of a GET is refused where the sight cannot be read; any other
-// is the answer of a write, which its failure no longer refuses.
+// is the answer of a write, which its failure no longer refuses. The sight is read through the
+// transaction the route holds (answerOn) while the request holds a connection of the pool, and
+// through the pool once it holds none.
 func (a answerSight) mask(body any) (any, bool, error) {
 	ctx := context.WithoutCancel(a.request.Context())
-	q := a.server.maskPool()
+	var q queryer = a.server.maskPool()
+	if a.held != nil && store.HoldsPooledConnection(ctx) {
+		q = a.held
+	}
 	if a.request.Method == http.MethodGet {
 		return maskAnswerActors(ctx, q, body)
 	}
 	masked, changed := maskAnswerActorsOfAnswer(ctx, q, body)
 	return masked, changed, nil
+}
+
+// answerOn has every answer w writes while the request still holds tx, the transaction the route
+// opened, read its sight through tx, until the release it answers runs: the pool refuses a second
+// connection to a request that holds one (store.ErrNestedAcquire), and tx reads under the
+// request's viewer with what the write itself has done. A route defers the release as it opens
+// tx, so each refusal it answers before its commit, and an answer it writes without one, reads
+// on tx, and an answer after its commit or its rollback, which release the request's connection,
+// reads on the pool. A tx that can no longer read, aborted, fails the read as any failed sight
+// read fails (mask): a write's answer is reduced for every session it names, and a GET's is
+// refused. The keyed layer reads the same sight (keyedAnswer.keyedSight), so a keyed write's
+// answer is read through tx too.
+func answerOn(w http.ResponseWriter, tx pgx.Tx) (release func()) {
+	sight := answerSightOf(w)
+	if keyed := keyedAnswerOf(w); keyed != nil && keyed.keyedSight() != nil {
+		sight = keyed.keyedSight()
+	}
+	if sight == nil {
+		return func() {}
+	}
+	held := sight.held
+	sight.held = tx
+	return func() { sight.held = held }
 }
 
 // maskAnswerActors is body as the request's viewer reads it: a copy with each actor and act its

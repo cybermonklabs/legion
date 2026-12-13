@@ -580,63 +580,6 @@ func TestEachRowHoldsTheProjectItsRuleReads(t *testing.T) {
 			sourceInventoryProblems(t, copyFromProblems(source, class, declarations))
 		}
 	})
-	t.Run("every_multi_row_write_of_a_cascade_table_is_ordered", func(t *testing.T) {
-		database := store.OpenMigratedForTest(t)
-		walk, inputs := sourcetest.RuleKeys(t, database.Pool)
-		keys := sourcetest.PrimaryKeys(t, database.Pool)
-		class := copiedTablesForInventory(t, database)
-		var built []sourcetest.Statement
-		reasons := map[string]string{}
-		for _, statement := range store.RuleProjectRenameStatementsForTest() {
-			step := sourcetest.Statement{Path: "internal/dispatch/store/repo_rename_pass.go", Function: "repoRenameLines", Value: statement.Table + " " + statement.Kind, SQL: statement.SQL}
-			built = append(built, step)
-			reasons[step.SQL] = statement.Reason
-		}
-		statements := func(yield func(sourcetest.Statement) bool) {
-			for statement := range sourceInventoryStatements(t) {
-				if !yield(statement) {
-					return
-				}
-			}
-			for _, statement := range built {
-				if !yield(statement) {
-					return
-				}
-			}
-		}
-		cascade, derivation := sourcetest.CascadeTables(t, database.Pool, statements)
-		t.Logf("cascade tables derived from %s", derivation)
-		tables := map[string]bool{}
-		for table, why := range cascade {
-			tables[table] = true
-			t.Logf("cascade table %s: %s", table, why)
-		}
-		sourceInventoryControl(t, "unorderedOwedRows", func(s sourcetest.Statement) []string {
-			return sourcetest.OrderedWriteProblems(s, tables, keys)
-		})
-		kinds := map[string]bool{}
-		for _, step := range built {
-			sourceInventoryProblems(t, followedWriteProblems(step))
-			sourceInventoryProblems(t, sourcetest.WalkUpdateProblems(step, class, walk, inputs))
-			problems := sourcetest.OrderedWriteProblems(step, tables, keys)
-			reason := reasons[step.SQL]
-			if !strings.HasPrefix(step.Value, "pull_request_reads_owed ") || reason == "" {
-				sourceInventoryProblems(t, problems)
-				continue
-			}
-			// Section 5 keeps the collisions delete and the nameWrite update of
-			// pull_request_reads_owed as they are, for the reason the store gives each.
-			kind := strings.TrimPrefix(step.Value, "pull_request_reads_owed ")
-			if kinds[kind] || (kind != "delete" && kind != "update") {
-				t.Errorf("unexpected reviewed owed rename step %s: %s", step.Value, step.SQL)
-			}
-			kinds[kind] = true
-			t.Logf("reviewed rename exception %s (%s): %s; unordered as built: %v", step.Value, reason, step.SQL, problems)
-		}
-		if len(kinds) != 2 {
-			t.Errorf("the reviewed owed rename steps are %v, want exactly collisions' delete and nameWrite's update", kinds)
-		}
-	})
 }
 func copyColumnProblems(s sourcetest.Statement, class map[string]bool) []string {
 	if !regexp.MustCompile(`(?i)\bcopy\b`).MatchString(s.SQL) {

@@ -502,6 +502,7 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 	}
 	s.retryWrite(w, r, "record document review", func(r *http.Request, tx pgx.Tx) {
 		defer tx.Rollback(r.Context())
+		defer answerOn(w, tx)()
 		// The answer of the open approval request and the review are this route's writes, queued on
 		// the ledger in the order it makes them and sent as one batch by Commit.
 		documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
@@ -747,6 +748,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	s.retryWrite(w, r, "request document approval", func(r *http.Request, tx pgx.Tx) {
 		resultStatus, result, succeeded = func() (status int, response approvalRequestResponse, ok bool) {
 			defer tx.Rollback(r.Context())
+			defer answerOn(w, tx)()
 			// The row this request opens or hands back, the references its question cites and its events
 			// are this route's writes, queued on the ledger in the order it makes them and sent as one
 			// batch by Commit. Everything the request is decided on - the document, its settled version,
@@ -1388,6 +1390,7 @@ func (s *server) recordPlanReview(w http.ResponseWriter, r *http.Request, input 
 	}
 	s.retryWrite(w, r, "record plan review", func(r *http.Request, tx pgx.Tx) {
 		defer tx.Rollback(r.Context())
+		defer answerOn(w, tx)()
 		// The review is this route's one write, queued on the ledger and sent by Commit; everything
 		// it is decided on - the document, its owner and its settled versions - is read before it.
 		_, ledger := s.deps.Docs.Join(r.Context(), tx)

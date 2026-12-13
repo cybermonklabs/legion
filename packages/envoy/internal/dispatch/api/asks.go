@@ -261,6 +261,7 @@ func (s *server) openAsk(
 	s.retryWrite(w, r, "open ask", func(r *http.Request, tx pgx.Tx) {
 		result, resultAdvice, resultSuggestions, succeeded = func() (model.Ask, *writeAdvice, *model.Suggestions, bool) {
 			defer tx.Rollback(r.Context())
+			defer answerOn(w, tx)()
 			documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
 			defer ledger.Discard()
 			status, err := s.requireOpenOwnerStatus(r.Context(), tx, owner)
@@ -571,6 +572,7 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 	s.retryWrite(w, r, "reword ask", func(r *http.Request, tx pgx.Tx) {
 		result, succeeded = func() (model.Ask, bool) {
 			defer tx.Rollback(r.Context())
+			defer answerOn(w, tx)()
 			// A block ask's text lives in its `:::ask` block and the row projects it, so writing both
 			// needs the document: the edit joins the ledger here, before it takes any lock.
 			//

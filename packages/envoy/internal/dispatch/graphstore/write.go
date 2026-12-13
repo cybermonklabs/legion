@@ -217,6 +217,20 @@ type Uncaused struct {
 	// of (InNameOfActor), which QueueCaused states and moves as the owner whether or not a fact of
 	// the write names it (actorNodes).
 	actor bool
+	// parties are the nodes MarkActorNode held in that party's name, each by kind and id.
+	parties []partyNode
+}
+
+// partyNode is one node of a write held in the name of the party the write is made in the name of
+// (MarkActorNode).
+type partyNode struct{ kind, id string }
+
+// MarkActorNode holds the node kind/id of write, where write holds it, in the name of the party the
+// write is made in the name of, as a ToActor fact holds the node it names (actorNodes). It is for a
+// party whose node the write states though no fact of it names that node: a retained decision's
+// session author, whose decided_by its block_refs row already holds (refs.TypedFacts).
+func (write *Uncaused) MarkActorNode(kind, id string) {
+	write.parties = append(write.parties, partyNode{kind: kind, id: id})
 }
 
 // InNameOfActor answers write, a node write of the party a write is made in the name of and of
@@ -276,9 +290,10 @@ type UnheldLinks struct {
 // the source's references, and the write's other facts under the request role.
 //
 // ToActor marks a fact to the party the write is made in the name of, asserted or retracted: the
-// session author of what the write makes, the authored_by to it and the alias_of a credential
-// proved of it (AuthorFacts, which PlanAuthored marks), the person who answered an ask,
-// answered_by and decided_by (asks.Settle), and the session that follows an ask in a write of its
+// session author of what the write makes, its authored_by and alias_of (AuthorFacts, which
+// PlanAuthored marks), or a typed block's recorded session author, its authored_by or decided_by
+// and aliases (refs.TypedFacts, from docs.blockAuthors); the person who answered an ask,
+// answered_by and decided_by (asks.Settle); and the session that follows an ask in a write of its
 // own, its followed_by (asks.PlannedFollow, asks.Follow). Such a party need not be one the writer
 // sees: a session that a shared-token request names in its body is seen by no viewer but its own
 // while a project is private (access.SessionClause), and the approval carry answers an open approval
@@ -287,8 +302,9 @@ type UnheldLinks struct {
 // QueueCaused appends these facts as the owner, in the statements the cited ones go in, and the
 // write's node of each such far end (actorNodes) is written as the owner by QueueNodes and stated
 // and moved onto its cause as the owner by QueueCaused; the write's other facts and nodes stay
-// under the request role. The far end is the actor the request's route accepted, or the person of
-// the answer the settle writes, and never anything else the caller sent.
+// under the request role. The far end is the actor the request's route accepted, the person of
+// the answer the settle writes, or a retained block's recorded author, never an endpoint the
+// caller supplied.
 //
 // A batch built for a viewer that reads every row (store.WriteBatch's ReadsEveryRow) parts none of
 // these facts and nodes from the rest. Every policy passes every row to the request role there,
@@ -310,10 +326,11 @@ func ownedTuple(tuple UncausedTuple) bool { return tuple.Cited || tuple.ToActor 
 
 // actorNodes parts the nodes of write between the request role and the owner: actors are each
 // node a ToActor fact of the write names as its far end, the node of the party the write is made
-// in the name of (UncausedTuple.ToActor), or every node of a write held in that party's name
-// (InNameOfActor), and nodes the rest, each in the order write holds them. A write holding no such
-// fact answers its nodes whole and no actor, and so does every write on a batch built for a viewer
-// that reads every row (store.WriteBatch's ReadsEveryRow), where no policy filters such a node.
+// in the name of (UncausedTuple.ToActor), each node MarkActorNode held in that party's name, or
+// every node of a write held in that party's name (InNameOfActor), and nodes the rest, each in the
+// order write holds them. A write holding no such fact or mark answers its nodes whole and no
+// actor, and so does every write on a batch built for a viewer that reads every row
+// (store.WriteBatch's ReadsEveryRow), where no policy filters such a node.
 func actorNodes(b *store.WriteBatch, write Uncaused) (nodes, actors []Node) {
 	if b.ReadsEveryRow() {
 		return write.Nodes, nil
@@ -321,11 +338,11 @@ func actorNodes(b *store.WriteBatch, write Uncaused) (nodes, actors []Node) {
 	if write.actor {
 		return nil, write.Nodes
 	}
-	if !slices.ContainsFunc(write.Tuples, func(tuple UncausedTuple) bool { return tuple.ToActor }) {
+	if len(write.parties) == 0 && !slices.ContainsFunc(write.Tuples, func(tuple UncausedTuple) bool { return tuple.ToActor }) {
 		return write.Nodes, nil
 	}
 	for _, node := range write.Nodes {
-		if slices.ContainsFunc(write.Tuples, func(tuple UncausedTuple) bool {
+		if slices.Contains(write.parties, partyNode{kind: node.Kind, id: node.ID}) || slices.ContainsFunc(write.Tuples, func(tuple UncausedTuple) bool {
 			return tuple.ToActor && tuple.ToKind == node.Kind && tuple.ToID == node.ID
 		}) {
 			actors = append(actors, node)
@@ -370,11 +387,10 @@ func PlanUncaused(nodes []Node, stated []Tuple) Uncaused {
 
 // QueueNodes queues the node write of write (PlanUncaused) on b: every node now, at the sentinel,
 // each it makes or moves left marked for the append QueueCaused queues. It appends nothing. The
-// node of the party the write is made in the name of (UncausedTuple.ToActor, actorNodes) is
-// written as the owner (store.QueueAsOwner), by a node write of its own after the rest under the
-// same mark, each taking its rows in ascending (kind, id): such a node is a person's or a
-// session's, and the one other node a writer holding such a fact writes beside it is an ask's
-// (AskFacts), which sorts before both, so the two writes take their rows in the order one would.
+// node of the party the write is made in the name of (UncausedTuple.ToActor, MarkActorNode,
+// actorNodes) is written as the owner (store.QueueAsOwner), by a node write of its own after the
+// rest under the same mark, each taking its rows in ascending (kind, id). An actor's nodes are a
+// person's or a session's; the ask and block nodes the author facts accompany sort before those.
 // On a batch built for a viewer that reads every row (store.WriteBatch's ReadsEveryRow), that node
 // is written in the one node write of the rest (actorNodes), which takes its rows in that order.
 // The nodes, and the tuples read for a base attribute the writer states itself, are read when the

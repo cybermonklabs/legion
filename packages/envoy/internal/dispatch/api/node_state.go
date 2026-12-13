@@ -332,6 +332,7 @@ func (s *server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, suppli
 		return
 	}
 	defer tx.Rollback(ctx)
+	defer answerOn(w, tx)()
 	at, err := transactionNow(ctx, tx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

@@ -320,17 +320,19 @@ func writeRowsBeforeTheStore(t *testing.T, ctx context.Context, pool *store.Pool
 
 const ruleProjectBaseBackfillCommit = "c62e57598f7327e611e8589535879477cc6c9d2c"
 
-// Verbatim required-base graphstore sources overlaid into the historical
-// backfill runner so pre-feature schema tests execute graphcensus without
-// copied-project SQL dependencies.
-var ruleProjectBaseGraphstoreSnapshots = []struct {
+// Pin both the graph writers and their refs consumers so the historical runner needs neither
+// copied-project SQL nor graphstore APIs introduced after its recorded build.
+var ruleProjectBaseBackfillSnapshots = []struct {
 	target   string
 	snapshot string
 	sha256   string
 }{
-	{"write.go", "testdata/rule_project_base_backfill/graphstore_write.go.txt", "0b86b954b0c3b682ff6a7689ed0128ffa885b11e4d6a0c6393b1695ab7c81b8b"},
-	{"arms.go", "testdata/rule_project_base_backfill/graphstore_arms.go.txt", "c41e096972019ea519e17bdee6f3a4f6c3054e684a1be68309c50ae0dbccd46f"},
-	{"scope.go", "testdata/rule_project_base_backfill/graphstore_scope.go.txt", "75b460e0589c2e7b2d7895f0f285f00a00f7846bce9426f983b7ed03cbc468eb"},
+	{"graphstore/write.go", "testdata/rule_project_base_backfill/graphstore_write.go.txt", "0b86b954b0c3b682ff6a7689ed0128ffa885b11e4d6a0c6393b1695ab7c81b8b"},
+	{"graphstore/arms.go", "testdata/rule_project_base_backfill/graphstore_arms.go.txt", "c41e096972019ea519e17bdee6f3a4f6c3054e684a1be68309c50ae0dbccd46f"},
+	{"graphstore/scope.go", "testdata/rule_project_base_backfill/graphstore_scope.go.txt", "75b460e0589c2e7b2d7895f0f285f00a00f7846bce9426f983b7ed03cbc468eb"},
+	{"refs/blocks.go", "testdata/rule_project_base_backfill/refs_blocks.go.txt", "719f9b886693cf6552463f13141e2e08c10321e68a40ec7cfd466256842bead6"},
+	{"refs/decision_nodes.go", "testdata/rule_project_base_backfill/refs_decision_nodes.go.txt", "f3961c1da34e435599c524f768f661cc812631794c1d853ed7eb29af939bfac7"},
+	{"refs/typed_facts.go", "testdata/rule_project_base_backfill/refs_typed_facts.go.txt", "fe8123ec8eabda7555a73fd72fdfb49ba4320d8686c098b69036f1a0400979df"},
 }
 
 var ruleProjectBaseBackfillBinary struct {
@@ -353,9 +355,9 @@ func buildRuleProjectBaseBackfill(t *testing.T) string {
 			return
 		}
 		defer os.RemoveAll(dir)
-		graphstoreDir := filepath.Join(checkout, "..", "..", "internal", "dispatch", "graphstore")
-		replace := make(map[string]string, len(ruleProjectBaseGraphstoreSnapshots)+1)
-		for _, item := range ruleProjectBaseGraphstoreSnapshots {
+		dispatchDir := filepath.Join(checkout, "..", "..", "internal", "dispatch")
+		replace := make(map[string]string, len(ruleProjectBaseBackfillSnapshots)+1)
+		for _, item := range ruleProjectBaseBackfillSnapshots {
 			body, err := os.ReadFile(filepath.Join(checkout, item.snapshot))
 			if err != nil {
 				ruleProjectBaseBackfillBinary.err = fmt.Errorf("read %s (%s): %w", item.snapshot, ruleProjectBaseBackfillCommit, err)
@@ -367,13 +369,17 @@ func buildRuleProjectBaseBackfill(t *testing.T) string {
 				return
 			}
 			replacement := filepath.Join(dir, item.target)
+			if err := os.MkdirAll(filepath.Dir(replacement), 0o700); err != nil {
+				ruleProjectBaseBackfillBinary.err = fmt.Errorf("make overlay directory for %s: %w", item.target, err)
+				return
+			}
 			if err := os.WriteFile(replacement, body, 0o600); err != nil {
 				ruleProjectBaseBackfillBinary.err = fmt.Errorf("write overlay %s: %w", item.target, err)
 				return
 			}
-			replace[filepath.Join(graphstoreDir, item.target)] = replacement
+			replace[filepath.Join(dispatchDir, item.target)] = replacement
 		}
-		projectRepair := filepath.Join(graphstoreDir, "project_repair.go")
+		projectRepair := filepath.Join(dispatchDir, "graphstore", "project_repair.go")
 		if _, err := os.Stat(projectRepair); err == nil {
 			replace[projectRepair] = ""
 		}

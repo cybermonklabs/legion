@@ -108,6 +108,9 @@ func freshDelivery(t *testing.T, uri string) (*sessionDelivery, func(sessionID s
 		t.Fatalf("connect the listener's client: %v", err)
 	}
 	t.Cleanup(client.Close)
+	if _, err := bus.CreateCopiedBucket(t.Context(), client.Conn, client.JS(), bus.SessionBucket, 1); err != nil {
+		t.Fatalf("create the session registry bucket: %v", err)
+	}
 	// No project is private here, so the delivery takes the all-public view and a session registry
 	// of its own, as every all-public delivery does.
 	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))

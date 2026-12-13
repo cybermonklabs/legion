@@ -246,12 +246,12 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"doc_retired_clients":        {RowSecurityThroughDocument, reasonThroughDocument},
 	"user_document_reads":        {RowSecurityThroughDocument, reasonThroughDocument},
 	"reference_excerpt_freshness": {RowSecurityThroughDocument, "the document (artifacts) it names, under the row security of artifacts: " +
-		"a request reads it in a version write's read phase (refs.ExcerptsMoved) and deletes it in a document's removal (refs.ForgetDocument), " +
+		"a request reads it in a version write's read phase (refs.ExcerptsMoved), " +
 		"under a viewer who sees the document, so it is no machinery that only owner-run sections and the system pool touch; " +
 		"its record (refs.QueueRecordExcerpts) writes it as the owner inside the request's transaction"},
 	"reference_excerpt_owed": {RowSecurityThroughDocument, "the document (artifacts) it names, under the row security of artifacts: " +
 		"a request reads it in a version write's read phase (refs.ExcerptsMoved) and in the references routes' stored excerpts (refs.StoredExcerpts), " +
-		"and deletes it in a document's removal (refs.ForgetDocument), each under a viewer who sees the document, " +
+		"each under a viewer who sees the document, " +
 		"so it is no machinery that only owner-run sections and the system pool touch; " +
 		"its owe (refs.OweExcerpts) and record (refs.QueueRecordExcerpts) write it as the owner inside the request's transaction"},
 	"question_document_revisions": {RowSecurityThroughDocument, "the document (artifacts) it names, under the row security of artifacts: " +

@@ -17,4 +17,3 @@ func writesNewPayloadKey() { _ = `update events set payload = payload || jsonb_b
 func forwardsPayloadElsewhere() { _ = `create function public.dispatch_rule_project_of_event_row(project_key text, issue_key text, artifact_id uuid, event_type text, payload jsonb) returns text language sql begin atomic select $5->>'artifact_id'; end; create function public.dispatch_rule_project_of_event_wrapper(event_id bigint) returns text language sql begin atomic select public.dispatch_rule_project_of_event_row(s.project_key, s.issue_key, s.artifact_id, s.payload, s.type) from public.events s where s.id = $1; end` }
 func copiesWithoutColumns() { _ = `copy issues from stdin` }
 func handlerWritesMembers() { _ = `insert into priority_members select * from priority_members` }
-func unorderedOwedRows() { _ = `delete from pull_request_reads_owed where repo = $1` }

@@ -2831,7 +2831,7 @@ func everyChildIsWrittenApartFromItsSource(t *testing.T, i *ruleProjectInventory
 	}
 }
 
-var noProducerReasons = map[string]string{"pull_request_texts": "no server insert; external texts, then the rename pass updates/deletes them", "pull_request_attribution_moves": "no server insert; migration makes it empty; the rename pass moves its repo"}
+var noProducerReasons = map[string]string{"pull_request_texts": "no server insert; external texts on pull_request_heads", "pull_request_attribution_moves": "no server insert; migration makes it empty"}
 
 func producerProblems(class []string, inserts map[string]bool) []string {
 	var p []string
@@ -3065,9 +3065,9 @@ var planOrderedCascadeTables = []string{"refs", "pull_request_reads_owed", "pull
 
 // everyMultiRowWriteOfACascadeTableIsOrdered (section 5, "A common lock order for several
 // rows"): each module statement that deletes or updates several rows of a table a production
-// cascade sets takes those rows first, in the same statement, in the table's primary-key order.
-// The rename pass builds its statements at run time; store's subtest of this name reads each
-// built step, the two reviewed pull_request_reads_owed steps among them.
+// cascade sets takes those rows first, in the same statement, in the table's primary-key order,
+// unless it satisfies the reviewed nonblocking expiry claim proof or the proved graph-tuple
+// lookup-repair builder contract.
 func everyMultiRowWriteOfACascadeTableIsOrdered(t *testing.T, i *ruleProjectInventory) {
 	keys := sourcetest.PrimaryKeys(t, i.head.database.Pool)
 	judgeRefs := func(s sourcetest.Statement) []string {
@@ -3093,8 +3093,98 @@ func everyMultiRowWriteOfACascadeTableIsOrdered(t *testing.T, i *ruleProjectInve
 	for table := range cascade {
 		tables[table] = true
 	}
+	claimProof := expiryClaimProof(t, i)
+	tupleRepairProof := lookupTupleRepairOrderProof(t)
+	seenClaim, seenTupleRepair := 0, 0
 	for s := range projectStatements(t, false) {
+		if matched, problems := claimProof(s); matched {
+			seenClaim++
+			reportProjectProblems(t, problems)
+			continue
+		}
+		if matched, problems := tupleRepairProof(s); matched {
+			seenTupleRepair++
+			reportProjectProblems(t, problems)
+			if len(problems) == 0 {
+				mutated := s
+				mutated.SQL = strings.Replace(mutated.SQL, "order by t.seq for no key update of t", "for no key update of t", 1)
+				if mutated.SQL == s.SQL {
+					t.Fatal("tupleProjectRepair lock-order control did not modify its SQL input")
+				}
+				if ok, why := tupleRepairProof(mutated); !ok || len(why) == 0 {
+					t.Fatalf("mutated tupleProjectRepair escaped lock-order proof: matched=%t problems=%v", ok, why)
+				}
+				unknown := s
+				unknown.Function = "otherTupleRepair"
+				if ok, _ := tupleRepairProof(unknown); ok {
+					t.Fatal("unreviewed tuple repair builder acquired the tupleProjectRepair proof")
+				}
+				sourcetest.RequireControl(t, "unreviewed tuple repair builder", sourcetest.OrderedWriteProblems(unknown, tables, keys))
+			}
+			continue
+		}
 		reportProjectProblems(t, sourcetest.OrderedWriteProblems(s, tables, keys))
+	}
+	if seenClaim == 0 {
+		t.Error("the reviewed expiry claim statement was absent from the cascade inventory")
+	}
+	if seenTupleRepair == 0 {
+		t.Error("the reviewed tupleProjectRepair builder was absent from the cascade inventory")
+	}
+}
+
+// lookupTupleRepairOrderProof validates graphstore's tupleProjectRepair builder fragment through
+// the lookup-repair source and assembled-statement contracts: every caller is proved to hold
+// dispatch_rule_project_writing() in scoped and lock graph_tuples in primary-key order (t.seq)
+// FOR NO KEY UPDATE before updating only locked rows.
+func lookupTupleRepairOrderProof(t *testing.T) func(sourcetest.Statement) (bool, []string) {
+	t.Helper()
+	problems := lookupRepairSourceProblems(t, sourceFacts(t).sources, true)
+	seenFamilies := map[string]bool{}
+	for _, run := range lookupRepairRuns(t) {
+		for _, sql := range run.statements {
+			if !strings.Contains(strings.ToLower(sql), "update graph_tuples") {
+				continue
+			}
+			tables, why := lookupRepairSQLProblems(run.family, sql)
+			if slices.Contains(tables, "graph_tuples") {
+				seenFamilies[run.family] = true
+			}
+			for _, item := range why {
+				problems = append(problems, run.name+": "+item)
+			}
+		}
+	}
+	for _, family := range []string{"queueTupleProjectRepair", "FillScopes", "writeArms"} {
+		if !seenFamilies[family] {
+			problems = append(problems, "missing assembled graph_tuples repair run for "+family)
+		}
+	}
+	const emptyScope = "with scoped as materialized ( )"
+	const placeholderScope = "with scoped as materialized (select ''::text as kind, ''::text as id)"
+	expected, expectedErr := sourcetest.ParseSQL(placeholderScope + lookupTupleRepairContract)
+	return func(s sourcetest.Statement) (bool, []string) {
+		if s.Path != lookupRepairDirectory+"/project_repair.go" || s.Function != "tupleProjectRepair" || s.Value != "" {
+			return false, nil
+		}
+		out := slices.Clone(problems)
+		if expectedErr != nil {
+			out = append(out, "invalid tuple repair contract: "+expectedErr.Error())
+		} else {
+			normalized := strings.TrimSpace(sourcetest.SQLWhitespace.ReplaceAllString(s.SQL, " "))
+			rest, ok := strings.CutPrefix(normalized, emptyScope)
+			if !ok {
+				out = append(out, "builder fragment no longer begins with the reviewed empty scoped placeholder")
+			} else if actual, err := sourcetest.ParseSQL(placeholderScope + rest); err != nil {
+				out = append(out, "unresolved tupleProjectRepair body: "+err.Error())
+			} else if !lookupRepairTreesEqual(actual.ProtoReflect(), expected.ProtoReflect()) {
+				out = append(out, "builder fragment differs from the ordered, locked tuple repair contract")
+			}
+		}
+		for index := range out {
+			out[index] = s.Site() + ": tuple repair order proof: " + out[index]
+		}
+		return true, out
 	}
 }
 
@@ -3999,6 +4089,7 @@ func everyDocumentSearchAndMarkWriterHoldsTheOwnerOrRoomLock(t *testing.T, _ *ru
 	t.Run("row_source_flow", testClearedWriterRowFlow)
 	t.Run("mark_mutations", testClearedWriterMarkMutations)
 	t.Run("boolean_success", testClearedWriterBooleanFlow)
+	t.Run("control_flow", testClearedWriterControlFlow)
 	reportProjectProblems(t, clearedWriterProblems(sourceFacts(t).sources, sourceFacts(t).constants, tables, nil, copyLockGraph(t)))
 }
 
@@ -4127,6 +4218,7 @@ func TestClearedWriterMarkAndBooleanProof(t *testing.T) {
 	t.Parallel()
 	t.Run("mark_mutations", testClearedWriterMarkMutations)
 	t.Run("boolean_success", testClearedWriterBooleanFlow)
+	t.Run("control_flow", testClearedWriterControlFlow)
 }
 
 func testClearedWriterMarkMutations(t *testing.T) {
@@ -4228,6 +4320,199 @@ func run(skip bool) error {
 			problems := clearedWriterProblems(graph.sources, nil, map[string]bool{"artifact_deletions": true}, nil, graph)
 			if got := len(problems) > 0; got != control.problems {
 				t.Errorf("boolean-success findings = %v, want finding=%t", problems, control.problems)
+			}
+		})
+	}
+}
+
+func testClearedWriterControlFlow(t *testing.T) {
+	t.Helper()
+	for _, table := range []string{"document_search", "artifact_deletions"} {
+		t.Run(table, func(t *testing.T) {
+			statement := "insert into " + table + " (artifact_id) values ('document')"
+			for _, control := range []struct {
+				name, source string
+				problems     bool
+			}{
+				{"straight line lock", `
+func run() error {
+	if err := store.LockOwners(); err != nil { return err }
+	WRITE
+	return nil
+}`, false},
+				{"forward goto bypasses lock", `
+func run() error {
+	goto send
+	if err := store.LockOwners(); err != nil { return err }
+send:
+	WRITE
+	return nil
+}`, true},
+				{"forward goto reaches writer after return", `
+func run() error {
+	goto send
+	return nil
+send:
+	WRITE
+	return nil
+}`, true},
+				{"checked helper holds lock", `
+func acquire() error {
+	if err := store.LockOwners(); err != nil { return err }
+	return nil
+}
+func run() error {
+	if err := acquire(); err != nil { return err }
+	WRITE
+	return nil
+}`, false},
+				{"helper goto bypasses lock", `
+func acquire() error {
+	goto done
+	if err := store.LockOwners(); err != nil { return err }
+done:
+	return nil
+}
+func run() error {
+	if err := acquire(); err != nil { return err }
+	WRITE
+	return nil
+}`, true},
+				{"helper goto grants no boolean lock", `
+func acquire() (bool, error) {
+	goto done
+	if err := store.LockOwners(); err != nil { return false, err }
+done:
+	return true, nil
+}
+func run() error {
+	ok, err := acquire()
+	if err != nil || !ok { return err }
+	WRITE
+	return nil
+}`, true},
+				{"goroutine writer has no lock", `
+func delayed() error { WRITE; return nil }
+func run() error { go delayed(); return nil }
+`, true},
+				{"goroutine writer holds own lock", `
+func delayed() error {
+	if err := store.LockOwners(); err != nil { return err }
+	WRITE
+	return nil
+}
+func run() error { go delayed(); return nil }
+`, false},
+				{"deferred writer has no lock", `
+func delayed() error { WRITE; return nil }
+func run() error { defer delayed(); return nil }
+`, true},
+				{"deferred writer holds own lock", `
+func delayed() error {
+	if err := store.LockOwners(); err != nil { return err }
+	WRITE
+	return nil
+}
+func run() error { defer delayed(); return nil }
+`, false},
+				{"goroutine cannot borrow caller lock", `
+func delayed() error { WRITE; return nil }
+func run() error {
+	if err := store.LockOwners(); err != nil { return err }
+	go delayed()
+	return nil
+}`, true},
+				{"deferred invocation cannot borrow caller lock", `
+func delayed() error { WRITE; return nil }
+func run() error {
+	if err := store.LockOwners(); err != nil { return err }
+	defer delayed()
+	return nil
+}`, true},
+				{"goroutine lock grants nothing to caller", `
+func acquire() error {
+	if err := store.LockOwners(); err != nil { return err }
+	return nil
+}
+func run() error { go acquire(); WRITE; return nil }
+`, true},
+				{"deferred lock grants nothing to caller", `
+func acquire() error {
+	if err := store.LockOwners(); err != nil { return err }
+	return nil
+}
+func run() error { defer acquire(); WRITE; return nil }
+`, true},
+				{"delayed boolean carries no caller lock", `
+func acquire() (bool, error) {
+	if err := store.LockOwners(); err != nil { return false, err }
+	return true, nil
+}
+func delayed(ok bool) error {
+	if !ok { return nil }
+	WRITE
+	return nil
+}
+func run() error {
+	ok, err := acquire()
+	if err != nil { return err }
+	go delayed(ok)
+	return nil
+}`, true},
+				{"goroutine operand runs under caller lock", `
+func argument() int { WRITE; return 0 }
+func delayed(int) {}
+func run() error {
+	if err := store.LockOwners(); err != nil { return err }
+	go delayed(argument())
+	return nil
+}`, false},
+				{"deferred operand runs under caller lock", `
+func argument() int { WRITE; return 0 }
+func delayed(int) {}
+func run() error {
+	if err := store.LockOwners(); err != nil { return err }
+	defer delayed(argument())
+	return nil
+}`, false},
+				{"type switch grants no unchecked branch lock", `
+func run(value any) error {
+	switch value.(type) {
+	case string:
+		if err := store.LockOwners(); err != nil { return err }
+	default:
+		WRITE
+	}
+	return nil
+}`, true},
+				{"select grants no unchecked branch lock", `
+func run(ready <-chan bool) error {
+	select {
+	case <-ready:
+		if err := store.LockOwners(); err != nil { return err }
+	default:
+		WRITE
+	}
+	return nil
+}`, true},
+			} {
+				t.Run(control.name, func(t *testing.T) {
+					source := strings.ReplaceAll(control.source, "WRITE", "write("+strconv.Quote(statement)+")")
+					graph := sourceInventoryLockGraph(t, map[string]string{
+						"control/store": `package store
+func LockOwners() error { return nil }
+`,
+						"control/api": `package api
+import "control/store"
+var _ = store.LockOwners
+func write(sql string) {}
+` + source,
+					}, "control/api")
+					problems := clearedWriterProblems(graph.sources, nil, map[string]bool{table: true}, nil, graph)
+					if got := len(problems) != 0; got != control.problems {
+						t.Errorf("source lock findings = %v, want finding=%t", problems, control.problems)
+					}
+				})
 			}
 		})
 	}
@@ -4531,7 +4816,27 @@ func (w *clearedLockWalk) function(fn *lockFunction, held bool, context map[type
 		frame.arity = signature.Results().Len()
 	}
 	var returns []bool
-	out := w.statements(frame, fn.body.List, clearedLockState{held: held, live: true, values: maps.Clone(context)}, &returns)
+	unstructured := false
+	ast.Inspect(fn.body, func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.BranchStmt:
+			unstructured = unstructured || node.Tok == token.GOTO || node.Label != nil
+		case *ast.TypeSwitchStmt, *ast.SelectStmt:
+			unstructured = true
+		}
+		return !unstructured
+	})
+	var out clearedLockState
+	if unstructured {
+		// Unknown control order proves neither a lock nor a return, but every call can still write.
+		for _, call := range ownCalls(fn) {
+			w.expression(frame, call, clearedLockState{live: true}, false)
+		}
+	} else {
+		out = w.statements(frame, fn.body.List, clearedLockState{held: held, live: true, values: maps.Clone(context)}, &returns)
+	}
 	if out.live {
 		returns = append(returns, out.held)
 	}
@@ -5495,7 +5800,7 @@ func (w *clearedLockWalk) statement(frame *clearedFrame, node ast.Stmt, state cl
 		values := make([]*clearedValue, len(s.Lhs))
 		for index, value := range s.Rhs {
 			var onNil bool
-			state, onNil = w.expression(frame, value, state)
+			state, onNil = w.expression(frame, value, state, false)
 			if state.errors == nil {
 				prior = nil
 			}
@@ -5546,7 +5851,7 @@ func (w *clearedLockWalk) statement(frame *clearedFrame, node ast.Stmt, state cl
 			}
 			for index, value := range declaration.Values {
 				var onNil bool
-				state, onNil = w.expression(frame, value, state)
+				state, onNil = w.expression(frame, value, state, false)
 				target := index
 				if len(declaration.Values) == 1 {
 					target = len(declaration.Names) - 1
@@ -5571,7 +5876,7 @@ func (w *clearedLockWalk) statement(frame *clearedFrame, node ast.Stmt, state cl
 	case *ast.ReturnStmt:
 		onNil := state.held
 		for _, value := range s.Results {
-			state, onNil = w.expression(frame, value, state)
+			state, onNil = w.expression(frame, value, state, false)
 		}
 		w.returned(frame, state, s.Results)
 		success := len(s.Results) == 0
@@ -5608,7 +5913,7 @@ func (w *clearedLockWalk) statement(frame *clearedFrame, node ast.Stmt, state cl
 		if s.Init != nil {
 			state = w.statement(frame, s.Init, state, returns)
 		}
-		state, _ = w.expression(frame, s.Cond, state)
+		state, _ = w.expression(frame, s.Cond, state, false)
 		yes := w.statements(frame, s.Body.List, w.condition(frame, state, s.Cond, true), returns)
 		no := w.condition(frame, state, s.Cond, false)
 		if s.Else != nil {
@@ -5616,7 +5921,7 @@ func (w *clearedLockWalk) statement(frame *clearedFrame, node ast.Stmt, state cl
 		}
 		return w.join(yes, no)
 	case *ast.RangeStmt:
-		state, _ = w.expression(frame, s.X, state)
+		state, _ = w.expression(frame, s.X, state, false)
 		state = w.invalidate(state, s)
 		bodyState := state.bindError(w.errorObject(s.Key), clearedLockError{})
 		bodyState = bodyState.bindError(w.errorObject(s.Value), clearedLockError{})
@@ -5628,7 +5933,7 @@ func (w *clearedLockWalk) statement(frame *clearedFrame, node ast.Stmt, state cl
 		}
 		state = w.invalidate(state, s.Body)
 		state = w.invalidate(state, s.Post)
-		state, _ = w.expression(frame, s.Cond, state)
+		state, _ = w.expression(frame, s.Cond, state, false)
 		body := w.statements(frame, s.Body.List, state, returns)
 		if s.Post != nil && body.live {
 			body = w.statement(frame, s.Post, body, returns)
@@ -5638,7 +5943,7 @@ func (w *clearedLockWalk) statement(frame *clearedFrame, node ast.Stmt, state cl
 		if s.Init != nil {
 			state = w.statement(frame, s.Init, state, returns)
 		}
-		state, _ = w.expression(frame, s.Tag, state)
+		state, _ = w.expression(frame, s.Tag, state, false)
 		for _, item := range s.Body.List {
 			if body := item.(*ast.CaseClause).Body; len(body) > 0 {
 				// A clause reached by fallthrough starts from what the clause before it assigned.
@@ -5677,15 +5982,17 @@ func (w *clearedLockWalk) statement(frame *clearedFrame, node ast.Stmt, state cl
 			joined = w.join(joined, remaining)
 		}
 		return joined
-	case *ast.DeferStmt, *ast.GoStmt:
-		// A deferred rollback releases, never acquires, the lock needed before a write.
+	case *ast.DeferStmt:
+		state, _ = w.expression(frame, s.Call, state, true)
+	case *ast.GoStmt:
+		state, _ = w.expression(frame, s.Call, state, true)
 	default:
-		state, _ = w.expression(frame, node, state)
+		state, _ = w.expression(frame, node, state, false)
 		state = w.invalidate(state, node)
 	}
 	return state
 }
-func (w *clearedLockWalk) expression(frame *clearedFrame, node ast.Node, state clearedLockState) (clearedLockState, bool) {
+func (w *clearedLockWalk) expression(frame *clearedFrame, node ast.Node, state clearedLockState, delayed bool) (clearedLockState, bool) {
 	if node == nil {
 		return state, state.held
 	}
@@ -5711,11 +6018,9 @@ func (w *clearedLockWalk) expression(frame *clearedFrame, node ast.Node, state c
 		if !ok {
 			return true
 		}
-		if selector, ok := call.Fun.(*ast.SelectorExpr); ok {
-			state, _ = w.expression(frame, selector.X, state)
-		}
+		state, _ = w.expression(frame, call.Fun, state, false)
 		for _, arg := range call.Args {
-			state, _ = w.expression(frame, arg, state)
+			state, _ = w.expression(frame, arg, state, false)
 		}
 		name := functionLeaf(call.Fun)
 		if w.graph != nil {
@@ -5724,6 +6029,11 @@ func (w *clearedLockWalk) expression(frame *clearedFrame, node ast.Node, state c
 			}
 		}
 		before := state
+		later := delayed && call == rootCall
+		if later {
+			// Only the operands run now; the invocation has no proved share of this transaction's lock.
+			state = clearedLockState{live: true, values: state.values}
+		}
 		locked := false
 		switch name {
 		// lockedOwnerRead returns the reader an owner check calls at once, which takes the owner's
@@ -5801,7 +6111,13 @@ func (w *clearedLockWalk) expression(frame *clearedFrame, node ast.Node, state c
 			resolved := false
 			run := func(callee *lockFunction, held bool) bool {
 				direct := !slices.Contains(passed, callee)
-				after, values := w.function(callee, held, w.invocation(frame, state, call, callee, direct))
+				context := w.invocation(frame, state, call, callee, direct)
+				if later {
+					for object, value := range context {
+						context[object] = clearedWithoutBooleanLocks(value)
+					}
+				}
+				after, values := w.function(callee, held, context)
 				if direct && resolved {
 					results = w.joinResults(results, values)
 				} else if direct {
@@ -5850,7 +6166,12 @@ func (w *clearedLockWalk) expression(frame *clearedFrame, node ast.Node, state c
 			frame.results[call] = results
 		}
 		if call == rootCall {
-			onNil = after
+			if later {
+				state, onNil = before, before.held
+				delete(frame.results, call)
+			} else {
+				onNil = after
+			}
 		}
 		return false
 	})

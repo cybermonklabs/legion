@@ -31,14 +31,14 @@ func TestADeadlockRestoresARoomLoadThatStartedAfterTheCheckpoint(t *testing.T) {
 			load.read(5, nil, admissionRendering{})
 			load.took(7)
 			if phase == "started_before_transfer" {
-				load.start()
+				load.start(0)
 			}
 			ledger.takeRoomCursors(&saved)
 			if got := cursor.heldThrough(); got != 8 {
 				t.Fatalf("the tentative writer cursor is %d, want 8", got)
 			}
 			if phase == "started_before_rollback" || phase == "replaced_an_earlier_load" {
-				load.start()
+				load.start(0)
 			}
 			saved.restore()
 			if through, above := cursor.held(); through != 5 || !slices.Equal(above, []int64{7}) {
@@ -49,7 +49,7 @@ func TestADeadlockRestoresARoomLoadThatStartedAfterTheCheckpoint(t *testing.T) {
 				if !slices.Equal(load.appended, []int64{7}) {
 					t.Fatalf("the load retained aborted versions: %v", load.appended)
 				}
-				instance = load.start()
+				instance = load.start(0)
 			}
 			if through, above := instance.cursor.held(); through != 5 || !slices.Equal(above, []int64{7}) {
 				t.Fatalf("the rolled-back load cursor holds %d and %v, want 5 and [7]", through, above)
@@ -69,7 +69,7 @@ func TestARollbackKeepsTheCursorOfAnExistingLoad(t *testing.T) {
 	load := service.beginRoomLoad("room")
 	load.read(5, nil, admissionRendering{})
 	load.took(7)
-	instance := load.start()
+	instance := load.start(0)
 	ledger := &Ledger{
 		service: service,
 		order:   []string{"room"},
