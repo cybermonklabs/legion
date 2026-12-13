@@ -5,6 +5,44 @@ package native
 
 import "regexp"
 
+const (
+	DeadLetterFormSession   = "session"
+	DeadLetterFormRole      = "role"
+	DeadLetterFormInherited = "inherited"
+)
+
+type DeadLetter struct {
+	Form            string                  `json:"form"`
+	Identity        DeadLetterCopyIdentity  `json:"identity"`
+	Recipient       DeadLetterRecipient     `json:"recipient"`
+	MailboxStreamID string                  `json:"mailbox_stream_id"`
+	Reason          DeadLetterReason        `json:"reason"`
+	SenderRouting   DeadLetterSenderRouting `json:"sender_routing"`
+}
+
+type DeadLetterCopyIdentity struct {
+	Context        string `json:"context,omitempty"`
+	MailboxSubject string `json:"mailbox_subject"`
+	MailboxSeq     uint64 `json:"mailbox_seq"`
+}
+
+type DeadLetterRecipient struct {
+	SessionID string `json:"session_id,omitempty"`
+	Context   string `json:"context,omitempty"`
+	Project   string `json:"project,omitempty"`
+	Role      string `json:"role,omitempty"`
+}
+
+type DeadLetterReason struct {
+	Kind string `json:"kind"`
+	Case string `json:"case,omitempty"`
+}
+
+type DeadLetterSenderRouting struct {
+	SessionID string `json:"session_id"`
+	Subject   string `json:"subject"`
+}
+
 // The protocol version a presence and a position carry, and the version a transfer state carries
 // in v; a decoder refuses any other. Generated from ENVOY_PRESENCE_PROTOCOL,
 // ENVOY_POSITION_PROTOCOL and ENVOY_TRANSFER_VERSION.

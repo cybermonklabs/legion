@@ -1,18 +1,4 @@
-import { z } from "zod";
-import { goBlankPattern } from "./go-blank";
-
-/**
- * A text field the envelope requires to say something. `listenerwire.Envelope.Validate`, which
- * `scripts/gen-go.ts` writes from each `minLength: 1` of `schemas/envelope.schema.json`, refuses
- * such a field when `strings.TrimSpace` empties it, so this refuses a value that is empty or only
- * white space as Go reads white space (`goBlankPattern`), not as `trim` reads it. A copy whose
- * summary is blank and that has no payload would otherwise reach its recipient with no text.
- * `fixtures/envelope-blank-fields.json` holds both readers to the same verdicts.
- */
-const textField = () =>
-  z.string().refine((text) => !goBlankPattern.test(text), {
-    error: "is empty or only white space",
-  });
+import type { EXPECTS_REPLY_VALUES } from "./envelope.generated";
 
 /**
  * What a message says about the reply it wants, as the envelope carries it: the JSON literal
@@ -23,8 +9,6 @@ const textField = () =>
  * hand-written `contracts.ExpectsReply`, which still reads `"none"` off the wire from a plugin
  * build old enough to write it.
  */
-export const EXPECTS_REPLY_VALUES = [false, "optional", "required"] as const;
-
 export type ExpectsReply = (typeof EXPECTS_REPLY_VALUES)[number];
 
 /**
@@ -37,74 +21,13 @@ export type ExpectsReply = (typeof EXPECTS_REPLY_VALUES)[number];
  * `pi-envoy/extensions/envoy.test.ts`, and the daemon's `…Envelope…` tests in `internal/notify`,
  * `internal/intake` and `internal/daemon`), so a reader that refuses an unknown key fails its row.
  */
-export const EnvelopeSchema = z.object({
-  event_id: textField(),
-  source: z.enum([
-    "agent",
-    "human",
-    "envoy",
-    "github",
-    "slack",
-    "whatsapp",
-    "ghostwispr",
-    "dispatch",
-  ]),
-  source_event_id: textField(),
-  source_session: z.string().optional(),
-  topic: textField(),
-  dedupe_key: textField(),
-  issued_at: z.number().int(),
-  expires_at: z.number().int().optional(),
-  /**
-   * The Unix-millisecond time the listener kept this copy because it could not deliver it,
-   * present only on a copy the listener forwards from the kept lane, so the holder it reaches can
-   * judge how old the message is.
-   */
-  kept_at: z.number().int().optional(),
-  /**
-   * `mention_dedupe_keys` holds, per mentioned session id, the dedupe key that session's own
-   * send of this comment went under - the key `agent.<session>.<comment>:<target>:<the mention's
-   * mode>` its host claims when the mention's send lands - for every session of the comment
-   * whose mention has settled: one the mention delivered to as well as one whose every attempt
-   * then failed. A mention still in flight is left out, its key being one no host has claimed
-   * yet: a copy carrying it would claim that key in the mention's place, and the mention's own
-   * send would then be dropped at the host.
-   *
-   * Dispatch's outbox writes it, on a copy it keeps on a role's kept lane, and only there; both
-   * forwarders of that lane read it - the handover behind the keep and the drain that hands the
-   * lane to the role's next holder - and key the copy they hand a holder by that holder's own
-   * entry. The holder a kept copy reaches is unknown when it is kept, and a host drops only a
-   * dedupe key it has claimed itself, so one stored key shows the comment twice to every other
-   * mentioned session that claims the role.
-   */
-  mention_dedupe_keys: z.record(z.string(), z.string()).optional(),
-  /**
-   * The role this message was sent for, set only on a direct send Dispatch's API made to a role's
-   * holder for a route to that role. The listener takes it only from Dispatch's own caller
-   * identity, and reads it to find the message when another session takes the role, so the role's
-   * next holder receives it. A reader that does not know the field ignores it.
-   */
-  role: textField().optional(),
-  payload_summary: textField(),
-  payload: z.string().optional(),
-  payload_ref: z.string().optional(),
-  trace_id: textField(),
-  sender: z
-    .object({
-      session_id: textField(),
-      machine: z.string().optional(),
-      cwd: z.string().optional(),
-      title: z.string().optional(),
-      roles: z.array(z.string()).optional(),
-    })
-    .optional(),
-  in_reply_to: textField().optional(),
-  supersedes: textField().optional(),
-  urgency: z.enum(["low", "med", "high", "blocking"]).optional(),
-  expects_reply: z.literal(EXPECTS_REPLY_VALUES).optional(),
-});
-
-export type Envelope = z.infer<typeof EnvelopeSchema>;
+export {
+  decodeEnvelope,
+  type Envelope,
+  EnvelopeSchema,
+  EXPECTS_REPLY_VALUES,
+  UnsupportedEnvelopeFormatError,
+} from "./envelope.generated";
 
 /**
  * The shape of a dedupe key the code that sends a message mints once for it: the listener's own
