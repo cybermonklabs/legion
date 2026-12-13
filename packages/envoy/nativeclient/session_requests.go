@@ -221,10 +221,11 @@ func (s *Session) answer(c *contextLink, p *pendingRequest, data []byte) (Input,
 		if err == nil {
 			err = named(a.RequestID)
 		}
-		// native.DecodeRestoredThrough defines the shared restore-boundary field, but the
-		// service's CatchupTailResult does not carry it yet. With no boundary from the service,
-		// the machine waits rather than guess which markers a restore kept.
-		return TailAnswer{Now: now, Context: c.id, Answer: a}, err
+		var restored *uint64
+		if a.Result != nil {
+			restored = a.Result.RestoredThrough
+		}
+		return TailAnswer{Now: now, Context: c.id, Answer: a, RestoredThrough: restored}, err
 	case requestCatchup:
 		a, err := listenerwire.DecodeCatchup[listenerwire.CatchupCatchupAnswer](data)
 		if err == nil {

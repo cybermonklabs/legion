@@ -1147,3 +1147,139 @@ func TestLibsVRestoreMoveNoEmptyBodyIsSentOrShownToTheHost(t *testing.T) {
 		t.Fatalf("the stream holds %d messages on %s after the empty send", n, liveSendSubject)
 	}
 }
+
+func TestLibsVMarkerlessRestoreRestartsTheViewBeforeCopiesAndKeepsTheHostsDigestRecord(t *testing.T) {
+	t.Parallel()
+	for _, keptMarker := range []bool{false, true} {
+		t.Run(fmt.Sprintf("kept-marker=%t", keptMarker), func(t *testing.T) {
+			t.Parallel()
+			r := newLiveRig(t, true)
+			r.position()
+			oldIdentity := r.writer.MailboxIdentity()
+			var kept uint64
+			if keptMarker {
+				kept = r.writer.RegistrationMarker(liveSession, r.ctx, r.registration)
+			}
+			host := r.durableHost()
+			p1, p2, p3, P, U := newPublication(1), newPublication(2), newPublication(3), newPublication(4), newPublication(5)
+			first := []uint64{r.copyIn(r.ctx, p1, ""), r.copyIn(r.ctx, p2, "")}
+			s := r.startWith(r.cluster.URLs(), "nativeclient-before-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
+				cfg.Host = host.run(nil)
+			})
+			r.hostShown(0, copyLine(first[0], 1), copyLine(first[1], 2))
+			active := r.awaitView(s, "N active under the old identity", func(v nativeclient.ContextView) bool {
+				return v.MailboxSeq == first[1] && !v.Reading
+			})
+			if !active.Activated || active.MailboxStreamID != oldIdentity {
+				t.Fatalf("N before restore: %+v, want active under %s", active, oldIdentity)
+			}
+			r.positionOf(r.ctx, "the snapshot's last handled copy", func(p native.NativePosition) bool { return p.MailboxSeq == first[1] })
+			through := r.writer.MailboxTail()
+			snap := r.snapshot(native.MailboxStream)
+			if !keptMarker {
+				r.writer.RegistrationMarker(liveSession, r.ctx, r.registration)
+			}
+			later := []uint64{r.copyIn(r.ctx, p3, ""), r.copyIn(r.ctx, P, "")}
+			r.hostShown(2, copyLine(later[0], 3), copyLine(later[1], 4))
+			old := r.positionOf(r.ctx, "the old position and watermark", func(p native.NativePosition) bool { return p.MailboxSeq == later[1] })
+			if old.ReadSeq == 0 || old.AccountedAt.IsZero() {
+				t.Fatalf("N's old position %+v has no position or watermark", old)
+			}
+			host.shownOnce(t, p1, p2, p3, P)
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			r.restore(native.MailboxStream, snap)
+			identity := id.New()
+			r.writer.SetMailboxIdentity(identity)
+			rebuilt := []uint64{r.copyIn(r.ctx, P, ""), r.copyIn(r.ctx, U, ""), r.copyIn(r.ctx, p3, "")}
+			header, err := native.BuildFanoutMarkerHeader(native.FanoutMarker{
+				Kind: native.MarkerRegistration, MailboxSubject: r.mailbox, MailboxStreamID: identity,
+				SourceStreamID: r.writer.NotificationsIdentity(), SourceSeq: r.registration, Nonce: id.New(),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			markerHeader := nats.Header(header.Map())
+			markerHeader.Del(native.HeaderNatsExpectedLastSubjectSequence)
+			markerHeader.Del(native.HeaderNatsExpectedLastSubjectSequenceSubject)
+			ack, err := r.operator.PublishMsg(testwait.Context(t), &nats.Msg{Subject: r.mailbox, Header: markerHeader})
+			if err != nil || ack.Duplicate {
+				t.Fatalf("store N's copied-again registration marker: %+v, %v", ack, err)
+			}
+			copiedAgain := ack.Sequence
+			if rebuilt[1] > old.MailboxSeq || copiedAgain <= through || kept > through {
+				t.Fatalf("restore fixture: unhandled copy %d, old position %d, kept marker %d, boundary %d, copied-again marker %d", rebuilt[1], old.MailboxSeq, kept, through, copiedAgain)
+			}
+			reader := &bus.Client{Conn: r.operator.Conn()}
+			for seq := uint64(1); seq <= copiedAgain; seq++ {
+				item, err := reader.MessageAt(testwait.Context(t), native.MailboxStream, seq)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if marker := nats.Header(item.Header).Get(native.HeaderMarker); marker == native.MarkerRebuildComplete || nats.Header(item.Header).Get(native.HeaderGapKind) == native.GapKindStreamReplaced {
+					t.Fatalf("markerless mailbox contains %s at %d: %v", marker, seq, item.Header)
+				}
+			}
+			tap := newWireTap()
+			again := r.startWith(r.cluster.URLs(), "nativeclient-after-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
+				tap.on(cfg)
+				cfg.Host = host.run(nil)
+			})
+			var reset native.NativePosition
+			r.until("the first position write under the new identity", func() bool {
+				for _, p := range positionsWritten(t, tap.carried.all(), r.ctx) {
+					if p.MailboxStreamID == identity {
+						reset = p
+						return true
+					}
+				}
+				return false
+			})
+			if reset.MailboxSeq != 0 || reset.ReadSeq != 0 || reset.AccountedSeq != 0 || !reset.AccountedAt.IsZero() || reset.Outcome != native.OutcomeGap {
+				t.Fatalf("first new-identity position %+v, want zero position, no watermark and outcome gap", reset)
+			}
+			r.hostShown(4, "gap "+native.GapKindStreamReplaced+" "+identity, "gap "+native.GapKindRetention+" "+identity,
+				copyLine(first[0], 1), copyLine(first[1], 2), copyLine(rebuilt[0], 4), copyLine(rebuilt[1], 5), copyLine(rebuilt[2], 3))
+			awaitReceipts(t, tap, r.ctx, true,
+				receiptLine(first[0], native.OutcomeRepeat, 1), receiptLine(first[1], native.OutcomeRepeat, 2),
+				receiptLine(rebuilt[0], native.OutcomeRepeat, 3), receiptLine(rebuilt[1], native.OutcomeHandled, 3),
+				receiptLine(rebuilt[2], native.OutcomeRepeat, 4))
+			r.awaitView(again, "the copied-again registration marker passed", func(v nativeclient.ContextView) bool {
+				return v.ReadSeq >= copiedAgain && !v.Reading
+			})
+			_, _, prefix := r.subjects()
+			tailSubject := serviceSubject(t, listenerwire.CatchupVerbTail, r.ctx)
+			if n := len(sentOn(tap.carried.all(), tailSubject)); n != 1 {
+				t.Fatalf("new identity sent %d tail reads, want exactly one", n)
+			}
+			if tail := r.tailResult(tap, tailSubject, prefix, 0); tail.MailboxStreamID != identity || tail.TailSeq != copiedAgain {
+				t.Fatalf("tail on the real wire %+v, want new identity %s at %d", tail, identity, copiedAgain)
+			}
+			answers := host.answers.all()
+			var copies []hostAnswer
+			for _, answer := range answers[4:] {
+				if answer.call.copy != nil {
+					copies = append(copies, answer)
+				}
+			}
+			wantSeqs := []uint64{first[0], first[1], rebuilt[0], rebuilt[1], rebuilt[2]}
+			if len(copies) != len(wantSeqs) {
+				t.Fatalf("host answered %d restored copies, want all %v", len(copies), wantSeqs)
+			}
+			for i, answer := range copies {
+				want := nativeclient.HostAlreadyApplied
+				if i == 3 {
+					want = nativeclient.HostApplied
+				}
+				if answer.call.copy.MailboxSeq != wantSeqs[i] || answer.outcome != want {
+					t.Fatalf("restored copy %d: sequence %d answered %s, want sequence %d answered %s", i, answer.call.copy.MailboxSeq, answer.outcome, wantSeqs[i], want)
+				}
+			}
+			host.shownOnce(t, p1, p2, p3, P, U)
+			// Activation waits on catch-up serving restored_through; the absent-boundary rule
+			// keeps reading rather than activating at either registration marker.
+		})
+	}
+}

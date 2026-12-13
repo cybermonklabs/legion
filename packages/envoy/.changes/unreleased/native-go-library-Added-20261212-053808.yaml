@@ -55,6 +55,8 @@ body: |-
   the model's activation rule: a new registration marker takes precedence,
   otherwise only the first rebuild completion beyond the restored boundary
   activates the context. Markers the restore kept cannot activate it.
+  Session reads the tail result's optional `restored_through` through the shared
+  decoder, preserving zero versus absence and refusing a boundary above the tail.
   `nativeclient.Start` runs that machine as a `Session` on a real connection:
   it dials through `natsdial` with the context's reply prefix as its inbox,
   confirms the context's position, read by its exact-key direct get, at the
