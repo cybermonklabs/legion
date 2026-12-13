@@ -28,6 +28,8 @@ body: |-
   summary can add one more request, which may be partial, for each wave of reads its answers
   name. Each record still lands under its own query key, so an event's refresh, a focus after a
   failure and the refresh after a gap in the live feed read it again in the same way.
+  The issue summary that gives a pinned spec-block link its versioned document path joins these
+  requests too; a failed summary is retried through the same loader on window focus.
   Question maps and block graph reads lead the first request, which the records already waiting
   fill, and the summary a document link waits on leads the request it goes in; a summary no link
   waits on is a record like any other. The last request waits until no reader on the page
