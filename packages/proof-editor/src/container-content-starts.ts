@@ -25,6 +25,21 @@ declare module "micromark-util-types" {
   }
 }
 
+export type ContentRun = [start: number, count: number, step: number, column: number];
+
+export function appendContentRun(runs: ContentRun[], start: number, column: number): void {
+  const last = runs.at(-1);
+  if (last !== undefined && last[3] === column) {
+    const step = start - (last[0] + (last[1] - 1) * last[2]);
+    if (last[1] === 1 || step === last[2]) {
+      last[2] = step;
+      last[1]++;
+      return;
+    }
+  }
+  runs.push([start, 1, 0, column]);
+}
+
 /**
  * The content start and column a container recorded for each line it goes on to, by the line's
  * number, the last record of a line standing for it. Consecutive lines whose starts step by the
@@ -86,6 +101,12 @@ export class ContentLines {
     const columns: number[] = [];
     this.#each((_line, _start, column) => columns.push(column));
     return columns;
+  }
+
+  runs(move: (start: number) => number): ContentRun[] {
+    const runs: ContentRun[] = [];
+    this.#each((_line, start, column) => appendContentRun(runs, move(start), column));
+    return runs;
   }
 
   #push(line: number, count: number, start: number, step: number, column: number): void {

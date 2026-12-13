@@ -54,15 +54,10 @@ type listMarkerFact struct {
 	task                       bool
 }
 
-// containerSpan is a block quote, a list, a footnote definition or a container directive the
-// parser read, from from to to, and starts, where each line it goes on to starts its content past
-// its own prefix and every prefix around it, in line order (the node's contentStarts, or its
-// directive's), with columns, the column the run of spaces and tabs at each start reaches (the
-// node's contentColumns).
+// Container runs stay in parser order so coincident whitespace ends keep the same last record.
 type containerSpan struct {
 	from, to int
-	starts   []int
-	columns  []int
+	runs pmdoc.ContentRuns
 }
 
 // readContainerFacts reads text's container facts off the parser's syntax tree. An error is the
@@ -104,9 +99,9 @@ func containerFactsOf(tree *pmdoc.SyntaxNode) containerFacts {
 			if node.Type == "footnoteDefinition" && node.Data.Label != nil {
 				facts.labels = append(facts.labels, footnoteLabelFact{start: node.Data.Label.Start, first: firstChild(node)})
 			}
-			facts.containers = append(facts.containers, containerSpan{from: node.From, to: node.To, starts: node.Data.ContentStarts, columns: node.Data.ContentColumns})
+			facts.containers = append(facts.containers, containerSpan{from: node.From, to: node.To, runs: node.Data.ContentRuns})
 		case node.Type == "containerDirective" && node.Data.Directive != nil:
-			facts.containers = append(facts.containers, containerSpan{from: node.From, to: node.To, starts: node.Data.Directive.ContentStarts, columns: node.Data.ContentColumns})
+			facts.containers = append(facts.containers, containerSpan{from: node.From, to: node.To, runs: node.Data.ContentRuns})
 		case (node.Type == "code" || node.Type == "inlineCode") && len(node.Data.ValueStarts) == len(node.Data.ValueLeads):
 			for index, start := range node.Data.ValueStarts {
 				lead := node.Data.ValueLeads[index]
@@ -135,29 +130,20 @@ func (facts containerFacts) markerAt(offset int) (end int, quoted bool) {
 	return -1, false
 }
 
-// runColumns is the column the parser counted at the end of each run of spaces and tabs in text
-// that starts at a content start, keyed by where the run ends: starts and columns (a typed
-// block's own, as columnsOff takes them) and every container's. Each column is the parser's
-// count from the line's start, where a tab reaches its next stop of four, so a reader writes a
-// run as spaces without counting tabs itself. A list of starts whose columns the parser did not
-// record one for one is left out.
-func (facts containerFacts) runColumns(text string, starts, columns []int) map[int]int {
-	reached := map[int]int{}
-	add := func(starts, columns []int) {
-		if len(starts) != len(columns) {
-			return
-		}
-		for index, start := range starts {
-			if start >= 0 && start <= len(text) {
-				reached[runEnd(text, start)] = columns[index]
-			}
+// Only the queried whitespace end is needed. Materializing every ancestor's line map multiplies
+// the retained heap by container depth even when an excerpt touches only a few lines.
+func (facts containerFacts) runColumn(text string, end int, own pmdoc.ContentRuns) (column int, found bool) {
+	add := func(runs pmdoc.ContentRuns) {
+		start, reached, held := runs.AtOrBefore(end)
+		if held && start >= 0 && start <= len(text) && runEnd(text, start) == end {
+			column, found = reached, true
 		}
 	}
-	add(starts, columns)
+	add(own)
 	for _, container := range facts.containers {
-		add(container.starts, container.columns)
+		add(container.runs)
 	}
-	return reached
+	return column, found
 }
 
 // writeCodeLead writes the run of spaces and tabs in text from from to end, which reaches the
@@ -309,10 +295,9 @@ func (facts containerFacts) around(offset int) []containerSpan {
 // line from from to end starts its content there, and false where none goes on to it.
 func contentStartOn(chain []containerSpan, from, end int) (int, bool) {
 	for index := len(chain) - 1; index >= 0; index-- {
-		starts := chain[index].starts
-		at, _ := slices.BinarySearch(starts, from)
-		if at < len(starts) && starts[at] <= end {
-			return starts[at], true
+		start, _, found := chain[index].runs.AtOrAfter(from)
+		if found && start <= end {
+			return start, true
 		}
 	}
 	return 0, false

@@ -776,3 +776,32 @@ func TestTheReferenceTargetsReadDrawsAnUnplacedBlockAsItsDocumentsParseDoes(t *t
 		}
 	}
 }
+
+func TestContainerRunColumnsMatchDenseRecords(t *testing.T) {
+	text := " \t x\n    y\n\t z"
+	own := pmdoc.ContentRuns{{0, 1, 0, 4}, {5, 1, 0, 4}, {11, 1, 0, 4}}
+	facts := containerFacts{containers: []containerSpan{
+		{runs: pmdoc.ContentRuns{{1, 1, 0, 7}, {5, 1, 0, 9}, {11, 1, 0, 3}}},
+		{runs: pmdoc.ContentRuns{{2, 1, 0, 8}, {9, 1, 0, 11}}},
+	}}
+	want := map[int]int{}
+	all := []pmdoc.ContentRuns{own}
+	for _, container := range facts.containers {
+		all = append(all, container.runs)
+	}
+	for _, runs := range all {
+		for _, run := range runs {
+			for index := range run[1] {
+				start := run[0] + index*run[2]
+				want[runEnd(text, start)] = run[3]
+			}
+		}
+	}
+	for end := 0; end <= len(text); end++ {
+		column, found := facts.runColumn(text, end, own)
+		expected, held := want[end]
+		if found != held || found && column != expected {
+			t.Fatalf("whitespace end %d: column %d/%t, dense %d/%t", end, column, found, expected, held)
+		}
+	}
+}

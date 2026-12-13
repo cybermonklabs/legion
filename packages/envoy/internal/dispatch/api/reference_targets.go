@@ -550,7 +550,7 @@ func blockTextContent(whole string, document bool, cuts []int) (string, error) {
 	}
 	facts := containerFactsOf(syntax)
 	cut := func(spanTabs bool) (content string, shifted, ok bool) {
-		lines, shifted, ok := columnsOff(whole, first+1, last+1, fences.Opening.Start, fences.ContentStarts, block.Data.ContentColumns, facts, spanTabs)
+		lines, shifted, ok := columnsOff(whole, first+1, last+1, fences.Opening.Start, block.Data.ContentRuns, facts, spanTabs)
 		if !ok {
 			return "", false, false
 		}
@@ -606,18 +606,17 @@ func sameNodeTypes(a, b []pmdoc.SyntaxNode) bool {
 }
 
 // columnsOff is the lines of text from from to to, the lines of a typed block between its fences,
-// with columns columns taken off each, as the parser took them: starts is where the parser started
-// each line's content past the block's indentation (the directive's contentStarts), startColumns
-// the column the run of spaces and tabs at each of those starts reaches (its contentColumns), and
-// facts the container syntax it read in text. With columns 0 it is the lines. Otherwise each line
-// is written from its start in starts, a line with none from its own start: the run of spaces and
-// tabs there is written as spaces, as many as the columns past columns that it reaches, the rest
-// of a tab the parser took only part of among them. Then, while what follows is a container marker
+// with columns columns taken off each, as the parser took them. starts holds those content starts
+// and columns in runs; facts supplies the surrounding containers. With columns 0 it is the lines.
+// Otherwise each line is written from its recorded start, or its own start where none was recorded:
+// the run of spaces and tabs there is written as spaces, as many as the columns past columns that
+// it reaches, the rest of a tab the parser took only part of among them.
+// Then, while what follows is a container marker
 // the parser read there (containerFacts.markerAt), the marker is written as it stands and the run
 // after it as spaces, as many as the columns it spans; then the rest of the line as it stands. But
 // a run after a list item's marker that reaches the line's end is kept as it stands, and the walk
 // stops there. Every column is the parser's, recorded at a content start whose run ends where the
-// written run ends (containerFacts.runColumns); ok is false where the parser recorded none for a
+// written run ends (containerFacts.runColumn); ok is false where the parser recorded none for a
 // run written as spaces, and the caller then answers the block uncut. Where a line of a code
 // block's code, or a code span's characters after a line ending, start inside such a run, only the
 // columns before the code are written as spaces, and the code as the parser reads it, a tab in it
@@ -634,11 +633,10 @@ func sameNodeTypes(a, b []pmdoc.SyntaxNode) bool {
 // reaches the column it reaches in the stored text, less the columns taken off the line's start,
 // so it moves nothing after it. A tab the parser reads as text, in code or after a marker it does
 // not read as one, is kept as it stands.
-func columnsOff(text string, from, to, columns int, starts, startColumns []int, facts containerFacts, spanTabs bool) (cut string, shifted, ok bool) {
+func columnsOff(text string, from, to, columns int, starts pmdoc.ContentRuns, facts containerFacts, spanTabs bool) (cut string, shifted, ok bool) {
 	if columns == 0 {
 		return text[from:to], false, true
 	}
-	reached := facts.runColumns(text, starts, startColumns)
 	var written strings.Builder
 	written.Grow(to - from)
 	for lineStart := from; lineStart < to; {
@@ -646,16 +644,13 @@ func columnsOff(text string, from, to, columns int, starts, startColumns []int, 
 		if end := strings.IndexByte(text[lineStart:to], '\n'); end >= 0 {
 			lineEnd = lineStart + end + 1
 		}
-		for len(starts) > 0 && starts[0] < lineStart {
-			starts = starts[1:]
-		}
 		at := lineStart
-		if len(starts) > 0 && starts[0] < lineEnd {
-			at = starts[0]
+		if start, _, found := starts.AtOrAfter(lineStart); found && start < lineEnd {
+			at = start
 		}
 		runStart := at
 		at = runEnd(text[:lineEnd], at)
-		column, recorded := reached[at]
+		column, recorded := facts.runColumn(text, at, starts)
 		if !recorded {
 			return "", false, false
 		}
@@ -676,7 +671,7 @@ func columnsOff(text string, from, to, columns int, starts, startColumns []int, 
 				at = end
 				break
 			}
-			nextColumn, recorded := reached[next]
+			nextColumn, recorded := facts.runColumn(text, next, starts)
 			if !recorded {
 				return "", false, false
 			}

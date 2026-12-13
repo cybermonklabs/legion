@@ -371,12 +371,12 @@ func syntaxFactsSize(facts *mdengine.SyntaxFacts) int64 {
 		if facts.Directive.Closing != nil {
 			size += int64(unsafe.Sizeof(*facts.Directive.Closing))
 		}
-		size += int64(cap(facts.Directive.ContentStarts)) * int64(unsafe.Sizeof(int(0)))
 	}
 	if facts.Label != nil {
 		size += int64(unsafe.Sizeof(*facts.Label))
 	}
-	size += int64(cap(facts.Escapes)+cap(facts.CellDelimiters)+cap(facts.ContentStarts)+cap(facts.ContentColumns)+cap(facts.ValueStarts)) * int64(unsafe.Sizeof(int(0)))
+	size += int64(cap(facts.Escapes)+cap(facts.CellDelimiters)+cap(facts.ValueStarts)) * int64(unsafe.Sizeof(int(0)))
+	size += int64(cap(facts.ContentRuns)) * int64(unsafe.Sizeof(mdengine.ContentRun{}))
 	size += int64(cap(facts.QuotePrefixes)) * int64(unsafe.Sizeof(mdengine.QuotePrefixFacts{}))
 	size += int64(cap(facts.ValueLeads)) * int64(unsafe.Sizeof(mdengine.ValueLeadFacts{}))
 	size += int64(cap(facts.InlineSource)) * int64(unsafe.Sizeof(mdengine.InlineSourceFact{}))
