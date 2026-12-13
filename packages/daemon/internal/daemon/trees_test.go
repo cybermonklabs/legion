@@ -97,13 +97,12 @@ func (r *rendezvous) wereTogether() (bool, []string) {
 // Two shared facts of unrelated trees, one GitHub fact of tree A and one Dispatch fact of tree B,
 // each on its own consumer, run admission's Apply at once under the barrier: the afterFactHandlers
 // seam holds each inside its transaction, past Apply, until both have arrived, and then both
-// commit. Under -race the race detector reports none. The negative control is an ordinary fact
-// taking the barrier exclusive: the second fact never arrives while the first is held, the first
-// gives up waiting, and the test fails on the meeting. A field of Admission that Apply writes for
-// each fact is no control here: between two facts' Apply calls each fact passes sync objects the
-// other also takes (the pool's tracer, the logger, the fact gate), so the race detector orders the
-// two writes; the race control of admission's shared state is
-// admit.TestUnclassifiedLoggedIsGuardedForTwoFactsAtOnce.
+// commit. Under -race the race detector reports none. The negative controls: an ordinary fact
+// taking the barrier exclusive, so the second fact never arrives while the first is held, the
+// first gives up waiting, and the test fails on the meeting; and the field Admission.fact put back
+// as it stood before INFRA-8390 Decision 23, written as Apply starts and cleared as it returns, so
+// the race detector reports the second fact's write against the first's clear: after its clear
+// the first fact takes no lock the second takes before its write.
 func TestTwoFactsInAdmissionCodeAtOnceShareNoState(t *testing.T) {
 	// Not parallel: a daemon's boot sets the process's one fact scope (treelock.UseSerial).
 	r := newTreesRig(t, 2, phase.Implementing)
