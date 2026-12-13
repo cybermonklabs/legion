@@ -520,6 +520,17 @@
       "jj": false
     },
     {
+      "script": "pane-environment-tmux.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": ["postgresql-client", "tmux"],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "PANE_ENVIRONMENT_TMUX_EVIDENCE_DIR",
+      "timeout_minutes": 20,
+      "why_hosted": "Run it from a checkout on a Linux host with go, tmux, psql, python3, jq and curl, as LEGION_E2E_PG_DSN=... bash scripts/e2e/pane-environment-tmux.sh; CI's service is the server it creates its own database on, and the run starts no container: its nats-server is the box's own or the pinned one go run builds, and the Oh My Pi its daemon names is a stub of the run's own that answers the plugin gate and launches no agent, so the job needs no omp. It opens one real pane and reads that pane's environment from /proc; a run takes about half a minute",
+      "jj": false
+    },
+    {
       "script": "step-records.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
@@ -736,6 +747,10 @@
       "needs": "a commit of this repository's own history to build the base from, which it takes with `git archive` from `--base-commit`: a CI checkout is shallow and carries none but its own head, and the commit this proof needs is the release before the five narrowing members, legion-envoy-v29.47.1, which no job can pick for it. It is the live proof that a search carrying one of those members reaches an older build as 404 no route rather than as unnarrowed rows, through two real `envoy-dispatch` binaries, run by hand from a full checkout with go, bun, curl, psql, git, tar, openssl and python3 (which the shared harness runs the loopback guard with) and a loopback PostgreSQL carrying pgvector (DATABASE_URL)"
     },
     {
+      "script": "version-line-feeds-reads.sh",
+      "needs": "a full checkout of this repository that holds the commit it builds, which it takes with `git archive` from --commit (a CI checkout is shallow and carries none but its own head, and which commit to build is the caller's choice), and a Linux host with git, tar, go, bun, python3, psql, createdb, pg_isready and flock, the PostgreSQL server packages and extensions the checkout's packages/daemon/docker/legion-testpg starts its cluster with (pgvector and pg_textsearch; a Legion worker image of the checkout's release holds them), and network access for `bun install` and Go's module downloads"
+    },
+    {
       "script": "dispatch-served-addresses.sh",
       "needs": "a commit of this repository's own history to build the base commit's envoy-dispatch from, which it takes with `git archive` from BASE_COMMIT (by default the script's BASE_COMMIT default, the main commit the branch's latest merge of main took) unless BASE_BIN names a build of it: a CI checkout is shallow and carries none but its own head, and c-l-served (6) holds this build's answers with no served or former list equal to that build's. It is the live proof of INFRA-5491's c-l-served, c-l-record, c-l-proxy, the API half of c-l-refs and c-l-cli through the real envoy-dispatch, dev-oidc-issuer and the dispatch command, run by hand from a full checkout with go, bun and this repository's node_modules, python3 (which runs the loopback guard), git and tar, and a loopback PostgreSQL carrying pgvector (LEGION_TEST_PG_DSN)"
     },
@@ -814,6 +829,14 @@
     {
       "script": "multi-repo-acceptance.sh",
       "needs": "a live multi-repository run on the production cluster: it is the operator's acceptance observer, reads that run's daemon, Dispatch, GitHub and kubectl, and starts nothing of its own"
+    },
+    {
+      "script": "pane-user-sudo.sh",
+      "needs": "root in a throwaway Linux container: useradd, sudo, tmux, go. It makes Unix accounts, writes a rule into /etc/sudoers.d and starts a PostgreSQL cluster, so it runs on no shared box and in no GitHub-hosted job; it installs tmux, sudo, PostgreSQL, the pinned jj and Debian's gh itself (lib/pane-user-box.sh), builds legion from the checkout at the path its sudo rule names, and runs the daemon, its panes and six Go rows as the daemon user it makes"
+    },
+    {
+      "script": "pane-user-hostile.sh",
+      "needs": "root in a throwaway Linux container, as pane-user-sudo.sh: useradd, sudo, tmux, go. It makes the same Unix accounts, sudo rule and PostgreSQL cluster (lib/pane-user-box.sh), and installs the pinned jj and Debian's gh there, which the boot resolves for the run's own project, so it runs on no shared box and in no GitHub-hosted job; a pane of the pane user's stops and kills its own user's helpers, tries to write their output, rewrites its own pi-legion manifest and plants entries and clones of its own in the state directory, and the run restarts the daemon over them three times as the daemon user it makes, one of those boots held for its credential fix-up's two-minute deadline"
     },
     {
       "script": "plan-pointer-drive.sh",
