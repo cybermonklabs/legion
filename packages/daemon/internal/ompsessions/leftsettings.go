@@ -4,8 +4,8 @@ package ompsessions
 type Kind string
 
 const (
-	// SetInOpening is an entry OpenRead and OpenWrite set, by SET LOCAL or by their last
-	// statement, set_config, which is SET LOCAL's function form.
+	// SetInOpening is an entry OpenRead and OpenWrite set, by SET LOCAL or by their set_config
+	// statement, SET LOCAL's function form, which comes next to last, before their SAVEPOINT work.
 	SetInOpening Kind = "set in the opening message"
 	// SetByBegin is an entry the openings' BEGIN clause sets.
 	SetByBegin Kind = "set by the BEGIN clause"

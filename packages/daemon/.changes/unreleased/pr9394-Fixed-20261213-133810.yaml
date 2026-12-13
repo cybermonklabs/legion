@@ -6,8 +6,8 @@ body: |-
     opening set holds until the `ROLLBACK`. Before, an `idle_in_transaction_session_timeout` another
     client left on a pooled connection was in force again in that gap, and could end the connection
     before the `ROLLBACK` arrived. The savepoint is sent in the opening's own message, so it adds no
-    round trip. A write transaction now takes two transaction IDs where it took one; a read takes
-    none, as before.
+    round trip. A write that changes rows now takes two transaction IDs where it took one; a read,
+    or a write that changes nothing, takes none, as before.
 time: 2026-12-13T13:38:10Z
 custom:
     Issue: pr9394
