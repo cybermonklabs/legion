@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/audit"
+	"github.com/sjawhar/envoy/internal/cipher/auditexport"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/store"
@@ -495,9 +496,22 @@ const (
 	exportPEMEnd    = "-----END " + "PRIVATE KEY-----"
 	// exportAWSShape is an AWS-access-key-shaped token: AKIA and 16 more characters.
 	exportAWSShape = "AK" + "IA" + "AAAAAAAAAAAAAAAA"
-	// exportMarkedBoundary is the output offset where caller fill 4 of an oversized row begins.
-	exportMarkedBoundary = 3 * audit.ProjectionFragmentBytes
+	// exportMarkedFill is the caller fill of an oversized row whose start a marked layout's
+	// first mark straddles and a prefixed layout's plain prefix holds: fill 3, the earliest fill
+	// whose predecessor is a full later fill. Fill 2, the first fill after the classification,
+	// fills the stage through its auditexport.FillFragments fragments (exportFillStart) and
+	// returns ended buffer. These cells named fill 4 while each later fill held one fragment,
+	// since fill 2 then held only the few hundred bytes that complete the second fragment; they
+	// moved to fill 3, which needs no third fill before the boundary.
+	exportMarkedFill = 3
+	// exportPrefixBytes is a prefixed layout's plain prefix, a full fill's FillFragments
+	// fragments (exportFillCapBytes): the string begins after the 8.3-MiB filler, inside fill 2,
+	// so the prefix holds the start of fill 3, 4 MiB × (1 + FillFragments), on a whole piece.
+	exportPrefixBytes = exportFillCapBytes
 )
+
+// exportMarkedBoundary is the output offset where caller fill exportMarkedFill begins.
+var exportMarkedBoundary = exportFillStart(exportMarkedFill)
 
 // exportNominalAt is the timestamp a layout assumes before the row exists: six fractional
 // digits, the longest RFC3339Nano form of a PostgreSQL timestamptz, 27 bytes. Every legal `at`
@@ -505,10 +519,15 @@ const (
 // timestamp moves later bytes between zero and seven bytes earlier.
 var exportNominalAt = time.Date(2026, 1, 2, 3, 4, 5, 123456000, time.UTC)
 
-// exportFillStart is the output offset where caller fill j of an oversized row begins, for
-// j >= 3: the stage fill and the short fill that completes the second fragment come first, and
-// each later fill refills exactly one audit.ProjectionFragmentBytes fragment.
-func exportFillStart(j int) int64 { return int64(j-1) * audit.ProjectionFragmentBytes }
+// exportFillStart is the output offset where caller fill j of an oversized row begins, for j >= 3,
+// when no fill before it stopped on time (store.AuditProjection's stop rule ends a fill early at a
+// fragment boundary): the classification fill takes the stage's inlineRowBytes, a few hundred
+// bytes short of 8 MiB, the next fill completes the stage's auditexport.FillFragments fragments,
+// through 4 MiB × (1 + FillFragments), and each later fill stages FillFragments fragments more.
+// With FillFragments 1 this is (j - 1) × 4 MiB.
+func exportFillStart(j int) int64 {
+	return audit.ProjectionFragmentBytes * (1 + auditexport.FillFragments*int64(j-2))
+}
 
 // exportStateElement is one detail string of an error fixture. A state element's candidate is
 // the scalar byte interval [start, end) whose bytes are the named credential candidate.
@@ -596,9 +615,10 @@ func exportSafeFiller() exportStateElement {
 // number header. Each state element has a candidate starting at a scalar start and a mid-scalar
 // run of candidate pieces. A scan's initial reads can reuse the last FETCH window without a
 // native reposition. An unfinished PEM header is not a match, so its candidate output is verbatim
-// and a 4-MiB fill begins inside it. An AWS-shaped token and an unterminated PEM block are matches
-// whose bytes only the match reader reads; their marked element places a fill boundary inside
-// its first mark, so that fill's first source read is the scan of the candidate at piece 1.
+// and a later fill begins inside it (exportHeaderPlan). An AWS-shaped token and an unterminated PEM
+// block are matches whose bytes only the match reader reads; their marked element places the
+// start of fill exportMarkedFill inside its first mark, so that fill's first source read is the
+// scan of the candidate at piece 1.
 func exportErrorLayoutFor(state, name string, header int64) exportErrorLayout {
 	l := exportErrorLayout{marked: -1, prefixed: -1}
 	l.elements = []exportStateElement{exportSafeFiller()}
@@ -624,10 +644,11 @@ func exportErrorLayoutFor(state, name string, header int64) exportErrorLayout {
 	return l
 }
 
-// exportConfirmedBlockLayout places an unterminated PEM block's own redaction mark across fill
-// 4's boundary. Fill 3 scans the block in one findKnown call, which caches match bounds covering
-// it, and starts the mark; fill 4's header FETCH then runs with those bounds still cached, since
-// writeScalar clears them only when the mark is complete.
+// exportConfirmedBlockLayout places an unterminated PEM block's own redaction mark across the start
+// of fill exportMarkedFill. Fill 2, the fill before it, scans the block in one findKnown call,
+// which caches match bounds covering it, and starts the mark; the header FETCH of fill
+// exportMarkedFill then runs with those bounds still cached, since writeScalar clears them only
+// when the mark is complete.
 func exportConfirmedBlockLayout(name string, header int64) exportErrorLayout {
 	l := exportErrorLayout{marked: 1, ownMark: true, prefixed: -1}
 	l.elements = []exportStateElement{exportSafeFiller(), exportUnterminatedBlock()}
@@ -635,16 +656,16 @@ func exportConfirmedBlockLayout(name string, header int64) exportErrorLayout {
 	return l
 }
 
-// exportPrefixedLayout puts 8 MiB of plain text before candidate, a match from its string's start
-// that ends in the string's last piece, in one string: an unterminated PEM block, which runs to the
-// string's end, or a trailing AWS-shaped token. The string's first writeScalar runs findKnown from
-// offset 0 in one call: the scan reads the prefix and the match through its end, into the string's
-// last piece, and caches bounds covering the match. The output reader then reads the prefix, first
-// from the lookahead and then through a backward reposition to piece 0, and the prefix is long
-// enough that a later fill begins inside its output; matches stay ready throughout, since
-// writeScalar clears them only after the match's mark.
+// exportPrefixedLayout puts exportPrefixBytes of plain text before candidate, a match from its
+// string's start that ends in the string's last piece, in one string: an unterminated PEM block,
+// which runs to the string's end, or a trailing AWS-shaped token. The string's first writeScalar
+// runs findKnown from offset 0 in one call: the scan reads the prefix and the match through its
+// end, into the string's last piece, and caches bounds covering the match. The output reader then
+// reads the prefix, first from the lookahead and then through a backward reposition to piece 0,
+// and the prefix is long enough that a later fill, exportMarkedFill, begins inside its output;
+// matches stay ready throughout, since writeScalar clears them only after the match's mark.
 func exportPrefixedLayout(name string, candidate exportStateElement) exportErrorLayout {
-	prefix := int64(8 << 20)
+	prefix := int64(exportPrefixBytes)
 	candidate.parts = append([]auditFixturePart{{"q", int(prefix)}}, candidate.parts...)
 	candidate.start, candidate.end = prefix, prefix+candidate.end
 	l := exportErrorLayout{marked: -1, prefixed: 1}
@@ -753,7 +774,8 @@ func (l exportErrorLayout) exportHeaderPlanFor(p auditPublished, reference int64
 	if l.marked >= 0 {
 		mark := l.contentStart(header, l.marked)
 		evidence["mark_offset"], evidence["boundary"], evidence["own_candidate_mark"] = mark, l.boundary, l.ownMark
-		fill := int(l.boundary/audit.ProjectionFragmentBytes) + 1
+		// finish put the boundary at exportFillStart(exportMarkedFill).
+		fill := exportMarkedFill
 		// A prefix mark may end exactly at the boundary: the next fill then starts with the
 		// candidate's scan. The candidate's own mark must still be unfinished there, so that the
 		// next fill starts with its bounds cached.

@@ -387,6 +387,10 @@ They also cover the committed detail's byte length, the frozen-secret count and 
 Flags report whether every raw answer has 2,000 runes, detail and facts match their references, and source state is correct.
 They also report proved COMMIT and read-back, and whether every precondition holds.
 A separately prepared valid legacy projection of at least 128 MiB, and fixtures with UTF-8 and JSON escapes, numbers above 2^53, long unmatched headers and an unterminated PEM block at end of input, reconstruct byte for byte against an independent reference, with redaction before fragmentation.
+The legacy delivery subcase uses one contained 500m/1-GiB broker and the rig's existing 120-second wait.
+`ordinary-delivery-during-legacy` commits an ordinary row after the legacy row's first per-row fill begins and before its manifest exists, then requires delivery within two minutes of that row's own acknowledged COMMIT, identified by its transaction.
+For the legacy and judged rows, evidence pairs each fill line with its relay transaction by the DECLARE's read/fill label, recording BEGIN-to-COMMIT seconds, bytes, fragment count and `ended` (`row`, `buffer` or `time`) in fill order.
+`fill-cap` requires every fill to stage at most `auditexport.FillFragments` (4) 4-MiB fragments and at most 16 MiB; independent complete-content reconstruction remains the equality proof.
 Indexes stay within 10,000 rows and 8 MiB, parts within 4 MiB and manifests within 512 bytes, and each source identity appears once whatever its fragment count; the real read-only verifier witnesses the reconstructed content.
 Crashes after the source read starts, after some parts, before the manifest, after the manifest and before the cursor leave no partial progress and no manifest before every part, keep no source transaction over a held create, and the retry reuses the confirmed objects.
 An uncertain part create, a conflicting part, an invalid row reference, two exporters with different candidates and an unsupported recorded projection version are each refused or reconciled without overwrite or progress.
@@ -395,9 +399,12 @@ So is one at a run's FETCH FORWARD, after the run projected an earlier row, insi
 The corpus has twenty distinct cells: the fifteen per-row cells, the block's two more and the three run cells.
 Only actual native statements count: `projectionFill.readSpans` answers replays inside its last FETCH window without SQL, so a same-window replay is neither a rewind MOVE nor a post-rewind FETCH.
 The first FETCH, the mid-scalar FETCH and the header FETCH keep their coordinate placements in all three states, and the unfinished PEM header keeps its rewind MOVE ABSOLUTE and post-rewind FETCH inside its candidate.
-`Projection.writeScalar` skips a confirmed match's bytes after its mark instead of reading them back, so the AWS-shaped token's and the unterminated block's rewind pair is placed in 8 MiB of plain text before the candidate, in the same string: a 1-MiB token followed by ` stop` (the `confirmed-token` rewind cells) and a 6-MiB block that ends the string (the `confirmed-block` rewind cells).
+`Projection.writeScalar` skips a confirmed match's bytes after its mark instead of reading them back, so the AWS-shaped token's and the unterminated block's rewind pair is placed in `auditexport.FillFragments` fragments (16 MiB) of plain text before the candidate, in the same string: a 1-MiB token followed by ` stop` (the `confirmed-token` rewind cells) and a 6-MiB block that ends the string (the `confirmed-block` rewind cells).
 Those four cells require the real backward MOVE outside the last FETCH window, and the FETCH after it, after the candidate's one confirming native read run, and record the fill's native statements.
 The block's two more cells put its own mark across the header FETCH's fill, and a later fill's first FETCH in that plain prefix.
+The layouts derive later-fill starts from `auditexport.FillFragments`: fill 3 starts at 20 MiB and each following fill starts 16 MiB later.
+Marked cells and the cached-prefix first FETCH move from fill 4 to fill 3, with their mark or prefix still spanning that start.
+Before injecting, a cell checks the preceding fill lines: a time stop or a start offset different from the plan withholds the fault and records UNKNOWN instead of injecting in another state.
 A failed per-row fill's `audit projection fill` line holds the redaction state the pure projection kept where the error left it (`audit.Projection.RedactionState`): whether the current scalar's match bounds are ready, their start and end offsets, the number of bounded known-shape searches and the last search's origin, and a separate count of actual anchored regexp trials.
 The search and trial observations contain only offsets and counts, never scalar bytes.
 The bounded search skips to the shared credential literals in native pieces and tries the unchanged anchored regexp, including at a piece suffix that may complete a literal in the next piece.
@@ -414,6 +421,8 @@ Its handled-fault seeds must pass `witness-refused` (a removed or altered refere
 
 `reader-resources` (check `c-reader-resources`) measures readers in contained brokers of 1 GiB and 500m with no swap, non-root, a read-only root and no writable staging.
 After warm rounds it resets each reader's high-water mark through `clear_refs` and requires peak VmHWM minus idle VmRSS of at most 64 MiB through a complete export of a 128-MiB legacy row and a larger one, and of a 60-MiB row that lz4 stores below the run bound, every complete encoded native DataRow at most 512 KiB, and every ordinary release served; no other load runs in that window.
+RSS evidence includes each measured legacy fill's fragment count.
+A pass also needs at least one such fill to have staged `auditexport.FillFragments` fragments; without that observation the RSS result is UNKNOWN, not PASS.
 The rewind proof selects the published identity of the exact 8,388,641-byte scalar, including its generation, time and audit id.
 It accepts a backward reposition above 8,192 bytes only within that scalar's own native fill transaction on one SCROLL portal.
 Native scalar descriptors declare the decoded length and piece width; payload rows carry zero in those metadata columns.
@@ -644,6 +653,22 @@ outcome and HTTP status in `listener.log`. Each record carries a generated
 None carries a message, payload, payload summary, or payload reference.
 The response and bus-envelope checks still verify the message contents.
 
+Before any other sends or the core capture, the stored-wake section checks five
+steps against the fresh listener and NATS: the retained `listener_ready` is on
+the shared subject alone and the unknown-project agent counter starts at zero;
+an unheld `legion-acme-acme-1-reviewer` publish with `keep: false` stores a role
+wake on the shared and `acme` subjects; a send to an unregistered session whose
+Legion registry entry names `acme`, with no answering project record, stores
+both agent-wake copies; a send to a never-seen session with no registry entry
+stores a shared-only wake and raises `agent_message`/`no_entry` from zero to
+one; and a publish to `notifications.legion.acme.wake` answers 400 naming that
+subject and stores nothing new.
+Both pairs must be the same envelope except for their topic.
+The Bun helper reads subject counts with JetStream `STREAM.INFO`
+(`subjects_filter: notifications.legion.>`) and stored envelopes with
+`STREAM.MSG.GET` (`last_by_subj`), polling for each asynchronous wake inside a
+15-second bound rather than reading core-subscription lines or listener logs.
+
 When NATS stops, the listener refuses a send with `503`,
 `{"error":"envoy: the message bus did not answer: …"}` and `Retry-After: 1`.
 The script checks the refusal over curl and through `createEnvoyClient` within
@@ -663,6 +688,12 @@ The run writes its reusable evidence to `packages/envoy/out/e2e/`:
 - `rendered-ts.txt` — `renderInbound` output for every envelope
 - `listener.log` — the listener's own log, including one record per send and publish
 - `absent-session-response.json` — the 404 body naming the session nothing registered
+- `wake-stream.jsonl` — each stored-wake poll, with the stream info, subject
+  counts, raw stored-message replies and decoded envelopes, labelled by step
+- `wake-http.jsonl` — the stored-wake section requests and their HTTP statuses
+  and response bodies
+- `wake-metrics-start.txt`, `wake-metrics-unknown.txt` — `/metrics` at the
+  start and after the unknown-project wake
 - `bus-down-send-response.json`, `bus-down-send-headers.txt`,
   `bus-down-send-result.txt` — the bus-down 503 body, its headers, and its
   status and `time_total`

@@ -2,11 +2,11 @@
 # must fail: one-logical-row
 --- a/packages/envoy/internal/cipher/auditexport/batch.go
 +++ b/packages/envoy/internal/cipher/auditexport/batch.go
-@@ -216,6 +216,7 @@
+@@ -233,6 +233,7 @@
  				return err
  			}
  			part++
 +			b.rows++
- 			fill = copy(buf, buf[fragmentBytes:fill])
  		}
- 		if done {
+ 		if cut > 0 {
+ 			fill = copy(buf, buf[cut:fill])

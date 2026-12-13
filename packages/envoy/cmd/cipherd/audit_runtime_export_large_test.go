@@ -24,7 +24,14 @@ var exportLargeProperties = []string{
 	"judged-over-8m", "legacy-over-128m", "large-object-bounds", "large-two-minute-delivery",
 	"projection-version", "no-source-during-output", "concurrent-large-row", "drain-operations",
 	"source-xact-within-premise", "source-xact-no-xid", "page-bound-holds", "page-bound-refusal",
+	"fill-cap", "ordinary-delivery-during-legacy",
 }
+
+// exportLargeJudgedProperties are the properties the writer-produced judged case judges.
+var exportLargeJudgedProperties = []string{"judged-over-8m", "large-two-minute-delivery", "drain-operations", "source-xact-within-premise", "source-xact-no-xid", "page-bound-holds", "page-bound-refusal", "fill-cap"}
+
+// exportLargeContentProperties are the properties the legacy delivery subcase judges.
+var exportLargeContentProperties = []string{"legacy-over-128m", "complete-content", "one-logical-row", "large-object-bounds", "sentinel-across-cuts", "fill-cap", "ordinary-delivery-during-legacy", "source-xact-within-premise", "source-xact-no-xid"}
 
 func TestAuditRuntimeExportLarge(t *testing.T) {
 	// Not parallel: normal scheduling, resource limits and source durations are measured.
@@ -35,10 +42,10 @@ func TestAuditRuntimeExportLarge(t *testing.T) {
 	in := childInputs(t)
 	e := openAuditEvidence(t, in)
 	x := &exportRun{in: in, e: e, selected: runtimeProperties(t, append(append([]string(nil), exportLargeProperties...), "seed-fault-observed")...), seed: exportSeedEnv()}
-	if x.wants("judged-over-8m", "large-two-minute-delivery", "drain-operations", "source-xact-within-premise", "source-xact-no-xid", "page-bound-holds", "page-bound-refusal") {
+	if x.wants(exportLargeJudgedProperties...) {
 		x.subcase(t, "writer-produced-2000-entry-judged-row-normal-scheduling", func(t *testing.T) { exportLargeJudged(t, x) })
 	}
-	if x.wants("legacy-over-128m", "complete-content", "one-logical-row", "large-object-bounds", "sentinel-across-cuts") {
+	if x.wants(exportLargeContentProperties...) {
 		x.subcase(t, "independent-legacy-128m-and-exact-cuts", func(t *testing.T) { exportLargeContent(t, x) })
 	}
 	if x.wants("no-partial-progress", "manifest-last", "no-source-during-output") {
@@ -112,7 +119,7 @@ func TestAuditRuntimeExportLarge(t *testing.T) {
 }
 func exportLargeJudged(t *testing.T, x *exportRun) {
 	if ok, why := containerAvailable(); !ok {
-		for _, p := range []string{"judged-over-8m", "large-two-minute-delivery", "drain-operations", "source-xact-within-premise", "source-xact-no-xid", "page-bound-holds", "page-bound-refusal"} {
+		for _, p := range exportLargeJudgedProperties {
 			x.unknown(p, "docker-process-limits", why)
 		}
 		return
@@ -185,6 +192,9 @@ func exportLargeJudged(t *testing.T, x *exportRun) {
 	// The judged row and the admitted burst's fixture row, both above the run bound, leave their
 	// runs for the per-row fill; no ordinary row is claimed here.
 	exportBatchOperations(t, x, r, "new-writer-produced-judged", 0, published.Identity.AuditID, burst.Fixture.Identity.AuditID)
+	// Each fill of the judged row, and of every other row these brokers filled, with its source
+	// transaction's span, fragments and end, held to the fill cap.
+	r.judgeFillCap("new-writer-produced-judged", published.Identity.AuditID)
 	for slot := range 2 {
 		seen, burstObserved := burstResult.judgedIn(slot, burst.ActiveWanted)
 		x.judge("large-two-minute-delivery", "admitted-work-burst-"+strconv.Itoa(slot), seen, "each broker shows the bound's pages and the export fill active together in its 100-ms samples, capped at the work pool's four", burstObserved)
@@ -206,13 +216,28 @@ func exportLargeJudged(t *testing.T, x *exportRun) {
 	x.e.record("", "synthetic-twice-judged-fixture-delivery", auditPass, "information only, outside the conditional two-minute claim", map[string]any{"reference_bytes": f.reference(p).Bytes, "fixture_bytes": reference.Bytes, "delivered": infoDone, "seconds": time.Since(infoCommit).Seconds()})
 }
 
+// exportLargeContent is the legacy delivery subcase: a separately prepared legacy row of at least
+// 128 MiB and the exact-cuts row, exported by one broker held to 0.5 CPU and 1 GiB as the judged
+// case's brokers are (r.start(0, true, true): the contained broker and the prepared relay route),
+// within the rig's existing 120-second wait. While the legacy row is being exported, once its
+// first per-row fill has begun and before its manifest, one ordinary row commits through a
+// connection of its own, and its delivery is timed from its own acknowledged COMMIT
+// (commitDuringLegacy). Each fill of both rows is recorded with its source transaction's span,
+// fragments and end, and held to the fill cap (judgeFillCap).
 func exportLargeContent(t *testing.T, x *exportRun) {
+	if ok, why := containerAvailable(); !ok {
+		for _, p := range exportLargeContentProperties {
+			x.unknown(p, "docker-process-limits", why)
+		}
+		return
+	}
 	r := newExportRig(t, x, "")
-	// The legacy row feeds legacy-over-128m, complete-content, one-logical-row and
-	// large-object-bounds. Its reference and comparison feed only legacy-over-128m and
+	// The legacy row feeds legacy-over-128m, complete-content, one-logical-row,
+	// large-object-bounds, fill-cap, ordinary-delivery-during-legacy, source-xact-within-premise
+	// and source-xact-no-xid. Its reference and comparison feed only legacy-over-128m and
 	// complete-content, and the CLI verifier only complete-content. The cut row's comparison
 	// feeds sentinel-across-cuts alone.
-	withLegacy := x.wants("legacy-over-128m", "complete-content", "one-logical-row", "large-object-bounds")
+	withLegacy := x.wants("legacy-over-128m", "complete-content", "one-logical-row", "large-object-bounds", "fill-cap", "ordinary-delivery-during-legacy", "source-xact-within-premise", "source-xact-no-xid")
 	compareLegacy := x.wants("legacy-over-128m", "complete-content")
 	legacy := auditFixtureLegacy128()
 	cuts := exportCutFixture("export-exact-cuts")
@@ -232,10 +257,21 @@ func exportLargeContent(t *testing.T, x *exportRun) {
 	if compareLegacy {
 		reference = legacy.reference(p)
 	}
+	// The ordinary row commits on a goroutine and a connection of its own, so the legacy row's
+	// 120-second wait below starts as it did.
+	var during <-chan exportDuring
+	if withLegacy && x.selected["ordinary-delivery-during-legacy"] {
+		during = r.commitDuringLegacy(p)
+	}
 	started := time.Now()
-	r.start(0, true, false)
+	r.start(0, true, true)
 	delivered := r.await(q.Cursor)
 	exported := time.Since(started)
+	// The ordinary row follows both rows in export order, so its wait starts here, before any
+	// comparison, and its seconds end when its cursor passed it.
+	if during != nil {
+		r.judgeDuringLegacy(<-during, p)
+	}
 	records := exportRecords(t, r.storage)
 	var legacyRow exportArchived
 	found := false
@@ -247,7 +283,7 @@ func exportLargeContent(t *testing.T, x *exportRun) {
 	if found && compareLegacy {
 		complete, n = exportCompareFixture(t, r.storage, legacyRow, legacy, p)
 	}
-	x.judge("legacy-over-128m", "separate-valid-legacy-fixture", delivered && reference.Bytes >= 128<<20 && complete && n == reference.Bytes, "a separately prepared valid >=128-MiB legacy projection equals independent complete reference bytes", map[string]any{"bytes": reference.Bytes, "reconstructed_bytes": n, "content_equal": complete, "delivered": delivered, "seconds": exported.Seconds()})
+	x.judge("legacy-over-128m", "separate-valid-legacy-fixture", delivered && reference.Bytes >= 128<<20 && complete && n == reference.Bytes, "a separately prepared valid >=128-MiB legacy projection equals independent complete reference bytes", map[string]any{"bytes": reference.Bytes, "reconstructed_bytes": n, "content_equal": complete, "delivered": delivered, "seconds": exported.Seconds(), "broker_isolation": r.brokers[0].container.Isolation(t)})
 	x.judge("complete-content", "legacy-byte-exact-reference", found && complete && n == reference.Bytes, "all reconstructed bytes, lengths and whole-row SHA-256 match an independent fixture, not the archive's own digest", map[string]any{"found": found, "equal": complete, "bytes": n})
 	if x.selected["sentinel-across-cuts"] {
 		cutEqual := false
@@ -269,6 +305,99 @@ func exportLargeContent(t *testing.T, x *exportRun) {
 		witnessed := exportWitnessMatches(out, legacyRow, reference)
 		x.judge("complete-content", "actual-archive-verifier", code == 0 && witnessed, "the supplied CLI reconstructs content and prints only its verified identity/length/digest witness", map[string]any{"exit": code, "witness_matches": witnessed})
 	}
+	// Each fill of the legacy and cut rows, with its source transaction's span, fragments and
+	// end, held to the fill cap; the reconstructions above stay the equality proof whatever the
+	// counts are.
+	if withLegacy {
+		r.judgeFillCap("legacy-128m-and-exact-cuts", p.Identity.AuditID, q.Identity.AuditID)
+	}
+	r.assertPremise("legacy-128m-and-exact-cuts", started, nil, "fill", "run", "discovery", "sampler")
+}
+
+// exportDuring is what commitDuringLegacy observed: the first per-row fill's read and fill, from
+// its DECLARE's label, and whether one began within the wait; whether the legacy row's manifest
+// existed once the ordinary row's COMMIT was acknowledged; and that commit.
+type exportDuring struct {
+	FirstFill      resourceFillKey `json:"first_fill"`
+	FillBegan      bool            `json:"fill_began"`
+	ManifestBefore bool            `json:"manifest_at_commit"`
+	commit         exportOrdinaryCommit
+}
+
+// commitDuringLegacy starts, before the broker that exports legacy does, a hook on slot 0's relay
+// that notes the first per-row fill's DECLARE, and a goroutine that, once that fill has begun,
+// commits one ordinary row through a connection of its own (exportCommitOrdinary) and then reads
+// whether legacy's manifest exists. It waits for the fill at most the rig's 120-second wait, and
+// removes the hook as it answers, on the channel it returns.
+func (r *exportRig) commitDuringLegacy(legacy auditPublished) <-chan exportDuring {
+	conn := connectToBroker(r.t, r.dsn)
+	began := make(chan resourceFillKey, 1)
+	var once sync.Once
+	stop := r.relays[0].Steer(func(s pgrelay.StatementStart) pgrelay.Steering {
+		if strings.HasPrefix(sourceSQL(s.SQL), "declare "+auditFillCursor+" ") {
+			if key, ok := resourceProjectionLabel(s.SQL); ok {
+				once.Do(func() { began <- key })
+			}
+		}
+		return pgrelay.Steering{}
+	})
+	out := make(chan exportDuring, 1)
+	go func() {
+		defer stop()
+		var d exportDuring
+		select {
+		case d.FirstFill = <-began:
+			d.FillBegan = true
+		case <-time.After(120 * time.Second):
+		case <-r.ctx.Done():
+		}
+		if d.FillBegan {
+			d.commit = exportCommitOrdinary(r.ctx, conn, "ordinary-during-legacy-export")
+			_, d.ManifestBefore = r.storage.gcs.Inspect(exportManifestKey(legacy.Cursor))
+		}
+		out <- d
+	}()
+	return out
+}
+
+// judgeDuringLegacy judges ordinary-delivery-during-legacy from d: the ordinary row reaches the
+// bucket within two minutes of its own acknowledged COMMIT, on the broker held to 0.5 CPU and
+// 1 GiB. Its wait starts at once, since the row follows the legacy and cut rows in export order.
+// The row must have been committed while legacy was being exported: after legacy's first per-row
+// fill began, the first fill's label naming legacy's own fill line, and before legacy's manifest
+// existed. A precondition not observed, or a commit not proved, is UNKNOWN.
+func (r *exportRig) judgeDuringLegacy(d exportDuring, legacy auditPublished) {
+	const expected = "an ordinary row committed while the 128-MiB legacy row is being exported, after its first per-row fill began and before its manifest, reaches the bucket within two minutes of its own acknowledged COMMIT, identified by its transaction, on a broker held to 0.5 CPU and 1 GiB"
+	legacyFill := false
+	for _, f := range exportLogFills(r.brokers[0].p.Log())[legacy.Identity.AuditID] {
+		legacyFill = legacyFill || f.Read == d.FirstFill.Read && f.Fill == d.FirstFill.Fill
+	}
+	observed := map[string]any{
+		"during": d, "first_fill_is_legacy": legacyFill, "commit_unproved": d.commit.Unproved,
+		"generation": d.commit.Cursor.Generation.String(), "audit_id": d.commit.Cursor.AuditID,
+		"xact_id": strconv.FormatUint(d.commit.Cursor.XactID, 10), "commit_sent": d.commit.Sent,
+		"own_commit": d.FillBegan && d.commit.Unproved == "",
+	}
+	why := ""
+	switch {
+	case !d.FillBegan || !legacyFill:
+		why = "the legacy row's first per-row fill was not seen beginning"
+	case d.commit.Unproved != "":
+		why = "the ordinary row's write, COMMIT or read-back was not proved at " + d.commit.Unproved
+	case d.ManifestBefore:
+		why = "the legacy row's manifest existed when the ordinary row's COMMIT was acknowledged, so the row was not committed during its export"
+	}
+	if why != "" {
+		r.x.unknownWith("ordinary-delivery-during-legacy", "ordinary-row-committed-during-legacy-export", expected, why, observed)
+		return
+	}
+	delivered := r.await(d.commit.Cursor)
+	elapsed := time.Since(d.commit.Sent)
+	occurrences := exportOccurrences(exportRecords(r.t, r.storage), d.commit.Cursor)
+	isolation := r.brokers[0].container.Isolation(r.t)
+	observed["delivered"], observed["seconds"], observed["occurrences"], observed["isolation"] = delivered, elapsed.Seconds(), occurrences, isolation
+	observed["failed_round_classes"] = r.failedRoundClasses()
+	r.x.judge("ordinary-delivery-during-legacy", "ordinary-row-committed-during-legacy-export", delivered && elapsed <= 2*time.Minute && occurrences == 1 && isolation.Valid, expected, observed)
 }
 
 func exportLargeCrash(t *testing.T, x *exportRun, stage string) {

@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -93,7 +94,9 @@ func exportAbsolute(sql, prefix, suffix string) (int64, bool) {
 // matrix cell's error lands: only at its site, and only where the statement targets native rows
 // wholly inside a candidate. The header FETCH targets the header row, so its site is the header
 // FETCH of the fill whose first source rows the layout places inside a candidate. It records each
-// fill's statements and first FETCH row, which a replay compares.
+// fill's statements and first FETCH row, which a replay compares, and the read instance of the
+// fill it fired in, from its DECLARE's label, which the broker's fill lines carry. A cell that
+// finds the fills before that one off its planned shape withholds the fault (withheld).
 //
 // A cached target instead fails reads of the plain prefix before a confirmed match, and only after
 // the match's confirming native read run: no MOVE between reads, from scanFrom, the string's piece
@@ -110,6 +113,8 @@ type exportSiteTarget struct {
 	firstRows        map[int]int64
 	fired            bool
 	fill, at         int
+	read             uint64
+	withheld         string
 	sql              string
 	first, last      int64
 	cached           bool
@@ -121,6 +126,7 @@ type exportSiteTarget struct {
 
 type exportCursorState struct {
 	fill, ordinal        int
+	read                 uint64
 	position, runStart   int64
 	fetched, moved, back bool
 }
@@ -143,7 +149,8 @@ func (s *exportSiteTarget) inside(row int64) bool { _, ok := s.candidates[row]; 
 func (s *exportSiteTarget) step(conn int, sql string) (bool, int) {
 	if strings.HasPrefix(sql, "declare audit_projection_v1 ") {
 		s.fills++
-		s.conns[conn] = &exportCursorState{fill: s.fills}
+		key, _ := resourceProjectionLabel(sql)
+		s.conns[conn] = &exportCursorState{fill: s.fills, read: key.Read}
 	}
 	c := s.conns[conn]
 	if c == nil {
@@ -197,13 +204,13 @@ func (s *exportSiteTarget) step(conn int, sql string) (bool, int) {
 	if !inject || !s.confirmed || s.fired {
 		return false, 0
 	}
-	s.fired, s.fill, s.at, s.sql, s.first, s.last = true, c.fill, c.ordinal, sql, first, last
+	s.fired, s.fill, s.at, s.read, s.sql, s.first, s.last = true, c.fill, c.ordinal, c.read, sql, first, last
 	return true, rows
 }
 
 // placement is the fired statement's safe placement evidence.
 func (s *exportSiteTarget) placement() map[string]any {
-	out := map[string]any{"fired": s.fired, "fill": s.fill, "statement": s.at, "first_row": s.first, "last_row": s.last}
+	out := map[string]any{"fired": s.fired, "fill": s.fill, "read": s.read, "statement": s.at, "first_row": s.first, "last_row": s.last, "withheld": s.withheld}
 	if row, ok := s.candidates[s.first]; ok {
 		out["element"], out["piece"] = row.element, row.piece
 	}
@@ -468,6 +475,74 @@ func exportKnownScans(e exportStateElement) (int, int64) {
 	return 1, 0
 }
 
+// exportFillLineWait is how long a cell's hook waits for the broker's lines of the fills before the
+// one its site fires in. Each fill logs its line before its Window call returns, so before the next
+// fill's DECLARE reaches the relay; only the test's read of the broker's output trails it.
+const exportFillLineWait = 5 * time.Second
+
+// exportPlannedFills reports whether fills, the successful fills 1 through before-1 of one read of
+// a matrix row in order (exportLogFills), kept the planned fill shape through the start of fill
+// before: each returned ended buffer, neither at the row's end nor ended on time at a fragment
+// boundary by store.AuditProjection's stop rule, and each fill from 3 through before began at
+// exportFillStart. A fill the stop rule ended moves every later fill's start, so the layout's
+// placement no longer holds; why names the first departure.
+func exportPlannedFills(fills []exportFill, before int) (bool, string) {
+	if len(fills) != before-1 {
+		return false, strconv.Itoa(len(fills)) + " fill lines before fill " + strconv.Itoa(before)
+	}
+	for i, f := range fills {
+		switch next := f.Start + f.Bytes; {
+		case f.Fill != i+1 || !f.Success || !f.Complete:
+			return false, "fill line " + strconv.Itoa(i+1) + " is fill " + strconv.Itoa(f.Fill) + ", success " + strconv.FormatBool(f.Success) + ", complete " + strconv.FormatBool(f.Complete)
+		case f.Ended != "buffer":
+			return false, "fill " + strconv.Itoa(f.Fill) + " ended " + strconv.Quote(f.Ended)
+		case f.Fill+1 >= 3 && next != exportFillStart(f.Fill+1):
+			return false, "fill " + strconv.Itoa(f.Fill+1) + " began at " + strconv.FormatInt(next, 10) + ", planned at " + strconv.FormatInt(exportFillStart(f.Fill+1), 10)
+		}
+	}
+	return true, ""
+}
+
+// exportAwaitPlannedFills waits, at most exportFillLineWait, for the lines of fills 1 through
+// before-1 of read of row id in the log of broker (nil until the broker has started), and judges
+// them (exportPlannedFills). Lines that do not all appear in time are a departure too, so the
+// fault is withheld rather than injected where the layout may not have put its site.
+func exportAwaitPlannedFills(broker func() *brokerProcess, id int64, read uint64, before int) (bool, string) {
+	why := "the broker had not started"
+	deadline := time.Now().Add(exportFillLineWait)
+	for {
+		if b := broker(); b != nil {
+			var fills []exportFill
+			for _, f := range exportLogFills(b.Log())[id] {
+				if f.Read == read && f.Fill < before {
+					fills = append(fills, f)
+				}
+			}
+			ok, reason := exportPlannedFills(fills, before)
+			if ok || len(fills) >= before-1 {
+				return ok, reason
+			}
+			why = reason
+		}
+		if time.Now().After(deadline) {
+			return false, "the broker logged no line of each fill before the fault's: " + why
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// exportFillsOnTime counts the successful fills of fills, those numbered through through or every
+// one for through 0, that store.AuditProjection's stop rule ended on time.
+func exportFillsOnTime(fills []exportFill, through int) int {
+	n := 0
+	for _, f := range fills {
+		if f.Success && f.Ended == "time" && (through == 0 || f.Fill <= through) {
+			n++
+		}
+	}
+	return n
+}
+
 // exportNativeErrorCell runs one matrix cell; the run site's is exportRunErrorCell. cached selects
 // a candidate whose confirmed match bounds are cached at the site: at an unterminated block's
 // header FETCH, the block's own mark crosses that fill; at the block's other sites and at an
@@ -553,6 +628,8 @@ func exportNativeErrorCell(t *testing.T, x *exportRun, state, site string, cache
 	// createdAtFault is the stand's count of the objects it had created when the fault fired.
 	createdAtFault := 0
 	fired := make(chan struct{}, 1)
+	// running is the broker the injection run started, which the hook reads fill lines from.
+	var running atomic.Pointer[brokerProcess]
 	stop := r.relays[0].Steer(func(s pgrelay.StatementStart) pgrelay.Steering {
 		sql := sourceSQL(s.SQL)
 		if !strings.Contains(sql, "audit_projection_v1") {
@@ -567,11 +644,18 @@ func exportNativeErrorCell(t *testing.T, x *exportRun, state, site string, cache
 		if !inject {
 			return pgrelay.Steering{}
 		}
+		// The site lands where the layout put it only while every fill before this one kept the
+		// planned shape: a fill the stop rule ended on time moves every later fill's start.
+		if ok, why := exportAwaitPlannedFills(running.Load, p.Identity.AuditID, target.read, target.fill); !ok {
+			target.withheld = why
+			return pgrelay.Steering{}
+		}
 		createdAtFault = exportCreatedCount(r.storage)
 		fired <- struct{}{}
 		return pgrelay.Steering{Fail: &pgrelay.Fault{Rows: rows, Code: pgrelay.FaultCode, Message: marker}}
 	})
 	r.start(0, true, false)
+	running.Store(r.brokers[0].p)
 	attempted := auditWait(120*time.Second, func() bool {
 		select {
 		case <-fired:
@@ -581,7 +665,7 @@ func exportNativeErrorCell(t *testing.T, x *exportRun, state, site string, cache
 		return r.cursor(p.Cursor.Generation) != initial || len(recordsWith(r.brokers[0].p.Log(), "audit export: a round left work unexported", nil)) > 0
 	})
 	mu.Lock()
-	hit, confirmed, fills, failedFill, createdAt := target.fired, target.confirmed, target.fills, target.fill, createdAtFault
+	hit, withheld, confirmed, fills, failedFill, createdAt := target.fired && target.withheld == "", target.withheld, target.confirmed, target.fills, target.fill, createdAtFault
 	placement := target.placement()
 	// The fired fill's actual native statements, through the failed one: evidence of the prefix
 	// replay, which no judgment reads.
@@ -606,6 +690,9 @@ func exportNativeErrorCell(t *testing.T, x *exportRun, state, site string, cache
 	createdAfter := exportCreatedCount(r.storage)
 	noLaterObject := hit && settled && createdAfter == createdAt
 	log := r.brokers[0].p.Log()
+	// Each fill of the row in the injection run, with the row offset it began at and why it ended.
+	injectionFills := exportLogFills(log)[p.Identity.AuditID]
+	placement["injection_fills"] = injectionFills
 	// The failed fill's own line: the redaction state the broker's pure projection kept where the
 	// error left it, not the layout's coordinates.
 	retainedState := exportFailedFillRedaction(log, p.Identity.AuditID, failedFill)
@@ -664,6 +751,9 @@ func exportNativeErrorCell(t *testing.T, x *exportRun, state, site string, cache
 	before := r.storage.inventory()
 	r.start(0, true, false)
 	done := r.await(p.Cursor)
+	// Each fill of the row in the retry, which must replay the injection run's fills.
+	retryFills := exportLogFills(r.brokers[0].p.Log())[p.Identity.AuditID]
+	placement["retry_fills"] = retryFills
 	stopReplay()
 	mu.Lock()
 	replayed := hit && replay.statements[[2]int{target.fill, target.at}] == target.sql
@@ -707,7 +797,27 @@ func exportNativeErrorCell(t *testing.T, x *exportRun, state, site string, cache
 	placement["header_fill"], placement["header_plan"], placement["header_planned"] = headerFill, plan, planned
 	placement["replay_header_fill_first_row"], placement["probe"] = replayFirst, probe
 	placement["counters_read_in_publishing_transaction"] = countersExact
-	x.judge("source-error-not-eof", caseName, attempted && hit && replayed && confirmed && wireError && native && !substitute && !manifest && old && clean && prefixEqual && noLaterObject && retained, "after a confirmed fragment, the exact injected native error is reported at this site, in the observed candidate state, with no manifest/progress/unsafe or end-redacted object bytes and no object created after the failed read", map[string]any{"site": site, "state": state, "injection_fired": hit, "round_settled": settled, "failed_round_classes": auditFailedRoundClasses(log, 0), "placement": placement, "wire_error_observed": wireError, "fragment_preconfirmed": confirmed, "exact_native_error": native, "substitute_error": substitute, "manifest": manifest, "cursor_unchanged": old, "source_closed": clean, "confirmed_prefix_reference_equal": prefixEqual, "objects_created_at_fault": createdAt, "objects_created_after_round": createdAfter, "no_object_after_failed_read": noLaterObject, "fills": fills})
+	if headerFill >= 3 {
+		placement["planned_fill_start"] = exportFillStart(headerFill)
+	}
+	// A fill the stop rule ended on time moves every later fill's start, so the cell's site is no
+	// longer at its planned place (exportFillsOnTime): such a cell is UNKNOWN, never judged.
+	unplanned := ""
+	switch {
+	case withheld != "":
+		unplanned = "the fault was withheld, since the fills before its fill left their planned shape: " + withheld
+	case !hit && exportFillsOnTime(injectionFills, 0) > 0:
+		unplanned = "a fill of the injection run stopped on time before the site fired, which moves every later fill's start"
+	case hit && exportFillsOnTime(retryFills, target.fill) > 0:
+		unplanned = "a retry fill through the failed fill's number stopped on time, so the retry's fills do not replay the failed one's place"
+	}
+	const notEOF = "after a confirmed fragment, the exact injected native error is reported at this site, in the observed candidate state, with no manifest/progress/unsafe or end-redacted object bytes and no object created after the failed read"
+	observed := map[string]any{"site": site, "state": state, "injection_fired": hit, "round_settled": settled, "failed_round_classes": auditFailedRoundClasses(log, 0), "placement": placement, "wire_error_observed": wireError, "fragment_preconfirmed": confirmed, "exact_native_error": native, "substitute_error": substitute, "manifest": manifest, "cursor_unchanged": old, "source_closed": clean, "confirmed_prefix_reference_equal": prefixEqual, "objects_created_at_fault": createdAt, "objects_created_after_round": createdAfter, "no_object_after_failed_read": noLaterObject, "fills": fills}
+	if unplanned != "" {
+		x.unknownWith("source-error-not-eof", caseName, notEOF, unplanned, observed)
+	} else {
+		x.judge("source-error-not-eof", caseName, attempted && hit && replayed && confirmed && wireError && native && !substitute && !manifest && old && clean && prefixEqual && noLaterObject && retained, notEOF, observed)
+	}
 	row, found := exportFind(exportRecords(t, r.storage), p.Cursor)
 	equal := false
 	if found {
@@ -719,11 +829,22 @@ func exportNativeErrorCell(t *testing.T, x *exportRun, state, site string, cache
 		reused = reused && ok && now.Generation == o.Generation && bytes.Equal(now.Body, o.Body)
 	}
 	occurrences := exportOccurrences(exportRecords(t, r.storage), p.Cursor)
-	x.judge("source-error-not-eof", caseName+"/byte-identical-retry", done && equal && reused && occurrences == 1, "retry starts from the same immutable source, reuses byte-identical parts and completes once without a spool", map[string]any{"delivered": done, "failed_round_classes": r.failedRoundClasses(), "full_reference_equal": equal, "preconfirmed_objects_reused": reused, "occurrences": occurrences})
+	const retryExpected = "retry starts from the same immutable source, reuses byte-identical parts and completes once without a spool"
+	retryObserved := map[string]any{"delivered": done, "failed_round_classes": r.failedRoundClasses(), "full_reference_equal": equal, "preconfirmed_objects_reused": reused, "occurrences": occurrences}
+	if withheld != "" {
+		x.unknownWith("source-error-not-eof", caseName+"/byte-identical-retry", retryExpected, "no fault was injected, so the second run retried nothing: "+withheld, retryObserved)
+	} else {
+		x.judge("source-error-not-eof", caseName+"/byte-identical-retry", done && equal && reused && occurrences == 1, retryExpected, retryObserved)
+	}
 	mu.Lock()
 	noRewind, rewindEvidence := exportNoRewind(auditFillCursor, rewinds, retryRewinds)
+	violation := rewinds.violations() > 0 || retryRewinds.violations() > 0
 	mu.Unlock()
-	x.judge("confirmed-match-no-rewind", caseName, noRewind, exportNoRewindExpected, rewindEvidence)
+	if unplanned != "" && !violation {
+		x.unknownWith("confirmed-match-no-rewind", caseName, exportNoRewindExpected, unplanned, rewindEvidence)
+	} else {
+		x.judge("confirmed-match-no-rewind", caseName, noRewind, exportNoRewindExpected, rewindEvidence)
+	}
 }
 
 // exportRunPad is how many booleans come before the run cell's candidate string in its row: that
@@ -1160,11 +1281,11 @@ func TestAuditExportErrorSiteMatching(t *testing.T) {
 			t.Errorf("%s element %d redacts to %d bytes, want %d", want.state, want.element, len(got), len(want.redacted))
 		}
 	}
-	// The marked layout places its first mark across fill 4's boundary for every legal timestamp
-	// length, no fraction through six digits, 2 to 9 bytes before the boundary, and the arithmetic
-	// reproduces the reference's length. A header outside that range is still refused: two more
-	// counter digits put the mark at the boundary, and three fewer with no fraction put it 12
-	// bytes before.
+	// The marked layout places its first mark across the start of fill exportMarkedFill for every
+	// legal timestamp length, no fraction through six digits, 2 to 9 bytes before the boundary, and
+	// the arithmetic reproduces the reference's length. A header outside that range is still
+	// refused: two more counter digits put the mark at the boundary, and three fewer with no
+	// fraction put it 12 bytes before.
 	generation := audit.SourceGeneration{1, 2, 3}
 	nominal := auditPublished{Identity: audit.ProjectionIdentity{SourceGeneration: [16]byte(generation), AuditID: 1234, At: exportNominalAt},
 		Cursor: audit.Cursor{Generation: generation, Phase: audit.CursorXact, XactID: 98765, AuditID: 1234}, Kind: "audit.resource.fixture"}
@@ -1179,8 +1300,8 @@ func TestAuditExportErrorSiteMatching(t *testing.T) {
 			published.Identity.At = time.Date(2026, 1, 2, 3, 4, 5, nanos, time.UTC)
 			fill, evidence, ok := l.exportHeaderPlan(published)
 			mark, _ := evidence["mark_offset"].(int64)
-			if !ok || fill != 4 || mark < exportMarkedBoundary-9 || mark > exportMarkedBoundary-2 {
-				t.Errorf("%s with %d ns plans fill %d (%t), want fill 4 with its mark 2 to 9 bytes before the boundary: %v", state, nanos, fill, ok, evidence)
+			if !ok || fill != exportMarkedFill || mark < exportMarkedBoundary-9 || mark > exportMarkedBoundary-2 {
+				t.Errorf("%s with %d ns plans fill %d (%t), want fill %d with its mark 2 to 9 bytes before the boundary: %v", state, nanos, fill, ok, exportMarkedFill, evidence)
 			}
 		}
 		if state != "aws-token-candidate" {
@@ -1201,10 +1322,10 @@ func TestAuditExportErrorSiteMatching(t *testing.T) {
 	if fill, evidence, ok := l.exportHeaderPlan(nominal); !ok || fill < 3 {
 		t.Errorf("the verbatim layout plans fill %d (%t), want a fill from 3 inside a candidate: %v", fill, ok, evidence)
 	}
-	// The confirmed-block layout puts the block's own mark across fill 4's boundary, unfinished
-	// there for every legal timestamp: 2 to 9 of its 10 bytes come before the boundary. A header
-	// that would finish the mark exactly at the boundary is refused, since the next fill would then
-	// start with no cached bounds.
+	// The confirmed-block layout puts the block's own mark across the start of fill
+	// exportMarkedFill, unfinished there for every legal timestamp: 2 to 9 of its 10 bytes come
+	// before the boundary. A header that would finish the mark exactly at the boundary is refused,
+	// since the next fill would then start with no cached bounds.
 	confirmedLayout := exportConfirmedBlockLayout("unit", exportHeaderBytes(nominal))
 	if first, last, ok := confirmedLayout.elements[1].pieces(); !ok || first != 0 || last != 24 {
 		t.Errorf("confirmed block candidate pieces %d-%d (%t), want 0-24", first, last, ok)
@@ -1217,8 +1338,8 @@ func TestAuditExportErrorSiteMatching(t *testing.T) {
 		published.Identity.At = time.Date(2026, 1, 2, 3, 4, 5, nanos, time.UTC)
 		fill, evidence, ok := confirmedLayout.exportHeaderPlan(published)
 		mark, _ := evidence["mark_offset"].(int64)
-		if !ok || fill != 4 || evidence["own_candidate_mark"] != true || mark < exportMarkedBoundary-9 || mark > exportMarkedBoundary-2 {
-			t.Errorf("confirmed block with %d ns plans fill %d (%t), want fill 4 with its own mark unfinished: %v", nanos, fill, ok, evidence)
+		if !ok || fill != exportMarkedFill || evidence["own_candidate_mark"] != true || mark < exportMarkedBoundary-9 || mark > exportMarkedBoundary-2 {
+			t.Errorf("confirmed block with %d ns plans fill %d (%t), want fill %d with its own mark unfinished: %v", nanos, fill, ok, exportMarkedFill, evidence)
 		}
 	}
 	finished := nominal
@@ -1372,10 +1493,12 @@ func TestAuditExportErrorSiteMatching(t *testing.T) {
 			}
 		}
 	}
-	// Each prefixed layout's candidate follows 8 MiB of plain text in one string, the whole-string
-	// redactor marks only the candidate, and the reference places fill 4's start in the plain
-	// prefix. The cached trace's 32 prefix rows are the same for both; its scan ends at the
-	// string's last piece row, the block's end or the piece where the space after the token is.
+	// Each prefixed layout's candidate follows exportPrefixBytes of plain text in one string, the
+	// whole-string redactor marks only the candidate, and the reference places the start of fill
+	// exportMarkedFill in the plain prefix. The cached trace's prefix rows, one for each of the
+	// prefix's pieces, are the same for both; its scan ends at the string's last piece row, the
+	// block's end or the piece where the space after the token is.
+	const prefixPieces = exportPrefixBytes / exportPieceBytes
 	for _, want := range []struct {
 		name        string
 		candidate   exportStateElement
@@ -1383,8 +1506,8 @@ func TestAuditExportErrorSiteMatching(t *testing.T) {
 		redacted    string
 		scanTo      int64
 	}{
-		{"block", exportUnterminatedBlock(), 32, 56, strings.Repeat("q", 8<<20) + "[redacted]", 2057},
-		{"token", exportTrailingToken(), 32, 35, strings.Repeat("q", 8<<20) + "[redacted] stop", 2037},
+		{"block", exportUnterminatedBlock(), prefixPieces, prefixPieces + 24, strings.Repeat("q", exportPrefixBytes) + "[redacted]", 2000 + prefixPieces + 25},
+		{"token", exportTrailingToken(), prefixPieces, prefixPieces + 3, strings.Repeat("q", exportPrefixBytes) + "[redacted] stop", 2000 + prefixPieces + 5},
 	} {
 		prefixed := exportPrefixedLayout("unit", want.candidate)
 		if first, last, ok := prefixed.elements[1].pieces(); !ok || first != want.first || last != want.last {
@@ -1393,12 +1516,93 @@ func TestAuditExportErrorSiteMatching(t *testing.T) {
 		if got := (audit.Redactor{}).Text(fixtureParts(prefixed.elements[1].parts)).String(); got != want.redacted {
 			t.Errorf("the prefixed %s redacts to %d bytes, want %d: the plain prefix, one mark and the text after it", want.name, len(got), len(want.redacted))
 		}
-		if fill, evidence, ok := prefixed.exportHeaderPlan(nominal); !ok || fill != 4 || evidence["prefix_piece"].(int64) > 31 {
-			t.Errorf("the prefixed %s layout plans fill %d (%t), want fill 4 inside the plain prefix: %v", want.name, fill, ok, evidence)
+		if fill, evidence, ok := prefixed.exportHeaderPlan(nominal); !ok || fill != exportMarkedFill || evidence["prefix_piece"].(int64) > prefixPieces-1 {
+			t.Errorf("the prefixed %s layout plans fill %d (%t), want fill %d inside the plain prefix: %v", want.name, fill, ok, exportMarkedFill, evidence)
 		}
 		rows, scanFrom, scanTo := exportPrefixTrace(prefixed, [][3]int64{{1000, 0, exportPieceBytes}, {2000, exportPartsBytes(prefixed.elements[1].parts), exportPieceBytes}})
-		if len(rows) != 32 || !rows[2001] || !rows[2032] || rows[2033] || scanFrom != 2001 || scanTo != want.scanTo {
-			t.Errorf("prefixed %s trace has %d prefix rows, scan rows %d-%d, want 2001-2032 and 2001-%d", want.name, len(rows), scanFrom, scanTo, want.scanTo)
+		if len(rows) != prefixPieces || !rows[2001] || !rows[2000+prefixPieces] || rows[2001+prefixPieces] || scanFrom != 2001 || scanTo != want.scanTo {
+			t.Errorf("prefixed %s trace has %d prefix rows, scan rows %d-%d, want 2001-%d and 2001-%d", want.name, len(rows), scanFrom, scanTo, 2000+prefixPieces, want.scanTo)
+		}
+	}
+}
+
+// The harness's fill arithmetic follows the store's capped fills, and the fill records it reads
+// from the broker's lines and the relay's transactions judge the plan and the cap as the cells do.
+func TestAuditExportFillRecordsFollowTheCap(t *testing.T) {
+	t.Parallel()
+	const fragment = audit.ProjectionFragmentBytes
+	capFragments := int64(exportFillCapBytes / fragment)
+	if exportFillStart(3) != fragment+exportFillCapBytes || exportFillStart(4)-exportFillStart(3) != exportFillCapBytes ||
+		exportMarkedBoundary != exportFillStart(exportMarkedFill) || exportMarkedBoundary%fragment != 0 {
+		t.Fatalf("fill 3 starts at %d and fill 4 at %d, marked boundary %d; want 4 MiB past one full fill, a full fill apart, on fill %d's start", exportFillStart(3), exportFillStart(4), exportMarkedBoundary, exportMarkedFill)
+	}
+	// The classification fill stops a few hundred bytes short of 8 MiB, the next completes the
+	// stage through fill 3's start, and fill 3 stages a full fill; fill 4 fails. Row 8's line is
+	// another row's.
+	inline := int64(8<<20 - 300)
+	line := func(id, fill, bytes, fragments int64, ended string, success bool) map[string]any {
+		out := map[string]any{"message": "audit projection fill", "audit_id": id, "read": 3, "fill": fill, "bytes": bytes, "success": success}
+		if success {
+			out["fragments"], out["ended"] = fragments, ended
+		}
+		return out
+	}
+	log := attributionLog(
+		line(7, 1, inline, 2, "buffer", true), line(8, 1, 100, 1, "row", true),
+		line(7, 2, exportFillStart(3)-inline, capFragments, "buffer", true), line(7, 3, exportFillCapBytes, capFragments, "buffer", true),
+		line(7, 4, 0, 0, "", false))
+	fills := exportLogFills(log)[7]
+	if len(fills) != 4 || fills[1].Start != inline || fills[2].Start != exportFillStart(3) || fills[3].Start != exportFillStart(4) || fills[3].Success ||
+		!fills[0].Complete || !fills[2].Complete || !fills[3].Complete {
+		t.Fatalf("row 7's fills %+v, want four complete lines with starts 0, %d, %d and %d, the last failed", fills, inline, exportFillStart(3), exportFillStart(4))
+	}
+	if ok, why := exportPlannedFills(fills[:3], 4); !ok {
+		t.Errorf("the planned fills before fill 4 were refused: %s", why)
+	}
+	// A successful line without its fragments is incomplete, and no plan rests on it.
+	partial := exportLogFills(attributionLog(map[string]any{"message": "audit projection fill", "audit_id": 9, "read": 1, "fill": 1, "bytes": inline, "ended": "buffer", "success": true}))[9]
+	if len(partial) != 1 || partial[0].Complete {
+		t.Errorf("a successful line without fragments read as %+v, want one incomplete fill", partial)
+	}
+	stopped := slices.Clone(fills[:2])
+	stopped[1].Bytes, stopped[1].Ended = 12<<20-inline, "time"
+	shifted := slices.Clone(fills[:2])
+	shifted[1].Bytes = 16<<20 - inline
+	for name, c := range map[string]struct {
+		fills  []exportFill
+		before int
+	}{"a fill ended on time": {stopped, 3}, "a fill ended short of the plan": {shifted, 3}, "a missing line": {fills[:1], 3}, "an incomplete line": {partial, 2}} {
+		if ok, _ := exportPlannedFills(c.fills, c.before); ok {
+			t.Errorf("%s kept the planned shape", name)
+		}
+	}
+	if exportFillsOnTime(stopped, 0) != 1 || exportFillsOnTime(stopped, 1) != 0 || exportFillsOnTime(fills, 0) != 0 {
+		t.Error("fills ended on time were miscounted")
+	}
+	// The relay's fill transaction joins its line by the DECLARE's read and fill; one before the
+	// broker started is another process's.
+	since := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	declare := func(fill int) []pgrelay.Statement {
+		return []pgrelay.Statement{{SQL: "begin"}, {SQL: "declare audit_projection_v1 scroll cursor without hold for select 1 /* audit_projection_read 3 " + strconv.Itoa(fill) + " */"}}
+	}
+	exportJoinFills(fills, []pgrelay.Transaction{
+		{Begin: since.Add(-time.Second), End: since, Statements: declare(1)},
+		{Begin: since.Add(time.Second), End: since.Add(3 * time.Second), Statements: declare(2)},
+		{Begin: since.Add(4 * time.Second), Statements: declare(3)},
+	}, since)
+	if fills[0].Joined || !fills[1].Joined || fills[1].Seconds != 2 || !fills[2].Joined || fills[2].Seconds != 0 || fills[3].Joined {
+		t.Errorf("fill transactions joined as %+v, want fill 2 at 2 s and fill 3 with no end", fills)
+	}
+	for _, c := range []struct {
+		fill exportFill
+		ok   bool
+	}{
+		{exportFill{Bytes: exportFillCapBytes, Fragments: capFragments}, true},
+		{exportFill{Bytes: exportFillCapBytes + 1, Fragments: capFragments}, false},
+		{exportFill{Bytes: exportFillCapBytes - fragment, Fragments: capFragments + 1}, false},
+	} {
+		if exportFillCap(c.fill) != c.ok {
+			t.Errorf("a fill of %d bytes in %d fragments within the cap = %t, want %t", c.fill.Bytes, c.fill.Fragments, !c.ok, c.ok)
 		}
 	}
 }
