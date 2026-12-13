@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/intake/pending"
 	"github.com/sjawhar/envoy/internal/intake/processor"
 	"github.com/sjawhar/envoy/internal/intake/proctest"
+	"github.com/sjawhar/envoy/internal/intake/stores"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -1202,7 +1203,9 @@ func TestPendingDrainFailureMidBatchKeepsOrderAndProbePace(t *testing.T) {
 // state. While ENVOY_CI_EVENTS is unavailable and the pending probe is paced on ProbeInterval, Drain
 // does not hang for DrainLimit: the draining processor stops promptly and leaves the pending copy in
 // ENVOY_INTAKE_CI_PENDING for its successor. Once a probe has published and the lane is draining,
-// Drain completes every copy the lane holds, in stored order, and leaves none to a successor.
+// Drain completes every copy the lane holds, in stored order, and leaves none to a successor; a copy
+// whose take fails during the drain is released with every copy behind it at once, not after the
+// durable's AckWait, and a successor takes them in stored order.
 func TestDrainExitsPromptlyWhileCILaneIsFailed(t *testing.T) {
 	t.Parallel()
 	t.Run("a failed lane leaves its copies to its successor", func(t *testing.T) {
@@ -1243,78 +1246,131 @@ func TestDrainExitsPromptlyWhileCILaneIsFailed(t *testing.T) {
 	})
 	t.Run("a draining lane completes the copies in hand", func(t *testing.T) {
 		t.Parallel()
-		rig := stateRig(t)
-		repair := fillCIEvents(t, rig)
-		clk := clocktest.New(time.Now())
-		// The reclaim runs under the same context as the pending durable's pull, and arms its timer
-		// on the processor's clock as it starts, so that timer's stop is the pull's end.
-		reclaimAt := clk.Now().Add(processor.ReclaimInterval)
-		tries := &ciTries{clock: clk}
-		// guids[0] is the probe copy taken while the lane is failed; guids[1:] are one batch taken
-		// once it drains, whose head's publication is held until Drain has ended the pull.
-		guids := ciGUIDs("drain-draining", 4)
-		headEntered, releaseHead := make(chan struct{}), make(chan struct{})
-		release := sync.OnceFunc(func() { close(releaseHead) })
-		t.Cleanup(release)
-		var headOnce sync.Once
-		wrap := func(under pending.Publisher) pending.Publisher {
-			recorded := tries.wrap(under)
-			return ciPublisherFunc(func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
-				if item.SourceEventID == guids[1] {
-					headOnce.Do(func() {
-						close(headEntered)
-						select {
-						case <-releaseHead:
-						case <-ctx.Done():
-						}
-					})
-				}
-				return recorded.PublishCIObservation(ctx, item)
-			})
-		}
-		proc := rig.NewProcessor(t, proctest.ProcessorSetup{Clock: clk, CIPublisher: wrap})
-		ran := make(chan error, 1)
-		go func() { ran <- proc.Run(context.Background()) }()
-		testwait.Receive(t, "processor start", proc.Started())
-		clk.AwaitArmedAt(t, "the reclaim's timer", reclaimAt)
+		drainDrainingLane(t, false)
+	})
+	t.Run("a draining lane releases the copies behind a take that failed", func(t *testing.T) {
+		t.Parallel()
+		drainDrainingLane(t, true)
+	})
+}
 
-		at := rig.StartReceiver(t, intaketest.ReceiverSetup{})
-		sendAndAwait(t, rig, at, ciDelivery(t, guids[0]))
-		firstTry, _ := tries.try(0)
-		clk.AwaitArmedAt(t, "failed CI lane probe sleep", firstTry.Add(pending.ProbeInterval))
-		for _, guid := range guids[1:] {
-			sendAndAwait(t, rig, at, ciDelivery(t, guid))
-		}
-		testwait.Until(t, "the probe copy in hand and the rest pending", func() ([2]int, bool) {
-			info, err := rig.JS.ConsumerInfo(bus.IntakeCIPendingStream, bus.IntakeCIPendingDurable)
-			require.NoError(t, err)
-			got := [2]int{info.NumAckPending, int(info.NumPending)}
-			return got, info.NumAckPending == 1 && info.NumPending == uint64(len(guids)-1)
+// drainDrainingLane drains a processor whose CI lane holds one batch while draining, the batch's
+// head held in its publication until Drain has ended the pull. With failRead, the batch's second
+// copy carries a pending body whose read the server refuses once Drain has begun.
+func drainDrainingLane(t *testing.T, failRead bool) {
+	// The failed take's row keeps the production AckWait, so a copy released at once and one that
+	// waits out the durable's AckWait tell apart.
+	var options []intaketest.Option
+	if failRead {
+		options = append(options, intaketest.AckWait(stores.AckWait))
+	}
+	rig := stateRig(t, options...)
+	repair := fillCIEvents(t, rig)
+	clk := clocktest.New(time.Now())
+	// The reclaim runs under the same context as the pending durable's pull, and arms its timer
+	// on the processor's clock as it starts, so that timer's stop is the pull's end.
+	reclaimAt := clk.Now().Add(processor.ReclaimInterval)
+	tries := &ciTries{clock: clk}
+	// guids[0] is the probe copy taken while the lane is failed; guids[1:] are one batch taken
+	// once it drains, whose head's publication is held until Drain has ended the pull.
+	guids := ciGUIDs("drain-draining", 4)
+	headEntered, releaseHead := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(releaseHead) })
+	t.Cleanup(release)
+	var headOnce sync.Once
+	wrap := func(under pending.Publisher) pending.Publisher {
+		recorded := tries.wrap(under)
+		return ciPublisherFunc(func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
+			if item.SourceEventID == guids[1] {
+				headOnce.Do(func() {
+					close(headEntered)
+					select {
+					case <-releaseHead:
+					case <-ctx.Done():
+					}
+				})
+			}
+			return recorded.PublishCIObservation(ctx, item)
 		})
+	}
+	setup := proctest.ProcessorSetup{Clock: clk, CIPublisher: wrap}
+	var proxy *proctest.WireProxy
+	if failRead {
+		proxy = proctest.StartWireProxy(t, rig.URL)
+		setup.URL = proxy.URL()
+	}
+	proc := rig.NewProcessor(t, setup)
+	ran := make(chan error, 1)
+	go func() { ran <- proc.Run(context.Background()) }()
+	testwait.Receive(t, "processor start", proc.Started())
+	clk.AwaitArmedAt(t, "the reclaim's timer", reclaimAt)
 
-		repair()
-		clk.Advance(pending.ProbeInterval)
-		testwait.Receive(t, "the draining batch's head to start publishing", headEntered)
-		testwait.Until(t, "the draining batch in hand", func() ([2]int, bool) {
-			info, err := rig.JS.ConsumerInfo(bus.IntakeCIPendingStream, bus.IntakeCIPendingDurable)
-			require.NoError(t, err)
-			got := [2]int{info.NumAckPending, int(info.NumPending)}
-			return got, info.NumAckPending == len(guids)-1 && info.NumPending == 0
+	at := rig.StartReceiver(t, intaketest.ReceiverSetup{})
+	sendAndAwait(t, rig, at, ciDelivery(t, guids[0]))
+	firstTry, _ := tries.try(0)
+	clk.AwaitArmedAt(t, "failed CI lane probe sleep", firstTry.Add(pending.ProbeInterval))
+	for i, guid := range guids[1:] {
+		d := ciDelivery(t, guid)
+		if failRead && i == 1 {
+			d = large(t, d)
+		}
+		sendAndAwait(t, rig, at, d)
+	}
+	testwait.Until(t, "the probe copy in hand and the rest pending", func() ([2]int, bool) {
+		info, err := rig.JS.ConsumerInfo(bus.IntakeCIPendingStream, bus.IntakeCIPendingDurable)
+		require.NoError(t, err)
+		got := [2]int{info.NumAckPending, int(info.NumPending)}
+		return got, info.NumAckPending == 1 && info.NumPending == uint64(len(guids)-1)
+	})
+
+	repair()
+	clk.Advance(pending.ProbeInterval)
+	testwait.Receive(t, "the draining batch's head to start publishing", headEntered)
+	testwait.Until(t, "the draining batch in hand", func() ([2]int, bool) {
+		info, err := rig.JS.ConsumerInfo(bus.IntakeCIPendingStream, bus.IntakeCIPendingDurable)
+		require.NoError(t, err)
+		got := [2]int{info.NumAckPending, int(info.NumPending)}
+		return got, info.NumAckPending == len(guids)-1 && info.NumPending == 0
+	})
+
+	drainCtx, cancelDrain := context.WithTimeout(testwait.Context(t), 5*time.Second)
+	defer cancelDrain()
+	drained := make(chan error, 1)
+	go func() { drained <- proc.Drain(drainCtx) }()
+	clk.AwaitArmedWhere(t, "Drain to end the pull", func(armed []time.Time) bool { return !slices.ContainsFunc(armed, reclaimAt.Equal) })
+	if failRead {
+		// A stream message read whose request does not decode is refused by the server itself,
+		// an error that is neither a missing object nor a copy that cannot be read.
+		proxy.SetRequestDataRewrite(func(msg *natsgo.Msg) []byte {
+			if strings.HasPrefix(msg.Subject, "$JS.API.STREAM.MSG.GET.OBJ_"+bus.IntakeCIPendingBodiesBucket) ||
+				strings.HasPrefix(msg.Subject, "$JS.API.DIRECT.GET.OBJ_"+bus.IntakeCIPendingBodiesBucket) {
+				return []byte("{")
+			}
+			return nil
 		})
-
-		drainCtx, cancelDrain := context.WithTimeout(testwait.Context(t), 5*time.Second)
-		defer cancelDrain()
-		drained := make(chan error, 1)
-		go func() { drained <- proc.Drain(drainCtx) }()
-		clk.AwaitArmedWhere(t, "Drain to end the pull", func(armed []time.Time) bool { return !slices.ContainsFunc(armed, reclaimAt.Equal) })
-		release()
-		require.NoError(t, testwait.Receive(t, "Drain returns", drained))
-		require.NoError(t, testwait.Receive(t, "processor Run exit after Drain", ran))
+	}
+	release()
+	require.NoError(t, testwait.Receive(t, "Drain returns", drained))
+	require.NoError(t, testwait.Receive(t, "processor Run exit after Drain", ran))
+	if !failRead {
 		counts, order := ciPublicationSnapshot(t, rig, guids)
 		for _, guid := range guids {
 			require.Equal(t, 1, counts[guid], "Drain left the copy of %s, which the draining lane held, unpublished rather than completing it", guid)
 		}
 		require.Equal(t, guids, order, "the copies in hand did not complete in stored order")
 		awaitCopies(t, rig, 0)
-	})
+		return
+	}
+	require.NotEmpty(t, intaketest.LinesOf(t, rig.Logs, "intake ci pending copy read failed"), "the pending body's read did not fail")
+	require.Len(t, pendingCopies(t, rig), 2, "the failed copy and the one behind it must stay in ENVOY_INTAKE_CI_PENDING")
+	// A released copy is the durable's to give again at once; one left in hand comes back only
+	// once the durable's AckWait has passed since its last progress report.
+	stopped := time.Now()
+	successor := rig.StartProcessor(t, proctest.ProcessorSetup{})
+	awaitCopies(t, rig, 0)
+	awaitCount(t, successor.Metrics, pending.PublishedMetric, map[string]string{"kind": cilaneKind(ciDelivery(t, guids[0]))}, 2)
+	require.Less(t, time.Since(stopped), stores.AckWait/3, "the copies behind the failed take waited for the durable's AckWait rather than being released")
+	counts, order := ciPublicationSnapshot(t, rig, guids)
+	require.Equal(t, map[string]int{guids[0]: 1, guids[1]: 1, guids[2]: 1, guids[3]: 1}, counts)
+	require.Equal(t, guids, order, "the released copies did not publish after the completed ones, in stored order")
 }

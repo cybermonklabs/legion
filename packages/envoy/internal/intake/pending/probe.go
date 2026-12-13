@@ -114,7 +114,10 @@ func (l *Lane) pull(ctx, work context.Context) (bool, error) {
 // publish first. An error leaves the unacknowledged suffix to the durable. Progress is sent in
 // stored order, so the suffix's acknowledgement waits also expire in that order after release.
 // Once ctx ends (Drain), a working or draining lane still completes every copy it holds, and only
-// a failed lane, whose next try waits on the probe's pace, releases its unacknowledged suffix.
+// a failed lane, whose next try waits on the probe's pace, releases its unacknowledged suffix
+// before taking the next copy. A take that fails once ctx has ended releases the copies it did not
+// finish, its own included, whatever the lane's state, since nothing in this process takes them
+// again.
 func (l *Lane) takeBatch(ctx, work context.Context, msgs []*nats.Msg, ackWait time.Duration) error {
 	if len(msgs) == 0 {
 		return nil
@@ -133,7 +136,7 @@ func (l *Lane) takeBatch(ctx, work context.Context, msgs []*nats.Msg, ackWait ti
 			return ctx.Err()
 		}
 		if err := l.take(ctx, work, msg); err != nil {
-			if ctx.Err() != nil && work.Err() == nil && l.failing() {
+			if ctx.Err() != nil && work.Err() == nil {
 				for _, tail := range msgs[i:] {
 					_ = tail.Nak()
 				}
