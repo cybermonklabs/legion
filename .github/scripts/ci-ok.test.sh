@@ -618,7 +618,6 @@ check "keeps it a failure" \
 # shared evaluator in evaluate mode, with exactly its proof, changes and result inputs. Its gate
 # reads the output of the producer's one plan step for the same proof, so it runs no tests and a
 # skipped plan supplies no proof.
-# .github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller
 gate_facts() {
   PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" "$script_dir/../workflows" "$1" "$2" "$3" <<'PY'
 import json, pathlib, re, sys, yaml

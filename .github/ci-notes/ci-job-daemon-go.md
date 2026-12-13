@@ -109,7 +109,7 @@ The rules the legs keep under Bazel:
 - **ci-ok reads the legs through the caller.** It needs `.github/workflows/ci.yaml#daemon-go`,
   whose result GitHub makes out of every job of this file, legs included.
   The producers run independently; only the stable memory-guard and workflow-regression case proofs
-  wait for the plain legs ([ci.md](ci.md#the-stable-proof-names-and-what-each-one-covers)).
+  wait for the plain legs.
   Each judges the selected legs' artifacts and every case its declaration in
   `.github/ci/stable-proofs.json` requires, without running tests again, and refuses a producer
   matrix whose result is not success.
