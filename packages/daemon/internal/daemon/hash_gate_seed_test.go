@@ -507,7 +507,7 @@ func TestHashGateSeedTakesDispatchVerdict(t *testing.T) {
 		r.client.issues[ancestor] = dispatch.Issue{Key: ancestor, Status: "in_progress"}
 		registered := time.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC)
 		pending := record.PendingBasisSeed{Step: record.DesignStepSpec, ArtifactID: seedDoc, BasisArtifactID: basisDoc, BasisVersion: 1, Ask: "ask-1",
-			Generation: 1, RegisteredAt: registered}
+			Generation: 1, RegisteredAt: registered, Ancestor: "LEGION-100"}
 		for _, fixture := range []string{"artifact-owed.json", "artifact.json"} {
 			r.client.answer(basisDoc, hashGateBody(t, fixture, ancestor, reviewed(12, reviewedAt, nil)))
 			r.run(seedRoot, pending)
