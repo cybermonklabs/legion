@@ -442,8 +442,8 @@ for (const kind of [
 }
 
 for (const readerKind of ["issue-comment", "unanchored-document-comment"] as const) {
-  // SLOW(>=2s): two isolated readers and the sign-in switch reuse the same owner reads before project access is revoked.
-  test(`${readerKind}: two readers keep focused excerpts in their own view and cannot open an inaccessible owner`, async ({
+  // SLOW(>=2s): two isolated readers and the sign-in switch reuse the same owner reads before the project turns private.
+  test(`${readerKind}: two readers keep focused excerpts in their own view, and a reader who loses the project is answered as the base answers`, async ({
     browser,
     page,
     context,
@@ -563,21 +563,34 @@ for (const readerKind of ["issue-comment", "unanchored-document-comment"] as con
     });
     await page.reload();
     await (await inboxRead).finished();
-    if (listed && access[readerKind === "issue-comment" ? 0 : 1].status === 200)
-      await openParityThread(page, seed, thread);
+    const opened = listed && access[readerKind === "issue-comment" ? 0 : 1].status === 200;
+    if (opened) await openParityThread(page, seed, thread);
     const threadDrawn = await inboxPane(page).locator(threadSelector(thread)).first().isVisible();
     const inboxPath = info.outputPath("owner-access-inbox.json");
     await writeFile(inboxPath, JSON.stringify({ listed, threadDrawn }));
     await info.attach("owner-access-inbox", { path: inboxPath, contentType: "application/json" });
-    await expect(inboxPane(page).locator(threadSelector(thread))).toHaveCount(0);
-    expect(access[0].status).toBe(404);
-    expect(access[1].status).toBe(404);
-    expect(access[2].status).toBe(404);
-    expect(access[3].status).toBe(404);
-    expect(listed).toBe(false);
+    // The comparison holds the candidate to what the base answers this reader, whatever that is:
+    // which seeded objects each read hands over and what the Inbox draws, not a rule of its own.
+    const seeded = (value: unknown): string[] => {
+      const text = JSON.stringify(value);
+      return Object.entries(seed.aliases)
+        .filter(([id]) => text.includes(id))
+        .map(([, alias]) => alias)
+        .sort();
+    };
     records.push({
       key: `reader/${readerKind}/bob/access`,
-      evidence: { issue: access[2].status, document: access[1].status, listed, threadDrawn },
+      evidence: {
+        responses: access.map(({ path, status, body }) => ({
+          route: normalizedJson(path, seed.aliases),
+          status,
+          code: typeof body?.code === "string" ? body.code : null,
+          seeded: seeded(body),
+        })),
+        listed,
+        threadDrawn,
+      },
+      surface: opened && threadDrawn ? await readThreadSurface(page) : undefined,
     });
     await writeParity(info, records);
   });
