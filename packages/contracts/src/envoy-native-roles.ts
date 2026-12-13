@@ -42,8 +42,8 @@ import { isWellFormedText, isWholeNumber, readNativeJson } from "./envoy-native-
  * position: catch-up could store the record, but the mailbox would stop at the message.
  *
  * A lease read's request is the body sent on `envoy.roles.v1.read.<kind>.<caller>`: `protocol`,
- * then `role` and `project`, which a receipt request names alike. The caller is the one the subject
- * names, never a field of the body.
+ * then `role` and `project`, the tokens of the role's mailbox subject. The caller is the one the
+ * subject names, never a field of the body.
  *
  * A lease read's answer is `protocol`, then `result`:
  * - `lease`: `holder`, `holder_generation`, `holder_epoch` and `serving_side`. `holder` is null for

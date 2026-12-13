@@ -7,8 +7,8 @@ import (
 )
 
 // The request of envoy.roles.v1.read.<kind>.<caller> is one JSON object: protocol, then role and
-// project, which a role receipt request names alike: tokens RoleMailboxSubject(project, role)
-// takes. The caller is the one the subject names, never a field of the body.
+// project, the tokens RoleMailboxSubject(project, role) takes. The caller is the one the subject
+// names, never a field of the body.
 //
 // Its answer is one JSON object: protocol, then result:
 //   - LeaseResultLease: holder, holder_generation, holder_epoch and serving_side. holder is null
@@ -20,7 +20,7 @@ import (
 //   - LeaseResultNoLease: nothing more.
 //
 // A number is a whole number from 0 to JSONSequenceMax, and each decoder takes only the text its
-// encoder writes (rolereceiptrequest.go says how). The TypeScript twins are in
+// encoder writes, so one value has one text. The TypeScript twins are in
 // packages/contracts/src/envoy-native-roles.ts, and both run
 // fixtures/envoy-native/role-lease-read.json.
 
@@ -70,7 +70,7 @@ func DecodeRoleLeaseReadRequest(data []byte) (RoleLeaseReadRequest, error) {
 		}
 	}
 	if r.failed() == nil && !bytes.Equal(appendRoleLeaseReadRequest(make([]byte, 0, len(data)), req), data) {
-		r.fail(notCanonical)
+		r.fail(notWrittenText)
 	}
 	if err := r.failed(); err != nil {
 		return RoleLeaseReadRequest{}, err
@@ -176,7 +176,7 @@ func DecodeRoleLeaseRead(data []byte) (RoleLeaseRead, error) {
 		}
 	}
 	if r.failed() == nil && !bytes.Equal(appendRoleLeaseRead(make([]byte, 0, len(data)), read), data) {
-		r.fail(notCanonical)
+		r.fail(notWrittenText)
 	}
 	if err := r.failed(); err != nil {
 		return RoleLeaseRead{}, err
