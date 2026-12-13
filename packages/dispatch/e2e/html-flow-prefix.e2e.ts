@@ -1,6 +1,7 @@
 /** @stack real native Chromium input, priority writes and durable document rooms */
 import { readFileSync } from "node:fs";
 
+import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import {
   createIssue,
   createPriority,
@@ -25,6 +26,7 @@ import {
   expectFlow,
   FlowEvidence,
   type FlowFixture,
+  type FlowSnapshot,
   flowEditorSnapshot,
   flowFixtures,
   heldEditor,
@@ -678,6 +680,67 @@ for (const reported of reportedCases)
     });
   }
 
+interface ClosingOnlyState {
+  holder: DocumentJSON;
+  selection: { type: string; anchor: number; head: number };
+  parentOffset: number;
+  rawStoredMarks: unknown;
+  effectiveMarks: unknown;
+  browserSelection: {
+    anchorNodeType: number | null;
+    anchorText: string | null;
+    anchorOffset: number | null;
+  };
+}
+interface ClosingOnlyOnMain {
+  sourcePath: number[];
+  livePath: number[];
+  beforeInput: ClosingOnlyState;
+  afterInput: ClosingOnlyState;
+}
+/** Native typing before this excluded closing-only occurrence lands in the preceding paragraph,
+ *  so compare main's complete item, caret and marks without changing its flow classification.
+ *  Only regenerated block IDs are omitted; the authored blank shifts the source path by one. */
+const closingOnlyOnMain: ClosingOnlyOnMain = JSON.parse(
+  readFileSync(
+    new URL("./fixtures/html-flow-kind-holder-matrix-closing-only-on-main.json", import.meta.url),
+    "utf8"
+  )
+);
+
+async function closingOnlyState(editor: Locator, state: FlowSnapshot): Promise<ClosingOnlyState> {
+  const caret = await editor.evaluate((root) => {
+    const handle = window.__dispatchEditorHandles?.get(root);
+    if (!handle) throw new Error("the real editor has no test handle");
+    const { selection } = handle.view.state;
+    const domSelection = window.getSelection();
+    const anchor = domSelection?.anchorNode ?? null;
+    return {
+      selection: selection.toJSON(),
+      parentOffset: selection.$from.parentOffset,
+      browserSelection: {
+        anchorNodeType: anchor?.nodeType ?? null,
+        anchorText: anchor?.textContent ?? null,
+        anchorOffset: domSelection?.anchorOffset ?? null,
+      },
+    };
+  });
+  let holder = state.doc;
+  for (const index of closingOnlyOnMain.livePath.slice(0, -2)) {
+    const child = holder.content?.[index];
+    if (!child) throw new Error("the closing-only occurrence lost its semantic holder");
+    holder = child;
+  }
+  return {
+    holder: withoutBlockIds(holder),
+    selection: caret.selection,
+    parentOffset: caret.parentOffset,
+    rawStoredMarks: state.marks,
+    effectiveMarks: state.effectiveMarks,
+    browserSelection: caret.browserSelection,
+  };
+}
+
 // SLOW(>=2s): equal-valued holders, an authored blank and remote replacements are edited and restored through the live room.
 test("flow history correspondence keeps inline controls inline and repairs restored blocks", async ({
   browser,
@@ -711,6 +774,11 @@ test("flow history correspondence keeps inline controls inline and repairs resto
       const baseline = await run.evidence.capture(run.editor, "control loaded");
       const all = occurrences(baseline.doc);
       expect(all.length).toBeGreaterThan(0);
+      if (input === sources.matrix)
+        expect(
+          all.map((one) => one.path.join(".")),
+          "the matrix still holds the closing-only source occurrence"
+        ).toContain(closingOnlyOnMain.sourcePath.join("."));
       await run.editor.evaluate((root) => {
         const handle = window.__dispatchEditorHandles?.get(root);
         if (!handle) throw new Error("missing authored-blank editor");
@@ -764,6 +832,21 @@ test("flow history correspondence keeps inline controls inline and repairs resto
           .slice(0, index)
           .filter((one) => one.value === occurrence.value).length;
         await selectHTML(run.editor, occurrence.value, sameValueIndex);
+        const closingOnly =
+          input === sources.matrix &&
+          occurrence.path.join(".") === closingOnlyOnMain.sourcePath.join(".");
+        if (closingOnly) {
+          const selected = await flowEditorSnapshot(run.editor);
+          const html = occurrences(selected.doc).filter((one) => one.value === occurrence.value);
+          expect(
+            html[sameValueIndex]?.path,
+            "selectHTML takes the closing-only occurrence below the authored blank"
+          ).toEqual(closingOnlyOnMain.livePath);
+          expect(
+            await closingOnlyState(run.editor, selected),
+            "before Zed: main's item, caret and marks"
+          ).toEqual(closingOnlyOnMain.beforeInput);
+        }
         await run.page.keyboard.type("Zed");
         const edited = await flowEditorSnapshot(run.editor);
         const now = occurrences(edited.doc).filter((one) => one.value === occurrence.value)[
@@ -790,7 +873,21 @@ test("flow history correspondence keeps inline controls inline and repairs resto
           flowValues[occurrence.value] === true &&
           !sourceInlineControl &&
           !occurrence.holder.some((holder) => /^(heading|table_cell|table_header):/.test(holder));
-        expect(now?.only).toBe(expectedFlow);
+        if (closingOnly) {
+          expect(now?.path, "Zed leaves the closing-only atom in place").toEqual(
+            closingOnlyOnMain.livePath
+          );
+          expect(
+            await closingOnlyState(run.editor, edited),
+            "after Zed: main's item, caret and marks"
+          ).toEqual(closingOnlyOnMain.afterInput);
+          expect(
+            JSON.stringify(edited.doc).match(/Zed/g)?.length,
+            "the document holds Zed only in the target item"
+          ).toBe(1);
+        } else {
+          expect(now?.only).toBe(expectedFlow);
+        }
         await run.page.keyboard.press("ControlOrMeta+z");
         await run.page.keyboard.press("ControlOrMeta+Shift+z");
         await run.page.keyboard.press("ControlOrMeta+z");

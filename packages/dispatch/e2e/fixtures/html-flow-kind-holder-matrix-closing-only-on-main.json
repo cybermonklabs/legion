@@ -1,0 +1,145 @@
+{
+  "sourcePath": [9, 5, 1, 0],
+  "livePath": [10, 5, 1, 0],
+  "beforeInput": {
+    "holder": {
+      "type": "list_item",
+      "attrs": {
+        "label": "•",
+        "listType": "bullet",
+        "spread": false,
+        "checked": false
+      },
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {},
+          "content": [
+            {
+              "type": "html",
+              "attrs": {
+                "value": "<div>"
+              }
+            },
+            {
+              "type": "hardbreak",
+              "attrs": {
+                "isInline": false
+              }
+            },
+            {
+              "type": "text",
+              "text": "six"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {},
+          "content": [
+            {
+              "type": "html",
+              "attrs": {
+                "value": "</div>"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "selection": {
+      "type": "text",
+      "anchor": 139,
+      "head": 139
+    },
+    "parentOffset": 0,
+    "rawStoredMarks": null,
+    "effectiveMarks": [],
+    "browserSelection": {
+      "anchorNodeType": 1,
+      "anchorText": "</div>",
+      "anchorOffset": 0
+    }
+  },
+  "afterInput": {
+    "holder": {
+      "type": "list_item",
+      "attrs": {
+        "label": "•",
+        "listType": "bullet",
+        "spread": false,
+        "checked": false
+      },
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {},
+          "content": [
+            {
+              "type": "html",
+              "attrs": {
+                "value": "<div>"
+              }
+            },
+            {
+              "type": "hardbreak",
+              "attrs": {
+                "isInline": false
+              }
+            },
+            {
+              "type": "text",
+              "text": "six"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "proofAuthored",
+                  "attrs": {
+                    "by": "human:alice",
+                    "id": null
+                  }
+                }
+              ],
+              "text": "Zed"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {},
+          "content": [
+            {
+              "type": "html",
+              "attrs": {
+                "value": "</div>"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "selection": {
+      "type": "text",
+      "anchor": 140,
+      "head": 140
+    },
+    "parentOffset": 8,
+    "rawStoredMarks": null,
+    "effectiveMarks": [
+      {
+        "type": "proofAuthored",
+        "attrs": {
+          "by": "human:alice",
+          "id": null
+        }
+      }
+    ],
+    "browserSelection": {
+      "anchorNodeType": 3,
+      "anchorText": "Zed",
+      "anchorOffset": 3
+    }
+  }
+}
