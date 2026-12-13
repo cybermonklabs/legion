@@ -164,7 +164,7 @@ func (startup *startupState) openDatabase() {
 	mergeableReadSince, err := mergeBotReadSince(ctx, database.Pool, mergeWindow, boot.MergeBotModes)
 	if err != nil {
 		slog.Error("dispatch: read the mergeability process-start barrier", "error", err)
-		os.Exit(1)
+		startup.exitBoot()
 	}
 	attributor := delivery.NewAttributor(renames).WithMergeWindow(mergeWindow).WithApprovalCheck(approvalCheck).
 		WithMergeableReadSince(mergeableReadSince)
