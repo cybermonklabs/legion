@@ -36,7 +36,7 @@ export interface ParityThread {
 }
 export interface ParitySeed {
   press: PressSeed;
-  threads: Record<PressKind, ParityThread>;
+  threads: Record<ParityKind, ParityThread>;
   aliases: Record<string, string>;
 }
 
@@ -47,6 +47,13 @@ const ASK_KINDS: Partial<Record<PressKind, true>> = {
   approval: true,
   decision: true,
 };
+/** The kinds the frozen base's parity records hold. A question in a retired document is a
+ *  correction of the base's failed-socket fallback, which its own browser rows judge
+ *  (`inbox-document-place.e2e.ts`), so the base holds no record of it to compare with. */
+export const PARITY_KINDS = PRESS_KINDS.filter(
+  (kind): kind is Exclude<PressKind, "retired-decision"> => kind !== "retired-decision"
+);
+export type ParityKind = (typeof PARITY_KINDS)[number];
 export function parityText(kind: PressKind, name: string): string {
   return `PARITY_${kind}_${name}.\n\n> Quoted ${name} words.\n\nThe ${name} passage stays in this thread.`;
 }
@@ -60,8 +67,8 @@ export async function seedThreadParity(
 ): Promise<ParitySeed> {
   const press = await seedInboxOpenPress(context, baseURL, "small");
   const aliases: Record<string, string> = { [press.documentId]: "owner/document" };
-  const threads = {} as Record<PressKind, ParityThread>;
-  for (const [index, kind] of PRESS_KINDS.entries()) {
+  const threads = {} as Record<ParityKind, ParityThread>;
+  for (const [index, kind] of PARITY_KINDS.entries()) {
     const row = press.rows[kind][0].row;
     const id = row.replace(/^(reply|agent):/, "");
     const storage =

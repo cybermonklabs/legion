@@ -3,9 +3,8 @@ import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { baseUrl } from "./api";
 import { apiPinCookie, binaryB, pagePinCookie } from "./harness-processes";
-import { PRESS_KINDS } from "./inbox-open-press-seed";
 import { inboxPane } from "./inbox-pane";
-import { seedThreadParity } from "./inbox-thread-parity-seed";
+import { PARITY_KINDS, seedThreadParity } from "./inbox-thread-parity-seed";
 import { openParityThread, writeParity } from "./inbox-thread-parity-snapshot";
 import type { ProxiedRequest, ProxiedSocket } from "./round-robin-proxy";
 import { expect, test } from "./test";
@@ -15,7 +14,7 @@ const BASE = "d74020d5b382d8832dd4d0c84ea2475bffa7722f";
 
 test.setTimeout(180_000);
 test.use({ trace: "off" });
-for (const kind of PRESS_KINDS) {
+for (const kind of PARITY_KINDS) {
   // SLOW(>=2s): the historical bundle loads in an isolated context, reads one real seeded thread and opens its live subscriptions against A.
   test(`the base client opens ${kind} against the candidate server`, async ({ browser }, info) => {
     test.skip(

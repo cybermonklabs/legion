@@ -28,9 +28,13 @@ import {
   putAgentState,
   replyToMessageDelivery,
 } from "./api";
-import { PRESS_KINDS } from "./inbox-open-press-seed";
 import { inboxPane, selectRow } from "./inbox-pane";
-import { focusedThread, type ParityThread, seedThreadParity } from "./inbox-thread-parity-seed";
+import {
+  focusedThread,
+  PARITY_KINDS,
+  type ParityThread,
+  seedThreadParity,
+} from "./inbox-thread-parity-seed";
 import {
   expandThread,
   normalizedJson,
@@ -93,7 +97,7 @@ async function expectBody(page: Page, body: string): Promise<void> {
   ).toBeVisible();
 }
 
-for (const kind of PRESS_KINDS) {
+for (const kind of PARITY_KINDS) {
   // SLOW(>=2s): ten real thread kinds are seeded; each selected thread is read, expanded and opened under a closed owner too.
   test(`${kind}: the first completed stage retains the base's content and actions`, async ({
     page,
