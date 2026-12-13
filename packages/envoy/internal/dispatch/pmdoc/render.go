@@ -114,8 +114,8 @@ type renderer struct {
 	// spanBudget is how many more empty cells the tables' spans may add: maxSpanCells, or none in
 	// a spanless render (renderSpanless).
 	spanBudget int
-	// byteLimit, in a bounded render (RenderBuiltTree), is how many bytes the markdown may hold,
-	// and 0 in every other render: a write past it is never made (append).
+	// byteLimit, in a bounded render (RenderBuiltTree), is the byte limit past which the render
+	// stops (writeSyntax, writeText), and 0 in every other render.
 	byteLimit    int
 	err          error
 	blockOffsets []BlockOffset
@@ -151,8 +151,9 @@ func Render(doc *Node) (string, error) {
 // what one document may hold. A tree whose markdown would nest more than maxNesting blocks inside
 // one another, which no reader reads back as written, is refused as ErrSchema before anything is
 // written. Markdown past MaxDocumentBytes is refused as ErrRenderTooLarge, and the rendering stops
-// at builtTreeCeiling, having built no more than that: each line of a container's content repeats
-// the container's prefix, so a small tree can write far more markdown than it holds.
+// at the write that takes it past builtTreeCeiling, having built no more than that write past it:
+// each line of a container's content repeats the container's prefix, so a small tree can write far
+// more markdown than it holds.
 func RenderBuiltTree(doc *Node) (string, error) {
 	if doc != nil {
 		if err := doc.Validate(); err != nil {
@@ -188,8 +189,8 @@ const builtTreeCeiling = 11 * MaxDocumentBytes
 // tree is well formed, and writes more markdown than one document may hold. It is not ErrSchema.
 var ErrRenderTooLarge = errors.New("rendered markdown too large")
 
-// pastByteLimit is what a bounded render panics with at the write that would take its markdown
-// past limit (renderer.append); recoverPanic answers it as the render's error, not an ErrPanic.
+// pastByteLimit is what a bounded render panics with once its markdown passes limit (writeSyntax,
+// writeText); recoverPanic answers it as the render's error, not an ErrPanic.
 type pastByteLimit struct{ limit int }
 
 func (p pastByteLimit) Error() string {

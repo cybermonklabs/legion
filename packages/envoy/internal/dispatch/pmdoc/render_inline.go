@@ -697,8 +697,8 @@ func (r *renderer) endLine(continues bool) {
 	}
 	tail := line[candidate.at-lineFrom+width:]
 	r.b.Truncate(candidate.at)
-	r.append(escape)
-	r.append(tail)
+	r.writeSyntax(escape)
+	r.writeText(tail)
 	r.shiftOffsets(candidate.at, len(escape)-width)
 }
 
@@ -845,8 +845,16 @@ func codeLineOpensHTML(rest string) bool {
 	return htmlFlowKind(line, 0) == ast.HTMLBlockType7
 }
 
+// writeSyntax and writeText write value to the markdown, and in a bounded render panic with
+// pastByteLimit once the markdown passes byteLimit. The panic unwinds the whole walk to the render's
+// entry point, so no step after it reads a rendering that lacks what it wrote, and recoverPanic
+// answers it as the render's error. Each is one statement, the write, on an unbounded render: the
+// counted linearity tests (linear_test.go) sum the statements a render runs, and a run's spellings
+// write it many times over.
 func (r *renderer) writeSyntax(value string) {
-	r.append(value)
+	if r.b.WriteString(value); r.byteLimit > 0 && r.b.Len() > r.byteLimit {
+		panic(pastByteLimit{limit: r.byteLimit})
+	}
 }
 
 func (r *renderer) endsWith(char byte) bool {
@@ -855,18 +863,9 @@ func (r *renderer) endsWith(char byte) bool {
 }
 
 func (r *renderer) writeText(value string) {
-	r.append(value)
-}
-
-// append writes value to the markdown. In a bounded render a write past byteLimit is never made:
-// it panics with pastByteLimit, which unwinds the whole walk to the render's entry point, so no
-// step after it reads a rendering that lacks what it wrote, and recoverPanic answers it as the
-// render's error.
-func (r *renderer) append(value string) {
-	if r.byteLimit > 0 && r.b.Len()+len(value) > r.byteLimit {
+	if r.b.WriteString(value); r.byteLimit > 0 && r.b.Len() > r.byteLimit {
 		panic(pastByteLimit{limit: r.byteLimit})
 	}
-	r.b.WriteString(value)
 }
 
 // leadingMarkReference is what the renderer writes for a U+FEFF of a text where it would be the
