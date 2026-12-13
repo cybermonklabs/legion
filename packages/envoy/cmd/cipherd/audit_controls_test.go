@@ -134,6 +134,13 @@ var requiredAuditControls = map[string]auditControlDeclaration{
 	"export-large-source-error.seed":                {check: "c-export-large", pass: []string{"source-error-not-eof", "seed-fault-observed"}, seed: "export-large-source-error"},
 	"export-large-replay-error-matrix.seed":         {check: "c-export-large", pass: []string{"source-error-not-eof", "seed-fault-observed"}, seed: "export-large-replay-error-matrix"},
 
+	"export-large-fill-cap-plus-one.patch":          {check: "c-export-large", fail: []string{"fill-cap"}},
+	"export-large-stop-removed.patch":               {check: "c-export-large", fail: []string{"source-xact-within-premise"}},
+	"export-large-overrun-no-line.patch":            {check: "c-export-large", fail: []string{"premise-exceeded-reported"}},
+	"export-large-overrun-no-counter.patch":         {check: "c-export-large", fail: []string{"premise-exceeded-reported"}},
+	"export-large-overrun-completing-count.patch":   {check: "c-export-large", fail: []string{"premise-exceeded-reported"}},
+	"export-large-overrun-no-completing-line.patch": {check: "c-export-large", fail: []string{"premise-exceeded-reported"}},
+
 	"resources-whole-native.patch":            {check: "c-reader-resources", fail: []string{"native-piece-bound"}},
 	"resources-bounded-accumulation.patch":    {check: "c-reader-resources", fail: []string{"rss-delta"}, pass: []string{"native-piece-bound"}},
 	"resources-advance-source-error.patch":    {check: "c-reader-resources", fail: []string{"source-error-no-progress"}},

@@ -137,6 +137,8 @@ go_test(
         "audit_runtime_export_fixture_unit_test.go",
         "audit_runtime_export_histories_test.go",
         "audit_runtime_export_large_test.go",
+        "audit_runtime_export_limits_test.go",
+        "audit_runtime_export_limits_unit_test.go",
         "audit_runtime_export_observe_test.go",
         "audit_runtime_export_pages_test.go",
         "audit_runtime_export_pages_unit_test.go",

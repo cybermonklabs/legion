@@ -24,7 +24,7 @@ var exportLargeProperties = []string{
 	"judged-over-8m", "legacy-over-128m", "large-object-bounds", "large-two-minute-delivery",
 	"projection-version", "no-source-during-output", "concurrent-large-row", "drain-operations",
 	"source-xact-within-premise", "source-xact-no-xid", "page-bound-holds", "page-bound-refusal",
-	"fill-cap", "ordinary-delivery-during-legacy",
+	"fill-cap", "ordinary-delivery-during-legacy", "stop-control", "premise-exceeded-reported",
 }
 
 // exportLargeJudgedProperties are the properties the writer-produced judged case judges.
@@ -47,6 +47,12 @@ func TestAuditRuntimeExportLarge(t *testing.T) {
 	}
 	if x.wants(exportLargeContentProperties...) {
 		x.subcase(t, "independent-legacy-128m-and-exact-cuts", func(t *testing.T) { exportLargeContent(t, x) })
+	}
+	if x.wants(exportLargeStopProperties...) {
+		x.subcase(t, "legacy-128m-time-stop", func(t *testing.T) { exportLargeStop(t, x) })
+	}
+	if x.wants("premise-exceeded-reported") {
+		x.subcase(t, "over-premise-fill-reporting", func(t *testing.T) { exportLargeOverrun(t, x) })
 	}
 	if x.wants("no-partial-progress", "manifest-last", "no-source-during-output") {
 		for _, stage := range []string{"start-source", "crash-partial-parts", "crash-before-manifest", "crash-after-manifest", "crash-before-cursor", "restart-after-cursor"} {
