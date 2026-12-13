@@ -21,7 +21,11 @@ type Link = Parameters<typeof defaultHandlers.link>[0];
 type Text = Parameters<typeof defaultHandlers.text>[0];
 type ReadSyntax = (source: string) => Parameters<typeof defaultHandlers.root>[0];
 
-type Label = { readonly value?: string; readonly children?: readonly Label[]; readonly type: string };
+type Label = {
+  readonly value?: string;
+  readonly children?: readonly Label[];
+  readonly type: string;
+};
 
 function labelText(node: Label): string {
   return node.value ?? node.children?.map(labelText).join("") ?? "";
