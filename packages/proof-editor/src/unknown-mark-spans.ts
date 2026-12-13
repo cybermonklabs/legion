@@ -11,7 +11,6 @@
  */
 
 import { parseAttributes } from "./dispatch-marks.js";
-import { phrasingParents } from "./html-blocks.js";
 
 type MdastNode = { type: string; value?: unknown; children?: MdastNode[] };
 
@@ -23,39 +22,29 @@ const MARKED_KINDS: readonly (readonly [string, readonly string[]])[] = [
   ["data-dispatch", ["ask"]],
 ];
 
-const DISPLAY_PROOF_KINDS = ["suggestion", "comment"];
-
 const SET_ASIDE = "unknownMarkSpanHtml";
 
 /** Whether `value`, a piece of raw HTML, holds a span one of the readers would read into a node of
  *  a kind no mark reads. Each `<span` is read as the readers read it, in either letter case, its
  *  attributes up to the next `>` by their own parse (`parseAttributes`). */
-function holdsUnknownSpan(value: string, displayHTML: boolean): boolean {
+function holdsUnknownSpan(value: string): boolean {
   const lower = value.toLowerCase();
   for (let at = lower.indexOf("<span"); at !== -1; at = lower.indexOf("<span", at + 5)) {
     const end = value.indexOf(">", at);
     if (end === -1) return false;
     const attrs = parseAttributes(value.slice(at + 5, end).trim());
     const read = MARKED_KINDS.find(([name]) => attrs?.[name]);
-    if (attrs !== null && read !== undefined) {
-      const kinds = displayHTML && read[0] === "data-proof" ? DISPLAY_PROOF_KINDS : read[1];
-      if (!kinds.includes(attrs[read[0]])) return true;
-    }
+    if (attrs !== null && read !== undefined && !read[1].includes(attrs[read[0]])) return true;
   }
   return false;
 }
 
-function setAside(node: MdastNode, displayHTML: boolean, inPhrasing = false): void {
-  const phrasing = displayHTML && (inPhrasing || phrasingParents[node.type] === true);
+function setAside(node: MdastNode): void {
   for (const child of node.children ?? []) {
-    if (
-      child.type === "html" &&
-      typeof child.value === "string" &&
-      ((displayHTML && !phrasing) || holdsUnknownSpan(child.value, displayHTML))
-    ) {
+    if (child.type === "html" && typeof child.value === "string" && holdsUnknownSpan(child.value)) {
       child.type = SET_ASIDE;
     } else {
-      setAside(child, displayHTML, phrasing);
+      setAside(child);
     }
   }
 }
@@ -67,11 +56,10 @@ function restore(node: MdastNode): void {
   }
 }
 
-/** A stored-text display is not a live Markdown import: flow HTML and non-anchor proof kinds
- *  remain raw atoms, so their tags cannot capture following blocks or disappear as empty marks.
- *  Inline comment, suggestion and ask anchors keep their mark reading. */
-export function remarkSetAsideUnknownMarkSpans(options: { readonly displayHTML?: boolean } = {}) {
-  return (tree: MdastNode): void => setAside(tree, options.displayHTML === true);
+/** remark transformer: sets aside each piece of HTML that holds a span of an unmarked kind. It
+ *  runs right before `remarkProofMarks`. */
+export function remarkSetAsideUnknownMarkSpans() {
+  return setAside;
 }
 
 /** remark transformer: makes each piece of HTML set aside HTML again, wherever a reader moved it.

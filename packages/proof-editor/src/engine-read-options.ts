@@ -19,9 +19,8 @@ export interface EngineReadOptions {
   /** A stored version's own bytes, under the service's checks: a bare opening line of a declared
    *  typed block reads as that block (./server-checks.ts). */
   readonly stored?: boolean;
-  /** Stored-text display for Latest and Version: keeps flow HTML and non-anchor proof span kinds
-   *  as raw atoms, and drops a block of HTML's terminal line endings without changing live loads,
-   *  Body reads or strict parses. */
+  /** Stored-text display for Latest and Version: leaves a block of HTML's terminal line feeds out
+   *  of its drawn atom without changing Body reads, strict parses or live editor loads. */
   readonly displayHTML?: boolean;
 }
 

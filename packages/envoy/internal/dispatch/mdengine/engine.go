@@ -109,9 +109,8 @@ type ReadPolicy struct {
 	// typed block the block schema declares (`:::requirement`) reads as that block holding no
 	// attributes. pmdoc's VersionSource reads with it.
 	Stored bool `json:"stored,omitempty"`
-	// DisplayHTML applies the stored-text Latest and Version display HTML rules (keeping flow HTML
-	// and non-anchor proof span kinds raw, and leaving a block of HTML's closing line feeds out of
-	// the atom) without changing Body, strict reads or live editor loads.
+	// DisplayHTML leaves a block of HTML's terminal line feeds out of its drawn atom for stored-text
+	// Latest and Version display, without changing Body, strict reads or live editor loads.
 	DisplayHTML bool `json:"displayHTML,omitempty"`
 	// SyntaxOnly answers the syntax tree the parse's remark steps left, and the question blocks it
 	// declares, before any node of the schema is built, so it answers for markdown no document

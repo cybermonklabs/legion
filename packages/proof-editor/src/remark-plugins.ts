@@ -294,10 +294,7 @@ const STEPS: readonly RemarkStep[] = [
   // The facts of the syntax a caller of `parseSyntax` reads that mdast does not keep. It adds
   // handlers of tokens no other step handles, so its place changes nothing (./syntax-facts.ts).
   { plugin: remarkSyntaxFacts },
-  {
-    plugin: remarkSetAsideUnknownMarkSpans,
-    fromPolicy: ({ displayHTML }) => ({ displayHTML }),
-  },
+  { plugin: remarkSetAsideUnknownMarkSpans },
   { plugin: remarkProofMarks },
   { plugin: remarkDispatchMarks },
   { plugin: remarkRestoreUnknownMarkSpans },

@@ -6,14 +6,17 @@ import { createEngineHost } from "../src/engine-host.js";
 import { createHeadlessProof } from "../src/lib-headless.js";
 import { serverBlockSchema } from "./block-schema-fixture.js";
 
+interface DisplayRow {
+  readonly name: string;
+  readonly markdown: readonly string[];
+  readonly latest: DocumentJSON;
+  readonly version: DocumentJSON;
+  readonly body: DocumentJSON;
+}
+
 const fixtures: {
-  readonly display: readonly {
-    readonly name: string;
-    readonly markdown: readonly string[];
-    readonly latest: DocumentJSON;
-    readonly version: DocumentJSON;
-    readonly bodyAtHead: DocumentJSON;
-  }[];
+  readonly terminalLF: readonly DisplayRow[];
+  readonly pairedSpans: readonly DisplayRow[];
   readonly live: readonly {
     readonly name: string;
     readonly markdown: string;
@@ -29,12 +32,18 @@ const fixtures: {
   )
 );
 
-test("display keeps the stored HTML atoms and their container trees", async () => {
+const htmlValues = (node: DocumentJSON): string[] => [
+  ...(node.type === "html" && typeof node.attrs?.value === "string" ? [node.attrs.value] : []),
+  ...(node.content ?? []).flatMap(htmlValues),
+];
+
+test("display trims terminal block-HTML line feeds for the 24 rows and keeps one engine reading on spans", async () => {
   const host = createEngineHost(serverBlockSchema);
   await host.ready;
   const engine = await createHeadlessProof({ blockSchema: serverBlockSchema, blockId: null });
-  expect(fixtures.display).toHaveLength(32);
-  for (const row of fixtures.display) {
+  expect(fixtures.terminalLF).toHaveLength(24);
+  expect(fixtures.pairedSpans).toHaveLength(8);
+  for (const row of [...fixtures.terminalLF, ...fixtures.pairedSpans]) {
     for (const markdown of row.markdown) {
       for (const [mode, typedBlocks, rawHtml] of [
         ["latest", "readOnly", "refuse"],
@@ -54,10 +63,7 @@ test("display keeps the stored HTML atoms and their container trees", async () =
         });
         if (!("doc" in answer)) throw new Error(JSON.stringify(answer));
         const actual = documentFromJSON(engine.schema, answer.doc as DocumentJSON).toJSON();
-        const expected = documentFromJSON(
-          engine.schema,
-          mode === "body" ? row.bodyAtHead : row[mode]
-        ).toJSON();
+        const expected = documentFromJSON(engine.schema, row[mode]).toJSON();
         expect({ name: row.name, markdown, mode, tree: actual }).toEqual({
           name: row.name,
           markdown,
@@ -66,6 +72,26 @@ test("display keeps the stored HTML atoms and their container trees", async () =
         });
       }
     }
+  }
+  for (const row of fixtures.terminalLF) {
+    const markdown = row.markdown[0];
+    if (markdown === undefined) throw new Error(`missing markdown for ${row.name}`);
+    const untrimmed = host.call({
+      op: "read",
+      markdown,
+      policy: {
+        softBreaks: "space",
+        rawHtml: "refuse",
+        typedBlocks: "readOnly",
+        mintIds: false,
+        displayHTML: false,
+      },
+    });
+    if (!("doc" in untrimmed)) throw new Error(JSON.stringify(untrimmed));
+    expect(htmlValues(untrimmed.doc as DocumentJSON)[0]).toEndWith("\n");
+    expect(documentFromJSON(engine.schema, untrimmed.doc as DocumentJSON).toJSON()).not.toEqual(
+      documentFromJSON(engine.schema, row.latest).toJSON()
+    );
   }
 });
 
@@ -100,6 +126,7 @@ test("display still reads inline anchors as marks and strict reads still refuse 
         rawHtml: "refuse",
         typedBlocks: "readOnly",
         mintIds: false,
+        displayHTML: true,
       },
     });
     if (!("doc" in answer)) throw new Error(JSON.stringify(answer));
@@ -123,6 +150,7 @@ test("display still reads inline anchors as marks and strict reads still refuse 
         rawHtml: "refuse",
         typedBlocks: "readOnly",
         mintIds: false,
+        displayHTML: true,
       },
     });
     if (!("doc" in nested)) throw new Error(JSON.stringify(nested));
@@ -156,10 +184,11 @@ test("HTML display is per read, not inherited from the typed-block mode or a pre
   await host.ready;
   const engine = await createHeadlessProof({ blockSchema: serverBlockSchema, blockId: null });
   const markdown = "* <pre>\n* Charlie\n";
+  const commentMarkdown = "* <!-- c\n* Charlie\n";
   const live = fixtures.live.find((row) => row.markdown === markdown);
-  const display = fixtures.display.find((row) => row.markdown.includes(markdown));
-  const span = fixtures.display.find((row) => row.name === "paired-5");
-  if (live === undefined || display === undefined || span === undefined) {
+  const display = fixtures.terminalLF.find((row) => row.markdown.includes(markdown));
+  const commentRow = fixtures.terminalLF.find((row) => row.markdown.includes(commentMarkdown));
+  if (live === undefined || display === undefined || commentRow === undefined) {
     throw new Error("missing immutable HTML policy controls");
   }
   for (const typedBlocks of ["readOnly", "live"] as const) {
@@ -182,7 +211,7 @@ test("HTML display is per read, not inherited from the typed-block mode or a pre
     for (const mode of sequence) {
       const answer = host.call({
         op: "read",
-        markdown: span.markdown[0]!,
+        markdown: commentMarkdown,
         policy: {
           softBreaks: "space",
           rawHtml: mode === "body" ? "text" : "refuse",
@@ -193,13 +222,14 @@ test("HTML display is per read, not inherited from the typed-block mode or a pre
       });
       if (!("doc" in answer)) throw new Error(JSON.stringify(answer));
       expect(documentFromJSON(engine.schema, answer.doc as DocumentJSON).toJSON()).toEqual(
-        documentFromJSON(engine.schema, mode === "body" ? span.bodyAtHead : span.latest).toJSON()
+        documentFromJSON(engine.schema, mode === "body" ? commentRow.body : commentRow.latest)
+          .toJSON()
       );
     }
   }
 });
 
-test("display HTML trim matches B's block rule and preserves positions and non-block HTML", async () => {
+test("display HTML trim drops terminal LF only and preserves positions and non-block HTML", async () => {
   const host = createEngineHost(serverBlockSchema);
   await host.ready;
   const displayPolicy = {
@@ -209,13 +239,7 @@ test("display HTML trim matches B's block rule and preserves positions and non-b
     mintIds: false,
     displayHTML: true,
   };
-  const htmlValues = (node: DocumentJSON): string[] => [
-    ...(node.type === "html" && typeof node.attrs?.value === "string" ? [node.attrs.value] : []),
-    ...(node.content ?? []).flatMap(htmlValues),
-  ];
   for (const [name, markdown, want] of [
-    ["crlf", "* <pre>\r\n* Charlie\r\n", ["<pre>"]],
-    ["cr-only", "* <pre>\r* Charlie\r", ["<pre>"]],
     ["trailing-spaces-tabs", "* <pre>  \t\n* Charlie\n", ["<pre>  \t"]],
     ["multiline-inner-lfs", "<pre>\nline1\n\nline2\n</pre>\n", ["<pre>\nline1\n\nline2\n</pre>"]],
     ["unclosed-double-lf", "<pre>\nline1\n\n", ["<pre>\nline1"]],
@@ -224,11 +248,6 @@ test("display HTML trim matches B's block rule and preserves positions and non-b
     ["guarded-inline-pre", "* []()<pre>\n* Charlie\n", ["<pre>"]],
     ["heading-pre", "# <pre>\n", ["<pre>"]],
     ["table-pre", "| h |\n| --- |\n| <pre> |\n", ["<pre>"]],
-    [
-      "table-authored-span",
-      '| h |\n| --- |\n| <span data-proof="authored" data-by="ai:x"> |\n',
-      ['<span data-proof="authored" data-by="ai:x">'],
-    ],
     ["spread-list", "* <pre>\n\n* Charlie\n", ["<pre>"]],
     ["nested-after-html", "* <pre>\n\n  > Quoted\n* Charlie\n", ["<pre>\n\n> Quoted"]],
     ["following-para", "<div>\n</div>\n\nAfter.\n", ["<div>\n</div>"]],

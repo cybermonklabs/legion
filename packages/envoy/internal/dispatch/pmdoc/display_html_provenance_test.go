@@ -7,28 +7,17 @@ import (
 	"testing"
 )
 
-func TestDisplayKeepsBHTMLTrees(t *testing.T) {
-	t.Parallel()
-	raw, err := os.ReadFile("testdata/display-html-provenance.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var fixtures struct {
-		Display []struct {
-			Name     string          `json:"name"`
-			Markdown []string        `json:"markdown"`
-			Latest   json.RawMessage `json:"latest"`
-			Version  json.RawMessage `json:"version"`
-			HeadBody json.RawMessage `json:"bodyAtHead"`
-		} `json:"display"`
-	}
-	if err := json.Unmarshal(raw, &fixtures); err != nil {
-		t.Fatal(err)
-	}
-	if len(fixtures.Display) != 32 {
-		t.Fatalf("display fixture holds %d cases, want 24 HTML values and eight span cases", len(fixtures.Display))
-	}
-	for _, fixture := range fixtures.Display {
+type displayProvenanceRow struct {
+	Name     string          `json:"name"`
+	Markdown []string        `json:"markdown"`
+	Latest   json.RawMessage `json:"latest"`
+	Version  json.RawMessage `json:"version"`
+	Body     json.RawMessage `json:"body"`
+}
+
+func checkDisplayProvenanceGroup(t *testing.T, rows []displayProvenanceRow) {
+	t.Helper()
+	for _, fixture := range rows {
 		t.Run(fixture.Name, func(t *testing.T) {
 			for spelling, markdown := range fixture.Markdown {
 				t.Run(fmt.Sprint(spelling), func(t *testing.T) {
@@ -39,7 +28,7 @@ func TestDisplayKeepsBHTMLTrees(t *testing.T) {
 					}{
 						{"latest", DisplayLatest, fixture.Latest},
 						{"version", DisplayVersion, fixture.Version},
-						{"body", DisplayBody, fixture.HeadBody},
+						{"body", DisplayBody, fixture.Body},
 					} {
 						t.Run(mode.name, func(t *testing.T) {
 							for _, read := range []struct {
@@ -62,6 +51,33 @@ func TestDisplayKeepsBHTMLTrees(t *testing.T) {
 	}
 }
 
+func TestDisplayKeepsBHTMLTrees(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile("testdata/display-html-provenance.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixtures struct {
+		TerminalLF  []displayProvenanceRow `json:"terminalLF"`
+		PairedSpans []displayProvenanceRow `json:"pairedSpans"`
+	}
+	if err := json.Unmarshal(raw, &fixtures); err != nil {
+		t.Fatal(err)
+	}
+	if len(fixtures.TerminalLF) != 24 {
+		t.Fatalf("terminalLF holds %d cases, want 24", len(fixtures.TerminalLF))
+	}
+	if len(fixtures.PairedSpans) != 8 {
+		t.Fatalf("pairedSpans holds %d cases, want 8", len(fixtures.PairedSpans))
+	}
+	t.Run("terminal-lf", func(t *testing.T) {
+		checkDisplayProvenanceGroup(t, fixtures.TerminalLF)
+	})
+	t.Run("paired-spans-engine-reading", func(t *testing.T) {
+		checkDisplayProvenanceGroup(t, fixtures.PairedSpans)
+	})
+}
+
 func TestDisplayHTMLControlsAndStrictBoundary(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -77,8 +93,8 @@ func TestDisplayHTMLControlsAndStrictBoundary(t *testing.T) {
 		{"guarded-inline-pre", "* []()<pre>\n* Charlie\n", "<pre>"},
 		{"heading-pre", "# <pre>\n", "<pre>"},
 		{"table-pre", "| h |\n| --- |\n| <pre> |\n", "<pre>"},
-		{"table-authored-span", "| h |\n| --- |\n| <span data-proof=\"authored\" data-by=\"ai:x\"> |\n", "<span data-proof=\"authored\" data-by=\"ai:x\">"},
 		{"spread-list", "* <pre>\n\n* Charlie\n", "<pre>"},
+		{"nested-after-html", "* <pre>\n\n  > Quoted\n* Charlie\n", "<pre>\n\n> Quoted"},
 		{"following-para", "<div>\n</div>\n\nAfter.\n", "<div>\n</div>"},
 	} {
 		t.Run(row.name, func(t *testing.T) {

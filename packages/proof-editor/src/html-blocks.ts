@@ -49,11 +49,7 @@ export function remarkStrictHtmlFlow(this: Processor): void {
  * line of text, which the schema's inline `html` node holds. Every other node this parse builds
  * with children holds flow content, so an `html` child of it is a block of HTML.
  */
-export const phrasingParents: Record<string, true> = {
-  paragraph: true,
-  heading: true,
-  tableCell: true,
-};
+const phrasingParents: Record<string, true> = { paragraph: true, heading: true, tableCell: true };
 
 /**
  * Each block of HTML in `nodes`, at any depth, replaced in place by a paragraph whose one child
@@ -72,12 +68,10 @@ function drawHtmlBlocks(nodes: MdastNode[], displayHTML: boolean): void {
     if (node.type === "html") {
       let value = (node.value ?? "").replace(/^[ \t]+/, "");
       if (displayHTML) {
-        // Matches B's displayHTMLOf (strings.TrimRight after LineFeeds): strip terminal line
-        // endings only, leaving trailing spaces/tabs and inner line feeds intact.
+        // A block of HTML's terminal line feeds end its syntax, not its value; trailing spaces,
+        // tabs and inner line feeds are the author's.
         let end = value.length;
-        while (end > 0 && (value.charCodeAt(end - 1) === 10 || value.charCodeAt(end - 1) === 13)) {
-          end--;
-        }
+        while (end > 0 && value.charCodeAt(end - 1) === 10) end--;
         if (end !== value.length) value = value.slice(0, end);
       }
       const tag = { ...node, value };
