@@ -1,6 +1,6 @@
-/** the server answers a whole delete of an issue file; once the page is back on the owner's list,
- *  that list never draws the deleted file, whether the list read after the delete is slow or a
- *  read of the list begun before the delete lands after it */
+/** @stack real the server answers a whole delete of an issue file; once the page is back on the
+ *  owner's list, that list never draws the deleted file, whether the list read after the delete
+ *  is slow or a read of the list begun before the delete lands after it */
 import { expect, type Page, test } from "@playwright/test";
 
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";

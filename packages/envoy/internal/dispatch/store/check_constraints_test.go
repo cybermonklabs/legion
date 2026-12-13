@@ -182,6 +182,7 @@ var checkKinds = map[string]checkClass{
 	"access_groups.access_groups_owner_check":                                         canonicalText,
 	"agent_tokens.agent_tokens_projects_check":                                        onlySQL("the mint route does not write this legacy project list or apply its cardinality limit"),
 	"artifact_deletions.artifact_deletions_deleted_together":                          rowInvariant,
+	"artifact_object_removals.artifact_object_removals_sha256_check":                  onlySQL("files.OweRemovals owes hashes read from artifact_versions.sha256, which files.SHA256 wrote; no Go writer validates the stored grammar"),
 	"artifact_reviews.artifact_reviews_carries_version_check":                         numericInvariant,
 	"artifact_reviews.artifact_reviews_content_sha256_hex":                            onlySQL("the database's review trigger and hash function produce the digest; no Go writer validates the stored grammar"),
 	"artifact_reviews.artifact_reviews_content_sha256_source_check":                   onlySQL("database triggers set review digest provenance during insert or backfill; Go reads it but does not validate the pairing"),

@@ -480,6 +480,7 @@ describe("the inventory is complete", () => {
         "ApprovalRequestV2",
         "Artifact",
         "ArtifactReferenceV2",
+        "ArtifactReferencesV2",
         "ArtifactUploadV2",
         "ArtifactUploadV2WithDocumentWriteAdvice",
         "ArtifactUploadV2WithWriteAdviceOrDocumentWriteAdvice",
@@ -487,7 +488,6 @@ describe("the inventory is complete", () => {
         "EditArtifactResponse",
         "EditArtifactResponseWithWriteAdviceOrDocumentWriteAdvice",
         "IssueReadV2",
-        "PageOfArtifactReferenceV2",
         "PageOfArtifactReviewRead",
         "PageOfArtifactV2",
         "PageOfReferenceRowV2",
@@ -850,6 +850,9 @@ describe("the contract parsers replayed over what Dispatch's routes answered", (
       "mime",
       "sha256",
       "token",
+      // A deleted version keeps its row and carries who deleted it and when.
+      "deleted_at",
+      "deleted_by",
       // A new version is a write, so its answer names who the write reached.
       "write_recipients",
     ] as const satisfies readonly (keyof contract.Version)[];

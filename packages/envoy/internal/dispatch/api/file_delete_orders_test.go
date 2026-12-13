@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/pglisten"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -377,7 +378,7 @@ func newOrderRun(t *testing.T, rig *removalRig, sha string) *orderRun {
 	run := &orderRun{rig: rig, sha: sha, uploaded: make(chan *httptest.ResponseRecorder, 2), passed: make(chan passStep, 4)}
 	// Registered before the stops, so it runs after their releases: the upload and the pass end,
 	// and only then is the server's seam taken off.
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		testwait.Returns(t, "the row's upload and its pass to end", run.actors.Wait)
 		rig.served.afterUploadPut = nil
 	})
@@ -667,7 +668,7 @@ func TestFileDeletePasses(t *testing.T) {
 		rig.store.forget(sha)
 		var actors sync.WaitGroup
 		// Registered before the stop, so it runs after the stop's release.
-		t.Cleanup(func() { testwait.Returns(t, "the two passes and the upload to end", actors.Wait) })
+		testcleanup.Add(t, func() { testwait.Returns(t, "the two passes and the upload to end", actors.Wait) })
 		deleted := newRemovalStop(t)
 		holding := make(chan pgx.Tx, 1)
 		first := rig.pass()
@@ -809,7 +810,7 @@ func TestFileDeletePasses(t *testing.T) {
 		`, silent.Seconds()).Scan(&earlier); err != nil {
 			t.Fatalf("add a server process of an earlier build: %v", err)
 		}
-		t.Cleanup(func() {
+		testcleanup.Add(t, func() {
 			seedExec(t, rig.database, "the earlier build's process, gone", `delete from server_processes where instance::text = $1`, earlier)
 		})
 		pass := rig.pass()
@@ -885,7 +886,7 @@ func TestFileDeletePasses(t *testing.T) {
 			defer close(hubStopped)
 			hub.Run(hubCtx)
 		}()
-		t.Cleanup(func() {
+		testcleanup.Add(t, func() {
 			stopHub()
 			testwait.Receive(t, "the listener hub to stop", hubStopped)
 		})
@@ -907,7 +908,7 @@ func TestFileDeletePasses(t *testing.T) {
 			defer close(loopStopped)
 			duty.RunWoken(loopCtx, duty.WokenLoop{Wake: wake, Clock: fake, Pass: pass.Pass})
 		}()
-		t.Cleanup(func() {
+		testcleanup.Add(t, func() {
 			stopLoop()
 			testwait.Receive(t, "the removal loop to stop", loopStopped)
 		})
@@ -1636,7 +1637,7 @@ func TestFileDeleteVersionReadRacingTheDelete(t *testing.T) {
 						race.remove(t, file)
 					}
 				}
-				t.Cleanup(func() { served.betweenVersionReads = nil })
+				testcleanup.Add(t, func() { served.betweenVersionReads = nil })
 				target := "/api/" + api + "/artifacts/" + file.ID + "/versions/1"
 				race.require(t, "GET "+target, dispatchRequest(t, handler, http.MethodGet, target, nil, "alice"), file.ID, file.Name)
 			})
@@ -1654,7 +1655,7 @@ func TestFileDeleteVersionReadRacingTheDelete(t *testing.T) {
 						t.Fatalf("the removal pass after the %s of %s left its object", race.name, file.Name)
 					}
 				}
-				t.Cleanup(func() { store.beforeGet = nil })
+				testcleanup.Add(t, func() { store.beforeGet = nil })
 				target := "/api/" + api + "/artifacts/" + file.ID + "/versions/1"
 				race.require(t, "GET "+target, dispatchRequest(t, handler, http.MethodGet, target, nil, "alice"), file.ID, file.Name)
 			})

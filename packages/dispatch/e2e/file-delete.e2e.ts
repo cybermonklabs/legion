@@ -1,8 +1,8 @@
-/** the server decides that a file, an image and one earlier version of a file are deleted for
- *  good: each read of the bytes then answers 410 ARTIFACT_DELETED, the owner's list leaves the
- *  file out, the history appends artifact.removed with the version, and the reference reads mark
- *  each link, picture and backlink of it deleted with who and when; each row presses Delete or
- *  Delete version on the file's own page and reads back what the server then answers */
+/** @stack real the server decides that a file, an image and one earlier version of a file are
+ *  deleted for good: each read of the bytes then answers 410 ARTIFACT_DELETED, the owner's list
+ *  leaves the file out, the history appends artifact.removed with the version, and the reference
+ *  reads mark each link, picture and backlink of it deleted with who and when; each row presses
+ *  Delete or Delete version on the file's own page and reads back what the server then answers */
 import { expect, type Locator, type Page, test } from "@playwright/test";
 
 import {
