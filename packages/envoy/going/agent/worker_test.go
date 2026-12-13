@@ -603,9 +603,9 @@ func TestFindToolsTellsACloseItsReasonIsThePersonsWhy(t *testing.T) {
 
 // TestProposePlanTellsHowAChangeNamesANewIssue: propose_plan's description and
 // its schema's arguments say a change may name the issue an earlier create makes as "$N", with N
-// in its needs, in the arguments the server reads "$N" in alone - parent, blocked_by, before and
-// after - and that every other argument is sent as written; the system prompt's rule on a split
-// says the same.
+// in its needs, in the arguments the server reads "$N" in alone - a create's parent and
+// blocked_by, an update's parent, before and after, and a blocker add's blocked_by - and that
+// every other argument is sent as written; the system prompt's rule on a split says the same.
 func TestProposePlanTellsHowAChangeNamesANewIssue(t *testing.T) {
 	tools := (&worker{agent: &agent{}}).tools(0)
 	at := slices.IndexFunc(tools, func(tool agentloop.Tool) bool { return tool.Name == toolProposePlan })

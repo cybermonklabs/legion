@@ -3,6 +3,7 @@ import { answerCommand } from "./answer";
 import { apiCommand } from "./api";
 import { architectureSourceCommand } from "./architecture-source";
 import { askCommand, editAskCommand, openAsksCommand, resolveAskCommand } from "./asks";
+import { issueBlockerAddCommand, issueBlockerRemoveCommand } from "./blockers";
 import type {
   CommandContext,
   DispatchToolResult,
@@ -184,6 +185,8 @@ function readingOnSession(
 export const dispatchCommands: Record<HandWrittenToolName, DispatchCommand> = {
   dispatch_issue: acting(issueCommand),
   dispatch_issue_update: acting(issueUpdateCommand),
+  dispatch_issue_blocker_add: acting(issueBlockerAddCommand),
+  dispatch_issue_blocker_remove: acting(issueBlockerRemoveCommand),
   dispatch_claim: acting(claimCommand),
   dispatch_issues: acting(issuesCommand),
   dispatch_related: acting(relatedCommand),

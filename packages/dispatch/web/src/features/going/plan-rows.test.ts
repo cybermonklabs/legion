@@ -503,9 +503,10 @@ test("a row that takes values out names each of them, and a close or a delete sa
   expect(
     words(
       row(0, {
-        arguments: { blocked_by: ["DEMO-4"], issue: "DEMO-1" },
+        arguments: { blocked_by: ["DEMO-3"], issue: "DEMO-1" },
         fields: ["blocked_by"],
         now: { blocked_by: ["DEMO-3", "DEMO-4"] },
+        tool: "dispatch_issue_blocker_remove",
       })
     )
   ).toBe("Removes DEMO-3");
@@ -522,6 +523,62 @@ test("a row that takes values out names each of them, and a close or a delete sa
   // stands under them.
   expect(words(row(0, { arguments: { priority: "p-1" }, tool: "dispatch_delete_priority" }))).toBe(
     ""
+  );
+});
+
+// A blocker add or remove names only the keys it changes, and keeps every other link: its row
+// shows the keys the issue is blocked by now and once it runs, so only a remove takes one out.
+test("a blocker row shows the issue's links once it runs, and only a remove takes one out", () => {
+  const blockers = (tool: string, named: string[], now: string[]) =>
+    row(0, {
+      arguments: { blocked_by: named, issue: "DEMO-1" },
+      fields: ["blocked_by"],
+      issue: "DEMO-1",
+      item: "DEMO-1",
+      now: { blocked_by: now },
+      tool,
+    });
+  const newIssues = new Map([[0, "North half"]]);
+  // An add keeps the keys the issue holds, adds each it does not, and may name a new issue.
+  const add = blockers("dispatch_issue_blocker_add", ["DEMO-4", "$0"], ["DEMO-3", "DEMO-4"]);
+  const added = rowChanges(add, undefined, newIssues);
+  expect(added).toEqual([
+    {
+      edit: undefined,
+      edited: false,
+      field: "blocked_by",
+      namesNewIssue: true,
+      next: ["DEMO-3", "DEMO-4", "$0"],
+      now: ["DEMO-3", "DEMO-4"],
+    },
+  ]);
+  expect(valueWords("blocked_by", added[0]?.next, newIssues)).toBe(
+    "DEMO-3, DEMO-4, North half (new)"
+  );
+  expect(rowRemoves(add, added)).toBe(false);
+  // A remove keeps every key it does not name; a key the issue does not hold changes nothing.
+  const remove = blockers(
+    "dispatch_issue_blocker_remove",
+    ["DEMO-3", "DEMO-9"],
+    ["DEMO-3", "DEMO-4"]
+  );
+  const removed = rowChanges(remove, undefined, newIssues);
+  expect(removed[0]).toMatchObject({
+    namesNewIssue: false,
+    next: ["DEMO-4"],
+    now: ["DEMO-3", "DEMO-4"],
+  });
+  expect(rowRemoves(remove, removed)).toBe(true);
+  expect(removalWords(removed)).toBe("Removes DEMO-3");
+  // Each is a change of its issue, which the card's title names by its key.
+  expect(rowKind(add)).toBe("change");
+  expect(rowKind(remove)).toBe("change");
+  expect(planTitle([add, remove])).toBe("Change DEMO-1");
+  expect(changeLabel("dispatch_issue_blocker_add", { issue: "DEMO-1" })).toBe(
+    "Add blocked-by links to DEMO-1"
+  );
+  expect(changeLabel("dispatch_issue_blocker_remove", { issue: "DEMO-1" })).toBe(
+    "Remove blocked-by links from DEMO-1"
   );
 });
 

@@ -1345,6 +1345,24 @@ var goingUndoRuns = map[string]func(t *testing.T, rig goingPlanRig){
 			t.Fatalf("the issue is titled %q after Undo, want its title back", title)
 		}
 	},
+	"dispatch_issue_blocker_add": func(t *testing.T, rig goingPlanRig) {
+		issue, kept, added := rig.issue(t, "Blocked more and undone"), rig.issue(t, "Blocker it keeps"), rig.issue(t, "Blocker it gains")
+		rig.fixture(t, "alice", http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"blocked_by": []string{kept}})
+		rig.undoneOnce(t, "make Blocked more and undone wait on Blocker it gains",
+			goingChange("dispatch_issue_blocker_add", map[string]any{"issue": issue, "blocked_by": []any{added}}))
+		if got := rig.blockersOf(t, issue); !slices.Equal(got, []string{kept}) {
+			t.Fatalf("after Undo %s is blocked by %v, want %s alone", issue, got, kept)
+		}
+	},
+	"dispatch_issue_blocker_remove": func(t *testing.T, rig goingPlanRig) {
+		issue, kept, dropped := rig.issue(t, "Blocked less and undone"), rig.issue(t, "Blocker it holds"), rig.issue(t, "Blocker it loses")
+		rig.fixture(t, "alice", http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"blocked_by": []string{kept, dropped}})
+		rig.undoneOnce(t, "Blocked less and undone no longer waits on Blocker it loses",
+			goingChange("dispatch_issue_blocker_remove", map[string]any{"issue": issue, "blocked_by": []any{dropped}}))
+		if got, want := rig.blockersOf(t, issue), sortedKeys(kept, dropped); !slices.Equal(got, want) {
+			t.Fatalf("after Undo %s is blocked by %v, want %v", issue, got, want)
+		}
+	},
 	"dispatch_claim": func(t *testing.T, rig goingPlanRig) {
 		issue := rig.issue(t, "Claimed and undone")
 		rig.undoneOnce(t, "claim Claimed and undone", goingChange("dispatch_claim", map[string]any{"issue": issue}))

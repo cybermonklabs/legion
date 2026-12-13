@@ -1365,10 +1365,10 @@ func TestAChangeNamesTheIssueAnEarlierCreateMakes(t *testing.T) {
 			changes: func(epic, child string) []map[string]any {
 				return []map[string]any{
 					goingChange("dispatch_issue", map[string]any{"project": "DEMO", "title": "Nested blocker", "parent": epic, "force": true, "spec": "The work that blocks the sub-issue.\n"}),
-					goingChange("dispatch_issue_update", map[string]any{"issue": child, "blocked_by": []any{[]any{"$0"}}}, 0),
+					goingChange("dispatch_issue_blocker_add", map[string]any{"issue": child, "blocked_by": []any{[]any{"$0"}}}, 0),
 				}
 			},
-			facts: []string{"change 1 (dispatch_issue_update)", `"blocked_by"`, `"$0"`, "inside"},
+			facts: []string{"change 1 (dispatch_issue_blocker_add)", `"blocked_by"`, `"$0"`, "inside"},
 		},
 	} {
 		t.Run("a plan naming "+refused.name+" is refused", func(t *testing.T) {

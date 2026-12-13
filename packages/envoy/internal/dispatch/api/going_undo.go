@@ -517,7 +517,8 @@ func (u goingUndoer) plan(ctx context.Context, write goingLandedWrite) goingUndo
 // the request it sends.
 func (u goingUndoer) kind(line goingUndoLine, undone goingUndone) goingUndoPlan {
 	switch {
-	case line.Undo == goingUndoWriteBack && undone.tool == "dispatch_issue_update":
+	case line.Undo == goingUndoWriteBack && (undone.tool == "dispatch_issue_update" ||
+		undone.tool == "dispatch_issue_blocker_add" || undone.tool == "dispatch_issue_blocker_remove"):
 		return u.issueFields(line, undone)
 	case line.Undo == goingUndoWriteBack && undone.tool == "dispatch_edit_ask":
 		return u.askFields(line, undone)
@@ -883,7 +884,7 @@ func goingChangedFields(write goingLandedWrite) []string {
 		return write.seen.Fields
 	}
 	switch write.tool {
-	case "dispatch_issue_update":
+	case "dispatch_issue_update", "dispatch_issue_blocker_add", "dispatch_issue_blocker_remove":
 		return goingIssueFieldsOf(write.arguments)
 	case "dispatch_edit_ask":
 		return goingAskFieldsOf(write.arguments)
@@ -1042,7 +1043,8 @@ const goingRank = "rank"
 // call left as the route's own compare-and-set (advances_revision): a writer who changed the
 // relation since moved its revision. Every other field the update expects to hold what the call
 // left (goingCondition.Expect), so a change another writer makes after the read is refused by the
-// update itself.
+// update itself. A blocker add or remove is undone here too: its one field is blocked_by, and the
+// whole list it found is written back while the issue holds the whole list it left.
 func (u goingUndoer) issueFields(line goingUndoLine, undone goingUndone) goingUndoPlan {
 	read := func(ctx context.Context, fields []string) (map[string]any, error) {
 		current, err := u.observer.issueFields(ctx, undone.target, fields)

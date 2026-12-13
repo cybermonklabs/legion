@@ -79,10 +79,12 @@ const NEW_ISSUE = /^\$(\d+)$/u;
  *  takes an issue key there as a value the change writes, which the server reads "$N" in alone
  *  (going_plan.go `goingNewIssueArguments`). Every other value is text, shown as written. An
  *  update's before and after show in no field of their own: its read names them as the field
- *  rank, whose new value is the move they make (`moveText`), each issue as these show it. */
+ *  rank, whose new value is the move they make (`moveText`), each issue as these show it. A
+ *  blocker add's keys show in the issue's list it leaves (`BLOCKER_TOOLS`). */
 const NEW_ISSUE_ARGUMENTS: Readonly<Record<string, readonly string[]>> = {
   dispatch_issue: ["parent", "blocked_by"],
-  dispatch_issue_update: ["parent", "blocked_by", "before", "after"],
+  dispatch_issue_blocker_add: ["blocked_by"],
+  dispatch_issue_update: ["parent", "before", "after"],
 };
 
 const NO_NEW_ISSUES: ReadonlyMap<number, string> = new Map();
@@ -264,6 +266,30 @@ function withLabelsAdded(now: unknown, added: unknown): readonly string[] {
   return labels;
 }
 
+/** The tools that add or remove an issue's blocked-by links by name, each with what it does to
+ *  the keys it names: each keeps every link it does not name, so its row's new value is the list
+ *  the issue holds once it runs (`withBlockersChanged`), not the keys it names. */
+const BLOCKER_TOOLS: Readonly<Record<string, "add" | "remove">> = {
+  dispatch_issue_blocker_add: "add",
+  dispatch_issue_blocker_remove: "remove",
+};
+
+/** The keys an issue is blocked by once a blocker row runs, given `now`, the keys it is blocked by
+ *  now, and `named`, the keys the row names: for an add, those it holds, then each named key it
+ *  does not hold yet; for a remove, those it holds less each named key, as the route merges them
+ *  (issue_parent.go `mergeNeeds`). */
+function withBlockersChanged(
+  now: unknown,
+  named: unknown,
+  change: "add" | "remove"
+): readonly unknown[] {
+  const held = listOf(now) ?? [];
+  const keys = listOf(named) ?? [];
+  return change === "remove"
+    ? held.filter((key) => !keys.includes(key))
+    : [...held, ...keys.filter((key) => !held.includes(key))];
+}
+
 /** The fields a new issue's row names, in the order the row shows them. */
 const NEW_ISSUE_FIELDS = ["title", "project", "parent", "priority", "labels"] as const;
 
@@ -334,15 +360,17 @@ function editOf(field: string, value: unknown): FieldEdit {
 /** What a row changes, field by field: the fields its item's read names, each with its value now
  *  and the new value, an update's rank the move its before and after make (`moveText`, which
  *  shows a new issue of the plan by its title in `newIssues`), an update's labels where it adds
- *  labels (`labels_add`) the labels now with those it adds (`withLabelsAdded`), an update's
- *  priority beside its own value now the priority the issue works at (`priorityNow`) and beside
- *  its new value the one the issue works at after it (`priorityNext`), a claim's holder now and
- *  after; a new issue's title, project, parent, priority and labels, none of which has a value
- *  now; an edit of a comment or an issue message its body, whose value now is the body the plan
- *  read (`postRead`), and a delete of one nothing; a project's proven-sessions setting its value
- *  now and, as the call asks it, on or off as a yes or no. A row that names no field shows its
- *  item alone. The person's edit of the labels a row adds is the whole set they chose, which the
- *  approval writes as labels in place of labels_add (going_plan.go `goingEditReplaces`). */
+ *  labels (`labels_add`) the labels now with those it adds (`withLabelsAdded`), a blocker add's
+ *  or remove's blocked_by the keys the issue is blocked by once it runs (`withBlockersChanged`),
+ *  an update's priority beside its own value now the priority the issue works at (`priorityNow`)
+ *  and beside its new value the one the issue works at after it (`priorityNext`), a claim's
+ *  holder now and after; a new issue's title, project, parent, priority and labels, none of which
+ *  has a value now; an edit of a comment or an issue message its body, whose value now is the
+ *  body the plan read (`postRead`), and a delete of one nothing; a project's proven-sessions
+ *  setting its value now and, as the call asks it, on or off as a yes or no. A row that names no
+ *  field shows its item alone. The person's edit of the labels a row adds is the whole set they
+ *  chose, which the approval writes as labels in place of labels_add (going_plan.go
+ *  `goingEditReplaces`). */
 export function rowChanges(
   row: GoingPlanRow,
   edits: Arguments | undefined,
@@ -398,6 +426,7 @@ export function rowChanges(
         field === "labels" &&
         args.labels === undefined &&
         args.labels_add !== undefined;
+      const blockers = field === "blocked_by" ? BLOCKER_TOOLS[row.tool] : undefined;
       // A field the read names with no value (null) is empty now; one it does not name is the
       // read's whole value where the row writes one field (a claim's holder).
       const valueNow = Object.hasOwn(now, field)
@@ -416,7 +445,9 @@ export function rowChanges(
             : CLAIMED_BY_YOU
           : adds
             ? withLabelsAdded(valueNow, args.labels_add)
-            : written;
+            : blockers !== undefined
+              ? withBlockersChanged(valueNow, args.blocked_by, blockers)
+              : written;
       return {
         edit: moves || claims ? undefined : editOf(field, next),
         edited: editedField(field),
@@ -528,15 +559,17 @@ const MESSAGE_TOOLS: Readonly<Record<string, true>> = {
 /** The kinds of row a plan card draws, each in its own way (design v3, state 6). */
 export type RowKind = "new_issue" | "change" | "claim" | "document" | "message" | "post" | "other";
 
-/** What kind of row `row` is: a new issue, a change of an issue's fields, a claim, a change of a
- *  document's text, a message, an edit or a delete of a comment or an issue message (a post), or
- *  any other change. */
+/** What kind of row `row` is: a new issue, a change of an issue's fields - its blocked-by links
+ *  among them (`BLOCKER_TOOLS`) - a claim, a change of a document's text, a message, an edit or a
+ *  delete of a comment or an issue message (a post), or any other change. */
 export function rowKind(row: GoingPlanRow): RowKind {
   if (makesIssue(row)) return "new_issue";
   if (MESSAGE_TOOLS[row.tool] === true) return "message";
   if (postToolOf(row.tool) !== undefined) return "post";
   if (documentChange(row, "") !== undefined) return "document";
-  if (row.tool === "dispatch_issue_update") return "change";
+  if (row.tool === "dispatch_issue_update" || BLOCKER_TOOLS[row.tool] !== undefined) {
+    return "change";
+  }
   return row.tool === "dispatch_claim" ? "claim" : "other";
 }
 

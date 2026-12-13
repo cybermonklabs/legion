@@ -483,6 +483,9 @@ func TestSchemaServesTheWebhookListenerComponentWithNoSecretInput(t *testing.T) 
 	// Only what has no safe value is required: the image, the machine id, the NATS URLs and the
 	// webhooks the listener serves, whose own inputs the resolver requires while one is listed.
 	require.ElementsMatch(t, []string{"machineId", "natsUrls", "image", "webhooks"}, listener.RequiredInputs)
+	require.Equal(t, "array", listener.InputProperties["administrators"].Type)
+	require.Equal(t, "string", listener.InputProperties["administrators"].Items.Type)
+	require.NotContains(t, listener.RequiredInputs, "administrators")
 	for _, output := range []string{"vpcId", "securityGroupId", "clusterArn", "cloudMapNamespaceId", "cloudMapNamespaceName", "executionRoleArn", "taskRoleArn", "apiTokenSecretArn"} {
 		require.Equal(t, "string", listener.Properties[output].Type, output)
 	}

@@ -1431,7 +1431,7 @@ func goingTranslateClaim(_ context.Context, _ goingReader, call goingCallInput) 
 func goingTranslateIssueUpdate(ctx context.Context, read goingReader, call goingCallInput) (goingCall, error) {
 	arguments, key := call.arguments, call.path["key"]
 	body := goingPick(arguments, "status", "title", "labels", "labels_add", "priority", "assignee", "route",
-		"blocked_by", "components", "advances", "advances_revision", "due_date", "expected_sequence")
+		"components", "advances", "advances_revision", "due_date", "expected_sequence")
 	for _, name := range []string{"parent", "repo"} {
 		if value, named := arguments[name]; named {
 			if value == "" {
@@ -1492,6 +1492,24 @@ func goingTranslateIssueUpdate(ctx context.Context, read goingReader, call going
 		translated.first = []goingSend{message}
 	}
 	return translated, nil
+}
+
+// The body members of PATCH /api/v1/issues/{key} that add and remove the named blocked-by links
+// (updateIssueInput.NeedsAdd, NeedsRemove).
+const (
+	goingNeedsAdd    = "needs_add"
+	goingNeedsRemove = "needs_remove"
+)
+
+// goingTranslateBlockers is the translation of dispatch_issue_blocker_add (member needs_add) and
+// dispatch_issue_blocker_remove (member needs_remove): a body of that one member, holding the
+// call's blocked_by list. The route merges it into the links the issue holds under its own locks
+// (mergeNeeds), so every link the list does not name stays; a whole blocked_by list would replace
+// them, and the route refuses it beside either member.
+func goingTranslateBlockers(member string) goingTranslator {
+	return func(_ context.Context, _ goingReader, call goingCallInput) (goingCall, error) {
+		return goingCall{path: call.path, body: map[string]any{member: call.arguments["blocked_by"]}}, nil
+	}
 }
 
 // goingReasonWhat is the words of the message a reasoned close posts on issue key before the close
