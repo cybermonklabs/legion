@@ -12,17 +12,18 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"os/signal"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/serviceboot"
 )
 
 // consumerListSubject is the subject a client asks the stream's consumer list on, a page at a time
@@ -172,7 +173,7 @@ func runListProxy(args []string) error {
 	}
 	proxy := &listProxy{target: server.Host, rulesPath: *rulesPath, standinCluster: cluster, log: logFile}
 	fmt.Printf("listproxy listening on %s\n", listener.Addr())
-	ctx, stop := serviceboot.SignalContext(context.Background())
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	go func() {
 		<-ctx.Done()
