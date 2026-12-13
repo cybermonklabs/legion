@@ -17,11 +17,14 @@ import "github.com/sjawhar/envoy/internal/dispatch/model"
 // `direct_marks(session_id, read_through, cleared_before, at)`, which is one of the three
 // sources `GET /api/v1/me/agents/state` joins (the viewer's pin is the third).
 //
-// Both endpoints that read it build on this fragment rather than on a predicate of their own:
-// `GET /api/v1/me/agents/state` counts its rows per session (`unread_replies`), and
-// `GET /api/v1/agents/{session_id}/messages` unions its roots into the conversation window. The
-// two disagreeing is exactly LEGION-301's overflow defect - a reply counted, never shown, then
-// marked read by a watermark that only moves forward - so one edit has to move both.
+// Both endpoints that read it build on this fragment, or on unreadDirectRepliesOfRootCTE below,
+// rather than on a predicate of their own: `GET /api/v1/me/agents/state` counts its rows per
+// session (`unread_replies`), and `GET /api/v1/agents/{session_id}/messages` unions its roots into
+// the conversation window, or with `root` reads the one conversation. The two disagreeing is
+// exactly LEGION-301's overflow defect - a reply counted, never shown, then marked read by a
+// watermark that only moves forward - so one edit has to move both. The root form shares the
+// filter and the relations it ends in, but spells its own direct_roots and walk: a change to the
+// walk is made in both constants.
 //
 // Parameters, in this order, so a query appending its own starts at $4:
 //
@@ -57,7 +60,7 @@ const unreadDirectRepliesCTE = `
 // same filter, and the walk below it ends in the same two relations. Its parameters are
 // unreadDirectRepliesCTE's, then the root.
 //
-// Each OFFSET 0 holds Postgres to one key. With the filter beside `id = $4`, Postgres read
+// Each OFFSET 0 holds Postgres to one key. With the filter beside `id = $4`, Postgres would read
 // messages_direct_roots, every root this viewer sent the session, to keep the one $4 names; and a
 // join at each depth of the walk can hash every message instead, as loadMessageReplyChains says.
 const unreadDirectRepliesOfRootCTE = `

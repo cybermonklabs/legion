@@ -7,9 +7,9 @@ import (
 )
 
 // The Inbox opens one comment thread through GET /api/v1/comments/{id} and one issue conversation
-// through GET /api/v1/issues/{key}/messages/{id}, where it read the owner's whole list before. A
-// reader who loses the project must get from the focused read what the owner's list answers them,
-// so opening a thread shows nobody more, or less, than the list would.
+// through GET /api/v1/issues/{key}/messages/{id}. A reader who loses the project must get from the
+// focused read what the owner's list answers them, so opening a thread shows nobody more, or less,
+// than the list would.
 func TestAFocusedThreadReadAnswersAReaderAsItsOwnerListDoes(t *testing.T) {
 	rig := newPrivateProjectRig(t, testServerOptions{})
 	created := func(what string, response *httptest.ResponseRecorder) string {

@@ -22,7 +22,7 @@ import { ySyncPluginKey } from "y-prosemirror";
 
 import { BLOCK_ID_ATTR } from "./editor/schema/block-ids";
 
-/** The next key a mounted anchored view's host is published under, for React keys. */
+/** The next key an editor's anchored host, or an anchored view's registry entry, takes. */
 let nextHostKey = 0;
 
 /**
@@ -226,7 +226,7 @@ export function createAnchoredBlockViews(
  * Every other block of the type draws its spec and nothing else, which is what the default view
  * does: one node view per type is installed, and only the anchored block takes a slot.
  */
-export class AnchoredBlockView extends SlottedBlockView {
+class AnchoredBlockView extends SlottedBlockView {
   readonly dom: HTMLElement;
   readonly contentDOM: HTMLElement | undefined;
   protected readonly slots: readonly HTMLElement[];

@@ -929,12 +929,12 @@ func TestTheAppendGateClosesARoomWhoseRecordAlreadyReadsItsIssueClosed(t *testin
 // issue again (admittedIssueRead), and his authorize records the read he took before the close
 // all over again (authorize). Without the close's stamp that read is not older than the record's
 // - the close wrote the closed flag and left the stamp bob's own read had put there - so
-// recordIssueLocked takes his read as the fresher one and sets the flag back to open, and
-// `connection.issue.open && !state.closed` admits him writable on a closed issue: the room he
-// loaded takes his keystrokes. With the stamp his read is the older one and is dropped, which the
-// two readings here are of: the record still reads closed, and his browser is read-only - granted
-// readonly, and its keystroke neither taken by the room nor stored (requireRecordClosed,
-// requireScopeAndText, requireKeystrokeDropped).
+// recordIssueLocked takes his read as the fresher one and sets the flag back to open, so
+// issueOpenLocked reads the issue open and admitsWriting admits him writable on a closed issue:
+// the room he loaded takes his keystrokes. With the stamp his read is the older one and is
+// dropped, which the two readings here are of: the record still reads closed, and his browser is
+// read-only - granted readonly, and its keystroke neither taken by the room nor stored
+// (requireRecordClosed, requireScopeAndText, requireKeystrokeDropped).
 func TestTheAppendGatesCloseStandsOverASocketAdmittedWhileItRan(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
