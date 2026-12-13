@@ -203,45 +203,50 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 	minting := []struct {
 		name               string
 		permission, access string
+		permissions        map[string]string // a scoped mint of several permissions
 		call               func(context.Context, *Client) error
 	}{
-		{"Token", "", "", func(ctx context.Context, c *Client) error {
+		{"Token", "", "", nil, func(ctx context.Context, c *Client) error {
 			_, err := c.Token(ctx, closeTestInstallationID)
 			return err
 		}},
-		{"RepositoryToken", "", "", func(ctx context.Context, c *Client) error {
+		{"RepositoryToken", "", "", nil, func(ctx context.Context, c *Client) error {
 			_, err := c.RepositoryToken(ctx, "acme", "web")
 			return err
 		}},
-		{"RepositoryTokenWithStatuses", "", "", func(ctx context.Context, c *Client) error {
+		{"RepositoryTokenWithStatuses", "", "", nil, func(ctx context.Context, c *Client) error {
 			_, _, err := c.RepositoryTokenWithStatuses(ctx, "acme", "web")
 			return err
 		}},
-		{"RepositoryPullRequestsToken", "pull_requests", "write", func(ctx context.Context, c *Client) error {
+		{"RepositoryPullRequestsToken", "pull_requests", "write", nil, func(ctx context.Context, c *Client) error {
 			_, _, err := c.RepositoryPullRequestsToken(ctx, "acme", "web")
 			return err
 		}},
-		{"RepositoryChecksToken", "checks", "write", func(ctx context.Context, c *Client) error {
+		{"RepositoryChecksToken", "checks", "write", nil, func(ctx context.Context, c *Client) error {
 			_, _, err := c.RepositoryChecksToken(ctx, "acme", "web")
 			return err
 		}},
-		{"RepositoryActionsWriteToken", "actions", "write", func(ctx context.Context, c *Client) error {
+		{"RepositoryActionsWriteToken", "actions", "write", nil, func(ctx context.Context, c *Client) error {
 			_, _, err := c.RepositoryActionsWriteToken(ctx, "acme", "web")
 			return err
 		}},
-		{"RepositoryContentsToken", "contents", "read", func(ctx context.Context, c *Client) error {
+		{"RepositoryContentsToken", "contents", "read", nil, func(ctx context.Context, c *Client) error {
 			_, _, err := c.RepositoryContentsToken(ctx, "acme", "web")
 			return err
 		}},
-		{"RepositoryContentsWriteToken", "contents", "write", func(ctx context.Context, c *Client) error {
+		{"RepositoryContentsWriteToken", "contents", "write", nil, func(ctx context.Context, c *Client) error {
 			_, _, err := c.RepositoryContentsWriteToken(ctx, "acme", "web")
 			return err
 		}},
-		{"CheckSource", "", "", func(ctx context.Context, c *Client) error {
+		{"RepositoryQueueToken", "", "", map[string]string{"contents": "write", "pull_requests": "write"}, func(ctx context.Context, c *Client) error {
+			_, _, err := c.RepositoryQueueToken(ctx, "acme", "web")
+			return err
+		}},
+		{"CheckSource", "", "", nil, func(ctx context.Context, c *Client) error {
 			_, err := c.CheckSource(ctx, "acme", "web")
 			return err
 		}},
-		{"ListInstallationRepositoriesByID", "", "", func(ctx context.Context, c *Client) error {
+		{"ListInstallationRepositoriesByID", "", "", nil, func(ctx context.Context, c *Client) error {
 			_, err := c.ListInstallationRepositoriesByID(ctx, closeTestInstallationID)
 			return err
 		}},
@@ -315,6 +320,11 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 			if row.permission != "" {
 				answer["permissions"] = map[string]string{row.permission: row.access, "metadata": "read"}
 			}
+			if row.permissions != nil {
+				granted := maps.Clone(row.permissions)
+				granted["metadata"] = "read"
+				answer["permissions"] = granted
+			}
 			client, mints := closeMintClient(t, grant, answer)
 			if err := row.call(t.Context(), client); err != nil {
 				t.Fatal(err)
@@ -322,6 +332,9 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 			want := []closeMintBody{read}
 			if row.permission != "" {
 				want = append(want, closeMintBody{RepositoryIDs: []int64{closeTestRepository}, Permissions: map[string]string{row.permission: row.access}})
+			}
+			if row.permissions != nil {
+				want = append(want, closeMintBody{RepositoryIDs: []int64{closeTestRepository}, Permissions: row.permissions})
 			}
 			if got := mints(); !reflect.DeepEqual(got, want) {
 				t.Errorf("mint bodies = %+v, want %+v", got, want)

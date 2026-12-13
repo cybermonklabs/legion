@@ -16,13 +16,14 @@ func RepositoryRequiredChecks(repo string) []string {
 	return defaultHeadChecks
 }
 
-// RequiredHeadChecks combines the bot's policy with the ruleset for one head. A stacked head skips
-// private-names only where the repository's own policy requires it; another repository's ruleset
-// keeps it.
+// RequiredHeadChecks combines the bot's policy with the ruleset for one head, the
+// repository's own checks first so ci-ok is the first refusal, as the bot has always named it.
+// A stacked head skips private-names only where the repository's own policy requires it; another
+// repository's ruleset keeps it.
 func RequiredHeadChecks(repo, defaultBranch, base string, rules []string) []string {
 	policy := RepositoryRequiredChecks(repo)
 	checks := make([]string, 0, len(rules)+3)
-	for _, names := range [][]string{rules, policy} {
+	for _, names := range [][]string{policy, rules} {
 		for _, name := range names {
 			if name == CheckRunName || name == BotCheckRunName || name == "private-names" && base != defaultBranch && slices.Contains(policy, name) || slices.Contains(checks, name) {
 				continue
