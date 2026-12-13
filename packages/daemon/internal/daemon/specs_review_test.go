@@ -88,7 +88,7 @@ func TestHostReviewerPreparesObjectsInTheExistingWorkspace(t *testing.T) {
 			ensured = append(ensured, "workspace "+issue+" "+repo.String()+"@"+defaultBranch)
 			return nil
 		},
-		reviewCommits: func(_ context.Context, issue string) (string, string, error) {
+		reviewCommits: func(_ context.Context, issue string, _ time.Time) (string, string, error) {
 			headsRead = append(headsRead, issue)
 			return head, base, refuseHead
 		},
@@ -191,7 +191,7 @@ func TestAReviewersHeadIsThePullRequestHeadTheStoreRecords(t *testing.T) {
 	if head, err := w.reviewHead(context.Background(), "CAPTURE-1"); err != nil || head != "" {
 		t.Fatalf("the head of an issue with no pull request recorded = %q, %v; want none", head, err)
 	}
-	if head, base, err := w.reviewCommits(t.Context(), "CAPTURE-1"); err == nil || errors.Is(err, supervise.ErrLaunchWaits) || head != "" || base != "" {
+	if head, base, err := w.reviewCommits(t.Context(), "CAPTURE-1", time.Time{}); err == nil || errors.Is(err, supervise.ErrLaunchWaits) || head != "" || base != "" {
 		t.Fatalf("review launch without a pull request = %q..%q, %v; want a refusal that is no wait", base, head, err)
 	}
 	seedCapture(t, pool, phase.Reviewing, "in_progress")
@@ -202,23 +202,31 @@ func TestAReviewersHeadIsThePullRequestHeadTheStoreRecords(t *testing.T) {
 
 // The base comes from the same answer as the head, and only where that answer names the recorded
 // head. GitHub's trouble is a wait the launch is tried again for, charged nothing
-// (supervise.ErrLaunchWaits), and so is an answer at another head for the issue's own pull request;
-// for an assignment, which nothing updates, an answer at another head is a refusal. An answer with
-// no full base, a refusal GitHub would give again and a record whose head is no full commit ID are
-// refusals.
+// (supervise.ErrLaunchWaits), and so is an answer at another head for the issue's own pull request.
+// For an assignment, which only the architect's next assignment updates, an answer at another head
+// is a wait while the launch is younger than firstMessageKeepBound from its raise, and a refusal
+// past it or where the launch records no raise. An answer with no full base, a refusal GitHub would
+// give again and a record whose head is no full commit ID are refusals.
 func TestReviewerUsesTheBaseFromTheMatchingPullRequest(t *testing.T) {
 	t.Parallel()
 	const head = "0123456789abcdef0123456789abcdef01234567"
 	const base = "1123456789abcdef0123456789abcdef01234567"
+	now := time.Now()
 	for _, tc := range []struct {
 		name, recorded, remoteHead, remoteBase, want string
 		status                                       int
 		assigned, waits                              bool
+		raised                                       time.Time
 	}{
 		{name: "matched", recorded: head, remoteHead: head, remoteBase: base, want: base},
 		{name: "matched, of an assignment", recorded: head, remoteHead: head, remoteBase: base, assigned: true, want: base},
 		{name: "moved", recorded: head, remoteHead: base, remoteBase: head, waits: true},
-		{name: "moved, of an assignment", recorded: head, remoteHead: base, remoteBase: head, assigned: true},
+		{name: "moved, of an assignment, a launch raised now", recorded: head, remoteHead: base, remoteBase: head, assigned: true, raised: now, waits: true},
+		{name: "moved, of an assignment, a launch raised a minute inside the bound", recorded: head, remoteHead: base, remoteBase: head, assigned: true,
+			raised: now.Add(-firstMessageKeepBound + time.Minute), waits: true},
+		{name: "moved, of an assignment, a launch raised past the bound", recorded: head, remoteHead: base, remoteBase: head, assigned: true,
+			raised: now.Add(-firstMessageKeepBound - time.Minute)},
+		{name: "moved, of an assignment, a launch that records no raise", recorded: head, remoteHead: base, remoteBase: head, assigned: true},
 		{name: "GitHub's outage", recorded: head, status: http.StatusBadGateway, waits: true},
 		{name: "GitHub's outage, of an assignment", recorded: head, status: http.StatusBadGateway, assigned: true, waits: true},
 		{name: "missing base", recorded: head, remoteHead: head},
@@ -240,7 +248,7 @@ func TestReviewerUsesTheBaseFromTheMatchingPullRequest(t *testing.T) {
 			t.Cleanup(github.Close)
 			w := readRuntime(nil, github.URL, quietLogger())
 			pr := record.PullRequest{Issue: "LEGION-1", Repo: "acme/widgets", Number: 42, HeadSHA: tc.recorded}
-			got, err := w.readReviewBase(t.Context(), pr, tc.assigned)
+			got, err := w.readReviewBase(t.Context(), pr, tc.assigned, tc.raised)
 			if got != tc.want || (err != nil) != (tc.want == "") {
 				t.Fatalf("review base = %q, %v; want %q, refusal=%v", got, err, tc.want, tc.want == "")
 			}
@@ -369,7 +377,7 @@ func TestAnAssignedReviewLaunchesAtTheAssignedHead(t *testing.T) {
 		{name: "control: no pull request and no assignment", github: assignedHead},
 		{name: "an assignment", writes: []recordWrite{assigned}, github: assignedHead, head: assignedHead, base: assignedBase},
 		{name: "an assignment of another issue", writes: []recordWrite{assignReview("CAPTURE-2", 42, assignedHead)}, github: assignedHead},
-		{name: "an assignment whose pull request GitHub answers at another head", writes: []recordWrite{assigned},
+		{name: "an assignment whose pull request GitHub answers at another head, of a launch that records no raise", writes: []recordWrite{assigned},
 			github: assignedMovedHead, head: assignedHead, refuses: []string{assignedMovedHead, assignedHead, "assign_review"}},
 		{name: "the issue's own pull request GitHub answers at another head", writes: []recordWrite{ownBehind},
 			github: assignedHead, head: ownPushedOverHead, waits: true},
@@ -391,7 +399,7 @@ func TestAnAssignedReviewLaunchesAtTheAssignedHead(t *testing.T) {
 			if head, err := w.reviewHead(t.Context(), "CAPTURE-1"); err != nil || head != tc.head {
 				t.Fatalf("the head that fences delivery to CAPTURE-1's reviewer = %q, %v; want %q", head, err, tc.head)
 			}
-			head, base, err := w.reviewCommits(t.Context(), "CAPTURE-1")
+			head, base, err := w.reviewCommits(t.Context(), "CAPTURE-1", time.Time{})
 			switch {
 			case tc.head == "":
 				if err == nil || errors.Is(err, supervise.ErrLaunchWaits) || head != "" || base != "" {
