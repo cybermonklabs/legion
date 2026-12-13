@@ -308,6 +308,10 @@ func TestBazelFormatHandwritten(t *testing.T) {
 	c.requireGazelleClean(t)
 }
 
+// A basename-changing move must match fresh native Gazelle names even when rule-level keeps
+// protect already-correct rules. Explicit renames preserve kept attributes and references,
+// including the handwritten go_test_part. Missing-library, wrong-binary and missing/wrong-test
+// controls refuse the map; successful moves leave the whole tree as native Gazelle writes it.
 func TestBazelFormatRename(t *testing.T) {
 	c := newNative(t)
 	const old, moved = "packages/envoy/cmd/listener", "packages/envoy/cmd/stream"
