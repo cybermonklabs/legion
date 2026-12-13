@@ -525,6 +525,9 @@ func TestTheRootOwedAtTheStopIsAdmittedByTheBootsRankReadWhileTheSettleIsHeld(t 
 	})
 	r.board.place(waiting, "todo", "", true)
 	r.boot(func(o *overrides) { o.owedRest = time.Hour })
+	arrived := r.issueUpdated(waiting, "todo", 1)
+	r.store(arrived)
+	r.applied(arrived)
 	testwait.Eventually(t, "the root waiting behind the occupied slot before the stop", func() bool {
 		return r.countSQL(`select count(*) from issues where key = $1`, waiting) == 1 &&
 			r.countSQL(`select count(*) from slots where issue = $1`, waiting) == 0
