@@ -80,6 +80,9 @@ func TestStagingFromFile(t *testing.T) {
 		{"bep-other-head", 3, "test-x86_64", func(r map[string]any) {
 			stagingObject(stagingObject(r, "leg_attempts"), "test-x86_64-2")["head_sha"] = strings.Repeat("b", 40)
 		}},
+		{"missing-leg-labels", 3, "labels", func(r map[string]any) {
+			delete(stagingObject(stagingObject(stagingObject(stagingObject(r, "selection"), "legs"), "test-arm64"), "1"), "labels")
+		}},
 		{"no-cache-read", 1, "cache read", func(r map[string]any) { stagingObject(r, "job_logs")["17"] = "cache unavailable" }},
 		{"native-writes-disabled", 1, "native writes", func(r map[string]any) { stagingOptions(r)["remote_upload_local_results"] = "false" }},
 		{"native-writes-absent", 1, "native writes", func(r map[string]any) { delete(stagingOptions(r), "remote_upload_local_results") }},
