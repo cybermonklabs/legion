@@ -104,7 +104,10 @@ const ownerClaims = new Map<HTMLElement, Set<HTMLElement>>();
 function firstClaim(claims: ReadonlySet<HTMLElement>): HTMLElement | undefined {
   let first: HTMLElement | undefined;
   for (const claim of claims) {
-    if (first === undefined || first.compareDocumentPosition(claim) & Node.DOCUMENT_POSITION_PRECEDING)
+    if (
+      first === undefined ||
+      first.compareDocumentPosition(claim) & Node.DOCUMENT_POSITION_PRECEDING
+    )
       first = claim;
   }
   return first;

@@ -501,6 +501,10 @@ test("foundation header inventory, AskCard write+rewrite states, DecisionCard st
         const preWriteHeader = await readBox(header, `AskCard ${width}px pre-write header`);
 
         let releaseWrite: () => void = () => {};
+        let holdWrite: () => void = () => {};
+        const writeHeld = new Promise<void>((resolve) => {
+          holdWrite = resolve;
+        });
         let failFirst = true;
         await page.route("**/asks/*/answer", async (route) => {
           if (!failFirst) {
@@ -508,6 +512,7 @@ test("foundation header inventory, AskCard write+rewrite states, DecisionCard st
             return;
           }
           failFirst = false;
+          holdWrite();
           await new Promise<void>((resolveWrite) => {
             releaseWrite = resolveWrite;
           });
@@ -518,7 +523,11 @@ test("foundation header inventory, AskCard write+rewrite states, DecisionCard st
           });
         });
 
+        // The rewrite draws the options again, so the reader picks one before answering.
+        await option.click();
+        await expect(answerButton).not.toHaveAttribute("aria-disabled", "true");
         await answerButton.click();
+        await writeHeld;
         await expect(answerButton).toHaveAttribute("aria-disabled", "true");
         expectStableHeight(
           preWriteHeader,

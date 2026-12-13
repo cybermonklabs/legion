@@ -287,6 +287,7 @@ test("an option the list reaches by aria-activedescendant is no focus owner: the
     const user = userOnFakeClock();
     const view = render(
       <div aria-activedescendant="first" aria-label="Agents" role="listbox" tabIndex={0}>
+        {/* biome-ignore lint/a11y/useFocusableInteractive: an option reached by aria-activedescendant takes no focus, which is the case under test. */}
         <div aria-selected="true" id="first" role="option">
           <Tooltip content="planner on host">
             <span>planner</span>
