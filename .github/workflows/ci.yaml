@@ -1,5 +1,5 @@
 name: CI
-run-name: Fixture-source proof only / 7ffec866fe46 / ${{ github.sha }}
+run-name: Fixture-source proof only / e06ec6f1644e / ${{ github.sha }}
 
 on:
   workflow_dispatch:

@@ -20,7 +20,7 @@ jobs:
       - name: Check out the frozen fixture source, not the workflow carrier
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 7ffec866fe463edd6a92679c931dc7dd635f7cd7
+          ref: e06ec6f1644ed953f95150330678bc7e848ddd2e
           fetch-depth: 1
           persist-credentials: false
       - name: Assert and record fixture-source proof identity only
@@ -29,7 +29,7 @@ jobs:
           export FIXTURE_EVIDENCE="$RUNNER_TEMP/bazel-test/pi-envoy-host-ci-controls"
           printf 'FIXTURE_EVIDENCE=%s\n' "$FIXTURE_EVIDENCE" >> "$GITHUB_ENV"
           source_sha=$(git rev-parse HEAD)
-          test "$source_sha" = 7ffec866fe463edd6a92679c931dc7dd635f7cd7
+          test "$source_sha" = e06ec6f1644ed953f95150330678bc7e848ddd2e
           mkdir -p "$FIXTURE_EVIDENCE"
           jq -n --arg source_sha "$source_sha" --arg carrier_sha "$GITHUB_SHA" \
             --arg event "$GITHUB_EVENT_NAME" --arg ref "$GITHUB_REF" \
