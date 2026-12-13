@@ -1,0 +1,34 @@
+--- a/packages/envoy/internal/dispatch/api/file_delete_test.go
++++ b/packages/envoy/internal/dispatch/api/file_delete_test.go
+@@ -525,6 +525,31 @@
+ 		requireUntouched(t, "a token held to another project", file, before)
+ 	})
+ 
++	// R1: "A credential held to one project is refused for another project's file", whether that
++	// project is private or public, for the whole file and for one version, of an issue's file and
++	// of the project's own.
++	t.Run("a token held to another project, at a public project's files", func(t *testing.T) {
++		public := createInteractionIssue(t, rig.handler, "PUB", "A public project's issue", "The spec.\n").Key
++		files := []model.Artifact{
++			uploadVersions(t, rig.handler, "/api/v1/issues/"+public, "public.txt", "text/plain",
++				[]byte("Public.\n"), []byte("Public again.\n")),
++			uploadVersions(t, rig.handler, "/api/v1/projects/PUB", "public-project.txt", "text/plain",
++				[]byte("The project's.\n"), []byte("The project's again.\n")),
++		}
++		for _, file := range files {
++			before := fileVersionRows(t, rig.database, file.ID)
++			for _, request := range deletes(file.ID) {
++				what := request.method + " " + request.path + " of a public project's file with a token of " + brokerTestProject
++				answer := rig.serve(caller.presenting(t, request.method, request.path, sessionToken, nil))
++				if answer.Code != http.StatusForbidden {
++					t.Fatalf("%s answered %d %q, want 403 %s", what, answer.Code, answer.Body.String(), apicode.ProjectScope.V1Name())
++				}
++				requireMarkWriteRefused(t, what, answer, http.StatusForbidden, apicode.ProjectScope.V1Name())
++			}
++			requireUntouched(t, "a token held to another project, at "+file.Name, file, before)
++		}
++	})
++
+ 	t.Run("a file of an agent's conversation", func(t *testing.T) {
+ 		file := uploadVersions(t, rig.handler, "/api/v1/agents/session-file-deletes", "report.txt", "text/plain",
+ 			[]byte("A report.\n"), []byte("A report, again.\n"))
