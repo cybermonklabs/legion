@@ -212,7 +212,6 @@ jobs:
       # A proof whose script builds Dispatch (./cmd/dispatch) links the Markdown engine, which needs
       # the pinned clang and the engine bundle; the scripts call packages/envoy/scripts/markdown-engine.sh,
       # which finds the bundle this builds and refuses a run without the exported cgo toolchain.
-      # why: .github/ci-notes/ci.md#one-clang-for-every-markdown-engine-build
       - uses: ./.github/actions/install-llvm
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
@@ -223,7 +222,7 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           # Only a workflow that runs on a push to main writes an Actions cache entry here, and
-          # this workflow saves none (.github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs, "Caches").
+          # this workflow saves none.
           cache: false
 
       # The settings the service's command: line asks for, read back from the server; why each one

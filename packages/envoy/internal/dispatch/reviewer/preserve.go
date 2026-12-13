@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/plain"
 )
 
 // Keep is one rule of what a rewrite keeps.
@@ -317,7 +318,9 @@ func runHashes(words []string, n int, each func(i int, h uint64)) {
 // keepFenceLines weighs a rewrite's body against the text's: it holds each line of the text that
 // opens or closes a typed block, as many times as the text holds it, which is each line of a
 // container directive's opening and of the fence that closes it, as the editor's parser reads them
-// (readSyntaxFacts).
+// (readSyntaxFacts). The parser reads the first line past the byte order mark a body may start
+// with, so a fence on that line is a fence line of that body, and the line is held as it is
+// written, the mark included, so a rewrite that keeps it keeps every byte of it.
 func keepFenceLines(was, now string) *NotApplied {
 	read, err := readSyntaxFacts(now)
 	if err != nil {
@@ -344,6 +347,18 @@ func keepFenceLines(was, now string) *NotApplied {
 // did not read, weighed by rule: a rewrite that cannot be weighed is not applied.
 func unreadText(rule Keep, err error) *NotApplied {
 	return &NotApplied{rule, "the text cannot be read: " + err.Error()}
+}
+
+// readLine is line as its reader reads it, for a rule that weighs what a line starts with: the
+// text's first line (first) past the one byte order mark the text may start with, which a reader
+// of markdown drops before it reads that line, and any other line as it stands, a mark there, or
+// a second one on the first line, being its text. A rule that holds such a line to the rewrite
+// holds it as it is written, mark and all.
+func readLine(line string, first bool) string {
+	if first {
+		line, _ = plain.WithoutLeadingMark(line)
+	}
+	return line
 }
 
 // keepOptions weighs a rewrite's options and choice against the ask's: their number, their
@@ -404,14 +419,15 @@ func optionCount(n int) string {
 
 // keepLines weighs a rewrite's question against the ask's: its first line (under the rule
 // first), each `Ref: ` line, each picture line and each link, the picture lines and the links as
-// the editor's parser reads them (readSyntaxFacts).
+// the editor's parser reads them (readSyntaxFacts). A line is a `Ref: ` line as its reader reads
+// it (readLine), and is held as it is written.
 func keepLines(was, now string, first Keep) *NotApplied {
 	if broken := keepFirstLine(was, now, first); broken != nil {
 		return broken
 	}
 	held := lines(now)
-	for _, line := range lines(was) {
-		if strings.HasPrefix(line, "Ref: ") && !slices.Contains(held, line) {
+	for index, line := range lines(was) {
+		if strings.HasPrefix(readLine(line, index == 0), "Ref: ") && !slices.Contains(held, line) {
 			return &NotApplied{KeepRefLine, "the rewrite drops or changes the line " + strconv.Quote(line)}
 		}
 	}

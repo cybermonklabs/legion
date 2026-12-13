@@ -143,6 +143,61 @@ test("the server's bytes ahead of the caller's markdown count nothing while the 
   expect(refusal(read(`${server}\n# b\n`, 4)).kind).toBe("elements");
 });
 
+// The parse drops the one U+FEFF a text starts with before it counts its places, so the server's
+// bytes ahead of the caller's markdown hold that mark, and behind it the read counts what the
+// caller wrote as it counts the same text without the mark: its guard from the same place, its
+// weight from the same nodes. A host that held the parse's places to the server's bytes as they
+// come would start one character late and leave the caller's heading to the server.
+test("a read behind one or two byte order marks weighs the caller's markdown past the server's bytes as without them", () => {
+  const server = `\n\n${"- a\n".repeat(100)}`;
+  const weighed = (mark: string) => {
+    const prefix = `${mark}${server}`;
+    const answer = read(`${prefix}# b\n`, Number.MAX_SAFE_INTEGER, Buffer.byteLength(prefix));
+    if (!("elements" in answer))
+      throw new Error(`expected a weighed read: ${JSON.stringify(answer)}`);
+    return { elements: answer.elements, guardNodes: answer.guardNodes };
+  };
+  expect(weighed("\ufeff")).toEqual(weighed(""));
+  expect(weighed("\ufeff\ufeff")).toEqual(weighed(""));
+});
+
+// A stopped read names its place in the text's own bytes, past the mark the parse dropped: behind
+// one mark three bytes past where the same text without it stops, and behind two at an item's
+// words, the second mark being text the read counts. A host that named the parse's place as it
+// comes would answer one character short, at the space before those words.
+test("a stopped read behind one or two byte order marks names its place in the text's own bytes", () => {
+  const markdown = `${inlineNesting}\n\n${"- a\n".repeat(1_000)}`;
+  const stoppedAt = (text: string): number => {
+    const detail = JSON.parse(refusal(read(text, 500)).message) as { at: number; stopped?: true };
+    expect(detail.stopped).toBe(true);
+    return detail.at;
+  };
+  expect(stoppedAt(`\ufeff${markdown}`)).toBe(stoppedAt(markdown) + 3);
+  const twice = `\ufeff\ufeff${markdown}`;
+  const at = stoppedAt(twice);
+  expect(
+    Buffer.from(twice)
+      .subarray(at - 2, at + 2)
+      .toString()
+  ).toBe("- a\n");
+});
+
+test.each(["", "\ufeff", "\ufeff\ufeff"])(
+  "a table guard behind %j names the stopped row in the text's own bytes",
+  (marks) => {
+    const markdown = `${marks}\n\n${tableHead}${tableRow.repeat(200)}`;
+    const detail = JSON.parse(refusal(read(markdown, 16)).message) as {
+      at: number;
+      stopped?: boolean;
+    };
+    expect(detail.stopped).toBe(true);
+    const bytes = Buffer.from(markdown);
+    expect(bytes.subarray(detail.at - 1, detail.at + tableRow.length).toString()).toBe(
+      `\n${tableRow}`
+    );
+  }
+);
+
 test.each([
   ["inline nesting before a list", () => `${inlineNesting}\n\n${"- a\n".repeat(70_000)}`, 65_538],
   ["inline nesting after a list", () => `${"- a\n".repeat(70_000)}\n\n${inlineNesting}`, 65_536],

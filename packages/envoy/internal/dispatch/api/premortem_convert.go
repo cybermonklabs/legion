@@ -287,9 +287,12 @@ func documentHeadings(markdown string, syntax *pmdoc.SyntaxNode) []documentHeadi
 // each under its level-2 heading. A section runs to the next heading of its level or above, and its
 // text is its lines word for word, without the blank lines around them. The headings are the
 // top-level headings of the editor parser's syntax tree (documentHeadings), so a heading line in
-// a code block, a quote or a list item is none. A section missing, a risk numbered twice, and a
-// risk without its early warning or its prevention are refused, naming what is wrong; markdown the
-// Markdown engine does not read is answered as a *premortemUnread.
+// a code block, a quote or a list item is none. The parser drops a byte order mark the markdown
+// starts with, as the browser's reader does, so a heading or a fence on the line behind it opens
+// what it opens without the mark; a second mark is that line's first character. A section
+// missing, a risk numbered twice, and a risk without its early warning or its prevention are
+// refused, naming what is wrong; markdown the Markdown engine does not read is answered as a
+// *premortemUnread.
 func parsePremortem(markdown string) (premortem, error) {
 	markdown = strings.ReplaceAll(markdown, "\r\n", "\n")
 	syntax, err := pmdoc.ReadSyntax(markdown)

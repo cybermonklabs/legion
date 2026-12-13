@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -66,9 +67,10 @@ func TestCodeRangesTellABlockFromASpan(t *testing.T) {
 }
 
 // The Go reader's half of the shared code range table: in each body, whose inline raw HTML or
-// autolinks decide where a code span opens, CodeRanges reads the code its row lists, which is what
-// the browser editor's parse draws as code there. The table is generated from
-// `DISPATCH_CODE_RANGES` in `@legion/contracts`, which
+// autolinks decide where a code span opens, or which starts with a byte order mark the parser
+// drops before the first line, CodeRanges reads the code its row lists, which is what the browser
+// editor's parse draws as code there. The table is generated from `DISPATCH_CODE_RANGES` in
+// `@legion/contracts`, which
 // `packages/contracts/src/dispatch-code-ranges.test.ts` holds this file to, and the dashboard's
 // codeRanges walks the same rows (code-ranges.test.ts); the table's doc comment says what each
 // group of rows shows.
@@ -104,6 +106,42 @@ func codeTexts(t *testing.T, body string) []string {
 		texts = append(texts, body[code.Start:code.End])
 	}
 	return texts
+}
+
+// ReadSyntax reads a text behind a byte order mark as the text without it, each link three bytes
+// on: the reference definition on the line behind the mark defines `[w]`, so `[w]` below it is a
+// link. Behind two marks the line is a paragraph, which defines nothing, so `[w]` is text and the
+// one link is the inline one, six bytes on. The dashboard's link reader reads no reference
+// definition, so no shared table holds this text.
+func TestReadSyntaxReadsLinksPastOneLeadingByteOrderMark(t *testing.T) {
+	const body = "[w]: https://x\n\n[w] and [v](dispatch://CORE-1)"
+	links := func(body string) []LinkRange {
+		t.Helper()
+		syntax, err := ReadSyntax(body)
+		if err != nil {
+			t.Fatalf("ReadSyntax(%q): %v", body, err)
+		}
+		return syntax.Links
+	}
+	moved := func(link LinkRange, by int) LinkRange {
+		link.Open, link.Words, link.Close = link.Open+by, link.Words+by, link.Close+by
+		if link.Address[0] >= 0 {
+			link.Address = [2]int{link.Address[0] + by, link.Address[1] + by}
+		}
+		return link
+	}
+	plain := links(body)
+	if len(plain) != 2 {
+		t.Fatalf("ReadSyntax(%q) reads the links %+v, want the reference link and the inline link", body, plain)
+	}
+	want := []LinkRange{moved(plain[0], 3), moved(plain[1], 3)}
+	if got := links("\ufeff" + body); !slices.Equal(got, want) {
+		t.Errorf("ReadSyntax(%q) reads the links %+v, want %+v", "\ufeff"+body, got, want)
+	}
+	inline := moved(plain[1], 6)
+	if got := links("\ufeff\ufeff" + body); !slices.Equal(got, []LinkRange{inline}) {
+		t.Errorf("ReadSyntax(%q) reads the links %+v, want %+v alone", "\ufeff\ufeff"+body, got, inline)
+	}
 }
 
 // A body near the 1 MiB request cap of openers that close nowhere inside their paragraph, each

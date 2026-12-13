@@ -323,7 +323,8 @@ func visitTypedBlocks(artifactID, blockType, markdown string, texts map[string]s
 		seen[id] = struct{}{}
 		var blockTree typedBlockTree
 		if trees {
-			source := blockTreeSource{labels: pmdoc.CalledFootnoteLabels(node, spellings)}
+			// A typed block's content never stands at its document's start, so it is a piece.
+			source := blockTreeSource{labels: pmdoc.CalledFootnoteLabels(node, spellings), piece: true}
 			var content string
 			if whole, held := texts[id]; held {
 				var cuts []int

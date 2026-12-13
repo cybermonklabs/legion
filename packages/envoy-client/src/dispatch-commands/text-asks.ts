@@ -30,9 +30,10 @@ export function liveTextAsks(text: LiveText): readonly TextAsk[] {
 }
 
 /** What the first ask block that `markdown`, the text an edit writes, opens holds, its question
- *  first (`questionBlocks`, with no front matter read), or undefined where it opens none. */
+ *  first (`questionBlocks`, as a piece with no front matter read), or undefined where it opens
+ *  none. */
 export function firstAskText(markdown: string): string | undefined {
-  return questionBlocks(markdown, false)[0]?.text;
+  return questionBlocks(markdown, false, false)[0]?.text;
 }
 
 /** The asks that `blocks`, ask blocks as `questionBlocks` reads them, carry on their opening

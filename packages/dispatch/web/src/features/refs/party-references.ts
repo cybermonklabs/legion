@@ -4,7 +4,7 @@ import { loadedEngine } from "./engine-state";
 import type { MarkdownEngine } from "./markdown-engine";
 import { deliveryAddressOf } from "./party-mention";
 import type { DispatchReferenceRoute, PartyRoute } from "./routes";
-import { syntaxRoot, walkSyntax } from "./syntax-tree";
+import { textSyntax, walkSyntax } from "./syntax-tree";
 import { readTextReferences, type TextReference } from "./text-references";
 
 /**
@@ -44,12 +44,13 @@ export interface DraftParties {
 }
 
 /** The parties `body` names, each as the reference naming it stands in the text: a party
- *  written in a code context names nobody and is neither. */
+ *  written in a code context names nobody and is neither. `body` is a draft, the whole text the
+ *  write stores, so it is read as one (`TextExtent.wholeText`), as the server will read it. */
 export function draftParties(body: string): DraftParties {
   const targets: string[] = [];
   const seen = new Set<string>();
   let named = false;
-  for (const found of readTextReferences(body).references) {
+  for (const found of readTextReferences(body, {}, { wholeText: true }).references) {
     const route = found.route;
     if (found.inCode || route === undefined || !isPartyRoute(route)) continue;
     named = true;
@@ -78,25 +79,28 @@ export interface InlineLink {
  * Every inline link `body` writes, in the order their words close, from the one parser's syntax
  * tree. The parse records where each link's words end and where its destination stands from its
  * own tokens (`SyntaxFacts.resource`), so a link's bracket pairing, escapes, containers, code and
- * title are read once, by the parser that draws it.
+ * title are read once, by the parser that draws it. `body` is a whole text read from its start - a
+ * draft, or a window `headRefs` cuts from a text's start - so it is read past the byte order mark
+ * it may start with (`TextExtent.wholeText`), and each offset is one into `body` as given.
  */
 function readInlineLinks(body: string, engine: MarkdownEngine): readonly InlineLink[] {
-  const tree = engine.syntax(body);
-  if (tree === undefined) return [];
+  const syntax = textSyntax(engine, body, { wholeText: true });
+  if (syntax === undefined) return [];
+  const { root, shift } = syntax;
   const links: InlineLink[] = [];
-  walkSyntax(syntaxRoot(tree), (node) => {
+  walkSyntax(root, (node) => {
     const resource = node.data?.resource;
     const start = node.position?.start.offset;
     const close = node.position?.end.offset;
     if (resource !== undefined && start !== undefined && close !== undefined) {
       const picture = node.type === "image";
       links.push({
-        addressEnd: resource.destination.end,
-        addressStart: resource.destination.start,
-        close,
-        open: start + (picture ? 1 : 0),
+        addressEnd: resource.destination.end + shift,
+        addressStart: resource.destination.start + shift,
+        close: close + shift,
+        open: start + shift + (picture ? 1 : 0),
         picture,
-        wordsEnd: resource.labelEnd,
+        wordsEnd: resource.labelEnd + shift,
       });
     }
     return true;
@@ -180,13 +184,14 @@ export function inLinkWords(
  *  nobody, so none is found there: the one caller takes the mention it finds out of the draft
  *  (`seededDraft`), and the text inside a fence is the reader's own, not an address this
  *  channel owes. Where the link is and where code is are the engine's answers, so before it has
- *  loaded no mention is found, and the draft keeps its words rather than losing half a link. */
+ *  loaded no mention is found, and the draft keeps its words rather than losing half a link.
+ *  `body` is that draft, read as the whole text it is (`TextExtent.wholeText`). */
 export function partyMentionSpan(
   body: string,
   target: string
 ): { end: number; start: number } | undefined {
   if (loadedEngine() === undefined) return undefined;
-  for (const found of readTextReferences(body).references) {
+  for (const found of readTextReferences(body, {}, { wholeText: true }).references) {
     const route = found.route;
     if (
       found.inCode ||

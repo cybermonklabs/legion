@@ -362,8 +362,7 @@ def pin_difference(script: str, pinned: str) -> str:
 # a pull request or in a merge group, whose github.ref is a merge ref or the queue's branch and
 # never the ref the comparison names; on a dispatch, of a branch or a tag, and on a scheduled run,
 # the changes job's ref step, whose shell test does not ignore case as `==` does, is what an if:
-# reads to tell whether the run is of main
-# (.github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own). Either
+# reads to tell whether the run is of main. Either
 # comparison is read either way round, as a GitHub expression may be written; its strings are
 # single-quoted, a double-quoted one being no expression at all. github.ref_name, and github.ref
 # in anything but such a comparison - startsWith against refs/heads/gh-readonly-queue/, the branch
@@ -485,8 +484,7 @@ def check_push_conditions(documents: dict, problems: list) -> None:
 # job's check run is a passing required check, so the term that saves every other job from a dead
 # group would hand that group the check it merges on, concluded by nothing. Each of those jobs
 # runs on every attempt and refuses an attempt above the first in a step, which fails and makes
-# the check a failure; .github/ci-notes/ci.md#why-pr-title-refuses-a-re-run-attempt-in-a-step-of-its-own
-# and .github/ci-notes/ci.md#why-a-re-run-attempt-of-a-merge-group-run-is-refused-in-a-step say so.
+# the check a failure.
 # A MERGE_GROUP_CHECKS job is the exception, held as a merge-group-only job is: its name is an
 # expression that is the required check only where a group's first attempt runs it
 # (workflow_paths.MERGE_GROUP_CHECK_IF), so a skip posts that expression's text and no check of
@@ -2826,7 +2824,7 @@ def check_ci_ok(documents: dict, problems: list) -> None:
 # (go build, go run or go test -c of ./cmd/dispatch, ./cmd/dispatch-seed, ./loadtest or
 # legionbench/cmd) runs .github/actions/install-llvm before actions/setup-go. Such a build embeds
 # a bundle no commit holds and links V8 through cgo with the pinned clang, both of which the
-# action provides (.github/ci-notes/ci.md#one-clang-for-every-markdown-engine-build); without it
+# action provides (its description in .github/actions/install-llvm/action.yml says how); without it
 # the build fails at its go:embed, or, under CGO_ENABLED=0, makes a server whose Markdown calls
 # fail at run time. Read off each run: line by line; a build a script makes is that script's.
 ENGINE_BUILD = re.compile(
@@ -2851,7 +2849,7 @@ def check_markdown_engine_toolchain(workflows: dict, problems: list) -> None:
                     problems.append(error(path, f"job {job_id}'s step {step_label(step)} runs `{line}`, which links "
                                                 f"the Markdown engine, and {INSTALL_LLVM} does not run before "
                                                 f"actions/setup-go and that step: add it there "
-                                                f"(.github/ci-notes/ci.md#one-clang-for-every-markdown-engine-build)"))
+                                                f"(.github/actions/install-llvm/action.yml says why)"))
                 break
 
 

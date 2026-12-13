@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/plain"
 )
 
 // Resolver says what a bare issue key, a `#id` and a short id name for one text. Mentions asks it
@@ -46,15 +47,16 @@ type Prefix struct {
 // anything) is part of that address, never a mention of its own. A nil resolver reads no key, no
 // `#id` and no short id, so Mentions is then text.ExtractAt. Every resolver error is returned.
 //
-// A bare candidate stands alone (mentionStart): at the start of the text, after whitespace or a
-// numeric character reference to whitespace (`&#32;`, as stored markdown writes the space at a
-// mark's edge), or after one of ( [ " ' * _ > ` ~ |. A key is an uppercase project key of 2 to 10
-// characters, `-` and a number from 1 up, ending as keyEnds says. A `#id` is `#` and the longest
-// run of the block-id characters [A-Za-z0-9_-], read as questionRef reads it. A candidate in code
-// is read, as a reference in code is, and is marked as written there (text.Located.InCode) by the
-// one syntax tree of the body this reads (text.ReadSyntax), which the references' marks come from
-// too. A body that writes neither a reference nor a candidate is not parsed. It answers the
-// engine's error where the engine reads no syntax tree of body.
+// A bare candidate stands alone (mentionStart): at the start of the text, past the byte order mark
+// it may start with, after whitespace or a numeric character reference to whitespace (`&#32;`, as
+// stored markdown writes the space at a mark's edge), or after one of ( [ " ' * _ > ` ~ |. A key
+// is an uppercase project key of 2 to 10 characters, `-` and a number from 1 up, ending as keyEnds
+// says. A `#id` is `#` and the longest run of the block-id characters [A-Za-z0-9_-], read as
+// questionRef reads it. A candidate in code is read, as a reference in code is, and is marked as
+// written there (text.Located.InCode) by the one syntax tree of the body this reads
+// (text.ReadSyntax), which the references' marks come from too. A body that writes neither a
+// reference nor a candidate is not parsed. It answers the engine's error where the engine reads no
+// syntax tree of body.
 func Mentions(body string, origins text.Origins, r Resolver) ([]text.Located, error) {
 	spans := text.ReferenceSpans(body)
 	var (
@@ -366,9 +368,12 @@ func keyEnds(body string, end int) bool {
 // mentionStart reports whether a bare key or `#id` may start at offset: the start of the text,
 // whitespace as text.referenceEnd spells it, a numeric character reference to such whitespace, or one
 // of ( [ " ' * _ > ` ~ |, the characters that open a parenthesis, a link's text, a quote,
-// emphasis, a quote block, a code span, strikethrough or a table cell.
+// emphasis, a quote block, a code span, strikethrough or a table cell. A text that starts with a
+// byte order mark starts past it, as a reader of the whole text drops the mark
+// (plain.WithoutLeadingMark), so a candidate right after the mark stands at the start; a second
+// mark is text, and no candidate starts after it.
 func mentionStart(body string, offset int) bool {
-	if offset == 0 {
+	if offset == 0 || offset == len(plain.ByteOrderMark) && strings.HasPrefix(body, plain.ByteOrderMark) {
 		return true
 	}
 	before, _ := utf8.DecodeLastRuneInString(body[:offset])

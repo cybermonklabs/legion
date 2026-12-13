@@ -1,13 +1,18 @@
 name: Prepare a host cgo build of the Markdown engine
 description: >-
   Extracts /opt/llvm, the last layer of the image .github/ci-images.yaml pins for
-  .github/llvm/llvm.Dockerfile: clang, lld, llvm-ar and clang's resource headers, about 170 MB
-  to download rather than the 2 GB upstream release archive. Bazel's C toolchain and the Envoy
-  Docker build read the same image. Host Go builds find it at /tmp/legion-llvm; a fixed path
-  keeps their build cache keys equal between a job and its cache fill. Then, by default, it
-  builds packages/envoy/internal/dispatch/mdengine/engine.js from this checkout with the pinned
-  Bun: engine_v8.go embeds that bundle, which no commit holds, so every cgo build of mdengine
-  needs it first.
+  .github/llvm/llvm.Dockerfile: clang, lld, llvm-ar and clang's resource headers (165,873,751
+  bytes compressed, 518 MB unpacked on amd64) rather than the 2 GB upstream release archive.
+  Bazel's C toolchain and the Envoy Docker build read the same image. Host Go builds find it at
+  /tmp/legion-llvm; a fixed path keeps their build cache keys equal between a job and its cache
+  fill. By default it exports CGO_ENABLED=1, CC, CXX, CGO_CXXFLAGS (-nostdinc++ keeps clang from
+  adding host C++ headers) and CGO_LDFLAGS (-nostdlib++ keeps clang++ from linking libstdc++
+  beside v8go's bundled libc++), which .bazelrc passes into Bazel tests that start host Go builds.
+  Then, by default, it builds packages/envoy/internal/dispatch/mdengine/engine.js from this
+  checkout with the pinned Bun: engine_v8.go embeds that bundle, which no commit holds, so every
+  cgo build of mdengine needs it first. Run this action before actions/setup-go in any job whose
+  host Go build or test links mdengine; rule 20 of .github/scripts/check-workflow-files.sh holds
+  inline command builds to that order.
 inputs:
   export-go-env:
     description: >-

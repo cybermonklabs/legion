@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  `DISPATCH_CODE_RANGES` and `DISPATCH_TEXT_REFERENCES` gain rows that start with U+FEFF, a byte
+  order mark, once and twice, which the server's readers and the dashboard's are both held to: a
+  reader of a whole text drops the one mark it starts with before the first line, as the browser
+  reads it, and a second mark is the first line's text.
+time: 2026-12-10T13:45:17Z
+custom:
+    Issue: pr8653

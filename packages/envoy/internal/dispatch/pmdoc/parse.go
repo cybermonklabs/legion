@@ -7,10 +7,11 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mdengine"
+	"github.com/sjawhar/envoy/internal/dispatch/text/plain"
 )
 
 func Parse(markdown string) (*Node, error) {
-	return parseStamped(markdown, NewWriteBudget())
+	return parseStamped(markdown, dropLeadingMark, NewWriteBudget())
 }
 
 // ParseWithBlockIDs is Parse with mint, rather than the package-level generator
@@ -20,7 +21,7 @@ func Parse(markdown string) (*Node, error) {
 // keep returning ids that are new and not empty: the stamp asks it again until it gets one, so a
 // mint that repeats itself never returns.
 func ParseWithBlockIDs(markdown string, mint func() string) (*Node, error) {
-	return parseStampedAt(markdown, fromStart, NewWriteBudget(), mint)
+	return parseStampedAt(markdown, fromStart, dropLeadingMark, NewWriteBudget(), mint)
 }
 
 // ParseRendering is Parse of markdown the renderer wrote, a read-back, whose short rows are the
@@ -32,7 +33,7 @@ func ParseRendering(markdown string) (*Node, error) {
 // parseRenderingWithBlockIDs keeps the read-back budget while the caller supplies the block IDs,
 // under the same mint contract as ParseWithBlockIDs.
 func parseRenderingWithBlockIDs(markdown string, mint func() string) (*Node, error) {
-	return parseStampedAt(markdown, fromStart, readBackBudget(), mint)
+	return parseStampedAt(markdown, fromStart, dropLeadingMark, readBackBudget(), mint)
 }
 
 // ParseRenderingWithBlockIDs is ParseRendering with mint, rather than the package-level generator
@@ -41,19 +42,29 @@ func parseRenderingWithBlockIDs(markdown string, mint func() string) (*Node, err
 // from it without installing it for the whole process. mint must not be nil, and it must keep
 // returning ids that are new and not empty, as ParseWithBlockIDs' mint must.
 func ParseRenderingWithBlockIDs(markdown string, mint func() string) (*Node, error) {
-	return parseStampedAt(markdown, fromStart, readBackBudget(), mint)
+	return parseStampedAt(markdown, fromStart, dropLeadingMark, readBackBudget(), mint)
 }
 
-// ParseWithSourceStarts parses markdown as Parse does and also answers, for each of the tree's
-// top-level children, the byte offset in markdown where the block it was read from starts: the
-// first byte of its first line past that line's indentation, so a paragraph's first character, a
-// heading at its marker, an indented code block at its code, a fenced code block at its opening
-// fence, a table at its header row and a typed block at its opener. Front matter starts at 0. A
-// child read from no block of the markdown (the empty paragraph of a document with no blocks)
-// answers -1. Each offset counts markdown's own bytes, so a caller cutting markdown at them cuts it
-// where its blocks begin (itemblocks.Split).
+// ParseWithSourceStarts parses markdown as Parse does, but for a U+FEFF it starts with, and also
+// answers, for each of the tree's top-level children, the byte offset in markdown where the block
+// it was read from starts: the first byte of its first line past that line's indentation, so a
+// paragraph's first character, a heading at its marker, an indented code block at its code, a
+// fenced code block at its opening fence, a table at its header row and a typed block at its
+// opener. Front matter starts at 0. A child read from no block of the markdown (the empty
+// paragraph of a document with no blocks) answers -1. Each offset counts markdown's own bytes, so
+// a caller cutting markdown at them cuts it where its blocks begin (itemblocks.Split).
+//
+// It reads a U+FEFF markdown starts with as text, its first character (keepLeadingMark), as the
+// block index of a comment or a message cuts its body (itemblocks.Split), where Parse drops it as a
+// byte order mark: the mark is read as any other character is, so `\ufeff---` opens no front
+// matter, `\ufeff# H\ntext` is one paragraph whose text starts with the mark, and the first block
+// of such markdown starts at its first byte, on the mark. Every build serving the database writes
+// that index's rows (comment_blocks, message_blocks) for the bodies it is handed, and a build
+// whose parse reads the mark as text cuts such a body at these starts: two builds serving one
+// database write the same rows for one body, the same count of blocks and, for each, the same
+// position, type and text hash, and neither reads the other's rows as misaligned with the body.
 func ParseWithSourceStarts(markdown string) (*Node, []int, error) {
-	reading, err := readMarkdown(markdown, readOptions{frontmatter: true, budget: NewWriteBudget(), at: fromStart})
+	reading, err := readMarkdown(markdown, readOptions{frontmatter: true, budget: NewWriteBudget(), at: fromStart, leading: keepLeadingMark})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -77,7 +88,7 @@ func ParseWithSourceStarts(markdown string) (*Node, []int, error) {
 // quote, footnote definition, table or other container between them and the document. Each
 // heading is one the document or such a typed block holds, directly or inside a list, a quote or
 // a footnote definition (OutlineHeading.ContainerEnd). Each offset counts markdown's own bytes,
-// the U+0000 the parse reads as U+FFFD included (startsInMarkdown), as ParseWithSourceStarts' do.
+// the byte order mark the parse drops ahead of the first line included.
 type Outline struct {
 	// Headings is each ATX heading, in document order.
 	Headings []OutlineHeading
@@ -124,15 +135,18 @@ func RenderingOutline(markdown string) (Outline, error) {
 	return outlineOf(reading.syntax, markdown), nil
 }
 
-func parseStamped(markdown string, budget *WriteBudget) (*Node, error) {
-	return parseStampedAt(markdown, fromStart, budget, mintBlockID)
+// parseStamped is Parse, spending budget, of markdown that leading says is a whole text or a
+// piece of one (leadingMark): Parse reads a whole text, and a find's quote is a piece of the text
+// it is found in (renderedMarkdownQuote).
+func parseStamped(markdown string, leading leadingMark, budget *WriteBudget) (*Node, error) {
+	return parseStampedAt(markdown, fromStart, leading, budget, mintBlockID)
 }
 
 // parseStampedAt is parseStamped of markdown that stands at at in what the caller wrote, so a
 // refusal names the caller's line and charges nothing for what the server wrote ahead of it, with
 // mint minting the id of every block left without one (ensureBlockIDs).
-func parseStampedAt(markdown string, at origin, budget *WriteBudget, mint func() string) (*Node, error) {
-	reading, err := readMarkdown(markdown, readOptions{frontmatter: true, budget: budget, at: at})
+func parseStampedAt(markdown string, at origin, leading leadingMark, budget *WriteBudget, mint func() string) (*Node, error) {
+	reading, err := readMarkdown(markdown, readOptions{frontmatter: true, budget: budget, at: at, leading: leading})
 	if err != nil {
 		return nil, err
 	}
@@ -165,7 +179,7 @@ func ParseWritten(markdown string, live *Node) (*Node, WrittenReadBack, error) {
 	// The parse asks for a syntax tree it does not use, so that where markdown is its own
 	// rendering, the read-back, which answers that tree, takes this read rather than a second one
 	// (sharedReads).
-	doc, err := parseForWriteHolding(markdown, live, live, true, "", NewWriteBudget(), true)
+	doc, err := parseForWriteHolding(markdown, live, live, true, "", dropLeadingMark, NewWriteBudget(), true)
 	if err != nil {
 		return nil, WrittenReadBack{}, err
 	}
@@ -185,7 +199,7 @@ func ParseWritten(markdown string, live *Node) (*Node, WrittenReadBack, error) {
 // onto a block the markdown leaves unchanged (carryBlockIDs), and a block naming none is minted
 // one, as a new document's is.
 func ParseWrittenAsReplacement(markdown string) (*Node, WrittenReadBack, error) {
-	doc, err := parseUnstamped(LineFeeds(markdown), fromStart, true, NewWriteBudget())
+	doc, err := parseUnstamped(LineFeeds(markdown), NewWriteBudget())
 	if err != nil {
 		return nil, WrittenReadBack{}, err
 	}
@@ -210,9 +224,11 @@ func withWrittenReadBack(doc *Node) (*Node, WrittenReadBack, error) {
 // front-matter block opening the markdown is front matter, as Parse reads it. Its tables' short
 // rows are padded on budget, the caller write's, which its other fragments share. It judges the
 // markdown against no document, so an element this build cannot create yet is refused wherever
-// it is written: a write into a live document parses with ParseFragmentHolding.
+// it is written: a write into a live document parses with ParseFragmentHolding. The markdown is a
+// piece of the text it is written into, so a U+FEFF it starts with is its first character
+// (keepLeadingMark), wherever it is written.
 func ParseFragment(markdown string, opensDocument bool, budget *WriteBudget) (*Node, error) {
-	return parseForWrite(markdown, nil, opensDocument, "", budget)
+	return parseForWriteHolding(markdown, nil, nil, opensDocument, "", keepLeadingMark, budget, false)
 }
 
 // ParseFragmentHolding is ParseFragment of markdown written into live - an insert, a replace's
@@ -220,7 +236,7 @@ func ParseFragment(markdown string, opensDocument bool, budget *WriteBudget) (*N
 // element live already holds need not be creatable by this build, as an upload of the whole
 // document over live may keep it.
 func ParseFragmentHolding(markdown string, opensDocument bool, budget *WriteBudget, live *Node) (*Node, error) {
-	return parseForWriteHolding(markdown, nil, live, opensDocument, "", budget, false)
+	return parseForWriteHolding(markdown, nil, live, opensDocument, "", keepLeadingMark, budget, false)
 }
 
 // ParseFragmentInto parses markdown a caller writes inside a block of type parent of live, after
@@ -232,26 +248,30 @@ func ParseFragmentHolding(markdown string, opensDocument bool, budget *WriteBudg
 // this build. The tree is a document holding those blocks, as ParseFragment's is; whether they may
 // close the block is InsertInto's to judge, against the children the block holds already.
 func ParseFragmentInto(markdown, parent string, budget *WriteBudget, live *Node) (*Node, error) {
-	return parseForWriteHolding(markdown, nil, live, false, parent, budget, false)
+	return parseForWriteHolding(markdown, nil, live, false, parent, keepLeadingMark, budget, false)
 }
 
-// parseForWrite is the parse ParseForWrite and ParseFragment share. The markdown's tree is judged
-// for repeated ids (RepeatedBlockID) with only the ids it names, then takes the ids of the blocks
-// of live it leaves unchanged (carryBlockIDs), and only then is an id minted for each block still
-// without one (EnsureBlockIDs), so the refusal and the carry see only the ids the markdown named.
-// The tree is held to the content rule of each block a live document keeps in any order
-// (writtenContentError), since a caller wrote it in one piece. within is the type of the block
-// whose children the markdown's blocks are, "" for a document's (validateWithin).
-func parseForWrite(markdown string, live *Node, readFrontmatter bool, within string, budget *WriteBudget) (*Node, error) {
-	return parseForWriteHolding(markdown, live, live, readFrontmatter, within, budget, false)
+// parseForWrite is the parse of a whole text a caller writes, which drops the byte order mark the
+// text may start with (dropLeadingMark); the fragments' parses (ParseFragment) share
+// parseForWriteHolding with it. The markdown's tree is judged for repeated ids (RepeatedBlockID)
+// with only the ids it names, then takes the ids of the blocks of live it leaves unchanged
+// (carryBlockIDs), and only then is an id minted for each block still without one
+// (EnsureBlockIDs), so the refusal and the carry see only the ids the markdown named. The tree is
+// held to the content rule of each block a live document keeps in any order
+// (writtenContentError), since a caller wrote it in one piece.
+func parseForWrite(markdown string, live *Node, budget *WriteBudget) (*Node, error) {
+	return parseForWriteHolding(markdown, live, live, true, "", dropLeadingMark, budget, false)
 }
 
 // parseForWriteHolding is parseForWrite whose markdown may keep an element held holds that this
 // build cannot create (refuseUncreatable), live being the tree whose block ids it carries:
-// ParseFragmentHolding and ParseFragmentInto carry none, and hold the live document they write
-// into. syntax asks the engine for the syntax tree as well, which the parse does not use.
-func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter bool, within string, budget *WriteBudget, syntax bool) (*Node, error) {
-	reading, err := readMarkdown(LineFeeds(markdown), readOptions{frontmatter: readFrontmatter, within: within, budget: budget, at: fromStart, syntax: syntax})
+// ParseFragment, ParseFragmentHolding and ParseFragmentInto carry none, and the last two hold the
+// live document they write into. within is the type of the block whose children the markdown's
+// blocks are, "" for a document's (validateWithin). leading says whether the markdown is a whole
+// text or a piece of one (leadingMark). syntax asks the engine for the syntax tree as well, which
+// the parse does not use.
+func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter bool, within string, leading leadingMark, budget *WriteBudget, syntax bool) (*Node, error) {
+	reading, err := readMarkdown(LineFeeds(markdown), readOptions{frontmatter: readFrontmatter, within: within, budget: budget, at: fromStart, syntax: syntax, leading: leading})
 	if err != nil {
 		return nil, err
 	}
@@ -340,13 +360,49 @@ func LineFeedAttrs(attrs map[string]any) map[string]any {
 	return out
 }
 
-// parseUnstamped is Parse before EnsureBlockIDs: blocks keep the ids their markdown names, and a
-// block that names none has none yet. Without readFrontmatter a closed front-matter block is read
-// as the blocks its lines make. at is where markdown stands in what the caller wrote, which a
-// refusal's line number counts from.
-func parseUnstamped(markdown string, at origin, readFrontmatter bool, budget *WriteBudget) (*Node, error) {
-	reading, err := readMarkdown(markdown, readOptions{frontmatter: readFrontmatter, budget: budget, at: at})
+// parseUnstamped is Parse before EnsureBlockIDs of markdown, a whole text read from its start:
+// blocks keep the ids their markdown names, and a block that names none has none yet. A closed
+// front-matter block opening it is front matter, a refusal's line number counts from its first
+// line, and the byte order mark it may start with is dropped (dropLeadingMark).
+func parseUnstamped(markdown string, budget *WriteBudget) (*Node, error) {
+	reading, err := readMarkdown(markdown, readOptions{frontmatter: true, budget: budget, at: fromStart})
 	return reading.doc, err
+}
+
+// leadingMark is what a read makes of a U+FEFF its markdown starts with. A whole text read from
+// its start (dropLeadingMark) drops that one character, a byte order mark, before it reads the
+// first line, as the engine's parser does (micromark's preprocess); a second U+FEFF after it, and
+// one a character reference writes, is text. A piece of a text read alone (keepLeadingMark) - a
+// fragment a caller writes into a document, a find's quote - does not stand at that text's start,
+// so a U+FEFF it starts with is its first character, and the read takes it behind a line ending
+// (readEngineSource). The block index of a comment or a message reads its whole body so too
+// (ParseWithSourceStarts), so that it cuts the body as every build serving the database cuts it.
+type leadingMark int
+
+const (
+	dropLeadingMark leadingMark = iota
+	keepLeadingMark
+)
+
+// PieceMarkdown is piece, a text cut from inside a whole text to be read alone - a block's text,
+// its excerpt, a typed block's content, the block a reply quotes - written so that a reader of a
+// whole text reads it as the piece: as it is, but where it starts with U+FEFF, with one line feed
+// before it. A read of a whole text drops a U+FEFF at the text's first byte as a byte order mark
+// (dropLeadingMark, ReadForDisplay), and one at no other byte, so a piece read alone through such
+// a reader would lose a character that is content where the piece stands in its text. Behind the
+// line feed the character stands at no text's first byte, and the piece's first line still starts
+// with it, as that line does in its text, so the line opens the block it opens there and each
+// delimiter on it flanks as it does there; the blank line before it reads as nothing. A character
+// reference (`&#xFEFF;`, which the writer writes at a rendering's first byte) would read as the
+// character too, but as punctuation to the flanking rules, so `_a_` after it would open emphasis
+// the text does not. The line feed moves every offset and line number the read takes one on, so
+// a caller reads none of them from it: a tree, a quote's matches, a block's words. A piece that
+// does not start with the mark is answered as it came, uncopied.
+func PieceMarkdown(piece string) string {
+	if strings.HasPrefix(piece, plain.ByteOrderMark) {
+		return "\n" + piece
+	}
+	return piece
 }
 
 // outlineOf is the Outline of markdown read from its syntax tree root, every place taken from the

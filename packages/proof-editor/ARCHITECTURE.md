@@ -17,6 +17,7 @@
 - `src/engine-host.ts`: the request/answer interface embedded by the Go adapter.
   Its `withoutHTMLComments` operation applies `src/raw-html.ts` to an already-stored HTML value without parsing Markdown.
   Its `tableCodePipes` operation applies `src/table-code-pipes.ts` to the document's table code spans.
+  Its read places and element-budget refusals name UTF-8 offsets in the original Markdown, including the byte order mark the parser drops before counting its own positions.
 
 - `src/block-schema.ts`: the typed-block grammar, whose shape is the one the server declares in `packages/contracts/schemas/block-schema.schema.json`; `src/editor/schema/block-ids.ts`: the block ids.
 

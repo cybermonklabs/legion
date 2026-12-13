@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/plain"
 )
 
 // longestWholeReferenceRunes is the longest reference HeadRefs keeps whole, in runes: the text it
@@ -66,6 +67,13 @@ const longestWholeReferenceRunes = 1024
 // to that edge, or that the window opens and does not close in the paragraph it ends in, may close
 // past it, so it counts as crossing the cut (windowSpans).
 //
+// value is read from the start of the text it opens: a byte order mark it starts with is dropped
+// before its links, its code and its bare candidates are read (text.ReadSyntax, text.CodeRanges,
+// mentionStart), as the browser's reader drops it, so the cut keeps whole what that reader draws.
+// The head is still a cut of value, the mark's bytes included, and a head of the mark alone is a
+// head of nothing, which the cut by length stands in for as it does at the start of a text without
+// the mark. A piece of a text read alone, whose leading U+FEFF is text, is cut by HeadRefsOfPiece.
+//
 // The dashboard's headRefs (`packages/dispatch/web/src/features/refs/head-refs.ts`) cuts the
 // same way, and text's `testdata/head-refs.json` is the table both copies are held to. It answers
 // the engine's error where the engine reads no syntax or writes no head.
@@ -91,11 +99,41 @@ func HeadRefs(value string, limit int, ellipsis string, origins text.Origins) (s
 	if !over {
 		return value, nil
 	}
-	head, err := headOf(value[:window], window < len(value), cut, ellipsis, origins)
+	_, mark := plain.WithoutLeadingMark(value)
+	head, err := headOf(value[:window], window < len(value), cut, mark, ellipsis, origins)
 	if err != nil {
 		return "", err
 	}
 	return head + ellipsis, nil
+}
+
+// HeadRefsOfPiece is HeadRefs of piece, a text cut from inside another and read alone - a block's
+// text - which reads a U+FEFF the piece starts with as its first character rather than as a byte
+// order mark: the head counts it, holds it, and keeps whole the references the piece holds read
+// with it there, as it does every other character. HeadRefs reads value as a whole text, dropping
+// one mark it starts with before its readers (text.ReadSyntax, text.CodeRanges, mentionStart) read
+// the rest.
+//
+// A piece that does not start with the mark is read alike by both, and is HeadRefs' own cut. One
+// that does is cut as HeadRefs cuts it behind one more mark, which HeadRefs drops in place of the
+// piece's own, with limit one rune more for that mark, which is then taken off the head. Each
+// reader under HeadRefs reads a value behind one mark as the value itself, each offset three bytes
+// on; the walk counts the mark as one rune ahead of the piece's, so the cut, the window and
+// whether the piece runs past limit are the piece's, three bytes on; and no head ends before the
+// mark (headOf's floor), where the walk back over the piece alone stops at its start. So each cut
+// HeadRefs moves and each head it keeps is the piece's, three bytes on, behind the mark taken off.
+// That holds wherever limit is no less than the ellipsis's runes. Below that HeadRefs keeps no
+// rune of any text, and answers the piece where it fits and the ellipsis alone where it does not,
+// whatever the piece starts with, so the cut is HeadRefs' own there too.
+func HeadRefsOfPiece(piece string, limit int, ellipsis string, origins text.Origins) (string, error) {
+	if !strings.HasPrefix(piece, plain.ByteOrderMark) || limit < utf8.RuneCountInString(ellipsis) {
+		return HeadRefs(piece, limit, ellipsis, origins)
+	}
+	head, err := HeadRefs(plain.ByteOrderMark+piece, limit+1, ellipsis, origins)
+	if err != nil {
+		return "", err
+	}
+	return head[len(plain.ByteOrderMark):], nil
 }
 
 // headBytes counts what headWork answers.
@@ -109,9 +147,11 @@ var headBytes atomic.Uint64
 func headWork() uint64 { return headBytes.Load() }
 
 // headOf is the head of window, value's first runes, cut at cut (HeadRefs), without its ellipsis:
-// window up to where the walk back ends (headEnd), or, where that leaves nothing, the cut by
-// length with what it leaves open closed (closeCut).
-func headOf(window string, truncated bool, cut int, ellipsis string, origins text.Origins) (string, error) {
+// window up to where the walk back ends (headEnd), or, where that leaves nothing past floor, the
+// cut by length with what it leaves open closed (closeCut). floor is where a whole head's text
+// starts, past the byte order mark value may start with (plain.WithoutLeadingMark): a head of the
+// mark alone is a head of nothing.
+func headOf(window string, truncated bool, cut, floor int, ellipsis string, origins text.Origins) (string, error) {
 	headBytes.Add(uint64(len(window)))
 	written, err := cutReferences(window, origins)
 	if err != nil {
@@ -130,7 +170,7 @@ func headOf(window string, truncated bool, cut int, ellipsis string, origins tex
 	if err != nil {
 		return "", err
 	}
-	if end > 0 {
+	if end > floor {
 		return window[:end], nil
 	}
 	return closeCut(window, read, written, spans, cut)

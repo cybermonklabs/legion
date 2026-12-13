@@ -33,17 +33,18 @@ type SourceBlock struct {
 }
 
 // TypedSource is a typed block of a stored version as its bytes stand: From and To are byte
-// offsets into the version's markdown exactly as it was stored, its line endings and its U+0000
-// characters included. From is where the block's opening fence starts, past the indentation of
-// its line and the markers of the containers that hold it; To is where its closing line ends,
-// before that line's line ending. A typed block that no line of its own closes ends where the
-// typed block holding it ends, since that block's closing line closes both; one that a list item,
-// a quote or a footnote definition holds ends at the end of the last line it holds that carries
-// more than spaces and tabs. Attributes is each attribute of the type's schema that the opening
-// line holds, in the schema's order, with the value as the line writes it, its character
-// references decoded and no quotes, and the kind the schema declares it under: an attribute whose
-// schema entry has `markdown: false` is listed too, since the version holds it, although the parse
-// leaves it off the tree. It is nil for a line holding none.
+// offsets into the version's markdown exactly as it was stored, its line endings, its U+0000
+// characters and the byte order mark it may start with included. From is where the block's
+// opening fence starts, past the indentation of its line and the markers of the containers that
+// hold it; To is where its closing line ends, before that line's line ending. A typed block that
+// no line of its own closes ends where the typed block holding it ends, since that block's
+// closing line closes both; one that a list item, a quote or a footnote definition holds ends at
+// the end of the last line it holds that carries more than spaces and tabs. Attributes is each
+// attribute of the type's schema that the opening line holds, in the schema's order, with the
+// value as the line writes it, its character references decoded and no quotes, and the kind the
+// schema declares it under: an attribute whose schema entry has `markdown: false` is listed too,
+// since the version holds it, although the parse leaves it off the tree. It is nil for a line
+// holding none.
 type TypedSource struct {
 	From, To   int
 	Attributes []model.BlockAttributeValue
@@ -57,11 +58,12 @@ type TypedSource struct {
 // was never stored.
 //
 // The read takes markdown as every reader of a document does: each CR LF and each lone carriage
-// return ends a line (LineFeeds), and each U+0000 reads as U+FFFD. Each range is mapped back to the
-// bytes markdown holds, so it cuts them, line endings and all. It reads with the strict reader,
-// refusing what that reader refuses except a bare opening line of a declared typed block (the
-// engine's stored read, `stored` in ./engine-read-options.ts of packages/proof-editor). A version
-// holding an element this build does not know is ErrUnknownElement, as a stored rendering read
+// return ends a line (LineFeeds), a byte order mark the version starts with is dropped, and each
+// U+0000 reads as U+FFFD. Each range is mapped back to the bytes markdown holds, so it cuts them,
+// mark, line endings and all. It reads with the strict reader, refusing what that reader refuses
+// except a bare opening line of a declared typed block (the engine's stored read, `stored` in
+// ./engine-read-options.ts of packages/proof-editor). A version holding an element this build does
+// not know is ErrUnknownElement, as a stored rendering read
 // back is refused (ParseRenderingWithBlockIDs). The parse spends the read-back's budget, since a
 // stored version is a reading of what a write stored. It mints no block id, so it reads the same
 // listing from the same bytes every time.

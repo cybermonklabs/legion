@@ -282,7 +282,12 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
     const weighed =
       budget === undefined || policy.typedBlocks !== "strict"
         ? { result: parse(), nodes: undefined }
-        : weighing(budget, utf16Offset(markdown, budget.server), count, parse);
+        : weighing(
+            budget,
+            Math.max(utf16Offset(markdown, budget.server) - leadingMark(markdown), 0),
+            count,
+            parse
+          );
     const parsed = weighed.result;
     if ("answer" in parsed) return parsed.answer;
     if ("stop" in parsed) return pastTheStop(markdown, policy, parsed.stop);
@@ -308,14 +313,17 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
         };
   };
 
+  /** The answer of a read whose parse stopped at its element guard. `stop` names its places as
+   *  the parse counts them, past the byte order mark `markdown` may start with (`leadingMark`). */
   const pastTheStop = (
     markdown: string,
     policy: ReadPolicy,
     stop: EarlyElementStop
   ): EngineAnswer => {
+    const mark = leadingMark(markdown);
     const { blockRefusalAt } = stop;
     if (blockRefusalAt !== undefined) {
-      const line = lineBreaks(markdown.slice(0, blockRefusalAt)) + 1;
+      const line = lineBreaks(markdown.slice(0, blockRefusalAt + mark)) + 1;
       return {
         refusal: {
           message: `line ${line}: a block opens past the block bound`,
@@ -324,7 +332,7 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
         },
       };
     }
-    const at = lineStartPast(markdown, stop.at, stop.linesPast);
+    const at = lineStartPast(markdown, stop.at + mark, stop.linesPast);
     // Only native openers can make a nesting refusal; ordinary lines need no second parse.
     if (stop.needsNestingRead) {
       const lineFeed = markdown.indexOf("\n", at);
@@ -650,6 +658,13 @@ function isBlockNode(value: unknown): value is ProseMirrorNode {
   );
 }
 
+/** How many UTF-16 code units of `text` the parse drops before it counts the offsets its tree and
+ *  its tokens name: the one U+FEFF, a byte order mark, `text` may start with (micromark's
+ *  preprocess drops it), and none where `text` starts otherwise. A second mark is text. */
+function leadingMark(text: string): number {
+  return text.charCodeAt(0) === 0xfeff ? 1 : 0;
+}
+
 /** The UTF-8 byte offsets of UTF-16 offsets into `text`: a table of every 64th offset's, and a
  *  scan of at most 63 code units past one. A surrogate pair takes its four bytes at its high
  *  half, and a half standing alone the three of U+FFFD, as an encoder writes it. */
@@ -750,6 +765,8 @@ class ReadTrace {
   syntax: SyntaxNode | undefined;
   /** What the syntax tree weighs, where the read has an element budget. */
   elements: number | undefined;
+  /** The UTF-8 byte offset in the markdown read of a UTF-16 offset the parse names, which counts
+   *  past the byte order mark the markdown may start with (`leadingMark`). */
   readonly #bytes: (index: number) => number;
 
   /** The text the tree's offsets count into (`markdownSource`). */
@@ -765,7 +782,9 @@ class ReadTrace {
     readonly elementBudget?: ElementBudget
   ) {
     this.#markdown = markdown;
-    this.#bytes = utf8Offsets(markdown);
+    const bytes = utf8Offsets(markdown);
+    const mark = leadingMark(markdown);
+    this.#bytes = mark === 0 ? bytes : (index) => bytes(index + mark);
     this.#source = markdownSource({ toString: () => markdown });
   }
 

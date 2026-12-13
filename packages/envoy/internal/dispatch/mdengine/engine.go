@@ -398,3 +398,81 @@ type ScriptError struct {
 }
 
 func (e *ScriptError) Error() string { return "mdengine: " + e.Message }
+
+// MovePlaces moves every place r holds by move: each block's span, and each syntax node's place
+// and every place of the facts its parse recorded on it. A node's place of -1, which names none,
+// stays -1. A column count or a fence's width is no place and stays as it is.
+func (r *ReadResult) MovePlaces(move func(int) int) {
+	for index := range r.Blocks {
+		r.Blocks[index].From = move(r.Blocks[index].From)
+		r.Blocks[index].To = move(r.Blocks[index].To)
+	}
+	if r.Syntax != nil {
+		r.Syntax.movePlaces(move)
+	}
+}
+
+func (node *SyntaxNode) movePlaces(move func(int) int) {
+	if node.From >= 0 {
+		node.From, node.To = move(node.From), move(node.To)
+	}
+	if node.Data != nil {
+		node.Data.movePlaces(move)
+	}
+	for index := range node.Children {
+		node.Children[index].movePlaces(move)
+	}
+}
+
+func (facts *SyntaxFacts) movePlaces(move func(int) int) {
+	span := func(span *SyntaxSpan) {
+		span.Start, span.End = move(span.Start), move(span.End)
+	}
+	each := func(places []int) {
+		for index := range places {
+			places[index] = move(places[index])
+		}
+	}
+	if resource := facts.Resource; resource != nil {
+		resource.LabelEnd = move(resource.LabelEnd)
+		span(&resource.Destination)
+	}
+	if lines := facts.FenceLines; lines != nil {
+		lines.Opening.Start, lines.Opening.End = move(lines.Opening.Start), move(lines.Opening.End)
+		if closing := lines.Closing; closing != nil {
+			closing.Start, closing.End = move(closing.Start), move(closing.End)
+		}
+	}
+	if code := facts.CodeSpan; code != nil {
+		code.OpenerEnd, code.CloserStart = move(code.OpenerEnd), move(code.CloserStart)
+	}
+	if marker := facts.Marker; marker != nil {
+		marker.Start, marker.End, marker.ContentStart = move(marker.Start), move(marker.End), move(marker.ContentStart)
+	}
+	if directive := facts.Directive; directive != nil {
+		span(&directive.Opening)
+		if directive.Closing != nil {
+			span(directive.Closing)
+		}
+		each(directive.ContentStarts)
+	}
+	if facts.Label != nil {
+		span(facts.Label)
+	}
+	each(facts.Escapes)
+	for index := range facts.InlineSource {
+		source := &facts.InlineSource[index]
+		source.Start, source.End = move(source.Start), move(source.End)
+		if source.LabelEnd != nil {
+			end := move(*source.LabelEnd)
+			source.LabelEnd = &end
+		}
+	}
+	each(facts.CellDelimiters)
+	each(facts.ContentStarts)
+	for index := range facts.QuotePrefixes {
+		prefix := &facts.QuotePrefixes[index]
+		prefix.Start, prefix.MarkerEnd, prefix.End = move(prefix.Start), move(prefix.MarkerEnd), move(prefix.End)
+	}
+	each(facts.ValueStarts)
+}

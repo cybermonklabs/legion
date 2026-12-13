@@ -283,17 +283,20 @@ func TestFindDecisionCardEndsALineAtALoneCarriageReturn(t *testing.T) {
 	}
 }
 
-// A body whose opening line stands behind a byte-order mark: the browser's parser drops one U+FEFF
-// before it reads the line and opens the `ask`, and the engine this package reads with is that
-// parser, so the card is found where it stands without the mark.
-func TestFindDecisionCardReadsAnOpenerAByteOrderMarkStandsBefore(t *testing.T) {
+// A body whose opening line stands behind one byte-order mark is read as the browser's parser
+// reads it: that parser drops one U+FEFF before it reads the first line, and the engine this
+// package reads with is that parser, so the ask block opened on that line is found at its own
+// place, with attributes or without. A second mark after the first is the line's first character
+// to both, so the line is a paragraph and no card is found behind two marks.
+func TestFindDecisionCardReadsAnOpenerBehindOneByteOrderMark(t *testing.T) {
 	t.Parallel()
-	for _, markdown := range []string{
-		"\ufeff:::ask\nShip it?\n:::\n",
-		"\ufeff:::ask{urgency=\"med\"}\nShip it?\n:::\n",
-	} {
-		if card, found := FindDecisionCard(markdown); !found || card != (DecisionCard{Position: 1, Type: "ask"}) {
-			t.Fatalf("FindDecisionCard(%q) = %+v, %v, want block 1 (ask)", markdown, card, found)
+	for _, opener := range []string{":::ask", ":::ask{urgency=\"med\"}"} {
+		body := opener + "\nShip it?\n:::\n"
+		if card, found := FindDecisionCard("\ufeff" + body); !found || card != (DecisionCard{Position: 1, Type: "ask"}) {
+			t.Errorf("FindDecisionCard(%q) = %+v, %v, want the ask block at 1", "\ufeff"+body, card, found)
+		}
+		if card, found := FindDecisionCard("\ufeff\ufeff" + body); found {
+			t.Errorf("FindDecisionCard(%q) = %+v, %v, want no card behind two marks", "\ufeff\ufeff"+body, card, found)
 		}
 	}
 }

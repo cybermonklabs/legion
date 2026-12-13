@@ -229,8 +229,8 @@ func TestAStrictReadWithSyntaxAnswersTheSameTreeRefusalAndBudgetAsWithout(t *tes
 	}
 	for _, tc := range cases {
 		plainBudget, syntaxBudget := NewWriteBudget(), NewWriteBudget()
-		plainDoc, plainErr := parseForWriteHolding(tc.markdown, nil, nil, true, "", plainBudget, false)
-		syntaxDoc, syntaxErr := parseForWriteHolding(tc.markdown, nil, nil, true, "", syntaxBudget, true)
+		plainDoc, plainErr := parseForWriteHolding(tc.markdown, nil, nil, true, "", dropLeadingMark, plainBudget, false)
+		syntaxDoc, syntaxErr := parseForWriteHolding(tc.markdown, nil, nil, true, "", dropLeadingMark, syntaxBudget, true)
 		if errText(plainErr) != errText(syntaxErr) {
 			t.Errorf("%s: write parse error without syntax %q, with syntax %q", tc.name, errText(plainErr), errText(syntaxErr))
 		}
@@ -257,8 +257,8 @@ func TestAStrictReadWithSyntaxAnswersTheSameTreeRefusalAndBudgetAsWithout(t *tes
 		return &WriteBudget{limit: maxTablePaddingCells, scope: "this write", elements: newElementCount(2)}
 	}
 	b1, b2 := small(), small()
-	_, e1 := parseForWriteHolding(sharedReadsText, nil, nil, true, "", b1, false)
-	_, e2 := parseForWriteHolding(sharedReadsText, nil, nil, true, "", b2, true)
+	_, e1 := parseForWriteHolding(sharedReadsText, nil, nil, true, "", dropLeadingMark, b1, false)
+	_, e2 := parseForWriteHolding(sharedReadsText, nil, nil, true, "", dropLeadingMark, b2, true)
 	if !errors.Is(e1, ErrTooManyElements) || errText(e1) != errText(e2) || b1.elements.made != b2.elements.made {
 		t.Errorf("element refusal without syntax %q (%d), with syntax %q (%d)", errText(e1), b1.elements.made, errText(e2), b2.elements.made)
 	}

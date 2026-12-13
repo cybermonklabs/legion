@@ -43,6 +43,13 @@
 // The server's table of inserts and the ask blocks it adds
 // (packages/envoy/internal/dispatch/api/testdata/decision-block-inserts.json) holds this reading
 // to the server's.
+//
+// A U+FEFF, a byte order mark, is read as the server reads it in each string. An issue's spec and
+// an artifact's content are whole texts, which the server parses from their start (ParseWritten):
+// it drops the one mark such a text starts with before it reads the first line, so an ask block
+// opened behind it is a new ask. An insert's markdown and a replacement are pieces of the document
+// they are written into, and the server keeps a mark a piece starts with as its first character
+// (pmdoc.ParseFragmentHolding), so a line behind it opens no block.
 
 import { goTrimSpace } from "@legion/contracts/go-blank";
 import { leadingBlockMarkerWidth, leadingTaskCheckboxWidth, questionBlocks } from "./markdown";
@@ -71,16 +78,19 @@ export function newAsks(toolName: string, input: Readonly<Record<string, unknown
     case "dispatch_ask":
       return [questionAsk(input)];
     case "dispatch_issue":
-      return typeof input.spec === "string" ? askBlocks(input.spec) : [];
+      return typeof input.spec === "string" ? scanAsks(input.spec, WHOLE_TEXT) : [];
     case "dispatch_artifact":
-      return typeof input.content === "string" ? askBlocks(input.content) : [];
+      return typeof input.content === "string" ? scanAsks(input.content, WHOLE_TEXT) : [];
     case "dispatch_doc_edit":
       return editOps(input).flatMap((op): NewAsk[] => {
         const { op: kind, markdown, with: replacement, type, block } = op;
         // Inserted text reads a closed front-matter block as front matter only where it lands at
         // the document's start (pmdoc.ParseFragment's opensDocument); a "start" anchor is that.
         if (kind === "insert" && typeof markdown === "string") {
-          return scanAsks(markdown, op.before === "start" || op.after === "start");
+          return scanAsks(markdown, {
+            frontMatter: op.before === "start" || op.after === "start",
+            wholeText: false,
+          });
         }
         // A `with` is read as an `insert`'s markdown is, over each string the server might parse
         // it as: the module comment says why the scan reads it that way and what that
@@ -115,7 +125,7 @@ export function newAskCount(toolName: string, input: Readonly<Record<string, unk
   for (const op of editOps(input)) {
     count +=
       op.op === "replace" && typeof op.with === "string"
-        ? Math.max(...replacementReadings(op.with).map((text) => scanAsks(text, false).length))
+        ? Math.max(...replacementReadings(op.with).map((text) => scanAsks(text, PIECE).length))
         : newAsks(toolName, { ops: [op] }).length;
   }
   return count;
@@ -152,22 +162,44 @@ export function openingOf(text: string): string {
   return Array.from(text.replace(/\s+/g, " ").trim()).slice(0, OPENING_CODE_POINTS).join("");
 }
 
-/** Each ask block in `markdown`, in document order, as the Dispatch server reads a document. */
+/**
+ * Each ask block in `markdown`, one block's text or another piece of a document read alone, in
+ * document order, as the Dispatch server reads a document's blocks: its front matter read first,
+ * and a U+FEFF it starts with read as its first character, as the server reads a piece
+ * (pmdoc.ParseFragmentHolding keeps the mark).
+ */
 export function askBlocks(markdown: string): NewAsk[] {
-  return scanAsks(markdown, true);
+  return scanAsks(markdown, { frontMatter: true, wholeText: false });
 }
 
-/** Each ask block in `markdown`, its front matter read first when `frontMatter` is set. */
-function scanAsks(markdown: string, frontMatter: boolean): NewAsk[] {
+/** How `scanAsks` reads a string: its front matter first, where `frontMatter` is set, and as a
+ *  whole text that drops one leading byte order mark, where `wholeText` is set. */
+interface AskScan {
+  readonly frontMatter: boolean;
+  readonly wholeText: boolean;
+}
+
+/** A whole text a call writes, an issue's spec or an artifact's content, read as the server reads
+ *  it (ParseWritten): the one byte order mark it may start with dropped, then its front matter. */
+const WHOLE_TEXT: AskScan = { frontMatter: true, wholeText: true };
+
+/** A `replace`'s `with`: a piece of the document, its front matter not read (the module comment
+ *  says why). */
+const PIECE: AskScan = { frontMatter: false, wholeText: false };
+
+/** Each ask block in `markdown`, in document order, read as the `AskScan` given says. */
+function scanAsks(markdown: string, { frontMatter, wholeText }: AskScan): NewAsk[] {
   // A write's CR LF or lone carriage return is stored as a line feed. Dispatch trims a block's
   // question with Go's `strings.TrimSpace` (parseAskBlock,
   // packages/envoy/internal/dispatch/docs/ask_blocks.go), and `questionBlocks` cuts the text so.
-  return questionBlocks(markdown.replace(/\r\n?/g, "\n"), frontMatter).map(({ id, text }) => ({
-    kind: "block",
-    ...(id === undefined ? {} : { id }),
-    text,
-    opening: openingOf(text),
-  }));
+  return questionBlocks(markdown.replace(/\r\n?/g, "\n"), frontMatter, wholeText).map(
+    ({ id, text }) => ({
+      kind: "block",
+      ...(id === undefined ? {} : { id }),
+      text,
+      opening: openingOf(text),
+    })
+  );
 }
 
 /**
@@ -194,7 +226,7 @@ function replacementAsks(replacement: string): NewAsk[] {
   // two different pairs read as one key.
   const variants = new Map<string, NewAsk>();
   for (const reading of replacementReadings(replacement)) {
-    for (const ask of scanAsks(reading, false)) {
+    for (const ask of scanAsks(reading, PIECE)) {
       const key = JSON.stringify([ask.id ?? null, ask.text]);
       if (!variants.has(key)) variants.set(key, ask);
     }

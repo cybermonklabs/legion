@@ -14,6 +14,12 @@ Findings arrive after merge rather than before it.
 The `main` ruleset has no `code_scanning` rule.
 Such a rule holds a pull request until CodeQL reports, but no pull request starts a CodeQL run now.
 
+## Why analyze installs LLVM and builds the engine bundle
+
+CodeQL's Go extractor loads the workspace's packages with `go/packages` under the job's cgo environment.
+Without the pinned clang and the engine bundle that `mdengine` embeds, v8go's cgo import fails and extraction records package errors instead of complete types for the Dispatch server.
+Running `.github/actions/install-llvm` before setup-go and `codeql-action/init` gives the extractor the same cgo toolchain and bundle every host Go build uses.
+
 ## What gomod-superseded deletes
 
 The analyze job saves the Go module cache, `~/go/pkg/mod`, only on main pushes whose restore missed the exact key.

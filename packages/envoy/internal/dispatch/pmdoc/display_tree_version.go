@@ -27,7 +27,11 @@ import "sync/atomic"
 // background fill (texttreefill) runs one pass per version, and only a version's first pass reads
 // every stored text, so the raise is what gives the texts stored before the mode their trees in
 // it.
-const DisplayTreeVersion = 9
+//
+// This version reads through the editor's one parser, the browser's own, which drops a U+FEFF a
+// whole text starts with before its first line. It stands above every version a Go reader
+// stamped, so each tree one stored is read again.
+const DisplayTreeVersion = 10
 
 // displayTreeVersionNow is the version this process keys a stored tree by. It is a variable
 // seeded from the constant rather than the constant itself because a test has to stand the

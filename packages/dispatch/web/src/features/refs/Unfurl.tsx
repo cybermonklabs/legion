@@ -21,6 +21,8 @@ import { DeletedBody, EditedMark } from "./PostMarks";
 import { ReferenceHostIs } from "./reference-host";
 import { useReferenceHref, useReferenceTarget } from "./reference-target";
 import { buildDispatchReference, type DispatchReferenceRoute, referenceHref } from "./routes";
+import type { TextExtent } from "./syntax-tree";
+import { targetTextIsWhole } from "./target-text-extent";
 import {
   markdownReferenceSpans,
   readTextReferences,
@@ -114,6 +116,9 @@ function DispatchUnfurl({ card }: { card: DispatchCard }): ReactNode {
               <EditedMark at={edited} className={`font-normal ${textMutedOnSurfaceMuted}`} />
             </span>
             {description === undefined ? null : (
+              // A block of a document, a comment or a message is a piece cut from inside a whole
+              // text; every other target's text, a part of an ask's among them, is a whole
+              // stored text (`targetTextIsWhole`).
               <MarkdownPreview
                 className={CARD_BODY_CLASS}
                 lines={2}
@@ -121,6 +126,7 @@ function DispatchUnfurl({ card }: { card: DispatchCard }): ReactNode {
                 source={cardRecord(card.route)}
                 surface="dispatch-reference-card"
                 tree={descriptionTree}
+                wholeText={targetTextIsWhole(card.route)}
               />
             )}
           </>
@@ -160,6 +166,7 @@ function GitHubUnfurl({ href, path }: { href: string; path: string }): ReactNode
             lines={2}
             markdown={issue.data.body}
             surface="github-reference-card"
+            wholeText
           />
         )}
       </a>
@@ -189,9 +196,14 @@ const trailingRun = /\S*/y;
  * issue key written bare, a `#id`) and the GitHub issue and pull-request URLs it leaves alone,
  * which Dispatch knows nothing of. The reading is the caller's, so a body is read once however
  * many times its words are walked. A word spans only what its reference spans: the sentence
- * punctuation and emphasis the reader trims off a reference stays outside it.
+ * punctuation and emphasis the reader trims off a reference stays outside it. `extent` is the
+ * body's, as the reading was made with it (`TextExtent`).
  */
-function referenceWords(body: string, references: readonly TextReference[]): ReferenceWord[] {
+function referenceWords(
+  body: string,
+  references: readonly TextReference[],
+  extent: TextExtent
+): ReferenceWord[] {
   const words: ReferenceWord[] = references.map((reference) => ({
     end: reference.end,
     reference,
@@ -202,7 +214,7 @@ function referenceWords(body: string, references: readonly TextReference[]): Ref
   // address and a host in another case card as the issue page reads them. The card asks
   // GitHub's issues endpoint, which answers for a pull request too. The body is Markdown
   // source, so a link's address ends where the one parser read its destination to end.
-  for (const span of markdownReferenceSpans(body, "http")) {
+  for (const span of markdownReferenceSpans(body, "http", extent)) {
     const address = parseGitHubAddress(span.value);
     if (address !== undefined) {
       words.push({
@@ -277,9 +289,10 @@ function soleReference(body: string, words: readonly ReferenceWord[]): Reference
  */
 function referenceCard(
   body: string,
-  references: readonly TextReference[]
+  references: readonly TextReference[],
+  extent: TextExtent
 ): ReferenceCard | undefined {
-  const word = soleReference(body, referenceWords(body, references));
+  const word = soleReference(body, referenceWords(body, references, extent));
   if (word === undefined) {
     return undefined;
   }
@@ -323,11 +336,13 @@ function referenceCard(
  * Both readings are the caller's (`useTextReferences`): `written`, the text alone, which the
  * shape is read from, and `reading`, the same text with everything the queries answered, which
  * the card is. The renderer that mounts this has made both for the body it painted, so a body
- * costs one reading however many readers of it there are.
+ * costs one reading however many readers of it there are. `wholeText` is the extent both were
+ * read with (`TextExtent.wholeText`).
  */
 export function UnfurlRead({
   body,
   reading,
+  wholeText = false,
   written,
 }: {
   body: string;
@@ -335,16 +350,19 @@ export function UnfurlRead({
   reading: TextReading;
   /** The row of the reading list the card is drawn on (`UnfurlProps`). */
   surface?: DispatchReadingSurface;
+  /** Whether `body` is a whole stored text (`MarkdownBody`'s `wholeText`). */
+  wholeText?: boolean;
   /** The body's references as the text alone reads: what its shape is read from. */
   written: TextReading;
 }): ReactNode {
   const shaped = useMemo(
-    () => soleReference(body, referenceWords(body, written.references)) !== undefined,
-    [body, written]
+    () =>
+      soleReference(body, referenceWords(body, written.references, { wholeText })) !== undefined,
+    [body, wholeText, written]
   );
   const card = useMemo(
-    () => (shaped ? referenceCard(body, reading.references) : undefined),
-    [body, reading, shaped]
+    () => (shaped ? referenceCard(body, reading.references, { wholeText }) : undefined),
+    [body, reading, shaped, wholeText]
   );
 
   if (card === undefined) {
@@ -368,19 +386,24 @@ export function UnfurlRead({
  * from the text alone, and the queries behind the key, the `#id` or the id prefix
  * (`useTextReferences`) are started only for a body that passed it. Almost every body is prose
  * and starts none. The rendered body mounts `UnfurlRead` with its own readings instead
- * (`MarkdownBody`), having started those queries for the links in the text itself.
+ * (`MarkdownBody`), having started those queries for the links in the text itself. `body` is a
+ * whole stored text, so both readings read it as one (`TextExtent.wholeText`).
  */
 export function Unfurl({ body, source, surface }: UnfurlProps): ReactNode {
   const origins = dispatchOrigins();
   // Read again once the engine loads, which reads where a link's address ends
   // (`markdownReferenceSpans`).
   const engine = useLoadedMarkdownEngine();
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the engine's load is a trigger; `readTextReferences` reads the loaded engine itself
-  const written = useMemo(() => readTextReferences(body, { origins }), [body, engine, origins]);
+  const written = useMemo(
+    () => readTextReferences(body, { origins }, { wholeText: true }),
+    [body, engine, origins]
+  );
   const shaped = useMemo(
-    () => soleReference(body, referenceWords(body, written.references)) !== undefined,
+    () =>
+      soleReference(body, referenceWords(body, written.references, { wholeText: true })) !==
+      undefined,
     [body, written]
   );
-  const { reading } = useTextReferences(shaped ? body : "", source);
-  return <UnfurlRead body={body} reading={reading} surface={surface} written={written} />;
+  const { reading } = useTextReferences(shaped ? body : "", source, { wholeText: true });
+  return <UnfurlRead body={body} reading={reading} surface={surface} wholeText written={written} />;
 }
