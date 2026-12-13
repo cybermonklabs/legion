@@ -99,6 +99,7 @@ export function BroadcastsPage(): ReactNode {
                     markdown={sent.body}
                     surface="broadcasts-list-body"
                     tree={sent.body_tree}
+                    wholeText
                   />
                 </Link>
               </ReferenceHostIs>

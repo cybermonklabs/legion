@@ -202,6 +202,7 @@ function AgentExchangeReply({
               source={textSourceOf("message", reply.id, reply.issue_key)}
               surface="agents-row-reply"
               tree={reply.body_tree}
+              wholeText
             />
           </div>
         </QuotableText>
@@ -281,6 +282,7 @@ function AgentTargetedMessage({
                 source={textSourceOf("message", read.message.id, read.message.issue_key)}
                 surface="agents-row-message"
                 tree={read.message.body_tree}
+                wholeText
               />
             </div>
           </QuotableText>

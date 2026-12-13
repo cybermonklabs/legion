@@ -92,11 +92,12 @@ export function draftSource(
  *
  * One pill per reference the renderer would link - none in code and none in another link's
  * words, where no renderer links one (`inLinkWords`), and none for a picture, which the record
- * draws as the picture - at its first appearance, however often the body repeats it.
+ * draws as the picture - at its first appearance, however often the body repeats it. The draft
+ * is the whole text the write stores, so it is read as one (`TextExtent.wholeText`).
  */
 export function useDraftPills(draft: string, source: DraftSource): readonly ReferencePill[] {
   const text = useSettled(draft, draft === "" ? 0 : SEARCH_DEBOUNCE_MS);
-  const written = useMemo(() => readTextReferences(text), [text]);
+  const written = useMemo(() => readTextReferences(text, {}, { wholeText: true }), [text]);
   // Typing opens no scope of a person's read (`read-purpose.ts`). The pills wait on the reads of
   // what the draft names. So a draft the typing rests on opens a scope where it names anything,
   // in that commit and before those reads start, as the search does once its typing rests. A
@@ -129,6 +130,7 @@ export function useDraftPills(draft: string, source: DraftSource): readonly Refe
     source !== undefined && "needsSpecOf" in source
       ? textSourceOf("artifact", summarySpec(issueSummary?.data)?.id, source.needsSpecOf)
       : source,
+    { wholeText: true },
     written
   );
   // The issue the draft is written on, which every pill's reference is read against.
