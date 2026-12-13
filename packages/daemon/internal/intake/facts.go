@@ -4000,7 +4000,8 @@ func recordDuplicate(ctx context.Context, pool store.TxPool, source, eventID str
 // view of an unrecorded issue is outdated below the sequence, or with no sequence once any issue
 // fact applied, and applies nothing; it would miss what Dispatch has said since, a person's
 // withdrawal after the release's write, say. A view of a recorded issue reads no applied sequence:
-// it stands for its delivered event, which the record fences.
+// it stands for its delivered event, which the record fences. The mark is settleObserved's alone:
+// one the fact arrives with is cleared first, so no handler trusts a mark intake did not set.
 //
 // Only issue facts count, on either side: the applied sequence rises for an issue event or a view
 // alone, and any other fact of the issue, an answer, a comment, an ask, a claim or a review,
@@ -4009,7 +4010,12 @@ func recordDuplicate(ctx context.Context, pool store.TxPool, source, eventID str
 // take Dispatch's last sequence of the issue, which any of those raises too.
 func settleObserved(ctx context.Context, tx pgx.Tx, fact Fact) (Fact, bool, int64, error) {
 	issue, ok := fact.(DispatchIssue)
-	if !ok || (!issue.Observed && issue.Seq == 0) {
+	if !ok {
+		return fact, true, 0, nil
+	}
+	issue.OutdatedBy = 0
+	fact = issue
+	if !issue.Observed && issue.Seq == 0 {
 		return fact, true, 0, nil
 	}
 	store := record.NewStore()

@@ -516,3 +516,42 @@ func applyThroughTheDaemonsHandlers(t *testing.T, pool *pgxpool.Pool, project st
 	}
 	return answers
 }
+
+// A mark that arrives already set on an issue event is not intake's: ApplyFact sets the mark itself
+// (settleObserved) and hands on unmarked a fact it did not mark. An event at 5 of an issue nothing
+// applied, sent with OutdatedBy 99, records the root, reaches the handlers with no mark, and is
+// counted as no outdated fact. Without the clear in settleObserved, the handlers see 99, admission
+// records no root, and nothing counts the hold-back. The deep audit's probe (i).
+func TestAMarkSentWithAnIssueEventIsNotTrusted(t *testing.T) {
+	t.Parallel()
+	const key = "ACME-51"
+	pool := testpg.ClonePool(t, "legion_intake_outdated_test")
+	_, _, _, handlers := daemonHandlers(outdatedProject, 10, slog.New(slog.NewTextHandler(&testlog.Buffer{}, nil)))
+	var marks []int64
+	recorder := markRecorder(func(fact intake.DispatchIssue) { marks = append(marks, fact.OutdatedBy) })
+	event := intake.DispatchIssue{Key: key, Seq: 5, Type: "issue.updated", Status: "todo", Title: key, Rank: "M",
+		Labels: []string{dispatch.LegionLabel}, HandedOver: true, ResolvedRepo: drainRepo, OutdatedBy: 99}
+	result, err := intake.ApplyFact(context.Background(), pool, "dispatch", "marked-by-its-sender", event, append(handlers, recorder)...)
+	if err != nil {
+		t.Fatalf("ApplyFact: %v", err)
+	}
+	if issue := issueOf(t, pool, key); issue == nil || issue.LastDispatchSeq != 5 || issue.DispatchStatus != "todo" {
+		t.Errorf("the record of %s = %+v, want it recorded in todo at sequence 5: nothing outdates its event", key, issue)
+	}
+	if want := []int64{0}; !slices.Equal(marks, want) {
+		t.Errorf("the handlers were handed the event marked %v, want %v", marks, want)
+	}
+	if result.OutdatedBy != 0 {
+		t.Errorf("ApplyFact answered OutdatedBy %d, want 0", result.OutdatedBy)
+	}
+}
+
+// markRecorder is a handler that hands each issue fact it applies to its function.
+type markRecorder func(intake.DispatchIssue)
+
+func (r markRecorder) Apply(_ context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
+	if issue, ok := fact.(intake.DispatchIssue); ok {
+		r(issue)
+	}
+	return intake.Result{}, nil
+}
