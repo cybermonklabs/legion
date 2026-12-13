@@ -426,12 +426,25 @@ export async function openedExcerpt(drawn: DrawnExcerpt, what: string): Promise<
   return drawnIn(drawn.row, "full", `${what}, opened`);
 }
 
-/** One block row of the `[[` picker: its excerpt, its label's words (`RefRowLabel`, drawn through
- *  `PlainText`) and the whole row's. */
+/** One block row of the `[[` picker: its excerpt, its element's id, its label's words
+ *  (`RefRowLabel`, drawn through `PlainText`) and the whole row's. */
 export interface PickedExcerpt {
   readonly excerpt: SeededExcerpt;
+  readonly id: string | null;
   readonly label: string;
   readonly row: string;
+}
+
+/** Requires the picked row to be the block row of the node the part_of read answered for its
+ *  excerpt, which `excerpt.is` has held to its owner: `useRefPicker`'s `ref-picker-block-<id>` of
+ *  that node's block. Answers the block's id. */
+export function expectPickedBlock(picked: PickedExcerpt, found: readonly FoundExcerpt[]): string {
+  const block = found[0]?.node.block_id;
+  expect(typeof block, `${picked.excerpt.name}: the read names the part's block`).toBe("string");
+  expect(picked.id, `${picked.excerpt.name}: the picked row is that block's`).toBe(
+    `ref-picker-block-${block}`
+  );
+  return String(block);
 }
 
 /** Each block row of `holder` in the `[[` picker of the Comment box of the Conversation `page`
@@ -461,6 +474,7 @@ export async function pickerParts(
     );
     picked.push({
       excerpt: part.excerpt,
+      id: await shown.getAttribute("id"),
       label: await shownText(label, what),
       row: await shownText(shown, what),
     });
@@ -471,7 +485,7 @@ export async function pickerParts(
 /** A holder whose parts the `[[` picker lists: how it is searched for and picked, the graph read
  *  of its parts, and each of its excerpts with its row. */
 export interface PickerHolder {
-  readonly kind: "document" | "comment";
+  readonly kind: "document" | "comment" | "ask";
   readonly query: string;
   readonly words: string;
   readonly read: GraphReadOf;
@@ -512,6 +526,26 @@ export function commentParts(
     query: "CHARLIE",
     read: { kind: "part_of", of: `/${comment.commentId}` },
     words: "CHARLIE",
+  };
+}
+
+/** The ask as a holder of parts, found by its question's words, its question's one block the one
+ *  row of an ask's part the list holds (`blockKindOf`'s `ask-part`): a block excerpt of an ask's
+ *  part. The picker draws no item's head as a graph excerpt: its ask row draws a search snippet. */
+export function askParts(
+  part: SeededExcerpt & { readonly askId: string; readonly words: string }
+): PickerHolder {
+  return {
+    excerpts: [
+      {
+        excerpt: part,
+        row: (list) => list.locator('[role="option"][data-ref-kind="ask-part"]'),
+      },
+    ],
+    kind: "ask",
+    query: part.words,
+    read: { kind: "part_of", of: `/${part.askId}` },
+    words: part.words,
   };
 }
 

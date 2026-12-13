@@ -63,9 +63,32 @@ import { COMMENT, type FormInput, formInputOf } from "./trees";
  *  `refs/heads.go`): a long block's stored cut is its first this many. */
 const BLOCK_EXCERPT_RUNES = 480;
 
-/** The cause a miss is logged with (`graphExcerptMissGone`, `graphExcerptMissNoProof`), or null
- *  for an excerpt that misses nothing. */
-export type MissCause = "gone source" | "no proven whole text" | null;
+/** The cause a miss is logged with (`graphExcerptMissGone`, `graphExcerptMissNoProof`,
+ *  `graphExcerptMissGuard`), or null for an excerpt that misses nothing. */
+export type MissCause = "gone source" | "no proven whole text" | "guard stopped" | null;
+
+/** The element weight the server refuses a complete parse past (`MaxDocumentElements`,
+ *  `pmdoc/elements.go`). */
+const MAX_DOCUMENT_ELEMENTS = 65_536;
+
+/** c-drawing's over-wide-table fixture: `form`'s text, then, inside its task, a table whose row
+ *  is wider than its header, which the display read refuses as one block. */
+function overWideTableText(form: DrawingFixture): string {
+  return `${form.markdown}\n  | H |\n  | - |\n  | a | EXTRA |\n`;
+}
+
+/** c-drawing's weighed-limit fixture: `form`'s text, then headings enough that the weighed
+ *  element limit refuses the complete parse. */
+function weighedLimitText(form: DrawingFixture): string {
+  return `${form.markdown}\n${"# a\n".repeat(MAX_DOCUMENT_ELEMENTS / 4 + 1)}`;
+}
+
+/** c-drawing's guard-stopped fixture: `form`'s text, then a paragraph of lines enough that the
+ *  element guard stops the parse part-way (`parseCount.stopped`). The three texts are those of
+ *  `api/graph_excerpt_comments_test.go`, with the corpus form in place of its `# KEEP` task. */
+function guardStoppedText(form: DrawingFixture): string {
+  return `${form.markdown}\n${"a\n".repeat(70_000)}`;
+}
 
 /** One node of a graph read, as far as these rows read it. */
 export interface ReadNode {
@@ -81,7 +104,12 @@ export interface ReadNode {
  *  that task's comment out of its tree, and what the server logs of it. */
 export interface SeededExcerpt {
   readonly name: string;
-  readonly source: "document block" | "document mention" | "comment block" | "item head";
+  readonly source:
+    | "document block"
+    | "document mention"
+    | "comment block"
+    | "ask part"
+    | "item head";
   readonly fixture: DrawingFixture;
   /** The task the excerpt holds: its state, and the block after its comment where the cut keeps
    *  it (`expectBoxAndBlock`, `markerAbsence`). */
@@ -99,6 +127,8 @@ export interface SeededExcerpt {
   readonly is: (node: ReadNode) => boolean;
   /** The excerpt's rows in the Referenced by list `panel`. */
   readonly rows: (panel: Locator) => Locator;
+  /** The clause of c-drawing's run the excerpt serves, where it was added for one. */
+  readonly clause?: string;
 }
 
 /** A project document a row lists excerpts under: its id, slug, page and address. */
@@ -208,6 +238,7 @@ interface StoredCut {
   readonly form: FormInput;
   readonly hidden: boolean;
   readonly cause: MissCause;
+  readonly clause?: string;
   readonly clamped: boolean;
 }
 
@@ -284,6 +315,7 @@ async function seedCitingDocument(
       cut: cut.excerpt,
       cause: cut.cause,
       clamped: cut.clamped,
+      ...(cut.clause === undefined ? {} : { clause: cut.clause }),
       fixture: cut.fixture,
       form: cut.form,
       hidden: cut.hidden,
@@ -321,15 +353,25 @@ async function seedHeadAsk(
 }
 
 /** Everything the referenced-by and picker-block rows draw: the target, a citing document whose
- *  blocks hold three forms on their cuts, the fourth on its proven whole text and a long text's
- *  head, a comment whose block holds the first form and cites the target, an ask on the target
- *  whose question, a task over a code block, the read cuts as its head, and the issue whose
+ *  blocks hold three forms on their cuts, the fourth on its proven whole text, a long text's head
+ *  and the first form cut where its heading closes its task over each of c-drawing's
+ *  over-wide-table, weighed-limit and guard-stopped texts; a comment whose block holds the first
+ *  form and cites the target; an ask on the target whose question, a task over a code block, the
+ *  read cuts as its head, and that question's block as the ask's part; a document holding each of
+ *  the over-wide-table and weighed-limit texts whole, for their display reads; and the issue whose
  *  Comment box hosts the picker. */
 export interface ReferencedExcerpts {
   readonly target: ExcerptTarget;
   readonly citing: CitingDocument;
   readonly comment: SeededExcerpt & { readonly commentId: string };
   readonly ask: SeededExcerpt & { readonly askId: string };
+  readonly askPart: SeededExcerpt & { readonly askId: string; readonly words: string };
+  readonly literal: readonly {
+    readonly name: string;
+    readonly id: string;
+    readonly version: number;
+    readonly form: string;
+  }[];
   readonly host: string;
 }
 
@@ -354,6 +396,14 @@ export async function seedReferencedExcerpts(): Promise<ReferencedExcerpts> {
     hidden: true,
     name: `${fixture.name}, decided on its cut`,
     text: fixture.markdown,
+  });
+  // c-drawing's three exceptional texts, each cut where the form's heading closes its task: the
+  // cut's own parse decides the comment, so no whole text is read or missed.
+  const overTheText = (text: string, what: string, clause: string): StoredCut => ({
+    ...onItsCut(checkedHeading),
+    clause,
+    name: `${checkedHeading.name} cut where its heading closes the task, over ${what}, decided on its cut`,
+    text,
   });
   const long = slicedFixture();
   const citing = await seedCitingDocument("drawncuts", target, [
@@ -382,6 +432,21 @@ export async function seedReferencedExcerpts(): Promise<ReferencedExcerpts> {
       name: `${long.name}'s stored head, decided on its cut`,
       text: long.markdown,
     },
+    overTheText(
+      overWideTableText(checkedHeading),
+      "c-drawing's over-wide-table text",
+      "c-drawing: the over-wide-table fixture at a known offset after its heading's line: the qualifying node is left out of the excerpt tree, the checked state and the child block stay, and the comment adds no word to what is drawn"
+    ),
+    overTheText(
+      weighedLimitText(checkedHeading),
+      "c-drawing's weighed-limit text",
+      "c-drawing: the weighed-limit fixture at the matching offset: the qualifying node is left out of the excerpt tree, the checked state and the child block stay, and the comment adds no word to what is drawn"
+    ),
+    overTheText(
+      guardStoppedText(checkedHeading),
+      "c-drawing's guard-stopped text",
+      "c-drawing: the guard-stopped fixture at an offset where a complete line inside the cut closes the paragraph: the on-cut way leaves the node out"
+    ),
   ]);
   const commented = await createIssue({
     force: true,
@@ -413,17 +478,69 @@ export async function seedReferencedExcerpts(): Promise<ReferencedExcerpts> {
     hidden: true,
     text: (text) => text.trimEnd() === code.markdown.trimEnd(),
   });
+  // The question's one block is the ask's part, whose stored cut the picker's Blocks control of
+  // the ask lists: a block excerpt of an ask's part, decided on its cut, where the fence closes
+  // the task's first paragraph.
+  const askPart: SeededExcerpt & { readonly askId: string; readonly words: string } = {
+    askId: ask.askId,
+    cause: null,
+    clamped: false,
+    clause:
+      "c-drawing: a block excerpt in the reference picker, here the block of an ask's part; the picker draws no item's head as a graph excerpt, and its ask row draws a search snippet (task drawing/headline)",
+    fixture: code,
+    form: formWith(code, true),
+    hidden: true,
+    is: (node) =>
+      node.kind === "block" && node.parent?.kind === "ask" && node.parent.id === ask.askId,
+    name: `${code.name}, the block of an ask's part`,
+    rows: () => {
+      throw new Error("an ask's part is listed by the picker's Blocks control alone");
+    },
+    source: "ask part",
+    text: (text) => text.trimEnd() === code.markdown.trimEnd(),
+    words: "code CHARLIE",
+  };
+  // The API refuses the over-wide table, so each text is stored byte for byte by the
+  // stored-version hook as a version of an issue's spec, uncounted: the reader counts no task of a
+  // text whose parse the weighed limit refuses.
+  const literal = await Promise.all(
+    [
+      { name: "c-drawing's over-wide-table text", text: overWideTableText(checkedHeading) },
+      { name: "c-drawing's weighed-limit text", text: weighedLimitText(checkedHeading) },
+    ].map(async ({ name, text }) => {
+      const issue = await createIssue({ force: true, project: PROJECT, title: `Stored ${name}` });
+      const answer = await processHook(
+        "a",
+        "POST",
+        `/api/v1/artifacts/${issue.primary_artifact_id}/_test/stored-version`,
+        { body: { markdown: text, task_progress: "uncounted" } }
+      );
+      expect(
+        answer.status,
+        `${name}: the stored-version hook: ${JSON.stringify(answer.body)}`
+      ).toBe(200);
+      const version = (answer.body as { version?: { number?: unknown } } | null)?.version?.number;
+      expect(typeof version, `${name}: the stored version's number`).toBe("number");
+      return {
+        form: checkedHeading.markdown,
+        id: issue.primary_artifact_id,
+        name,
+        version: Number(version),
+      };
+    })
+  );
   const host = await createIssue({ force: true, project: PROJECT, title: "Picker host" });
-  return { ask, citing, comment, host: host.key, target };
+  return { ask, askPart, citing, comment, host: host.key, literal, target };
 }
 
 /** Everything the excerpt-kept rows draw: the target, a citing document whose blocks hold a cut
- *  right after a comment with words after it in the block's text, a cut whose text is gone and a
- *  cut its block's text does not start with, an ask on the target whose question's head the read
- *  cuts right after a comment with words after it, a document whose task form's heading cites the
- *  target, the unindexed and indexed callout mentions described by `seedCalloutMention`, an answered
- *  ask whose answer's start keeps a comment with words after it, and the issue whose Comment box
- *  hosts the picker. */
+ *  right after a comment with words after it in the block's text, a cut whose text is gone, a
+ *  cut its block's text does not start with, and a cut right after a comment over c-drawing's
+ *  guard-stopped text, an ask on the target whose question's head the read cuts right after a
+ *  comment with words after it, a document whose task form's heading cites the target, the
+ *  unindexed and indexed callout mentions described by `seedCalloutMention`, an answered ask whose
+ *  answer's start keeps a comment with words after it, and the issue whose Comment box hosts the
+ *  picker. */
 export interface KeptExcerpts {
   readonly target: ExcerptTarget;
   readonly citing: CitingDocument;
@@ -441,8 +558,12 @@ export async function seedKeptExcerpts(): Promise<KeptExcerpts> {
   await createProject({ key: PROJECT, name: "Drawing" });
   const target = await seedTarget("kepttarget.md");
   const after = wordsAfterFixture();
-  const [, uncheckedHeading, checkedQuote] = formFixtures();
-  if (uncheckedHeading === undefined || checkedQuote === undefined) {
+  const [checkedHeading, uncheckedHeading, checkedQuote] = formFixtures();
+  if (
+    checkedHeading === undefined ||
+    uncheckedHeading === undefined ||
+    checkedQuote === undefined
+  ) {
     throw new Error("the corpus holds fewer than three task forms");
   }
   // The gone and the unproven cuts are each a form's text with its last line feed off: the
@@ -479,6 +600,20 @@ export async function seedKeptExcerpts(): Promise<KeptExcerpts> {
       form: formWith(checkedQuote, true),
       hidden: false,
       name: `${checkedQuote.name} over a source text that does not start with it`,
+    },
+    {
+      // The comment's paragraph runs to the cut's end, so only the whole text could decide it,
+      // and the element guard stops that text's parse part-way: the comment keeps its node.
+      cause: "guard stopped",
+      clamped: false,
+      clause:
+        "c-drawing: the guard-stopped fixture at an offset where the paragraph runs to the cut's end: the comment keeps its node, draws as at main commit f6e969538d9747d457ad3cf40e39593b7e7e07c6, and the server logs the miss with the cause that the guard stopped the whole-text parse",
+      excerpt: cutAfterComment(checkedHeading),
+      fixture: checkedHeading,
+      form: formWith(checkedHeading, false),
+      hidden: false,
+      name: `${checkedHeading.name} cut right after its comment, over c-drawing's guard-stopped text`,
+      text: guardStoppedText(checkedHeading),
     },
   ]);
   const head = itemHeadCutFixture();
