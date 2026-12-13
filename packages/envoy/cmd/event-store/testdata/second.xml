@@ -1,0 +1,9 @@
+<clickhouse>
+  <listen_host>0.0.0.0</listen_host>
+  <zookeeper><node><host>keeper</host><port>9181</port></node></zookeeper>
+  <macros><shard>01</shard><replica>second</replica></macros>
+  <default_replica_path>/event-store/{database}/{table}</default_replica_path>
+  <default_replica_name>{replica}</default_replica_name>
+  <storage_configuration><disks><backups><type>local</type><path>/var/lib/clickhouse/backups/</path></backups></disks></storage_configuration>
+  <backups><allowed_disk>backups</allowed_disk><allowed_path>/var/lib/clickhouse/backups/</allowed_path></backups>
+</clickhouse>

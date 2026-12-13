@@ -4,7 +4,7 @@ name: CI job envoy-go
 # The caller retains the non-path event, label and draft rules. Its five native unit legs run
 # whole on every admitted call; the other, modelled units still read their Bazel selection.
 #
-# Five native unit legs and four modelled jobs run beside one another. ci-ok reads them through
+# Five native unit legs and five modelled jobs run beside one another. ci-ok reads them through
 # the caller's result: any failed or cancelled job fails the call.
 #
 # Each job's last step reports ci-ok for the caller: on a merge-group run this job's own result
@@ -756,6 +756,51 @@ jobs:
           postgres: ${{ job.services.postgres.id }}
       # The CPU record (cpu/) and each Go test target's events, which bazel-test read back from its
       # test.log (*.jsonl), as the artifact go-test-events-<job id> that go_cpu_record.py reads.
+      - name: Upload the go test events
+        if: always()
+        uses: ./.github/actions/go-test-events-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: envoy-go
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}
+
+  # The event store writer's tests and its replicated ClickHouse acceptance, beside the legs.
+  envoy-go-eventstore:
+    name: envoy-go (replicated event store)
+    if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['eventstore'] != null
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    env:
+      JOB_TIMEOUT_MINUTES: 15
+      CONFIGURED_GROUP: envoy-go/eventstore
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+      - *setup_bazel
+      - name: Test the event store writer
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: envoy-go
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: eventstore
+      - name: Test the replicated event store
+        working-directory: packages/envoy
+        run: bash cmd/event-store/testdata/run-live.sh
+      - name: Check the job kept go test events
+        if: always()
+        uses: ./.github/actions/go-test-events-check
       - name: Upload the go test events
         if: always()
         uses: ./.github/actions/go-test-events-upload

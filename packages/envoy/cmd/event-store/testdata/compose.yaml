@@ -1,0 +1,26 @@
+services:
+  keeper:
+    image: clickhouse/clickhouse-server:26.8.34.13@sha256:8b28eb09479c36c4533eec7a6268917d04ba3a6fd90e3f4205f70e761b6d7779
+    cpus: 1
+    mem_limit: 1g
+    entrypoint: [clickhouse, keeper, --config-file=/etc/clickhouse-keeper/keeper.xml]
+    volumes:
+      - ./keeper.xml:/etc/clickhouse-keeper/keeper.xml:ro
+  first:
+    image: clickhouse/clickhouse-server:26.8.34.13@sha256:8b28eb09479c36c4533eec7a6268917d04ba3a6fd90e3f4205f70e761b6d7779
+    cpus: 2
+    mem_limit: 4g
+    depends_on: [keeper]
+    environment: {CLICKHOUSE_USER: test, CLICKHOUSE_PASSWORD: test, CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"}
+    ports: ["127.0.0.1::8123"]
+    volumes:
+      - ./first.xml:/etc/clickhouse-server/config.d/event-store.xml:ro
+  second:
+    image: clickhouse/clickhouse-server:26.8.34.13@sha256:8b28eb09479c36c4533eec7a6268917d04ba3a6fd90e3f4205f70e761b6d7779
+    cpus: 2
+    mem_limit: 4g
+    depends_on: [keeper]
+    ports: ["127.0.0.1::8123"]
+    environment: {CLICKHOUSE_USER: test, CLICKHOUSE_PASSWORD: test, CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"}
+    volumes:
+      - ./second.xml:/etc/clickhouse-server/config.d/event-store.xml:ro

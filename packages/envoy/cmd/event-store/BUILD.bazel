@@ -1,0 +1,110 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "event-store_lib",
+    srcs = [
+        "checkpoint.go",
+        "main.go",
+        "writer.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/cmd/event-store",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/natsgrant",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_binary(
+    name = "event-store",
+    embed = [":event-store_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "event-store_test",
+    srcs = [
+        "capture_test.go",
+        "checkpoint_test.go",
+        "coverage_test.go",
+        "failover_test.go",
+        "grant_test.go",
+        "harness_test.go",
+        "observed_test.go",
+        "readback_test.go",
+        "restore_test.go",
+        "writer_test.go",
+    ],
+    data = glob(["testdata/**"]) + ["acceptance_test.go"],  # keep
+    embed = [":event-store_lib"],
+    deps = select({
+        "@rules_go//go/platform:aix": [
+            "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/testnats",
+            "//packages/envoy/natsgrant",
+            "@com_github_nats_io_nats_go//:nats_go",
+        ],
+        "@rules_go//go/platform:android": [
+            "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/testnats",
+            "//packages/envoy/natsgrant",
+            "@com_github_nats_io_nats_go//:nats_go",
+        ],
+        "@rules_go//go/platform:darwin": [
+            "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/testnats",
+            "//packages/envoy/natsgrant",
+            "@com_github_nats_io_nats_go//:nats_go",
+        ],
+        "@rules_go//go/platform:dragonfly": [
+            "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/testnats",
+            "//packages/envoy/natsgrant",
+            "@com_github_nats_io_nats_go//:nats_go",
+        ],
+        "@rules_go//go/platform:freebsd": [
+            "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/testnats",
+            "//packages/envoy/natsgrant",
+            "@com_github_nats_io_nats_go//:nats_go",
+        ],
+        "@rules_go//go/platform:illumos": [
+            "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/testnats",
+            "//packages/envoy/natsgrant",
+            "@com_github_nats_io_nats_go//:nats_go",
+        ],
+        "@rules_go//go/platform:ios": [
+            "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/testnats",
+            "//packages/envoy/natsgrant",
+            "@com_github_nats_io_nats_go//:nats_go",
+        ],
+        "@rules_go//go/platform:linux": [
+            "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/testnats",
+            "//packages/envoy/natsgrant",
+            "@com_github_nats_io_nats_go//:nats_go",
+        ],
+        "@rules_go//go/platform:netbsd": [
+            "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/testnats",
+            "//packages/envoy/natsgrant",
+            "@com_github_nats_io_nats_go//:nats_go",
+        ],
+        "@rules_go//go/platform:openbsd": [
+            "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/testnats",
+            "//packages/envoy/natsgrant",
+            "@com_github_nats_io_nats_go//:nats_go",
+        ],
+        "@rules_go//go/platform:solaris": [
+            "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/testnats",
+            "//packages/envoy/natsgrant",
+            "@com_github_nats_io_nats_go//:nats_go",
+        ],
+        "//conditions:default": [],
+    }),
+)
