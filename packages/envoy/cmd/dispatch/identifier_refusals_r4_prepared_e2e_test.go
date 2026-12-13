@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -193,6 +194,258 @@ func r4PreparedLineFeedsAt(rule string, location r4Location) r4PermittedTransfor
 	return r4PermittedTransform{RuleID: rule, Location: location, Kind: r4TransformLoneCRToLF}
 }
 
+var r4PreparedUUIDText = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// r4PreparedIDMember reports whether path ends in a member whose name says it holds ids.
+func r4PreparedIDMember(path string) bool {
+	last := path[strings.LastIndexAny(path, ".:")+1:]
+	if index := strings.IndexByte(last, '['); index >= 0 {
+		last = last[:index]
+	}
+	last = strings.ToLower(last)
+	return last == "id" || strings.HasSuffix(last, "_id") || strings.HasSuffix(last, "_ids")
+}
+
+// r4PreparedBindGenerated declares, for the values one location holds on two programs, each
+// identity and server time the two programs minted on their own databases and clocks: a UUID, a
+// number under an id member, an RFC 3339 time. Each id pair goes into binder, which the core
+// comparator holds to one-to-one, and its location into ids; each time's location goes into times,
+// which the comparator binds to the operation's window. Every other value stays an exact comparison.
+func r4PreparedBindGenerated(binder *identifierIDBinder, path string, left, right any, ids map[string]string, times map[string]identifierTimestampBinding) error {
+	switch lv := left.(type) {
+	case map[string]any:
+		rv, ok := right.(map[string]any)
+		if !ok {
+			return nil
+		}
+		for key, value := range lv {
+			if other, ok := rv[key]; ok {
+				if err := r4PreparedBindGenerated(binder, path+"."+key, value, other, ids, times); err != nil {
+					return err
+				}
+			}
+		}
+	case []any:
+		rv, ok := right.([]any)
+		if !ok || len(rv) != len(lv) {
+			return nil
+		}
+		for index := range lv {
+			if err := r4PreparedBindGenerated(binder, fmt.Sprintf("%s[%d]", path, index), lv[index], rv[index], ids, times); err != nil {
+				return err
+			}
+		}
+	case string:
+		rv, ok := right.(string)
+		if !ok || rv == lv {
+			return nil
+		}
+		if r4PreparedUUIDText.MatchString(lv) && r4PreparedUUIDText.MatchString(rv) {
+			ids[path] = path
+			return binder.BindPair(lv, rv, path)
+		}
+		if _, err := time.Parse(time.RFC3339Nano, lv); err == nil {
+			if _, err := time.Parse(time.RFC3339Nano, rv); err == nil {
+				times[path] = identifierTimestampBinding{SourceColumn: path}
+			}
+		}
+	case json.Number:
+		if rv, ok := right.(json.Number); ok && rv != lv && r4PreparedIDMember(path) {
+			ids[path] = path
+			return binder.BindPair(lv.String(), rv.String(), path)
+		}
+	}
+	return nil
+}
+
+// r4PreparedBindObservations declares in cfg the generated identities and times of every answer
+// and table row the two observations share, rows taken in their primary-key order.
+func r4PreparedBindObservations(cfg *r4ComparisonConfig, left, right *r4Observation) error {
+	if cfg.IDBinder == nil {
+		cfg.IDBinder = newIdentifierIDBinder()
+	}
+	if cfg.AnswerConfigs == nil {
+		cfg.AnswerConfigs = map[string]identifierComparisonConfig{}
+	}
+	if cfg.TableIDPaths == nil {
+		cfg.TableIDPaths = map[string]string{}
+	}
+	if cfg.TableTimestamps == nil {
+		cfg.TableTimestamps = map[string]identifierTimestampBinding{}
+	}
+	for name, leftAnswer := range left.Answers {
+		rightAnswer, ok := right.Answers[name]
+		if !ok {
+			continue
+		}
+		answerCfg := cfg.AnswerConfigs[name]
+		if answerCfg.IDPaths == nil {
+			answerCfg.IDPaths = map[string]string{}
+		}
+		if answerCfg.TimestampPaths == nil {
+			answerCfg.TimestampPaths = map[string]identifierTimestampBinding{}
+		}
+		leftBody, leftErr := decodeStrictJSON(leftAnswer.Body)
+		rightBody, rightErr := decodeStrictJSON(rightAnswer.Body)
+		if leftErr == nil && rightErr == nil {
+			if err := r4PreparedBindGenerated(cfg.IDBinder, "$", leftBody, rightBody, answerCfg.IDPaths, answerCfg.TimestampPaths); err != nil {
+				return fmt.Errorf("answer %s: %w", name, err)
+			}
+		}
+		cfg.AnswerConfigs[name] = answerCfg
+	}
+	for table, leftRows := range left.Tables {
+		rightRows := right.Tables[table]
+		for index := range min(len(leftRows), len(rightRows)) {
+			leftKey, rightKey := leftRows[index].Key, rightRows[index].Key
+			leftParts, rightParts := strings.Split(leftKey, ","), strings.Split(rightKey, ",")
+			if leftKey != rightKey && len(leftParts) == len(rightParts) {
+				for part := range leftParts {
+					_, leftValue, _ := strings.Cut(leftParts[part], "=")
+					_, rightValue, _ := strings.Cut(rightParts[part], "=")
+					if leftValue != rightValue && r4PreparedUUIDText.MatchString(leftValue) && r4PreparedUUIDText.MatchString(rightValue) {
+						if err := cfg.IDBinder.BindPair(leftValue, rightValue, "table:"+table+" key"); err != nil {
+							return err
+						}
+					}
+				}
+			}
+			root := fmt.Sprintf("table:%s[%s]", table, leftKey)
+			for column, leftValue := range leftRows[index].Columns {
+				if err := r4PreparedBindGenerated(cfg.IDBinder, root+"."+column, leftValue, rightRows[index].Columns[column], cfg.TableIDPaths, cfg.TableTimestamps); err != nil {
+					return fmt.Errorf("table %s: %w", table, err)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// r4PreparedObserveRequestKey adds idempotency key key's request_keys row to obs as table under
+// rowKey, with its stored answer decoded from its bytes so the comparator reads it member by
+// member, and answers whether the row exists.
+func r4PreparedObserveRequestKey(t *testing.T, obs *r4Observation, table, rowKey string, s *r4PreparedStack, key string) bool {
+	t.Helper()
+	var raw string
+	err := s.Pool.QueryRow(context.Background(), `
+		select row_to_json(r)::text from (
+			select login, request_digest, method, path, attempt, status, headers, recovery,
+				convert_from(response, 'UTF8')::jsonb as response, committed_at, leased_at
+			from request_keys where idempotency_key = $1
+		) r`, key).Scan(&raw)
+	if err != nil {
+		return false
+	}
+	decoded, err := decodeStrictJSON([]byte(raw))
+	if err != nil {
+		t.Fatalf("%s decode request key row: %v", s.Role, err)
+	}
+	r4PreparedObserveRow(obs, table, rowKey, decoded.(map[string]any))
+	return true
+}
+
+// r4PreparedWithoutColumn is obs with column left out of every table row. The core comparator
+// applies no compatibility rule to table rows, so a column that WB-1's storage clause covers (B's
+// newly stored answer gains write_recipients) is compared between W and B through the answer that
+// carries the same bytes, not its stored copy.
+func r4PreparedWithoutColumn(obs *r4Observation, column string) *r4Observation {
+	out := *obs
+	out.Tables = map[string][]r4TableRow{}
+	for table, rows := range obs.Tables {
+		for _, row := range rows {
+			columns := maps.Clone(row.Columns)
+			delete(columns, column)
+			out.Tables[table] = append(out.Tables[table], r4TableRow{Key: row.Key, Columns: columns})
+		}
+	}
+	return &out
+}
+
+// r4PreparedWB1 applies compatibility list v1's WB-1 to each named answer of B that carries
+// write_recipients: W's fresh object answer lacks the member, and B's holds exactly the recipients
+// B's own answer names.
+func r4PreparedWB1(t *testing.T, cfg *r4ComparisonConfig, base *r4Observation, names ...string) {
+	t.Helper()
+	if cfg.AnswerConfigs == nil {
+		cfg.AnswerConfigs = map[string]identifierComparisonConfig{}
+	}
+	for _, name := range names {
+		answer, ok := base.Answers[name]
+		if !ok {
+			continue
+		}
+		var top struct {
+			WriteRecipients *struct {
+				Known bool `json:"known"`
+				Items []struct {
+					Kind      string  `json:"kind"`
+					ID        string  `json:"id"`
+					State     string  `json:"state"`
+					SessionID *string `json:"session_id"`
+					Attempts  []struct {
+						ItemID    string  `json:"item_id"`
+						Target    string  `json:"target"`
+						State     string  `json:"state"`
+						Delivery  string  `json:"delivery"`
+						SessionID *string `json:"session_id"`
+						Kept      bool    `json:"kept"`
+						Attempt   int64   `json:"attempt"`
+					} `json:"attempts"`
+				} `json:"items"`
+				EventIDs []int64 `json:"event_ids"`
+			} `json:"write_recipients"`
+		}
+		if err := json.Unmarshal(answer.Body, &top); err != nil || top.WriteRecipients == nil {
+			continue
+		}
+		want := &expectedWriteRecipients{Known: top.WriteRecipients.Known, Items: []expectedRecipientItem{}, EventIDs: top.WriteRecipients.EventIDs}
+		for _, item := range top.WriteRecipients.Items {
+			expected := expectedRecipientItem{Kind: item.Kind, ID: item.ID, State: item.State, SessionID: item.SessionID}
+			for _, attempt := range item.Attempts {
+				expected.Attempts = append(expected.Attempts, expectedRecipientAttempt{
+					ItemID: attempt.ItemID, Target: attempt.Target, State: attempt.State, Delivery: attempt.Delivery,
+					SessionID: attempt.SessionID, Kept: attempt.Kept, Attempt: attempt.Attempt,
+				})
+			}
+			want.Items = append(want.Items, expected)
+		}
+		answerCfg := cfg.AnswerConfigs[name]
+		answerCfg.CompatRules = append(answerCfg.CompatRules, identifierCompatibilityRule{
+			ID: "WB-1", Version: wToBCompatibilityListV1Version, ExpectWriteRecipients: want,
+		})
+		cfg.AnswerConfigs[name] = answerCfg
+	}
+}
+
+// r4PreparedJSONHoldsLoneCR reports whether any string a JSON body decodes to holds a lone CR.
+func r4PreparedJSONHoldsLoneCR(body []byte) bool {
+	decoded, err := decodeStrictJSON(body)
+	if err != nil {
+		return r4PreparedHoldsLoneCR(string(body))
+	}
+	var holds func(value any) bool
+	holds = func(value any) bool {
+		switch v := value.(type) {
+		case string:
+			return r4PreparedHoldsLoneCR(v)
+		case map[string]any:
+			for key, member := range v {
+				if r4PreparedHoldsLoneCR(key) || holds(member) {
+					return true
+				}
+			}
+		case []any:
+			for _, element := range v {
+				if holds(element) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return holds(decoded)
+}
+
 // r4PreparedCompare runs the core's complete comparison of one case: W to wBase under
 // compatibility list v1 alone, where W ran, and b to h under the case's permitted R4
 // transformations alone. wBase is b when W ran the same operations as B, or the part of b that
@@ -218,12 +471,18 @@ func r4PreparedCompare(t *testing.T, caseID string, w, wBase, b, h *r4Observatio
 		}
 	}
 	bindTimes(&bToH, b)
+	if err := r4PreparedBindObservations(&bToH, b, h); err != nil {
+		t.Errorf("%s: B-to-H generated identities do not pair one to one: %v", caseID, err)
+	}
 	result := r4TripleComparisonResult{BToH: compareR4BToH(*b, *h, bToH)}
 	if w != nil {
 		if wBase == nil {
 			wBase = b
 		}
 		bindTimes(&wToB, w)
+		if err := r4PreparedBindObservations(&wToB, w, wBase); err != nil {
+			t.Errorf("%s: W-to-B generated identities do not pair one to one: %v", caseID, err)
+		}
 		wb := compareR4WToB(*w, *wBase, wToB)
 		result.WToB = &wb
 		result.WObserved = true

@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 )
 
 func init() {
@@ -62,22 +63,6 @@ func r4PreparedJSON(t *testing.T, value any) string {
 	return string(body)
 }
 
-func r4PreparedExcludedTitle(t *testing.T, body []byte) string {
-	t.Helper()
-	var read struct {
-		Excluded []struct {
-			Title string `json:"title"`
-		} `json:"excluded"`
-	}
-	if err := json.Unmarshal(body, &read); err != nil {
-		t.Fatal(err)
-	}
-	if len(read.Excluded) != 1 {
-		t.Fatalf("excluded count=%d, want 1", len(read.Excluded))
-	}
-	return read.Excluded[0].Title
-}
-
 func r4PreparedKeySnapshot(t *testing.T, s *r4PreparedStack, key string) string {
 	t.Helper()
 	var row string
@@ -87,169 +72,296 @@ func r4PreparedKeySnapshot(t *testing.T, s *r4PreparedStack, key string) string 
 	return row
 }
 
+// r4PreparedExcludedTitle is the one exclusion's title an answer or recovery point holds, "" when
+// it holds none.
+func r4PreparedExcludedTitle(body []byte) (string, bool) {
+	var read struct {
+		Excluded []struct {
+			Title string `json:"title"`
+		} `json:"excluded"`
+	}
+	if err := json.Unmarshal(body, &read); err != nil || len(read.Excluded) != 1 {
+		return "", false
+	}
+	return read.Excluded[0].Title, true
+}
+
+func r4PreparedFirstExcludedTitle(body []byte) string {
+	title, _ := r4PreparedExcludedTitle(body)
+	return title
+}
+
+// r4PreparedSendBroadcast sends one keyed broadcast and adds its answer to obs as name.
+func r4PreparedSendBroadcast(t *testing.T, obs *r4Observation, name string, s *r4PreparedStack, body, key, prefer string) httpAnswer {
+	t.Helper()
+	header := http.Header{"Idempotency-Key": {key}}
+	if prefer != "" {
+		header.Set("Prefer", prefer)
+	}
+	win := identifierTimeWindow{Start: time.Now()}
+	answer := s.call(t, credPersonalPerson, http.MethodPost, "/api/v2/broadcasts", body, header)
+	win.End = time.Now()
+	r4PreparedObserveAnswer(obs, name, http.MethodPost, answer, win)
+	return answer
+}
+
+// r4PreparedObserveListenerTitle adds the native listener's own record of sessionID's title,
+// which no broadcast may change.
+func r4PreparedObserveListenerTitle(t *testing.T, obs *r4Observation, table string, s *r4PreparedStack, sessionID string) {
+	t.Helper()
+	stored := r4PreparedListenerRead(t, s, "/v1/registry/"+url.PathEscape(sessionID))
+	if stored.status != http.StatusOK {
+		t.Fatalf("%s native registry read status=%d", s.Role, stored.status)
+	}
+	var native struct {
+		Title string `json:"title"`
+	}
+	if err := json.Unmarshal(stored.body, &native); err != nil {
+		t.Fatal(err)
+	}
+	r4PreparedObserveRow(obs, table, "session", map[string]any{"title": native.Title})
+}
+
+// r4PreparedBroadcastVariant is one selected session left out of a broadcast: its id and the
+// listener title the exclusion names. A fallback variant has no title, so its exclusion names the
+// session id instead.
+type r4PreparedBroadcastVariant struct {
+	sessionID string
+	title     string
+	prepared  bool
+}
+
 func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, name string) {
-	roles := r4PreparedRolesOf(h)
 	if strings.HasPrefix(name, "historical-") {
-		if roles.Base == nil {
-			t.Fatal("historical broadcast fixture requires an actual B producer")
+		r4PreparedBroadcastHistorical(t, h, name)
+		return
+	}
+	roles := r4PreparedRolesOf(h)
+	variants := []r4PreparedBroadcastVariant{
+		{"r4p-bc-no-0", "R4BCTITLEA\rR4BCTITLEB", true},
+		{"r4p-bc-no-1", "R4BCPLAIN", false},
+		{"r4p-bc-no-2", "R4BCLF\nTAIL", false},
+		{"r4p-bc-no-3", "R4BCCRLF\r\nTAIL", false},
+		{"r4p-bc-no-4", "R4BCMIX\r\r\nTAIL", true},
+		{"r4p-bc-no-5", `R4BCLIT\rTAIL`, false},
+	}
+	if name == "session-id-fallback-guard" {
+		variants = []r4PreparedBroadcastVariant{
+			{"r4p-bc-fallback-plain", "", false},
+			{"r4p-bc-fallback\r\ncrlf", "", false},
+			{`r4p-bc-fallback\rliteral`, "", false},
 		}
-		base := r4PreparedStart(t, h, *roles.Base, r4PreparedStackOptions{Listener: true, Label: name})
-		r4PreparedRegister(t, base, "r4p-bc-ok", nil)
-		r4PreparedRegister(t, base, "r4p-bc-no", map[string]any{"title": "R4HISTA\rR4HISTB", "capabilities": []string{"btw"}})
-		body := r4PreparedJSON(t, map[string]any{"body": "R4 historical broadcast", "delivery": "aside", "session_ids": []string{"r4p-bc-ok", "r4p-bc-no"}})
-		key := "r4p-broadcast-" + name
+	}
+	refusal := name == "empty-refusal" || name == "session-id-fallback-guard"
+
+	run := func(role r4PreparedRole) *r4Observation {
+		obs := r4PreparedNewObservation(role.Name)
+		s := r4PreparedStart(t, h, role, r4PreparedStackOptions{Listener: true, Label: "broadcast-" + name})
+		defer s.stop(t)
+		for index, variant := range variants {
+			prefix := fmt.Sprintf("v%d|", index)
+			okID := fmt.Sprintf("r4p-bc-ok-%d", index)
+			topics := []string{fmt.Sprintf("notifications.agent.r4p-bc-topic-%d", index)}
+			r4PreparedRegister(t, s, variant.sessionID, map[string]any{"title": variant.title, "capabilities": []string{"btw"}, "topics": topics})
+			ids := []string{variant.sessionID}
+			if !refusal {
+				r4PreparedRegister(t, s, okID, nil)
+				ids = []string{okID, variant.sessionID}
+			}
+			key := fmt.Sprintf("r4p-bc-%s-%d", name, index)
+			body := r4PreparedJSON(t, map[string]any{"body": "R4 broadcast fixture", "delivery": "aside", "session_ids": ids})
+			s.quiesce(t, role.Name+" before broadcast "+prefix)
+			before := captureR4Probes(t, s.Probes)
+			answer := r4PreparedSendBroadcast(t, obs, prefix+"create", s, body, key, "")
+			wantStatus, wantCode := http.StatusCreated, ""
+			if refusal {
+				wantStatus, wantCode = http.StatusBadRequest, "BROADCAST_EMPTY"
+			}
+			if answer.status != wantStatus || answer.code() != wantCode {
+				t.Errorf("%s broadcast-title/%s %s: status=%d code=%s, want %d %s", role.Name, name, prefix, answer.status, answer.code(), wantStatus, wantCode)
+			}
+			switch {
+			case refusal:
+				// The keyed refusal is stored; a repeat of the key answers it from the store.
+				r4PreparedSendBroadcast(t, obs, prefix+"replay", s, body, key, "")
+				if variant.title == "" && !strings.Contains(string(answer.body), strings.Trim(r4PreparedJSON(t, variant.sessionID), `"`)) {
+					t.Errorf("%s broadcast-title/%s %s: the empty-title exclusion does not name the exact session id", role.Name, name, prefix)
+				}
+			case name == "new-recovery":
+				if _, err := s.Pool.Exec(context.Background(), `update request_keys set status=null,headers=null,response=null,leased_at=now()-interval '1 hour' where idempotency_key=$1`, key); err != nil {
+					t.Fatal(err)
+				}
+				// The resume reads the listener for the owed recipients, so a changed title is what
+				// tells a replay of the saved exclusion from one prepared again from a fresh read.
+				r4PreparedRegister(t, s, variant.sessionID, map[string]any{"title": "R4 replacement title", "capabilities": []string{"btw"}, "topics": topics})
+				replay := r4PreparedSendBroadcast(t, obs, prefix+"replay", s, body, key, "")
+				if got, ok := r4PreparedExcludedTitle(replay.body); !ok || got != r4PreparedFirstExcludedTitle(answer.body) {
+					t.Errorf("%s broadcast-title/new-recovery %s: the recovery replay did not answer its saved exclusion title (%s)", role.Name, prefix, r4PreparedShape(got))
+				}
+				r4PreparedRegister(t, s, variant.sessionID, map[string]any{"title": variant.title, "capabilities": []string{"btw"}, "topics": topics})
+			}
+			if !refusal {
+				var recovery []byte
+				if err := s.Pool.QueryRow(context.Background(), `select recovery from request_keys where idempotency_key=$1`, key).Scan(&recovery); err != nil {
+					t.Fatal(err)
+				}
+				if got, ok := r4PreparedExcludedTitle(recovery); !ok || got != r4PreparedFirstExcludedTitle(answer.body) {
+					t.Errorf("%s broadcast-title/%s %s: the recovery point's exclusion title is not the answer's (%s)", role.Name, name, prefix, r4PreparedShape(got))
+				}
+			}
+			s.quiesce(t, role.Name+" after broadcast "+prefix)
+			for probe, delta := range r4ProbeDelta(before, captureR4Probes(t, s.Probes)) {
+				obs.Probes[prefix+probe] = delta
+			}
+			if !r4PreparedObserveRequestKey(t, obs, prefix+"request_keys", "idempotency_key="+key, s, key) {
+				t.Errorf("%s broadcast-title/%s %s: the keyed broadcast left no request_keys row", role.Name, name, prefix)
+			}
+			r4PreparedObserveListenerTitle(t, obs, prefix+"listener", s, variant.sessionID)
+			r4PreparedEvidence(t, []string{"D20", "D38"}, fmt.Sprintf("role=%s case=%s variant=%d status=%d", role.Name, name, index, answer.status),
+				"answer_sha="+r4PreparedDigest(string(answer.body)))
+		}
+		if name == "session-id-fallback-guard" && role.Name != "B" && role.Name != "W" {
+			key := "r4p-bc-invalid-id"
+			body := r4PreparedJSON(t, map[string]any{"body": "R4 bad id", "delivery": "aside", "session_ids": []string{"R4BCIDA\rR4BCIDB"}})
+			ans := s.call(t, credPersonalPerson, http.MethodPost, "/api/v2/broadcasts", body, http.Header{"Idempotency-Key": {key}})
+			if ans.status != http.StatusBadRequest || ans.code() != "BROADCAST_INPUT" {
+				t.Errorf("invalid session_ids must be refused before claim: status=%d code=%s", ans.status, ans.code())
+			}
+			var count int
+			if err := s.Pool.QueryRow(context.Background(), `select count(*) from request_keys where idempotency_key=$1`, key).Scan(&count); err != nil {
+				t.Fatal(err)
+			}
+			if count != 0 {
+				t.Errorf("invalid session_ids claimed %d request-key rows", count)
+			}
+		}
+		return obs
+	}
+
+	var wObs, bObs *r4Observation
+	if roles.Warning != nil {
+		wObs = run(*roles.Warning)
+	}
+	if roles.Base != nil {
+		bObs = run(*roles.Base)
+	}
+	hObs := run(roles.Head)
+
+	var permitted []r4PermittedTransform
+	for index, variant := range variants {
+		if !variant.prepared {
+			continue
+		}
+		prefix := fmt.Sprintf("v%d|", index)
+		row := "idempotency_key=" + fmt.Sprintf("r4p-bc-%s-%d", name, index)
+		if refusal {
+			// The refusal's sentence names the left-out session by its title; only that title changes.
+			slot := func(rule string, location r4Location) r4PermittedTransform {
+				return r4PermittedTransform{RuleID: rule, Location: location, Kind: r4TransformLoneCRToLF, Slot: variant.title}
+			}
+			permitted = append(permitted,
+				slot("P11-refusal", r4JSONLocation(prefix+"create", "$.error")),
+				slot("P11-refusal-replay", r4JSONLocation(prefix+"replay", "$.error")),
+				slot("P11-refusal-stored", r4TableLocation(prefix+"request_keys", row, "response.error")))
+			continue
+		}
+		permitted = append(permitted,
+			r4PreparedLineFeedsAt("P11-answer", r4JSONLocation(prefix+"create", "$.excluded[0].title")),
+			r4PreparedLineFeedsAt("P11-stored-answer", r4TableLocation(prefix+"request_keys", row, "response.excluded[0].title")),
+			r4PreparedLineFeedsAt("P11-recovery", r4TableLocation(prefix+"request_keys", row, "recovery.excluded[0].title")))
+		if name == "new-recovery" {
+			permitted = append(permitted, r4PreparedLineFeedsAt("P11-recovery-replay", r4JSONLocation(prefix+"replay", "$.excluded[0].title")))
+		}
+	}
+	if bObs == nil {
+		for answerName, answer := range hObs.Answers {
+			if r4PreparedJSONHoldsLoneCR(answer.Body) {
+				t.Errorf("broadcast-title/%s: P answer %s holds a raw lone CR", name, answerName)
+			}
+		}
+	}
+	var wToB r4ComparisonConfig
+	var wBase *r4Observation
+	if wObs != nil && bObs != nil {
+		wObs = r4PreparedWithoutColumn(wObs, "response")
+		wBase = r4PreparedWithoutColumn(bObs, "response")
+		var names []string
+		for answerName := range bObs.Answers {
+			names = append(names, answerName)
+		}
+		r4PreparedWB1(t, &wToB, bObs, names...)
+	}
+	r4PreparedCompare(t, "broadcast-title/"+name, wObs, wBase, bObs, hObs, wToB, r4ComparisonConfig{Permitted: permitted})
+}
+
+// r4PreparedBroadcastHistorical has B store two identical broadcasts whose excluded session's
+// title holds a lone CR, then answers one key on B itself and the other on H over the same
+// database, so B's own replay is the baseline H's replay of B-stored bytes is compared with.
+// historical-recovery first rewinds both keys to their recovery point.
+func r4PreparedBroadcastHistorical(t *testing.T, h *identifierRefusalsHarness, name string) {
+	roles := r4PreparedRolesOf(h)
+	if roles.Base == nil {
+		t.Fatal("historical broadcast fixture requires an actual B producer (complete mode)")
+	}
+	bObs := r4PreparedNewObservation(roles.Base.Name)
+	hObs := r4PreparedNewObservation(roles.Head.Name)
+	base := r4PreparedStart(t, h, *roles.Base, r4PreparedStackOptions{Listener: true, Label: name})
+	r4PreparedRegister(t, base, "r4p-bc-ok", nil)
+	r4PreparedRegister(t, base, "r4p-bc-no", map[string]any{"title": "R4HISTA\rR4HISTB", "capabilities": []string{"btw"}})
+	body := r4PreparedJSON(t, map[string]any{"body": "R4 historical broadcast", "delivery": "aside", "session_ids": []string{"r4p-bc-ok", "r4p-bc-no"}})
+	keys := map[*r4Observation]string{bObs: "r4p-broadcast-" + name + "-b", hObs: "r4p-broadcast-" + name + "-h"}
+	recoveries := map[*r4Observation]string{}
+	for obs, key := range keys {
 		first := base.call(t, credPersonalPerson, http.MethodPost, "/api/v2/broadcasts", body, http.Header{"Idempotency-Key": {key}})
 		if first.status != http.StatusCreated {
-			t.Fatalf("B broadcast status=%d", first.status)
+			t.Fatalf("B broadcast status=%d code=%s", first.status, first.code())
 		}
-		title := r4PreparedExcludedTitle(t, first.body)
-		if !r4PreparedHoldsLoneCR(title) {
-			t.Fatal("B historical broadcast title fixture holds no lone CR")
+		var created struct {
+			Excluded []struct {
+				Title string `json:"title"`
+			} `json:"excluded"`
+		}
+		if err := json.Unmarshal(first.body, &created); err != nil || len(created.Excluded) != 1 || !r4PreparedHoldsLoneCR(created.Excluded[0].Title) {
+			t.Fatal("B historical broadcast exclusion title fixture holds no lone CR")
 		}
 		if name == "historical-recovery" {
 			if _, err := base.Pool.Exec(context.Background(), `update request_keys set status=null,headers=null,response=null,leased_at=now()-interval '1 hour' where idempotency_key=$1`, key); err != nil {
 				t.Fatal(err)
 			}
 		}
+		var recovery string
+		if err := base.Pool.QueryRow(context.Background(), `select recovery::text from request_keys where idempotency_key=$1`, key).Scan(&recovery); err != nil {
+			t.Fatal(err)
+		}
+		recoveries[obs] = recovery
+	}
+	head := r4PreparedStart(t, h, roles.Head, r4PreparedStackOptions{Peer: base, Label: name + "-head"})
+	for _, side := range []struct {
+		obs   *r4Observation
+		stack *r4PreparedStack
+	}{{bObs, base}, {hObs, head}} {
+		key := keys[side.obs]
 		before := r4PreparedKeySnapshot(t, base, key)
-		head := r4PreparedStart(t, h, roles.Head, r4PreparedStackOptions{Peer: base, Label: name + "-head"})
 		for _, prefer := range []string{"", "return=representation"} {
-			header := http.Header{"Idempotency-Key": {key}}
-			if prefer != "" {
-				header.Set("Prefer", prefer)
-			}
-			replay := head.call(t, credPersonalPerson, http.MethodPost, "/api/v2/broadcasts", body, header)
-			if replay.status != http.StatusCreated {
-				t.Errorf("historical broadcast replay status=%d", replay.status)
-				continue
-			}
-			if got := r4PreparedExcludedTitle(t, replay.body); got != title {
-				t.Errorf("historical broadcast exclusion title changed: got %s want %s", r4PreparedShape(got), r4PreparedShape(title))
+			answer := r4PreparedSendBroadcast(t, side.obs, "replay|prefer="+prefer, side.stack, body, key, prefer)
+			if answer.status != http.StatusCreated {
+				t.Errorf("%s historical broadcast replay status=%d code=%s", side.obs.Role, answer.status, answer.code())
 			}
 		}
-		after := r4PreparedKeySnapshot(t, base, key)
-		if name == "historical-answer" && before != after {
-			t.Error("historical kept request-key row changed during replay")
+		side.stack.quiesce(t, side.obs.Role+" after historical replays")
+		if !r4PreparedObserveRequestKey(t, side.obs, "request_keys", "historical", base, key) {
+			t.Errorf("%s historical broadcast: the key's row is gone", side.obs.Role)
 		}
-		return
-	}
-
-	run := func(role r4PreparedRole) map[string]string {
-		s := r4PreparedStart(t, h, role, r4PreparedStackOptions{Listener: true, Label: "broadcast-" + name})
-		defer s.stop(t)
-		out := map[string]string{}
-		titles := []string{"R4BCTITLEA\rR4BCTITLEB", "R4BCPLAIN", "R4BCLF\nTAIL", "R4BCCRLF\r\nTAIL", "R4BCMIX\r\r\nTAIL", `R4BCLIT\rTAIL`}
-		if name == "session-id-fallback-guard" {
-			titles = []string{""}
+		var recovery string
+		if err := base.Pool.QueryRow(context.Background(), `select recovery::text from request_keys where idempotency_key=$1`, key).Scan(&recovery); err != nil {
+			t.Fatal(err)
 		}
-		for index, title := range titles {
-			okID, noID := fmt.Sprintf("r4p-bc-ok-%d", index), fmt.Sprintf("r4p-bc-no-%d", index)
-			r4PreparedRegister(t, s, okID, nil)
-			r4PreparedRegister(t, s, noID, map[string]any{"title": title, "capabilities": []string{"btw"}})
-			ids := []string{okID, noID}
-			if name == "empty-refusal" || name == "session-id-fallback-guard" {
-				ids = []string{noID}
-			}
-			key := fmt.Sprintf("r4p-bc-%s-%d", name, index)
-			body := r4PreparedJSON(t, map[string]any{"body": "R4 broadcast fixture", "delivery": "aside", "session_ids": ids})
-			answer := s.call(t, credPersonalPerson, http.MethodPost, "/api/v2/broadcasts", body, http.Header{"Idempotency-Key": {key}})
-			if name == "empty-refusal" || name == "session-id-fallback-guard" {
-				if answer.status != http.StatusBadRequest || answer.code() != "BROADCAST_EMPTY" {
-					t.Fatalf("%s broadcast empty status=%d code=%s", role.Name, answer.status, answer.code())
-				}
-				var refusal struct {
-					Error string `json:"error"`
-				}
-				if err := json.Unmarshal(answer.body, &refusal); err != nil {
-					t.Fatal(err)
-				}
-				out[fmt.Sprint(index)] = refusal.Error
-				if name == "session-id-fallback-guard" && !strings.Contains(refusal.Error, noID) {
-					t.Error("empty-title fallback lost exact session ID")
-				}
-			} else {
-				if answer.status != http.StatusCreated {
-					t.Fatalf("%s broadcast create status=%d code=%s", role.Name, answer.status, answer.code())
-				}
-				out[fmt.Sprint(index)] = r4PreparedExcludedTitle(t, answer.body)
-				var recovery []byte
-				if err := s.Pool.QueryRow(context.Background(), `select recovery from request_keys where idempotency_key=$1`, key).Scan(&recovery); err != nil {
-					t.Fatal(err)
-				}
-				if got := r4PreparedExcludedTitle(t, recovery); got != out[fmt.Sprint(index)] {
-					t.Error("new recovery exclusion title differs from first response")
-				}
-				if name == "new-recovery" {
-					if _, err := s.Pool.Exec(context.Background(), `update request_keys set status=null,headers=null,response=null,leased_at=now()-interval '1 hour' where idempotency_key=$1`, key); err != nil {
-						t.Fatal(err)
-					}
-					// The resume reads the listener for the owed recipients, so a changed title is what
-					// tells a replay of the saved exclusion from one prepared again from a fresh read.
-					r4PreparedRegister(t, s, noID, map[string]any{"title": "R4 replacement title", "capabilities": []string{"btw"}})
-					replay := s.call(t, credPersonalPerson, http.MethodPost, "/api/v2/broadcasts", body, http.Header{"Idempotency-Key": {key}})
-					if replay.status != http.StatusCreated {
-						t.Fatalf("new recovery replay status=%d", replay.status)
-					}
-					if got := r4PreparedExcludedTitle(t, replay.body); got != out[fmt.Sprint(index)] {
-						t.Error("new recovery re-prepared its saved title")
-					}
-					r4PreparedRegister(t, s, noID, map[string]any{"title": title, "capabilities": []string{"btw"}})
-				}
-			}
-			storedListener := r4PreparedListenerRead(t, s, "/v1/registry/"+url.PathEscape(noID))
-			if storedListener.status != http.StatusOK {
-				t.Fatalf("native registry read status=%d", storedListener.status)
-			}
-			var native struct {
-				Title string `json:"title"`
-			}
-			if err := json.Unmarshal(storedListener.body, &native); err != nil {
-				t.Fatal(err)
-			}
-			if name != "session-id-fallback-guard" && native.Title != title {
-				t.Error("broadcast changed native listener title")
-			}
+		if recovery != recoveries[side.obs] {
+			t.Errorf("%s %s: the stored recovery point changed during replay", side.obs.Role, name)
 		}
-		if name == "session-id-fallback-guard" {
-			key := "r4p-bc-invalid-id"
-			body := r4PreparedJSON(t, map[string]any{"body": "R4 bad id", "delivery": "aside", "session_ids": []string{"R4BCIDA\rR4BCIDB"}})
-			ans := s.call(t, credPersonalPerson, http.MethodPost, "/api/v2/broadcasts", body, http.Header{"Idempotency-Key": {key}})
-			if role.Name != "B" && role.Name != "W" {
-				if ans.status != http.StatusBadRequest || ans.code() != "BROADCAST_INPUT" {
-					t.Errorf("invalid session_ids must be refused before claim: status=%d code=%s", ans.status, ans.code())
-				}
-				var count int
-				if err := s.Pool.QueryRow(context.Background(), `select count(*) from request_keys where idempotency_key=$1`, key).Scan(&count); err != nil {
-					t.Fatal(err)
-				}
-				if count != 0 {
-					t.Errorf("invalid session_ids claimed %d request-key rows", count)
-				}
-			}
-		}
-		return out
-	}
-	if roles.Warning != nil {
-		run(*roles.Warning)
-	}
-	var base map[string]string
-	if roles.Base != nil {
-		base = run(*roles.Base)
-	}
-	head := run(roles.Head)
-	for index, got := range head {
-		if base == nil {
-			if r4PreparedHoldsLoneCR(got) {
-				t.Error("new broadcast title contains lone CR")
-			}
-			continue
-		}
-		if name == "session-id-fallback-guard" {
-			r4PreparedRequireSame(t, "broadcast fallback", base[index], got)
-		} else if index == "0" || index == "4" {
-			r4PreparedRequirePrepared(t, "broadcast title", base[index], got)
-		} else {
-			r4PreparedRequireSame(t, "broadcast title control", base[index], got)
+		if name == "historical-answer" && r4PreparedKeySnapshot(t, base, key) != before {
+			t.Errorf("%s historical-answer: the kept request-key row changed during replay", side.obs.Role)
 		}
 	}
+	r4PreparedCompare(t, "broadcast-title/"+name, nil, nil, bObs, hObs, r4ComparisonConfig{}, r4ComparisonConfig{})
 }
