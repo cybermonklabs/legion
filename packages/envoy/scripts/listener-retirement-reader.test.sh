@@ -81,7 +81,7 @@ case "$*" in
     [ ! -e "$FAKE/list.fail" ] || { echo "error: You must be logged in to the server (Unauthorized)" >&2; exit 1; }
     jq --argjson now "$FAKE_NOW" -L "$LIB" --slurpfile fleet "$FAKE/fleet.json" 'include "listener-retirement-fleet";
       .items as $items
-      | [$fleet[0].processes[] | select(.vm | not) | current($now)] as $running
+      | [$fleet[0].processes[] | select(.vm | not) | select(.omit_pod != true) | current($now)] as $running
       | .items = [($items[] | select(.kind != "Pod")),
           ($running[] | . as $p | ([$items[] | select(.kind == "Pod" and .metadata.namespace == $p.ns and .spec.containers[0].name == $p.container)] | first)
             | .metadata.name = $p.pod
@@ -131,8 +131,13 @@ vm_names=$(sed -n 's/.*resource\.type="gce_instance" AND jsonPayload\.instance=(
   jq -c -L "$LIB" --arg from "$from" --arg to "$to" --argjson names "$vm_names" --slurpfile t "$FIXTURES/cloud-logging/vm.json" \
     'include "listener-retirement-fleet"; vm_lines($t[0][0]; $from | fromdateiso8601; $to | fromdateiso8601; $names)' "$FAKE/fleet.json"
   for captured in "$FAKE"/captured-*.json; do [ ! -e "$captured" ] || cat "$captured"; done
-} | jq -s --arg from "$from" --arg to "$to" --argjson limit "$limit" \
-  'add | map(select(.timestamp >= $from and .timestamp <= ($to | sub("Z$"; ".999999999Z")))) | sort_by(.timestamp) | .[:$limit]'
+} | jq -s --arg from "$from" --arg to "$to" --argjson limit "$limit" --slurpfile fleet "$FAKE/fleet.json" '
+  add | map(select(.timestamp >= $from and .timestamp <= ($to | sub("Z$"; ".999999999Z"))))
+  | map(. as $entry | ([$fleet[0].processes[] | select(.instance == $entry.jsonPayload.instance) | .omit_metric // empty] | first) as $missing
+      | if $missing == null then . else
+          .jsonPayload.metrics |= (split("\n") | map(select(contains($missing) | not)) | join("\n"))
+        end)
+  | sort_by(.timestamp) | .[:$limit]'
 EOF
 fake "$root/bin/gh" <<'EOF'
 printf 'gh %s\n' "$*" >>"${FAKE:?}/calls"
@@ -446,13 +451,29 @@ row_silent_listener() {
   expect_line "UNKNOWN: role: envoy-nats-listener-hhhhhhhhhh-run01 serves in envoy"
   expect_line "UNKNOWN: session: envoy-nats-listener-hhhhhhhhhh-run01 serves in envoy"
   expect_verdicts UNKNOWN UNKNOWN
+  new_case "an inventoried pod disappears from the observed Kubernetes list: its controller and census keep both series UNKNOWN"
+  reading
+  expect_verdicts "NOT YET" "NOT YET"
+  FAKE_NOW=$((t0 + 3600))
+  fleet '.processes[0].omit_pod = true'
+  reading
+  expect_status 3
+  expect_line "UNKNOWN: role: the census lists the listener connection envoy-listener envoy-listener-gggggggggg-run01"
+  expect_line "ROLE: UNKNOWN: the clean interval restarts at"
+  expect_line "SESSION: UNKNOWN: the clean interval restarts at"
+  expect_verdicts UNKNOWN UNKNOWN
 }
 row_silent_vm() {
   new_case "a serving VM the deployment declares, with no /metrics read: UNKNOWN"
+  reading
+  expect_verdicts "NOT YET" "NOT YET"
+  FAKE_NOW=$((t0 + 3600))
   reading "${default_args[@]:0:$((${#default_args[@]} - 2))}" --since "$(/bin/date -u -d "@$((FAKE_NOW - 3600))" +%Y-%m-%dT%H:%M:%SZ)"
   expect_status 3
   expect_line "the deployment declares the VM hub, whose listener serves, and no --vm-listener's /metrics was read"
   expect_verdicts UNKNOWN UNKNOWN
+  expect_line "ROLE: UNKNOWN: the clean interval restarts at"
+  expect_line "SESSION: UNKNOWN: the clean interval restarts at"
 }
 row_missed_minute() {
   new_case "one missing minute line of one process: UNKNOWN for that minute, both series restart"
@@ -643,6 +664,26 @@ row_inputs_absent() {
   expect_line "logs no listener role retirement counts line (dispatch://INFRA-8588/artifact/plan-md@v20, ## Measurement contract): the production input is absent"
   expect_verdicts UNKNOWN "NOT YET"
   [ -s "$FAKE/dispatch/$issue/$role_doc" ] || fail "the role series' UNKNOWN was not recorded"
+  new_case "one required physical metric is absent while the other role counts remain: role UNKNOWN, session interval kept"
+  reading
+  expect_verdicts "NOT YET" "NOT YET"
+  FAKE_NOW=$((t0 + 3600))
+  fleet '.processes[0].omit_metric = "envoy_role_lane_arrivals"'
+  reading
+  expect_status 3
+  expect_line "carries no envoy_role_lane_arrivals"
+  expect_line "ROLE: UNKNOWN: the clean interval restarts at"
+  expect_verdicts UNKNOWN "NOT YET"
+  awk '/^```json$/ {getline; print}' "$FAKE/dispatch/$issue/$role_doc" | tail -n 1 >"$FAKE/metric.record"
+  read_evidence "$FAKE/metric.record" >"$FAKE/metric.run" || fail "the missing-metric run's complete evidence could not be read back"
+  jq -e '
+    [.input.logs.entries[] | select(.instance == "envoy-listener-gggggggggg-run01" and .kind == "role_counts") | .metrics] as $lines
+    | ($lines | length) > 0 and all($lines[];
+        (contains("envoy_role_lane_arrivals") | not)
+        and contains("envoy_role_publish_attempts")
+        and contains("envoy_role_exception_publish_attempts")
+        and contains("envoy_role_takeover_reads"))' "$FAKE/metric.run" >/dev/null ||
+    fail "the recorded role counts do not omit exactly the required arrivals family while retaining the other physical families"
 }
 row_no_build() {
   new_case "a serving connection that names no build: that process's release UNKNOWN, no clean start"
@@ -656,6 +697,17 @@ row_unknown_connection() {
   fleet '.extra_connections = ["envoy-listener envoy-listener-zzzzzzzzzz-gone0 legion@'"$new"'"]'
   reading
   expect_line "UNKNOWN: role: the census lists the listener connection envoy-listener envoy-listener-zzzzzzzzzz-gone0"
+  expect_verdicts UNKNOWN UNKNOWN
+  new_case "an inventoried listener loses its classified census connection: both series UNKNOWN, intervals restart"
+  reading
+  expect_verdicts "NOT YET" "NOT YET"
+  FAKE_NOW=$((t0 + 3600))
+  fleet '.processes[0].conn = false'
+  reading
+  expect_status 3
+  expect_line "envoy-listener-gggggggggg-run01 serves, and no connection of the census names it with its build"
+  expect_line "ROLE: UNKNOWN: the clean interval restarts at"
+  expect_line "SESSION: UNKNOWN: the clean interval restarts at"
   expect_verdicts UNKNOWN UNKNOWN
 }
 row_census() {
@@ -876,8 +928,8 @@ PY
       '| select(.prev != null or .current or any(.obs[]; .at > $from))' '| select(.prev != null or .current)'
     control ignore-missed-scan row_scan_missed lib/listener-retirement-judge.jq \
       'if $scan_at - $scan_from > scan_bound then' 'if false then'
-    control local-clock-scan row_scan_clock lib/listener-retirement-judge.jq \
-      '| ($info.answer.ts // null) as $ts' '| ($info.answer.ts // ($in.now | todate)) as $ts'
+    control local-clock-scan row_takeover_record lib/listener-retirement-judge.jq \
+      '| ($info.answer.ts // null) as $ts' '| (($in.now - 172800) | todate) as $ts'
     control no-pre-decode-counts row_malformed lib/listener-retirement-surfaces.json \
       '"series": "envoy_role_lane_arrivals", "label": {}, "use": "rise"' '"series": "envoy_role_lane_arrivals", "label": {}, "use": "report"'
     control omit-one-record row_recording listener-retirement-reader.sh \
