@@ -6959,7 +6959,15 @@ func (m *Machine) judge(ctx context.Context, observation runtime.Observation, al
 		m.claim.UncertainStreak++
 		m.log.Warn("supervise: process uncertain", "streak", m.claim.UncertainStreak, "detail", observation.Detail)
 		m.arm(again, after, "")
-		return m.persist(ctx)
+		if err := m.persist(ctx); err != nil {
+			return err
+		}
+		// Only a hello or a live reading sends otherwise, and a stale process the runtime
+		// cannot read may give neither: its waiting task would never raise its relaunch.
+		if m.relaunchReplacesStalePlugin() {
+			return m.sendPending(ctx)
+		}
+		return nil
 	}
 	return fmt.Errorf("supervise: an observation of kind %q", observation.Kind)
 }

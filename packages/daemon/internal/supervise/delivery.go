@@ -1181,8 +1181,10 @@ func (c Claim) openRoundHoldsTask() bool {
 // its head holds, raises nothing, and after a restarted claim's question of whether its agent is in
 // a turn, so a turn the agent is in is recorded rather than cut. A claim whose process's shim has
 // not said hello raises it as soon as the task is kept, with no question asked
-// (raiseStaleTaskRelaunchUnheard): the relaunch replaces that process. The daemon's own delivery
-// of a relaunch's record (relaunchTask) raises nothing and is sent as it stands.
+// (raiseStaleTaskRelaunchUnheard): the relaunch replaces that process. An uncertain reading of
+// such a process asks here too (judge), since it may never say hello or read alive again. The
+// daemon's own delivery of a relaunch's record (relaunchTask) raises nothing and is sent as it
+// stands.
 //
 // This daemon queues no ask of an update round as a task: it publishes the ask to the role's
 // Envoy topic (record.UpdateAsk). A task under an `update:` delivery id (updateTaskPrefix) is one

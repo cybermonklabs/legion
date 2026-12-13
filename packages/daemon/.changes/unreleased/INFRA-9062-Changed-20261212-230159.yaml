@@ -12,6 +12,8 @@ body: |-
   that began before this daemon process started or carries a confirmed task. The separate
   stale-plugin refresh gate and its credits are removed. The relaunches are paced only where
   a rate is set, and the controller is exempt.
+  A task held over a daemon restart also raises that relaunch when the runtime cannot read the
+  stale process, rather than waiting indefinitely for its shim to reconnect or a live reading.
 
   The daemon serves an idle stale session's calls until its next task. Its registration still
   raises a relaunch and answers 409, with the new sentence: "pi-legion speaks daemon API

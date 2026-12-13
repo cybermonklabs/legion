@@ -1436,7 +1436,7 @@ func fillTable(t *builder) {
 	// verdict took for dead during a compaction gives the claim back as that compaction's end does
 	// (judge, returnDroppedCompaction), in ready or idle, the state the compaction took it from
 	// (compacting.back).
-	t.row(onObservation, "judge the process; alive and ready or idle, send what is waiting; working after an unanswered ask or a turn the agent reported, ask whether the turn is over", observe,
+	t.row(onObservation, "judge the process; alive and ready or idle, send what is waiting, as does an uncertain reading of a stale process; working after an unanswered ask or a turn the agent reported, ask whether the turn is over", observe,
 		[]ClaimState{StateLaunching, StateFailed, StateWorking, StateReady, StateIdle}, live...)
 	t.ignore(onObservation, noProcess, processless...)
 
