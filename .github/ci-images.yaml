@@ -303,5 +303,5 @@ images:
 
   # The pinned LLVM 21.1.8 toolchain image; its last layer is /opt/llvm (.github/llvm/llvm.Dockerfile).
   - built: .github/llvm/llvm.Dockerfile
-    tag: llvm-d492590b
-    digest: sha256:d492590bde5c10b06429b3c6042ec0212a993ce927d8ec1f92c22cdb6e60cbed
+    tag: llvm-46217caa
+    digest: sha256:46217caa92dbc7ec59fc2e41f1f30db7ed454105a1859646ae93f2650c715f31

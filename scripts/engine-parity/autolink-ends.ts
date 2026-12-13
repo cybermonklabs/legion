@@ -1,6 +1,5 @@
 // autolink-ends.ts - the two paragraph ends after an autolink that no writer and reader pair at
-// main keeps (the four web-address trees of dispatch://LINUX-3461/artifact/url4-json, unresolved by
-// plan v88: dispatch://LINUX-3461/comment/fdec7df5-2c17-47da-ba26-f59ab5c5fb2b).
+// main keeps.
 //
 // - autolink-hard-break-paragraph-end: a paragraph whose last inline is a hard break written right
 //   after an autolink, `<…>\` or a bare address then `\` at the paragraph's end. No reader draws a

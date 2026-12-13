@@ -1254,7 +1254,7 @@ async function bodyTrees(
 
 /** The corpus samples that hold an ask block, which a message body refuses with
  *  `DECISION_BLOCK_IN_BODY`. The byte-order-mark sample came with `main`'s reading of a leading
- *  byte order mark (LINUX-3422), so a baseline older than that has no such sample. */
+ *  byte order mark, so a baseline older than that has no such sample. */
 const DECISION_BLOCK_SAMPLES = [
   "corpus ask",
   "corpus ask-answer-holding-a-backslash-escape",

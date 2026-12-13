@@ -140,7 +140,7 @@ describe("isPictureAddress", () => {
 });
 
 // The one rule the Claude Code plugin tags a streamed row by and the Agents page reads a stored
-// body by, so a person's message shows once (INFRA-1026). Where the pictures stand is the
+// body by, so a person's message shows once. Where the pictures stand is the
 // caller's fact, which it reads off the one Markdown engine's syntax tree.
 describe("comparableLines", () => {
   const picture = "![blue](dispatch://agent/s1/artifact/i3-blue96-png@v1)";

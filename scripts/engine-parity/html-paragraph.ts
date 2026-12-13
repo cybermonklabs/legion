@@ -1,5 +1,4 @@
-// html-paragraph.ts - a case of "a paragraph read as HTML or as text" (plan v92,
-// dispatch://LINUX-3461/comment/7ebe2be3-3437-4e26-8601-96f23f8b6eec): a paragraph whose one
+// html-paragraph.ts - a case of "a paragraph read as HTML or as text": a paragraph whose one
 // inline is one inline-HTML tag alone on its line, such as a replacement by `<br>`, which main
 // refuses as block HTML and the engine stores as a paragraph. It is recognized on the parsers'
 // trees: a paragraph holding one `html` node whose value is one tag, or one text node of the same

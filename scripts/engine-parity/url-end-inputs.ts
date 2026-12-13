@@ -1,17 +1,13 @@
-// url-end-inputs.ts - the web-address paragraph ends of plan v88, as side-by-side inputs with
-// main's answers as the reference (dispatch://LINUX-3461/comment/fdec7df5-2c17-47da-ba26-f59ab5c5fb2b
-// and dispatch://LINUX-3461/comment/eeb17a54-aba8-4b27-800d-3efc5c08e87e).
+// url-end-inputs.ts - the web-address paragraph ends that no writer and reader pair at main keeps,
+// as side-by-side inputs with main's answers as the reference.
 //
-// The trees are the four of dispatch://LINUX-3461/artifact/url4-json@v1, rebuilt here so that the
-// run needs no copy of the artifact, and the three controls of the quote's final line feed. The
-// texts are the spellings main's writers wrote for the four trees in that artifact
-// (main74771594: the Go writer, and the headless and live writers, which wrote the same bytes).
+// The trees are the four web-address trees with no exact spelling, and the three controls of the
+// quote's final line feed. The texts are the spellings main's writers wrote for the four trees
+// (main 74771594: the Go writer, and the headless and live writers, which wrote the same bytes).
 // The candidates are the three texts a writer that omits only the hard breaks after the
-// paragraph's last other inline writes for the three trailing-break trees, from the measured bytes
-// of dispatch://LINUX-3461/comment/8c57e2ad-fe24-405e-9e0b-e6fb39e0c177 and
-// dispatch://LINUX-3461/comment/0a14fd21-03cd-4a93-95fb-fdbf0b164146; the quote's `&#10;` was
-// ruled out (eeb17a54) and is no candidate. All are inputs, never expectations: each is dumped at
-// --base, and every caller's answer is compared with that one.
+// paragraph's last other inline writes for the three trailing-break trees, as measured; `&#10;`
+// for the quote's final line feed reads back as a space and is no candidate. All are inputs, never
+// expectations: each is dumped at --base, and every caller's answer is compared with that one.
 import type { JSONNode } from "./engine.ts";
 
 const link: JSONNode = {

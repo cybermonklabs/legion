@@ -390,7 +390,7 @@ test("a typed block's fence outgrows a tab-indented colon line past its containe
 });
 
 test("touching marks keep a noncharacter's range without a replacement reference", () => {
-  for (const character of ["\uFDD0", "\u{1FFFE}"]) {
+  for (const character of ["\uFDD0", "\uFDD0\u0085", "\u{1FFFE}"]) {
     for (const [outer, inner, outsideRun, insideRun] of [
       ["strong", "emphasis", "**", "_"],
       ["emphasis", "strong", "*", "__"],

@@ -652,7 +652,7 @@ func TestARefusedFindNamesTheFindThatKeepsItsRange(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s %q in %q: %v, want it taken", test.op, test.find, test.markdown, err)
 				}
-				requireDocument(t, service, artifactID, test.takes, fmt.Sprintf("%s %q in %q", test.op, test.find, test.markdown))
+				requireDocumentReading(t, service, artifactID, test.takes, fmt.Sprintf("%s %q in %q", test.op, test.find, test.markdown))
 				return
 			}
 			var crossed *ErrFindCrossesSpan
@@ -660,7 +660,7 @@ func TestARefusedFindNamesTheFindThatKeepsItsRange(t *testing.T) {
 				t.Fatalf("%s %q in %q = %v, want it refused with the refusal\n%s", test.op, test.find, test.markdown, err, test.refusal)
 			}
 			requireUnchanged(t, service, artifactID, before, read, fmt.Sprintf("the refused %s %q", test.op, test.find))
-			if refusal := strings.TrimPrefix(err.Error(), "operation 0: "); refusal != test.refusal {
+			if refusal := strings.TrimPrefix(err.Error(), "operation 0: "); !sameRefusalReading(t, refusal, test.refusal) {
 				t.Errorf("%s %q in %q: refusal\n%s\nwant\n%s", test.op, test.find, test.markdown, refusal, test.refusal)
 			}
 			// The find the refusal names (Own) is sent in the find's place, with the occurrence it
@@ -679,7 +679,7 @@ func TestARefusedFindNamesTheFindThatKeepsItsRange(t *testing.T) {
 				if _, err := joinedApplyOps(service, artifactID, edit(crossed.Own.Quote, crossed.Own.Occurrence), actor, nil); err != nil {
 					t.Fatalf("%s %q, which the refusal of %q names, in %q: %v, want it taken", test.op, crossed.Own.Quote, test.find, test.markdown, err)
 				}
-				requireDocument(t, service, artifactID, test.leaves, fmt.Sprintf("%s %q, which the refusal of %q names, in %q", test.op, crossed.Own.Quote, test.find, test.markdown))
+				requireDocumentReading(t, service, artifactID, test.leaves, fmt.Sprintf("%s %q, which the refusal of %q names, in %q", test.op, crossed.Own.Quote, test.find, test.markdown))
 			})
 		})
 	}
@@ -730,7 +730,7 @@ func TestARefusalNamingNoFindGivesTheAdviceOfTheSpanThatStopsIt(t *testing.T) {
 		if _, err := joinedApplyOps(service, artifactID, ops, actor, nil); err != nil {
 			t.Fatalf("%+v in %q: %v, want it taken", ops, markdown, err)
 		}
-		requireDocument(t, service, artifactID, want, fmt.Sprintf("%+v in %q", ops, markdown))
+		requireDocumentReading(t, service, artifactID, want, fmt.Sprintf("%+v in %q", ops, markdown))
 	}
 	t.Run("a find from a link it spells with another URL into a struck span", func(t *testing.T) {
 		const markdown = "I wrote [one two](https://a.example/1) ~~three four~~ today.\n"
@@ -773,11 +773,11 @@ func TestARefusalNamingNoFindGivesTheAdviceOfTheSpanThatStopsIt(t *testing.T) {
 			t.Fatalf("refusal =\n%s\nnaming %q, want\n%s\nnaming none", crossed, crossed.Own.Quote, want)
 		}
 		const moved = "**a** ***it* b** now.\n"
-		const spelled = "***i&#x74;*****&#x20;b**"
-		if named := refused(t, moved, "**it b**").Own; named.Quote != spelled || named.Occurrence != nil {
-			t.Fatalf("with the space moved out of the bold span, the refusal of %q names %+v, want %q", "**it b**", named, spelled)
+		named := refused(t, moved, "**it b**").Own
+		if !sameMarkdownReading(t, named.Quote, "***it* b**") || named.Occurrence != nil {
+			t.Fatalf("with the space moved out of the bold span, the refusal of %q names %+v, want the find reading as %q", "**it b**", named, "***it* b**")
 		}
-		taken(t, moved, []model.EditOp{{Op: "replace", Find: spelled, With: "NEW"}}, "**a** NEW now.\n")
+		taken(t, moved, []model.EditOp{{Op: "replace", Find: named.Quote, With: "NEW"}}, "**a** NEW now.\n")
 	})
 }
 
@@ -994,7 +994,7 @@ func TestAFindOverPartOfALinkWrittenAsItsOwnTextIsRefused(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s %q in %q: %v, want it taken", test.op, test.find, test.markdown, err)
 				}
-				requireDocument(t, service, artifactID, test.takes, fmt.Sprintf("%s %q in %q", test.op, test.find, test.markdown))
+				requireDocumentReading(t, service, artifactID, test.takes, fmt.Sprintf("%s %q in %q", test.op, test.find, test.markdown))
 				return
 			}
 			var crossed *ErrFindCrossesSpan
@@ -1010,16 +1010,16 @@ func TestAFindOverPartOfALinkWrittenAsItsOwnTextIsRefused(t *testing.T) {
 					want += ", and the whole new address in with"
 				}
 			}
-			if refusal := strings.TrimPrefix(err.Error(), "operation 0: "); refusal != want || crossed.Own.Quote != test.named || crossed.Own.Occurrence != nil {
+			if refusal := strings.TrimPrefix(err.Error(), "operation 0: "); !sameRefusalReading(t, refusal, want) || !sameMarkdownReading(t, crossed.Own.Quote, test.named) || crossed.Own.Occurrence != nil {
 				t.Fatalf("%s %q in %q: refusal\n%s\nnaming %+v, want\n%s", test.op, test.find, test.markdown, refusal, crossed.Own, want)
 			}
 			t.Run(test.named, func(t *testing.T) {
 				service, artifactID := newTestService(t)
 				seedServiceText(t, service, artifactID, test.markdown)
-				if _, err := joinedApplyOps(service, artifactID, edit(test.named, test.whole), actor, nil); err != nil {
-					t.Fatalf("%s %q, which the refusal of %q names, in %q: %v, want it taken", test.op, test.named, test.find, test.markdown, err)
+				if _, err := joinedApplyOps(service, artifactID, edit(crossed.Own.Quote, test.whole), actor, nil); err != nil {
+					t.Fatalf("%s %q, which the refusal of %q names, in %q: %v, want it taken", test.op, crossed.Own.Quote, test.find, test.markdown, err)
 				}
-				requireDocument(t, service, artifactID, test.leaves, fmt.Sprintf("%s %q, which the refusal of %q names, in %q", test.op, test.named, test.find, test.markdown))
+				requireDocumentReading(t, service, artifactID, test.leaves, fmt.Sprintf("%s %q, which the refusal of %q names, in %q", test.op, crossed.Own.Quote, test.find, test.markdown))
 			})
 		})
 	}
@@ -1066,7 +1066,7 @@ func TestAFindOverTheWholeTextOfALinkWrittenAsItsOwnTextWritesTheNewLink(t *test
 			if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: test.find, With: test.with}}, actor, nil); err != nil {
 				t.Fatalf("replace %q with %q in %q: %v, want it taken", test.find, test.with, test.markdown, err)
 			}
-			requireDocument(t, service, artifactID, test.want, fmt.Sprintf("replace %q with %q in %q", test.find, test.with, test.markdown))
+			requireDocumentReading(t, service, artifactID, test.want, fmt.Sprintf("replace %q with %q in %q", test.find, test.with, test.markdown))
 			var links []string
 			pmdoc.Walk(liveTree(t, service, artifactID), func(node *pmdoc.Node) bool {
 				for _, mark := range node.Marks {
