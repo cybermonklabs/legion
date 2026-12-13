@@ -41,6 +41,7 @@ go_library(
         "contract_20261130065724_architect-escalation.go",
         "contract_20261130090804_stall-stopped.go",
         "contract_20261130093045_owner-acts-task.go",
+        "contract_20261130223940_tmux-pane-environment.go",
         "contract_20261130235917_verifying.go",
         "contract_20261201103851_review-shared-workspace.go",
         "contract_20261201105125_retro-beside-merge.go",

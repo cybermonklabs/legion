@@ -154,7 +154,7 @@ func (r *Runtime) writeWatchedBundle(entry trackedProcess, root string, bundle g
 	if !ok || watched.locator.Claim != entry.locator.Claim {
 		return nil, nil
 	}
-	return r.writeBundle(root, bundle)
+	return r.writeBundle(root, bundle, r.pane.Modes())
 }
 
 // paneRole uses the role the pane was launched as. If this runtime only adopted the pane,
