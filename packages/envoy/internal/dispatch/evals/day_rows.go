@@ -935,9 +935,9 @@ func writeDayRows(ctx context.Context, tx pgx.Tx, rows []DayRow, builtBy string,
 			last_value, last_at, last_recorded_at, last_reading, counts, via_repository, built_by)
 		select project_key, eval_id, $18, deploy_repo, series, repo, day, listed, n, sum, num, den, max, samples::double precision[],
 			last_value, last_at, last_recorded_at, nullif(last_reading, '')::uuid, counts::jsonb, via_repository, $17
-		from unnest($1::text[], $2::text[], $21::text[], $3::text[], $4::text[], $5::date[], $6::bool[], $7::int[],
+		from unnest($1::text[], $2::text[], $21::text[], $3::text[], $4::text[], $5::date[], $6::bool[], $7::bigint[],
 			$8::double precision[], $9::double precision[], $10::double precision[], $11::double precision[], $12::text[],
-			$13::double precision[], $14::timestamptz[], $19::timestamptz[], $20::text[], $15::text[], $16::int[]) with ordinality
+			$13::double precision[], $14::timestamptz[], $19::timestamptz[], $20::text[], $15::text[], $16::bigint[]) with ordinality
 			as given(project_key, eval_id, deploy_repo, series, repo, day, listed, n, sum, num, den, max, samples,
 				last_value, last_at, last_recorded_at, last_reading, counts, via_repository, sent)
 		order by given.sent
@@ -981,7 +981,7 @@ func dayRowRuns(rows []DayRow, builtBy string, updates bool, base int) (iter.Seq
 	projects, evals, deployRepos, series, repos := make([]string, count), make([]string, count), make([]string, count), make([]string, count), make([]string, count)
 	days, lastAts, lastRecordedAts := make([]time.Time, count), make([]*time.Time, count), make([]*time.Time, count)
 	listed := make([]bool, count)
-	ns, via := make([]int32, count), make([]int32, count)
+	ns, via := make([]int64, count), make([]int64, count)
 	sums, nums, dens, maxes, lastValues := make([]*float64, count), make([]*float64, count), make([]*float64, count), make([]*float64, count), make([]*float64, count)
 	samples, counts, lastReadings := make([]*string, count), make([]string, count), make([]string, count)
 	sizes := make([]int, count)
@@ -994,7 +994,7 @@ func dayRowRuns(rows []DayRow, builtBy string, updates bool, base int) (iter.Seq
 			return nil, fmt.Errorf("write the day rows of %s: two rows of eval %s, writer %s, deploy repository %q, series %q and repository %q on %s, and an upsert writes a row once",
 				row.ProjectKey, row.EvalID, writerComputation, row.DeployRepo, row.Series, row.Repo, days[i].Format(time.DateOnly))
 		}
-		ns[i], via[i] = int32(row.N), int32(row.ViaRepository)
+		ns[i], via[i] = int64(row.N), int64(row.ViaRepository)
 		sums[i], nums[i], dens[i], maxes[i], lastValues[i], lastAts[i] = row.Sum, row.Num, row.Den, row.Max, row.LastValue, row.LastAt
 		lastRecordedAts[i], lastReadings[i] = row.LastRecordedAt, row.LastReading
 		samples[i] = floatArray(row.Samples)

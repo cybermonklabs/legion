@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -105,7 +106,7 @@ func TestARestorationTakesNoQuietResolutionForADecision(t *testing.T) {
 func resolveAsTheServer(t *testing.T, service *Service, document string, ask model.Ask, kind, reason string, quiet bool) {
 	t.Helper()
 	ctx := context.Background()
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the %s resolution: %v", kind, err)

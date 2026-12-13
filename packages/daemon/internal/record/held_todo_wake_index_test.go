@@ -75,21 +75,11 @@ func TestHeldTodoWakeReadsOnlyItsProjectsHeldRows(t *testing.T) {
 	}
 }
 
-// TestHeldTodoWakeDoesNotStartFromTheSharedHeldMoment holds the held read off outbox_due under the
-// statistics that once chose it: statistics in which every value of next_at is a most common
-// value, so the planner believes no row stands at TodoHeldAt and outbox_due (next_at, id) answers
-// next_at = TodoHeldAt in id order for nothing. CI's analyze of the 50,003-row plan fixture sampled
-// such statistics now and then (run 49056648557), and the custom plan of the read at 47db6179 then
-// started from outbox_due's next_at equality. Production holds the same statistics whenever held
-// rows come after the last analyze, and then that plan reads every project's held rows.
-//
-// Here they come after it, so the plan depends on no sample. The analyze reads all 24,000 rows (a
-// sample of 300 times the default statistics target, 100, is the whole table) and finds two due
-// moments in physical order, at frequencies 7/8 and 1/8: exact in a float4, so their sum is 1 and
-// the estimate for any other moment is zero, and the correlation is 1. Autovacuum is off for the
-// table, so no analyze follows. Then come two thousand held wakes of other projects, this project's
-// publishable todo notice and its held wake, in that id order. The test refuses any plan that reads
-// outbox through outbox_due.
+// The due-time frequencies 7/8 and 1/8 are exact float4 values, so ANALYZE leaves no
+// estimated frequency for the later held timestamp. This makes a timestamp-only
+// plan attractive without depending on a statistics sample. ANALYZE covers the
+// whole 24,000-row fixture; disabling autovacuum keeps those statistics unchanged
+// when the held wakes arrive.
 func TestHeldTodoWakeDoesNotStartFromTheSharedHeldMoment(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

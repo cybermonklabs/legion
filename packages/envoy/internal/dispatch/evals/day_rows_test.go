@@ -31,8 +31,8 @@ import (
 // description): what pgx encodes each argument as.
 var dayRowStatementOIDs = []uint32{
 	pgtype.TextArrayOID, pgtype.TextArrayOID, pgtype.TextArrayOID, pgtype.TextArrayOID, pgtype.DateArrayOID, pgtype.BoolArrayOID,
-	pgtype.Int4ArrayOID, pgtype.Float8ArrayOID, pgtype.Float8ArrayOID, pgtype.Float8ArrayOID, pgtype.Float8ArrayOID, pgtype.TextArrayOID,
-	pgtype.Float8ArrayOID, pgtype.TimestamptzArrayOID, pgtype.TextArrayOID, pgtype.Int4ArrayOID, pgtype.TextOID, pgtype.TextOID,
+	pgtype.Int8ArrayOID, pgtype.Float8ArrayOID, pgtype.Float8ArrayOID, pgtype.Float8ArrayOID, pgtype.Float8ArrayOID, pgtype.TextArrayOID,
+	pgtype.Float8ArrayOID, pgtype.TimestamptzArrayOID, pgtype.TextArrayOID, pgtype.Int8ArrayOID, pgtype.TextOID, pgtype.TextOID,
 	pgtype.TimestamptzArrayOID, pgtype.TextArrayOID, pgtype.TextArrayOID,
 }
 
@@ -140,9 +140,9 @@ func TestAStatementOfDayRowsHoldsAtMostItsBoundAsPgxEncodesIt(t *testing.T) {
 	most := func(index int) DayRow {
 		return DayRow{ProjectKey: "EVAL", EvalID: EvalID("EVAL", long(index, 200)), DeployRepo: long(index, 200), Repo: long(index, 200), Listed: true,
 			Part: dayparts.Part{
-				Series: long(index, 200), Day: far, N: math.MinInt32, Sum: new(-math.MaxFloat64), Num: new(-math.MaxFloat64),
+				Series: long(index, 200), Day: far, N: math.MinInt64, Sum: new(-math.MaxFloat64), Num: new(-math.MaxFloat64),
 				Den: new(-math.MaxFloat64), Max: new(-math.MaxFloat64), Samples: widest(64), Counts: counts, LastValue: new(-math.MaxFloat64),
-				LastAt: &lastAt, LastRecordedAt: &lastAt, LastReading: "ffffffff-ffff-ffff-ffff-ffffffffffff", ViaRepository: math.MinInt32,
+				LastAt: &lastAt, LastRecordedAt: &lastAt, LastReading: "ffffffff-ffff-ffff-ffff-ffffffffffff", ViaRepository: math.MinInt64,
 			}}
 	}
 	short := func(index int) DayRow {
@@ -334,9 +334,9 @@ func TestAWriteOfDayRowsPastTheBoundIsCutIntoStatementsInKeyOrder(t *testing.T) 
 							value := shift + float64(len(rows))/7
 							lastAt, recordedAt := day.Add(17*time.Hour), day.Add(18*time.Hour)
 							row := DayRow{ProjectKey: r.project, EvalID: evalID, DeployRepo: deployRepo, Repo: repo, Listed: true, Part: dayparts.Part{
-								Series: series, Day: day, N: 40, Sum: new(value * 40), Num: new(value), Den: new(3.0), Max: new(value + 13),
+								Series: series, Day: day, N: 1<<32 + 40, Sum: new(value * 40), Num: new(value), Den: new(3.0), Max: new(value + 13),
 								Counts: map[string]float64{"success": value, "failure": 1}, LastValue: new(value), LastAt: &lastAt, LastRecordedAt: &recordedAt,
-								LastReading: fmt.Sprintf("0190c9a4-5c1e-7a00-8000-%012d", len(rows)), ViaRepository: 1,
+								LastReading: fmt.Sprintf("0190c9a4-5c1e-7a00-8000-%012d", len(rows)), ViaRepository: 1<<32 + 1,
 							}}
 							row.Samples = make([]float64, 40)
 							for k := range row.Samples {

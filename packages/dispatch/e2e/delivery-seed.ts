@@ -3,6 +3,7 @@
 // written, without a live GitHub App. One module so the timeline rows, the measures rows, the
 // Pipeline rows and the docs screenshots read the same data. acme/widgets-shaped placeholders
 // throughout (AGENTS.md: "This repository is public").
+import { KEYWORD_REACH_RESET } from "./legion-seed";
 import { sql } from "./psql";
 
 const SEED_ACTOR = `'{"kind":"system","id":"e2e-seed"}'`;
@@ -155,8 +156,9 @@ export const TIMELINE_FIXTURE_QUERY = "from=2024-06-01T00%3A00%3A00Z&to=2024-06-
 /** The session-groups fixture, relative to now so the window control's presets see it: two
  *  population pull requests merged in the last seven days, first written by sessions
  *  `e2e-planner-1` and `e2e-planner-2`, and one merged 20 days ago, first written by
- *  `e2e-reviewer`. Each session carries the title Dispatch learns it by: an event the session
- *  wrote with its origin's `session_title` (delivery/agents.go's ResolveSessionTitles). */
+ *  `e2e-reviewer`. Each session carries the title Dispatch learns it by: a message on ACME-7 the
+ *  session wrote, whose `message.created` event carries its origin's `session_title`
+ *  (delivery/agents.go's ResolveSessionTitles). */
 export async function seedSessionGroupsFixture(): Promise<void> {
   await sql(
     SETTINGS,
@@ -172,13 +174,29 @@ export async function seedSessionGroupsFixture(): Promise<void> {
         now() - interval '3 days 1 hour', now() - interval '3 days', 8, 1, false, null, ARRAY['e2e-planner-2'], false),
        ('acme/widgets', 13, 'feat: review the widgets', 'https://github.com/acme/widgets/pull/13', 'octocat',
         now() - interval '20 days 1 hour', now() - interval '20 days', 5, 5, false, null, ARRAY['e2e-reviewer'], false)`,
-    `INSERT INTO events (issue_key, seq, type, actor, payload, notify, created_at) VALUES
-       ('ACME-7', 1, 'message.created',
-        '{"kind":"session","id":"e2e-planner-1","origin":{"session_title":"Planner, first run"}}', '{}', false, now() - interval '4 days'),
-       ('ACME-7', 2, 'message.created',
-        '{"kind":"session","id":"e2e-planner-2","origin":{"session_title":"Planner, second run"}}', '{}', false, now() - interval '4 days'),
-       ('ACME-7', 3, 'message.created',
-        '{"kind":"session","id":"e2e-reviewer","origin":{"session_title":"Reviewer"}}', '{}', false, now() - interval '21 days')`
+    `WITH ${KEYWORD_REACH_RESET}, entered (id, seq, author, body, created_at) AS (VALUES
+       (gen_random_uuid(), 1, '{"kind":"session","id":"e2e-planner-1","origin":{"session_title":"Planner, first run"}}'::jsonb,
+        'Planned the widgets.', now() - interval '4 days'),
+       (gen_random_uuid(), 2, '{"kind":"session","id":"e2e-planner-2","origin":{"session_title":"Planner, second run"}}'::jsonb,
+        'Planned the gadgets.', now() - interval '4 days'),
+       (gen_random_uuid(), 3, '{"kind":"session","id":"e2e-reviewer","origin":{"session_title":"Reviewer"}}'::jsonb,
+        'Reviewed the widgets.', now() - interval '21 days')
+     ), written AS (
+       INSERT INTO messages (id, issue_key, author, body, created_at)
+       SELECT id, 'ACME-7', author, body, created_at FROM entered
+       RETURNING id, issue_key, author, body, created_at
+     )
+     INSERT INTO events (issue_key, seq, type, actor, payload, notify, created_at)
+     SELECT m.issue_key, entered.seq, 'message.created', m.author,
+       jsonb_build_object(
+         'id', m.id::text, 'issue_key', m.issue_key, 'author', m.author, 'body', m.body,
+         'target', null, 'in_reply_to', null, 'broadcast_id', null,
+         'created_at', to_char(m.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+         'edited_at', null, 'deleted_at', null, 'deleted_by', null, 'deliveries', '[]'::jsonb,
+         'reply_block', null
+       ), false, m.created_at
+     FROM written m JOIN entered USING (id)
+     ORDER BY entered.seq`
   );
 }
 

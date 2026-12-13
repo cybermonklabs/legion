@@ -567,14 +567,32 @@ func TestSearchReadsAnIdentifierAsAPlainWord(t *testing.T) {
 
 // An issue stands above a matching document of its own (searchBM25FusedSQL):
 // the issue's text holds its spec's, so both match, and BM25 alone ranks the shorter spec document
-// above the issue. The comment, which holds the word in four words, keeps its place above both.
+// above the issue. Equal term frequencies keep the short comment's lead independent of the
+// corpus's average document length; the raw list must need the issue's lift before it is tested.
 func TestSearchPlacesAnIssueAboveItsOwnMatchingDocument(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "RISSUE", "Navigation instruments",
 		"# Instruments\n\nThe astrolabe measures altitude. Every astrolabe is brass.\n")
 	other := createInteractionIssue(t, handler, "RISSUEB", "Other work", "")
-	comment := searchComment(t, handler, other.Key, "alice", "Move the astrolabe diagram.")
+	comment := searchComment(t, handler, other.Key, "alice", "Move the astrolabe astrolabe diagram.")
+	parameters := searchParameters{text: "astrolabe", limit: searchDefaultLimit,
+		who: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, viewer: everyProjectViewer}
+	read := bm25ReadAnswerOf(t, t.Context(), database, bm25ReadOf(parameters), parameters)
+	var raw []string
+	for at, list := range read.lists {
+		if list != searchListKeyword {
+			t.Fatalf("the astrolabe query has a %s candidate %s/%s, so the body list alone does not decide its ranks",
+				list, read.kinds[at], read.ids[at])
+		}
+		raw = append(raw, read.kinds[at]+"/"+read.ids[at])
+	}
+	wantRaw := []string{"comment/" + comment, "document/" + issue.PrimaryArtifactID, "issue/" + issue.Key}
+	if !slices.Equal(raw, wantRaw) {
+		t.Fatalf("the raw BM25 list is %v, want %v: the fixture must put the comment first and require the issue's lift",
+			raw, wantRaw)
+	}
+	t.Logf("the raw BM25 body list before the issue's lift: %v", raw)
 	for _, mode := range []string{"true", "false"} {
 		body := searchResponse(t, handler, url.Values{"q": {"astrolabe"}, "keywords_only": {mode}}.Encode())
 		place := func(match func(displaymodel.SearchResult) bool) int { return slices.IndexFunc(body.Results, match) }
@@ -583,6 +601,12 @@ func TestSearchPlacesAnIssueAboveItsOwnMatchingDocument(t *testing.T) {
 		commentPlace := place(func(r displaymodel.SearchResult) bool { return r.Kind == "comment" && r.ID == comment })
 		if issuePlace < 0 || documentPlace < 0 || commentPlace < 0 {
 			t.Fatalf("keywords_only=%s: results %+v; want the issue %s, its spec document and the comment %s", mode, body.Results, issue.Key, comment)
+		}
+		t.Logf("keywords_only=%s: comment rank %.17g, document rank %.17g, issue rank %.17g",
+			mode, body.Results[commentPlace].Rank, body.Results[documentPlace].Rank, body.Results[issuePlace].Rank)
+		if *searchCorpusControl {
+			body.Results[documentPlace], body.Results[commentPlace] = body.Results[commentPlace], body.Results[documentPlace]
+			documentPlace, commentPlace = commentPlace, documentPlace
 		}
 		if issuePlace > documentPlace {
 			t.Errorf("keywords_only=%s: the issue %s stands at %d, below its own spec document at %d; want it above", mode, issue.Key, issuePlace, documentPlace)

@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/encoding"
 	ygsync "github.com/reearth/ygo/sync"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -707,7 +708,7 @@ func TestARestoreInItsOwnOrderDoesNotFailOnARoomOpenAcrossTheDelete(t *testing.T
 	room := openRoomAcrossDelete(t, true)
 	region := blockAskOn(t, room.service, room.artifactID, "region")
 
-	restorer := model.Actor{Kind: "user", ID: "alice"}
+	restorer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	if err := restoreInRouteOrder(room.service, "DOC-1", room.artifactID, withdrawnAsk(region, restorer), restorer); err != nil {
 		t.Fatalf("restore the document, writing its ask states through a room that was open across the delete: %v", err)
 	}

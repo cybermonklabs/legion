@@ -395,9 +395,7 @@ export function useIssueTable({
   );
   const registryPending = panel.wantsFree && !registry.known && !registry.isError;
   const filterCounted = (column: string, value: string) =>
-    counted &&
-    !registryPending &&
-    (column !== "claim" || value === NOBODY_FACET || registry.known);
+    counted && !registryPending && (column !== "claim" || value === NOBODY_FACET || registry.known);
   const answeredPanel: FilterPanel = {
     ...panel,
     registry,

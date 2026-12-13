@@ -115,7 +115,7 @@ Its tables are created by these migrations, whose headers say what each column h
 The same migration creates `eval_rebuild_range_figures` and `eval_rebuild_day_figures`, which no code of this build writes.
 The window reads read two of the refresher's tables: `eval_days_serving` (`BuiltIn`) and `eval_days_settings` (`DeployRepoIn`, `BuiltSettingsIn`).
 
-Its writers are the seed, the day-row refresher and the boot's rename pass.
+Its writers are the seed and the day-row refresher.
 `Store.WriteReadings` and `Store.Register` have no caller outside tests: no route of this build writes a reading or a registration.
 `Store.WriteReadings` (`readings.go`) stores one batch of readings in one transaction, registers a slug no eval holds as a logged eval, and keeps a logged eval's day rows in the same transaction, the zero rows its readings leave owed among them, and deletes a row a correction leaves with no value (`days.go`: `writeDays`, `writeLoggedZeros`, `dropEmptiedRows`).
 `Store.Register` (`register.go`) writes the next version of a definition and of the series it names, copying forward every field it leaves out, and refuses a field of a computed eval's computation (`computationField`).
@@ -142,15 +142,8 @@ A change of the delivery settings rewrites the days of the delivery and CI evals
 The settings trigger notifies the intakes' per-process `delivery.SettingsCache` through `dispatch_delivery_settings` for changes other than the freshness columns and who saved the settings and when (`updated_by`, `updated_at`).
 A release, a lost change cursor, no change cursor recorded, and delivery settings the served rows stand built under that are not recorded rebuild the served families aside, stage only what differs, verify the days written meanwhile a batch a transaction, and make it visible in one short commit, the flip (`rebuild.go`, `flipRebuild`); a family no rows are served of yet is walked in the open.
 A process of an older build that starts after a flip rebuilds the rows back, and the newer build takes them back once no live server process serves the older one (`liveBuilds`, read from `server_processes`).
-The boot's rename pass rewrites a renamed repository in the owner keys and the published defaults (`store/repo_rename_pass.go`, `dispatch-store`).
-The fields it rewrites together are `eval_days.project_key` and `.eval_id`, `eval_day_members.project_key`, `eval_days_owed.project_key`, `eval_day_owners.owner` and `.repo`, and `eval_days_defaults.repo`.
 The computed rows also name repositories in `eval_days.repo` and `.deploy_repo`, in `eval_day_members` row keys and `shipped_by`, and in `issue_facts.repo`.
 These names come from the stored inputs, never from a name a person gives.
-The pass writes `issue_facts.repo` and the owner keys in place, but leaves the computed rows to the refresher, since two of them can fold into one under the new name.
-Its writes of the delivery rows, the settings and `issue_facts.repo` are changes their triggers log; `issue_facts_changed` also logs the filing of an issue whose repository moved (`20261117100002`).
-The refresher's next pass writes the days and members under the new name and deletes those held under the old one (`TestARenamedRepositorysRowsAreStoredAndReadUnderItsNewName`).
-The pass writes the published default in the same transaction as the owner keys, so the refresher sees no move of a default.
-It locks the published defaults in the byte order of their keys before writing them, the same order as the refresher's commit of a default move, so the two wait in turn rather than deadlock.
 
 Its window reads (`reads.go`) serve the items handler of both API versions (`api/evals_items.go`), which reads an eval's readings (`ItemsIn`), its day rows (`EvalDaysIn`) and the items they counted (`CountedIn`), under the settings the rows stand built under (`BuiltSettingsIn`), in one read-only snapshot.
 A caller can read several of them in one read-only snapshot, which `Store.BeginSnapshot` opens.
@@ -161,9 +154,9 @@ A caller can read several of them in one read-only snapshot, which `Store.BeginS
 No delivery route reads them yet: each still judges by `measures.DefaultTargets`.
 
 Every writer takes its locks in the eval tables' lock order, which `defaults.go` states once: the eval locks first (`lockEval`, `lockEvals`, in the order of their keys, before any row lock), then `eval_days`, `eval_day_owners`, the members and owed days, and `eval_days_defaults`; a write of a section takes the owner lock of the project's `evals-md` after its eval locks (`lockDocument`).
-A computed eval's day rows are written by the refresher, whose lease runs one pass at a time, and by the boot's rename pass and a project's delete beside it; a logged eval's are written under its eval's lock.
+A computed eval's day rows are written by the refresher, whose lease runs one pass at a time, and by a project's delete; a logged eval's are written under its eval's lock.
 No eval write takes the change log's lock: its change rows wait in the outbox, and a batch of the outbox is moved into the log after it commits (`store.go`'s `inWrite` and `drainChanges`).
-`lock_order_test.go` runs two writers at once in orders that deadlock where a writer breaks that order, and the rename pass's own tests hold its place in the order (`store/repo_rename_pass_test.go`: it locks the day rows before the owner rows, and the published defaults in the order of their keys).
+`lock_order_test.go` runs two writers at once in orders that deadlock where a writer breaks that order.
 
 `independent` is a second reading of the six Legion measures, written from the requirement's words rather than from the code that computes them, and imports neither `legion/metrics`, `legionfacts` nor `evals` (`independent/imports_test.go`), so a check that compares it with the registry's numbers can fail; `independent/cmd` prints it as JSON.
 

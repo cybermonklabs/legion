@@ -9,6 +9,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 	ygsync "github.com/reearth/ygo/sync"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -200,7 +201,7 @@ func TestARefusedAppendsMarkIsTakenBeforeItsLockIsGivenBack(t *testing.T) {
 	service, artifactID := held.service, held.artifactID
 	region := blockAskOn(t, service, artifactID, "region")
 
-	restorer := model.Actor{Kind: "user", ID: "alice"}
+	restorer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	restored := make(chan error, 1)
 	go func() {
 		restored <- joinedWrite(service, func(ctx context.Context) error {
@@ -250,7 +251,7 @@ func TestALiveWriteWhileTheRefusedAppendIsHeldStoresNothingOfTheRoom(t *testing.
 			held := holdRefusal(t, refusal, heldRefusalOptions{})
 			held.lift(t)
 
-			writer := model.Actor{Kind: "user", ID: "carol"}
+			writer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "carol"}}
 			if err := joinedWrite(held.service, func(ctx context.Context) error {
 				_, err := held.service.ApplyOps(ctx, held.artifactID,
 					[]model.EditOp{{Op: "insert", After: "end", Markdown: "Written once the refusal was lifted.\n"}}, writer, nil)
@@ -287,7 +288,7 @@ func TestAVersionCapturedWhileTheRefusedAppendIsHeldStoresNothingOfTheRoom(t *te
 				held := holdRefusal(t, refusal, heldRefusalOptions{})
 				held.lift(t)
 
-				actor := model.Actor{Kind: "user", ID: "carol"}
+				actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "carol"}}
 				if err := joinedWrite(held.service, func(ctx context.Context) error {
 					if capture.joined {
 						if err := held.service.JoinWrite(ctx, held.artifactID); err != nil {

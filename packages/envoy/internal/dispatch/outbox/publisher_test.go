@@ -1435,9 +1435,9 @@ func TestAQuietAskResolutionReachesOnlyItsIssuesTopic(t *testing.T) {
 			database := storetest.Open(t)
 			route := "session:session-routed"
 			seedIssue(t, database, "T-1", &route)
-			claimIssue(t, database, "T-1", model.Actor{Kind: "session", ID: "session-claimant"})
-			askID := seedAsk(t, database, "T-1", model.Actor{Kind: "session", ID: "session-asker"}, "Ship it?")
-			alice := model.Actor{Kind: "user", ID: "alice"}
+			claimIssue(t, database, "T-1", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-claimant"}})
+			askID := seedAsk(t, database, "T-1", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-asker"}}, "Ship it?")
+			alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 			payload := model.NewAskEventPayload(model.Ask{
 				ID: askID, IssueKey: new("T-1"), Question: "Ship it?", State: "resolved",
 				Resolution: &model.AskResolution{Kind: model.AskResolutionDocumentDeleted, Reason: "Withdrawn by the delete of design.md.", Actor: alice, At: fixtureTime},

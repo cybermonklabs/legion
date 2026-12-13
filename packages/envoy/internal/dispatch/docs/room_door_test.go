@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -116,7 +117,7 @@ func TestAnEditsLossCheckBesideAStaleRoomPublishedAfterItsForkRefusesNothing(t *
 		}
 	}
 	ops := []model.EditOp{{Op: "replace", Find: "Bravo", With: "Charlie"}}
-	agent := model.Actor{Kind: "session", ID: "agent"}
+	agent := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "agent"}}
 	err := joinedWrite(service, func(ctx context.Context) error {
 		if _, err := service.ApplyOps(ctx, artifactID, ops, agent, nil); err != nil {
 			return err

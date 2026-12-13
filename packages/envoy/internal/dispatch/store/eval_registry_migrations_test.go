@@ -33,6 +33,51 @@ func migratedEvalStore(t *testing.T) *Store {
 	return store
 }
 
+func TestTheEvalCountersAndVersionsKeep64Bits(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	store := migratedEvalStore(t)
+	const wide int64 = 1<<40 + 7
+	for _, test := range []struct {
+		table string
+		sql   string
+	}{
+		{"eval_versions", `
+			insert into eval_versions (eval_id, version, project_key, slug, kind, source, written_via, written_by)
+			values ('EVAL/wide-count', $1, 'EVAL', 'wide-count', 'experiment', 'logged', 'register', '{}')
+			returning array[version]`},
+		{"eval_series", `
+			insert into eval_series (eval_id, series, version, role, min_n, agg)
+			values ('EVAL/wide-count', 'count', $1, 'headline', $1, 'sum')
+			returning array[version, min_n]`},
+		{"eval_days", `
+			insert into eval_days (project_key, eval_id, series, day, listed, n, via_repository, built_by)
+			values ('EVAL', 'EVAL/wide-count', 'count', '2026-11-04', true, $1, $1, 'test')
+			returning array[n, via_repository]`},
+		{"eval_rebuild_days", `
+			insert into eval_rebuild_days (rebuild_id, op, project_key, eval_id, deploy_repo, series, repo, day,
+				listed, n, counts, via_repository, built_by)
+			values (1, 'u', 'EVAL', 'EVAL/wide-count', '', 'count', '', '2026-11-04', true, $1, '{}', $1, 'test')
+			returning array[n, via_repository]`},
+		{"eval_rebuild_range_figures", `
+			insert into eval_rebuild_range_figures (rebuild_id, op, project_key, repo, days, end_day, eval_id, deploy_repo, held)
+			values (1, 'u', 'EVAL', '', $1, '2026-11-05', 'EVAL/wide-count', '', false)
+			returning array[days]`},
+	} {
+		var stored []int64
+		if err := store.Pool.QueryRow(ctx, test.sql, wide).Scan(&stored); err != nil {
+			t.Fatalf("store 64-bit values in %s: %v", test.table, err)
+		}
+		want := 2
+		if test.table == "eval_versions" || test.table == "eval_rebuild_range_figures" {
+			want = 1
+		}
+		if len(stored) != want || slices.ContainsFunc(stored, func(value int64) bool { return value != wide }) {
+			t.Errorf("%s stored %v, want %d values of %d", test.table, stored, want, wide)
+		}
+	}
+}
+
 // loggedChange is one delivery_changes row as a check reads it.
 type loggedChange struct {
 	kind, repo, ref string

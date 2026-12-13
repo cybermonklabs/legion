@@ -857,6 +857,7 @@ func TestTheEvalChecksAgreeWithRegistryWrites(t *testing.T) {
 		}{
 			{"null", nil, true}, {"-1", new(-1), false}, {"0", new(0), true},
 			{"1", new(1), true}, {"int32 maximum", new(int(math.MaxInt32)), true},
+			{"int64 maximum", new(int(math.MaxInt64)), true},
 		} {
 			got := registers(t, evals.Registration{Slug: evals.SlugPRCI, Series: []evals.SeriesChange{
 				{Series: registry.SeriesJobs(), MinN: evals.Set(test.value)},

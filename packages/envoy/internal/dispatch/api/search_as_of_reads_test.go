@@ -194,7 +194,65 @@ func TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent(t *testing.T) {
 		t.Fatalf("the search of %s at the cut ran a meaning statement other than searchAsOfMeaningScopedQuery, the statement the read path picks at a cut for one project once the fill is done", project)
 	}
 
-	arms := cutReadsArmBlocks(t, database, atCut)
+	arms := cutReadsArmBlocks(t, database, atCut, func(run int, raw []byte) {
+		t.Logf("counted run %d raw EXPLAIN JSON, including both comment and message arms:\n%s", run, raw)
+		tree := newSearchPlanTree(t, explaintest.OnePlan(t, raw))
+		catalog := newPlanIndexCatalog(database)
+		byKind, found := tree.meaningArms(t, catalog)
+		if !found {
+			t.Fatal("the meaning statement's plan holds no kinds union")
+		}
+		for _, kind := range []string{"comment", "message"} {
+			nodes, found := byKind[searchMeaningArmKinds[kind]]
+			if !found {
+				t.Fatalf("the meaning statement's plan holds no %s arm", kind)
+			}
+			var accounting strings.Builder
+			writer := tabwriter.NewWriter(&accounting, 0, 0, 2, ' ', 0)
+			fmt.Fprintln(writer, "node\tparent\twalk root\tinclusive hit\tinclusive read\tchild hit\tchild read\town hit\town read\tloops\trows/loop\tchildren\talias\tstarts\tunder\tnode")
+			for _, at := range nodes {
+				node := tree.nodes[at]
+				var childHit, childRead float64
+				for _, child := range tree.children[at] {
+					childHit += tree.nodes[child].SharedHitBlocks
+					childRead += tree.nodes[child].SharedReadBlocks
+				}
+				walkRoot := tree.relationOf(t, at, catalog) == "embeddings" && !tree.underRelation(t, at, "embeddings", catalog)
+				fmt.Fprintf(writer, "%d\t%d\t%t\t%.0f\t%.0f\t%.0f\t%.0f\t%.0f\t%.0f\t%.0f\t%g\t%v\t%s\t%s\t%s\t%s\n",
+					at, node.Parent, walkRoot, node.SharedHitBlocks, node.SharedReadBlocks, childHit, childRead,
+					node.SharedHitBlocks-childHit, node.SharedReadBlocks-childRead, node.Loops, node.Rows,
+					tree.children[at], node.Alias, node.SubplanName, node.Subplan, node.String())
+			}
+			_ = writer.Flush()
+			t.Logf("counted run %d %s arm shared-buffer accounting; own is inclusive minus direct structural children, without clipping negatives. CTE work can appear at both its producer and its consumer, so these columns are not additive attribution:\n%s",
+				run, kind, accounting.String())
+		}
+	})
+	t.Logf("the tables the cut's plan weighs: %s", cutReadsTableStates(t, database))
+	var storage string
+	if err := database.Pool.QueryRow(t.Context(), `
+		select jsonb_build_object(
+			'server', current_setting('server_version'),
+			'server_build', version(),
+			'block_size', current_setting('block_size')::int,
+			'extensions', (select jsonb_object_agg(extname, extversion) from pg_extension where extname in ('vector', 'pg_textsearch')),
+			'evals_documents', (select count(*) from artifacts where slug = 'evals-md'),
+			'window_heap_pages', (select jsonb_object_agg(kind, jsonb_build_object('windows', windows, 'pages', pages, 'vector_bytes', vector_bytes)) from (
+				select kind, count(*) as windows, count(distinct split_part(ctid::text, ',', 1)) as pages, sum(pg_column_size(embedding)) as vector_bytes
+				from embeddings where project_key = $1 group by kind) w),
+			'embedding_relations', (select jsonb_object_agg(c.oid::regclass::text, jsonb_build_object(
+				'main_bytes', pg_relation_size(c.oid), 'fsm_bytes', pg_relation_size(c.oid, 'fsm'), 'vm_bytes', pg_relation_size(c.oid, 'vm'),
+				'planner_pages', c.relpages, 'access_method', (select amname from pg_am where oid = c.relam),
+				'index_definition', case when c.relkind = 'i' then pg_get_indexdef(c.oid) end)) from pg_class c
+				where c.oid = 'embeddings'::regclass
+				   or c.oid = (select reltoastrelid from pg_class where oid = 'embeddings'::regclass)
+				   or c.oid in (select indexrelid from pg_index
+					where indrelid in ('embeddings'::regclass,
+						(select reltoastrelid from pg_class where oid = 'embeddings'::regclass)))))
+		::text`, project).Scan(&storage); err != nil {
+		t.Fatalf("read the window corpus's physical storage: %v", err)
+	}
+	t.Logf("the window corpus's physical storage: %s", storage)
 	var table strings.Builder
 	writer := tabwriter.NewWriter(&table, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(writer, "arm\tblocks\trows\twalk\twalk bound\twindows checked\twindows expected\tper window\tper-window bound")
@@ -1050,7 +1108,9 @@ const explainSearchStatement = "explain_search_statement"
 // catalogs are the difference of the reads on either side of it, and while the fence keeps a
 // detoast from taking a reset, a run that parses such an SQL function's body can still take one,
 // which those reads show.
-func explainSearchSamples(t *testing.T, database *store.Store, statement explaintest.Statement, scan []string, options, what string, warmups, countedRuns int) (json.RawMessage, []int64) {
+// Diagnostics run only after the whole message finishes, so their catalog reads and log writes
+// cannot change a counted run's buffers.
+func explainSearchSamples(t *testing.T, database *store.Store, statement explaintest.Statement, scan []string, options, what string, warmups, countedRuns int, diagnose ...func(run int, raw []byte)) (json.RawMessage, []int64) {
 	t.Helper()
 	ctx := t.Context()
 	connection, err := database.Pool.Acquire(ctx)
@@ -1144,8 +1204,12 @@ func explainSearchSamples(t *testing.T, database *store.Store, statement explain
 	var chosen json.RawMessage
 	var work []explaintest.Node
 	fewest := math.Inf(1)
-	for _, answer := range explained {
-		plan := explaintest.OnePlan(t, explainMessageValue(t, results[answer], what))
+	for run, answer := range explained {
+		raw := explainMessageValue(t, results[answer], what)
+		for _, log := range diagnose {
+			log(run+1, raw)
+		}
+		plan := explaintest.OnePlan(t, raw)
 		if countedRuns == 1 {
 			chosen = plan
 			continue
@@ -1372,10 +1436,10 @@ func planWorkDifferences(first, second []explaintest.Node) string {
 // reads of its own version and do not count. Arms absent from cutReadsVersionTables count no
 // version reads. The reads of the ask and message arms' item maps are those of the nodes under
 // the plan named cutReadsItemMap in the arm (cutReadsArm).
-func cutReadsArmBlocks(t *testing.T, database *store.Store, statement explaintest.Statement) map[string]cutReadsArm {
+func cutReadsArmBlocks(t *testing.T, database *store.Store, statement explaintest.Statement, diagnose ...func(run int, raw []byte)) map[string]cutReadsArm {
 	t.Helper()
 	const warmups, countedRuns = 1, 2
-	plan, catalogReads := explainSearchSamples(t, database, statement, searchMeaningScan, "analyze, buffers", "meaning statement", warmups, countedRuns)
+	plan, catalogReads := explainSearchSamples(t, database, statement, searchMeaningScan, "analyze, buffers", "meaning statement", warmups, countedRuns, diagnose...)
 	tree := newSearchPlanTree(t, plan)
 	catalog := newPlanIndexCatalog(database)
 	arms, found := tree.meaningArms(t, catalog)

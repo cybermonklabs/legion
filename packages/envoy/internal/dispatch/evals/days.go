@@ -393,7 +393,7 @@ func writeDays(ctx context.Context, w *writeTx, definition Definition, series ma
 				max = given.max, samples = ($15::float8[])[given.first : given.first + given.n - 1],
 				last_value = given.last_value, last_at = given.last_at, last_recorded_at = given.last_recorded_at,
 				last_reading = nullif(given.last_reading, '')::uuid, built_by = $4, updated_at = now()
-			from unnest($5::text[], $6::text[], $7::date[], $8::bool[], $9::int[], $10::float8[], $11::float8[],
+			from unnest($5::text[], $6::text[], $7::date[], $8::bool[], $9::bigint[], $10::float8[], $11::float8[],
 				$12::float8[], $13::float8[], $14::float8[], $16::timestamptz[], $18::timestamptz[], $19::text[], $17::int[])
 				as given(series, repo, day, listed, n, sum, num, den, max, last_value, last_at, last_recorded_at, last_reading, first)
 			where d.project_key = $1 and d.eval_id = $2 and d.writer = $3 and d.deploy_repo = ''
@@ -667,7 +667,7 @@ func dayUpdates(project, evalID, builtBy string, rows []DayRow) iter.Seq[[]any] 
 				held += len(chunk[index].Samples)
 			}
 			seriesNames, repos, days, listed := make([]string, count), make([]string, count), make([]time.Time, count), make([]bool, count)
-			counts, firsts := make([]int, count), make([]int, count)
+			counts, firsts := make([]int64, count), make([]int, count)
 			sums, nums, dens, maxes := make([]*float64, count), make([]*float64, count), make([]*float64, count), make([]*float64, count)
 			lastValues, lastAts, lastRecordedAts := make([]*float64, count), make([]*time.Time, count), make([]*time.Time, count)
 			lastReadings := make([]string, count)
@@ -677,7 +677,7 @@ func dayUpdates(project, evalID, builtBy string, rows []DayRow) iter.Seq[[]any] 
 			for index := range chunk {
 				row := &chunk[index]
 				seriesNames[index], repos[index], days[index], listed[index] = row.Series, row.Repo, row.Day, row.Listed
-				counts[index], firsts[index] = row.N, len(samples)+1
+				counts[index], firsts[index] = int64(row.N), len(samples)+1
 				sums[index], nums[index], dens[index], maxes[index] = row.Sum, row.Num, row.Den, row.Max
 				lastValues[index], lastAts[index], lastRecordedAts[index], lastReadings[index] = row.LastValue, row.LastAt, row.LastRecordedAt, row.LastReading
 				samples = append(samples, row.Samples...)

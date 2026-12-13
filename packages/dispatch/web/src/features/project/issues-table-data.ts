@@ -17,7 +17,7 @@ import { useAgentText } from "../refs/AgentName";
 import { useAgentRegistry } from "../refs/agent-registry";
 import { openIssueStatuses } from "./board-model";
 import { claimHolders } from "./issue-filters";
-import { itemsWindows, type LegionFacts, listedDoneRows } from "./issues-legion";
+import { itemsWindows, type LegionFacts, legionFactsOf, listedDoneRows } from "./issues-legion";
 import { buildItems, type LegionReads, type ReadStatus } from "./issues-table-model";
 
 /**
@@ -229,9 +229,9 @@ function useBuiltItems(
  * (`UnsortedPageError`). In a project with a Legion daemon the board is read, and the facts of
  * the listed done rows its map does not hold come from the items of `legion-work-time` over
  * their close days, read once the board has answered; items of rows the view does not list are
- * dropped. While the reads the hour's step of a rolling Closed window moved on to are out, and
- * after one of them failed, the answers of the read it moved on from, and of its items read, stay
- * (`steppedFrom`, `doneHeld`).
+ * dropped. An hourly step keeps the last complete answer's rows and facts until the new reads
+ * answer, even when a board push changes which items windows the retained rows would need.
+ * The live board still supplies every key it holds.
  */
 export function useProjectTableItems(
   project: string,
@@ -245,22 +245,6 @@ export function useProjectTableItems(
   const stepped = reads.steppedFrom;
   // A view that reads its done rows a page at a time.
   const paged = done?.kind === "page";
-  // Disabled observers keep the last answered window available independently of the active
-  // observers' history, which can include a newer listing whose items have never answered.
-  const steppedPageRead = projectDonePageQuery(project, {
-    offset: stepped?.kind === "page" ? stepped.offset : 0,
-    size: stepped?.kind === "page" ? stepped.size : 0,
-    window: stepped?.window,
-  });
-  const steppedEveryRead = projectDoneIssuesQuery(project, stepped?.window);
-  const steppedPage = useQuery({ ...steppedPageRead, enabled: false });
-  const steppedEvery = useQuery({ ...steppedEveryRead, enabled: false });
-  const steppedData =
-    stepped === undefined
-      ? undefined
-      : stepped.kind === "page"
-        ? steppedPage.data
-        : steppedEvery.data;
   const everyDone = useQuery({
     ...projectDoneIssuesQuery(project, done?.window),
     enabled: done?.kind === "all",
@@ -272,8 +256,7 @@ export function useProjectTableItems(
   });
   const donePage = useQuery({
     ...pageRead,
-    // Only a pager step within the same window keeps a placeholder. An hourly step takes both
-    // its rows and their facts from the disabled observers until the new reads have answered.
+    // A pager step keeps its rows; an hourly step must keep their completed facts answer too.
     placeholderData: (previous, previousQuery) =>
       previousQuery !== undefined && sameDoneWindow(previousQuery.queryKey, pageRead.queryKey)
         ? previous
@@ -285,14 +268,6 @@ export function useProjectTableItems(
   const board = useQuery({ ...legionBoardQuery(project), enabled: reads.legion });
 
   const openRows = reads.open ? openIssues.data : NO_ISSUES;
-  const steppedIssues =
-    stepped === undefined
-      ? undefined
-      : stepped.kind === "page"
-        ? steppedPage.data === undefined
-          ? undefined
-          : (steppedPage.data.issues ?? NO_ISSUES)
-        : steppedEvery.data;
   const readRows = paged
     ? donePage.data === undefined
       ? undefined
@@ -306,10 +281,6 @@ export function useProjectTableItems(
     () => (!listsDone || readRows === undefined ? NO_ISSUES : listedDoneRows(readRows, windowed)),
     [listsDone, readRows, windowed]
   );
-  const steppedRows = useMemo(
-    () => (steppedIssues === undefined ? NO_ISSUES : listedDoneRows(steppedIssues, windowed)),
-    [steppedIssues, windowed]
-  );
 
   // A read of every done row runs its items to its own clock; a page reads their close days.
   const itemsTo = done?.kind === "all" ? done.nowMs : undefined;
@@ -321,19 +292,6 @@ export function useProjectTableItems(
     [reads.legion, listsDone, board.data, doneRows, itemsTo]
   );
   const itemsRead = reads.legion && board.data !== undefined && windows.length > 0;
-  // The held listing and its items are observed together, including across UTC midnight,
-  // when a read of every done row's items moves on to a new set of days.
-  const stepping = stepped !== undefined;
-  const steppedTo = stepped?.kind === "all" ? stepped.nowMs : undefined;
-  const steppedWindows = useMemo(
-    () =>
-      !reads.legion || !stepping || board.data === undefined
-        ? []
-        : itemsWindows(steppedRows, board.data, steppedTo),
-    [reads.legion, stepping, board.data, steppedRows, steppedTo]
-  );
-  const steppedItemsRead = legionItemsQuery(project, steppedWindows);
-  const steppedItems = useQuery({ ...steppedItemsRead, enabled: false });
   const items = useQuery({
     ...legionItemsQuery(project, windows),
     enabled: itemsRead,
@@ -346,28 +304,47 @@ export function useProjectTableItems(
   } else if (board.data === undefined && reads.legion && done !== undefined) {
     itemsStatus = board.status === "error" ? "error" : "pending";
   }
-  const shown =
+  const doneKey = useMemo(() => (done === undefined ? "" : JSON.stringify(done)), [done]);
+  const steppedKey = useMemo(
+    () => (stepped === undefined ? "" : JSON.stringify(stepped)),
+    [stepped]
+  );
+  const total = paged ? donePage.data?.total : undefined;
+  const answer = useMemo(
+    () => ({
+      project,
+      key: doneKey,
+      rows: doneRows,
+      facts: items.data,
+      board: board.data,
+      total,
+      at: Date.now(),
+    }),
+    [project, doneKey, doneRows, items.data, board.data, total]
+  );
+  const [answered, setAnswered] = useState<typeof answer>();
+  const complete =
+    done !== undefined &&
+    doneRead.data !== undefined &&
+    !doneRead.isPlaceholderData &&
+    itemsStatus === "success";
+  if (done === undefined && answered !== undefined) setAnswered(undefined);
+  else if (complete && answered !== answer) setAnswered(answer);
+  // A board frame can change the items query's key without answering it. Retention belongs to
+  // the completed answer, not to windows recomputed from the latest board.
+  const kept =
     stepped !== undefined &&
-    steppedData !== undefined &&
-    (doneRead.data === undefined || doneRead.isPlaceholderData || itemsStatus !== "success") &&
-    (!reads.legion ||
-      (board.data !== undefined &&
-        (steppedWindows.length === 0 || steppedItems.data !== undefined)))
-      ? {
-          held: true,
-          rows: steppedRows,
-          facts: steppedItems.data,
-          total: stepped.kind === "page" ? steppedPage.data?.total : undefined,
-          itemsStatus: "success" as const,
-        }
-      : {
-          held: false,
-          rows: doneRows,
-          facts: items.data,
-          total: paged ? donePage.data?.total : undefined,
-          itemsStatus,
-        };
+    answered?.project === project &&
+    answered.key === steppedKey &&
+    !complete &&
+    (!reads.legion || answered.board !== undefined)
+      ? answered
+      : undefined;
+  const shown = kept ?? answer;
+  const shownItemsStatus = kept === undefined ? itemsStatus : "success";
   const { rows: shownRows, facts: itemsData } = shown;
+  const factsBoard = kept?.board;
+  const factsAt = kept?.at ?? 0;
   const all = useMemo(() => {
     const open = openRows ?? NO_ISSUES;
     if (shownRows.length === 0) return open;
@@ -375,11 +352,14 @@ export function useProjectTableItems(
     return [...open, ...shownRows.filter((issue) => !keys.has(issue.key))];
   }, [openRows, shownRows]);
   const listedItems = useMemo(() => {
-    if (itemsData === undefined) return undefined;
-    const listed = new Set(shownRows.map((issue) => issue.key));
-    const kept = Object.entries(itemsData).filter(([key]) => listed.has(key));
-    return kept.length === 0 ? NO_FACTS : Object.fromEntries(kept);
-  }, [itemsData, shownRows]);
+    if (itemsData === undefined && factsBoard === undefined) return undefined;
+    const facts: Record<string, LegionFacts> = {};
+    for (const { key } of shownRows) {
+      const read = legionFactsOf(key, factsBoard, itemsData, factsAt);
+      if (read !== undefined) facts[key] = read;
+    }
+    return Object.keys(facts).length === 0 ? NO_FACTS : facts;
+  }, [itemsData, shownRows, factsBoard, factsAt]);
   const legionReads = useMemo<LegionReads | undefined>(
     () =>
       reads.legion
@@ -387,15 +367,15 @@ export function useProjectTableItems(
             board: board.data,
             boardStatus: board.status,
             items: listedItems,
-            itemsStatus: shown.itemsStatus,
+            itemsStatus: shownItemsStatus,
           }
         : undefined,
-    [reads.legion, board.data, board.status, listedItems, shown.itemsStatus]
+    [reads.legion, board.data, board.status, listedItems, shownItemsStatus]
   );
   useDoneFactsCurrent({
     board: board.data,
     doneAt: doneRead.dataUpdatedAt,
-    doneKey: done === undefined ? "" : JSON.stringify(done),
+    doneKey,
     doneRows,
     items: itemsRead ? items : undefined,
   });
@@ -414,14 +394,14 @@ export function useProjectTableItems(
     allItems,
     board,
     /** The whole stepped-from answer stays on screen until the next listing and items answer. */
-    doneHeld: shown.held,
-    doneLoaded: done !== undefined && (doneRead.data !== undefined || shown.held),
+    doneHeld: kept !== undefined,
+    doneLoaded: done !== undefined && (doneRead.data !== undefined || kept !== undefined),
     doneRead,
     /** Every done issue the paged read's window holds, from the answer on screen. */
     doneTotal: shown.total,
     issues: openIssues,
     items,
-    itemsStatus: shown.itemsStatus,
+    itemsStatus: shownItemsStatus,
     listingError,
     registry,
   };

@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -68,7 +69,7 @@ func TestAWriteForksFromTheStoreWhenARoomThatLoadedBeforeADeletePublishesAfterTh
 	store.armed.Store(true)
 	ops := []model.EditOp{{Op: "replace", Find: "Bravo", With: "Charlie"}}
 	err := joinedWrite(service, func(ctx context.Context) error {
-		_, err := service.ApplyOps(ctx, artifactID, ops, model.Actor{Kind: "user", ID: "alice"}, nil)
+		_, err := service.ApplyOps(ctx, artifactID, ops, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, nil)
 		return err
 	})
 	if err != nil {

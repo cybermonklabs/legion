@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -126,7 +127,7 @@ func withdrawByHand(t *testing.T, database *store.Store, askID, issue string) {
 	resolution := model.AskResolution{
 		Kind:   model.AskResolutionWithdrawn,
 		Reason: "Withdrawn by the close of " + issue + ".",
-		Actor:  model.Actor{Kind: "user", ID: "alice"},
+		Actor:  model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		At:     time.Now().UTC(),
 	}
 	if _, err := database.Pool.Exec(context.Background(), `

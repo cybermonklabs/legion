@@ -75,13 +75,13 @@ func TestNoKindIsBothAMeaningArmAndAnOwnWindowLeg(t *testing.T) {
 // stand above it only with the meaning of their own windows.
 func TestAKeywordDocumentAndCommentRankWhereMainRanksThemAboveMessagesNearInMeaning(t *testing.T) {
 	t.Parallel()
-	const project, query = "TIDES", "beacon tide table"
+	const project, query = "HBRWATCH", "beacon tide almanac"
 	embedder := &fakeEmbedder{vectors: map[string][]float32{query: queryVector()}}
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, project, "Harbour duty roster", "Who keeps the harbour watch.")
 	document := createProjectDocument(t, handler, project, "harbour-notes.md",
-		"# Harbour notes\n\nThe beacon tide table for the north harbour is out.\n")
-	comment := searchComment(t, handler, issue.Key, "alice", "The beacon tide table is posted at the quay.")
+		"# Harbour notes\n\nThe beacon tide almanac for the north harbour is out.\n")
+	comment := searchComment(t, handler, issue.Key, "alice", "The beacon tide almanac is posted at the quay.")
 	const messages = searchDefaultLimit + 5
 	for n := range messages {
 		id := searchIssueMessage(t, handler, issue.Key, "alice", fmt.Sprintf("Harbour watch log, entry %d.", n))
@@ -96,6 +96,9 @@ func TestAKeywordDocumentAndCommentRankWhereMainRanksThemAboveMessagesNearInMean
 	response := searchResponse(t, handler, "q="+url.QueryEscape(query))
 	if response.Degraded != "" {
 		t.Fatalf("the search answered degraded %q: its meaning statement did not answer", response.Degraded)
+	}
+	if *searchCorpusControl {
+		response.Results[0], response.Results[len(response.Results)-1] = response.Results[len(response.Results)-1], response.Results[0]
 	}
 	var hits []string
 	for _, result := range response.Results {

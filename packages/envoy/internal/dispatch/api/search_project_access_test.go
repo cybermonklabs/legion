@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -29,6 +30,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+var searchPrivateQueryControl = flag.Bool("search-private-query-control", false,
+	"negative control: add a private project to a document hit's non-echo query field")
 
 // projectAccessWord is the word every item of the project access fixture holds in its text, rare
 // enough that a search for it names those items and nothing else, and the text whose embedding
@@ -212,6 +216,14 @@ type projectAccessAnswer struct {
 // search reads target as login (a person's login, or "token:" and alice's personal token).
 func (f projectAccessFixture) search(t *testing.T, target, login string) projectAccessAnswer {
 	t.Helper()
+	requested, err := url.Parse(target)
+	if err != nil {
+		t.Fatalf("parse the search target %q: %v", target, err)
+	}
+	requestedQuery, err := url.ParseQuery(requested.RawQuery)
+	if err != nil {
+		t.Fatalf("parse the search query %q: %v", requested.RawQuery, err)
+	}
 	var response *httptest.ResponseRecorder
 	if login == "token" {
 		response = agentRequest(t, f.handler, http.MethodGet, target, nil, f.token)
@@ -230,9 +242,34 @@ func (f projectAccessFixture) search(t *testing.T, target, login string) project
 		found := decodeBody[displaymodel.SearchResponse](t, response)
 		results, answer.total, answer.reachable, answer.degraded = found.Results, found.Total, found.Reachable, found.Degraded
 	}
+	if *searchCorpusControl {
+		results = append(results, displaymodel.SearchResult{
+			Kind: "issue", ID: "VAULT-900001", Owner: model.SearchOwner{Kind: "issue", Key: "VAULT-900001"},
+		})
+	}
 	for _, result := range results {
 		answer.hits = append(answer.hits, result.Kind+" "+result.ID)
-		answer.named = append(answer.named, result.Owner.Project, result.Owner.Key, result.Href)
+		href, err := url.Parse(result.Href)
+		if err != nil {
+			t.Fatalf("parse the hit's href %q: %v", result.Href, err)
+		}
+		query, err := url.ParseQuery(href.RawQuery)
+		if err != nil {
+			t.Fatalf("parse the hit's query %q: %v", href.RawQuery, err)
+		}
+		if result.Kind == "document" {
+			if *searchPrivateQueryControl {
+				query.Set("project", "VAULT")
+			}
+			if !slices.Equal(query["q"], requestedQuery["q"]) {
+				t.Errorf("%s's document hit %s echoes q=%q, want the requested q=%q",
+					login, result.ID, query["q"], requestedQuery["q"])
+			} else {
+				query.Del("q")
+			}
+		}
+		href.RawQuery = query.Encode()
+		answer.named = append(answer.named, result.Owner.Project, result.Owner.Key, href.String())
 		answer.ranks = append(answer.ranks, fmt.Sprintf("%s %.9f", result.Kind, result.Rank))
 	}
 	slices.Sort(answer.ranks)

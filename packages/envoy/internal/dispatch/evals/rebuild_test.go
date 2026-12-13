@@ -25,6 +25,52 @@ import (
 // rebuild_test.go holds the checks of the restarts: a release and a lost change cursor, each
 // rebuilt aside and flipped once (rebuild.go).
 
+func TestStagedDayRowCountsKeep64Bits(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	ctx := t.Context()
+	const wide = 1<<40 + 7
+	row := DayRow{ProjectKey: r.project, EvalID: EvalID(r.project, "wide-count"), Listed: true,
+		Part: dayparts.Part{Series: "count", Day: at(4, 0, 0), N: wide, ViaRepository: wide - 1}}
+	tx, err := r.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin staging the day row: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	var rebuild int64
+	if err := tx.QueryRow(ctx, `insert into eval_rebuilds (reason, built_by) values ('release', $1) returning id`, testBuild).Scan(&rebuild); err != nil {
+		t.Fatalf("begin the rebuild: %v", err)
+	}
+	if err := stageRows(ctx, tx, &rebuildState{id: rebuild, build: testBuild}, []stagedRow{{op: "u", row: row}}); err != nil {
+		t.Fatalf("stage the day row: %v", err)
+	}
+	staged, err := scanDay(tx.QueryRow(ctx, `select `+dayColumns+` from eval_rebuild_days where rebuild_id = $1`, rebuild))
+	if err != nil || staged.N != wide || staged.ViaRepository != wide-1 {
+		t.Fatalf("staged counts are %d and %d (%v), want %d and %d", staged.N, staged.ViaRepository, err, wide, wide-1)
+	}
+	for _, statement := range flipStatements {
+		if _, err := tx.Exec(ctx, statement.sql, rebuild); err != nil {
+			t.Fatalf("flip %s: %v", statement.what, err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the flip: %v", err)
+	}
+	stored := r.day(t, row.EvalID, row.Series, row.Repo, row.Day)
+	if stored.N != wide || stored.ViaRepository != wide-1 {
+		t.Errorf("flipped counts are %d and %d, want %d and %d", stored.N, stored.ViaRepository, wide, wide-1)
+	}
+	window := Range{From: row.Day, To: row.Day.AddDate(0, 0, 1)}
+	entry := Entry{Definition: Definition{EvalID: row.EvalID, Computation: Computation{Source: SourceComputedPrefix + "count"}}}
+	rows, err := DayWindowIn(ctx, r.database.Pool, []string{r.project}, []Entry{entry}, "", nil, window, &window)
+	if err != nil {
+		t.Fatalf("read the window and comparison: %v", err)
+	}
+	if len(rows) != 2 || slices.ContainsFunc(rows, func(row WindowRow) bool { return row.Part.N != wide }) {
+		t.Errorf("the window and comparison read %+v, want two rows with n %d", rows, wide)
+	}
+}
+
 // release makes the rig's next passes a new build's, run by a process of its own: a release, which
 // a process whose first pass finds the rows served by another build rebuilds.
 func (r *refresherRig) release(build string) {

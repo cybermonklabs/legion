@@ -110,6 +110,46 @@ export async function writeEventsForFacts(...statements: string[]): Promise<void
   );
 }
 
+/** The common table expression a statement that writes events dated in the past opens with, as
+ *  `legionseed.insertEvents` writes it: a keyword fill reach stored above those dates says every
+ *  event up to it already has its keyword rows, so the fill would log each of them as a breach of
+ *  it. Nulled in the statement that writes them, no fill batch can store a reach between the two,
+ *  and the fill computes the reach again once they commit. */
+export const KEYWORD_REACH_RESET =
+  "keyword_reach AS (UPDATE public.search_text_versions_fill SET reach = NULL WHERE id = 1)";
+
+/** The facts, keyword and block consumers share the event log, so a role's comment event must
+ *  name the comment it stored, with the same author, body and time. */
+export function commentEventStatement(
+  issue: string,
+  actor: string,
+  body: string,
+  at: string,
+  seq?: number
+): string {
+  return `WITH ${KEYWORD_REACH_RESET}, next AS (
+       UPDATE issues SET last_seq = ${seq ?? "last_seq + 1"}
+       WHERE key = '${issue}' RETURNING key, last_seq
+     ), written AS (
+       INSERT INTO comments (issue_key, author, body, created_at)
+       SELECT key, ${actor}::jsonb, '${body.replaceAll("'", "''")}', ${at} FROM next
+       RETURNING id, issue_key, author, body, created_at
+     )
+     INSERT INTO events (issue_key, seq, type, actor, payload, notify, created_at)
+     SELECT written.issue_key, next.last_seq, 'comment.created', written.author,
+       jsonb_build_object(
+         'id', written.id::text, 'issue_key', written.issue_key, 'artifact_id', null,
+         'author', written.author, 'body', written.body, 'anchor', null, 'reply_to', null,
+         'answers', null, 'ask_id', null, 'turn', null, 'resolved', false,
+         'resolved_by', null, 'resolved_at', null, 'edited_at', null, 'deleted_at', null,
+         'deleted_by', null, 'suggestion', null,
+         'created_at', to_char(written.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+         'mentions', '[]'::jsonb, 'deliveries', '[]'::jsonb, 'reply_block', null,
+         'artifact_name', '', 'suppress_route', false
+       ), false, written.created_at
+     FROM written CROSS JOIN next`;
+}
+
 /** One observation row: the field of one issue (or of the project, under the empty key) as a read
  *  found it, and how long ago that read was. */
 export interface Observation {
@@ -225,8 +265,11 @@ export async function seedLegionMetricsCorpus(): Promise<void> {
     payload: string,
     ago: string
   ) =>
-    `INSERT INTO events (issue_key, seq, type, actor, payload, notify, created_at)
-       VALUES ('${issue}', ${seq}, '${type}', ${actor}::jsonb, '${payload}'::jsonb, false, now() - interval '${ago}')`;
+    `WITH ${KEYWORD_REACH_RESET}
+     INSERT INTO events (issue_key, seq, type, actor, payload, notify, created_at)
+       SELECT key, ${seq}, '${type}', ${actor}::jsonb,
+         jsonb_build_object('key', key, 'title', title) || '${payload}'::jsonb,
+         false, now() - interval '${ago}' FROM issues WHERE key = '${issue}'`;
   const observed = (issue: string, field: string, value: string, ago: string) =>
     `INSERT INTO legion_observations (project, issue_key, field, value, observed_at)
        VALUES ('${LEGION_PROJECT}', '${issue}', '${field}', '${value}'::jsonb, now() - interval '${ago}')`;
@@ -235,8 +278,13 @@ export async function seedLegionMetricsCorpus(): Promise<void> {
        ('${root}', '${LEGION_PROJECT}', 6, 'The finished root', 'done', 1, ${SEED_ACTOR}, 'Z', now() - interval '60 hours', now() - interval '20 hours'),
        ('${child}', '${LEGION_PROJECT}', 7, 'The finished child', 'done', 2, ${SEED_ACTOR}, 'Za', now() - interval '50 hours', now() - interval '24 hours')`,
     `UPDATE issues SET parent_key = '${root}' WHERE key = '${child}'`,
-    // The root's design, the child it filed while designing, and the root's own close.
-    event(root, 1, "comment.created", session("architect", root), "{}", "58 hours"),
+    commentEventStatement(
+      root,
+      session("architect", root),
+      "Designing the finished root.",
+      "now() - interval '58 hours'",
+      1
+    ),
     event(
       child,
       1,
@@ -246,8 +294,13 @@ export async function seedLegionMetricsCorpus(): Promise<void> {
       "50 hours"
     ),
     event(root, 2, "issue.closed", session("architect", root), '{"status":"done"}', "20 hours"),
-    // The child's own workers, and the round it was sent back in.
-    event(child, 2, "comment.created", session("implementer", child), "{}", "48 hours"),
+    commentEventStatement(
+      child,
+      session("implementer", child),
+      "Implementing the finished child.",
+      "now() - interval '48 hours'",
+      2
+    ),
     event(
       child,
       3,
@@ -268,7 +321,6 @@ export async function seedLegionMetricsCorpus(): Promise<void> {
     `INSERT INTO handoffs (issue_key, phase, version, body, author, created_at)
        VALUES ('${child}', 'implement', 1, 'done', ${session("implementer", child)}::jsonb, now() - interval '42 hours'),
               ('${child}', 'review', 1, 'accepted', ${session("reviewer", child)}::jsonb, now() - interval '30 hours')`,
-    // What the sampler recorded of the two while they ran.
     observed(root, "phase", '"admitted"', "59 hours"),
     observed(root, "slot", "2", "59 hours"),
     observed(root, "phase", '"planning"', "52 hours"),

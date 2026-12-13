@@ -24,6 +24,7 @@ import {
   createAsk,
   createIssue,
   createProject,
+  disconnectLiveSockets,
   fromItemsRoute,
   getLegionBoard,
   getLegionWorkTimeItems,
@@ -35,6 +36,7 @@ import {
   waitForLegionWorkTimeEval,
 } from "./api";
 import { control, controlRow } from "./filters";
+import { settledScrollTop } from "./frames";
 import {
   ACME,
   type BoardFrame,
@@ -58,7 +60,7 @@ import {
   workWords,
 } from "./issues-views-shared";
 import { waitForIssueFacts, writeRoleEvent } from "./legion-facts-seed";
-import { SEED_ACTOR, settledCounters } from "./legion-seed";
+import { commentEventStatement, SEED_ACTOR, settledCounters } from "./legion-seed";
 import { sql } from "./psql";
 import { settledValue } from "./settled";
 import { chipsInLineAndPanel } from "./table-controls-real";
@@ -968,12 +970,12 @@ async function seedWindowCorpus(): Promise<WindowCorpus> {
   );
   for (const row of rows)
     await sql(
-      `WITH next AS (UPDATE issues SET last_seq = last_seq + 1 WHERE key = '${row.key}' RETURNING last_seq)
-       INSERT INTO events (issue_key, seq, type, actor, payload, notify, created_at)
-         SELECT '${row.key}', last_seq, 'comment.created',
-           '{"kind":"session","id":"s-implementer-${row.key}","origin":{"session_title":"Legion implementer · ${row.key}"}}'::jsonb,
-           '{}'::jsonb, false, '${iso(row.closed - DAY)}'
-         FROM next`
+      commentEventStatement(
+        row.key,
+        `'{"kind":"session","id":"s-implementer-${row.key}","origin":{"session_title":"Legion implementer · ${row.key}"}}'`,
+        `implementer work on ${row.key}.`,
+        `'${iso(row.closed - DAY)}'`
+      )
     );
   const [, served] = await Promise.all([
     waitForIssueFacts([...rows.map((row) => row.key), `${ACME}-6`, `${ACME}-7`]),
@@ -1694,37 +1696,138 @@ test("the list route names the sort it applied, Done draws nothing of an unsorte
   }
 });
 
-// R11 and the Design's Loading rule: an hourly read is a later listing read, not a change
-// of the reader's view. A failed read keeps the table, its rows and the reader's place.
-// SLOW(>=2s): a project and sixty closed issues written, then an hourly read fails its retries.
+/** Every row of the issues table, in its order, read by scrolling its box from the top to its end:
+ *  the table mounts only the rows near its view. Each drawn row names its place by `data-index` and
+ *  `aria-rowindex`, and the table its line count by `aria-rowcount`. */
+async function tableCohort(box: Locator): Promise<string[]> {
+  const read = () =>
+    box.evaluate((node) => ({
+      end: node.scrollHeight - node.clientHeight,
+      lines: Number(node.querySelector("table")?.getAttribute("aria-rowcount")),
+      rows: [...node.querySelectorAll("tbody tr[data-issue-row]")].map((row) => ({
+        index: Number(row.getAttribute("data-index")),
+        key: row.getAttribute("data-issue-row") ?? "",
+        place: Number(row.getAttribute("aria-rowindex")),
+      })),
+      step: Math.floor(node.clientHeight / 2),
+      top: node.scrollTop,
+    }));
+  const byIndex = new Map<number, string>();
+  let count: number | undefined;
+  for (let target = 0, previous = -1; ; ) {
+    await box.evaluate((node, top) => {
+      node.scrollTop = top;
+    }, target);
+    await settledScrollTop(box);
+    const drawn = await settledValue("the issues table's drawn rows", read);
+    for (const { index, key, place } of drawn.rows) {
+      const rows = drawn.lines - (place - index - 1);
+      if (
+        !Number.isInteger(index) ||
+        !Number.isInteger(place) ||
+        place <= index ||
+        (count !== undefined && rows !== count)
+      )
+        throw new Error(
+          `the issues table drew ${key} at data-index ${index} and aria-rowindex ${place} of ${drawn.lines} lines`
+        );
+      count = rows;
+      const seen = byIndex.get(index);
+      if (seen !== undefined && seen !== key)
+        throw new Error(`row ${index} of the issues table is drawn as both ${seen} and ${key}`);
+      byIndex.set(index, key);
+    }
+    if (drawn.top >= drawn.end || drawn.top <= previous) break;
+    previous = drawn.top;
+    target = drawn.top + Math.max(1, drawn.step);
+  }
+  if (count === undefined) throw new Error("the issues table drew no row");
+  const places = Array.from({ length: count }, (_unused, index) => index);
+  const missing = places.filter((index) => !byIndex.has(index));
+  if (missing.length > 0)
+    throw new Error(`rows ${missing.join(", ")} of the issues table were never drawn`);
+  return places.map((index) => byIndex.get(index) ?? "");
+}
+
+// An hourly step retains the last complete rows and facts answer, not just the answers of
+// windows recomputed from the current board: a board push can change those windows meanwhile.
+// SLOW(>=2s): sixty closed issues and the facts consumer's rows seeded, then two hourly steps,
+// failed listing and items reads, a live board snapshot and Retry.
 test("a failed hourly Closed-window read keeps the table and the reader's scroll", async ({
   browser,
 }) => {
   test.setTimeout(180_000);
-  const project = "HFAIL";
-  await createProject({ key: project, name: "Hourly read failure" });
-  const start = Math.floor(Date.now() / HOUR) * HOUR + 50 * MINUTE;
+  const daemon = await seedAcme();
+  const project = ACME;
+  const start = midnight(Date.now()) + 23 * HOUR + 50 * MINUTE;
+  const edgeClose = start - 7 * DAY + 5 * MINUTE;
   const keys: string[] = [];
   for (let n = 0; n < 60; n += 1) {
     const issue = await createIssue({ project, title: `Closed issue ${n}` });
     await patchIssue(issue.key, { status: "done" });
     keys.push(issue.key);
     await sql(
-      `UPDATE issues SET closed_at = '${iso(start - (n + 1) * HOUR)}' WHERE key = '${issue.key}'`
+      `UPDATE issues SET closed_at = '${iso(n === 59 ? edgeClose : start - (n + 1) * MINUTE)}' WHERE key = '${issue.key}'`
     );
   }
+  const oldest = keys.at(-1);
+  if (oldest === undefined) throw new Error("the seed has no oldest closed issue");
+  const heldKeys = [`${project}-6`, `${project}-7`];
+  await waitForIssueFacts(heldKeys);
+  expect(await waitForLegionWorkTimeEval(project), "the server serves the real items route").toBe(
+    true
+  );
+  const done = await doneIssues();
+  expect(done.at(-1)?.key, "the edge issue is the oldest retained row").toBe(oldest);
+  const originalBoard = await getLegionBoard(project);
+  expect(
+    originalBoard.issues?.[oldest],
+    "the board already supplies the edge issue"
+  ).toBeUndefined();
+  for (const key of heldKeys)
+    expect(originalBoard.issues?.[key], `the board already supplies ${key}`).toBeUndefined();
+  const heldFacts = await factsOf(done.filter((issue) => heldKeys.includes(issue.key)));
+  const pushedFact: NonNullable<Board["issues"]>[string] = {
+    as_of: null,
+    closed_at: iso(edgeClose),
+    growth: null,
+    hours_by_phase: { implementing: 216 },
+    opened_at: iso(start - 17 * DAY),
+    review_rounds: 0,
+    root_key: oldest,
+    slot_hours: 0,
+    tree_depth: 0,
+    updated_at: iso(start),
+    waiting_reason: "",
+    work_first_at: iso(edgeClose - 9 * DAY),
+    work_hours: 216,
+    work_last_at: iso(edgeClose),
+  };
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
     await page.clock.install({ time: start });
+    await page.clock.setFixedTime(start);
+    let pushBoard = false;
+    let pushedSnapshots = 0;
+    await routeLive(page, {
+      hold: true,
+      edit: (frame) => {
+        if (!pushBoard || frame.type !== "snapshot" || frame.body === undefined) return;
+        frame.body.issues = { ...frame.body.issues, [oldest]: pushedFact };
+        pushedSnapshots += 1;
+      },
+    });
     let first: string | null = null;
+    let latestSince: number | null = null;
     let refused = 0;
     let fail = true;
     await page.route(/\/api\/v1\/issues\?/, async (route) => {
       const since = new URL(route.request().url()).searchParams.get("closed_since");
       if (since !== null) {
         first ??= since;
+        latestSince = Date.parse(since);
         if (since !== first && fail) {
           refused += 1;
           await route.fulfill({
@@ -1740,20 +1843,63 @@ test("a failed hourly Closed-window read keeps the table and the reader's scroll
       }
       await route.continue();
     });
-    await page.goto(`/projects/${project}/issues?view=done&f.closed=7d`);
+    let failItems = false;
+    const itemsRequests: URL[] = [];
+    let refusedItems = 0;
+    const itemsError = "The next hour's items did not answer.";
+    await page.route(`**${ITEMS_PATH}**`, async (route) => {
+      itemsRequests.push(new URL(route.request().url()));
+      if (failItems) {
+        refusedItems += 1;
+        await route.fulfill({
+          status: 500,
+          contentType: "application/json",
+          body: JSON.stringify({ code: "INTERNAL", error: itemsError }),
+        });
+        return;
+      }
+      await route.continue();
+    });
+    await page.goto(
+      `/projects/${project}/issues?view=done&f.closed=7d&size=100&cols=key,title,closed,work_hours,phase_hours,review_rounds,legion`
+    );
     const table = issuesTable(page);
     await expect.poll(async () => (await rowKeys(table))[0]).toBe(keys[0]);
+    await expect.poll(() => tabCount(page, "Done")).toBe(62);
     const box = page.getByTestId("issues-table-scroll");
     await box.evaluate((node) => {
-      node.scrollTop = 600;
+      node.scrollTop = node.scrollHeight;
     });
     await expect.poll(() => box.evaluate((node) => node.scrollTop)).toBeGreaterThan(0);
-    const drawn = await settledValue("the scrolled rows before the hour moves", () =>
-      rowKeys(table)
+    await settledScrollTop(box);
+    await expect(table.locator(`tr[data-issue-row="${oldest}"]`)).toBeVisible();
+    const retainedCells: Record<string, Record<string, string>> = {};
+    for (const key of heldKeys) {
+      const facts = heldFacts.get(key);
+      if (facts === undefined) throw new Error(`the real items route has no facts of ${key}`);
+      await expect
+        .poll(async () => (await factsCells(table, key))["Work time"], { message: key })
+        .toBe(`text:${workWords(facts.work_hours)}`);
+      retainedCells[key] = await factsCells(table, key);
+    }
+    await expect.poll(async () => (await factsCells(table, oldest))["Work time"]).toBe("text:");
+    expect(
+      itemsRequests.some((url) => Date.parse(url.searchParams.get("from") ?? "") <= edgeClose),
+      "the first items window includes the oldest retained issue's close day"
+    ).toBe(true);
+    // The board's first snapshot and the items read have answered, so the whole cohort is read
+    // before the reader's place is taken, as the hour's step will find it.
+    const baseline = await tableCohort(box);
+    expect(baseline, "the table lists every done row of the window in close order").toEqual(
+      keysOf(done)
     );
-    // The reader's place, as R11 and k13 measure it: the row nearest the middle of the box, which
-    // `ViewportAnchor` keeps where it is on screen when a notice appears above the table, and its
-    // top in the window.
+    await box.evaluate((node) => {
+      node.scrollTop = node.scrollHeight;
+    });
+    await settledScrollTop(box);
+    await settledValue("the scrolled rows before the hour moves", () => rowKeys(table));
+    // Read the row nearest the box's middle so notice growth is measured in window coordinates,
+    // rather than accepted because a box kept its old scrollTop.
     const reader = await box.evaluate((node) => {
       const { top, bottom } = node.getBoundingClientRect();
       const middle = (top + bottom) / 2;
@@ -1768,34 +1914,119 @@ test("a failed hourly Closed-window read keeps the table and the reader's scroll
     });
     expect(reader.key, "the scrolled box draws a row at its middle").not.toBe("");
     await table.evaluate((node) => node.setAttribute("data-hour-fail-mark", ""));
+    const readerMoved = async () =>
+      Math.abs(
+        (await page
+          .locator(`tr[data-issue-row="${reader.key}"]`)
+          .evaluate((row) => row.getBoundingClientRect().top)) - reader.top
+      );
+    const retained = async (where: string) => {
+      // The reader's place is judged before the cohort read scrolls the box, and judged again
+      // once the box is put back where the reader left it.
+      await expect
+        .poll(readerMoved, {
+          message: `${where}, before the rows are read: the reader's row moved`,
+        })
+        .toBeLessThanOrEqual(1);
+      expect(
+        await page.locator("table[data-hour-fail-mark]").count(),
+        `${where}: the existing table was removed`
+      ).toBe(1);
+      expect(await tabCount(page, "Done"), `${where}: the retained rows are counted`).toBe(62);
+      await expect(page.getByRole("status", { name: "Loading issues" })).toHaveCount(0);
+      const left = await box.evaluate((node) => ({
+        boxTop: node.scrollTop,
+        windowY: window.scrollY,
+      }));
+      const cohort = await tableCohort(box);
+      await box.evaluate((node, { boxTop, windowY }) => {
+        node.scrollTop = boxTop;
+        window.scrollTo(window.scrollX, windowY);
+      }, left);
+      await settledScrollTop(box);
+      await settledScrollTop(page);
+      await expect
+        .poll(readerMoved, {
+          message: `${where}, once the box is back where the reader left it: the reader's row moved`,
+        })
+        .toBeLessThanOrEqual(1);
+      expect(cohort, `${where}: the retained rows in their order`).toEqual(baseline);
+      await expect(table.locator(`tr[data-issue-row="${oldest}"]`)).toBeVisible();
+      for (const key of heldKeys)
+        await expect
+          .poll(() => factsCells(table, key), { message: `${where}: ${key}` })
+          .toEqual(retainedCells[key]);
+    };
+    const firstHour = midnight(start) + DAY;
+    await page.clock.setFixedTime(firstHour);
     await page.clock.fastForward("15:00");
     await expect
       .poll(() => refused, { message: "the hourly read exhausted its retries" })
       .toBeGreaterThanOrEqual(3);
-    const retry = page.getByRole("button", { name: /^Retry/ });
+    const retry = page.getByRole("button", { name: "Retry loading closed issues" });
     await expect(retry).toBeVisible();
-    const marked = await page.locator("table[data-hour-fail-mark]").count();
-    expect(marked, "the failed hourly read removed the existing table").toBe(1);
-    expect(await rowKeys(table), "the failed hourly read removed the existing rows").toEqual(drawn);
-    await expect
-      .poll(
-        async () =>
-          Math.abs(
-            (await page
-              .locator(`tr[data-issue-row="${reader.key}"]`)
-              .evaluate((row) => row.getBoundingClientRect().top)) - reader.top
-          ),
-        { message: "the failed hourly read moved the reader's row on screen" }
-      )
-      .toBeLessThanOrEqual(1);
+    await expect.poll(() => latestSince).toBe(firstHour - 7 * DAY);
+    expect(edgeClose, "the edge row is outside the new hour's window").toBeLessThan(
+      firstHour - 7 * DAY
+    );
+    await retained("the failed hourly listing read");
     fail = false;
+    failItems = true;
     await retry.click();
-    await expect.poll(() => rowKeys(table)).toEqual(drawn);
+    await expect
+      .poll(() => refusedItems, { message: "the new hour's items read exhausted its retries" })
+      .toBeGreaterThanOrEqual(3);
+    const factsAlert = page
+      .getByRole("alert")
+      .filter({ hasText: `Could not read the Legion columns of the closed issues: ${itemsError}` });
+    const factsRetry = page.getByRole("button", { name: "Retry reading the Legion columns" });
+    await expect(factsAlert).toBeVisible();
+    await expect(factsRetry).toBeVisible();
+    expect(
+      itemsRequests.some((url) => Date.parse(url.searchParams.get("from") ?? "") > edgeClose),
+      "the new listing moved its items window past the oldest retained close day"
+    ).toBe(true);
+    await retained("the failed hourly items read");
+
+    // The reconnect supplies a real board snapshot; only its oldest retained issue's entry is
+    // added, so the retained rows now need different items windows without an items answer.
+    pushBoard = true;
+    await disconnectLiveSockets();
+    await expect.poll(() => pushedSnapshots).toBeGreaterThan(0);
+    await expect
+      .poll(async () => (await factsCells(table, oldest))["Work time"])
+      .toBe("text:9 d 0 h");
+    await retained("the board snapshot during the failed items read");
+    await expect(factsAlert).toBeVisible();
+    await expect(factsRetry).toBeVisible();
+
+    const firstFailedItems = refusedItems;
+    await page.clock.setFixedTime(firstHour + HOUR);
+    await page.clock.fastForward("01:00:00");
+    await expect.poll(() => latestSince).toBe(firstHour + HOUR - 7 * DAY);
+    await expect
+      .poll(() => refusedItems, { message: "the second hour's items read exhausted its retries" })
+      .toBeGreaterThanOrEqual(firstFailedItems + 3);
+    await expect(factsAlert).toBeVisible();
+    await expect(factsRetry).toBeVisible();
+    await retained("the second failed hourly step");
+    await expect
+      .poll(async () => (await factsCells(table, oldest))["Work time"])
+      .toBe("text:9 d 0 h");
+
+    failItems = false;
+    await factsRetry.click();
+    await expect(table.locator(`tr[data-issue-row="${oldest}"]`)).toHaveCount(0);
+    await expect.poll(() => tabCount(page, "Done")).toBe(61);
+    await expect(factsAlert).toHaveCount(0);
     expect(
       await page.locator("table[data-hour-fail-mark]").count(),
       "Retry replaced the table"
     ).toBe(1);
+    for (const key of heldKeys)
+      await expect.poll(() => factsCells(table, key)).toEqual(retainedCells[key]);
   } finally {
     await context.close();
+    await daemon.close();
   }
 });

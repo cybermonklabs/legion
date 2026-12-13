@@ -60,6 +60,7 @@ function List({
   banner = false,
   children,
   enabled,
+  fit,
   groups,
   headings,
   holdAtTop,
@@ -78,6 +79,7 @@ function List({
    *  commits before the anchor keeps its place. */
   children?: ReactNode;
   enabled?: () => boolean;
+  fit?: () => void;
   /** A row's group; rows default to one shared group. */
   groups?: Readonly<Record<string, string>>;
   /** The rows a heading is drawn right before, as a group's heading is drawn before its first
@@ -100,6 +102,7 @@ function List({
     <ViewportAnchor
       arriving={arriving}
       enabled={enabled}
+      fit={fit}
       group="data-group"
       holdAtTop={holdAtTop}
       item="data-row"
@@ -571,11 +574,14 @@ test("the pointer moving onto the card a row opened keeps that row the current o
 });
 
 test("a disabled anchor measures nothing and leaves the scroll alone", () => {
-  const view = render(<List enabled={() => false} rows={ids(12)} />);
+  const fit = () => {
+    throw new Error("a disabled anchor must not fit its box");
+  };
+  const view = render(<List enabled={() => false} fit={fit} rows={ids(12)} />);
   try {
     setScrollY(100);
     const rect = spyOn(Element.prototype, "getBoundingClientRect");
-    view.rerender(<List enabled={() => false} rows={["new-a", ...ids(12)]} />);
+    view.rerender(<List enabled={() => false} fit={fit} rows={["new-a", ...ids(12)]} />);
     expect(rect.mock.calls.length).toBe(0);
     expect(window.scrollY).toBe(100);
   } finally {
@@ -638,6 +644,67 @@ test("rows scrolling in an element are pinned by that element's scrollTop, and t
     view.rerender(<List rows={["new-a", "new-b", ...ids(12)]} scroller={scrollerRef} />);
     expect(viewportTop("r7")).toBe(before);
     expect(scroller.scrollTop).toBe(200);
+    expect(window.scrollY).toBe(0);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a box is fitted to the committed layout before its end can clamp the reader's place", () => {
+  let height = VIEWPORT_HEIGHT;
+  let offset = 0;
+  const fit = () => {
+    height =
+      VIEWPORT_HEIGHT - (document.querySelector("[data-banner]") === null ? 0 : BANNER_HEIGHT);
+    const scroller = scrollerRef.current;
+    if (scroller !== null) scroller.scrollTop = scroller.scrollTop;
+  };
+  const draw = (banner = false) => (
+    <List banner={banner} fit={fit} rows={ids(40)} scroller={scrollerRef} />
+  );
+  const view = render(draw());
+  try {
+    const scroller = scrollerRef.current;
+    if (scroller === null) throw new Error("scroller missing");
+    // happy-dom neither lays the box below its feedback nor clamps a scroll to its end.
+    scroller.getBoundingClientRect = () =>
+      new DOMRect(
+        0,
+        document.querySelector("[data-banner]") === null ? 0 : BANNER_HEIGHT,
+        100,
+        height
+      );
+    Object.defineProperties(scroller, {
+      clientHeight: { configurable: true, get: () => height },
+      scrollHeight: { configurable: true, value: 2100 },
+      scrollTop: {
+        configurable: true,
+        get: () => offset,
+        set: (value: number) => {
+          offset = Math.max(0, Math.min(value, scroller.scrollHeight - height));
+        },
+      },
+    });
+    scroller.scrollTop = scroller.scrollHeight;
+    expect(scroller.scrollTop).toBe(1500);
+    expect(chosen()).toEqual({ id: "r35", via: "center" });
+    expect(viewportTop("r35")).toBe(300);
+
+    view.rerender(draw(true));
+    expect(viewportTop("r35")).toBe(300);
+    expect(scroller.clientHeight).toBe(548);
+    expect(scroller.scrollTop).toBe(1552);
+
+    view.rerender(draw());
+    expect(viewportTop("r35")).toBe(300);
+    expect(scroller.clientHeight).toBe(600);
+    expect(scroller.scrollTop).toBe(1500);
+
+    scroller.scrollTop = 1200;
+    expect(chosen()).toEqual({ id: "r29", via: "center" });
+    view.rerender(draw(true));
+    expect(viewportTop("r29")).toBe(300);
+    expect(scroller.scrollTop).toBe(1252);
     expect(window.scrollY).toBe(0);
   } finally {
     view.unmount();

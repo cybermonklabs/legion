@@ -14,6 +14,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { http } from "msw";
 import type { ComponentProps, ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { appQueryClient } from "../../__tests__/app-query-client";
@@ -24,7 +25,13 @@ import { FootFloat } from "../../__tests__/foot-float";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { drawOver, type FocusMove, layRowsOut, watchMoves } from "../../__tests__/laid-out-rows";
 import { openList, optionNames, pickNamed } from "../../__tests__/list-picks";
-import { answerBoard, liveSockets, waitMs } from "../../__tests__/live-socket-harness";
+import {
+  answerBoard,
+  liveSockets,
+  snapshotFrame,
+  waitMs,
+} from "../../__tests__/live-socket-harness";
+import { answerRequests } from "../../__tests__/network";
 import { statesOf } from "../../__tests__/registry-states";
 import { endWindowScroll, installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssuePatches } from "../../__tests__/send-answers";
@@ -62,7 +69,7 @@ import { LEGION_PHASES } from "./issues-legion";
 import { tableStorageKey } from "./issues-table-action-storage";
 import { issueTableLayout } from "./issues-table-columns";
 import { type AdvancesListing, CLOSE_ITEMS_AGAIN_MS } from "./issues-table-data";
-import { ISSUE_ROW_ATTRIBUTE, ISSUE_TABLE_COLUMNS } from "./issues-table-model";
+import { ALL_ROWS, ISSUE_ROW_ATTRIBUTE, ISSUE_TABLE_COLUMNS } from "./issues-table-model";
 import { ListingTable } from "./ListingTable";
 import { InProjectHeader } from "./view-header-fixture";
 
@@ -1875,9 +1882,12 @@ test.each(["table", "board", "priority"] as const)(
       "session-quiet",
       "session-takeable",
     ]);
-    await user.click(screen.getByRole("button", { name: "Remove Unclaimed filter" }));
-    for (const key of ["CORE-2", "CORE-4", "CORE-6"])
-      await screen.findByText(`Work ${key}`);
+    await user.click(
+      within(controlBar("the claim-holder view")).getByRole("button", {
+        name: "Remove Unclaimed filter",
+      })
+    );
+    for (const key of ["CORE-2", "CORE-4", "CORE-6"]) await screen.findByText(`Work ${key}`);
   }
 );
 
@@ -5044,9 +5054,121 @@ const VIEW_ROWS = (): IssueSummary[] => [
   issue("CORE-5", { status: "done", closed_at: "2026-11-11T10:00:00Z" }),
 ];
 
+function tableWithListingRoute(rows: IssueSummary[], search: string) {
+  const reads: URLSearchParams[] = [];
+  answerRequests(
+    http.get("/api/v1/issues", ({ request }) => {
+      const query = new URL(request.url).searchParams;
+      reads.push(query);
+      const statuses = query.getAll("status");
+      const since = Date.parse(query.get("closed_since") ?? "");
+      const before = Date.parse(query.get("closed_before") ?? "");
+      const listed = rows.filter(
+        (row) =>
+          (query.get("open") !== "true" || row.status !== "done") &&
+          (statuses.length === 0 || statuses.includes(row.status)) &&
+          (Number.isNaN(since) || Date.parse(row.closed_at ?? "") >= since) &&
+          (Number.isNaN(before) || Date.parse(row.closed_at ?? "") < before)
+      );
+      if (!query.has("limit")) return Response.json(listed);
+      if (query.get("sort") === "-closed_at")
+        listed.sort((a, b) => (b.closed_at ?? "").localeCompare(a.closed_at ?? ""));
+      const limit = Number(query.get("limit"));
+      const offset = Number(query.get("offset") ?? 0);
+      return Response.json({
+        issues: listed.slice(offset, offset + limit),
+        total: listed.length,
+        limit,
+        offset,
+        ...(query.has("sort") ? { sort: query.get("sort") } : {}),
+      });
+    })
+  );
+  const rendered = table(rows, search);
+  rendered.listing.mockRestore();
+  rendered.page.mockRestore();
+  return reads;
+}
+
+test.each([
+  ["Open", "", "open", 0, 0, false],
+  ["Done", "?view=done&size=50", "page", 50, 0, false],
+  ["Done's third page of 25 rows", "?view=done&size=25&page=3", "page", 25, 50, false],
+  [
+    "Done in a Closed window",
+    "?view=done&size=50&f.closed=2026-11-03..2026-11-12",
+    "page",
+    50,
+    0,
+    true,
+  ],
+  ["Done with a search", "?view=done&q=work", "all", 0, 0, false],
+  [
+    "Done in a Closed window, sorted by Key",
+    "?view=done&sort=key&f.closed=2026-11-03..2026-11-12",
+    "all",
+    0,
+    0,
+    true,
+  ],
+  ["Done grouped by Assignee", "?view=done&group=assignee", "all", 0, 0, false],
+  ["Done with every row on one page", `?view=done&size=${ALL_ROWS}`, "all", 0, 0, false],
+  ["a Status filter with no pick", "?nofilter=1", "mixed", 0, 0, false],
+  ["a Status filter of Todo and Done", "?status=todo&status=done", "mixed", 0, 0, false],
+  ["Open's Board", "?layout=board", "open", 0, 0, false],
+  ["Done's Board", "?view=done&layout=board", "all", 0, 0, false],
+] as const)(
+  "%s bounds its listing HTTP reads to the rows its view needs",
+  async (_name, search, kind, size, offset, windowed) => {
+    const rows = [
+      ...VIEW_ROWS(),
+      ...Array.from({ length: 60 }, (_, index) =>
+        issue(`CORE-${index + 10}`, { status: "done", closed_at: "2026-11-04T10:00:00Z" })
+      ),
+    ];
+    const reads = tableWithListingRoute(rows, search);
+    await waitFor(() => expect(reads.length).toBeGreaterThanOrEqual(kind === "open" ? 1 : 2));
+    for (const query of reads) {
+      expect(query.get("project")).toBe("CORE");
+      expect(query.get("open") === "true" || query.getAll("status").length > 0).toBe(true);
+    }
+    const open = reads.filter((query) => query.get("open") === "true");
+    const closed = reads.filter((query) => query.get("open") !== "true");
+    expect(open).toHaveLength(1);
+    if (kind === "open" || kind === "mixed") expect(open[0]?.has("limit")).toBe(false);
+    else {
+      expect(open[0]?.get("limit")).toBe("1");
+      expect(Number(open[0]?.get("offset") ?? 0)).toBe(0);
+    }
+    expect(closed).toHaveLength(kind === "open" ? 0 : 1);
+    for (const query of closed) {
+      expect(query.getAll("status")).toEqual(["done"]);
+      expect(query.has("closed_since")).toBe(windowed);
+      expect(query.has("closed_before")).toBe(windowed);
+      if (windowed) {
+        expect(Date.parse(query.get("closed_since") ?? "")).toBe(Date.UTC(2026, 10, 3));
+        expect(Date.parse(query.get("closed_before") ?? "")).toBe(Date.UTC(2026, 10, 12));
+      }
+      if (kind === "page") {
+        expect(query.getAll("sort")).toEqual(["-closed_at"]);
+        expect(Number(query.get("limit"))).toBe(size);
+        expect(Number(query.get("offset") ?? 0)).toBe(offset);
+      } else expect(query.has("limit")).toBe(false);
+    }
+    if (search.includes("layout=board"))
+      await screen.findByRole("region", { name: "Project board" });
+    else await screen.findByRole("table", { name: "Project issues table" });
+  }
+);
+
 test("an inverted Closed window lists no row and keeps its chip; a window past every date lists both done rows", async () => {
-  table(VIEW_ROWS(), "?view=done&f.closed=2026-11-10..2026-11-03");
+  const inverted = tableWithListingRoute(VIEW_ROWS(), "?view=done&f.closed=2026-11-10..2026-11-03");
   expect(await screen.findByText("No issues match these filters.")).toBeDefined();
+  await waitFor(() => expect(inverted.length).toBeGreaterThan(0));
+  for (const query of inverted) {
+    expect(query.get("open")).toBe("true");
+    expect(query.get("limit")).toBe("1");
+  }
   expect(
     screen.getByRole("button", { name: "Remove Closed: 2026-11-10 to 2026-11-02 filter" })
   ).toBeDefined();
@@ -5054,9 +5176,16 @@ test("an inverted Closed window lists no row and keeps its chip; a window past e
   expect(screen.queryByText(/Could not load/)).toBeNull();
   for (const restore of restores.splice(0)) restore();
 
-  table(VIEW_ROWS(), "?view=done&f.closed=750000d");
+  const unbounded = tableWithListingRoute(VIEW_ROWS(), "?view=done&f.closed=750000d");
   expect(await screen.findByRole("row", { name: /^CORE-5 / })).toBeDefined();
   expect(screen.getByRole("row", { name: /^CORE-3 / })).toBeDefined();
+  const done = unbounded.filter((query) => query.get("open") !== "true");
+  expect(done.length).toBeGreaterThan(0);
+  for (const query of done) {
+    expect(query.getAll("status")).toEqual(["done"]);
+    expect(query.has("closed_since")).toBe(false);
+    expect(query.has("closed_before")).toBe(false);
+  }
 });
 
 // R5: Done's non-paged rolling Closed read (here with a search), the table's Closed filter, its
@@ -6068,6 +6197,9 @@ test("in a daemon project, a rolling window's steps through two hour boundaries 
   expect(listedKeys()).toEqual(["CORE-1", "CORE-5"]);
   expect(screen.getByRole("tab", { name: "Done, 2 issues, changed" })).toBeDefined();
   const drawn = screen.getByRole("table", { name: "Project issues table" });
+  const box = screen.getByTestId("issues-table-scroll");
+  const edge = screen.getByRole("row", { name: "CORE-5 Work CORE-5" });
+  box.scrollTop = 90;
   const reads = items.mock.calls.length;
 
   // 20 minutes on, past midnight, a live event draws the page again and the step moves the done
@@ -6094,6 +6226,38 @@ test("in a daemon project, a rolling window's steps through two hour boundaries 
   expect(screen.getByRole("tab", { name: "Done, 2 issues, changed" })).toBeDefined();
   expect(screen.queryByRole("status", { name: "Loading issues" })).toBeNull();
 
+  act(() => edge.focus());
+  const socket = sockets.latest();
+  const { sub } = socket.subscribed("legion");
+  const pushed = legionBoard({
+    "CORE-5": { ...boardFacts(216), closed_at: "2026-11-10T23:55:00Z" },
+  });
+  act(() => socket.receive(snapshotFrame(sub, pushed, { seq: "2" })));
+  await afterFrameAndTasks();
+  await waitFor(() =>
+    expect(
+      client.getQueryData<LegionBoardResponse>(legionBoardQuery("CORE").queryKey)?.issues?.[
+        "CORE-5"
+      ]?.work_hours
+    ).toBe(216)
+  );
+  expect(screen.queryByRole("table", { name: "Project issues table" })).toBe(drawn);
+  expect(listedKeys()).toEqual(["CORE-1", "CORE-5"]);
+  expect(within(edge).getByText("9 d 0 h")).toBeDefined();
+  expect(
+    within(screen.getByRole("row", { name: "CORE-1 Work CORE-1" })).getByText("8 d 8 h")
+  ).toBeDefined();
+  expect(screen.getByRole("tab", { name: "Done, 2 issues, changed" })).toBeDefined();
+  expect(screen.queryByRole("status", { name: "Loading issues" })).toBeNull();
+  expect(
+    screen.queryByText("Could not read the Legion columns, which this view needs.")
+  ).toBeNull();
+  expect(screen.getByTestId("issues-table-scroll")).toBe(box);
+  expect(box.scrollTop).toBe(90);
+  expect(edge).toHaveFocus();
+  expect(await headerOptions(user, "Priority")).toEqual(["P1, 1 issue", "P2, 1 issue"]);
+  act(() => edge.focus());
+
   const firstFailedReads = items.mock.calls.length;
   setSystemTime(new Date("2026-11-18T01:10:00Z"));
   await act(() => client.invalidateQueries({ queryKey: ["issues", "project", "CORE"] }));
@@ -6110,11 +6274,13 @@ test("in a daemon project, a rolling window's steps through two hour boundaries 
   expect(screen.queryByRole("table", { name: "Project issues table" })).toBe(drawn);
   expect(listedKeys()).toEqual(["CORE-1", "CORE-5"]);
   expect(screen.getByRole("tab", { name: "Done, 2 issues, changed" })).toBeDefined();
-  expect(await headerOptions(user, "Priority")).toEqual(["P1, 1 issue", "P2, 1 issue"]);
   expect(
     screen.queryByText("Could not read the Legion columns, which this view needs.")
   ).toBeNull();
   expect(screen.queryByRole("status", { name: "Loading issues" })).toBeNull();
+  expect(box.scrollTop).toBe(90);
+  expect(edge).toHaveFocus();
+  expect(await headerOptions(user, "Priority")).toEqual(["P1, 1 issue", "P2, 1 issue"]);
 
   // A Retry that answers moves the rows and the count to the new hour together, in the same table.
   facts = async () => [factsRow("CORE-1", "2026-11-17T20:00:00Z", 200)];

@@ -1362,27 +1362,36 @@ test("a board lane box that draws no card is a Tab stop with a name @firefox", a
   browserName,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
-  const closed = await createIssue({ project: "CORE", title: "Done in P0" });
+  const hidden = await createIssue({ project: "CORE", title: "Icebox in P0" });
   const active = await createIssue({ project: "CORE", title: "Open in P2" });
   await Promise.all([
-    patchIssue(closed.key, { priority: 0, status: "done" }),
+    patchIssue(hidden.key, { priority: 0, status: "icebox" }),
     patchIssue(active.key, { priority: 2, status: "todo" }),
   ]);
+  for (const [status, priority] of [
+    ["triage", 1],
+    ["backlog", 1],
+    ["in_progress", 3],
+  ] as const) {
+    const issue = await createIssue({ project: "CORE", title: `${status} outside P0` });
+    await patchIssue(issue.key, { priority, status });
+  }
 
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
   try {
     await page.setViewportSize({ height: 800, width: 1280 });
-    await page.goto("/projects/CORE");
+    await page.goto("/projects/CORE/issues");
     await page.getByRole("button", { name: "Board" }).click();
-    await page.getByRole("button", { name: "Show lanes" }).click();
+    await page.getByRole("button", { exact: true, name: "Lanes" }).click();
+    await expect(page.getByRole("button", { exact: true, name: "Show Icebox" })).toBeVisible();
 
     const p0Lane = page.getByRole("region", { name: "P0 lane" });
     const laneBox = p0Lane.getByTestId("board-lane-scroll-container");
     await expect(laneBox, "the P0 lane scroll box is not drawn").toBeVisible();
     await expect(
-      p0Lane.getByRole("region", { name: "Done (collapsed)" }),
-      "the P0 issue is not in the collapsed Done rail"
+      p0Lane.getByRole("region", { name: "Icebox (collapsed)" }),
+      "the P0 issue is not in the collapsed Icebox rail"
     ).toContainText("1");
     await expect(
       laneBox.getByRole("article"),

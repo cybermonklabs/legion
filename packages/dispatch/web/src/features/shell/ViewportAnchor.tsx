@@ -178,6 +178,9 @@ export interface ViewportAnchorProps {
    *  no change of height moves the view while that host keeps it itself (`placesOff`). Any other
    *  host keeps the place its reader names while it is false. Defaults to always compensating. */
   enabled?: () => boolean;
+  /** A box's resize observer may not have fitted its new height yet. Fit it to the committed
+   *  layout before compensation, so its old end cannot clamp the scroll. */
+  fit?: () => void;
   /** Attribute naming the group a row sits in, e.g. `data-inbox-section`. A row whose value
    *  changed across a commit was relocated - it left its place for another group - rather than
    *  shifted by content around it, and the view is not dragged after it. */
@@ -2138,6 +2141,7 @@ export class ViewportAnchor extends Component<
   private putPlaceBack(snapshot: Snapshot | PressedRow | null): void {
     const root = this.root;
     if (snapshot === null || root === null) return;
+    this.props.fit?.();
     if ("row" in snapshot) {
       this.keepPressedRow(snapshot);
       return;

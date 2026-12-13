@@ -107,7 +107,7 @@
 -- write and no project read. Rolling back past it is an image rollback alone.
 create table eval_versions (
     eval_id text not null,
-    version integer not null check (version >= 1),
+    version bigint not null check (version >= 1),
     project_key text not null references projects (key) on delete cascade,
     slug text not null check (slug ~ '^[a-z0-9][a-z0-9-]*$'),
     name text not null default '',
@@ -146,11 +146,11 @@ create view evals_current as
 create table eval_series (
     eval_id text not null,
     series text not null check (series <> ''),
-    version integer not null check (version >= 1),
+    version bigint not null check (version >= 1),
     unit text not null default '',
     role text not null check (role in ('headline', 'control')),
     is_primary boolean not null default false,
-    min_n integer check (min_n >= 0),
+    min_n bigint check (min_n >= 0),
     listed boolean not null default true,
     agg text not null check (agg in ('sum', 'ratio', 'quantile', 'max', 'last', 'weighted_mean')),
     links jsonb not null default '[]'::jsonb check (jsonb_typeof(links) = 'array'),

@@ -1434,13 +1434,18 @@ test("a write pending for alice is dropped when bob signs in from another tab, a
 // Tab stop on the page.
 test("the pending changes list makes no unnamed Tab stop @firefox", async ({ browser }) => {
   await createProject({ key: "KW", name: "Keyed writes" });
-  const epic = await createIssue({ project: "KW", title: "Pending list epic" });
-  await patchIssue(epic.key, { labels: ["epic"] });
-  const children = await Promise.all(
-    Array.from({ length: 8 }, (_unused, index) =>
-      createIssue({ parent: epic.key, project: "KW", title: `Refused write ${index + 1}` })
-    )
-  );
+  const first = await createIssue({ project: "KW", title: "First in queue", labels: ["legion"] });
+  await patchIssue(first.key, { status: "todo" });
+  const keys: string[] = [];
+  for (let index = 0; index < 8; index++) {
+    const issue = await createIssue({
+      project: "KW",
+      title: `Refused write ${index + 1}`,
+      labels: ["legion"],
+    });
+    await patchIssue(issue.key, { status: "todo" });
+    keys.push(issue.key);
+  }
   const alice = await asUser(browser, "alice");
   const page = await alice.newPage();
   try {
@@ -1453,22 +1458,30 @@ test("the pending changes list makes no unnamed Tab stop @firefox", async ({ bro
       }
     });
     await page.goto("/projects/KW/issues");
-    for (const child of children) {
-      await page.getByRole("checkbox", { exact: true, name: `Select ${child.key}` }).check();
+    for (const key of keys) {
+      await page.getByRole("checkbox", { exact: true, name: `Select ${key}` }).check();
     }
-    await page
-      .getByRole("toolbar")
-      .getByRole("button", { name: "Take out of epic" })
-      .click({ timeout: 5_000 });
     const indicator = pendingWrites(page);
-    await expect(indicator.getByRole("button", { exact: true, name: "Retry" })).toHaveCount(
-      children.length
-    );
+    const bar = page.getByRole("toolbar", { name: "Selected issues" });
+    const interrupted = page.getByRole("region", { name: "Interrupted table action" });
+    // Start next stops at its first refusal. Dismiss only the action record and unmark that
+    // issue so the next bulk action creates a separate pending change.
+    for (const [index, key] of [...keys].reverse().entries()) {
+      await bar.getByRole("button", { exact: true, name: "Start next" }).click();
+      await expect(indicator.getByRole("button", { exact: true, name: "Retry" })).toHaveCount(
+        index + 1
+      );
+      await interrupted.getByRole("button", { exact: true, name: "Dismiss" }).click();
+      await expect(interrupted).toHaveCount(0);
+      await page.getByRole("checkbox", { exact: true, name: `Select ${key}` }).uncheck();
+    }
+    await expect.poll(() => keptWrites(page)).toBe(8);
 
-    // Reload onto the empty Inbox so the walk starts at the top of the document and the pending
-    // changes list (persisted across loads) is the page's scrolling box.
     await page.goto("/");
     await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
+    await expect(indicator.getByRole("button", { exact: true, name: "Retry" })).toHaveCount(8);
+    await expect(indicator.getByRole("button", { exact: true, name: "Discard" })).toHaveCount(8);
+    await expect.poll(() => keptWrites(page)).toBe(8);
     const listBox = indicator.locator(".overflow-y-auto");
     await expect(listBox, "the pending changes list box is not drawn").toBeVisible();
     await expect(

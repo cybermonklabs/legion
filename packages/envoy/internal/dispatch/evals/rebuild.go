@@ -801,9 +801,9 @@ const stageRowsStatement = `
 		samples, last_value, last_at, last_recorded_at, last_reading, counts, via_repository, built_by)
 	select $18::bigint, $22, project_key, eval_id, deploy_repo, series, repo, day, listed, n, sum, num, den, max,
 		samples::double precision[], last_value, last_at, last_recorded_at, nullif(last_reading, '')::uuid, counts::jsonb, via_repository, $17
-	from unnest($1::text[], $2::text[], $21::text[], $3::text[], $4::text[], $5::date[], $6::bool[], $7::int[],
+	from unnest($1::text[], $2::text[], $21::text[], $3::text[], $4::text[], $5::date[], $6::bool[], $7::bigint[],
 		$8::double precision[], $9::double precision[], $10::double precision[], $11::double precision[], $12::text[],
-		$13::double precision[], $14::timestamptz[], $19::timestamptz[], $20::text[], $15::text[], $16::int[])
+		$13::double precision[], $14::timestamptz[], $19::timestamptz[], $20::text[], $15::text[], $16::bigint[])
 		as given(project_key, eval_id, deploy_repo, series, repo, day, listed, n, sum, num, den, max, samples,
 			last_value, last_at, last_recorded_at, last_reading, counts, via_repository)
 	on conflict (rebuild_id, project_key, eval_id, deploy_repo, series, repo, day) do update

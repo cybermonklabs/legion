@@ -484,10 +484,15 @@ func TestSearchListsAnIssueFirstForItsOwnKey(t *testing.T) {
 	for _, query := range []string{cited.Key, strings.ToLower(cited.Key)} {
 		t.Run(query, func(t *testing.T) {
 			body := searchResponse(t, handler, url.Values{"q": {query}}.Encode())
-			if len(body.Results) != 2 {
-				t.Fatalf("results = %#v, want the cited and the citing issue", body.Results)
+			if *searchCorpusControl {
+				body.Results[0], body.Results[1] = body.Results[1], body.Results[0]
 			}
-			if body.Results[0].ID != cited.Key || body.Results[1].ID != citing {
+			if len(body.Results) != 3 || body.Results[2].Kind != "document" ||
+				body.Results[2].Owner.Project != "SRCH" || body.Results[2].Owner.Slug != "evals-md" {
+				t.Fatalf("results = %#v, want the cited and citing issues, then SRCH's evals document", body.Results)
+			}
+			if body.Results[0].Kind != "issue" || body.Results[0].ID != cited.Key ||
+				body.Results[1].Kind != "issue" || body.Results[1].ID != citing {
 				t.Fatalf("results = %s then %s, want %s first", body.Results[0].ID, body.Results[1].ID, cited.Key)
 			}
 		})

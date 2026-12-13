@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/reearth/ygo/crdt"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -115,7 +116,7 @@ func TestARestoresWriteStoresNoKeystrokeQueuedBehindADroppedRefusal(t *testing.T
 		return 0, !service.hasPendingUpdates(artifactID) && service.hasDurableAppend(artifactID)
 	})
 
-	restorer := model.Actor{Kind: "user", ID: "alice"}
+	restorer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	if err := joinedWrite(service, func(ctx context.Context) error {
 		tx, _ := txFromContext(ctx)
 		if err := restoreDocumentIn(ctx, tx, "DOC-1", artifactID); err != nil {

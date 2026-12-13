@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"flag"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -15,8 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// Each case's response_body as the server at the case's head answered it, including its final
-// newline. Only the generated UUID and timestamp strings are marked for substitution.
+// Generated identities are bound to the committed rows, not to their allocation order. Every
+// other response byte, including field order, escaping and the final newline, stays captured.
 //
 //go:embed testdata/expert_press_baseline.json
 var expertPressBaselineJSON []byte
@@ -67,6 +68,7 @@ func TestExpertPressAnswerBytesMatchBaseline(t *testing.T) {
 			}
 			baseline.require(t, tc.name, got,
 				expertPressUUID(t, "ask.id", askID),
+				expertPressCommittedEventID(t, database, "ask.opened_event_id", "ask.opened", askID),
 				expertPressTime(t, "ask.created_at", askCreated),
 				expertPressTime(t, "followers.0.since", followedAt),
 			)
@@ -76,13 +78,17 @@ func TestExpertPressAnswerBytesMatchBaseline(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			got := rig.request(t, tc).Body.Bytes()
 			if tc.name == "cookie-post-comment" {
-				baseline.require(t, tc.name, got, expertPressCommentFields(t, database, issueKey, expertPressNewComment, "")...)
+				fields := expertPressCommentFields(t, database, issueKey, expertPressNewComment, "")
+				baseline.require(t, tc.name, got, append(fields,
+					expertPressCommittedEventID(t, database, "write_recipients.event_ids.0", "comment.created", fields[0].value))...)
 				return
 			}
 			baseline.require(t, tc.name, got,
 				expertPressUUID(t, "id", askID),
+				expertPressCommittedEventID(t, database, "opened_event_id", "ask.opened", askID),
 				expertPressTime(t, "created_at", askCreated),
 				expertPressTime(t, "answer.at", expertPressAnsweredAt(t, database, issueKey, askID)),
+				expertPressCommittedEventID(t, database, "write_recipients.event_ids.0", "ask.answered", askID),
 			)
 		})
 	}
@@ -106,12 +112,15 @@ func TestExpertPressAnswerBytesMatchBaseline(t *testing.T) {
 			expertPressTime(t, "created_at", messageCreated),
 			expertPressUUID(t, "deliveries.0.message_id", attemptMessageID),
 			expertPressTime(t, "deliveries.0.created_at", attemptCreated),
+			expertPressCommittedEventID(t, database, "write_recipients.event_ids.0", "message.created", messageID),
+			expertPressCommittedEventID(t, database, "write_recipients.event_ids.1", "message.delivery", messageID),
 		)
 	})
 	rig.runPreparedWrites(t, issueKey, func(t *testing.T, name string, got []byte, target expertPressTarget) {
 		if name == expertPressAskReply {
 			reply := expertPressCommentFields(t, database, target.issueKey, expertPressReplyBody, "")
-			baseline.require(t, name, got, reply[0], expertPressUUID(t, "ask_id", target.askID), reply[1])
+			baseline.require(t, name, got, reply[0], expertPressUUID(t, "ask_id", target.askID), reply[1],
+				expertPressCommittedEventID(t, database, "write_recipients.event_ids.0", "comment.created", reply[0].value))
 			return
 		}
 		var created time.Time
@@ -121,8 +130,10 @@ func TestExpertPressAnswerBytesMatchBaseline(t *testing.T) {
 		baseline.require(t, name, got,
 			expertPressUUID(t, "id", target.askID),
 			expertPressUUID(t, "block_artifact.id", target.artifactID),
+			expertPressCommittedEventID(t, database, "opened_event_id", "ask.opened", target.askID),
 			expertPressTime(t, "created_at", created),
 			expertPressTime(t, "answer.at", expertPressAnsweredAt(t, database, target.issueKey, target.askID)),
+			expertPressCommittedEventID(t, database, "write_recipients.event_ids.0", "ask.answered", target.askID),
 		)
 	})
 }
@@ -161,7 +172,26 @@ func expertPressCommentFields(t *testing.T, database *store.Store, issueKey, bod
 	}
 }
 
-type expertPressGenerated struct{ field, value string }
+type expertPressGenerated struct {
+	field, value string
+	number       bool
+}
+
+func expertPressCommittedEventID(t *testing.T, database *store.Store, field, eventType, itemID string) expertPressGenerated {
+	t.Helper()
+	var id int64
+	if err := database.Pool.QueryRow(t.Context(), `
+		select id from events
+		where type = $1 and coalesce(payload->>'id', payload->>'message_id') = $2
+		order by id desc limit 1
+	`, eventType, itemID).Scan(&id); err != nil {
+		t.Fatalf("read %s's committed %s event: %v", itemID, eventType, err)
+	}
+	if id <= 0 {
+		t.Fatalf("%s's committed %s event has nonpositive id %d", itemID, eventType, id)
+	}
+	return expertPressGenerated{field: field, value: strconv.FormatInt(id, 10), number: true}
+}
 
 func expertPressUUID(t *testing.T, field, value string) expertPressGenerated {
 	t.Helper()
@@ -169,7 +199,7 @@ func expertPressUUID(t *testing.T, field, value string) expertPressGenerated {
 	if err != nil || id.Version() != 4 || id.Variant() != uuid.RFC4122 || id.String() != value {
 		t.Fatalf("stored %s = %q, want a canonical v4 UUID", field, value)
 	}
-	return expertPressGenerated{field, value}
+	return expertPressGenerated{field: field, value: value}
 }
 
 func expertPressTime(t *testing.T, field string, value time.Time) expertPressGenerated {
@@ -177,7 +207,7 @@ func expertPressTime(t *testing.T, field string, value time.Time) expertPressGen
 	if value.IsZero() || value.Year() < 1 || value.Year() > 9999 {
 		t.Fatalf("stored %s = %s, want a nonzero RFC3339 timestamp", field, value)
 	}
-	return expertPressGenerated{field, value.UTC().Format(time.RFC3339Nano)}
+	return expertPressGenerated{field: field, value: value.UTC().Format(time.RFC3339Nano)}
 }
 
 // expertPressWireBaseline is each case's captured response and, under the same name, the head of
@@ -197,8 +227,7 @@ func (baseline expertPressWireBaseline) require(t *testing.T, name string, got [
 	if !found {
 		t.Fatalf("pre-change baseline names no head for case %q", name)
 	}
-	// Replace only the captured fixture's named string values. The live body is never
-	// decoded or rewritten for the comparison, so aliases, order and escaping all matter.
+	// The live body is never decoded or rewritten, so aliases, order and escaping all matter.
 	var bound strings.Builder
 	bound.Grow(len(want))
 	for _, field := range fields {
@@ -208,9 +237,13 @@ func (baseline expertPressWireBaseline) require(t *testing.T, name string, got [
 			t.Fatalf("baseline is missing %s in capture order", marker)
 		}
 		bound.WriteString(before)
-		bound.WriteByte('"')
+		if !field.number {
+			bound.WriteByte('"')
+		}
 		bound.WriteString(field.value)
-		bound.WriteByte('"')
+		if !field.number {
+			bound.WriteByte('"')
+		}
 		want = after
 	}
 	bound.WriteString(want)

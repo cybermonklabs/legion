@@ -928,6 +928,7 @@ export function DataTable<Row>({
         <ViewportAnchor
           item={names.rowAttribute}
           className="w-max min-w-full"
+          fit={layout.fitHeight}
           group={names.groupAttribute}
           holdAtTop={holdAtTop}
           leaving={leaving}

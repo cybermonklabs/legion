@@ -366,7 +366,7 @@ func TestRunStandInKeepsAnAnswersNamedPartiesWholeThroughNATS(t *testing.T) {
 	unaddressed := subscribe(t, subscriber, unnamedTopic)
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
-	askID := seedAsk(t, database, "T-1", model.Actor{Kind: "session", ID: "session-asker"}, "Which region goes first?")
+	askID := seedAsk(t, database, "T-1", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-asker"}}, "Which region goes first?")
 	text := strings.Repeat("a", 1_200_000)
 	if int64(len(text)) <= subscriber.MaxPayload() {
 		t.Fatalf("an answer of %d bytes fits the server's maximum payload of %d, so it is not refused",
@@ -377,7 +377,7 @@ func TestRunStandInKeepsAnAnswersNamedPartiesWholeThroughNATS(t *testing.T) {
 		Answer: &model.AskAnswer{User: "alice", Selected: []string{}, Text: &text, At: time.Now().UTC()},
 	}
 	event := appendEvent(t, database, broker, model.Event{
-		IssueKey: new("T-1"), Type: "ask.answered", Actor: model.Actor{Kind: "session", ID: "session-answerer"},
+		IssueKey: new("T-1"), Type: "ask.answered", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-answerer"}},
 		Payload: model.AskAnsweredEventPayload{
 			AskEventPayload: model.NewAskEventPayload(ask, model.ReferenceChanges{}, ""),
 			NamedTargets:    named,

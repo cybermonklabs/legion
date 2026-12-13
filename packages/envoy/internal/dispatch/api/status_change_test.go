@@ -3037,8 +3037,8 @@ var statusChangeFixtures = filepath.Join("testdata", "status-change")
 // with, to what the real server answers: a call that moves a parent and unlinks a child
 // (changed.json), a dry run (dry-run.json), a refusal by the rule before any step (conflict.json)
 // and after one (conflict-midway.json), and a stale expected_sequence (stale.json). Each file is
-// the answer's status and body, every value that differs between runs written as a placeholder
-// (normalizeAskReplyFixture).
+// the answer's status and body. UUIDs and times take placeholders (normalizeAskReplyFixture);
+// event ids take their order within the write, after checking them against its committed events.
 // `go -C packages/envoy test -count=1 -run '^TestStatusChangeAnswersMatchTheirFixtures$' ./internal/dispatch/api -update`
 // rewrites them.
 func TestStatusChangeAnswersMatchTheirFixtures(t *testing.T) {
@@ -3055,9 +3055,15 @@ func TestStatusChangeAnswersMatchTheirFixtures(t *testing.T) {
 	epic := rig.file(t, "Epic on the backlog", "backlog", "")
 	started := rig.file(t, "Issue started with its epic", "backlog", epic)
 	rig.file(t, "Child unlinked from the issue", "backlog", started)
-	answers = append(answers, answer{"changed.json", rig.send(t, statusChangeOf(started, map[string]any{
+	var beforeChange int64
+	if err := rig.database.Pool.QueryRow(t.Context(), `select coalesce(max(id), 0) from events`).Scan(&beforeChange); err != nil {
+		t.Fatalf("read the event before the status change: %v", err)
+	}
+	changed := rig.send(t, statusChangeOf(started, map[string]any{
 		"status": "in_progress", "include_parent": true, "unlink_children": true,
-	})), http.StatusOK})
+	}))
+	normalizeStatusChangeFixtureEvents(t, rig.database, changed, beforeChange)
+	answers = append(answers, answer{"changed.json", changed, http.StatusOK})
 
 	closing := rig.file(t, "Parent closed with its tree", "in_progress", "")
 	middle := rig.file(t, "Child in work", "todo", closing)
@@ -3122,4 +3128,40 @@ func TestStatusChangeAnswersMatchTheirFixtures(t *testing.T) {
 			t.Errorf("%s differs from the answer this run got; when the change is meant, rewrite it with %s:\n%s", path, rewrite, got)
 		}
 	}
+}
+
+func normalizeStatusChangeFixtureEvents(t *testing.T, database *store.Store, response *httptest.ResponseRecorder, after int64) {
+	t.Helper()
+	var answer struct {
+		Recipients struct {
+			EventIDs []int64 `json:"event_ids"`
+		} `json:"write_recipients"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
+		t.Fatalf("read the status change's event ids: %v", err)
+	}
+	rows, err := database.Pool.Query(t.Context(), `select id from events where id > $1 order by id`, after)
+	if err != nil {
+		t.Fatalf("read the status change's committed events: %v", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		t.Fatalf("read the status change's committed event ids: %v", err)
+	}
+	if len(ids) == 0 || !slices.Equal(answer.Recipients.EventIDs, ids) {
+		t.Fatalf("the status change names event ids %v, want its committed events %v", answer.Recipients.EventIDs, ids)
+	}
+	ordinals := make([]int64, len(ids))
+	for i := range ordinals {
+		ordinals[i] = int64(i + 1)
+	}
+	actual, _ := json.Marshal(ids)
+	canonical, _ := json.Marshal(ordinals)
+	field := append([]byte(`"event_ids":`), actual...)
+	if bytes.Count(response.Body.Bytes(), field) != 1 {
+		t.Fatalf("the status change does not name its event ids exactly once: %s", response.Body.Bytes())
+	}
+	body := bytes.Replace(response.Body.Bytes(), field, append([]byte(`"event_ids":`), canonical...), 1)
+	response.Body.Reset()
+	_, _ = response.Body.Write(body)
 }

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"flag"
 	"net/http"
 	"net/url"
 	"slices"
@@ -15,6 +16,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+var searchCorpusControl = flag.Bool("search-corpus-control", false,
+	"negative control: plant duplicated, misordered, unrelated or private hits before the search assertions")
 
 // searchComment writes one comment on an issue as login and answers its id: the corpus of every
 // filter test below is comments, since a comment carries an author of its own and an issue of
@@ -116,9 +120,8 @@ func TestSearchLeadsWithTheIssueTheQueryNamesInEveryForm(t *testing.T) {
 // it by words as well as naming it, and a union that did not make its two arms disjoint would
 // put the issue on the page twice and count it twice in the total.
 //
-// The issue citing that key in its title is the other row: it matches by words alone, ranks
-// behind the issue the query names, and makes the total two rather than one, so a duplicate
-// would read as three.
+// The issue citing that key in its title and the project's evals document match by words alone.
+// Both stand behind the named issue, and all three are counted once.
 func TestSearchListsAnIssueItsKeyAndItsWordsBothMatchOnce(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -139,6 +142,9 @@ func TestSearchListsAnIssueItsKeyAndItsWordsBothMatchOnce(t *testing.T) {
 	}
 
 	body := searchResponse(t, handler, url.Values{"q": {named}}.Encode())
+	if *searchCorpusControl {
+		body.Results = append(body.Results, body.Results[0])
+	}
 	listed := 0
 	for _, result := range body.Results {
 		if result.Kind == "issue" && result.ID == named {
@@ -149,11 +155,13 @@ func TestSearchListsAnIssueItsKeyAndItsWordsBothMatchOnce(t *testing.T) {
 		t.Fatalf("%s is on the page %d times, want once: the two arms of the issue leg are disjoint:\n%#v",
 			named, listed, body.Results)
 	}
-	if len(body.Results) != 2 || body.Results[0].ID != named || body.Results[1].ID != citing {
-		t.Fatalf("results = %#v, want %s then %s and nothing else", body.Results, named, citing)
+	if len(body.Results) != 3 || body.Results[0].Kind != "issue" || body.Results[0].ID != named ||
+		body.Results[1].Kind != "issue" || body.Results[1].ID != citing ||
+		body.Results[2].Kind != "document" || body.Results[2].Owner.Project != "SRCH" || body.Results[2].Owner.Slug != "evals-md" {
+		t.Fatalf("results = %#v, want %s then %s then SRCH's evals document and nothing else", body.Results, named, citing)
 	}
-	if body.Total != 2 {
-		t.Fatalf("total = %d, want 2: the issue the query names and the issue citing it, each counted once",
+	if body.Total != 3 {
+		t.Fatalf("total = %d, want 3: the named issue, the issue citing it and the project's evals document, each counted once",
 			body.Total)
 	}
 }
@@ -194,11 +202,15 @@ func TestSearchAnswersTheIssueAKeyNamesWhenItsWordsMatchNothing(t *testing.T) {
 	}
 
 	body := searchResponse(t, handler, url.Values{"q": {spaced}}.Encode())
-	if len(body.Results) != 1 || body.Results[0].Kind != "issue" || body.Results[0].ID != named {
-		t.Fatalf("results = %#v, want %s alone", body.Results, named)
+	if *searchCorpusControl {
+		body.Results[0], body.Results[1] = body.Results[1], body.Results[0]
 	}
-	if body.Total != 1 {
-		t.Fatalf("total = %d, want 1", body.Total)
+	if len(body.Results) != 2 || body.Results[0].Kind != "issue" || body.Results[0].ID != named ||
+		body.Results[1].Kind != "document" || body.Results[1].Owner.Project != "SRCH" || body.Results[1].Owner.Slug != "evals-md" {
+		t.Fatalf("results = %#v, want %s first, then the project's evals document, whose text holds SRCH", body.Results, named)
+	}
+	if body.Total != 2 {
+		t.Fatalf("total = %d, want 2", body.Total)
 	}
 }
 
@@ -323,11 +335,14 @@ func TestSearchAnswersAQueryThatMatchesFromTheQueryAsTyped(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "SRCH", "Controller restarts deploy", "")
-	comment := searchComment(t, handler, issue.Key, "alice", "The agent pool is drained first.")
+	comment := searchComment(t, handler, issue.Key, "alice", "Marmots hoard quartz beneath violet kelp.")
 
 	// Six words, every one of them the comment's: the query answers the comment, and the issue,
 	// which holds none of them, is no part of the answer.
-	body := searchResponse(t, handler, url.Values{"q": {"the agent pool is drained first"}}.Encode())
+	body := searchResponse(t, handler, url.Values{"q": {"marmots hoard quartz beneath violet kelp"}}.Encode())
+	if *searchCorpusControl {
+		body.Results = append(body.Results, displaymodel.SearchResult{Kind: "issue", ID: issue.Key})
+	}
 	if len(body.Results) != 1 || searchResultOf(body, "comment", comment) == nil {
 		t.Fatalf("results = %#v, want the comment %s alone", body.Results, comment)
 	}

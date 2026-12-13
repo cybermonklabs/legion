@@ -531,7 +531,7 @@ const dayKeyOrder = `
 // the description): what pgx encodes each argument as.
 var dayUpdateOIDs = []uint32{
 	pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextArrayOID, pgtype.TextArrayOID, pgtype.DateArrayOID,
-	pgtype.BoolArrayOID, pgtype.Int4ArrayOID, pgtype.Float8ArrayOID, pgtype.Float8ArrayOID, pgtype.Float8ArrayOID, pgtype.Float8ArrayOID,
+	pgtype.BoolArrayOID, pgtype.Int8ArrayOID, pgtype.Float8ArrayOID, pgtype.Float8ArrayOID, pgtype.Float8ArrayOID, pgtype.Float8ArrayOID,
 	pgtype.Float8ArrayOID, pgtype.Float8ArrayOID, pgtype.TimestamptzArrayOID, pgtype.Int4ArrayOID, pgtype.TimestamptzArrayOID,
 	pgtype.TextArrayOID,
 }

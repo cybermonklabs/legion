@@ -7603,7 +7603,9 @@ test.describe("with touch on, as on a phone", () => {
       page.evaluate(() => {
         const node = document.querySelector<HTMLElement>('[data-testid="issues-table-scroll"]');
         const frame = node?.getBoundingClientRect();
-        const head = node?.querySelector("thead")?.getBoundingClientRect();
+        const head = node?.querySelector("thead th")?.getBoundingClientRect();
+        // Borders and scrollbars clip the rows, so the border box is not the visible room.
+        const portTop = (frame?.top ?? 0) + (node?.clientTop ?? 0);
         const marks: Record<string, { bottom: number; top: number }> = {};
         for (const row of document.querySelectorAll<HTMLElement>("[data-issue-row]")) {
           const own = row.querySelector('input[type="checkbox"]')?.getBoundingClientRect();
@@ -7612,7 +7614,7 @@ test.describe("with touch on, as on a phone", () => {
         }
         const focused = document.activeElement;
         return {
-          bottom: Math.min(window.innerHeight, frame?.bottom ?? 0),
+          bottom: Math.min(window.innerHeight, portTop + (node?.clientHeight ?? 0)),
           boxScroll: node?.scrollTop ?? 0,
           focusedRow:
             focused instanceof HTMLInputElement && focused.type === "checkbox"
@@ -7621,7 +7623,7 @@ test.describe("with touch on, as on a phone", () => {
           onTable: focused !== null && focused === node?.querySelector("table"),
           focusedName: focused?.getAttribute("aria-label") ?? focused?.tagName ?? "nothing",
           marks,
-          top: Math.max(0, head?.bottom ?? frame?.top ?? 0),
+          top: Math.max(0, portTop, head?.bottom ?? 0),
           windowScroll: window.scrollY,
         };
       });
@@ -7646,8 +7648,8 @@ test.describe("with touch on, as on a phone", () => {
       `the focus is on ${now.focusedName}` +
       (landed === undefined
         ? ""
-        : ` at top ${Math.round(landed.top)} to bottom ${Math.round(landed.bottom)}, in the box's sight from ${Math.round(now.top)} to ${Math.round(now.bottom)}`) +
-      `, and the box and the window scrolled ${Math.round(scrolled)} px where the least is ${Math.round(least)} px`;
+        : ` at top ${landed.top} to bottom ${landed.bottom}, in the box's sight from ${now.top} to ${now.bottom}`) +
+      `, and the box and the window scrolled ${scrolled} px where the least is ${least} px`;
     const whole =
       landed !== undefined && landed.top >= now.top - 1 && landed.bottom <= now.bottom + 1;
     expect(now.focusedRow !== null || now.onTable, where).toBe(true);

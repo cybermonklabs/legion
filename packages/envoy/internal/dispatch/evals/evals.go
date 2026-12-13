@@ -383,11 +383,10 @@ const (
 	// CodeProjectNotFound: no project has the key.
 	CodeProjectNotFound = "PROJECT_NOT_FOUND"
 	// CodeFieldInvalid: a register write's field is outside the values its column allows (a
-	// kind, a state, a direction, a target's judge, a series role or fold, a min_n below 0 or past
-	// what the store holds), its source is not logged (only the seeded catalogue makes an eval
-	// computed), it sets a min_n on a series no read ranks by one (only pr-ci's job series), it
-	// sets both doc_block and doc_text, or its doc_block names no block of the project's
-	// `evals-md`.
+	// kind, a state, a direction, a target's judge, a series role or fold, or a min_n below 0),
+	// its source is not logged (only the seeded catalogue makes an eval computed), it sets a
+	// min_n on a series no read ranks by one (only pr-ci's job series), it sets both doc_block
+	// and doc_text, or its doc_block names no block of the project's `evals-md`.
 	CodeFieldInvalid = "EVAL_FIELD_INVALID"
 	// CodeSeriesInvalid: a register write names a series with no name, or with whitespace, a
 	// control character or a `.` in it (a target judge is `<series>.<stat>`), or names one series

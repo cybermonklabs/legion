@@ -20,7 +20,12 @@
 // acme/widgets-shaped placeholders throughout (AGENTS.md: "This repository is public").
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { SEED_ACTOR, settledCounters, writeEventsForFacts } from "./legion-seed";
+import {
+  commentEventStatement,
+  SEED_ACTOR,
+  settledCounters,
+  writeEventsForFacts,
+} from "./legion-seed";
 import { sql } from "./psql";
 
 /** The project this fixture's board belongs to. It is not `legion-seed.ts`'s ACME, so a row may
@@ -281,11 +286,12 @@ export async function seedLegionFactsFixture(daemonUrl: string): Promise<LegionF
  *  come. */
 export function roleEventStatement(issue: string, role: string, ago: string): string {
   const actor = `{"kind":"session","id":"s-${role}-${issue}","origin":{"session_title":"Legion ${role} · ${issue}"}}`;
-  return `WITH next AS (UPDATE issues SET last_seq = last_seq + 1 WHERE key = '${issue}' RETURNING last_seq)
-     INSERT INTO events (issue_key, seq, type, actor, payload, notify, created_at)
-       SELECT '${issue}', last_seq, 'comment.created', '${actor}'::jsonb, '{}'::jsonb, false,
-         now() - interval '${ago}'
-       FROM next`;
+  return commentEventStatement(
+    issue,
+    `'${actor}'`,
+    `${role} work on ${issue}.`,
+    `now() - interval '${ago}'`
+  );
 }
 
 /** Writes one role event (`roleEventStatement`) through `writeEventsForFacts`, so the consumer

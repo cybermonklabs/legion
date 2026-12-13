@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -183,7 +184,7 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 			t.Errorf("roll back the access writes: %v", err)
 		}
 	}()
-	by := model.Actor{Kind: "user", ID: "alice"}
+	by := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	if _, _, err := access.SetOwner(ctx, tx, deps.Events, countsPrivateProject, "alice", by); err != nil {
 		t.Fatalf("give %s to alice: %v", countsPrivateProject, err)
 	}

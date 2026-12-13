@@ -34,6 +34,7 @@ import {
   waitForIssueFacts,
 } from "./legion-facts-seed";
 import {
+  KEYWORD_REACH_RESET,
   SEED_ACTOR,
   settledCounters,
   startFakeLegionDaemon,
@@ -117,23 +118,6 @@ function addOther(frame: BoardFrame): void {
   }
 }
 
-/** One event of `issue` at its next seq, `ago` before now: what the broker would have written. */
-async function writeEvent(
-  issue: string,
-  type: string,
-  actor: string,
-  payload: string,
-  ago: string
-): Promise<void> {
-  await sql(
-    `WITH next AS (UPDATE issues SET last_seq = last_seq + 1 WHERE key = '${issue}' RETURNING last_seq)
-     INSERT INTO events (issue_key, seq, type, actor, payload, notify, created_at)
-       SELECT '${issue}', last_seq, '${type}', '${actor}'::jsonb, '${payload}'::jsonb, false,
-         now() - interval '${ago}'
-       FROM next`
-  );
-}
-
 /** WIDGETS with 26 open issues of Legion work: the fixture's 24 cards, each given two older phase
  *  observations and a role event, P with a phase observation in the phase of each column of the
  *  board route from Design to Held but Waiting on a person, twelve phases in all, and an ask a
@@ -191,9 +175,38 @@ async function seedPhases(daemonUrl: string): Promise<string[]> {
     roleEventStatement(P, "architect", "25 hours")
   );
   const session = `{"kind":"session","id":"s-architect-${P}","origin":{"session_title":"Legion architect · ${P}"}}`;
-  const ask = `{"id":"00000000-0000-4000-8000-000000000025"}`;
-  await writeEvent(P, "ask.opened", session, ask, "19 hours 30 minutes");
-  await writeEvent(P, "ask.answered", `{"kind":"user","id":"alice"}`, ask, "19 hours");
+  // The asks row stands as alice's answer left it, and each event carries the ask as that event's
+  // write left it, at P's next two seqs.
+  await sql(
+    `WITH ${KEYWORD_REACH_RESET},
+     next AS (UPDATE issues SET last_seq = last_seq + 2 WHERE key = '${P}' RETURNING key, last_seq),
+     a AS (
+       INSERT INTO asks (id, issue_key, author, question, state, answer, created_at)
+       SELECT '00000000-0000-4000-8000-000000000025'::uuid, key, '${session}'::jsonb,
+         'Which widget goes through first?', 'answered',
+         jsonb_build_object('user', 'alice', 'selected', '[]'::jsonb, 'text', 'The blue one.',
+           'at', to_char((now() - interval '19 hours') at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')),
+         now() - interval '19 hours 30 minutes'
+       FROM next
+       RETURNING *
+     )
+     INSERT INTO events (issue_key, seq, type, actor, payload, notify, created_at)
+     SELECT a.issue_key, next.last_seq - turn.back, turn.kind, turn.actor,
+       jsonb_build_object(
+         'id', a.id::text, 'issue_key', a.issue_key, 'artifact_id', null, 'block_id', null,
+         'author', a.author, 'kind', a.kind, 'question', a.question, 'options', a.options,
+         'multiple', a.multiple, 'urgency', a.urgency, 'anchor', null, 'state', turn.state,
+         'answer', turn.answer, 'edited_at', null, 'asked_of', null, 'asked_of_by', null,
+         'asked_of_at', null,
+         'created_at', to_char(a.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+       ), false, turn.written_at
+     FROM a CROSS JOIN next CROSS JOIN LATERAL (VALUES
+       (1, 'ask.opened', a.author, 'open', null::jsonb, a.created_at),
+       (0, 'ask.answered', '{"kind":"user","id":"alice"}'::jsonb, 'answered', a.answer,
+        (a.answer->>'at')::timestamptz)
+     ) AS turn (back, kind, actor, state, answer, written_at)
+     ORDER BY turn.back DESC`
+  );
   await waitForIssueFacts(keys);
   return keys;
 }

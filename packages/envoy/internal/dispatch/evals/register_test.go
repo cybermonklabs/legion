@@ -73,6 +73,48 @@ func TestATargetChangeWritesANewVersionAndCopiesEveryOtherFieldForward(t *testin
 	}
 }
 
+func TestRegistryVersionsKeep64Bits(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	ctx := t.Context()
+	first, err := r.registry.Register(ctx, Registration{
+		Project: r.project, Slug: "wide-count", Caller: alice,
+		Series: []SeriesChange{{Series: "count", Agg: Set(AggSum)}},
+	})
+	if err != nil {
+		t.Fatalf("register the eval: %v", err)
+	}
+	const wide = 1<<40 + 7
+	tx, err := r.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin storing the large versions: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	definition, series := first.Definition, first.Series[0]
+	definition.Version, series.Version = wide, wide
+	if _, err := insertDefinition(ctx, tx, definition); err != nil {
+		t.Fatalf("store definition version %d: %v", wide, err)
+	}
+	if _, inserted, err := insertSeries(ctx, tx, series); err != nil || !inserted {
+		t.Fatalf("store series version %d: inserted %t, %v", wide, inserted, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the large versions: %v", err)
+	}
+	next, err := r.registry.Register(ctx, Registration{
+		Project: r.project, Slug: "wide-count", Caller: alice, Name: Set("Wide count"),
+		Series: []SeriesChange{{Series: "count", Unit: Set("items")}},
+	})
+	if err != nil {
+		t.Fatalf("register after version %d: %v", wide, err)
+	}
+	held := r.entries(t, definition.EvalID)[0]
+	if next.Definition.Version != wide+1 || len(next.Series) != 1 || next.Series[0].Version != wide+1 ||
+		held.Definition.Version != wide+1 || len(held.Series) != 1 || held.Series[0].Version != wide+1 {
+		t.Errorf("register answered %+v, read back %+v; want definition and series versions %d", next, held, wide+1)
+	}
+}
+
 // TestATargetLiesInTheRangeItsEvalsUnitHolds: CheckTarget reads a target's range from its eval's
 // unit (targetRanges), never from the eval's slug. A row for each bound of each unit that states
 // one: deploy-frequency's deploys a day refuse -3 and take 0, deploy-run-success's ratio refuses 7,
@@ -698,15 +740,17 @@ func TestAMinNIsTakenOnlyOnTheSeriesAReadRanksBy(t *testing.T) {
 		}
 		t.Logf("refused %s on %s: %s", refused.Field, test.slug, refused.Message)
 	}
-	ranked, err := r.registry.Register(ctx, Registration{Project: r.project, Slug: SlugPRCI, Caller: alice,
-		Series: []SeriesChange{{Series: r.registry.seriesJobs, MinN: Set(&minN)}}})
-	if err != nil {
-		t.Fatalf("a min_n on pr-ci's job series: %v", err)
-	}
-	_, stored := r.currentOf(t, SlugPRCI)
-	jobs := stored[r.registry.seriesJobs]
-	if !ranked.Wrote || jobs.MinN == nil || *jobs.MinN != minN {
-		t.Errorf("a min_n of %d on pr-ci's job series wrote %t and left min_n %s, want it stored", minN, ranked.Wrote, showMinN(jobs.MinN))
+	for _, minN := range []int{minN, math.MaxInt32 + 1, math.MaxInt64} {
+		ranked, err := r.registry.Register(ctx, Registration{Project: r.project, Slug: SlugPRCI, Caller: alice,
+			Series: []SeriesChange{{Series: r.registry.seriesJobs, MinN: Set(&minN)}}})
+		if err != nil {
+			t.Fatalf("a min_n of %d on pr-ci's job series: %v", minN, err)
+		}
+		_, stored := r.currentOf(t, SlugPRCI)
+		jobs := stored[r.registry.seriesJobs]
+		if !ranked.Wrote || jobs.MinN == nil || *jobs.MinN != minN {
+			t.Errorf("a min_n of %d on pr-ci's job series wrote %t and left min_n %s, want it stored", minN, ranked.Wrote, showMinN(jobs.MinN))
+		}
 	}
 }
 

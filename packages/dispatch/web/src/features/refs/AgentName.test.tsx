@@ -415,11 +415,6 @@ test("the static variant shows the name and state with no link", async () => {
   }
 });
 
-// dispatch://INFRA-3221 (the architect's decision of comment 2b0fd08c): a Legion session's title
-// parts its words with a "·" of its own ("Legion planner · INFRA-455"). Every form of the name
-// draws a no-break space before that dot, so no line of a name that wraps starts with it; what a
-// reader is read keeps the title as it is: the live link's `aria-label` and tooltip, and
-// `useAgentText().label`. A title with no "·" is drawn as it is.
 test("a title's middle dot is drawn after a no-break space in every form, and read as the title is", async () => {
   const dotted = "Legion planner · INFRA-455";
   const drawn = "Legion planner\u00a0· INFRA-455";
@@ -429,13 +424,17 @@ test("a title's middle dot is drawn after a no-break space in every form, and re
     kind: "session",
     origin: { session_title: title },
   });
-  const agents = spyOn(api, "listAgents").mockResolvedValue([listed(LISTED_ID, dotted)]);
+  const agents = spyOn(api, "listAgentStates").mockImplementation(
+    statesOf([listed(LISTED_ID, dotted)])
+  );
+  const linkActor = stamped("link-session", dotted);
   function Label(): ReactNode {
-    return <p data-testid="label">{useAgentText().label(stamped("link-session", dotted))}</p>;
+    const text = useAgentText(linkActor);
+    return <p data-testid="label">{text.label(linkActor)}</p>;
   }
   const { view } = renderWith(
     <>
-      <AgentName actor={stamped("link-session", dotted)} />
+      <AgentName actor={linkActor} />
       <AgentName actor={stamped("static-session", dotted)} kind="static" />
       <AgentName
         actor={{ id: LISTED_ID, kind: "session" }}
@@ -451,7 +450,6 @@ test("a title's middle dot is drawn after a no-break space in every form, and re
     </>
   );
   try {
-    // The control form names the registry's title once the registry answers.
     const live = await screen.findByRole("link", {
       name: `Open live conversation with ${dotted}`,
     });
@@ -464,7 +462,6 @@ test("a title's middle dot is drawn after a no-break space in every form, and re
     expect(agentNode(view.container, "static-session").textContent).toBe(drawn);
     expect(agentNode(view.container, "plain-session").textContent).toBe(plain);
     expect(screen.getByTestId("label").textContent).toBe(dotted);
-    // Each run of whitespace before a "·" is one no-break space; what follows the dot stays.
     expect(noBreakBeforeMiddleDot("Legion planner  ·  INFRA-455 · host·2")).toBe(
       "Legion planner\u00a0·  INFRA-455\u00a0· host·2"
     );

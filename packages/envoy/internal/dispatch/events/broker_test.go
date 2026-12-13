@@ -190,7 +190,7 @@ func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 func TestAQuietAskResolutionWakesNobody(t *testing.T) {
 	t.Parallel()
 	broker := NewBroker()
-	person := model.Actor{Kind: "user", ID: "alice"}
+	person := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	resolution := &model.AskResolution{Kind: model.AskResolutionDocumentDeleted, Reason: "Withdrawn by the delete of design.md.", Actor: person}
 	resolved := model.Ask{ID: "ask-1", State: "resolved", Resolution: resolution}
 	for _, tc := range []struct {

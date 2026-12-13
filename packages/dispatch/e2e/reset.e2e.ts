@@ -4,6 +4,7 @@
  *  server migrated and the psql session a worker holds. */
 import { once } from "node:events";
 
+import { KEYWORD_REACH_RESET } from "./legion-seed";
 import { harnessApplicationName, spawnPsql, sql } from "./psql";
 import { dateIssueBack, resetDatabase, sqlLiteral, tablesTheResetMisses } from "./seed";
 import { expect, test } from "./test";
@@ -48,18 +49,35 @@ const thisDatabase = "(select oid from pg_database where datname = current_datab
 
 const pairsIssue = "RSET-1";
 
-/** The statements that write the issue the pairs are of and its events, in one multi-row insert:
- *  two sessions, the first with two events, and a person's event, which names no pair. */
+/** The statements that write the issue the pairs are of, its messages and their events, the events
+ *  in one multi-row insert: two sessions, the first with two events, and a person's event, which
+ *  names no pair. */
 const pairsStatements = [
   "insert into projects (key, name, default_assignee) values ('RSET', 'The reset row', 'alice')",
   `insert into issues (key, project_key, number, title, status, priority, created_by, rank)
     values ('${pairsIssue}', 'RSET', 1, 'The pairs a reset forgets', 'todo', 1,
             '{"kind":"system","id":"e2e-seed"}', 'U')`,
-  `insert into events (issue_key, seq, type, actor, payload, notify, created_at) values
-    ('${pairsIssue}', 1, 'message.created', '{"kind":"session","id":"reset-row-a"}', '{}', false, now() - interval '3 hours'),
-    ('${pairsIssue}', 2, 'message.created', '{"kind":"session","id":"reset-row-a"}', '{}', false, now() - interval '2 hours'),
-    ('${pairsIssue}', 3, 'message.created', '{"kind":"session","id":"reset-row-b"}', '{}', false, now() - interval '1 hour'),
-    ('${pairsIssue}', 4, 'message.created', '{"kind":"user","id":"alice"}', '{}', false, now())`,
+  `with ${KEYWORD_REACH_RESET}, entered (id, seq, author, body, created_at) as (values
+    (gen_random_uuid(), 1, '{"kind":"session","id":"reset-row-a"}'::jsonb, 'The first of a.', now() - interval '3 hours'),
+    (gen_random_uuid(), 2, '{"kind":"session","id":"reset-row-a"}'::jsonb, 'The second of a.', now() - interval '2 hours'),
+    (gen_random_uuid(), 3, '{"kind":"session","id":"reset-row-b"}'::jsonb, 'The first of b.', now() - interval '1 hour'),
+    (gen_random_uuid(), 4, '{"kind":"user","id":"alice"}'::jsonb, 'The person''s.', now())
+  ), written as (
+    insert into messages (id, issue_key, author, body, created_at)
+    select id, '${pairsIssue}', author, body, created_at from entered
+    returning id, issue_key, author, body, created_at
+  )
+  insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+  select m.issue_key, entered.seq, 'message.created', m.author,
+    jsonb_build_object(
+      'id', m.id::text, 'issue_key', m.issue_key, 'author', m.author, 'body', m.body,
+      'target', null, 'in_reply_to', null, 'broadcast_id', null,
+      'created_at', to_char(m.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+      'edited_at', null, 'deleted_at', null, 'deleted_by', null, 'deliveries', '[]'::jsonb,
+      'reply_block', null
+    ), false, m.created_at
+  from written m join entered using (id)
+  order by entered.seq`,
 ];
 
 /** The pairs `events` holds as the Legion facts read them (legion's `sessionWrote`): the first time
