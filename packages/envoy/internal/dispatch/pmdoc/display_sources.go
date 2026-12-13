@@ -66,14 +66,18 @@ type recordedDisplayTextblock struct {
 	runs []DisplaySourceRun
 }
 
-// normalize records only the edits that move a byte boundary. The reader
-// still uses LineFeeds and nulAsReplacement to make the bytes it parses.
-func (r *displaySourceReader) normalize(markdown string) {
+// normalize records only the edits that move a byte boundary, starting with
+// the removed leading mark. The reader makes the parsed bytes with
+// text.WithoutLeadingMark, LineFeeds and nulAsReplacement.
+func (r *displaySourceReader) normalize(markdown string, mark int) {
 	if r == nil {
 		return
 	}
-	delta := 0
-	for i := 0; i < len(markdown); i++ {
+	delta := mark
+	if mark != 0 {
+		r.changes = append(r.changes, displayOffsetChange{0, mark})
+	}
+	for i := mark; i < len(markdown); i++ {
 		switch markdown[i] {
 		case '\r':
 			if i+1 < len(markdown) && markdown[i+1] == '\n' {
