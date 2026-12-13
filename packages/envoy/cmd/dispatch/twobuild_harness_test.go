@@ -200,10 +200,10 @@ func newTwoBuildsOf(t *testing.T, build previousBuild) *twoBuilds {
 func newTwoBuildsOnThePreviousSchema(t *testing.T) *twoBuilds {
 	t.Helper()
 	build := openPreviousBuild(t)
-	return twoBuildsOn(t, build, cmdtest.Build(t, "envoy-dispatch"), previousOnlyDatabase(t, build))
+	return twoBuildsOn(t, build, dispatchdTestBinary(t), previousOnlyDatabase(t, build))
 }
 
-// twoBuildsOn is the pair of build and binary, this tree's envoy-dispatch, on database, and fails
+// twoBuildsOn is the pair of build and binary, this tree's dispatchd-test, on database, and fails
 // the test unless build booted on database first (requireEarlierBuildFirst).
 func twoBuildsOn(t *testing.T, build previousBuild, binary string, database *store.Store) *twoBuilds {
 	t.Helper()

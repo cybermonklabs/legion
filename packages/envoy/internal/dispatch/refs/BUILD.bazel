@@ -9,6 +9,8 @@ go_library(
         "block_containers.go",
         "block_nodes.go",
         "block_spans.go",
+        "block_spans_nohooks.go",
+        "block_spans_testhooks.go",
         "block_stand.go",
         "block_texts.go",
         "blocks.go",

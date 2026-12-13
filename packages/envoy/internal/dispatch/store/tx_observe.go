@@ -14,32 +14,25 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/internal/txrecord"
 )
 
-// writeOracle and classCensus are a test binary's commit oracle and statement census, which only
-// storetest installs (SetWriteOracleForTest, SetClassCensusForTest, the testhooks build's alone).
-// The production build installs neither, so both stay nil there and every read of them below
-// observes nothing.
-var writeOracle txrecord.Oracle
-var classCensus *txrecord.Census
-
 func recordClassedText(s RanStatement) {
-	if classCensus != nil && s.SQL != "" {
-		classCensus.Record(s, nil)
+	if census := classCensus(); census != nil && s.SQL != "" {
+		census.Record(s, nil)
 	}
 }
 
-func observingCensus() bool { return classCensus != nil && classCensus.Sample != nil }
+func observingCensus() bool { census := classCensus(); return census != nil && census.Sample != nil }
 
 // releaseCensus has the census close its own connection to pool's database, so a pool's close
 // leaves the database with no session of the census's either.
 func releaseCensus(pool *pgxpool.Pool) {
-	if observingCensus() && classCensus.Release != nil {
-		classCensus.Release(pool.Config().ConnConfig)
+	if census := classCensus(); observingCensus() && census.Release != nil {
+		census.Release(pool.Config().ConnConfig)
 	}
 }
 
 func recordBareTag(sql string, tag pgconn.CommandTag, err error) {
 	if observingCensus() && err == nil && sql != "" {
-		classCensus.Record(RanStatement{SQL: sql}, &txrecord.Observation{Command: tag.String(), Rows: tag.RowsAffected()})
+		classCensus().Record(RanStatement{SQL: sql}, &txrecord.Observation{Command: tag.String(), Rows: tag.RowsAffected()})
 	}
 }
 
@@ -78,7 +71,7 @@ func startObservation(ctx context.Context, conn connectionSource, statement RanS
 	if !observingCensus() || statement.SQL == "" {
 		return nil
 	}
-	return observeStatement(classCensus, ctx, conn, statement)
+	return observeStatement(classCensus(), ctx, conn, statement)
 }
 
 // observeStatement samples the statement's backend before the statement runs. The census reads the

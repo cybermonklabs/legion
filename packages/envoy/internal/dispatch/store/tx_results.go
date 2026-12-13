@@ -193,11 +193,6 @@ func guardCallbacks(batch *pgx.Batch, attempt *Attempt) *pgx.Batch {
 	return cloned
 }
 
-func replaceWithConflict(batch *pgx.Batch, index int, sqlstate string) {
-	batch.QueuedQueries = slices.Clone(batch.QueuedQueries)
-	batch.QueuedQueries[index] = &pgx.QueuedQuery{SQL: conflictSQL(sqlstate), Fn: batch.QueuedQueries[index].Fn}
-}
-
 // SendBatch classifies each item separately and records Write and Copy at the active
 // savepoint level.
 func (t *classedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
@@ -212,7 +207,7 @@ func (t *classedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchRe
 	batch = guardCallbacks(batch, s.attempt)
 	// Preflight already read every item. Without a test observer or fault, the
 	// aggregate is all the record needs and we need not read those classes again.
-	if !s.atCut && s.observer == nil && writeOracle == nil && classCensus == nil && !s.attempt.hasFault() {
+	if !s.atCut && s.observer == nil && writeOracle() == nil && classCensus() == nil && !s.attempt.hasFault() {
 		if wrote {
 			s.active.wrote = true
 			if s.ordinal == 0 {
@@ -251,7 +246,7 @@ func (t *classedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchRe
 		return guardedBatch{&cutBatchResults{ctx: ctx, tx: t.inner, statements: bound}, s.attempt}
 	}
 	if observingCensus() {
-		return guardedBatch{sampleBatch(ctx, classCensus, batch, t.inner, false, nil), s.attempt}
+		return guardedBatch{sampleBatch(ctx, classCensus(), batch, t.inner, false, nil), s.attempt}
 	}
 	return guardedBatch{t.inner.SendBatch(ctx, batch), s.attempt}
 }

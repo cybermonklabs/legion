@@ -53,6 +53,7 @@ go_library(
         "testhooks.go",
         "text_versions.go",
         "tx.go",
+        "tx_nohooks.go",
         "tx_observe.go",
         "tx_observe_batch.go",
         "tx_results.go",

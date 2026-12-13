@@ -37,14 +37,20 @@ type scratchDispatchTemplate struct {
 // copy of the process's one template (scratchDispatchTemplateOf), with JIT off, as a URL with no
 // pgxpool key (a child process reads it). root is the checkout the scratch Dispatch runs in
 // (scratchDispatchOptions.root), which the template's boot, when this call makes it, runs in too.
-func scratchDispatchClone(t *testing.T, root string) (binary, database string) {
+// testhooks answers dispatchd-test in place of the production build; both builds of one tree
+// migrate the same schema, so either's boot makes the template.
+func scratchDispatchClone(t *testing.T, root string, testhooks bool) (binary, database string) {
 	t.Helper()
 	server := os.Getenv("LEGION_TEST_PG_DSN")
 	if server == "" {
 		// With no Postgres, testdb.PlainDatabase skips t, with testdb's own message.
 		testdb.PlainDatabase(t, "dispatch_scratch_test")
 	}
-	binary = testbuild.EnvoyBinary(t, "./cmd/dispatch")
+	if testhooks {
+		binary = testbuild.DispatchTestBinary(t)
+	} else {
+		binary = testbuild.EnvoyBinary(t, "./cmd/dispatch")
+	}
 	template := scratchDispatchTemplateOf(t, server, binary, root)
 	name, err := testdb.RandomName("dispatch_scratch_test")
 	if err != nil {

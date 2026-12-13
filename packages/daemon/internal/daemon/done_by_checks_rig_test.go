@@ -166,8 +166,7 @@ func newDoneByChecksRigWith(t *testing.T, options doneByChecksOptions) *doneByCh
 	// which the daemon reads the issue's checks again. A deployment runs that reconcile every five
 	// minutes, longer than the rig's waits, so the rig's Dispatch runs it every two seconds; its
 	// waits stay as they are.
-	scratch := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, github: standIn.url, env: []string{
-		"DISPATCH_TEST_HOOKS=1",
+	scratch := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, github: standIn.url, testhooks: true, env: []string{
 		"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=2s",
 	}})
 	// stepRecordsRig's boot points the daemon at its github's url, which is the rig's own stand-in

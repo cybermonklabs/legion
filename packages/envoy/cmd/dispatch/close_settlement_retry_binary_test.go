@@ -41,7 +41,6 @@ func TestAKeyedCloseThatSettlesFirstRunsAgainAfterItsOwnConflict(t *testing.T) {
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
 		// The spec owes its settlement until the close settles it.
 		SettleDelay: time.Hour,
-		Env:         map[string]string{"DISPATCH_TEST_HOOKS": "1"},
 	})
 	process.waitHealthy(t)
 	t.Cleanup(func() {

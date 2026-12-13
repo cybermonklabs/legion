@@ -554,6 +554,8 @@ type scratchDispatchOptions struct {
 	root string
 	// binary is the executable of an archived checkout, or empty to build for this process.
 	binary string
+	// testhooks selects dispatchd-test for this tree's server; ordinary callers keep production.
+	testhooks bool
 	// log, when set, receives the server's output as well.
 	log io.Writer
 	// env is settings of the caller's own, each NAME=value, set after every setting the server
@@ -630,7 +632,7 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 	}
 	binary, database := options.binary, ""
 	if binary == "" {
-		binary, database = scratchDispatchClone(t, root)
+		binary, database = scratchDispatchClone(t, root, options.testhooks)
 	} else {
 		database = testdb.PlainDatabase(t, "dispatch_scratch_test")
 	}

@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // attemptFaults is the conflict fault a test armed on an attempt (SetConflictFault) and whether
@@ -89,6 +91,34 @@ func (a *Attempt) takeFault(place ConflictPlace, ordinal int, sql string) string
 		return fault.SQLState
 	}
 	return ""
+}
+
+const conflictComment = "/* dispatch conflict hook */"
+
+// conflictSQL is the statement that makes PostgreSQL refuse with state in place of the caller's.
+func conflictSQL(state string) string {
+	return conflictComment + " do $$ begin raise exception using errcode = '" + state + "'; end $$"
+}
+
+// isConflictSQL answers whether sql is a conflictSQL statement, which no census observes.
+func isConflictSQL(sql string) bool { return strings.HasPrefix(sql, conflictComment) }
+
+func armCommitConflict(ctx context.Context, tx pgx.Tx, state string) error {
+	// The trigger is deferred, so INSERT succeeds and PostgreSQL itself refuses COMMIT.
+	// A refusal rolls back the creation of these temporary objects along with the write.
+	_, err := tx.Exec(ctx, conflictComment+`
+		create temporary table dispatch_commit_conflict (armed boolean) on commit delete rows;
+		create function pg_temp.dispatch_raise_commit_conflict() returns trigger language plpgsql as $$
+		begin raise exception using errcode = '`+state+`'; end $$;
+		create constraint trigger dispatch_commit_conflict after insert on dispatch_commit_conflict
+		deferrable initially deferred for each row execute function pg_temp.dispatch_raise_commit_conflict();
+		insert into dispatch_commit_conflict values (true)`, pgx.QueryExecModeSimpleProtocol)
+	return err
+}
+
+func replaceWithConflict(batch *pgx.Batch, index int, sqlstate string) {
+	batch.QueuedQueries = slices.Clone(batch.QueuedQueries)
+	batch.QueuedQueries[index] = &pgx.QueuedQuery{SQL: conflictSQL(sqlstate), Fn: batch.QueuedQueries[index].Fn}
 }
 
 // Launches returns the work handed off so far, in the order it was recorded.

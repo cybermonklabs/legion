@@ -3,13 +3,41 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+// A newer document's failed Rewrite keeps its question and reports the document's own refusal.
+// InjectUnknownElementForTest is available only in the testhooks build.
+func TestARewriteOfADocumentANewerBuildWroteFailsWithTheDocumentsWords(t *testing.T) {
+	t.Parallel()
+	rig := newRewriteRig(t, []string{"steer"})
+	id := rig.uploadBlock(rewriteDocument("Wait."))
+	original := rig.question(id)
+	var document string
+	if err := rig.database.Pool.QueryRow(context.Background(), `
+		select block_artifact_id::text from asks where id = $1::uuid`, id).Scan(&document); err != nil {
+		t.Fatalf("read the decision block's document: %v", err)
+	}
+	if err := rig.served.deps.Docs.(*docs.Service).InjectUnknownElementForTest(context.Background(), document); err != nil {
+		t.Fatalf("write an element this build does not know: %v", err)
+	}
+	rig.rewrite(id)
+	reason := rig.waitRewrite(id, model.RewriteFailed)
+	if !strings.Contains(reason, "Try again in one minute. Do not replace or rebuild the document") || !strings.Contains(reason, docs.UnknownElementForTest) {
+		t.Fatalf("the failed rewrite's reason is %q, want the document's own DOC_NEWER_CONTENT words naming the element", reason)
+	}
+	if got := rig.question(id); got != original {
+		t.Fatalf("the block asks %q after a rewrite that was not applied", got)
+	}
+}
 
 // A conflict after Define called its model leaves the handler's failure under the key, not
 // WRITE_CONFLICT: neither another attempt nor a repeat may call the model again.

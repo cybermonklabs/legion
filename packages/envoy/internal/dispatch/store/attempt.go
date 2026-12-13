@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -240,22 +239,3 @@ const (
 	BeforeStatement  ConflictPlace = "before_statement"
 	CommitConflict   ConflictPlace = "commit"
 )
-
-const conflictComment = "/* dispatch conflict hook */"
-
-func conflictSQL(state string) string {
-	return conflictComment + " do $$ begin raise exception using errcode = '" + state + "'; end $$"
-}
-
-func armCommitConflict(ctx context.Context, tx pgx.Tx, state string) error {
-	// The trigger is deferred, so INSERT succeeds and PostgreSQL itself refuses COMMIT.
-	// A refusal rolls back the creation of these temporary objects along with the write.
-	_, err := tx.Exec(ctx, conflictComment+`
-		create temporary table dispatch_commit_conflict (armed boolean) on commit delete rows;
-		create function pg_temp.dispatch_raise_commit_conflict() returns trigger language plpgsql as $$
-		begin raise exception using errcode = '`+state+`'; end $$;
-		create constraint trigger dispatch_commit_conflict after insert on dispatch_commit_conflict
-		deferrable initially deferred for each row execute function pg_temp.dispatch_raise_commit_conflict();
-		insert into dispatch_commit_conflict values (true)`, pgx.QueryExecModeSimpleProtocol)
-	return err
-}

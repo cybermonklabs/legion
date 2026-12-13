@@ -26,9 +26,9 @@ import (
 // the checkout the test runs in is built.
 const RootEnv = "LEGION_E2E_REPO_ROOT"
 
-// PrebuiltEnv names a directory of commands built elsewhere, one file per command named for the
-// command's last path element (dispatch, listener): a live proof run in a box that may not compile
-// the envoy module (an issue pod) builds them in a build Job and names where it fetched them.
+// PrebuiltEnv names a directory of commands built elsewhere, named for the command's last path
+// element (dispatch, listener), and dispatchd-test for the tagged Dispatch build.
+// A live proof in a box that may not compile the envoy module builds them in a build Job.
 // Unset, every command is built here.
 const PrebuiltEnv = "LEGION_E2E_PREBUILT_ENVOY"
 
@@ -54,11 +54,22 @@ type build struct {
 // built once per test process and gone when the process ends.
 func EnvoyBinary(t testing.TB, command string) string {
 	t.Helper()
+	return envoyBinary(t, command, path.Base(command), "")
+}
+
+// DispatchTestBinary builds Dispatch's testhooks variant separately from the production binary.
+func DispatchTestBinary(t testing.TB) string {
+	t.Helper()
+	return envoyBinary(t, "./cmd/dispatch", "dispatchd-test", "testhooks")
+}
+
+func envoyBinary(t testing.TB, command, name, tags string) string {
+	t.Helper()
 	if !shared.main {
 		t.Fatal("testbuild.EnvoyBinary needs the package's TestMain to be: func TestMain(m *testing.M) { os.Exit(testbuild.Main(m.Run)) }")
 	}
-	built := memo(command)
-	built.once.Do(func() { built.path, built.err = buildEnvoy(command) })
+	built := memo(name)
+	built.once.Do(func() { built.path, built.err = buildEnvoy(command, name, tags) })
 	if built.err != nil {
 		t.Fatal(built.err)
 	}
@@ -90,33 +101,33 @@ func Main(run func() int) int {
 	return code
 }
 
-// memo is command's build, the same one for every caller of this process.
-func memo(command string) *build {
+// memo is one named binary's build, shared by every caller of this process.
+func memo(name string) *build {
 	shared.mu.Lock()
 	defer shared.mu.Unlock()
 	if shared.builds == nil {
 		shared.builds = map[string]*build{}
 	}
-	if shared.builds[command] == nil {
-		shared.builds[command] = &build{}
+	if shared.builds[name] == nil {
+		shared.builds[name] = &build{}
 	}
-	return shared.builds[command]
+	return shared.builds[name]
 }
 
 // buildEnvoy builds command into the process's build directory and logs one line naming it and
 // how long it took: a run that logs two of one command has lost the memoisation this package
 // exists for.
-func buildEnvoy(command string) (string, error) {
+func buildEnvoy(command, name, tags string) (string, error) {
 	// A run that may not compile in its own box (an issue pod's memory rules) builds each command in
 	// a build Job and names the directory it fetched them into (PrebuiltEnv); a command found there
 	// is taken as built.
 	if prebuilt := os.Getenv(PrebuiltEnv); prebuilt != "" {
-		binary := filepath.Join(prebuilt, path.Base(command))
+		binary := filepath.Join(prebuilt, name)
 		if info, err := os.Stat(binary); err == nil && info.Mode().IsRegular() && info.Mode()&0o111 != 0 {
-			fmt.Fprintf(os.Stderr, "testbuild: took %s from %s (%s)\n", command, prebuilt, PrebuiltEnv)
+			fmt.Fprintf(os.Stderr, "testbuild: took %s from %s (%s)\n", name, prebuilt, PrebuiltEnv)
 			return binary, nil
 		}
-		return "", fmt.Errorf("%s names %s, which holds no executable %s", PrebuiltEnv, prebuilt, path.Base(command))
+		return "", fmt.Errorf("%s names %s, which holds no executable %s", PrebuiltEnv, prebuilt, name)
 	}
 	module, err := envoyModule()
 	if err != nil {
@@ -126,13 +137,17 @@ func buildEnvoy(command string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	binary := filepath.Join(dir, path.Base(command))
+	binary := filepath.Join(dir, name)
 	started := time.Now()
-	build := exec.Command("go", "build", "-C", module, "-o", binary, command)
+	args := []string{"build", "-C", module, "-o", binary}
+	if tags != "" {
+		args = append(args, "-tags", tags)
+	}
+	build := exec.Command("go", append(args, command)...)
 	if output, err := build.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("build %s in %s: %v\n%s", command, module, err, output)
 	}
-	fmt.Fprintf(os.Stderr, "testbuild: built %s in %s\n", command, time.Since(started).Round(time.Millisecond))
+	fmt.Fprintf(os.Stderr, "testbuild: built %s in %s\n", name, time.Since(started).Round(time.Millisecond))
 	return binary, nil
 }
 

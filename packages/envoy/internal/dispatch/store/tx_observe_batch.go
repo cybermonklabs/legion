@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"errors"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -131,7 +130,7 @@ func (b *sampledBatch) take() (int, error) {
 }
 
 func (b *sampledBatch) observe(i int) *statementObservation {
-	if strings.HasPrefix(b.items[i].SQL, conflictComment) {
+	if isConflictSQL(b.items[i].SQL) {
 		return nil
 	}
 	return observeStatement(b.census, b.ctx, b.tx, RanStatement{SQL: b.items[i].SQL})
