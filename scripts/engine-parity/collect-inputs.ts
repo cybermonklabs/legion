@@ -8,6 +8,7 @@ import { jsonlWriter, records } from "./jsonl.ts";
 import { goStringLiterals, jsonInputs, tsStringLiterals } from "./literals.ts";
 import { firstSetTrees, linkTrees, twoMarkTrees } from "./probe-trees.ts";
 import { REQUIRED_TEXTS, requiredTrees } from "./required-inputs.ts";
+import { slashInputs } from "./slash-inputs.ts";
 import { testSources } from "./test-sources.ts";
 import { URL_END_CANDIDATES, URL_END_TREES, URL_END_WRITTEN } from "./url-end-inputs.ts";
 
@@ -275,35 +276,7 @@ function collectInventories(put: (input: Input) => void) {
   for (const { name, md } of URL_END_CANDIDATES) {
     put({ id: `probe:url-ends-candidate:${name}`, source: "probe:url-ends-candidate", md });
   }
-  // c-html-unquoted-slash's constructed rows: each reader row, and each authored tree of the two
-  // mid-line rollout sets (an HTML node holding the tag, and the tag as literal text) with the
-  // Markdown its author wrote for it.
-  const slash = readJSON(join(import.meta.dir, "fixtures/html-unquoted-slash.json")) as {
-    readerRows: { tag: string; position: string; markdown: string }[];
-    midLineHtmlNodeTrees: { tag: string; doc: JSONNode; markdown: string }[];
-    midLineLiteralTextTrees: { tag: string; doc: JSONNode; markdown: string }[];
-  };
-  for (const [index, row] of slash.readerRows.entries()) {
-    const id = `probe:html-slash:${String(index).padStart(2, "0")}:${row.position}:${row.tag}`;
-    put({ id, source: "probe:html-slash", md: row.markdown });
-  }
-  for (const [set, rows] of [
-    ["html", slash.midLineHtmlNodeTrees],
-    ["literal", slash.midLineLiteralTextTrees],
-  ] as const) {
-    for (const row of rows) {
-      put({
-        id: `probe:html-slash-tree:${set}:${row.tag}`,
-        source: "probe:html-slash-tree",
-        tree: row.doc,
-      });
-      put({
-        id: `probe:html-slash-tree-written:${set}:${row.tag}`,
-        source: "probe:html-slash-tree-written",
-        md: row.markdown,
-      });
-    }
-  }
+  for (const input of slashInputs(root)) put(input);
 }
 
 function run(args: string[]) {

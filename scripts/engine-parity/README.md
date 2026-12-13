@@ -88,7 +88,7 @@ Every input is answered by that revision, not by a replacement expectation.
 | The eight paired span rows of `pmdoc/testdata/display-html-provenance.json`, and a closed and an opening-alone span of each `data-proof` kind and of `data-dispatch="ask"` | set `inventories` | `required-inputs.ts` |
 | Check blocks with quoted or bare empty `program`, with and without `subject`, and absent/nonempty controls | set `inventories` | `required-inputs.ts` |
 | Browser-writer → Go-reader refusals | set `inventories` | `fixtures/projection-read-errors.jsonl` |
-| Unquoted-slash HTML values: all 56 reader rows, both mid-line rollout sets' 14 authored trees, and their authored Markdown | set `inventories` | `fixtures/html-unquoted-slash.json` |
+| Unquoted-slash HTML values: every reader row, and every tree of both rollout sets with its seed Markdown as a separate text, as the shared file holds them at the head | set `inventories` | `fixtures/html-unquoted-slash-reader-rows.json`; `packages/proof-editor/tests/fixtures/html-unquoted-slash-trees.json` (`slash-inputs.ts`) |
 | Document-edit operations | set `operations`; `run.sh` | `OPERATIONS` in `collect-inputs.ts`; `run.sh` also applies `fixtures/html-replacement.jsonl` for the `<br>` class |
 
 An input a test builds only at run time is in the run only where a row above reads it.
@@ -372,7 +372,7 @@ all classes, distinct across classes	…
 
 `bash scripts/engine-parity/slash-callers.sh --base <N> --head <H> --out <dir>` compares each caller's answer at N with the same caller's answer at H, not the engine with pmdoc.
 Run it in CI or builds-linux: it builds both revisions and runs their own packages and page modules, and reads no stored text.
-The inputs are all 56 reader rows and both mid-line rollout sets (7 HTML-node trees and 7 literal-text trees), with their authored Markdown, from `fixtures/html-unquoted-slash.json` (SHA-256 `065e2e6eef28a3cd3b6d15035e123c70aa1ef905013b5debdff387d413cd298d`).
+The inputs are every reader row of `fixtures/html-unquoted-slash-reader-rows.json` and every tree of the shared set file `packages/proof-editor/tests/fixtures/html-unquoted-slash-trees.json` (`htmlNodeTrees` and `literalTextTrees`), with its seed Markdown, read by `slash-inputs.ts` as the file stands at the head: nothing copies it or fixes its count, and `slash-rows.ts` fails where one of its inputs has no row.
 Each tree stays a tree; its Markdown is another input, never a replacement for it.
 
 The server answers are run.sh's stage-2 dumps: pmdoc at N beside pmdoc at H, each read, source fact, write and read-back.
@@ -396,4 +396,4 @@ Run N against the unpatched head, N against the patched head, and the unpatched 
 - `ops/docs_dump_test.go`: the document-edit operation dump, built in a copy of a revision's `internal/dispatch/docs`.
 - `html-paragraph.ts`: the tag-alone paragraph class; `table-row-line.ts`: the table-row line class; `main-refusals.ts`: the main-refusal classes and the mixed-build count; `mixed-inputs.ts`: the mixed build's inputs; `data-proof.ts`: the `data-proof` and `data-dispatch` tag classes; `closing-tag-item.ts`: the closing-tag list item class; `snippet-fence.ts`: the snippet-fence class; `rendering-limit.ts`: the 1 MiB rendering class.
 - `fixtures/projection-read-errors.jsonl`: the inherited browser-writer → Go-reader refusal rows; `projection-refusals.ts`: their per-row writer, read-back and reader answers.
-- `html-slash.ts`, `html-slash.test.ts`: the unquoted-slash class and its counts; `api/html_ranges_test.go`: its native source ranges; `fixtures/html-unquoted-slash.json`: its constructed reader and writer inputs; `slash-callers.sh`, `slash-rows.ts`, `callers/web/browser-callers.ts`: each revision's final caller answers on those inputs.
+- `html-slash.ts`, `html-slash.test.ts`: the unquoted-slash class and its counts; `api/html_ranges_test.go`: its native source ranges; `slash-inputs.ts`: its constructed inputs (the shared set file and `fixtures/html-unquoted-slash-reader-rows.json`); `slash-callers.sh`, `slash-rows.ts`, `callers/web/browser-callers.ts`: each revision's final caller answers on those inputs.

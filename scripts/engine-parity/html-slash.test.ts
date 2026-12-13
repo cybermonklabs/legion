@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
+import { join } from "node:path";
 import { Counts } from "./counts.ts";
 import { type HTMLRange, htmlSlashPositions } from "./html-slash.ts";
+import { slashTrees } from "./slash-inputs.ts";
 
 const range = (markdown: string, tag: string): HTMLRange => {
   const from = Buffer.byteLength(markdown.slice(0, markdown.indexOf(tag)));
@@ -46,6 +48,26 @@ test("a type-6 tag behind only guards or at a line's start is counted apart", ()
   expect(htmlSlashPositions(markdown, [range(markdown, "<img src=img/a.png>")])).toEqual([
     "mid-line",
   ]);
+});
+
+test("each HTML-node seed of the shared slash file is in the class at its tag's place", () => {
+  const sets = new Map(slashTrees(join(import.meta.dir, "../..")));
+  for (const tree of sets.get("html") ?? []) {
+    const values: string[] = [];
+    const walk = (node: { type: string; attrs?: Record<string, unknown>; content?: unknown[] }) => {
+      if (node.type === "html" && typeof node.attrs?.value === "string")
+        values.push(node.attrs.value);
+      for (const child of (node.content ?? []) as (typeof node)[]) walk(child);
+    };
+    walk(tree.input);
+    for (const value of values) {
+      expect(tree.seed).toContain(value);
+      expect(htmlSlashPositions(tree.seed, [range(tree.seed, value)])?.length).toBeGreaterThan(0);
+    }
+  }
+  for (const tree of sets.get("literal") ?? []) {
+    expect(htmlSlashPositions(tree.seed, [])).toEqual([]);
+  }
 });
 
 test("the slash must be in an unquoted value after its first character", () => {

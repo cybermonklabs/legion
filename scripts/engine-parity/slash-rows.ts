@@ -12,6 +12,7 @@ import { canonicalTree, stableJSON } from "./canonical.ts";
 import { createParityEngine, type JSONNode } from "./engine.ts";
 import { htmlSlashPositions } from "./html-slash.ts";
 import { jsonlWriter, records } from "./jsonl.ts";
+import { slashInputs } from "./slash-inputs.ts";
 
 const { values } = parseArgs({
   options: {
@@ -65,6 +66,15 @@ const serverBase = index(values["server-base"] as string);
 const serverHead = index(values["server-head"] as string);
 const browserBase = index(values["browser-base"] as string);
 const browserHead = index(values["browser-head"] as string);
+// Every input of the shared slash file at the head and of the reader rows is a row here.
+const inputIds = new Set([...records<Input>(values.inputs as string)].map((input) => input.id));
+const missing = slashInputs(values.root as string).filter((input) => !inputIds.has(input.id));
+if (missing.length > 0) {
+  console.error(
+    `slash-rows: ${missing.length} slash inputs have no row, the first ${missing[0]?.id}`
+  );
+  process.exit(1);
+}
 
 /** One answer in the form two are compared in: a canonical tree without ids, a refusal's words, a
  *  value's stable JSON, or the answer's absence. */

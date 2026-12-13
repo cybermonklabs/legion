@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # slash-callers.sh - c-html-unquoted-slash's caller comparison (README.md, "The unquoted-slash
-# callers"): the constructed rows of fixtures/html-unquoted-slash.json through every server caller
+# callers"): the inputs of slash-inputs.ts (the shared rollout trees at the head and the reader rows) through every server caller
 # (run.sh's stage 2: pmdoc at the base beside pmdoc at the head) and every browser caller
 # (callers/web/browser-callers.ts, run in each revision's own page), each row's answers side by
 # side (slash-rows.ts). It never reads a stored text.

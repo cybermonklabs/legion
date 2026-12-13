@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { slashInputs } from "./slash-inputs.ts";
 
 test("the tests set unions head and base files, including removed engine answers", () => {
   const scratch = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "parity-inputs-test."));
@@ -110,12 +111,15 @@ test("inventories retain every address probe, attention projection and inherited
           "inherited:projection-read-error-written:nested/footnote/strike:space/whole/quote/adjacent"
       )?.md
     ).toBe("> $x$[^n1]\n\n[^n1]: ~~~~&#x20;\n");
-    const slash = inputs.filter((row) => row.source === "probe:html-slash");
-    expect(slash).toHaveLength(56);
-    expect(new Set(slash.map((row) => row.id)).size).toBe(56);
-    expect(slash.some((row) => row.md === "[]()<div class=a/b> tail\n")).toBe(true);
-    for (const source of ["probe:html-slash-tree", "probe:html-slash-tree-written"]) {
-      expect(inputs.filter((row) => row.source === source)).toHaveLength(14);
+    // Whatever the shared slash file and the reader rows hold, each is an input once, and no other.
+    const slash = slashInputs(join(import.meta.dir, "../.."));
+    const collected = inputs.filter((row) => row.source.startsWith("probe:html-slash"));
+    expect(collected.map((row) => row.id).sort()).toEqual(slash.map((input) => input.id).sort());
+    for (const input of slash) {
+      const row = collected.find((candidate) => candidate.id === input.id);
+      expect("tree" in input ? row?.tree : row?.md).toEqual(
+        "tree" in input ? input.tree : input.md
+      );
     }
   } finally {
     rmSync(scratch, { recursive: true, force: true });
