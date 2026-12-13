@@ -123,39 +123,55 @@ export interface CitingDocument {
 }
 
 /**
- * Waits until no block-index pass will index `artifactId` again by itself: its
- * document_block_versions row holds a version, the store stated the document at that version
- * (store_version), and no mark stands (store_owed_at). A block-index tick marks owed only a
- * document whose store_version is not its version (docs' markVersionedDocuments), and the
- * reconciliation indexes only a document that a null version or a mark leaves owed; a pass that
- * indexes the document writes each block's excerpt anew, over a cut the hook stored.
+ * Waits until no index pass will index `artifactId` again by itself: its document_block_versions
+ * row holds a version, the store stated the document at that version (store_version), no mark
+ * stands (store_owed_at), and no row of the reference forms queues or of refs_grammar_owed names
+ * it. A block-index tick marks owed only a document whose store_version is not its version (docs'
+ * markVersionedDocuments), and the reconciliation indexes only a document that a null version or
+ * a mark leaves owed; the forms duty indexes again each document a forms queue still holds (docs'
+ * drainFormsDocument), and a document a build indexed that does not read every form stays in the
+ * queue of the forms it lacks. Every such pass writes each block's excerpt anew, over a cut the
+ * hook stored. The queues are named, so a queue main adds later is not waited for; a pass it
+ * drives that rewrites a cut fails the read-back before the next read (expectCutsHeld).
  */
 async function awaitBlockIndexSettled(artifactId: string, what: string): Promise<void> {
+  const id = sqlLiteral(artifactId);
+  const queued = (table: string, kinds: string) =>
+    `'${table}', exists (select 1 from ${table} where kind in (${kinds}) and id = ${id}::uuid)`;
   let seen = "no read";
   try {
     await expect
       .poll(
         async () => {
           seen = await sql(
-            `select json_build_object('version', version, 'store_version', store_version,
-               'store_owed_at', store_owed_at)::text
-             from document_block_versions where artifact_id = ${sqlLiteral(artifactId)}::uuid`
+            `select json_build_object('version', b.version, 'store_version', b.store_version,
+               'store_owed_at', b.store_owed_at,
+               ${queued("refs_forms_owed", "'artifact'")},
+               ${queued("refs_decisions_forms_owed", "'artifact'")},
+               ${queued("refs_decisions_forms_seed_owed", "'artifact'")},
+               ${queued("refs_store_forms_owed", "'artifact'")},
+               ${queued("refs_result_forms_owed", "'artifact'")},
+               ${queued("refs_grammar_owed", "'artifact', 'scope'")})::text
+             from document_block_versions b where b.artifact_id = ${id}::uuid`
           );
           if (seen === "") return false;
-          const row = JSON.parse(seen) as {
+          const { version, store_version, store_owed_at, ...queues } = JSON.parse(seen) as {
             version: number | null;
             store_version: number | null;
             store_owed_at: string | null;
-          };
+          } & Record<string, unknown>;
           return (
-            row.version !== null && row.store_version === row.version && row.store_owed_at === null
+            version !== null &&
+            store_version === version &&
+            store_owed_at === null &&
+            Object.values(queues).every((held) => held === false)
           );
         },
         { timeout: 120_000 }
       )
       .toBe(true);
   } catch (error) {
-    throw new Error(`${what}: the block index did not settle; the last read was ${seen}`, {
+    throw new Error(`${what}: the document's index did not settle; the last read was ${seen}`, {
       cause: error,
     });
   }
@@ -230,18 +246,21 @@ async function seedTarget(name: string): Promise<ExcerptTarget> {
 }
 
 /** A project document of one paragraph for each cut, each citing `target` and holding `word`,
- *  and each paragraph's block given its cut by the hook, once no block-index pass will index the
- *  document again by itself (awaitBlockIndexSettled). */
+ *  and each paragraph's block given its cut by the hook, once no index pass will index the
+ *  document again by itself (awaitBlockIndexSettled). The document is created on Dispatch A,
+ *  where the hook writes: an index of the document by a build that does not read every
+ *  reference form leaves it in a forms queue that only A's forms duty drains. */
 async function seedCitingDocument(
   word: string,
   target: ExcerptTarget,
   cuts: readonly StoredCut[]
 ): Promise<CitingDocument> {
   const paragraphs = cuts.map((_, index) => `Cut ${index + 1} of ${word} cites ${target.address}.`);
-  const { artifact } = await createProjectDocument(PROJECT, {
-    content: `${paragraphs.join("\n\n")}\n`,
-    name: `${word}.md`,
-  });
+  const { artifact } = await createProjectDocument(
+    PROJECT,
+    { content: `${paragraphs.join("\n\n")}\n`, name: `${word}.md` },
+    { process: "a" }
+  );
   await awaitBlockIndexSettled(artifact.id, `${word}.md`);
   const excerpts: (SeededExcerpt & { readonly blockId: string; readonly cut: string })[] = [];
   for (const [index, cut] of cuts.entries()) {
