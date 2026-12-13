@@ -138,7 +138,7 @@ jobs:
           cache: false
       # go-envoy: the test binary, and the listener binaries cmdtest.Build makes from the same
       # packages, as listener-server-change builds them. ci-caches.yaml fills this family on a
-      # push to main; no job of this workflow writes a cache.
+      # push to main; no job of this workflow saves this family.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
