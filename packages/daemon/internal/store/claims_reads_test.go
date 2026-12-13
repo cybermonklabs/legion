@@ -28,9 +28,9 @@ const claimsReadsVersion = 20261205105245
 // and claims_issue, so a database applies it only after claims_reads.
 const claimsWithoutDeduplicationVersion = 20261212194018
 
-// beforeClaimsReads is a database that records every embedded migration but claims_reads and
-// claims_without_deduplication, which alters its indexes, each applied in version order and
-// recorded as it ran, and a store on it. Those it records include
+// beforeClaimsReadIndexes builds the schema before claims_reads, not the measurement's merge-base
+// schema: every embedded migration except claims_reads and claims_without_deduplication, applied
+// and recorded in version order, and a store on it. Those it records include
 // the migrations whose versions are above claims_reads', such as
 // 20261205154717_claim_starting_since, which adds the claims.starting_since that upsertClaim
 // writes and internal/record's Postgres.HolderClaims reads. A migration's version is the time its
@@ -39,8 +39,8 @@ const claimsWithoutDeduplicationVersion = 20261212194018
 // stands in the order (Store.migrate): on such a database it applies claims_reads after them. A
 // database migrated only through the versions below claims_reads' would lack those migrations.
 // A test applies claims_reads with migrateThrough(t, st, claimsReadsVersion), which finds every
-// version below it recorded and runs claims_reads alone, and both with migrateClaimsReads.
-func beforeClaimsReads(t *testing.T) (string, *Store) {
+// version below it recorded and runs claims_reads alone, and both with migrateClaimsAtHead.
+func beforeClaimsReadIndexes(t *testing.T) (string, *Store) {
 	t.Helper()
 	ctx := context.Background()
 	dsn := emptyDatabase(t)
@@ -69,11 +69,10 @@ func beforeClaimsReads(t *testing.T) (string, *Store) {
 	return dsn, st
 }
 
-// migrateClaimsReads applies claims_reads and then claims_without_deduplication to a database
-// beforeClaimsReads made, as Migrate applies the two versions such a database has not recorded, in
-// version order, and then builds the indexes of claims a daemon of this release builds once it
-// serves (Store.BuildClaimIndexes): the head's schema.
-func migrateClaimsReads(t *testing.T, st *Store) {
+// migrateClaimsAtHead builds the head's schema from beforeClaimsReadIndexes' schema or the merge
+// base's: it applies claims_reads where missing, then claims_without_deduplication and the online
+// indexes (Store.BuildClaimIndexes).
+func migrateClaimsAtHead(t *testing.T, st *Store) {
 	t.Helper()
 	migrateThrough(t, st, claimsReadsVersion)
 	all, err := migrations.All()
@@ -317,14 +316,14 @@ analyze claims`
 
 // Of the boot's two reads of the whole database, the store's is one statement a call and keeps
 // main's answers: HasLegacySandboxClaims, on a database that records every embedded migration but
-// claims_reads (beforeClaimsReads) and on one migrated through every embedded migration, finds the
+// claims_reads (beforeClaimsReadIndexes) and on one migrated through every embedded migration, finds the
 // legacy locator of a legion claim, and none among other's claims.
 // The other, internal/record's RecentClaimIssues, is held there
 // (TestRecentClaimIssuesKeepsMainsAnswerInOneStatement).
 func TestTheBootsDatabaseReadsAreOneStatementEach(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	before, _ := beforeClaimsReads(t)
+	before, _ := beforeClaimsReadIndexes(t)
 	seedDatabase(t, before, legacySeed)
 	migrated := migratedStoreTemplate.Clone(t, "legion_store_legacy")
 	seedDatabase(t, migrated, legacySeed)
@@ -363,14 +362,14 @@ func retiredDisagreements(t *testing.T, st *Store) int {
 func TestRetiredIsTheStateRetired(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	_, st := beforeClaimsReads(t)
+	_, st := beforeClaimsReadIndexes(t)
 	if _, err := st.pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 		launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 		select format('legion-legion-legion-%s-implementer', n), 'legion', 'LEGION-' || n, 'LEGION-' || n, 'implementer', 0, '', '',
 			(array['idle', 'working', 'suspended', 'failed', 'retired'])[n % 5 + 1], 0, 0, 0, 0 from generate_series(1, 100) as n`); err != nil {
 		t.Fatal(err)
 	}
-	migrateClaimsReads(t, st)
+	migrateClaimsAtHead(t, st)
 	if wrong := retiredDisagreements(t, st); wrong != 0 {
 		t.Fatalf("after the backfill %d claims hold a retired that is not their state's", wrong)
 	}
@@ -422,14 +421,14 @@ func TestTheGrantClaimOfAnUnstorableKeyIsNoClaim(t *testing.T) {
 }
 
 // The widest token a Dispatch key makes fits claims_project's entry beside its project: on a
-// database that records every embedded migration but claims_reads (beforeClaimsReads), a claim
+// database that records every embedded migration but claims_reads (beforeClaimsReadIndexes), a claim
 // whose token has a 10-character project, a 10-character issue project, a 19-digit number and the
 // longest agent name the role grammar admits, written incompressible, then claims_reads builds
 // claims_project, and the claim reads back through it.
 func TestTheMigrationIndexesTheWidestTokenADispatchKeyMakes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	dsn, st := beforeClaimsReads(t)
+	dsn, st := beforeClaimsReadIndexes(t)
 	letters := strings.ToLower(strings.Map(func(r rune) rune {
 		if r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' {
 			return r
@@ -448,7 +447,7 @@ func TestTheMigrationIndexesTheWidestTokenADispatchKeyMakes(t *testing.T) {
 		values ($1, $2, $3, $3, 'implementer', 0, '', '', 'idle', 0, 0, 0, 0)`, string(token), project, issue); err != nil {
 		t.Fatal(err)
 	}
-	migrateClaimsReads(t, st)
+	migrateClaimsAtHead(t, st)
 	meter := pgplan.New(t, "claims")
 	read := meteredStore(t, dsn, meter)
 	claims, err := read.EveryClaimOfProject(ctx, project)
