@@ -1,9 +1,10 @@
 // Package runtimeinputs projects the inputs that a CI job's results depend on outside the
 // repository into the values whose identities (inputidentity.Identity) key those results: the
 // runner's tools, with the bytes of each program and of each library the loader resolves for it,
-// Git's helpers and templates and GCC's named helpers and support files; and the images and
-// settings of the job's services. No connection coordinate is an input: no container id,
-// hostname, port, network or address reaches a value.
+// Git's helpers and templates, GCC's named helpers and link inputs, and the ordered contents of
+// its system include directories; and the images and settings of the job's services. No
+// connection coordinate is an input: no container id, hostname, port, network or address reaches
+// a value.
 package runtimeinputs
 
 import (
@@ -39,8 +40,9 @@ var compilerFiles = [...]struct {
 }{
 	{"-print-prog-name=", []string{"cc1", "collect2", "lto-wrapper", "lto1"}},
 	{"-print-file-name=", []string{
-		"crtbegin.o", "crtbeginS.o", "crtend.o", "crtendS.o",
-		"libgcc.a", "libgcc_s.so.1", "liblto_plugin.so", "specs",
+		"Scrt1.o", "crti.o", "crtn.o", "crtbegin.o", "crtbeginS.o", "crtend.o", "crtendS.o",
+		"libc.so", "libc_nonshared.a", "libgcc.a", "libgcc_s.so", "libgcc_s.so.1",
+		"liblto_plugin.so", "libpthread.a", "libresolv.so", "specs",
 	}},
 }
 
@@ -119,17 +121,23 @@ func Runner(host Host) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	compiler, err := r.compiler(lookPath("gcc", host.Path))
+	gcc := lookPath("gcc", host.Path)
+	compiler, err := r.compiler(gcc)
+	if err != nil {
+		return nil, err
+	}
+	headers, err := r.compilerHeaders(gcc)
 	if err != nil {
 		return nil, err
 	}
 	return map[string]any{
-		"schema":        1,
-		"machine":       host.Machine,
-		"tools":         tools,
-		"git_helpers":   helpers,
-		"git_templates": templates,
-		"compiler":      compiler,
+		"schema":           1,
+		"machine":          host.Machine,
+		"tools":            tools,
+		"git_helpers":      helpers,
+		"git_templates":    templates,
+		"compiler":         compiler,
+		"compiler_headers": headers,
 	}, nil
 }
 
@@ -248,6 +256,97 @@ func (r *runner) compiler(gcc string) (any, error) {
 		}
 	}
 	return inputs, nil
+}
+
+func (r *runner) compilerHeaders(gcc string) (any, error) {
+	if gcc == "" {
+		return nil, nil
+	}
+	cmd := exec.Command(gcc, "-xc", "-E", "-v", "/dev/null")
+	cmd.Env = append(cmd.Environ(), "LC_ALL=C")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("%s include search: %w: %s", gcc, err, bytes.TrimSpace(stderr.Bytes()))
+	}
+	roots := []any{}
+	started := false
+	for line := range strings.SplitSeq(stderr.String(), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "#include <...> search starts here:" {
+			started = true
+			continue
+		}
+		if !started {
+			continue
+		}
+		if line == "End of search list." {
+			return roots, nil
+		}
+		if line == "" {
+			continue
+		}
+		files, err := r.headerFiles(line)
+		if err != nil {
+			return nil, err
+		}
+		roots = append(roots, map[string]any{"path": line, "files": files})
+	}
+	return nil, fmt.Errorf("%s: incomplete include search list", gcc)
+}
+
+// Unlike the Git trees, system include trees can reach headers through directory symlinks.
+// Unreadable entries fail closed so a successful identity omits no readable subtree.
+func (r *runner) headerFiles(root string) (any, error) {
+	info, err := os.Stat(root)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("%s: include search root is not a directory", root)
+	}
+	files := map[string]string{}
+	if err := r.walkHeaders(root, "", info, map[[2]uint64]bool{}, files); err != nil {
+		return nil, err
+	}
+	return files, nil
+}
+
+func (r *runner) walkHeaders(dir, prefix string, info fs.FileInfo, active map[[2]uint64]bool, files map[string]string) error {
+	stat := info.Sys().(*syscall.Stat_t)
+	key := [2]uint64{uint64(stat.Dev), stat.Ino}
+	// Only ancestors suppress a cycle: another alias still contributes its own include paths.
+	if active[key] {
+		return nil
+	}
+	active[key] = true
+	defer delete(active, key)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		path, name := dir+"/"+entry.Name(), prefix+entry.Name()
+		info, err := os.Stat(path)
+		if err != nil {
+			return err
+		}
+		if info.IsDir() {
+			if err := r.walkHeaders(path, name+"/", info, active, files); err != nil {
+				return err
+			}
+		} else if info.Mode().IsRegular() {
+			digest, err := r.digest(path, info)
+			if err != nil {
+				return err
+			}
+			files[name] = digest.sum
+		}
+	}
+	return nil
 }
 
 // tree returns the digest of each regular file under root, by its slash-separated name relative
