@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
 type privateNamesGroup struct {
@@ -213,12 +214,15 @@ func privateNamesBaseAt(base privateNamesBase, pass time.Time) (string, error) {
 	return base.BaseRefName, nil
 }
 
-func privateNamesWrong(runs []privateNamesCheckRun, pass time.Time) (bool, error) {
+func privateNamesWrong(runs []privateNamesCheckRun, head string, pass time.Time) (bool, error) {
 	var deciding *privateNamesCheckRun
 	for i := range runs {
 		run := &runs[i]
 		if run.ID <= 0 || run.Status == "" {
 			return false, fmt.Errorf("check run lacks id or status")
+		}
+		if run.Name != mergebot.PrivateNamesCheck || run.HeadSHA != head {
+			return false, fmt.Errorf("check run %d does not match private-names at the judged head", run.ID)
 		}
 		if run.StartedAt != nil && run.StartedAt.After(pass) {
 			continue
@@ -304,7 +308,7 @@ func checkPrivateNames(r *privateNamesRecord, _ options) result {
 				out.unread("group %s left-out #%d: check runs are unreadable: %s", group.ID, row.Number, r.CheckRunErrors[row.Head])
 				continue
 			}
-			wrong, err := privateNamesWrong(runs, group.PassAt)
+			wrong, err := privateNamesWrong(runs, row.Head, group.PassAt)
 			if err != nil {
 				mainUnknown++
 				out.unread("group %s left-out #%d: %v", group.ID, row.Number, err)
