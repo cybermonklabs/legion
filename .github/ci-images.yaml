@@ -87,8 +87,8 @@ images:
   # "The server LEGION_TEST_PG_DSN names"), Envoy's testpg.Image, and the development, end-to-end
   # and load-test scripts.
   - built: .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
-    tag: pgvector-textsearch-769c2693
-    digest: sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7
+    tag: pgvector-textsearch-85dfa700
+    digest: sha256:85dfa700c2afbaad17e0284ec1ac1b9b0143944ef20fefe2eadf379574bb49e1
 
   # PgBouncer 1.25.2, the pool internal/ompsessions' TestEveryPoolPinsItsSearchPath starts with
   # docker in transaction mode in front of its test Postgres: its PoolImage constant
@@ -292,12 +292,12 @@ images:
   # it. Every CI job that can launch WebKit or Firefox runs in
   # it, pinned at this digest by each `.github/workflows/dispatch-browser.yaml#container:`.
   - built: .github/docker/browser.Dockerfile
-    tag: browser-06d9a460
-    digest: sha256:06d9a460628aa0c9d86f42a2cfc3e12c8198a11d7ad68862e932d0ab0b630073
+    tag: browser-74078c80
+    digest: sha256:74078c8007167bdbeb9c9928ee242ed5ed218d14e7085602056f6ebab1967b50
 
   # The Alpine 3.24.4 tar builder the worker's tar stage builds GNU tar in: ci.yaml's
   # tar-build-image job calls .github/workflows/ci-image-build.yaml, which builds and pushes it,
   # and nothing copies it.
   - built: .github/docker/tar-build.Dockerfile
-    tag: tar-build-4cd996ae
-    digest: sha256:4cd996ae2b6b6f0b8486f4914bb3bc0336736092d7030d57fcf8ed73f40c8496
+    tag: tar-build-1836f5dd
+    digest: sha256:1836f5dd3caa1d990b934484cb131e139f47e3f946156bd8c41a83df1b3be0c0

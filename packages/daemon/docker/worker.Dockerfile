@@ -1423,7 +1423,7 @@ RUN --network=none make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm
 # ghcr.io/cybermonklabs/legion/ci, the tar-build image (.github/docker/tar-build.Dockerfile, the copy
 # of alpine:3.24.4 with this stage's Alpine packages, .github/ci-images.yaml): its digest binds the
 # packages, so this stage fetches none of them.
-FROM ghcr.io/cybermonklabs/legion/ci@sha256:4cd996ae2b6b6f0b8486f4914bb3bc0336736092d7030d57fcf8ed73f40c8496 AS tar
+FROM ghcr.io/cybermonklabs/legion/ci@sha256:1836f5dd3caa1d990b934484cb131e139f47e3f946156bd8c41a83df1b3be0c0 AS tar
 RUN --network=none adduser -D -u 1000 builder \
     && install -d -m 0755 -o 1000 -g 1000 /out /out/licenses /src
 ARG MUSL_VERSION
