@@ -253,6 +253,9 @@ func TestAnEventAnotherStreamWouldStoreStaysPending(t *testing.T) {
 	p := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{NATSURL: url})
 	p.waitHealthy(t)
 	bustest.RemoveStream(t, js)
+	// Deleting the account's last stream leaves a goroutine removing its empty directories.
+	// The next create must not race that removal.
+	testnats.AwaitStreamDeleteCleanups(t)
 	const other = "OTHER_DISPATCH_ISSUES"
 	bustest.TakeSubjectsInto(t, conn, other, []string{"notifications.dispatch.issue.>"})
 	key, _ := p.createIssue(t)
@@ -262,6 +265,7 @@ func TestAnEventAnotherStreamWouldStoreStaysPending(t *testing.T) {
 		t.Fatalf("read %s after the refused publish: %+v, %v; want no message stored", other, info, err)
 	}
 	bustest.RemoveStreamNamed(t, js, other)
+	testnats.AwaitStreamDeleteCleanups(t)
 	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	waitForStreamCheckSettlement(t, database, key, "issue.created")
 	wantBothIssueStreamCopies(t, js, key, issue.id)
