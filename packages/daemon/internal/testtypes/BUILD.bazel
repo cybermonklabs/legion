@@ -12,4 +12,5 @@ go_test(
     name = "testtypes_test",
     srcs = ["testtypes_test.go"],
     embed = [":testtypes"],
+    tags = ["x86_64"],
 )

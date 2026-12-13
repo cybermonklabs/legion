@@ -12,11 +12,13 @@ and prints the count, the 50th, 90th and 99th percentile of the handler's server
   all callers   every caller, for the sixth route, the ask read for all callers
 
 A route with fewer than 20 lines that carry a number in elapsed_ms is pending and names its count.
-A route whose read reaches the 200000-entry limit may be cut short: it is incomplete, prints no
-percentiles, and the script exits 1 after printing every route. A line without a value for a
-database column is left out of that column, which names how many lines it left out; a column
-with no values prints n/a. A run without exactly two arguments, or with an unset or empty
-LOGGING_PROJECT, is refused with exit 2 before any read.
+Each percentile is the value at rank ceil(p n) of the n values in ascending order, counting from 1.
+A route whose read reaches the 200000-entry limit may be cut short: it is incomplete and prints no
+percentiles. A route whose gcloud read fails is not read and prints gcloud's error on its line. The
+script prints every route, then exits 2 if it could not measure one of them, and 0 otherwise. A
+line without a value for a database column is left out of that column, which names how many lines
+it left out; a column with no values prints n/a. A run without exactly two arguments, or with an
+unset or empty LOGGING_PROJECT, is refused with exit 2 before any read.
 """
 import os
 import re
@@ -35,14 +37,21 @@ READ_LIMIT = 200000  # gcloud logging read --limit: a read that returns this man
 
 
 def read(project, start, end, method, route, web):
-    """Every entry gcloud printed for the route in the window, one per line, before any filter."""
+    """Every entry gcloud printed for the route in the window, one per line, before any filter, and
+    None; or, where the read failed, None and gcloud's error on one line."""
     query = ('resource.type="k8s_container" AND resource.labels.namespace_name="dispatch" '
              f'AND timestamp>="{start}" AND timestamp<"{end}" AND textPayload:"method={method} route={route} "')
     if web:
         query += ' AND textPayload:"web_build="'
-    out = subprocess.run(["gcloud", "logging", "read", query, f"--project={project}", f"--limit={READ_LIMIT}",
-                          "--format=value(textPayload)"], check=True, stdout=subprocess.PIPE, text=True).stdout
-    return out.splitlines()
+    try:
+        ran = subprocess.run(["gcloud", "logging", "read", query, f"--project={project}", f"--limit={READ_LIMIT}",
+                              "--format=value(textPayload)"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    except OSError as error:
+        return None, f"gcloud could not start: {error}"
+    if ran.returncode != 0:
+        return None, f"gcloud exited {ran.returncode}: {' '.join(ran.stderr.split()) or 'no error output'}"
+    sys.stderr.write(ran.stderr)
+    return ran.stdout.splitlines(), None
 
 
 def num(line, key):
@@ -50,15 +59,17 @@ def num(line, key):
     return int(m.group(1)) if m else None
 
 
-def q(values, p):
+def q(values, percent):
+    """The value at rank ceil(percent/100 × n) of the n values in ascending order, counting from 1: the
+    nearest rank that the press record and p90_rank in packages/dispatch/e2e/acceptance/lib.sh use."""
     values = sorted(values)
-    return values[min(len(values) - 1, int(round(p * (len(values) - 1))))]
+    return values[(percent * len(values) + 99) // 100 - 1]
 
 
 def column(lines, key):
     """KEY p90=VALUE over the lines that carry the key (n/a if none does), and how many lines it left out."""
     values = [value for value in (num(line, key) for line in lines) if value is not None]
-    text = f"{key} p90={q(values, .9) if values else 'n/a'}"
+    text = f"{key} p90={q(values, 90) if values else 'n/a'}"
     if len(values) < len(lines):
         text += f" ({len(lines) - len(values)} left out)"
     return text
@@ -75,14 +86,18 @@ def main(argv) -> int:
         return 2
     start, end = argv
     print(f"window {start} to {end} (end exclusive)")
-    incomplete = False
+    unmeasured = False
     for label, method, route, web in ROUTES:
-        entries = read(project, start, end, method, route, web)
+        entries, error = read(project, start, end, method, route, web)
         cohort = "web app" if web else "all callers"
         head = f"{label:<26} {cohort:<11} {method} {route}:"
+        if error is not None:
+            print(f"{head} not read, {error}")
+            unmeasured = True
+            continue
         if len(entries) >= READ_LIMIT:
             print(f"{head} incomplete, the read reached the {READ_LIMIT}-entry limit")
-            incomplete = True
+            unmeasured = True
             continue
         lines, el = [], []
         for line in entries:
@@ -93,10 +108,10 @@ def main(argv) -> int:
         if len(lines) < 20:
             print(f"{head} n={len(lines)}, fewer than 20: pending")
             continue
-        print(f"{head} n={len(lines)} p50={q(el, .5)} p90={q(el, .9)} p99={q(el, .99)} | "
+        print(f"{head} n={len(lines)} p50={q(el, 50)} p90={q(el, 90)} p99={q(el, 99)} | "
               f"{column(lines, 'db_ms')} {column(lines, 'db_wait_ms')} {column(lines, 'db_calls')} | "
               f"over 100 ms: {sum(1 for e in el if e > 100)}")
-    return 1 if incomplete else 0
+    return 2 if unmeasured else 0
 
 
 if __name__ == "__main__":
