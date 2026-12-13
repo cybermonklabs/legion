@@ -384,7 +384,6 @@ async function seedLongThread(kind: MoveKind): Promise<LongThread> {
     body = await getAsk(thread);
     count = 335;
   } else if (kind === "issue-comment") {
-    // The input must precede deferred completion, including React work queued before the mark.
     thread = await seedCommentThread(issue.key, replyBody(0), replyBody(1));
     await tenAtATime(334, (index) =>
       createComment(issue.key, { body: replyBody(index + 2), reply_to: thread }, asSession())
@@ -620,7 +619,6 @@ async function moveAtMark(browser: Browser, seed: LongThread, move: ViewMove): P
     }
     await drainResponseBodies(reads);
     const threadRow = rows.filter((read) => read.at < clickedAt).at(-1)?.row ?? null;
-    // The sampler has finished or missed its bound; this read preserves either outcome unchanged.
     const seen = await page.evaluate(() => {
       const {
         atInput,

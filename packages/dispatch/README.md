@@ -950,7 +950,8 @@ An independent build artifact has this shape:
 `{"commit":"<40-digit client build commit>","assets":[{"path":"/assets/index-Example.js","sha256":"<64-digit asset SHA-256>"}]}`.
 Read that artifact from the build system's immutable output, not from an assertion written for this measurement.
 `buildRecord` is relative to the repair manifest.
-The reader checks its byte digest, exact asset membership, asset digest and build commit, then checks that commit's ancestry against the repair.
+The reader compares the build record's byte digest and build commit with the manifest, requires exactly one matching asset path and a 64-digit lowercase hexadecimal asset `sha256`, then checks the build commit's ancestry against the repair.
+It does not read or hash the asset's bytes.
 The independent artifact and its evidence link establish the asset-to-build association; Git establishes ancestry, not that association.
 Neither a `--release-proof` URL nor the current entry chunk proves client provenance.
 Missing, inconsistent or unknown provenance stays unknown evidence.

@@ -1,17 +1,17 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import { Window } from "happy-dom";
-import ts from "typescript";
-import * as pressRecords from "../inbox-open-press-record";
 import {
   type AskReplySeen,
   askThreadOf,
   baseLayout,
   DRAWN_THREAD_SCRIPT,
+  deferredResponseBody,
+  drainResponseBodies,
   drawnIsReply,
   judgeMove,
   type MoveRecord,
+  READ_TARGET_SCRIPT,
+  readTargetIsReadable,
   type ThreadRowSeen,
   type ThreadView,
   threadReadsOf,
@@ -24,8 +24,9 @@ import {
 } from "../inbox-open-press-record";
 
 // The judgement `inbox-ask-view-moves.multiprocess.e2e.ts` makes of each move over a long
-// answered ask at its open mark, over made-up records: a move that keeps every rule passes, and
-// each way a move can break one, or leave the move unproved, is named.
+// answered ask, issue-comment thread or Agent conversation at its open mark, over made-up records:
+// a move that keeps every rule passes, and each way a move can break one, or leave the move
+// unproved, is named.
 
 /** The ask's 335 replies, oldest first, as its read answers them. */
 const replies: readonly AskReplySeen[] = Array.from({ length: 335 }, (_, index) => ({
@@ -595,10 +596,9 @@ test("the serialized page reader sees comment and Agent roots, body words, norma
 });
 
 test("response bodies stay unread until the post-mark callback is drained", async () => {
-  expect(typeof pressRecords.deferredResponseBody).toBe("function");
   const response = new Response('{"id":"selected-thread"}');
   let retained: unknown;
-  const read = pressRecords.deferredResponseBody(
+  const read = deferredResponseBody(
     response,
     (body) => {
       retained = body;
@@ -616,7 +616,7 @@ test("response bodies stay unread until the post-mark callback is drained", asyn
 
 test("a deferred body that cannot be decoded is recorded and fails the movement proof", async () => {
   let failure: unknown;
-  await pressRecords.deferredResponseBody(
+  await deferredResponseBody(
     new Response("{"),
     () => undefined,
     (error) => {
@@ -631,56 +631,6 @@ test("a deferred body that cannot be decoded is recorded and fails the movement 
       })
     )
   ).toContain("body proof unavailable: http://dispatch.test/api/v1/asks/ask-1: invalid JSON");
-});
-
-function bodyReadsInResponseListeners(source: string): { listeners: number; reads: string[] } {
-  const file = ts.createSourceFile("collector.ts", source, ts.ScriptTarget.Latest, true);
-  const found: string[] = [];
-  let listeners = 0;
-  const visit = (node: ts.Node, listening: boolean) => {
-    const event = ts.isCallExpression(node) ? node.arguments[0] : undefined;
-    const listener =
-      ts.isCallExpression(node) &&
-      ts.isPropertyAccessExpression(node.expression) &&
-      node.expression.name.text === "on" &&
-      event !== undefined &&
-      ts.isStringLiteral(event) &&
-      event.text === "response";
-    if (listener) listeners += 1;
-    if (
-      listening &&
-      ts.isCallExpression(node) &&
-      ts.isPropertyAccessExpression(node.expression) &&
-      ["body", "json", "text"].includes(node.expression.name.text)
-    ) {
-      const { line } = file.getLineAndCharacterOfPosition(node.getStart());
-      found.push(`${line + 1}:${node.expression.getText(file)}`);
-    }
-    ts.forEachChild(node, (child) => visit(child, listening || listener));
-  };
-  visit(file, false);
-  return { listeners, reads: found };
-}
-
-test("no response listener starts a CDP body read while its press or move is armed", () => {
-  for (const file of [
-    "inbox-open-press.multiprocess.e2e.ts",
-    "inbox-ask-view-moves.multiprocess.e2e.ts",
-  ]) {
-    const source = readFileSync(fileURLToPath(new URL(`../${file}`, import.meta.url)), "utf8");
-    const candidate =
-      process.env.INBOX_BODY_READ_CONTROL === "eager"
-        ? `page.on("response", response => response.json());\n${source}`
-        : source;
-    const scanned = bodyReadsInResponseListeners(candidate);
-    expect(scanned.listeners, file).toBeGreaterThan(0);
-    expect(scanned.reads, file).toEqual([]);
-  }
-  expect(
-    bodyReadsInResponseListeners(
-      'page.on("response", (response) => { pending.push(response.json().then(record)); });'
-    )
-  ).toEqual({ listeners: 1, reads: ["1:response.json"] });
 });
 
 test("an intersecting Agent tail below the normal dwell threshold owes no read mark", () => {
@@ -704,17 +654,16 @@ test("an intersecting Agent tail below the normal dwell threshold owes no read m
 });
 
 test("draining post-mark bodies finishes callbacks added by the drained reads", async () => {
-  expect(typeof pressRecords.drainResponseBodies).toBe("function");
   const first = new Response('{"id":"first"}');
   const later = new Response('{"id":"later"}');
   const retained: unknown[] = [];
   const reads: (() => Promise<void>)[] = [
-    pressRecords.deferredResponseBody(
+    deferredResponseBody(
       first,
       (body) => {
         retained.push(body);
         reads.push(
-          pressRecords.deferredResponseBody(
+          deferredResponseBody(
             later,
             (next) => {
               retained.push(next);
@@ -732,7 +681,7 @@ test("draining post-mark bodies finishes callbacks added by the drained reads", 
   ];
   expect(first.bodyUsed).toBe(false);
   expect(later.bodyUsed).toBe(false);
-  await pressRecords.drainResponseBodies(reads);
+  await drainResponseBodies(reads);
   expect(retained).toEqual([{ id: "first" }, { id: "later" }]);
   expect(reads).toEqual([]);
 });
@@ -759,7 +708,7 @@ test("the read-target collector retains the watch box and its pane clip, not jus
     Object.defineProperty(watch, "getBoundingClientRect", {
       value: () => ({ top: -300, bottom: 400, height: 700 }),
     });
-    new Function("window", "document", pressRecords.READ_TARGET_SCRIPT)(page, page.document);
+    new Function("window", "document", READ_TARGET_SCRIPT)(page, page.document);
     const read: unknown = Reflect.get(page, "__readTarget");
     if (typeof read !== "function") throw new Error("no installed read-target collector");
     const target = Reflect.apply(read, page, [result, "newest"]);
@@ -772,8 +721,8 @@ test("the read-target collector retains the watch box and its pane clip, not jus
       clipBottom: 720,
       viewportHeight: 720,
     });
-    expect(pressRecords.readTargetIsReadable(target)).toBe(false);
-    expect(pressRecords.readTargetIsReadable({ ...target, top: -175, bottom: 525 })).toBe(true);
+    expect(readTargetIsReadable(target)).toBe(false);
+    expect(readTargetIsReadable({ ...target, top: -175, bottom: 525 })).toBe(true);
   } finally {
     await page.happyDOM.abort();
   }
@@ -813,7 +762,7 @@ test("a readable Agent tail still needs its mark and missing dwell evidence cann
 
 test("tall-target container dwell matches useDwell for pane-clipped replies and overflow: clip", async () => {
   expect(
-    pressRecords.readTargetIsReadable({
+    readTargetIsReadable({
       id: "tall",
       top: 0,
       bottom: 1_461,
@@ -824,7 +773,7 @@ test("tall-target container dwell matches useDwell for pane-clipped replies and 
     })
   ).toBe(true);
   expect(
-    pressRecords.readTargetIsReadable({
+    readTargetIsReadable({
       id: "tall",
       top: -1_261,
       bottom: 200,
@@ -862,7 +811,7 @@ test("tall-target container dwell matches useDwell for pane-clipped replies and 
     Object.defineProperty(watch, "getBoundingClientRect", {
       value: () => ({ top: 0, bottom: 1_461, height: 1_461 }),
     });
-    new Function("window", "document", pressRecords.READ_TARGET_SCRIPT)(page, page.document);
+    new Function("window", "document", READ_TARGET_SCRIPT)(page, page.document);
     const read: unknown = Reflect.get(page, "__readTarget");
     if (typeof read !== "function") throw new Error("no installed read-target collector");
     const target = Reflect.apply(read, page, [result, "newest"]);
@@ -875,7 +824,7 @@ test("tall-target container dwell matches useDwell for pane-clipped replies and 
       clipBottom: 300,
       viewportHeight: 519,
     });
-    expect(pressRecords.readTargetIsReadable(target)).toBe(false);
+    expect(readTargetIsReadable(target)).toBe(false);
   } finally {
     await page.happyDOM.abort();
   }

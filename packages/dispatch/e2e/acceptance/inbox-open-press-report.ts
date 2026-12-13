@@ -3,11 +3,14 @@
  * `c-open` over its stored run:
  *
  *   bun e2e/acceptance/inbox-open-press-report.ts <out> [<dist>]
+ *   bun e2e/acceptance/inbox-open-press-report.ts --compare-stored <out>
  *
  * <out> is the spec's output directory, whose files `inbox-open-press-record.ts` names, with
  * `server.log`, the access log of the stack the spec ran against. The report prints Markdown,
  * writes `<out>/report.json`, and exits 1 when a gate failed, otherwise 3 when a percentile gate was
  * not decided (never a pass), otherwise 0.
+ * With `--compare-stored`, it prints JSON comparing the stored `report.json` with a fresh
+ * judgement, writes no `report.json`, and exits 0 when unchanged or 1 when changed.
  *
  * The gates (`judgeRun`) read the stored run alone, with no web build, for each case (layout and
  * kind) the run names or holds presses of, in each sequence:
@@ -109,7 +112,8 @@ export interface PressJudgement {
   readonly ms: number | null;
   readonly boundClass: BoundClass | null;
   readonly native: Readiness | null;
-  /** Null counts mean evidence was absent, not that zero turns or pending bodies were observed. */
+  /** Why the thread is not proved complete at the mark; missing evidence is not an observation
+   *  of zero turns or pending bodies. */
   readonly completeness: readonly string[];
   readonly thread: {
     readonly read: number;
@@ -1001,7 +1005,7 @@ interface Phase {
   readonly byOwn: Record<string, number>;
 }
 
-/** A read a press waits on: not the thread's read mark, which it sends once it shows the thread. */
+/** A thread's read-mark write, which no press waits on. */
 const isMarkWrite = (path: string) =>
   /\/api\/v1\/me\/(threads|agents)\/[^/]+\/(read|state)$/.test(path);
 

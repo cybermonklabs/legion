@@ -168,7 +168,8 @@ export const PRESS_KINDS = [
 ] as const;
 export type PressKind = (typeof PRESS_KINDS)[number];
 
-/** Whether a kind's result is a comment thread, whose reads `R3` holds to the selected thread. */
+/** Whether a kind's result is a comment thread, whose comment reads must hold no other thread's
+ *  comments. */
 export const COMMENT_KINDS: Readonly<Record<PressKind, boolean>> = {
   agent: false,
   "answered-ask": false,

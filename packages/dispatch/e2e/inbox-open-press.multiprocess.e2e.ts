@@ -32,13 +32,14 @@
  * found by it. The page keeps, from its first script on, each trusted input's event time, every
  * `/api/` Resource Timing entry, its long tasks, and each `dispatch.inbox.open` mark the page
  * makes, with what the selected result showed at that mark (the RUM SDK's `addAction` is wrapped
- * to note it, after the page computed the mark). Where the result holds an ask's thread, what it
+ * to note it, after the page computed the mark). Where the result holds a thread, what it
  * showed includes each reply drawn outside the fold with its ID and the start of its text, the
  * fold, and the stand-ins, pending bodies and raw Markdown in view (`drawnThread`,
  * `inbox-open-press-record.ts`). The driver keeps the ID of every comment each comment read
- * answered, and for an answered ask the context's latest read of the ask and each read of the
- * reader's row of it; `seed.json` holds the ask's reply IDs as the API read them once seeded. A
- * press that reaches the bound keeps the pane's state and a screenshot.
+ * answered, each read of a thread (an ask, a comment thread, an issue message or an Agent
+ * conversation), and, from each `GET /api/v1/me/replies`, the reader's row of each seeded thread;
+ * `seed.json` holds each answered ask's reply IDs as the API read them once seeded. A press that
+ * reaches the bound keeps the pane's state and a screenshot.
  *
  * `INBOX_OPEN_PRESS_MODE=gate` adds nothing else to the page. `profile` adds a CPU profile and a
  * Chromium trace of each press, an Element Timing probe of the result (which tags its elements
@@ -151,8 +152,6 @@ interface PageState {
   readonly jsonReads: ProbeRecord["jsonReads"][number][];
   /** The selected result's selector, which the mark's snapshot reads. */
   target: string | null;
-  /** Whether profile mode measures JSON reads. */
-  measureJson: boolean;
   lastRequest: number;
 }
 declare global {
@@ -184,7 +183,6 @@ function instrument(measureJson: boolean): void {
     lastRequest: performance.now(),
     longTasks: [],
     marks: [],
-    measureJson,
     resources: [],
     target: null,
   };
@@ -584,7 +582,6 @@ async function openSession(
  *  each mark the page made, and closes the context. */
 async function closeSession(session: Session): Promise<void> {
   await drainResponseBodies(session.pending);
-  // The count is read once, at the pagehide that ends this session's marks, by design.
   const made = await session.page.evaluate(() => {
     dispatchEvent(new PageTransitionEvent("pagehide"));
     return window.__press.marks.length;
@@ -748,7 +745,6 @@ async function press(
     await page.waitForTimeout(1_000);
     const { profile } = await cdp.send("Profiler.stop");
     const trace = await browser.stopTracing();
-    // The probe's record is read once, at the moment this run stops the probe.
     const seen = await page.evaluate((target: string) => {
       const value = window.__probe;
       if (value === undefined) return undefined;

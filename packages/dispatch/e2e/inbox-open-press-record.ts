@@ -12,10 +12,11 @@
  *   `<sequence>-<index>.png` beside a press that reached the bound, and in profile mode its
  *   `.cpuprofile` and `.trace.json`.
  *
- * It also holds the judgement of an answered ask's thread as the page drew it, which the report
- * makes at each press's mark and `inbox-ask-view-moves.multiprocess.e2e.ts` makes at the mark and
- * at every frame of a move: `drawnThread` reads it in the page, and `threadViewProblems` holds it
- * to the thread the page's own read answered, laid out by the base's fold rule (`baseLayout`).
+ * It also holds the judgement of a thread as the page drew it (an answered ask, a comment thread,
+ * an issue-message conversation or an Agent conversation), which the report makes at each press's
+ * mark and `inbox-ask-view-moves.multiprocess.e2e.ts` makes at the mark and at every frame of a
+ * move: `drawnThread` reads it in the page, and `threadViewProblems` holds it to the thread the
+ * page's own read answered, laid out by the base's fold rule (`baseLayout`).
  */
 
 import { brotliDecompressSync, gunzipSync, inflateSync } from "node:zlib";
@@ -310,7 +311,7 @@ export type RecordedSeed = PressSeed & {
   readonly askThreads: Readonly<Record<string, readonly string[]>>;
 };
 
-// --- an answered ask's thread ------------------------------------------------------------------
+// --- the thread --------------------------------------------------------------------------------
 
 /** Display-tree words, or stored text where the read came with no tree. */
 export interface AskReplySeen {
@@ -489,7 +490,6 @@ export function drawnThread(result: Element, every: boolean, standIn: string): T
     pendingInView: [...result.querySelectorAll("[data-markdown-pending]")].filter(inView).length,
     rawInView: [...result.querySelectorAll("[data-markdown-fallback]")].filter(inView).length,
     replies: replies.flatMap((reply, index) => {
-      // The judgement is of this one instant, the mark's or a frame's, by design.
       const seen = inView(reply);
       return every || seen
         ? [
@@ -547,7 +547,7 @@ export function drawnIsReply(text: string, reply: AskReplySeen): boolean {
 /** How many of the newest replies a thread always keeps out of its fold (`thread-layout.ts`). */
 const KEPT_REPLIES = 2;
 
-/** What the base draws of an ask's thread read oldest first, the order of a reader who chose
+/** What the base draws of the thread read oldest first, the order of a reader who chose
  *  none: how many replies its fold holds, and the replies it shows, in their order. */
 export interface ExpectedThread {
   readonly folded: number;
@@ -556,7 +556,8 @@ export interface ExpectedThread {
 
 /** The base's fold over `replies` for a reader whose row of the thread is `row`, as
  *  `thread-layout.ts` states it: from the oldest on, every reply but the newest two folds, up to
- *  the first one the reader has not read, one written after the read mark of an unread row. */
+ *  the first reply the reader has not read: one the row's unread reply IDs name, or, where those
+ *  IDs are absent, one written after an unread row's read mark. */
 export function baseLayout(replies: readonly AskReplySeen[], row: ThreadRowSeen): ExpectedThread {
   const mark = row.unread ? row.read_through : null;
   let folded = 0;
@@ -659,9 +660,9 @@ export function threadViewProblems(expected: ExpectedThread, view: ThreadView): 
 export const VIEW_MOVES = ["End", "PageDown", "wheel"] as const;
 export type ViewMove = (typeof VIEW_MOVES)[number];
 
-/** The listeners a staged thread draws every reply from at a reader's view input
- *  (`useStagedReplies`, `AskThread.tsx`), by the event each takes: the negative control drops
- *  them. */
+/** The view-input listeners of `useStagedReplies` (`web/src/features/threads/staged-replies.tsx`),
+ *  shared by `AskThread.tsx` and `ThreadBody.tsx`: the negative control drops them so a move can
+ *  expose deferred content. */
 export const VIEW_FLUSH_LISTENERS = [
   "pointerdown",
   "touchstart",
@@ -672,7 +673,7 @@ export const VIEW_FLUSH_LISTENERS = [
 
 /** What a reader holds besides the view, read before the input and at each frame after it:
  *  whether the focus is still on the element it was on before the input, the row the Inbox shows,
- *  the page's text selection, and the text of the ask's reply box. */
+ *  the page's text selection, and the text of the thread's reply box. */
 export interface ViewState {
   readonly focusKept: boolean;
   readonly item: string | null;
@@ -825,14 +826,18 @@ function moveReached(record: MoveRecord): string[] {
 
 /**
  * What a move did that the base's rules forbid, or that leaves the move unproved, each a line.
- * The thread must be the page's own read of the ask, the seed's replies in the seed's order, laid
+ * The thread must be the page's own read, the seed's replies in the seed's order, laid
  * out by the base's fold for the reader's row (`expectedThread`), at the mark, at the input, at
  * every frame after it and once still (`threadViewProblems`). Something must still be undrawn at
  * the input, or the move exercised no staging. At every frame the focus stays where it was, and
  * the Inbox's row, the text selection and the reply box's draft stay what they were before the
- * input. The page writes the thread's read mark once, through the row's newest reply, where the
- * row was unread, and writes none where it was read. A frame's problems are listed once by what
- * they are, at the first frame that had them, with the count of the frames after it that did.
+ * input. Where the row was unread, an ask or comment thread writes one read-through mark at the
+ * row's newest reply, and an Agent conversation writes one mark naming exactly its unread reply
+ * IDs; a read row gets none. A comment or Agent thread owes its mark only where its newest turn's
+ * read target has at least 75% of its own height, or of its scroll container's, in view, and its
+ * record must have watched for read marks for at least one second, the page's dwell. A frame's
+ * problems are listed once by what they are, at the first frame that had them, with the count of
+ * the frames after it that did.
  * A missing mark, read, row, draft, input, frame or view is a problem, never a pass.
  */
 export function judgeMove(record: MoveRecord): string[] {
