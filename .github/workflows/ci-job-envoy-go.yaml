@@ -838,7 +838,6 @@ jobs:
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
-          job: envoy-go
           export-go-env: 'true'
       - name: Time round trips to the idle service and start the round-trip probe
         timeout-minutes: 5
