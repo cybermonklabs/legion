@@ -20,9 +20,10 @@ import (
 
 // StreamConsumerNamesSubject is the subject of a page of the notification stream's consumer names,
 // $JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS: the one read of a start that moves the role lanes off
-// a stream that still carries them lists the stream's consumers with (consumerNamesOn). The grants
-// of the listener and of Dispatch, the programs whose starts own the stream, hold it, and no other
-// grant does (natsgrant.Listener, natsgrant.Dispatch).
+// a stream that still carries them lists the stream's consumers with (consumerNamesOn). Only a
+// listener's start owns the stream, and the listener beside envoy-dispatch connects as Dispatch's
+// user, so the grants of the listener and of Dispatch hold it, and no other grant does
+// (natsgrant.Listener, natsgrant.Dispatch).
 const StreamConsumerNamesSubject = jetStreamAPIPrefix + "CONSUMER.NAMES." + Stream
 
 // consumerNamesPage is one page of the stream's consumer names as the server answers it (nats-server

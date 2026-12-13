@@ -17,6 +17,7 @@ import {
   askReadBody,
   checkResultRecordedBody,
   commentBody,
+  commentFollowersBody,
   constraintBody,
   coverageBody,
   deployBody,
@@ -172,6 +173,17 @@ function answerFor(method: string, pathname: string, body?: unknown): Response {
       return response({ deploy: deployBody() }, 201);
     case "GET /api/v1/deploys":
       return response({ repo: "acme/widgets", deploys: [deployBody()] });
+    // An arbitrary rendering response, not a valid empty comparison day from the server.
+    case "GET /api/v2/merge-bot/shadow":
+      return response({
+        groups: [],
+        queue_reads: [],
+        outcomes: [],
+        runs: [],
+        bot_runs: [],
+        failures: [],
+        diagnostics: [],
+      });
     // The bounds the server's own `GET /api/v1/limits` answers (`api/limits.go`), fixed here so
     // the recorded lines are the server's numbers rather than this client's.
     case "GET /api/v1/limits":
@@ -365,6 +377,7 @@ function answerFor(method: string, pathname: string, body?: unknown): Response {
   }
   if (segments[2] === "comments" && segments.length >= 4) {
     if (rest === "" || rest === "resolve") return response(commentBody());
+    if (rest === "followers" && method === "GET") return response(commentFollowersBody());
     if (rest.startsWith("followers")) return new Response(null, { status: 204 });
   }
   if (segments[2] === "messages" && segments.length >= 4) {
@@ -782,6 +795,21 @@ const refusals: readonly RefusalCase[] = [
   {
     tool: "dispatch_unfollow",
     call: "neither an ask nor a comment",
+    args: {},
+  },
+  {
+    tool: "dispatch_followers",
+    call: "comment that is not a comment reference",
+    args: { comment: askRef },
+  },
+  {
+    tool: "dispatch_followers",
+    call: "both a comment and an issue",
+    args: { comment: UUID, issue: ISSUE },
+  },
+  {
+    tool: "dispatch_followers",
+    call: "neither a comment nor an issue",
     args: {},
   },
   {

@@ -49,14 +49,15 @@ func startGrantedServer(t *testing.T, users ...[]grantedUser) (*testnats.Server,
 }
 
 // The exact read of a page of the notification stream's consumer names is in Listener's and
-// Dispatch's grants, the services whose starts own the stream and migrate it, and so in
-// ListenerHost and WebhookListener, which are built on Listener, and in no other set: Host, which a
-// host's sessions share, a session's set and Edge, which takes it out of Listener's. On one server
-// enforcing each grant as this package builds it, a user holding Listener, ListenerHost,
-// WebhookListener or Dispatch reads a page of the stream's names, which names the stream's
-// consumer, with no permissions violation, and is refused the names of another stream, so its read
-// is the one stream's; a user holding Host, a session's set or Edge is refused the read of the
-// stream's names, each refusal the server's own permissions violation naming the subject.
+// Dispatch's grants, the users of the listeners whose starts own the stream and migrate it (the
+// listener beside envoy-dispatch connects as Dispatch's user), and so in ListenerHost and
+// WebhookListener, which are built on Listener, and in no other set: Host, which a host's sessions
+// share, a session's set and Edge, which takes it out of Listener's. On one server enforcing each
+// grant as this package builds it, a user holding Listener, ListenerHost, WebhookListener or
+// Dispatch reads a page of the stream's names, which names the stream's consumer, with no
+// permissions violation, and is refused the names of another stream, so its read is the one
+// stream's; a user holding Host, a session's set or Edge is refused the read of the stream's names,
+// each refusal the server's own permissions violation naming the subject.
 func TestTheMigrationNamesGrantIsLimitedToItsOwningServices(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, migrationNamesRead, bus.StreamConsumerNamesSubject)
@@ -127,13 +128,13 @@ func requestUnrefused(t *testing.T, ctx context.Context, conn *natsgo.Conn, errs
 }
 
 // Under the Dispatch grant, which reads the stream's consumer names and still reads no consumer but
-// its own durables and its listener's, the start of Dispatch's server against a stream an older
-// listener made, whose one subject still takes the role lanes, lists the stream's consumers and
-// returns the refusal of the info of another service's consumer it listed to its caller, naming
-// that consumer, rather than reading a list it may not take as one with no consumer. The server
-// refused that read alone, the read of the names among the ones it allowed, and the start rewrote
-// no filter and moved no lane.
-func TestADispatchStartListsTheNamesAndReturnsTheRefusalOfAnotherServicesConsumer(t *testing.T) {
+// Dispatch's durables and its listener's, the owning start of the listener beside envoy-dispatch
+// against a stream an older listener made, whose one subject still takes the role lanes, lists the
+// stream's consumers and returns the refusal of the info of another service's consumer it listed to
+// its caller, naming that consumer, rather than reading a list it may not take as one with no
+// consumer. The server refused that read alone, the read of the names among the ones it allowed,
+// and the start rewrote no filter and moved no lane.
+func TestAStartUnderTheDispatchGrantListsTheNamesAndReturnsTheRefusalOfAnotherServicesConsumer(t *testing.T) {
 	t.Parallel()
 	dispatch := []grantedUser{{name: "Dispatch", grant: natsgrant.Dispatch("example-dispatch")}}
 	server, uri, admin := startGrantedServer(t, dispatch)
@@ -151,10 +152,10 @@ func TestADispatchStartListsTheNamesAndReturnsTheRefusalOfAnotherServicesConsume
 		t.Cleanup(client.Close)
 	}
 	refusedInfo := "$JS.API.CONSUMER.INFO." + bus.Stream + "." + foreign
-	require.ErrorIs(t, err, bus.ErrPublishDenied, "Dispatch's start against a stream that carries the role lanes")
+	require.ErrorIs(t, err, bus.ErrPublishDenied, "the Dispatch-user listener's start against a stream that carries the role lanes")
 	require.ErrorContains(t, err, refusedInfo)
 	require.Equal(t, []testnats.PermissionViolation{{Subject: refusedInfo, Class: testnats.APIViolation}}, server.PermissionViolations(),
-		"the server refused Dispatch's start the read of %s alone", foreign)
+		"the server refused the Dispatch-user listener's start the read of %s alone", foreign)
 
 	info, err := consumer.Info(ctx)
 	require.NoError(t, err)

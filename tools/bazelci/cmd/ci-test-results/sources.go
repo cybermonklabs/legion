@@ -27,17 +27,23 @@ type fileIdentity struct {
 // Public observations retain execution identities, not branch names, commit titles or
 // runner labels: those free-text fields can contain private deployment identifiers.
 type runObservation struct {
-	ID           int64  `json:"id"`
-	RunAttempt   int    `json:"run_attempt"`
-	Path         string `json:"path"`
-	HeadSHA      string `json:"head_sha"`
-	Status       string `json:"status"`
-	Conclusion   string `json:"conclusion"`
-	RepositoryID int64  `json:"repository_id"`
+	ID           int64     `json:"id"`
+	RunAttempt   int       `json:"run_attempt"`
+	Path         string    `json:"path"`
+	Event        string    `json:"event"`
+	CreatedAt    time.Time `json:"created_at"`
+	HeadSHA      string    `json:"head_sha"`
+	Status       string    `json:"status"`
+	Conclusion   string    `json:"conclusion"`
+	RepositoryID int64     `json:"repository_id"`
 }
 
 func observeRun(r *gh.Run) runObservation {
-	return runObservation{r.ID, r.RunAttempt, r.Path, r.HeadSHA, r.Status, r.Conclusion, r.Repository.ID}
+	return runObservation{r.ID, r.RunAttempt, r.Path, r.Event, r.CreatedAt, r.HeadSHA, r.Status, r.Conclusion, r.Repository.ID}
+}
+
+func observeJob(j *gh.Job) jobObservation {
+	return jobObservation{j.ID, j.RunID, j.RunAttempt, j.HeadSHA, j.Name, j.Status, j.Conclusion, j.StartedAt, j.CompletedAt}
 }
 
 type jobObservation struct {
@@ -62,9 +68,17 @@ type sourceObservation struct {
 	Error    string          `json:"error,omitempty"`
 }
 
+type runKey struct {
+	run     int64
+	attempt int
+}
+
 type sourceFiles struct {
 	paths map[inputRef]string
 	specs map[string]sourceInput
+	// runs and jobs are the live API's attempt and its job listing; a diagnostic has neither.
+	runs map[runKey]runObservation
+	jobs map[runKey][]jobObservation
 }
 
 func (f *sourceFiles) get(ref inputRef) (string, error) {
@@ -107,7 +121,7 @@ func (r *invocation) inventory(kind, source, member, name string) error {
 
 // Live reads use the existing repository client. Diagnostics never construct a network client.
 func acquireSources(ctx context.Context, m *proofManifest, scratch string, captures map[string]string, record *invocation) (*sourceFiles, error) {
-	files := &sourceFiles{paths: make(map[inputRef]string), specs: make(map[string]sourceInput)}
+	files := &sourceFiles{paths: make(map[inputRef]string), specs: make(map[string]sourceInput), runs: make(map[runKey]runObservation), jobs: make(map[runKey][]jobObservation)}
 	var client *gh.Client
 	if captures == nil {
 		client = gh.NewClient(gh.DefaultAPI(), m.Repository, os.Getenv("GITHUB_TOKEN"))
@@ -173,7 +187,14 @@ func acquireSource(ctx context.Context, client *gh.Client, s sourceInput, index 
 		if j == nil || j.RunID != s.RunID || j.RunAttempt != s.Attempt || j.HeadSHA != s.HeadSHA || j.Name != s.JobName || j.Status != "completed" || j.StartedAt.IsZero() || j.CompletedAt.IsZero() {
 			return fmt.Errorf("job is absent, incomplete or does not match run/attempt/head/name")
 		}
-		observed.Job = &jobObservation{j.ID, j.RunID, j.RunAttempt, j.HeadSHA, j.Name, j.Status, j.Conclusion, j.StartedAt, j.CompletedAt}
+		observed.Job = new(observeJob(j))
+		key := runKey{s.RunID, s.Attempt}
+		files.runs[key] = observed.Attempt
+		if files.jobs[key] == nil {
+			for i := range jobs {
+				files.jobs[key] = append(files.jobs[key], observeJob(&jobs[i]))
+			}
+		}
 		if err := record.save(); err != nil {
 			return err
 		}

@@ -204,14 +204,15 @@ func Listener(machineID string) Permissions {
 // migrationNames is the read of a page of the notification stream's consumer names
 // (bus.StreamConsumerNamesSubject), the one stream's alone, with which a start that owns the stream
 // lists its consumers when it moves the role lanes off a stream an older listener made with them
-// (internal/bus migrateRoleLanesOffStream), page by page, before it reads and updates each one. The
-// starts that own the stream are the listener's and Dispatch's (bus.ConnectOwningStream), so
-// Listener and Dispatch hold it, each beside its other grants rather than in listenerGrant, which
-// Host is built on too: a host's sessions share Host's user and list no consumer, and neither the
-// session's sets nor Host hold it. Edge, built on Listener, takes it out, since an edge listener
-// owns no stream. It reads names alone, no consumer's configuration; the read and the update of
-// each consumer the migration then makes keep their own grants' reach, so Dispatch's start is
-// refused the read of a consumer that is not its own (Dispatch) and the start returns that refusal.
+// (internal/bus migrateRoleLanesOffStream), page by page, before it reads and updates each one. Only
+// a listener's start owns the stream (bus.ConnectOwningStream); envoy-dispatch's owns none, but the
+// envoy-listener beside it connects as Dispatch's user, so Listener and Dispatch hold it, each beside
+// its other grants rather than in listenerGrant, which Host is built on too: a host's sessions share
+// Host's user and list no consumer, and neither the session's sets nor Host hold it. Edge, built on
+// Listener, takes it out, since an edge listener owns no stream. It reads names alone, no consumer's
+// configuration; the read and the update of each consumer the migration then makes keep their own
+// grants' reach, so the start of the listener under Dispatch's user is refused the read of a
+// consumer that is not its own (Dispatch) and returns that refusal.
 const migrationNames = bus.StreamConsumerNamesSubject
 
 // Census are the calls of the census bucket (bus.CensusBucket) that the census store of a listener
@@ -707,10 +708,11 @@ func DispatchDurables() []string {
 // NATS checks no push consumer's deliver subject. Publish, in this order: the stream calls and
 // acknowledgements of each durable Dispatch binds, the KV calls for its webhook-redelivery bucket,
 // every session's agent stream control subject, the document-room subjects, and last the read of
-// the stream's consumer names (migrationNames), which envoy-dispatch's start, an owning one,
-// lists the consumers of a stream that still carries the role lanes with. It reads no consumer but
-// its own durables and its listener's, so that start is refused the read of the first other
-// consumer it lists, and returns the refusal. Subscribe: every session's agent stream frames.
+// the stream's consumer names (migrationNames), with which the start of the listener beside
+// envoy-dispatch, an owning one, lists the consumers of a stream that still carries the role lanes;
+// envoy-dispatch's own start owns no stream. This user reads no consumer but Dispatch's durables and
+// its listener's, so that start is refused the read of the first other consumer it lists, and
+// returns the refusal. Subscribe: every session's agent stream frames.
 //
 // Its publish deny is the listener grant's with Dispatch's lane (dispatchLane) taken off, so this
 // set still allows that lane: envoy-dispatch's outbox publishes every event there as this user. It
@@ -719,13 +721,15 @@ func DispatchDurables() []string {
 // (resumeLane).
 //
 // It keeps the rest of the listener's own lanes, the kept lane (bus.KeptTopicPrefix) and the
-// takeover lane (bus.TakeoverSubjectPrefix), and the wake topic (bus.LegionWakeTopic), since this
-// user publishes them. The outbox keeps a role route's copy on the kept lane
+// takeover lane (bus.TakeoverSubjectPrefix), and every wake subject (bus.IsLegionWakeSubject),
+// since this user publishes them. The outbox keeps a role route's copy on the kept lane
 // (internal/dispatch/outbox/role.go). The listener beside envoy-dispatch keeps a role message with
 // no holder there and moves the kept lane's drain cursors (cmd/listener/role_keep.go). Its sweep
 // also runs the passes of the takeover records, and a pass writes its record again on the takeover
-// lane (cmd/listener/role_takeover.go). It also reports role and agent wakes and its
-// listener_ready on the wake topic (cmd/listener/wake.go). It keeps every session's agent subject
+// lane (cmd/listener/role_takeover.go). It also reports role, agent and followed-topic wakes on
+// the shared wake subject (bus.LegionWakeTopic) and on each known project's
+// (contracts.LegionWakeSubject), and its listener_ready on the shared one alone
+// (cmd/listener/wake.go). It keeps every session's agent subject
 // too (contracts.LegacyAgentSubject): Dispatch queues a person's targeted message there for a
 // session no store of the listener's holds (internal/dispatch/api/message_queue_publish.go).
 //

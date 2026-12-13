@@ -52,6 +52,7 @@ requests at a broker the caller runs, as the secrets broker's docs rig
 publisher on for a driver that proves what a delivery writes. It is the rig's
 own variable because a shell's `NATS_URLS` is the Envoy listener's, and a server
 that took it would publish test notifications where real sessions receive them.
+Before starting Dispatch with a caller-supplied bus, start the Envoy listener on that bus and wait for `/readyz` to answer 200, or start the test `natsd` with `-envoy-stream` and wait for `natsd: provisioned ENVOY_NOTIFICATIONS`.
 
 `DATABASE_URL` is a one-stack run's input unless it names a Postgres of its own
 (stacks, below), and must name an isolated
@@ -147,8 +148,9 @@ A run writes its traces and failure shots under `e2e/test-results` (`outputDir` 
 checkout deletes the first one's: give each of two runs that share a checkout its own
 `--output <dir>`.
 
-For a spec you add or change, the applicable [browser CI checks](../../../.github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane)
-must pass at the head to prove the change.
+For a spec you add or change, the browser CI checks that run it must pass at the head to prove
+the change: `dispatch-browser-pr` on a pull request, and `dispatch-browser` under the
+`lane:dispatch_browser` label and in the merge queue.
 
 A SIGTERM stops the stacks this suite starts and no more. A run that holds a stubbed row also
 starts Playwright's own `webServer` (`e2e/stub/static-server.ts`), which Playwright stops on a
@@ -379,7 +381,7 @@ CI's multiprocess job runs it on the harness's own Postgres instead, with the di
 
 ```bash
 cd packages/dispatch
-DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215 \
+DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7 \
   DISPATCH_E2E_PG_STALL_DIR="$(mktemp -d)" bun run e2e:multiprocess
 ```
 
@@ -511,6 +513,28 @@ bun run build:contracts
 bun run build:web
 bunx playwright test --config e2e/playwright.config.ts --project=stub e2e/issue-details.diagnostic.stub.e2e.ts
 ```
+
+### Attribution-move event views
+
+`e2e/attribution-move.e2e.ts` seeds two neutral issues in the same project, a move of `acme/widgets#42` with its deciding body trailer, and an older `#41` event without `reason`.
+It checks both issues' payloads through the real events API, then reads each issue's Activity rows and pins both events through their Pin buttons.
+The margin's Pinned tab exercises `PinnedTab` → `EventBody` → `eventDescription`; Activity uses `activityDescription`, so the row reaches both existing renderers without a new page.
+It checks the PR, both issue keys and source on old and new events, and the full trailer on new events, and saves `departed-activity.png`, `reached-activity.png`, `departed-pinned.png` and `reached-pinned.png` under `testInfo.outputPath()`.
+The row has no `@pr` tag; select it explicitly:
+
+```bash
+cd packages/dispatch
+DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin \
+  bunx playwright test --config e2e/playwright.config.ts --project=chromium \
+  e2e/attribution-move.e2e.ts --workers=1
+```
+
+Build the contracts once with `bun run build:contracts` and install Chromium before this command; it builds no web bundle.
+Give the harness a prebuilt `web/dist`, or set `DISPATCH_E2E_SERVER_WEB_DIST` to an absolute path to the web build to prove.
+Run this same test unchanged against the pre-change build and the head build.
+Its selectors use the existing PR identity, not the new reason, so the pre-change failure must be the missing explanation after fixture, navigation and pin assertions have passed.
+Use the PostgreSQL 18 provider above with `DATABASE_URL` unset, or replace that provider with an isolated loopback `DATABASE_URL`; the harness empties its database.
+Run neither variant against production.
 
 ### Lists of options
 
@@ -644,6 +668,40 @@ threads: at most 1.25 times the median with 250, from eleven loads of each.
 `chromium-alone` also runs `e2e/conversation-large.e2e.ts`, which holds the Conversation of an
 issue larger than the largest in production to every card drawn within 10 s of the press, with no
 long task over 500 ms, at 1440 px and at 390 px, and to a failed comments read that the tab says.
+
+`chromium-alone` also runs `e2e/deep-documents.e2e.ts`, one row for each of the five deep corpus
+documents (the chained and nested lists, the 100-deep quotes and the 32-deep typed blocks).
+A row loads the document's tree into the live spec editor with its document socket cut, writes it
+back with `getMarkdown` and reads that writing back through Dispatch and the headless engine.
+As the row's negative control, the same comparison runs against the read-back with its deepest
+text block removed, and must find differences, one of which names that block by its path.
+It stores the document, then has a reader who may not write open a numbered version of it and a
+priority whose description is it.
+It cold-loads the issue's spec page, types at the end of the deepest text block, and writes and
+reads the edited document back.
+The runner gives every step a deadline, so a page that hangs fails that step softly and the row
+goes on to its next sample or step.
+Each fresh page, stored page and cold load opens a context of its own, but the writing before any
+edit runs in the first fresh page and the typing in the last cold load: when that page failed, that
+step fails without running and opens no context.
+A context close that throws or passes its deadline fails the row softly too.
+In CI, Playwright goes on to a row's next step after a missed deadline, but the 6-minute bound of
+the `chromium-alone` leg's browser step bounds the whole leg, so a row that spends more on missed
+deadlines than that bound's margin ends the leg at that step, which fails by name
+([the alone job's budget](../../../.github/ci-notes/dispatch-browser.md#alone-budget)).
+`DISPATCH_E2E_DEEP_SAMPLES` is the count of fresh pages, cold loads and presses each row takes: a
+whole number from 1, in decimal digits, and 1 where it is unset or empty, which is the lane's
+run; any other text is refused as the file loads.
+Every count holds each `setDocumentJSON` and `getMarkdown` call to 1 s.
+Every count also records the 90th percentiles of the first screen and of a press to its display.
+From 20 samples the row holds them to 2.5 s and 200 ms.
+The check's measured run is 20 samples, one worker wide:
+
+```bash
+DISPATCH_E2E_DEEP_SAMPLES=20 bun run e2e -- --project=chromium-alone \
+  e2e/deep-documents.e2e.ts --workers=1
+```
+
 `firefox-alone` and `webkit-alone` run `e2e/heavy-bodies.e2e.ts` in the other two engines.
 Each sets `default: false`, so a run that names no project runs none of their rows. Each caps
 its own workers at one.
@@ -651,9 +709,9 @@ Run wall-clock tests with one worker so that other rows do not affect the readin
 `e2e/main-thread-hold.ts` fails a measuring row of `e2e/heavy-bodies.e2e.ts` or
 `e2e/nested-directive.e2e.ts` if the run uses more than one worker.
 `e2e/agent-workspace-budget.e2e.ts`, `e2e/agent-workspace-timing.e2e.ts`,
-`e2e/selection-in-view-cost.e2e.ts`, `e2e/block-places.e2e.ts` and
-`e2e/inbox-dismissed-timing.e2e.ts` read their own clocks and take the one worker from the
-command that runs them.
+`e2e/selection-in-view-cost.e2e.ts`, `e2e/block-places.e2e.ts`,
+`e2e/deep-documents.e2e.ts` and `e2e/inbox-dismissed-timing.e2e.ts` read their own clocks and
+take the one worker from the command that runs them.
 Run `bun run e2e:clock` to select all three projects with `--workers=1`. To run just the
 workspace budget check, use
 `bun run e2e -- --project=chromium-alone e2e/agent-workspace-budget.e2e.ts --workers=1`.
@@ -754,10 +812,13 @@ Monotonic timestamps share one machine's clock, not a wall-clock epoch.
 Each span start and its record carry `entryResources`, read just before `entryNs`, and each record carries `exitResources`, read just after `exitNs`.
 Only those resource snapshots are outside the timestamps: span-start persistence, load-hook observations and cache hashing still run inside the measured interval.
 A snapshot's `atNs` is read first, on that monotonic nanosecond clock; `cpuUserUs` and `cpuSystemUs` are the whole process's cumulative user and system CPU microseconds (`process.cpuUsage()`); `eventLoop` holds the main thread's cumulative `idleMs` and `activeMs` milliseconds (`performance.eventLoopUtilization()` from `node:perf_hooks`), or is `null` before that loop starts, while Node reports zeros.
-Exit minus entry is a span's CPU and event-loop time; summed over billable spans only, as wall time is, no nested span counts twice, and an entry `eventLoop` of `null` leaves that span's idle time unknown.
+A span's CPU time is exit (user + system) minus entry (user + system), and its event-loop time is exit minus entry.
+Both are summed over billable spans only, as wall time is, so no nested span counts twice.
+An entry `eventLoop` of `null` leaves that span's idle time unknown.
 CPU time includes every thread of the process, so it is not capped at the span's wall time and can exceed it; its resolution is the kernel's, and under gVisor it can advance in 10 ms steps.
+Under gVisor, time can move between the user and system counters, so a per-part delta can be negative while the total is non-decreasing.
 Event-loop idle time is the main thread waiting for I/O or a timer: it shows that other main-thread work could run during an await, not that the process was idle.
-The reader refuses a missing, negative or non-finite counter, a non-integer CPU counter, an entry snapshot after `entryNs` or an exit snapshot before `exitNs`, a counter that decreases from entry to exit, and a span start whose entry snapshot differs from its record's.
+The reader refuses a missing, negative or non-finite counter, a CPU counter that is not a safe integer, an entry snapshot after `entryNs` or an exit snapshot before `exitNs`, a CPU total (user + system) or event-loop counter that decreases from entry to exit, an event loop that becomes unknown after starting, and a span start whose entry snapshot differs from its record's.
 These counters attribute no span's cost to parsing, compilation, garbage collection or any other cause.
 The collector requires Node's synchronous `registerHooks` and Playwright's synchronous transform loader; unsupported loaders remain unknown.
 `bun test e2e/__tests__/module-timing-collector.test.ts`, `e2e/__tests__/module-timing-reader.test.ts` and `e2e/__tests__/module-timing-observer.test.ts` prove the mechanism without browsers: lifecycle and row witnesses, cache, failed, killed and replacement workers, activation modes, the reader's refusals and framing, and observer-only IO failures.
@@ -1103,6 +1164,10 @@ see the module doc of `web/src/components/focus-place.ts`.
 side: the sidebar it shows narrows the pane area, whose commit disables that control, and the
 row reads the focus on the pane; a native `disabled` takes the focus with no `focusout`. See the
 module doc of `web/src/components/focus-place.ts`.
+`agent-workspace`'s empty-composer row takes the focused right composer away through another tab's sidebar.
+It checks body focus and every scroll offset beside the populated left transcript as its pane widens.
+The empty composer must keep its height.
+See the module doc of `web/src/components/focus-place.ts`.
 Delayed margin disclosures, whose focus and scroll frames the engine schedules: `issue-page-h`'s
 marked card reaching Details after the reader's first act, and `deep-links`' document item reaching
 the phone review sheet after that act, each keeping the closed disclosure and the reader's focus;
@@ -1226,6 +1291,8 @@ container-query engine, and the one-socket invariant also run in WebKit, the eng
 Safari uses. So does an empty box that grows with its text, which WebKit sizes without its
 placeholder and the touch floor holds to one line: `ask-header-at-width`'s row on the empty
 reason box and answer box.
+`agent-view`'s empty-composer row checks that the actual textarea does not scroll with the phone keyboard up.
+The complete delivery-mode prefix stays visible while the footer and its picker are hidden.
 So do the nine phone Inbox rows (bar and chips, reading strip, keyboard and navigation),
 the two Snooze refusals that must wrap without widening the page, the phone reading view
 row that answers, reviews and hands on a question, and the three rows in which a dialog meets
@@ -1415,8 +1482,9 @@ worker wide. For the rows that measure through `e2e/main-thread-hold.ts` the row
 the run to that: its guard fails a measuring row in a run of more than one worker rather than
 letting it report a reading of what the other workers were running, so such a reading survives
 only where it was taken alone, whatever project it was taken in. `agent-workspace-timing.e2e.ts`,
-`agent-workspace-budget.e2e.ts`, `selection-in-view-cost.e2e.ts`, `block-places.e2e.ts` and
-`inbox-dismissed-timing.e2e.ts` read their own clocks rather than using that guard.
+`agent-workspace-budget.e2e.ts`, `selection-in-view-cost.e2e.ts`, `block-places.e2e.ts`,
+`deep-documents.e2e.ts` and `inbox-dismissed-timing.e2e.ts` read their own clocks rather than
+using that guard.
 For those files, the refusal at the top of `e2e/playwright.config.ts` (`clockFile`) prints `--workers=1`, and
 `bun run e2e:clock` names it too.
 Each still caps its own workers at one, which holds a project's own rows to one at a time
@@ -1444,6 +1512,9 @@ it reads (the CDP `TaskDuration` metric).
 `block-places.e2e.ts` also runs only in `chromium-alone`, since it profiles placement work with CDP.
 `inbox-dismissed-timing.e2e.ts` also runs only in `chromium-alone`; the focus and row-count
 proof runs in `chromium`, in `inbox-dismissed-window.e2e.ts`.
+`deep-documents.e2e.ts` also runs only in `chromium-alone`; its default one-sample run asserts
+the editor call bounds and records the first-screen and key-to-display p90s, and
+`DISPATCH_E2E_DEEP_SAMPLES=20` asserts their measured targets too.
 The clock projects select by `testMatch` alone, where `webkit` and `firefox` select by an engine tag:
 their axis is the file, not a behaviour. Every row of a clock-read file runs here whatever it
 asserts, because what puts it here is that its claim is a wall-clock time, and
