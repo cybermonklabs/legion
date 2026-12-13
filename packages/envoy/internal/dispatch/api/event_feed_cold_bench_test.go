@@ -36,7 +36,7 @@ func coldFeedDisplayCache(filler json.RawMessage, round int) {
 // coldFeedAnswers empties the answers the two lists keep, which a restart empties and which any
 // write to the issue invalidates: a feed read after either is an answer encoded and compressed
 // again.
-func coldFeedAnswers(s *server) { s.listAnswers = newListAnswerCache() }
+func coldFeedAnswers(s *server) { s.listAnswers = newListAnswerCache(listAnswerCacheBytes) }
 
 // coldFeedUnstoredTrees empties the table of stored trees, which is the state of a deployment
 // between the migration and the end of the fill pass (texttreefill): the read finds no tree,

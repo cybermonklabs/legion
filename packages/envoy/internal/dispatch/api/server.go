@@ -45,6 +45,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
+	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -712,6 +713,9 @@ type server struct {
 	// (directServer) has none, and every method of the cache takes a nil one, which keeps
 	// nothing.
 	listAnswers *listAnswerCache
+	// commentLists keeps each comment list a read built, so the next build reads only the comments
+	// written since (comment_list_rows.go).
+	commentLists *commentListCache
 	serverRouteState
 	serverSearchState
 	serverSourceMapsState
@@ -1060,9 +1064,14 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	if lifetime == nil {
 		panic("api.Register: the lifetime parameter is required: it is the context that ends the delivery hub, the event stream relay and every live socket (a test passes t.Context())")
 	}
-	s := &server{deps: deps, lifetime: lifetime, listAnswers: newListAnswerCache(), rosters: rosterCache{
-		ttl: cmp.Or(deps.RouteRosterTTL, routeRosterTTL), silenceTTL: routeRosterSilenceTTL,
-	}}
+	memory := memorybudget.Limit()
+	s := &server{
+		deps: deps, lifetime: lifetime,
+		listAnswers:  newListAnswerCache(memorybudget.Share(memory, listAnswerCacheBytes, 1<<30)),
+		commentLists: newCommentListCache(memorybudget.Share(memory, commentListCacheBytes, 1<<30)),
+		rosters: rosterCache{
+			ttl: cmp.Or(deps.RouteRosterTTL, routeRosterTTL), silenceTTL: routeRosterSilenceTTL,
+		}}
 	s.issueMapWalkLimit = issueMapWalkBound
 	s.questionMapSeal = newQuestionMapETagSeal(deps.QuestionMapETagKeys)
 	s.questionBlocksCache = refs.DefaultQuestionBlocksCache()

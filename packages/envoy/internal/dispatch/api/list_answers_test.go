@@ -638,7 +638,7 @@ func TestTwoBuildsNeverShareAListValidator(t *testing.T) {
 // would fill the pod.
 func TestAKeptListAnswerIsChargedTheKeyAndTheBufferItHolds(t *testing.T) {
 	t.Parallel()
-	cache := newListAnswerCache()
+	cache := newListAnswerCache(listAnswerCacheBytes)
 	const ownerBytes = 1 << 20
 	body := make(listAnswerBytes, 3, 4096)
 	key := listAnswerKey{route: eventFeedRoute, owner: strings.Repeat("k", ownerBytes), etag: `"a validator"`}

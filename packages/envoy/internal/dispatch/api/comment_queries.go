@@ -75,6 +75,9 @@ func (s *server) listComments(w http.ResponseWriter, r *http.Request) {
 // name is the owner as the request spells it: the key the kept answer is filed under beside its
 // ETag, and the subject the display tree read is logged against.
 //
+// A list at the present that the kept answers cannot write is built from the list this server
+// kept at its last build, reading only the comments written since (commentListAnswer).
+//
 // A list at a cut is read whole every time, as a page of the feed at a cut is (listIssueEvents):
 // it reads no basis (readCommentListBasis), whose counters keep no history, and nothing kept, and
 // it goes out under an ETag over the cut and its own bytes, kept under no key
@@ -97,9 +100,10 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 	trees := wantsDisplayTrees(r)
 	cut, atCut := asof.CutFrom(r.Context())
 	var key listAnswerKey
-	ownerHeld := false
+	var basis commentListBasis
 	if !atCut {
-		basis, err := s.readCommentListBasis(r.Context(), owner)
+		var err error
+		basis, err = s.readCommentListBasis(r.Context(), owner)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -112,7 +116,15 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 		if s.listAnswers.answer(w, key) {
 			return
 		}
-		ownerHeld = basis.ownerHeld
+		if page == nil {
+			answer, err := s.commentListAnswer(r.Context(), owner, artifactFilter, name, trees, basis)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			s.writeCommentListAnswer(w, key, answer, basis.ownerHeld)
+			return
+		}
 	}
 	// The answer is kept and handed to every reader whose request names this owner and ETag
 	// (listAnswers), so it is read as everyReader: one reader's view of a block reserved for its
@@ -146,7 +158,7 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 		s.writePastListAnswer(w, r, cut, encoded, trees)
 		return
 	}
-	s.writeListAnswer(w, key, encoded, ownerHeld)
+	s.writeListAnswer(w, key, encoded, basis.ownerHeld)
 }
 
 // commentListBasis is what a comment list's validator is built on (commentListETag), with whether
@@ -653,23 +665,33 @@ func (s *server) hydrateCommentSideTables(ctx context.Context, q queryer, who mo
 	if len(comments) == 0 {
 		return comments, nil
 	}
-	ids := make([]string, len(comments))
+	if err := hydrateCommentSides(ctx, q, comments); err != nil {
+		return nil, err
+	}
 	replies := make([]*model.Comment, len(comments))
 	for index := range comments {
-		ids[index] = comments[index].ID
 		replies[index] = &comments[index]
+	}
+	if err := hydrateCommentReplyBlocks(ctx, q, who, replies...); err != nil {
+		return nil, err
+	}
+	return comments, nil
+}
+
+// hydrateCommentSides sets each comment's mentions and delivery attempts, read in one statement.
+func hydrateCommentSides(ctx context.Context, q queryer, comments []model.Comment) error {
+	ids := make([]string, len(comments))
+	for index := range comments {
+		ids[index] = comments[index].ID
 	}
 	rows, err := q.Query(ctx, commentSideTablesQuery, ids)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	sides, err := scanCommentSideTables(rows)
 	rows.Close()
 	if err != nil {
-		return nil, err
-	}
-	if err := hydrateCommentReplyBlocks(ctx, q, who, replies...); err != nil {
-		return nil, err
+		return err
 	}
 	for index := range comments {
 		comment := &comments[index]
@@ -682,7 +704,7 @@ func (s *server) hydrateCommentSideTables(ctx context.Context, q queryer, who mo
 			comment.Deliveries = []model.CommentDelivery{}
 		}
 	}
-	return comments, nil
+	return nil
 }
 
 // hydrateWrittenComment is the comment a write answers, with the side tables GET

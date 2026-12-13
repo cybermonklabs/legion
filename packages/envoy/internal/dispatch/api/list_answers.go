@@ -38,12 +38,12 @@ import (
 // expanding on every read without it, which is the work the cache exists to remove. The cost is
 // one body held twice at most, under a bound that holds whole answers anyway.
 
-// listAnswerCacheBytes bounds the answers kept here. 64 MiB holds the warm lists of a few
-// thousand issues at the size the trees make them, which is every list a deployment's readers
-// touch in a working day; it is the bound the display trees of the same process are held to
-// (pmdoc.DisplayCacheBytes), a bound a server carries beside its pools rather than a target to
-// fill. The bound is on what each entry really holds, which this file counts for every entry it
-// keeps (listAnswerEntrySize).
+// listAnswerCacheBytes is the least the answers kept here may hold, and their bound where the
+// process's memory is not known. A server holds a share of its memory between this and 1 GiB
+// (memorybudget.Share, register): the compressed comment list of one large issue with its trees
+// runs to megabytes, and an answer the cache has dropped is built again on its next read. The
+// bound is on what each entry really holds, which this file counts for every entry it keeps
+// (listAnswerEntrySize).
 const listAnswerCacheBytes = 64 << 20
 
 // listAnswerEntryBytes is what one entry costs beyond the answer's buffer and the bytes of the
@@ -64,10 +64,10 @@ const (
 
 // listAnswerKey is everything that decides one list answer's bytes. The ETag carries what the
 // answer is made of - for the feed the issue's event sequence and the paging query, for the
-// comment list the answer's own bytes - and, for both, the trees variant, the display parser
-// version and the build (listETag), so a deploy of any kind and a caller that changes its header
-// both land on keys of their own. Beside it the key names the route and its owner, which the
-// ETag of neither list carries, and the content coding the caller takes, which decides whether
+// comment list its watermark (commentListETag) - and, for both, the trees variant, the display
+// parser version and the build (listETag), so a deploy of any kind and a caller that changes its
+// header both land on keys of their own. Beside it the key names the route and its owner, which
+// the ETag of neither list carries, and the content coding the caller takes, which decides whether
 // the entry holds the compressed form or the plain one.
 //
 // The owner is the owner exactly as the request spelled it, which a signed-in caller chooses and
@@ -92,8 +92,9 @@ type listAnswerCache struct {
 	writes atomic.Uint64
 }
 
-func newListAnswerCache() *listAnswerCache {
-	return &listAnswerCache{Cache: bytelru.New[listAnswerKey, listAnswerBytes](listAnswerCacheBytes)}
+// newListAnswerCache is an empty cache of answers holding at most bound bytes of entries.
+func newListAnswerCache(bound int64) *listAnswerCache {
+	return &listAnswerCache{Cache: bytelru.New[listAnswerKey, listAnswerBytes](bound)}
 }
 
 // answer writes the answer kept under key and reports whether it had one. Every method here

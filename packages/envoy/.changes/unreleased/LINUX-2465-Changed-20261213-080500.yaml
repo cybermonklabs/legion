@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  `GET /api/v1/issues/{key}/comments` and `GET /api/v1/artifacts/{id}/comments` no longer build a
+  list whole after each change to it. The server keeps each list it built, and the next build
+  reads only the comments written since, which migration `20261213074229_comment_list_marks`
+  marks: one row per comment per list, written by the triggers that raise the list's watermark.
+  It also compresses the answer in pieces and compresses again only the pieces that changed. Every
+  answer is the same, byte for byte, once inflated; the compressed bytes are one gzip stream of
+  several deflate pieces. The display trees, the kept list answers and the kept lists are each
+  bounded by a sixteenth of the process's memory limit (its Go memory limit, else its cgroup's
+  `memory.max`), between 64 MiB and 1 GiB; they were each held to 64 MiB.
+time: 2026-12-13T08:05:00Z
