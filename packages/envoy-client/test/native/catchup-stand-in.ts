@@ -4,6 +4,7 @@ import {
   CATCHUP_UNAVAILABLE_RETRY_AFTER_MS,
   CATCHUP_VERB_TYPES,
   type CatchupAnswer,
+  type CatchupDeadLetterRecord,
   type CatchupFramesResult,
   type CatchupGap,
   type CatchupRefusal,
@@ -24,9 +25,11 @@ import {
   envoyNativePositionKey,
   formatNatsTimeStamp,
   MARKER_HEADER,
+  nativePositionKeySubject,
   NO_PROJECT,
   ORIGIN_PROJECT_HEADER,
   ORIGIN_SUBJECT_HEADER,
+  PUBLICATION_DIGEST_HEADER,
   parseNatsTimeStamp,
   parseSequence,
   parseSessionMailboxSubject,
@@ -44,6 +47,7 @@ import type { RegistrationPair } from "../../src/native/positions";
 import { headerEntries } from "../../src/native/session";
 import { subjectsOverlap } from "../../src/stream-topics";
 import {
+  kvStream,
   mailboxesState,
   msgHeaders,
   type NativeSessionUser,
@@ -178,6 +182,12 @@ export interface StoredRequest {
   readonly requestId: string;
 }
 
+export interface StoredCatchupDeadLetter {
+  readonly recordSeq: number;
+  readonly record: CatchupDeadLetterRecord;
+  readonly positionBeforeStore: EnvoyNativePosition | undefined;
+}
+
 /** One settle of a sender reservation: its outcome and the instance it named. */
 export interface SenderSettle {
   readonly outcome: CatchupSettleOutcome;
@@ -263,6 +273,7 @@ export interface CatchupStandIn {
   requestsOf(verb: string, user: NativeSessionUser): CatchupRequestRecord[];
   /** Every request it kept, in the order it kept them. */
   readonly stored: readonly StoredRequest[];
+  deadLettersOf(user: NativeSessionUser): readonly StoredCatchupDeadLetter[];
   /** The reservations of session `sid`'s sends, in the order they were made. */
   reservations(sid: string): readonly SenderReservation[];
   /** Gives session `sid` the sender rate `rate` from now on, with a full budget: its reservations
@@ -404,6 +415,7 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
   const random = options.random ?? cryptoRandomBytes;
   const jsm: JetStreamManager = await jetstreamManager(connection, { checkAPI: false });
   const requests: CatchupRequestRecord[] = [];
+  const deadLetters = new Map<string, StoredCatchupDeadLetter>();
   const refusals = new Countdown<CatchupRefusal>();
   const holds = new Countdown<true>();
   const drops = new Countdown<true>();
@@ -815,9 +827,49 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
         heads.set(context, { state: "retired", retirementSeq: recordSeq });
         return { request_id, result };
       }
-      case "deadletter":
-        recordSeq += 1;
-        return { request_id, result: { record_seq: recordSeq } };
+      case "deadletter": {
+        const refused = request as CatchupWireTypes["CatchupDeadLetterRequest"];
+        const copy = await jsm.streams.getMessage(ENVOY_MAILBOXES_STREAM, {
+          seq: refused.mailbox_seq,
+        });
+        if (copy === null || parseSessionMailboxSubject(copy.subject)?.sid !== sid) {
+          return { request_id, refusal: { code: "copy_not_found" } };
+        }
+        const { identity } = await capture();
+        const key = `${context}.${identity}.${copy.seq}`;
+        let stored = deadLetters.get(key);
+        if (stored === undefined) {
+          const originProject = copy.header.get(ORIGIN_PROJECT_HEADER);
+          // A malformed envelope need not name a sender, which the native DeadLetter form requires.
+          const record = decodeCatchup(
+            "CatchupDeadLetterRecord",
+            encodeCatchup("CatchupDeadLetterRecord", {
+              recipient_session_id: sid,
+              recipient_context_id: ctx,
+              mailbox_stream_id: identity,
+              mailbox_subject: copy.subject,
+              mailbox_seq: copy.seq,
+              publication_digest: copy.header.get(PUBLICATION_DIGEST_HEADER),
+              origin_subject: copy.header.get(ORIGIN_SUBJECT_HEADER),
+              ...(originProject === "" ? {} : { origin_project: originProject }),
+              reason: refused.reason,
+              ...(refused.detail === undefined ? {} : { detail: refused.detail }),
+            })
+          );
+          // A replica read could hide a position written before this request.
+          const position = await jsm.streams.getMessage(kvStream(ENVOY_POSITIONS_BUCKET), {
+            last_by_subj: nativePositionKeySubject(sid, ctx),
+          });
+          const positionBeforeStore =
+            position === null
+              ? undefined
+              : decodeEnvoyNativePosition(new TextDecoder().decode(position.data));
+          recordSeq += 1;
+          stored = { recordSeq, record, positionBeforeStore };
+          deadLetters.set(key, stored);
+        }
+        return { request_id, result: { record_seq: stored.recordSeq } };
+      }
       case "reserve": {
         const { publication_id, source } = request as CatchupWireTypes["CatchupReserveRequest"];
         const key = `${sid}.${publication_id}`;
@@ -985,6 +1037,15 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
     get stored() {
       return [...store.values()];
     },
+    // A snapshot: Bun's toMatchObject writes its matchers into the object it reads, which would
+    // change the stored record a later read of the row compares.
+    deadLettersOf: (user) =>
+      structuredClone(
+        [...deadLetters.values()].filter(
+          ({ record }) =>
+            record.recipient_session_id === user.sid && record.recipient_context_id === user.ctx
+        )
+      ),
     reservations: (sid) =>
       [...reservations.values()]
         .filter((reservation) => reservation.sid === sid)

@@ -534,17 +534,27 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
         periods,
       });
       sessions.push(session);
-      await until(
-        "the first dead letter sent",
-        () => catchup.requestsOf("deadletter", INPUT).length === 1
+      const firstDeadLetter = await until(
+        "the first refused copy stored",
+        () => catchup.deadLettersOf(INPUT)[0]
+      );
+      expect(firstDeadLetter.record).toMatchObject({
+        mailbox_subject: sessionMailboxSubject(INPUT.sid, INPUT.ctx),
+        mailbox_seq: refused[0]?.seq,
+        mailbox_stream_id: await cluster.mailboxStreamId(),
+        reason: AGENT_INPUT_REFUSED,
+        detail: "other_session",
+      });
+      expect(firstDeadLetter.positionBeforeStore?.mailbox_seq).toBeLessThan(
+        firstDeadLetter.record.mailbox_seq
       );
       expect(shown(stand, INPUT.sid)).toEqual([own.digest, peer.digest]);
-      // The position waits on the dead letter: it holds the peer copy, not the refused one.
       const waiting = await until("the position at the peer copy", async () => {
         const read = await readPosition(harness, INPUT);
         return read?.position.mailbox_seq === peer.seq ? read.position : undefined;
       });
       expect(waiting.outcome).toBe("handled");
+      expect(watch.writes.filter((write) => write.outcome === "refused")).toEqual([]);
       catchup.release("deadletter");
       await until("the last copy handled", () => shown(stand, INPUT.sid).length === 3);
       expect(shown(stand, INPUT.sid)).toEqual([own.digest, peer.digest, last.digest]);
@@ -571,6 +581,25 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
           detail: planted[index]?.case,
         }))
       );
+      const storedLetters = catchup.deadLettersOf(INPUT);
+      expect(storedLetters.map(({ record }) => record)).toEqual(
+        refused.map((copy, index) => ({
+          recipient_session_id: INPUT.sid,
+          recipient_context_id: INPUT.ctx,
+          mailbox_subject: sessionMailboxSubject(INPUT.sid, INPUT.ctx),
+          mailbox_seq: copy.seq,
+          mailbox_stream_id: firstDeadLetter.record.mailbox_stream_id,
+          publication_digest: copy.digest,
+          origin_subject: planted[index]?.originSubject,
+          origin_project: planted[index]?.case === "project_mismatch" ? "OPS" : PROJECT,
+          reason: AGENT_INPUT_REFUSED,
+          detail: planted[index]?.case,
+        }))
+      );
+      for (const letter of storedLetters) {
+        expect(letter.positionBeforeStore?.mailbox_seq).toBeLessThan(letter.record.mailbox_seq);
+        expect(letter.positionBeforeStore?.read_seq).toBeLessThan(letter.record.mailbox_seq);
+      }
       expect(session.counters().refused).toMatchObject({
         other_session: 1,
         project_mismatch: 1,
@@ -583,6 +612,7 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
       );
       expect(position.outcome).toBe("handled");
     } finally {
+      catchup.release("deadletter");
       watch.stop();
     }
   });
@@ -656,31 +686,70 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
       role: ROLE,
       pair: { holder_generation: 1n, holder_epoch: 1n },
     });
-    await stand_.sendFrame(planted.sequence);
-    await stand_.sendFrame(ordinary.sequence);
-    await until("the role mail handled", () => recorder.copies.length === 1);
-    expect(recorder.copies[0]?.mailbox.sequence).toBe(ordinary.sequence);
-    await until("both receipts committed", () => session.counters().receipts.completed === 2);
-    expect(stand_.receipts.map((receipt) => receipt.request)).toEqual([
-      {
-        role: ROLE,
-        project: PROJECT,
-        receipt_seq: planted.sequence,
-        holder_generation: 1n,
-        holder_epoch: 1n,
-        refusal: { reason: AGENT_INPUT_REFUSED, detail: "role_mailbox" },
-      },
-      {
-        role: ROLE,
-        project: PROJECT,
-        receipt_seq: ordinary.sequence,
-        holder_generation: 1n,
-        holder_epoch: 1n,
-      },
-    ]);
-    expect(stand_.position).toBe(ordinary.sequence);
-    expect(catchup.requestsOf("deadletter", ROLE_INPUT)).toEqual([]);
-    expect(session.counters().refused.role_mailbox).toBe(1);
+    const lettersBefore = stand_.deadLetters.length;
+    stand_.holdNext();
+    try {
+      await stand_.sendFrame(planted.sequence);
+      await stand_.sendFrame(ordinary.sequence);
+      await until(
+        "the refused role copy routed",
+        () =>
+          stand_.receipts.length > 0 ||
+          catchup.requestsOf("deadletter", ROLE_INPUT).length > 0 ||
+          recorder.copies.some((copy) => copy.mailbox.sequence === planted.sequence)
+      );
+      expect(catchup.requestsOf("deadletter", ROLE_INPUT)).toEqual([]);
+      expect(stand_.receipts[0]?.request?.refusal).toEqual({
+        reason: AGENT_INPUT_REFUSED,
+        detail: "role_mailbox",
+      });
+      expect(stand_.deadLetters.slice(lettersBefore)).toEqual([]);
+      expect(stand_.position).toBe(planted.predecessor);
+      expect(stand_.releaseHeld()).toBe(1);
+      const storedLetters = stand_.deadLetters.slice(lettersBefore);
+      expect(storedLetters).toEqual([
+        {
+          record: {
+            form: "role",
+            identity: { mailbox_subject: stand_.mailbox, mailbox_seq: Number(planted.sequence) },
+            recipient: { project: PROJECT, role: ROLE },
+            mailbox_stream_id: await cluster.mailboxStreamId(),
+            reason: { kind: AGENT_INPUT_REFUSED, case: "role_mailbox" },
+            sender_routing: {
+              session_id: "sender-session",
+              subject: agentSubject(PROJECT, "sender-session"),
+            },
+          },
+          positionBeforeStore: planted.predecessor,
+        },
+      ]);
+      expect(storedLetters[0]?.positionBeforeStore).toBeLessThan(planted.sequence);
+      await until("the role mail handled", () => recorder.copies.length === 1);
+      expect(recorder.copies[0]?.mailbox.sequence).toBe(ordinary.sequence);
+      await until("both receipts committed", () => session.counters().receipts.completed === 2);
+      expect(stand_.receipts.map((receipt) => receipt.request)).toEqual([
+        {
+          role: ROLE,
+          project: PROJECT,
+          receipt_seq: planted.sequence,
+          holder_generation: 1n,
+          holder_epoch: 1n,
+          refusal: { reason: AGENT_INPUT_REFUSED, detail: "role_mailbox" },
+        },
+        {
+          role: ROLE,
+          project: PROJECT,
+          receipt_seq: ordinary.sequence,
+          holder_generation: 1n,
+          holder_epoch: 1n,
+        },
+      ]);
+      expect(stand_.position).toBe(ordinary.sequence);
+      expect(catchup.deadLettersOf(ROLE_INPUT)).toEqual([]);
+      expect(session.counters().refused.role_mailbox).toBe(1);
+    } finally {
+      stand_.releaseHeld();
+    }
   });
 
   // A copy of format 1, which every envelope without a `format` field is, is parsed strictly: a
@@ -719,14 +788,23 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
         periods,
       });
       sessions.push(session);
-      await until("the first dead letter sent", () => {
+      const firstDeadLetter = await until("the first refused envelope stored", () => {
         if (recorder.copies.some((copy) => copy.publicationDigest !== line.digest)) {
           throw new Error("a refused envelope reached the host");
         }
-        return catchup.requestsOf("deadletter", ENVELOPE).length === 1;
+        return catchup.deadLettersOf(ENVELOPE)[0];
       });
+      expect(firstDeadLetter.record).toMatchObject({
+        mailbox_subject: sessionMailboxSubject(ENVELOPE.sid, ENVELOPE.ctx),
+        mailbox_seq: refused[0]?.copy.seq,
+        mailbox_stream_id: await cluster.mailboxStreamId(),
+        reason: "envelope_refused",
+        detail: expect.stringContaining("payload_summary"),
+      });
+      expect(firstDeadLetter.positionBeforeStore?.mailbox_seq).toBeLessThan(
+        firstDeadLetter.record.mailbox_seq
+      );
       expect(shown(stand, ENVELOPE.sid)).toEqual([line.digest]);
-      // The position waits on the dead letter: it holds the one-line copy, not the refused one.
       const waiting = await until("the position while the dead letter waits", () =>
         readPosition(harness, ENVELOPE)
       );
@@ -748,6 +826,25 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
           detail,
         }))
       );
+      const storedLetters = catchup.deadLettersOf(ENVELOPE);
+      expect(storedLetters.map(({ record }) => record)).toEqual(
+        refused.map(({ copy, detail }) => ({
+          recipient_session_id: ENVELOPE.sid,
+          recipient_context_id: ENVELOPE.ctx,
+          mailbox_subject: sessionMailboxSubject(ENVELOPE.sid, ENVELOPE.ctx),
+          mailbox_seq: copy.seq,
+          mailbox_stream_id: firstDeadLetter.record.mailbox_stream_id,
+          publication_digest: copy.digest,
+          origin_subject: topic,
+          origin_project: PROJECT,
+          reason: "envelope_refused",
+          detail,
+        }))
+      );
+      for (const letter of storedLetters) {
+        expect(letter.positionBeforeStore?.mailbox_seq).toBeLessThan(letter.record.mailbox_seq);
+        expect(letter.positionBeforeStore?.read_seq).toBeLessThan(letter.record.mailbox_seq);
+      }
       expect(session.counters().envelopeRefused).toBe(2);
       const position = await until("the last copy's write", () =>
         watch.writes.find((write) => write.mailbox_seq === last.seq)
@@ -759,6 +856,7 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
           .map((write) => write.mailbox_seq)
       ).toEqual(refused.map(({ copy }) => copy.seq));
     } finally {
+      catchup.release("deadletter");
       watch.stop();
     }
   });
@@ -809,42 +907,73 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
       role: ROLE,
       pair: { holder_generation: 1n, holder_epoch: 1n },
     });
-    await stand_.sendFrame(blank.sequence);
-    await stand_.sendFrame(ordinary.sequence);
-    await until(
-      "the refused role copy routed",
-      () =>
-        stand_.receipts.length > before ||
-        catchup.requestsOf("deadletter", ROLE_ENVELOPE).length > 0 ||
-        recorder.copies.length > 0
-    );
-    expect(catchup.requestsOf("deadletter", ROLE_ENVELOPE)).toEqual([]);
-    await until("the role mail handled", () => recorder.copies.length >= 1);
-    expect(recorder.copies[0]?.mailbox.sequence).toBe(ordinary.sequence);
-    await until("both receipts committed", () => session.counters().receipts.completed === 2);
-    expect(stand_.receipts.slice(before).map((receipt) => receipt.request)).toEqual([
-      {
-        role: ROLE,
-        project: PROJECT,
-        receipt_seq: blank.sequence,
-        holder_generation: 1n,
-        holder_epoch: 1n,
-        refusal: {
-          reason: "envelope_refused",
-          detail: expect.stringContaining("payload_summary"),
+    const lettersBefore = stand_.deadLetters.length;
+    stand_.holdNext();
+    try {
+      await stand_.sendFrame(blank.sequence);
+      await stand_.sendFrame(ordinary.sequence);
+      await until(
+        "the refused role copy routed",
+        () =>
+          stand_.receipts.length > before ||
+          catchup.requestsOf("deadletter", ROLE_ENVELOPE).length > 0 ||
+          recorder.copies.some((copy) => copy.mailbox.sequence === blank.sequence)
+      );
+      expect(catchup.requestsOf("deadletter", ROLE_ENVELOPE)).toEqual([]);
+      expect(stand_.receipts[before]?.request?.refusal).toEqual({
+        reason: "envelope_refused",
+        detail: expect.stringContaining("payload_summary"),
+      });
+      expect(stand_.deadLetters.slice(lettersBefore)).toEqual([]);
+      expect(stand_.position).toBe(blank.predecessor);
+      expect(stand_.releaseHeld()).toBe(1);
+      const storedLetters = stand_.deadLetters.slice(lettersBefore);
+      expect(storedLetters).toEqual([
+        {
+          record: {
+            form: "role",
+            identity: { mailbox_subject: stand_.mailbox, mailbox_seq: Number(blank.sequence) },
+            recipient: { project: PROJECT, role: ROLE },
+            mailbox_stream_id: await cluster.mailboxStreamId(),
+            reason: { kind: "envelope_refused" },
+            sender_routing: {
+              session_id: "sender-session",
+              subject: agentSubject(PROJECT, "sender-session"),
+            },
+          },
+          positionBeforeStore: blank.predecessor,
         },
-      },
-      {
-        role: ROLE,
-        project: PROJECT,
-        receipt_seq: ordinary.sequence,
-        holder_generation: 1n,
-        holder_epoch: 1n,
-      },
-    ]);
-    expect(stand_.position).toBe(ordinary.sequence);
-    expect(catchup.requestsOf("deadletter", ROLE_ENVELOPE)).toEqual([]);
-    expect(session.counters().envelopeRefused).toBe(1);
+      ]);
+      expect(storedLetters[0]?.positionBeforeStore).toBeLessThan(blank.sequence);
+      await until("the role mail handled", () => recorder.copies.length >= 1);
+      expect(recorder.copies[0]?.mailbox.sequence).toBe(ordinary.sequence);
+      await until("both receipts committed", () => session.counters().receipts.completed === 2);
+      expect(stand_.receipts.slice(before).map((receipt) => receipt.request)).toEqual([
+        {
+          role: ROLE,
+          project: PROJECT,
+          receipt_seq: blank.sequence,
+          holder_generation: 1n,
+          holder_epoch: 1n,
+          refusal: {
+            reason: "envelope_refused",
+            detail: expect.stringContaining("payload_summary"),
+          },
+        },
+        {
+          role: ROLE,
+          project: PROJECT,
+          receipt_seq: ordinary.sequence,
+          holder_generation: 1n,
+          holder_epoch: 1n,
+        },
+      ]);
+      expect(stand_.position).toBe(ordinary.sequence);
+      expect(catchup.deadLettersOf(ROLE_ENVELOPE)).toEqual([]);
+      expect(session.counters().envelopeRefused).toBe(1);
+    } finally {
+      stand_.releaseHeld();
+    }
   });
 
   test("format cases: a copy with no format field and one of format 1 reach the host, one of format 1 that does not parse is dead-lettered before the position passes it, and one of format 2 waits for a newer reader with no dead letter and no position move, counted and reported to the host once, with the copy after it waiting too", async () => {
@@ -902,6 +1031,24 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
         mailbox_seq: broken.seq,
         reason: "envelope_refused",
         detail: expect.stringContaining("event_id"),
+      },
+    ]);
+    expect(catchup.deadLettersOf(FORMATS)).toEqual([
+      {
+        recordSeq: expect.any(Number),
+        record: {
+          recipient_session_id: FORMATS.sid,
+          recipient_context_id: FORMATS.ctx,
+          mailbox_subject: sessionMailboxSubject(FORMATS.sid, FORMATS.ctx),
+          mailbox_seq: broken.seq,
+          mailbox_stream_id: await cluster.mailboxStreamId(),
+          publication_digest: broken.digest,
+          origin_subject: topic,
+          origin_project: PROJECT,
+          reason: "envelope_refused",
+          detail: expect.stringContaining("event_id"),
+        },
+        positionBeforeStore: expect.objectContaining({ mailbox_seq: one.seq, read_seq: one.seq }),
       },
     ]);
     expect(await readPosition(harness, FORMATS)).toMatchObject({

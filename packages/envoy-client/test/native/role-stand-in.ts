@@ -1,6 +1,11 @@
 import {
+  AGENT_INPUT_REFUSED,
+  agentSubject,
   buildRoleCopyHeader,
   buildServiceFrame,
+  type DeadLetter,
+  deadLetterIdentity,
+  decodeDeadLetter,
   decodeRoleLeaseReadRequest,
   decodeRoleReceiptRequest,
   ENVOY_MAILBOXES_STREAM,
@@ -12,6 +17,7 @@ import {
   NATS_EXPECTED_LAST_SUBJECT_SEQUENCE_HEADER,
   NATS_TTL_HEADER,
   type NativeHeaders,
+  NO_PROJECT,
   parseNatsTimeStamp,
   ROLE_COPY_TTL,
   ROLE_SERVICE_PREFIX,
@@ -55,12 +61,13 @@ import { type RoleGapMarker, roleGapHeaders } from "./frame-builders";
  *
  * A receipt at the lease's holder session and epoch pair commits: the position moves to the
  * receipt's sequence when that is above it, a lease write, and the answer is success with the
- * position. A refusal receipt commits alike, since the stand-in serves in the role service's place
- * the intake of a refused copy, which the role service does not serve. A receipt of another
- * session, or with no lease held, is refused `other_holder`; one at another pair `other_pair`,
- * whatever its sequence. A receipt for another role's mailbox is recorded and not answered. A test
- * can answer the next receipts `retry`, refuse them, commit them and drop their answers, or hold
- * them undecided until it releases them, which decides each against the lease and position then.
+ * position. A refusal receipt stores its dead-letter record before moving the position, since a
+ * refused copy must not disappear from both the mailbox's pending work and the dead-letter store.
+ * A receipt of another session, or with no lease held, is refused `other_holder`; one at another
+ * pair `other_pair`, whatever its sequence. A receipt for another role's mailbox is recorded and
+ * not answered. A test can answer the next receipts `retry`, refuse them, commit them and drop
+ * their answers, or hold them undecided until it releases them, which decides each against the
+ * lease and position then.
  *
  * It removes a stored item as the role service does: deleted as a decided gap of its kind
  * (`expire`), or compacted under a retention descriptor (`compact`); a removed item keeps its place
@@ -127,6 +134,11 @@ export interface RoleReceiptRecord extends RoleRequestRecord {
   readonly fate?: "sent" | "held" | "dropped";
 }
 
+export interface StoredRoleDeadLetter {
+  readonly record: DeadLetter;
+  readonly positionBeforeStore: bigint;
+}
+
 /** One placeholder role catch-up read. */
 export interface RoleCatchupReadRecord {
   readonly sid: string;
@@ -188,6 +200,7 @@ export interface RoleStandIn {
   readonly mailbox: string;
   /** Every receipt, in the order it arrived. */
   readonly receipts: readonly RoleReceiptRecord[];
+  readonly deadLetters: readonly StoredRoleDeadLetter[];
   /** Every lease read, in the order it arrived. */
   readonly leaseReads: readonly RoleRequestRecord[];
   /** Every placeholder role catch-up read, in the order it arrived. */
@@ -259,6 +272,11 @@ type ReceiptAction =
 /** An item the stand-in stored on the mailbox, and how it left the stream if it did. */
 interface MailboxItem {
   readonly sequence: bigint;
+  readonly copy?: {
+    readonly mailboxStreamId: string;
+    readonly sender: string;
+    readonly originProject: string;
+  };
   removed?: RoleGapKind | "compacted";
 }
 
@@ -270,6 +288,7 @@ export async function roleStandIn(options: RoleStandInOptions): Promise<RoleStan
   const jsm: JetStreamManager = await jetstreamManager(connection, { checkAPI: false });
   const js = jetstream(connection);
   const receipts: RoleReceiptRecord[] = [];
+  const deadLetters = new Map<string, StoredRoleDeadLetter>();
   const leaseReads: RoleRequestRecord[] = [];
   const catchupReads: RoleCatchupReadRecord[] = [];
   const positionReads: RolePositionReadRecord[] = [];
@@ -296,11 +315,12 @@ export async function roleStandIn(options: RoleStandInOptions): Promise<RoleStan
   async function store(
     predecessor: bigint,
     headers: NativeHeaders,
-    payload: Uint8Array
+    payload: Uint8Array,
+    copy?: MailboxItem["copy"]
   ): Promise<StoredRoleItem> {
     const ack = await js.publish(mailbox, payload, { headers: msgHeaders(headers) });
     const sequence = BigInt(ack.seq);
-    items.push({ sequence });
+    items.push({ sequence, ...(copy === undefined ? {} : { copy }) });
     return { sequence, predecessor };
   }
 
@@ -362,6 +382,35 @@ export async function roleStandIn(options: RoleStandInOptions): Promise<RoleStan
       return { outcome: "refused", receipt_seq, reason: "other_pair" };
     }
     if (receipt_seq > position) {
+      if (request.refusal !== undefined) {
+        const copy = items.find((item) => item.sequence === receipt_seq)?.copy;
+        if (copy === undefined) throw new Error(`no stored copy for refusal receipt ${receipt_seq}`);
+        const record = decodeDeadLetter(
+          JSON.stringify({
+            form: "role",
+            identity: { mailbox_subject: mailbox, mailbox_seq: Number(receipt_seq) },
+            recipient: { project, role },
+            mailbox_stream_id: copy.mailboxStreamId,
+            reason: {
+              kind: request.refusal.reason,
+              ...(request.refusal.reason === AGENT_INPUT_REFUSED
+                ? { case: request.refusal.detail }
+                : {}),
+            },
+            sender_routing: {
+              session_id: copy.sender,
+              subject: agentSubject(
+                copy.originProject === "" ? NO_PROJECT : copy.originProject,
+                copy.sender
+              ),
+            },
+          })
+        );
+        const key = `${record.mailbox_stream_id}.${deadLetterIdentity(record)}`;
+        if (!deadLetters.has(key)) {
+          deadLetters.set(key, { record, positionBeforeStore: position });
+        }
+      }
       position = receipt_seq;
       leaseWrites += 1;
     }
@@ -497,6 +546,9 @@ export async function roleStandIn(options: RoleStandInOptions): Promise<RoleStan
     role,
     mailbox,
     receipts,
+    get deadLetters() {
+      return structuredClone([...deadLetters.values()]);
+    },
     leaseReads,
     catchupReads,
     positionReads,
@@ -536,7 +588,11 @@ export async function roleStandIn(options: RoleStandInOptions): Promise<RoleStan
         mailboxStreamId: identity,
         predecessor,
       });
-      return store(predecessor, headers, copy.envelope);
+      return store(predecessor, headers, copy.envelope, {
+        mailboxStreamId: identity,
+        sender: copy.sender,
+        originProject: copy.originProject,
+      });
     },
     async storeGapMarker(marker) {
       const predecessor = await lastOnMailbox();
