@@ -290,8 +290,9 @@ const direntBuffer = 8192
 // reopens the directory at each read and skips the entries it returned before (Getdirentries in
 // x/sys's syscall_darwin.go), reads that grow with the square of a directory's size. Of the callers
 // the macOS `legion` CLI reaches, none removes a large tree: they remove a leak check's scratch copy
-// of a few files. A daemon run on darwin would remove its clones this way; no documented setup runs
-// one there.
+// of a few files. The daemon and the pods' hidden `legion workspace-init` commands (provision, and
+// cache in cmd/legion's workspace_cache.go) remove clones this way, and no documented setup runs any
+// of them on darwin.
 type walk struct {
 	buf []byte
 }
