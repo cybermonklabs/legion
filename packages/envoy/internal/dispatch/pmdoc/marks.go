@@ -358,7 +358,7 @@ func (at TextblockAt) writesFormula(r Range, inline []*Node) bool {
 	}
 	kept := false
 	walk(at.Ancestors[len(at.Ancestors)-1], func(node *Node, _ []int, pos, end int) bool {
-		formula := node.Type == "math_inline" && !emptyMathInline(node) || node.Type == "math_block"
+		formula := node.Type == "math_inline" || node.Type == "math_block"
 		kept = formula && (pos < r.From || r.To < end)
 		return !kept
 	})
@@ -373,16 +373,13 @@ func HoldsFormula(doc *Node) bool {
 
 // formulaOrder is the order a formula attention writing opens the marks of the last of nodes in,
 // each node's marks continuing those of the node before it (continuingMarks), the first node's
-// those of active. The renderer drops an empty formula, and writes a line feed in text outside
-// code as a hard break (asWritten), after which it opens the text's marks afresh: every line feed
-// of a kept part or of the written text has the written text or the part after it to follow it,
-// which writtenLineBreaks writes a hard break before.
+// those of active. The renderer writes a line feed in text outside code as a hard break
+// (asWritten), after which it opens the text's marks afresh: every line feed of a kept part or of
+// the written text has the written text or the part after it to follow it, which
+// writtenLineBreaks writes a hard break before.
 func (at TextblockAt) formulaOrder(active []Mark, nodes []*Node) []Mark {
 	formula := func() bool { return true }
 	for _, node := range nodes {
-		if emptyMathInline(node) {
-			continue
-		}
 		if node.Type == "text" && !HasMark(node, "inlineCode") && strings.Contains(node.Text, "\n") {
 			active = nil
 		}
@@ -529,7 +526,7 @@ func (at TextblockAt) CrossedSpan(r, removed Range, spelled Spelling, written *W
 			covers := r.From <= o.from && pos <= r.To
 			spanRange := Range{From: o.from, To: pos}
 			runs := children[o.first:index]
-			removesWhole := removesWritten(runs, o.from, removed)
+			removesWhole := removed.From <= o.from && pos <= removed.To
 			if !removesWhole && writtenAsItsText(o.mark, runs) {
 				return newSpan(o.mark, runs, spanRange), CutsLinkWrittenAsItsText
 			}
@@ -585,21 +582,6 @@ func (at TextblockAt) CrossedSpan(r, removed Range, spelled Spelling, written *W
 		pos += nodeSize(child)
 	}
 	return Span{}, CrossesNoSpan
-}
-
-// removesWritten reports whether removed covers all of runs, a span starting at from, that the
-// renderer writes. It drops an empty formula (asWritten), which an earlier operation of a batch can
-// leave before the document is read again, so an edit that removes the rest removes the span.
-func removesWritten(runs []*Node, from int, removed Range) bool {
-	pos := from
-	for _, run := range runs {
-		end := pos + nodeSize(run)
-		if (pos < removed.From || removed.To < end) && !emptyMathInline(run) {
-			return false
-		}
-		pos = end
-	}
-	return true
 }
 
 // newSpan is the span mark covers over runs, which stand at r.
@@ -826,11 +808,11 @@ func (at TextblockAt) KeptOnSpace(mark Mark, span, r Range, written Written) []s
 
 // writtenEdge is the node the renderer writes at one end of runs, a part of a span, and the
 // character it writes there: the last where last holds, else the first, with next the nodes
-// written after the last. The renderer drops an empty formula (asWritten), and writes a line feed
-// in text outside code as a hard break where more than whitespace follows it (writtenLineBreaks),
-// closing every mark there, so a part that ends or starts at that line feed does so on no space.
-// Where only whitespace may follow, the line feed is read as the space it is, so the part is
-// weighed rather than taken. A formula or another node that is not text ends the part on no space.
+// written after the last. The renderer writes a line feed in text outside code as a hard break
+// where more than whitespace follows it (writtenLineBreaks), closing every mark there, so a part
+// that ends or starts at that line feed does so on no space. Where only whitespace may follow, the
+// line feed is read as the space it is, so the part is weighed rather than taken. A formula or
+// another node that is not text ends the part on no space.
 func writtenEdge(runs []*Node, last bool, next []*Node) (rune, *Node) {
 	for step := range runs {
 		index := step
@@ -839,7 +821,7 @@ func writtenEdge(runs []*Node, last bool, next []*Node) (rune, *Node) {
 		}
 		run := runs[index]
 		switch {
-		case emptyMathInline(run) || run.Type == "text" && run.Text == "":
+		case run.Type == "text" && run.Text == "":
 			continue
 		case run.Type != "text":
 			return utf8.RuneError, run
@@ -861,11 +843,10 @@ func writtenEdge(runs []*Node, last bool, next []*Node) (rune, *Node) {
 }
 
 // writesText reports whether nodes hold more than whitespace, as writtenLineBreaks reads what
-// follows a line feed once the renderer has dropped each empty formula (asWritten): any node that
-// is not text holding only whitespace, an empty formula aside.
+// follows a line feed: any node that is not text holding only whitespace.
 func writesText(nodes []*Node) bool {
 	return slices.ContainsFunc(nodes, func(node *Node) bool {
-		return !emptyMathInline(node) && (node.Type != "text" || strings.TrimSpace(node.Text) != "")
+		return node.Type != "text" || strings.TrimSpace(node.Text) != ""
 	})
 }
 

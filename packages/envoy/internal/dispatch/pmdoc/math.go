@@ -496,6 +496,36 @@ func emptyMathInline(node *Node) bool {
 	return node.Type == "math_inline" && emptyInlineSource(MathSource(node))
 }
 
+// WithoutEmptyFormulas is node less each empty inline formula (emptyMathInline), with the text on
+// each side of one joined where both carry the same marks (joinTexts): the tree a read of node's
+// rendering gives, since no writer writes such a formula (asWritten), and the tree the live read
+// gives, which drops one too (readChildren). An edit that empties a formula writes its textblock
+// through this, so what reads the edit's tree before it is written reads the runs and positions
+// the writer writes. Every node that holds no empty formula is shared, and node is itself where
+// none does.
+func WithoutEmptyFormulas(node *Node) *Node {
+	var children []*Node
+	for index, child := range node.Children {
+		empty := emptyMathInline(child)
+		kept := child
+		if !empty {
+			kept = WithoutEmptyFormulas(child)
+		}
+		if children == nil && (empty || kept != child) {
+			children = append(make([]*Node, 0, len(node.Children)), node.Children[:index]...)
+		}
+		if children != nil && !empty {
+			children = append(children, kept)
+		}
+	}
+	if children == nil {
+		return node
+	}
+	copied := *node
+	copied.Children = joinTexts(children)
+	return &copied
+}
+
 // emptyInlineSource reports whether an inline formula's source has an empty canonical form
 // (CanonicalInlineSource), in a table cell as out of one.
 func emptyInlineSource(source string) bool {

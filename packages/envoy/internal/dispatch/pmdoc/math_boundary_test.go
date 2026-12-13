@@ -597,9 +597,8 @@ func TestWrittenByKeepsTheLinkOfAnAddressAFormulaDocumentWritesAsALink(t *testin
 // (continuingMarks), so a link or a bold mark the written text opens inside the span leaves it
 // whole; a document with no formula writes a link outside bold and bold outside italic, and splits
 // the span. Later rows remove the document's only formula, write its first, break a kept part's
-// line, where the writer opens the next line's marks afresh, end a kept part at a line feed the
-// writer writes as a hard break, which it closes the span at, and keep an empty formula, which the
-// writer drops, both in a document holding a formula and in one with no other.
+// line, where the writer opens the next line's marks afresh, and end a kept part at a line feed the
+// writer writes as a hard break, which it closes the span at.
 func TestKeptOnSpaceFollowsTheWritersMarkOrder(t *testing.T) {
 	t.Parallel()
 	const address = "https://e.example/a\u0001b"
@@ -661,23 +660,6 @@ func TestKeptOnSpaceFollowsTheWritersMarkOrder(t *testing.T) {
 		{"a line feed written as a hard break at a kept part's start", "strong", func() replace {
 			return replace{plainLead(), nil, []*Node{text("said", "strong")}, []*Node{text("\nbold", "strong")}, []*Node{text("X")}}
 		}, nil},
-		{"an empty formula under a link at a kept part's end/beside a formula", "strong", func() replace {
-			empty := linked(&Node{Type: "math_inline", Children: mathText(" "), Marks: []Mark{{Type: "strong"}}}, "v")
-			return replace{formulaLead(), []*Node{text("Sami ", "strong"), empty}, []*Node{text("said", "strong")}, []*Node{text(" bold", "strong")}, []*Node{text("X", "strong")}}
-		}, nil},
-		{"an empty formula without the link a kept part opened outside the span", "strong", func() replace {
-			empty := &Node{Type: "math_inline", Children: mathText(" "), Marks: []Mark{{Type: "strong"}}}
-			lead := append(formulaLead(), linked(text("see "), "u"))
-			return replace{lead, []*Node{linked(text("Sami ", "strong"), "u"), empty}, []*Node{text("said", "strong")}, []*Node{text(" bold", "strong")}, []*Node{text("X", "strong")}}
-		}, []string{"Sami  "}},
-		{"an empty formula under a link at a kept part's end/no other formula", "strong", func() replace {
-			empty := linked(&Node{Type: "math_inline", Children: mathText(" "), Marks: []Mark{{Type: "strong"}}}, "v")
-			return replace{plainLead(), []*Node{text("Sami ", "strong"), empty}, []*Node{text("said", "strong")}, []*Node{text(" bold", "strong")}, []*Node{text("X", "strong")}}
-		}, nil},
-		{"an empty formula at a kept part's end before plain text", "strong", func() replace {
-			empty := &Node{Type: "math_inline", Children: mathText(" "), Marks: []Mark{{Type: "strong"}}}
-			return replace{plainLead(), []*Node{text("Sami ", "strong"), empty}, []*Node{text("said", "strong")}, []*Node{text(" bold", "strong")}, []*Node{text("X")}}
-		}, []string{"Sami  ", " bold"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			edit := row.edit()
