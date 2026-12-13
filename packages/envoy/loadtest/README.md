@@ -1011,6 +1011,22 @@ A run whose first control is not read back stops there.
 A shape that the server refuses under another bound, or finishes within the adapter's limits, is not proof of a CPU- or heap-limit stop.
 The adapter's own named CPU- and heap-limit tests supply the corresponding evidence when no server route can reach the limit.
 
+`-route-samples N` adds the server's CPU per request by route.
+For each size of `-route-sizes` (default 25,600 and 1,048,576 bytes) it creates an issue whose spec is a generated document of that size.
+It writes 20 comments on that issue, each holding a code span, a link, a reference and a fenced block.
+A session then asks a question there, and a person answers it.
+It then drives the read routes production's busiest hour sends most (`scripts/e2e/c-engine-limits-busiest-hour.py`), and the writes beside them.
+These are the question map of the spec and of a comment, with and without the tag of its last answer, the session's answer poll, the issue's comments, summary, events and read, the ask, the spec's references, one comment, `whoami`, the spec's text, a Markdown round trip and a new comment.
+The person routes send `Dispatch-Trees: 1`, as the web app does.
+Each route's first request is measured alone, as the rows above are.
+Then `N` requests go one after another, and the CPU from quiet before the first to quiet after the last is divided by `N`.
+That reading counts the work a request leaves behind its answer, and the caches the first request filled stay warm.
+Where the stack records Dispatch's metrics port, the drive also reads `envoy_dispatch_markdown_engine_calls` around the first request and after each request of the batch.
+It records the first request's engine calls, each later request's calls, and the batch's mean.
+A build with no engine writes no sample, so its counts are absent rather than 0.
+`-writes=false` skips the document requests above, for a run of the routes alone.
+`ENGINE-LIMITS.md` adds the table "CPU per request by route", and `engine-limits.json` adds `routes`.
+
 ## The stack (`stack.sh`)
 
 | Command | What it does |

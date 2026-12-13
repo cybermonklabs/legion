@@ -162,6 +162,7 @@ func ParseForWrite(markdown string, live *Node) (*Node, error) {
 // for its blocks - shares this parse rather than making a second one of the same markdown. A
 // refused parse answers the zero read-back.
 func ParseWritten(markdown string, live *Node) (*Node, WrittenReadBack, error) {
+	defer HoldSharedReads()()
 	// The parse asks for a syntax tree it does not use, so that where markdown is its own
 	// rendering, the read-back, which answers that tree, takes this read rather than a second one
 	// (sharedReads).
@@ -185,6 +186,7 @@ func ParseWritten(markdown string, live *Node) (*Node, WrittenReadBack, error) {
 // onto a block the markdown leaves unchanged (carryBlockIDs), and a block naming none is minted
 // one, as a new document's is.
 func ParseWrittenAsReplacement(markdown string) (*Node, WrittenReadBack, error) {
+	defer HoldSharedReads()()
 	doc, err := parseUnstamped(LineFeeds(markdown), fromStart, true, NewWriteBudget())
 	if err != nil {
 		return nil, WrittenReadBack{}, err

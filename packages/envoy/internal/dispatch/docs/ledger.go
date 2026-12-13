@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 // Ledger is what the document operations joined to one database transaction produce until it
@@ -97,6 +96,10 @@ type Ledger struct {
 	// of the same request that reads that markdown again shares the parse (ReadBackOf). Discard
 	// drops them when the request ends: each is a whole parsed tree of its document.
 	readBacks map[string]pmdoc.WrittenReadBack
+	// releaseShared ends this ledger's hold on pmdoc's shared caches (pmdoc.HoldSharedReads), which
+	// Join and the writers' own ledgers take, so the reads its steps share are kept only while it
+	// runs; Discard calls it once.
+	releaseShared func()
 	// copies are the documents showing a copy of an ask this transaction answered or resolved,
 	// whose settlement it marked owed (SettleCopiesOf); Commit arms each once it has committed.
 	copies []string
@@ -1175,6 +1178,7 @@ var errUnjoined = errors.New("docs: the operation needs a transaction joined wit
 // produce in the returned ledger and queueing their writes for its Commit.
 func (s *Service) Join(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger) {
 	ledger := &Ledger{service: s, tx: tx, writer: tx}
+	ledger.shareReads()
 	return withLedger(ctx, ledger), ledger
 }
 
@@ -1191,7 +1195,12 @@ func (s *Service) Join(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger
 // kept for one release: decisions-step
 func (s *Service) joinAtOnce(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger) {
 	ledger := &Ledger{service: s, tx: tx}
+	ledger.shareReads()
 	return withLedger(ctx, ledger), ledger
+}
+
+func (l *Ledger) shareReads() {
+	l.releaseShared = pmdoc.HoldSharedReads()
 }
 
 // inTransaction reports whether the operations recording into l run inside an open database
@@ -1299,17 +1308,18 @@ func (l *Ledger) publishEvents() {
 	}
 }
 
-// storeVersionTrees stores the display tree of the markdown every version this transaction wrote,
-// now that those versions are durable: a version's markdown is a stored text, and a read of it
-// answers that tree beside it (api's storedText). It stands here, behind the commit, rather than
-// in the routes that write a version, because every one of those writes passes through this
-// ledger while the markdown itself never reaches the route, and because a tree that cannot be
-// stored must not fail a write that has committed: a read of a version whose tree is missing
-// reads the markdown, exactly as it did before there was a table.
+// storeVersionTrees hands the display tree of the markdown every version this transaction wrote to
+// the service's version tree store (versionTreeStore), now that those versions are durable: a
+// version's markdown is a stored text, and a read of it answers that tree beside it (api's
+// storedText). It stands here, behind the commit, rather than in the routes that write a version,
+// because every one of those writes passes through this ledger while the markdown itself never
+// reaches the route, and because a tree that cannot be stored must not fail a write that has
+// committed: a read of a version whose tree is missing reads the markdown, exactly as it did
+// before there was a table.
 //
 // A failure is logged with the documents it was for and changes no answer. The store itself is
 // texttrees.StoreFor, the one policy every path that writes a stored text keeps, which is also
-// why a caller still holding a pooled connection stores nothing; the texts are gathered only
+// why a caller still holding a pooled connection stores nothing; the texts are handed on only
 // where there is something to store, so that caller builds no slice either.
 func (l *Ledger) storeVersionTrees(ctx context.Context) {
 	if len(l.versionTexts) == 0 || store.HoldsPooledConnection(ctx) {
@@ -1317,19 +1327,7 @@ func (l *Ledger) storeVersionTrees(ctx context.Context) {
 	}
 	written := l.versionTexts
 	l.versionTexts = nil
-	texts := make([]string, 0, len(written))
-	for _, one := range written {
-		texts = append(texts, one.markdown)
-	}
-	if err := texttrees.StoreFor(ctx, l.service.store, pmdoc.DisplayLatest, texts...); err != nil {
-		// The documents are listed for this line alone, so they are gathered where it is written
-		// rather than on every committed write.
-		documents := make([]string, 0, len(written))
-		for _, one := range written {
-			documents = append(documents, one.artifactID)
-		}
-		l.log().Warn("dispatch: store document version display trees failed", "documents", documents, "error", err)
-	}
+	l.service.versionTrees.store(ctx, written)
 }
 
 // commit is Commit up to the publish. Another transaction can run between the two, and tests
@@ -1592,6 +1590,10 @@ func (s *Service) commitConsuming(ctx context.Context, tx pgx.Tx, captures []roo
 // authors stay where they were. After Commit only the read-backs and the queued versions (latest)
 // are left to drop. Every caller defers it, so it is where the request's use of the ledger ends.
 func (l *Ledger) Discard() {
+	if l.releaseShared != nil {
+		l.releaseShared()
+		l.releaseShared = nil
+	}
 	l.sealed = true
 	l.queue = nil
 	l.afterWrites = nil

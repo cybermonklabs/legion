@@ -124,6 +124,7 @@ type elFile struct {
 	// ControlBefore is elControl as Dispatch read it back before the inputs past the limits.
 	ControlBefore string        `json:"control_before,omitempty"`
 	OverLimit     []elOverLimit `json:"over_limit"`
+	Routes        []elRouteCost `json:"routes,omitempty"`
 	Unfinished    string        `json:"unfinished,omitempty"`
 }
 
@@ -155,18 +156,22 @@ type elRun struct {
 	base, token string
 	client      *http.Client
 	pg          *pgx.Conn
-	pid         int
-	ws          string
-	lg          *log.Logger
-	file        elFile
-	project     string
-	marker      int
+	// metrics is the base URL of Dispatch's /metrics (DISPATCH_METRICS_ADDR), "" where the stack
+	// records no port for it.
+	metrics string
+	pid     int
+	ws      string
+	lg      *log.Logger
+	file    elFile
+	project string
+	marker  int
 }
 
-// elAnswer is one request's answer.
+// elAnswer is one request's answer, with the entity tag it carried.
 type elAnswer struct {
 	status  int
 	code    string
+	etag    string
 	body    []byte
 	elapsed time.Duration
 	err     error
@@ -179,6 +184,9 @@ func runEngineLimits(args []string) error {
 	sizes := fs.String("sizes", strconv.Itoa(elDocumentLimit), "the documents' sizes in bytes, comma-separated, each at most the document limit")
 	samples := fs.Int("samples", 20, "the requests of each kind on each document")
 	overLimit := fs.Bool("over-limit", true, "send each input of elOverLimitInputs, each followed by a health read and a small write")
+	writes := fs.Bool("writes", true, "time the document requests on a generated document of each of -sizes")
+	routeSamples := fs.Int("route-samples", 0, "the requests of each busiest-hour route in one batch on each of -route-sizes (0: none)")
+	routeSizes := fs.String("route-sizes", "25600,"+strconv.Itoa(elDocumentLimit), "the specs' sizes in bytes of the issues the routes read, comma-separated")
 	project := fs.String("project", "ELM", "the project key the drive creates and writes in")
 	if err := parseArgs(fs, args); err != nil {
 		return err
@@ -192,7 +200,14 @@ func runEngineLimits(args []string) error {
 	if *samples < 1 {
 		return fmt.Errorf("-samples %d: at least 1", *samples)
 	}
+	if *routeSamples < 0 {
+		return fmt.Errorf("-route-samples %d: at least 0", *routeSamples)
+	}
 	docSizes, err := elSizes(*sizes)
+	if err != nil {
+		return err
+	}
+	routeDocSizes, err := elSizes(*routeSizes)
 	if err != nil {
 		return err
 	}
@@ -221,6 +236,9 @@ func runEngineLimits(args []string) error {
 		ws:     "ws" + strings.TrimPrefix(base, "http"),
 		lg:     log.New(os.Stderr, "engine-limits: ", log.LstdFlags|log.Lmicroseconds),
 	}
+	if st.Ports.Metrics != 0 {
+		r.metrics = fmt.Sprintf("http://127.0.0.1:%d", st.Ports.Metrics)
+	}
 	r.file.Samples = *samples
 	r.file.Started = time.Now().UTC()
 	if build, err := os.ReadFile(filepath.Join(filepath.Dir(*stackPath), "bin", "envoy-dispatch.json")); err == nil && json.Valid(build) {
@@ -233,7 +251,7 @@ func runEngineLimits(args []string) error {
 	}
 	defer pg.Close(context.Background())
 	r.pg = pg
-	err = r.drive(ctx, docSizes, *samples, *overLimit)
+	err = r.drive(ctx, docSizes, *samples, *writes, routeDocSizes, *routeSamples, *overLimit)
 	if err != nil {
 		r.file.Unfinished = err.Error()
 	}
@@ -259,13 +277,20 @@ func elSizes(text string) ([]int, error) {
 	return sizes, nil
 }
 
-func (r *elRun) drive(ctx context.Context, sizes []int, samples int, overLimit bool) error {
+func (r *elRun) drive(ctx context.Context, sizes []int, samples int, writes bool, routeSizes []int, routeSamples int, overLimit bool) error {
 	created := r.request(ctx, http.MethodPost, "/api/v1/projects", "person-0", map[string]any{"key": r.project, "name": "Engine limits"}, nil)
 	if created.status/100 != 2 && created.status != http.StatusConflict {
 		return fmt.Errorf("create project %s: %s", r.project, created)
 	}
-	for _, size := range sizes {
-		if err := r.document(ctx, size, samples); err != nil {
+	if writes {
+		for _, size := range sizes {
+			if err := r.document(ctx, size, samples); err != nil {
+				return err
+			}
+		}
+	}
+	if routeSamples > 0 {
+		if err := r.routes(ctx, routeSizes, routeSamples); err != nil {
 			return err
 		}
 	}
@@ -629,7 +654,7 @@ func (r *elRun) request(ctx context.Context, method, path, person string, body a
 	if err != nil {
 		return elAnswer{err: err, elapsed: time.Since(started)}
 	}
-	answer := elAnswer{status: resp.StatusCode}
+	answer := elAnswer{status: resp.StatusCode, etag: resp.Header.Get("ETag")}
 	answer.body, answer.err = io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
 	answer.elapsed = time.Since(started)
@@ -750,6 +775,9 @@ func elMarkdown(f elFile) string {
 		fmt.Fprintf(&b, "| %s | %s | %d | %d | %s | %.0f | %.0f | %.0f | %.0f | %.0f | %s | %s | %s | %s |\n",
 			s.Op, s.Doc, s.Bytes, s.N, strings.Join(answers, ", "), s.ElapsedP50, s.ElapsedP90, s.ElapsedP95, s.ElapsedP99,
 			s.ElapsedMax, elFloat(s.CPUMean), elFloat(s.CPUMax), elFloat(s.CPUToQuietMean), elFloat(s.CPUToQuietMax))
+	}
+	if len(f.Routes) > 0 {
+		elRoutesMarkdown(&b, f.Routes)
 	}
 	if len(f.OverLimit) > 0 {
 		fmt.Fprintf(&b, "\n## Inputs past the limits\n\nControl read before the inputs: %q.\n\n", f.ControlBefore)

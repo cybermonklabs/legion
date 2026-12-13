@@ -145,12 +145,13 @@ func ReadSyntax(body string) (Syntax, error) {
 	if err != nil {
 		return Syntax{}, err
 	}
-	return syntaxOf(body, tree)
+	return SyntaxOf(body, tree)
 }
 
-// syntaxOf is what ReadSyntax reads of body's syntax tree. A code span with no place of its
-// backticks is an engine that records no facts of the syntax, which is an error.
-func syntaxOf(body string, tree *mdengine.SyntaxNode) (Syntax, error) {
+// SyntaxOf is what ReadSyntax reads of body's syntax tree, tree being a tree of exactly body. A
+// code span with no place of its backticks is an engine that records no facts of the syntax,
+// which is an error.
+func SyntaxOf(body string, tree *mdengine.SyntaxNode) (Syntax, error) {
 	var syntax Syntax
 	var missing error
 	var walk func(node *mdengine.SyntaxNode)

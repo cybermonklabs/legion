@@ -688,6 +688,9 @@ type Service struct {
 	// Deps.NoCompactionQueue says so. Every committed append and every load notes its room there;
 	// noteStoredUpdates names them.
 	compactions *compactionQueue
+	// versionTrees stores the display trees of the versions this service's writes commit, off
+	// their requests (versionTreeStore); Shutdown drains it.
+	versionTrees *versionTreeStore
 	// processID names this process to the other envoy-dispatch processes on its database: it is
 	// minted once, when the service is built at boot, and is what the room-sync listener's
 	// connection carries as its application_name (roomSyncMembers) and what this process stamps
@@ -1209,6 +1212,7 @@ func New(deps Deps) *Service {
 		service.hooks = newTestHooks()
 	}
 	service.compactions = startCompactionQueue(serviceClock, service.compactionStep)
+	service.versionTrees = newServiceVersionTrees(service)
 	// A service that must schedule no compaction shuts its queue as Shutdown does: the worker
 	// returns at its next take, and every note after finds the queue shut.
 	// kept for one release: decisions-step
@@ -1499,7 +1503,8 @@ const ShutdownDrainBudget = 9 * time.Second
 // The compaction queue takes no note and starts no compaction once Shutdown begins, and drops the
 // documents it held, which a later process compacts. A compaction already running finishes within
 // ctx, and is cancelled once ctx ends; either way Shutdown returns only after the queue's worker
-// has, so nothing of it outlives the store's pools, which its caller closes next.
+// has, so nothing of it outlives the store's pools, which its caller closes next. The version tree
+// store drains after settlements finish, under the same rule: its workers return before Shutdown.
 func (s *Service) Shutdown(ctx context.Context) error {
 	if shutdownStartedHook != nil {
 		shutdownStartedHook(s)
@@ -1519,6 +1524,7 @@ func (s *Service) Shutdown(ctx context.Context) error {
 	}()
 	s.compactions.shutDown()
 	defer s.compactions.awaitStopped(ctx)
+	defer s.versionTrees.drain(ctx)
 	// loadedRoom is a room as Shutdown found it: the generation its settlement runs at, whether an
 	// editor was connected, and whether its settlement was armed.
 	type loadedRoom struct {
@@ -2808,6 +2814,7 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 	// time. The ledger is settlement's shape, a transaction no caller joined, because this one is
 	// the backfill's own.
 	ledger := &Ledger{service: s, ownTx: true}
+	ledger.shareReads()
 	defer ledger.Discard()
 	storeCtx := withRoomCursor(withLedger(ctx, ledger), cursor)
 	tx, err := s.store.Pool.Begin(storeCtx)

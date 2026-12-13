@@ -26,22 +26,27 @@ import (
 // schema generation, which every install moves, so a read under another block schema never finds
 // it. A read without syntax may also take an entry kept with syntax, with the syntax tree and
 // question blocks left off. A read with an element budget takes only an entry read with one at the
-// same Server offset and at most as many Remaining elements: that read got this answer, so a read
-// allowed more would get it too. A read without one takes any entry, without the weight.
+// same Server offset, with at most as many Remaining elements and at most as much parse-guard
+// headroom (guardHeadroom): each of the engine's refusals passes a count over one of those two,
+// so a read allowed as much or more on both would get this answer too. A read without a budget
+// takes any entry, without the weight or the guard's count.
 //
 // The bound is sharedReadBytes of entries, each charged its Markdown, its document's JSON, its
 // spans' backing arrays and strings, its question blocks, and its syntax tree's nodes, slices,
-// maps and strings (sharedReadSize), and sharedReadEntries entries. A write of the largest
-// document keeps a few megabytes here between its parse and its measure, one request apart, so the
-// bound keeps the reads of several such writes in flight, and the entry count keeps a stream of
-// small reads from growing the list.
+// maps and strings (sharedReadSize), and sharedReadEntries entries. The reads it shares are steps
+// of one write that run back to back, so only the writes in flight at once are worth keeping. A
+// longer list only holds the reads of writes that have already answered. Those reads are memory a
+// room's writer would retain past each write: 200 uploads of a 25 KB spec held 30 MB under 1024
+// entries (TestUploadsToARoomInUseKeepMemoryWithinTheBound). A write of the largest document keeps
+// a few megabytes here between its parse and its measure, so the byte bound keeps several such
+// writes in flight.
 var sharedReads atomic.Pointer[sharedReadCache]
 
 func init() { sharedReads.Store(newSharedReadCache(sharedReadBytes, sharedReadEntries)) }
 
 const (
 	sharedReadBytes   = 32 << 20
-	sharedReadEntries = 1024
+	sharedReadEntries = 8
 	// sharedReadOverheadBytes is what a map slot and list element hold beyond the sharedRead struct.
 	sharedReadOverheadBytes = int64(unsafe.Sizeof(sharedRead{}) + unsafe.Sizeof(list.Element{}) + 64)
 )
@@ -69,6 +74,9 @@ type sharedReadCache struct {
 	held       int64
 	maxBytes   int64
 	maxEntries int
+	// holds counts the writes running that share this cache (HoldSharedReads). An answer is kept
+	// only while one runs, and the cache empties once none does.
+	holds int
 }
 
 func newSharedReadCache(maxBytes int64, maxEntries int) *sharedReadCache {
@@ -123,7 +131,8 @@ func (c *sharedReadCache) takeLocked(key sharedReadKey, budget *mdengine.Element
 		return mdengine.ReadResult{}, false
 	}
 	entry := element.Value.(*sharedRead)
-	if budget != nil && (entry.budget == nil || entry.budget.Server != budget.Server || entry.budget.Remaining > budget.Remaining) {
+	if budget != nil && (entry.budget == nil || entry.budget.Server != budget.Server ||
+		entry.budget.Remaining > budget.Remaining || guardHeadroom(entry.budget) > guardHeadroom(budget)) {
 		return mdengine.ReadResult{}, false
 	}
 	c.order.MoveToFront(element)
@@ -137,8 +146,15 @@ func (c *sharedReadCache) takeLocked(key sharedReadKey, budget *mdengine.Element
 	}
 	if budget == nil {
 		result.Elements = 0
+		result.GuardNodes = 0
 	}
 	return result, true
+}
+
+// guardHeadroom is how many nodes a budgeted read may make before the engine's parse guard stops
+// it (element-stop.ts): twice the write's limit, less what its earlier parses counted.
+func guardHeadroom(budget *mdengine.ElementBudget) int {
+	return 2*budget.Limit - budget.Nodes
 }
 
 func (c *sharedReadCache) put(key sharedReadKey, budget *mdengine.ElementBudget, result mdengine.ReadResult) {
@@ -154,6 +170,9 @@ func (c *sharedReadCache) put(key sharedReadKey, budget *mdengine.ElementBudget,
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.holds == 0 {
+		return
+	}
 	if element, ok := c.byKey[key]; ok {
 		held := element.Value.(*sharedRead)
 		// An entry read with a budget serves every read without one too, so it stays.
@@ -177,6 +196,60 @@ func (c *sharedReadCache) remove(element *list.Element) {
 	entry := c.order.Remove(element).(*sharedRead)
 	delete(c.byKey, entry.key)
 	c.held -= entry.size
+}
+
+// HoldSharedReads keeps what strict reads and whole writes share (sharedReads, sharedWrites) until
+// release is called, which may be called more than once. The answers they share are steps of one
+// write, so an answer is kept only while a write holds them, and both caches are emptied once no
+// write does: kept past its write, a 25 KB spec's read with its syntax tree held megabytes beside
+// the document's room after it had answered (TestUploadsToARoomInUseKeepMemoryWithinTheBound).
+func HoldSharedReads() (release func()) {
+	reads, writes := sharedReads.Load(), sharedWrites.Load()
+	reads.mu.Lock()
+	reads.holds++
+	reads.mu.Unlock()
+	writes.mu.Lock()
+	writes.holds++
+	writes.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			reads.mu.Lock()
+			if reads.holds--; reads.holds == 0 {
+				reads.byKey, reads.held = map[sharedReadKey]*list.Element{}, 0
+				reads.order.Init()
+			}
+			reads.mu.Unlock()
+			writes.mu.Lock()
+			if writes.holds--; writes.holds == 0 {
+				writes.byKey, writes.held = map[sharedWriteKey]*list.Element{}, 0
+				writes.order.Init()
+			}
+			writes.mu.Unlock()
+		})
+	}
+}
+
+// SharedCachesForTest puts fresh, empty shared caches (sharedReads, sharedWrites) in place of the
+// process's until restore is called, and answers a reader of how many answers each holds and how
+// many writes hold them.
+func SharedCachesForTest() (held func() (reads, writes, holds int), restore func()) {
+	reads := newSharedReadCache(sharedReadBytes, sharedReadEntries)
+	writes := newSharedWriteCache(sharedWriteBytes, sharedWriteEntries)
+	previousReads, previousWrites := sharedReads.Swap(reads), sharedWrites.Swap(writes)
+	held = func() (int, int, int) {
+		reads.mu.Lock()
+		readCount, holds := reads.order.Len(), reads.holds
+		reads.mu.Unlock()
+		writes.mu.Lock()
+		writeCount := writes.order.Len()
+		writes.mu.Unlock()
+		return readCount, writeCount, holds
+	}
+	return held, func() {
+		sharedReads.Store(previousReads)
+		sharedWrites.Store(previousWrites)
+	}
 }
 
 // copySpans is spans with every span's path and attributes in slices of their own, since a read

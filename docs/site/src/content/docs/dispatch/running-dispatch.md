@@ -659,6 +659,11 @@ attempt and counts in `envoy_dispatch_outbox_publish_failures_total`.
 A refused request writes no report line, so the two together say whether the count of reports is whole.
 Both labels take a fixed set of values, though anyone who reaches the route writes them.
 
+`envoy_dispatch_markdown_engine_calls` is how many calls the server has sent the Markdown engine since it started, of every kind: reads, writes and the rest.
+It carries no label and only rises while the server runs; it is a gauge only because the server's metrics library reads no counter from a function, so a rate over it reads as a counter's would.
+A build without cgo, which has no engine, writes no sample of it.
+On a server that runs one request at a time and no background work, its rise across a request is how many engine calls that request's path made.
+
 ## GitHub rate reading
 
 Each server with the GitHub App's private key reads the App's rate counters: at start, every 10

@@ -44,11 +44,52 @@ func engineReadsWith(t *testing.T, cache *sharedReadCache, read func()) uint64 {
 	return engineReads(t) - before
 }
 
+// freshSharedReads is an empty cache that a write holds (HoldSharedReads), as the steps of one
+// write find it.
 func freshSharedReads() *sharedReadCache {
-	return newSharedReadCache(sharedReadBytes, sharedReadEntries)
+	cache := newSharedReadCache(sharedReadBytes, sharedReadEntries)
+	cache.holds = 1
+	return cache
 }
 
 func noSharedReads() *sharedReadCache { return newSharedReadCache(0, 0) }
+
+// TestSharedReadsKeepNothingOnceNoWriteHoldsThem: a read kept while a write holds the caches serves
+// the next read under that hold, and once the hold is released the caches hold nothing and a read
+// with no hold keeps nothing, so nothing a finished write read stays resident.
+func TestSharedReadsKeepNothingOnceNoWriteHoldsThem(t *testing.T) {
+	held, restore := SharedCachesForTest()
+	defer restore()
+	read := func() {
+		if _, err := ParseRendering(sharedReadsText); err != nil {
+			t.Fatalf("read the fixture: %v", err)
+		}
+	}
+	release := HoldSharedReads()
+	before := engineReads(t)
+	read()
+	read()
+	if reads := engineReads(t) - before; reads != 1 {
+		t.Errorf("two reads under one hold made %d engine reads, want 1", reads)
+	}
+	if kept, _, holds := held(); kept == 0 || holds != 1 {
+		t.Fatalf("under one hold the cache keeps %d reads with %d holds, want some and 1", kept, holds)
+	}
+	release()
+	release()
+	if kept, written, holds := held(); kept != 0 || written != 0 || holds != 0 {
+		t.Errorf("after the release the caches keep %d reads and %d writes with %d holds, want none", kept, written, holds)
+	}
+	before = engineReads(t)
+	read()
+	read()
+	if reads := engineReads(t) - before; reads != 2 {
+		t.Errorf("two reads with no hold made %d engine reads, want 2", reads)
+	}
+	if kept, _, _ := held(); kept != 0 {
+		t.Errorf("a read with no hold left %d reads kept, want none", kept)
+	}
+}
 
 // writeAnswers is what an upload's parse and the measure of its rendering answer.
 type writeAnswers struct {
@@ -162,6 +203,33 @@ func TestAReadAllowedFewerElementsThanTheSharedReadGetsItsOwnRefusal(t *testing.
 	})
 	if reads != 2 || !errors.Is(sharedErr, ErrTooManyElements) || aloneErr == nil || sharedErr.Error() != aloneErr.Error() {
 		t.Errorf("made %d engine reads and refused %v, want 2 and the refusal read alone: %v", reads, sharedErr, aloneErr)
+	}
+}
+
+// TestAReadWithLessGuardHeadroomThanTheSharedReadGetsItsOwnStop: a read allowed as many elements
+// as the kept read but whose write's earlier parses left its parse guard almost no nodes is read
+// again, and stopped as it is with no shared reads.
+func TestAReadWithLessGuardHeadroomThanTheSharedReadGetsItsOwnStop(t *testing.T) {
+	late := func() *WriteBudget {
+		budget := NewWriteBudget()
+		budget.elements.nodes = 2*budget.elements.limit - 2
+		return budget
+	}
+	var sharedErr, aloneErr error
+	reads := engineReadsWith(t, freshSharedReads(), func() {
+		if _, err := readMarkdown(sharedReadsText, readOptions{frontmatter: true, budget: NewWriteBudget(), at: fromStart}); err != nil {
+			t.Fatalf("read with a whole write's budget: %v", err)
+		}
+		_, sharedErr = readMarkdown(sharedReadsText, readOptions{frontmatter: true, budget: late(), at: fromStart})
+	})
+	engineReadsWith(t, noSharedReads(), func() {
+		_, aloneErr = readMarkdown(sharedReadsText, readOptions{frontmatter: true, budget: late(), at: fromStart})
+	})
+	if !errors.Is(aloneErr, ErrTooManyElements) {
+		t.Fatalf("read alone with 2 nodes of guard headroom answered %v, want the guard's stop", aloneErr)
+	}
+	if reads != 2 || sharedErr == nil || sharedErr.Error() != aloneErr.Error() {
+		t.Errorf("made %d engine reads and answered %v, want 2 and the stop read alone: %v", reads, sharedErr, aloneErr)
 	}
 }
 
@@ -330,6 +398,7 @@ func TestSharedReadSizeCountsNestedSpansAndSyntaxStorage(t *testing.T) {
 		t.Errorf("syntax delta = %d, want at least %d", withSyntax-base, minSyntax)
 	}
 	cache := newSharedReadCache(withSyntax+withSyntax/2, 2)
+	cache.holds = 1
 	key1 := sharedReadKey{source: "one", syntax: true}
 	key2 := sharedReadKey{source: "two", syntax: true}
 	cache.put(key1, nil, result)

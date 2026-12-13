@@ -148,12 +148,13 @@ func (s *Service) ResumeOwedSettlementsForTest(ctx context.Context, age time.Dur
 
 // IdleForTest waits until the service runs no document work a caller could measure a request
 // beside: no resident room's record counts an update its persistence has not taken or an append
-// that has not landed, no forced eviction is in flight, and no settlement runs or is armed to run
-// before ctx ends. For the first two it waits on the service's own signals: the evictions' group
-// (waitEvictions) and each such room's idle signal (waitForPendingUpdates, waitForDurableAppends),
-// and it looks the rooms over again after each wait, since an eviction or an append can leave work
-// behind it. Nothing signals a settlement's end - settles counts the armed timers too, and a
-// service whose settle delay outlasts its test keeps one armed throughout - so IdleForTest does
+// that has not landed, no forced eviction is in flight, no version display tree is still being
+// stored, and no settlement runs or is armed to run before ctx ends. For the first three it waits
+// on the service's own signals: the evictions' group (waitEvictions), each such room's idle signal
+// (waitForPendingUpdates, waitForDurableAppends) and the version tree store's workers (waitIdle),
+// and it looks the rooms over again after each wait, since an eviction, an append or a commit can
+// leave work behind it. Nothing signals a settlement's end - settles counts the armed timers too,
+// and a service whose settle delay outlasts its test keeps one armed throughout - so IdleForTest does
 // not wait for a settlement: it answers an error naming the document one runs on
 // (roomState.settling) or is armed for (isSettleTimerArmed, which holds for a fired timer until
 // its settlement has returned), and a caller that waits at a pace of its own asks again, as
@@ -163,6 +164,9 @@ func (s *Service) ResumeOwedSettlementsForTest(ctx context.Context, age time.Dur
 func (s *Service) IdleForTest(ctx context.Context) error {
 	for {
 		s.waitEvictions(ctx)
+		if err := s.versionTrees.waitIdle(ctx); err != nil {
+			return err
+		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -173,6 +177,9 @@ func (s *Service) IdleForTest(ctx context.Context) error {
 		case armed != "":
 			return fmt.Errorf("a settlement of document %s is armed to run in %s", armed, left.Round(time.Millisecond))
 		case len(busy) == 0:
+			if err := s.versionTrees.waitIdle(ctx); err != nil {
+				return err
+			}
 			return nil
 		}
 		for _, room := range busy {

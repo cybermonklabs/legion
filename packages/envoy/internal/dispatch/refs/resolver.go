@@ -162,6 +162,24 @@ func (r *Reader) Mentions(body string) ([]text.Located, error) {
 	return located, nil
 }
 
+// MentionsOf is Mentions taking body's code contexts and links from current, the syntax tree a
+// caller already read, where current holds exactly body's bytes; otherwise it reads body. The
+// strict read-back's tree gives the same facts as the mentions reader's own read wherever the
+// strict reader reads a text (pmdoc's TestTheStrictReadBackSyntaxGivesTheMentionsReaderItsOwnFacts).
+func (r *Reader) MentionsOf(body string, current *SourceSyntax) ([]text.Located, error) {
+	if current == nil || current.Tree == nil || current.Markdown != body {
+		return r.Mentions(body)
+	}
+	syntax, err := text.SyntaxOf(body, current.Tree)
+	if err == nil {
+		var located []text.Located
+		if located, err = mentions.MentionsWithSyntax(body, syntax, r.origins, r); err == nil {
+			return located, nil
+		}
+	}
+	return nil, fmt.Errorf("read the references of the %s %s: %w", r.kind, r.id, err)
+}
+
 // Issues reports which of keys names an issue that exists, so a bare key is stored as a
 // reference only when it has a target. Mentions asks with the distinct keys of one body, and
 // this reads the ones no reader of the write's source has been asked about yet (sourceReads),
