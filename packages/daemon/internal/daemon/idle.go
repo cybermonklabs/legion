@@ -522,14 +522,17 @@ func heldSuspensions(view pods.IdleView) (byOperator, byController []string) {
 // (pods.IdleView.WaitingStarts), with what the pod lacks of it, for the words of a notice
 // (podMadeList). The lack is the walk's one rule (startPodLack), read of pod, the pod the runtime
 // says the issue's Sandbox holds: its slot, its role or the task branch it runs on, as the runtime
-// reads them. Where the runtime reads nothing of a start, since it cannot say which pod the Sandbox
+// reads them, each start judged by the role of its step (the zero podPlanRoles: the release reads
+// no plan), so a start in a slot of another name than its role is marked as judged without asking
+// the plan of its role (podWaiter.unasked), and the notice does not say the deployment defined that
+// role. Where the runtime reads nothing of a start, since it cannot say which pod the Sandbox
 // holds (pod is "") or reads no lack of the start, the start's lack stays zero, and the notice
 // names no cause the runtime did not read (podMadeList).
 func unownedPodWaiters(rt any, issue, pod string, waiting []pods.PodWaitingStart) []podWaiter {
 	waiters := make([]podWaiter, 0, len(waiting))
 	for _, start := range waiting {
-		lack := startPodLack(rt, issue, pod, start.Slot, start.Role, start.Branch)
-		waiters = append(waiters, podWaiter{role: start.Role, slot: start.Slot, branch: start.Branch, lack: lack})
+		lack := startPodLack(rt, issue, pod, start.Slot, start.Role, start.Branch, podPlanRoles{})
+		waiters = append(waiters, podWaiter{role: start.Role, slot: start.Slot, branch: start.Branch, lack: lack, unasked: runtime.OtherSlot(start.Slot, start.Role)})
 	}
 	return waiters
 }
