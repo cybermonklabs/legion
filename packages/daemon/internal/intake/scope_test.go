@@ -55,6 +55,8 @@ func wantScopes() map[string][]scopeCase {
 	}
 	exclusive := treelock.Exclusive()
 	claims := treelock.Scope{Kind: treelock.KindTrees, OptionalIssues: []string{scopeIssue}, ClaimsOfIssues: []string{scopeIssue}, IssueKeys: []string{scopeIssue}}
+	issueBranchPush := treelock.ForOwnIssueIfRecorded(scopeIssue)
+	issueBranchPush.OptionalHeads = []treelock.HeadRef{{Repo: scopeRepo, Branch: "legion/" + scopeIssue}}
 	one := func(fact Fact, want treelock.Scope) []scopeCase { return []scopeCase{{fact: fact, want: want}} }
 	return map[string][]scopeCase{
 		// The ten pull request events, each by its repository and number.
@@ -85,7 +87,9 @@ func wantScopes() map[string][]scopeCase {
 		// other branch is a linked head's, which takes every tree with a pull request on it and
 		// allows the read of the open pull requests based on it.
 		"Push": {
-			{name: "an issue's branch", fact: Push{Repo: scopeRepo, Branch: "legion/" + scopeIssue}, want: treelock.ForOwnIssueIfRecorded(scopeIssue)},
+			// An issue's branch takes the issue's tree where recorded, and the trees of the pull
+			// requests recorded on the branch, which the push writes (workflow's pushedTo).
+			{name: "an issue's branch", fact: Push{Repo: scopeRepo, Branch: "legion/" + scopeIssue}, want: issueBranchPush},
 			{name: "a linked head", fact: Push{Repo: scopeRepo, Branch: "fix/foo"}, want: treelock.ForPullRequestHeadIfRecorded(scopeRepo, "fix/foo", scopeRepo)},
 			{name: "a linked head sent in another repository", fact: Push{Repo: scopeRepo, Branch: "fix/foo", BaseRepo: "acme/old-widgets"},
 				want: treelock.ForPullRequestHeadIfRecorded(scopeRepo, "fix/foo", "acme/old-widgets")},
@@ -321,7 +325,7 @@ func TestAScopeOverrideAnswersOnlyTheFactsItAccepts(t *testing.T) {
 		t.Errorf("ScopeOf(DispatchIssue) under the override = %+v, want its own rule", got)
 	}
 	restore()
-	if got := ScopeOf(Push{Repo: scopeRepo, Branch: "legion/" + scopeIssue}); !reflect.DeepEqual(got, treelock.ForOwnIssueIfRecorded(scopeIssue)) {
+	if got := ScopeOf(Push{Repo: scopeRepo, Branch: "legion/" + scopeIssue}); !reflect.DeepEqual(got, typeScope(Push{Repo: scopeRepo, Branch: "legion/" + scopeIssue})) {
 		t.Errorf("ScopeOf(Push) after the restore = %+v, want its own rule", got)
 	}
 }
