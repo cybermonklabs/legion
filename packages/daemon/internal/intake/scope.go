@@ -125,8 +125,12 @@ func typeScope(fact Fact) treelock.Scope {
 	case Push:
 		if issue, ok := claim.BranchIssue(f.Branch); ok {
 			// A push to another project's issue branch writes nothing (workflow's ownPullRequests),
-			// so it takes no tree of that project.
-			return treelock.ForOwnIssueIfRecorded(issue)
+			// so it takes no tree of that project. A push to an issue's branch writes each pull
+			// request recorded on it (workflow's pushedTo), which can be another issue's, of another
+			// tree: it holds their trees too, read before the take (OptionalHeads).
+			scope := treelock.ForOwnIssueIfRecorded(issue)
+			scope.OptionalHeads = []treelock.HeadRef{{Repo: f.Repo, Branch: f.Branch}}
+			return scope
 		}
 		return treelock.ForPullRequestHeadIfRecorded(f.Repo, f.Branch, f.BaseRepository())
 	case ListenerWake:
