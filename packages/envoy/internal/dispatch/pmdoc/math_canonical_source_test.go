@@ -2356,11 +2356,15 @@ func mathAttentionReferenceRows() []mathWrittenTreeRow {
 
 // mathMarkEdgeSpaceRows are marks whose text is a space or ends in one, kept inside the mark in a
 // document holding a formula: the space just inside a delimiter run is written as a decimal
-// reference, which the plan reads as punctuation, and a link's space stays in its label.
+// reference, which the plan reads as punctuation, and a link's space stays in its label. A mark
+// over a tab alone beside a word mark of the other kind is written so too, and an astral character
+// at either edge of that word mark is written as itself or as the plan's decimal reference: no
+// writer gives the word mark the hexadecimal references the browser's base writer gives one beside
+// a mark of spaces or tabs alone.
 func mathMarkEdgeSpaceRows() []mathWrittenTreeRow {
 	text, link := mathAttentionText, mathAttentionLink
 	afterFormula, _ := mathAttentionMarkerTrees()
-	return []mathWrittenTreeRow{
+	rows := []mathWrittenTreeRow{
 		mathKeptTreeRow("a letter before strong over a space",
 			afterFormula(text("a"), text(" ", "strong")), "$x$\n\n&#97;**&#32;**\n"),
 		mathKeptTreeRow("a link whose whole text is a space",
@@ -2368,6 +2372,34 @@ func mathMarkEdgeSpaceRows() []mathWrittenTreeRow {
 		mathKeptTreeRow("strong over a text ending in a space before a letter",
 			afterFormula(text("a ", "strong"), text("b")), "$x$\n\n**a&#32;**&#98;\n"),
 	}
+	for _, kinds := range []struct{ tab, word, tabRun, wordRun string }{
+		{"strong", "emphasis", "**", "*"}, {"emphasis", "strong", "*", "**"},
+	} {
+		over := kinds.tab + " over a tab"
+		tabbed := kinds.tabRun + "&#9;" + kinds.tabRun
+		word := func(body string) string { return kinds.wordRun + body + kinds.wordRun }
+		rows = append(rows,
+			mathKeptTreeRow(over+" before "+kinds.word+" opening with U+1D400",
+				afterFormula(text("\t", kinds.tab), text("\U0001D400b", kinds.word)),
+				"$x$\n\n"+tabbed+word("&#119808;b")+"\n"),
+			mathKeptTreeRow(kinds.word+" ending with U+1D400 before "+over,
+				afterFormula(text("b\U0001D400", kinds.word), text("\t", kinds.tab)),
+				"$x$\n\n"+word("b&#119808;")+tabbed+"\n"),
+			mathKeptTreeRow(over+" before "+kinds.word+" ending with U+1D400 before a letter",
+				afterFormula(text("\t", kinds.tab), text("b\U0001D400", kinds.word), text("c")),
+				"$x$\n\n"+tabbed+word("&#98;\U0001D400")+"c\n"),
+			mathKeptTreeRow("a letter before "+kinds.word+" opening with U+1D400 before "+over,
+				afterFormula(text("a"), text("\U0001D400b", kinds.word), text("\t", kinds.tab)),
+				"$x$\n\na"+word("\U0001D400&#98;")+tabbed+"\n"),
+			mathKeptTreeRow(over+" before "+kinds.word+" ending with U+1F600 before a letter",
+				afterFormula(text("\t", kinds.tab), text("b\U0001F600", kinds.word), text("c")),
+				"$x$\n\n"+tabbed+word("&#98;\U0001F600")+"&#99;\n"),
+			mathKeptTreeRow("a letter before "+kinds.word+" opening with U+1F600 before "+over,
+				afterFormula(text("a"), text("\U0001F600b", kinds.word), text("\t", kinds.tab)),
+				"$x$\n\n&#97;"+word("\U0001F600&#98;")+tabbed+"\n"),
+		)
+	}
+	return rows
 }
 
 // mathAttentionCellRows are table cells after a formula whose own text opens or ends with a space,

@@ -1433,11 +1433,15 @@ let edgeSpaceStandIns: ReadonlyMap<string, string> | undefined;
 /**
  * Serializes `doc` with `serialize`, keeping, in a document holding a formula, the whitespace at
  * each edge of text under a strong, emphasis, strike or link mark inside that mark. Milkdown's
- * serializer moves such an edge run out of the mark where the run holds an ASCII space at the
- * text's edge, as far as `trimStart` or `trimEnd` trims it. A strong over a space would then be
- * written as no strong at all, a tree other than the one pmdoc writes. Each character of such a
- * run goes through the serializer as a private-use stand-in the document does not hold, and
- * `withMathBoundaries` writes it back before any of its passes reads the tree.
+ * serializer moves such an edge run out of a mark that holds words where the run holds an ASCII
+ * space at the text's edge, as far as `trimStart` or `trimEnd` trims it: a strong over `a ` would
+ * then end before its space, a tree other than the one pmdoc writes. A text of spaces or tabs
+ * alone, which Milkdown keeps in its mark, is stood in whole too: the base writer's delimiter pass
+ * (`markdownWriterOptions`) runs before `withMathBoundaries`, and where it reads a mark of spaces
+ * or tabs alone it can mark a word mark beside it for encoding, whose astral edge characters the
+ * base text handler then writes as hexadecimal references, which pmdoc does not write.
+ * Each character of such a run goes through the serializer as a private-use stand-in the document
+ * does not hold, and `withMathBoundaries` writes it back before any of its passes reads the tree.
  */
 export function serializeKeepingMarkEdgeSpaces(
   doc: ProseMirrorNode,
@@ -1488,7 +1492,8 @@ function withEdgeSpacesStoodIn(
       node.marks.some((mark) => mark.type.name === "inlineCode")
     )
       return node;
-    let lead = text.startsWith(" ") ? text.length - text.trimStart().length : 0;
+    let lead =
+      text.startsWith(" ") || /^[ \t]+$/.test(text) ? text.length - text.trimStart().length : 0;
     const trail = text.endsWith(" ") ? text.length - text.trimEnd().length : 0;
     if (lead === 0 && trail === 0) return node;
     if (lead + trail > text.length) lead = text.length - trail;

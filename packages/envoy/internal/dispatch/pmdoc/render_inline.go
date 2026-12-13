@@ -1121,9 +1121,13 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 	// spaceRules is whether a mark of spaces or tabs alone takes its own delimiter and flanking
 	// references (chooseDelimiters, hasSpaceOnlyDelimiter, closesBeforeAstralPunctuation): not in a
 	// formula attention writing, whose attention runs the plan spells as the browser editor's
-	// formula writer does (mathAttentionFlanks). That writer keeps a space at a mark's edge inside
-	// the mark as a stand-in until its boundary pass has run (serializeKeepingMarkEdgeSpaces in
-	// packages/proof-editor/src/math.ts), so its writer options never see a mark of spaces alone.
+	// formula writer does (mathAttentionFlanks). That writer replaces its base writer's choices for
+	// such a mark (packages/proof-editor/src/formula-writing-setup.ts): writeEdgeWhitespace writes
+	// each space or tab at a mark's inner edge as a decimal reference before it plans, so no mark of
+	// spaces alone is left, and writeAttentionUnencoded writes strong and emphasis with neither the
+	// base handlers' delimiter nor their references. Its stand-ins (serializeKeepingMarkEdgeSpaces in
+	// math.ts) keep the base writer's delimiter pass, which runs before both, from reading a mark of
+	// spaces or tabs alone at all.
 	spaceRules := !context.formulaAttention
 	// closeActive closes the marks of active from depth from on, innermost first, after
 	// nodes[end-1], the node written under them, and reports whether it closed a mark of spaces or
