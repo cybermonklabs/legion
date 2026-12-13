@@ -873,6 +873,7 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person mo
 		if held.DeletedAt, held.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
 			return defineSubject{}, fmt.Errorf("decode the actor that deleted document %s: %w", document, err)
 		}
+		held.Kind = kind
 		err = artifactDeletedError(held)
 	}
 	switch {
