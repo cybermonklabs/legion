@@ -1444,7 +1444,10 @@ for (const emphasis of ["*", "_"]) {
           { type: "text", text: "x", marks: [italic] },
           { type: "text", text: " Zed", marks: [italic, bold] },
         ],
-        ranges: [["emphasis", 1, 6], ["strong", 2, 6]],
+        ranges: [
+          ["emphasis", 1, 6],
+          ["strong", 2, 6],
+        ],
       },
       {
         name: `trailing strong space at emphasis start, emphasis ${emphasis}, strong ${strong}`,
@@ -1490,10 +1493,7 @@ for (const emphasis of ["*", "_"]) {
             ...node,
             marks: [...marks, ...(node.marks ?? [])],
           })),
-          ranges: [
-            ...row.ranges,
-            ...marks.map((mark): MarkRange => [mark.type, 0, 6]),
-          ].sort(),
+          ranges: [...row.ranges, ...marks.map((mark): MarkRange => [mark.type, 0, 6])].sort(),
         });
       }
     }
@@ -1504,14 +1504,14 @@ for (const emphasis of ["*", "_"]) {
       {
         type: "text",
         text: "x",
-        marks: [
-          { type: "link", attrs: { href: "https://example.com", title: "Nested" } },
-          italic,
-        ],
+        marks: [{ type: "link", attrs: { href: "https://example.com", title: "Nested" } }, italic],
       },
       { type: "text", text: " Zed", marks: [italic] },
     ],
-    ranges: [["emphasis", 0, 5], ["link", 0, 1]],
+    ranges: [
+      ["emphasis", 0, 5],
+      ["link", 0, 1],
+    ],
   });
 }
 
