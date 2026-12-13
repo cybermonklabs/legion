@@ -21,6 +21,7 @@ import { useLayoutEffect, useState } from "react";
 import type { DisplayTree } from "../../api/types";
 import { compiledBlockSchema } from "../doc/schema";
 import { renderAskBlockShell, renderTypedBlock } from "../doc/typed-block-drawing";
+import type { TextExtent } from "./code-ranges";
 import type { ParsedBody, ParseRequest } from "./markdown-parse.worker";
 import { markdownWorkerThreshold } from "./markdown-worker-threshold";
 import { isPartyRoute } from "./party-references";
@@ -656,13 +657,16 @@ function candidateTarget(
 }
 
 /** The references `markdown` cites, each by its `dispatch://` reference (`candidateTarget`), read
- *  by the one reader with the question map a caller holds: what `ReferenceNaming.cited` is. */
+ *  by the one reader with the question map a caller holds: what `ReferenceNaming.cited` is.
+ *  `extent` says whether `markdown` is a whole stored text, read past the byte order mark it may
+ *  start with (`TextExtent.wholeText`). */
 export function citedReferences(
   markdown: string,
-  questions: Readonly<Record<string, string>> | undefined
+  questions: Readonly<Record<string, string>> | undefined,
+  extent: TextExtent = {}
 ): ReadonlySet<string> {
   const cited = new Set<string>();
-  const reading = readTextReferences(markdown, { questions });
+  const reading = readTextReferences(markdown, { questions }, extent);
   for (const found of reading.references) {
     const target = candidateTarget(found, undefined);
     if (target !== undefined) {

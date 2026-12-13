@@ -24,6 +24,7 @@ import {
   unsnoozeAsk,
 } from "./api";
 import { askBack, openAskRecipients, pressMenuItem } from "./ask-card";
+import { expectBylineNameWhole } from "./ask-header-reader";
 import { recordClipboard } from "./clipboard";
 import { needsYouCards } from "./editor";
 import { setPendingCredentialRequests } from "./fake-broker-helpers";
@@ -1916,10 +1917,6 @@ test("an ask card's time stays with its author, never opening a line of its own 
     // The card of the row the reader opens, read in place of the list on a phone.
     const card = await askCard(page, ask.id);
     await expect(card).toBeVisible();
-    const middle = async (locator: Locator) => {
-      const box = await locator.boundingBox();
-      return Math.round((box?.y ?? -1) + (box?.height ?? 0) / 2);
-    };
     // A session is one `[data-agent-name]` span - its state mark, its name, its attribution -
     // and its handles stand in the head's "⋯" menu, not behind a chip of its own (`AgentName`).
     const chip = card
@@ -1929,8 +1926,11 @@ test("an ask card's time stays with its author, never opening a line of its own 
     const time = card.locator("time").first();
     await expect(chip).toBeVisible();
     await expect(time).toBeVisible();
-    // Who and when are one group: the separator that joins them never starts a line.
-    expect(await middle(time)).toBe(await middle(chip));
+    await expectBylineNameWhole(
+      card,
+      "the phone card's author and time",
+      author.actor.origin.session_title
+    );
   } finally {
     await alice.close();
   }

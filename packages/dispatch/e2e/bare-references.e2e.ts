@@ -79,6 +79,14 @@ const DECISION_BLOCK_ROW = ":::ask{#q2}\nWhich region first?\n:::";
 const NESTED_PAST_THE_BOUND =
   "it nests blocks past the bound the server holds a document to, so the upload of every row would be refused whole";
 
+/** Why a row that starts with a byte order mark is no line of a document: a reader drops the one
+ *  mark a whole text starts with, and only there, so written into the document after the lines
+ *  above it the mark is its line's first character, and the row reads otherwise than it does as a
+ *  body of its own. Behind such a mark a fence row's closing fence opens a block nothing closes,
+ *  which swallows every row written after it. */
+const BEHIND_A_BYTE_ORDER_MARK =
+  "it starts with a byte order mark, which a reader drops only at the start of a whole text: written after the rows above it, the mark is its line's text, so the row reads otherwise there";
+
 /** Rows no document can hold as a line of its text, each with the reason. They are read on the
  *  rendered and preview surfaces like any other.
  *
@@ -107,6 +115,12 @@ const EDITOR_EXCLUDED: Readonly<Record<string, string>> = {
     "a document stores no backslash escape: the parse reads it as the text `See #q2 and #q3 here.`",
   [`${"- ".repeat(51)}    dispatch://role/reviewer\n`]: NESTED_PAST_THE_BOUND,
   [`${"> ".repeat(100)}>     dispatch://role/reviewer\n`]: NESTED_PAST_THE_BOUND,
+  "\uFEFFCORE-1 is next, then #q2.": BEHIND_A_BYTE_ORDER_MARK,
+  "\uFEFF#q2 first, then CORE-1.": BEHIND_A_BYTE_ORDER_MARK,
+  "\uFEFF\uFEFFCORE-1 is next, then #q2.": BEHIND_A_BYTE_ORDER_MARK,
+  "\uFEFF\uFEFF#q2 first, then CORE-1.": BEHIND_A_BYTE_ORDER_MARK,
+  "\uFEFF```\ndispatch://role/reviewer\n```\n": BEHIND_A_BYTE_ORDER_MARK,
+  "\uFEFF\uFEFF```\ndispatch://role/reviewer\n```\n": BEHIND_A_BYTE_ORDER_MARK,
 };
 
 /** Whether `row` writes a prefix two of its own items carry: the table proves an ambiguous

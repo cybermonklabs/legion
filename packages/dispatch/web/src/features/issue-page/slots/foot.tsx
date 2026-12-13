@@ -1,19 +1,22 @@
-import { type ReactNode, useRef } from "react";
+import { memo, type ReactNode, useRef } from "react";
 import { useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
 import { useFootInset } from "../../../hooks/useFootInset";
 import { type BoxPlace, IssueComposer, useComposerShown } from "../IssueComposer";
 import { IssueReadMark } from "../IssueReadMark";
-import { type IssueAddress, issueAddress } from "../issue-address";
+import { issueAddress } from "../issue-address";
 import { useOutlineReads } from "../outline-reads";
 import type { SlotProps } from "../slot-props";
 
-/** Where the box stands, read off `address`: both slots read it, so the box and the read mark
- *  agree on where the conversation's outline ends. */
-function boxPlaceOf(address: IssueAddress): BoxPlace {
+/** Where the box stands, read off the page's address: both slots read it, so the box and the
+ *  read mark agree on where the conversation's outline ends. */
+function useBoxPlace({ issue, route }: SlotProps): BoxPlace & { readonly threads: boolean } {
+  const { hash, search } = useLocation();
+  const address = issueAddress(route, search, hash, primarySpec(issue)?.slug);
   return {
     documentOpen: address.document !== undefined,
+    threads: address.preset === "threads",
     viewOn: address.preset !== "conversation",
   };
 }
@@ -38,9 +41,7 @@ function boxPlaceOf(address: IssueAddress): BoxPlace {
  * Dashboard among them, draws no outline.
  */
 export function OutlineEndSlot({ issue, route }: SlotProps): ReactNode {
-  const { hash, search } = useLocation();
-  const address = issueAddress(route, search, hash, primarySpec(issue)?.slug);
-  const { documentOpen, viewOn } = boxPlaceOf(address);
+  const { documentOpen, viewOn } = useBoxPlace({ issue, route });
   // Threads is a view as well, so it draws no mark either: the mark would move the issue's last
   // read while the reader reads the list, which clears the marks of its rows (R7).
   return viewOn || documentOpen ? null : (
@@ -71,9 +72,20 @@ export function OutlineEndSlot({ issue, route }: SlotProps): ReactNode {
  * the column draws above the box ends 1rem above the highest of them.
  */
 export function FootSlot({ issue, route }: SlotProps): ReactNode {
-  const { hash, search } = useLocation();
-  const address = issueAddress(route, search, hash, primarySpec(issue)?.slug);
-  const place = boxPlaceOf(address);
+  const { documentOpen, threads, viewOn } = useBoxPlace({ issue, route });
+  return (
+    <FootContents documentOpen={documentOpen} issue={issue} threads={threads} viewOn={viewOn} />
+  );
+}
+
+/** Address changes reach the tree reads and the box only when the footer mode changes. */
+const FootContents = memo(function FootContents({
+  documentOpen,
+  issue,
+  threads,
+  viewOn,
+}: Pick<SlotProps, "issue"> & BoxPlace & { readonly threads: boolean }): ReactNode {
+  const place: BoxPlace = { documentOpen, viewOn };
   // The issue's one tree, read as the outline reads it (`useOutlineReads`, as the view row does),
   // so it costs no request: the box reads off it which entries and statements a draft it keeps
   // can go back to. Until every read the tree is built from holds its answer and its names are
@@ -82,9 +94,8 @@ export function FootSlot({ issue, route }: SlotProps): ReactNode {
   const { namesHeld, readsHeld, root } = useOutlineReads(issue);
   const shown = useComposerShown(place);
   // Threads draws no box, at rest or with a held target (R16): a record opened there has a box
-  // of its own. A held target still draws the box under
-  // every other view (`useComposerShown`), so under Threads the slot mounts no box at all.
-  const threads = address.preset === "threads";
+  // of its own. A held target still draws the box under every other view (`useComposerShown`),
+  // so under Threads the slot mounts no box at all.
   const wrapper = useRef<HTMLDivElement>(null);
   useFootInset(wrapper, shown && !threads, "page");
   return threads ? null : (
@@ -101,4 +112,4 @@ export function FootSlot({ issue, route }: SlotProps): ReactNode {
       />
     </div>
   );
-}
+});

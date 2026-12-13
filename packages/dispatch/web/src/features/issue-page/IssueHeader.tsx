@@ -123,13 +123,16 @@ export function IssueHeader({
   // browser paints, `slim` is false (`useIdentityBlock`).
   const bandOnly = slim && !narrowHeader;
   const header = useRef<HTMLElement | null>(null);
+  // The agents' list makes its own hand-offs, including leaving an unsolicited loss on the body.
+  // Share its box with the keeper so the header never owns that list's focused control.
+  const followingList = useRef<HTMLDivElement>(null);
   // The agents that follow the issue, read as the reader opens the "⋯" that lists them (the
   // design's 11.4: the menu "reads it only when opened"), so the action's own words count them
   // while the menu is open and a page that never opens it makes no such read.
   const [followingAsked, setFollowingAsked] = useState(false);
   const [followingOpen, setFollowingOpen] = useState(false);
   const subscribers = useIssueSubscribers(issue.key, followingAsked);
-  useFocusKeeper(header, HEADER_FOCUS_FALLBACKS);
+  useFocusKeeper(header, HEADER_FOCUS_FALLBACKS, { delegated: followingList });
   useIssuePalette({
     isClosed,
     priorityWrite,
@@ -304,7 +307,12 @@ export function IssueHeader({
             project={issue.project}
           />
           {followingOpen ? (
-            <HeaderFollowing header={header} issueKey={issue.key} subscribers={subscribers} />
+            <HeaderFollowing
+              header={header}
+              issueKey={issue.key}
+              list={followingList}
+              subscribers={subscribers}
+            />
           ) : null}
           {/* At 760 px and below the status, the priority and what waits on the reader stand
               before the title, so a 1,000-character title never pushes the status off the first

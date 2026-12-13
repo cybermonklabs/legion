@@ -674,10 +674,8 @@ func TestAPullRequestTitledAfterAnotherRepositorysIssueKeepsItsOwn(t *testing.T)
 	title := foreign + ": the other repository's issue, and " + own + " (this one)"
 
 	fake := newFakeGitHub(t)
-	// The title names a candidate held to this repository, so neither path needs the commit
-	// messages, the fifth source and the only one GitHub is paged for; the handler answers an
-	// empty page for a path that asks anyway. How often they ask is no part of this test: what
-	// the row holds is.
+	// Both paths read the commit messages before accepting a title mention, since a commit
+	// trailer would outrank it. The empty page leaves the title's first held candidate in place.
 	fake.handle("GET /repos/acme/gadgets/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
 		mustEncode(t, w, []any{})
 	})
@@ -1504,6 +1502,14 @@ func TestFreshPullRequestHeadSaysWhetherGitHubAnswered(t *testing.T) {
 			}
 			mustEncode(t, w, payload)
 		})
+		// A head in this repository has its commit messages read before its title decides, since
+		// a commit trailer would outrank the title; the empty page leaves the title's issue in
+		// place. A fork's head attributes nobody, so its commit messages are never read.
+		if tt.headRepo == gadgetsRepo {
+			fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d/commits", gadgetsRepo, tt.number), func(w http.ResponseWriter, _ *http.Request) {
+				mustEncode(t, w, []any{})
+			})
+		}
 	}
 	const notFound, limited = 529, 530
 	fake.handle("GET /repos/acme/gadgets/pulls/529", func(w http.ResponseWriter, _ *http.Request) {

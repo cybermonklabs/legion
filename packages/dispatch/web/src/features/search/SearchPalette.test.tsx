@@ -2,6 +2,7 @@ import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test 
 import type { SearchOpenedHit, SearchOpenedHitInput } from "@legion/contracts";
 import {
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
+  SEARCH_DEGRADED_INDEXES_BUILDING,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
   SEARCH_OPERATOR_EXCLUDE,
   SEARCH_OPERATOR_PHRASE,
@@ -12,17 +13,20 @@ import {
   onlineManager,
   QueryClient,
   QueryClientProvider,
+  useQuery,
 } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a date an engine reports from a date box's parts, which user-event cannot type into.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import type { Window as HappyDOMWindow } from "happy-dom";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { Link, MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
 import { appQueryClient } from "../../__tests__/app-query-client";
+import { disarm } from "../../__tests__/armed-press";
 import { controlBar } from "../../__tests__/chips-line";
 import { correction, correctionFeed } from "../../__tests__/correction-feed";
+import { snippetTree } from "../../__tests__/display-trees";
 import { jump, realClock, settle, tick } from "../../__tests__/fake-clock";
 import {
   COMPOSING,
@@ -30,20 +34,33 @@ import {
   pressAsInputMethod,
   pressInputMethodKey,
 } from "../../__tests__/input-method-keys";
+import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
+import { answerIssuePatches } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { eventRefreshTargets } from "../../api/event-refresh";
-import { whoAmIQuery } from "../../api/queries";
+import { issueQuery, newIssueSettingsQuery, whoAmIQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
-import type { IssueReferenceSummary, Project, SearchResponse, SearchResult } from "../../api/types";
+import type {
+  IssueDetails,
+  IssueReferenceSummary,
+  Project,
+  SearchResponse,
+  SearchResult,
+  StatusChangeAnswer,
+} from "../../api/types";
 import { CONTROL } from "../../components/control-names";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { thePageLeftItThere } from "../doc/readers-place";
+import { answerStatusChanges, fixtureAnswer } from "../issue/parent-status/status-change-fixtures";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { useFocusKeeper } from "../issue-page/focus-keeper";
+import { useIssueHeaderWrites } from "../issue-page/useIssueHeaderWrites";
 import { issue as issueFixture, specArtifact } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
-import { appKeymap } from "../shell/keymap";
+import { appKeymap, useKeymap } from "../shell/keymap";
 import { ANSWER_PREVIEW_CHARS } from "./AskHitStatus";
 import { SearchPalette } from "./SearchPalette";
 import { searchAnswer } from "./search-fixture";
@@ -363,6 +380,59 @@ test("a deleted post's hit draws the deleted line where its snippet would be", a
     expect(option(standing)?.querySelector("[data-post-deleted]")).toBeNull();
     expect(option(standing)?.textContent).toContain("Discuss the astrolabe diagram.");
   } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+// The server spells a snippet to be read whole: one that starts at its source's start keeps the
+// U+FEFF the source opens with, its byte order mark, and one cut from later that opens with the
+// character has a line feed in front of it (`pieceSpelled` in `pmdoc`). It reads the snippet's
+// tree as a whole text (`DisplaySnippetJSON`), past the mark. So the key right after the mark of
+// a snippet from its source's start starts the text and is cited.
+test("a hit's snippet that opens with its source's byte order mark links the key after it", async () => {
+  // The snippet is Markdown (`MarkdownPreview`), empty until the lazy engine loads, and a wait on
+  // this row's held clock can spend its budget in fake time before the engine has loaded.
+  await warmMarkdownRenderer();
+  const user = userOnFakeClock();
+  const keyed: SearchResult = {
+    href: "/issues/LEGION-2/comments/comment-5",
+    id: "comment-5",
+    kind: "comment",
+    owner: { key: "LEGION-2", kind: "issue", status: "todo", title: "Navigation instruments" },
+    rank: 1,
+    snippet: "\ufeffCORE-1 needs <mark>review</mark>",
+    // The server's reading of the snippet, read whole, starts past the mark.
+    snippet_tree: snippetTree("CORE-1 needs <mark>review</mark>"),
+  };
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer([keyed]));
+  // The palette reads the projects for its filters, and a key whose prefix is no project the
+  // page holds names nothing (`keyMayNameIssue`), so CORE is one of them.
+  const listProjects = spyOn(api, "listProjects").mockResolvedValue([
+    {
+      created_at: "2026-09-01T00:00:00Z",
+      gated_steps: [],
+      key: "CORE",
+      name: "Core",
+      open_asks: 0,
+      proven_sessions: false,
+    },
+  ]);
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "review");
+    await waitFor(() =>
+      expect(
+        [
+          ...(document.getElementById(optionId(keyed))?.querySelectorAll("[data-dispatch-ref]") ??
+            []),
+        ].map((reference) => reference.getAttribute("data-dispatch-ref"))
+      ).toEqual(["dispatch://CORE-1"])
+    );
+  } finally {
+    listProjects.mockRestore();
     search.mockRestore();
     view.unmount();
     view.queryClient.clear();
@@ -1103,6 +1173,251 @@ function registerClose(ran: string[]): () => void {
     },
   ]);
 }
+
+const paletteStatusIssue: IssueDetails = {
+  ...issueFixture,
+  parent: "CORE-9",
+  status: "in_progress",
+};
+const paletteClosedIssue: IssueDetails = {
+  ...paletteStatusIssue,
+  closed_at: "2026-12-13T00:00:00Z",
+  status: "done",
+};
+
+/** The palette's status write and a sidebar-style keeper, with no hold on the opener itself. */
+function StatusPaletteHost(): ReactNode {
+  const issue = useQuery(issueQuery(paletteStatusIssue.key)).data;
+  return issue === undefined ? null : <StatusPaletteControls issue={issue} />;
+}
+
+function StatusPaletteControls({ issue }: { issue: IssueDetails }): ReactNode {
+  const writes = useIssueHeaderWrites(issue, {
+    dismissed: [],
+    last_read_seq: 0,
+    pinned: false,
+    seq: 0,
+  });
+  const [open, setOpen] = useState(false);
+  const sidebar = useRef<HTMLElement>(null);
+  useFocusKeeper(sidebar, [({ root }) => root.querySelector<HTMLElement>("[data-next-property]")], {
+    readerPressOnly: true,
+  });
+  useKeymap("global", [
+    {
+      effect: "moves the reader",
+      id: "search",
+      inEditable: true,
+      keys: "$mod+k",
+      label: "Search",
+      run: () => setOpen(true),
+    },
+    {
+      effect: "moves nothing",
+      id: "close",
+      keys: [],
+      label: "Close issue",
+      run: () => writes.requestStatus("done"),
+    },
+  ]);
+  return (
+    <>
+      <output aria-label="Issue status">{issue.status}</output>
+      <output aria-label="Status write">{writes.statusSaving ? "saving" : "idle"}</output>
+      <aside ref={sidebar}>
+        <button disabled={issue.status === "done"} type="button">
+          Assignee
+        </button>
+        <button data-next-property="" type="button">
+          Next property
+        </button>
+      </aside>
+      <SearchPalette onClose={() => setOpen(false)} open={open} />
+    </>
+  );
+}
+
+function renderStatusPalette() {
+  const stopFixup = emulateChromiumFocusFixup();
+  const queryClient = signedInClient();
+  const issueRead = issueQuery(paletteStatusIssue.key);
+  queryClient.setQueryDefaults(issueRead.queryKey, { staleTime: Number.POSITIVE_INFINITY });
+  queryClient.setQueryData(issueRead.queryKey, paletteStatusIssue);
+  const settingsRead = newIssueSettingsQuery();
+  queryClient.setQueryDefaults(settingsRead.queryKey, { staleTime: Number.POSITIVE_INFINITY });
+  queryClient.setQueryData(settingsRead.queryKey, { label: "", session: "" });
+  const view = render(
+    <MemoryRouter initialEntries={["/issues/CORE-1"]}>
+      <QueryClientProvider client={queryClient}>
+        <KeymapProvider>
+          <CurrentRoute />
+          <StatusPaletteHost />
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const assignee = screen.getByRole("button", { name: "Assignee" });
+  return {
+    assignee,
+    queryClient,
+    unmount: () => {
+      try {
+        view.unmount();
+      } finally {
+        stopFixup();
+        queryClient.clear();
+        disarm();
+      }
+    },
+  };
+}
+
+async function openStatusPalette(user: UserEvent): Promise<HTMLElement> {
+  act(() => screen.getByRole("button", { name: "Assignee" }).focus());
+  await user.keyboard("{Control>}k{/Control}");
+  const palette = screen.getByRole("dialog", { name: "Search" });
+  await waitFor(() =>
+    expect(within(palette).getByRole("combobox", { name: "Search" })).toHaveFocus()
+  );
+  return palette;
+}
+
+test.each(["click", "Enter"] as const)(
+  "a selected palette status action by %s keeps the restored opener's recovery through its check and write",
+  async (select) => {
+    const user = userOnFakeClock();
+    const check = Promise.withResolvers<StatusChangeAnswer>();
+    const save = Promise.withResolvers<IssueDetails>();
+    const statusChanges = answerStatusChanges().mockReturnValue(check.promise);
+    const patchIssue = answerIssuePatches().mockReturnValue(save.promise);
+    const view = renderStatusPalette();
+    try {
+      const palette = await openStatusPalette(user);
+      const close = within(palette).getByRole("option", { name: "Close issue" });
+      if (select === "click") await user.click(close);
+      else await user.keyboard("{Enter}");
+      await waitFor(() =>
+        expect(statusChanges).toHaveBeenCalledWith(
+          "CORE-1",
+          { dry_run: true, status: "done" },
+          expect.anything()
+        )
+      );
+      expect(palette).not.toBeInTheDocument();
+      expect(view.assignee).toHaveFocus();
+      expect(screen.getByRole("status", { name: "Status write" })).toHaveTextContent("saving");
+      expect(patchIssue).not.toHaveBeenCalled();
+
+      // An unheld press has ended by this point, but the status check is still out.
+      await tick(1_000);
+      expect(view.assignee).toHaveFocus();
+      await act(async () => {
+        check.resolve(fixtureAnswer("dry-run"));
+      });
+      await waitFor(() =>
+        expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "done" }, expect.anything())
+      );
+      await tick(1_000);
+      expect(view.assignee).toHaveFocus();
+      await act(async () => {
+        save.resolve(paletteClosedIssue);
+      });
+      await waitFor(() =>
+        expect(screen.getByRole("status", { name: "Issue status" })).toHaveTextContent("done")
+      );
+      expect(view.assignee).toBeDisabled();
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "Next property" })).toHaveFocus()
+      );
+      expect(screen.getByRole("status", { name: "Status write" })).toHaveTextContent("idle");
+
+      await tick(1_000);
+      act(() => view.queryClient.setQueryData(["issue", "CORE-1"], paletteStatusIssue));
+      const reopened = await screen.findByRole("button", { name: "Assignee" });
+      expect(reopened).toBe(view.assignee);
+      await waitFor(() => expect(reopened).toBeEnabled());
+      act(() => reopened.focus());
+      const scrolls: WatchedScroll[] = [];
+      const stopScrolls = watchScrolls((scroll) => scrolls.push(scroll));
+      try {
+        act(() => view.queryClient.setQueryData(["issue", "CORE-1"], paletteClosedIssue));
+        await waitFor(() => expect(reopened).toBeDisabled());
+        await tick(1_000);
+        expect(document.body).toHaveFocus();
+        expect(scrolls).toEqual([]);
+      } finally {
+        stopScrolls();
+      }
+    } finally {
+      try {
+        await act(async () => {
+          check.resolve(fixtureAnswer("dry-run"));
+          save.resolve(paletteClosedIssue);
+          await settle();
+        });
+      } finally {
+        view.unmount();
+      }
+    }
+  }
+);
+
+test.each(["Escape", "Enter with no action", "search result"] as const)(
+  "leaving the palette by %s gives a later sidebar loss no action permission",
+  async (leave) => {
+    const user = userOnFakeClock();
+    const hit = issueHit("LEGION-3");
+    const search = spyOn(api, "search").mockResolvedValue(
+      searchAnswer(leave === "search result" ? [hit] : [])
+    );
+    const statusChanges = answerStatusChanges();
+    const patchIssue = answerIssuePatches();
+    const view = renderStatusPalette();
+    try {
+      const palette = await openStatusPalette(user);
+      if (leave !== "Escape") {
+        await typeAndWait(user, "unmatched", 150);
+        if (leave === "search result") {
+          await waitFor(() =>
+            expect(listedOption(optionId(hit))).toHaveAttribute("role", "option")
+          );
+          await user.click(listedOption(optionId(hit)));
+          expect(screen.getByTestId("current-route")).toHaveTextContent("/issues/LEGION-3");
+        } else {
+          const input = within(palette).getByRole("combobox", { name: "Search" });
+          expect(input).not.toHaveAttribute("aria-activedescendant");
+          await user.keyboard("{Enter}");
+          expect(palette).toBeInTheDocument();
+          expect(input).toHaveFocus();
+          await user.keyboard("{Escape}");
+        }
+      } else {
+        await user.keyboard("{Escape}");
+      }
+      expect(palette).not.toBeInTheDocument();
+      expect(view.assignee).toHaveFocus();
+      expect(statusChanges).not.toHaveBeenCalled();
+      expect(patchIssue).not.toHaveBeenCalled();
+      const scrolls: WatchedScroll[] = [];
+      const stopScrolls = watchScrolls((scroll) => scrolls.push(scroll));
+      try {
+        act(() => view.queryClient.setQueryData(["issue", "CORE-1"], paletteClosedIssue));
+        await waitFor(() => expect(view.assignee).toBeDisabled());
+        await tick(1_000);
+        expect(document.body).toHaveFocus();
+        expect(scrolls).toEqual([]);
+      } finally {
+        stopScrolls();
+      }
+    } finally {
+      try {
+        view.unmount();
+      } finally {
+        search.mockRestore();
+      }
+    }
+  }
+);
 
 function optionIds(): string[] {
   return screen.queryAllByRole("option").map((option) => option.id);
@@ -2047,6 +2362,32 @@ test.each([
 
     expect(line.textContent).toBe(
       `Searching words only: meaning search ${message}, so a hit that uses other words may be missing.`
+    );
+    expect(screen.getAllByRole("option")).toHaveLength(3);
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+// A search of the present that ran while a search index was still being built after a deploy
+// answers from the indexes that are built, and its meaning half ran: the notice says the keyword
+// half may miss or misrank a hit, not that the search ran on words alone.
+test("shows hits with a notice while the search indexes are still being built", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue({
+    ...searchAnswer(results),
+    degraded: SEARCH_DEGRADED_INDEXES_BUILDING,
+  });
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "astrolabe");
+    const line = await screen.findByTestId("search-degraded");
+
+    expect(line.textContent).toBe(
+      "The search indexes are still being built after a deploy, so a hit may be missing or ranked lower."
     );
     expect(screen.getAllByRole("option")).toHaveLength(3);
   } finally {

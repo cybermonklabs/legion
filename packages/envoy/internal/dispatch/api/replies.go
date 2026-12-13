@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -835,13 +836,14 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 	// body is drawn with (web/src/features/inbox/ThreadTitle.tsx and RowParts.tsx), so the reading
 	// goes out beside each and no browser parses it. A line is read in the mode of the text it was
 	// cut from: a subject in its row's (texttrees.ModeOfKind), an Agent row's being an agent's
-	// comment, and a reply's first line in the body mode of the comment or message it is
-	// (displayTreeReader.body), or in the latest mode of the ask whose answer it is
-	// (displayTreeReader.text). ModeOfKind would read a reply's own kind, reply, in the latest
-	// mode, which keeps the HTML comments a body draws as nothing. Both lines are cut by
-	// refs.FirstLine, which no writer stores a tree of, so each is read where it stands
-	// (shapeBuilt), neither asked of the table nor stored in it; an empty one, a deleted post's,
-	// has no tree.
+	// comment, and by the rule it was cut by (SubjectPiece): as the whole text it starts where it
+	// starts the root's text, and as a piece of it otherwise (firstLineIn). A reply's first line is
+	// read in the body mode of the comment or message it is (displayTreeReader.body), or in the
+	// latest mode of the ask whose answer it is (displayTreeReader.text). ModeOfKind would read a
+	// reply's own kind, reply, in the latest mode, which keeps the HTML comments a body draws as
+	// nothing. Both lines are cut by refs.FirstLine, which no writer stores a tree of, so each is
+	// read where it stands (shapeBuilt), neither asked of the table nor stored in it; an empty one,
+	// a deleted post's, has no tree.
 	shapeBuilt(read.trees, func(reader *displayTreeReader) {
 		for index := range response.Rows {
 			row := &response.Rows[index]
@@ -849,11 +851,11 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 			if kind == myReplyKindAgent {
 				kind = "comment"
 			}
-			reader.textIn(texttrees.ModeOfKind(kind), &row.SubjectTree, row.Subject)
+			reader.firstLineIn(texttrees.ModeOfKind(kind), &row.SubjectTree, row.Subject, row.SubjectPiece)
 			if row.Reply.Kind == "answer" {
-				reader.text(&row.Reply.FirstLineTree, row.Reply.FirstLine)
+				reader.firstLineIn(pmdoc.DisplayLatest, &row.Reply.FirstLineTree, row.Reply.FirstLine, row.Reply.FirstLinePiece)
 			} else {
-				reader.body(&row.Reply.FirstLineTree, row.Reply.FirstLine)
+				reader.firstLineIn(pmdoc.DisplayBody, &row.Reply.FirstLineTree, row.Reply.FirstLine, row.Reply.FirstLinePiece)
 			}
 		}
 	})
@@ -973,7 +975,7 @@ func (s *server) readMyReplyRows(
 		row.Project = &projectKey
 		row.ReadThrough = &readThrough
 		row.Version = &version
-		row.Subject = refs.FirstLine(subject, s.deps.Origins)
+		row.Subject, row.SubjectPiece = refs.FirstLine(subject, s.deps.Origins)
 		if replyID != nil {
 			row.Reply.ID = *replyID
 		}
@@ -995,7 +997,7 @@ func (s *server) readMyReplyRows(
 			}
 			row.Anchor = &value
 		}
-		row.Reply.FirstLine = refs.FirstLine(body, s.deps.Origins)
+		row.Reply.FirstLine, row.Reply.FirstLinePiece = refs.FirstLine(body, s.deps.Origins)
 		read = append(read, row)
 	}
 	if err := rows.Err(); err != nil {
@@ -1057,7 +1059,7 @@ func answerReplyRows(ctx context.Context, tx pgx.Tx, read []displaymodel.MyReply
 		if ask.Answer.Text != nil && *ask.Answer.Text != "" {
 			line = append(line, *ask.Answer.Text)
 		}
-		reply.FirstLine = refs.FirstLine(strings.Join(line, " - "), origins)
+		reply.FirstLine, reply.FirstLinePiece = refs.FirstLine(strings.Join(line, " - "), origins)
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("read the answers of my replies: %w", err)

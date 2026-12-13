@@ -100,7 +100,6 @@ import { type CredentialRequests, useCredentialRequests } from "../credentials/p
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { useAgentRegistry } from "../refs/agent-registry";
 import { COPY_REF_SELECTOR } from "../refs/CopyRefButton";
-import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { INBOX_FILTER_FIELDS, type InboxFilterField } from "../refs/page-routes";
 import { isPlainClick } from "../refs/picture-lightbox";
 import {
@@ -114,7 +113,6 @@ import {
   NO_FILTER_VALUE,
 } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
-import { textSourceOf } from "../refs/text-references";
 import {
   DIALOG_SCOPE,
   type KeyBinding,
@@ -240,6 +238,7 @@ import {
   INBOX_CONTENT_TIMING,
   ownerPlace,
   RowKey,
+  renderAskQuestion,
   ShortensAway,
   ThreadWriterLine,
 } from "./RowParts";
@@ -792,16 +791,7 @@ function AskShortRow({
         // size and its line from the element around it (styles.css). `fullTitle` gives the line
         // it cuts its whole text as a title.
         <span className="min-w-0 grow basis-10 truncate" data-inbox-row-text="">
-          <MarkdownPreview
-            className="inline"
-            fullTitle
-            lines={1}
-            pictures="line"
-            markdown={ask.question}
-            source={textSourceOf("ask", ask.id, ask.issue_key)}
-            surface="inbox-ask-row"
-            tree={ask.question_tree}
-          />
+          {renderAskQuestion(ask)}
         </span>
       }
       title={

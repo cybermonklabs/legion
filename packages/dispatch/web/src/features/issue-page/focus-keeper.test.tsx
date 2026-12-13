@@ -10,7 +10,12 @@ import { jump, onFakeClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ARM_ON_PRESS, holdHandOff, pressOfWrite } from "../../components/focus-place";
+import {
+  ARM_ON_PRESS,
+  focusOnMount,
+  holdHandOff,
+  pressOfWrite,
+} from "../../components/focus-place";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { type FocusFallback, hearPresses, useFocusKeeper } from "./focus-keeper";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
@@ -25,24 +30,31 @@ type SaveControl = "drawn" | "disabled" | "removed" | "replaced";
  * A region whose focus the keeper keeps: a Save control the props disable, remove or replace, a
  * sibling the props remove, a Details button whose press keeps the focus where it is, and two
  * fallback buttons. The first fallback finds Save's replacement among what the change added;
- * the other two are the fallback buttons, in order.
+ * the other two are the fallback buttons, in order. `readerPressOnly` restricts hand-offs to
+ * the reader's own presses, as the properties sidebar does; without it the header's rule holds.
  */
 function Region({
   firstFallbackDisabled = false,
+  readerPressOnly = false,
   save = "drawn",
   sibling = true,
 }: {
   firstFallbackDisabled?: boolean;
+  readerPressOnly?: boolean;
   save?: SaveControl;
   sibling?: boolean;
 }) {
   const region = useRef<HTMLDivElement>(null);
   // A new array each render, as a caller writes it.
-  useFocusKeeper(region, [
-    ({ added, lost }) => added.find((element) => element.textContent === lost.textContent),
-    ({ root }) => root.querySelector<HTMLElement>("[data-fallback='first']"),
-    ({ root }) => root.querySelector<HTMLElement>("[data-fallback='second']"),
-  ]);
+  useFocusKeeper(
+    region,
+    [
+      ({ added, lost }) => added.find((element) => element.textContent === lost.textContent),
+      ({ root }) => root.querySelector<HTMLElement>("[data-fallback='first']"),
+      ({ root }) => root.querySelector<HTMLElement>("[data-fallback='second']"),
+    ],
+    { readerPressOnly }
+  );
   return (
     <div ref={region} {...ARM_ON_PRESS}>
       {save === "removed" ? null : (
@@ -88,16 +100,130 @@ function holdReaderWrite(control: HTMLElement): () => void {
 }
 
 test.each(["disabled", "removed", "replaced"] as const)(
-  "an unsolicited %s control leaves the focus on the body and scrolls nothing",
+  "a header-style keeper hands a %s control's focus on without an armed press",
   async (save) => {
     const stopFixup = emulateChromiumFocusFixup();
     const view = render(<Region />);
+    try {
+      const before = button("Save");
+      act(() => before.focus());
+      view.rerender(<Region save={save} />);
+      const next = save === "replaced" ? button("Save") : button("First fallback");
+      await waitFor(() => expect(next).toHaveFocus());
+      expect(next).not.toBe(before);
+    } finally {
+      view.unmount();
+      stopFixup();
+    }
+  }
+);
+
+/** A generic control kept by the outer region, beside a list whose hand-offs it delegates.
+ *  `initiallyDelegated` focuses the list's action before the keeper's effect starts. */
+function DelegatedRegion({
+  generic = true,
+  initiallyDelegated = false,
+  listAction = true,
+}: {
+  generic?: boolean;
+  initiallyDelegated?: boolean;
+  listAction?: boolean;
+}) {
+  const region = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  useFocusKeeper(region, [({ root }) => root.querySelector<HTMLElement>("[data-fallback]")], {
+    delegated: list,
+  });
+  return (
+    <div ref={region}>
+      {generic ? <button type="button">Generic control</button> : null}
+      <div ref={list}>
+        {listAction ? (
+          <button ref={initiallyDelegated ? focusOnMount : undefined} type="button">
+            List action
+          </button>
+        ) : null}
+      </div>
+      <button data-fallback="" type="button">
+        Generic fallback
+      </button>
+    </div>
+  );
+}
+
+test.each([
+  ["already inside when the keeper starts", true],
+  ["entering after the keeper starts", false],
+] as const)(
+  "delegated focus %s leaves its loss on the body with no scroll",
+  async (_when, initiallyDelegated) => {
+    const view = render(<DelegatedRegion initiallyDelegated={initiallyDelegated} />);
+    const scrolls: WatchedScroll[] = [];
+    const stopScrolls = watchScrolls((scroll) => scrolls.push(scroll));
+    try {
+      const local = button("List action");
+      if (!initiallyDelegated) act(() => local.focus());
+      expect(local).toHaveFocus();
+      scrolls.length = 0;
+      view.rerender(<DelegatedRegion initiallyDelegated={initiallyDelegated} listAction={false} />);
+      await afterFrameAndTasks();
+      expect(local).not.toBeInTheDocument();
+      expect(document.body).toHaveFocus();
+      expect(scrolls).toEqual([]);
+    } finally {
+      view.unmount();
+      stopScrolls();
+    }
+  }
+);
+
+test("generic focus resumes keeping after leaving a delegated region", async () => {
+  const view = render(<DelegatedRegion />);
+  try {
+    act(() => button("List action").focus());
+    act(() => button("Generic control").focus());
+    view.rerender(<DelegatedRegion generic={false} />);
+    await waitFor(() => expect(button("Generic fallback")).toHaveFocus());
+  } finally {
+    view.unmount();
+  }
+});
+
+test("entering a delegated region cancels an older pending generic move", async () => {
+  const view = render(<DelegatedRegion />);
+  const scrolls: WatchedScroll[] = [];
+  const stopScrolls = watchScrolls((scroll) => scrolls.push(scroll));
+  try {
+    await onFakeClock(async () => {
+      act(() => button("Generic control").focus());
+      view.rerender(<DelegatedRegion generic={false} />);
+      // Let the observer queue its move, but keep that move's task on the held clock.
+      await act(async () => {});
+      expect(document.body).toHaveFocus();
+      act(() => button("List action").focus());
+      scrolls.length = 0;
+      view.rerender(<DelegatedRegion generic={false} listAction={false} />);
+      await jump(1);
+      expect(document.body).toHaveFocus();
+      expect(scrolls).toEqual([]);
+    });
+  } finally {
+    view.unmount();
+    stopScrolls();
+  }
+});
+
+test.each(["disabled", "removed", "replaced"] as const)(
+  "with reader-press gating, an unsolicited %s control leaves body focus and scroll unchanged",
+  async (save) => {
+    const stopFixup = emulateChromiumFocusFixup();
+    const view = render(<Region readerPressOnly />);
     const scrolls: WatchedScroll[] = [];
     const stopScrolls = watchScrolls((scroll) => scrolls.push(scroll));
     try {
       act(() => button("Save").focus());
       scrolls.length = 0;
-      view.rerender(<Region save={save} />);
+      view.rerender(<Region readerPressOnly save={save} />);
       await afterFrameAndTasks();
       expect(document.body).toHaveFocus();
       expect(scrolls).toEqual([]);
@@ -110,7 +236,7 @@ test.each(["disabled", "removed", "replaced"] as const)(
 );
 
 test("an answered press gives no permission to a later removal", async () => {
-  const view = render(<Region />);
+  const view = render(<Region readerPressOnly />);
   const scrolls: WatchedScroll[] = [];
   const stopScrolls = watchScrolls((scroll) => scrolls.push(scroll));
   try {
@@ -121,7 +247,7 @@ test("an answered press gives no permission to a later removal", async () => {
     await afterFrameAndTasks();
     expect(button("Save")).toHaveFocus();
     scrolls.length = 0;
-    view.rerender(<Region save="removed" />);
+    view.rerender(<Region readerPressOnly save="removed" />);
     await afterFrameAndTasks();
     expect(document.body).toHaveFocus();
     expect(scrolls).toEqual([]);
@@ -132,7 +258,7 @@ test("an answered press gives no permission to a later removal", async () => {
 });
 
 test("a reader's held write still hands its late removal to the first fallback", async () => {
-  const view = render(<Region />);
+  const view = render(<Region readerPressOnly />);
   const answered = holdReaderWrite(button("Save"));
   try {
     act(() => {
@@ -142,7 +268,7 @@ test("a reader's held write still hands its late removal to the first fallback",
     await afterFrameAndTasks();
     await afterFrameAndTasks();
     expect(button("Save")).toHaveFocus();
-    view.rerender(<Region save="removed" />);
+    view.rerender(<Region readerPressOnly save="removed" />);
     await waitFor(() => expect(button("First fallback")).toHaveFocus());
   } finally {
     view.unmount();
@@ -151,7 +277,7 @@ test("a reader's held write still hands its late removal to the first fallback",
 });
 
 test("a hold from an answered write does not keep a later press alive", async () => {
-  const view = render(<Region />);
+  const view = render(<Region readerPressOnly />);
   let answered: (() => void) | undefined;
   try {
     act(() => {
@@ -165,7 +291,7 @@ test("a hold from an answered write does not keep a later press alive", async ()
     answered = holdHandOff(earlier);
     await afterFrameAndTasks();
     expect(button("Save")).toHaveFocus();
-    view.rerender(<Region save="removed" />);
+    view.rerender(<Region readerPressOnly save="removed" />);
     await afterFrameAndTasks();
     expect(document.body).toHaveFocus();
   } finally {
@@ -178,7 +304,7 @@ test.each(["cancelled touch", "right", "middle", "unfinished touch"] as const)(
   "a %s press without activation gives no handoff to an unsolicited removal",
   async (press) => {
     const user = userEvent.setup();
-    const view = render(<Region />);
+    const view = render(<Region readerPressOnly />);
     try {
       const save = button("Save");
       act(() => save.focus());
@@ -196,7 +322,7 @@ test.each(["cancelled touch", "right", "middle", "unfinished touch"] as const)(
         else fireEvent.pointerUp(save, touch);
       }
       expect(save).toHaveFocus();
-      view.rerender(<Region save="removed" />);
+      view.rerender(<Region readerPressOnly save="removed" />);
       await afterFrameAndTasks();
       expect(document.body).toHaveFocus();
     } finally {
@@ -371,7 +497,7 @@ test("a press that moves no focus is no move of the reader's once they press a k
 test("a focus-preserving Details press does not authorize a later unsolicited disable of Save", async () => {
   const user = userEvent.setup();
   const stopFixup = emulateChromiumFocusFixup();
-  const view = render(<Region />);
+  const view = render(<Region readerPressOnly />);
   const scrolls: WatchedScroll[] = [];
   const stopScrolls = watchScrolls((scroll) => scrolls.push(scroll));
   try {
@@ -381,7 +507,7 @@ test("a focus-preserving Details press does not authorize a later unsolicited di
     await user.click(button("Details"));
     expect(button("Save")).toHaveFocus();
     scrolls.length = 0;
-    view.rerender(<Region save="disabled" />);
+    view.rerender(<Region readerPressOnly save="disabled" />);
     await afterFrameAndTasks();
     expect(document.body).toHaveFocus();
     expect(scrolls).toEqual([]);
@@ -394,7 +520,7 @@ test("a focus-preserving Details press does not authorize a later unsolicited di
 
 test("a cancelled touch on the body does not authorize a later unsolicited disable of Save", async () => {
   const stopFixup = emulateChromiumFocusFixup();
-  const view = render(<Region />);
+  const view = render(<Region readerPressOnly />);
   const scrolls: WatchedScroll[] = [];
   const stopScrolls = watchScrolls((scroll) => scrolls.push(scroll));
   try {
@@ -406,7 +532,7 @@ test("a cancelled touch on the body does not authorize a later unsolicited disab
     fireEvent.pointerCancel(document.body, { pointerType: "touch" });
     expect(button("Save")).toHaveFocus();
     scrolls.length = 0;
-    view.rerender(<Region save="disabled" />);
+    view.rerender(<Region readerPressOnly save="disabled" />);
     await afterFrameAndTasks();
     expect(document.body).toHaveFocus();
     expect(scrolls).toEqual([]);
@@ -419,7 +545,7 @@ test("a cancelled touch on the body does not authorize a later unsolicited disab
 
 test("a right press on the body does not authorize a later unsolicited disable of Save", async () => {
   const stopFixup = emulateChromiumFocusFixup();
-  const view = render(<Region />);
+  const view = render(<Region readerPressOnly />);
   const scrolls: WatchedScroll[] = [];
   const stopScrolls = watchScrolls((scroll) => scrolls.push(scroll));
   try {
@@ -431,7 +557,7 @@ test("a right press on the body does not authorize a later unsolicited disable o
     fireEvent.pointerUp(document.body, { button: 2 });
     expect(button("Save")).toHaveFocus();
     scrolls.length = 0;
-    view.rerender(<Region save="disabled" />);
+    view.rerender(<Region readerPressOnly save="disabled" />);
     await afterFrameAndTasks();
     expect(document.body).toHaveFocus();
     expect(scrolls).toEqual([]);
@@ -444,7 +570,7 @@ test("a right press on the body does not authorize a later unsolicited disable o
 
 test("a right press whose context menu takes its pointerup does not authorize a later unsolicited disable of Save", async () => {
   const stopFixup = emulateChromiumFocusFixup();
-  const view = render(<Region />);
+  const view = render(<Region readerPressOnly />);
   const scrolls: WatchedScroll[] = [];
   const stopScrolls = watchScrolls((scroll) => scrolls.push(scroll));
   try {
@@ -457,7 +583,7 @@ test("a right press whose context menu takes its pointerup does not authorize a 
     fireEvent.contextMenu(document.body, { button: 2 });
     expect(button("Save")).toHaveFocus();
     scrolls.length = 0;
-    view.rerender(<Region save="disabled" />);
+    view.rerender(<Region readerPressOnly save="disabled" />);
     await afterFrameAndTasks();
     expect(document.body).toHaveFocus();
     expect(scrolls).toEqual([]);
@@ -470,7 +596,7 @@ test("a right press whose context menu takes its pointerup does not authorize a 
 
 test("a body press interrupted by window blur does not authorize a later unsolicited disable of Save", async () => {
   const stopFixup = emulateChromiumFocusFixup();
-  const view = render(<Region />);
+  const view = render(<Region readerPressOnly />);
   const scrolls: WatchedScroll[] = [];
   const stopScrolls = watchScrolls((scroll) => scrolls.push(scroll));
   try {
@@ -483,7 +609,7 @@ test("a body press interrupted by window blur does not authorize a later unsolic
     fireEvent.blur(window);
     expect(button("Save")).toHaveFocus();
     scrolls.length = 0;
-    view.rerender(<Region save="disabled" />);
+    view.rerender(<Region readerPressOnly save="disabled" />);
     await afterFrameAndTasks();
     expect(document.body).toHaveFocus();
     expect(scrolls).toEqual([]);
@@ -839,29 +965,36 @@ function Popover({ onDismiss, onDone }: { onDismiss: () => void; onDone: () => v
  * it back as it shuts. The Details control hides the layer, and cancels its mousedown so a press
  * of it leaves the focus where it is. The props remove the Opener, as a write does while the
  * layer is open; draw the Load more; draw the palette; remove the Close, the layer's own control;
- * and close the layer.
+ * close the layer; and draw a dialog inside a delegated region.
  */
 function LayerRegion({
   close = true,
+  delegatedDialog = false,
   layer = "open",
   loadMore = false,
   opener = true,
   palette = false,
 }: {
   close?: boolean;
+  delegatedDialog?: boolean;
   layer?: LayerState;
   loadMore?: boolean;
   opener?: boolean;
   palette?: boolean;
 }) {
   const region = useRef<HTMLDivElement>(null);
+  const delegated = useRef<HTMLDivElement>(null);
   const editLabels = useRef<HTMLButtonElement>(null);
   const [popover, setPopover] = useState(false);
   const [shut, setShut] = useState(false);
-  useFocusKeeper(region, [
-    ({ root }) => root.querySelector<HTMLElement>("[data-fallback='first']"),
-    ({ root }) => root.querySelector<HTMLElement>("[data-fallback='second']"),
-  ]);
+  useFocusKeeper(
+    region,
+    [
+      ({ root }) => root.querySelector<HTMLElement>("[data-fallback='first']"),
+      ({ root }) => root.querySelector<HTMLElement>("[data-fallback='second']"),
+    ],
+    { delegated }
+  );
   return (
     <>
       <div ref={region}>
@@ -879,6 +1012,11 @@ function LayerRegion({
         <button data-fallback="second" type="button">
           Second fallback
         </button>
+        {delegatedDialog ? (
+          <div aria-label="List dialog" ref={delegated} role="dialog">
+            <button type="button">List dialog action</button>
+          </div>
+        ) : null}
       </div>
       {loadMore ? <button type="button">Load more</button> : null}
       {layer === "removed" ? null : (
@@ -1253,6 +1391,28 @@ test("a layer that closes after the focus came back into the region moves no foc
       await act(async () => {});
       view.rerender(<LayerRegion opener={false} />);
       await jump(1);
+      view.rerender(<LayerRegion layer="removed" opener={false} />);
+      await jump(1);
+      expect(document.body).toHaveFocus();
+    });
+  } finally {
+    view.unmount();
+  }
+});
+
+test("entering a delegated dialog cancels an older layer watch whose opener disappeared", async () => {
+  const view = render(<LayerRegion delegatedDialog />);
+  try {
+    await onFakeClock(async () => {
+      await openLayer();
+      view.rerender(<LayerRegion delegatedDialog opener={false} />);
+      await jump(1);
+      act(() => button("List dialog action").focus());
+      // Focus in another dialog does not end the old layer's watch by itself. The keeper must
+      // cancel it as focus enters the delegated region, before that region loses its control.
+      view.rerender(<LayerRegion opener={false} />);
+      await jump(1);
+      expect(document.body).toHaveFocus();
       view.rerender(<LayerRegion layer="removed" opener={false} />);
       await jump(1);
       expect(document.body).toHaveFocus();

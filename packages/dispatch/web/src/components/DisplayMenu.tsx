@@ -468,6 +468,7 @@ export function DisplayMenu({
       appearance={triggerAppearance}
       control={CONTROL.displayMenu}
       fields={fields}
+      handOffOnPress={!closeOnChoice}
       label={trigger ?? label}
       onOpenChange={onOpenChange}
       open={open}

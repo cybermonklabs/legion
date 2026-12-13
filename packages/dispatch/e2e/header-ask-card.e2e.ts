@@ -6139,6 +6139,14 @@ const CARD_STATE_CASES: Record<CardCase, StateCase> = {
         ASK_KIND_WORDS.approval
       );
       await soft(card, `${named}: "Awaiting approval"`).toContainText("Awaiting approval");
+      // The state stands once: the chip says the request awaits the reader, so the line under it
+      // names the document and the version the request covers, with no state of its own (the
+      // design's Part 2, 9.6 row 2; step 9's review, fix 21). Only shown lines count: until the
+      // document's read answers, the list is hidden and a line says no state in any build.
+      await soft(
+        card.locator("[data-request-document]").filter({ visible: true }),
+        `${named}: the document line names spec.md v1 alone`
+      ).toHaveText(["spec.md v1"]);
     },
   },
   // The triage's item 17 (CIA 5, VIA 18, BLOCKING): an answered approval drew "Awaiting
@@ -6153,6 +6161,12 @@ const CARD_STATE_CASES: Record<CardCase, StateCase> = {
         card,
         `${named}: nothing says the request still awaits the reader`
       ).not.toContainText("Awaiting approval");
+      // The chip says "Approved v1", so the line under it names the document and its version
+      // and says no "Approved" again (step 9's review, fix 21).
+      await soft(
+        card.locator("[data-request-document]").filter({ visible: true }),
+        `${named}: the document line names spec.md v1 alone`
+      ).toHaveText(["spec.md v1"]);
       for (const act of ["Approve", "Request changes"]) {
         await soft(
           card.getByRole("button", { exact: true, name: act }),
@@ -6188,9 +6202,10 @@ const CARD_STATE_CASES: Record<CardCase, StateCase> = {
         moved,
         `${named}: the Verification document at the version written since`
       ).toContainText("verification.md v2");
-      // The state stands once: the chip over the line says the request awaits the reader, and
-      // the line names the document and the version it covers (the design's Part 2, 9.6 row
-      // 2; step 9's review, fix 21).
+      // A document of the request still waits, so no chip draws over its documents: the
+      // request's state says what waits, and each document line names the document, the version
+      // it covers and its own state, which is where "Awaiting approval" stands (the design's
+      // Part 2, 9.6 row 2).
       await soft(
         card.locator("[data-approval-state]").first(),
         `${named}: that version awaits the reader`

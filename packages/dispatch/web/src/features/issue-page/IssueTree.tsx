@@ -25,7 +25,7 @@ import { EVENT_FRESH } from "../refs/reference-target";
 import { focusIsLoose, focusOnDocument } from "../shell/roving";
 import { pointMarks } from "./current-point";
 import { ChangeDraftsProvider } from "./DecisionActions";
-import { type FocusedNode, useSetFocusedNode } from "./focused-node";
+import { type FocusedNode, isBlurringKeptSlot, useSetFocusedNode } from "./focused-node";
 import {
   BOXES_BELOW_THE_BODY,
   bringOnScreen,
@@ -1652,6 +1652,10 @@ export function focusedNodeOf(node: TreeNode): FocusedNode {
  * by Tab too (decision 570). The focus leaving either box follows the same rule: facts stay for
  * the sidebar or another such box. A return to the tree sets that row's facts. Moving anywhere
  * else restores the issue's own facts.
+ *
+ * A kept slot's blur (`blurForKeptSlot`, `stage.tsx`'s `KeptSlot`) lets go of nothing, neither
+ * the row nor the sidebar's facts: the hidden tree goes with its box, and the sidebar keeps its
+ * node.
  */
 export function useReleaseFocus({
   editing,
@@ -1751,6 +1755,7 @@ export function useReleaseFocus({
   }, [editing, letGo]);
   return useCallback(
     (event: { currentTarget: HTMLElement; relatedTarget: EventTarget | null }) => {
+      if (isBlurringKeptSlot()) return;
       if (editing) {
         leftEditing.current = event.currentTarget;
         return;

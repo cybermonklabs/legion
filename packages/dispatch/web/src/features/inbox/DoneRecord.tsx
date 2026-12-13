@@ -84,6 +84,7 @@ function Entry({
             source={source}
             surface="answers-reply"
             tree={reply.body_tree}
+            wholeText
           />
         </div>
         <button
@@ -121,6 +122,7 @@ function Entry({
                 surface="answers-chosen-options"
                 tree={entry.answer?.selected_trees?.[index]}
                 variant="inline"
+                wholeText
               />
             </span>
           ))}
@@ -133,6 +135,7 @@ function Entry({
             source={source}
             surface="answers-answer"
             tree={entry.answer?.text_tree}
+            wholeText
           />
         </div>
       )}

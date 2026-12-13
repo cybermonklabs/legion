@@ -16,22 +16,14 @@ import { expect, type Locator } from "./test";
  * scrolled the least that shows it, it stands at the box's edge, beside them. The scroll is
  * instant, but what the page does on it - a panel placed again beside its moved anchor
  * (`AnchoredPanel.tsx`), the place a list keeps (`ViewportAnchor.tsx`) - lands in the frames
- * after it, so the square is read once two reads agree (`settledValue`).
- * Each settled reading places the target again because later body growth can move it between
- * readings.
+ * after it. Content above it can grow in those frames, so each settled reading reaches it again
+ * before waiting for them; two equal offscreen readings would otherwise look settled.
  */
 export async function expectPressSquare(locator: Locator): Promise<void> {
   await expect(locator).toBeVisible();
-  const result = await settledValue(
-    `${locator}'s press square`,
-    async () => {
-      await locator.evaluate((element) => {
-        element.scrollIntoView({ block: "center", inline: "nearest" });
-      });
-      return readSquare(locator);
-    },
-    { intervals: [0] }
-  );
+  const result = await settledValue(`${locator}'s press square`, () => readSquare(locator), {
+    intervals: [0],
+  });
   expect(result.squareWidth).toBeGreaterThanOrEqual(43.5);
   expect(result.squareHeight).toBeGreaterThanOrEqual(43.5);
   expect(result.boxHeight).toBeGreaterThanOrEqual(result.ownBox ? 43.5 : 35.5);
@@ -48,6 +40,7 @@ export async function expectPressSquare(locator: Locator): Promise<void> {
  *  reading says where the square stood, for a reading of what covers it. */
 function readSquare(locator: Locator) {
   return locator.evaluate(async (element) => {
+    element.scrollIntoView({ block: "center", inline: "nearest" });
     const drawn = Promise.withResolvers<void>();
     requestAnimationFrame(() => requestAnimationFrame(() => drawn.resolve()));
     await drawn.promise;

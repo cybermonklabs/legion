@@ -118,7 +118,10 @@ export function useRowRefusals(): {
       return refusal === null ? rest : { ...rest, [label]: refusal };
     });
   }, []);
-  return { report, rows: Object.entries(refusals) };
+  // The same list while nothing is refused anew lets the header skip a draw that only the
+  // page's address changed (`slots/header.tsx`'s `HeaderContents`).
+  const rows = useMemo(() => Object.entries(refusals), [refusals]);
+  return { report, rows };
 }
 
 /** Says, from a control drawn in a row of the sidebar, the words of a write of it that Dispatch

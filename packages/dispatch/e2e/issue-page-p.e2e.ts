@@ -2751,16 +2751,14 @@ test("a write that removed the parent link under the focus leaves the focus in t
   });
 });
 
-// The same on the Review group's Approve while the document's request waits on the reader, with
-// bob answering that request: Approve goes with the answer, and the group's keeper reads the
-// elements around it as the focus leaves it, so it finds that document's chip and gives it the
-// focus (`slots/sidebar.tsx`'s `chipOfLostAction`), rather than letting the focus fall to the
-// page's body. Request changes stays beside the chip under today's rule (Verification v62,
-// row 34); the control the focus stood on is the one that went.
+// Approve belongs to the sidebar's Review group. Another reader's approval removes it without
+// a press by this reader, so the sidebar leaves the focus on the page's body and scrolls nothing.
+// Request changes stays beside the chip after the request is answered; the focused Approve is
+// the control that goes.
 // SLOW(>=2s): 1,670 to 1,999 ms in six one-worker runs, Jobs e2e-rows-2chx9 at 2e3f0319 and
 // e2e-rows-9whgn at 4d06932a: one load after an approval request, another reader's approval
 // written and polled until the group draws no Approve, and the focus read after it.
-test("an answer elsewhere that removed Approve under the focus leaves the focus on the document's chip", async ({
+test("another reader's approval removes focused sidebar Approve without moving focus or scroll", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -2780,17 +2778,64 @@ test("an answer elsewhere that removed Approve under the focus leaves the focus 
     ).toHaveCount(2);
     await approve.focus();
     await expect(approve, "the group's Approve took no focus").toBeFocused();
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
     await reviewArtifact(seeded.specArtifactId, { state: "approved" }, { login: "bob" });
     await expectActionsOf(
       marginSection(page, "Review"),
       "approved",
       "once bob answered the request"
     );
-    const focus = await focusNow(page);
-    await expect(
-      approvalChip(page, seeded.specArtifactId),
-      `Approve, taken away under the focus, left the focus on ${focus.what}, not on the spec's chip`
-    ).toBeFocused();
+    await expectStillOnBody(
+      page,
+      offsets,
+      before,
+      "another reader's approval removed the sidebar's focused Approve"
+    );
+  });
+});
+
+// The palette is a real overlay outside the sidebar. Its opener can disappear while it holds
+// the focus; Escape must then recover to that opener's document chip rather than to the body.
+// SLOW(>=2s): a requested approval, a page load, the palette opened from Approve, another
+// reader's approval and its settled actions read, then Escape and the recovered focus read.
+test("the palette closed after another reader removed sidebar Approve returns focus to the document's chip", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  await phase(browser, seedHeader, async (page, seeded) => {
+    await requestApproval(seeded.specArtifactId, { summary: "Read it." });
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+    await expectOpeningLanded(page);
+    await expectHeaderDrawn(page);
+    const review = marginSection(page, "Review");
+    const approve = review.getByRole("button", { exact: true, name: "Approve" });
+    await expect(approve, "the requested document carries no Approve").toBeVisible();
+    await approve.focus();
+    await expect(approve, "the sidebar's Approve took no focus").toBeFocused();
+    await page.keyboard.press(`${await modKey(page)}+k`);
+    const palette = page.getByRole("dialog", { name: "Search" });
+    await expect(palette, "Control+k did not open the palette").toBeVisible();
+    await expect
+      .poll(() => palette.evaluate((dialog) => dialog.contains(document.activeElement)), {
+        message: "the palette took no focus as it opened",
+      })
+      .toBe(true);
+
+    await reviewArtifact(seeded.specArtifactId, { state: "approved" }, { login: "bob" });
+    await expectActionsOf(review, "approved", "once another reader answered the request");
+    await expect(palette, "the approval closed the palette before Escape").toBeVisible();
+    await expect
+      .poll(() => palette.evaluate((dialog) => dialog.contains(document.activeElement)), {
+        message: "removing the palette's opener took its focus before Escape",
+      })
+      .toBe(true);
+    await page.keyboard.press("Escape");
+    await expect(palette, "Escape did not close the palette").toHaveCount(0);
+    const chip = approvalChip(page, seeded.specArtifactId);
+    await expect(chip, "Escape did not recover the removed opener's document chip").toBeFocused();
+    await framesDrawn(page, 2);
+    await expect(chip, "the recovered focus left the document's chip").toBeFocused();
   });
 });
 

@@ -1383,6 +1383,17 @@ test("a phone row holds its checkbox, who wrote, the status, the key, the priori
       await page.goto("/?group=none");
       await expect(page.locator("[data-inbox-row]")).toHaveCount(wants.size);
       await expect(page.locator("[data-inbox-phone-bar]")).toBeVisible();
+      if (size.width === 390) {
+        for (const [id, want] of wants) {
+          if (want.kind !== "reply" && want.kind !== "agent") continue;
+          await expect(
+            inboxList(page)
+              .locator(`[data-inbox-row="${id}"]`)
+              .getByRole("img", { name: "Unread", exact: true }),
+            `${at} the ${want.kind} row exposes its unread state`
+          ).toHaveCount(1);
+        }
+      }
       const drawn = await compactRows(page);
       // Keep the typography beside the width reading: 18.2 gives the urgency 12 px and weight
       // 600; plan v65 widens its fixed column from 56 to 64 px, without changing its font.
@@ -2309,7 +2320,7 @@ const KEY_NAMED_WRITERS: readonly (KeyNamedWriter & { readonly session: FakeSess
   },
 ];
 
-/** Three Reply rows, each written by a session whose title ends in an issue key, by row id. */
+/** Three Comment rows, each written by a session whose title ends in an issue key, by row id. */
 async function seedKeyNamedWriters(): Promise<ReadonlyMap<string, KeyNamedWriter>> {
   const writers = KEY_NAMED_WRITERS.map((writer) => ({
     ...writer,
@@ -2699,7 +2710,7 @@ const AVATAR_WRITERS: readonly { initials: string; subject: string; title: strin
   },
 ];
 
-/** A Reply row for each of those writers, by row id. */
+/** A Comment row for each of those writers, by row id. */
 async function seedAvatarWriters(): Promise<ReadonlyMap<string, (typeof AVATAR_WRITERS)[number]>> {
   const sessions = [THREAD_SESSION, OTHER_SESSION];
   const writers = AVATAR_WRITERS.map((writer, index) => ({
@@ -2761,7 +2772,7 @@ test("a row's kind badge shares no room with its avatar's initials, with one let
       read.push(avatar.initials);
       const named = `the avatar of "${want.title}"`;
       expect.soft(avatar.initials, `${named}: the initials its name gives it`).toBe(want.initials);
-      expect.soft(avatar.badgeName, `${named}: its badge names the row's kind`).toBe("Reply");
+      expect.soft(avatar.badgeName, `${named}: its badge names the row's kind`).toBe("Comment");
       const shared = sharedRoom(avatar.badge, avatar.glyphs);
       expect
         .soft(

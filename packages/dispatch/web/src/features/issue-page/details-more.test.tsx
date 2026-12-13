@@ -384,6 +384,7 @@ test("an Unsubscribe whose write lands after a live update took away the control
   );
   function FollowingAgents(): ReactNode {
     const header = useRef<HTMLDivElement>(null);
+    const list = useRef<HTMLDivElement>(null);
     const subscribers = useIssueSubscribers(KEY, true);
     return (
       <div ref={header}>
@@ -394,7 +395,7 @@ test("an Unsubscribe whose write lands after a live update took away the control
           parent={null}
           project={issue.project}
         />
-        <HeaderFollowing header={header} issueKey={KEY} subscribers={subscribers} />
+        <HeaderFollowing header={header} issueKey={KEY} list={list} subscribers={subscribers} />
       </div>
     );
   }
@@ -444,6 +445,7 @@ test("an Unsubscribe whose write lands after a live update took away the control
     unsubscribeIssueSession.mockRestore();
   }
 });
+
 // Under "The row you are on", the facts of the row the reader is on: its kind, its state where
 // its kind has one, and who wrote it. They draw no line of its text, since the row beside them
 // draws it whole.
@@ -1677,6 +1679,7 @@ function legionAnswer(revision: number): LegionIssueResponse {
     runs_revision: revision,
     state: {
       blocked_by: [],
+      needs: [],
       phase: "implementing",
       phase_since: "2026-11-19T10:00:00Z",
       phase_start_seen: true,

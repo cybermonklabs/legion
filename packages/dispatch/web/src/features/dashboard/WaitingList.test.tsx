@@ -244,7 +244,10 @@ test("on today's page an ask withdrawn elsewhere while its answer box holds the 
     issue_key: ISSUE.key,
   } satisfies IssueAskRow;
   const item: WaitingItem = { ask, at: ask.created_at, id: ask.id, kind: "question" };
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  seedAskThreads(client, [item]);
   const page = (items: readonly WaitingItem[]) => (
     <MemoryRouter>
       <AppProviders client={client}>

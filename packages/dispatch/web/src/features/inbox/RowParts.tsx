@@ -2,7 +2,7 @@ import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
-import type { MyReplyRow, OpenAskOwner } from "../../api/types";
+import type { InboxRow, MyReplyRow, OpenAskOwner } from "../../api/types";
 import { TruncatedText } from "../../components/TruncatedText";
 import { linkHoverText, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { ASK_CARD_WORDS } from "../ask-body/ask-body-words";
@@ -116,6 +116,25 @@ export function ShortensAway({
   );
 }
 
+/** An ask row's question on both layouts: its first line, drawn by the one renderer as the
+ *  line's inline text, so the line's own cut puts the ellipsis at its end, with the whole
+ *  question as its title (`fullTitle`). */
+export function renderAskQuestion(ask: InboxRow): ReactNode {
+  return (
+    <MarkdownPreview
+      className="inline"
+      fullTitle
+      lines={1}
+      pictures="line"
+      markdown={ask.question}
+      source={textSourceOf("ask", ask.id, ask.issue_key)}
+      surface="inbox-ask-row"
+      tree={ask.question_tree}
+      wholeText
+    />
+  );
+}
+
 /** The record a thread row's newest reply is, as the server reads it by the thread's kind
  *  (`api/replies.go`): a message on a message thread and on an Agent row, the ask itself where
  *  the newest write on an ask is its answer, and a comment everywhere else. */
@@ -159,6 +178,7 @@ export function ThreadReplyLine({
         source={textSourceOf(replyRecord(thread), thread.reply.id, thread.issue?.key)}
         surface="inbox-phone-reply"
         tree={thread.reply.first_line_tree}
+        wholeText
       />
     </span>
   );
@@ -210,6 +230,7 @@ export function AnsweredQuestion({ answered }: { answered: AnsweredAsk }): React
       source={textSourceOf("ask", answered.id, newest.owner.issue?.key)}
       surface="answers-subject"
       tree={newest.question_tree}
+      wholeText
     />
   );
 }

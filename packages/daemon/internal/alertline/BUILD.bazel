@@ -15,5 +15,6 @@ go_test(
     name = "alertline_test",
     srcs = ["alertline_test.go"],
     embed = [":alertline"],
+    tags = ["x86_64"],
     deps = ["@org_golang_google_api//option"],
 )
