@@ -76,8 +76,8 @@ func (r *Refusal) Error() string {
 // storage, deliver policy and waiting requests. Nor does it change a key Check holds no rule for.
 // For each such difference it sends no request and returns a Refusal, all of them joined in its
 // error, beside the changes it made. It deletes nothing, and where nothing differs it sends no
-// request but the reads. Any other error ends it at once, with the changes it made so far. ctx
-// bounds each request.
+// request but the reads. Any other error ends it at once, with the changes it made so far. Each
+// read is bounded by requestTimeout within ctx, and each create and update by ctx alone (write).
 //
 // It updates an existing consumer with the update action alone, in both naming modes, which
 // nats-server refuses for a consumer the hub lacks: one that vanished after the read is not made
@@ -137,7 +137,7 @@ func applyStore(ctx context.Context, conn Requester, store topology.Store, names
 	if len(changes) > 0 {
 		body, err := json.Marshal(update.held)
 		if err == nil {
-			err = request(ctx, conn, streamUpdateSubject(name), body, nil)
+			err = write(ctx, conn, streamUpdateSubject(name), body)
 		}
 		if err != nil {
 			return nil, refusals, fmt.Errorf("update %s: %w", named(name, ""), err)
@@ -183,7 +183,7 @@ func applyConsumer(ctx context.Context, conn Requester, stream string, streamRep
 	if len(changes) > 0 {
 		body, err := json.Marshal(consumerRequest{Stream: stream, Config: update.held, Action: "update"})
 		if err == nil {
-			err = request(ctx, conn, consumerCreateSubject(stream, durable, update.legacy), body, nil)
+			err = write(ctx, conn, consumerCreateSubject(stream, durable, update.legacy), body)
 		}
 		if isAPIError(err, errCodeConsumerDoesNotExist) {
 			return nil, refusals, fmt.Errorf("update %s: it vanished after the read; nothing was made under its name: %w", named(stream, durable), err)
@@ -199,7 +199,7 @@ func applyConsumer(ctx context.Context, conn Requester, stream string, streamRep
 func makeStream(ctx context.Context, conn Requester, config nats.StreamConfig) error {
 	body, err := json.Marshal(config)
 	if err == nil {
-		err = request(ctx, conn, streamCreateSubject(config.Name), body, nil)
+		err = write(ctx, conn, streamCreateSubject(config.Name), body)
 	}
 	if err != nil {
 		return fmt.Errorf("make %s: %w", named(config.Name, ""), err)
@@ -212,7 +212,7 @@ func makeConsumer(ctx context.Context, conn Requester, stream string, consumer t
 	config := consumer.Config
 	body, err := json.Marshal(consumerRequest{Stream: stream, Config: config, Action: "create"})
 	if err == nil {
-		err = request(ctx, conn, consumerCreateSubject(stream, config.Durable, config), body, nil)
+		err = write(ctx, conn, consumerCreateSubject(stream, config.Durable, config), body)
 	}
 	if err != nil {
 		return Change{}, fmt.Errorf("make %s: %w", named(stream, config.Durable), err)
