@@ -476,7 +476,7 @@ async function agentThreadMembers(root: string): Promise<string[]> {
 
 const threadDrawn = (id: string) => `#inbox-pane [data-inbox-thread="${id}"]`;
 const askDrawn = (id: string) =>
-  `#inbox-pane :is([data-ask-card="${id}"], [data-ask-record="${id}"], [data-inbox-approval-question="${id}"], [data-inbox-decision-question="${id}"])`;
+  `#inbox-pane :is([data-ask-card="${id}"], [data-ask-record="${id}"], [data-inbox-approval-question="${id}"], [data-inbox-decision="${id}"])`;
 
 export async function seedInboxOpenPress(
   context: BrowserContext,

@@ -24,7 +24,7 @@ const rows = {
     row: "issue-comment-row",
   },
   "retired-decision": {
-    drawn: '#inbox-pane [data-inbox-decision-question="retired-decision-row"]',
+    drawn: '#inbox-pane [data-inbox-decision="retired-decision-row"]',
     row: "retired-decision-row",
   },
 } as const;

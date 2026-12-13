@@ -213,7 +213,7 @@ function projected(event: RumActionEvent, index: number): Mark | undefined {
         id: `rum:${index}`,
         type: "rum",
       },
-      { application: event.application.id, build, environment: RUM_ENVIRONMENT, site: "" }
+      { application: event.application.id, builds: [build], environment: RUM_ENVIRONMENT, site: "" }
     );
   } catch (error) {
     // The reader refuses an action with no signed-in login, which gives the press no timing.
