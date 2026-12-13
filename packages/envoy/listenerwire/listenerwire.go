@@ -1156,8 +1156,9 @@ type Health struct {
 	// Cutover is the selection sentinel's cutover marker on a not_ready start answer whose cutover
 	// is not done, including an empty string when the sentinel carries no cutover marker yet.
 	Cutover *string `json:"cutover,omitempty"`
-	// Error optionally names what a starting answer waits for, or what made an answer waiting,
-	// degraded, unhealthy or not_ready; a degraded answer carries each report after the last.
+	// Error optionally names what a starting answer waits for, or what made the answer waiting,
+	// degraded, unhealthy or not_ready; a degraded answer carries each report after the one before
+	// it.
 	Error string `json:"error,omitempty"`
 	// Google is whether the listener has read the discovery document of Google's issuer, which its
 	// Google identity tokens are checked against: false until it has, when it answers each of them
