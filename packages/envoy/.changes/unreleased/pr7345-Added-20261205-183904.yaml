@@ -18,6 +18,9 @@ body: |-
   before that text.
   Source ranges retain their original byte positions when a display read removes a leading byte
   order mark, and rendered references for a leading content mark retain that character's range.
+  A deleted document ends or refuses its `document` view with `ARTIFACT_DELETED`, both
+  quoted-comment routes answer it `410 ARTIFACT_DELETED`, as every other document route does, and
+  its follower socket answers `404`, as its editor socket does.
 time: 2026-12-05T18:39:04Z
 custom:
   Issue: pr7345

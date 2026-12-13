@@ -242,6 +242,7 @@ export interface LiveDocumentFrame extends LiveDocumentState {
 export const LIVE_DOCUMENT_REFUSAL_CODES = [
   "INVALID_FRAME",
   "ARTIFACT_NOT_FOUND",
+  "ARTIFACT_DELETED",
   "NOT_DOCUMENT",
   "DOC_SERVICE_UNAVAILABLE",
   "DOCUMENT_UNLOADABLE",
