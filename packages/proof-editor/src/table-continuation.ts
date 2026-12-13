@@ -14,7 +14,6 @@
  */
 import type { Join } from "mdast-util-to-markdown";
 
-type FlowNode = Parameters<Join>[1];
 interface Holder {
   readonly type: string;
   readonly value?: unknown;
@@ -30,7 +29,13 @@ function holdsLineBreak(node: Holder): boolean {
 }
 
 /** Whether `node`'s first line, written on the line after a table's last row, is a row. */
-function continuesTable(node: FlowNode): boolean {
+export function continuesTable(
+  node: Holder & {
+    readonly depth?: number;
+    readonly ordered?: boolean | null;
+    readonly start?: number | null;
+  }
+): boolean {
   switch (node.type) {
     case "paragraph":
     case "table":

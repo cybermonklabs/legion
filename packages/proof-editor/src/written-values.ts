@@ -21,11 +21,12 @@ import {
   holdsOnlyAnEmptyParagraph,
   inItemBelowQuotes,
   itemWritesOnly,
+  noteTightItemContainer,
   quotedListSpacingHandlers,
   quotedListSpacingJoin,
 } from "./quoted-list-spacing.js";
 import { tableContinuationJoin } from "./table-continuation.js";
-import { tightItemDefinitionJoin, writtenFootnoteHandlers } from "./written-footnotes.js";
+import { writtenFootnoteHandlers } from "./written-footnotes.js";
 
 const directive = directiveToMarkdown().handlers?.containerDirective;
 if (directive === undefined) throw new Error("the directive extension has no container writer");
@@ -89,7 +90,9 @@ const containerDirective: Handle = (node, parent, state, info) => {
   }
   // The extension still writes all fences, nesting and content. It sees no attributes, so no
   // encoded value is escaped a second time; only the original values above are encoded.
-  const value = directive({ ...node, attributes: {} }, parent, state, info);
+  const unattributed = { ...node, attributes: {} };
+  noteTightItemContainer(unattributed, parent as Block | undefined);
+  const value = directive(unattributed, parent, state, info);
   const end = value.indexOf("\n");
   const opening = end < 0 ? value : value.slice(0, end);
   const written = /^:+/.exec(opening)?.[0] ?? ":::";
@@ -146,7 +149,7 @@ const extension: Options = {
     ...codeSpanHandlers,
     ...quotedListSpacingHandlers,
   },
-  join: [tableContinuationJoin, tightItemDefinitionJoin, quotedListSpacingJoin],
+  join: [tableContinuationJoin, quotedListSpacingJoin],
   unsafe: [
     // A `<` in a destination written raw is escaped: a leading one would open an angle-bracket
     // destination, and the escape of any other reads back as the same character.
