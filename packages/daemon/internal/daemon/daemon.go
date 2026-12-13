@@ -402,6 +402,12 @@ type overrides struct {
 	// through (pause_rig_test.go). A daemon with no workflow hands nothing. nil, in production, is
 	// nothing.
 	supervising func(sup *supervisor, apply func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error))
+	// workflowHandlers hands a whole-daemon test the workflow's own handlers (workflowRuntime's
+	// handlers, with no consumer seam around them) once run has built them, beside supervising, so
+	// the test applies a fact with them on a pool of its own: such a fact meets the daemon's facts
+	// at the database's barrier alone, not at the daemon's fact gate, and the reads its commit asks
+	// for are the daemon's (trees_no_tree_test.go). nil, in production, is nothing.
+	workflowHandlers func(handlers []intake.Handler)
 	// streamWaitBegan runs, naming the claim, once an agent's request has queued its mark on the
 	// worker stream and begins to wait for the claim's machine to handle what the stream read
 	// before it (supervision.awaitStreamWithin); nil, in production, is nothing. It is the seam a
@@ -1023,6 +1029,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			o.supervising(s.supervisor, func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error) {
 				return intake.ApplyFact(ctx, workflow.pool, source, eventID, fact, workflow.handlers...)
 			})
+		}
+		if o.workflowHandlers != nil {
+			o.workflowHandlers(workflow.handlers)
 		}
 		// Both waited out whatever they waited out on ctx, which the boot budget does not bound:
 		// what follows gets a budget of its own, as the App mint and the image probe's callers
