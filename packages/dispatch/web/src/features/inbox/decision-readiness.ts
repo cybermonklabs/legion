@@ -39,6 +39,19 @@ export function decisionReadinessQuery(artifactId: string, blockId: string) {
   });
 }
 
+/** What `readiness` says of retirement: undefined where the document is not retired, else its
+ *  disposition apart from retirement, or `unknown` where the answer gives none, which grants no
+ *  action and completes nothing. */
+export function retirementOf(
+  readiness: BlockReadiness
+): "writable" | "read_only" | "unknown" | undefined {
+  const { admission } = readiness;
+  if (admission.state !== "refused" || admission.code !== "DOCUMENT_RETIRED") return undefined;
+  return admission.otherwise === "writable" || admission.otherwise === "read_only"
+    ? admission.otherwise
+    : "unknown";
+}
+
 /** The block of `readiness` as a node of the page's own schema, the one the placed card reads its
  *  facts from; undefined where that schema refuses it, which ends the early form as a failed read
  *  would. */

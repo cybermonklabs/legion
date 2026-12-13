@@ -3893,21 +3893,186 @@ test("a decision far below its section's heading is placed with its heading at t
   }
 });
 
-test("a decision whose document refuses this page draws no early form and takes the column's path to the document", async () => {
-  const ask = decisionAsk();
+/** A retired document's admission: its room refused, with the disposition apart from
+ *  retirement, which an answer can leave out. */
+function retired(otherwise?: "writable" | "read_only"): BlockReadiness["admission"] {
+  return (
+    otherwise === undefined
+      ? { code: "DOCUMENT_RETIRED", state: "refused" }
+      : { code: "DOCUMENT_RETIRED", otherwise, state: "refused" }
+  ) as BlockReadiness["admission"];
+}
+
+/** The room a column built, waited for past the settle timer: none for a retired document. */
+async function settleWithNoRoom(runtime: { connections: unknown[]; editors: unknown[] }) {
+  await act(async () => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    setTimeout(resolve, DOCUMENT_SETTLE_MS * 3);
+    await promise;
+  });
+  expect(runtime.connections).toHaveLength(0);
+  expect(runtime.editors).toHaveLength(0);
+}
+
+/** The retired document's current text as the text read answers it, holding `markdown`. */
+function retiredText(markdown: string) {
+  return {
+    markdown,
+    markdown_tree: renderedDocument(markdown).toJSON(),
+    token: "token-1",
+    unsettled: true,
+    version: 3,
+  } as unknown as Awaited<ReturnType<typeof api.getArtifactTextWithBlocks>>;
+}
+
+test("a decision in a retired document draws the notice, its question and the card its other disposition allows, with no Rewrite and no room", async () => {
+  const ask = decisionAsk({ options: [{ label: "Ship" }, { label: "Hold" }] });
   const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
-    readinessOf({ code: "DOCUMENT_RETIRED", state: "refused" })
+    readinessOf(retired("writable"))
+  );
+  const text = spyOn(api, "getArtifactTextWithBlocks").mockImplementation(
+    () => Promise.withResolvers<never>().promise
   );
   const asks = mockAskReads([ask]);
   const { runtime, view } = renderPane({ ask, seed: (client) => seedDocument(client, document()) });
   try {
+    const early = await earlyDecision(view.container);
+    expect(early).toHaveTextContent("This document is retired.");
+    expect(early).toHaveTextContent("Ship behind a flag?");
+    expect(await within(early).findByRole("radio", { name: "Ship" })).toBeVisible();
+    const user = userEvent.setup();
+    await user.click(within(early).getByRole("button", { name: "More actions" }));
+    const items = await within(globalThis.document.body).findAllByRole("menuitem");
+    const names = items.map((item) => item.firstElementChild?.textContent ?? "");
+    expect(names).not.toContain("Rewrite");
+    expect(names).toContain("Decline to answer");
+    await settleWithNoRoom(runtime);
+  } finally {
+    view.unmount();
+    readiness.mockRestore();
+    text.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+test("a decision in a retired document that is otherwise read-only draws its record and nothing to answer", async () => {
+  const ask = decisionAsk({ options: [{ label: "Ship" }, { label: "Hold" }] });
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf(retired("read_only"))
+  );
+  const text = spyOn(api, "getArtifactTextWithBlocks").mockImplementation(
+    () => Promise.withResolvers<never>().promise
+  );
+  const asks = mockAskReads([ask]);
+  const { runtime, view } = renderPane({ ask, seed: (client) => seedDocument(client, document()) });
+  try {
+    const early = await earlyDecision(view.container);
+    expect(early).toHaveTextContent("This document is retired.");
+    expect(within(early).getByRole("list", { name: "Options" })).toBeVisible();
+    expect(within(early).queryByRole("textbox", ANSWER_BOX)).toBeNull();
+    expect(within(early).queryByRole("radio")).toBeNull();
+    await settleWithNoRoom(runtime);
+  } finally {
+    view.unmount();
+    readiness.mockRestore();
+    text.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+test("a decision in a retired document whose other disposition is unknown draws nothing of its own and opens no room", async () => {
+  const ask = decisionAsk();
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(readinessOf(retired()));
+  const asks = mockAskReads([ask]);
+  const { runtime, view } = renderPane({ ask, seed: (client) => seedDocument(client, document()) });
+  try {
     await waitFor(() => expect(readiness).toHaveBeenCalled());
-    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    await settleWithNoRoom(runtime);
     expect(view.container.querySelector("[data-inbox-pane-early]")).toBeNull();
+    expect(screen.queryByRole("textbox", ANSWER_BOX)).toBeNull();
+    expect(view.container).not.toHaveTextContent("This document is retired.");
   } finally {
     view.unmount();
     readiness.mockRestore();
     asks.mockRestore();
+  }
+});
+
+test("a decision in a retired document is placed at its block in the document's current text, with no editor, keeping its answer box", async () => {
+  const ask = decisionAsk();
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf(retired("writable"))
+  );
+  const held = Promise.withResolvers<ReturnType<typeof retiredText>>();
+  const text = spyOn(api, "getArtifactTextWithBlocks").mockImplementation(() => held.promise);
+  const asks = mockAskReads([ask]);
+  const { runtime, view } = renderPane({ ask, seed: (client) => seedDocument(client, document()) });
+  try {
+    const early = await earlyDecision(view.container);
+    const box = await within(early).findByRole<HTMLTextAreaElement>("textbox", ANSWER_BOX);
+    const user = userEvent.setup();
+    await user.click(box);
+    await user.paste("Ship it after the fix");
+    await act(async () => held.resolve(retiredText(`# Plan\n\n${SHIP_IT_BLOCK}`)));
+    const placed = await waitFor(() => {
+      const host = view.container.querySelector<HTMLElement>(
+        `[data-inbox-retired-context] [data-block-id="ship_it"] [data-inbox-placed="${ask.id}"]`
+      );
+      if (host === null) throw new Error("the decision is not placed in the current text");
+      return host;
+    });
+    expect(within(placed).getByRole("textbox", ANSWER_BOX)).toBe(box);
+    expect(box.value).toBe("Ship it after the fix");
+    expect(view.container.querySelector("[data-inbox-pane-early]")).toBeNull();
+    expect(screen.getByTestId("inbox-pane")).toHaveTextContent("This document is retired.");
+    expect(
+      view.container
+        .querySelector('[data-inbox-retired-context] [data-block-id="ship_it"]')
+        ?.matches(inboxOpenResultSelector(ask.id, "ask"))
+    ).toBe(true);
+    expect(runtime.connections).toHaveLength(0);
+    expect(runtime.editors).toHaveLength(0);
+  } finally {
+    view.unmount();
+    readiness.mockRestore();
+    text.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+test("a retired document's current text that cannot be read, or holds no such block, says so and keeps the question", async () => {
+  for (const answer of ["failed", "missing"] as const) {
+    const ask = decisionAsk();
+    const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+      readinessOf(retired("writable"))
+    );
+    const text = spyOn(api, "getArtifactTextWithBlocks").mockImplementation(async () => {
+      if (answer === "failed") throw new ApiError(500, { code: "INTERNAL", error: "down" });
+      return retiredText("# Plan\n\nNo decision here.\n");
+    });
+    const asks = mockAskReads([ask]);
+    const { runtime, view } = renderPane({
+      ask,
+      seed: (client) => seedDocument(client, document()),
+    });
+    try {
+      const early = await earlyDecision(view.container);
+      expect(
+        await screen.findByText(
+          answer === "failed"
+            ? "The document's current text could not be read."
+            : "The document's current text holds no such question."
+        )
+      ).toBeVisible();
+      expect(early).toHaveTextContent("Ship behind a flag?");
+      expect(within(early).getByRole("textbox", ANSWER_BOX)).toBeVisible();
+      expect(runtime.connections).toHaveLength(0);
+    } finally {
+      view.unmount();
+      readiness.mockRestore();
+      text.mockRestore();
+      asks.mockRestore();
+    }
   }
 });
 

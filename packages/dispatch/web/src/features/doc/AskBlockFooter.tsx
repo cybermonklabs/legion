@@ -93,6 +93,7 @@ export function AskBlockFooter({
   inBody,
   onAnswered,
   owner,
+  sourceRetired = false,
 }: {
   ask: Ask | undefined;
   choice: AskBlockFooterChoice;
@@ -103,6 +104,8 @@ export function AskBlockFooter({
   inBody: boolean;
   onAnswered?: AskAnswered;
   owner: DocumentOwner | undefined;
+  /** The block's document is retired, so its card offers nothing that writes it. */
+  sourceRetired?: boolean;
 }): ReactNode {
   const drawn = (): ReactNode => {
     switch (choice.kind) {
@@ -121,6 +124,7 @@ export function AskBlockFooter({
             onAnswered={onAnswered}
             owner={owner}
             thread="collapsed"
+            sourceRetired={sourceRetired}
             variant="compact"
           />
         );

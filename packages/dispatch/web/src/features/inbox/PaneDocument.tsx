@@ -10,6 +10,7 @@
  */
 
 import type { BlockReadiness } from "@legion/contracts/dispatch-api-v2";
+import { type DocumentJSON, drawDisplayTree, findBlockHost } from "@legion/proof-editor/display";
 import { foldAnchor } from "@legion/proof-editor/fold-anchor";
 import { queryOptions, skipToken, useQuery } from "@tanstack/react-query";
 import {
@@ -28,13 +29,19 @@ import { createPortal } from "react-dom";
 
 import { api } from "../../api/client";
 import { askThreadQuery, issueQuery, whoAmIQuery } from "../../api/queries";
-import type { Artifact, Ask, AskRead, AuthenticatedUser } from "../../api/types";
+import type { Artifact, Ask, AskRead, AskWithTrees, AuthenticatedUser } from "../../api/types";
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { InboxOpenPaintScope } from "../../lib/inbox-open-paint";
 import { INBOX_OPEN_BODY_ATTRIBUTE, PRESS_LIMIT_MS } from "../../lib/timing-contract";
 import { quoteAccentBorder } from "../../theme/classes";
-import { borderDefault, focusVisibleRing, surfaceBg } from "../../theme/shell-classes";
+import {
+  borderDefault,
+  dangerText,
+  focusVisibleRing,
+  surfaceBg,
+  textMutedOnSurfaceMuted,
+} from "../../theme/shell-classes";
 import { markdownText } from "../ask-body/ask-text";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { AskBlockFooter, AskBlockHeaderContent } from "../doc/AskBlockFooter";
@@ -53,9 +60,10 @@ import {
 import { moveTheBox, placeInView, putTheBoxAt } from "../doc/readers-place";
 import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "../doc/scroll-block";
 import { askBlockFacts, servedAskOfBlock } from "../doc/typed-block-drawing";
+import { loadedEngine } from "../refs/markdown-engine";
 import type { DocumentOwner as ProjectDocument } from "../refs/routes";
 import { textSourceOf } from "../refs/text-references";
-import { decisionReadinessQuery, readinessNode } from "./decision-readiness";
+import { decisionReadinessQuery, readinessNode, retirementOf } from "./decision-readiness";
 import {
   type DocumentThreadPlacement,
   DocumentThreadPlacementContext,
@@ -610,7 +618,7 @@ export interface PaneThread {
 /** A question written as a decision block: drawn at its press from the block's readiness
  *  (`decisionReadinessQuery`), and its footer moved into the block once the editor draws it. */
 export interface PaneDecision {
-  readonly ask: Ask;
+  readonly ask: Ask & Pick<AskWithTrees, "question_tree">;
   /** The Inbox's own read of the ask's thread, which the card under the block is seeded from;
    *  undefined where the column's own read of it already holds it. */
   readonly initialThread: AskRead | undefined;
@@ -694,7 +702,7 @@ export function DocumentPane(pane: DocumentPaneProps): ReactNode {
 type EarlyDecision =
   | { readonly kind: "ended" }
   | { readonly kind: "waiting" }
-  | ({ readonly kind: "ready" } & PlacedAskBlock);
+  | ({ readonly kind: "ready"; readonly retired: boolean } & PlacedAskBlock);
 
 function earlyDecisionOf(
   readiness: BlockReadiness | undefined,
@@ -704,8 +712,12 @@ function earlyDecisionOf(
   { ask, artifactId, blockId }: { ask: Ask; artifactId: string; blockId: string }
 ): EarlyDecision {
   if (readiness === undefined) return { kind: failed ? "ended" : "waiting" };
-  // Retirement's outcome waits on a ruling; until then it takes the path with no early form.
-  if (readiness.admission.state === "refused") return { kind: "ended" };
+  // A retired document's room is refused, and the projection gives the disposition apart from
+  // retirement; an unknown one grants nothing, so the form waits with nothing of its own. Any
+  // other refusal leaves the question to the column's path.
+  const retirement = retirementOf(readiness);
+  if (readiness.admission.state === "refused" && retirement === undefined) return { kind: "ended" };
+  if (retirement === "unknown") return { kind: "waiting" };
   const node = readinessNode(readiness);
   if (node === undefined) return { kind: "ended" };
   if (!ownerRead) return { kind: "waiting" };
@@ -718,7 +730,8 @@ function earlyDecisionOf(
   return {
     facts: askBlockFacts(node, served),
     kind: "ready",
-    readOnly: isClosed || readiness.admission.state === "read_only",
+    readOnly: isClosed || (retirement ?? readiness.admission.state) === "read_only",
+    retired: retirement !== undefined,
     rowResolution: isClosed,
   };
 }
@@ -828,6 +841,12 @@ function DocumentPaneBody({
           ask: decisionAsk,
           blockId,
         });
+  // A retired document opens no live room: its question completes from its readiness, and its
+  // current text is drawn without one (`RetiredContext`).
+  const retired =
+    decision !== undefined &&
+    readiness.data !== undefined &&
+    retirementOf(readiness.data) !== undefined;
   if (decision !== undefined && blockFound === true && earlyItem !== item && lateItem !== item) {
     setLateItem(item);
   }
@@ -838,7 +857,7 @@ function DocumentPaneBody({
     setDrawnItem(item);
   }
   const movesFooter = decision !== undefined && earlyItem === item && earlyForm?.kind === "ready";
-  const fallsBack = failed || (hasThread && blockFound === false);
+  const fallsBack = !retired && (failed || (hasThread && blockFound === false));
   // The question's result is drawn once its early form is, or once the column is on the base's
   // path: the form ended, the block placed with its readiness still out, or the card fallen back.
   useInboxOpenResult(
@@ -850,6 +869,7 @@ function DocumentPaneBody({
     "ask"
   );
   const builds =
+    !retired &&
     !fallsBack &&
     document.ready &&
     artifact !== undefined &&
@@ -972,11 +992,30 @@ function DocumentPaneBody({
     decisionAsk === undefined || decisionBlock === undefined
       ? undefined
       : askBlockFooterChoice({ ask: decisionAsk, ...decisionBlock });
+  const decisionHeader =
+    decision === undefined ||
+    decisionAsk === undefined ||
+    decisionFooter === undefined ||
+    earlyForm?.kind !== "ready" ? null : (
+      <>
+        <AskBlockHeaderContent
+          ask={decisionAsk}
+          choice={askBlockHeaderChoice(decisionFooter, earlyForm.facts, decisionAsk)}
+          facts={earlyForm.facts}
+          owner={decision.owner}
+        />
+        {earlyForm.retired ? (
+          <p className={`mb-2 text-sm font-medium ${textMutedOnSurfaceMuted}`}>
+            This document is retired.
+          </p>
+        ) : null}
+      </>
+    );
   const alone = (): ReactNode => {
     if (thread !== undefined) {
       return underBlock ? null : thread.alone(<ThreadHost hold={holdAlone} />, fallsBack);
     }
-    if (failed) return fallback;
+    if (failed && !retired) return fallback;
     if (
       decision === undefined ||
       decisionAsk === undefined ||
@@ -994,17 +1033,16 @@ function DocumentPaneBody({
             className={`rounded-xl border p-4 ${borderDefault} ${surfaceBg}`}
             data-inbox-decision={item}
           >
-            <AskBlockHeaderContent
-              ask={decisionAsk}
-              choice={askBlockHeaderChoice(decisionFooter, earlyForm.facts, decisionAsk)}
-              facts={earlyForm.facts}
-              owner={decision.owner}
-            />
+            {decisionHeader}
             <div className="mt-2" data-ask-question="" {...{ [INBOX_OPEN_BODY_ATTRIBUTE]: "" }}>
               {markdownText({
                 markdown: earlyForm.facts.question,
                 source: textSourceOf("ask", decisionAsk.id, decisionAsk.issue_key),
                 surface: "ask-card-question",
+                tree:
+                  earlyForm.facts.question === decisionAsk.question
+                    ? decisionAsk.question_tree
+                    : undefined,
               })}
             </div>
             <ThreadHost hold={holdAlone} />
@@ -1020,6 +1058,15 @@ function DocumentPaneBody({
   const body = (
     <>
       {alone()}
+      {retired && earlyForm?.kind === "ready" && decisionFooter !== undefined ? (
+        <RetiredContext
+          artifactId={artifactId}
+          blockId={blockId}
+          header={decisionHeader}
+          hold={holdUnderBlock}
+          item={item}
+        />
+      ) : null}
       {drawsDocument ? (
         <div data-inbox-pane-body={paneBody}>
           {builds ? (
@@ -1077,6 +1124,7 @@ function DocumentPaneBody({
                     inBody={false}
                     onAnswered={onAskAnswered}
                     owner={decision.owner}
+                    sourceRetired={earlyForm?.kind === "ready" && earlyForm.retired}
                   />
                 </div>
               </InboxOpenPaintScope>,
@@ -1096,6 +1144,81 @@ function DocumentPaneBody({
     >
       {body}
     </PaneFrame>
+  );
+}
+
+/**
+ * A retired document's current text, which no live room opens: drawn read-only by proof-editor's
+ * display entry, with no editor or collaboration, from the text read's display tree and its block
+ * reading. The selected decision's header is drawn into its block's header slot and its footer's
+ * element moved into the footer slot, so what the reader holds in it stays. Its row of the
+ * reading list is `inbox-retired-document` (`DISPATCH_READING_SURFACES`): the display draws the
+ * tree as the editor does, so the renderer has no mount here.
+ */
+function RetiredContext({
+  artifactId,
+  blockId,
+  header,
+  hold,
+  item,
+}: {
+  artifactId: string;
+  blockId: string;
+  header: ReactNode;
+  hold: (target: HTMLElement) => (() => void) | undefined;
+  item: string;
+}): ReactNode {
+  const text = useQuery({
+    queryFn: () => api.getArtifactTextWithBlocks(artifactId),
+    queryKey: ["artifact", artifactId, "text", "blocks"],
+  });
+  const root = useRef<HTMLDivElement>(null);
+  const [slots, setSlots] = useState<
+    { readonly footer: HTMLElement; readonly header: HTMLElement } | "missing" | undefined
+  >(undefined);
+  useLayoutEffect(() => {
+    const element = root.current;
+    const engine = loadedEngine();
+    const answer = text.data;
+    if (element === null || engine === undefined || answer === undefined) return;
+    const tree = answer.markdown_tree as DocumentJSON | undefined;
+    element.replaceChildren(
+      ...(tree === undefined
+        ? []
+        : [
+            drawDisplayTree(tree, {
+              blockIds: answer.blocks?.map((block) => block.id),
+              schema: engine.schema,
+              serializer: engine.serializer,
+            }),
+          ])
+    );
+    const block = findBlockHost(element, blockId);
+    const headerSlot = block?.querySelector<HTMLElement>("[data-dispatch-ask-header]") ?? null;
+    const footerSlot = block?.querySelector<HTMLElement>("[data-dispatch-ask-footer]") ?? null;
+    if (block === null || headerSlot === null || footerSlot === null) {
+      setSlots("missing");
+      return;
+    }
+    block.setAttribute("data-inbox-decision", item);
+    setSlots({ footer: footerSlot, header: headerSlot });
+  }, [blockId, item, text.data]);
+  return (
+    <div data-inbox-retired-context="">
+      {text.isError ? (
+        <p className={`mt-2 text-sm ${dangerText}`}>
+          The document's current text could not be read.
+        </p>
+      ) : null}
+      {slots === "missing" ? (
+        <p className={`mt-2 text-sm ${dangerText}`}>
+          The document's current text holds no such question.
+        </p>
+      ) : null}
+      <div className="dispatch-markdown mt-3" ref={root} />
+      {typeof slots === "object" ? createPortal(header, slots.header) : null}
+      {typeof slots === "object" ? createPortal(<ThreadHost hold={hold} />, slots.footer) : null}
+    </div>
   );
 }
 

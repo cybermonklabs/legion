@@ -7,6 +7,7 @@ import {
   createArtifactComment,
   createComment,
   createIssue,
+  createIssueArtifact,
   createProject,
   createProjectDocument,
   getInbox,
@@ -672,7 +673,8 @@ test("a decision draws nothing of its own until its readiness answers, then its 
       releaseDocument();
       await expect(placedDecision(pane, seeded.blockId, seeded.askId)).toBeVisible();
       await expect(pane.locator("[data-inbox-pane-early]")).toHaveCount(0);
-      await expect(pane.locator("[data-ask-card]")).toHaveCount(1);
+      await expect(pane.locator(`[data-inbox-decision="${seeded.askId}"]`)).toHaveCount(1);
+      await expect(pane.locator(":is([data-ask-card], [data-ask-record])")).toHaveCount(1);
       expect(rooms()).toEqual([seeded.artifactId]);
     } finally {
       await alice.close();
@@ -871,11 +873,11 @@ test("a decision whose readiness read fails draws no early form and opens as the
       await failReadiness(page);
       const releaseDocument = await holdDocument(page, seeded.artifactId);
       await holdReadMarks(page);
-      const answered = page.waitForResponse(READINESS);
+      const readinessAnswered = page.waitForResponse(READINESS);
       await page.goto("/");
       await selectInboxRow(page, rowId);
       const pane = inboxPane(page);
-      await answered;
+      await readinessAnswered;
       await expect(pane.getByRole("status", { name: /^Opening / })).toBeVisible();
       await expect(pane.getByRole("radio")).toHaveCount(0);
 
@@ -947,4 +949,165 @@ test("a decision placed through its early form offers the controls the base's pl
   const closed = await placedControls(browser, answered.row, answered.blockId, "served");
   expect(closed.filter((line) => line.startsWith("- radio"))).toEqual([]);
   expect(closed).toEqual(await placedControls(browser, answered.row, answered.blockId, "failed"));
+});
+
+/** A pre-mortem whose retained questions hold decision block `blockId`, the shape the
+ *  conversion that retires a document reads. */
+function retiredContent(blockId: string): string {
+  return [
+    "# Retained questions",
+    "",
+    "## Verdict",
+    "",
+    "Retained questions must open without a live document room.",
+    "",
+    "## Risk 0, a question left waiting on a refused room",
+    "",
+    "- **Early warning:** the selected question never completes.",
+    "- **Prevention:** resolve the question from authoritative document facts.",
+    "",
+    "## Questions retained after retirement",
+    "",
+    ...decisionLines(blockId, DECISION_QUESTION),
+  ].join("\n");
+}
+
+/** An issue's document holding decision block `blockId`, retired by its pre-mortem conversion
+ *  from alice's `page`, the one route that retires a document. An `answered` decision leaves
+ *  her questions and is a Reply row, as `seedDecision`'s is. */
+async function seedRetiredDecision(page: Page, blockId: string, answered = false) {
+  const project = answered ? "RETIREDREPLY" : "RETIRED";
+  await createProject({ key: project, name: "Retired decisions" });
+  const issue = await createIssue({ project, title: "Retained questions" });
+  const created = await createIssueArtifact(issue.key, {
+    content: retiredContent(blockId),
+    name: "retained-questions.md",
+  });
+  const { artifactId, askId } = await indexedDecision(blockId);
+  if (answered) {
+    await answerAsk(askId, { expected_edited_at: null, selected: ["Ledger first"] });
+    await createComment(issue.key, { ask_id: askId, body: "Ledger first, I think." }, asSession());
+  }
+  await page.goto("/");
+  const path = `/api/v1/issues/${issue.key}/artifacts/${created.artifact.slug}/premortem-convert`;
+  const status = await page.evaluate(async (route) => {
+    const response = await fetch(route, {
+      body: JSON.stringify({
+        prevented_by: [{ checks: [], reason: "The row opens the retained question.", risk: 0 }],
+      }),
+      headers: { "Content-Type": "application/json" },
+      method: "POST",
+    });
+    return response.status;
+  }, path);
+  expect(status, "SETUP: the conversion retires the document").toBeLessThan(300);
+  return {
+    artifactId,
+    askId,
+    blockId,
+    issueKey: issue.key,
+    row: answered ? replyRowId(askId) : askId,
+  };
+}
+
+/** The retired document's current text, drawn with no room, around the selected decision. */
+function retiredContext(pane: Locator, blockId: string, askId: string): Locator {
+  return pane.locator(
+    `[data-inbox-retired-context] [data-block-id="${blockId}"] [data-inbox-placed="${askId}"]`
+  );
+}
+
+// SLOW(>=2s): a decision seeded and its document retired, then opened with its text held.
+test("a decision in a retired document completes with its notice, question and actions and no room, then is placed in its current text keeping its draft", async ({
+  browser,
+}) => {
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const seeded = await seedRetiredDecision(page, "retired-order");
+    const rooms = watchRooms(page);
+    const releaseText = await holdGets(page, `**/api/v1/artifacts/${seeded.artifactId}/text*`);
+    await holdReadMarks(page);
+    await page.goto("/");
+    await selectInboxRow(page, seeded.row);
+    const pane = inboxPane(page);
+    const early = earlyDecision(pane);
+    await expect(early).toContainText("This document is retired.");
+    await expect(early).toContainText(DECISION_QUESTION);
+    await early.getByRole("radio", { exact: true, name: "Ledger first" }).click();
+    await early.getByRole("button", { name: "More actions" }).click();
+    const menu = page.getByRole("menu", { name: "More actions" });
+    await expect(menu.getByRole("menuitem", { name: /Decline to answer/ })).toBeVisible();
+    await expect(menu.getByRole("menuitem", { name: /Rewrite/ })).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    const box = early.locator("[data-ask-answer]");
+    await box.fill("Ledger first, the mirrors after.");
+
+    releaseText();
+    const placed = retiredContext(pane, seeded.blockId, seeded.askId);
+    await expect(placed).toBeVisible();
+    await expect(placed.locator("[data-ask-answer]")).toHaveValue(
+      "Ledger first, the mirrors after."
+    );
+    await expect(placed.getByRole("radio", { exact: true, name: "Ledger first" })).toBeChecked();
+    await expect(pane.locator("[data-inbox-pane-early]")).toHaveCount(0);
+    await expect(pane).toContainText("This document is retired.");
+    await expect(pane.locator(".ProseMirror")).toHaveCount(0);
+    expect(rooms()).toEqual([]);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): an answered decision seeded, its document retired and its issue closed.
+test("a decision in a retired document of a closed issue draws its record with nothing to answer", async ({
+  browser,
+}) => {
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const seeded = await seedRetiredDecision(page, "closed-order", true);
+    await patchIssue(seeded.issueKey, { status: "done" });
+    const rooms = watchRooms(page);
+    await holdReadMarks(page);
+    await page.goto("/");
+    await selectInboxRow(page, seeded.row);
+    const pane = inboxPane(page);
+    const placed = retiredContext(pane, seeded.blockId, seeded.askId);
+    await expect(placed).toBeVisible();
+    await expect(pane).toContainText("This document is retired.");
+    await expect(pane).toContainText(DECISION_QUESTION);
+    await expect(placed.getByRole("radio")).toHaveCount(0);
+    await expect(placed.locator("[data-ask-answer]")).toHaveCount(0);
+    expect(rooms()).toEqual([]);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a decision seeded and its document retired, then its current text refused.
+test("a retired document whose current text cannot be read says so and keeps the completed question", async ({
+  browser,
+}) => {
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const seeded = await seedRetiredDecision(page, "unread-order");
+    await page.route(`**/api/v1/artifacts/${seeded.artifactId}/text*`, (route) =>
+      route.request().method() === "GET"
+        ? route.fulfill({ json: { code: "INTERNAL", error: "unavailable" }, status: 500 })
+        : route.fallback()
+    );
+    await holdReadMarks(page);
+    await page.goto("/");
+    await selectInboxRow(page, seeded.row);
+    const pane = inboxPane(page);
+    const early = earlyDecision(pane);
+    await expect(pane.getByText("The document's current text could not be read.")).toBeVisible();
+    await expect(early).toContainText("This document is retired.");
+    await expect(early).toContainText(DECISION_QUESTION);
+    await expect(early.getByRole("radio", { exact: true, name: "Ledger first" })).toBeVisible();
+  } finally {
+    await alice.close();
+  }
 });
