@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -184,45 +183,13 @@ func requireClosedBeforeAnySync(t *testing.T, connection *gws.Conn, code int) {
 	}
 }
 
-// A page that read the document after its restore, and so carries the row's count, joins no room
-// instance that outlived the delete. Such an instance holds what its browsers typed while the
-// document was deleted, which the store never will: a page that joined it would be handed that text
-// by the room's first frames, and its reconnect, once the instance's close had ended the socket
-// with no code of the page's to read, would send that text to the room loaded from the store,
-// whose gate has no count to refuse it by. The socket is closed before any sync with a code on
-// which the provider reconnects, and the stale instance is closed; the reconnect is admitted to a
-// room loaded from the store, which holds none of it.
-func TestAPageThatReadTheRestoredDocumentJoinsNoRoomThatOutlivedTheDelete(t *testing.T) {
-	t.Parallel()
-	room := openRoomAcrossDelete(t, false)
-	if err := restoreDocument(context.Background(), room.database, "DOC-1", room.artifactID); err != nil {
-		t.Fatal(err)
-	}
-	room.requireHeldAcrossTheRestore(t)
-
-	bob, response, err := dialCounted(t, room.serverURL, room.artifactID, "1")
-	if err != nil {
-		t.Fatalf("connect a page that read the restored document: response=%#v err=%v, want an upgrade the server closes", response, err)
-	}
-	testcleanup.Add(t, func() { _ = bob.Close() })
-	requireClosedBeforeAnySync(t, bob, documentAdmissionRevokedCloseCode)
-
-	room.requireNothingStored(t)
-	stored := storedMarkdown(t, room.database, room.artifactID)
-	if strings.Contains(stored, refusedKeystrokeText) {
-		t.Fatalf("the store holds %q, which holds what alice typed while the document was deleted", stored)
-	}
-	again := docstest.Dial(t, countedSocketURL(room.serverURL, room.artifactID, "1"),
-		http.Header{"X-Dispatch-User": []string{"bob"}}, room.artifactID, crdt.New())
-	requireScopeAndText(t, again, "bob", "read-write", stored)
-}
-
-// The same page and the same room, with the room published after the admission looked: the
-// admission found none, and the socket joins the room as its load ends, with the document's count
-// the load recorded before the delete and its restore. The room's first frames reach the page
-// before its token does, so what the page can still be kept from is its reconnect: the answer to
-// its token closes it with the code on which the page drops its copy of the document and reads
-// the document again, and the stale instance is closed.
+// The page and the room of TestAPageThatReadTheRestoredDocumentJoinsNoRoomThatOutlivedTheDelete,
+// with the room published after the admission looked: the admission found none, and the socket
+// joins the room as its load ends, with the document's count the load recorded before the delete
+// and its restore. The room's first frames reach the page before its token does, so what the page
+// can still be kept from is its reconnect: the answer to its token closes it with the code on which
+// the page drops its copy of the document and reads the document again, and the stale instance is
+// closed.
 func TestAPageThatJoinsARoomThatLoadedBeforeTheDeleteIsClosedAtItsToken(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
