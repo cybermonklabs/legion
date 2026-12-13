@@ -235,8 +235,9 @@ func exportedEntries(writer *recordFunction) []*recordFunction {
 // of dir, record's directory: the string literal of each case's writer field, controls left out. A
 // function is named alone, a method without its receiver. A case that is no control and names no
 // writer fails the test, and so does a case whose write calls no function of the name its writer
-// field holds, itself or through the value of a variable a := statement of the test's body
-// declares; neither names a writer here.
+// field holds: the call counts in the write's own closure, or in the closure or closure factory
+// that a := statement of the test's body declares and the write field names, never in a helper
+// that closure hands its work to; neither names a writer here.
 func writerCases(t *testing.T, dir string) map[string]bool {
 	t.Helper()
 	paths, err := filepath.Glob(filepath.Join(dir, "*_test.go"))
@@ -331,37 +332,36 @@ func declaredValues(body *ast.BlockStmt) map[string]ast.Expr {
 	return values
 }
 
-// The naming cases share closures and closure factories with their seeds, so a write's callees
-// must be read through those local values.
+// The naming cases share closures and closure factories with their seeds, so the expression
+// supplying write must be resolved before its calls are read. Following values from the body,
+// arguments or receivers would credit calls the case itself does not make.
 func calledNames(expr ast.Expr, values map[string]ast.Expr) map[string]bool {
 	called := map[string]bool{}
-	if expr == nil {
-		return called
-	}
 	read := map[string]bool{}
-	var walk func(node ast.Node)
-	walk = func(node ast.Node) {
-		ast.Inspect(node, func(node ast.Node) bool {
-			switch node := node.(type) {
-			case *ast.CallExpr:
-				switch fn := ast.Unparen(node.Fun).(type) {
-				case *ast.Ident:
-					called[fn.Name] = true
-				case *ast.SelectorExpr:
-					called[fn.Sel.Name] = true
-				}
-			case *ast.SelectorExpr:
-				walk(node.X)
-				return false
-			case *ast.Ident:
-				if value := values[node.Name]; value != nil && !read[node.Name] {
-					read[node.Name] = true
-					walk(value)
-				}
+	for expr != nil {
+		switch node := ast.Unparen(expr).(type) {
+		case *ast.Ident:
+			if read[node.Name] {
+				return called
 			}
-			return true
-		})
+			read[node.Name] = true
+			expr = values[node.Name]
+		case *ast.CallExpr:
+			expr = node.Fun
+		default:
+			ast.Inspect(expr, func(node ast.Node) bool {
+				if call, ok := node.(*ast.CallExpr); ok {
+					switch fn := ast.Unparen(call.Fun).(type) {
+					case *ast.Ident:
+						called[fn.Name] = true
+					case *ast.SelectorExpr:
+						called[fn.Sel.Name] = true
+					}
+				}
+				return true
+			})
+			return called
+		}
 	}
-	walk(expr)
 	return called
 }
